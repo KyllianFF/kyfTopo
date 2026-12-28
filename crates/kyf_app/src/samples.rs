@@ -1,40 +1,31 @@
 //! Les schémas d'exemple, tous inventés.
 
-use kyf_model::{Device, Document, Link, Medium, ModelError, ObjectId, Position};
+mod generator;
 
-/// Un réseau inventé de `count` équipements : des cœurs, des commutateurs, puis des postes.
+use kyf_exchange::kyfrev::{self, ImportError};
+use kyf_model::{Document, ModelError};
+
+/// Le schéma « Réseau du siège », au format de kyfRev.
+const SIEGE: &[u8] = include_bytes!("../../../assets/samples/siege.json");
+
+/// Le réseau d'un siège : deux pare-feu, un cœur, une salle serveurs et deux étages.
+///
+/// # Errors
+/// Jamais en pratique : l'exemple est livré avec le programme, et un essai le lit.
+pub fn siege() -> Result<Document, ImportError> {
+    kyfrev::read(SIEGE).map(|import| import.document)
+}
+
+/// Un réseau inventé de `count` équipements, rangé par rôle, toujours le même pour un même nombre.
+///
+/// Il est fait de sites. De haut en bas, un site a son arrivée, ses pare-feu, son cœur, sa distribution, ses
+/// accès, puis ses serveurs et ses postes.
 ///
 /// # Errors
 /// Jamais en pratique : le document produit est cohérent.
 pub fn generated(count: usize) -> Result<Document, ModelError> {
-    let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
-    let devices = (0..count)
-        .map(|rank| Device {
-            id: ObjectId::new(format!("d{rank}")),
-            kind: if rank % 12 == 0 {
-                "switch".into()
-            } else {
-                "pc".into()
-            },
-            name: if rank % 12 == 0 {
-                format!("SW-{}", rank / 12 + 1)
-            } else {
-                format!("PC-{rank}")
-            },
-            position: Position {
-                x: (rank % columns) as f64 * 140.0,
-                y: (rank / columns) as f64 * 130.0,
-            },
-        })
-        .collect();
-    let links = (0..count)
-        .filter(|rank| rank % 12 != 0)
-        .map(|rank| Link {
-            id: ObjectId::new(format!("l{rank}")),
-            a: ObjectId::new(format!("d{}", rank - rank % 12)),
-            b: ObjectId::new(format!("d{rank}")),
-            medium: Medium::Copper,
-        })
-        .collect();
-    Document::new(format!("Réseau de {count} équipements"), devices, links)
+    generator::generate(count)
 }
+
+#[cfg(test)]
+mod tests;
