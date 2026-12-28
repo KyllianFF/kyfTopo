@@ -1,0 +1,10 @@
+/target/
+/artifacts/
+*.pem
+*.pfx
+*.key
+.env
+.vscode/
+.idea/
+.claude/
+Thumbs.db

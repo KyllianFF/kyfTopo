@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.zip binary
+*.ttf binary
+*.kyftopo binary
+*.vsdx binary
+# Témoins comparés à l'octet près.
+testdata/** -text

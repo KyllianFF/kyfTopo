@@ -1,0 +1,15 @@
+#!/bin/sh
+# Si la clé locale kyftopo.identite (« Nom <courriel> ») existe, seule cette identité valide, sans co-auteur.
+set -eu
+exigee=$(git config --local --get kyftopo.identite || true)
+[ -n "$exigee" ] || exit 0
+for qui in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    case "$(git var "$qui")" in
+        "$exigee "*) ;;
+        *) echo "Identité refusée : $exigee est attendue." >&2; exit 1 ;;
+    esac
+done
+if grep -v '^#' "$1" | grep -qiE '^(co-authored-by|signed-off-by):|generated with'; then
+    echo "Message refusé : ni co-auteur, ni mention d'outil." >&2
+    exit 1
+fi
