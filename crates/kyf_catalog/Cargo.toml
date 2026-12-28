@@ -1,0 +1,15 @@
+[package]
+name = "kyf_catalog"
+description = "Les types d'équipement et leurs dessins."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_model.workspace = true

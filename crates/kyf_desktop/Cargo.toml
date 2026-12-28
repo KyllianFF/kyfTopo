@@ -1,0 +1,16 @@
+[package]
+name = "kyf_desktop"
+description = "La fenêtre de l'application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_app.workspace = true
+kyf_scene.workspace = true

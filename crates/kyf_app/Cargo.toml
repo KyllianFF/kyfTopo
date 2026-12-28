@@ -1,0 +1,19 @@
+[package]
+name = "kyf_app"
+description = "La session : schéma ouvert, vue, recherche. Sans bibliothèque d'interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_model.workspace = true
+kyf_scene.workspace = true
+kyf_catalog.workspace = true
+kyf_exchange.workspace = true
+kyf_layout.workspace = true

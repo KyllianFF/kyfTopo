@@ -1,0 +1,17 @@
+[package]
+name = "kyf_layout"
+description = "Du document à la scène."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_model.workspace = true
+kyf_catalog.workspace = true
+kyf_scene.workspace = true

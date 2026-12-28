@@ -1,0 +1,3397 @@
+{
+  "format": 2,
+  "id": "",
+  "titre": "Réseau du siège",
+  "modeles": [],
+  "equipements": [
+    {
+      "id": "d_idc75p0nkj",
+      "type": "internet",
+      "nom": "Internet",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Accès",
+              "motif": "Internet",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "virtuel",
+              "role": "wan"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_wawwsn3g91",
+          "nom": "Internet",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "virtuel",
+          "nature": "virtuelle",
+          "role": "wan",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "multiConnexion": true
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": -282
+      }
+    },
+    {
+      "id": "d_erw1wy7fab",
+      "type": "pare-feu",
+      "nom": "FW-1",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Ports",
+              "motif": "port{p}",
+              "nombre": 8,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Gestion",
+              "motif": "MGMT",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "gestion"
+            },
+            {
+              "nom": "SFP+",
+              "motif": "x{p}",
+              "nombre": 2,
+              "premier": 1,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_yx3zl58llu",
+          "nom": "port1",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ezaclrz8pe",
+          "nom": "port2",
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qk2lf538ki",
+          "nom": "port3",
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_2akhodi25h",
+          "nom": "port4",
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hou0l9mhte",
+          "nom": "port5",
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_a4h65u2u1w",
+          "nom": "port6",
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_cu2n8fwr8b",
+          "nom": "port7",
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_r2wiayp61r",
+          "nom": "port8",
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qlv2k3ergu",
+          "nom": "MGMT",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "gestion",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_tbds8zxvyi",
+          "nom": "x1",
+          "numero": 1,
+          "origine": "1:2:1",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,20,30,40,99"
+          }
+        },
+        {
+          "id": "i_8r94g11bs7",
+          "nom": "x2",
+          "numero": 2,
+          "origine": "1:2:2",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": -150,
+        "y": -184
+      },
+      "gestion": {
+        "adresse": "10.0.99.2/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_yijixbc22g",
+      "type": "pare-feu",
+      "nom": "FW-2",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Ports",
+              "motif": "port{p}",
+              "nombre": 8,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Gestion",
+              "motif": "MGMT",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "gestion"
+            },
+            {
+              "nom": "SFP+",
+              "motif": "x{p}",
+              "nombre": 2,
+              "premier": 1,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_6dx13wiyd9",
+          "nom": "port1",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_e9okg9bds9",
+          "nom": "port2",
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_f2ui51gs02",
+          "nom": "port3",
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_gvhjdfn054",
+          "nom": "port4",
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ofzypdou0m",
+          "nom": "port5",
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ux45lmejxe",
+          "nom": "port6",
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_od9431u9gr",
+          "nom": "port7",
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_4dft9vc1m5",
+          "nom": "port8",
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qfamnpsa1f",
+          "nom": "MGMT",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "gestion",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_3tl4ir7zeb",
+          "nom": "x1",
+          "numero": 1,
+          "origine": "1:2:1",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,20,30,40,99"
+          }
+        },
+        {
+          "id": "i_7mb31e0r81",
+          "nom": "x2",
+          "numero": 2,
+          "origine": "1:2:2",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 150,
+        "y": -184
+      },
+      "gestion": {
+        "adresse": "10.0.99.3/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_zbax4oy293",
+      "type": "switch-coeur",
+      "nom": "SW-Core",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Vers la distribution",
+              "motif": "{m}/{p}",
+              "nombre": 24,
+              "premier": 1,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            },
+            {
+              "nom": "Entre cœurs",
+              "motif": "{m}/{p}",
+              "nombre": 4,
+              "premier": 25,
+              "genre": "fibre",
+              "connecteur": "QSFP28",
+              "vitesse": 100000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_mqjdp382tb",
+          "nom": "1/1",
+          "membre": 1,
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,20,30,40,99"
+          }
+        },
+        {
+          "id": "i_zp1ovjvclq",
+          "nom": "1/2",
+          "membre": 1,
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,20,30,40,99"
+          }
+        },
+        {
+          "id": "i_u2p92ampm7",
+          "nom": "1/3",
+          "membre": 1,
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "20,99"
+          }
+        },
+        {
+          "id": "i_bdoz8v72up",
+          "nom": "1/4",
+          "membre": 1,
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,40,99"
+          }
+        },
+        {
+          "id": "i_9718vp3ch9",
+          "nom": "1/5",
+          "membre": 1,
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,30,99"
+          }
+        },
+        {
+          "id": "i_70mgipuhmt",
+          "nom": "1/6",
+          "membre": 1,
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_coft7zvkr1",
+          "nom": "1/7",
+          "membre": 1,
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_bcjpd7oty9",
+          "nom": "1/8",
+          "membre": 1,
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_96e9e0kd5b",
+          "nom": "1/9",
+          "membre": 1,
+          "numero": 9,
+          "origine": "1:0:9",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_i4biy14px2",
+          "nom": "1/10",
+          "membre": 1,
+          "numero": 10,
+          "origine": "1:0:10",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hdibjah31k",
+          "nom": "1/11",
+          "membre": 1,
+          "numero": 11,
+          "origine": "1:0:11",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_vp23m1gu8p",
+          "nom": "1/12",
+          "membre": 1,
+          "numero": 12,
+          "origine": "1:0:12",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_lmvwfuef9e",
+          "nom": "1/13",
+          "membre": 1,
+          "numero": 13,
+          "origine": "1:0:13",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_zyfexhrw43",
+          "nom": "1/14",
+          "membre": 1,
+          "numero": 14,
+          "origine": "1:0:14",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qclqnfdjtk",
+          "nom": "1/15",
+          "membre": 1,
+          "numero": 15,
+          "origine": "1:0:15",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_5przvxnqx4",
+          "nom": "1/16",
+          "membre": 1,
+          "numero": 16,
+          "origine": "1:0:16",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_bitk8xnnok",
+          "nom": "1/17",
+          "membre": 1,
+          "numero": 17,
+          "origine": "1:0:17",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_2am8b5ghki",
+          "nom": "1/18",
+          "membre": 1,
+          "numero": 18,
+          "origine": "1:0:18",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ken2hrby24",
+          "nom": "1/19",
+          "membre": 1,
+          "numero": 19,
+          "origine": "1:0:19",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_e8ufasio7j",
+          "nom": "1/20",
+          "membre": 1,
+          "numero": 20,
+          "origine": "1:0:20",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_6bc2cri8mk",
+          "nom": "1/21",
+          "membre": 1,
+          "numero": 21,
+          "origine": "1:0:21",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_54hh409fc2",
+          "nom": "1/22",
+          "membre": 1,
+          "numero": 22,
+          "origine": "1:0:22",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_pad4c53wlx",
+          "nom": "1/23",
+          "membre": 1,
+          "numero": 23,
+          "origine": "1:0:23",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_akjttlhk85",
+          "nom": "1/24",
+          "membre": 1,
+          "numero": 24,
+          "origine": "1:0:24",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_9qvts053i6",
+          "nom": "1/25",
+          "membre": 1,
+          "numero": 25,
+          "origine": "1:1:25",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "QSFP28",
+          "vitesse": 100000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_0h506s0xwy",
+          "nom": "1/26",
+          "membre": 1,
+          "numero": 26,
+          "origine": "1:1:26",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "QSFP28",
+          "vitesse": 100000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_d8jyveti12",
+          "nom": "1/27",
+          "membre": 1,
+          "numero": 27,
+          "origine": "1:1:27",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "QSFP28",
+          "vitesse": 100000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hexyk1npdr",
+          "nom": "1/28",
+          "membre": 1,
+          "numero": 28,
+          "origine": "1:1:28",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "QSFP28",
+          "vitesse": 100000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": -60
+      },
+      "gestion": {
+        "adresse": "10.0.99.1/24",
+        "vlan": 99
+      }
+    },
+    {
+      "id": "d_h638dv2d3b",
+      "type": "switch",
+      "nom": "SW-Serveurs",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Accès",
+              "motif": "{m}/{p}",
+              "nombre": 24,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "acces"
+            },
+            {
+              "nom": "Uplinks",
+              "motif": "{m}/{p}",
+              "nombre": 4,
+              "premier": 25,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_gdv3mdgr7d",
+          "nom": "1/1",
+          "membre": 1,
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "acces",
+            "acces": 20
+          }
+        },
+        {
+          "id": "i_1hqzs8ml4g",
+          "nom": "1/2",
+          "membre": 1,
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "acces",
+            "acces": 20
+          }
+        },
+        {
+          "id": "i_0gooyowj1u",
+          "nom": "1/3",
+          "membre": 1,
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_3q1tgl8v89",
+          "nom": "1/4",
+          "membre": 1,
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_71vgrivdxz",
+          "nom": "1/5",
+          "membre": 1,
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_xic7h1becg",
+          "nom": "1/6",
+          "membre": 1,
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ff507ne1hc",
+          "nom": "1/7",
+          "membre": 1,
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_wqcqdmyk57",
+          "nom": "1/8",
+          "membre": 1,
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ip255r3c3i",
+          "nom": "1/9",
+          "membre": 1,
+          "numero": 9,
+          "origine": "1:0:9",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_6ivbclc2ez",
+          "nom": "1/10",
+          "membre": 1,
+          "numero": 10,
+          "origine": "1:0:10",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_d6bueaq2jw",
+          "nom": "1/11",
+          "membre": 1,
+          "numero": 11,
+          "origine": "1:0:11",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_zfi2sj5v9j",
+          "nom": "1/12",
+          "membre": 1,
+          "numero": 12,
+          "origine": "1:0:12",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_scm25h1llu",
+          "nom": "1/13",
+          "membre": 1,
+          "numero": 13,
+          "origine": "1:0:13",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_3g983p11tj",
+          "nom": "1/14",
+          "membre": 1,
+          "numero": 14,
+          "origine": "1:0:14",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ivppa8jh92",
+          "nom": "1/15",
+          "membre": 1,
+          "numero": 15,
+          "origine": "1:0:15",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_29mzvta1dq",
+          "nom": "1/16",
+          "membre": 1,
+          "numero": 16,
+          "origine": "1:0:16",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_tljdwe07rn",
+          "nom": "1/17",
+          "membre": 1,
+          "numero": 17,
+          "origine": "1:0:17",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_62p5tz826z",
+          "nom": "1/18",
+          "membre": 1,
+          "numero": 18,
+          "origine": "1:0:18",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_xes0nt098s",
+          "nom": "1/19",
+          "membre": 1,
+          "numero": 19,
+          "origine": "1:0:19",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_7hs7oqmb27",
+          "nom": "1/20",
+          "membre": 1,
+          "numero": 20,
+          "origine": "1:0:20",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_gerz06slud",
+          "nom": "1/21",
+          "membre": 1,
+          "numero": 21,
+          "origine": "1:0:21",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_gbmwyphfg3",
+          "nom": "1/22",
+          "membre": 1,
+          "numero": 22,
+          "origine": "1:0:22",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_1xw3rd9d5d",
+          "nom": "1/23",
+          "membre": 1,
+          "numero": 23,
+          "origine": "1:0:23",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_733u0mfkiu",
+          "nom": "1/24",
+          "membre": 1,
+          "numero": 24,
+          "origine": "1:0:24",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_mmev07c6hp",
+          "nom": "1/25",
+          "membre": 1,
+          "numero": 25,
+          "origine": "1:1:25",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "20,99"
+          }
+        },
+        {
+          "id": "i_yzutf8pc7f",
+          "nom": "1/26",
+          "membre": 1,
+          "numero": 26,
+          "origine": "1:1:26",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_2eg8kj69cn",
+          "nom": "1/27",
+          "membre": 1,
+          "numero": 27,
+          "origine": "1:1:27",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_wd3vygmz2v",
+          "nom": "1/28",
+          "membre": 1,
+          "numero": 28,
+          "origine": "1:1:28",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": -390,
+        "y": 86
+      },
+      "gestion": {
+        "adresse": "10.0.99.11/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_8bzcfdcsa2",
+      "type": "serveur",
+      "nom": "SRV-Web",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Réseau",
+              "motif": "eno{p}",
+              "nombre": 4,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Gestion hors bande",
+              "motif": "BMC",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "gestion"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_nvcg4ftaul",
+          "nom": "eno1",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.20.11",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "acces",
+            "acces": 20
+          }
+        },
+        {
+          "id": "i_p0fgzxqlao",
+          "nom": "eno2",
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_nsblmvwg5u",
+          "nom": "eno3",
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hya6pglee6",
+          "nom": "eno4",
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_40iagpyf8j",
+          "nom": "BMC",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "gestion",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": -480,
+        "y": 200
+      },
+      "passerelle": "10.0.20.1"
+    },
+    {
+      "id": "d_3a18zv897d",
+      "type": "serveur",
+      "nom": "SRV-Fichiers",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Réseau",
+              "motif": "eno{p}",
+              "nombre": 4,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Gestion hors bande",
+              "motif": "BMC",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "gestion"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_1v5zw0c8d2",
+          "nom": "eno1",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.20.12",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "acces",
+            "acces": 20
+          }
+        },
+        {
+          "id": "i_ytt6n8rjur",
+          "nom": "eno2",
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_w97w838wy3",
+          "nom": "eno3",
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_p2ymd870qy",
+          "nom": "eno4",
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ww3iozghy5",
+          "nom": "BMC",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "gestion",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": -300,
+        "y": 200
+      },
+      "passerelle": "10.0.20.1"
+    },
+    {
+      "id": "d_vt5ig4an3j",
+      "type": "switch",
+      "nom": "SW-Etage1",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Accès",
+              "motif": "{m}/{p}",
+              "nombre": 24,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "acces"
+            },
+            {
+              "nom": "Uplinks",
+              "motif": "{m}/{p}",
+              "nombre": 4,
+              "premier": 25,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_43zj60u4an",
+          "nom": "1/1",
+          "membre": 1,
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "acces",
+            "acces": 10
+          }
+        },
+        {
+          "id": "i_aff8a6p0ao",
+          "nom": "1/2",
+          "membre": 1,
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "40",
+            "natif": 99
+          }
+        },
+        {
+          "id": "i_unjv6dxiw1",
+          "nom": "1/3",
+          "membre": 1,
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ujggs879o5",
+          "nom": "1/4",
+          "membre": 1,
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_77bd4b5rko",
+          "nom": "1/5",
+          "membre": 1,
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hthi5x16bb",
+          "nom": "1/6",
+          "membre": 1,
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ecmhzax5yb",
+          "nom": "1/7",
+          "membre": 1,
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_5xm4ksqse2",
+          "nom": "1/8",
+          "membre": 1,
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_6qkltecs6x",
+          "nom": "1/9",
+          "membre": 1,
+          "numero": 9,
+          "origine": "1:0:9",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_lx4jlxsa9n",
+          "nom": "1/10",
+          "membre": 1,
+          "numero": 10,
+          "origine": "1:0:10",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_wlq6w296rn",
+          "nom": "1/11",
+          "membre": 1,
+          "numero": 11,
+          "origine": "1:0:11",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_58zhzscg89",
+          "nom": "1/12",
+          "membre": 1,
+          "numero": 12,
+          "origine": "1:0:12",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_q289qki93z",
+          "nom": "1/13",
+          "membre": 1,
+          "numero": 13,
+          "origine": "1:0:13",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_v9a23pzraz",
+          "nom": "1/14",
+          "membre": 1,
+          "numero": 14,
+          "origine": "1:0:14",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ibjhwwmy7r",
+          "nom": "1/15",
+          "membre": 1,
+          "numero": 15,
+          "origine": "1:0:15",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_esv5lotw6y",
+          "nom": "1/16",
+          "membre": 1,
+          "numero": 16,
+          "origine": "1:0:16",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_cru80ywkvm",
+          "nom": "1/17",
+          "membre": 1,
+          "numero": 17,
+          "origine": "1:0:17",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_e6xnk6glxo",
+          "nom": "1/18",
+          "membre": 1,
+          "numero": 18,
+          "origine": "1:0:18",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_k6ur6lryn6",
+          "nom": "1/19",
+          "membre": 1,
+          "numero": 19,
+          "origine": "1:0:19",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_vo9ok2t06a",
+          "nom": "1/20",
+          "membre": 1,
+          "numero": 20,
+          "origine": "1:0:20",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_k72yeg9sl0",
+          "nom": "1/21",
+          "membre": 1,
+          "numero": 21,
+          "origine": "1:0:21",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qw9tvtbauv",
+          "nom": "1/22",
+          "membre": 1,
+          "numero": 22,
+          "origine": "1:0:22",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_ez7nywkcu3",
+          "nom": "1/23",
+          "membre": 1,
+          "numero": 23,
+          "origine": "1:0:23",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_yuq5jokn4h",
+          "nom": "1/24",
+          "membre": 1,
+          "numero": 24,
+          "origine": "1:0:24",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qgun75rde0",
+          "nom": "1/25",
+          "membre": 1,
+          "numero": 25,
+          "origine": "1:1:25",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,40,99"
+          }
+        },
+        {
+          "id": "i_heq5jwvfrp",
+          "nom": "1/26",
+          "membre": 1,
+          "numero": 26,
+          "origine": "1:1:26",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_bs4s07026f",
+          "nom": "1/27",
+          "membre": 1,
+          "numero": 27,
+          "origine": "1:1:27",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hfjoynbcyc",
+          "nom": "1/28",
+          "membre": 1,
+          "numero": 28,
+          "origine": "1:1:28",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 0,
+        "y": 86
+      },
+      "gestion": {
+        "adresse": "10.0.99.12/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_ljp4efh99i",
+      "type": "pc",
+      "nom": "PC-101",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Ethernet",
+              "motif": "Ethernet",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Wi-Fi",
+              "motif": "Wi-Fi",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "radio"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_08uskirygh",
+          "nom": "Ethernet",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.10.101",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "acces",
+            "acces": 10
+          }
+        },
+        {
+          "id": "i_tjg0j1oltl",
+          "nom": "Wi-Fi",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "radio",
+          "nature": "physique",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": -90,
+        "y": 200
+      },
+      "passerelle": "10.0.10.1"
+    },
+    {
+      "id": "d_lx3avgsqu4",
+      "type": "point-acces",
+      "nom": "Borne-Etage1",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Ethernet",
+              "motif": "eth{p}",
+              "nombre": 1,
+              "premier": 0,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "uplink"
+            },
+            {
+              "nom": "Radios",
+              "motif": "radio{p}",
+              "nombre": 2,
+              "premier": 0,
+              "genre": "radio"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_vt0beiwkp0",
+          "nom": "eth0",
+          "numero": 0,
+          "origine": "1:0:0",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.99.21",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "40",
+            "natif": 99
+          }
+        },
+        {
+          "id": "i_935ywxyrat",
+          "nom": "radio0",
+          "numero": 0,
+          "origine": "1:1:0",
+          "nomAuto": true,
+          "genre": "radio",
+          "nature": "physique",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_r57ws8ak92",
+          "nom": "radio1",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "radio",
+          "nature": "physique",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 90,
+        "y": 200
+      },
+      "gestion": {
+        "adresse": "10.0.99.21/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_6lru5fecr4",
+      "type": "switch",
+      "nom": "SW-Etage2",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Accès",
+              "motif": "{m}/{p}",
+              "nombre": 24,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000,
+              "role": "acces"
+            },
+            {
+              "nom": "Uplinks",
+              "motif": "{m}/{p}",
+              "nombre": 4,
+              "premier": 25,
+              "genre": "fibre",
+              "connecteur": "SFP+",
+              "vitesse": 10000,
+              "role": "uplink"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_6itvbl2q9w",
+          "nom": "1/1",
+          "membre": 1,
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "acces",
+            "acces": 10
+          }
+        },
+        {
+          "id": "i_hw16ffhtnb",
+          "nom": "1/2",
+          "membre": 1,
+          "numero": 2,
+          "origine": "1:0:2",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "acces",
+            "acces": 30
+          }
+        },
+        {
+          "id": "i_toj59lgvkr",
+          "nom": "1/3",
+          "membre": 1,
+          "numero": 3,
+          "origine": "1:0:3",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_nnolr1qnui",
+          "nom": "1/4",
+          "membre": 1,
+          "numero": 4,
+          "origine": "1:0:4",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_oh6i7p2ks5",
+          "nom": "1/5",
+          "membre": 1,
+          "numero": 5,
+          "origine": "1:0:5",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_jfe0v0sgl6",
+          "nom": "1/6",
+          "membre": 1,
+          "numero": 6,
+          "origine": "1:0:6",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_3hij7dtrvl",
+          "nom": "1/7",
+          "membre": 1,
+          "numero": 7,
+          "origine": "1:0:7",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_2mouhjb0ub",
+          "nom": "1/8",
+          "membre": 1,
+          "numero": 8,
+          "origine": "1:0:8",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_hgw4biom3o",
+          "nom": "1/9",
+          "membre": 1,
+          "numero": 9,
+          "origine": "1:0:9",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_qzsvqyilwv",
+          "nom": "1/10",
+          "membre": 1,
+          "numero": 10,
+          "origine": "1:0:10",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_s3vvgyyoqy",
+          "nom": "1/11",
+          "membre": 1,
+          "numero": 11,
+          "origine": "1:0:11",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_0t6hwz1wf5",
+          "nom": "1/12",
+          "membre": 1,
+          "numero": 12,
+          "origine": "1:0:12",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_opsiljaknv",
+          "nom": "1/13",
+          "membre": 1,
+          "numero": 13,
+          "origine": "1:0:13",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_evnfg20ysd",
+          "nom": "1/14",
+          "membre": 1,
+          "numero": 14,
+          "origine": "1:0:14",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_2l427ef1e1",
+          "nom": "1/15",
+          "membre": 1,
+          "numero": 15,
+          "origine": "1:0:15",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_lf0ocy38y5",
+          "nom": "1/16",
+          "membre": 1,
+          "numero": 16,
+          "origine": "1:0:16",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_9yk2z36ckr",
+          "nom": "1/17",
+          "membre": 1,
+          "numero": 17,
+          "origine": "1:0:17",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_imu1oxs6v6",
+          "nom": "1/18",
+          "membre": 1,
+          "numero": 18,
+          "origine": "1:0:18",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_s9sev6wssq",
+          "nom": "1/19",
+          "membre": 1,
+          "numero": 19,
+          "origine": "1:0:19",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_dvmacjlgen",
+          "nom": "1/20",
+          "membre": 1,
+          "numero": 20,
+          "origine": "1:0:20",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_cgm9dhkq0p",
+          "nom": "1/21",
+          "membre": 1,
+          "numero": 21,
+          "origine": "1:0:21",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_dt6wca0en6",
+          "nom": "1/22",
+          "membre": 1,
+          "numero": 22,
+          "origine": "1:0:22",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_926b11yuut",
+          "nom": "1/23",
+          "membre": 1,
+          "numero": 23,
+          "origine": "1:0:23",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_82n39gbeho",
+          "nom": "1/24",
+          "membre": 1,
+          "numero": 24,
+          "origine": "1:0:24",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "role": "acces",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_fj3fzk2ra5",
+          "nom": "1/25",
+          "membre": 1,
+          "numero": 25,
+          "origine": "1:1:25",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": [],
+          "vlan": {
+            "mode": "trunk",
+            "tagues": "10,30,99"
+          }
+        },
+        {
+          "id": "i_qcajkk0q4q",
+          "nom": "1/26",
+          "membre": 1,
+          "numero": 26,
+          "origine": "1:1:26",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_0ujyn9kycy",
+          "nom": "1/27",
+          "membre": 1,
+          "numero": 27,
+          "origine": "1:1:27",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        },
+        {
+          "id": "i_8f30y340vf",
+          "nom": "1/28",
+          "membre": 1,
+          "numero": 28,
+          "origine": "1:1:28",
+          "nomAuto": true,
+          "genre": "fibre",
+          "nature": "physique",
+          "connecteur": "SFP+",
+          "vitesse": 10000,
+          "role": "uplink",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 390,
+        "y": 86
+      },
+      "gestion": {
+        "adresse": "10.0.99.13/24",
+        "vlan": 99
+      },
+      "passerelle": "10.0.99.1"
+    },
+    {
+      "id": "d_d7k83zbfv8",
+      "type": "pc",
+      "nom": "PC-201",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Ethernet",
+              "motif": "Ethernet",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Wi-Fi",
+              "motif": "Wi-Fi",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "radio"
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_uadnri6tk0",
+          "nom": "Ethernet",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.10.201",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "acces",
+            "acces": 10
+          }
+        },
+        {
+          "id": "i_2jmcuvvhn3",
+          "nom": "Wi-Fi",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "radio",
+          "nature": "physique",
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 300,
+        "y": 200
+      },
+      "passerelle": "10.0.10.1"
+    },
+    {
+      "id": "d_g2dmn17x2s",
+      "type": "telephone-ip",
+      "nom": "Tel-201",
+      "statut": "actif",
+      "tags": [],
+      "proprietes": {},
+      "membres": [
+        {
+          "numero": 1,
+          "groupes": [
+            {
+              "nom": "Réseau",
+              "motif": "LAN",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            },
+            {
+              "nom": "Poste de travail",
+              "motif": "PC",
+              "nombre": 1,
+              "premier": 1,
+              "genre": "cuivre",
+              "connecteur": "RJ45",
+              "vitesse": 1000
+            }
+          ]
+        }
+      ],
+      "interfaces": [
+        {
+          "id": "i_208k3yen9q",
+          "nom": "LAN",
+          "numero": 1,
+          "origine": "1:0:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": [
+            {
+              "adresse": "10.0.30.201",
+              "prefixe": 24
+            }
+          ],
+          "vlan": {
+            "mode": "acces",
+            "acces": 30
+          }
+        },
+        {
+          "id": "i_wdndativkj",
+          "nom": "PC",
+          "numero": 1,
+          "origine": "1:1:1",
+          "nomAuto": true,
+          "genre": "cuivre",
+          "nature": "physique",
+          "connecteur": "RJ45",
+          "vitesse": 1000,
+          "admin": "actif",
+          "macs": [],
+          "adresses": []
+        }
+      ],
+      "position": {
+        "x": 480,
+        "y": 200
+      },
+      "passerelle": "10.0.30.1"
+    }
+  ],
+  "liens": [
+    {
+      "id": "l_yt1v0v1xei",
+      "a": {
+        "equipement": "d_idc75p0nkj",
+        "interface": "i_wawwsn3g91"
+      },
+      "b": {
+        "equipement": "d_erw1wy7fab",
+        "interface": "i_yx3zl58llu"
+      },
+      "support": "operateur",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_4zk5tl458s",
+      "a": {
+        "equipement": "d_idc75p0nkj",
+        "interface": "i_wawwsn3g91"
+      },
+      "b": {
+        "equipement": "d_yijixbc22g",
+        "interface": "i_6dx13wiyd9"
+      },
+      "support": "operateur",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_pwpzgfswpk",
+      "a": {
+        "equipement": "d_erw1wy7fab",
+        "interface": "i_r2wiayp61r"
+      },
+      "b": {
+        "equipement": "d_yijixbc22g",
+        "interface": "i_4dft9vc1m5"
+      },
+      "support": "haute-disponibilite",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000,
+      "nom": "Lien HA"
+    },
+    {
+      "id": "l_66ufyu1ivx",
+      "a": {
+        "equipement": "d_erw1wy7fab",
+        "interface": "i_tbds8zxvyi"
+      },
+      "b": {
+        "equipement": "d_zbax4oy293",
+        "interface": "i_mqjdp382tb"
+      },
+      "support": "fibre-multimode",
+      "statut": "actif",
+      "points": [],
+      "debit": 10000,
+      "palier": {
+        "axe": "y",
+        "position": -101
+      }
+    },
+    {
+      "id": "l_kd6fc4mbfp",
+      "a": {
+        "equipement": "d_yijixbc22g",
+        "interface": "i_3tl4ir7zeb"
+      },
+      "b": {
+        "equipement": "d_zbax4oy293",
+        "interface": "i_zp1ovjvclq"
+      },
+      "support": "fibre-multimode",
+      "statut": "actif",
+      "points": [],
+      "debit": 10000,
+      "palier": {
+        "axe": "y",
+        "position": -101
+      }
+    },
+    {
+      "id": "l_ks9280xvvo",
+      "a": {
+        "equipement": "d_zbax4oy293",
+        "interface": "i_u2p92ampm7"
+      },
+      "b": {
+        "equipement": "d_h638dv2d3b",
+        "interface": "i_mmev07c6hp"
+      },
+      "support": "fibre-multimode",
+      "statut": "actif",
+      "points": [],
+      "debit": 10000
+    },
+    {
+      "id": "l_b4nocckki4",
+      "a": {
+        "equipement": "d_h638dv2d3b",
+        "interface": "i_gdv3mdgr7d"
+      },
+      "b": {
+        "equipement": "d_8bzcfdcsa2",
+        "interface": "i_nvcg4ftaul"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_0h0nk5u4q0",
+      "a": {
+        "equipement": "d_h638dv2d3b",
+        "interface": "i_1hqzs8ml4g"
+      },
+      "b": {
+        "equipement": "d_3a18zv897d",
+        "interface": "i_1v5zw0c8d2"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_31s2f4y9cw",
+      "a": {
+        "equipement": "d_zbax4oy293",
+        "interface": "i_bdoz8v72up"
+      },
+      "b": {
+        "equipement": "d_vt5ig4an3j",
+        "interface": "i_qgun75rde0"
+      },
+      "support": "fibre-multimode",
+      "statut": "actif",
+      "points": [],
+      "debit": 10000
+    },
+    {
+      "id": "l_kyrc1t6e30",
+      "a": {
+        "equipement": "d_vt5ig4an3j",
+        "interface": "i_43zj60u4an"
+      },
+      "b": {
+        "equipement": "d_ljp4efh99i",
+        "interface": "i_08uskirygh"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_33mxykdf0m",
+      "a": {
+        "equipement": "d_vt5ig4an3j",
+        "interface": "i_aff8a6p0ao"
+      },
+      "b": {
+        "equipement": "d_lx3avgsqu4",
+        "interface": "i_vt0beiwkp0"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_0srfbmksjs",
+      "a": {
+        "equipement": "d_zbax4oy293",
+        "interface": "i_9718vp3ch9"
+      },
+      "b": {
+        "equipement": "d_6lru5fecr4",
+        "interface": "i_fj3fzk2ra5"
+      },
+      "support": "fibre-multimode",
+      "statut": "actif",
+      "points": [],
+      "debit": 10000
+    },
+    {
+      "id": "l_c0dhbi4yb0",
+      "a": {
+        "equipement": "d_6lru5fecr4",
+        "interface": "i_6itvbl2q9w"
+      },
+      "b": {
+        "equipement": "d_d7k83zbfv8",
+        "interface": "i_uadnri6tk0"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    },
+    {
+      "id": "l_vb64gfhrjw",
+      "a": {
+        "equipement": "d_6lru5fecr4",
+        "interface": "i_hw16ffhtnb"
+      },
+      "b": {
+        "equipement": "d_g2dmn17x2s",
+        "interface": "i_208k3yen9q"
+      },
+      "support": "cuivre",
+      "statut": "actif",
+      "points": [],
+      "debit": 1000
+    }
+  ],
+  "relations": [
+    {
+      "statut": "actif",
+      "proprietes": {},
+      "points": [],
+      "genre": "haute-disponibilite",
+      "de": "d_erw1wy7fab",
+      "vers": "d_yijixbc22g",
+      "id": "r_jkdtr42pz8"
+    }
+  ],
+  "vlans": [
+    {
+      "id": "v_l9xlepa73n",
+      "numero": 10,
+      "nom": "Bureaux",
+      "couleur": "#3576e0",
+      "sousReseaux": [
+        "10.0.10.0/24"
+      ]
+    },
+    {
+      "id": "v_ta8n52scc5",
+      "numero": 20,
+      "nom": "Serveurs",
+      "couleur": "#8f5fe6",
+      "sousReseaux": [
+        "10.0.20.0/24"
+      ]
+    },
+    {
+      "id": "v_x3om099qe7",
+      "numero": 30,
+      "nom": "Téléphonie",
+      "couleur": "#b86600",
+      "sousReseaux": [
+        "10.0.30.0/24"
+      ]
+    },
+    {
+      "id": "v_cr0yy2cju8",
+      "numero": 40,
+      "nom": "Wi-Fi",
+      "couleur": "#158a63",
+      "sousReseaux": [
+        "10.0.40.0/24"
+      ]
+    },
+    {
+      "id": "v_mhlsxwk7q0",
+      "numero": 99,
+      "nom": "Gestion",
+      "couleur": "#4b5563",
+      "sousReseaux": [
+        "10.0.99.0/24"
+      ]
+    }
+  ],
+  "agregats": [],
+  "groupes": [],
+  "annotations": [
+    {
+      "id": "n_xmoq37mt1v",
+      "texte": "Salle serveurs",
+      "forme": "rectangle",
+      "position": {
+        "x": -570,
+        "y": 38
+      },
+      "largeur": 360,
+      "hauteur": 226,
+      "couleur": "#8f5fe6"
+    },
+    {
+      "id": "n_nyx7qney44",
+      "texte": "Étage 1",
+      "forme": "rectangle",
+      "position": {
+        "x": -180,
+        "y": 38
+      },
+      "largeur": 360,
+      "hauteur": 226,
+      "couleur": "#3576e0"
+    },
+    {
+      "id": "n_pavyvlrh71",
+      "texte": "Étage 2",
+      "forme": "rectangle",
+      "position": {
+        "x": 210,
+        "y": 38
+      },
+      "largeur": 360,
+      "hauteur": 226,
+      "couleur": "#158a63"
+    }
+  ],
+  "vue": "physique",
+  "description": "Deux pare-feu, un cœur de réseau et trois commutateurs : la salle serveurs et deux étages.",
+  "cablesCoudes": true,
+  "affichage": {
+    "ports": false
+  }
+}

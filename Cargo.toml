@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.101"
+license = "MIT"
+repository = "https://github.com/KyllianFF/kyfTopo"
+publish = false
+
+[workspace.dependencies]
+kyf_model = { path = "crates/kyf_model" }
+kyf_scene = { path = "crates/kyf_scene" }
+kyf_catalog = { path = "crates/kyf_catalog" }
+kyf_exchange = { path = "crates/kyf_exchange" }
+kyf_layout = { path = "crates/kyf_layout" }
+kyf_render = { path = "crates/kyf_render" }
+kyf_app = { path = "crates/kyf_app" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
