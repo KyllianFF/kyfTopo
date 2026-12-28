@@ -1,0 +1,120 @@
+name: Vérification
+
+# Dépôt privé, minutes comptées : Linux pour chaque PR, Windows seulement sur main ou à la demande.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    name: Contrôles et essais
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+      CARGO_DENY_VERSION: 0.22.3
+      CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+    steps:
+      # Tout l'historique : gitleaks le lit en entier.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Outils (gitleaks, cargo-deny), vérifiés par empreinte
+        run: |
+          set -eu
+          fetch() {
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$1" "$2"
+            echo "$3  $RUNNER_TEMP/$1" | sha256sum -c -
+          }
+          mkdir -p "$RUNNER_TEMP/outils"
+          fetch gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            "$GITLEAKS_SHA256"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP/outils" gitleaks
+          deny="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          fetch cargo-deny.tar.gz \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${deny}.tar.gz" \
+            "$CARGO_DENY_SHA256"
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$RUNNER_TEMP/outils" --strip-components=1 "${deny}/cargo-deny"
+          echo "$RUNNER_TEMP/outils" >> "$GITHUB_PATH"
+
+      - name: Secrets dans l'historique
+        run: gitleaks git --redact --no-banner .
+
+      # Le cache ne garde que les sources des dépendances et leur compilation, selon Cargo.lock.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: linux-
+
+      - name: Rust, à la version de rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Architecture
+        run: cargo xtask architecture
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Essais
+        run: cargo test --workspace --locked
+      - name: Licences, sources et avis de sécurité
+        run: cargo deny --locked check
+
+  windows:
+    name: Windows
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: windows-
+
+      - name: Rust, à la version de rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Essais
+        run: cargo test --workspace --release --locked
+      - name: Exécutable
+        run: cargo build --package kyf_desktop --release --locked
+
+      # La police est dans l'exécutable : sa licence le suit.
+      - name: Réunir l'exécutable et les licences
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory paquet | Out-Null
+          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt paquet
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kyfTopo
+          path: paquet
+          if-no-files-found: error
+          retention-days: 14

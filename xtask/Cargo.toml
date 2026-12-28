@@ -12,3 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kyf_app.workspace = true
+kyf_layout.workspace = true
+kyf_model.workspace = true
+kyf_render.workspace = true
+kyf_scene.workspace = true
+serde.workspace = true
+serde_json.workspace = true
