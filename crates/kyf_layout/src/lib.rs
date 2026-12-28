@@ -61,21 +61,95 @@ pub fn build_scene(document: &Document) -> Scene {
         .filter(|device| !device.name.trim().is_empty())
     {
         let top = Point::new(device.position.x, device.position.y + DEVICE_SIZE / 2.0 + 2.0);
-        // Largeur estimée au nombre de caractères, comme dans kyfRev : assez pour savoir si le nom est à l'écran.
-        let half = device.name.chars().count() as f64 * NAME_SIZE * 0.3 + 4.0;
-        items.push(Item {
-            object: Arc::from(device.id.as_str()),
-            bounds: Rect::from_points(
-                Point::new(top.x - half, top.y),
-                Point::new(top.x + half, top.y + NAME_SIZE * 1.4),
-            ),
-            shape: Shape::Label {
-                top,
-                text: Arc::from(device.name.as_str()),
-                size: NAME_SIZE,
-                token: Token::Text,
-            },
-        });
+        items.push(Item::name(
+            Arc::from(device.id.as_str()),
+            top,
+            Arc::from(device.name.as_str()),
+            NAME_SIZE,
+            Token::Text,
+        ));
     }
     Scene { items }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_model::{Device, Link, ObjectId};
+
+    fn device(id: &str, name: &str, x: f64, y: f64) -> Device {
+        Device {
+            id: ObjectId::new(id),
+            kind: "switch".into(),
+            name: name.to_owned(),
+            position: Position { x, y },
+        }
+    }
+
+    fn scene(medium: Medium) -> Scene {
+        let devices = vec![
+            device("a", "SW-1", 0.0, 0.0),
+            device("b", "SW-2", 0.0, 200.0),
+            device("c", "  ", 200.0, 0.0),
+        ];
+        let link = |id: &str, a: &str, b: &str| Link {
+            id: ObjectId::new(id),
+            a: ObjectId::new(a),
+            b: ObjectId::new(b),
+            medium,
+        };
+        build_scene(
+            &Document::new("Essai", devices, vec![link("l1", "a", "b"), link("l2", "a", "c")]).unwrap(),
+        )
+    }
+
+    /// Un nom est posé après tous les câbles, sur son propre fond : aucun ne le traverse, même celui qui part vers le bas.
+    #[test]
+    fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
+        let layers: Vec<u8> = scene(Medium::Copper)
+            .items
+            .iter()
+            .map(|item| match item.shape {
+                Shape::Line { .. } => 0,
+                Shape::Icon { .. } => 1,
+                Shape::Label { .. } => 2,
+            })
+            .collect();
+        // Le troisième équipement n'a pas de nom : rien n'est écrit pour lui.
+        assert_eq!(layers, [0, 0, 1, 1, 1, 2, 2]);
+    }
+
+    #[test]
+    fn un_nom_est_sous_son_equipement_sans_le_toucher() {
+        let scene = scene(Medium::Copper);
+        let bounds = |label: bool| {
+            scene
+                .items
+                .iter()
+                .filter(|item| matches!(item.shape, Shape::Label { .. }) == label)
+                .find(|item| &*item.object == "a")
+                .map(|item| item.bounds)
+                .unwrap()
+        };
+        assert!(bounds(true).min.y > bounds(false).max.y);
+        assert_eq!(bounds(true).center().x, bounds(false).center().x);
+    }
+
+    #[test]
+    fn chaque_support_a_son_trait() {
+        for (medium, token, dashed) in [
+            (Medium::Copper, Token::Cable, false),
+            (Medium::Other, Token::Cable, false),
+            (Medium::Fiber, Token::Fiber, false),
+            (Medium::Wan, Token::Wan, true),
+        ] {
+            let scene = scene(medium);
+            let Shape::Line { points, stroke } = &scene.items[0].shape else {
+                panic!("le premier élément est un câble");
+            };
+            assert_eq!((stroke.token, stroke.dash.is_some()), (token, dashed));
+            // Un câble droit, d'un centre à l'autre.
+            assert_eq!(points[..], [Point::new(0.0, 0.0), Point::new(0.0, 200.0)]);
+        }
+    }
 }

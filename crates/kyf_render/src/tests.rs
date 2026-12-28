@@ -1,0 +1,202 @@
+use super::*;
+use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token, font};
+use resvg::tiny_skia::Pixmap;
+
+const SIZE: (u32, u32) = (400, 200);
+
+fn view(zoom: f64) -> View {
+    View {
+        zoom,
+        origin: Point::default(),
+    }
+}
+
+fn item(shape: Shape) -> Item {
+    Item {
+        object: "a".into(),
+        bounds: Rect::from_points(Point::default(), Point::new(400.0, 200.0)),
+        shape,
+    }
+}
+
+fn line(token: Token, y: f64, width: f64) -> Item {
+    item(Shape::Line {
+        points: vec![Point::new(0.0, y), Point::new(400.0, y)],
+        stroke: Stroke {
+            token,
+            width,
+            dash: None,
+        },
+    })
+}
+
+fn label(text: &str, y: f64) -> Item {
+    Item::name("a".into(), Point::new(200.0, y), text.into(), 14.0, Token::Text)
+}
+
+fn pixels(scene: &Scene, view: &View, theme: Theme) -> Pixmap {
+    Pixmap::decode_png(&to_png(scene, view, SIZE, theme).unwrap()).unwrap()
+}
+
+fn pixel(image: &Pixmap, x: u32, y: u32) -> [u8; 3] {
+    let color = image.pixel(x, y).unwrap();
+    [color.red(), color.green(), color.blue()]
+}
+
+#[test]
+fn aucun_cable_ne_traverse_un_nom() {
+    for theme in [Theme::Light, Theme::Dark] {
+        let plan = theme.color(Token::Plan);
+        let fiber = theme.color(Token::Fiber);
+        // Sans le nom, le câble est là ; avec le nom, il s'arrête à son fond et repart après.
+        let bare = pixels(
+            &Scene {
+                items: vec![line(Token::Fiber, 110.0, 6.0)],
+            },
+            &view(1.0),
+            theme,
+        );
+        assert_eq!(pixel(&bare, 200, 110), fiber);
+        let named = Scene {
+            items: vec![line(Token::Fiber, 110.0, 6.0), label("i i i i i", 100.0)],
+        };
+        let image = pixels(&named, &view(1.0), theme);
+        assert_eq!(pixel(&image, 20, 110), fiber);
+        let half = (font::width("i i i i i") * 7.0) as u32;
+        for x in 200 - half..200 + half {
+            for y in 101..119 {
+                let [red, green, blue] = pixel(&image, x, y);
+                // Entre le fond et l'encre, tout est gris : le moindre reste de câble serait orangé.
+                assert!(red == green && green == blue, "{theme:?} {x} {y}");
+            }
+        }
+        assert_eq!(pixel(&image, 200 - half - 2, 110), plan);
+    }
+}
+
+#[test]
+fn un_nom_s_ecrit_avec_la_police_livree() {
+    let scene = Scene {
+        items: vec![label("SW-Étage-1", 100.0)],
+    };
+    let image = pixels(&scene, &view(1.0), Theme::Light);
+    let ink = (0..SIZE.0)
+        .flat_map(|x| (0..SIZE.1).map(move |y| (x, y)))
+        .filter(|(x, y)| pixel(&image, *x, *y)[0] < 128)
+        .map(|(x, _)| x);
+    let (first, last) = ink.fold((u32::MAX, 0), |(first, last), x| (first.min(x), last.max(x)));
+    // La largeur dessinée est celle qui a été mesurée pour le fond, moins les blancs des deux lettres du bord.
+    let measured = font::width("SW-Étage-1") * 14.0;
+    let drawn = f64::from(last - first);
+    assert!(
+        drawn <= measured && drawn > measured - 5.0,
+        "{drawn} au lieu de {measured}"
+    );
+}
+
+#[test]
+fn les_noms_disparaissent_sous_le_seuil() {
+    let scene = Scene {
+        items: vec![label("PC-1", 100.0)],
+    };
+    let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
+    assert!(!svg(NAMES_FROM - 0.01).contains("<text"));
+    assert!(svg(NAMES_FROM).contains("font-size=\"12\""));
+    assert!(svg(2.0).contains("font-size=\"28\""));
+}
+
+#[test]
+fn un_trait_fait_au_moins_un_pixel() {
+    let scene = Scene {
+        items: vec![line(Token::Cable, 100.0, 2.0)],
+    };
+    assert!(to_svg(&scene, &view(0.05), SIZE, Theme::Light).contains("stroke-width=\"1\""));
+    assert!(to_svg(&scene, &view(1.0), SIZE, Theme::Light).contains("stroke-width=\"2\""));
+}
+
+#[test]
+fn ce_qui_est_hors_de_la_vue_n_est_pas_ecrit() {
+    let scene = Scene {
+        items: vec![label("PC-1", 900.0)],
+    };
+    assert!(!to_svg(&scene, &view(1.0), SIZE, Theme::Light).contains("<text"));
+}
+
+#[test]
+fn un_nom_ne_peut_pas_ajouter_de_balise() {
+    let scene = Scene {
+        items: vec![label("</text><script>a&b\u{0}\u{ffff}", 100.0)],
+    };
+    let svg = to_svg(&scene, &view(1.0), SIZE, Theme::Light);
+    assert!(svg.contains("&lt;/text&gt;&lt;script&gt;a&amp;b  </text>"));
+    assert!(to_png(&scene, &view(1.0), SIZE, Theme::Light).is_ok());
+}
+
+#[test]
+fn chaque_dessin_du_catalogue_laisse_une_trace() {
+    for theme in [Theme::Light, Theme::Dark] {
+        for device in kyf_catalog::all() {
+            let scene = Scene {
+                items: vec![item(Shape::Icon {
+                    kind: device.key.into(),
+                    rect: Rect::square(Point::new(200.0, 100.0), 64.0),
+                })],
+            };
+            let image = pixels(&scene, &view(1.0), theme);
+            let plan = theme.color(Token::Plan);
+            let drawn = (168..232)
+                .flat_map(|x| (68..132).map(move |y| (x, y)))
+                .filter(|(x, y)| pixel(&image, *x, *y) != plan)
+                .count();
+            assert!(drawn > 400, "{} : {drawn} pixels", device.key);
+        }
+    }
+}
+
+#[test]
+fn la_couleur_d_un_petit_dessin_se_distingue_du_plan() {
+    for device in kyf_catalog::all() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let contrast = kyf_scene::theme::contrast(device.color, theme.color(Token::Plan));
+            assert!(contrast >= 1.8, "{} {theme:?} : {contrast:.2}", device.key);
+        }
+    }
+}
+
+#[test]
+fn une_taille_nulle_ou_demesuree_est_refusee() {
+    for size in [(0, 10), (10, 0), (u32::MAX, u32::MAX)] {
+        let error = to_png(&Scene::default(), &view(1.0), size, Theme::Light).unwrap_err();
+        assert_eq!(error.code(), "RND-001");
+    }
+}
+
+#[test]
+fn la_meme_scene_donne_les_memes_octets() {
+    let scene = Scene {
+        items: vec![line(Token::Wan, 50.0, 2.0), label("PC-1", 100.0)],
+    };
+    let png = || to_png(&scene, &view(0.8), SIZE, Theme::Dark).unwrap();
+    assert_eq!(png(), png());
+}
+
+#[test]
+fn de_loin_l_image_montre_des_carres_comme_l_ecran() {
+    let device = kyf_catalog::find_or_generic("switch");
+    let scene = Scene {
+        items: vec![item(Shape::Icon {
+            kind: device.key.into(),
+            rect: Rect::square(Point::new(1000.0, 500.0), 64.0),
+        })],
+    };
+    assert!(to_svg(&scene, &view(0.25), SIZE, Theme::Light).contains("<use"));
+    for zoom in [0.24, 0.02] {
+        assert!(!to_svg(&scene, &view(zoom), SIZE, Theme::Light).contains("<use"));
+        let image = pixels(&scene, &view(zoom), Theme::Light);
+        let flat = (0..SIZE.0)
+            .flat_map(|x| (0..SIZE.1).map(move |y| (x, y)))
+            .filter(|(x, y)| pixel(&image, *x, *y) == device.color)
+            .count();
+        assert!(flat >= 1, "{zoom} : {flat}");
+    }
+}

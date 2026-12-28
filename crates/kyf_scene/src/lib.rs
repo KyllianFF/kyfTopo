@@ -3,6 +3,9 @@
 //! L'écran et les images lisent la même scène avec les mêmes règles de taille et de détail. Elle est exprimée
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
+pub mod font;
+pub mod theme;
+
 use std::sync::Arc;
 
 /// Un point du plan ou de l'écran.
@@ -146,6 +149,8 @@ pub enum Shape {
         top: Point,
         /// Le texte, sur une seule ligne.
         text: Arc<str>,
+        /// Sa largeur pour une taille de 1. [`Item::name`] la mesure.
+        width: f64,
         /// Taille dans l'unité du plan. À l'écran, elle ne descend pas sous [`MIN_TEXT`].
         size: f64,
         /// Couleur.
@@ -164,6 +169,49 @@ pub struct Item {
     pub shape: Shape,
 }
 
+impl Item {
+    /// Un nom posé sous `top`, avec sa largeur lue dans la police.
+    pub fn name(object: Arc<str>, top: Point, text: Arc<str>, size: f64, token: Token) -> Self {
+        let width = font::width(&text);
+        let place = View::default().name(top, width, size);
+        Self {
+            object,
+            bounds: place.map_or(Rect::from_points(top, top), |name| name.place),
+            shape: Shape::Label {
+                top,
+                text,
+                width,
+                size,
+                token,
+            },
+        }
+    }
+
+    /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
+    pub fn on_screen(&self, view: &View) -> Option<Rect> {
+        match &self.shape {
+            Shape::Line { .. } => Some(view.rect_to_screen(&self.bounds).expand(MIN_STROKE / 2.0)),
+            Shape::Icon { rect, .. } => Some(view.rect_to_screen(rect)),
+            Shape::Label { top, width, size, .. } => view.name(*top, *width, *size).map(|name| name.place),
+        }
+    }
+
+    /// La plus grande place que l'élément prend dans le plan, tous zooms confondus.
+    pub fn reach(&self) -> Rect {
+        // Un nom ne rétrécit pas sous 12 pixels : c'est au plus petit zoom où il s'écrit qu'il couvre le plus.
+        let view = View {
+            zoom: NAMES_FROM,
+            origin: Point::default(),
+        };
+        match self.shape {
+            Shape::Label { .. } => self.on_screen(&view).map_or(self.bounds, |place| {
+                Rect::from_points(view.to_plan(place.min), view.to_plan(place.max)).union(&self.bounds)
+            }),
+            Shape::Line { .. } | Shape::Icon { .. } => self.bounds,
+        }
+    }
+}
+
 /// Tout ce qui se dessine.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
@@ -172,11 +220,19 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Place occupée par tous les éléments ; `None` si la scène est vide.
+    /// Place occupée par tous les éléments à 100 % ; `None` si la scène est vide.
     pub fn bounds(&self) -> Option<Rect> {
         self.items
             .iter()
             .map(|item| item.bounds)
+            .reduce(|all, one| all.union(&one))
+    }
+
+    /// Place occupée à l'écran par tous les éléments ; `None` si rien ne se voit.
+    pub fn on_screen(&self, view: &View) -> Option<Rect> {
+        self.items
+            .iter()
+            .filter_map(|item| item.on_screen(view))
             .reduce(|all, one| all.union(&one))
     }
 }
@@ -188,9 +244,32 @@ pub const MIN_STROKE: f64 = 1.0;
 /// Zoom sous lequel aucun nom n'est écrit.
 pub const NAMES_FROM: f64 = 0.34;
 /// Plus petit zoom.
-pub const MIN_ZOOM: f64 = 0.05;
+pub const MIN_ZOOM: f64 = 0.01;
 /// Plus grand zoom.
 pub const MAX_ZOOM: f64 = 4.0;
+/// Côté à l'écran sous lequel un dessin n'est plus qu'un carré de sa couleur.
+pub const SIMPLE_BELOW: f64 = 16.0;
+/// Côté de ce carré, en part de celui du dessin : un peu plus petit, pour laisser voir les câbles.
+const SQUARE: f64 = 0.8;
+/// Plus petit côté de ce carré, en pixels d'écran.
+const MIN_SQUARE: f64 = 2.0;
+/// Hauteur du fond d'un nom, pour une taille de 1.
+const NAME_HEIGHT: f64 = 1.4;
+/// Place de la ligne d'écriture sous le haut du fond, pour une taille de 1.
+const NAME_BASELINE: f64 = 1.05;
+/// Marge du fond de chaque côté du texte, pour une taille de 1.
+const NAME_MARGIN: f64 = 0.25;
+
+/// La place d'un nom à l'écran. L'écran, les images et le clic suivent la même.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Name {
+    /// Taille du texte.
+    pub size: f64,
+    /// Le fond, marges comprises. Le texte est centré dans sa largeur.
+    pub place: Rect,
+    /// Hauteur de la ligne d'écriture.
+    pub baseline: f64,
+}
 
 /// Le passage du plan à l'écran.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -232,6 +311,39 @@ impl View {
         Rect::from_points(self.origin, self.to_plan(Point::new(width, height)))
     }
 
+    /// Un rectangle du plan, vu à l'écran.
+    pub fn rect_to_screen(&self, rect: &Rect) -> Rect {
+        Rect::from_points(self.to_screen(rect.min), self.to_screen(rect.max))
+    }
+
+    /// Côté du carré de couleur qui remplace un dessin de côté `side` ; `None` si le dessin se voit.
+    pub fn square_side(&self, side: f64) -> Option<f64> {
+        let side = side * self.zoom;
+        (side < SIMPLE_BELOW).then(|| (side * SQUARE).max(MIN_SQUARE))
+    }
+
+    /// La place d'un nom, ou `None` si le zoom le masque. `width` : sa largeur pour une taille de 1.
+    pub fn name(&self, top: Point, width: f64, size: f64) -> Option<Name> {
+        let size = self.text_size(size)?;
+        let top = self.to_screen(top);
+        let half = (width / 2.0 + NAME_MARGIN) * size;
+        Some(Name {
+            size,
+            place: Rect::from_points(
+                Point::new(top.x - half, top.y),
+                Point::new(top.x + half, top.y + NAME_HEIGHT * size),
+            ),
+            baseline: top.y + NAME_BASELINE * size,
+        })
+    }
+
+    /// Longueurs du plein et du vide d'un trait à l'écran.
+    pub fn dash(&self, stroke: &Stroke) -> Option<(f64, f64)> {
+        // Les tirets suivent l'épaisseur du trait : à petit zoom, ils ne se fondent pas en un trait gris.
+        let scale = self.zoom.max(MIN_STROKE / stroke.width);
+        stroke.dash.map(|(full, gap)| (full * scale, gap * scale))
+    }
+
     /// Taille d'un texte à l'écran, ou `None` si le zoom le masque.
     pub fn text_size(&self, size: f64) -> Option<f64> {
         (self.zoom >= NAMES_FROM).then(|| (size * self.zoom).max(MIN_TEXT))
@@ -266,6 +378,51 @@ mod tests {
         assert_eq!(view(0.2).text_size(14.0), None);
         assert_eq!(view(0.5).text_size(14.0), Some(MIN_TEXT));
         assert_eq!(view(2.0).text_size(14.0), Some(28.0));
+    }
+
+    #[test]
+    fn un_nom_a_sa_marge_et_sa_ligne_d_ecriture() {
+        let view = |zoom| View {
+            zoom,
+            origin: Point::new(10.0, 20.0),
+        };
+        let name = view(2.0).name(Point::new(60.0, 70.0), 3.0, 14.0).unwrap();
+        assert_eq!(name.size, 28.0);
+        assert_eq!(name.place.center().x, 100.0);
+        // La largeur du texte et un quart de sa taille de chaque côté.
+        assert_eq!(name.place.width(), 28.0 * 3.5);
+        assert!((name.place.height() - 28.0 * 1.4).abs() < 1e-9);
+        assert!((name.baseline - name.place.min.y - 28.0 * 1.05).abs() < 1e-9);
+        assert_eq!(view(0.3).name(Point::default(), 3.0, 14.0), None);
+    }
+
+    #[test]
+    fn la_portee_d_un_nom_couvre_sa_place_a_tous_les_zooms() {
+        let top = Point::new(300.0, 40.0);
+        let item = Item::name("a".into(), top, "SW-Étage-1".into(), 14.0, Token::Text);
+        let reach = item.reach().expand(1e-9);
+        for zoom in [NAMES_FROM, 0.5, 0.86, 1.0, 4.0] {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            let place = item.on_screen(&view).unwrap();
+            assert!(reach.contains(view.to_plan(place.min)) && reach.contains(view.to_plan(place.max)));
+        }
+    }
+
+    #[test]
+    fn un_petit_dessin_devient_un_carre_qui_se_voit_toujours() {
+        let side = |zoom| {
+            View {
+                zoom,
+                origin: Point::default(),
+            }
+            .square_side(64.0)
+        };
+        assert_eq!(side(0.25), None);
+        assert!((side(0.2).unwrap() - 10.24).abs() < 1e-9);
+        assert_eq!(side(MIN_ZOOM), Some(MIN_SQUARE));
     }
 
     #[test]
