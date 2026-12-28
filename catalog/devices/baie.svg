@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<polygon points="18,10 27,3.7 53,3.7 44,10" fill="#7d858f" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="44,10 53,3.7 53,51.7 44,58" fill="#363d47" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="18,10 44,10 44,58 18,58" fill="#4b5563" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="20.6" y="12.88" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="15.28" r="0.9" fill="#7ee08a"/>
+<rect x="20.6" y="20.08" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="22.48" r="0.9" fill="#7ee08a"/>
+<rect x="20.6" y="27.28" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="29.68" r="0.9" fill="#7ee08a"/>
+<rect x="20.6" y="34.48" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="36.88" r="0.9" fill="#7ee08a"/>
+<rect x="20.6" y="41.68" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="44.08" r="0.9" fill="#7ee08a"/>
+<rect x="20.6" y="48.88" width="20.8" height="4.8" fill="#2f353d" rx="0.8"/>
+<circle cx="38.8" cy="51.28" r="0.9" fill="#7ee08a"/>
+</svg>
