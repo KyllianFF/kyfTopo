@@ -1,0 +1,35 @@
+{
+  "cas": "l-dans-les-deux-sens",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Un L horizontal, et son retour",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_0a","type":"switch","nom":"0a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_0b","type":"serveur","nom":"0b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":300}},
+      {"id":"d_0o","type":"switch-coeur","nom":"0o","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":200,"y":150}},
+      {"id":"d_0p","type":"routeur","nom":"0p","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":0,"y":200}},
+      {"id":"d_1a","type":"switch","nom":"1a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":700,"y":0}},
+      {"id":"d_1b","type":"serveur","nom":"1b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":1100,"y":300}},
+      {"id":"d_1o","type":"switch-coeur","nom":"1o","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":900,"y":150}},
+      {"id":"d_1p","type":"routeur","nom":"1p","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":700,"y":200}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_0a","interface":"i_1"},"b":{"equipement":"d_0b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_1b","interface":"i_1"},"b":{"equipement":"d_1a","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":{"forme":"l-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[30.875000000000004,0],[400,0],[400,276.125]],"brins":null,"chemins":["M30.9 0.0 L392.0 0.0 Q400.0 0.0 400.0 8.0 L400.0 276.1"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":true,"courbe":false,"route":{"forme":"l-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[1100,276.125],[1100,0],[730.875,0]],"brins":null,"chemins":["M1100.0 276.1 L1100.0 8.0 Q1100.0 0.0 1092.0 0.0 L730.9 0.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02"]
+}

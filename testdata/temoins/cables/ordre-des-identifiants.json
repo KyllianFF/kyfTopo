@@ -1,0 +1,44 @@
+{
+  "cas": "ordre-des-identifiants",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Majuscules et minuscules",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_a","type":"switch","nom":"a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_B","type":"switch","nom":"B","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":300}},
+      {"id":"d_obstacle0","type":"switch-coeur","nom":"obstacle0","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":200,"y":150}},
+      {"id":"d_C","type":"switch","nom":"C","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":600,"y":0}},
+      {"id":"d_c1","type":"switch","nom":"c1","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":1000,"y":300}},
+      {"id":"d_obstacle1","type":"switch-coeur","nom":"obstacle1","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":800,"y":150}},
+      {"id":"d_f","type":"switch","nom":"f","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":1200,"y":0}},
+      {"id":"d_e","type":"switch","nom":"e","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":1600,"y":300}},
+      {"id":"d_obstacle2","type":"switch-coeur","nom":"obstacle2","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[],"position":{"x":1400,"y":150}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_a","interface":"i_1"},"b":{"equipement":"d_B","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_B","interface":"i_2"},"b":{"equipement":"d_a","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_C","interface":"i_1"},"b":{"equipement":"d_c1","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_04","a":{"equipement":"d_c1","interface":"i_2"},"b":{"equipement":"d_C","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_05","a":{"equipement":"d_f","interface":"i_1"},"b":{"equipement":"d_e","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_06","a":{"equipement":"d_e","interface":"i_2"},"b":{"equipement":"d_f","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":{"forme":"l-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":8,"trace":[[30.874999999999996,8],[392,8],[392,288.375]],"brins":null,"chemins":["M30.9 8.0 L384.0 8.0 Q392.0 8.0 392.0 16.0 L392.0 288.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":true,"courbe":false,"route":{"forme":"l-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":8,"trace":[[408,288.375],[408,-8],[30.874999999999996,-8]],"brins":null,"chemins":["M408.0 288.4 L408.0 0.0 Q408.0 -8.0 400.0 -8.0 L30.9 -8.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":true,"courbe":false,"route":{"forme":"l-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":-8,"trace":[[608,17.75],[608,292],[973.5,292]],"brins":null,"chemins":["M608.0 17.8 L608.0 284.0 Q608.0 292.0 616.0 292.0 L973.5 292.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_04","coude":true,"courbe":false,"route":{"forme":"l-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":-8,"trace":[[973.5,308],[592,308],[592,17.75]],"brins":null,"chemins":["M973.5 308.0 L600.0 308.0 Q592.0 308.0 592.0 300.0 L592.0 17.8"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_05","coude":true,"courbe":false,"route":{"forme":"l-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":8,"trace":[[1230.875,8],[1592,8],[1592,288.375]],"brins":null,"chemins":["M1230.9 8.0 L1584.0 8.0 Q1592.0 8.0 1592.0 16.0 L1592.0 288.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_06","coude":true,"courbe":false,"route":{"forme":"l-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":8,"trace":[[1608,288.375],[1608,-8],[1230.875,-8]],"brins":null,"chemins":["M1608.0 288.4 L1608.0 0.0 Q1608.0 -8.0 1600.0 -8.0 L1230.9 -8.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03","l_04","l_05","l_06"]
+}

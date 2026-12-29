@@ -1,0 +1,38 @@
+{
+  "cas": "coordonnees-negatives",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Loin à gauche et en haut",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_a","type":"switch","nom":"a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":-800,"y":-601}},
+      {"id":"d_b","type":"serveur","nom":"b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":-501,"y":-400}},
+      {"id":"d_c","type":"switch","nom":"c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":-200,"y":-40}},
+      {"id":"d_d","type":"routeur","nom":"d","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":99,"y":-20}},
+      {"id":"d_e","type":"pc","nom":"e","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":-501,"y":201}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_a","interface":"i_1"},"b":{"equipement":"d_b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_c","interface":"i_1"},"b":{"equipement":"d_d","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_b","interface":"i_2"},"b":{"equipement":"d_e","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"courbe","points":[]},
+      {"id":"l_04","a":{"equipement":"d_e","interface":"i_2"},"b":{"equipement":"d_c","interface":"i_2"},"support":"cuivre","statut":"actif","forme":"droite","points":[]},
+      {"id":"l_05","a":{"equipement":"d_e","interface":"i_3"},"b":{"equipement":"d_a","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[-800,-583.25],[-800,-500],[-501,-500],[-501,-423.875]],"brins":null,"chemins":["M-800.0 -583.3 L-800.0 -508.0 Q-800.0 -500.0 -792.0 -500.0 L-509.0 -500.0 Q-501.0 -500.0 -501.0 -492.0 L-501.0 -423.9"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":true,"courbe":false,"route":{"forme":"z-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[-169.125,-40],[-50,-40],[-50,-20],[75.125,-20]],"brins":null,"chemins":["M-169.1 -40.0 L-58.0 -40.0 Q-50.0 -40.0 -50.0 -32.0 L-50.0 -28.0 Q-50.0 -20.0 -42.0 -20.0 L75.1 -20.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":false,"courbe":true,"route":null,"ecart":0,"trace":[[-487.3364444675541,-376.125],[-479.90625,-362.4375],[-470.4140625,-343.65625],[-461.625,-324.875],[-453.5390625,-306.09375],[-446.15625,-287.3125],[-439.4765625,-268.53125],[-433.5,-249.75],[-428.2265625,-230.96875],[-423.65625,-212.1875],[-419.7890625,-193.40625],[-416.625,-174.625],[-414.1640625,-155.84375],[-412.40625,-137.0625],[-411.3515625,-118.28125],[-411,-99.5],[-411.3515625,-80.71875],[-412.40625,-61.9375],[-414.1640625,-43.15625],[-416.625,-24.375],[-419.7890625,-5.59375],[-423.65625,13.1875],[-428.2265625,31.96875],[-433.5,50.75],[-439.4765625,69.53125],[-446.15625,88.3125],[-453.5390625,107.09375],[-461.625,125.875],[-470.4140625,144.65625],[-479.90625,163.4375],[-488.28642366888516,178.875]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_04","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[-475.375,180.4829734219269],[-222.16908713692948,-22.25]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_05","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":-12,"milieu":0},"ecart":0,"trace":[[-501,178.875],[-501,-200],[-812,-200],[-812,-583.25]],"brins":null,"chemins":["M-501.0 178.9 L-501.0 -192.0 Q-501.0 -200.0 -509.0 -200.0 L-804.0 -200.0 Q-812.0 -200.0 -812.0 -208.0 L-812.0 -583.3"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03","l_04","l_05"]
+}

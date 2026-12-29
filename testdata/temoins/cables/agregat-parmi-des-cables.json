@@ -1,0 +1,36 @@
+{
+  "cas": "agregat-parmi-des-cables",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Un agrégat mêlé à des câbles ordinaires",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_z","type":"switch-coeur","nom":"z","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_m","type":"switch","nom":"m","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":200,"y":260}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_z","interface":"i_3"},"b":{"equipement":"d_m","interface":"i_3"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_z","interface":"i_1"},"b":{"equipement":"d_m","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_z","interface":"i_4"},"b":{"equipement":"d_m","interface":"i_4"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_04","a":{"equipement":"d_z","interface":"i_2"},"b":{"equipement":"d_m","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [
+      {"id":"a_1","equipement":"d_z","nom":"Trk1","mode":"lacp","membres":["i_1","i_2"]},
+      {"id":"a_2","equipement":"d_m","nom":"Trk2","mode":"lacp","membres":["i_1","i_2"]}
+    ],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":20,"trace":[[-18.75,22.125],[-20,42.125],[-20,150],[180,150],[180,248.375]],"brins":null,"chemins":["M-18.8 22.1 L-19.5 34.1 Q-20.0 42.1 -20.0 50.1 L-20.0 142.0 Q-20.0 150.0 -12.0 150.0 L172.0 150.0 Q180.0 150.0 180.0 158.0 L180.0 248.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":4,"trace":[[-2.75,22.125],[-4,42.125],[-4,134],[196,134],[196,248.375]],"brins":null,"chemins":["M-2.8 22.1 L-3.5 34.1 Q-4.0 42.1 -4.0 50.1 L-4.0 126.0 Q-4.0 134.0 4.0 134.0 L188.0 134.0 Q196.0 134.0 196.0 142.0 L196.0 248.4"],"cercle":{"x":105.25,"y":130,"angle":90,"rx":12,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":-20,"trace":[[21.25,22.125],[20,42.125],[20,110],[220,110],[220,248.375]],"brins":null,"chemins":["M21.3 22.1 L20.5 34.1 Q20.0 42.1 20.0 50.1 L20.0 102.0 Q20.0 110.0 28.0 110.0 L212.0 110.0 Q220.0 110.0 220.0 118.0 L220.0 248.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_04","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":-4,"trace":[[5.25,22.125],[4,42.125],[4,126],[204,126],[204,248.375]],"brins":null,"chemins":["M5.3 22.1 L4.5 34.1 Q4.0 42.1 4.0 50.1 L4.0 118.0 Q4.0 126.0 12.0 126.0 L196.0 126.0 Q204.0 126.0 204.0 134.0 L204.0 248.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03","l_04"]
+}
