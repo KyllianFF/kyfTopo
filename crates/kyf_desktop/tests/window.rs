@@ -1,10 +1,12 @@
 //! Essais de l'application entière, sans fenêtre ni carte graphique : événements en entrée, formes en sortie.
 
+use eframe::egui::accesskit::Role;
 use eframe::egui::{
     self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Shape, Theme, TouchPhase, pos2, vec2,
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
+use kyf_app::model::ObjectId;
 use kyf_desktop::app::{App, Sample};
 use kyf_desktop::theme;
 use kyf_scene::{Point, View};
@@ -535,14 +537,13 @@ fn ctrl_et_un_signe_zooment_le_plan_pas_l_interface() {
 fn mille_types_inconnus_n_arretent_pas_l_application() {
     use kyf_app::model::{Device, Document, ObjectId, Position};
     let devices = (0..1000)
-        .map(|rank| Device {
-            id: ObjectId::new(format!("d{rank}")),
-            kind: format!("inconnu-{rank}").into(),
-            name: String::new(),
-            position: Position {
+        .map(|rank| {
+            let position = Position {
                 x: f64::from(rank % 40) * 100.0,
                 y: f64::from(rank / 40) * 100.0,
-            },
+            };
+            let id = ObjectId::new(format!("d{rank}"));
+            Device::new(id, format!("inconnu-{rank}"), "", position)
         })
         .collect();
     let document = Document::new("Types inconnus", devices, Vec::new()).unwrap();
@@ -647,6 +648,86 @@ fn a_toutes_les_tailles_rien_ne_deborde_ni_ne_se_recouvre() {
     }
 }
 
+/// Les traits du plan : le nombre de points de chacun.
+fn strokes(window: &Window) -> Vec<usize> {
+    window
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Path(path) => Some(path.points.len()),
+            Shape::LineSegment { .. } => Some(2),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Montre l'équipement qui porte ce nom, à ce zoom.
+fn look_at(window: &mut Window, name: &str, zoom: f64) {
+    let session = window.state_mut().session_mut();
+    let named = session
+        .document()
+        .devices()
+        .iter()
+        .find(|device| device.name == name);
+    let device = named.map(|device| device.id.clone());
+    assert!(device.is_some(), "{name} n'est pas dans ce schéma");
+    session.reveal(&device.unwrap_or_else(|| ObjectId::new(name)));
+    session.zoom_to(zoom, Point::new(450.0, 350.0));
+    settle(window);
+}
+
+#[test]
+fn les_coins_et_les_ponts_se_dessinent_de_pres_seulement() {
+    let mut window = window(Sample::Generated(50));
+    let mut rounded = |zoom| {
+        look_at(&mut window, "COEUR-2", zoom);
+        strokes(&window).into_iter().filter(|points| *points > 4).count()
+    };
+    assert!(rounded(1.0) > 10);
+    // Il ne reste que les deux ronds de la loupe et de son bouton.
+    assert_eq!(rounded(0.1), 2);
+}
+
+#[test]
+fn seuls_les_tirets_visibles_sont_dessines() {
+    // Des tirets de quelques pixels sur des câbles bien plus longs que la fenêtre.
+    let mut window = window(Sample::Generated(500));
+    look_at(&mut window, "Internet-1", 4.0);
+    let count = window.output().shapes.len();
+    assert!((20..3_000).contains(&count), "{count}");
+}
+
+#[test]
+fn le_menu_propose_les_modeles_et_les_ouvre() {
+    let size = [470.0, 540.0];
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
+    let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+    let mut open = Sample::Siege.name();
+    for sample in Sample::ALL {
+        window.get_by_label(&format!("Schéma ouvert : {open}")).click();
+        window.run();
+        for one in Sample::ALL {
+            let row = window
+                .get_by_role_and_label(Role::MenuItemRadio, one.name())
+                .rect();
+            assert!(screen.contains_rect(row), "{} : {row:?}", one.name());
+        }
+        window
+            .get_by_role_and_label(Role::MenuItemRadio, sample.name())
+            .click();
+        window.run();
+        open = sample.name();
+        assert!(
+            window
+                .query_by_label(&format!("Schéma ouvert : {open}"))
+                .is_some(),
+            "{open}"
+        );
+        assert!(!strokes(&window).is_empty(), "{open}");
+    }
+}
+
 /// Windows seulement : il y a toujours un rendu logiciel (WARP), alors que les machines Linux de la CI n'ont rien.
 #[cfg(windows)]
 mod images {
@@ -711,6 +792,22 @@ mod images {
                 window.get_by_label("Schéma ouvert : Réseau du siège").click();
                 window.run();
                 save(&mut window, name("choisi"));
+            }
+            for sample in Sample::ALL {
+                if let Sample::Template(_) = sample {
+                    let mut window = build(builder(theme, [1280.0, 800.0], 1.0).wgpu(), sample);
+                    save(&mut window, format!("modele-{tone}-{}", sample.name()));
+                }
+            }
+            let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
+            window.get_by_label("Schéma ouvert : Réseau du siège").click();
+            window.run();
+            save(&mut window, format!("menu-{tone}"));
+            for (name, zoom) in [("COEUR-2", 1.0), ("COEUR-2", 4.0), ("FW-2", 1.5), ("FW-1", 4.0)] {
+                let builder = builder(theme, [900.0, 700.0], 1.0);
+                let mut window = build(builder.wgpu(), Sample::Generated(50));
+                look_at(&mut window, name, zoom);
+                save(&mut window, format!("cables-{tone}-{name}-{:.0}", zoom * 100.0));
             }
             for zoom in [0.2, 0.37, 1.0, 2.5] {
                 for density in [1.0, 1.5] {

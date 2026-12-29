@@ -52,7 +52,10 @@ pub struct Drawings {
     kinds: Vec<Kind>,
     columns: u32,
     tiers: Vec<Tier>,
-    target: u32,
+    /// Les paliers de l'image en cours, un par taille d'équipement, et ceux d'avant.
+    targets: [u32; 3],
+    previous: [u32; 3],
+    moving: bool,
     started: Instant,
     late: bool,
 }
@@ -85,29 +88,34 @@ impl Drawings {
             kinds,
             columns,
             tiers: Vec::new(),
-            target: 0,
+            targets: [0; 3],
+            previous: [0; 3],
+            moving: false,
             started: Instant::now(),
             late: false,
         }
     }
 
-    /// Commence une image où les dessins font `side` pixels physiques. `moving` : un zoom est en cours.
-    pub fn begin(&mut self, side: f64, moving: bool) {
-        let exact = side.round().max(1.0) as u32;
-        let target = if moving {
-            TIERS.into_iter().find(|tier| *tier >= exact).unwrap_or(exact)
-        } else {
-            exact
-        };
+    /// Commence une image où les dessins font `sides` pixels physiques. `moving` : un zoom est en cours.
+    pub fn begin(&mut self, sides: [f64; 3], moving: bool) {
+        self.moving = moving;
         self.started = Instant::now();
         self.late = false;
-        if target != self.target {
-            let previous = std::mem::replace(&mut self.target, target);
+        let targets = sides.map(|side| self.tier(side));
+        if targets != self.targets {
+            self.previous = std::mem::replace(&mut self.targets, targets);
             self.tiers.retain(|tier| {
                 let shared = tier.side <= SHARED_UP_TO && TIERS.contains(&tier.side);
-                shared || tier.side == target || tier.side == previous
+                shared || targets.contains(&tier.side) || self.previous.contains(&tier.side)
             });
         }
+    }
+
+    /// Le palier d'un dessin de ce côté : la taille exacte à l'arrêt, une taille ronde pendant un zoom.
+    fn tier(&self, side: f64) -> u32 {
+        let exact = side.round().max(1.0) as u32;
+        let above = TIERS.into_iter().find(|tier| self.moving && *tier >= exact);
+        above.unwrap_or(exact)
     }
 
     /// Vrai si un dessin attend encore sa bonne taille : il faut une image de plus.
@@ -123,23 +131,24 @@ impl Drawings {
             .map_or(egui::Color32::GRAY, |kind| kind.color)
     }
 
-    /// L'image d'un type, à la taille voulue ou à la plus proche déjà prête.
-    pub fn sprite(&mut self, ctx: &egui::Context, kind: &str) -> Option<Sprite> {
+    /// L'image d'un type de `side` pixels physiques, ou la plus proche déjà prête.
+    pub fn sprite(&mut self, ctx: &egui::Context, kind: &str, side: f64) -> Option<Sprite> {
         let rank = *self.ranks.get(find_or_generic(kind).key)?;
-        if let Some(sprite) = self.ready(rank, |tier| tier.side == self.target) {
+        let target = self.tier(side);
+        if let Some(sprite) = self.ready(rank, target, |tier| tier.side == target) {
             return Some(sprite);
         }
-        let nearest = self.ready(rank, |_| true);
+        let nearest = self.ready(rank, target, |_| true);
         if nearest.is_some() && self.started.elapsed() > BUDGET {
             self.late = true;
             return nearest;
         }
-        self.render(ctx, rank).or(nearest)
+        self.render(ctx, rank, target).or(nearest)
     }
 
-    /// Le palier prêt le plus proche de la taille voulue, parmi ceux que `accept` retient.
-    fn ready(&self, rank: usize, accept: impl Fn(&Tier) -> bool) -> Option<Sprite> {
-        let gap = |tier: &Tier| (f64::from(tier.side) / f64::from(self.target)).ln().abs();
+    /// Le palier prêt le plus proche de `target`, parmi ceux que `accept` retient.
+    fn ready(&self, rank: usize, target: u32, accept: impl Fn(&Tier) -> bool) -> Option<Sprite> {
+        let gap = |tier: &Tier| (f64::from(tier.side) / f64::from(target)).ln().abs();
         self.tiers
             .iter()
             .filter(|tier| tier.ready.get(rank) == Some(&true) && accept(tier))
@@ -170,8 +179,7 @@ impl Drawings {
         }
     }
 
-    fn render(&mut self, ctx: &egui::Context, rank: usize) -> Option<Sprite> {
-        let side = self.target;
+    fn render(&mut self, ctx: &egui::Context, rank: usize, side: u32) -> Option<Sprite> {
         let (slot, [x, y]) = self.slot(side, rank);
         let image = rasterize(self.kinds.get(rank)?.tree.as_ref()?, side)?;
         let count = self.kinds.len() as u32;

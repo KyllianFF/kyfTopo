@@ -6,5 +6,9 @@ pub mod trial;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;
+/// Ce qu'un tracé a dû simplifier.
+pub use kyf_layout::Shortcuts;
+/// Côté du dessin d'un équipement, selon sa taille.
+pub use kyf_layout::side as device_side;
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;

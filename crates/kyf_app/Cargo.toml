@@ -17,3 +17,7 @@ kyf_scene.workspace = true
 kyf_catalog.workspace = true
 kyf_exchange.workspace = true
 kyf_layout.workspace = true
+
+[dev-dependencies]
+# Les nombres des témoins se comparent au dernier chiffre près.
+serde_json = { workspace = true, features = ["float_roundtrip"] }

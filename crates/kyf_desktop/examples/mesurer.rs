@@ -2,11 +2,11 @@
 //!
 //! Le parcours est celui du bouton « Lancer l'essai », puis un déplacement à 35 %, le zoom le plus chargé : tous
 //! les noms y sont. L'image est rendue dans une texture, et la mesure attend la fin du dessin. Options : `--rapide`
-//! (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`.
+//! (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en peigne).
 
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
-use kyf_app::model::{Document, Link, Medium, ObjectId};
+use kyf_app::model::{Cabling, Document, Link, Medium, ObjectId};
 use kyf_app::samples;
 use kyf_app::trial::{self, Summary};
 use kyf_desktop::app::App;
@@ -76,6 +76,8 @@ struct Bench<'a> {
     app: App,
     scale: f32,
     frame: usize,
+    /// Durée de l'ouverture : tracés, scène, index et dessins à préparer. En millisecondes.
+    opening: f64,
 }
 
 /// Les temps d'une image, en millisecondes.
@@ -89,6 +91,9 @@ impl<'a> Bench<'a> {
     fn new(target: &'a Target, document: Document, scale: f32) -> Self {
         let context = egui::Context::default();
         theme::install(&context);
+        let start = Instant::now();
+        let app = App::open(document, String::new());
+        let opening = start.elapsed().as_secs_f64() * 1000.0;
         Self {
             target,
             context,
@@ -100,9 +105,10 @@ impl<'a> Bench<'a> {
                     ..RendererOptions::default()
                 },
             ),
-            app: App::open(document, String::new()),
+            app,
             scale,
             frame: 0,
+            opening,
         }
     }
 
@@ -215,21 +221,20 @@ fn dense(devices: usize, links: usize) -> Result<Document, Box<dyn Error>> {
         let from = rank * 7 % count;
         let to = (from + 5 + rank % 11) % count;
         if let (Some(a), Some(b)) = (base.devices().get(from), base.devices().get(to)) {
-            all.push(Link {
-                id: ObjectId::new(format!("extra-{rank}")),
-                a: a.id.clone(),
-                b: b.id.clone(),
-                medium: Medium::Fiber,
-            });
+            let id = ObjectId::new(format!("extra-{rank}"));
+            all.push(Link::new(id, a.id.clone(), b.id.clone(), Medium::MultiModeFiber));
         }
     }
-    Ok(Document::new("Grand réseau", base.devices().to_vec(), all)?)
+    let document = Document::new("Grand réseau", base.devices().to_vec(), all)?;
+    Ok(document
+        .with_aggregates(base.aggregates().to_vec())?
+        .with_cabling(base.cabling()))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let options: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| options.iter().any(|option| option == name);
-    let (quick, software_only) = (has("--rapide"), has("--logiciel"));
+    let (quick, software_only, combed) = (has("--rapide"), has("--logiciel"), has("--peigne"));
     let scale = options
         .iter()
         .position(|option| option == "--echelle")
@@ -268,6 +273,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             samples::generated(2000)?,
             dense(3000, 5000)?,
         ] {
+            let cabling = Cabling {
+                combed,
+                ..document.cabling()
+            };
+            let document = document.with_cabling(cabling);
             println!(
                 " {} équipements, {} câbles",
                 document.devices().len(),
@@ -275,6 +285,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
             let mut bench = Bench::new(&target, document, scale);
             let (width, height) = bench.size();
+            println!("  ouverture              {:>7.2}", bench.opening);
             println!("  première image         {:>7.2}", bench.draw()?.full);
             bench.series("parcours 10 à 400 %", |app, progress| {
                 trial::view_at(app.session(), progress, width, height)

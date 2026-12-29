@@ -3,6 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
+use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Name, Point, Rect, Scene, Shape, Stroke, Token, View, font};
 use std::collections::BTreeMap;
@@ -19,7 +20,8 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
         };
         // Écrire dans une chaîne n'échoue jamais.
         let _ = match &item.shape {
-            Shape::Line { points, stroke } => write_line(&mut body, view, points, stroke, theme),
+            Shape::Path { path, stroke } => write_path(&mut body, view, path, stroke, theme),
+            Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, theme),
             Shape::Icon { kind, rect } => {
                 let device = kyf_catalog::find_or_generic(kind);
                 if let Some(side) = view.square_side(rect.width()) {
@@ -76,24 +78,67 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
     svg
 }
 
-fn write_line(out: &mut String, view: &View, points: &[Point], stroke: &Stroke, theme: Theme) -> fmt::Result {
-    let width = view.stroke_width(stroke.width);
+fn write_path(out: &mut String, view: &View, path: &Path, stroke: &Stroke, theme: Theme) -> fmt::Result {
+    let pen = view.pen(stroke.width);
+    let dash = view.dash(stroke);
+    let flat = dash.is_some() && stroke.flat_dashes();
     write!(
         out,
-        "<polyline fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"",
+        "<path fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"round\"",
         Color(theme.color(stroke.token)),
-        Number(width)
+        Number(pen.width),
+        if flat { "butt" } else { "round" }
     )?;
-    if let Some((full, gap)) = view.dash(stroke) {
-        write!(out, " stroke-dasharray=\"{} {}\"", Number(full), Number(gap))?;
+    if let Some([full, gap, other, last]) = dash {
+        let lengths = [full, gap, other, last].map(Number);
+        write!(
+            out,
+            " stroke-dasharray=\"{} {} {} {}\"",
+            lengths[0], lengths[1], lengths[2], lengths[3]
+        )?;
     }
-    out.write_str(" points=\"")?;
-    for (rank, point) in points.iter().enumerate() {
-        let point = view.to_screen(*point);
-        let space = if rank == 0 { "" } else { " " };
-        write!(out, "{space}{},{}", Number(point.x), Number(point.y))?;
-    }
-    out.write_str("\"/>\n")
+    let mut steps = String::new();
+    let mut last = Point::default();
+    let mut result = Ok(());
+    let start = path.draw(&pen, |step| {
+        let written = match step {
+            Step::Line(end) => write!(steps, "L{}", Pair(end)),
+            Step::Quad(corner, end) => write!(steps, "Q{} {}", Pair(corner), Pair(end)),
+            Step::Cubic(from, to, end) => write!(steps, "C{} {} {}", Pair(from), Pair(to), Pair(end)),
+            // Un demi-cercle : deux points et un rayon le fixent, et son sens le fait passer par le haut.
+            Step::Arc(end) => {
+                let radius = Number((end.x - last.x).abs() / 2.0);
+                write!(
+                    steps,
+                    "A{radius} {radius} 0 0 {} {}",
+                    u8::from(end.x > last.x),
+                    Pair(end)
+                )
+            }
+        };
+        last = step.end();
+        if written.is_err() {
+            result = written;
+        }
+    });
+    result?;
+    writeln!(out, " d=\"M{}{steps}\"/>", Pair(start))
+}
+
+fn write_ring(out: &mut String, view: &View, ring: &Ellipse, stroke: &Stroke, theme: Theme) -> fmt::Result {
+    let pen = view.pen(stroke.width);
+    let ring = ring.on_pixels(pen.scale, pen.offset);
+    let (x, y) = (Number(ring.center.x), Number(ring.center.y));
+    writeln!(
+        out,
+        "<ellipse cx=\"{x}\" cy=\"{y}\" rx=\"{}\" ry=\"{}\" transform=\"rotate({} {x} {y})\" fill=\"none\" \
+         stroke=\"{}\" stroke-width=\"{}\"/>",
+        Number(ring.radii.0),
+        Number(ring.radii.1),
+        Number(ring.angle),
+        Color(theme.color(stroke.token)),
+        Number(pen.width)
+    )
 }
 
 /// De loin, un équipement n'est plus qu'un carré de sa couleur, comme à l'écran.
@@ -152,11 +197,21 @@ fn drawing(device: &DeviceKind) -> String {
 }
 
 /// Un nombre au centième : assez fin pour l'œil, et court.
+#[derive(Clone, Copy)]
 struct Number(f64);
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", (self.0 * 100.0).round() / 100.0)
+    }
+}
+
+/// Un point, ses deux nombres séparés par une virgule.
+struct Pair(Point);
+
+impl fmt::Display for Pair {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{},{}", Number(self.0.x), Number(self.0.y))
     }
 }
 

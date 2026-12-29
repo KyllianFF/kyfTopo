@@ -1,51 +1,92 @@
 //! Du document à la scène.
+//!
+//! Chaque sujet a son module : le trait d'un support, la place d'un équipement, le tracé, l'éventail, les faisceaux,
+//! les routes, les coins et les ponts. Les tracés sont ceux de kyfRev au centième près ; `testdata/temoins` le vérifie.
 
-use kyf_model::{Document, Medium, Position};
+mod body;
+mod budget;
+mod bundles;
+mod cables;
+mod comb;
+mod corners;
+mod fan;
+mod grid;
+mod groups;
+mod number;
+mod routes;
+mod strokes;
+mod trace;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::{DEVICE_SIZE, side};
+pub use budget::Shortcuts;
+pub use cables::Cable;
+pub use trace::{Route, RouteShape};
+
+use kyf_model::Document;
 use kyf_scene::{Item, Point, Rect, Scene, Shape, Stroke, Token};
 use std::sync::Arc;
 
-/// Côté du dessin d'un équipement, dans l'unité du plan.
-pub const DEVICE_SIZE: f64 = 64.0;
-/// Taille du nom d'un équipement.
+/// Taille du nom d'un équipement. Elle ne suit pas celle de son dessin.
 pub const NAME_SIZE: f64 = 14.0;
+/// Épaisseur de l'ellipse d'un agrégat.
+const RING_WIDTH: f64 = 1.6;
 
-const fn point(position: Position) -> Point {
-    Point::new(position.x, position.y)
+/// Un document tracé.
+#[derive(Clone, Debug)]
+pub struct Layout {
+    /// Les câbles, dans l'ordre du document.
+    pub cables: Vec<Cable>,
+    /// Ce qui a été simplifié : rien, pour un vrai schéma.
+    pub shortcuts: Shortcuts,
 }
 
-/// Construit la scène d'un document : les câbles, puis les équipements, puis leurs noms.
+/// Trace tous les câbles d'un document. Le temps et la mémoire sont bornés, quel que soit le document.
+pub fn layout(document: &Document) -> Layout {
+    let (cables, shortcuts) = cables::trace(document);
+    Layout { cables, shortcuts }
+}
+
+/// Construit la scène d'un document. Raccourci de [`layout`] puis [`Layout::into_scene`].
 pub fn build_scene(document: &Document) -> Scene {
-    let mut items = Vec::with_capacity(document.links().len() + 2 * document.devices().len());
-    for link in document.links() {
-        let (Some(a), Some(b)) = (document.device(&link.a), document.device(&link.b)) else {
+    layout(document).into_scene(document)
+}
+
+impl Layout {
+    /// La scène : les câbles, puis les équipements, puis leurs noms. `document` est celui qui a été tracé.
+    pub fn into_scene(self, document: &Document) -> Scene {
+        scene(self.cables, document)
+    }
+}
+
+fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
+    let links = document.links();
+    let mut items = Vec::with_capacity(cables.len() + 2 * document.devices().len());
+    let mut rings = Vec::new();
+    for cable in cables {
+        let Some(link) = links.get(cable.link) else {
             continue;
         };
-        let stroke = match link.medium {
-            Medium::Copper | Medium::Other => Stroke {
-                token: Token::Cable,
-                width: 2.0,
+        let object: Arc<str> = Arc::from(link.id.as_str());
+        for path in cable.paths {
+            items.push(Item::path(Arc::clone(&object), path, cable.stroke));
+        }
+        if let Some(ellipse) = cable.ring {
+            let stroke = Stroke {
+                token: cable.stroke.token,
+                width: RING_WIDTH,
                 dash: None,
-            },
-            Medium::Fiber => Stroke {
-                token: Token::Fiber,
-                width: 3.0,
-                dash: None,
-            },
-            Medium::Wan => Stroke {
-                token: Token::Wan,
-                width: 2.0,
-                dash: Some((10.0, 6.0)),
-            },
-        };
-        let points = vec![point(a.position), point(b.position)];
-        items.push(Item {
-            object: Arc::from(link.id.as_str()),
-            bounds: Rect::from_points(points[0], points[1]).expand(stroke.width / 2.0),
-            shape: Shape::Line { points, stroke },
-        });
+            };
+            rings.push(Item::ring(object, ellipse, stroke));
+        }
     }
+    // Une ellipse entoure ses traits : aucun câble tracé après elle ne la coupe.
+    items.append(&mut rings);
     for device in document.devices() {
-        let rect = Rect::square(point(device.position), DEVICE_SIZE);
+        let center = Point::new(device.position.x, device.position.y);
+        let rect = Rect::square(center, side(device.size));
         items.push(Item {
             object: Arc::from(device.id.as_str()),
             bounds: rect,
@@ -60,96 +101,14 @@ pub fn build_scene(document: &Document) -> Scene {
         .iter()
         .filter(|device| !device.name.trim().is_empty())
     {
-        let top = Point::new(device.position.x, device.position.y + DEVICE_SIZE / 2.0 + 2.0);
+        let bottom = device.position.y + side(device.size) / 2.0;
         items.push(Item::name(
             Arc::from(device.id.as_str()),
-            top,
+            Point::new(device.position.x, bottom + 2.0),
             Arc::from(device.name.as_str()),
             NAME_SIZE,
             Token::Text,
         ));
     }
     Scene { items }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use kyf_model::{Device, Link, ObjectId};
-
-    fn device(id: &str, name: &str, x: f64, y: f64) -> Device {
-        Device {
-            id: ObjectId::new(id),
-            kind: "switch".into(),
-            name: name.to_owned(),
-            position: Position { x, y },
-        }
-    }
-
-    fn scene(medium: Medium) -> Scene {
-        let devices = vec![
-            device("a", "SW-1", 0.0, 0.0),
-            device("b", "SW-2", 0.0, 200.0),
-            device("c", "  ", 200.0, 0.0),
-        ];
-        let link = |id: &str, a: &str, b: &str| Link {
-            id: ObjectId::new(id),
-            a: ObjectId::new(a),
-            b: ObjectId::new(b),
-            medium,
-        };
-        build_scene(
-            &Document::new("Essai", devices, vec![link("l1", "a", "b"), link("l2", "a", "c")]).unwrap(),
-        )
-    }
-
-    /// Un nom est posé après tous les câbles, sur son propre fond : aucun ne le traverse, même celui qui part vers le bas.
-    #[test]
-    fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
-        let layers: Vec<u8> = scene(Medium::Copper)
-            .items
-            .iter()
-            .map(|item| match item.shape {
-                Shape::Line { .. } => 0,
-                Shape::Icon { .. } => 1,
-                Shape::Label { .. } => 2,
-            })
-            .collect();
-        // Le troisième équipement n'a pas de nom : rien n'est écrit pour lui.
-        assert_eq!(layers, [0, 0, 1, 1, 1, 2, 2]);
-    }
-
-    #[test]
-    fn un_nom_est_sous_son_equipement_sans_le_toucher() {
-        let scene = scene(Medium::Copper);
-        let bounds = |label: bool| {
-            scene
-                .items
-                .iter()
-                .filter(|item| matches!(item.shape, Shape::Label { .. }) == label)
-                .find(|item| &*item.object == "a")
-                .map(|item| item.bounds)
-                .unwrap()
-        };
-        assert!(bounds(true).min.y > bounds(false).max.y);
-        assert_eq!(bounds(true).center().x, bounds(false).center().x);
-    }
-
-    #[test]
-    fn chaque_support_a_son_trait() {
-        for (medium, token, dashed) in [
-            (Medium::Copper, Token::Cable, false),
-            (Medium::Other, Token::Cable, false),
-            (Medium::Fiber, Token::Fiber, false),
-            (Medium::Wan, Token::Wan, true),
-        ] {
-            let scene = scene(medium);
-            let Shape::Line { points, stroke } = &scene.items[0].shape else {
-                panic!("le premier élément est un câble");
-            };
-            assert_eq!((stroke.token, stroke.dash.is_some()), (token, dashed));
-            // Un câble droit, d'un centre à l'autre.
-            assert_eq!(points[..], [Point::new(0.0, 0.0), Point::new(0.0, 200.0)]);
-        }
-    }
 }

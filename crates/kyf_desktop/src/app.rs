@@ -12,6 +12,7 @@ use eframe::egui::{
     pos2, vec2,
 };
 use kyf_app::model::{Document, ObjectId};
+use kyf_app::samples::Template;
 use kyf_app::session::{Insets, Session};
 use kyf_app::{samples, trial};
 
@@ -29,14 +30,21 @@ const NOBODY: &str = "Aucun équipement de ce nom";
 pub enum Sample {
     /// Le réseau d'un siège.
     Siege,
+    /// Un modèle intégré à kyfRev.
+    Template(Template),
     /// Un réseau fabriqué, avec ce nombre d'équipements.
     Generated(usize),
 }
 
 impl Sample {
     /// Dans l'ordre du menu.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 9] = [
         Self::Siege,
+        Self::Template(Template::SmallOffice),
+        Self::Template(Template::Floor),
+        Self::Template(Template::RemoteSite),
+        Self::Template(Template::Lab),
+        Self::Template(Template::DataCenter),
         Self::Generated(50),
         Self::Generated(500),
         Self::Generated(2000),
@@ -46,6 +54,11 @@ impl Sample {
     pub fn name(self) -> &'static str {
         match self {
             Self::Siege => "Réseau du siège",
+            Self::Template(Template::SmallOffice) => "Petit bureau",
+            Self::Template(Template::Floor) => "Étage type",
+            Self::Template(Template::RemoteSite) => "Site distant",
+            Self::Template(Template::Lab) => "Lab TP",
+            Self::Template(Template::DataCenter) => "Datacenter",
             Self::Generated(50) => "50 équipements",
             Self::Generated(500) => "500 équipements",
             Self::Generated(_) => "2 000 équipements",
@@ -56,6 +69,7 @@ impl Sample {
     pub fn document(self) -> Document {
         match self {
             Self::Siege => samples::siege().unwrap_or_default(),
+            Self::Template(template) => samples::template(template).unwrap_or_default(),
             Self::Generated(count) => samples::generated(count).unwrap_or_default(),
         }
     }

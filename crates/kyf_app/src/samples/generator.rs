@@ -1,6 +1,8 @@
 //! Le réseau inventé : des sites posés en grille, chacun rangé par étages.
 
-use kyf_model::{Device, Document, Link, Medium, ModelError, ObjectId, Position};
+use kyf_model::{
+    Aggregate, CableShape, Cabling, Device, Document, End, Link, Medium, ModelError, ObjectId, Position,
+};
 use std::collections::HashMap;
 
 /// Écart entre deux postes voisins : un nom court y tient au plus petit zoom où il s'écrit.
@@ -59,6 +61,7 @@ const COMPUTERS: [&str; 3] = ["pc", "portable", "client-leger"];
 struct Builder {
     devices: Vec<Device>,
     links: Vec<Link>,
+    aggregates: Vec<Aggregate>,
     numbers: HashMap<&'static str, usize>,
 }
 
@@ -67,16 +70,13 @@ impl Builder {
         let number = self.numbers.entry(prefix).or_default();
         *number += 1;
         let id = ObjectId::new(format!("d{}", self.devices.len()));
-        self.devices.push(Device {
-            id: id.clone(),
-            kind: kind.into(),
-            name: format!("{prefix}-{number}"),
-            position: Position { x, y },
-        });
+        let name = format!("{prefix}-{number}");
+        self.devices
+            .push(Device::new(id.clone(), kind, name, Position { x, y }));
         id
     }
 
-    /// Un ou deux équipements semblables, de part et d'autre de `x`.
+    /// Un ou deux équipements semblables, de part et d'autre de `x`. S'ils sont deux, `between` les relie.
     fn pair(
         &mut self,
         kind: &str,
@@ -84,6 +84,7 @@ impl Builder {
         count: usize,
         (x, half): (f64, f64),
         y: f64,
+        between: impl Fn(&mut Self, &ObjectId, &ObjectId),
     ) -> Vec<ObjectId> {
         if count == 1 {
             return vec![self.add(kind, prefix, x, y)];
@@ -92,17 +93,37 @@ impl Builder {
             self.add(kind, prefix, x - half, y),
             self.add(kind, prefix, x + half, y),
         ];
-        self.link(&both[0], &both[1], Medium::Copper);
+        between(self, &both[0], &both[1]);
         both
     }
 
     fn link(&mut self, a: &ObjectId, b: &ObjectId, medium: Medium) {
-        self.links.push(Link {
-            id: ObjectId::new(format!("l{}", self.links.len())),
-            a: a.clone(),
-            b: b.clone(),
-            medium,
-        });
+        self.connect(a.clone().into(), b.clone().into(), medium);
+    }
+
+    fn connect(&mut self, a: End, b: End, medium: Medium) {
+        let id = ObjectId::new(format!("l{}", self.links.len()));
+        self.links.push(Link::new(id, a, b, medium));
+    }
+
+    /// Un agrégat de `ports` interfaces à chaque bout, dessiné par `cables` câbles.
+    fn bundle(&mut self, a: &ObjectId, b: &ObjectId, ports: usize, cables: usize, medium: Medium) {
+        let rank = self.aggregates.len();
+        let port = |port: usize| ObjectId::new(format!("po{rank}-{port}"));
+        for device in [a, b] {
+            self.aggregates.push(Aggregate {
+                id: ObjectId::new(format!("a{}", self.aggregates.len())),
+                device: device.clone(),
+                members: (0..ports).map(port).collect(),
+            });
+        }
+        for cable in 0..cables {
+            let end = |device: &ObjectId| End {
+                device: device.clone(),
+                interface: Some(port(cable)),
+            };
+            self.connect(end(a), end(b), medium);
+        }
     }
 
     fn mesh(&mut self, above: &[ObjectId], below: &[ObjectId], medium: Medium) {
@@ -193,11 +214,14 @@ pub fn generate(count: usize) -> Result<Document, ModelError> {
         }
         edges.push(edge);
     }
-    Document::new(
-        format!("Réseau de {count} équipements"),
-        builder.devices,
-        builder.links,
-    )
+    let title = format!("Réseau de {count} équipements");
+    let document = Document::new(title, builder.devices, builder.links)?;
+    Ok(document
+        .with_aggregates(builder.aggregates)?
+        .with_cabling(Cabling {
+            shape: CableShape::Angled,
+            combed: false,
+        }))
 }
 
 /// Pose un site et rend son routeur de bordure, s'il en a un.
@@ -221,26 +245,46 @@ fn add_site(
     let internet = (plan.internet > 0).then(|| builder.add("internet", "Internet", center, at(INTERNET)));
     let mut above: Vec<ObjectId> = Vec::new();
     if plan.firewalls > 0 {
-        let firewalls = builder.pair("pare-feu", "FW", plan.firewalls, (center, STEP), at(FIREWALL));
+        // Deux câbles côte à côte : l'un surveille l'autre pare-feu, l'autre lui passe les sessions.
+        let firewalls = builder.pair(
+            "pare-feu",
+            "FW",
+            plan.firewalls,
+            (center, STEP),
+            at(FIREWALL),
+            |builder, a, b| {
+                builder.link(a, b, Medium::HighAvailability);
+                builder.link(a, b, Medium::Copper);
+            },
+        );
         builder.mesh(internet.as_slice(), &firewalls, Medium::Wan);
         if let (Some(edge), Some(first)) = (&edge, firewalls.first()) {
             builder.link(edge, first, Medium::Copper);
         }
         above = firewalls;
     }
-    for (kind, prefix, number, half, level) in [
-        ("switch-coeur", "COEUR", plan.cores, 1.5 * STEP, CORE),
+    // Les cœurs ont un agrégat de quatre ports, noté par un seul câble ; les distributions, deux câbles.
+    for (kind, prefix, number, half, level, (ports, cables)) in [
+        ("switch-coeur", "COEUR", plan.cores, 1.5 * STEP, CORE, (4, 1)),
         (
             "switch-distribution",
             "DIST",
             plan.distributions,
             own_width / 4.0,
             DISTRIBUTION,
+            (2, 2),
         ),
     ] {
         if number > 0 {
-            let row = builder.pair(kind, prefix, number, (center, half), at(level));
-            builder.mesh(&above, &row, Medium::Fiber);
+            let row = builder.pair(
+                kind,
+                prefix,
+                number,
+                (center, half),
+                at(level),
+                |builder, a, b| builder.bundle(a, b, ports, cables, Medium::Dac),
+            );
+            builder.mesh(&above, &row, Medium::SingleModeFiber);
             above = row;
         }
     }
@@ -294,8 +338,15 @@ fn add_group(
     if access == 0 {
         return;
     }
-    let switches = builder.pair("switch", "ACC", access, (origin.x, 1.5 * STEP), origin.y + ACCESS);
-    builder.mesh(above, &switches, Medium::Fiber);
+    let switches = builder.pair(
+        "switch",
+        "ACC",
+        access,
+        (origin.x, 1.5 * STEP),
+        origin.y + ACCESS,
+        |builder, a, b| builder.link(a, b, Medium::Copper),
+    );
+    builder.mesh(above, &switches, Medium::MultiModeFiber);
 
     // Les rangées se remplissent ensemble : un stockage tous les deux serveurs, un ordinateur derrière chaque téléphone.
     let row = if servers { SERVERS } else { DESKS };
@@ -332,7 +383,7 @@ fn add_group(
         if servers {
             let (kind, prefix) = STORAGE[rank % STORAGE.len()];
             let storage = builder.add(kind, prefix, x(column as f64 - 0.5), origin.y + BEHIND);
-            builder.mesh(&hosts[column - 1..=column], &[storage], Medium::Fiber);
+            builder.mesh(&hosts[column - 1..=column], &[storage], Medium::FibreChannel);
         } else {
             let kind = COMPUTERS[(origin.x as usize + rank) % COMPUTERS.len()];
             let computer = builder.add(kind, "PC", x(column as f64), origin.y + BEHIND);

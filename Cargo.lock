@@ -1581,6 +1581,7 @@ dependencies = [
  "kyf_layout",
  "kyf_model",
  "kyf_scene",
+ "serde_json",
 ]
 
 [[package]]
@@ -1620,6 +1621,7 @@ dependencies = [
 name = "kyf_layout"
 version = "0.1.0"
 dependencies = [
+ "kyf_catalog",
  "kyf_model",
  "kyf_scene",
 ]

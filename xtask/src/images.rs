@@ -1,9 +1,12 @@
 //! Les PNG d'exemple, et le temps qu'ils prennent. Aucune fenêtre : tout passe par `kyf_render`.
 
-use kyf_app::samples;
+use kyf_app::samples::{self, Template};
 use kyf_app::session::{Insets, Session};
-use kyf_model::Document;
+use kyf_model::{
+    Aggregate, CableShape, Cabling, Device, Document, End, Link, Medium, ModelError, ObjectId, Position,
+};
 use kyf_scene::theme::Theme;
+use kyf_scene::{Point, View};
 use std::error::Error;
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
@@ -18,16 +21,32 @@ pub fn root() -> PathBuf {
     here.parent().unwrap_or(here).to_path_buf()
 }
 
-/// Écrit chaque exemple en clair et en foncé, vu en entier.
-pub fn run() -> Result<(), Box<dyn Error>> {
-    let folder = root().join("artifacts");
+/// Écrit chaque exemple en clair et en foncé, vu en entier, puis des câbles vus de près. `folder` : un sous-dossier
+/// de `artifacts`.
+pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
+    let folder = root().join("artifacts").join(folder.unwrap_or_default());
     std::fs::create_dir_all(&folder)?;
     if cfg!(debug_assertions) {
         println!("Temps sans valeur : ajouter --release (cargo run --release -p xtask -- images).");
     }
     let mut examples: Vec<(String, Document)> = vec![("siege".to_owned(), samples::siege()?)];
+    for (template, name) in Template::ALL.into_iter().zip([
+        "petit-bureau",
+        "etage-type",
+        "site-distant",
+        "lab-tp",
+        "datacenter",
+    ]) {
+        examples.push((name.to_owned(), samples::template(template)?));
+    }
     for count in [50, 500, 2_000] {
-        examples.push((count.to_string(), samples::generated(count)?));
+        let document = samples::generated(count)?;
+        let combed = Cabling {
+            combed: true,
+            ..document.cabling()
+        };
+        examples.push((count.to_string(), document.clone()));
+        examples.push((format!("{count}-peigne"), document.with_cabling(combed)));
     }
     for (name, document) in examples {
         let (devices, links) = (document.devices().len(), document.links().len());
@@ -53,7 +72,79 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             );
         }
     }
+    for (name, zoom, center) in [
+        ("pont", 4.0, Point::new(0.0, 0.0)),
+        ("coin", 4.0, Point::new(385.0, 25.0)),
+        ("agregat", 4.0, Point::new(700.0, 0.0)),
+        ("eventail", 4.0, Point::new(1200.0, -100.0)),
+        ("ensemble", 0.9, Point::new(620.0, 0.0)),
+    ] {
+        let size = if zoom > 1.0 { (900, 700) } else { SIZE };
+        let half = |pixels: u32| f64::from(pixels) / 2.0 / zoom;
+        let view = View {
+            zoom,
+            origin: Point::new(center.x - half(size.0), center.y - half(size.1)),
+        };
+        let scene = kyf_layout::build_scene(&details()?);
+        for (suffix, theme) in [("clair", Theme::Light), ("fonce", Theme::Dark)] {
+            let path = folder.join(format!("detail-{name}-{suffix}.png"));
+            std::fs::write(&path, kyf_render::to_png(&scene, &view, size, theme)?)?;
+            println!("{}", path.display());
+        }
+    }
     Ok(())
+}
+
+/// Un croisement, un coin, un agrégat de six ports et un éventail de six câbles, côte à côte.
+fn details() -> Result<Document, ModelError> {
+    let device =
+        |id: &str, kind: &str, x: f64, y: f64| Device::new(ObjectId::new(id), kind, id, Position { x, y });
+    let devices = vec![
+        device("gauche", "switch", -200.0, 0.0),
+        device("droite", "switch", 200.0, 0.0),
+        device("haut", "serveur", 0.0, -200.0),
+        device("bas", "serveur", 0.0, 200.0),
+        device("coin", "pare-feu", 320.0, -200.0),
+        device("bureau", "pc", 450.0, 250.0),
+        device("cœur 1", "switch-coeur", 700.0, -200.0),
+        device("cœur 2", "switch-coeur", 700.0, 200.0),
+        device("accès 1", "switch", 1200.0, -200.0),
+        device("accès 2", "switch", 1200.0, 200.0),
+    ];
+    let mut links = Vec::new();
+    let mut link = |a: End, b: End, medium| {
+        let id = ObjectId::new(format!("l{}", links.len()));
+        links.push(Link::new(id, a, b, medium));
+    };
+    let plain = |id: &str| End::from(ObjectId::new(id));
+    link(plain("gauche"), plain("droite"), Medium::MultiModeFiber);
+    link(plain("haut"), plain("bas"), Medium::Copper);
+    link(plain("coin"), plain("bureau"), Medium::SingleModeFiber);
+    let port = |id: &str| End {
+        device: ObjectId::new(id),
+        interface: Some(ObjectId::new("p0")),
+    };
+    link(port("cœur 1"), port("cœur 2"), Medium::Dac);
+    for medium in [
+        Medium::Copper,
+        Medium::FibreChannel,
+        Medium::Virtual,
+        Medium::Wan,
+        Medium::HighAvailability,
+        Medium::Radio,
+    ] {
+        link(plain("accès 1"), plain("accès 2"), medium);
+    }
+    let aggregates = ["cœur 1", "cœur 2"].map(|id| Aggregate {
+        id: ObjectId::new(format!("agrégat {id}")),
+        device: ObjectId::new(id),
+        members: (0..6).map(|rank| ObjectId::new(format!("p{rank}"))).collect(),
+    });
+    let document = Document::new("Détails", devices, links)?.with_aggregates(aggregates.into())?;
+    Ok(document.with_cabling(Cabling {
+        shape: CableShape::Angled,
+        combed: false,
+    }))
 }
 
 /// Le dernier résultat, et la durée médiane de [`REPEATS`] passages.
