@@ -2,6 +2,7 @@
 
 use kyf_layout::Layout;
 use kyf_model::{Document, ObjectId};
+use kyf_scene::label::Owner;
 use kyf_scene::{Scene, Shape};
 use std::collections::{HashMap, HashSet};
 
@@ -117,11 +118,15 @@ impl Ties {
             .zip(bundles)
             .map(|(link, bundle)| (link.id.as_str(), *bundle))
             .collect();
+        let cable = |object: &str| ranks.get(object).copied().map(Target::Cable);
+        let device = |object: &str| document.rank(&ObjectId::new(object)).map(Target::Device);
         let owner = |shape: &Shape, object: &str| match shape {
-            Shape::Path { .. } | Shape::Ring { .. } => ranks.get(object).copied().map(Target::Cable),
-            Shape::Icon { .. } | Shape::Label { .. } => {
-                document.rank(&ObjectId::new(object)).map(Target::Device)
-            }
+            Shape::Path { .. } | Shape::Ring { .. } => cable(object),
+            Shape::Icon { .. } => device(object),
+            Shape::Label(label) => match label.owner {
+                Owner::Device => device(object),
+                Owner::Cable => cable(object),
+            },
         };
         let owners = scene
             .items

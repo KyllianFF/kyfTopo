@@ -6,8 +6,10 @@
 
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+use kyf_app::Texts;
 use kyf_app::model::{Cabling, Document, Link, Medium, ObjectId};
 use kyf_app::samples;
+use kyf_app::session::Session;
 use kyf_app::trial::{self, Summary};
 use kyf_desktop::app::App;
 use kyf_desktop::theme;
@@ -80,6 +82,8 @@ struct Bench<'a> {
     pointer: Option<Pos2>,
     /// Durée de l'ouverture : tracés, scène, index et dessins à préparer. En millisecondes.
     opening: f64,
+    /// Durée du schéma seul, avec une adresse par équipement. En millisecondes.
+    addressed: f64,
 }
 
 /// Les temps d'une image, en millisecondes.
@@ -94,8 +98,16 @@ impl<'a> Bench<'a> {
         let context = egui::Context::default();
         theme::install(&context);
         let start = Instant::now();
-        let app = App::open(document, String::new());
+        let mut app = App::open(document, String::new());
         let opening = start.elapsed().as_secs_f64() * 1000.0;
+        // Une adresse par équipement : le plus de texte que le plan puisse avoir aujourd'hui.
+        let document = app.session().document().clone();
+        let addresses = (0..document.devices().len())
+            .map(|rank| Some(format!("10.{}.99.{}/24", rank / 250, rank % 250 + 1).into()))
+            .collect();
+        let start = Instant::now();
+        *app.session_mut() = Session::with_texts(document, &Texts { addresses });
+        let addressed = start.elapsed().as_secs_f64() * 1000.0;
         Self {
             target,
             context,
@@ -112,6 +124,7 @@ impl<'a> Bench<'a> {
             frame: 0,
             pointer: None,
             opening,
+            addressed,
         }
     }
 
@@ -317,6 +330,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut bench = Bench::new(&target, document, scale);
             let (width, height) = bench.size();
             println!("  ouverture              {:>7.2}", bench.opening);
+            println!("  schéma et adresses     {:>7.2}", bench.addressed);
             // La première image cadre tout le plan.
             println!("  première image         {:>7.2}", bench.draw()?.full);
             let whole = bench.app.session().view();

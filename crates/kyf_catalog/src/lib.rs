@@ -24,6 +24,8 @@ pub struct DeviceKind {
     pub color: [u8; 3],
     /// Ce que le dessin occupe vraiment dans son carré : gauche, haut, droite, bas. Les câbles s'arrêtent là.
     pub extent: [u8; 4],
+    /// Son nom s'écrit d'abord dessous, même si sa famille l'écrit à côté.
+    pub name_below: bool,
 }
 
 include!(concat!(env!("OUT_DIR"), "/devices.rs"));

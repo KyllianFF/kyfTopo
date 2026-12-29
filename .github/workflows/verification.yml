@@ -117,7 +117,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory paquet | Out-Null
-          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt paquet
+          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt, assets/fonts/OFL-AtkinsonHyperlegibleMono.txt paquet
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kyfTopo

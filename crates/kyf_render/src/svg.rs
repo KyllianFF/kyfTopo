@@ -3,16 +3,19 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
+use kyf_scene::font::Face;
+use kyf_scene::label::{Align, Label, Placed};
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
-use kyf_scene::{Name, Point, Rect, Scene, Shape, Stroke, Token, View, font};
-use std::collections::BTreeMap;
+use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 
 /// Écrit la partie visible de la scène.
 pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_font: bool) -> String {
     let mut body = String::new();
     let mut icons: BTreeMap<&'static str, &'static DeviceKind> = BTreeMap::new();
+    let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
     for item in &scene.items {
         let Some(place) = item.on_screen(view).filter(|place| place.intersects(&screen)) else {
@@ -31,17 +34,12 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
                     write_icon(&mut body, device.key, &place)
                 }
             }
-            Shape::Label {
-                top,
-                text,
-                width,
-                size,
-                token,
-            } => {
-                let Some(name) = view.name(*top, *width, *size) else {
+            Shape::Label(label) => {
+                let Some(placed) = view.label(label) else {
                     continue;
                 };
-                write_label(&mut body, &name, text, theme.color(*token), theme)
+                faces.extend(label.lines.iter().map(|line| line.face()));
+                write_label(&mut body, &placed, label, theme)
             }
         };
     }
@@ -51,18 +49,20 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
     let _ = writeln!(
         svg,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
-         viewBox=\"0 0 {width} {height}\" font-family=\"'{}', sans-serif\" font-weight=\"600\" \
-         text-anchor=\"middle\">",
-        font::FAMILY
+         viewBox=\"0 0 {width} {height}\">"
     );
-    if with_font {
-        let _ = writeln!(
-            svg,
-            "<style>@font-face{{font-family:'{}';font-weight:600;\
-             src:url(data:font/ttf;base64,{}) format('truetype')}}</style>",
-            font::FAMILY,
-            STANDARD.encode(font::BYTES)
-        );
+    if with_font && !faces.is_empty() {
+        svg.push_str("<style>");
+        for face in faces {
+            let _ = write!(
+                svg,
+                "@font-face{{font-family:'{}';font-weight:{};src:url(data:font/ttf;base64,{}) format('truetype')}}",
+                face.family(),
+                face.weight(),
+                STANDARD.encode(face.bytes())
+            );
+        }
+        svg.push_str("</style>\n");
     }
     svg.push_str("<defs>\n");
     for device in icons.values() {
@@ -179,23 +179,28 @@ fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
     )
 }
 
-fn write_label(out: &mut String, name: &Name, text: &str, color: Rgb, theme: Theme) -> fmt::Result {
-    let place = &name.place;
-    writeln!(
-        out,
-        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\"/>\
-         <text x=\"{}\" y=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
-        Number(place.min.x),
-        Number(place.min.y),
-        Number(place.width()),
-        Number(place.height()),
-        Color(theme.color(Token::Plan)),
-        Number(place.center().x),
-        Number(name.baseline),
-        Number(name.size),
-        Color(color),
-        Escaped(text)
-    )
+fn write_label(out: &mut String, placed: &Placed, label: &Label, theme: Theme) -> fmt::Result {
+    write_square(out, &placed.place, theme.color(Token::Plan))?;
+    for (line, written) in placed.lines(label) {
+        let anchor = match written.align {
+            Align::Start => "start",
+            Align::Middle => "middle",
+            Align::End => "end",
+        };
+        writeln!(
+            out,
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\" font-family=\"'{}', sans-serif\" \
+             font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
+            Number(written.at.x),
+            Number(written.at.y),
+            line.face().family(),
+            line.face().weight(),
+            Number(written.size),
+            Color(theme.color(line.token())),
+            Escaped(line.text())
+        )?;
+    }
+    Ok(())
 }
 
 /// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre.

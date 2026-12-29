@@ -1,8 +1,9 @@
 //! Le schéma ouvert et sa vue.
 
 use crate::focus::{Focus, Target, Ties};
-use kyf_layout::{STRAND_STEP, Shortcuts};
+use kyf_layout::{STRAND_STEP, Shortcuts, Texts};
 use kyf_model::{Device, Document, ObjectId};
+use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ const ZOOM_STEPS: [f64; 16] = [
 const MIN_TARGET: f64 = 16.0;
 /// Un câble se survole jusqu'à cette distance de chacun de ses bords, en pixels d'écran.
 const GRAB: f64 = 6.0;
+/// Essais pour cadrer tout le plan, dans chaque sens, au plus.
+const FIT_STEPS: usize = 12;
 
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -50,10 +53,14 @@ pub struct Session {
 impl Session {
     /// Ouvre un document à 100 %, coin du plan en haut à gauche.
     pub fn new(document: Document) -> Self {
+        Self::with_texts(document, &Texts::default())
+    }
+
+    /// Comme [`Session::new`], avec des textes que le document ne donne pas tels quels.
+    pub fn with_texts(document: Document, texts: &Texts) -> Self {
         let layout = kyf_layout::layout(&document);
-        let shortcuts = layout.shortcuts;
         let bundles = Ties::bundles(&document, &layout);
-        let scene = layout.into_scene(&document);
+        let (scene, shortcuts) = layout.write(&document, texts);
         let ties = Ties::new(&document, &scene, &bundles);
         let index = SpatialIndex::new(&scene);
         let names = document
@@ -150,22 +157,45 @@ impl Session {
         self.zoom_to(1.0, self.middle());
     }
 
-    /// Montre tout le plan entre les barres, noms compris, sans dépasser 100 %.
+    /// Montre tout le plan entre les barres, étiquettes comprises, sans dépasser 100 %.
     pub fn fit(&mut self, insets: Insets) {
         self.view = View::default();
         let width = (self.size.x - 2.0 * insets.side).max(1.0);
         let height = (self.size.y - insets.top - insets.bottom).max(1.0);
-        // Un nom ne rétrécit pas sous 12 pixels : la bonne taille s'approche en quelques passages.
-        for _ in 0..8 {
-            let Some(place) = self.scene.on_screen(&self.view) else {
+        // La part de la place que prendrait tout le plan à ce zoom : 1 ou plus, il tient.
+        let share = |zoom: f64| {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            let place = self.scene.on_screen(&view)?;
+            Some((width / place.width()).min(height / place.height()))
+        };
+        // Les textes ont une taille minimale, et certains apparaissent en s'approchant : on recule jusqu'à ce que tout
+        // tienne, puis on revient aussi près que possible.
+        let (mut fits, mut over) = (1.0, 1.0);
+        for _ in 0..FIT_STEPS {
+            let Some(share) = share(fits) else {
                 return;
             };
-            let share = (width / place.width()).min(height / place.height());
-            if share >= 0.9999 || self.view.zoom <= MIN_ZOOM {
+            if share >= 0.9999 || fits <= MIN_ZOOM {
                 break;
             }
-            self.view.zoom = clamp_zoom(self.view.zoom * share);
+            over = fits;
+            fits = clamp_zoom(fits * share);
         }
+        for _ in 0..FIT_STEPS {
+            if over - fits < 1e-3 * fits {
+                break;
+            }
+            let middle = f64::midpoint(fits, over);
+            if share(middle).is_some_and(|share| share >= 1.0) {
+                fits = middle;
+            } else {
+                over = middle;
+            }
+        }
+        self.view.zoom = fits;
         if let Some(place) = self.scene.on_screen(&self.view) {
             self.look_at(
                 self.view.to_plan(place.center()),
@@ -225,7 +255,10 @@ impl Session {
             };
             match &item.shape {
                 Shape::Path { .. } | Shape::Ring { .. } => {}
-                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(rank),
+                Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
+                Shape::Label(label) if label.owner == Owner::Device && place.contains(point) => {
+                    inside = Some(rank);
+                }
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
                     let gap = (center.x - point.x).hypot(center.y - point.y);
@@ -330,6 +363,13 @@ impl Session {
         self.selected.as_ref().and_then(|id| self.document.device(id))
     }
 
+    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il s'écrit à ce zoom.
+    pub fn name_place(&self) -> Option<(Side, Rect)> {
+        let id = self.selected.as_ref()?;
+        self.labels_of(id)
+            .find_map(|label| Some((label.side, self.view.label(label)?.place)))
+    }
+
     /// Choisit un équipement, ou aucun.
     pub fn select(&mut self, id: Option<ObjectId>) {
         if self.selected != id {
@@ -344,16 +384,29 @@ impl Session {
         self.select(id);
     }
 
-    /// Choisit un équipement et l'amène au centre. Un zoom trop faible pour lire son nom remonte à 100 %.
+    /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il
+    /// le faut.
     pub fn reveal(&mut self, id: &ObjectId) {
         let Some(position) = self.document.device(id).map(|device| device.position) else {
             return;
         };
-        if self.view.zoom < kyf_scene::NAMES_FROM {
-            self.view.zoom = 1.0;
+        let from = self.labels_of(id).map(|label| label.from).reduce(f64::min);
+        let from = from.unwrap_or(kyf_scene::NAMES_FROM);
+        if self.view.zoom < from {
+            self.view.zoom = from.max(1.0);
         }
         self.look_at(Point::new(position.x, position.y), self.middle());
         self.select(Some(id.clone()));
+    }
+
+    /// Les étiquettes d'un équipement, à tous les zooms.
+    fn labels_of(&self, id: &ObjectId) -> impl Iterator<Item = &Label> {
+        self.scene.items.iter().filter_map(move |item| match &item.shape {
+            Shape::Label(label) if label.owner == Owner::Device && *item.object == *id.as_str() => {
+                Some(label)
+            }
+            _ => None,
+        })
     }
 
     /// Cherche des équipements par leur nom, sans tenir compte de la casse ni des accents.
@@ -986,17 +1039,49 @@ mod tests {
     }
 
     #[test]
+    fn chercher_un_equipement_montre_toujours_son_nom() {
+        let mut session = Session::new(crate::samples::generated(500).unwrap());
+        session.resize(900.0, 700.0);
+        let ids: Vec<ObjectId> = session
+            .document()
+            .devices()
+            .iter()
+            .map(|device| device.id.clone())
+            .collect();
+        for zoom in [0.1, 0.34, 0.4] {
+            for id in &ids {
+                session.zoom_to(zoom, Point::default());
+                session.reveal(id);
+                let (_, place) = session.name_place().unwrap();
+                let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
+                assert!(place.intersects(&screen), "{id:?} à {zoom}");
+            }
+        }
+    }
+
+    #[test]
     fn un_nom_se_clique_et_se_garde_sur_toute_sa_place_a_l_ecran() {
         let devices = vec![device("a", "Commutateur-du-batiment-principal-1", 0.0, 0.0)];
         let mut session = Session::new(Document::new("Essai", devices, Vec::new()).unwrap());
         session.resize(800.0, 600.0);
         session.zoom_to(0.4, Point::default());
-        // À 40 %, le nom est écrit en 12 pixels : il descend à 16,8 pixels sous son haut, à 12 du centre.
-        let low = Point::new(0.0, 30.0 * 0.4 + 16.0);
-        assert!(session.device_at(low).is_some());
+        let place = |session: &Session| {
+            let mut places = session.scene().items.iter().filter_map(|item| match item.shape {
+                Shape::Label(_) => item.on_screen(&session.view()),
+                _ => None,
+            });
+            places.next().unwrap()
+        };
+        let Rect { min, max } = place(&session);
+        // Il est à côté du dessin, bien plus large que lui.
+        assert!(min.x > 28.0 * 0.4 && max.x - min.x > 100.0);
+        for corner in [min, max] {
+            assert!(session.device_at(corner).is_some());
+        }
+        assert!(session.device_at(Point::new(max.x + 9.0, max.y)).is_none());
         // Le dessin est à gauche de l'écran, la fin du nom y est encore.
         session.pan_by(-60.0, 100.0);
-        assert!(session.device_at(Point::new(30.0, 120.0)).is_some());
+        assert!(session.device_at(place(&session).max).is_some());
         assert_eq!(session.visible(0.0).count(), 1);
     }
 

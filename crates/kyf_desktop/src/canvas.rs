@@ -14,6 +14,7 @@ use kyf_app::device_side;
 use kyf_app::focus::{Mark, Target};
 use kyf_app::model::DeviceSize;
 use kyf_app::session::Session;
+use kyf_scene::label::{Align, Label, Side};
 use kyf_scene::path::{Ellipse, Pen, Step};
 use kyf_scene::{Point, SIMPLE_BELOW, Token, View};
 
@@ -22,12 +23,6 @@ use kyf_scene::{Point, SIMPLE_BELOW, Token, View};
 const MARGIN: f64 = 2.0;
 /// Ce dont un relief dépasse de son dessin, au plus : liseré, forme décalée et soulèvement. En pixels logiques.
 const RELIEF: f32 = 12.0;
-/// Ce dont le relief d'une icône choisie dépasse sous son dessin, en pixels.
-const RELIEF_BELOW: f32 = 5.25;
-/// Entre le bas du plus haut dessin du catalogue et le fond de son nom, dans l'unité du plan.
-const NAME_AWAY: f32 = 7.0;
-/// Place vide au-dessus des lettres d'un nom, accents compris, pour une taille de 1.
-const NAME_ROOM: f32 = 0.2;
 /// Temps sans événement après lequel un geste de pavé tactile est fini, en secondes.
 const GESTURE: f64 = 0.3;
 /// Temps sans zoom après lequel le plan est rendu à sa taille exacte, en secondes.
@@ -38,6 +33,10 @@ const WHEEL: f64 = 0.0045;
 const ROUND_FROM: f32 = 3.0;
 /// Cosinus de l'angle au-delà duquel un point d'un trait est un angle vif.
 const SHARP: f32 = 0.7;
+/// Entre un équipement de couleur et le cadre de ce qui est choisi, en pixels.
+const FRAME_AWAY: f32 = 6.0;
+/// Épaisseur de ce cadre au-dehors.
+const FRAME_LINE: f32 = 2.0;
 /// Pas du quadrillage dans l'unité du plan.
 const GRID: f64 = 24.0;
 
@@ -324,23 +323,7 @@ impl Brush<'_> {
                 self.shapes.push(Shape::closed_line(outline, line));
             }
             kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
-            kyf_scene::Shape::Label {
-                top,
-                text,
-                width,
-                size,
-                token,
-            } => {
-                if let Some(name) = self.view.name(*top, *width, *size) {
-                    let color = self.faded(self.color(*token), target, kept::NAME);
-                    // De loin, la forme décalée d'une icône arrive jusqu'à son nom : le fond du nom lui laisse la place.
-                    let raised = self.relief.raised(target);
-                    let share = raised.map_or(0.0, |raised| raised.shares[1].max(raised.shares[2]));
-                    let below = (RELIEF_BELOW - NAME_AWAY * self.view.zoom as f32).max(0.0);
-                    let lower = below.min(NAME_ROOM * name.size as f32) * share;
-                    self.name(text, &name, color, lower);
-                }
-            }
+            kyf_scene::Shape::Label(label) => self.label(label, target),
         }
     }
 
@@ -469,29 +452,39 @@ impl Brush<'_> {
         place
     }
 
-    /// `lower` : ce dont le haut du fond descend, en pixels. Le texte reste où il est.
-    fn name(&mut self, text: &str, name: &kyf_scene::Name, color: Color32, lower: f32) {
+    fn label(&mut self, label: &Label, target: Option<Target>) {
+        let Some(placed) = self.view.label(label) else {
+            return;
+        };
         self.flush();
-        let screen = &self.screen;
-        // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent.
-        let pixels = name.size * screen.density;
-        let pixels = if self.moving { pixels.round() } else { pixels };
-        let font = theme::strong((pixels / screen.density) as f32);
-        // Mis en page sans couleur : un nom qui pâlit n'est pas remis en page.
-        let galley = self
-            .ctx
-            .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER));
-        let back = screen.place(&self.view, &name.place);
-        let line = f64::from(back.top()) + name.baseline - name.place.min.y;
-        let corner = screen.round(pos2(
-            back.center().x - galley.size().x / 2.0,
-            line as f32 - baseline(&galley),
-        ));
-        let top = back.top() + lower;
-        let back = screen.snap(back.with_min_y(top));
+        let back = self.screen.place(&self.view, &placed.place);
+        let shift = back.min.to_vec2() - vec2(placed.place.min.x as f32, placed.place.min.y as f32);
         let plan = self.color(Token::Plan);
-        self.shapes.push(Shape::rect_filled(back, 0, plan));
-        self.shapes.push(Shape::galley(corner, galley, color));
+        self.shapes
+            .push(Shape::rect_filled(self.screen.snap(back), 0, plan));
+        for (line, written) in placed.lines(label) {
+            // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent. Elle est
+            // arrondie en dessous : un texte ne sort jamais de sa place.
+            let pixels = written.size * self.screen.density;
+            let pixels = if self.moving { pixels.floor() } else { pixels };
+            let font = theme::written(line.face(), (pixels / self.screen.density) as f32);
+            // Mis en page sans couleur : un nom qui pâlit n'est pas remis en page.
+            let galley = self
+                .ctx
+                .fonts_mut(|fonts| fonts.layout_no_wrap(line.text().to_owned(), font, Color32::PLACEHOLDER));
+            let before = match written.align {
+                Align::Start => 0.0,
+                Align::Middle => galley.size().x / 2.0,
+                Align::End => galley.size().x,
+            };
+            let at = pos2(
+                written.at.x as f32 - before,
+                written.at.y as f32 - baseline(&galley),
+            );
+            let corner = self.screen.round(at + shift);
+            let color = self.faded(self.color(line.token()), target, kept::NAME);
+            self.shapes.push(Shape::galley(corner, galley, color));
+        }
     }
 }
 
@@ -725,16 +718,23 @@ fn selection(
         let center = Point::new(device.position.x, device.position.y);
         let side = device_side(device.size).max(SIMPLE_BELOW / session.view().zoom);
         let mut frame = screen.drawing(&kyf_scene::Rect::square(center, side), true);
-        let bottom = frame.bottom() - 1.0;
-        frame = frame.expand(6.0);
-        if session.view().zoom >= kyf_scene::NAMES_FROM {
-            // Le nom est juste dessous : le cadre ne déborde pas de ce côté.
-            frame.max.y = bottom;
+        let bare = frame;
+        frame = frame.expand(FRAME_AWAY);
+        // Le cadre ne déborde pas du côté où est le nom.
+        if let Some((side, back)) = session.name_place() {
+            let back = screen.place(&session.view(), &back).expand(FRAME_LINE);
+            match side {
+                Side::Right => frame.max.x = frame.max.x.min(back.min.x.max(bare.max.x - 1.0)),
+                Side::Left => frame.min.x = frame.min.x.max(back.max.x.min(bare.min.x + 1.0)),
+                Side::Below => frame.max.y = frame.max.y.min(back.min.y.max(bare.max.y - 1.0)),
+                Side::Above => frame.min.y = frame.min.y.max(back.max.y.min(bare.min.y + 1.0)),
+                Side::Center => {}
+            }
         }
         let square = session.view().square_side(device_side(device.size)).is_some();
         if square || !drawings.draws(&device.kind) {
             // Un double contour et des coins pleins : la sélection se voit aussi sans la couleur.
-            painter.rect_stroke(frame, 0, Stroke::new(2.0, color), StrokeKind::Outside);
+            painter.rect_stroke(frame, 0, Stroke::new(FRAME_LINE, color), StrokeKind::Outside);
             painter.rect_stroke(frame, 0, Stroke::new(2.0, plan), StrokeKind::Inside);
             painter.rect_stroke(frame.shrink(2.0), 0, Stroke::new(1.0, color), StrokeKind::Inside);
             for corner in [

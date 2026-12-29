@@ -12,6 +12,7 @@ mod corners;
 mod fan;
 mod grid;
 mod groups;
+mod labels;
 mod number;
 mod routes;
 mod strokes;
@@ -24,14 +25,14 @@ pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::Cable;
+pub use labels::Texts;
 pub use trace::{Route, RouteShape};
 
 use kyf_model::Document;
-use kyf_scene::{Item, Point, Rect, Scene, Shape, Stroke, Token};
+use kyf_scene::label::Label;
+use kyf_scene::{Item, Point, Rect, Scene, Shape, Stroke};
 use std::sync::Arc;
 
-/// Taille du nom d'un équipement. Elle ne suit pas celle de son dessin.
-pub const NAME_SIZE: f64 = 14.0;
 /// Épaisseur de l'ellipse d'un agrégat.
 const RING_WIDTH: f64 = 1.6;
 
@@ -56,13 +57,23 @@ pub fn build_scene(document: &Document) -> Scene {
 }
 
 impl Layout {
-    /// La scène : les câbles, puis les équipements, puis leurs noms. `document` est celui qui a été tracé.
+    /// La scène, sans autre texte que les noms. `document` est celui qui a été tracé.
     pub fn into_scene(self, document: &Document) -> Scene {
-        scene(self.cables, document)
+        self.write(document, &Texts::default()).0
+    }
+
+    /// La scène : les câbles, puis les équipements, puis leurs étiquettes. Rend aussi tout ce qui a été simplifié.
+    pub fn write(self, document: &Document, texts: &Texts) -> (Scene, Shortcuts) {
+        let labels = labels::place(document, &self.cables, texts);
+        let shortcuts = Shortcuts {
+            labels: labels.skipped,
+            ..self.shortcuts
+        };
+        (scene(self.cables, labels.devices, document), shortcuts)
     }
 }
 
-fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
+fn scene(cables: Vec<Cable>, labels: Vec<Vec<Label>>, document: &Document) -> Scene {
     let links = document.links();
     let mut items = Vec::with_capacity(cables.len() + 2 * document.devices().len());
     let mut rings = Vec::new();
@@ -97,19 +108,13 @@ fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
             },
         });
     }
-    for device in document
-        .devices()
-        .iter()
-        .filter(|device| !device.name.trim().is_empty())
-    {
-        let bottom = device.position.y + side(device.size) / 2.0;
-        items.push(Item::name(
-            Arc::from(device.id.as_str()),
-            Point::new(device.position.x, bottom + 2.0),
-            Arc::from(device.name.as_str()),
-            NAME_SIZE,
-            Token::Text,
-        ));
+    for (device, labels) in document.devices().iter().zip(labels) {
+        let object: Arc<str> = Arc::from(device.id.as_str());
+        items.extend(
+            labels
+                .into_iter()
+                .map(|label| Item::label(Arc::clone(&object), label)),
+        );
     }
     Scene { items }
 }
