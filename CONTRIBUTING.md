@@ -14,7 +14,9 @@
 - **Données inventées seulement.** Adresses : privées et inventées (`10.0.10.0/24`), ou réservées aux exemples (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`). Jamais une vraie adresse publique.
 - **Un exécutable se donne depuis la CI**, pas depuis un poste : une compilation locale contient les chemins de son auteur.
 - **Une dépendance de plus se justifie** dans la PR : rôle, licence, entretien.
-- Pas de `unsafe` dans le cœur. Un seul crate, réservé à Windows, pourra en contenir, chaque bloc expliqué.
+- Pas de `unsafe` dans le cœur. Un seul crate en contient, `kyf_windows`, réservé à Windows, chaque bloc expliqué.
 - Une décision qui engage la suite s'écrit en une page dans `docs/adr/`.
 
 Avant une PR : `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo xtask architecture`.
+
+L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste.

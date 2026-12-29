@@ -1,0 +1,30 @@
+{
+  "cas": "ponts-sur-soi",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Un agrégat qui fait une boucle",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_a","type":"switch","nom":"a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_b","type":"switch","nom":"b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":100,"y":300}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_a","interface":"i_1"},"b":{"equipement":"d_b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[{"x":250,"y":0},{"x":250,"y":150},{"x":100,"y":150},{"x":100,"y":-100},{"x":400,"y":-100},{"x":400,"y":300}]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [
+      {"id":"a_1","equipement":"d_a","nom":"Trk1","mode":"lacp","membres":["i_1","i_2","i_3"]},
+      {"id":"a_2","equipement":"d_b","nom":"Trk2","mode":"lacp","membres":["i_1","i_2","i_3"]}
+    ],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":null,"ecart":0,"trace":[[30.875,0],[250,0],[250,150],[100,150],[100,-100],[400,-100],[400,300],[130.875,300]],"brins":[[[30.875,-8],[258,-8],[258,158],[92,158],[92,-108],[408,-108],[408,308],[130.875,308]],[[30.875,0],[250,0],[250,150],[100,150],[100,-100],[400,-100],[400,300],[130.875,300]],[[30.875,8],[242,8],[242,142],[108,142],[108,-92],[392,-92],[392,292],[130.875,292]]],"chemins":["M30.9 -8.0 L250.0 -8.0 Q258.0 -8.0 258.0 0.0 L258.0 150.0 Q258.0 158.0 250.0 158.0 L100.0 158.0 Q92.0 158.0 92.0 150.0 L92.0 -100.0 Q92.0 -108.0 100.0 -108.0 L400.0 -108.0 Q408.0 -108.0 408.0 -100.0 L408.0 300.0 Q408.0 308.0 400.0 308.0 L130.9 308.0","M30.9 0.0 L242.0 0.0 Q250.0 0.0 250.0 8.0 L250.0 142.0 Q250.0 150.0 242.0 150.0 L108.0 150.0 Q100.0 150.0 100.0 142.0 L100.0 -92.0 Q100.0 -100.0 108.0 -100.0 L392.0 -100.0 Q400.0 -100.0 400.0 -92.0 L400.0 292.0 Q400.0 300.0 392.0 300.0 L130.9 300.0","M30.9 8.0 L234.0 8.0 Q242.0 8.0 242.0 16.0 L242.0 134.0 Q242.0 142.0 234.0 142.0 L116.0 142.0 Q108.0 142.0 108.0 134.0 L108.0 -84.0 Q108.0 -92.0 116.0 -92.0 L384.0 -92.0 Q392.0 -92.0 392.0 -84.0 L392.0 284.0 Q392.0 292.0 384.0 292.0 L130.9 292.0"],"cercle":{"x":200,"y":-100,"angle":90,"rx":16,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01"]
+}

@@ -1,0 +1,15 @@
+//! Ce que Windows ne donne que par des appels non sûrs, derrière des fonctions sûres.
+//!
+//! Seul crate du projet où `unsafe` est permis ; chaque bloc dit pourquoi il est juste. Vide ailleurs que sous Windows.
+
+#[cfg(windows)]
+mod background;
+#[cfg(windows)]
+mod motion;
+#[cfg(all(windows, feature = "screen"))]
+pub mod screen;
+
+#[cfg(windows)]
+pub use background::set_background;
+#[cfg(windows)]
+pub use motion::animations;

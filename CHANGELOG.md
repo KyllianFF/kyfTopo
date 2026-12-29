@@ -7,6 +7,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Ajouté
 
 - Règles du projet, licence et premières décisions.
-- Fenêtre d'essai : un schéma d'exemple et trois réseaux inventés de 50, 500 et 2 000 équipements ; déplacement, zoom, recherche, thèmes clair et foncé, mesures de fluidité (F12).
+- Fenêtre d'essai : un schéma d'exemple, les cinq modèles de kyfRev et trois réseaux inventés de 50, 500 et 2 000 équipements ; déplacement, zoom, recherche, thèmes clair et foncé, mesures de fluidité (F12).
+- Câbles dessinés comme dans kyfRev : droits, à angle, courbes ou en peigne, coins arrondis, ponts aux croisements, câbles parallèles écartés, agrégats entourés d'une ellipse, une couleur et des tirets par famille de support.
+- Survol et choix en relief : l'icône se soulève, ses câbles s'épaississent, ses voisins ont un fin liseré, et le reste du plan pâlit au survol. Un câble et un agrégat se survolent aussi.
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
 - Rendu d'un schéma en SVG et en PNG.
+
+### Corrigé
+
+- En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
+- Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.

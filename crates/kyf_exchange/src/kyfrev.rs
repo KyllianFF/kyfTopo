@@ -1,22 +1,27 @@
 //! Lire un schéma de kyfRev, formats 1 à 4.
 //!
-//! Sont repris : le titre, les équipements (type, nom, place) et les câbles (leurs bouts et leur support). Le reste
-//! est compté dans un [`Report`]. D'un schéma à plusieurs pages, seule la première est reprise.
+//! Sont repris : le titre, les équipements (type, nom, place, taille), les câbles (bouts, support, tracé) et les
+//! agrégats. Le reste est compté dans un [`Report`]. D'un schéma à plusieurs pages, seule la première est reprise.
 
 mod raw;
 
-use kyf_model::{Device, Document, Link, Medium, ModelError, ObjectId, Position};
-use raw::{Raw, RawDevice, RawLink};
+use kyf_model::{
+    Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Landing, LineStyle, Link, MAX_BEND,
+    MAX_LANDING, Medium, ModelError, ObjectId, Position,
+};
+use raw::{Ids, Loose, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawLink, RawPoint, RawPoints};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
 
 /// Taille maximale d'un fichier, en octets.
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Nombre maximal d'équipements, et de câbles. C'est la limite de kyfRev.
 pub const MAX_OBJECTS: usize = 20_000;
 /// Plus grande coordonnée, en valeur absolue. C'est la limite de kyfRev, qui y ramène ce qui dépasse.
-pub const MAX_COORDINATE: f64 = 100_000.0;
+pub const MAX_COORDINATE: f64 = kyf_model::MAX_COORDINATE;
+
+/// Points de passage de tous les câbles, au plus : dix par câble dans le plus grand schéma.
+pub const MAX_ROUTE_POINTS: usize = 200_000;
 
 const MAX_ID: usize = 64;
 const MAX_KIND: usize = 64;
@@ -41,9 +46,9 @@ pub enum Omission {
     DevicesOnOtherPages,
     /// Câbles dont un bout est sur une autre page.
     LinksToOtherPages,
-    /// Câbles sans tracé possible : un bout absent (format 1), ou les deux au même équipement.
+    /// Câbles sans tracé possible : un bout absent (format 1), ou les deux au même équipement sans point de passage.
     BrokenLinks,
-    /// Ports et interfaces.
+    /// Ports et interfaces. Un câble garde le repère des siens.
     Ports,
     /// Adresses de gestion.
     ManagementAddresses,
@@ -51,8 +56,10 @@ pub enum Omission {
     Vlans,
     /// Relations logiques, liaisons sans fil et tunnels compris.
     Relations,
-    /// Agrégats de câbles.
+    /// Agrégats sans équipement sur la première page, ou dont aucune interface n'existe.
     Aggregates,
+    /// Agrégats de trop de ports : seuls les premiers sont repris.
+    ShortenedAggregates,
     /// Zones et cadres.
     Zones,
     /// Notes, textes, formes et images.
@@ -61,8 +68,10 @@ pub enum Omission {
     HardwareModels,
     /// Éléments groupés.
     Groupings,
-    /// Tracés de câble réglés à la main.
-    CableRoutes,
+    /// Câbles dont le tracé n'est pas repris tel quel : trop long, trop lointain, ou en partie illisible.
+    ShortenedRoutes,
+    /// Couleurs choisies pour un câble : le plan garde celle du support.
+    CableColors,
     /// Textes raccourcis, parce que trop longs.
     ShortenedTexts,
     /// Positions trop lointaines, ramenées au bord.
@@ -119,7 +128,7 @@ pub enum ImportError {
     NotASchema,
     /// Un format plus récent que ceux connus.
     TooRecent(u64),
-    /// Plus de [`MAX_OBJECTS`] équipements ou câbles.
+    /// Plus de [`MAX_OBJECTS`] équipements, câbles ou agrégats.
     TooManyObjects(usize),
     /// Un identifiant vide, trop long, ou avec des caractères de contrôle.
     InvalidId,
@@ -185,7 +194,7 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
         (Some(format), _) if format > 4 => return Err(ImportError::TooRecent(format)),
         _ => return Err(ImportError::NotASchema),
     };
-    for total in [raw.equipements.total, raw.liens.total] {
+    for total in [raw.equipements.total, raw.liens.total, raw.agregats.total] {
         if total > MAX_OBJECTS {
             return Err(ImportError::TooManyObjects(total));
         }
@@ -202,7 +211,6 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
         (Omission::Pages, raw.pages.total.saturating_sub(1)),
         (Omission::Vlans, raw.vlans.0),
         (Omission::Relations, raw.relations.0),
-        (Omission::Aggregates, raw.agregats.0),
         (Omission::Zones, raw.groupes.0 + raw.zones.0),
         (Omission::Annotations, raw.annotations.0 + raw.notes.0),
         (Omission::HardwareModels, raw.modeles.0),
@@ -211,13 +219,72 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
         report.add(omission, count);
     }
 
-    let (devices, links) = if first_format {
-        read_format_1(&raw, &mut report)?
-    } else {
-        read_formats_2_to_4(&raw, &mut report)?
-    };
+    if first_format {
+        let (devices, links) = read_format_1(&raw, &mut report)?;
+        let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
+        return Ok(Import { document, report });
+    }
+    let (devices, links) = read_formats_2_to_4(&raw, &mut report)?;
     let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
-    Ok(Import { document, report })
+    let aggregates = read_aggregates(&raw, &document, &mut report)?;
+    let on = |setting: Option<bool>| setting == Some(true);
+    let cabling = Cabling {
+        shape: if on(raw.cables_courbes) {
+            CableShape::Curved
+        } else if on(raw.cables_coudes) {
+            CableShape::Angled
+        } else {
+            CableShape::Straight
+        },
+        combed: on(raw.cables_en_peigne),
+    };
+    let document = document.with_aggregates(aggregates).map_err(ImportError::Model)?;
+    Ok(Import {
+        document: document.with_cabling(cabling),
+        report,
+    })
+}
+
+/// Les agrégats de la première page. Comme dans kyfRev, un agrégat sans équipement ou sans interface ne compte pas.
+fn read_aggregates(
+    raw: &Raw,
+    document: &Document,
+    report: &mut Report,
+) -> Result<Vec<Aggregate>, ImportError> {
+    let devices = raw.equipements.items.iter();
+    let ports: HashMap<&str, &Ids> = devices
+        .filter_map(|device| Some((device.id.as_deref()?, &device.interfaces)))
+        .collect();
+    let mut aggregates = Vec::with_capacity(raw.agregats.items.len());
+    for aggregate in &raw.agregats.items {
+        let device = aggregate.equipement.as_deref().map(ObjectId::new);
+        let device = device.filter(|device| document.device(device).is_some());
+        let listed = &aggregate.membres;
+        report.add(
+            Omission::ShortenedAggregates,
+            usize::from(listed.total > listed.items.len()),
+        );
+        // Comme dans kyfRev, un port que l'équipement n'a pas ou plus ne compte pas.
+        let ports = aggregate.equipement.as_deref().and_then(|id| ports.get(id));
+        let mut members: Vec<ObjectId> = Vec::with_capacity(listed.items.len());
+        for member in &listed.items {
+            if let Some(id) = interface_id(member)
+                && ports.is_some_and(|ports| ports.contains(member))
+                && !members.contains(&id)
+            {
+                members.push(id);
+            }
+        }
+        match device {
+            Some(device) if !members.is_empty() => aggregates.push(Aggregate {
+                id: object_id(aggregate.id.as_deref())?,
+                device,
+                members,
+            }),
+            _ => report.add(Omission::Aggregates, 1),
+        }
+    }
+    Ok(aggregates)
 }
 
 fn read_formats_2_to_4(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
@@ -242,7 +309,7 @@ fn read_formats_2_to_4(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, V
             elsewhere.insert(id);
             continue;
         };
-        report.add(Omission::Ports, device.interfaces.0);
+        report.add(Omission::Ports, device.interfaces.total);
         report.add(
             Omission::ManagementAddresses,
             usize::from(
@@ -253,58 +320,169 @@ fn read_formats_2_to_4(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, V
             ),
         );
         let kind = device.kind.as_deref().unwrap_or_default();
-        devices.push(new_device(
-            id,
-            kind,
-            device,
-            (position.x.unwrap_or(0.0), position.y.unwrap_or(0.0)),
-            report,
-        ));
+        let position = position_of(&position, 1e6, report);
+        devices.push(new_device(id, kind, device, position, report));
     }
     report.add(Omission::DevicesOnOtherPages, elsewhere.len());
 
+    // Seul un équipement dessiné sur plusieurs pages peut donner un autre tracé au même câble.
+    let shared: HashMap<&str, &RawDevice> = raw
+        .equipements
+        .items
+        .iter()
+        .filter(|device| device.ailleurs.total > 0)
+        .filter_map(|device| device.id.as_deref().map(|id| (id, device)))
+        .collect();
     let mut links = Vec::with_capacity(raw.liens.items.len());
+    let mut points_left = MAX_ROUTE_POINTS;
     for link in &raw.liens.items {
         let id = object_id(link.id.as_deref())?;
-        let end =
-            |end: &Option<raw::RawEnd>| object_id(end.as_ref().and_then(|end| end.equipement.as_deref()));
         let (a, b) = (end(&link.a)?, end(&link.b)?);
-        if elsewhere.contains(&a) || elsewhere.contains(&b) {
+        if elsewhere.contains(&a.device) || elsewhere.contains(&b.device) {
             report.add(Omission::LinksToOtherPages, 1);
             continue;
         }
-        // kyfRev accepte un câble entre deux ports du même équipement : droit, il serait invisible.
-        if a == b {
+        let drawn = |device: &ObjectId, page: &str| {
+            shared.get(device.as_str()).is_some_and(|device| {
+                device.page.as_deref() == Some(page)
+                    || device.ailleurs.items.iter().any(|presence| presence.page == page)
+            })
+        };
+        let other = link
+            .page_du_trace
+            .as_deref()
+            .filter(|page| Some(*page) != first_page && pages.contains(page))
+            .is_some_and(|page| drawn(&a.device, page) && drawn(&b.device, page));
+        // Le tracé noté dans le câble est celui d'une autre page : celui de la première est rangé à part.
+        let trace = if other {
+            let mut elsewhere = link.ailleurs.iter();
+            elsewhere
+                .find(|trace| trace.page.as_deref() == first_page)
+                .map(|trace| (&trace.points, trace.palier, trace.courbure))
+        } else {
+            Some((&link.points, link.palier, link.courbure))
+        };
+        let mut altered = false;
+        let (mut points, landing, bend) =
+            trace.map_or((Vec::new(), None, None), |(points, landing, bend)| {
+                (
+                    read_points(points, &mut altered),
+                    read_landing(landing, &mut altered),
+                    bend.take(&mut altered)
+                        .map(|bend| round(bounded(bend, MAX_BEND, &mut altered), 10.0)),
+                )
+            });
+        // Trop de points en tout : ce câble prend la route que le plan lui trouve.
+        if points.len() > points_left {
+            points = Vec::new();
+            altered = true;
+        }
+        points_left -= points.len();
+        // kyfRev accepte un câble entre deux ports du même équipement : sans point de passage, il serait invisible.
+        if a.device == b.device && points.is_empty() {
             report.add(Omission::BrokenLinks, 1);
             continue;
         }
-        let routed =
-            link.points.0 > 0 || link.palier.is_some() || link.courbure.is_some() || link.forme.is_some();
-        report.add(Omission::CableRoutes, usize::from(routed));
-        let medium = match link.support.as_deref() {
-            // Comme dans kyfRev : un support absent est du cuivre.
-            None | Some("cuivre") => Medium::Copper,
-            Some("fibre-monomode" | "fibre-multimode") => Medium::Fiber,
-            Some("operateur") => Medium::Wan,
-            Some(_) => Medium::Other,
-        };
-        links.push(Link { id, a, b, medium });
+        let line = link.line.as_ref().take(&mut altered);
+        let shape = link.forme.as_ref().take(&mut altered);
+        report.add(Omission::ShortenedRoutes, usize::from(altered));
+        report.add(Omission::CableColors, usize::from(link.couleur.is_some()));
+        links.push(Link {
+            style: match line.map(String::as_str) {
+                Some("tirets") => Some(LineStyle::Dashed),
+                Some("points") => Some(LineStyle::Dotted),
+                _ => None,
+            },
+            shape: match shape.map(String::as_str) {
+                Some("droite") => Some(CableShape::Straight),
+                Some("coudee") => Some(CableShape::Angled),
+                Some("courbe") => Some(CableShape::Curved),
+                _ => None,
+            },
+            waypoints: points,
+            landing,
+            bend,
+            ..Link::new(id, a, b, medium(link.support.as_deref()))
+        });
     }
     Ok((devices, links))
+}
+
+/// Les supports de kyfRev. Comme chez lui, un support absent ou inconnu est du cuivre.
+fn medium(support: Option<&str>) -> Medium {
+    match support.unwrap_or_default() {
+        "fibre-monomode" => Medium::SingleModeFiber,
+        "fibre-multimode" => Medium::MultiModeFiber,
+        "dac" => Medium::Dac,
+        "aoc" => Medium::Aoc,
+        "radio" => Medium::Radio,
+        "cellulaire" => Medium::Cellular,
+        "fibre-channel" => Medium::FibreChannel,
+        "usb" => Medium::Usb,
+        "console" => Medium::Console,
+        "virtuel" => Medium::Virtual,
+        "operateur" => Medium::Wan,
+        "haute-disponibilite" => Medium::HighAvailability,
+        "personnalise" => Medium::Custom,
+        _ => Medium::Copper,
+    }
+}
+
+fn end(end: &Option<RawEnd>) -> Result<End, ImportError> {
+    let end = end.as_ref();
+    Ok(End {
+        device: object_id(end.and_then(|end| end.equipement.as_deref()))?,
+        interface: end.and_then(|end| interface_id(end.interface.as_deref()?)),
+    })
+}
+
+/// Les points de passage. `altered` passe à `true` s'il en manque, ou si l'un d'eux est déplacé.
+fn read_points(points: &RawPoints, altered: &mut bool) -> Vec<Position> {
+    *altered |= points.wrong;
+    let mut place = |value: f64| round(bounded(value, MAX_COORDINATE, altered), 1e6);
+    let points = points.places.iter();
+    points
+        .map(|(x, y)| Position {
+            x: place(*x),
+            y: place(*y),
+        })
+        .collect()
+}
+
+fn read_landing(landing: Loose<RawLanding>, altered: &mut bool) -> Option<Landing> {
+    let landing = landing.take(altered)?;
+    let axis = landing.axe.take(altered)?;
+    let place = bounded(landing.position.take(altered)?, MAX_LANDING, altered);
+    Some(match axis {
+        RawAxis::Y => Landing::Horizontal(place),
+        RawAxis::X => Landing::Vertical(place),
+    })
+}
+
+/// Ramène un nombre entre `-most` et `most`. `altered` passe à `true` s'il en sortait.
+fn bounded(value: f64, most: f64, altered: &mut bool) -> f64 {
+    let bounded = value.clamp(-most, most);
+    *altered |= bounded != value;
+    bounded
 }
 
 /// Le format 1 vient des fiches : ses équipements portent leur place, ses câbles n'ont ni identifiant ni port.
 fn read_format_1(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
     let mut devices = Vec::with_capacity(raw.equipements.items.len());
-    let mut kinds = HashMap::with_capacity(raw.equipements.items.len());
+    let mut places = HashMap::with_capacity(raw.equipements.items.len());
     for (rank, device) in raw.equipements.items.iter().enumerate() {
         let id = match device.id.as_deref() {
             Some(text) => object_id(Some(text))?,
             None => ObjectId::new(format!("equipement-{rank}")),
         };
         let kind = kind_of_format_1(device.kind.as_deref().unwrap_or_default());
-        let position = (device.x.unwrap_or(0.0), device.y.unwrap_or(0.0));
-        kinds.insert(id.clone(), kind);
+        let position = RawPoint {
+            x: device.x,
+            y: device.y,
+        };
+        // kyfRev arrondit au pixel les places de ce format.
+        let position = position_of(&position, 1.0, report);
+        places.insert(id.clone(), (kind, position));
         devices.push(new_device(id, kind, device, position, report));
     }
 
@@ -315,7 +493,7 @@ fn read_format_1(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Lin
             report.add(Omission::BrokenLinks, 1);
             continue;
         };
-        let (Some(kind_a), Some(kind_b)) = (kinds.get(&a), kinds.get(&b)) else {
+        let (Some((kind_a, from)), Some((kind_b, to))) = (places.get(&a), places.get(&b)) else {
             report.add(Omission::BrokenLinks, 1);
             continue;
         };
@@ -332,16 +510,32 @@ fn read_format_1(raw: &Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Lin
                 report.add(Omission::Relations, 1);
                 continue;
             }
-            Some("sans-fil") => Medium::Other,
-            Some("fibre") => Medium::Fiber,
+            Some("sans-fil") => Medium::Radio,
+            Some("fibre") => Medium::MultiModeFiber,
             _ => Medium::Copper,
         };
         report_format_1_details(link, report);
+        // Son seul coude est noté depuis le milieu du câble, et ne compte pas pour un trait droit.
+        let mut altered = false;
+        let shape = link.forme.as_ref().take(&mut altered);
+        let bent = shape.is_some_and(|shape| !["", "ligne"].contains(&shape.as_str()));
+        let waypoint = link.coude.as_ref().filter(|_| bent).map(|corner| {
+            let mut place = |from: f64, to: f64, corner: Option<f64>| {
+                let corner = round(bounded(corner.unwrap_or(0.0), MAX_COORDINATE, &mut altered), 1.0);
+                round(
+                    bounded((from + to) / 2.0 + corner, MAX_COORDINATE, &mut altered),
+                    1.0,
+                )
+            };
+            Position {
+                x: place(from.x, to.x, corner.x),
+                y: place(from.y, to.y, corner.y),
+            }
+        });
+        report.add(Omission::ShortenedRoutes, usize::from(altered));
         links.push(Link {
-            id: ObjectId::new(format!("lien-{rank}")),
-            a,
-            b,
-            medium,
+            waypoints: waypoint.into_iter().collect(),
+            ..Link::new(ObjectId::new(format!("lien-{rank}")), a, b, medium)
         });
     }
     Ok((devices, links))
@@ -352,7 +546,6 @@ fn report_format_1_details(link: &RawLink, report: &mut Report) {
         .into_iter()
         .filter(|port| port.as_deref().is_some_and(|port| !port.trim().is_empty()));
     report.add(Omission::Ports, ports.count());
-    report.add(Omission::CableRoutes, usize::from(link.coude.is_some()));
 }
 
 /// Les types du format 1 dans le catalogue, comme kyfRev les convertit.
@@ -385,39 +578,62 @@ fn new_device(
     id: ObjectId,
     kind: &str,
     device: &RawDevice,
-    (x, y): (f64, f64),
+    position: Position,
     report: &mut Report,
 ) -> Device {
     let kind = shorten(kind, MAX_KIND, report);
     let name = shorten(device.nom.as_deref().unwrap_or_default(), MAX_NAME, report);
-    let bounded = Position {
-        x: x.clamp(-MAX_COORDINATE, MAX_COORDINATE),
-        y: y.clamp(-MAX_COORDINATE, MAX_COORDINATE),
+    let kind = if kind.is_empty() { "generique" } else { &kind };
+    let name = if name.is_empty() {
+        "Équipement".to_owned()
+    } else {
+        name
     };
-    report.add(
-        Omission::ClampedPositions,
-        usize::from(bounded != Position { x, y }),
-    );
     Device {
-        id,
-        kind: Arc::from(if kind.is_empty() { "generique" } else { &kind }),
-        name: if name.is_empty() {
-            "Équipement".to_owned()
-        } else {
-            name
+        size: match device.taille.as_deref() {
+            Some("petit") => DeviceSize::Small,
+            Some("grand") => DeviceSize::Large,
+            _ => DeviceSize::Normal,
         },
-        position: bounded,
+        ..Device::new(id, kind, name, position)
     }
+}
+
+/// Un point ramené dans le plan, puis arrondi à une fraction de pixel comme le fait kyfRev : deux places alignées
+/// chez lui le restent ici. Ce qui dépasse est compté.
+fn position_of(point: &RawPoint, per_unit: f64, report: &mut Report) -> Position {
+    let mut clamped = false;
+    let mut place = |value: Option<f64>| {
+        round(
+            bounded(value.unwrap_or(0.0), MAX_COORDINATE, &mut clamped),
+            per_unit,
+        )
+    };
+    let position = Position {
+        x: place(point.x),
+        y: place(point.y),
+    };
+    report.add(Omission::ClampedPositions, usize::from(clamped));
+    position
+}
+
+/// Arrondit à `1 / per_unit` près, les demis vers le haut, même négatifs.
+fn round(value: f64, per_unit: f64) -> f64 {
+    let scaled = value * per_unit;
+    let floor = scaled.floor();
+    let rounded = if scaled - floor >= 0.5 { floor + 1.0 } else { floor };
+    rounded / per_unit
 }
 
 /// Un identifiant est repris tel quel : le raccourcir pourrait en confondre deux.
 fn object_id(text: Option<&str>) -> Result<ObjectId, ImportError> {
-    match text {
-        Some(text) if !text.is_empty() && text.len() <= MAX_ID && !text.chars().any(char::is_control) => {
-            Ok(ObjectId::new(text))
-        }
-        _ => Err(ImportError::InvalidId),
-    }
+    text.and_then(interface_id).ok_or(ImportError::InvalidId)
+}
+
+/// L'identifiant d'une interface. Absent ou illisible, il manque seulement : le câble reste.
+fn interface_id(text: &str) -> Option<ObjectId> {
+    let valid = !text.is_empty() && text.len() <= MAX_ID && !text.chars().any(char::is_control);
+    valid.then(|| ObjectId::new(text))
 }
 
 /// Un texte sur une seule ligne, sans caractère de contrôle, coupé à `max` caractères.

@@ -1,0 +1,183 @@
+# Les écarts voulus avec kyfRev. Un écart qui n'est plus vrai fait échouer l'essai.
+
+# Dans kyfRev, un câble d'agrégat tiré dans l'autre sens sort du faisceau et redessine tous les traits. Ici, le sens du câble
+# ne compte pas : un seul faisceau, une seule ellipse, un trait par câble. `un_cable_retourne_reste_dans_son_agregat`
+# (crates/kyf_layout/src/tests.rs) vérifie le résultat attendu.
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_01"
+champ = "ecart"
+raison = "Les trois câbles du même agrégat se suivent à 8 pixels, quel que soit leur sens."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_01"
+champ = "trace"
+raison = "La place de chaque câble suit son nouvel écart."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_01"
+champ = "cercle"
+raison = "Une seule ellipse, portée par le premier câble, entoure les trois traits."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "ecart"
+raison = "Les trois câbles du même agrégat se suivent à 8 pixels, quel que soit leur sens."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "trace"
+raison = "La place de chaque câble suit son nouvel écart."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "brins"
+raison = "Trois câbles pour trois ports : un trait chacun."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "cercle"
+raison = "Une seule ellipse, portée par le premier câble, entoure les trois traits."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_03"
+champ = "ecart"
+raison = "Les trois câbles du même agrégat se suivent à 8 pixels, quel que soit leur sens."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_03"
+champ = "trace"
+raison = "La place de chaque câble suit son nouvel écart."
+
+# Dans kyfRev, un câble n'a pas de pont à moins de 14 pixels de son coin. Superposé à un câble qui continue tout droit, il
+# passe donc sous le croisement que l'autre enjambe, et le pont se lit mal. Ici, il a le même pont, et son coin se resserre.
+# `un_cable_superpose_a_le_meme_pont_meme_s_il_tourne_juste_apres` (crates/kyf_layout/src/corners.rs) vérifie le résultat.
+
+[[ecart]]
+cas = "peigne-trois-en-haut"
+cable = "l_09"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_02"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_12"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_58"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_82"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_99"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_106"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_117"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_129"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_149"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_167"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_182"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_197"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_203"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_212"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_216"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-200"
+cable = "l_234"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-60-peigne"
+cable = "l_25"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-60-peigne"
+cable = "l_63"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+[[ecart]]
+cas = "reseau-60"
+cable = "l_61"
+champ = "chemins"
+raison = "Un pont de plus, celui du câble superposé, juste avant le coin."

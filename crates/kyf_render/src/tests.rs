@@ -1,4 +1,5 @@
 use super::*;
+use kyf_scene::path::{Ellipse, Path};
 use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token, font};
 use resvg::tiny_skia::Pixmap;
 
@@ -20,8 +21,8 @@ fn item(shape: Shape) -> Item {
 }
 
 fn line(token: Token, y: f64, width: f64) -> Item {
-    item(Shape::Line {
-        points: vec![Point::new(0.0, y), Point::new(400.0, y)],
+    item(Shape::Path {
+        path: Path::line(&[Point::new(0.0, y), Point::new(400.0, y)]).unwrap(),
         stroke: Stroke {
             token,
             width,
@@ -108,10 +109,135 @@ fn les_noms_disparaissent_sous_le_seuil() {
 #[test]
 fn un_trait_fait_au_moins_un_pixel() {
     let scene = Scene {
-        items: vec![line(Token::Cable, 100.0, 2.0)],
+        items: vec![line(Token::Copper, 100.0, 2.0)],
     };
     assert!(to_svg(&scene, &view(0.05), SIZE, Theme::Light).contains("stroke-width=\"1\""));
     assert!(to_svg(&scene, &view(1.0), SIZE, Theme::Light).contains("stroke-width=\"2\""));
+}
+
+/// Un câble à angle qui en enjambe un autre, et l'ellipse d'un agrégat.
+fn detailed() -> Scene {
+    let stroke = Stroke {
+        token: Token::Copper,
+        width: 2.0,
+        dash: None,
+    };
+    let mut path = Path::new(Point::new(20.0, 40.0));
+    path.bridge(Point::new(120.0, 40.0), 6.0);
+    path.corner(
+        Point::new(292.0, 40.0),
+        Point::new(300.0, 40.0),
+        Point::new(300.0, 48.0),
+    );
+    path.line_to(Point::new(300.0, 180.0));
+    let ring = Ellipse {
+        center: Point::new(300.0, 120.0),
+        radii: (20.0, 5.0),
+        angle: 0.0,
+    };
+    Scene {
+        items: vec![
+            Item::path("a".into(), path, stroke),
+            Item::ring("a".into(), ring, stroke),
+        ],
+    }
+}
+
+#[test]
+fn les_coins_les_ponts_et_les_ellipses_disparaissent_de_loin() {
+    let marks = |zoom| {
+        let svg = to_svg(&detailed(), &view(zoom), SIZE, Theme::Light);
+        // Les commandes du seul chemin, sans la police.
+        let path = svg
+            .split(" d=\"M")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned();
+        (path.contains('A'), path.contains('Q'), svg.contains("<ellipse"))
+    };
+    assert_eq!(marks(1.0), (true, true, true));
+    assert_eq!(marks(1.3), (true, true, true));
+    assert_eq!(marks(0.2), (false, true, false));
+    assert_eq!(marks(0.05), (false, false, false));
+}
+
+#[test]
+fn un_pont_passe_au_dessus_du_croisement() {
+    let image = pixels(&detailed(), &view(1.0), Theme::Light);
+    let ink = Theme::Light.color(Token::Copper);
+    // Le trait est là de part et d'autre, pas sous le pont.
+    assert_eq!(pixel(&image, 100, 40), ink);
+    assert_eq!(pixel(&image, 140, 40), ink);
+    assert_eq!(pixel(&image, 120, 40), [255; 3]);
+    assert_eq!(pixel(&image, 120, 34), ink);
+    // Le coin est arrondi.
+    assert_eq!(pixel(&image, 300, 40), [255; 3]);
+}
+
+#[test]
+fn les_tirets_sont_ecrits_tant_qu_ils_se_voient() {
+    let mut dashed = line(Token::Fiber, 100.0, 3.5);
+    let Shape::Path { stroke, .. } = &mut dashed.shape else {
+        panic!("un tracé");
+    };
+    stroke.dash = Some([14.0, 3.0, 14.0, 3.0]);
+    let scene = Scene { items: vec![dashed] };
+    let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
+    let dashes = |zoom| {
+        let svg = svg(zoom);
+        let data = svg.split(" d=\"").nth(1).unwrap().split('"').next().unwrap();
+        data.matches('M').count()
+    };
+    // Le câble a 400 unités de long, un tiret toutes les 17.
+    assert_eq!((dashes(1.0), dashes(0.3)), (24, 1));
+    // Des bouts ronds boucheraient ces vides. Devenu continu, le trait retrouve ses bouts ronds.
+    assert!(svg(1.0).contains("stroke-linecap=\"butt\""));
+    assert!(!svg(0.3).contains("stroke-linecap=\"butt\""));
+}
+
+/// Le SVG a exactement les morceaux que rend `Path::dashes`, comme l'écran.
+#[test]
+fn les_tirets_du_svg_sont_ceux_de_la_scene_et_ne_coupent_pas_un_pont() {
+    let mut scene = detailed();
+    scene.items.truncate(1);
+    let Shape::Path { path, stroke } = &mut scene.items[0].shape else {
+        panic!("un tracé");
+    };
+    stroke.dash = Some([6.0, 4.0, 6.0, 4.0]);
+    let (path, stroke) = (path.clone(), *stroke);
+    for zoom in [0.7, 1.0, 2.5] {
+        let view = view(zoom);
+        let screen = Rect::from_points(Point::default(), Point::new(f64::from(SIZE.0), f64::from(SIZE.1)));
+        let mut starts = Vec::new();
+        path.dashes(
+            &view.pen(stroke.width),
+            &view.dash(&stroke).unwrap(),
+            &screen,
+            |start, _| {
+                starts.push(start);
+            },
+        );
+        let svg = to_svg(&scene, &view, SIZE, Theme::Light);
+        assert!(!svg.contains("dasharray"));
+        let data = svg.split(" d=\"").nth(1).unwrap().split('"').next().unwrap();
+        let written: Vec<Vec<f64>> = data
+            .split('M')
+            .skip(1)
+            .map(|piece| piece.split('L').next().unwrap())
+            .map(|start| start.split(',').map(|one| one.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(written.len(), starts.len());
+        for (written, start) in written.iter().zip(&starts) {
+            assert!((written[0] - start.x).abs() < 0.01 && (written[1] - start.y).abs() < 0.01);
+        }
+        // Le pont suit une droite, et une droite le suit : le même morceau.
+        let piece = data.split('M').find(|piece| piece.contains('A')).unwrap();
+        let commands: String = piece.chars().filter(char::is_ascii_uppercase).collect();
+        assert!(commands.contains("LAL"), "{commands}");
+    }
 }
 
 #[test]

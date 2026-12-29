@@ -1,0 +1,71 @@
+{
+  "cas": "equipements-confondus",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Deux équipements au même endroit",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_1a","type":"switch","nom":"1a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_1b","type":"serveur","nom":"1b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_1c","type":"switch","nom":"1c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":200}},
+      {"id":"d_1d","type":"serveur","nom":"1d","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":200}},
+      {"id":"d_1e","type":"switch","nom":"1e","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":400}},
+      {"id":"d_1f","type":"switch","nom":"1f","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":400}},
+      {"id":"d_2a","type":"switch","nom":"2a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":0}},
+      {"id":"d_2b","type":"serveur","nom":"2b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":0}},
+      {"id":"d_2c","type":"switch","nom":"2c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":200}},
+      {"id":"d_2d","type":"serveur","nom":"2d","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":200}},
+      {"id":"d_2e","type":"switch","nom":"2e","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":400}},
+      {"id":"d_2f","type":"switch","nom":"2f","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":400,"y":400}},
+      {"id":"d_3a","type":"switch","nom":"3a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":0}},
+      {"id":"d_3b","type":"serveur","nom":"3b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":0}},
+      {"id":"d_3c","type":"switch","nom":"3c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":200}},
+      {"id":"d_3d","type":"serveur","nom":"3d","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":200}},
+      {"id":"d_3e","type":"switch","nom":"3e","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":400}},
+      {"id":"d_3f","type":"switch","nom":"3f","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_4","nom":"4","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":800,"y":400}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_1a","interface":"i_1"},"b":{"equipement":"d_1b","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"droite","points":[]},
+      {"id":"l_02","a":{"equipement":"d_1c","interface":"i_1"},"b":{"equipement":"d_1d","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"droite","points":[]},
+      {"id":"l_03","a":{"equipement":"d_1c","interface":"i_2"},"b":{"equipement":"d_1d","interface":"i_2"},"support":"cuivre","statut":"actif","forme":"droite","points":[]},
+      {"id":"l_04","a":{"equipement":"d_1e","interface":"i_1"},"b":{"equipement":"d_1f","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"droite","points":[]},
+      {"id":"l_05","a":{"equipement":"d_2a","interface":"i_1"},"b":{"equipement":"d_2b","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"coudee","points":[]},
+      {"id":"l_06","a":{"equipement":"d_2c","interface":"i_1"},"b":{"equipement":"d_2d","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"coudee","points":[]},
+      {"id":"l_07","a":{"equipement":"d_2c","interface":"i_2"},"b":{"equipement":"d_2d","interface":"i_2"},"support":"cuivre","statut":"actif","forme":"coudee","points":[]},
+      {"id":"l_08","a":{"equipement":"d_2e","interface":"i_1"},"b":{"equipement":"d_2f","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"coudee","points":[]},
+      {"id":"l_09","a":{"equipement":"d_3a","interface":"i_1"},"b":{"equipement":"d_3b","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"courbe","points":[]},
+      {"id":"l_10","a":{"equipement":"d_3c","interface":"i_1"},"b":{"equipement":"d_3d","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"courbe","points":[]},
+      {"id":"l_11","a":{"equipement":"d_3c","interface":"i_2"},"b":{"equipement":"d_3d","interface":"i_2"},"support":"cuivre","statut":"actif","forme":"courbe","points":[]},
+      {"id":"l_12","a":{"equipement":"d_3e","interface":"i_1"},"b":{"equipement":"d_3f","interface":"i_1"},"support":"cuivre","statut":"actif","forme":"courbe","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [
+      {"id":"a_1","equipement":"d_1e","nom":"Trk1","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]},
+      {"id":"a_2","equipement":"d_1f","nom":"Trk2","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]},
+      {"id":"a_3","equipement":"d_2e","nom":"Trk3","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]},
+      {"id":"a_4","equipement":"d_2f","nom":"Trk4","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]},
+      {"id":"a_5","equipement":"d_3e","nom":"Trk5","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]},
+      {"id":"a_6","equipement":"d_3f","nom":"Trk6","mode":"lacp","membres":["i_1","i_2","i_3","i_4"]}
+    ],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique"
+  },
+  "cables": [
+    {"id":"l_01","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[0,0],[0,0]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":false,"courbe":false,"route":null,"ecart":-8,"trace":[[0,200],[0,200]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":false,"courbe":false,"route":null,"ecart":8,"trace":[[0,200],[0,200]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_04","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[0,400],[0,400]],"brins":[[[0,400],[0,400]],[[0,400],[0,400]],[[0,400],[0,400]],[[0,400],[0,400]]],"chemins":null,"cercle":{"x":0,"y":400,"angle":-90,"rx":20,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_05","coude":true,"courbe":false,"route":{"forme":"z-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[400,0],[400,0]],"brins":null,"chemins":["M400.0 0.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_06","coude":true,"courbe":false,"route":{"forme":"z-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":-8,"trace":[[400,200],[400,200]],"brins":null,"chemins":["M400.0 200.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_07","coude":true,"courbe":false,"route":{"forme":"z-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":8,"trace":[[400,200],[400,200]],"brins":null,"chemins":["M400.0 200.0"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_08","coude":true,"courbe":false,"route":{"forme":"z-horizontal","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[400,400],[400,400]],"brins":[[[400,400],[400,400]],[[400,400],[400,400]],[[400,400],[400,400]],[[400,400],[400,400]]],"chemins":["M400.0 400.0","M400.0 400.0","M400.0 400.0","M400.0 400.0"],"cercle":{"x":400,"y":400,"angle":-90,"rx":20,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_09","coude":false,"courbe":true,"route":null,"ecart":0,"trace":[[800,0],[800,0]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_10","coude":false,"courbe":true,"route":null,"ecart":-8,"trace":[[800,200],[800,200]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_11","coude":false,"courbe":true,"route":null,"ecart":8,"trace":[[800,200],[800,200]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_12","coude":false,"courbe":true,"route":null,"ecart":0,"trace":[[800,400],[800,400]],"brins":[[[800,400],[800,400]],[[800,400],[800,400]],[[800,400],[800,400]],[[800,400],[800,400]]],"chemins":null,"cercle":{"x":800,"y":400,"angle":-90,"rx":20,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03","l_04","l_05","l_06","l_07","l_08","l_09","l_10","l_11","l_12"]
+}

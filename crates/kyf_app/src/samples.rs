@@ -16,10 +16,54 @@ pub fn siege() -> Result<Document, ImportError> {
     kyfrev::read(SIEGE).map(|import| import.document)
 }
 
+/// Les modèles intégrés à kyfRev, tels qu'il les ouvre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Template {
+    /// Une box, un switch et quelques postes.
+    SmallOffice,
+    /// Un étage de bureaux.
+    Floor,
+    /// Un site relié au siège.
+    RemoteSite,
+    /// Un réseau d'exercice.
+    Lab,
+    /// Une salle serveurs.
+    DataCenter,
+}
+
+impl Template {
+    /// Dans l'ordre de kyfRev.
+    pub const ALL: [Self; 5] = [
+        Self::SmallOffice,
+        Self::Floor,
+        Self::RemoteSite,
+        Self::Lab,
+        Self::DataCenter,
+    ];
+
+    const fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::SmallOffice => include_bytes!("../../../assets/samples/petit-bureau.json"),
+            Self::Floor => include_bytes!("../../../assets/samples/etage-type.json"),
+            Self::RemoteSite => include_bytes!("../../../assets/samples/site-distant.json"),
+            Self::Lab => include_bytes!("../../../assets/samples/lab-tp.json"),
+            Self::DataCenter => include_bytes!("../../../assets/samples/datacenter.json"),
+        }
+    }
+}
+
+/// Un modèle intégré à kyfRev.
+///
+/// # Errors
+/// Jamais en pratique : ils sont livrés avec le programme, et un essai les lit.
+pub fn template(template: Template) -> Result<Document, ImportError> {
+    kyfrev::read(template.bytes()).map(|import| import.document)
+}
+
 /// Un réseau inventé de `count` équipements, rangé par rôle, toujours le même pour un même nombre.
 ///
 /// Il est fait de sites. De haut en bas, un site a son arrivée, ses pare-feu, son cœur, sa distribution, ses
-/// accès, puis ses serveurs et ses postes.
+/// accès, puis ses serveurs et ses postes. Ses câbles sont à angle ; certains sont parallèles, d'autres en agrégat.
 ///
 /// # Errors
 /// Jamais en pratique : le document produit est cohérent.

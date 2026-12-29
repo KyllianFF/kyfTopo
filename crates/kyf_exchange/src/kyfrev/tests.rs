@@ -33,7 +33,7 @@ fn le_siege_se_lit() {
             .count()
     };
     assert_eq!(count(Medium::Wan), 2);
-    assert!(count(Medium::Fiber) >= 2 && count(Medium::Copper) >= 2);
+    assert!(count(Medium::MultiModeFiber) >= 2 && count(Medium::Copper) >= 2);
 
     assert_eq!(import.report.count(Omission::Vlans), 5);
     assert_eq!(import.report.count(Omission::Annotations), 3);
@@ -72,7 +72,7 @@ fn le_format_1_se_convertit() {
         Position { x: 10.0, y: 20.0 }
     );
     assert_eq!(import.document.links().len(), 1);
-    assert_eq!(import.document.links()[0].medium, Medium::Fiber);
+    assert_eq!(import.document.links()[0].medium, Medium::MultiModeFiber);
     assert_eq!(
         import.report.entries(),
         [
@@ -125,6 +125,320 @@ fn un_cable_vers_son_propre_equipement_est_compte() {
     .unwrap();
     assert!(import.document.links().is_empty());
     assert_eq!(import.report.count(Omission::BrokenLinks), 1);
+}
+
+/// Deux équipements et un câble, qui porte ces champs.
+fn with_link(fields: &str) -> Import {
+    read_text(&format!(
+        r#"{{ "format": 2, "equipements": [{{ "id": "a" }}, {{ "id": "b" }}],
+            "liens": [{{ "id": "l", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }}, {fields} }}] }}"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn le_trace_d_un_cable_est_repris() {
+    let import = read_text(
+        r#"{ "format": 2, "cablesCoudes": true, "cablesEnPeigne": true,
+            "equipements": [
+                { "id": "a", "taille": "petit", "interfaces": [{ "id": "i1" }] },
+                { "id": "b", "taille": "grand", "position": { "x": 10.12345649, "y": -2.5 } }, { "id": "c" } ],
+            "agregats": [
+                { "id": "g", "equipement": "a", "membres": ["i1", "i2", "i1", ""] },
+                { "id": "h", "equipement": "z", "membres": ["i1"] }, { "equipement": "a" } ],
+            "liens": [
+                { "id": "l", "a": { "equipement": "a", "interface": "i1" }, "b": { "equipement": "b" },
+                  "support": "dac", "forme": "courbe", "trait": "points", "couleur": "rouge",
+                  "points": [{ "x": 1, "y": 2 }, { "x": 3.5 }], "courbure": -12.25 },
+                { "id": "m", "a": { "equipement": "a" }, "b": { "equipement": "c" }, "support": "télépathie",
+                  "forme": "zigzag", "palier": { "axe": "y", "position": 42.5 } },
+                { "id": "n", "a": { "equipement": "a" }, "b": { "equipement": "a" }, "points": [{ "x": 9 }] } ] }"#,
+    )
+    .unwrap();
+    let document = &import.document;
+    assert_eq!(
+        document.cabling(),
+        Cabling {
+            shape: CableShape::Angled,
+            combed: true
+        }
+    );
+    let sizes: Vec<_> = document.devices().iter().map(|device| device.size).collect();
+    assert_eq!(sizes, [DeviceSize::Small, DeviceSize::Large, DeviceSize::Normal]);
+    // Au millionième, comme kyfRev.
+    assert_eq!(
+        document.devices()[1].position,
+        Position {
+            x: 10.123456,
+            y: -2.5
+        }
+    );
+    assert_eq!(document.aggregates().len(), 1);
+    // « i2 » n'est pas un port de l'équipement : comme dans kyfRev, il ne donne pas un trait de plus.
+    assert_eq!(document.aggregates()[0].members, [ObjectId::new("i1")]);
+    let [first, second, third] = document.links() else {
+        panic!("trois câbles");
+    };
+    assert_eq!(first.a.interface, Some(ObjectId::new("i1")));
+    assert_eq!(first.b.interface, None);
+    assert_eq!(
+        (first.medium, first.style),
+        (Medium::Dac, Some(LineStyle::Dotted))
+    );
+    assert_eq!((first.shape, first.bend), (Some(CableShape::Curved), Some(-12.2)));
+    assert_eq!(
+        first.waypoints,
+        [Position { x: 1.0, y: 2.0 }, Position { x: 3.5, y: 0.0 }]
+    );
+    assert_eq!((second.medium, second.shape), (Medium::Copper, None));
+    assert_eq!(second.landing, Some(Landing::Horizontal(42.5)));
+    assert_eq!(third.waypoints.len(), 1);
+    assert_eq!(import.report.count(Omission::Aggregates), 2);
+    assert_eq!(import.report.count(Omission::CableColors), 1);
+    assert_eq!(import.report.count(Omission::ShortenedRoutes), 0);
+}
+
+#[test]
+fn chaque_support_de_kyfrev_est_connu() {
+    let names = [
+        "cuivre",
+        "fibre-monomode",
+        "fibre-multimode",
+        "dac",
+        "aoc",
+        "radio",
+        "cellulaire",
+        "fibre-channel",
+        "usb",
+        "console",
+        "virtuel",
+        "operateur",
+        "haute-disponibilite",
+        "personnalise",
+    ];
+    let media: HashSet<Medium> = names
+        .iter()
+        .map(|name| with_link(&format!("\"support\": \"{name}\"")).document.links()[0].medium)
+        .collect();
+    assert_eq!(media.len(), 14);
+}
+
+#[test]
+fn un_trace_demesure_est_ramene_dans_les_bornes() {
+    let points = vec![r#"{ "x": 1, "y": 1 }"#; 50_000].join(",");
+    let import = with_link(&format!("\"points\": [{points}]"));
+    assert_eq!(import.document.links()[0].waypoints.len(), 64);
+    assert_eq!(import.report.count(Omission::ShortenedRoutes), 1);
+
+    let import = with_link(
+        r#""points": [{ "x": -1e300, "y": 3 }], "courbure": 1e300, "palier": { "axe": "x", "position": -1e300 }"#,
+    );
+    let link = &import.document.links()[0];
+    assert_eq!(
+        link.waypoints,
+        [Position {
+            x: -MAX_COORDINATE,
+            y: 3.0
+        }]
+    );
+    assert_eq!(
+        (link.bend, link.landing),
+        (Some(MAX_BEND), Some(Landing::Vertical(-MAX_LANDING)))
+    );
+    assert_eq!(import.report.count(Omission::ShortenedRoutes), 1);
+
+    // Chaque valeur ramenée à sa borne est comptée, même seule, et une fois par câble.
+    for fields in [
+        r#""courbure": -2000.5"#,
+        r#""palier": { "axe": "y", "position": 1000001 }"#,
+        r#""points": [{ "x": 1e6 }, { "y": 1e6 }], "courbure": 9999"#,
+    ] {
+        assert_eq!(
+            with_link(fields).report.count(Omission::ShortenedRoutes),
+            1,
+            "{fields}"
+        );
+    }
+    for fields in [
+        r#""courbure": 2000"#,
+        r#""palier": { "axe": "y", "position": -1000000 }"#,
+        r#""courbure": 1.23456, "points": [{ "x": 1.00000001 }]"#,
+    ] {
+        assert_eq!(
+            with_link(fields).report.count(Omission::ShortenedRoutes),
+            0,
+            "{fields}"
+        );
+    }
+}
+
+#[test]
+fn une_valeur_de_trace_illisible_est_ignoree_et_comptee() {
+    let usual = (Vec::new(), None, None, None);
+    for fields in [
+        r#""points": [null]"#,
+        r#""points": 3"#,
+        r#""points": [7, "x", true, [1], [[{}]], { "x": "12" }, { "y": { "z": [1] } }]"#,
+        r#""courbure": "12""#,
+        r#""courbure": { "a": [1, { "b": 2 }] }"#,
+        r#""courbure": [1, 2]"#,
+        r#""palier": "x""#,
+        r#""palier": { "axe": "z", "position": 1 }"#,
+        r#""palier": { "axe": "x", "position": "1" }"#,
+        r#""forme": 4"#,
+        r#""trait": ["tirets"]"#,
+    ] {
+        // Un champ de plus derrière : la lecture reprend au bon endroit.
+        let import = with_link(&format!(r#"{fields}, "support": "dac""#));
+        let link = &import.document.links()[0];
+        assert_eq!(link.medium, Medium::Dac, "{fields}");
+        assert_eq!(
+            (link.waypoints.clone(), link.bend, link.landing, link.shape),
+            usual,
+            "{fields}"
+        );
+        assert_eq!(import.report.count(Omission::ShortenedRoutes), 1, "{fields}");
+    }
+    // Les autres points restent.
+    let import =
+        with_link(r#""points": [{ "x": 1, "y": 2 }, null, { "x": 3 }], "courbure": null, "palier": null"#);
+    let places: Vec<_> = import.document.links()[0]
+        .waypoints
+        .iter()
+        .map(|point| (point.x, point.y))
+        .collect();
+    assert_eq!(places, [(1.0, 2.0), (3.0, 0.0)]);
+    assert_eq!(import.report.count(Omission::ShortenedRoutes), 1);
+    assert_eq!(
+        with_link(r#""points": null, "courbure": null"#)
+            .report
+            .count(Omission::ShortenedRoutes),
+        0
+    );
+}
+
+#[test]
+fn un_agregat_ne_garde_que_les_ports_de_son_equipement() {
+    let read_members = |ports: usize, members: &str| {
+        let ports: Vec<String> = (0..ports)
+            .map(|rank| format!(r#"{{ "id": "i{rank}" }}"#))
+            .collect();
+        let import = read_text(&format!(
+            r#"{{ "format": 2, "equipements": [{{ "id": "a", "interfaces": [{{}}, null, {}] }},
+                    {{ "id": "b", "interfaces": [{{ "id": "ailleurs" }}] }}],
+                "agregats": [{{ "id": "g", "equipement": "a", "membres": [{members}] }}] }}"#,
+            ports.join(",")
+        ))
+        .unwrap();
+        let members = import
+            .document
+            .aggregates()
+            .first()
+            .map_or(0, |one| one.members.len());
+        assert_eq!(import.report.count(Omission::Ports), ports.len() + 3);
+        let count = |omission| import.report.count(omission);
+        (
+            members,
+            count(Omission::Aggregates),
+            count(Omission::ShortenedAggregates),
+        )
+    };
+    assert_eq!(
+        read_members(3, r#""i0", "i2", "i0", "i9", "ailleurs", """#),
+        (2, 0, 0)
+    );
+    assert_eq!(read_members(3, r#""i9", "ailleurs""#), (0, 1, 0));
+    // Au-delà de 64 ports, les premiers restent, et la coupe est comptée.
+    let many = |count: usize| {
+        (0..count)
+            .map(|rank| format!(r#""i{rank}""#))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    assert_eq!(read_members(70, &many(64)), (64, 0, 0));
+    assert_eq!(read_members(70, &many(65)), (64, 0, 1));
+}
+
+#[test]
+fn les_points_de_passage_ont_un_total() {
+    let points = vec![r#"{ "x": 1 }"#; 64].join(",");
+    let links: Vec<String> = (0..MAX_ROUTE_POINTS / 64 + 10)
+        .map(|rank| {
+            format!(
+                r#"{{ "id": "l{rank}", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }}, "points": [{points}] }}"#
+            )
+        })
+        .collect();
+    let import = read_text(&format!(
+        r#"{{ "format": 2, "equipements": [{{ "id": "a" }}, {{ "id": "b" }}], "liens": [{}] }}"#,
+        links.join(",")
+    ))
+    .unwrap();
+    // Tous les câbles restent ; les derniers ont la route que le plan leur trouve, et sont comptés.
+    let lengths: Vec<usize> = import
+        .document
+        .links()
+        .iter()
+        .map(|link| link.waypoints.len())
+        .collect();
+    assert_eq!(lengths.len(), links.len());
+    assert_eq!(lengths.iter().sum::<usize>(), MAX_ROUTE_POINTS / 64 * 64);
+    assert_eq!(lengths.iter().filter(|length| **length == 0).count(), 10);
+    assert_eq!(import.report.count(Omission::ShortenedRoutes), 10);
+}
+
+#[test]
+fn trop_d_agregats_sont_refuses() {
+    let many = vec!["{}"; MAX_OBJECTS + 1].join(",");
+    assert_eq!(
+        code(&format!("{{ \"format\": 2, \"agregats\": [{many}] }}")),
+        "XCH-005"
+    );
+}
+
+#[test]
+fn le_trace_repris_est_celui_de_la_premiere_page() {
+    let trace_on = |page: &str, other: &str| {
+        let import = read_text(&format!(
+            r#"{{ "format": 4, "pages": [{{ "id": "p1" }}, {{ "id": "p2" }}],
+                "equipements": [
+                    {{ "id": "a", "page": "p1", "ailleurs": [{{ "page": "p2" }}] }},
+                    {{ "id": "b", "page": "{other}", "ailleurs": [{{ "page": "p1" }}] }} ],
+                "liens": [{{ "id": "l", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }},
+                    "points": [{{ "x": 1 }}], "pageDuTrace": "{page}",
+                    "ailleurs": [{{ "page": "p1", "points": [{{ "x": 7 }}], "courbure": 5 }}] }}] }}"#
+        ))
+        .unwrap();
+        let link = &import.document.links()[0];
+        (link.waypoints[0].x, link.bend)
+    };
+    assert_eq!(trace_on("p1", "p2"), (1.0, None));
+    assert_eq!(trace_on("p2", "p2"), (7.0, Some(5.0)));
+    // Une seule page en commun, ou une page inconnue : le tracé du câble est le bon.
+    assert_eq!(trace_on("p2", "p1"), (1.0, None));
+    assert_eq!(trace_on("p9", "p2"), (1.0, None));
+}
+
+#[test]
+fn le_coude_du_format_1_devient_un_point_de_passage() {
+    let import = read_text(
+        r#"{ "version": 1,
+            "equipements": [{ "id": "1", "x": 0.4, "y": 0 }, { "id": "2", "x": 101, "y": -0.5 }],
+            "liens": [
+                { "de": "1", "vers": "2", "forme": "coude", "coude": { "x": 10.2, "y": 20 } },
+                { "de": "1", "vers": "2", "forme": "ligne", "coude": { "x": 10, "y": 20 } } ] }"#,
+    )
+    .unwrap();
+    // Les demis vont vers le haut : 50,5 donne 61, et −0,5 donne 0.
+    assert_eq!(
+        import.document.devices()[1].position,
+        Position { x: 101.0, y: 0.0 }
+    );
+    assert_eq!(
+        import.document.links()[0].waypoints,
+        [Position { x: 61.0, y: 20.0 }]
+    );
+    assert!(import.document.links()[1].waypoints.is_empty());
 }
 
 #[test]
@@ -269,7 +583,7 @@ fn un_fichier_abime_ne_fait_jamais_paniquer() {
         seed ^= seed << 17;
         (seed % below as u64) as usize
     };
-    let source = br#"{"format":2,"titre":"T","pages":[{"id":"p"},{"id":"q"}],"equipements":[{"id":"a","type":"pc","nom":"A","page":"p","position":{"x":1,"y":2},"interfaces":[{}],"ailleurs":[{"page":"q","position":{"x":1}}]},{"id":"b"}],"liens":[{"id":"l","a":{"equipement":"a"},"b":{"equipement":"b"},"support":"cuivre","points":[1]}],"vlans":[{}]}"#;
+    let source = br#"{"format":2,"titre":"T","pages":[{"id":"p"},{"id":"q"}],"equipements":[{"id":"a","type":"pc","nom":"A","page":"p","position":{"x":1,"y":2},"interfaces":[{}],"ailleurs":[{"page":"q","position":{"x":1}}]},{"id":"b"}],"liens":[{"id":"l","a":{"equipement":"a"},"b":{"equipement":"b"},"support":"cuivre","points":[{"x":1,"y":2}],"palier":{"axe":"x","position":3},"courbure":4,"pageDuTrace":"q","ailleurs":[{"page":"p","points":[{"x":1}]}]}],"agregats":[{"id":"g","equipement":"a","membres":["i"]}],"vlans":[{}]}"#;
     let pieces: [&[u8]; 10] = [
         b"null", b"[", b"]", b"{", b"}", b"\"", b"-1e308", b",", b"\\u0000", b"\xff",
     ];

@@ -18,6 +18,7 @@ kyf_exchange = { path = "crates/kyf_exchange" }
 kyf_layout = { path = "crates/kyf_layout" }
 kyf_render = { path = "crates/kyf_render" }
 kyf_app = { path = "crates/kyf_app" }
+kyf_windows = { path = "crates/kyf_windows" }
 # Lire du JSON (schémas de kyfRev, catalogue, cargo metadata), avec une profondeur bornée.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -35,6 +36,10 @@ egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
 pollster = "1.0.3"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 resvg = { version = "0.51", default-features = false }
+
+# Windows. Les deux sont déjà amenés par eframe, aux mêmes versions.
+raw-window-handle = { version = "0.6.2", default-features = false }
+windows-sys = "0.61.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

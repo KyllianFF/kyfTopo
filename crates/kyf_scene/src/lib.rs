@@ -4,8 +4,10 @@
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
 pub mod font;
+pub mod path;
 pub mod theme;
 
+use path::{Ellipse, Path, Pen};
 use std::sync::Arc;
 
 /// Un point du plan ou de l'écran.
@@ -105,34 +107,99 @@ pub enum Token {
     Grid,
     /// Texte principal.
     Text,
-    /// Câble en cuivre, ou sans support connu.
-    Cable,
-    /// Fibre.
+    /// Câble en cuivre, ou nommé par l'auteur du schéma.
+    Copper,
+    /// Fibre monomode ou multimode.
     Fiber,
+    /// DAC et AOC : un câble qui a ses modules.
+    Direct,
+    /// Fibre Channel.
+    FibreChannel,
+    /// Liaison sans fil.
+    Radio,
+    /// Connexion virtuelle.
+    Virtual,
     /// Liaison d'opérateur.
     Wan,
+    /// Lien entre les deux membres d'une paire.
+    HighAvailability,
+    /// Console et USB.
+    Console,
     /// Ce qui est choisi. Rien d'autre.
     Selection,
 }
 
-/// Le trait d'un tracé.
+impl Token {
+    /// Les couleurs des câbles, une par famille.
+    pub const CABLES: [Self; 9] = [
+        Self::Copper,
+        Self::Fiber,
+        Self::Direct,
+        Self::FibreChannel,
+        Self::Radio,
+        Self::Virtual,
+        Self::Wan,
+        Self::HighAvailability,
+        Self::Console,
+    ];
+}
+
+/// Longueurs d'un plein, d'un vide, d'un plein et d'un vide, qui se répètent. Un bout rond s'ajoute à chaque plein, sauf
+/// si [`Stroke::flat_dashes`].
+pub type Dash = [f64; 4];
+
+/// Les tirets d'un trait, en pixels. [`path::Path::dashes`] les pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dashing {
+    /// Leurs longueurs.
+    pub lengths: Dash,
+    /// Leurs bouts sont-ils droits ? Sinon, ils sont ronds et dépassent d'une demi-épaisseur.
+    pub flat: bool,
+}
+
+impl Dashing {
+    /// Les mêmes, sur un écran à `density` pixels physiques par pixel.
+    pub fn scaled(self, density: f64) -> Self {
+        Self {
+            lengths: self.lengths.map(|length| length * density),
+            ..self
+        }
+    }
+}
+
+/// Le trait d'un tracé. Ses angles sont ronds, et ses bouts aussi, sauf si [`Stroke::flat_dashes`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke {
     /// Couleur.
     pub token: Token,
     /// Épaisseur dans l'unité du plan. À l'écran, elle ne descend pas sous [`MIN_STROKE`].
     pub width: f64,
-    /// Longueurs du plein et du vide, dans l'unité du plan. `None` : trait continu.
-    pub dash: Option<(f64, f64)>,
+    /// Ses tirets, dans l'unité du plan. `None` : trait continu.
+    pub dash: Option<Dash>,
+}
+
+impl Stroke {
+    /// Les tirets ont-ils des bouts droits ? Oui si leurs vides ne dépassent pas l'épaisseur du trait : des bouts ronds
+    /// les boucheraient, et le câble ressemblerait à une corde.
+    pub fn flat_dashes(&self) -> bool {
+        self.dash.is_some_and(|dash| dash[1].min(dash[3]) <= self.width)
+    }
 }
 
 /// Ce qu'un élément dessine.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
-    /// Une ligne brisée ouverte.
-    Line {
-        /// Au moins deux points.
-        points: Vec<Point>,
+    /// Un tracé ouvert.
+    Path {
+        /// Par où il passe.
+        path: Path,
+        /// Son trait.
+        stroke: Stroke,
+    },
+    /// Une ellipse vide, en travers d'un câble.
+    Ring {
+        /// Sa place.
+        ellipse: Ellipse,
         /// Son trait.
         stroke: Stroke,
     },
@@ -170,6 +237,24 @@ pub struct Item {
 }
 
 impl Item {
+    /// Un tracé et son trait.
+    pub fn path(object: Arc<str>, path: Path, stroke: Stroke) -> Self {
+        Self {
+            object,
+            bounds: path.bounds().expand(stroke.width / 2.0),
+            shape: Shape::Path { path, stroke },
+        }
+    }
+
+    /// Une ellipse et son trait.
+    pub fn ring(object: Arc<str>, ellipse: Ellipse, stroke: Stroke) -> Self {
+        Self {
+            object,
+            bounds: ellipse.bounds().expand(stroke.width / 2.0),
+            shape: Shape::Ring { ellipse, stroke },
+        }
+    }
+
     /// Un nom posé sous `top`, avec sa largeur lue dans la police.
     pub fn name(object: Arc<str>, top: Point, text: Arc<str>, size: f64, token: Token) -> Self {
         let width = font::width(&text);
@@ -190,7 +275,10 @@ impl Item {
     /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         match &self.shape {
-            Shape::Line { .. } => Some(view.rect_to_screen(&self.bounds).expand(MIN_STROKE / 2.0)),
+            // Un trait se cale sur les pixels : il peut bouger d'un demi.
+            Shape::Path { .. } => Some(view.rect_to_screen(&self.bounds).expand(MIN_STROKE)),
+            Shape::Ring { ellipse, .. } => (ellipse.radii.1 * view.zoom >= Ellipse::MIN)
+                .then(|| view.rect_to_screen(&self.bounds).expand(MIN_STROKE)),
             Shape::Icon { rect, .. } => Some(view.rect_to_screen(rect)),
             Shape::Label { top, width, size, .. } => view.name(*top, *width, *size).map(|name| name.place),
         }
@@ -207,7 +295,7 @@ impl Item {
             Shape::Label { .. } => self.on_screen(&view).map_or(self.bounds, |place| {
                 Rect::from_points(view.to_plan(place.min), view.to_plan(place.max)).union(&self.bounds)
             }),
-            Shape::Line { .. } | Shape::Icon { .. } => self.bounds,
+            Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } => self.bounds,
         }
     }
 }
@@ -241,6 +329,8 @@ impl Scene {
 pub const MIN_TEXT: f64 = 12.0;
 /// Plus petite épaisseur d'un trait, en pixels d'écran.
 pub const MIN_STROKE: f64 = 1.0;
+/// Plus petit vide entre deux tirets, en pixels d'écran : plus court, le trait serait gris et non coupé.
+pub const MIN_GAP: f64 = 2.0;
 /// Zoom sous lequel aucun nom n'est écrit.
 pub const NAMES_FROM: f64 = 0.34;
 /// Plus petit zoom.
@@ -337,11 +427,30 @@ impl View {
         })
     }
 
-    /// Longueurs du plein et du vide d'un trait à l'écran.
-    pub fn dash(&self, stroke: &Stroke) -> Option<(f64, f64)> {
-        // Les tirets suivent l'épaisseur du trait : à petit zoom, ils ne se fondent pas en un trait gris.
-        let scale = self.zoom.max(MIN_STROKE / stroke.width);
-        stroke.dash.map(|(full, gap)| (full * scale, gap * scale))
+    /// Les tirets d'un trait à l'écran ; `None` s'il est continu, ou si ses vides ne se verraient pas.
+    pub fn dash(&self, stroke: &Stroke) -> Option<Dashing> {
+        let floor = MIN_STROKE / stroke.width;
+        let [_, gap, _, last] = stroke.dash?;
+        if gap.max(last) * self.zoom.max(floor) < MIN_GAP {
+            return None;
+        }
+        // De loin, l'épaisseur du trait ne diminue plus. Les tirets ne diminuent plus non plus, mais par doublements :
+        // entre deux, ils suivent le zoom et restent collés au plan. Sinon, ils glisseraient à chaque image.
+        let double = (floor / self.zoom).log2().ceil().max(0.0).exp2();
+        Some(Dashing {
+            lengths: stroke.dash?.map(|length| length * self.zoom * double),
+            flat: stroke.flat_dashes(),
+        })
+    }
+
+    /// Comment un trait de cette épaisseur se pose sur les pixels.
+    pub fn pen(&self, width: f64) -> Pen {
+        Pen {
+            scale: self.zoom,
+            offset: Point::new(self.origin.x * self.zoom, self.origin.y * self.zoom),
+            width: self.stroke_width(width),
+            extra: 0.0,
+        }
     }
 
     /// Taille d'un texte à l'écran, ou `None` si le zoom le masque.
@@ -409,6 +518,33 @@ mod tests {
             let place = item.on_screen(&view).unwrap();
             assert!(reach.contains(view.to_plan(place.min)) && reach.contains(view.to_plan(place.max)));
         }
+    }
+
+    #[test]
+    fn des_tirets_trop_serres_deviennent_un_trait_continu() {
+        let dash = |zoom, width, dash| {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            view.dash(&Stroke {
+                token: Token::Fiber,
+                width,
+                dash: Some(dash),
+            })
+        };
+        let rope = [14.0, 3.0, 14.0, 3.0];
+        let dash = |zoom, width, lengths| dash(zoom, width, lengths).map(|dash| dash.lengths);
+        assert_eq!(dash(1.0, 3.5, rope), Some(rope));
+        assert_eq!(dash(0.5, 3.5, rope), None);
+        // Des pointillés larges restent des pointillés, même de très loin.
+        let dots = [1.0, 6.0, 1.0, 6.0];
+        let scaled = |scale| Some(dots.map(|length| length * scale));
+        assert_eq!(dash(0.5, 2.0, dots), scaled(0.5));
+        // Ils y sont 64, 2 ou 1 fois plus longs que ne le voudrait le zoom : de quoi se lire, sans plus.
+        assert_eq!(dash(0.01, 2.0, dots), scaled(0.64));
+        assert_eq!(dash(0.3, 2.0, dots), scaled(0.6));
+        assert_eq!(dash(0.7, 2.0, dots), scaled(0.7));
     }
 
     #[test]

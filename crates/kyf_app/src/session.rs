@@ -1,8 +1,13 @@
 //! Le schéma ouvert et sa vue.
 
+use crate::focus::{Focus, Target, Ties};
+use kyf_layout::{STRAND_STEP, Shortcuts};
 use kyf_model::{Device, Document, ObjectId};
+use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// Zooms où s'arrêtent les boutons et les touches.
 const ZOOM_STEPS: [f64; 16] = [
@@ -10,6 +15,8 @@ const ZOOM_STEPS: [f64; 16] = [
 ];
 /// Côté minimal de la zone cliquable d'un équipement, en pixels d'écran.
 const MIN_TARGET: f64 = 16.0;
+/// Un câble se survole jusqu'à cette distance de chacun de ses bords, en pixels d'écran.
+const GRAB: f64 = 6.0;
 
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,24 +29,32 @@ pub struct Insets {
     pub bottom: f64,
 }
 
-/// Un schéma ouvert : le document, sa scène, la vue et l'équipement choisi.
+/// Un schéma ouvert : le document, sa scène, la vue, ce qui est survolé et l'équipement choisi.
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
     document: Document,
     scene: Scene,
+    shortcuts: Shortcuts,
     index: SpatialIndex,
+    ties: Ties,
     /// Noms sans casse ni accents, dans l'ordre des équipements.
     names: Vec<String>,
     view: View,
     size: Point,
+    hovered: Option<Target>,
     selected: Option<ObjectId>,
+    focus: Arc<Focus>,
 }
 
 impl Session {
     /// Ouvre un document à 100 %, coin du plan en haut à gauche.
     pub fn new(document: Document) -> Self {
-        let scene = kyf_layout::build_scene(&document);
+        let layout = kyf_layout::layout(&document);
+        let shortcuts = layout.shortcuts;
+        let bundles = Ties::bundles(&document, &layout);
+        let scene = layout.into_scene(&document);
+        let ties = Ties::new(&document, &scene, &bundles);
         let index = SpatialIndex::new(&scene);
         let names = document
             .devices()
@@ -49,12 +64,21 @@ impl Session {
         Self {
             document,
             scene,
+            shortcuts,
             index,
+            ties,
             names,
             view: View::default(),
             size: Point::new(1.0, 1.0),
+            hovered: None,
             selected: None,
+            focus: Arc::default(),
         }
+    }
+
+    /// Ce que le tracé a dû simplifier : rien, pour un vrai schéma.
+    pub fn shortcuts(&self) -> Shortcuts {
+        self.shortcuts
     }
 
     /// Le document ouvert.
@@ -152,24 +176,46 @@ impl Session {
 
     /// Les éléments qui touchent l'écran, du fond vers l'avant. `margin` élargit la zone, en pixels d'écran.
     pub fn visible(&self, margin: f64) -> impl Iterator<Item = &Item> {
+        self.shown(margin).map(|(item, _)| item)
+    }
+
+    /// Comme [`Session::visible`], avec ce que chaque élément représente.
+    pub fn shown(&self, margin: f64) -> impl Iterator<Item = (&Item, Option<Target>)> {
+        self.shown_with(margin, margin, |_| false)
+    }
+
+    /// Comme [`Session::shown`], avec une marge plus large, `reach`, pour ce que `raised` désigne.
+    pub fn shown_with(
+        &self,
+        margin: f64,
+        reach: f64,
+        raised: impl Fn(Option<Target>) -> bool,
+    ) -> impl Iterator<Item = (&Item, Option<Target>)> {
         let view = self.view;
-        let screen = Rect::from_points(Point::default(), self.size).expand(margin);
-        let area = Rect::from_points(view.to_plan(screen.min), view.to_plan(screen.max));
+        let screen = Rect::from_points(Point::default(), self.size);
+        let (near, far) = (screen.expand(margin), screen.expand(reach));
+        let area = Rect::from_points(view.to_plan(far.min), view.to_plan(far.max));
         self.index
             .candidates(&area.expand(MIN_STROKE / view.zoom))
-            .filter_map(|rank| self.scene.items.get(rank))
-            .filter(move |item| {
-                item.on_screen(&view)
-                    .is_some_and(|place| place.intersects(&screen))
+            .filter_map(|rank| Some((self.scene.items.get(rank)?, self.ties.owner(rank))))
+            .filter(move |(item, target)| {
+                item.on_screen(&view).is_some_and(|place| {
+                    place.intersects(&near) || (place.intersects(&far) && raised(*target))
+                })
             })
     }
 
     /// L'équipement placé sous un point de l'écran : celui dont le dessin ou le nom contient le point, le plus en
     /// avant d'abord, sinon celui dont le centre est le plus proche, dans une cible de 16 pixels.
     pub fn device_at(&self, point: Point) -> Option<&Device> {
+        self.device_rank_at(point)
+            .and_then(|rank| self.document.devices().get(rank))
+    }
+
+    fn device_rank_at(&self, point: Point) -> Option<usize> {
         let area = Rect::square(self.view.to_plan(point), MIN_TARGET / self.view.zoom);
         let mut inside = None;
-        let mut nearest: Option<(f64, &Item)> = None;
+        let mut nearest: Option<(f64, usize)> = None;
         for rank in self.index.candidates(&area) {
             let Some(item) = self.scene.items.get(rank) else {
                 continue;
@@ -178,21 +224,105 @@ impl Session {
                 continue;
             };
             match &item.shape {
-                Shape::Line { .. } => {}
-                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(item),
+                Shape::Path { .. } | Shape::Ring { .. } => {}
+                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
                     let gap = (center.x - point.x).hypot(center.y - point.y);
                     if nearest.is_none_or(|(best, _)| gap < best) {
-                        nearest = Some((gap, item));
+                        nearest = Some((gap, rank));
                     }
                 }
                 Shape::Icon { .. } | Shape::Label { .. } => {}
             }
         }
         inside
-            .or(nearest.map(|(_, item)| item))
-            .and_then(|item| self.document.device(&ObjectId::new(&item.object)))
+            .or(nearest.map(|(_, rank)| rank))
+            .and_then(|item| match self.ties.owner(item) {
+                Some(Target::Device(rank)) => Some(rank),
+                Some(Target::Cable(_)) | None => None,
+            })
+    }
+
+    /// Le câble placé sous un point de l'écran : le plus proche, à six pixels au plus d'un bord de son trait. Un
+    /// agrégat se prend aussi entre ses traits et dans son ellipse.
+    fn cable_at(&self, point: Point) -> Option<Target> {
+        let view = &self.view;
+        // Entre deux traits voisins, les deux écarts font leur distance. Un peu plus autour d'un coin.
+        let between = 1.25 * STRAND_STEP * view.zoom;
+        let reach = GRAB.max(between);
+        let area = Rect::square(view.to_plan(point), 2.0 * (reach + MIN_STROKE) / view.zoom);
+        let mut nearest: Option<(f64, Target)> = None;
+        // Le dernier trait proche mais hors de prise de chaque câble.
+        let mut around: HashMap<Target, f64> = HashMap::new();
+        for rank in self.index.candidates(&area) {
+            let (Some(item), Some(target)) = (self.scene.items.get(rank), self.ties.owner(rank)) else {
+                continue;
+            };
+            let place = item.on_screen(view).map(|place| place.expand(reach));
+            if !place.is_some_and(|place| place.contains(point)) {
+                continue;
+            }
+            // L'écart au milieu du trait, et sa demi-épaisseur.
+            let (gap, half) = match &item.shape {
+                Shape::Icon { .. } | Shape::Label { .. } => continue,
+                Shape::Path { path, stroke } => {
+                    let pen = view.pen(stroke.width);
+                    (path.distance(&pen, point), pen.width / 2.0)
+                }
+                Shape::Ring { ellipse, stroke } => {
+                    let pen = view.pen(stroke.width);
+                    let ellipse = ellipse.on_pixels(pen.scale, pen.offset);
+                    let gap = ellipse.distance(point);
+                    // Un trait plus proche passe devant le dedans d'une ellipse.
+                    let gap = if ellipse.contains(point) {
+                        gap.min(GRAB)
+                    } else {
+                        gap
+                    };
+                    (gap, pen.width / 2.0)
+                }
+            };
+            let held = gap <= GRAB + half || {
+                let other = around.insert(target, gap);
+                other.is_some_and(|other| gap + other <= between)
+            };
+            if held && nearest.is_none_or(|(best, _)| gap <= best) {
+                nearest = Some((gap, target));
+            }
+        }
+        nearest.map(|(_, target)| target)
+    }
+
+    /// Ce qui se survole en un point de l'écran. Un équipement passe avant un câble.
+    pub fn target_at(&self, point: Point) -> Option<Target> {
+        self.device_rank_at(point)
+            .map(Target::Device)
+            .or_else(|| self.cable_at(point))
+    }
+
+    /// Survole ce qui est sous un point de l'écran, ou rien.
+    pub fn hover_at(&mut self, point: Option<Point>) {
+        let hovered = point.and_then(|point| self.target_at(point));
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            self.refocus();
+        }
+    }
+
+    /// Ce qui est survolé.
+    pub fn hovered(&self) -> Option<Target> {
+        self.hovered
+    }
+
+    /// Ce qui ressort du plan. Reste la même valeur partagée tant que ni le survol ni le choix ne changent.
+    pub fn focus(&self) -> &Arc<Focus> {
+        &self.focus
+    }
+
+    fn refocus(&mut self) {
+        let selected = self.selected.as_ref().and_then(|id| self.document.rank(id));
+        self.focus = Arc::new(self.ties.focus(self.hovered, selected));
     }
 
     /// L'équipement choisi.
@@ -202,12 +332,16 @@ impl Session {
 
     /// Choisit un équipement, ou aucun.
     pub fn select(&mut self, id: Option<ObjectId>) {
-        self.selected = id;
+        if self.selected != id {
+            self.selected = id;
+            self.refocus();
+        }
     }
 
     /// Choisit l'équipement placé sous un point de l'écran, ou aucun si le point est vide.
     pub fn select_at(&mut self, point: Point) {
-        self.selected = self.device_at(point).map(|device| device.id.clone());
+        let id = self.device_at(point).map(|device| device.id.clone());
+        self.select(id);
     }
 
     /// Choisit un équipement et l'amène au centre. Un zoom trop faible pour lire son nom remonte à 100 %.
@@ -219,7 +353,7 @@ impl Session {
             self.view.zoom = 1.0;
         }
         self.look_at(Point::new(position.x, position.y), self.middle());
-        self.selected = Some(id.clone());
+        self.select(Some(id.clone()));
     }
 
     /// Cherche des équipements par leur nom, sans tenir compte de la casse ni des accents.
@@ -292,21 +426,53 @@ struct SpatialIndex {
     cell: f64,
     columns: usize,
     rows: usize,
-    cells: Vec<Vec<usize>>,
+    /// Dans chaque case, les rangs de ses éléments.
+    cells: Vec<Vec<u32>>,
     len: usize,
+    /// Cases encore permises à la construction.
+    left: usize,
 }
 
 impl SpatialIndex {
     /// Plus petit côté d'une case, dans l'unité du plan.
     const CELL: f64 = 256.0;
     /// Au plus tant de cases dans un sens.
-    const MOST: f64 = 128.0;
+    const MOST: u32 = 128;
+    /// Places à remplir, au plus. Un réseau inventé de 2 000 équipements en demande environ quatre cents fois moins.
+    const MAX_WORK: usize = 16_000_000;
 
     fn new(scene: &Scene) -> Self {
+        Self::with_work(scene, Self::MAX_WORK)
+    }
+
+    /// `work` : places à remplir, au plus. S'il en faut davantage, les cases sont plus grandes, jusqu'à une seule :
+    /// l'index reste juste, il écarte seulement moins d'éléments.
+    fn with_work(scene: &Scene, work: usize) -> Self {
         let bounds = scene
             .bounds()
             .unwrap_or(Rect::from_points(Point::default(), Point::default()));
-        let cell = Self::CELL.max(bounds.width().max(bounds.height()) / Self::MOST);
+        let mut most = Self::MOST;
+        while most > 1 {
+            if let Some(index) = Self::build(scene, &bounds, most, work) {
+                return index;
+            }
+            most /= 4;
+        }
+        // Une seule case, qui a tout.
+        Self {
+            origin: bounds.min,
+            cell: f64::MAX,
+            columns: 1,
+            rows: 1,
+            cells: vec![(0..scene.items.len()).map(|rank| rank as u32).collect()],
+            len: scene.items.len(),
+            left: 0,
+        }
+    }
+
+    /// `None` si `work` ne suffit pas.
+    fn build(scene: &Scene, bounds: &Rect, most: u32, work: usize) -> Option<Self> {
+        let cell = Self::CELL.max(bounds.width().max(bounds.height()) / f64::from(most));
         let count = |length: f64| (length / cell) as usize + 1;
         let (columns, rows) = (count(bounds.width()), count(bounds.height()));
         let mut index = Self {
@@ -316,28 +482,64 @@ impl SpatialIndex {
             rows,
             cells: vec![Vec::new(); columns * rows],
             len: scene.items.len(),
+            left: work,
         };
         for (rank, item) in scene.items.iter().enumerate() {
+            let rank = rank as u32;
             match &item.shape {
-                // Un long câble en biais a un grand rectangle presque vide : on suit le câble, case après case.
-                Shape::Line { points, stroke } => {
-                    for ends in points.windows(2) {
-                        if let [a, b] = ends {
-                            index.insert_line(rank, *a, *b, stroke.width);
-                        }
-                    }
-                }
-                Shape::Icon { .. } | Shape::Label { .. } => {
-                    for slot in index.slots(&item.reach()) {
-                        index.insert(rank, slot);
-                    }
+                Shape::Path { path, stroke } => index.insert_path(rank, path, stroke.width),
+                Shape::Ring { .. } | Shape::Icon { .. } | Shape::Label { .. } => {
+                    index.insert_rect(rank, &item.reach());
                 }
             }
+            if index.left == 0 {
+                return None;
+            }
         }
-        index
+        Some(index)
     }
 
-    fn insert(&mut self, rank: usize, slot: usize) {
+    /// Un long câble en biais a un grand rectangle presque vide : on suit le câble, étape après étape. Une courbe ne
+    /// sort jamais du rectangle de ses deux bouts et des points qui la tirent.
+    fn insert_path(&mut self, rank: u32, path: &Path, margin: f64) {
+        let mut before = path.start();
+        self.insert_line(rank, before, before, margin);
+        for leg in path.legs() {
+            let (place, end) = match *leg {
+                Leg::Line(end) => {
+                    self.insert_line(rank, before, end, margin);
+                    before = end;
+                    continue;
+                }
+                Leg::Corner { start, corner, end } => {
+                    self.insert_line(rank, before, start, margin);
+                    (
+                        Rect::from_points(start, end).union(&Rect::from_points(corner, corner)),
+                        end,
+                    )
+                }
+                Leg::Bridge { center, radius } => (Rect::square(center, 2.0 * radius), before),
+                Leg::Curve { from, to, end } => (
+                    Rect::from_points(before, end).union(&Rect::from_points(from, to)),
+                    end,
+                ),
+            };
+            self.insert_rect(rank, &place.expand(margin));
+            before = end;
+            if self.left == 0 {
+                return;
+            }
+        }
+    }
+
+    fn insert_rect(&mut self, rank: u32, place: &Rect) {
+        for slot in self.slots(place) {
+            self.insert(rank, slot);
+        }
+    }
+
+    fn insert(&mut self, rank: u32, slot: usize) {
+        self.left = self.left.saturating_sub(1);
         if let Some(cell) = self.cells.get_mut(slot)
             && cell.last() != Some(&rank)
         {
@@ -346,7 +548,7 @@ impl SpatialIndex {
     }
 
     /// Range un trait dans les seules cases qu'il traverse : dans chaque rangée, elles se suivent.
-    fn insert_line(&mut self, rank: usize, a: Point, b: Point, margin: f64) {
+    fn insert_line(&mut self, rank: u32, a: Point, b: Point, margin: f64) {
         let along = Point::new(b.x - a.x, b.y - a.y);
         for row in self.rows(a.y.min(b.y) - margin, a.y.max(b.y) + margin) {
             let top = self.origin.y + row as f64 * self.cell;
@@ -398,6 +600,7 @@ impl SpatialIndex {
         // Un bit par élément : l'ordre et l'unicité viennent sans tri.
         let mut marks = vec![0_u64; self.len.div_ceil(64)];
         for rank in self.slots(area).filter_map(|slot| self.cells.get(slot)).flatten() {
+            let rank = *rank as usize;
             if let Some(word) = marks.get_mut(rank / 64) {
                 *word |= 1 << (rank % 64);
             }
@@ -420,12 +623,7 @@ mod tests {
     use kyf_model::{Link, Medium, Position};
 
     fn device(id: &str, name: &str, x: f64, y: f64) -> Device {
-        Device {
-            id: ObjectId::new(id),
-            kind: "switch".into(),
-            name: name.to_owned(),
-            position: Position { x, y },
-        }
+        Device::new(ObjectId::new(id), "switch", name, Position { x, y })
     }
 
     fn session() -> Session {
@@ -434,12 +632,8 @@ mod tests {
             device("b", "SW-Etage1", 1000.0, 0.0),
             device("c", "Étage 2", 1000.0, 1000.0),
         ];
-        let links = vec![Link {
-            id: ObjectId::new("ac"),
-            a: ObjectId::new("a"),
-            b: ObjectId::new("c"),
-            medium: Medium::Fiber,
-        }];
+        let [id, a, c] = ["ac", "a", "c"].map(ObjectId::new);
+        let links = vec![Link::new(id, a, c, Medium::SingleModeFiber)];
         let mut session = Session::new(Document::new("Essai", devices, links).unwrap());
         session.resize(800.0, 600.0);
         session
@@ -587,7 +781,7 @@ mod tests {
             let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
             // Un câble dont seul le rectangle touche l'écran peut être rendu ou non : il ne se voit pas.
             let shown = |item: &&Item| match &item.shape {
-                Shape::Line { points, .. } => crosses(points[0], points[1], &area),
+                Shape::Path { path, .. } => path.segments().any(|(a, b)| crosses(a, b, &area)),
                 _ => item
                     .on_screen(&view)
                     .is_some_and(|place| place.intersects(&screen)),
@@ -601,6 +795,109 @@ mod tests {
                 found.len(),
                 expected.len()
             );
+        }
+    }
+
+    /// Des points serrés sur le tracé tel qu'il se dessine : ses courbes, ses coins et ses ponts, pas leurs cordes.
+    fn along(path: &Path) -> Vec<Point> {
+        let mut points = vec![path.start()];
+        let mut from = path.start();
+        for leg in path.legs() {
+            let (pull, end) = match *leg {
+                Leg::Line(end) => ([from, end], end),
+                Leg::Corner { start, corner, end } => {
+                    points.push(start);
+                    from = start;
+                    // Une courbe tirée par un point, écrite avec deux.
+                    let third =
+                        |a: Point| Point::new((a.x + 2.0 * corner.x) / 3.0, (a.y + 2.0 * corner.y) / 3.0);
+                    ([third(start), third(end)], end)
+                }
+                Leg::Bridge { center, radius } => {
+                    points.push(Point::new(center.x, center.y - radius));
+                    continue;
+                }
+                Leg::Curve { from, to, end } => ([from, to], end),
+            };
+            for step in 1..=40 {
+                let t = f64::from(step) / 40.0;
+                let u = 1.0 - t;
+                let shares = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let all = [from, pull[0], pull[1], end];
+                let sum = |read: fn(&Point) -> f64| {
+                    all.iter()
+                        .zip(shares)
+                        .map(|(point, share)| read(point) * share)
+                        .sum()
+                };
+                points.push(Point::new(sum(|point| point.x), sum(|point| point.y)));
+            }
+            from = end;
+        }
+        points
+    }
+
+    #[test]
+    fn un_index_trop_lourd_prend_de_plus_grandes_cases_et_reste_juste() {
+        let session = Session::new(crate::samples::generated(500).unwrap());
+        let scene = session.scene();
+        let fine = SpatialIndex::new(scene);
+        let place = session.document().devices()[100].position;
+        let area = Rect::square(Point::new(place.x, place.y), 300.0);
+        let expected: Vec<usize> = fine.candidates(&area).collect();
+        assert!(!expected.is_empty());
+        for work in [2_000, 1_000, 1] {
+            let index = SpatialIndex::with_work(scene, work);
+            let stored: usize = index.cells.iter().map(Vec::len).sum();
+            assert!(index.cells.len() < fine.cells.len());
+            assert!(stored <= work.max(scene.items.len()), "{work} : {stored}");
+            let found: Vec<usize> = index.candidates(&area).collect();
+            assert!(expected.iter().all(|rank| found.contains(rank)), "{work}");
+        }
+    }
+
+    #[test]
+    fn un_cable_courbe_est_rendu_partout_ou_il_passe() {
+        let devices = vec![
+            device("a", "", 0.0, 0.0),
+            device("b", "", 9_000.0, 2_000.0),
+            device("c", "", 300.0, 9_000.0),
+        ];
+        let link = |id: &str, from: &str, to: &str| {
+            let [id, from, to] = [id, from, to].map(ObjectId::new);
+            Link::new(id, from, to, Medium::Copper)
+        };
+        let mut links = vec![link("0", "a", "b"), link("1", "a", "c"), link("2", "b", "c")];
+        links[0].bend = Some(2_000.0);
+        links[1].bend = Some(-2_000.0);
+        // De longs intervalles, donc de grandes courbes entre deux points du tracé.
+        links[2].waypoints = [(-8_000.0, 7_000.0), (8_000.0, 8_000.0), (-6_000.0, -3_000.0)]
+            .map(|(x, y)| Position { x, y })
+            .to_vec();
+        let document = Document::new("Courbes", devices, links).unwrap();
+        for shape in [kyf_model::CableShape::Curved, kyf_model::CableShape::Angled] {
+            let cabling = kyf_model::Cabling { shape, combed: false };
+            let mut session = Session::new(document.clone().with_cabling(cabling));
+            session.resize(12.0, 8.0);
+            let items = session.scene().items.clone();
+            let mut missing = 0;
+            let mut tried = 0;
+            for item in &items {
+                let Shape::Path { path, .. } = &item.shape else {
+                    continue;
+                };
+                for point in along(path) {
+                    // Une très petite fenêtre, posée sur le trait.
+                    session.set_view(View {
+                        zoom: 4.0,
+                        origin: Point::new(point.x - 1.5, point.y - 1.0),
+                    });
+                    tried += 1;
+                    missing += usize::from(!session.visible(0.0).any(|found| found == item));
+                }
+            }
+            assert!(tried > 500, "{shape:?} : {tried}");
+            assert_eq!(missing, 0, "{shape:?} : {missing} manques sur {tried}");
         }
     }
 
@@ -630,7 +927,12 @@ mod tests {
                     .document()
                     .devices()
                     .iter()
-                    .map(|device| Rect::square(Point::new(device.position.x, device.position.y), 64.0))
+                    .map(|device| {
+                        Rect::square(
+                            Point::new(device.position.x, device.position.y),
+                            kyf_layout::DEVICE_SIZE,
+                        )
+                    })
                     .filter(|place| {
                         !inside.contains(view.to_screen(place.min))
                             || !inside.contains(view.to_screen(place.max))
@@ -650,10 +952,10 @@ mod tests {
             // Le milieu du dessin et ses quatre coins.
             for (dx, dy) in [
                 (0.0, 0.0),
-                (-31.0, -31.0),
-                (31.0, -31.0),
-                (-31.0, 31.0),
-                (31.0, 31.0),
+                (-27.0, -27.0),
+                (27.0, -27.0),
+                (-27.0, 27.0),
+                (27.0, 27.0),
             ] {
                 let wrong = session
                     .document()
@@ -689,8 +991,8 @@ mod tests {
         let mut session = Session::new(Document::new("Essai", devices, Vec::new()).unwrap());
         session.resize(800.0, 600.0);
         session.zoom_to(0.4, Point::default());
-        // À 40 %, le nom est écrit en 12 pixels : il descend à 16,8 pixels sous son haut, à 13,6 du centre.
-        let low = Point::new(0.0, 34.0 * 0.4 + 16.0);
+        // À 40 %, le nom est écrit en 12 pixels : il descend à 16,8 pixels sous son haut, à 12 du centre.
+        let low = Point::new(0.0, 30.0 * 0.4 + 16.0);
         assert!(session.device_at(low).is_some());
         // Le dessin est à gauche de l'écran, la fin du nom y est encore.
         session.pan_by(-60.0, 100.0);
@@ -711,11 +1013,11 @@ mod tests {
             })
             .collect();
         let links = (0..20_000)
-            .map(|rank| Link {
-                id: ObjectId::new(format!("l{rank}")),
-                a: ObjectId::new(format!("d{}", rank % 200)),
-                b: ObjectId::new(format!("d{}", 200 + (rank * 7 + rank / 200) % 200)),
-                medium: Medium::Copper,
+            .map(|rank| {
+                let id = ObjectId::new(format!("l{rank}"));
+                let a = ObjectId::new(format!("d{}", rank % 200));
+                let b = ObjectId::new(format!("d{}", 200 + (rank * 7 + rank / 200) % 200));
+                Link::new(id, a, b, Medium::Copper)
             })
             .collect();
         let document = Document::new("Travers", devices, links).unwrap();
@@ -724,6 +1026,7 @@ mod tests {
         let spent = start.elapsed();
         println!("ouverture : {spent:.1?}");
         assert_eq!(session.scene().items.len(), 20_800);
+        assert!(session.shortcuts().is_none());
         // Large : même sans optimisation, sur une machine lente.
         assert!(spent.as_secs_f64() < 3.0, "{spent:.1?}");
     }

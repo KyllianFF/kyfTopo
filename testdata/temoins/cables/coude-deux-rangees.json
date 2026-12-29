@@ -1,0 +1,33 @@
+{
+  "cas": "coude-deux-rangees",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "À angle, deux rangées",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_a","type":"switch-coeur","nom":"a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"3","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_b","type":"switch","nom":"b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":-260,"y":200}},
+      {"id":"d_c","type":"switch","nom":"c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":200}},
+      {"id":"d_d","type":"switch","nom":"d","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":261,"y":201}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_a","interface":"i_1"},"b":{"equipement":"d_b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_a","interface":"i_2"},"b":{"equipement":"d_c","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_a","interface":"i_3"},"b":{"equipement":"d_d","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "cablesCoudes": true
+  },
+  "cables": [
+    {"id":"l_01","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":-12,"arrivee":0,"milieu":0},"ecart":0,"trace":[[-12,22.125],[-12,100],[-260,100],[-260,188.375]],"brins":null,"chemins":["M-12.0 22.1 L-12.0 92.0 Q-12.0 100.0 -20.0 100.0 L-252.0 100.0 Q-260.0 100.0 -260.0 108.0 L-260.0 188.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":0,"arrivee":0,"milieu":0},"ecart":0,"trace":[[0,22.125],[0,188.375]],"brins":null,"chemins":["M0.0 22.1 L0.0 188.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":true,"courbe":false,"route":{"forme":"z-vertical","depart":12,"arrivee":0,"milieu":0},"ecart":0,"trace":[[12,22.125],[12,101],[261,101],[261,189.375]],"brins":null,"chemins":["M12.0 22.1 L12.0 93.0 Q12.0 101.0 20.0 101.0 L253.0 101.0 Q261.0 101.0 261.0 109.0 L261.0 189.4"],"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03"]
+}

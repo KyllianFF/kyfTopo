@@ -1,12 +1,19 @@
 //! La forme des fichiers de kyfRev, réduite à ce qui est lu.
 //!
 //! Le fichier n'est jamais chargé en entier dans un arbre : un petit JSON hostile y prendrait des gigaoctets. Ce qui
-//! n'est que compté ne coûte aucune mémoire, et une liste ne garde que [`MAX_OBJECTS`] éléments.
+//! n'est que compté ne coûte aucune mémoire, et une liste ne garde que ses premiers éléments.
 
 use super::MAX_OBJECTS;
-use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
+use kyf_model::{MAX_MEMBERS, MAX_WAYPOINTS};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{
+    Deserialize, Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+};
 use std::fmt;
 use std::marker::PhantomData;
+
+/// Pages d'un schéma, au plus. C'est la limite de kyfRev : un objet n'a pas plus de places ni de tracés.
+const MAX_PAGES: usize = 200;
 
 #[derive(serde::Deserialize)]
 pub struct Raw {
@@ -24,7 +31,7 @@ pub struct Raw {
     #[serde(default)]
     pub vlans: Count,
     #[serde(default)]
-    pub agregats: Count,
+    pub agregats: List<RawAggregate>,
     #[serde(default)]
     pub groupes: Count,
     #[serde(default)]
@@ -33,6 +40,12 @@ pub struct Raw {
     pub ensembles: Count,
     #[serde(default)]
     pub modeles: Count,
+    #[serde(rename = "cablesCoudes")]
+    pub cables_coudes: Option<bool>,
+    #[serde(rename = "cablesCourbes")]
+    pub cables_courbes: Option<bool>,
+    #[serde(rename = "cablesEnPeigne")]
+    pub cables_en_peigne: Option<bool>,
     /// Format 1.
     #[serde(default)]
     pub zones: Count,
@@ -55,12 +68,13 @@ pub struct RawDevice {
     pub page: Option<String>,
     #[serde(default)]
     pub position: RawPoint,
+    pub taille: Option<String>,
     #[serde(default)]
-    pub interfaces: Count,
+    pub interfaces: Ids,
     pub gestion: Option<RawManagement>,
     /// Format 4 : les autres pages où l'équipement est dessiné.
     #[serde(default)]
-    pub ailleurs: List<RawPresence>,
+    pub ailleurs: List<RawPresence, MAX_PAGES>,
     /// Format 1.
     pub x: Option<f64>,
     /// Format 1.
@@ -91,11 +105,24 @@ pub struct RawLink {
     pub a: Option<RawEnd>,
     pub b: Option<RawEnd>,
     pub support: Option<String>,
+    pub couleur: Option<IgnoredAny>,
+    #[serde(rename = "trait", default)]
+    pub line: Loose<String>,
+    /// La forme propre au câble. Au format 1, celle de son trait, avec d'autres noms.
     #[serde(default)]
-    pub points: Count,
-    pub palier: Option<IgnoredAny>,
-    pub courbure: Option<IgnoredAny>,
-    pub forme: Option<IgnoredAny>,
+    pub forme: Loose<String>,
+    #[serde(default)]
+    pub points: RawPoints,
+    #[serde(default)]
+    pub palier: Loose<RawLanding>,
+    #[serde(default)]
+    pub courbure: Loose<f64>,
+    /// Format 4 : la page du tracé ci-dessus.
+    #[serde(rename = "pageDuTrace")]
+    pub page_du_trace: Option<String>,
+    /// Format 4 : ses tracés sur les autres pages.
+    #[serde(default, deserialize_with = "traces")]
+    pub ailleurs: Vec<RawTrace>,
     /// Format 1.
     pub de: Option<String>,
     /// Format 1.
@@ -109,12 +136,295 @@ pub struct RawLink {
     #[serde(rename = "portVers")]
     pub port_vers: Option<String>,
     /// Format 1.
-    pub coude: Option<IgnoredAny>,
+    pub coude: Option<RawPoint>,
 }
 
 #[derive(serde::Deserialize)]
 pub struct RawEnd {
     pub equipement: Option<String>,
+    pub interface: Option<String>,
+}
+
+/// Les points de passage. Un seul illisible n'empêche pas de lire les autres. Seuls ceux qui se lisent sont gardés :
+/// un fichier peut en porter des millions, sur des pages qui ne servent pas.
+#[derive(Default)]
+pub struct RawPoints {
+    pub places: Vec<(f64, f64)>,
+    /// Vrai s'il en manque : illisibles, ou trop nombreux.
+    pub wrong: bool,
+}
+
+impl<'de> Deserialize<'de> for RawPoints {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Places(RawPoints);
+        impl<'de> Deserialize<'de> for Places {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_seq(Reader).map(Places)
+            }
+        }
+
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = RawPoints;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<RawPoints, A::Error> {
+                let mut points = RawPoints::default();
+                for _ in 0..MAX_WAYPOINTS {
+                    let Some(point) = list.next_element::<Loose<RawWaypoint>>()? else {
+                        points.places.shrink_to_fit();
+                        return Ok(points);
+                    };
+                    // Un point à moitié lisible serait posé n'importe où : il est ignoré en entier.
+                    let mut wrong = matches!(point, Loose::Missing);
+                    let place = point.take(&mut wrong).map(|point| {
+                        let mut place = |value: Loose<f64>| value.take(&mut wrong).unwrap_or(0.0);
+                        (place(point.x), place(point.y))
+                    });
+                    points.wrong |= wrong;
+                    points.places.extend(place.filter(|_| !wrong));
+                }
+                while list.next_element::<IgnoredAny>()?.is_some() {
+                    points.wrong = true;
+                }
+                points.places.shrink_to_fit();
+                Ok(points)
+            }
+        }
+
+        Ok(match Loose::<Places>::deserialize(deserializer)? {
+            Loose::Missing => Self::default(),
+            Loose::Wrong => Self {
+                wrong: true,
+                ..Self::default()
+            },
+            Loose::Read(Places(points)) => points,
+        })
+    }
+}
+
+/// Les tracés d'un câble sur les pages nommées. Les autres ne serviraient à rien.
+fn traces<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RawTrace>, D::Error> {
+    let mut traces = List::<RawTrace, MAX_PAGES>::deserialize(deserializer)?.items;
+    traces.retain(|trace| trace.page.is_some());
+    traces.shrink_to_fit();
+    Ok(traces)
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct RawWaypoint {
+    #[serde(default)]
+    pub x: Loose<f64>,
+    #[serde(default)]
+    pub y: Loose<f64>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct RawLanding {
+    #[serde(default)]
+    pub axe: Loose<RawAxis>,
+    #[serde(default)]
+    pub position: Loose<f64>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub enum RawAxis {
+    #[serde(rename = "x")]
+    X,
+    #[serde(rename = "y")]
+    Y,
+}
+
+/// Un fichier peut en porter des millions : il est gardé petit.
+#[derive(serde::Deserialize)]
+pub struct RawTrace {
+    pub page: Option<Box<str>>,
+    #[serde(default)]
+    pub points: RawPoints,
+    #[serde(default)]
+    pub palier: Loose<RawLanding>,
+    #[serde(default)]
+    pub courbure: Loose<f64>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct RawAggregate {
+    pub id: Option<String>,
+    pub equipement: Option<String>,
+    #[serde(default)]
+    pub membres: List<String, MAX_MEMBERS>,
+}
+
+/// Une valeur dont seul le dessin d'un câble dépend. D'un autre genre que celui attendu, elle ne fait pas refuser le
+/// fichier : elle est ignorée, et peut être comptée.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Loose<T> {
+    /// Absente, ou `null`.
+    #[default]
+    Missing,
+    /// D'un autre genre.
+    Wrong,
+    Read(T),
+}
+
+impl<T> Loose<T> {
+    pub const fn as_ref(&self) -> Loose<&T> {
+        match self {
+            Self::Missing => Loose::Missing,
+            Self::Wrong => Loose::Wrong,
+            Self::Read(value) => Loose::Read(value),
+        }
+    }
+
+    /// La valeur, si elle se lit. `wrong` passe à `true` si elle est là sans se lire.
+    pub fn take(self, wrong: &mut bool) -> Option<T> {
+        match self {
+            Self::Missing => None,
+            Self::Wrong => {
+                *wrong = true;
+                None
+            }
+            Self::Read(value) => Some(value),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Loose<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reader<T>(PhantomData<T>);
+
+        impl<T> Reader<T> {
+            fn scalar<'de, E: Error>(value: impl IntoDeserializer<'de, E>) -> Result<Loose<T>, E>
+            where
+                T: Deserialize<'de>,
+            {
+                Ok(T::deserialize(value.into_deserializer()).map_or(Loose::Wrong, Loose::Read))
+            }
+        }
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Reader<T> {
+            type Value = Loose<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a value")
+            }
+
+            fn visit_unit<E>(self) -> Result<Loose<T>, E> {
+                Ok(Loose::Missing)
+            }
+
+            fn visit_bool<E: Error>(self, value: bool) -> Result<Loose<T>, E> {
+                Self::scalar(value)
+            }
+
+            fn visit_i64<E: Error>(self, value: i64) -> Result<Loose<T>, E> {
+                Self::scalar(value)
+            }
+
+            fn visit_u64<E: Error>(self, value: u64) -> Result<Loose<T>, E> {
+                Self::scalar(value)
+            }
+
+            fn visit_f64<E: Error>(self, value: f64) -> Result<Loose<T>, E> {
+                Self::scalar(value)
+            }
+
+            fn visit_str<E: Error>(self, value: &str) -> Result<Loose<T>, E> {
+                Self::scalar(value)
+            }
+
+            // Une liste ou un objet refusés sont lus jusqu'au bout : la suite du fichier reste à sa place.
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Loose<T>, A::Error> {
+                let read = T::deserialize(OnlyList(&mut list));
+                while list.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(read.map_or(Loose::Wrong, Loose::Read))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Loose<T>, A::Error> {
+                let read = T::deserialize(MapAccessDeserializer::new(&mut map));
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(read.map_or(Loose::Wrong, Loose::Read))
+            }
+        }
+        deserializer.deserialize_any(Reader(PhantomData))
+    }
+}
+
+/// Une liste, pour qui en attend une. Sans cela, serde lirait `[1, 2]` comme un objet dont les champs se suivent.
+struct OnlyList<A>(A);
+
+impl<'de, A: SeqAccess<'de>> Deserializer<'de> for OnlyList<A> {
+    type Error = A::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, A::Error> {
+        visitor.visit_seq(self.0)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        _: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, A::Error> {
+        Err(A::Error::custom("a list instead of an object"))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+        unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
+}
+
+/// Les identifiants des éléments d'une liste, triés, et le nombre d'éléments.
+#[derive(Default)]
+pub struct Ids {
+    sorted: Vec<Box<str>>,
+    pub total: usize,
+}
+
+impl Ids {
+    pub fn contains(&self, id: &str) -> bool {
+        self.sorted.binary_search_by(|one| (**one).cmp(id)).is_ok()
+    }
+}
+
+impl<'de> Deserialize<'de> for Ids {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Named {
+            #[serde(default)]
+            id: Loose<Box<str>>,
+        }
+
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Ids;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list")
+            }
+
+            fn visit_unit<E>(self) -> Result<Ids, E> {
+                Ok(Ids::default())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Ids, A::Error> {
+                let mut ids = Ids::default();
+                while let Some(item) = list.next_element::<Loose<Named>>()? {
+                    ids.total += 1;
+                    if let Loose::Read(Named { id: Loose::Read(id) }) = item {
+                        ids.sorted.push(id);
+                    }
+                }
+                ids.sorted.sort_unstable();
+                Ok(ids)
+            }
+        }
+        deserializer.deserialize_any(Reader)
+    }
 }
 
 /// Le nombre d'éléments d'une liste, sans les garder.
@@ -147,13 +457,13 @@ impl<'de> Deserialize<'de> for Count {
     }
 }
 
-/// Les premiers éléments d'une liste, et leur nombre réel.
-pub struct List<T> {
+/// Les `MAX` premiers éléments d'une liste, et leur nombre réel.
+pub struct List<T, const MAX: usize = MAX_OBJECTS> {
     pub items: Vec<T>,
     pub total: usize,
 }
 
-impl<T> Default for List<T> {
+impl<T, const MAX: usize> Default for List<T, MAX> {
     fn default() -> Self {
         Self {
             items: Vec::new(),
@@ -162,23 +472,23 @@ impl<T> Default for List<T> {
     }
 }
 
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for List<T> {
+impl<'de, T: Deserialize<'de>, const MAX: usize> Deserialize<'de> for List<T, MAX> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Reader<T>(PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for Reader<T> {
-            type Value = List<T>;
+        struct Reader<T, const MAX: usize>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>, const MAX: usize> Visitor<'de> for Reader<T, MAX> {
+            type Value = List<T, MAX>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a list")
             }
 
-            fn visit_unit<E>(self) -> Result<List<T>, E> {
+            fn visit_unit<E>(self) -> Result<List<T, MAX>, E> {
                 Ok(List::default())
             }
 
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<List<T>, A::Error> {
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<List<T, MAX>, A::Error> {
                 let mut read = List::default();
-                while read.items.len() < MAX_OBJECTS {
+                while read.items.len() < MAX {
                     let Some(item) = list.next_element()? else {
                         return Ok(read);
                     };

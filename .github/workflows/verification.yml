@@ -103,6 +103,12 @@ jobs:
         run: rustup toolchain install
       - name: Essais
         run: cargo test --workspace --release --locked
+      # Le seul essai qui prend l'écran. Il ne tourne nulle part ailleurs.
+      - name: Vraie fenêtre, agrandie par à-coups
+        env:
+          KYFTOPO_BUREAU: "1"
+        timeout-minutes: 5
+        run: cargo test --workspace --release --locked --test bureau -- --ignored
       - name: Exécutable
         run: cargo build --package kyf_desktop --release --locked
 

@@ -22,9 +22,13 @@ impl Theme {
             Token::Plan => (0xff_ff_ff, 0x23_23_23),
             Token::Grid => (0xf2_f2_f2, 0x2a_2a_2a),
             Token::Text => (0x1a_1a_1a, 0xf0_f0_f0),
-            Token::Cable => (0x4b_4b_4b, 0xc6_c6_c6),
+            Token::Copper | Token::Radio | Token::Console => (0x49_49_49, 0xc6_c6_c6),
             Token::Fiber => (0xb0_6a_00, 0xd9_9a_2b),
+            Token::Direct => (0x1f_5f_c4, 0x82_b1_ff),
+            Token::FibreChannel => (0xc4_55_3a, 0xe8_8a_72),
+            Token::Virtual => (0x1b_73_50, 0x6f_ce_9b),
             Token::Wan => (0x4f_7a_2e, 0x8f_bf_60),
+            Token::HighAvailability => (0x8b_5d_8f, 0xc7_9a_cb),
             Token::Selection => (0xc9_0f_78, 0xf4_37_89),
         };
         let value: u32 = match self {
@@ -68,7 +72,7 @@ mod tests {
         for theme in [Theme::Light, Theme::Dark] {
             let plan = theme.color(Token::Plan);
             assert!(contrast(theme.color(Token::Text), plan) >= 7.0);
-            for token in [Token::Cable, Token::Fiber, Token::Wan, Token::Selection] {
+            for token in Token::CABLES.into_iter().chain([Token::Selection]) {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
             }
         }

@@ -22,6 +22,8 @@ pub struct DeviceKind {
     pub svg: &'static str,
     /// La couleur qui résume le dessin quand il est trop petit pour se lire.
     pub color: [u8; 3],
+    /// Ce que le dessin occupe vraiment dans son carré : gauche, haut, droite, bas. Les câbles s'arrêtent là.
+    pub extent: [u8; 4],
 }
 
 include!(concat!(env!("OUT_DIR"), "/devices.rs"));
@@ -65,6 +67,21 @@ mod tests {
         assert_eq!(INDEX.len(), 52);
         assert!(find(GENERIC).is_some());
         assert!(all().iter().all(|device| !device.name.is_empty()));
+    }
+
+    #[test]
+    fn chaque_dessin_occupe_une_vraie_place() {
+        for device in all() {
+            let [left, top, right, bottom] = device.extent;
+            // Le trait du switch dépasse son carré d'un point.
+            assert!(
+                left < 32 && top < 32 && right > 32 && bottom > 32,
+                "{}",
+                device.key
+            );
+            assert!(right <= 65 && bottom <= 64, "{}", device.key);
+        }
+        assert_eq!(find("switch").unwrap().extent, [4, 21, 65, 50]);
     }
 
     #[test]
