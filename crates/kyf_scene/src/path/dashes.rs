@@ -5,6 +5,7 @@
 //! - Un pont et un coin sont pleins, avec une amorce de chaque côté. Un motif fin, lui, continue dans un coin.
 //! - Une courbe n'a pas de segment droit : son motif part de son début.
 //! - Un reste trop court rejoint ce qu'il touche, ou disparaît.
+//! - Un câble survolé garde les mêmes morceaux : chacun perd en longueur ce que le trait gagne en épaisseur.
 
 use super::{Leg, Path, Pen, Step, distance};
 use crate::{Dashing, Point, Rect};
@@ -14,6 +15,8 @@ const STRAIGHT: f64 = 0.999_99;
 /// Deux longueurs plus proches que cela sont égales, en pixels. Sans cela, l'arrondi du calcul déciderait, et un tiret
 /// clignoterait pendant un déplacement.
 const SAME: f64 = 1e-6;
+/// Longueur d'un point, sans ses bouts ronds, en pixels.
+const MIN_DOT: f64 = 0.1;
 
 impl Dashing {
     /// Longueur du motif entier.
@@ -78,7 +81,8 @@ impl Path {
             offset: pen.offset,
             lead: pen.width,
             slit: dash.least_gap(pen.width),
-            zone: zone.expand(pen.width),
+            zone: zone.expand(pen.width + pen.extra),
+            extra: pen.extra,
             piece: None,
             steps: Vec::new(),
             emit,
@@ -156,6 +160,8 @@ struct Walk<'a, F> {
     lead: f64,
     slit: f64,
     zone: Rect,
+    /// Ce que le survol ajoute à l'épaisseur.
+    extra: f64,
     /// Le premier point du morceau en cours, et la place qu'il prend.
     piece: Option<(Point, Rect)>,
     steps: Vec<Step>,
@@ -193,10 +199,15 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
     }
 
     fn close(&mut self) {
-        if let Some((start, place)) = self.piece.take()
+        if let Some((mut start, place)) = self.piece.take()
             && !self.steps.is_empty()
             && place.intersects(&self.zone)
         {
+            if self.extra > 0.0 {
+                // Un bout rond grossit avec le trait : un point reste un point. Un bout droit garde de quoi se voir.
+                let least = if self.dash.flat { self.extra } else { MIN_DOT };
+                shorten(&mut start, &mut self.steps, self.extra / 2.0, least);
+            }
             (self.emit)(start, &self.steps);
         }
         self.steps.clear();
@@ -455,6 +466,49 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
     }
 }
 
+/// Retire `by` à chaque bout d'un morceau. S'il est tout droit, il lui reste au moins `least` ; un coin et un pont ne sont
+/// jamais entamés.
+fn shorten(start: &mut Point, steps: &mut Vec<Step>, by: f64, least: f64) {
+    let mut length = 0.0;
+    let mut last = *start;
+    for step in steps.iter() {
+        length += match step {
+            Step::Line(end) => distance(last, *end),
+            Step::Quad(..) | Step::Cubic(..) | Step::Arc(_) => f64::INFINITY,
+        };
+        last = step.end();
+    }
+    let cut = by.min((length - least) / 2.0);
+    if cut <= 0.0 {
+        return;
+    }
+    let toward = |from: Point, to: Point, share: f64| {
+        Point::new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share)
+    };
+    let mut left = cut;
+    while let Some(Step::Line(end)) = steps.first().copied() {
+        let own = distance(*start, end);
+        if own > left {
+            *start = toward(*start, end, left / own);
+            break;
+        }
+        *start = end;
+        steps.remove(0);
+        left -= own;
+    }
+    left = cut;
+    while let Some(Step::Line(end)) = steps.last().copied() {
+        let from = steps.iter().rev().nth(1).map_or(*start, |step| step.end());
+        let own = distance(from, end);
+        steps.pop();
+        if own > left {
+            steps.push(Step::Line(toward(end, from, left / own)));
+            break;
+        }
+        left -= own;
+    }
+}
+
 /// Une ligne brisée, et la longueur parcourue à chacun de ses points.
 struct Course<'a> {
     points: &'a [Point],
@@ -542,6 +596,7 @@ mod tests {
             scale,
             offset,
             width: width * scale,
+            extra: 0.0,
         }
     }
 
@@ -621,6 +676,48 @@ mod tests {
             from = end;
         }
         path
+    }
+
+    /// Un câble survolé ne change que d'épaisseur : mêmes morceaux, mêmes bouts à l'œil, coins et ponts pleins.
+    #[test]
+    fn un_cable_survole_garde_ses_morceaux() {
+        let mut dice = Dice(11);
+        for _ in 0..40 {
+            let path = winding(&mut dice);
+            for pattern in PATTERNS {
+                for (scale, density) in [(1.0, 1.0), (4.0, 1.0), (1.5, 1.5)] {
+                    let plain = pen(scale, at(0.0, 0.0), pattern.1);
+                    let extra = 1.5 * density;
+                    let thick = Pen { extra, ..plain };
+                    let dash = dashing(pattern, scale);
+                    let before = pieces(&path, &plain, &dash, &EVERYWHERE);
+                    let after = pieces(&path, &thick, &dash, &EVERYWHERE);
+                    assert_eq!(before.len(), after.len());
+                    for (before, after) in before.iter().zip(&after) {
+                        let curves = |piece: &Piece| {
+                            let steps = piece.1.iter();
+                            steps
+                                .filter(|step| !matches!(step, Step::Line(_)))
+                                .copied()
+                                .collect::<Vec<_>>()
+                        };
+                        assert_eq!(curves(before), curves(after));
+                        let lost = length(&flat(before)) - length(&flat(after));
+                        assert!(lost <= extra + 1e-6, "{lost}");
+                        let left = length(&flat(after));
+                        if left > 2.0 * extra {
+                            // Chaque bout recule de ce dont son arrondi avance.
+                            assert!(
+                                (lost - extra).abs() < 1e-6 || !curves(before).is_empty(),
+                                "{lost}"
+                            );
+                        }
+                        let least = if dash.flat { extra } else { MIN_DOT };
+                        assert!(left >= least.min(length(&flat(before))) - 1e-6, "{left}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

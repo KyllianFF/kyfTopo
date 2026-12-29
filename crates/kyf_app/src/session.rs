@@ -1,10 +1,13 @@
 //! Le schéma ouvert et sa vue.
 
-use kyf_layout::Shortcuts;
+use crate::focus::{Focus, Target, Ties};
+use kyf_layout::{STRAND_STEP, Shortcuts};
 use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 /// Zooms où s'arrêtent les boutons et les touches.
 const ZOOM_STEPS: [f64; 16] = [
@@ -12,6 +15,8 @@ const ZOOM_STEPS: [f64; 16] = [
 ];
 /// Côté minimal de la zone cliquable d'un équipement, en pixels d'écran.
 const MIN_TARGET: f64 = 16.0;
+/// Un câble se survole jusqu'à cette distance de chacun de ses bords, en pixels d'écran.
+const GRAB: f64 = 6.0;
 
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -24,7 +29,7 @@ pub struct Insets {
     pub bottom: f64,
 }
 
-/// Un schéma ouvert : le document, sa scène, la vue et l'équipement choisi.
+/// Un schéma ouvert : le document, sa scène, la vue, ce qui est survolé et l'équipement choisi.
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
@@ -32,11 +37,14 @@ pub struct Session {
     scene: Scene,
     shortcuts: Shortcuts,
     index: SpatialIndex,
+    ties: Ties,
     /// Noms sans casse ni accents, dans l'ordre des équipements.
     names: Vec<String>,
     view: View,
     size: Point,
+    hovered: Option<Target>,
     selected: Option<ObjectId>,
+    focus: Arc<Focus>,
 }
 
 impl Session {
@@ -44,7 +52,9 @@ impl Session {
     pub fn new(document: Document) -> Self {
         let layout = kyf_layout::layout(&document);
         let shortcuts = layout.shortcuts;
+        let bundles = Ties::bundles(&document, &layout);
         let scene = layout.into_scene(&document);
+        let ties = Ties::new(&document, &scene, &bundles);
         let index = SpatialIndex::new(&scene);
         let names = document
             .devices()
@@ -56,10 +66,13 @@ impl Session {
             scene,
             shortcuts,
             index,
+            ties,
             names,
             view: View::default(),
             size: Point::new(1.0, 1.0),
+            hovered: None,
             selected: None,
+            focus: Arc::default(),
         }
     }
 
@@ -163,13 +176,18 @@ impl Session {
 
     /// Les éléments qui touchent l'écran, du fond vers l'avant. `margin` élargit la zone, en pixels d'écran.
     pub fn visible(&self, margin: f64) -> impl Iterator<Item = &Item> {
+        self.shown(margin).map(|(item, _)| item)
+    }
+
+    /// Comme [`Session::visible`], avec ce que chaque élément représente.
+    pub fn shown(&self, margin: f64) -> impl Iterator<Item = (&Item, Option<Target>)> {
         let view = self.view;
         let screen = Rect::from_points(Point::default(), self.size).expand(margin);
         let area = Rect::from_points(view.to_plan(screen.min), view.to_plan(screen.max));
         self.index
             .candidates(&area.expand(MIN_STROKE / view.zoom))
-            .filter_map(|rank| self.scene.items.get(rank))
-            .filter(move |item| {
+            .filter_map(|rank| Some((self.scene.items.get(rank)?, self.ties.owner(rank))))
+            .filter(move |(item, _)| {
                 item.on_screen(&view)
                     .is_some_and(|place| place.intersects(&screen))
             })
@@ -178,9 +196,14 @@ impl Session {
     /// L'équipement placé sous un point de l'écran : celui dont le dessin ou le nom contient le point, le plus en
     /// avant d'abord, sinon celui dont le centre est le plus proche, dans une cible de 16 pixels.
     pub fn device_at(&self, point: Point) -> Option<&Device> {
+        self.device_rank_at(point)
+            .and_then(|rank| self.document.devices().get(rank))
+    }
+
+    fn device_rank_at(&self, point: Point) -> Option<usize> {
         let area = Rect::square(self.view.to_plan(point), MIN_TARGET / self.view.zoom);
         let mut inside = None;
-        let mut nearest: Option<(f64, &Item)> = None;
+        let mut nearest: Option<(f64, usize)> = None;
         for rank in self.index.candidates(&area) {
             let Some(item) = self.scene.items.get(rank) else {
                 continue;
@@ -190,20 +213,104 @@ impl Session {
             };
             match &item.shape {
                 Shape::Path { .. } | Shape::Ring { .. } => {}
-                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(item),
+                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
                     let gap = (center.x - point.x).hypot(center.y - point.y);
                     if nearest.is_none_or(|(best, _)| gap < best) {
-                        nearest = Some((gap, item));
+                        nearest = Some((gap, rank));
                     }
                 }
                 Shape::Icon { .. } | Shape::Label { .. } => {}
             }
         }
         inside
-            .or(nearest.map(|(_, item)| item))
-            .and_then(|item| self.document.device(&ObjectId::new(&item.object)))
+            .or(nearest.map(|(_, rank)| rank))
+            .and_then(|item| match self.ties.owner(item) {
+                Some(Target::Device(rank)) => Some(rank),
+                Some(Target::Cable(_)) | None => None,
+            })
+    }
+
+    /// Le câble placé sous un point de l'écran : le plus proche, à six pixels au plus d'un bord de son trait. Un
+    /// agrégat se prend aussi entre ses traits et dans son ellipse.
+    fn cable_at(&self, point: Point) -> Option<Target> {
+        let view = &self.view;
+        // Entre deux traits voisins, les deux écarts font leur distance. Un peu plus autour d'un coin.
+        let between = 1.25 * STRAND_STEP * view.zoom;
+        let reach = GRAB.max(between);
+        let area = Rect::square(view.to_plan(point), 2.0 * (reach + MIN_STROKE) / view.zoom);
+        let mut nearest: Option<(f64, Target)> = None;
+        // Le dernier trait proche mais hors de prise de chaque câble.
+        let mut around: HashMap<Target, f64> = HashMap::new();
+        for rank in self.index.candidates(&area) {
+            let (Some(item), Some(target)) = (self.scene.items.get(rank), self.ties.owner(rank)) else {
+                continue;
+            };
+            let place = item.on_screen(view).map(|place| place.expand(reach));
+            if !place.is_some_and(|place| place.contains(point)) {
+                continue;
+            }
+            // L'écart au milieu du trait, et sa demi-épaisseur.
+            let (gap, half) = match &item.shape {
+                Shape::Icon { .. } | Shape::Label { .. } => continue,
+                Shape::Path { path, stroke } => {
+                    let pen = view.pen(stroke.width);
+                    (path.distance(&pen, point), pen.width / 2.0)
+                }
+                Shape::Ring { ellipse, stroke } => {
+                    let pen = view.pen(stroke.width);
+                    let ellipse = ellipse.on_pixels(pen.scale, pen.offset);
+                    let gap = ellipse.distance(point);
+                    // Un trait plus proche passe devant le dedans d'une ellipse.
+                    let gap = if ellipse.contains(point) {
+                        gap.min(GRAB)
+                    } else {
+                        gap
+                    };
+                    (gap, pen.width / 2.0)
+                }
+            };
+            let held = gap <= GRAB + half || {
+                let other = around.insert(target, gap);
+                other.is_some_and(|other| gap + other <= between)
+            };
+            if held && nearest.is_none_or(|(best, _)| gap <= best) {
+                nearest = Some((gap, target));
+            }
+        }
+        nearest.map(|(_, target)| target)
+    }
+
+    /// Ce qui se survole en un point de l'écran. Un équipement passe avant un câble.
+    pub fn target_at(&self, point: Point) -> Option<Target> {
+        self.device_rank_at(point)
+            .map(Target::Device)
+            .or_else(|| self.cable_at(point))
+    }
+
+    /// Survole ce qui est sous un point de l'écran, ou rien.
+    pub fn hover_at(&mut self, point: Option<Point>) {
+        let hovered = point.and_then(|point| self.target_at(point));
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            self.refocus();
+        }
+    }
+
+    /// Ce qui est survolé.
+    pub fn hovered(&self) -> Option<Target> {
+        self.hovered
+    }
+
+    /// Ce qui ressort du plan. Reste la même valeur partagée tant que ni le survol ni le choix ne changent.
+    pub fn focus(&self) -> &Arc<Focus> {
+        &self.focus
+    }
+
+    fn refocus(&mut self) {
+        let selected = self.selected.as_ref().and_then(|id| self.document.rank(id));
+        self.focus = Arc::new(self.ties.focus(self.hovered, selected));
     }
 
     /// L'équipement choisi.
@@ -213,12 +320,16 @@ impl Session {
 
     /// Choisit un équipement, ou aucun.
     pub fn select(&mut self, id: Option<ObjectId>) {
-        self.selected = id;
+        if self.selected != id {
+            self.selected = id;
+            self.refocus();
+        }
     }
 
     /// Choisit l'équipement placé sous un point de l'écran, ou aucun si le point est vide.
     pub fn select_at(&mut self, point: Point) {
-        self.selected = self.device_at(point).map(|device| device.id.clone());
+        let id = self.device_at(point).map(|device| device.id.clone());
+        self.select(id);
     }
 
     /// Choisit un équipement et l'amène au centre. Un zoom trop faible pour lire son nom remonte à 100 %.
@@ -230,7 +341,7 @@ impl Session {
             self.view.zoom = 1.0;
         }
         self.look_at(Point::new(position.x, position.y), self.middle());
-        self.selected = Some(id.clone());
+        self.select(Some(id.clone()));
     }
 
     /// Cherche des équipements par leur nom, sans tenir compte de la casse ni des accents.

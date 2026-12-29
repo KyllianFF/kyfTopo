@@ -6,6 +6,7 @@ pub mod drawings;
 pub mod meter;
 #[cfg(windows)]
 pub mod native;
+pub mod relief;
 pub mod theme;
 pub mod widgets;
 

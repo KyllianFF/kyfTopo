@@ -4,12 +4,14 @@
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
 use crate::drawings::{Drawings, WHITE, push_quad};
+use crate::relief::{self, FRAME, Raised, Relief, kept};
 use crate::theme;
 use eframe::egui::{
     self, Color32, CursorIcon, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    TextureId, Ui, WidgetInfo, accesskit, epaint::Mesh, pos2, vec2,
+    TextureId, Ui, Vec2, WidgetInfo, accesskit, epaint::Mesh, pos2, vec2,
 };
 use kyf_app::device_side;
+use kyf_app::focus::{Mark, Target};
 use kyf_app::model::DeviceSize;
 use kyf_app::session::Session;
 use kyf_scene::path::{Ellipse, Pen, Step};
@@ -18,6 +20,14 @@ use kyf_scene::{Point, SIMPLE_BELOW, Token, View};
 /// Ce qui touche presque l'écran est peint aussi : les places sont arrondies au pixel, et un carré simplifié peut
 /// dépasser d'un pixel de son dessin. En pixels logiques.
 const MARGIN: f64 = 2.0;
+/// Ce dont un relief dépasse de son dessin, au plus : liseré, forme décalée et soulèvement. En pixels logiques.
+const RELIEF: f32 = 12.0;
+/// Ce dont le relief d'une icône choisie dépasse sous son dessin, en pixels.
+const RELIEF_BELOW: f32 = 5.25;
+/// Entre le bas du plus haut dessin du catalogue et le fond de son nom, dans l'unité du plan.
+const NAME_AWAY: f32 = 7.0;
+/// Place vide au-dessus des lettres d'un nom, accents compris, pour une taille de 1.
+const NAME_ROOM: f32 = 0.2;
 /// Temps sans événement après lequel un geste de pavé tactile est fini, en secondes.
 const GESTURE: f64 = 0.3;
 /// Temps sans zoom après lequel le plan est rendu à sa taille exacte, en secondes.
@@ -38,6 +48,7 @@ pub struct Canvas {
     zoomed_at: Option<f64>,
     /// Heure du dernier défilement d'un pavé tactile, tant que son geste dure.
     touchpad: Option<f64>,
+    relief: Relief,
     /// Nombre d'éléments peints à la dernière image.
     pub painted: usize,
 }
@@ -69,12 +80,14 @@ impl Canvas {
         if !locked {
             self.gestures(ui, &response, rect, session);
         }
-        self.paint(ui, rect, session, drawings);
+        let moving = self.zooming(ui, session.view().zoom);
+        self.hover(&response, rect, session, moving || locked);
+        self.paint(ui, rect, session, drawings, moving);
         response
     }
 
     fn gestures(&mut self, ui: &Ui, response: &Response, rect: Rect, session: &mut Session) {
-        let local = |pos: Pos2| Point::new(f64::from(pos.x - rect.left()), f64::from(pos.y - rect.top()));
+        let local = |pos| local(rect, pos);
         let hand = !ui.ctx().egui_wants_keyboard_input() && ui.input(|input| input.key_down(Key::Space));
 
         if response.dragged_by(PointerButton::Primary) || response.dragged_by(PointerButton::Middle) {
@@ -152,130 +165,329 @@ impl Canvas {
         }
     }
 
-    fn paint(&mut self, ui: &Ui, rect: Rect, session: &Session, drawings: &mut Drawings) {
-        let ctx = ui.ctx();
-        let colors = theme::plan(ctx.theme());
-        let color = |token: Token| {
-            let [red, green, blue] = colors.color(token);
-            Color32::from_rgb(red, green, blue)
-        };
-        let view = session.view();
-        let moving = self.zooming(ui, view.zoom);
-        let screen = Screen::new(&view, rect, f64::from(ctx.pixels_per_point()));
-        let painter = ui.painter_at(rect);
-        painter.add(grid(&screen, rect, color(Token::Grid)));
+    /// Ce qui est sous le pointeur, sauf pendant un geste ou un zoom, et hors du plan.
+    fn hover(&self, response: &Response, rect: Rect, session: &mut Session, busy: bool) {
+        let now = response.ctx.input(|input| input.time);
+        // Un pavé ne dit pas quand ses doigts se lèvent : le survol revient après un court silence.
+        let gesture = self.touchpad.map_or(0.0, |at| GESTURE - (now - at));
+        if gesture > 0.0 {
+            response.ctx.request_repaint_after_secs(gesture as f32);
+        }
+        let still = !busy && !response.dragged() && gesture <= 0.0;
+        let pointer = response.hover_pos().filter(|_| still);
+        session.hover_at(pointer.map(|pos| local(rect, pos)));
+    }
 
+    fn paint(&mut self, ui: &Ui, rect: Rect, session: &Session, drawings: &mut Drawings, moving: bool) {
+        let ctx = ui.ctx();
+        let view = session.view();
+        // Zéro : l'utilisateur ne veut pas d'animations. `native` le lit dans Windows.
+        let still = ui.style().animation_time == 0.0;
+        self.relief
+            .update(session.focus(), ui.input(|input| input.time), still);
+        let screen = Screen::new(&view, rect, f64::from(ctx.pixels_per_point()));
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];
         drawings.begin(sides.map(|size| device_side(size) * screen.scale), moving);
 
-        let mut shapes: Vec<Shape> = Vec::new();
-        let mut quads = Mesh::default();
-        // Les points du câble en cours : la même liste sert à tous.
-        let mut points: Vec<Pos2> = Vec::new();
-        let mut steps: Vec<Step> = Vec::new();
+        let mut brush = Brush {
+            ctx,
+            rect,
+            view,
+            screen,
+            colors: theme::plan(ctx.theme()),
+            relief: &self.relief,
+            drawings,
+            moving,
+            still,
+            shapes: Vec::new(),
+            quads: Mesh::default(),
+            points: Vec::new(),
+            steps: Vec::new(),
+        };
+        let painter = ui.painter_at(rect);
+        painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
         let mut painted = 0;
-        for item in session.visible(MARGIN) {
-            match &item.shape {
-                kyf_scene::Shape::Path { path, stroke } => {
-                    let pen = screen.pen(&view, stroke.width);
-                    let line = Stroke::new(screen.width(&pen), color(stroke.token));
-                    let round = pen.width as f32 >= ROUND_FROM;
-                    let fringe = 0.5 / screen.density as f32;
-                    if let Some(dash) = view.dash(stroke) {
-                        let tips = match (dash.flat, round) {
-                            (true, _) => Tips::Flat,
-                            (false, true) => Tips::Round,
-                            (false, false) => Tips::Longer,
-                        };
-                        path.dashes(
-                            &pen,
-                            &dash.scaled(screen.density),
-                            &screen.zone(rect),
-                            |start, steps| {
-                                screen.flatten(start, steps, &mut points);
-                                trace(&mut shapes, &mut points, line, tips, round, fringe);
-                            },
-                        );
-                    } else {
-                        steps.clear();
-                        let start = path.draw(&pen, |step| steps.push(step));
-                        screen.flatten(start, &steps, &mut points);
-                        let tips = if round { Tips::Round } else { Tips::Flat };
-                        trace(&mut shapes, &mut points, line, tips, round, fringe);
-                    }
-                }
-                kyf_scene::Shape::Ring { ellipse, stroke } => {
-                    let pen = screen.pen(&view, stroke.width);
-                    let line = Stroke::new(screen.width(&pen), color(stroke.token));
-                    shapes.push(Shape::closed_line(screen.outline(ellipse, &pen), line));
-                }
-                kyf_scene::Shape::Icon { kind, rect: place } => {
-                    let target = screen.drawing(place, !moving);
-                    if !target.intersects(rect) {
-                        continue;
-                    }
-                    // Trop petit, ou illisible : un carré de sa couleur.
-                    let small = view.square_side(place.width()).map(|side| side / view.zoom);
-                    let sprite = if small.is_some() {
-                        None
-                    } else {
-                        drawings.sprite(ctx, kind, place.width() * screen.scale)
-                    };
-                    let (texture, uv, tint, target) = match sprite {
-                        Some(sprite) => (sprite.texture, sprite.uv, Color32::WHITE, target),
-                        None => (TextureId::default(), WHITE, drawings.color(kind), {
-                            let side = small.unwrap_or(place.width());
-                            screen.drawing(&kyf_scene::Rect::square(place.center(), side), true)
-                        }),
-                    };
-                    if quads.texture_id != texture {
-                        flush(&mut shapes, &mut quads);
-                        quads.texture_id = texture;
-                    }
-                    push_quad(&mut quads, target, uv, tint);
-                }
-                kyf_scene::Shape::Label {
-                    top,
-                    text,
-                    width,
-                    size,
-                    token,
-                } => {
-                    let Some(name) = view.name(*top, *width, *size) else {
-                        continue;
-                    };
-                    flush(&mut shapes, &mut quads);
-                    // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent.
-                    let pixels = name.size * screen.density;
-                    let pixels = if moving { pixels.round() } else { pixels };
-                    let font = theme::strong((pixels / screen.density) as f32);
-                    let galley = painter.layout_no_wrap(text.to_string(), font, color(*token));
-                    let back = screen.place(&view, &name.place);
-                    let line = f64::from(back.top()) + name.baseline - name.place.min.y;
-                    let corner = screen.round(pos2(
-                        back.center().x - galley.size().x / 2.0,
-                        line as f32 - baseline(&galley),
-                    ));
-                    shapes.push(Shape::rect_filled(screen.snap(back), 0, color(Token::Plan)));
-                    shapes.push(Shape::galley(corner, galley, color(*token)));
+        // Les câbles qui ressortent passent devant les autres : aucun câble pâli ne les coupe.
+        let mut raised = Vec::new();
+        for (item, target) in session.shown(MARGIN) {
+            painted += 1;
+            let cable = matches!(
+                item.shape,
+                kyf_scene::Shape::Path { .. } | kyf_scene::Shape::Ring { .. }
+            );
+            if cable && self.relief.extra(target) > 0.0 {
+                raised.push((item, target));
+                continue;
+            }
+            if !cable {
+                for (item, target) in raised.drain(..) {
+                    brush.item(item, target);
                 }
             }
-            painted += 1;
+            brush.item(item, target);
         }
-        flush(&mut shapes, &mut quads);
+        for (item, target) in raised {
+            brush.item(item, target);
+        }
+        brush.flush();
+        painter.extend(brush.shapes);
+        let (screen, selection_color, plan) = (
+            brush.screen,
+            color(brush.colors, Token::Selection),
+            color(brush.colors, Token::Plan),
+        );
         self.painted = painted;
-        painter.extend(shapes);
         if drawings.late() {
             ctx.request_repaint();
         }
-        selection(
-            ui,
-            rect,
-            session,
-            &screen,
-            color(Token::Selection),
-            color(Token::Plan),
+        match self.relief.next() {
+            Some(left) if left > 0.0 => ctx.request_repaint_after_secs(left as f32),
+            Some(_) => ctx.request_repaint(),
+            None => {}
+        }
+        selection(ui, rect, session, drawings, &screen, selection_color, plan);
+    }
+}
+
+fn color(colors: kyf_scene::theme::Theme, token: Token) -> Color32 {
+    let [red, green, blue] = colors.color(token);
+    Color32::from_rgb(red, green, blue)
+}
+
+/// Une position de la fenêtre, depuis le coin du plan.
+fn local(rect: Rect, pos: Pos2) -> Point {
+    Point::new(f64::from(pos.x - rect.left()), f64::from(pos.y - rect.top()))
+}
+
+/// De quoi peindre une image du plan.
+struct Brush<'a> {
+    ctx: &'a egui::Context,
+    rect: Rect,
+    view: View,
+    screen: Screen,
+    colors: kyf_scene::theme::Theme,
+    relief: &'a Relief,
+    drawings: &'a mut Drawings,
+    /// Un zoom est en cours.
+    moving: bool,
+    /// Aucune animation : les icônes ne se soulèvent pas.
+    still: bool,
+    shapes: Vec<Shape>,
+    quads: Mesh,
+    /// Les points et les étapes du câble en cours : les mêmes listes servent à tous.
+    points: Vec<Pos2>,
+    steps: Vec<Step>,
+}
+
+impl Brush<'_> {
+    fn color(&self, token: Token) -> Color32 {
+        color(self.colors, token)
+    }
+
+    /// Une couleur pâlie : mêlée à celle du plan, donc opaque. `kept` : ce qu'elle garde d'elle-même au plus pâle.
+    fn faded(&self, color: Color32, target: Option<Target>, kept: f32) -> Color32 {
+        let away = self.relief.paleness(target) * (1.0 - kept);
+        if away > 0.0 {
+            color.lerp_to_gamma(self.color(Token::Plan), away)
+        } else {
+            color
+        }
+    }
+
+    fn flush(&mut self) {
+        flush(&mut self.shapes, &mut self.quads);
+    }
+
+    /// Pose un rectangle de cette texture, à la suite des précédents.
+    fn quad(&mut self, texture: TextureId, place: Rect, uv: Rect, tint: Color32) {
+        if self.quads.texture_id != texture {
+            self.flush();
+            self.quads.texture_id = texture;
+        }
+        push_quad(&mut self.quads, place, uv, tint);
+    }
+
+    fn item(&mut self, item: &kyf_scene::Item, target: Option<Target>) {
+        match &item.shape {
+            kyf_scene::Shape::Path { path, stroke } => self.cable(path, stroke, target),
+            kyf_scene::Shape::Ring { ellipse, stroke } => {
+                let pen = self
+                    .screen
+                    .pen(&self.view, stroke.width, self.relief.extra(target));
+                let color = self.faded(self.color(stroke.token), target, kept::DRAWING);
+                let line = Stroke::new(self.screen.width(&pen), color);
+                let outline = self.screen.outline(ellipse, &pen);
+                self.shapes.push(Shape::closed_line(outline, line));
+            }
+            kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
+            kyf_scene::Shape::Label {
+                top,
+                text,
+                width,
+                size,
+                token,
+            } => {
+                if let Some(name) = self.view.name(*top, *width, *size) {
+                    let color = self.faded(self.color(*token), target, kept::NAME);
+                    // De loin, la forme décalée d'une icône arrive jusqu'à son nom : le fond du nom lui laisse la place.
+                    let raised = self.relief.raised(target);
+                    let share = raised.map_or(0.0, |raised| raised.shares[1].max(raised.shares[2]));
+                    let below = (RELIEF_BELOW - NAME_AWAY * self.view.zoom as f32).max(0.0);
+                    let lower = below.min(NAME_ROOM * name.size as f32) * share;
+                    self.name(text, &name, color, lower);
+                }
+            }
+        }
+    }
+
+    fn cable(&mut self, path: &kyf_scene::path::Path, stroke: &kyf_scene::Stroke, target: Option<Target>) {
+        let screen = &self.screen;
+        let pen = screen.pen(&self.view, stroke.width, self.relief.extra(target));
+        let color = self.faded(self.color(stroke.token), target, kept::DRAWING);
+        let line = Stroke::new(screen.width(&pen), color);
+        let round = (pen.width + pen.extra) as f32 >= ROUND_FROM;
+        let fringe = 0.5 / screen.density as f32;
+        let (shapes, points, steps) = (&mut self.shapes, &mut self.points, &mut self.steps);
+        if let Some(dash) = self.view.dash(stroke) {
+            let tips = match (dash.flat, round) {
+                (true, _) => Tips::Flat,
+                (false, true) => Tips::Round,
+                (false, false) => Tips::Longer,
+            };
+            path.dashes(
+                &pen,
+                &dash.scaled(screen.density),
+                &screen.zone(self.rect),
+                |start, steps| {
+                    screen.flatten(start, steps, points);
+                    trace(shapes, points, line, tips, round, fringe);
+                },
+            );
+        } else {
+            steps.clear();
+            let start = path.draw(&pen, |step| steps.push(step));
+            screen.flatten(start, steps, points);
+            let tips = if round { Tips::Round } else { Tips::Flat };
+            trace(shapes, points, line, tips, round, fringe);
+        }
+    }
+
+    fn icon(&mut self, kind: &str, rect: &kyf_scene::Rect, target: Option<Target>) {
+        let place = self.screen.drawing(rect, !self.moving);
+        let raised = self.relief.raised(target);
+        // Un relief dépasse de son dessin.
+        let reach = if raised.is_some() { RELIEF } else { 0.0 };
+        if !place.expand(reach).intersects(self.rect) {
+            return;
+        }
+        // Trop petit, ou illisible : un carré de sa couleur.
+        let small = self.view.square_side(rect.width());
+        let side = rect.width() * self.screen.scale;
+        let sprite = if small.is_some() {
+            None
+        } else {
+            self.drawings.sprite(self.ctx, kind, side)
+        };
+        let Some(sprite) = sprite else {
+            let side = small.map_or(rect.width(), |side| side / self.view.zoom);
+            let square = kyf_scene::Rect::square(rect.center(), side);
+            let square = self.screen.drawing(&square, true);
+            let color = self.faded(self.drawings.color(kind), target, kept::SQUARE);
+            self.quad(TextureId::default(), square, WHITE, color);
+            if let Some([_, hovered, _]) = raised.map(|raised| raised.shares)
+                && hovered > 0.0
+            {
+                let (away, width) = FRAME;
+                let line = Stroke::new(width, self.color(Token::Text).gamma_multiply(hovered));
+                self.flush();
+                let frame = Shape::rect_stroke(square.expand(away), 0, line, StrokeKind::Middle);
+                self.shapes.push(frame);
+            }
+            return;
+        };
+        let place = match raised {
+            Some(raised) => self.relief(kind, place, side, raised),
+            None => place,
+        };
+        let paleness = self.relief.paleness(target);
+        let share = 1.0 - paleness * (1.0 - kept::DRAWING);
+        if share < 1.0 {
+            // Un fond de la couleur du plan et de la même forme : rien ne se voit au travers d'une icône pâlie.
+            self.quad(sprite.texture, place, sprite.shade, self.color(Token::Plan));
+        }
+        self.quad(
+            sprite.texture,
+            place,
+            sprite.uv,
+            Color32::WHITE.gamma_multiply(share),
         );
+    }
+
+    /// Peint le relief d'une icône, et rend la place où la poser.
+    fn relief(&mut self, kind: &str, place: Rect, side: f64, raised: Raised) -> Rect {
+        let density = self.screen.density as f32;
+        let mut lift = Vec2::ZERO;
+        if !self.still {
+            for (mark, share) in Mark::ALL.into_iter().zip(raised.shares) {
+                lift += relief::style(mark).lift * share;
+            }
+            if raised.settled {
+                // L'icône reste posée pixel pour pixel.
+                lift = (lift * density).round() / density;
+            }
+        }
+        let place = place.translate(lift);
+        for (mark, share) in Mark::ALL.into_iter().zip(raised.shares) {
+            if share <= 0.0 {
+                continue;
+            }
+            let style = relief::style(mark);
+            let radii = [style.gap, style.gap + style.line].map(|radius| radius * density);
+            let Some(rim) = self.drawings.rim(self.ctx, kind, side, radii) else {
+                continue;
+            };
+            let whole = place.expand(place.width() * rim.margin);
+            let [inside, outside] = rim.uv;
+            let (line, plan) = (self.color(style.token), self.color(Token::Plan));
+            if let Some((away, part)) = style.shadow {
+                let color = plan.lerp_to_gamma(line, part);
+                let away = if self.still { away } else { away * share };
+                self.quad(
+                    rim.texture,
+                    whole.translate(away),
+                    outside,
+                    color.gamma_multiply(share),
+                );
+            }
+            self.quad(rim.texture, whole, outside, line.gamma_multiply(share));
+            self.quad(rim.texture, whole, inside, plan.gamma_multiply(share));
+        }
+        place
+    }
+
+    /// `lower` : ce dont le haut du fond descend, en pixels. Le texte reste où il est.
+    fn name(&mut self, text: &str, name: &kyf_scene::Name, color: Color32, lower: f32) {
+        self.flush();
+        let screen = &self.screen;
+        // Pendant un zoom, la taille avance par pixels entiers : les lettres déjà rendues resservent.
+        let pixels = name.size * screen.density;
+        let pixels = if self.moving { pixels.round() } else { pixels };
+        let font = theme::strong((pixels / screen.density) as f32);
+        // Mis en page sans couleur : un nom qui pâlit n'est pas remis en page.
+        let galley = self
+            .ctx
+            .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER));
+        let back = screen.place(&self.view, &name.place);
+        let line = f64::from(back.top()) + name.baseline - name.place.min.y;
+        let corner = screen.round(pos2(
+            back.center().x - galley.size().x / 2.0,
+            line as f32 - baseline(&galley),
+        ));
+        let top = back.top() + lower;
+        let back = screen.snap(back.with_min_y(top));
+        let plan = self.color(Token::Plan);
+        self.shapes.push(Shape::rect_filled(back, 0, plan));
+        self.shapes.push(Shape::galley(corner, galley, color));
     }
 }
 
@@ -304,18 +516,19 @@ impl Screen {
         self.corner + vec2((x / self.density) as f32, (y / self.density) as f32)
     }
 
-    /// Comment un trait se pose sur les pixels physiques.
-    fn pen(&self, view: &View, width: f64) -> Pen {
+    /// Comment un trait se pose sur les pixels physiques. `extra` : ce que le survol lui ajoute, en pixels logiques.
+    fn pen(&self, view: &View, width: f64, extra: f64) -> Pen {
         Pen {
             scale: self.scale,
             offset: self.offset,
             width: view.stroke_width(width) * self.density,
+            extra: extra * self.density,
         }
     }
 
     /// L'épaisseur d'un trait en pixels logiques.
     fn width(&self, pen: &Pen) -> f32 {
-        (pen.width / self.density) as f32
+        ((pen.width + pen.extra) / self.density) as f32
     }
 
     /// Une zone de la fenêtre, en pixels physiques depuis son coin.
@@ -491,8 +704,16 @@ fn trace(shapes: &mut Vec<Shape>, points: &mut [Pos2], line: Stroke, tips: Tips,
     shapes.push(Shape::line(points[start..].to_vec(), line));
 }
 
-/// Le cadre de l'équipement choisi, et ce qu'en dit le lecteur d'écran.
-fn selection(ui: &Ui, rect: Rect, session: &Session, screen: &Screen, color: Color32, plan: Color32) {
+/// Ce que dit le lecteur d'écran de l'équipement choisi, et son cadre quand il est trop petit pour avoir un relief.
+fn selection(
+    ui: &Ui,
+    rect: Rect,
+    session: &Session,
+    drawings: &Drawings,
+    screen: &Screen,
+    color: Color32,
+    plan: Color32,
+) {
     let selected = session.selected();
     let painter = ui.painter_at(rect);
     let mut place = Rect::from_min_size(rect.min, vec2(1.0, 1.0));
@@ -506,17 +727,20 @@ fn selection(ui: &Ui, rect: Rect, session: &Session, screen: &Screen, color: Col
             // Le nom est juste dessous : le cadre ne déborde pas de ce côté.
             frame.max.y = bottom;
         }
-        // Un double contour et des coins pleins : la sélection se voit aussi sans la couleur.
-        painter.rect_stroke(frame, 0, Stroke::new(2.0, color), StrokeKind::Outside);
-        painter.rect_stroke(frame, 0, Stroke::new(2.0, plan), StrokeKind::Inside);
-        painter.rect_stroke(frame.shrink(2.0), 0, Stroke::new(1.0, color), StrokeKind::Inside);
-        for corner in [
-            frame.left_top(),
-            frame.right_top(),
-            frame.left_bottom(),
-            frame.right_bottom(),
-        ] {
-            painter.rect_filled(Rect::from_center_size(corner, vec2(7.0, 7.0)), 0, color);
+        let square = session.view().square_side(device_side(device.size)).is_some();
+        if square || !drawings.draws(&device.kind) {
+            // Un double contour et des coins pleins : la sélection se voit aussi sans la couleur.
+            painter.rect_stroke(frame, 0, Stroke::new(2.0, color), StrokeKind::Outside);
+            painter.rect_stroke(frame, 0, Stroke::new(2.0, plan), StrokeKind::Inside);
+            painter.rect_stroke(frame.shrink(2.0), 0, Stroke::new(1.0, color), StrokeKind::Inside);
+            for corner in [
+                frame.left_top(),
+                frame.right_top(),
+                frame.left_bottom(),
+                frame.right_bottom(),
+            ] {
+                painter.rect_filled(Rect::from_center_size(corner, vec2(7.0, 7.0)), 0, color);
+            }
         }
         place = frame.intersect(rect);
     }

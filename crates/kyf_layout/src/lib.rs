@@ -22,6 +22,7 @@ mod tests;
 
 pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
+pub use bundles::STRAND_STEP;
 pub use cables::Cable;
 pub use trace::{Route, RouteShape};
 

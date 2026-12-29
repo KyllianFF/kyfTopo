@@ -65,6 +65,11 @@ fn wheel(window: &Window, unit: MouseWheelUnit, x: f32, y: f32) {
     });
 }
 
+/// Les essais vont sans animations ; ceux-là les veulent, comme dans la vraie fenêtre.
+fn animate(window: &mut Window) {
+    window.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+}
+
 /// Un texte frappé, tel que Windows l'envoie après la touche.
 fn typed(window: &Window, text: &str) {
     window.event(Event::Text(text.to_owned()));
@@ -568,6 +573,7 @@ fn le_fond_et_la_ligne_d_un_nom_suivent_la_regle_des_images() {
         let device = session.document().devices()[0].id.clone();
         session.reveal(&device);
         session.zoom_to(zoom, Point::new(450.0, 350.0));
+        session.select(None);
         settle(&mut window);
         let shapes = &window.output().shapes;
         let mut count = 0;
@@ -708,6 +714,8 @@ fn les_tirets_de_l_ecran_sont_ceux_de_la_scene() {
         look_at(&mut window, "DIST-20", zoom);
         let session = window.state_mut().session_mut();
         session.pan_by(0.0, -192.0 * zoom);
+        // Les images n'ont ni survol ni choix.
+        session.select(None);
         settle(&mut window);
         let place = window.output().shapes.iter().map(|clipped| match &clipped.shape {
             Shape::Path(path) if !path.closed => path.points.clone(),
@@ -732,6 +740,7 @@ fn les_tirets_de_l_ecran_sont_ceux_de_la_scene() {
                 scale,
                 offset: Point::new((view.origin.x * scale).round(), (view.origin.y * scale).round()),
                 width: view.stroke_width(stroke.width) * f64::from(density),
+                extra: 0.0,
             };
             path.dashes(&pen, &dash.scaled(f64::from(density)), &zone, |start, steps| {
                 // Un bout peut être raccourci d'un demi-pixel : egui l'adoucit d'autant.
@@ -789,6 +798,306 @@ fn le_menu_propose_les_modeles_et_les_ouvre() {
     }
 }
 
+/// Les images posées sur le plan : leur place et leur teinte.
+fn pictures(window: &Window) -> Vec<(egui::Rect, egui::Color32)> {
+    let quads = window
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Mesh(mesh) if mesh.texture_id != egui::TextureId::default() => Some(mesh),
+            _ => None,
+        });
+    quads
+        .flat_map(|mesh| mesh.vertices.chunks(4))
+        .map(|quad| (egui::Rect::from_two_pos(quad[0].pos, quad[3].pos), quad[0].color))
+        .collect()
+}
+
+/// Les câbles peints : leur épaisseur et leur couleur, du fond vers l'avant.
+fn cables(window: &Window) -> Vec<(f32, egui::Color32)> {
+    let shapes = window.output().shapes.iter();
+    // Les barres ont aussi des traits, dans leurs boutons.
+    let bars = ["Schéma", "Outils", "Zoom"].map(|name| {
+        let id = egui::Id::unique(name);
+        let place = window.ctx.memory(|memory| memory.area_rect(id));
+        place.unwrap_or(egui::Rect::NOTHING)
+    });
+    let lines = shapes.filter_map(|clipped| match &clipped.shape {
+        Shape::Path(path) if bars.iter().any(|bar| bar.contains(path.points[0])) => None,
+        Shape::Path(path) if !path.closed => match path.stroke.color {
+            egui::epaint::ColorMode::Solid(color) => Some((path.stroke.width, color)),
+            egui::epaint::ColorMode::UV(_) => None,
+        },
+        _ => None,
+    });
+    lines.collect()
+}
+
+/// SW-Core au milieu de la fenêtre, rien de choisi, le pointeur ailleurs.
+fn around_core(animated: bool, zoom: f64) -> Window {
+    let mut window = window(Sample::Siege);
+    if animated {
+        animate(&mut window);
+    }
+    look_at(&mut window, "SW-Core", zoom);
+    window.state_mut().session_mut().select(None);
+    settle(&mut window);
+    window
+}
+
+const CORE: egui::Pos2 = pos2(450.0, 350.0);
+
+fn delay(window: &Window) -> Duration {
+    window.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay
+}
+
+#[test]
+fn survoler_souleve_l_icone_et_palit_le_reste() {
+    let mut window = around_core(true, 1.0);
+    let (rest, letters) = (pictures(&window), names(&window));
+    let place = rest
+        .iter()
+        .map(|(place, _)| *place)
+        .find(|place| place.contains(CORE));
+    let place = place.unwrap();
+    assert!(rest.iter().all(|(_, tint)| *tint == egui::Color32::WHITE));
+
+    window.hover_at(CORE);
+    window.step();
+    window.step();
+    let going = pictures(&window);
+    // Le filet est blanc aussi en thème clair, mais plus grand que l'icône.
+    let white = |found: &[(egui::Rect, egui::Color32)]| {
+        let places = found
+            .iter()
+            .filter(|(at, tint)| at.size() == place.size() && *tint == egui::Color32::WHITE);
+        places
+            .map(|(place, _)| *place)
+            .find(|place| place.contains(CORE))
+            .unwrap()
+    };
+    let lift = white(&going).min - place.min;
+    assert!(lift.y < 0.0 && lift.y > -2.0, "{lift:?}");
+
+    settle(&mut window);
+    let found = pictures(&window);
+    assert_eq!(white(&found), place.translate(vec2(-1.0, -2.0)));
+    let pale = egui::Color32::WHITE.gamma_multiply(0.35);
+    assert!(found.iter().any(|(_, tint)| *tint == pale));
+    // Les noms ne bougent pas, le lecteur d'écran ne dit rien de plus, et plus rien n'est redessiné.
+    assert_eq!(names(&window), letters);
+    assert!(window.query_by_label("Aucun équipement choisi").is_some());
+    assert_eq!(delay(&window), Duration::MAX);
+
+    // Bouger sans changer de cible ne relance rien.
+    window.hover_at(CORE + vec2(5.0, 4.0));
+    window.run();
+    assert_eq!(pictures(&window), found);
+    assert_eq!(delay(&window), Duration::MAX);
+
+    window.hover_at(pos2(60.0, 300.0));
+    settle(&mut window);
+    assert_eq!(pictures(&window), rest);
+    assert_eq!(delay(&window), Duration::MAX);
+}
+
+#[test]
+fn sans_animations_la_marque_vient_d_un_coup_et_rien_ne_bouge() {
+    let mut window = around_core(false, 1.0);
+    let rest = pictures(&window);
+    // Une première fois, pour que les silhouettes soient prêtes : sur une machine lente, elles prennent plusieurs images.
+    window.hover_at(CORE);
+    window.run_steps(30);
+    window.hover_at(pos2(60.0, 300.0));
+    settle(&mut window);
+    assert_eq!(pictures(&window), rest);
+    window.hover_at(CORE);
+    window.step();
+    let first = pictures(&window);
+    // Le filet, le liseré et la forme décalée sont là d'un coup, avec ceux des cinq voisins.
+    assert_eq!(first.len(), rest.len() + 3 + 5 * 2);
+    for (place, _) in &rest {
+        assert!(first.contains(&(*place, egui::Color32::WHITE)));
+    }
+    // Le plan pâlit d'un seul coup : une seule image change.
+    let mut seen = vec![cables(&window)];
+    for _ in 0..12 {
+        window.step();
+        let now = cables(&window);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn les_cables_survoles_s_epaississent_et_les_autres_restent_opaques() {
+    let mut window = around_core(true, 1.0);
+    let plain = cables(&window);
+    let plan = theme::background(Theme::Light);
+    window.hover_at(CORE);
+    for _ in 0..14 {
+        window.step();
+        assert!(cables(&window).iter().all(|(_, color)| color.a() == 255));
+    }
+    let found = cables(&window);
+    let thickest =
+        |cables: &[(f32, egui::Color32)]| cables.iter().map(|(width, _)| *width).fold(0.0, f32::max);
+    assert_eq!(thickest(&found), thickest(&plain) + 1.5);
+    // Les câbles de l'équipement gardent leur couleur et passent devant ; les autres sont mêlés au plan.
+    let own: Vec<_> = plain.iter().map(|(_, color)| *color).collect();
+    let first = found.iter().position(|(width, _)| *width == 5.0).unwrap();
+    for (rank, (width, color)) in found.iter().enumerate() {
+        assert_eq!(rank >= first, *width == 5.0);
+        if rank >= first {
+            assert!(own.contains(color));
+        } else {
+            assert!(
+                own.iter().any(|own| own.lerp_to_gamma(plan, 0.65) == *color),
+                "{color:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn traverser_un_equipement_ne_fait_pas_clignoter_le_plan() {
+    let mut window = around_core(true, 1.0);
+    let color = |window: &Window| {
+        cables(window)
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let plain = color(&window);
+    window.hover_at(CORE);
+    window.run_steps(3);
+    window.hover_at(pos2(60.0, 300.0));
+    for _ in 0..15 {
+        window.step();
+        assert_eq!(color(&window), plain);
+    }
+}
+
+#[test]
+fn rien_ne_se_survole_pendant_un_geste_ni_sous_une_barre() {
+    let mut window = around_core(false, 1.0);
+    let hovered = |window: &Window| window.state().session().hovered();
+    window.hover_at(CORE);
+    window.run();
+    assert!(hovered(&window).is_some());
+
+    // Un zoom, jusqu'à la fin de son rendu exact.
+    wheel(&window, MouseWheelUnit::Line, 0.0, 1.0);
+    window.step();
+    window.step();
+    assert_eq!(hovered(&window), None);
+    window.run_steps(40);
+    assert!(hovered(&window).is_some());
+
+    // Un déplacement, même si l'équipement suit le pointeur.
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    window.event(press(CORE, true));
+    window.step();
+    for step in 1..6 {
+        let pos = CORE + vec2(12.0 * step as f32, 0.0);
+        window.event(Event::PointerMoved(pos));
+        window.step();
+        assert!(step == 1 || hovered(&window).is_none(), "{step}");
+    }
+    window.event(press(CORE + vec2(60.0, 0.0), false));
+    window.run_steps(3);
+    assert!(hovered(&window).is_some());
+
+    // Un défilement à deux doigts.
+    wheel(&window, MouseWheelUnit::Point, 4.0, 0.0);
+    window.step();
+    assert_eq!(hovered(&window), None);
+    window.run_steps(40);
+    assert!(hovered(&window).is_some());
+
+    window.event(Event::PointerGone);
+    window.run();
+    assert_eq!(hovered(&window), None);
+
+    // Un équipement caché par la barre du zoom.
+    let bar = window
+        .ctx
+        .memory(|memory| memory.area_rect(egui::Id::unique("Zoom")))
+        .unwrap();
+    let at = bar.center();
+    let session = window.state_mut().session_mut();
+    let device = session.document().devices()[0].id.clone();
+    session.reveal(&device);
+    session.pan_by(f64::from(at.x - CORE.x), f64::from(at.y - CORE.y));
+    let under = Point::new(f64::from(at.x), f64::from(at.y));
+    assert!(session.target_at(under).is_some());
+    window.hover_at(at);
+    window.run();
+    assert_eq!(hovered(&window), None);
+}
+
+#[test]
+fn le_clavier_et_la_souris_donnent_le_meme_relief() {
+    let mut window = around_core(true, 1.0);
+    window.get_by_label("Chercher un équipement").focus();
+    window.run();
+    typed(&window, "sw-core");
+    window.run();
+    window.key_press(Key::Enter);
+    settle(&mut window);
+    let by_keyboard = (pictures(&window), cables(&window));
+    assert!(window.query_by_label("Équipement choisi : SW-Core").is_some());
+
+    let mut window = around_core(true, 1.0);
+    window.hover_at(CORE);
+    settle(&mut window);
+    window.drag_at(CORE);
+    window.drop_at(CORE);
+    settle(&mut window);
+    assert!(window.query_by_label("Équipement choisi : SW-Core").is_some());
+    // Le pointeur est encore dessus : rien ne pâlit pour autant.
+    assert_eq!((pictures(&window), cables(&window)), by_keyboard);
+}
+
+#[test]
+fn de_loin_un_cadre_remplace_le_relief() {
+    let mut window = around_core(true, 0.2);
+    let frames = |window: &Window| {
+        let shapes = window.output().shapes.iter();
+        let frames = shapes.filter_map(|clipped| match &clipped.shape {
+            Shape::Rect(rect) if rect.fill == egui::Color32::TRANSPARENT && rect.rect.contains(CORE) => {
+                Some((rect.rect, rect.stroke))
+            }
+            _ => None,
+        });
+        frames.collect::<Vec<_>>()
+    };
+    assert!(frames(&window).is_empty());
+    window.hover_at(CORE);
+    settle(&mut window);
+    let square = squares(&window)
+        .into_iter()
+        .find(|square| square.contains(CORE))
+        .unwrap();
+    let ink = theme::plan(Theme::Light).color(kyf_scene::Token::Text);
+    let line = egui::Stroke::new(1.5, egui::Color32::from_rgb(ink[0], ink[1], ink[2]));
+    assert_eq!(frames(&window), [(square.expand(3.5), line)]);
+    assert!(pictures(&window).is_empty());
+    // Choisi : le double contour, et le cadre du survol s'en va.
+    window.drag_at(CORE);
+    window.drop_at(CORE);
+    settle(&mut window);
+    assert_eq!(frames(&window).len(), 3);
+}
+
 /// Windows seulement : il y a toujours un rendu logiciel (WARP), alors que les machines Linux de la CI n'ont rien.
 #[cfg(windows)]
 mod images {
@@ -833,6 +1142,76 @@ mod images {
                 let name = format!("fenetre-croisements-{:.0}-{tone}.png", zoom * 100.0);
                 image.save(folder.join(name)).unwrap();
             }
+        }
+    }
+
+    /// Ce que montrent le survol et le choix : la planche 1E. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_le_survol() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        // Un cœur (bleu), un pare-feu (rouge), une borne (claire), à 100 puis à 400 %.
+        for (theme, tone) in [(Theme::Light, "clair"), (Theme::Dark, "fonce")] {
+            let shot =
+                |sample, name: &str, zoom: f64, selected: bool, pointer: Option<egui::Vec2>, file: &str| {
+                    let mut window = build(builder(theme, [900.0, 700.0], 1.0).wgpu(), sample);
+                    animate(&mut window);
+                    look_at(&mut window, name, zoom);
+                    if !selected {
+                        window.state_mut().session_mut().select(None);
+                    }
+                    if let Some(pointer) = pointer {
+                        window.hover_at(pos2(450.0, 350.0) + pointer);
+                    }
+                    settle(&mut window);
+                    let image = window.render().unwrap();
+                    let file = format!("{file}-{:.0}-{tone}.png", zoom * 100.0);
+                    image.save(folder.join(file)).unwrap();
+                };
+            let here = Some(vec2(2.0, 2.0));
+            for (kind, name) in [
+                ("bleue", "SW-Core"),
+                ("rouge", "FW-1"),
+                ("claire", "Borne-Etage1"),
+            ] {
+                for zoom in [1.0, 4.0] {
+                    shot(Sample::Siege, name, zoom, false, None, &format!("{kind}-repos"));
+                    shot(Sample::Siege, name, zoom, false, here, &format!("{kind}-survole"));
+                    shot(Sample::Siege, name, zoom, true, None, &format!("{kind}-choisi"));
+                }
+            }
+            for zoom in [1.0, 4.0] {
+                let below = Some(vec2(1.0, 62.0 * zoom as f32));
+                shot(Sample::Siege, "SW-Core", zoom, false, below, "cable");
+                shot(
+                    Sample::Generated(50),
+                    "COEUR-1",
+                    zoom,
+                    false,
+                    Some(vec2(70.0, 0.0) * zoom as f32),
+                    "agregat",
+                );
+            }
+            shot(Sample::Generated(50), "COEUR-1", 0.35, false, here, "survole");
+            shot(Sample::Generated(50), "COEUR-1", 0.2, false, here, "loin-survole");
+            shot(
+                Sample::Generated(50),
+                "COEUR-1",
+                0.2,
+                true,
+                Some(vec2(60.0, -44.0)),
+                "loin-choisi",
+            );
+            shot(
+                Sample::Generated(2000),
+                "DIST-20",
+                1.0,
+                false,
+                here,
+                "dense-survole",
+            );
         }
     }
 

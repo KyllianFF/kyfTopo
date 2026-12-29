@@ -22,6 +22,8 @@ const MAX_STRAND_WIDTH: f64 = 2.4;
 pub struct Cable {
     /// Son rang dans [`Document::links`].
     pub link: usize,
+    /// Le rang, dans [`Document::links`], du premier câble de son agrégat : ils se survolent d'un bloc. Le sien sinon.
+    pub bundle: usize,
     /// Sa forme : la sienne, sinon celle du schéma.
     pub shape: CableShape,
     /// Sa route, pour un câble à angle sans point de passage.
@@ -129,6 +131,7 @@ pub fn trace(document: &Document) -> (Vec<Cable>, Shortcuts) {
         let angled = course.shape == CableShape::Angled && course.waypoints.is_empty();
         cables.push(Cable {
             link: kept[rank],
+            bundle: kept[rank],
             shape: course.shape,
             route: angled.then(|| {
                 course
@@ -168,6 +171,9 @@ pub fn trace(document: &Document) -> (Vec<Cable>, Shortcuts) {
             (low + high) / 2.0
         };
         cables[first].ring = Some(bundles::ring(&courses[first].trace(middle), high - low));
+        for rank in group {
+            cables[*rank].bundle = cables[first].link;
+        }
         if high > low {
             for rank in group {
                 let width = &mut cables[*rank].stroke.width;

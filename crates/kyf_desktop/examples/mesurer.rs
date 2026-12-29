@@ -1,7 +1,7 @@
 //! Mesure la fluidité du plan sans ouvrir de fenêtre : `cargo run --release -p kyf_desktop --example mesurer`.
 //!
 //! Le parcours est celui du bouton « Lancer l'essai », puis un déplacement à 35 %, le zoom le plus chargé : tous
-//! les noms y sont. L'image est rendue dans une texture, et la mesure attend la fin du dessin. Options : `--rapide`
+//! les noms y sont, et un pointeur qui y passe d'équipement en équipement. L'image est rendue dans une texture, et la mesure attend la fin du dessin. Options : `--rapide`
 //! (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en peigne).
 
 use eframe::egui::{self, Pos2, Rect, vec2};
@@ -76,6 +76,8 @@ struct Bench<'a> {
     app: App,
     scale: f32,
     frame: usize,
+    /// Où est le pointeur, en pixels logiques.
+    pointer: Option<Pos2>,
     /// Durée de l'ouverture : tracés, scène, index et dessins à préparer. En millisecondes.
     opening: f64,
 }
@@ -108,6 +110,7 @@ impl<'a> Bench<'a> {
             app,
             scale,
             frame: 0,
+            pointer: None,
             opening,
         }
     }
@@ -128,6 +131,7 @@ impl<'a> Bench<'a> {
         if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
             viewport.native_pixels_per_point = Some(self.scale);
         }
+        input.events.extend(self.pointer.map(egui::Event::PointerMoved));
         self.frame += 1;
         let start = Instant::now();
         let mut output = self.context.run_ui(input, |ui| self.app.show(ui, None));
@@ -182,15 +186,23 @@ impl<'a> Bench<'a> {
         })
     }
 
-    fn series(&mut self, name: &str, view: impl Fn(&App, f64) -> View) -> Result<(), Box<dyn Error>> {
+    fn series(
+        &mut self,
+        name: &str,
+        view: impl Fn(&App, f64) -> View,
+        pointer: impl Fn(&App, usize) -> Option<Pos2>,
+    ) -> Result<(), Box<dyn Error>> {
         let frames = self.target.frames;
         let mut times = Vec::with_capacity(frames);
         let mut painted = 0;
+        let mut hovered = 0;
         for rank in 0..frames {
             let next = view(&self.app, rank as f64 / frames as f64);
             self.app.session_mut().set_view(next);
+            self.pointer = pointer(&self.app, rank);
             times.push(self.draw()?);
             painted = painted.max(self.app.painted());
+            hovered += usize::from(self.app.session().hovered().is_some());
         }
         let print = |label: &str, read: fn(&Times) -> f64| {
             if let Some(summary) = Summary::new(times.iter().map(read)) {
@@ -207,7 +219,7 @@ impl<'a> Bench<'a> {
         print("construire", |times| times.build);
         print("processeur", |times| times.build + times.tessellate);
         print("complet", |times| times.full);
-        println!("  {name:<22} {painted} éléments au plus");
+        println!("  {name:<22} {painted} éléments au plus, survol dans {hovered} images");
         Ok(())
     }
 }
@@ -229,6 +241,25 @@ fn dense(devices: usize, links: usize) -> Result<Document, Box<dyn Error>> {
     Ok(document
         .with_aggregates(base.aggregates().to_vec())?
         .with_cabling(base.cabling()))
+}
+
+/// Un pointeur qui change d'équipement toutes les dix images : le relief et le plan pâli changent sans arrêt.
+fn over(app: &App, rank: usize, width: f64, height: f64) -> Option<Pos2> {
+    let session = app.session();
+    let devices = session.document().devices().iter();
+    let places = devices.map(|device| {
+        let place = Point::new(device.position.x, device.position.y);
+        session.view().to_screen(place)
+    });
+    // Loin des barres.
+    let seen: Vec<Point> = places
+        .filter(|place| {
+            (300.0..width - 300.0).contains(&place.x) && (100.0..height - 100.0).contains(&place.y)
+        })
+        .collect();
+    let place = seen.get(rank / 10 * 7 % seen.len().max(1))?;
+    let away = (rank % 10) as f32 / 5.0;
+    Some(Pos2::new(place.x as f32 + away, place.y as f32))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -286,18 +317,35 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut bench = Bench::new(&target, document, scale);
             let (width, height) = bench.size();
             println!("  ouverture              {:>7.2}", bench.opening);
+            // La première image cadre tout le plan.
             println!("  première image         {:>7.2}", bench.draw()?.full);
-            bench.series("parcours 10 à 400 %", |app, progress| {
-                trial::view_at(app.session(), progress, width, height)
-            })?;
-            bench.series("déplacement à 35 %", |app, progress| {
+            let whole = bench.app.session().view();
+            bench.series(
+                "parcours 10 à 400 %",
+                |app, progress| trial::view_at(app.session(), progress, width, height),
+                |_, _| None,
+            )?;
+            let around = |middle: Point| {
                 let zoom = 0.35;
-                let middle = trial::view_at(app.session(), progress, 0.0, 0.0).origin;
                 View {
                     zoom,
                     origin: Point::new(middle.x - width / 2.0 / zoom, middle.y - height / 2.0 / zoom),
                 }
-            })?;
+            };
+            bench.series(
+                "déplacement à 35 %",
+                |app, progress| around(trial::view_at(app.session(), progress, 0.0, 0.0).origin),
+                |_, _| None,
+            )?;
+            for (name, view) in [
+                ("survol à 35 %", {
+                    let bounds = bench.app.session().scene().bounds();
+                    around(bounds.map_or(Point::default(), |bounds| bounds.center()))
+                }),
+                ("survol, tout le plan", whole),
+            ] {
+                bench.series(name, |_, _| view, |app, rank| over(app, rank, width, height))?;
+            }
         }
     }
     Ok(())

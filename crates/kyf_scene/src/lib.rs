@@ -444,6 +444,7 @@ impl View {
             scale: self.zoom,
             offset: Point::new(self.origin.x * self.zoom, self.origin.y * self.zoom),
             width: self.stroke_width(width),
+            extra: 0.0,
         }
     }
 

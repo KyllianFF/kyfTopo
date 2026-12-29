@@ -69,8 +69,21 @@ Pour la première colonne, deux relevés à la suite : le tableau garde le premi
 
 Calculer tous les tracés prend toujours 19 ms à angle et 5 ms en peigne.
 
+## Survoler
+
+Même jour, 2560 x 1440, RTX 4080 SUPER, câbles à angle. Le pointeur change d'équipement toutes les dix images : le relief et le plan pâli changent sans arrêt. Médiane / 95 % / 99 % / pire, en millisecondes.
+
+| Équipements, câbles | À 35 % | Tout le plan à l'écran |
+|---|---|---|
+| 50, 81 | 0,32 / 0,43 / 0,58 / 1,15 | 0,35 / 0,49 / 0,64 / 1,62 |
+| 500, 784 | 0,68 / 0,95 / 1,14 / 1,45 | 0,82 / 1,14 / 1,27 / 1,48 |
+| 2 000, 3 115 | 0,84 / 1,08 / 1,25 / 1,55 | 3,01 / 3,51 / 3,72 / 4,24 |
+| 3 000, 5 000 | 0,90 / 1,28 / 1,57 / 2,16 | 5,28 / 7,19 / 8,17 / 8,75 |
+
+Les seuils sont tenus. Au repos, aucune image n'est dessinée, même avec un équipement survolé. Sans carte graphique, le survol n'a pas été mesuré.
+
 ## Refaire la mesure
 
 - Tracés : `cargo run --release -p xtask -- images lot-2a`. Écrit aussi les images dans `artifacts/lot-2a`.
 - Pires fichiers : `cargo run --release -p kyf_app --example pires_cas`, sans ouvrir de fenêtre. Son en-tête donne les commandes. La mémoire se relève du dehors, par exemple avec `PeakPagedMemorySize64` dans PowerShell.
-- Déplacement et ouverture : `cargo run --release -p kyf_desktop --example mesurer -- --rapide`, sans ouvrir de fenêtre. `--peigne` range les câbles en peigne, `--logiciel` mesure sans carte graphique.
+- Déplacement, survol et ouverture : `cargo run --release -p kyf_desktop --example mesurer -- --rapide`, sans ouvrir de fenêtre. `--peigne` range les câbles en peigne, `--logiciel` mesure sans carte graphique.

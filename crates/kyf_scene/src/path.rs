@@ -74,6 +74,9 @@ pub struct Pen {
     pub offset: Point,
     /// Épaisseur du trait, en pixels.
     pub width: f64,
+    /// Ce que le survol ajoute à cette épaisseur, en pixels ; 0 dans une image. Le tracé et les tirets restent où ils
+    /// sont : un câble qui s'épaissit ne bouge pas.
+    pub extra: f64,
 }
 
 impl Pen {
@@ -239,6 +242,22 @@ impl Path {
         all
     }
 
+    /// La distance d'un point au milieu du trait dessiné, coins, courbes et ponts compris, en pixels.
+    pub fn distance(&self, pen: &Pen, point: Point) -> f64 {
+        let mut last: Option<Point> = None;
+        let mut nearest = f64::INFINITY;
+        let origin = pen.place(self.start, self.square);
+        self.draw(pen, |step| {
+            let mut from = last.unwrap_or(origin);
+            step.flatten(from, |end| {
+                nearest = nearest.min(to_segment(point, from, end));
+                from = end;
+            });
+            last = Some(step.end());
+        });
+        nearest
+    }
+
     /// Pose le tracé sur les pixels et rend son premier point. `emit` reçoit la suite, étape par étape, sans ce qui
     /// ne se verrait pas à cette taille.
     pub fn draw(&self, pen: &Pen, mut emit: impl FnMut(Step)) -> Point {
@@ -402,6 +421,26 @@ impl Ellipse {
             Point::new(center.x + x * cos - y * sin, center.y + x * sin + y * cos)
         })
     }
+
+    /// La distance d'un point à son contour, en pixels. Elle doit déjà être en pixels.
+    pub fn distance(&self, point: Point) -> f64 {
+        let points: Vec<Point> = self.outline().collect();
+        let next = points.iter().cycle().skip(1);
+        points
+            .iter()
+            .zip(next)
+            .map(|(a, b)| to_segment(point, *a, *b))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Vrai si le point est dedans. Elle doit déjà être en pixels.
+    pub fn contains(&self, point: Point) -> bool {
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let (x, y) = (point.x - self.center.x, point.y - self.center.y);
+        let along = (x * cos + y * sin) / self.radii.0;
+        let across = (y * cos - x * sin) / self.radii.1;
+        along.hypot(across) <= 1.0
+    }
 }
 
 /// L'angle d'une corde qui s'écarte juste assez peu d'un cercle de ce rayon.
@@ -415,6 +454,18 @@ fn is_square(a: Point, b: Point) -> bool {
 
 fn distance(a: Point, b: Point) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
+}
+
+/// La distance d'un point à un segment.
+fn to_segment(point: Point, a: Point, b: Point) -> f64 {
+    let along = Point::new(b.x - a.x, b.y - a.y);
+    let square = along.x * along.x + along.y * along.y;
+    let share = if square > 0.0 {
+        (((point.x - a.x) * along.x + (point.y - a.y) * along.y) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, Point::new(a.x + along.x * share, a.y + along.y * share))
 }
 
 /// À quel point `middle` tire la courbe hors de la droite de `a` à `b`.
@@ -441,6 +492,7 @@ mod tests {
             scale,
             offset: Point::default(),
             width,
+            extra: 0.0,
         }
     }
 
@@ -451,6 +503,41 @@ mod tests {
         path.corner(at(92.0, 0.0), at(100.0, 0.0), at(100.0, 8.0));
         path.line_to(at(100.0, 100.0));
         path
+    }
+
+    #[test]
+    fn la_distance_suit_le_trait_dessine() {
+        let mut path = Path::new(at(0.0, 0.0));
+        path.bridge(at(40.0, 0.0), 6.0);
+        path.corner(at(92.0, 0.0), at(100.0, 0.0), at(100.0, 8.0));
+        path.line_to(at(100.0, 100.0));
+        let gap = |x, y| path.distance(&pen(1.0, 2.0), at(x, y));
+        assert!((gap(20.0, 5.0) - 5.0).abs() < 1e-9);
+        assert!((gap(103.0, 60.0) - 3.0).abs() < 1e-9);
+        // Le haut du pont, puis son milieu, que le trait contourne.
+        assert!(gap(40.0, -6.0) < 0.2);
+        assert!(gap(40.0, 0.0) > 5.0);
+        // L'angle droit est arrondi : son sommet est hors du trait.
+        assert!((1.5..4.0).contains(&gap(100.0, 0.0)));
+        assert!((gap(-3.0, -4.0) - 5.0).abs() < 1e-9);
+        // Un tracé qui bouge avec la vue garde ses distances.
+        let moved = Pen {
+            offset: at(-30.0, 12.0),
+            ..pen(1.0, 2.0)
+        };
+        assert!((path.distance(&moved, at(50.0, -7.0)) - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn une_ellipse_a_un_dedans_et_un_bord() {
+        let ellipse = Ellipse {
+            center: at(50.0, 50.0),
+            radii: (20.0, 5.0),
+            angle: 90.0,
+        };
+        assert!(ellipse.contains(at(50.0, 68.0)) && !ellipse.contains(at(57.0, 50.0)));
+        assert!(ellipse.distance(at(50.0, 70.0)) < 0.2);
+        assert!((ellipse.distance(at(60.0, 50.0)) - 5.0).abs() < 0.2);
     }
 
     fn steps(path: &Path, pen: &Pen) -> Vec<Step> {

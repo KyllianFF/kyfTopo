@@ -1,11 +1,11 @@
-//! Le redimensionnement de la vraie fenêtre, sous Windows seulement.
+//! Ce que la vraie fenêtre demande à Windows : son redimensionnement et le réglage des animations.
 //!
 //! Windows montre la fenêtre à sa nouvelle taille avant que l'image suivante soit prête. Deux remèdes : la partie
 //! découverte a déjà la couleur du plan, et l'image suivante part sans attendre l'écran.
 
 use crate::theme;
 use eframe::SurfaceConfig;
-use eframe::egui::{Color32, Context, Vec2};
+use eframe::egui::{Color32, Context, Style, Vec2};
 use eframe::wgpu::PresentMode;
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ pub struct Native {
     size: Option<Vec2>,
     resized_at: Option<f64>,
     ground: Option<Color32>,
+    focused: Option<bool>,
 }
 
 impl Native {
@@ -37,6 +38,18 @@ impl Native {
             // Sans la couleur, le plan se dessine quand même : un refus ne vaut pas d'arrêter, ni d'insister.
             let _ = kyf_windows::set_background(frame, [ground.r(), ground.g(), ground.b()]);
             self.ground = Some(ground);
+        }
+
+        // Lu à l'ouverture, puis quand la fenêtre reprend ou perd la main : on revient peut-être des réglages de Windows.
+        let focused = ctx.input(|input| input.focused);
+        if self.focused.replace(focused) != Some(focused) {
+            let length = if kyf_windows::animations() {
+                Style::default().animation_time
+            } else {
+                0.0
+            };
+            // egui suit la même durée pour ses propres animations, et le plan la regarde aussi.
+            ctx.all_styles_mut(|style| style.animation_time = length);
         }
 
         let size = ctx.content_rect().size() * ctx.pixels_per_point();
