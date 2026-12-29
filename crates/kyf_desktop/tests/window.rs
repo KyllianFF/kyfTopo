@@ -9,7 +9,8 @@ use egui_kittest::{Harness, HarnessBuilder};
 use kyf_app::model::ObjectId;
 use kyf_desktop::app::{App, Sample};
 use kyf_desktop::theme;
-use kyf_scene::{Point, View};
+use kyf_scene::path::{Pen, Step};
+use kyf_scene::{Point, Rect, View};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
 use std::time::Duration;
@@ -698,6 +699,66 @@ fn seuls_les_tirets_visibles_sont_dessines() {
     assert!((20..3_000).contains(&count), "{count}");
 }
 
+/// Chaque tiret peint est un morceau que rend `Path::dashes`, comme dans le SVG et le PNG.
+#[test]
+fn les_tirets_de_l_ecran_sont_ceux_de_la_scene() {
+    for (density, zoom) in [(1.0, 1.0), (1.5, 2.0), (1.0, 4.0)] {
+        let builder = builder(Theme::Light, [900.0, 700.0], density);
+        let mut window = build(builder, Sample::Generated(2000));
+        look_at(&mut window, "DIST-20", zoom);
+        let session = window.state_mut().session_mut();
+        session.pan_by(0.0, -192.0 * zoom);
+        settle(&mut window);
+        let place = window.output().shapes.iter().map(|clipped| match &clipped.shape {
+            Shape::Path(path) if !path.closed => path.points.clone(),
+            _ => Vec::new(),
+        });
+        let painted: Vec<Vec<egui::Pos2>> = place.filter(|points| !points.is_empty()).collect();
+        let session = window.state_mut().session_mut();
+        let view = session.view();
+        let scale = zoom * f64::from(density);
+        let zone = Rect::from_points(
+            Point::default(),
+            Point::new(900.0 * f64::from(density), 700.0 * f64::from(density)),
+        );
+        let mut bridges = 0;
+        let mut count = 0;
+        for item in session.visible(0.0) {
+            let kyf_scene::Shape::Path { path, stroke } = &item.shape else {
+                continue;
+            };
+            let Some(dash) = view.dash(stroke) else { continue };
+            let pen = Pen {
+                scale,
+                offset: Point::new((view.origin.x * scale).round(), (view.origin.y * scale).round()),
+                width: view.stroke_width(stroke.width) * f64::from(density),
+            };
+            path.dashes(&pen, &dash.scaled(f64::from(density)), &zone, |start, steps| {
+                // Un bout peut être raccourci d'un demi-pixel : egui l'adoucit d'autant.
+                let near = |point: &egui::Pos2, wanted: Point| {
+                    let gap = Point::new(
+                        f64::from(point.x * density) - wanted.x,
+                        f64::from(point.y * density) - wanted.y,
+                    );
+                    gap.x.hypot(gap.y) < 0.6
+                };
+                let end = steps[steps.len() - 1].end();
+                assert!(painted.iter().any(|points| near(&points[0], start)), "{start:?}");
+                assert!(
+                    painted.iter().any(|points| near(&points[points.len() - 1], end)),
+                    "{end:?}"
+                );
+                count += 1;
+                bridges += steps.iter().filter(|step| matches!(step, Step::Arc(_))).count();
+            });
+        }
+        assert!(
+            count > 20 && bridges >= 3,
+            "{count} morceaux, {bridges} ponts à {zoom}"
+        );
+    }
+}
+
 #[test]
 fn le_menu_propose_les_modeles_et_les_ouvre() {
     let size = [470.0, 540.0];
@@ -747,6 +808,31 @@ mod images {
             let ground = theme::background(theme).to_array();
             assert_eq!(image.get_pixel(2, 2).0, ground);
             assert!(image.pixels().filter(|pixel| pixel.0 != ground).count() > 5_000);
+        }
+    }
+
+    /// Les croisements de câbles en tirets, sous DIST-20. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_les_croisements() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (theme, tone) in [(Theme::Light, "clair"), (Theme::Dark, "fonce")] {
+            for zoom in [1.0, 4.0] {
+                let mut window = build(
+                    builder(theme, [900.0, 700.0], 1.0).wgpu(),
+                    Sample::Generated(2000),
+                );
+                look_at(&mut window, "DIST-20", zoom);
+                let session = window.state_mut().session_mut();
+                session.pan_by(0.0, -192.0 * zoom);
+                session.select(None);
+                settle(&mut window);
+                let image = window.render().unwrap();
+                let name = format!("fenetre-croisements-{:.0}-{tone}.png", zoom * 100.0);
+                image.save(folder.join(name)).unwrap();
+            }
         }
     }
 

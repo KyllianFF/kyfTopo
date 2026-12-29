@@ -20,7 +20,7 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
         };
         // Écrire dans une chaîne n'échoue jamais.
         let _ = match &item.shape {
-            Shape::Path { path, stroke } => write_path(&mut body, view, path, stroke, theme),
+            Shape::Path { path, stroke } => write_path(&mut body, view, &screen, path, stroke, theme),
             Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, theme),
             Shape::Icon { kind, rect } => {
                 let device = kyf_catalog::find_or_generic(kind);
@@ -78,51 +78,65 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), theme: Theme, with_fo
     svg
 }
 
-fn write_path(out: &mut String, view: &View, path: &Path, stroke: &Stroke, theme: Theme) -> fmt::Result {
+fn write_path(
+    out: &mut String,
+    view: &View,
+    zone: &Rect,
+    path: &Path,
+    stroke: &Stroke,
+    theme: Theme,
+) -> fmt::Result {
     let pen = view.pen(stroke.width);
-    let dash = view.dash(stroke);
-    let flat = dash.is_some() && stroke.flat_dashes();
-    write!(
+    let mut data = String::new();
+    let mut result = Ok(());
+    let flat = if let Some(dash) = view.dash(stroke) {
+        // Chaque tiret est écrit : `stroke-dasharray` couperait les ponts, et partirait du début du câble.
+        path.dashes(&pen, &dash, zone, |start, steps| {
+            result = result.and_then(|()| write_steps(&mut data, start, steps));
+        });
+        if data.is_empty() {
+            return Ok(());
+        }
+        dash.flat
+    } else {
+        let mut steps = Vec::with_capacity(path.legs().len());
+        let start = path.draw(&pen, |step| steps.push(step));
+        result = write_steps(&mut data, start, &steps);
+        false
+    };
+    result?;
+    writeln!(
         out,
-        "<path fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"round\"",
+        "<path fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"round\" \
+         d=\"{data}\"/>",
         Color(theme.color(stroke.token)),
         Number(pen.width),
         if flat { "butt" } else { "round" }
-    )?;
-    if let Some([full, gap, other, last]) = dash {
-        let lengths = [full, gap, other, last].map(Number);
-        write!(
-            out,
-            " stroke-dasharray=\"{} {} {} {}\"",
-            lengths[0], lengths[1], lengths[2], lengths[3]
-        )?;
-    }
-    let mut steps = String::new();
-    let mut last = Point::default();
-    let mut result = Ok(());
-    let start = path.draw(&pen, |step| {
-        let written = match step {
-            Step::Line(end) => write!(steps, "L{}", Pair(end)),
-            Step::Quad(corner, end) => write!(steps, "Q{} {}", Pair(corner), Pair(end)),
-            Step::Cubic(from, to, end) => write!(steps, "C{} {} {}", Pair(from), Pair(to), Pair(end)),
+    )
+}
+
+fn write_steps(out: &mut String, start: Point, steps: &[Step]) -> fmt::Result {
+    write!(out, "M{}", Pair(start))?;
+    let mut last = start;
+    for step in steps {
+        match *step {
+            Step::Line(end) => write!(out, "L{}", Pair(end)),
+            Step::Quad(corner, end) => write!(out, "Q{} {}", Pair(corner), Pair(end)),
+            Step::Cubic(from, to, end) => write!(out, "C{} {} {}", Pair(from), Pair(to), Pair(end)),
             // Un demi-cercle : deux points et un rayon le fixent, et son sens le fait passer par le haut.
             Step::Arc(end) => {
                 let radius = Number((end.x - last.x).abs() / 2.0);
                 write!(
-                    steps,
+                    out,
                     "A{radius} {radius} 0 0 {} {}",
                     u8::from(end.x > last.x),
                     Pair(end)
                 )
             }
-        };
+        }?;
         last = step.end();
-        if written.is_err() {
-            result = written;
-        }
-    });
-    result?;
-    writeln!(out, " d=\"M{}{steps}\"/>", Pair(start))
+    }
+    Ok(())
 }
 
 fn write_ring(out: &mut String, view: &View, ring: &Ellipse, stroke: &Stroke, theme: Theme) -> fmt::Result {

@@ -3,7 +3,7 @@
 use crate::body::Body;
 use crate::budget::{self, MAX_POINTS, Shortcuts};
 use crate::bundles::{self, STRAND_STEP};
-use crate::corners::{self, Uprights};
+use crate::corners;
 use crate::fan::Fan;
 use crate::groups::Groups;
 use crate::routes::{self, Wires};
@@ -192,30 +192,21 @@ impl Cable {
 
 /// Donne à chaque trait son chemin. Rend `false` s'il y avait trop de croisements : aucun n'a alors de pont.
 fn draw(cables: &mut [Cable]) -> bool {
-    let angled = |cable: &Cable| cable.shape == CableShape::Angled;
-    let traces = cables.iter().enumerate().filter(|(_, cable)| angled(cable));
-    let mut uprights = Uprights::new(
-        traces.flat_map(|(rank, cable)| cable.lines().iter().map(move |line| (rank, line.as_slice()))),
-    );
-    for (rank, cable) in cables.iter_mut().enumerate() {
-        let draw = |line: &Vec<Point>| match cable.shape {
-            CableShape::Straight => Path::line(line),
-            CableShape::Angled => corners::rounded(line, rank, &mut uprights),
-            CableShape::Curved => Path::smooth(line),
+    let traces: Vec<(usize, &[Point])> = cables
+        .iter()
+        .enumerate()
+        .filter(|(_, cable)| cable.shape == CableShape::Angled)
+        .flat_map(|(rank, cable)| cable.lines().iter().map(move |line| (rank, line.as_slice())))
+        .collect();
+    let (paths, complete) = corners::paths(&traces);
+    let mut angled = paths.into_iter();
+    for cable in cables {
+        let lines = cable.lines();
+        cable.paths = match cable.shape {
+            CableShape::Straight => lines.iter().filter_map(|line| Path::line(line)).collect(),
+            CableShape::Angled => angled.by_ref().take(lines.len()).flatten().collect(),
+            CableShape::Curved => lines.iter().filter_map(|line| Path::smooth(line)).collect(),
         };
-        let paths = cable.lines().iter().filter_map(draw).collect();
-        cable.paths = paths;
     }
-    if !uprights.is_spent() {
-        return true;
-    }
-    for cable in cables.iter_mut().filter(|cable| angled(cable)) {
-        let mut none = Uprights::default();
-        let paths = cable
-            .lines()
-            .iter()
-            .filter_map(|line| corners::rounded(line, 0, &mut none));
-        cable.paths = paths.collect();
-    }
-    false
+    complete
 }

@@ -12,8 +12,8 @@ use eframe::egui::{
 use kyf_app::device_side;
 use kyf_app::model::DeviceSize;
 use kyf_app::session::Session;
-use kyf_scene::path::{Ellipse, Path, Pen};
-use kyf_scene::{Dash, Point, SIMPLE_BELOW, Token, View};
+use kyf_scene::path::{Ellipse, Pen, Step};
+use kyf_scene::{Point, SIMPLE_BELOW, Token, View};
 
 /// Ce qui touche presque l'écran est peint aussi : les places sont arrondies au pixel, et un carré simplifié peut
 /// dépasser d'un pixel de son dessin. En pixels logiques.
@@ -26,6 +26,8 @@ const SETTLE: f64 = 0.12;
 const WHEEL: f64 = 0.0045;
 /// Épaisseur, en pixels physiques, à partir de laquelle un bout rond se distingue d'un bout droit.
 const ROUND_FROM: f32 = 3.0;
+/// Cosinus de l'angle au-delà duquel un point d'un trait est un angle vif.
+const SHARP: f32 = 0.7;
 /// Pas du quadrillage dans l'unité du plan.
 const GRID: f64 = 24.0;
 
@@ -170,32 +172,36 @@ impl Canvas {
         let mut quads = Mesh::default();
         // Les points du câble en cours : la même liste sert à tous.
         let mut points: Vec<Pos2> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         let mut painted = 0;
         for item in session.visible(MARGIN) {
             match &item.shape {
                 kyf_scene::Shape::Path { path, stroke } => {
                     let pen = screen.pen(&view, stroke.width);
                     let line = Stroke::new(screen.width(&pen), color(stroke.token));
-                    screen.flatten(path, &pen, &mut points);
                     let round = pen.width as f32 >= ROUND_FROM;
+                    let fringe = 0.5 / screen.density as f32;
                     if let Some(dash) = view.dash(stroke) {
-                        let tips = match (stroke.flat_dashes(), round) {
+                        let tips = match (dash.flat, round) {
                             (true, _) => Tips::Flat,
                             (false, true) => Tips::Round,
                             (false, false) => Tips::Longer,
                         };
-                        dashes(&mut shapes, &points, dash, rect.expand(line.width), line, tips);
+                        path.dashes(
+                            &pen,
+                            &dash.scaled(screen.density),
+                            &screen.zone(rect),
+                            |start, steps| {
+                                screen.flatten(start, steps, &mut points);
+                                trace(&mut shapes, &mut points, line, tips, round, fringe);
+                            },
+                        );
                     } else {
-                        if round {
-                            let ends = [points.first(), points.last()];
-                            let disc = |end: &Pos2| Shape::circle_filled(*end, line.width / 2.0, line.color);
-                            shapes.extend(ends.into_iter().flatten().map(disc));
-                        }
-                        // Un câble droit n'a pas besoin de sa propre liste.
-                        shapes.push(match points[..] {
-                            [a, b] => Shape::line_segment([a, b], line),
-                            _ => Shape::line(points.clone(), line),
-                        });
+                        steps.clear();
+                        let start = path.draw(&pen, |step| steps.push(step));
+                        screen.flatten(start, &steps, &mut points);
+                        let tips = if round { Tips::Round } else { Tips::Flat };
+                        trace(&mut shapes, &mut points, line, tips, round, fringe);
                     }
                 }
                 kyf_scene::Shape::Ring { ellipse, stroke } => {
@@ -312,18 +318,23 @@ impl Screen {
         (pen.width / self.density) as f32
     }
 
-    /// Met un tracé à plat, en pixels logiques. `out` est vidée d'abord.
-    fn flatten(&self, path: &Path, pen: &Pen, out: &mut Vec<Pos2>) {
+    /// Une zone de la fenêtre, en pixels physiques depuis son coin.
+    fn zone(&self, rect: Rect) -> kyf_scene::Rect {
+        let place = |point: Pos2| {
+            let from = point - self.corner;
+            Point::new(f64::from(from.x) * self.density, f64::from(from.y) * self.density)
+        };
+        kyf_scene::Rect::from_points(place(rect.min), place(rect.max))
+    }
+
+    /// Met des étapes à plat, en pixels logiques. `out` est vidée d'abord.
+    fn flatten(&self, start: Point, steps: &[Step], out: &mut Vec<Pos2>) {
         out.clear();
-        out.push(self.corner);
-        let mut last: Option<Point> = None;
-        let start = path.draw(pen, |step| {
-            let from = last.unwrap_or_else(|| step.end());
-            step.flatten(from, |point| out.push(self.logical(point.x, point.y)));
-            last = Some(step.end());
-        });
-        if let Some(first) = out.first_mut() {
-            *first = self.logical(start.x, start.y);
+        out.push(self.logical(start.x, start.y));
+        let mut last = start;
+        for step in steps {
+            step.flatten(last, |point| out.push(self.logical(point.x, point.y)));
+            last = step.end();
         }
     }
 
@@ -439,70 +450,45 @@ enum Tips {
     Longer,
 }
 
-/// Un tracé en tirets, limité à la zone visible. Les tirets restent accrochés au câble quand on se déplace, et se
-/// suivent d'un segment à l'autre.
-fn dashes(shapes: &mut Vec<Shape>, points: &[Pos2], dash: Dash, visible: Rect, stroke: Stroke, tips: Tips) {
-    let dash = dash.map(|length| length as f32);
-    let period: f32 = dash.iter().sum();
+/// Dessine un trait plein. `round` : il est assez épais pour que ses angles vifs se voient. Ils sont alors ronds, comme
+/// dans les images : egui en ferait des pointes, ou des entailles au pied des ponts. `fringe` : un demi-pixel, dont egui
+/// allonge chaque bout pour l'adoucir ; il est retiré, sinon les vides des tirets se resserreraient.
+fn trace(shapes: &mut Vec<Shape>, points: &mut [Pos2], line: Stroke, tips: Tips, round: bool, fringe: f32) {
     // Un disque couvre autant qu'un bout droit de cette longueur.
-    let more = if tips == Tips::Longer {
-        stroke.width * std::f32::consts::FRAC_PI_8
-    } else {
-        0.0
-    };
-    // Où commence le segment, compté depuis le début d'un motif.
-    let mut phase = 0.0_f32;
-    for ends in points.windows(2) {
-        let &[from, to] = ends else { continue };
-        let along = to - from;
-        let length = along.length();
-        if length == 0.0 {
-            continue;
+    let more = match tips {
+        Tips::Flat => 0.0,
+        Tips::Round => fringe,
+        Tips::Longer => line.width * std::f32::consts::FRAC_PI_8,
+    } - fringe;
+    if more != 0.0 {
+        let tip = |end: Pos2, next: Pos2| {
+            let along = end - next;
+            along.normalized() * more.max(-along.length() / 2.0)
+        };
+        if let [first, second, ..] = points {
+            *first += tip(*first, *second);
         }
-        let direction = along / length;
-        if let Some((enter, leave)) = clip(from, along, visible) {
-            let (enter, leave) = (enter * length, leave * length);
-            let mut motif = ((enter + phase) / period).floor() * period - phase;
-            while motif < leave {
-                for (start, full) in [(motif, dash[0]), (motif + dash[0] + dash[1], dash[2])] {
-                    let end = start + full;
-                    if end < 0.0 || start > length {
-                        continue;
-                    }
-                    let place = |at: f32| from + direction * at;
-                    let (first, last) = ((start - more).max(0.0), (end + more).min(length));
-                    if last > first {
-                        shapes.push(Shape::line_segment([place(first), place(last)], stroke));
-                    }
-                    if tips == Tips::Round {
-                        // Coupé par un coin ou par le bout du câble, un tiret garde un bout rond.
-                        let disc = |tip| Shape::circle_filled(place(tip), stroke.width / 2.0, stroke.color);
-                        shapes.extend([first, last].map(disc));
-                    }
-                }
-                motif += period;
+        if let [.., second, last] = points {
+            *last += tip(*last, *second);
+        }
+    }
+    let disc = |place: &Pos2| Shape::circle_filled(*place, line.width / 2.0, line.color);
+    if tips == Tips::Round {
+        shapes.extend([points.first(), points.last()].into_iter().flatten().map(disc));
+    }
+    // `Shape::line` même pour deux points : egui déplacerait un segment seul d'un demi-pixel, à côté des autres.
+    let mut start = 0;
+    if round {
+        for (rank, ends) in points.windows(3).enumerate() {
+            let (before, after) = ((ends[1] - ends[0]).normalized(), (ends[2] - ends[1]).normalized());
+            if before.dot(after) < SHARP {
+                shapes.push(Shape::line(points[start..=rank + 1].to_vec(), line));
+                shapes.push(disc(&ends[1]));
+                start = rank + 1;
             }
         }
-        phase = (phase + length) % period;
     }
-}
-
-/// La part d'un segment qui passe dans une zone ; `None` s'il n'y passe pas.
-fn clip(from: Pos2, along: egui::Vec2, zone: Rect) -> Option<(f32, f32)> {
-    let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
-    for (start, step, low, high) in [
-        (from.x, along.x, zone.left(), zone.right()),
-        (from.y, along.y, zone.top(), zone.bottom()),
-    ] {
-        if step != 0.0 {
-            let (t1, t2) = ((low - start) / step, (high - start) / step);
-            enter = enter.max(t1.min(t2));
-            leave = leave.min(t1.max(t2));
-        } else if start < low || start > high {
-            return None;
-        }
-    }
-    (enter < leave).then_some((enter, leave))
+    shapes.push(Shape::line(points[start..].to_vec(), line));
 }
 
 /// Le cadre de l'équipement choisi, et ce qu'en dit le lecteur d'écran.

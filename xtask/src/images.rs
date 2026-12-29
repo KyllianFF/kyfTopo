@@ -92,7 +92,78 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
             println!("{}", path.display());
         }
     }
+    let scene = kyf_layout::build_scene(&patterns()?);
+    for (percent, zoom) in [(100, 1.0), (250, 2.5)] {
+        let view = View {
+            zoom,
+            origin: Point::new(60.0, -40.0),
+        };
+        for (suffix, theme) in [("clair", Theme::Light), ("fonce", Theme::Dark)] {
+            let path = folder.join(format!("tirets-{percent}-{suffix}.png"));
+            std::fs::write(&path, kyf_render::to_png(&scene, &view, (900, 750), theme)?)?;
+            println!("{}", path.display());
+        }
+    }
+    crossings(&folder)
+}
+
+/// De près, là où des câbles en tirets se croisent, se superposent et tournent : sous DIST-20.
+fn crossings(folder: &Path) -> Result<(), Box<dyn Error>> {
+    let document = samples::generated(2_000)?;
+    let device = document.devices().iter().find(|device| device.name == "DIST-20");
+    let place = device.ok_or("DIST-20 a disparu")?.position;
+    let scene = kyf_layout::build_scene(&document);
+    for (percent, zoom) in [(100, 1.0), (400, 4.0)] {
+        let view = View {
+            zoom,
+            origin: Point::new(
+                place.x - f64::from(SIZE.0) / 2.0 / zoom,
+                place.y + 192.0 - f64::from(SIZE.1) / 2.0 / zoom,
+            ),
+        };
+        for (suffix, theme) in [("clair", Theme::Light), ("fonce", Theme::Dark)] {
+            let path = folder.join(format!("croisements-{percent}-{suffix}.png"));
+            std::fs::write(&path, kyf_render::to_png(&scene, &view, SIZE, theme)?)?;
+            println!("{}", path.display());
+        }
+    }
     Ok(())
+}
+
+/// Chaque support en tirets : il enjambe trois câbles, dont deux proches, puis tourne.
+fn patterns() -> Result<Document, ModelError> {
+    let place = |x: f64, y: f64| Position { x, y };
+    let device = |id: String, at: Position| Device::new(ObjectId::new(id), "pc", "", at);
+    let mut devices = Vec::new();
+    let mut links = Vec::new();
+    for (rank, x) in [150.0, 170.0, 260.0].into_iter().enumerate() {
+        devices.push(device(format!("h{rank}"), place(x, -80.0)));
+        devices.push(device(format!("b{rank}"), place(x, 330.0)));
+        let [a, b] = ["h", "b"].map(|side| ObjectId::new(format!("{side}{rank}")));
+        links.push(Link::new(ObjectId::new(format!("v{rank}")), a, b, Medium::Copper));
+    }
+    let media = [
+        Medium::MultiModeFiber,
+        Medium::FibreChannel,
+        Medium::Radio,
+        Medium::Virtual,
+        Medium::Wan,
+        Medium::HighAvailability,
+        Medium::Console,
+    ];
+    for (rank, medium) in media.into_iter().enumerate() {
+        let (y, x) = (rank as f64 * 30.0, 400.0 - rank as f64 * 12.0);
+        devices.push(device(format!("g{rank}"), place(0.0, y)));
+        devices.push(device(format!("d{rank}"), place(x, 330.0)));
+        let [a, b] = ["g", "d"].map(|side| ObjectId::new(format!("{side}{rank}")));
+        let mut link = Link::new(ObjectId::new(format!("l{rank}")), a, b, medium);
+        link.waypoints = vec![place(x, y)];
+        links.push(link);
+    }
+    Ok(Document::new("Tirets", devices, links)?.with_cabling(Cabling {
+        shape: CableShape::Angled,
+        combed: false,
+    }))
 }
 
 /// Un croisement, un coin, un agrégat de six ports et un éventail de six câbles, côte à côte.

@@ -15,3 +15,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Corrigé
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
+- Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.

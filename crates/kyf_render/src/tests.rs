@@ -186,11 +186,58 @@ fn les_tirets_sont_ecrits_tant_qu_ils_se_voient() {
     stroke.dash = Some([14.0, 3.0, 14.0, 3.0]);
     let scene = Scene { items: vec![dashed] };
     let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
-    assert!(svg(1.0).contains("stroke-dasharray=\"14 3 14 3\""));
-    assert!(!svg(0.3).contains("stroke-dasharray"));
+    let dashes = |zoom| {
+        let svg = svg(zoom);
+        let data = svg.split(" d=\"").nth(1).unwrap().split('"').next().unwrap();
+        data.matches('M').count()
+    };
+    // Le câble a 400 unités de long, un tiret toutes les 17.
+    assert_eq!((dashes(1.0), dashes(0.3)), (24, 1));
     // Des bouts ronds boucheraient ces vides. Devenu continu, le trait retrouve ses bouts ronds.
     assert!(svg(1.0).contains("stroke-linecap=\"butt\""));
     assert!(!svg(0.3).contains("stroke-linecap=\"butt\""));
+}
+
+/// Le SVG a exactement les morceaux que rend `Path::dashes`, comme l'écran.
+#[test]
+fn les_tirets_du_svg_sont_ceux_de_la_scene_et_ne_coupent_pas_un_pont() {
+    let mut scene = detailed();
+    scene.items.truncate(1);
+    let Shape::Path { path, stroke } = &mut scene.items[0].shape else {
+        panic!("un tracé");
+    };
+    stroke.dash = Some([6.0, 4.0, 6.0, 4.0]);
+    let (path, stroke) = (path.clone(), *stroke);
+    for zoom in [0.7, 1.0, 2.5] {
+        let view = view(zoom);
+        let screen = Rect::from_points(Point::default(), Point::new(f64::from(SIZE.0), f64::from(SIZE.1)));
+        let mut starts = Vec::new();
+        path.dashes(
+            &view.pen(stroke.width),
+            &view.dash(&stroke).unwrap(),
+            &screen,
+            |start, _| {
+                starts.push(start);
+            },
+        );
+        let svg = to_svg(&scene, &view, SIZE, Theme::Light);
+        assert!(!svg.contains("dasharray"));
+        let data = svg.split(" d=\"").nth(1).unwrap().split('"').next().unwrap();
+        let written: Vec<Vec<f64>> = data
+            .split('M')
+            .skip(1)
+            .map(|piece| piece.split('L').next().unwrap())
+            .map(|start| start.split(',').map(|one| one.parse().unwrap()).collect())
+            .collect();
+        assert_eq!(written.len(), starts.len());
+        for (written, start) in written.iter().zip(&starts) {
+            assert!((written[0] - start.x).abs() < 0.01 && (written[1] - start.y).abs() < 0.01);
+        }
+        // Le pont suit une droite, et une droite le suit : le même morceau.
+        let piece = data.split('M').find(|piece| piece.contains('A')).unwrap();
+        let commands: String = piece.chars().filter(char::is_ascii_uppercase).collect();
+        assert!(commands.contains("LAL"), "{commands}");
+    }
 }
 
 #[test]

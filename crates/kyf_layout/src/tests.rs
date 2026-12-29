@@ -365,6 +365,62 @@ fn chaque_support_a_la_couleur_de_sa_famille() {
     }
 }
 
+/// Du câble au dessin, pour chaque support : son pont est d'un seul tenant avec les deux droites qui le bordent.
+#[test]
+fn le_pont_de_chaque_support_est_d_un_seul_tenant() {
+    use kyf_scene::View;
+    use kyf_scene::path::Step;
+    let media = [
+        Medium::MultiModeFiber,
+        Medium::FibreChannel,
+        Medium::Radio,
+        Medium::Cellular,
+        Medium::Virtual,
+        Medium::Wan,
+        Medium::HighAvailability,
+        Medium::Console,
+        Medium::Usb,
+    ];
+    for medium in media {
+        // Le croisement tombe à toutes les places du motif.
+        for shift in 0..40 {
+            let x = 200.0 + f64::from(shift);
+            let devices = vec![
+                device("gauche", "", 0.0, 0.0),
+                device("droite", "", 500.0, 0.0),
+                device("haut", "", x, -300.0),
+                device("bas", "", x, 300.0),
+            ];
+            let mut across = link("a", "gauche", "droite");
+            across.medium = medium;
+            let document = Document::new("Pont", devices, vec![across, link("b", "haut", "bas")]).unwrap();
+            let cables = cables(&document.with_cabling(cabling(CableShape::Angled, false)));
+            let (path, stroke) = (&cables[0].paths[0], &cables[0].stroke);
+            assert_eq!(path.bridges(), 1);
+            for zoom in [1.0, 2.7, 4.0] {
+                let view = View {
+                    zoom,
+                    origin: Point::default(),
+                };
+                let zone = Rect::square(Point::default(), 1e6);
+                let mut whole = 0;
+                path.dashes(
+                    &view.pen(stroke.width),
+                    &view.dash(stroke).unwrap(),
+                    &zone,
+                    |_, steps| {
+                        whole += steps
+                            .windows(3)
+                            .filter(|three| matches!(three, [Step::Line(_), Step::Arc(_), Step::Line(_)]))
+                            .count();
+                    },
+                );
+                assert_eq!(whole, 1, "{medium:?}, {shift}, à {zoom}");
+            }
+        }
+    }
+}
+
 #[test]
 fn deux_cables_qui_se_croisent_ont_un_pont_et_un_seul() {
     let devices = vec![

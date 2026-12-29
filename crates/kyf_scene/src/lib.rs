@@ -148,6 +148,25 @@ impl Token {
 /// si [`Stroke::flat_dashes`].
 pub type Dash = [f64; 4];
 
+/// Les tirets d'un trait, en pixels. [`path::Path::dashes`] les pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dashing {
+    /// Leurs longueurs.
+    pub lengths: Dash,
+    /// Leurs bouts sont-ils droits ? Sinon, ils sont ronds et dépassent d'une demi-épaisseur.
+    pub flat: bool,
+}
+
+impl Dashing {
+    /// Les mêmes, sur un écran à `density` pixels physiques par pixel.
+    pub fn scaled(self, density: f64) -> Self {
+        Self {
+            lengths: self.lengths.map(|length| length * density),
+            ..self
+        }
+    }
+}
+
 /// Le trait d'un tracé. Ses angles sont ronds, et ses bouts aussi, sauf si [`Stroke::flat_dashes`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stroke {
@@ -409,11 +428,14 @@ impl View {
     }
 
     /// Les tirets d'un trait à l'écran ; `None` s'il est continu, ou si ses vides ne se verraient pas.
-    pub fn dash(&self, stroke: &Stroke) -> Option<Dash> {
+    pub fn dash(&self, stroke: &Stroke) -> Option<Dashing> {
         // Les tirets suivent l'épaisseur du trait : à petit zoom, ils ne se fondent pas en un trait gris.
         let scale = self.zoom.max(MIN_STROKE / stroke.width);
-        let dash = stroke.dash?.map(|length| length * scale);
-        (dash[1].max(dash[3]) >= MIN_GAP).then_some(dash)
+        let lengths = stroke.dash?.map(|length| length * scale);
+        (lengths[1].max(lengths[3]) >= MIN_GAP).then_some(Dashing {
+            lengths,
+            flat: stroke.flat_dashes(),
+        })
     }
 
     /// Comment un trait de cette épaisseur se pose sur les pixels.
@@ -506,6 +528,7 @@ mod tests {
             })
         };
         let rope = [14.0, 3.0, 14.0, 3.0];
+        let dash = |zoom, width, lengths| dash(zoom, width, lengths).map(|dash| dash.lengths);
         assert_eq!(dash(1.0, 3.5, rope), Some(rope));
         assert_eq!(dash(0.5, 3.5, rope), None);
         // Des pointillés larges restent des pointillés, même de très loin.

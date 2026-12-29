@@ -5,6 +5,8 @@
 
 use crate::{Point, Rect};
 
+mod dashes;
+
 /// Écart permis entre une courbe et les segments qui la remplacent, en pixels.
 const TOLERANCE: f64 = 0.15;
 /// Ce qu'un coin arrondi doit retirer à l'angle droit pour se voir, en pixels.

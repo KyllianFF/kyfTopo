@@ -60,6 +60,15 @@ Pour la première colonne, deux relevés à la suite : le tableau garde le premi
 - **Sans carte graphique, ils ne le sont toujours pas**, et le dessin est 1,3 à 1,8 fois plus lent qu'au lot 1.
 - Une puce graphique intégrée reste à mesurer.
 
+**Tirets retouchés, même jour.** Ponts et coins pleins, tirets calés sur le plan : la durée ne change pas. À 2 000 équipements, à angle, l'une après l'autre :
+
+| | RTX 4080 SUPER, deux relevés | Sans carte graphique |
+|---|---|---|
+| Avant | 0,63 / 2,38 / 2,67 / 6,13 et 0,58 / 2,35 / 2,74 / 5,84 | 50 / 157 / 177 / 178 |
+| Après | 0,62 / 2,48 / 2,89 / 5,43 et 0,64 / 2,52 / 2,92 / 5,71 | 50 / 159 / 177 / 181 |
+
+Calculer tous les tracés prend toujours 19 ms à angle et 5 ms en peigne.
+
 ## Refaire la mesure
 
 - Tracés : `cargo run --release -p xtask -- images lot-2a`. Écrit aussi les images dans `artifacts/lot-2a`.
