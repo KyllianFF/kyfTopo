@@ -11,3 +11,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Câbles dessinés comme dans kyfRev : droits, à angle, courbes ou en peigne, coins arrondis, ponts aux croisements, câbles parallèles écartés, agrégats entourés d'une ellipse, une couleur et des tirets par famille de support.
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
 - Rendu d'un schéma en SVG et en PNG.
+
+### Corrigé
+
+- En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.

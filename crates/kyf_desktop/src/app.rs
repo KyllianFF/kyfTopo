@@ -92,6 +92,8 @@ pub struct App {
     measures: bool,
     graphics: String,
     fitted: bool,
+    #[cfg(windows)]
+    native: crate::native::Native,
 }
 
 impl App {
@@ -129,6 +131,8 @@ impl App {
             measures: false,
             graphics,
             fitted: false,
+            #[cfg(windows)]
+            native: crate::native::Native::default(),
         }
     }
 
@@ -678,6 +682,8 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.native.update(ui.ctx(), frame);
         self.show(ui, frame.info().cpu_usage);
     }
 }

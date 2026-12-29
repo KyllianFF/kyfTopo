@@ -1,0 +1,32 @@
+[package]
+name = "kyf_windows"
+description = "Ce que Windows ne donne que par des appels non sûrs. Vide sur les autres systèmes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Lire l'écran, pour l'essai qui ouvre la vraie fenêtre. Jamais dans l'application.
+screen = []
+
+# Le seul crate où `unsafe` est permis, donc sans les règles communes : les mêmes, plus une raison écrite à chaque bloc.
+[lints.rust]
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

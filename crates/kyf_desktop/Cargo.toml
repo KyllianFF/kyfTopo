@@ -24,6 +24,7 @@ resvg.workspace = true
 # Un seul moteur de dessin par système : Direct3D 12 sous Windows. Ailleurs, juste de quoi compiler et essayer.
 [target.'cfg(windows)'.dependencies]
 wgpu = { workspace = true, features = ["dx12"] }
+kyf_windows.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 eframe = { workspace = true, features = ["x11"] }
@@ -34,3 +35,11 @@ egui_kittest.workspace = true
 skrifa.workspace = true
 egui-wgpu.workspace = true
 pollster.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+kyf_windows = { workspace = true, features = ["screen"] }
+
+# Ouvre la vraie fenêtre : sur le fil principal, comme l'application, donc sans le banc d'essai de Rust.
+[[test]]
+name = "bureau"
+harness = false

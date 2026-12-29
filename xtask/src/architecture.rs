@@ -26,7 +26,9 @@ const LAYERS: &[(&str, &[&str])] = &[
             "kyf_exchange",
         ],
     ),
-    ("kyf_desktop", &["kyf_app", "kyf_scene"]),
+    // Les appels non sûrs à Windows, et rien d'autre : il ne connaît aucun autre crate du projet.
+    ("kyf_windows", &[]),
+    ("kyf_desktop", &["kyf_app", "kyf_scene", "kyf_windows"]),
 ];
 
 /// Le seul crate qui connaît la bibliothèque d'interface.
