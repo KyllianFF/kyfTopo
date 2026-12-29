@@ -10,8 +10,10 @@
 use super::{Leg, Path, Pen, Step, distance};
 use crate::{Dashing, Point, Rect};
 
-/// Un angle plus plat que cela n'est pas un coin : cosinus de ce dont le tracé y tourne.
-const STRAIGHT: f64 = 0.999_99;
+/// Un point dont le tracé s'écarte de moins que cela, sans lui, n'est pas un coin. En pixels.
+const ALIGNED: f64 = 0.25;
+/// Une direction plus proche que cela de la verticale est verticale : le reste vient de l'arrondi du calcul.
+const UPRIGHT: f64 = 1e-9;
 /// Deux longueurs plus proches que cela sont égales, en pixels. Sans cela, l'arrondi du calcul déciderait, et un tiret
 /// clignoterait pendant un déplacement.
 const SAME: f64 = 1e-6;
@@ -51,11 +53,59 @@ impl Dashing {
 /// Ce que le tracé suit, une fois à plat.
 #[derive(Clone, Copy)]
 enum Run {
-    Straight(Point, Point),
+    Straight(Straight),
     /// Un pont, ou un coin plein. Il part du point, et n'a pas d'étape s'il n'est qu'un angle.
     Solid(Point, Option<Step>),
     /// Un coin que le motif suit.
     Bend(Point, Option<Step>),
+}
+
+/// Un segment droit, en pixels.
+#[derive(Clone, Copy)]
+struct Straight {
+    from: Point,
+    to: Point,
+    /// Ses deux bouts dans le plan. Calé sur les pixels, il tourne un peu à chaque zoom ; eux non.
+    plan: (Point, Point),
+    /// De combien il passe, au plus, à côté des points oubliés.
+    away: f64,
+}
+
+impl Straight {
+    /// Le même, prolongé jusqu'au bout de `next`, si le point entre les deux ne se voit pas.
+    fn join(&self, next: &Self) -> Option<Self> {
+        let (x, y) = (next.to.x - self.from.x, next.to.y - self.from.y);
+        let (to_x, to_y) = (self.to.x - self.from.x, self.to.y - self.from.y);
+        let long = x.hypot(y);
+        let along = (to_x * x + to_y * y) / long;
+        let away = self.away + (to_x * y - to_y * x).abs() / long;
+        // Un demi-tour n'est pas un point aligné.
+        (along > 0.0 && along < long && away <= ALIGNED).then_some(Self {
+            from: self.from,
+            to: next.to,
+            plan: (self.plan.0, next.plan.1),
+            away,
+        })
+    }
+
+    /// La direction de sa droite dans le plan, la même quel que soit le sens où on la suit : vers la droite, ou vers le
+    /// bas si elle est verticale. Une seule direction est au bord de ce choix, et l'arrondi n'y arrive pas.
+    fn way(&self) -> Point {
+        let (a, b) = self.plan;
+        let long = distance(a, b);
+        let (a, b, long) = if long > 0.0 {
+            (a, b, long)
+        } else {
+            (self.from, self.to, distance(self.from, self.to))
+        };
+        let (x, y) = ((b.x - a.x) / long, (b.y - a.y) / long);
+        let ahead = if x.abs() > UPRIGHT { x > 0.0 } else { y > 0.0 };
+        if ahead {
+            Point::new(x, y)
+        } else {
+            Point::new(-x, -y)
+        }
+    }
 }
 
 /// Ce qui borde un segment droit.
@@ -115,7 +165,7 @@ impl Path {
         };
         // Le premier point n'est connu qu'à la fin : l'étape qui en part est refaite.
         let origin = pen.place(self.start, self.square);
-        self.draw(pen, |step| {
+        self.trace(pen, |step, plan| {
             let from = last.unwrap_or(origin);
             last = Some(step.end());
             match step {
@@ -123,16 +173,20 @@ impl Path {
                     if distance(from, end) < 1e-9 {
                         return;
                     }
-                    if let Some(Run::Straight(a, b)) = runs.last_mut() {
-                        let (own, next) = (distance(*a, *b), distance(from, end));
-                        let turn = (b.x - a.x) * (end.x - from.x) + (b.y - a.y) * (end.y - from.y);
-                        if turn > STRAIGHT * own * next {
-                            *b = end;
+                    let own = Straight {
+                        from,
+                        to: end,
+                        plan,
+                        away: 0.0,
+                    };
+                    if let Some(Run::Straight(before)) = runs.last_mut() {
+                        if let Some(both) = before.join(&own) {
+                            *before = both;
                             return;
                         }
                         runs.push(bend(from, None));
                     }
-                    runs.push(Run::Straight(from, end));
+                    runs.push(Run::Straight(own));
                 }
                 Step::Quad(..) => runs.push(bend(from, Some(step))),
                 Step::Cubic(..) | Step::Arc(_) => runs.push(Run::Solid(from, Some(step))),
@@ -230,10 +284,10 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
         };
         for (rank, run) in runs.iter().enumerate() {
             match *run {
-                Run::Straight(a, b) => {
+                Run::Straight(own) => {
                     let before = side(rank.checked_sub(1).and_then(|rank| runs.get(rank)));
                     let after = side(runs.get(rank + 1));
-                    self.straight((a, b), (before, after), &mut stretch, &mut bent);
+                    self.straight(&own, (before, after), &mut stretch, &mut bent);
                 }
                 Run::Solid(from, step) => {
                     if self.piece.is_none() && bent {
@@ -272,11 +326,12 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
     /// Un segment droit. S'il touche un pont ou un coin plein, il en porte l'amorce.
     fn straight(
         &mut self,
-        (a, b): (Point, Point),
+        own: &Straight,
         (before, after): (Side, Side),
         stretch: &mut Vec<Point>,
         bent: &mut bool,
     ) {
+        let (a, b) = (own.from, own.to);
         let length = distance(a, b);
         let at = |t: f64| Point::new(a.x + (b.x - a.x) * t / length, a.y + (b.y - a.y) * t / length);
         let lead = self.lead.min(length);
@@ -294,7 +349,7 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
             self.follow(Step::Line(b));
             return;
         }
-        let marks = self.marks(a, b, length);
+        let marks = self.marks(own, length);
         // Un tiret coupé par le bout du câble reste s'il en a au moins la moitié. Un motif fin n'en coupe aucun, et laisse
         // la place d'un vide autour d'un coin.
         let fine = self.dash.is_fine();
@@ -367,12 +422,12 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
 
     /// Les tirets d'un segment, dans l'ordre où on le suit : d'où à où, comptés depuis `a`. Ils peuvent dépasser. Il n'y
     /// a que ceux qui se voient, et ceux des deux bouts, qui touchent un coin ou un pont.
-    fn marks(&self, a: Point, b: Point, length: f64) -> Vec<(f64, f64)> {
-        let (dx, dy) = ((b.x - a.x) / length, (b.y - a.y) / length);
-        // Le même sens pour les deux câbles qui suivent la même droite.
-        let ahead = if dx.abs() >= dy.abs() { dx > 0.0 } else { dy > 0.0 };
+    fn marks(&self, own: &Straight, length: f64) -> Vec<(f64, f64)> {
+        let (a, b) = (own.from, own.to);
+        let line = own.way();
+        let ahead = (b.x - a.x) * line.x + (b.y - a.y) * line.y > 0.0;
         let way = if ahead { 1.0 } else { -1.0 };
-        let origin = ((a.x + self.offset.x) * dx + (a.y + self.offset.y) * dy) * way;
+        let origin = (a.x + self.offset.x) * line.x + (a.y + self.offset.y) * line.y;
         let near = 2.0 * self.period + self.lead;
         let seen = clip(a, b, &self.zone.expand(self.period));
         let mut ranges = [(0.0, near), (length - near, length), (0.0, 0.0)];
@@ -569,6 +624,7 @@ fn clip(from: Point, to: Point, zone: &Rect) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Stroke, View};
 
     /// Le motif de chaque support en tirets, et l'épaisseur de son trait.
     const PATTERNS: [([f64; 4], f64); 9] = [
@@ -767,6 +823,257 @@ mod tests {
                         let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
                         for (a, b) in one.iter().zip(&other) {
                             assert!(near(a.0, b.0) && near(a.1, b.1), "{pattern:?} : {a:?} et {b:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Où commencent et finissent les tirets, dans l'unité du plan, le long de `way` depuis `from`.
+    fn along(path: &Path, pen: &Pen, dash: &Dashing, from: Point, way: Point) -> Vec<(f64, f64)> {
+        let place = |point: Point| {
+            let x = (point.x + pen.offset.x) / pen.scale - from.x;
+            let y = (point.y + pen.offset.y) / pen.scale - from.y;
+            x * way.x + y * way.y
+        };
+        let mut ends: Vec<(f64, f64)> = pieces(path, pen, dash, &EVERYWHERE)
+            .iter()
+            .map(|(start, steps)| (place(*start), place(steps[steps.len() - 1].end())))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ends
+    }
+
+    /// Comme l'écran : le décalage est entier.
+    fn look(view: &View, stroke: &Stroke) -> (Pen, Option<Dashing>) {
+        let pen = view.pen(stroke.width);
+        let offset = at(pen.offset.x.round(), pen.offset.y.round());
+        (Pen { offset, ..pen }, view.dash(stroke))
+    }
+
+    fn stroke((lengths, width): ([f64; 4], f64)) -> Stroke {
+        Stroke {
+            token: crate::Token::Fiber,
+            width,
+            dash: Some(lengths),
+        }
+    }
+
+    #[test]
+    fn deux_cables_superposes_au_hasard_ont_les_memes_tirets() {
+        let mut dice = Dice(21);
+        for round in 0..4_000 {
+            // Une direction en nombres entiers : les bouts, arrondis au dixième, restent sur la même droite.
+            let (x, y) = match round % 8 {
+                0 | 1 => (1.0, -1.0),
+                2 => (1.0, 1.0),
+                3 => (0.0, 1.0),
+                4 => (1.0, 0.0),
+                _ => (dice.next(0.0, 12.0).round(), dice.next(-12.0, 12.0).round()),
+            };
+            let long = f64::hypot(x, y);
+            if long == 0.0 {
+                continue;
+            }
+            let tenth = |value: f64| (value * 10.0).round() / 10.0;
+            let from = at(
+                tenth(dice.next(-4_000.0, 4_000.0)),
+                tenth(dice.next(-4_000.0, 4_000.0)),
+            );
+            let on = |t: f64| at(from.x + x * tenth(t / long), from.y + y * tenth(t / long));
+            let mut path = |low: f64, high: f64| {
+                let (a, b) = (on(low + dice.next(-600.0, 0.0)), on(high + dice.next(0.0, 600.0)));
+                let ends = if dice.next(0.0, 1.0) < 0.5 { [a, b] } else { [b, a] };
+                Path::line(&ends).unwrap()
+            };
+            let (one, two) = (path(0.0, 500.0), path(0.0, 500.0));
+            let zoom = [1.0, 0.13, 0.4, 0.83, 1.3, 2.7, 4.0][round % 7];
+            let view = View {
+                zoom,
+                origin: at(from.x - 100.0, from.y + 55.5),
+            };
+            for pattern in PATTERNS {
+                let (pen, Some(dash)) = look(&view, &stroke(pattern)) else {
+                    continue;
+                };
+                // Ceux que les bouts ne touchent pas. Aucun ne tombe juste sur cette limite.
+                let edge = 2.0 * dash.period() / zoom + 0.001_234_567;
+                let middle = |path| {
+                    let mut ends = along(path, &pen, &dash, from, at(x / long, y / long));
+                    ends.retain(|(a, b)| *a > edge && *b < 500.0 - edge);
+                    ends
+                };
+                let (one, two) = (middle(&one), middle(&two));
+                assert_eq!(one.len(), two.len(), "({x}, {y}) à {zoom}");
+                for (a, b) in one.iter().zip(&two) {
+                    assert!(
+                        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                        "({x}, {y}) à {zoom} : {a:?} et {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Pendant un zoom, les tirets restent collés au plan. Leur longueur n'y change que de loin, par doublements.
+    #[test]
+    fn zoomer_ne_fait_pas_glisser_les_tirets() {
+        for (from, way) in [
+            (at(5_000.0, 5_000.0), at(1.0, 0.0)),
+            (at(200.0, -3_000.0), at(0.0, 1.0)),
+            (at(5_000.0, 5_000.0), at(0.96, 0.28)),
+        ] {
+            let path = Path::line(&[from, at(from.x + way.x * 1_500.0, from.y + way.y * 1_500.0)]).unwrap();
+            for pattern in PATTERNS {
+                let mut before: Option<(f64, Vec<(f64, f64)>)> = None;
+                let (mut changes, mut zoom) = (0, 0.04);
+                while zoom < 4.0 {
+                    let view = View {
+                        zoom,
+                        origin: at(from.x - 100.0, from.y - 100.0),
+                    };
+                    let (pen, dash) = look(&view, &stroke(pattern));
+                    zoom *= 1.02;
+                    let Some(dash) = dash else {
+                        before = None;
+                        continue;
+                    };
+                    let period = dash.period() / view.zoom;
+                    let now = along(&path, &pen, &dash, from, way);
+                    if let Some((last, then)) = before.replace((period, now)) {
+                        if (last / period - 1.0).abs() > 1e-9 {
+                            assert!((last / period - 2.0).abs() < 1e-9, "{pattern:?} à {zoom}");
+                            changes += 1;
+                            continue;
+                        }
+                        let now = &before.as_ref().unwrap().1;
+                        for (a, _) in now.iter().filter(|(a, _)| (2.0 * period..1_300.0).contains(a)) {
+                            let slip = then.iter().map(|(b, _)| (a - b).abs()).fold(f64::MAX, f64::min);
+                            assert!(slip < 0.01, "{pattern:?} à {zoom} : glisse de {slip}");
+                        }
+                    }
+                }
+                // Un doublement au plus chaque fois que le zoom double, de 4 % à 67 %.
+                assert!(changes <= 5, "{pattern:?} : {changes} changements");
+            }
+        }
+    }
+
+    /// Une courbe part de son début : ses tirets y restent aussi, à ce que ses segments en arrondissent près.
+    #[test]
+    fn zoomer_ne_fait_pas_glisser_les_tirets_d_une_courbe() {
+        let wave = |rank: i32| {
+            let x = f64::from(rank) * 8.0;
+            at(2_000.0 + x, 300.0 + (x / 130.0).sin() * 90.0)
+        };
+        let path = Path::smooth(&(0..180).map(wave).collect::<Vec<_>>()).unwrap();
+        for pattern in PATTERNS {
+            let mut before: Option<(f64, Vec<Point>)> = None;
+            let mut zoom = 0.1;
+            while zoom < 4.0 {
+                let view = View {
+                    zoom,
+                    origin: at(1_900.0, 100.0),
+                };
+                zoom *= 1.02;
+                let (pen, Some(dash)) = look(&view, &stroke(pattern)) else {
+                    before = None;
+                    continue;
+                };
+                let plan = |point: Point| {
+                    let (x, y) = (point.x + pen.offset.x, point.y + pen.offset.y);
+                    at(x / pen.scale, y / pen.scale)
+                };
+                let pieces = pieces(&path, &pen, &dash, &EVERYWHERE);
+                let now: Vec<Point> = pieces.iter().map(|(start, _)| plan(*start)).collect();
+                let period = dash.period() / view.zoom;
+                if let Some((last, then)) = before.replace((period, now))
+                    && (last / period - 1.0).abs() < 1e-9
+                {
+                    let now = &before.as_ref().unwrap().1;
+                    for (a, b) in now.iter().zip(&then) {
+                        let slip = distance(*a, *b) * view.zoom;
+                        assert!(slip < 0.5, "{pattern:?} à {zoom} : glisse de {slip} px");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Un segment droit cale tout le tracé sur les pixels ; le biais qui le suit n'en bouge pas pour autant.
+    #[test]
+    fn un_biais_apres_un_segment_droit_garde_ses_tirets_en_zoomant() {
+        let (from, turn, end) = (at(5_000.0, 5_000.0), at(5_300.0, 5_000.0), at(5_600.0, 5_170.0));
+        let path = Path::line(&[from, turn, end]).unwrap();
+        let long = distance(turn, end);
+        let way = at((end.x - turn.x) / long, (end.y - turn.y) / long);
+        for pattern in PATTERNS {
+            let places = |zoom| {
+                let view = View {
+                    zoom,
+                    origin: at(4_900.0, 4_900.0),
+                };
+                let (pen, dash) = look(&view, &stroke(pattern));
+                let mut ends = along(&path, &pen, &dash.unwrap(), turn, way);
+                ends.retain(|(a, b)| *a > 60.0 && *b < long - 60.0);
+                ends
+            };
+            let still = places(1.0);
+            assert!(still.len() > 5);
+            for step in 1..60 {
+                let moved = places(1.0 + 0.002 * f64::from(step));
+                assert_eq!(moved.len(), still.len(), "{pattern:?}");
+                for (a, b) in still.iter().zip(&moved) {
+                    assert!((a.0 - b.0).abs() < 0.01, "{pattern:?} : {a:?} puis {b:?}");
+                }
+            }
+        }
+    }
+
+    /// Un point presque aligné n'est oublié que si cela ne se voit pas.
+    #[test]
+    fn les_tirets_restent_sur_le_trace() {
+        let mut dice = Dice(31);
+        let mut paths = vec![
+            Path::line(&[at(0.0, 0.0), at(500.0, 1.0), at(1_000.0, 0.0)]).unwrap(),
+            Path::line(&[at(0.0, 0.0), at(5_000.0, 20.0), at(10_000.0, 0.0)]).unwrap(),
+            // Il tourne si peu à chaque point qu'aucun ne se voit, mais il tourne.
+            Path::line(&[0.0; 200].map({
+                let mut angle = 0.0_f64;
+                let mut last = at(0.0, 0.0);
+                move |_| {
+                    angle += 0.002;
+                    last = at(last.x + 20.0 * angle.cos(), last.y + 20.0 * angle.sin());
+                    last
+                }
+            }))
+            .unwrap(),
+        ];
+        for _ in 0..200 {
+            let mut last = at(0.0, 0.0);
+            let mut points = vec![last];
+            for _ in 0..12 {
+                last = at(last.x + dice.next(5.0, 400.0), last.y + dice.next(-1.5, 1.5));
+                points.push(last);
+            }
+            paths.push(Path::line(&points).unwrap());
+        }
+        for path in &paths {
+            for pattern in PATTERNS {
+                for zoom in [1.0, 4.0] {
+                    let (pen, dash) = look(
+                        &View {
+                            zoom,
+                            origin: at(0.0, 0.0),
+                        },
+                        &stroke(pattern),
+                    );
+                    for (start, steps) in pieces(path, &pen, &dash.unwrap(), &EVERYWHERE) {
+                        for point in std::iter::once(start).chain(steps.iter().map(|step| step.end())) {
+                            let away = path.distance(&pen, point);
+                            assert!(away <= 0.25 + 1e-6, "{pattern:?} à {zoom} : à {away} px");
                         }
                     }
                 }

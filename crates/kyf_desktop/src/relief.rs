@@ -282,6 +282,8 @@ mod tests {
             .collect();
         let mut relief = Relief::default();
         let mut now = 0.0;
+        // Ce qui ressort, et ce qui ressortait juste avant : son changement peut n'être pas fini.
+        let mut last = [0; 3];
         for id in ids.iter().cycle().take(300) {
             session.reveal(id);
             session.select(None);
@@ -289,13 +291,25 @@ mod tests {
             now += 1.0;
             relief.update(session.focus(), now, false);
             assert!(relief.next().is_some());
+            let focus = session.focus();
+            let own = [
+                focus.devices().count(),
+                focus.cables().count(),
+                focus.kept().count(),
+            ];
+            let sizes = [relief.devices.len(), relief.cables.len(), relief.own.len()];
+            for ((size, own), last) in sizes.into_iter().zip(own).zip(last) {
+                assert!(size <= own + last, "{sizes:?} pour {own} puis {last}");
+            }
+            last = own;
         }
         session.hover_at(None);
         relief.update(session.focus(), now + 1.0, false);
         relief.now += 1.0;
         assert_eq!(relief.next(), None);
         assert_eq!(relief.paleness(None), 0.0);
-        relief.prune();
+        // Le changement suivant oublie tout.
+        relief.update(&Arc::new(Focus::default()), now + 3.0, false);
         assert!(relief.devices.is_empty() && relief.cables.is_empty() && relief.own.is_empty());
     }
 }

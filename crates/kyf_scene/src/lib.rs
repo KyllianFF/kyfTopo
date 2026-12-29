@@ -429,11 +429,16 @@ impl View {
 
     /// Les tirets d'un trait à l'écran ; `None` s'il est continu, ou si ses vides ne se verraient pas.
     pub fn dash(&self, stroke: &Stroke) -> Option<Dashing> {
-        // Les tirets suivent l'épaisseur du trait : à petit zoom, ils ne se fondent pas en un trait gris.
-        let scale = self.zoom.max(MIN_STROKE / stroke.width);
-        let lengths = stroke.dash?.map(|length| length * scale);
-        (lengths[1].max(lengths[3]) >= MIN_GAP).then_some(Dashing {
-            lengths,
+        let floor = MIN_STROKE / stroke.width;
+        let [_, gap, _, last] = stroke.dash?;
+        if gap.max(last) * self.zoom.max(floor) < MIN_GAP {
+            return None;
+        }
+        // De loin, l'épaisseur du trait ne diminue plus. Les tirets ne diminuent plus non plus, mais par doublements :
+        // entre deux, ils suivent le zoom et restent collés au plan. Sinon, ils glisseraient à chaque image.
+        let double = (floor / self.zoom).log2().ceil().max(0.0).exp2();
+        Some(Dashing {
+            lengths: stroke.dash?.map(|length| length * self.zoom * double),
             flat: stroke.flat_dashes(),
         })
     }
@@ -533,7 +538,13 @@ mod tests {
         assert_eq!(dash(1.0, 3.5, rope), Some(rope));
         assert_eq!(dash(0.5, 3.5, rope), None);
         // Des pointillés larges restent des pointillés, même de très loin.
-        assert_eq!(dash(0.01, 2.0, [1.0, 6.0, 1.0, 6.0]), Some([0.5, 3.0, 0.5, 3.0]));
+        let dots = [1.0, 6.0, 1.0, 6.0];
+        let scaled = |scale| Some(dots.map(|length| length * scale));
+        assert_eq!(dash(0.5, 2.0, dots), scaled(0.5));
+        // Ils y sont 64, 2 ou 1 fois plus longs que ne le voudrait le zoom : de quoi se lire, sans plus.
+        assert_eq!(dash(0.01, 2.0, dots), scaled(0.64));
+        assert_eq!(dash(0.3, 2.0, dots), scaled(0.6));
+        assert_eq!(dash(0.7, 2.0, dots), scaled(0.7));
     }
 
     #[test]

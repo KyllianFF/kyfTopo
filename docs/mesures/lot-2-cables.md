@@ -24,6 +24,7 @@ Un fichier peut être fait exprès pour épuiser la mémoire. Aucun réseau inve
 - **Au tracé**, 1,5 million de points. Les agrégats n'ont alors plus un trait par port. Si cela ne suffit pas, des câbles perdent leurs points de passage.
 - **Pour chercher les routes**, 100 millions de lectures et 16 millions de places. Les câbles restants prennent leur route habituelle, sans éviter les autres.
 - **Pour les ponts**, 200 000 ponts, 50 millions de lectures et 4 millions de places. Au-delà, aucun câble n'a de pont.
+- **En SVG**, il n'y a pas encore de limite : chaque tiret y est écrit. 800 câbles radio en zigzag, vus à 2 %, donnaient 1,5 Go en 12,7 s. À borner avant de brancher un export.
 - **Pour retrouver ce qui est à l'écran**, 16 millions de places. Au-delà, les cases sont plus grandes, et rien ne manque.
 
 Le tracé dit laquelle de ces limites est atteinte. Rien ne l'affiche encore.
@@ -68,6 +69,8 @@ Pour la première colonne, deux relevés à la suite : le tableau garde le premi
 | Après | 0,62 / 2,48 / 2,89 / 5,43 et 0,64 / 2,52 / 2,92 / 5,71 | 50 / 159 / 177 / 181 |
 
 Calculer tous les tracés prend toujours 19 ms à angle et 5 ms en peigne.
+
+**Tirets calés sur le plan pendant un zoom.** La durée ne monte pas. À 2 000 équipements, avec la carte graphique, deux relevés chacun : le parcours de 10 à 400 % passe de 2,43 et 2,33 à 2,35 et 2,21 ms (95 %), et de 3,04 et 2,67 à 2,73 et 2,76 ms (99 %). Le survol, tout le plan à l'écran, passe de 3,25 et 3,45 à 2,89 et 2,99 ms (95 %).
 
 ## Survoler
 

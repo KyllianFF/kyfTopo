@@ -200,11 +200,7 @@ impl Path {
 
     /// Les points où le tracé tourne, coins à angle droit et ponts mis à part, du premier au dernier.
     pub fn points(&self) -> impl Iterator<Item = Point> {
-        std::iter::once(self.start).chain(self.legs.iter().filter_map(|leg| match leg {
-            Leg::Line(end) | Leg::Curve { end, .. } => Some(*end),
-            Leg::Corner { corner, .. } => Some(*corner),
-            Leg::Bridge { .. } => None,
-        }))
+        std::iter::once(self.start).chain(self.legs.iter().filter_map(Leg::summit))
     }
 
     /// Les segments entre ces points.
@@ -261,54 +257,76 @@ impl Path {
     /// Pose le tracé sur les pixels et rend son premier point. `emit` reçoit la suite, étape par étape, sans ce qui
     /// ne se verrait pas à cette taille.
     pub fn draw(&self, pen: &Pen, mut emit: impl FnMut(Step)) -> Point {
+        self.trace(pen, |step, _| emit(step))
+    }
+
+    /// Comme [`Path::draw`], avec le segment du plan que suit chaque étape : lui n'est pas calé sur les pixels.
+    fn trace(&self, pen: &Pen, mut emit: impl FnMut(Step, (Point, Point))) -> Point {
         let place = |point| pen.place(point, self.square);
         let start = place(self.start);
         // La fin de l'étape précédente, et le dernier point rendu : de loin, une courbe en saute.
         let mut before = start;
         let mut last = start;
+        // Le dernier sommet, et le suivant s'il est déjà cherché : tous les ponts d'un segment ont le même.
+        let mut from = self.start;
+        let mut next = None;
         for (rank, leg) in self.legs.iter().enumerate() {
             match *leg {
                 Leg::Line(end) => {
                     last = place(end);
                     before = last;
-                    emit(Step::Line(last));
+                    emit(Step::Line(last), (from, end));
+                    from = end;
                 }
                 Leg::Corner { start, corner, end } => {
+                    let along = (from, corner);
                     let cut = pull(start, corner, end) / 4.0 * pen.scale;
                     if cut >= MIN_CORNER {
                         last = place(end);
-                        emit(Step::Line(place(start)));
-                        emit(Step::Quad(place(corner), last));
+                        emit(Step::Line(place(start)), along);
+                        emit(Step::Quad(place(corner), last), along);
                     } else {
                         last = place(corner);
-                        emit(Step::Line(last));
+                        emit(Step::Line(last), along);
                     }
+                    from = corner;
                 }
                 Leg::Bridge { center, radius } => {
                     if radius * pen.scale >= MIN_BRIDGE {
+                        let to = *next.get_or_insert_with(|| {
+                            let mut after = self.legs.iter().skip(rank);
+                            after.find_map(Leg::summit).unwrap_or(center)
+                        });
                         let center = place(center);
                         // Le sens du segment : un pont ne se pose que sur un segment horizontal.
                         let side = (radius * pen.scale).copysign(center.x - last.x);
                         last = Point::new(center.x + side, center.y);
-                        emit(Step::Line(Point::new(center.x - side, center.y)));
-                        emit(Step::Arc(last));
+                        emit(Step::Line(Point::new(center.x - side, center.y)), (from, to));
+                        emit(Step::Arc(last), (from, to));
                     }
+                    continue;
                 }
-                Leg::Curve { from, to, end } => {
-                    let [from, to, end] = [from, to, end].map(place);
-                    let bulge = 0.75 * pull(before, from, to).max(pull(from, to, end));
+                Leg::Curve {
+                    from: leaving,
+                    to: arriving,
+                    end: summit,
+                } => {
+                    let [leaving, arriving, end] = [leaving, arriving, summit].map(place);
+                    let bulge = 0.75 * pull(before, leaving, arriving).max(pull(leaving, arriving, end));
                     before = end;
+                    let along = (std::mem::replace(&mut from, summit), summit);
                     if bulge < TOLERANCE {
                         if rank + 1 < self.legs.len() && distance(last, end) < MIN_STEP {
                             continue;
                         }
-                        emit(Step::Line(end));
+                        emit(Step::Line(end), along);
                     } else {
-                        emit(Step::Cubic(from, to, end));
+                        emit(Step::Cubic(leaving, arriving, end), along);
                     }
                     last = end;
                 }
             }
+            next = None;
         }
         start
     }
@@ -318,6 +336,15 @@ impl Leg {
     fn end(&self) -> Option<Point> {
         match self {
             Self::Line(end) | Self::Corner { end, .. } | Self::Curve { end, .. } => Some(*end),
+            Self::Bridge { .. } => None,
+        }
+    }
+
+    /// Le sommet où elle mène : celui d'un coin, même s'il n'est pas atteint.
+    fn summit(&self) -> Option<Point> {
+        match self {
+            Self::Line(end) | Self::Curve { end, .. } => Some(*end),
+            Self::Corner { corner, .. } => Some(*corner),
             Self::Bridge { .. } => None,
         }
     }

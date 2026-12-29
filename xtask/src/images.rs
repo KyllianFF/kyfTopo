@@ -93,7 +93,7 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         }
     }
     let scene = kyf_layout::build_scene(&patterns()?);
-    for (percent, zoom) in [(100, 1.0), (250, 2.5)] {
+    for (percent, zoom) in [(30, 0.3), (50, 0.5), (100, 1.0), (250, 2.5)] {
         let view = View {
             zoom,
             origin: Point::new(60.0, -40.0),
@@ -113,7 +113,7 @@ fn crossings(folder: &Path) -> Result<(), Box<dyn Error>> {
     let device = document.devices().iter().find(|device| device.name == "DIST-20");
     let place = device.ok_or("DIST-20 a disparu")?.position;
     let scene = kyf_layout::build_scene(&document);
-    for (percent, zoom) in [(100, 1.0), (400, 4.0)] {
+    for (percent, zoom) in [(30, 0.3), (50, 0.5), (100, 1.0), (400, 4.0)] {
         let view = View {
             zoom,
             origin: Point::new(

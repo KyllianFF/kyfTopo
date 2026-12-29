@@ -1067,6 +1067,45 @@ fn le_clavier_et_la_souris_donnent_le_meme_relief() {
     assert_eq!((pictures(&window), cables(&window)), by_keyboard);
 }
 
+/// Le relief d'une icône sortie du plan reste tant qu'il s'y voit ; une icône ordinaire, elle, n'est plus peinte.
+#[test]
+fn au_bord_du_plan_le_relief_ne_s_eteint_pas_d_un_coup() {
+    for (selected, away, painted) in [
+        (true, 1.0, true),
+        (true, 3.0, true),
+        (true, 5.0, true),
+        (true, 14.0, false),
+        (false, 3.0, false),
+    ] {
+        // Par la gauche, puis par le haut : la forme décalée tombe à droite et en bas.
+        for (x, y) in [(1.0, 0.0), (0.0, 1.0)] {
+            let mut window = around_core(false, 1.0);
+            let icon = |window: &Window, at: egui::Pos2| {
+                let own = pictures(window).into_iter();
+                own.filter(|(place, _)| (place.center() - at).length() < 8.0)
+                    .map(|(place, _)| place.width())
+                    .fold(None, |least: Option<f32>, width| {
+                        Some(least.map_or(width, |least| least.min(width)))
+                    })
+            };
+            let side = icon(&window, CORE).unwrap();
+            if selected {
+                look_at(&mut window, "SW-Core", 1.0);
+            }
+            let gone = vec2(x, y) * -(side / 2.0 + away);
+            let at = pos2(CORE.x * (1.0 - x), CORE.y * (1.0 - y)) + gone;
+            let session = window.state_mut().session_mut();
+            session.pan_by(f64::from(at.x - CORE.x), f64::from(at.y - CORE.y));
+            settle(&mut window);
+            assert_eq!(
+                icon(&window, at).is_some(),
+                painted,
+                "choisi : {selected}, à {away} px, ({x}, {y})"
+            );
+        }
+    }
+}
+
 #[test]
 fn de_loin_un_cadre_remplace_le_relief() {
     let mut window = around_core(true, 0.2);
@@ -1128,7 +1167,7 @@ mod images {
         let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         for (theme, tone) in [(Theme::Light, "clair"), (Theme::Dark, "fonce")] {
-            for zoom in [1.0, 4.0] {
+            for zoom in [0.3, 0.5, 1.0, 4.0] {
                 let mut window = build(
                     builder(theme, [900.0, 700.0], 1.0).wgpu(),
                     Sample::Generated(2000),

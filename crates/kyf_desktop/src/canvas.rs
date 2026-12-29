@@ -209,7 +209,11 @@ impl Canvas {
         let mut painted = 0;
         // Les câbles qui ressortent passent devant les autres : aucun câble pâli ne les coupe.
         let mut raised = Vec::new();
-        for (item, target) in session.shown(MARGIN) {
+        let relief = &self.relief;
+        let shown = session.shown_with(MARGIN, f64::from(RELIEF), |target| {
+            relief.raised(target).is_some()
+        });
+        for (item, target) in shown {
             painted += 1;
             let cable = matches!(
                 item.shape,

@@ -181,15 +181,27 @@ impl Session {
 
     /// Comme [`Session::visible`], avec ce que chaque élément représente.
     pub fn shown(&self, margin: f64) -> impl Iterator<Item = (&Item, Option<Target>)> {
+        self.shown_with(margin, margin, |_| false)
+    }
+
+    /// Comme [`Session::shown`], avec une marge plus large, `reach`, pour ce que `raised` désigne.
+    pub fn shown_with(
+        &self,
+        margin: f64,
+        reach: f64,
+        raised: impl Fn(Option<Target>) -> bool,
+    ) -> impl Iterator<Item = (&Item, Option<Target>)> {
         let view = self.view;
-        let screen = Rect::from_points(Point::default(), self.size).expand(margin);
-        let area = Rect::from_points(view.to_plan(screen.min), view.to_plan(screen.max));
+        let screen = Rect::from_points(Point::default(), self.size);
+        let (near, far) = (screen.expand(margin), screen.expand(reach));
+        let area = Rect::from_points(view.to_plan(far.min), view.to_plan(far.max));
         self.index
             .candidates(&area.expand(MIN_STROKE / view.zoom))
             .filter_map(|rank| Some((self.scene.items.get(rank)?, self.ties.owner(rank))))
-            .filter(move |(item, _)| {
-                item.on_screen(&view)
-                    .is_some_and(|place| place.intersects(&screen))
+            .filter(move |(item, target)| {
+                item.on_screen(&view).is_some_and(|place| {
+                    place.intersects(&near) || (place.intersects(&far) && raised(*target))
+                })
             })
     }
 
