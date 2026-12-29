@@ -12,7 +12,7 @@ use kyf_app::session::Session;
 use kyf_desktop::app::{App, Sample};
 use kyf_desktop::theme;
 use kyf_scene::font::Face;
-use kyf_scene::label::{Align, NAME_SIZE, text_size};
+use kyf_scene::label::{Align, NAME_SIZE, TEXT_SIZE, text_size};
 use kyf_scene::path::{Pen, Step};
 use kyf_scene::{Point, Rect, View};
 use skrifa::instance::{LocationRef, Size};
@@ -86,7 +86,13 @@ fn address(window: &mut Window) {
     let addresses = (0..document.devices().len())
         .map(|rank| Some(format!("10.{}.99.{}/24", rank / 250, rank % 250 + 1).into()))
         .collect();
-    *session = Session::with_texts(document, &Texts { addresses });
+    *session = Session::with_texts(
+        document,
+        &Texts {
+            addresses,
+            cables: true,
+        },
+    );
     session.set_view(view);
     window.run();
 }
@@ -333,7 +339,13 @@ fn chaque_nom_a_la_largeur_de_la_police() {
             assert!(found.len() >= 5);
             let mut worst = 0.0_f32;
             for (text, size, corner, width) in &found {
-                assert!((f64::from(*size) - text_size(NAME_SIZE, zoom)).abs() < 1e-4);
+                // Les VLAN sont dans la même police, plus petits.
+                let sizes = [NAME_SIZE, TEXT_SIZE].map(|size| text_size(size, zoom));
+                assert!(
+                    sizes
+                        .iter()
+                        .any(|wanted| (f64::from(*size) - wanted).abs() < 1e-4)
+                );
                 // Le coin tombe sur un pixel : aucun flou ne vient de la place du texte.
                 for edge in [corner.x * density, corner.y * density] {
                     assert!((edge - edge.round()).abs() < 1e-2, "{text} : {edge}");
@@ -492,7 +504,7 @@ fn la_recherche_se_dit_au_lecteur_d_ecran() {
     typed(&window, "sw");
     window.run();
     let found = window.state().session().search("sw", usize::MAX);
-    let names: Vec<_> = found.iter().map(|device| device.name.clone()).collect();
+    let names: Vec<_> = found.iter().map(|found| found.device.name.clone()).collect();
     assert!(names.len() > 1 && names.len() <= 8);
     let said = format!("{} équipements, {}", names.len(), names[0]);
     let status = window.get_by_label(&said);
@@ -510,7 +522,7 @@ fn la_recherche_se_dit_au_lecteur_d_ecran() {
 
     typed(&window, "zzz");
     window.run();
-    let nobody = window.get_all_by_label("Aucun équipement de ce nom");
+    let nobody = window.get_all_by_label("Aucun équipement trouvé");
     assert!(
         nobody
             .into_iter()
@@ -654,6 +666,289 @@ fn chaque_etiquette_a_l_ecran_est_celle_de_la_scene() {
         assert!(count > 3, "échelle {density}, zoom {zoom}");
         assert_eq!(mono > 0, zoom >= 0.55, "échelle {density}, zoom {zoom}");
     }
+}
+
+/// Une étiquette lue dans l'image ou à l'écran : son fond, puis ses lignes (texte, hauteur d'écriture, taille).
+type Block = (egui::Rect, Vec<(String, f32, f32)>);
+
+/// Les étiquettes d'un fichier SVG : des rectangles, et les textes qui les suivent.
+fn blocks_of_svg(svg: &str) -> Vec<Block> {
+    let value = |line: &str, name: &str| -> Option<f32> {
+        let start = line.find(&format!(" {name}=\""))? + name.len() + 3;
+        line[start..].split('"').next()?.parse().ok()
+    };
+    let mut found: Vec<Block> = Vec::new();
+    let mut last: Option<egui::Rect> = None;
+    for line in svg.lines() {
+        if line.starts_with("<rect") {
+            let read = |name| value(line, name).unwrap_or(0.0);
+            let corner = pos2(read("x"), read("y"));
+            let place = egui::Rect::from_min_size(corner, vec2(read("width"), read("height")));
+            // Le trait du bord est à cheval sur le sien.
+            last = Some(place.expand(value(line, "stroke-width").unwrap_or(0.0) / 2.0));
+        } else if line.starts_with("<text") {
+            if let Some(place) = last.take() {
+                found.push((place, Vec::new()));
+            }
+            let text = line
+                .split_once('>')
+                .map_or("", |(_, text)| text.trim_end_matches("</text>"));
+            let read = |name| value(line, name).unwrap_or(f32::NAN);
+            let one = (text.to_owned(), read("y"), read("font-size"));
+            if let Some(block) = found.last_mut() {
+                block.1.push(one);
+            }
+        }
+    }
+    found
+}
+
+/// Les étiquettes peintes : un rectangle, et les textes qui le suivent.
+fn blocks_on_screen(window: &Window, count: usize) -> Vec<Block> {
+    let mut found: Vec<Block> = Vec::new();
+    let mut last = None;
+    for clipped in &window.output().shapes {
+        match &clipped.shape {
+            Shape::Rect(back) => last = Some(back.rect),
+            Shape::Text(text) => {
+                if let Some(place) = last.take() {
+                    found.push((place, Vec::new()));
+                }
+                let Some(block) = found.last_mut() else { continue };
+                let row = &text.galley.rows[0];
+                let size = text.galley.job.sections[0].format.font_id.size;
+                let Some(glyph) = row.glyphs.first() else { continue };
+                let line = text.pos.y + row.pos.y + glyph.pos.y;
+                block.1.push((text.galley.text().to_owned(), line, size));
+            }
+            _ => {}
+        }
+        if found.len() > count {
+            break;
+        }
+    }
+    found.truncate(count);
+    found
+}
+
+#[test]
+fn l_ecran_et_le_fichier_svg_ont_les_memes_textes_aux_memes_places() {
+    for (sample, center) in [(Sample::Siege, "SW-Core"), (Sample::Generated(50), "DIST-1")] {
+        for zoom in [0.37, 0.6, 0.9, 1.0, 2.0, 3.3] {
+            let mut window = build(builder(Theme::Light, [900.0, 700.0], 1.0), sample);
+            look_at(&mut window, center, zoom);
+            window.state_mut().session_mut().select(None);
+            window.event(Event::PointerGone);
+            settle(&mut window);
+            let session = window.state().session();
+            let theme = kyf_scene::theme::Theme::Light;
+            let svg = kyf_app::export::to_svg(session.scene(), &session.view(), (900, 700), theme);
+            // La fenêtre peint aussi ce qui touche presque son bord.
+            let inside = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 700.0)).shrink(2.0);
+            let kept = |blocks: Vec<Block>| -> Vec<Block> {
+                blocks
+                    .into_iter()
+                    .filter(|(place, _)| place.intersects(inside))
+                    .collect()
+            };
+            let file = kept(blocks_of_svg(&svg));
+            let screen = kept(blocks_on_screen(&window, usize::MAX));
+            assert!(file.len() > 3 && screen.len() >= file.len(), "{zoom}");
+            for ((place, lines), (seen, written)) in file.iter().zip(&screen) {
+                // Un pixel au plus : l'écran cale tout sur les siens.
+                let close = |a: f32, b: f32| (a - b).abs() <= 1.02;
+                assert!(
+                    close(place.left(), seen.left())
+                        && close(place.top(), seen.top())
+                        && close(place.right(), seen.right())
+                        && close(place.bottom(), seen.bottom()),
+                    "{lines:?} à {zoom} : {place:?} et {seen:?}"
+                );
+                assert_eq!(lines.len(), written.len(), "{lines:?} et {written:?}");
+                for ((text, line, size), (other, at, tall)) in lines.iter().zip(written) {
+                    assert_eq!(text, other);
+                    assert!(close(*line, *at) && (size - tall).abs() < 0.01, "{text} à {zoom}");
+                }
+            }
+        }
+    }
+}
+
+/// Les cadres peints, et leur texte : bord, fond, encre.
+fn frames(window: &Window) -> Vec<(String, egui::Color32, egui::Color32, egui::Color32)> {
+    let shapes: Vec<&Shape> = window
+        .output()
+        .shapes
+        .iter()
+        .map(|clipped| &clipped.shape)
+        .collect();
+    let pairs = shapes.windows(2).filter_map(|pair| match pair {
+        [Shape::Rect(back), Shape::Text(text)] if back.stroke.width > 0.0 && back.corner_radius.nw == 2 => {
+            Some((
+                text.galley.text().to_owned(),
+                back.stroke.color,
+                back.fill,
+                text.fallback_color,
+            ))
+        }
+        _ => None,
+    });
+    pairs.collect()
+}
+
+#[test]
+fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
+    let mut window = around_core(true, 1.0);
+    let before = frames(&window);
+    assert_eq!(before.len(), 11);
+    let plan = theme::background(Theme::Light);
+    let (place, text) = {
+        let session = window.state().session();
+        let view = session.view();
+        let found = session.scene().items.iter().find_map(|item| match &item.shape {
+            kyf_scene::Shape::Label(label) if label.frame.is_some() => {
+                let center = view.label(label)?.place.center();
+                Some((
+                    pos2(center.x as f32, center.y as f32),
+                    label.lines[0].text().to_owned(),
+                ))
+            }
+            _ => None,
+        });
+        found.unwrap()
+    };
+    window.hover_at(place);
+    settle(&mut window);
+    let after = frames(&window);
+    assert_eq!(after.len(), before.len());
+    let mut whole = 0;
+    for (old, new) in before.iter().zip(&after) {
+        if old == new {
+            whole += 1;
+            assert_eq!(new.0, text);
+        } else {
+            let faded = |color: egui::Color32| color.lerp_to_gamma(plan, 0.2);
+            assert_eq!(
+                (new.1, new.2, new.3),
+                (faded(old.1), faded(old.2), faded(old.3)),
+                "{}",
+                old.0
+            );
+        }
+    }
+    assert_eq!(whole, 1);
+    assert_eq!(delay(&window), Duration::MAX);
+}
+
+#[test]
+fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
+    let mut window = window(Sample::Generated(500));
+    animate(&mut window);
+    // Un équipement dont le survol révèle des étiquettes.
+    let mut found = None;
+    for rank in 0..500 {
+        let session = window.state_mut().session_mut();
+        let id = session.document().devices()[rank].id.clone();
+        session.zoom_to(0.6, Point::default());
+        session.reveal(&id);
+        session.select(None);
+        session.hover_at(Some(Point::new(450.0, 350.0)));
+        let count = session.revealed().count();
+        session.hover_at(None);
+        if count > 1 {
+            found = Some(count);
+            break;
+        }
+    }
+    let count = found.unwrap();
+    settle(&mut window);
+    let rest = blocks_on_screen(&window, usize::MAX);
+    window.hover_at(CORE);
+    window.step();
+    window.step();
+    // Elles arrivent en douceur.
+    assert!(delay(&window) < Duration::from_millis(50));
+    settle(&mut window);
+    let shown = blocks_on_screen(&window, usize::MAX);
+    assert!(
+        shown.len() > rest.len() - count,
+        "{} puis {}",
+        rest.len(),
+        shown.len()
+    );
+    assert_ne!(shown, rest);
+    assert_eq!(window.state().session().revealed().count(), count);
+    assert_eq!(delay(&window), Duration::MAX);
+    window.hover_at(pos2(450.0, 5.0));
+    settle(&mut window);
+    window.event(Event::PointerGone);
+    settle(&mut window);
+    assert_eq!(blocks_on_screen(&window, usize::MAX), rest);
+}
+
+#[test]
+fn une_bulle_donne_toute_la_liste_et_reste_dans_la_fenetre() {
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.95), vec2(0.95, 0.12)] {
+            let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+            let document = kyf_app::samples::bundles().unwrap();
+            let session = window.state_mut().session_mut();
+            *session = Session::new(document);
+            let label = session.scene().items.iter().find_map(|item| match &item.shape {
+                kyf_scene::Shape::Label(label) if label.full.is_some() && label.shows(1.0) => {
+                    Some(label.clone())
+                }
+                _ => None,
+            });
+            let label = label.unwrap();
+            let at = pos2(size[0] * corner.x, size[1] * corner.y);
+            let origin = Point::new(label.anchor.x - f64::from(at.x), label.anchor.y - f64::from(at.y));
+            session.set_view(View { zoom: 1.0, origin });
+            settle(&mut window);
+            let full = label.full.clone().unwrap();
+            let bubble = |window: &Window| {
+                let shapes = window.output().shapes.iter();
+                let mut texts = shapes.filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == &*full => Some(text.visual_bounding_rect()),
+                    _ => None,
+                });
+                texts.next_back()
+            };
+            assert_eq!(bubble(&window), None);
+            window.hover_at(at);
+            settle(&mut window);
+            let place = bubble(&window).unwrap();
+            let all = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            assert!(all.contains_rect(place), "{place:?} dans {size:?}");
+            assert!(!place.contains(at), "la bulle cache son étiquette");
+            window.event(Event::PointerGone);
+            settle(&mut window);
+            assert_eq!(bubble(&window), None);
+        }
+    }
+}
+
+#[test]
+fn chercher_une_adresse_trouve_son_equipement() {
+    let mut window = window(Sample::Siege);
+    let session = window.state().session();
+    let device = session
+        .document()
+        .devices()
+        .iter()
+        .find(|device| device.shown_address().is_some());
+    let device = device.unwrap().clone();
+    let address = device.shown_address().unwrap().to_owned();
+    window.get_by_label("Chercher un équipement").focus();
+    window.run();
+    typed(&window, &address);
+    window.run();
+    let name = format!("{} · {address}", device.name);
+    window.get_by_role_and_label(Role::ListBoxOption, &name);
+    window.get_by_label(&format!("1 équipement, {name}"));
+    window.key_press(Key::Enter);
+    window.run();
+    assert_eq!(window.state().session().selected().unwrap().id, device.id);
 }
 
 /// Sans carte graphique : seules les places comptent. Les images à regarder sont dans `images`.
@@ -1344,6 +1639,69 @@ mod images {
                     shot(zoom, true, false, format!("{:.0}-choisi", zoom * 100.0));
                 }
             }
+        }
+    }
+
+    /// Les faisceaux et leurs étiquettes, tels que la fenêtre les peint, puis ce que montre leur survol. Écrit dans le
+    /// dossier que nomme `KYFTOPO_CAPTURES`.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_les_faisceaux() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (theme, tone) in [(Theme::Light, "clair"), (Theme::Dark, "fonce")] {
+            let shot = |name: &str, zoom: f64, center: (f64, f64), over: Option<(f64, f64)>| {
+                let mut window = build(builder(theme, [1280.0, 800.0], 1.0).wgpu(), Sample::Siege);
+                let session = window.state_mut().session_mut();
+                *session = Session::new(kyf_app::samples::bundles().unwrap());
+                let origin = Point::new(center.0 - 640.0 / zoom, center.1 - 400.0 / zoom);
+                session.set_view(View { zoom, origin });
+                window.event(Event::PointerGone);
+                if let Some((x, y)) = over {
+                    let place = |at: f64, from: f64| ((at - from) * zoom) as f32;
+                    window.hover_at(pos2(place(x, origin.x), place(y, origin.y)));
+                }
+                settle(&mut window);
+                let image = window.render().unwrap();
+                let file = format!("fenetre-{name}-{:.0}-{tone}.png", zoom * 100.0);
+                image.save(folder.join(file)).unwrap();
+            };
+            shot("faisceaux", 1.0, (530.0, 320.0), None);
+            shot("agregat-survole", 1.0, (530.0, 320.0), Some((0.0, 230.0)));
+            shot("parallele-survole", 1.0, (530.0, 320.0), Some((720.0, 146.0)));
+            shot("trunk-survole", 1.0, (530.0, 320.0), Some((900.0, 640.0)));
+            shot("agregat", 2.0, (220.0, 470.0), None);
+            shot("paralleles", 2.0, (190.0, 640.0), None);
+            // L'équipement dont le survol révèle le plus d'étiquettes, avant puis pendant.
+            let mut window = build(
+                builder(theme, [1280.0, 800.0], 1.0).wgpu(),
+                Sample::Generated(500),
+            );
+            let session = window.state_mut().session_mut();
+            let mut most = (0, 0);
+            let aim = |session: &mut Session, rank: usize| {
+                let id = session.document().devices()[rank].id.clone();
+                session.zoom_to(0.6, Point::default());
+                session.reveal(&id);
+                session.select(None);
+            };
+            for rank in 0..500 {
+                aim(session, rank);
+                session.hover_at(Some(Point::new(640.0, 400.0)));
+                most = most.max((session.revealed().count(), rank));
+                session.hover_at(None);
+            }
+            aim(session, most.1);
+            settle(&mut window);
+            let save = |window: &mut Window, name: &str| {
+                let file = format!("fenetre-survol-revele-{name}-60-{tone}.png");
+                window.render().unwrap().save(folder.join(file)).unwrap();
+            };
+            save(&mut window, "avant");
+            window.hover_at(pos2(640.0, 400.0));
+            settle(&mut window);
+            save(&mut window, "pendant");
         }
     }
 

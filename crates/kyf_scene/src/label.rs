@@ -19,6 +19,18 @@ pub const MIN_TEXT: f64 = 12.0;
 pub const GAP: f64 = 6.0;
 /// Marge du fond de chaque côté du texte, en pixels d'écran.
 const PAD: f64 = 2.0;
+/// Marge d'un cadre de chaque côté du texte, pour une taille de 1.
+const FRAME_PAD: f64 = 5.0 / 12.0;
+/// Hauteur d'un cadre, pour une taille de 1.
+const FRAME_HEIGHT: f64 = 17.0 / 12.0;
+/// Entre deux cadres empilés, pour une taille de 1.
+const FRAME_GAP: f64 = 2.0 / 12.0;
+/// Du milieu d'un cadre à sa ligne d'écriture, pour une taille de 1.
+const FRAME_BASELINE: f64 = 0.35;
+/// Rayon des coins d'un cadre, en pixels d'écran.
+pub const FRAME_CORNER: f64 = 2.0;
+/// Épaisseur du bord d'un cadre, en pixels d'écran. Il est au-dedans.
+pub const FRAME_LINE: f64 = 1.0;
 /// Du haut du fond à la première ligne d'écriture, pour une taille de 1 : un « É » y tient.
 const ASCENT: f64 = 0.92;
 /// Sous la dernière ligne d'écriture, pour une taille de 1 : un « g » y tient.
@@ -79,6 +91,7 @@ pub struct Line {
     size: f64,
     token: Token,
     width: f64,
+    cut: bool,
 }
 
 impl Line {
@@ -90,7 +103,8 @@ impl Line {
             .map(|one| if one.is_control() { ' ' } else { one })
             .collect();
         let mut width = font::width(face, &clean);
-        if width > MAX_WIDTH {
+        let cut = width > MAX_WIDTH;
+        if cut {
             let room = MAX_WIDTH - font::letter(face, '…');
             width = 0.0;
             let end = clean.char_indices().find_map(|(at, one)| {
@@ -108,6 +122,7 @@ impl Line {
             size,
             token,
             width,
+            cut,
         }
     }
 
@@ -131,6 +146,11 @@ impl Line {
         self.width
     }
 
+    /// Vrai si le texte a été coupé.
+    pub fn is_cut(&self) -> bool {
+        self.cut
+    }
+
     /// De la ligne d'écriture précédente à celle-ci, pour une taille de 1. Un nom coupé en deux reste serré.
     fn advance(&self) -> f64 {
         match self.face {
@@ -140,7 +160,41 @@ impl Line {
     }
 }
 
-/// Une étiquette : quelques lignes sur un fond de la couleur du plan, à une place fixe.
+/// Le cadre d'une étiquette posée sur un câble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Frame {
+    /// La couleur du bord.
+    pub token: Token,
+    /// Vrai si le fond en a une teinte légère ; sinon il est de la couleur du plan.
+    pub tinted: bool,
+}
+
+/// La place d'un cadre dans une pile. Tous ont la même largeur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Row {
+    /// Son rang, de haut en bas.
+    pub rank: usize,
+    /// Combien ils sont.
+    pub of: usize,
+    /// La largeur du texte le plus long de la pile, pour une taille de 1.
+    pub width: f64,
+}
+
+impl Row {
+    /// Un cadre seul.
+    pub const ALONE: Self = Self {
+        rank: 0,
+        of: 1,
+        width: 0.0,
+    };
+
+    /// La hauteur de toute la pile, pour une taille de 1.
+    fn height(self) -> f64 {
+        self.of.max(1) as f64 * (FRAME_HEIGHT + FRAME_GAP) - FRAME_GAP
+    }
+}
+
+/// Une étiquette : quelques lignes sur un fond de la couleur du plan, ou une seule dans un cadre, à une place fixe.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     /// Ce qu'elle nomme.
@@ -153,6 +207,15 @@ pub struct Label {
     pub shift: f64,
     /// Ses lignes, de haut en bas.
     pub lines: Arc<[Line]>,
+    /// Son cadre. Elle n'a alors qu'une ligne.
+    pub frame: Option<Frame>,
+    /// Sa place parmi les cadres empilés sur la même ancre.
+    pub row: Row,
+    /// Ce qu'une pile de cadres couvre au moins de part et d'autre de l'ancre, dans l'unité du plan : posée sur plusieurs
+    /// câbles, elle les coupe tous. Zéro : elle a la taille de ses textes.
+    pub cover: Point,
+    /// Le texte entier, si ses lignes l'abrègent : il se lit au survol.
+    pub full: Option<Arc<str>>,
     /// Le zoom à partir duquel elle s'écrit.
     pub from: f64,
     /// Le zoom à partir duquel elle ne s'écrit plus, remplacée par un texte plus complet.
@@ -164,6 +227,8 @@ pub struct Label {
 pub struct Placed {
     /// Le fond, marges comprises.
     pub place: Rect,
+    /// Toute la pile, pour son premier cadre : la couleur du plan y cache les câbles qui passent entre deux cadres.
+    pub stack: Option<Rect>,
     zoom: f64,
 }
 
@@ -179,13 +244,60 @@ pub struct Written {
 }
 
 impl Label {
+    /// Un texte à côté de son ancre, sur la couleur du plan.
+    pub fn beside(
+        owner: Owner,
+        anchor: Point,
+        side: Side,
+        shift: f64,
+        lines: Arc<[Line]>,
+        from: f64,
+    ) -> Self {
+        Self {
+            owner,
+            anchor,
+            side,
+            shift,
+            lines,
+            frame: None,
+            row: Row::ALONE,
+            cover: Point::default(),
+            full: None,
+            from,
+            until: f64::INFINITY,
+        }
+    }
+
+    /// Le texte d'un câble dans son cadre, centré sur l'ancre.
+    pub fn framed(anchor: Point, line: Line, frame: Frame, row: Row, from: f64) -> Self {
+        Self {
+            frame: Some(frame),
+            row,
+            ..Self::beside(Owner::Cable, anchor, Side::Center, 0.0, Arc::from([line]), from)
+        }
+    }
+
     /// Vrai si elle s'écrit à ce zoom.
     pub fn shows(&self, zoom: f64) -> bool {
         zoom >= self.from.max(NAMES_FROM) && zoom < self.until
     }
 
-    /// Sa largeur et sa hauteur, en pixels d'écran.
+    /// La taille du texte de son cadre.
+    fn framed_size(&self, zoom: f64) -> f64 {
+        text_size(self.lines.first().map_or(TEXT_SIZE, |line| line.size), zoom)
+    }
+
+    /// Sa largeur et sa hauteur, en pixels d'écran. La hauteur est celle de toute la pile.
     fn size(&self, zoom: f64) -> (f64, f64) {
+        if self.frame.is_some() {
+            let size = self.framed_size(zoom);
+            let width = self.lines.first().map_or(0.0, |line| line.width);
+            let width = (width.max(self.row.width) + 2.0 * FRAME_PAD) * size;
+            return (
+                width.max(2.0 * self.cover.x * zoom),
+                (self.row.height() * size).max(2.0 * self.cover.y * zoom),
+            );
+        }
         let (mut width, mut height, mut last) = (0.0_f64, 0.0, 0.0);
         for (rank, line) in self.lines.iter().enumerate() {
             let size = text_size(line.size, zoom);
@@ -196,7 +308,7 @@ impl Label {
         (width + 2.0 * PAD, height + DESCENT * last)
     }
 
-    /// Le fond, l'ancre étant à cette place de l'écran.
+    /// Le fond de toute la pile, l'ancre étant à cette place de l'écran.
     fn back(&self, anchor: Point, zoom: f64) -> Rect {
         let (width, height) = self.size(zoom);
         let along = |middle: f64, length: f64| middle + (self.shift - 1.0) / 2.0 * length;
@@ -210,8 +322,27 @@ impl Label {
         Rect::from_points(Point::new(left, top), Point::new(left + width, top + height))
     }
 
-    /// Ce qu'elle prend dans le plan à ce zoom, jusqu'à son ancre. Plus on s'approche, plus cette zone est petite, et
-    /// chacune contient les suivantes.
+    /// Le fond de celle-ci dans la pile.
+    fn own_back(&self, anchor: Point, zoom: f64) -> Rect {
+        let mut back = self.back(anchor, zoom);
+        if self.frame.is_some() {
+            let gap = FRAME_GAP * self.framed_size(zoom);
+            let height = (back.height() + gap) / self.row.of.max(1) as f64;
+            back.min.y += self.row.rank as f64 * height;
+            back.max.y = back.min.y + height - gap;
+        }
+        back
+    }
+
+    /// Son fond seul, dans le plan.
+    pub fn area(&self, zoom: f64) -> Rect {
+        let back = self.own_back(Point::default(), zoom);
+        let place = |point: Point| Point::new(self.anchor.x + point.x / zoom, self.anchor.y + point.y / zoom);
+        Rect::from_points(place(back.min), place(back.max))
+    }
+
+    /// Ce qu'elle prend dans le plan à ce zoom, jusqu'à son ancre ; toute la hauteur de sa pile, si elle en a une. Plus
+    /// on s'approche, plus cette zone est petite, et chacune contient les suivantes.
     pub fn zone(&self, zoom: f64) -> Rect {
         let back = self.back(Point::default(), zoom);
         let place = |point: Point| Point::new(self.anchor.x + point.x / zoom, self.anchor.y + point.y / zoom);
@@ -240,7 +371,9 @@ impl View {
     /// La place d'une étiquette à l'écran, ou `None` si elle ne s'écrit pas à ce zoom.
     pub fn label(&self, label: &Label) -> Option<Placed> {
         label.shows(self.zoom).then(|| Placed {
-            place: label.back(self.to_screen(label.anchor), self.zoom),
+            stack: (label.row.of > 1 && label.row.rank == 0)
+                .then(|| label.back(self.to_screen(label.anchor), self.zoom)),
+            place: label.own_back(self.to_screen(label.anchor), self.zoom),
             zoom: self.zoom,
         })
     }
@@ -255,10 +388,16 @@ impl Placed {
             Align::Middle => place.center().x,
             Align::End => place.max.x - PAD,
         };
-        let mut y = place.min.y;
+        let framed = label.frame.is_some();
+        let mut y = if framed { place.center().y } else { place.min.y };
         label.lines.iter().enumerate().map(move |(rank, line)| {
             let size = text_size(line.size, zoom);
-            y += size * if rank == 0 { ASCENT } else { line.advance() };
+            y += size
+                * match rank {
+                    0 if framed => FRAME_BASELINE,
+                    0 => ASCENT,
+                    _ => line.advance(),
+                };
             let at = Point::new(x, y);
             (line, Written { size, at, align })
         })
@@ -275,19 +414,18 @@ mod tests {
     const SIDES: [Side; 5] = [Side::Center, Side::Right, Side::Left, Side::Below, Side::Above];
 
     fn block(side: Side, shift: f64) -> Label {
-        Label {
-            owner: Owner::Device,
-            anchor: Point::new(40.0, -25.0),
+        let lines = [
+            Line::new("SW-Étage-1", Face::Strong, NAME_SIZE, Token::Text),
+            Line::new("10.0.99.12/24", Face::Mono, TEXT_SIZE, Token::Second),
+        ];
+        Label::beside(
+            Owner::Device,
+            Point::new(40.0, -25.0),
             side,
             shift,
-            lines: [
-                Line::new("SW-Étage-1", Face::Strong, NAME_SIZE, Token::Text),
-                Line::new("10.0.99.12/24", Face::Mono, TEXT_SIZE, Token::Second),
-            ]
-            .into(),
-            from: 0.55,
-            until: f64::INFINITY,
-        }
+            lines.into(),
+            0.55,
+        )
     }
 
     /// Tous les zooms, serrés.
@@ -339,6 +477,56 @@ mod tests {
                     }
                     before = zone.expand(1e-9);
                 }
+            }
+        }
+    }
+
+    /// Une pile de cadres sur une même ancre.
+    fn stack(of: usize) -> Vec<Label> {
+        let frame = Frame {
+            token: Token::VlanBlue,
+            tinted: true,
+        };
+        (0..of)
+            .map(|rank| {
+                let line = Line::new(&"Access".repeat(rank + 1), Face::Strong, TEXT_SIZE, Token::Text);
+                Label::framed(
+                    Point::new(40.0, -25.0),
+                    line,
+                    frame,
+                    Row { rank, of, width: 0.0 },
+                    0.55,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn un_cadre_a_les_mesures_des_planches_et_une_pile_ne_se_touche_pas() {
+        for zoom in zooms().filter(|zoom| *zoom >= 0.55) {
+            let view = View {
+                zoom,
+                origin: Point::new(-60.0, -90.0),
+            };
+            let anchor = view.to_screen(Point::new(40.0, -25.0));
+            for of in [1, 2, 5] {
+                let labels = stack(of);
+                let placed: Vec<Placed> = labels.iter().map(|label| view.label(label).unwrap()).collect();
+                let k = text_size(TEXT_SIZE, zoom) / 12.0;
+                for (label, placed) in labels.iter().zip(&placed) {
+                    let width = label.lines[0].width() * 12.0;
+                    assert!((placed.place.width() - (width + 10.0) * k).abs() < 1e-9);
+                    assert!((placed.place.height() - 17.0 * k).abs() < 1e-9);
+                    assert!((placed.place.center().x - anchor.x).abs() < 1e-9);
+                    let zone = label.zone(zoom).expand(1e-9);
+                    assert!(zone.contains(view.to_plan(placed.place.min)));
+                    assert!(zone.contains(view.to_plan(placed.place.max)));
+                }
+                for pair in placed.windows(2) {
+                    assert!((pair[1].place.min.y - pair[0].place.max.y - 2.0 * k).abs() < 1e-9);
+                }
+                let middle = f64::midpoint(placed[0].place.min.y, placed[of - 1].place.max.y);
+                assert!((middle - anchor.y).abs() < 1e-9);
             }
         }
     }

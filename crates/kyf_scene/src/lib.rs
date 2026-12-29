@@ -294,7 +294,9 @@ impl Item {
             Shape::Ring { ellipse, .. } => (ellipse.radii.1 * view.zoom >= Ellipse::MIN)
                 .then(|| view.rect_to_screen(&self.bounds).expand(MIN_STROKE)),
             Shape::Icon { rect, .. } => Some(view.rect_to_screen(rect)),
-            Shape::Label(label) => view.label(label).map(|placed| placed.place),
+            Shape::Label(label) => view
+                .label(label)
+                .map(|placed| placed.stack.unwrap_or(placed.place)),
         }
     }
 

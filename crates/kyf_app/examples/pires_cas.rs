@@ -168,11 +168,45 @@ fn write_labels(long_lists: bool) -> String {
     out + "}"
 }
 
+/// Tout ce qui peut s'écrire à la fois : des noms de 80 signes, des adresses, et des piles de cinquante réglages.
+fn write_piles() -> String {
+    let mut out = r#"{ "format": 2, "affichage": { "vlans": true, "ports": true }, "liens": "#.to_owned();
+    list(&mut out, 20_000, |rank| {
+        let (from, port) = (rank / 50, rank % 50);
+        let to = (from + 1) % DEVICES;
+        format!(
+            r#"{{"id":"l{rank}","a":{{"equipement":"d{from}","interface":"i{port}"}},"b":{{"equipement":"d{to}","interface":"j{port}"}}}}"#
+        )
+    });
+    out.push_str(r#", "equipements": "#);
+    list(&mut out, DEVICES, |device| {
+        let mut ports = String::new();
+        list(&mut ports, 100, |port| {
+            let (side, rank) = (["i", "j"][port / 50], port % 50);
+            let vlans = format!("{},{}", rank + 2, rank + 100);
+            format!(
+                r#"{{"id":"{side}{rank}","nom":"Ethernet{rank}/{device}","vitesse":{},"vlan":{{"mode":"trunk","tagues":"{vlans}"}}}}"#,
+                1_000 * (rank % 3 + 1)
+            )
+        });
+        format!(
+            r#"{{"id":"d{device}","nom":"{}","position":{{"x":{},"y":{}}},"gestion":{{"adresse":"10.0.{}.{}"}},"interfaces":{ports}}}"#,
+            "Equipement-au-nom-tres-long-".repeat(3).split_at(80).0,
+            device % 20 * 300,
+            device / 20 * 300,
+            device / 200,
+            device % 200 + 1
+        )
+    });
+    out + "}"
+}
+
 fn write(case: &str) -> Result<String, Box<dyn Error>> {
     match case {
         "reseau-2000" => return write_network(2_000),
         "interfaces" => return Ok(write_labels(false)),
         "listes-de-vlan" => return Ok(write_labels(true)),
+        "piles" => return Ok(write_piles()),
         _ => {}
     }
     let (count, extra): (usize, &str) = match case {

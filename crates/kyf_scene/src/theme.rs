@@ -2,6 +2,9 @@
 
 use crate::Token;
 
+/// Part de sa couleur dans le fond d'une étiquette.
+const TINT: f64 = 0.2;
+
 /// Une couleur opaque : rouge, vert, bleu.
 pub type Rgb = [u8; 3];
 
@@ -41,6 +44,15 @@ impl Theme {
         };
         let [_, red, green, blue] = value.to_be_bytes();
         [red, green, blue]
+    }
+
+    /// Le fond d'une étiquette de cette couleur : une teinte légère, mêlée à celle du plan. Le texte y garde son contraste.
+    pub fn tint(self, token: Token) -> Rgb {
+        let (plan, color) = (self.color(Token::Plan), self.color(token));
+        std::array::from_fn(|rank| {
+            let (plan, color) = (f64::from(plan[rank]), f64::from(color[rank]));
+            (plan + (color - plan) * TINT).round() as u8
+        })
     }
 }
 
@@ -84,6 +96,12 @@ mod tests {
                 .chain([Token::Selection])
             {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
+            }
+            for token in Token::VLANS {
+                let back = theme.tint(token);
+                let ink = theme.color(Token::Text);
+                assert!(contrast(ink, back) >= 7.0, "{theme:?} {token:?}");
+                assert!(back != plan, "{theme:?} {token:?}");
             }
         }
     }

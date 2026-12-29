@@ -19,7 +19,7 @@ pub struct Shortcuts {
     pub routes: bool,
     /// Aucun croisement n'a de pont.
     pub bridges: bool,
-    /// Des noms ou des adresses ne s'écrivent pas : les placer tous aurait pris trop de temps.
+    /// Des étiquettes ne s'écrivent pas : les placer toutes aurait pris trop de temps.
     pub labels: bool,
 }
 

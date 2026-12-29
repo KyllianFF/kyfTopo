@@ -29,11 +29,10 @@ pub use cables::{Cable, CableGroup, GroupKind};
 pub use labels::{
     BOTH_ENDS, CableLabels, DeviceLabel, PortLabel, VlanLabel, cable_labels, device_label, tint,
 };
-pub use placement::Texts;
+pub use placement::{Labels, Speaker, Texts, Wanted};
 pub use trace::{Route, RouteShape};
 
 use kyf_model::Document;
-use kyf_scene::label::Label;
 use kyf_scene::{Item, Point, Rect, Scene, Shape, Stroke};
 use std::sync::Arc;
 
@@ -61,26 +60,53 @@ pub fn build_scene(document: &Document) -> Scene {
     layout(document).into_scene(document)
 }
 
+/// Un document prêt à se montrer.
+pub struct Drawing {
+    /// Les câbles, les équipements, puis leurs étiquettes.
+    pub scene: Scene,
+    /// Ce dont parle chaque étiquette : les derniers éléments de la scène, dans le même ordre.
+    pub speakers: Vec<Speaker>,
+    /// Les étiquettes, et celles qui attendent le survol.
+    pub labels: Labels,
+    /// Tout ce qui a été simplifié.
+    pub shortcuts: Shortcuts,
+}
+
 impl Layout {
     /// La scène, sans autre texte que les noms. `document` est celui qui a été tracé.
     pub fn into_scene(self, document: &Document) -> Scene {
-        self.write(document, &Texts::default()).0
+        self.write(document, &Texts::default()).scene
     }
 
-    /// La scène : les câbles, puis les équipements, puis leurs étiquettes. Rend aussi tout ce qui a été simplifié.
-    pub fn write(self, document: &Document, texts: &Texts) -> (Scene, Shortcuts) {
-        let labels = placement::place(document, &self.cables, texts);
+    /// Écrit les étiquettes, et rend tout ce qui se dessine. `document` est celui qui a été tracé.
+    pub fn write(self, document: &Document, texts: &Texts) -> Drawing {
+        let labels = placement::place(document, &self, texts);
         let shortcuts = Shortcuts {
-            labels: labels.skipped,
+            labels: labels.is_partial(),
             ..self.shortcuts
         };
-        (scene(self.cables, labels.devices, document), shortcuts)
+        let mut scene = scene(self.cables, document);
+        let mut speakers = Vec::new();
+        for (speaker, label) in labels.placed() {
+            // Une étiquette et ce qu'elle nomme ont le même identifiant.
+            let Some(object) = labels.object(speaker, document) else {
+                continue;
+            };
+            scene.items.push(Item::label(Arc::from(object), label.clone()));
+            speakers.push(speaker);
+        }
+        Drawing {
+            scene,
+            speakers,
+            labels,
+            shortcuts,
+        }
     }
 }
 
-fn scene(cables: Vec<Cable>, labels: Vec<Vec<Label>>, document: &Document) -> Scene {
+fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
     let links = document.links();
-    let mut items = Vec::with_capacity(cables.len() + 2 * document.devices().len());
+    let mut items = Vec::with_capacity(cables.len() + 4 * document.devices().len());
     let mut rings = Vec::new();
     for cable in cables {
         let Some(link) = links.get(cable.link) else {
@@ -112,14 +138,6 @@ fn scene(cables: Vec<Cable>, labels: Vec<Vec<Label>>, document: &Document) -> Sc
                 rect,
             },
         });
-    }
-    for (device, labels) in document.devices().iter().zip(labels) {
-        let object: Arc<str> = Arc::from(device.id.as_str());
-        items.extend(
-            labels
-                .into_iter()
-                .map(|label| Item::label(Arc::clone(&object), label)),
-        );
     }
     Scene { items }
 }

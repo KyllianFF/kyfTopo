@@ -46,15 +46,7 @@ fn lines(lines: &[(&str, Face, f64)], side: Side, anchor: Point) -> Item {
     let lines = lines
         .iter()
         .map(|(text, face, size)| Line::new(text, *face, *size, Token::Text));
-    let label = Label {
-        owner: Owner::Device,
-        anchor,
-        side,
-        shift: 0.0,
-        lines: lines.collect(),
-        from: NAMES_FROM,
-        until: f64::INFINITY,
-    };
+    let label = Label::beside(Owner::Device, anchor, side, 0.0, lines.collect(), NAMES_FROM);
     Item::label("a".into(), label)
 }
 

@@ -23,7 +23,7 @@ const ISLAND: f32 = HEIGHT + 10.0;
 /// Résultats de recherche montrés.
 const RESULTS: usize = 8;
 /// Quand la recherche ne trouve rien.
-const NOBODY: &str = "Aucun équipement de ce nom";
+const NOBODY: &str = "Aucun équipement trouvé";
 
 /// Les schémas proposés, tous inventés.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -376,8 +376,10 @@ impl App {
             .min_size(inside.size())
             .desired_width(inside.width());
         let response = ui.put(inside, field);
-        ui.ctx()
-            .accesskit_node_builder(id, |node| node.set_label(NAME.to_owned()));
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.set_label(NAME.to_owned());
+            node.set_description("Par son nom ou son adresse".to_owned());
+        });
         focus_ring(ui, &response, rect, palette);
         if response.changed() {
             self.search.chosen = 0;
@@ -387,7 +389,14 @@ impl App {
         let found: Vec<(ObjectId, String)> = found
             .into_iter()
             .take(RESULTS)
-            .map(|device| (device.id.clone(), device.name.clone()))
+            .map(|found| {
+                let name = &found.device.name;
+                // Trouvé par son adresse : elle dit pourquoi il est là.
+                let text = found
+                    .address
+                    .map_or_else(|| name.clone(), |address| format!("{name} · {address}"));
+                (found.device.id.clone(), text)
+            })
             .collect();
         let text = if open { said(&found, total) } else { String::new() };
         announce(ui, rect.min, &text);

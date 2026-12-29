@@ -58,8 +58,14 @@ fn seats(device: &Device) -> &'static [Seat; 8] {
 }
 
 /// Ce qu'un équipement écrit.
-struct Name {
+pub struct Name {
     device: usize,
+    /// Son centre.
+    center: Point,
+    /// Ses places, dans l'ordre où elles s'essaient.
+    seats: &'static [Seat; 8],
+    /// Le nom entier, s'il a été coupé.
+    entire: Option<Arc<str>>,
     /// Le nom seul.
     alone: Arc<[Line]>,
     /// Le nom sur deux lignes, s'il se coupe.
@@ -92,6 +98,12 @@ impl Name {
         }
         Some(Self {
             device: rank,
+            center: Point::new(device.position.x, device.position.y),
+            seats: seats(device),
+            entire: name
+                .as_ref()
+                .filter(|name| name.is_cut())
+                .map(|_| Arc::from(device.name.trim())),
             split: name.as_ref().and_then(split),
             alone: name.iter().cloned().collect(),
             short: short.map(block),
@@ -107,23 +119,104 @@ impl Name {
         self.full.as_ref().unwrap_or(&self.alone)
     }
 
-    fn label(&self, body: &Rect, center: Point, seat: Seat, lines: &Arc<[Line]>, from: f64) -> Label {
+    /// L'équipement.
+    pub fn device(&self) -> usize {
+        self.device
+    }
+
+    /// Ses étiquettes posées, de la plus lointaine à la plus proche.
+    pub fn placed(&self) -> &[usize] {
+        &self.placed
+    }
+
+    /// Ce qu'il écrit à ce zoom s'il a la place : du plus complet au plus court.
+    fn wanted(&self, zoom: f64) -> impl Iterator<Item = &Arc<[Line]>> {
+        let address = if zoom >= DETAILS_FROM {
+            &self.full
+        } else {
+            &self.short
+        };
+        let address = address.as_ref().filter(|_| zoom >= ADDRESSES_FROM);
+        let split = self.split.as_ref().filter(|_| zoom < ADDRESSES_FROM);
+        let alone = Some(&self.alone).filter(|alone| !alone.is_empty());
+        address.into_iter().chain(alone).chain(split)
+    }
+
+    /// Son texte, s'il ne s'écrit pas en entier à ce zoom, à une place qui ne touche ni équipement ni nom. `touches` :
+    /// ce qui est déjà révélé ; `kept` : les étiquettes de câble qui restent. `always` : là où il gêne le moins, s'il n'y
+    /// a de place nulle part. `held` : la place où il est déjà révélé ; il n'en change pas sans raison.
+    pub fn reveal(
+        &self,
+        board: &mut Board,
+        zoom: f64,
+        always: bool,
+        held: Option<(Side, f64)>,
+        touches: impl Fn(&Rect) -> bool,
+        kept: &[usize],
+    ) -> Option<Label> {
+        let body = board.body(self.device);
+        let shown = self
+            .placed
+            .iter()
+            .map(|number| board.label(*number))
+            .find(|label| label.shows(zoom))
+            .map(|label| Arc::clone(&label.lines));
+        // À sa place habituelle d'abord.
+        let held = held.filter(|_| shown.is_none());
+        let held = held.map(|(side, shift)| Seat { side, shift });
+        let places: Vec<Seat> = held
+            .into_iter()
+            .chain(self.seat)
+            .chain(self.seats.iter().copied())
+            .collect();
+        // Là où il est déjà, même en moins complet, avant d'aller ailleurs : un nom écrit ne change pas de côté.
+        let split = usize::from(!places.is_empty());
+        let (first, others) = places.split_at(split);
+        let others = if shown.is_some() { &[] } else { others };
+        for places in [first, others] {
+            for lines in self.wanted(zoom) {
+                if shown.as_ref() == Some(lines) {
+                    return None;
+                }
+                for seat in places {
+                    let label = self.label(&body, *seat, lines, 0.0);
+                    let (zone, back) = (label.zone(zoom), label.area(zoom));
+                    let free = !board.on_device(&zone, zoom, self.device)
+                        && !touches(&back)
+                        && !board.on_written(&back, zoom, |number, other| match other.owner {
+                            Owner::Device => !self.placed.contains(&number),
+                            Owner::Cable => kept.binary_search(&number).is_ok(),
+                        });
+                    if free {
+                        return Some(label);
+                    }
+                }
+            }
+        }
+        let lines = self.wanted(zoom).last().filter(|_| always && shown.is_none())?;
+        let seat = places.first()?;
+        Some(self.label(&body, *seat, lines, 0.0))
+    }
+
+    fn label(&self, body: &Rect, seat: Seat, lines: &Arc<[Line]>, from: f64) -> Label {
         let middle = f64::midpoint(body.min.y, body.max.y) + ASIDE * seat.shift;
         let anchor = match seat.side {
             Side::Right => Point::new(body.max.x, middle),
             Side::Left => Point::new(body.min.x, middle),
-            Side::Below => Point::new(center.x, body.max.y),
-            Side::Above => Point::new(center.x, body.min.y),
-            Side::Center => center,
+            Side::Below => Point::new(self.center.x, body.max.y),
+            Side::Above => Point::new(self.center.x, body.min.y),
+            Side::Center => self.center,
         };
         Label {
-            owner: Owner::Device,
-            anchor,
-            side: seat.side,
-            shift: seat.shift,
-            lines: Arc::clone(lines),
-            from,
-            until: f64::INFINITY,
+            full: self.entire.clone(),
+            ..Label::beside(
+                Owner::Device,
+                anchor,
+                seat.side,
+                seat.shift,
+                Arc::clone(lines),
+                from,
+            )
         }
     }
 }
@@ -144,13 +237,9 @@ fn split(name: &Line) -> Option<Arc<[Line]>> {
         .map(Arc::from)
 }
 
-/// Place les noms et les adresses. Le résultat a une liste par équipement.
-pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Vec<Label>> {
+/// Place les noms et les adresses. Le résultat suit l'ordre des équipements ; `None` : il n'a rien à écrire.
+pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Option<Name>> {
     let devices = document.devices();
-    let center = |device: usize| {
-        let place = devices[device].position;
-        Point::new(place.x, place.y)
-    };
     let mut names: Vec<Name> = devices
         .iter()
         .enumerate()
@@ -178,7 +267,7 @@ pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Vec<L
             }
             let body = board.body(name.device);
             let label = choices.into_iter().flatten().find_map(|lines| {
-                let label = name.label(&body, center(name.device), seat, lines, zoom);
+                let label = name.label(&body, seat, lines, zoom);
                 fits(board, &label, name).then_some(label)
             });
             if let Some(label) = label {
@@ -207,23 +296,19 @@ pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Vec<L
                 continue;
             }
             let body = board.body(name.device);
-            let label = name.label(&body, center(name.device), seat, lines, zoom);
+            let label = name.label(&body, seat, lines, zoom);
             if fits(board, &label, name) {
                 put(board, name, label);
             }
         }
     }
 
-    let mut labels = vec![Vec::new(); devices.len()];
-    for name in &names {
-        labels[name.device] = name
-            .placed
-            .iter()
-            .map(|number| board.label(*number).clone())
-            .filter(|label| label.from < label.until)
-            .collect();
+    let mut found: Vec<Option<Name>> = std::iter::repeat_with(|| None).take(devices.len()).collect();
+    for name in names {
+        let rank = name.device;
+        found[rank] = Some(name);
     }
-    labels
+    found
 }
 
 /// Vrai si une étiquette ne touche rien. Celle qui n'a aucune place libre de câbles en cache.
@@ -257,7 +342,7 @@ fn choose(document: &Document, names: &mut [Name], board: &mut Board) {
     let mut free = Vec::with_capacity(names.len());
     let mut costs = Vec::with_capacity(names.len());
     for name in names.iter() {
-        let cost = costs_at(board, devices, name, DETAILS_FROM);
+        let cost = costs_at(board, name, DETAILS_FROM);
         free.push(cost.iter().filter(|cost| **cost == Some(0)).count());
         costs.push(cost);
     }
@@ -271,23 +356,21 @@ fn choose(document: &Document, names: &mut [Name], board: &mut Board) {
             if name.seat.is_some() || !board.has_time() {
                 continue;
             }
-            let device = &devices[name.device];
             let body = board.body(name.device);
-            let center = Point::new(device.position.x, device.position.y);
             let known = if zoom == DETAILS_FROM {
                 costs[*rank]
             } else {
-                costs_at(board, devices, name, zoom)
+                costs_at(board, name, zoom)
             };
             let mut choices: Vec<(usize, Seat)> = known
                 .into_iter()
-                .zip(seats(device))
+                .zip(name.seats)
                 .filter_map(|(cost, seat)| Some((cost?, *seat)))
                 .collect();
             // Le tri garde l'ordre des places quand elles se valent.
             choices.sort_by_key(|(cost, _)| *cost);
             let choice = choices.into_iter().find_map(|(cost, seat)| {
-                let label = name.label(&body, center, seat, name.whole(), zoom);
+                let label = name.label(&body, seat, name.whole(), zoom);
                 (!board.on_label(&label, name.device)).then_some((cost, seat, label))
             });
             if let Some((cost, seat, label)) = choice {
@@ -300,11 +383,11 @@ fn choose(document: &Document, names: &mut [Name], board: &mut Board) {
 }
 
 /// Pour chaque place, combien de câbles ce nom cacherait ; `None` s'il toucherait un équipement.
-fn costs_at(board: &mut Board, devices: &[Device], name: &Name, zoom: f64) -> [Option<usize>; 8] {
-    let device = &devices[name.device];
-    let center = Point::new(device.position.x, device.position.y);
+fn costs_at(board: &mut Board, name: &Name, zoom: f64) -> [Option<usize>; 8] {
     let body = board.body(name.device);
-    let zones = seats(device).map(|seat| name.label(&body, center, seat, name.whole(), zoom).zone(zoom));
+    let zones = name
+        .seats
+        .map(|seat| name.label(&body, seat, name.whole(), zoom).zone(zoom));
     let all = zones.iter().fold(body, |all, zone| all.union(zone));
     let around = board.around(&all, zoom, name.device);
     zones.map(|zone| around.cables(&zone))

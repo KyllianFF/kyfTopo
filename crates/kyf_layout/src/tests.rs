@@ -27,17 +27,17 @@ const fn cabling(shape: CableShape, combed: bool) -> Cabling {
 const SHAPES: [CableShape; 3] = [CableShape::Straight, CableShape::Angled, CableShape::Curved];
 
 /// Des nombres quelconques, toujours les mêmes.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn next(&mut self, count: usize) -> usize {
+    pub(crate) fn next(&mut self, count: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % count as u64) as usize
     }
 
-    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.next(all.len())]
     }
 }

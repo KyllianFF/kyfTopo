@@ -128,6 +128,10 @@ pub struct Relief {
     rest: Fade,
     /// Celui de ce qui ressort, ou qui ressortait il y a un instant.
     own: HashMap<Target, Fade>,
+    /// L'arrivée des étiquettes révélées, par ce dont elles parlent.
+    revealed: HashMap<Target, Fade>,
+    /// Ce dont une bulle donne le texte entier, et son arrivée.
+    bubble: Option<(Target, Fade)>,
 }
 
 impl Relief {
@@ -172,6 +176,44 @@ impl Relief {
         self.prune();
     }
 
+    /// Suit les étiquettes révélées : une nouvelle arrive en douceur, celle qui part s'en va d'un coup, pour ne rien
+    /// laisser devant ce qui revient. `bubble` : ce qui montre son texte entier.
+    pub fn reveal(&mut self, targets: impl Iterator<Item = Target>, bubble: Option<Target>, still: bool) {
+        let (now, length) = (self.now, if still { 0.0 } else { LENGTH });
+        let arrive = |wait: f64| {
+            let mut fade = Fade::default();
+            fade.aim(1.0, now, if still { 0.0 } else { wait }, length);
+            fade
+        };
+        let before = std::mem::take(&mut self.revealed);
+        for target in targets {
+            let fade = before.get(&target).copied().unwrap_or_else(|| arrive(0.0));
+            self.revealed.insert(target, fade);
+        }
+        self.bubble = bubble.map(|target| match self.bubble {
+            Some((other, fade)) if other == target => (target, fade),
+            // Le pointeur qui traverse le plan n'en ouvre pas.
+            _ => (target, arrive(WAIT)),
+        });
+    }
+
+    /// La part visible d'une étiquette révélée.
+    pub fn arrived(&self, target: Target) -> f32 {
+        let fade = self.revealed.get(&target);
+        fade.map_or(1.0, |fade| fade.value(self.now))
+    }
+
+    /// Ce qui reste d'une étiquette que d'autres couvrent.
+    pub fn uncovered(&self) -> f32 {
+        let values = self.revealed.values().map(|fade| fade.value(self.now));
+        1.0 - values.fold(1.0, f32::min)
+    }
+
+    /// La part visible de la bulle.
+    pub fn bubble(&self) -> f32 {
+        self.bubble.map_or(0.0, |(_, fade)| fade.value(self.now))
+    }
+
     /// Oublie ce qui est revenu au repos : l'état ne grandit pas au fil des survols.
     fn prune(&mut self) {
         let now = self.now;
@@ -191,6 +233,8 @@ impl Relief {
         devices
             .chain(self.cables.values())
             .chain(self.own.values())
+            .chain(self.revealed.values())
+            .chain(self.bubble.iter().map(|(_, fade)| fade))
             .chain([&self.rest])
             .filter_map(|fade| fade.next(self.now))
             .min_by(f64::total_cmp)

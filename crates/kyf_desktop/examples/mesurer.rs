@@ -1,8 +1,8 @@
 //! Mesure la fluidité du plan sans ouvrir de fenêtre : `cargo run --release -p kyf_desktop --example mesurer`.
 //!
 //! Le parcours est celui du bouton « Lancer l'essai », puis un déplacement à 35 %, le zoom le plus chargé : tous
-//! les noms y sont, et un pointeur qui y passe d'équipement en équipement. L'image est rendue dans une texture, et la mesure attend la fin du dessin. Options : `--rapide`
-//! (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en peigne).
+//! les noms y sont, et un pointeur qui y passe d'équipement en équipement. L'image est rendue dans une texture, et la
+//! mesure attend la fin du dessin. Options : `--rapide` (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en peigne).
 
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
@@ -106,7 +106,13 @@ impl<'a> Bench<'a> {
             .map(|rank| Some(format!("10.{}.99.{}/24", rank / 250, rank % 250 + 1).into()))
             .collect();
         let start = Instant::now();
-        *app.session_mut() = Session::with_texts(document, &Texts { addresses });
+        *app.session_mut() = Session::with_texts(
+            document,
+            &Texts {
+                addresses,
+                cables: true,
+            },
+        );
         let addressed = start.elapsed().as_secs_f64() * 1000.0;
         Self {
             target,

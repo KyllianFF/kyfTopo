@@ -67,6 +67,8 @@ pub struct VlanLabel {
     pub color: Option<Token>,
     /// Sa place parmi celles des mêmes câbles parallèles, de haut en bas ou de gauche à droite. `None` si elle est seule.
     pub stacked: Option<usize>,
+    /// Les câbles parallèles pour lesquels elle parle, dans [`Layout::cables`]. Vide si elle ne parle que pour le sien.
+    pub cables: Vec<usize>,
 }
 
 impl VlanLabel {
@@ -89,6 +91,8 @@ pub struct CableLabels {
     pub vlan: Option<VlanLabel>,
     /// Le groupe pour lequel elles parlent, dans [`Layout::groups`]. `None` si le câble ne parle que pour lui.
     pub group: Option<usize>,
+    /// Les câbles parallèles dont `ports` donne les bouts, dans [`Layout::cables`]. Vide si ce n'est que le sien.
+    pub cables: Vec<usize>,
 }
 
 /// Le nom et l'adresse d'un équipement de ce document.
@@ -150,6 +154,8 @@ struct Draft {
     vlan: Option<(VlanText, Option<String>)>,
     stacked: Option<usize>,
     group: Option<usize>,
+    /// Les câbles parallèles dont il donne les bouts, et ceux dont il donne les VLAN.
+    cables: [Vec<usize>; 2],
     /// Vrai si le nom de ses ports ne se coupe pas.
     whole: bool,
 }
@@ -175,7 +181,7 @@ impl VlanText {
         self.mode == other.mode && self.rest == other.rest
     }
 
-    fn finish(self, prefix: Option<String>, stacked: Option<usize>) -> VlanLabel {
+    fn finish(self, prefix: Option<String>, stacked: Option<usize>, cables: Vec<usize>) -> VlanLabel {
         let whole = [self.mode, &self.rest];
         let whole: Vec<&str> = whole.into_iter().filter(|part| !part.is_empty()).collect();
         let (text, was_cut) = cut_list(whole.join(" · "), MAX_VLAN);
@@ -191,6 +197,7 @@ impl VlanText {
             short,
             color: self.color,
             stacked,
+            cables,
         }
     }
 }
@@ -198,6 +205,7 @@ impl VlanText {
 impl Draft {
     fn finish(self) -> CableLabels {
         let speed = self.speed;
+        let [cables, vlan_cables] = self.cables;
         let finish = |lines: Vec<String>| -> PortLabel {
             let most = if self.whole { MAX_WHOLE } else { MAX_PORT };
             let alone = lines.len() == 1;
@@ -226,8 +234,11 @@ impl Draft {
         };
         CableLabels {
             ports: self.ports.unwrap_or_default().map(|end| end.map(finish)),
-            vlan: self.vlan.map(|(text, prefix)| text.finish(prefix, self.stacked)),
+            vlan: self
+                .vlan
+                .map(|(text, prefix)| text.finish(prefix, self.stacked, vlan_cables)),
             group: self.group,
+            cables,
         }
     }
 }
@@ -611,6 +622,7 @@ impl<'a> Reader<'a> {
             };
             let ports = [text(0), text(1)];
             drafts[first].ports = Some(ports);
+            drafts[first].cables[0] = members.to_vec();
             self.count_speeds(drafts, members, members.len());
             for member in &members[1..] {
                 drafts[*member].ports = None;
@@ -649,11 +661,12 @@ impl<'a> Reader<'a> {
         for (rank, (text, cables)) in written.enumerate() {
             let prefix =
                 several.then(|| prefix(cables.iter().map(|cable| sides.map(|side| name(*cable, side)))));
-            let Some(carrier) = cables.into_iter().min() else {
+            let Some(carrier) = cables.iter().copied().min() else {
                 continue;
             };
             drafts[carrier].vlan = Some((text, prefix.filter(|prefix| !prefix.is_empty())));
             drafts[carrier].stacked = is_stack.then_some(rank);
+            drafts[carrier].cables[1] = cables;
         }
     }
 }

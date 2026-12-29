@@ -11,12 +11,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Rend aussi un schéma en SVG et en PNG. La fenêtre ne l'emploie pas encore : seuls ses essais s'en servent.
+export = ["dep:kyf_render"]
+
 [dependencies]
 kyf_model.workspace = true
 kyf_scene.workspace = true
 kyf_catalog.workspace = true
 kyf_exchange.workspace = true
 kyf_layout.workspace = true
+kyf_render = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Les nombres des témoins se comparent au dernier chiffre près.

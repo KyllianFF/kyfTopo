@@ -4,7 +4,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
 use kyf_scene::font::Face;
-use kyf_scene::label::{Align, Label, Placed};
+use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Placed};
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
@@ -180,7 +180,34 @@ fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
 }
 
 fn write_label(out: &mut String, placed: &Placed, label: &Label, theme: Theme) -> fmt::Result {
-    write_square(out, &placed.place, theme.color(Token::Plan))?;
+    if let Some(stack) = &placed.stack {
+        write_square(out, stack, theme.color(Token::Plan))?;
+    }
+    match label.frame {
+        Some(frame) => {
+            let back = if frame.tinted {
+                theme.tint(frame.token)
+            } else {
+                theme.color(Token::Plan)
+            };
+            // Le bord est au-dedans : la moitié du trait de chaque côté.
+            let place = placed.place.expand(-FRAME_LINE / 2.0);
+            writeln!(
+                out,
+                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
+                 stroke-width=\"{}\"/>",
+                Number(place.min.x),
+                Number(place.min.y),
+                Number(place.width()),
+                Number(place.height()),
+                Number(FRAME_CORNER - FRAME_LINE / 2.0),
+                Color(back),
+                Color(theme.color(frame.token)),
+                Number(FRAME_LINE)
+            )?;
+        }
+        None => write_square(out, &placed.place, theme.color(Token::Plan))?,
+    }
     for (line, written) in placed.lines(label) {
         let anchor = match written.align {
             Align::Start => "start",

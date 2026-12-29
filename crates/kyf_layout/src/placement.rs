@@ -4,65 +4,283 @@
 //! il suffit donc de contrôler deux étiquettes au zoom où la seconde apparaît. On les pose palier après palier, du plus
 //! loin au plus près : ce qui est posé reste, ce qui attend réessaie. Aucun texte n'en touche un autre.
 //!
-//! Les noms passent avant les adresses, partout : une adresse évite aussi un nom qui n'apparaît que de plus près. Les
-//! VLAN puis les ports suivront, sur le même [`board::Board`].
+//! Les noms passent d'abord, puis les adresses, les VLAN et les ports : une étiquette évite aussi celles d'un rang plus
+//! haut qui n'apparaissent que de plus près. Ce qui n'a pas trouvé sa place se lit au survol : [`Labels::reveal`].
 
+mod along;
 mod board;
+mod cables;
 mod names;
 
 #[cfg(test)]
 mod tests;
 
-use crate::cables::Cable;
-use crate::labels::device_label;
+use crate::Layout;
+use crate::labels::{cable_labels, device_label};
 use board::{Board, MAX_WORK};
+use cables::CableText;
 use kyf_model::Document;
-use kyf_scene::label::Label;
+use kyf_scene::NAMES_FROM;
+use kyf_scene::label::{Label, Owner, Side};
+use names::Name;
 use std::sync::Arc;
 
 /// Les zooms où ce qui attend réessaie.
 const STEPS: [f64; 12] = [0.34, 0.40, 0.47, 0.55, 0.64, 0.74, 0.85, 1.0, 1.22, 1.5, 2.0, 2.8];
-/// Zoom à partir duquel les adresses s'écrivent, sans leur masque.
+/// Zoom à partir duquel les adresses s'écrivent sans leur masque, et les VLAN sans leur mode.
 pub const ADDRESSES_FROM: f64 = 0.55;
-/// Zoom à partir duquel elles s'écrivent en entier.
+/// Zoom à partir duquel ils s'écrivent en entier.
 pub const DETAILS_FROM: f64 = 0.85;
+/// Zoom à partir duquel les ports et les débits s'écrivent.
+pub const PORTS_FROM: f64 = 1.5;
+/// Étiquettes révélées à la fois, au plus.
+const MAX_REVEALED: usize = 64;
 
-/// Les textes du plan que le document ne donne pas tels quels. Ce qui manque ne s'écrit pas.
+/// Les textes à écrire. Ce qui manque ne s'écrit pas ; les noms s'écrivent toujours.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Texts {
     /// L'adresse de chaque équipement, avec son masque : « 10.0.99.12/24 ». Même ordre que [`Document::devices`].
     pub addresses: Vec<Option<Arc<str>>>,
+    /// Vrai si les câbles disent leurs VLAN, leurs ports et leurs débits.
+    pub cables: bool,
 }
 
 impl Texts {
-    /// Ceux que donne le document.
+    /// Tous ceux que donne le document.
     pub fn of(document: &Document) -> Self {
         let address = |device| device_label(document, device).address.map(Arc::from);
         Self {
             addresses: document.devices().iter().map(address).collect(),
+            cables: true,
         }
     }
 }
 
-/// Les étiquettes placées.
-#[derive(Debug, Default)]
+/// Ce dont parle une étiquette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Speaker {
+    /// Un équipement, par son rang dans [`Document::devices`].
+    Device(usize),
+    /// Un câble, par son rang dans [`Document::links`] ; le premier de son agrégat.
+    Cable(usize),
+    /// Plusieurs câbles parallèles, par leur rang dans [`Labels::sets`].
+    Cables(usize),
+}
+
+/// Ce qu'il faut révéler.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wanted {
+    /// Des équipements, par leur rang. Seul leur nom se révèle, avec son adresse.
+    pub devices: Vec<usize>,
+    /// Combien des premiers s'écrivent quoi qu'il arrive, même par-dessus un autre.
+    pub always: usize,
+    /// Où un de leurs noms est déjà révélé : le rang, le côté et le décalage.
+    pub held: Option<(usize, Side, f64)>,
+    /// Des câbles, par leur rang dans [`Document::links`].
+    pub cables: Vec<usize>,
+}
+
+/// Les étiquettes d'un document : celles qui ont leur place, et celles qui attendent.
 pub struct Labels {
-    /// Celles de chaque équipement, dans l'ordre du document. Leurs plages de zoom se suivent.
-    pub devices: Vec<Vec<Label>>,
-    /// Vrai si des textes n'ont pas été essayés à tous les paliers, faute de temps : ils peuvent manquer.
-    pub skipped: bool,
+    board: Board,
+    /// Ce qu'écrit chaque équipement.
+    names: Vec<Option<Name>>,
+    texts: Vec<CableText>,
+    /// Pour chaque câble, les textes qui parlent de lui : rang du câble dans le document, rang du texte. Triés.
+    speaks: Vec<(usize, usize)>,
+    sets: Vec<Vec<usize>>,
 }
 
-/// Place les étiquettes d'un document dont les câbles sont tracés.
-pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Labels {
-    place_with(document, cables, texts, MAX_WORK)
-}
-
-fn place_with(document: &Document, cables: &[Cable], texts: &Texts, work: usize) -> Labels {
-    let mut board = Board::new(document, cables, work);
-    let devices = names::place(document, texts, &mut board);
-    Labels {
-        devices,
-        skipped: board.skipped(),
+impl Labels {
+    /// Des câbles parallèles qui partagent une étiquette : leurs rangs dans [`Document::links`]. Voir
+    /// [`Speaker::Cables`].
+    pub fn sets(&self) -> &[Vec<usize>] {
+        &self.sets
     }
+
+    /// L'identifiant de ce dont parle une étiquette ; celui du premier, pour plusieurs câbles.
+    pub fn object<'a>(&self, speaker: Speaker, document: &'a Document) -> Option<&'a str> {
+        let cable = |rank: usize| document.links().get(rank).map(|link| link.id.as_str());
+        match speaker {
+            Speaker::Device(rank) => document.devices().get(rank).map(|device| device.id.as_str()),
+            Speaker::Cable(rank) => cable(rank),
+            Speaker::Cables(set) => cable(*self.sets.get(set)?.first()?),
+        }
+    }
+
+    /// Vrai si des textes n'ont pas été essayés à tous les zooms, faute de temps : ils ne se lisent qu'au survol.
+    pub fn is_partial(&self) -> bool {
+        self.board.skipped()
+    }
+
+    /// Toutes les étiquettes qui ont leur place. Celles d'un même texte ont des plages de zoom qui se suivent.
+    pub fn placed(&self) -> impl Iterator<Item = (Speaker, &Label)> {
+        let names = self.names.iter().flatten().flat_map(|name| {
+            let speaker = Speaker::Device(name.device());
+            name.placed().iter().map(move |number| (*number, speaker))
+        });
+        let texts = self.texts.iter().flat_map(|text| text.placed.iter().copied());
+        names
+            .chain(texts)
+            .map(|(number, speaker)| (speaker, self.board.label(number)))
+            .filter(|(_, label)| label.from < label.until)
+    }
+
+    /// Les étiquettes de ces équipements et de ces câbles qui ne s'écrivent pas à ce zoom, à une place qui ne touche ni
+    /// équipement, ni nom, ni étiquette de ces mêmes câbles. Une étiquette qui n'en a aucune manque.
+    ///
+    /// Elles valent pour ce zoom et de plus près, jusqu'à la prochaine demande.
+    pub fn reveal(&mut self, wanted: &Wanted, zoom: f64) -> Vec<(Label, Speaker)> {
+        let mut found = Vec::new();
+        if zoom < NAMES_FROM {
+            return found;
+        }
+        let texts = self.texts_of(&wanted.cables);
+        // Les étiquettes déjà écrites de ce qui est montré : elles restent.
+        let mut kept: Vec<usize> = texts
+            .iter()
+            .flat_map(|text| self.texts[*text].placed.iter().map(|(number, _)| *number))
+            .collect();
+        kept.sort_unstable();
+        let mut rest = wanted.devices.iter().enumerate();
+        let name = |board: &mut Board, always: bool, found: &mut Vec<(Label, Speaker)>, rank: usize| {
+            let held = wanted.held.filter(|(other, ..)| *other == rank);
+            let held = held.map(|(_, side, shift)| (side, shift));
+            if let Some(Some(name)) = self.names.get(rank)
+                && found.len() < MAX_REVEALED
+                && let Some(label) = name.reveal(
+                    board,
+                    zoom,
+                    always,
+                    held,
+                    |back| touches(found, back, zoom),
+                    &kept,
+                )
+            {
+                found.push((label, Speaker::Device(rank)));
+            }
+        };
+        for (_, rank) in rest.by_ref().take(wanted.always) {
+            name(&mut self.board, true, &mut found, *rank);
+        }
+        for (_, rank) in rest {
+            name(&mut self.board, false, &mut found, *rank);
+        }
+        for text in texts {
+            if found.len() >= MAX_REVEALED {
+                break;
+            }
+            self.texts[text].reveal(&mut self.board, zoom, &mut found, |board, back, found| {
+                !touches(found, back, zoom)
+                    && !board.on_written(back, zoom, |number, label| {
+                        label.owner == Owner::Device || kept.binary_search(&number).is_ok()
+                    })
+            });
+        }
+        found.truncate(MAX_REVEALED);
+        found
+    }
+
+    /// Les textes qui parlent de ces câbles, chacun une fois, dans l'ordre du document.
+    fn texts_of(&self, cables: &[usize]) -> Vec<usize> {
+        let mut texts: Vec<usize> = cables
+            .iter()
+            .flat_map(|cable| {
+                let start = self.speaks.partition_point(|(other, _)| other < cable);
+                let own = self.speaks[start..].iter();
+                own.take_while(move |(other, _)| other == cable)
+                    .map(|(_, text)| *text)
+            })
+            .collect();
+        texts.sort_unstable();
+        texts.dedup();
+        texts
+    }
+}
+
+/// Vrai si ce fond touche une étiquette déjà révélée.
+fn touches(found: &[(Label, Speaker)], back: &kyf_scene::Rect, zoom: f64) -> bool {
+    let back = back.expand(1.0 / zoom);
+    found.iter().any(|(label, _)| label.area(zoom).intersects(&back))
+}
+
+/// Place les étiquettes d'un document tracé.
+pub fn place(document: &Document, layout: &Layout, texts: &Texts) -> Labels {
+    place_with(document, layout, texts, MAX_WORK)
+}
+
+/// Câbles à partir desquels les textes se préparent à côté, pendant que les noms trouvent leur place.
+const MANY: usize = 400;
+
+/// Fait les deux à la fois. Sans second fil, l'un après l'autre.
+fn together<A: Send, B>(aside: &(impl Fn() -> A + Sync), here: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().spawn_scoped(scope, aside);
+        let here = here();
+        let done = thread.ok().and_then(|thread| thread.join().ok());
+        (done.unwrap_or_else(aside), here)
+    })
+}
+
+fn place_with(document: &Document, layout: &Layout, texts: &Texts, work: usize) -> Labels {
+    let family = cables::families(layout);
+    let names = || {
+        let mut board = Board::new(document, &layout.cables, &family, work);
+        (names::place(document, texts, &mut board), board)
+    };
+    let written = || {
+        if texts.cables {
+            written(document, layout, &family)
+        } else {
+            (Vec::new(), Vec::new())
+        }
+    };
+    let ((mut texts, sets), (names, mut board)) = if layout.cables.len() < MANY {
+        (written(), names())
+    } else {
+        together(&written, names)
+    };
+    cables::place(&mut texts, &mut board);
+    let mut speaks: Vec<(usize, usize)> = Vec::new();
+    for (rank, text) in texts.iter().enumerate() {
+        for speaker in text.speakers() {
+            match speaker {
+                Speaker::Cable(cable) => speaks.push((cable, rank)),
+                Speaker::Cables(set) => speaks.extend(sets[set].iter().map(|cable| (*cable, rank))),
+                Speaker::Device(_) => {}
+            }
+        }
+    }
+    speaks.sort_unstable();
+    speaks.dedup();
+    Labels {
+        board,
+        names,
+        texts,
+        speaks,
+        sets,
+    }
+}
+
+/// Ce qu'écrivent les câbles, et les groupes de câbles qui partagent une étiquette.
+fn written(document: &Document, layout: &Layout, family: &[u32]) -> (Vec<CableText>, Vec<Vec<usize>>) {
+    let mut sets: Vec<Vec<usize>> = Vec::new();
+    let labels = cable_labels(document, layout);
+    let texts = cables::texts(layout, &labels, family, |cable, others| {
+        if others.len() < 2 {
+            return Speaker::Cable(layout.cables[cable].bundle);
+        }
+        let set: Vec<usize> = others.iter().map(|other| layout.cables[*other].link).collect();
+        // Les deux bouts d'un groupe, et souvent ses VLAN, parlent des mêmes câbles.
+        let last = sets.len().saturating_sub(3);
+        let known = sets.iter().skip(last).position(|other| *other == set);
+        Speaker::Cables(known.map_or_else(
+            || {
+                sets.push(set);
+                sets.len() - 1
+            },
+            |rank| last + rank,
+        ))
+    });
+    (texts, sets)
 }

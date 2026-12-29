@@ -1580,6 +1580,7 @@ dependencies = [
  "kyf_exchange",
  "kyf_layout",
  "kyf_model",
+ "kyf_render",
  "kyf_scene",
  "serde_json",
 ]
