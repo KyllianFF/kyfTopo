@@ -1,0 +1,17 @@
+{
+  "cas": "passages-coude",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null},
+    {"id":"d_c","nom":"c","adresse":null},
+    {"id":"d_d","nom":"d","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["2"],["2"]],"vlan":null},
+    {"id":"l_04","ports":[["3"],["2"]],"vlan":null},
+    {"id":"l_05","ports":[["2"],["3"]],"vlan":null},
+    {"id":"l_06","ports":[["4"],["3"]],"vlan":null}
+  ]
+}

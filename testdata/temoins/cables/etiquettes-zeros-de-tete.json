@@ -1,0 +1,39 @@
+{
+  "cas": "etiquettes-zeros-de-tete",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Des numéros qui commencent par zéro",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_0a","type":"switch-coeur","nom":"0a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth08","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"eth09","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_3","nom":"eth10","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_0b","type":"switch","nom":"0b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"bond0","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":0}},
+      {"id":"d_1a","type":"switch-coeur","nom":"1a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"01","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"02","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":160}},
+      {"id":"d_1b","type":"switch","nom":"1b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"01","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"02","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":160}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_0a","interface":"i_1"},"b":{"equipement":"d_0b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_1a","interface":"i_1"},"b":{"equipement":"d_1b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_1a","interface":"i_2"},"b":{"equipement":"d_1b","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [
+      {"id":"v_10","numero":10,"nom":"Utilisateurs","couleur":"#1f62b0","sousReseaux":[]},
+      {"id":"v_20","numero":20,"nom":"Serveurs","couleur":"#6a3fb0","sousReseaux":[]},
+      {"id":"v_30","numero":30,"nom":"Voix","couleur":"#a35a00","sousReseaux":[]},
+      {"id":"v_40","numero":40,"nom":"Invités","sousReseaux":[]}
+    ],
+    "agregats": [
+      {"id":"a_1","equipement":"d_0a","nom":"Po1","mode":"lacp","membres":["i_1","i_2","i_3"]}
+    ],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique"
+  },
+  "cables": [
+    {"id":"l_01","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,0],[393.5,0]],"brins":[[[26.5,-8],[393.5,-8]],[[26.5,0],[393.5,0]],[[26.5,8],[393.5,8]]],"chemins":null,"cercle":{"x":210,"y":0,"angle":90,"rx":16,"ry":5},"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":false,"courbe":false,"route":null,"ecart":-8,"trace":[[26.5,152],[393.5,152]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":false,"courbe":false,"route":null,"ecart":8,"trace":[[26.5,168],[393.5,168]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03"]
+}

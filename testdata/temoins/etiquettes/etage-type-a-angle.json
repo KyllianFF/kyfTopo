@@ -1,0 +1,26 @@
+{
+  "cas": "etage-type-a-angle",
+  "equipements": [
+    {"id":"d_78386agqnx","nom":"Distribution","adresse":"10.1.99.1/24"},
+    {"id":"d_m1kjnvgz4b","nom":"SW-Étage","adresse":"10.1.99.11/24"},
+    {"id":"d_vzdqmaobjk","nom":"Borne 1","adresse":"10.1.99.21/24"},
+    {"id":"d_4i1oi57a2o","nom":"Borne 2","adresse":"10.1.99.22/24"},
+    {"id":"d_v0i810ps9h","nom":"Prise 1.01","adresse":null},
+    {"id":"d_5rfk8ca5al","nom":"PC Bureau 101","adresse":"10.1.10.11/24"},
+    {"id":"d_ohtzf23tle","nom":"Prise 1.02","adresse":null},
+    {"id":"d_ctweg9o3n9","nom":"PC Bureau 102","adresse":"10.1.10.12/24"},
+    {"id":"d_uai80tf0bp","nom":"Prise 1.03","adresse":null},
+    {"id":"d_0dp1dzt00o","nom":"Téléphone 103","adresse":"10.1.30.13/24"}
+  ],
+  "cables": [
+    {"id":"l_zubjumnvi2","ports":[["1/1 · 10G"],["1/25 · 10G"]],"vlan":{"texte":"Trunk · T 10,20,30,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_6xkbp2hgok","ports":[["1/1 · 1G"],["eth0 · 1G"]],"vlan":{"texte":"Trunk · U 99 · T 20","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_apm6jlbgg8","ports":[["1/2 · 1G"],["eth0 · 1G"]],"vlan":{"texte":"Trunk · U 99 · T 20","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_3ezjbf7idl","ports":[["1/3 · 1G"],["Prise · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_ggp1hsz86o","ports":[null,["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_o49usm8o8k","ports":[["1/4 · 1G"],["Prise · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_sn5jihqfz9","ports":[null,["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_175preladm","ports":[["1/5 · 1G"],["Prise · 1G"]],"vlan":{"texte":"Access · U 30","entier":null,"couleur":"#a35a00","rang":null}},
+    {"id":"l_3nbu75yvuy","ports":[null,["LAN · 1G"]],"vlan":{"texte":"Access · U 30","entier":null,"couleur":"#a35a00","rang":null}}
+  ]
+}

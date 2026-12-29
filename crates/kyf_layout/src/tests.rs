@@ -95,12 +95,15 @@ fn any_document(seed: u64) -> Document {
         })
         .collect();
     let aggregates = (0..count.min(4))
-        .map(|rank| Aggregate {
-            id: ObjectId::new(format!("a{rank}")),
-            device: ObjectId::new(format!("d{rank}")),
-            members: (0..=dice.next(12))
-                .map(|port| ObjectId::new(format!("i{port}")))
-                .collect(),
+        .map(|rank| {
+            Aggregate::new(
+                ObjectId::new(format!("a{rank}")),
+                ObjectId::new(format!("d{rank}")),
+                "Po1",
+                (0..=dice.next(12))
+                    .map(|port| ObjectId::new(format!("i{port}")))
+                    .collect(),
+            )
         })
         .collect();
     Document::new("Essai", devices, links)
@@ -218,10 +221,13 @@ fn un_cable_retourne_reste_dans_son_agregat() {
                 Link::new(ObjectId::new(format!("l{rank}")), a, b, Medium::Copper)
             })
             .collect();
-        let aggregate = |device: &str| Aggregate {
-            id: ObjectId::new(format!("agrégat {device}")),
-            device: ObjectId::new(device),
-            members: (0..3).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
+        let aggregate = |device: &str| {
+            Aggregate::new(
+                ObjectId::new(format!("agrégat {device}")),
+                ObjectId::new(device),
+                "Po1",
+                (0..3).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
+            )
         };
         let devices = vec![device("a", "", 0.0, 0.0), device("b", "", 150.0, 260.0)];
         let document = Document::new("Agrégat", devices, links).unwrap();
@@ -294,11 +300,12 @@ fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
         interface: Some(ObjectId::new("i")),
     };
     let bundled = Link::new(ObjectId::new("l1"), end, ObjectId::new("b"), Medium::Copper);
-    let aggregate = Aggregate {
-        id: ObjectId::new("g"),
-        device: ObjectId::new("a"),
-        members: ["i", "j"].map(ObjectId::new).to_vec(),
-    };
+    let aggregate = Aggregate::new(
+        ObjectId::new("g"),
+        ObjectId::new("a"),
+        "Po1",
+        ["i", "j"].map(ObjectId::new).to_vec(),
+    );
     let document = Document::new("Essai", devices, vec![bundled, link("l2", "a", "c")]).unwrap();
     let scene = build_scene(&document.with_aggregates(vec![aggregate]).unwrap());
     let layers: Vec<u8> = scene
@@ -482,7 +489,9 @@ fn vingt_mille_cables_se_tracent_en_un_temps_borne() {
             let start = Instant::now();
             let layout = layout(&document.with_cabling(cabling(shape, combed)));
             let spent = start.elapsed();
-            let Layout { cables, shortcuts } = layout;
+            let Layout {
+                cables, shortcuts, ..
+            } = layout;
             println!("{name}, {shape:?}, peigne {combed} : {spent:.1?}, {shortcuts:?}");
             assert_eq!(cables.len(), 20_000);
             assert!(spent < SLOW, "{name}, {shape:?} : {spent:.1?}");
@@ -537,10 +546,13 @@ fn hostile(count: usize, waypoints: usize, shape: CableShape) -> Document {
         })
         .collect();
     let aggregates = (0..count)
-        .map(|rank| Aggregate {
-            id: ObjectId::new(format!("a{rank}")),
-            device: ObjectId::new(format!("d{}", rank % 400)),
-            members: (0..8).map(|one| port(rank, one)).collect(),
+        .map(|rank| {
+            Aggregate::new(
+                ObjectId::new(format!("a{rank}")),
+                ObjectId::new(format!("d{}", rank % 400)),
+                "Po1",
+                (0..8).map(|one| port(rank, one)).collect(),
+            )
         })
         .collect();
     let document = Document::new("Hostile", devices, links).unwrap();
@@ -562,7 +574,9 @@ fn des_milliers_de_longs_cables_gardent_un_dessin_borne() {
     ] {
         let document = hostile(count, waypoints, shape);
         let start = Instant::now();
-        let Layout { cables, shortcuts } = layout(&document);
+        let Layout {
+            cables, shortcuts, ..
+        } = layout(&document);
         let spent = start.elapsed();
         let lines = || {
             cables

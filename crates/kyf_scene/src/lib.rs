@@ -127,6 +127,22 @@ pub enum Token {
     Console,
     /// Ce qui est choisi. Rien d'autre.
     Selection,
+    /// VLAN bleu.
+    VlanBlue,
+    /// VLAN violet.
+    VlanViolet,
+    /// VLAN vert.
+    VlanGreen,
+    /// VLAN orange.
+    VlanOrange,
+    /// VLAN rouge.
+    VlanRed,
+    /// VLAN jaune ou vert olive.
+    VlanOlive,
+    /// VLAN rose ou prune : jamais le magenta de ce qui est choisi.
+    VlanPlum,
+    /// VLAN gris.
+    VlanGray,
 }
 
 impl Token {
@@ -141,6 +157,18 @@ impl Token {
         Self::Wan,
         Self::HighAvailability,
         Self::Console,
+    ];
+
+    /// Les teintes des VLAN.
+    pub const VLANS: [Self; 8] = [
+        Self::VlanBlue,
+        Self::VlanViolet,
+        Self::VlanGreen,
+        Self::VlanOrange,
+        Self::VlanRed,
+        Self::VlanOlive,
+        Self::VlanPlum,
+        Self::VlanGray,
     ];
 }
 

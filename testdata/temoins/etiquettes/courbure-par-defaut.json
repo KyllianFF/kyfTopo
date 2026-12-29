@@ -1,0 +1,28 @@
+{
+  "cas": "courbure-par-defaut",
+  "equipements": [
+    {"id":"d_centre","nom":"centre","adresse":null},
+    {"id":"d_0","nom":"0","adresse":null},
+    {"id":"d_1","nom":"1","adresse":null},
+    {"id":"d_2","nom":"2","adresse":null},
+    {"id":"d_3","nom":"3","adresse":null},
+    {"id":"d_4","nom":"4","adresse":null},
+    {"id":"d_5","nom":"5","adresse":null},
+    {"id":"d_6","nom":"6","adresse":null},
+    {"id":"d_7","nom":"7","adresse":null},
+    {"id":"d_8","nom":"8","adresse":null},
+    {"id":"d_presque","nom":"presque","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["2"]],"vlan":null},
+    {"id":"l_03","ports":[["3"],["1"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["4"]],"vlan":null},
+    {"id":"l_05","ports":[["5"],["1"]],"vlan":null},
+    {"id":"l_06","ports":[["1"],["6"]],"vlan":null},
+    {"id":"l_07","ports":[["7"],["1"]],"vlan":null},
+    {"id":"l_08","ports":[["1"],["8"]],"vlan":null},
+    {"id":"l_09","ports":[["9"],["1"]],"vlan":null},
+    {"id":"l_10","ports":[["10"],["1"]],"vlan":null}
+  ]
+}

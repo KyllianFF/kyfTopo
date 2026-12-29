@@ -1,0 +1,36 @@
+{
+  "cas": "etiquettes-noms",
+  "equipements": [
+    {"id":"d_0a","nom":"Cœur d'étage","adresse":"10.0.99.1/24"},
+    {"id":"d_0b","nom":"0b","adresse":"10.0.20.11/24"},
+    {"id":"d_1a","nom":"1a","adresse":"10.0.30.11"},
+    {"id":"d_1b","nom":"1b","adresse":"2001:db8::11/64"},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_4a","nom":"4a","adresse":null},
+    {"id":"d_4b","nom":"4b","adresse":null},
+    {"id":"d_5a","nom":"5a","adresse":null},
+    {"id":"d_5b","nom":"5b","adresse":null},
+    {"id":"d_6a","nom":"6a","adresse":null},
+    {"id":"d_6b","nom":"6b","adresse":null},
+    {"id":"d_7a","nom":"7a","adresse":null},
+    {"id":"d_7b","nom":"7b","adresse":null},
+    {"id":"d_8a","nom":"8a","adresse":null},
+    {"id":"d_8b","nom":"8b","adresse":null},
+    {"id":"d_8c","nom":"8c","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["? · 10G"],["? · 10G"]],"vlan":null},
+    {"id":"l_02","ports":[["Étage-1/prise n° 4 · 2,5G"],["Liaison à l'œuvre — c… · 2,5G"]],"vlan":null},
+    {"id":"l_03","ports":[["TenGigabitEthernet1/0… · 10G"],["GigabitEthernet1/0/24 · 10G"]],"vlan":null},
+    {"id":"l_04","ports":[["1/1 · 100M"],["eth0 · 100M"]],"vlan":null},
+    {"id":"l_05","ports":[["1/1 · 40G"],["eth0 · 40G"]],"vlan":null},
+    {"id":"l_06","ports":[["1/1 · 1,2G"],["eth0 · 1,2G"]],"vlan":null},
+    {"id":"l_07","ports":[["1/1"],["eth0"]],"vlan":null},
+    {"id":"l_08","ports":[["Te1/1 · 10 000G"],["Te1/1 · 10 000G"]],"vlan":null},
+    {"id":"l_09","ports":[["Accès"],["WAN1–2"]],"vlan":null},
+    {"id":"l_11","ports":[["1 · 1G"],null],"vlan":null}
+  ]
+}

@@ -39,6 +39,40 @@ pub fn distance(a: Point, b: Point) -> f64 {
     sum.sqrt() * most
 }
 
+/// La longueur d'un tracé.
+pub fn length(trace: &[Point]) -> f64 {
+    trace.windows(2).map(|ends| distance(ends[0], ends[1])).sum()
+}
+
+/// Le point d'un tracé à cette distance de son départ, et la gauche du câble à cet endroit. `None` sans segment.
+pub fn along(trace: &[Point], place: f64) -> Option<(Point, Point)> {
+    let mut left = place;
+    let mut found = None;
+    for ends in trace.windows(2) {
+        let (a, b) = (ends[0], ends[1]);
+        let length = distance(a, b);
+        let share = if length > 0.0 {
+            (left / length).min(1.0)
+        } else {
+            0.0
+        };
+        let side = if length > 0.0 {
+            Point::new(-(b.y - a.y) / length, (b.x - a.x) / length)
+        } else {
+            Point::new(0.0, -1.0)
+        };
+        found = Some((
+            Point::new(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share),
+            side,
+        ));
+        if left <= length {
+            break;
+        }
+        left -= length;
+    }
+    found
+}
+
 /// L'ordre de deux nombres finis ; les deux zéros sont égaux.
 pub fn compare(a: f64, b: f64) -> Ordering {
     a.partial_cmp(&b).unwrap_or(Ordering::Equal)

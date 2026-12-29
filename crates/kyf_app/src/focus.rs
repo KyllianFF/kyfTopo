@@ -302,10 +302,13 @@ mod tests {
             let id = ObjectId::new(format!("g{rank}"));
             links.push(Link::new(id, end("a", rank), end("b", rank), Medium::Dac));
         }
-        let aggregate = |id: &str, device: &str| Aggregate {
-            id: ObjectId::new(id),
-            device: ObjectId::new(device),
-            members: (0..4).map(port).collect(),
+        let aggregate = |id: &str, device: &str| {
+            Aggregate::new(
+                ObjectId::new(id),
+                ObjectId::new(device),
+                "Po1",
+                (0..4).map(port).collect(),
+            )
         };
         let devices = vec![
             device("a", 0.0, 0.0),

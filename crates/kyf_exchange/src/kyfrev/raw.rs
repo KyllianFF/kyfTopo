@@ -4,7 +4,8 @@
 //! n'est que compté ne coûte aucune mémoire, et une liste ne garde que ses premiers éléments.
 
 use super::MAX_OBJECTS;
-use kyf_model::{MAX_MEMBERS, MAX_WAYPOINTS};
+use super::labels::{Ports, RawDisplay, RawVlan, RawVlans, placed};
+use kyf_model::{MAX_MEMBERS, MAX_VLANS, MAX_WAYPOINTS};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{
     Deserialize, Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
@@ -29,7 +30,11 @@ pub struct Raw {
     #[serde(default)]
     pub relations: Count,
     #[serde(default)]
-    pub vlans: Count,
+    pub vlans: Loose<List<Loose<RawVlan>, MAX_VLANS>>,
+    #[serde(default)]
+    pub affichage: Loose<RawDisplay>,
+    #[serde(default)]
+    pub vue: Loose<Box<str>>,
     #[serde(default)]
     pub agregats: List<RawAggregate>,
     #[serde(default)]
@@ -70,8 +75,12 @@ pub struct RawDevice {
     pub position: RawPoint,
     pub taille: Option<String>,
     #[serde(default)]
-    pub interfaces: Ids,
-    pub gestion: Option<RawManagement>,
+    pub interfaces: Loose<Ports>,
+    #[serde(default)]
+    pub gestion: Loose<RawManagement>,
+    /// Son nom, placé ou tourné à la main.
+    #[serde(default)]
+    pub pose: Loose<RawPose>,
     /// Format 4 : les autres pages où l'équipement est dessiné.
     #[serde(default)]
     pub ailleurs: List<RawPresence, MAX_PAGES>,
@@ -89,7 +98,39 @@ pub struct RawPoint {
 
 #[derive(serde::Deserialize)]
 pub struct RawManagement {
-    pub adresse: Option<IgnoredAny>,
+    #[serde(default)]
+    pub adresse: Loose<Box<str>>,
+}
+
+/// Une étiquette placée ou tournée à la main.
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+pub struct RawPose {
+    #[serde(default)]
+    place: Loose<RawPlace>,
+    #[serde(default)]
+    angle: Loose<f64>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+struct RawPlace {
+    #[serde(default)]
+    t: Loose<f64>,
+    #[serde(default)]
+    x: Loose<f64>,
+    #[serde(default)]
+    y: Loose<f64>,
+}
+
+impl Loose<RawPose> {
+    /// Vrai si kyfRev en tient compte : une place entière, ou un angle. Sur un câble, une place a sa fraction `t`.
+    pub fn is_set(self, on_cable: bool) -> bool {
+        let Self::Read(pose) = self else { return false };
+        let is_read = |value: Loose<f64>| matches!(value, Loose::Read(_));
+        let placed = matches!(pose.place, Loose::Read(place)
+            if is_read(place.x) && is_read(place.y) && (is_read(place.t) || !on_cable));
+        // Un demi-tour rend le texte à l'endroit.
+        placed || matches!(pose.angle, Loose::Read(angle) if angle % 180.0 != 0.0)
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -106,6 +147,15 @@ pub struct RawLink {
     pub b: Option<RawEnd>,
     pub support: Option<String>,
     pub couleur: Option<IgnoredAny>,
+    #[serde(default)]
+    pub nom: Loose<Box<str>>,
+    #[serde(default)]
+    pub debit: Loose<f64>,
+    #[serde(default)]
+    pub libelles: Loose<Box<str>>,
+    /// Combien de ses étiquettes sont placées ou tournées à la main.
+    #[serde(default, deserialize_with = "placed")]
+    pub poses: u8,
     #[serde(rename = "trait", default)]
     pub line: Loose<String>,
     /// La forme propre au câble. Au format 1, celle de son trait, avec d'autres noms.
@@ -130,11 +180,14 @@ pub struct RawLink {
     /// Format 1.
     pub style: Option<String>,
     /// Format 1.
-    #[serde(rename = "portDe")]
-    pub port_de: Option<String>,
+    #[serde(rename = "portDe", default)]
+    pub port_de: Loose<Box<str>>,
     /// Format 1.
-    #[serde(rename = "portVers")]
-    pub port_vers: Option<String>,
+    #[serde(rename = "portVers", default)]
+    pub port_vers: Loose<Box<str>>,
+    /// Format 1 : son nom.
+    #[serde(default)]
+    pub libelle: Loose<Box<str>>,
     /// Format 1.
     pub coude: Option<RawPoint>,
 }
@@ -142,7 +195,8 @@ pub struct RawLink {
 #[derive(serde::Deserialize)]
 pub struct RawEnd {
     pub equipement: Option<String>,
-    pub interface: Option<String>,
+    #[serde(default)]
+    pub interface: Loose<Box<str>>,
 }
 
 /// Les points de passage. Un seul illisible n'empêche pas de lire les autres. Seuls ceux qui se lisent sont gardés :
@@ -248,6 +302,8 @@ pub struct RawTrace {
     pub palier: Loose<RawLanding>,
     #[serde(default)]
     pub courbure: Loose<f64>,
+    #[serde(default, deserialize_with = "placed")]
+    pub poses: u8,
 }
 
 #[derive(serde::Deserialize)]
@@ -255,7 +311,11 @@ pub struct RawAggregate {
     pub id: Option<String>,
     pub equipement: Option<String>,
     #[serde(default)]
-    pub membres: List<String, MAX_MEMBERS>,
+    pub nom: Loose<Box<str>>,
+    #[serde(default)]
+    pub vlan: Loose<RawVlans>,
+    #[serde(default)]
+    pub membres: List<Loose<Box<str>>, MAX_MEMBERS>,
 }
 
 /// Une valeur dont seul le dessin d'un câble dépend. D'un autre genre que celui attendu, elle ne fait pas refuser le
@@ -375,55 +435,6 @@ impl<'de, A: SeqAccess<'de>> Deserializer<'de> for OnlyList<A> {
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
         unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
-    }
-}
-
-/// Les identifiants des éléments d'une liste, triés, et le nombre d'éléments.
-#[derive(Default)]
-pub struct Ids {
-    sorted: Vec<Box<str>>,
-    pub total: usize,
-}
-
-impl Ids {
-    pub fn contains(&self, id: &str) -> bool {
-        self.sorted.binary_search_by(|one| (**one).cmp(id)).is_ok()
-    }
-}
-
-impl<'de> Deserialize<'de> for Ids {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct Named {
-            #[serde(default)]
-            id: Loose<Box<str>>,
-        }
-
-        struct Reader;
-        impl<'de> Visitor<'de> for Reader {
-            type Value = Ids;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a list")
-            }
-
-            fn visit_unit<E>(self) -> Result<Ids, E> {
-                Ok(Ids::default())
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Ids, A::Error> {
-                let mut ids = Ids::default();
-                while let Some(item) = list.next_element::<Loose<Named>>()? {
-                    ids.total += 1;
-                    if let Loose::Read(Named { id: Loose::Read(id) }) = item {
-                        ids.sorted.push(id);
-                    }
-                }
-                ids.sorted.sort_unstable();
-                Ok(ids)
-            }
-        }
-        deserializer.deserialize_any(Reader)
     }
 }
 

@@ -1,7 +1,8 @@
 //! Les câbles d'un document : leur place, leurs traits et l'ellipse de leur agrégat.
 
+use crate::Layout;
 use crate::body::Body;
-use crate::budget::{self, MAX_POINTS, Shortcuts};
+use crate::budget::{self, MAX_POINTS};
 use crate::bundles::{self, STRAND_STEP};
 use crate::corners;
 use crate::fan::Fan;
@@ -42,8 +43,41 @@ pub struct Cable {
     pub ring: Option<Ellipse>,
 }
 
-/// Trace tous les câbles, dans l'ordre du document. Le second résultat dit ce qui a dû être simplifié.
-pub fn trace(document: &Document) -> (Vec<Cable>, Shortcuts) {
+/// Pourquoi des câbles vont ensemble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Un agrégat, même quand un seul câble le représente.
+    Aggregate,
+    /// Au moins deux câbles ordinaires, de même forme.
+    Parallel,
+}
+
+/// Des câbles dessinés côte à côte entre deux mêmes équipements.
+#[derive(Clone, Debug)]
+pub struct CableGroup {
+    /// Pourquoi ils vont ensemble.
+    pub kind: GroupKind,
+    /// Leurs rangs dans [`Layout::cables`], dans l'ordre du document.
+    pub cables: Vec<usize>,
+    /// Le milieu de leurs traits, s'ils sont plusieurs : voir [`Layout::axis`]. Il ne se resserre pas aux bouts.
+    axis: Vec<Point>,
+    /// De l'axe au trait le plus loin.
+    pub half: f64,
+}
+
+impl Layout {
+    /// Le milieu des traits d'un groupe, dans le sens de son premier câble. Au moins deux points, si le groupe vient de ce
+    /// tracé.
+    pub fn axis<'a>(&'a self, group: &'a CableGroup) -> &'a [Point] {
+        match group.cables[..] {
+            [cable] => self.cables.get(cable).map_or(&[], |cable| &cable.trace),
+            _ => &group.axis,
+        }
+    }
+}
+
+/// Trace tous les câbles d'un document.
+pub fn trace(document: &Document) -> Layout {
     let links = document.links();
     let devices = document.devices();
     let cabling = document.cabling();
@@ -151,38 +185,78 @@ pub fn trace(document: &Document) -> (Vec<Cable>, Shortcuts) {
         });
     }
 
-    // Les câbles d'un même agrégat, entre deux mêmes équipements, partagent une ellipse.
-    let bundled = (0..courses.len()).filter_map(|rank| Some(((pairs[rank], bundles[rank]?.key), rank)));
-    for group in Groups::new(bundled).iter() {
-        let first = group[0];
+    // Vus de `first` : leur milieu, et de lui au trait le plus loin. L'écart d'un câble posé dans l'autre sens est de
+    // signe opposé.
+    let middle_of = |first: usize, group: &[usize]| {
+        if group.len() == 1 {
+            return (spreads[first], own_half(first));
+        }
         let (low, high) = group
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), rank| {
-                // Vu du premier câble : l'écart d'un câble posé dans l'autre sens est de signe opposé.
                 let middle = spreads[*rank] * way(*rank) * way(first);
                 (
                     low.min(middle - own_half(*rank)),
                     high.max(middle + own_half(*rank)),
                 )
             });
-        let middle = if group.len() == 1 {
-            spreads[first]
-        } else {
-            (low + high) / 2.0
-        };
-        cables[first].ring = Some(bundles::ring(&courses[first].trace(middle), high - low));
+        ((low + high) / 2.0, (high - low) / 2.0)
+    };
+    let mut groups = Vec::new();
+
+    // Les câbles d'un même agrégat, entre deux mêmes équipements, partagent une ellipse.
+    let bundled = (0..courses.len()).filter_map(|rank| Some(((pairs[rank], bundles[rank]?.key), rank)));
+    for group in Groups::new(bundled).iter() {
+        let first = group[0];
+        let (middle, half) = middle_of(first, group);
+        let axis = courses[first].trace(middle);
+        cables[first].ring = Some(bundles::ring(&axis, 2.0 * half));
         for rank in group {
             cables[*rank].bundle = cables[first].link;
-        }
-        if high > low {
-            for rank in group {
+            if half > 0.0 {
                 let width = &mut cables[*rank].stroke.width;
                 *width = width.min(MAX_STRAND_WIDTH);
             }
         }
+        groups.push(CableGroup {
+            kind: GroupKind::Aggregate,
+            cables: group.to_vec(),
+            // Un câble seul a déjà cet axe. Les autres ajoutent un tracé pour deux câbles, au plus.
+            axis: if group.len() > 1 { axis } else { Vec::new() },
+            half,
+        });
+    }
+
+    // Des câbles ordinaires de même forme : ils sont dessinés côte à côte.
+    let parallel = (0..courses.len()).filter_map(|rank| {
+        let course = &courses[rank];
+        let (a, b) = pairs[rank];
+        let link = &links[kept[rank]];
+        let is_plain = bundles[rank].is_none() && course.waypoints.is_empty() && a != b;
+        // Ajouter zéro réunit les deux zéros.
+        let bits = |value: f64| (value + 0.0).to_bits();
+        let landing = link.landing.map(|landing| match landing {
+            Landing::Horizontal(place) => (true, bits(place)),
+            Landing::Vertical(place) => (false, bits(place)),
+        });
+        is_plain.then_some(((a, b, course.shape, landing, link.bend.map(bits)), rank))
+    });
+    for group in Groups::new(parallel).iter().filter(|group| group.len() > 1) {
+        let first = group[0];
+        let (middle, half) = middle_of(first, group);
+        groups.push(CableGroup {
+            kind: GroupKind::Parallel,
+            cables: group.to_vec(),
+            axis: courses[first].trace(middle),
+            half,
+        });
     }
     shortcuts.bridges = !draw(&mut cables);
-    (cables, shortcuts)
+    Layout {
+        cables,
+        groups,
+        shortcuts,
+    }
 }
 
 impl Cable {

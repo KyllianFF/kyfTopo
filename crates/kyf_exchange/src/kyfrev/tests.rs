@@ -1,4 +1,5 @@
 use super::*;
+use kyf_model::{Color, LabelSettings, MAX_VLANS, PortMode, Speed, VlanId, VlanLabels};
 
 const SIEGE: &[u8] = include_bytes!("../../../../assets/samples/siege.json");
 
@@ -35,11 +36,28 @@ fn le_siege_se_lit() {
     assert_eq!(count(Medium::Wan), 2);
     assert!(count(Medium::MultiModeFiber) >= 2 && count(Medium::Copper) >= 2);
 
-    assert_eq!(import.report.count(Omission::Vlans), 5);
     assert_eq!(import.report.count(Omission::Annotations), 3);
     assert_eq!(import.report.count(Omission::Relations), 1);
-    assert!(import.report.count(Omission::Ports) > 0);
-    assert_eq!(import.report.count(Omission::ShortenedTexts), 0);
+    for nothing in [
+        Omission::Ports,
+        Omission::Vlans,
+        Omission::LabelDetails,
+        Omission::ShortenedTexts,
+    ] {
+        assert_eq!(import.report.count(nothing), 0, "{nothing:?}");
+    }
+
+    // Le fichier masque les interfaces ; il les a pourtant.
+    assert_eq!(
+        document.labels(),
+        LabelSettings {
+            ports: false,
+            ..LabelSettings::default()
+        }
+    );
+    assert_eq!(document.vlans().len(), 5);
+    assert!(core.interfaces.iter().all(|port| !port.name.is_empty()));
+    assert!(core.interfaces.iter().any(|port| port.speed.is_some()));
 }
 
 #[test]
@@ -78,11 +96,17 @@ fn le_format_1_se_convertit() {
         [
             (Omission::Zones, 1),
             (Omission::Annotations, 1),
-            (Omission::Ports, 1),
             (Omission::Relations, 1),
             (Omission::BrokenLinks, 2),
         ]
     );
+    // Le port d'un câble devient une interface.
+    let ports = &import.document.devices()[0].interfaces;
+    assert_eq!(ports.len(), 1);
+    assert_eq!(ports[0].name, "eth0");
+    let link = &import.document.links()[0];
+    assert_eq!(link.a.interface.as_ref(), Some(&ports[0].id));
+    assert_eq!(link.b.interface, None);
 }
 
 #[test]
@@ -335,7 +359,8 @@ fn un_agregat_ne_garde_que_les_ports_de_son_equipement() {
             .aggregates()
             .first()
             .map_or(0, |one| one.members.len());
-        assert_eq!(import.report.count(Omission::Ports), ports.len() + 3);
+        // Une interface sans identifiant, et une illisible.
+        assert_eq!(import.report.count(Omission::Ports), 2);
         let count = |omission| import.report.count(omission);
         (
             members,
@@ -357,6 +382,231 @@ fn un_agregat_ne_garde_que_les_ports_de_son_equipement() {
     };
     assert_eq!(read_members(70, &many(64)), (64, 0, 0));
     assert_eq!(read_members(70, &many(65)), (64, 0, 1));
+}
+
+#[test]
+fn les_interfaces_et_leurs_vlan_sont_repris() {
+    let import = read_text(
+        r##"{ "format": 4, "vue": "logique", "affichage": { "adresses": false, "densite": "epure" },
+            "vlans": [{ "id": "v", "numero": 10, "nom": "Utilisateurs", "couleur": "#1F62b0" }, { "numero": 20 }],
+            "equipements": [
+                { "id": "a", "gestion": { "adresse": "10.0.99.1/24" }, "interfaces": [
+                    { "id": "i1", "nom": "G1/0/1", "vitesse": 10000, "vlan": { "mode": "trunk", "natif": 1, "tagues": "20, 30-40" } },
+                    { "id": "i2", "vlan": { "mode": "acces", "acces": 10, "tagues": "20" } },
+                    { "id": "i3", "vlan": { "mode": "hybride", "acces": 10, "tagues": "20" } }
+                ] },
+                { "id": "b", "interfaces": [
+                    { "id": "i1", "nom": "eth0", "adresses": [{ "adresse": "10.0.20.11", "prefixe": 24 }, { "adresse": "10.0.30.11" }] }
+                ] }
+            ],
+            "agregats": [{ "id": "g", "equipement": "a", "nom": "Po1", "membres": ["i1"], "vlan": { "mode": "trunk", "tagues": "99" } }],
+            "liens": [{ "id": "l", "a": { "equipement": "a", "interface": "i1" }, "b": { "equipement": "b", "interface": "i1" },
+                "debit": 2500, "libelles": "ports" }] }"##,
+    )
+    .unwrap();
+    assert_eq!(import.report.entries(), []);
+    let document = import.document;
+    assert_eq!(
+        document.labels(),
+        LabelSettings {
+            ports: false,
+            vlans: VlanLabels::All,
+            addresses: false,
+            bundle_speeds: false,
+            compact: true,
+        }
+    );
+    let vlans = document.vlans();
+    assert_eq!(
+        (vlans[0].number.number(), vlans[0].name.as_str()),
+        (10, "Utilisateurs")
+    );
+    assert_eq!(vlans[0].color, Some(Color([0x1f, 0x62, 0xb0])));
+    assert_eq!(vlans[1].color, None);
+
+    let [a, b] = document.devices() else { panic!() };
+    assert_eq!(a.shown_address(), Some("10.0.99.1/24"));
+    assert_eq!(b.shown_address(), Some("10.0.20.11/24"));
+    let vlans = |rank: usize| {
+        let vlans = a.interfaces[rank].vlans.as_ref().unwrap();
+        let tagged = vlans.tagged.as_ref().map(ToString::to_string);
+        (vlans.mode, vlans.untagged.map(VlanId::number), tagged)
+    };
+    assert_eq!(vlans(0), (PortMode::Trunk, Some(1), Some("20,30-40".to_owned())));
+    assert_eq!(vlans(1), (PortMode::Access, Some(10), None));
+    assert_eq!(vlans(2), (PortMode::Hybrid, Some(10), Some("20".to_owned())));
+    assert_eq!(a.interfaces[0].speed, Speed::from_mbits(10_000));
+    assert_eq!(a.interfaces[1].name, "");
+
+    let link = &document.links()[0];
+    assert_eq!(
+        (link.speed, link.shows_ports),
+        (Speed::from_mbits(2_500), Some(true))
+    );
+    let aggregate = &document.aggregates()[0];
+    assert_eq!(aggregate.name, "Po1");
+    assert!(aggregate.vlans.is_some());
+}
+
+/// Deux équipements ; le premier a ces interfaces.
+fn with_ports(ports: &str) -> Import {
+    read_text(&format!(
+        r#"{{ "format": 2, "equipements": [{{ "id": "a", "interfaces": {ports} }}, {{ "id": "b" }}] }}"#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn une_valeur_d_etiquette_illisible_manque_et_se_compte() {
+    // Chaque interface reste, sans ce qui ne se lit pas ; elle n'est comptée qu'une fois.
+    for fields in [
+        r#""vitesse": -1"#,
+        r#""vitesse": 0"#,
+        r#""vitesse": 1e300"#,
+        r#""vitesse": "10G""#,
+        r#""vitesse": {}, "nom": []"#,
+        r#""vlan": 12"#,
+        r#""vlan": { "acces": 0 }"#,
+        r#""vlan": { "acces": -5 }"#,
+        r#""vlan": { "acces": 4095 }"#,
+        r#""vlan": { "acces": 65546 }"#,
+        r#""vlan": { "acces": 10.5 }"#,
+        r#""vlan": { "acces": 1e300 }"#,
+        r#""vlan": { "mode": "trunk", "tagues": "10,tout" }"#,
+        r#""vlan": { "mode": "trunk", "tagues": "10-99999" }"#,
+        r#""vlan": { "mode": "trunk", "tagues": [10, 20] }"#,
+        r#""adresses": "10.0.0.1""#,
+        r#""adresses": [5]"#,
+        r#""adresses": [{ "adresse": 5 }]"#,
+        r#""adresses": [{ "adresse": "10.0.0.1", "prefixe": -3 }]"#,
+        r#""adresses": [{ "adresse": "10.0.0.1", "prefixe": 1e9 }]"#,
+    ] {
+        let import = with_ports(&format!(
+            r#"[{{ "id": "i", {fields} }}, {{ "id": "j", "nom": "eth1" }}]"#
+        ));
+        let ports = &import.document.devices()[0].interfaces;
+        assert_eq!(ports.len(), 2, "{fields}");
+        assert_eq!(ports[1].name, "eth1", "{fields}");
+        assert_eq!(ports[0].speed, None, "{fields}");
+        let vlans = ports[0].vlans.as_ref();
+        assert!(vlans.is_none_or(|vlans| vlans.untagged.is_none() && vlans.tagged.is_none()));
+        assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)], "{fields}");
+    }
+    // Un préfixe faux n'ôte pas l'adresse.
+    let import = with_ports(r#"[{ "id": "i", "adresses": [{ "adresse": "10.0.0.1", "prefixe": 500 }] }]"#);
+    assert_eq!(import.document.devices()[0].shown_address(), Some("10.0.0.1"));
+
+    // Ailleurs dans le fichier.
+    for (fields, omission) in [
+        (r#""affichage": 3"#, Omission::LabelDetails),
+        (r#""affichage": { "ports": "oui" }"#, Omission::LabelDetails),
+        (r#""affichage": { "densite": [] }"#, Omission::LabelDetails),
+        (r#""vue": {}"#, Omission::LabelDetails),
+        (r#""vlans": "10""#, Omission::Vlans),
+        (r#""vlans": [5]"#, Omission::Vlans),
+        (r#""vlans": [{ "numero": 9999 }]"#, Omission::Vlans),
+        (r#""vlans": [{ "nom": "Sans numéro" }]"#, Omission::Vlans),
+        (
+            r#""vlans": [{ "numero": 5, "couleur": "bleu" }]"#,
+            Omission::Vlans,
+        ),
+    ] {
+        let import = read_text(&format!(
+            r#"{{ "format": 2, {fields}, "equipements": [{{ "id": "a" }}] }}"#
+        ))
+        .unwrap();
+        assert_eq!(import.report.entries(), [(omission, 1)], "{fields}");
+    }
+    let import = with_link(r#""debit": -10"#);
+    assert_eq!(import.document.links()[0].speed, None);
+    assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)]);
+}
+
+#[test]
+fn ce_que_la_main_a_place_est_compte() {
+    let import = with_link(
+        r#""nom": "Rocade", "poses": { "vlan": { "place": { "x": 1, "y": 2, "t": 0.5 } }, "port-a": { "angle": 45 } }"#,
+    );
+    let count = |import: &Import, omission| import.report.count(omission);
+    assert_eq!(count(&import, Omission::CableNames), 1);
+    assert_eq!(count(&import, Omission::PlacedLabels), 2);
+    // Rien de placé : ni un nom vide, ni un demi-tour, ni une place incomplète.
+    let import =
+        with_link(r#""nom": " ", "poses": { "vlan": { "angle": 180 }, "nom": { "place": { "x": 1 } } }"#);
+    assert_eq!(import.report.entries(), []);
+    let import = read_text(
+        r#"{ "format": 2, "equipements": [{ "id": "a", "pose": { "place": { "x": 4, "y": 60 } } }, { "id": "b", "pose": {} }] }"#,
+    )
+    .unwrap();
+    assert_eq!(import.report.entries(), [(Omission::PlacedNames, 1)]);
+}
+
+#[test]
+fn les_interfaces_et_les_vlan_ont_leurs_bornes() {
+    // En double : la première reste.
+    let import = with_ports(r#"[{ "id": "i", "nom": "un" }, { "id": "i", "nom": "deux" }, { "id": "j" }]"#);
+    let ports = &import.document.devices()[0].interfaces;
+    assert_eq!((ports.len(), ports[0].name.as_str()), (2, "un"));
+    assert_eq!(import.report.entries(), [(Omission::Ports, 1)]);
+
+    let many =
+        |count: usize, item: &dyn Fn(usize) -> String| (0..count).map(item).collect::<Vec<_>>().join(",");
+    let import = with_ports(&format!(
+        "[{}]",
+        many(5_000, &|rank| format!(r#"{{ "id": "i{rank}" }}"#))
+    ));
+    assert_eq!(import.document.devices()[0].interfaces.len(), MAX_INTERFACES);
+    assert_eq!(
+        import.report.entries(),
+        [(Omission::Ports, 5_000 - MAX_INTERFACES)]
+    );
+
+    let vlans = many(100_000, &|rank| {
+        format!(r#"{{ "numero": {}, "nom": "V{rank}" }}"#, rank % 4_094 + 1)
+    });
+    let import = read_text(&format!(
+        r#"{{ "format": 2, "equipements": [{{ "id": "a" }}], "vlans": [{vlans}] }}"#
+    ))
+    .unwrap();
+    assert_eq!(import.document.vlans().len(), MAX_VLANS);
+    assert_eq!(import.report.entries(), [(Omission::Vlans, 100_000 - MAX_VLANS)]);
+}
+
+#[test]
+fn un_texte_d_etiquette_d_un_mo_est_coupe() {
+    let long = "é".repeat(500_000);
+    let import = read_text(&format!(
+        r#"{{ "format": 2, "vlans": [{{ "numero": 1, "nom": "{long}" }}],
+            "equipements": [{{ "id": "a", "gestion": {{ "adresse": "{long}" }}, "interfaces": [
+                {{ "id": "i", "nom": "{long}", "adresses": [{{ "adresse": "{long}", "prefixe": 24 }}] }}] }}],
+            "agregats": [{{ "id": "g", "equipement": "a", "nom": "{long}", "membres": ["i", "{long}"] }}] }}"#
+    ))
+    .unwrap();
+    let document = &import.document;
+    let device = &document.devices()[0];
+    for text in [
+        document.vlans()[0].name.as_str(),
+        device.address.as_deref().unwrap(),
+        device.interfaces[0].name.as_str(),
+        document.aggregates()[0].name.as_str(),
+    ] {
+        assert_eq!(text.chars().count(), MAX_SHORT_TEXT);
+    }
+    assert_eq!(import.report.count(Omission::ShortenedTexts), 5);
+    // Une liste de VLAN démesurée ne se lit pas : la couper en ferait une autre.
+    let list = "10,".repeat(300_000);
+    let import = with_ports(&format!(
+        r#"[{{ "id": "i", "vlan": {{ "mode": "trunk", "tagues": "{list}20" }} }}]"#
+    ));
+    assert_eq!(
+        import.document.devices()[0].interfaces[0]
+            .vlans
+            .as_ref()
+            .unwrap()
+            .tagged,
+        None
+    );
+    assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)]);
 }
 
 #[test]
@@ -583,7 +833,7 @@ fn un_fichier_abime_ne_fait_jamais_paniquer() {
         seed ^= seed << 17;
         (seed % below as u64) as usize
     };
-    let source = br#"{"format":2,"titre":"T","pages":[{"id":"p"},{"id":"q"}],"equipements":[{"id":"a","type":"pc","nom":"A","page":"p","position":{"x":1,"y":2},"interfaces":[{}],"ailleurs":[{"page":"q","position":{"x":1}}]},{"id":"b"}],"liens":[{"id":"l","a":{"equipement":"a"},"b":{"equipement":"b"},"support":"cuivre","points":[{"x":1,"y":2}],"palier":{"axe":"x","position":3},"courbure":4,"pageDuTrace":"q","ailleurs":[{"page":"p","points":[{"x":1}]}]}],"agregats":[{"id":"g","equipement":"a","membres":["i"]}],"vlans":[{}]}"#;
+    let source = br##"{"format":2,"titre":"T","pages":[{"id":"p"},{"id":"q"}],"equipements":[{"id":"a","type":"pc","nom":"A","page":"p","position":{"x":1,"y":2},"interfaces":[{},{"id":"i","nom":"e1","vitesse":1000,"vlan":{"mode":"trunk","natif":1,"tagues":"2,3-4"},"adresses":[{"adresse":"10.0.0.1","prefixe":24}]}],"gestion":{"adresse":"10.0.0.2"},"ailleurs":[{"page":"q","position":{"x":1}}]},{"id":"b"}],"liens":[{"id":"l","a":{"equipement":"a"},"b":{"equipement":"b"},"support":"cuivre","points":[{"x":1,"y":2}],"palier":{"axe":"x","position":3},"courbure":4,"pageDuTrace":"q","ailleurs":[{"page":"p","points":[{"x":1}]}]}],"agregats":[{"id":"g","equipement":"a","membres":["i"]}],"vlans":[{},{"numero":2,"nom":"V","couleur":"#102030"}],"affichage":{"ports":true,"densite":"epure"},"vue":"logique"}"##;
     let pieces: [&[u8]; 10] = [
         b"null", b"[", b"]", b"{", b"}", b"\"", b"-1e308", b",", b"\\u0000", b"\xff",
     ];

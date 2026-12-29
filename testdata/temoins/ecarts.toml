@@ -181,3 +181,51 @@ cas = "reseau-60"
 cable = "l_61"
 champ = "chemins"
 raison = "Un pont de plus, celui du câble superposé, juste avant le coin."
+
+# Les étiquettes. Le câble retourné reste dans son agrégat : il ne répète donc pas les interfaces des autres.
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "port-a"
+raison = "Le premier câble de l'agrégat les dit déjà."
+
+[[ecart]]
+cas = "agregat-cable-retourne"
+cable = "l_02"
+champ = "port-b"
+raison = "Le premier câble de l'agrégat les dit déjà."
+
+# kyfRev compte les traits qu'il dessine, 8 au plus. Ici, le nombre écrit est celui des interfaces.
+
+[[ecart]]
+cas = "etiquettes-agregats-debits"
+cable = "l_12"
+champ = "port-a"
+raison = "Douze interfaces font 12×10G, pas 8×10G."
+
+[[ecart]]
+cas = "etiquettes-agregats-debits"
+cable = "l_12"
+champ = "port-b"
+raison = "Douze interfaces font 12×10G, pas 8×10G."
+
+# kyfRev écrit « eth8–10 » pour eth08 à eth10 : ce n'est plus le nom de l'interface.
+
+[[ecart]]
+cas = "etiquettes-zeros-de-tete"
+cable = "l_01"
+champ = "port-a"
+raison = "Les zéros de tête restent."
+
+[[ecart]]
+cas = "etiquettes-zeros-de-tete"
+cable = "l_02"
+champ = "port-a"
+raison = "Les zéros de tête restent."
+
+[[ecart]]
+cas = "etiquettes-zeros-de-tete"
+cable = "l_02"
+champ = "port-b"
+raison = "Les zéros de tête restent."

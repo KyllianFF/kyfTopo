@@ -1,0 +1,10 @@
+{
+  "cas": "etiquettes-adresses-masquees",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1/1"],["eth0"]],"vlan":null}
+  ]
+}

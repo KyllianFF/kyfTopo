@@ -1,7 +1,7 @@
 //! Du document à la scène.
 //!
 //! Chaque sujet a son module : le trait d'un support, la place d'un équipement, le tracé, l'éventail, les faisceaux,
-//! les routes, les coins et les ponts. Les tracés sont ceux de kyfRev au centième près ; `testdata/temoins` le vérifie.
+//! les routes, les coins et les ponts, les textes des étiquettes. Les tracés sont ceux de kyfRev au centième près ; `testdata/temoins` le vérifie.
 
 mod body;
 mod budget;
@@ -12,6 +12,7 @@ mod corners;
 mod fan;
 mod grid;
 mod groups;
+mod labels;
 mod number;
 mod routes;
 mod strokes;
@@ -23,7 +24,10 @@ mod tests;
 pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
-pub use cables::Cable;
+pub use cables::{Cable, CableGroup, GroupKind};
+pub use labels::{
+    BOTH_ENDS, CableLabels, DeviceLabel, PortLabel, VlanLabel, cable_labels, device_label, tint,
+};
 pub use trace::{Route, RouteShape};
 
 use kyf_model::Document;
@@ -40,14 +44,15 @@ const RING_WIDTH: f64 = 1.6;
 pub struct Layout {
     /// Les câbles, dans l'ordre du document.
     pub cables: Vec<Cable>,
+    /// Les câbles dessinés côte à côte qui partagent leurs étiquettes.
+    pub groups: Vec<CableGroup>,
     /// Ce qui a été simplifié : rien, pour un vrai schéma.
     pub shortcuts: Shortcuts,
 }
 
 /// Trace tous les câbles d'un document. Le temps et la mémoire sont bornés, quel que soit le document.
 pub fn layout(document: &Document) -> Layout {
-    let (cables, shortcuts) = cables::trace(document);
-    Layout { cables, shortcuts }
+    cables::trace(document)
 }
 
 /// Construit la scène d'un document. Raccourci de [`layout`] puis [`Layout::into_scene`].

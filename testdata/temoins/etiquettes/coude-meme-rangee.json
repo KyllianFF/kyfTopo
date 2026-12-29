@@ -1,0 +1,16 @@
+{
+  "cas": "coude-meme-rangee",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null},
+    {"id":"d_c","nom":"c","adresse":null},
+    {"id":"d_d","nom":"d","adresse":null},
+    {"id":"d_e","nom":"e","adresse":null},
+    {"id":"d_f","nom":"f","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

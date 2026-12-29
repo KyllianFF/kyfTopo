@@ -29,3 +29,19 @@ pub fn width(text: &str) -> f64 {
         })
         .sum()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_police_a_les_signes_des_etiquettes() {
+        let charmap = FONT.as_ref().unwrap().charmap();
+        for sign in "éœÉ’·–—×…«»? \u{2009}".chars() {
+            assert!(
+                charmap.map(sign).is_some_and(|glyph| glyph.to_u32() > 0),
+                "{sign:?}"
+            );
+        }
+    }
+}

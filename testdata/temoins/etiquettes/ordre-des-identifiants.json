@@ -1,0 +1,19 @@
+{
+  "cas": "ordre-des-identifiants",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_B","nom":"B","adresse":null},
+    {"id":"d_obstacle0","nom":"obstacle0","adresse":null},
+    {"id":"d_C","nom":"C","adresse":null},
+    {"id":"d_c1","nom":"c1","adresse":null},
+    {"id":"d_obstacle1","nom":"obstacle1","adresse":null},
+    {"id":"d_f","nom":"f","adresse":null},
+    {"id":"d_e","nom":"e","adresse":null},
+    {"id":"d_obstacle2","nom":"obstacle2","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["2","1"],["1–2"]],"vlan":null},
+    {"id":"l_03","ports":[["2","1"],["1–2"]],"vlan":null},
+    {"id":"l_05","ports":[["2","1"],["1–2"]],"vlan":null}
+  ]
+}

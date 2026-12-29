@@ -1,0 +1,24 @@
+{
+  "cas": "petit-bureau-a-angle",
+  "equipements": [
+    {"id":"d_ee1x2254lb","nom":"Internet","adresse":null},
+    {"id":"d_ene078f2pe","nom":"Box","adresse":"192.168.1.1/24"},
+    {"id":"d_3nqw9aeebv","nom":"Switch","adresse":null},
+    {"id":"d_a5zlga0is9","nom":"Poste 1","adresse":"192.168.1.11/24"},
+    {"id":"d_h2kwvx2f0n","nom":"Poste 2","adresse":"192.168.1.12/24"},
+    {"id":"d_u1ai466q9u","nom":"Poste 3","adresse":"192.168.1.13/24"},
+    {"id":"d_jn1iu02vnn","nom":"Poste 4","adresse":"192.168.1.14/24"},
+    {"id":"d_bm1irpikic","nom":"Imprimante","adresse":"192.168.1.20/24"},
+    {"id":"d_l2xt1edj7j","nom":"Wi-Fi","adresse":"192.168.1.2/24"}
+  ],
+  "cables": [
+    {"id":"l_qjtet9vn5i","ports":[["Internet"],["PON"]],"vlan":null},
+    {"id":"l_3pchk5v77d","ports":[["8 · 1G"],["LAN1 · 1G"]],"vlan":null},
+    {"id":"l_aur5vj84yp","ports":[["1 · 1G"],["Ethernet · 1G"]],"vlan":null},
+    {"id":"l_zzksdmsfyo","ports":[["2 · 1G"],["Ethernet · 1G"]],"vlan":null},
+    {"id":"l_uu905xqdrf","ports":[["3 · 1G"],["Ethernet · 1G"]],"vlan":null},
+    {"id":"l_tfy4ohhtg4","ports":[["4 · 1G"],["Ethernet · 1G"]],"vlan":null},
+    {"id":"l_g9ydenbap4","ports":[["5 · 1G"],["Ethernet · 1G"]],"vlan":null},
+    {"id":"l_xtscopf3lz","ports":[["6 · 1G"],["eth0 · 1G"]],"vlan":null}
+  ]
+}

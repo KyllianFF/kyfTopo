@@ -1,0 +1,31 @@
+{
+  "cas": "siege-en-peigne",
+  "equipements": [
+    {"id":"d_idc75p0nkj","nom":"Internet","adresse":null},
+    {"id":"d_erw1wy7fab","nom":"FW-1","adresse":"10.0.99.2/24"},
+    {"id":"d_yijixbc22g","nom":"FW-2","adresse":"10.0.99.3/24"},
+    {"id":"d_zbax4oy293","nom":"SW-Core","adresse":"10.0.99.1/24"},
+    {"id":"d_h638dv2d3b","nom":"SW-Serveurs","adresse":"10.0.99.11/24"},
+    {"id":"d_8bzcfdcsa2","nom":"SRV-Web","adresse":"10.0.20.11/24"},
+    {"id":"d_3a18zv897d","nom":"SRV-Fichiers","adresse":"10.0.20.12/24"},
+    {"id":"d_vt5ig4an3j","nom":"SW-Etage1","adresse":"10.0.99.12/24"},
+    {"id":"d_ljp4efh99i","nom":"PC-101","adresse":"10.0.10.101/24"},
+    {"id":"d_lx3avgsqu4","nom":"Borne-Etage1","adresse":"10.0.99.21/24"},
+    {"id":"d_6lru5fecr4","nom":"SW-Etage2","adresse":"10.0.99.13/24"},
+    {"id":"d_d7k83zbfv8","nom":"PC-201","adresse":"10.0.10.201/24"},
+    {"id":"d_g2dmn17x2s","nom":"Tel-201","adresse":"10.0.30.201/24"}
+  ],
+  "cables": [
+    {"id":"l_66ufyu1ivx","ports":[null,null],"vlan":{"texte":"Trunk · T 10,20,30,40,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_kd6fc4mbfp","ports":[null,null],"vlan":{"texte":"Trunk · T 10,20,30,40,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_ks9280xvvo","ports":[null,null],"vlan":{"texte":"Trunk · T 20,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_b4nocckki4","ports":[null,null],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#8f5fe6","rang":null}},
+    {"id":"l_0h0nk5u4q0","ports":[null,null],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#8f5fe6","rang":null}},
+    {"id":"l_31s2f4y9cw","ports":[null,null],"vlan":{"texte":"Trunk · T 10,40,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_kyrc1t6e30","ports":[null,null],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#3576e0","rang":null}},
+    {"id":"l_33mxykdf0m","ports":[null,null],"vlan":{"texte":"Trunk · U 99 · T 40","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_0srfbmksjs","ports":[null,null],"vlan":{"texte":"Trunk · T 10,30,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_c0dhbi4yb0","ports":[null,null],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#3576e0","rang":null}},
+    {"id":"l_vb64gfhrjw","ports":[null,null],"vlan":{"texte":"Access · U 30","entier":null,"couleur":"#b86600","rang":null}}
+  ]
+}

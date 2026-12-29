@@ -74,6 +74,45 @@ fn les_types_sont_varies_et_connus() {
 }
 
 #[test]
+fn le_reseau_invente_a_de_quoi_ecrire_ses_etiquettes() {
+    for count in [50, 500, 2_000] {
+        let document = generated(count).unwrap();
+        let mut addresses = HashSet::new();
+        for device in document.devices() {
+            let address = device.shown_address();
+            assert_eq!(address.is_none(), &*device.kind == "internet", "{}", device.name);
+            if let Some(address) = address {
+                let parts: Vec<&str> = address.trim_end_matches("/24").split('.').collect();
+                assert_eq!((parts.len(), parts[0]), (4, "10"), "{address}");
+                assert!(
+                    parts[1..].iter().all(|part| part.parse::<u8>().is_ok()),
+                    "{address}"
+                );
+                assert!(addresses.insert(address.to_owned()), "{address} deux fois");
+            }
+            let names: HashSet<&str> = device.interfaces.iter().map(|port| port.name.as_str()).collect();
+            assert_eq!(names.len(), device.interfaces.len(), "{}", device.name);
+        }
+        for link in document.links() {
+            assert!(link.a.interface.is_some() && link.b.interface.is_some());
+        }
+        let labels = kyf_layout::cable_labels(&document, &kyf_layout::layout(&document));
+        let written = |find: fn(&kyf_layout::VlanLabel) -> bool| {
+            labels
+                .iter()
+                .filter_map(|one| one.vlan.as_ref())
+                .filter(|vlan| find(vlan))
+                .count()
+        };
+        // Des accès de plusieurs couleurs, et des trunks.
+        let colors: HashSet<_> = labels.iter().filter_map(|one| one.vlan.as_ref()?.color).collect();
+        assert!(colors.len() >= 3, "{count} : {colors:?}");
+        assert!(written(|vlan| vlan.text.starts_with("Trunk")) >= 5, "{count}");
+        assert!(labels.iter().any(|one| one.group.is_some()), "{count}");
+    }
+}
+
+#[test]
 fn il_y_a_environ_un_cable_et_demi_par_equipement() {
     for count in [200, 500, 2_000, 5_000] {
         let ratio = generated(count).unwrap().links().len() as f64 / count as f64;

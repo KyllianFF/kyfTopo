@@ -1,0 +1,11 @@
+{
+  "cas": "l-force-par-un-obstacle",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null},
+    {"id":"d_obstacle","nom":"obstacle","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

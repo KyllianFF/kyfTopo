@@ -11,6 +11,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Câbles dessinés comme dans kyfRev : droits, à angle, courbes ou en peigne, coins arrondis, ponts aux croisements, câbles parallèles écartés, agrégats entourés d'une ellipse, une couleur et des tirets par famille de support.
 - Survol et choix en relief : l'icône se soulève, ses câbles s'épaississent, ses voisins ont un fin liseré, et le reste du plan pâlit au survol. Un câble et un agrégat se survolent aussi.
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
+- Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte. Ces textes ne sont pas encore dessinés.
 - Rendu d'un schéma en SVG et en PNG.
 
 ### Corrigé

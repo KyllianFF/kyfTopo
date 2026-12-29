@@ -1,0 +1,22 @@
+{
+  "cas": "site-distant",
+  "equipements": [
+    {"id":"d_0pautilqdu","nom":"Internet","adresse":null},
+    {"id":"d_kftuv5cfix","nom":"Siège","adresse":null},
+    {"id":"d_2r8zhi8tzb","nom":"Routeur VPN","adresse":"10.2.0.1/24"},
+    {"id":"d_i48helv48h","nom":"SW-Site","adresse":"10.2.0.2/24"},
+    {"id":"d_sau0dqnbbc","nom":"NAS","adresse":"10.2.0.10/24"},
+    {"id":"d_0e2kk4sek5","nom":"Poste 1","adresse":"10.2.0.21/24"},
+    {"id":"d_75ft2rk5s8","nom":"Poste 2","adresse":"10.2.0.22/24"},
+    {"id":"d_6ryyrmuflg","nom":"Imprimante","adresse":"10.2.0.30/24"}
+  ],
+  "cables": [
+    {"id":"l_os81skyvxw","ports":[["Internet · 1G"],["WAN1 · 1G"]],"vlan":null},
+    {"id":"l_1afzs8hq6g","ports":[null,["Réseau"]],"vlan":null},
+    {"id":"l_7v4nw48oua","ports":[["1/24 · 1G"],["LAN1 · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_9nzbfxi5gn","ports":[["1/1 · 1G"],["LAN1 · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_3lf454rtrl","ports":[["1/2 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_hid3ra3r9x","ports":[["1/3 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_jxdkjlxo9t","ports":[["1/4 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}}
+  ]
+}

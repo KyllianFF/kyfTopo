@@ -1,0 +1,28 @@
+{
+  "cas": "eventails-serres",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_4a","nom":"4a","adresse":null},
+    {"id":"d_4b","nom":"4b","adresse":null},
+    {"id":"d_5a","nom":"5a","adresse":null},
+    {"id":"d_5b","nom":"5b","adresse":null},
+    {"id":"d_6a","nom":"6a","adresse":null},
+    {"id":"d_6b","nom":"6b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["8","7","6","5","4","3","2","1"],["1–8"]],"vlan":null},
+    {"id":"l_09","ports":[["1–9"],["1–9"]],"vlan":null},
+    {"id":"l_18","ports":[["1–5"],["1–5"]],"vlan":null},
+    {"id":"l_23","ports":[["8","7","5","6","4","3","2","1"],["7","8","6","5","4","3","2","1"]],"vlan":null},
+    {"id":"l_31","ports":[["1–6"],["1–6"]],"vlan":null},
+    {"id":"l_37","ports":[["5","1","6","4","3","2"],["1–6"]],"vlan":null},
+    {"id":"l_43","ports":[["1–4"],["3","4","2","1"]],"vlan":null}
+  ]
+}

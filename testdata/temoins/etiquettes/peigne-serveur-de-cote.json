@@ -1,0 +1,21 @@
+{
+  "cas": "peigne-serveur-de-cote",
+  "equipements": [
+    {"id":"d_coeur1","nom":"coeur1","adresse":null},
+    {"id":"d_coeur2","nom":"coeur2","adresse":null},
+    {"id":"d_srv1","nom":"srv1","adresse":null},
+    {"id":"d_srv2","nom":"srv2","adresse":null},
+    {"id":"d_srv3","nom":"srv3","adresse":null},
+    {"id":"d_srv4","nom":"srv4","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["2"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["2"]],"vlan":null},
+    {"id":"l_04","ports":[["2"],["2"]],"vlan":null},
+    {"id":"l_05","ports":[["1"],["3"]],"vlan":null},
+    {"id":"l_06","ports":[["2"],["3"]],"vlan":null},
+    {"id":"l_07","ports":[["1"],["4"]],"vlan":null},
+    {"id":"l_08","ports":[["2"],["4"]],"vlan":null}
+  ]
+}

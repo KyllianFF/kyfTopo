@@ -44,6 +44,13 @@ export class Plan {
     return `i_${numero}`;
   }
 
+  /** Une interface nommée ; `reste` : vitesse, vlan, adresses… Rend son identifiant. */
+  interface(id, nom, reste = {}) {
+    const cle = this.port(id);
+    Object.assign(this.schema.equipements.find((e) => e.id === id).interfaces.at(-1), { nom }, reste);
+    return cle;
+  }
+
   /** Un câble de `a` à `b` ; `reste` : forme, points, palier, courbure, support, et au besoin les ports `pa`, `pb`. */
   cabler(a, b, { id, pa, pb, ...reste } = {}) {
     const lien = {

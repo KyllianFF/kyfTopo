@@ -4,9 +4,10 @@ Ce que le moteur TypeScript de kyfRev calcule vraiment, relevé tel quel. Les es
 
 - `SOURCE.json` : le commit de kyfRev et le dossier de son moteur.
 - `cables/<cas>.json` : un schéma d'entrée, et ce que `mettreEnPage` en fait (vue physique, rien de caché).
+- `etiquettes/<cas>.json` : les textes que kyfRev écrit sous les équipements et sur les câbles du même schéma. Leur place n'y est pas : kyfTopo les pose autrement.
 - `ecarts.toml` : les écarts voulus, s'il y en a.
 
-Tous les schémas sont inventés. Les cinq modèles intégrés de kyfRev et l'exemple `assets/samples/siege.json` y sont tels quels, à angle (`-a-angle`) et en peigne (`-en-peigne`). `siege` est déjà à angle. Les autres cas sont décrits dans `tools/temoins/cas.mjs`, et chacun y vérifie qu'il montre bien sa difficulté.
+Tous les schémas sont inventés. Les cinq modèles intégrés de kyfRev et l'exemple `assets/samples/siege.json` y sont tels quels, à angle (`-a-angle`) et en peigne (`-en-peigne`). `siege` est déjà à angle. Les autres cas sont décrits dans `tools/temoins/cas.mjs`, ceux des étiquettes dans `tools/temoins/cas-etiquettes.mjs`, et chacun y vérifie qu'il montre bien sa difficulté.
 
 ## Refaire
 
@@ -28,6 +29,15 @@ Pour suivre une version plus récente de kyfRev : changer le commit dans `SOURCE
 - `epaisseur`, `tirets` : ceux du dessin, après affinage des faisceaux.
 - `visibles` : l'ordre de dessin.
 
+Pour les étiquettes :
+
+- `equipements` : le nom et l'adresse écrits, `null` si elle est masquée ou absente.
+- `cables` : seulement ceux qui portent une étiquette, dans l'ordre du dessin. Un groupe a les siennes sur un seul câble.
+- `ports` : les lignes des deux bouts. `vlan.entier` : le texte complet, s'il est coupé. `vlan.rang` : sa place dans une pile, de haut en bas.
+- Le nom propre d'un câble (« Rocade ») n'est pas relevé : kyfTopo ne le montre pas encore.
+- L'espace des milliers (« 10 000G ») est U+202F dans kyfRev. La police livrée ne l'a pas : kyfTopo écrit U+2009, et l'essai en tient compte.
+- Le signe entre les deux bouts d'un câble (« 1/1 ↔ eth0 ») manque aussi à la police : kyfTopo écrit un tiret long, « 1/1 — eth0 », et l'essai en tient compte.
+
 ## Noter un écart voulu
 
 Quand kyfTopo fait exprès autrement, l'écrire dans `ecarts.toml`, avec la raison. Un écart qui n'est plus vrai doit faire échouer l'essai.
@@ -36,7 +46,7 @@ Quand kyfTopo fait exprès autrement, l'écrire dans `ecarts.toml`, avec la rais
 [[ecart]]
 cas = "agregat-cable-retourne"
 cable = "l_02"          # absent : tout le cas
-champ = "cercle"
+champ = "cercle"       # ou, pour une étiquette : nom, adresse, port-a, port-b, vlan
 raison = "Un câble tiré dans l'autre sens reste dans le cercle de son agrégat."
 ```
 

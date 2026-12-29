@@ -1,0 +1,22 @@
+{
+  "cas": "courbure-a-la-main",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_4a","nom":"4a","adresse":null},
+    {"id":"d_4b","nom":"4b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_05","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

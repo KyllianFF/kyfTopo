@@ -1,0 +1,16 @@
+{
+  "cas": "paralleles-sens-inverse",
+  "equipements": [
+    {"id":"d_1h","nom":"1h","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2h","nom":"2h","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3h","nom":"3h","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1–4"],["1–4"]],"vlan":null},
+    {"id":"l_05","ports":[["1–4"],["1–4"]],"vlan":null},
+    {"id":"l_09","ports":[["1–4"],["3","4","2","1"]],"vlan":null}
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "cas": "etiquettes-reglages-propres",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_4a","nom":"4a","adresse":null},
+    {"id":"d_4b","nom":"4b","adresse":null},
+    {"id":"d_5a","nom":"5a","adresse":null},
+    {"id":"d_5b","nom":"5b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[null,null],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_02","ports":[["1/1 · 10G"],["eth0 · 10G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_03","ports":[null,null],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_04","ports":[["1/1 · 10G"],["eth0 · 10G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_05","ports":[["1/1","1/3"],["eth0","eth2"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_06","ports":[["1/2 · 10G"],["eth1 · 10G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_08","ports":[null,null],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_09","ports":[["1/1"],["eth0"]],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#6a3fb0","rang":null}},
+    {"id":"l_10","ports":[["1/2"],["eth1"]],"vlan":null}
+  ]
+}

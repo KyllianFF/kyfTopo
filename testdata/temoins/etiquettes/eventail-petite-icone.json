@@ -1,0 +1,22 @@
+{
+  "cas": "eventail-petite-icone",
+  "equipements": [
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_1c","nom":"1c","adresse":null},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_2c","nom":"2c","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_3c","nom":"3c","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1–5"],["1–5"]],"vlan":null},
+    {"id":"l_06","ports":[["6–8"],["1–3"]],"vlan":null},
+    {"id":"l_09","ports":[["1–5"],["1–5"]],"vlan":null},
+    {"id":"l_14","ports":[["6–8"],["1–3"]],"vlan":null},
+    {"id":"l_17","ports":[["5","4","3","2","1"],["1–5"]],"vlan":null},
+    {"id":"l_22","ports":[["6–8"],["1–3"]],"vlan":null}
+  ]
+}

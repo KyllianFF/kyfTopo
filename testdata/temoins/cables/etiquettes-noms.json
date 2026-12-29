@@ -1,0 +1,68 @@
+{
+  "cas": "etiquettes-noms",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Noms d'interfaces et débits",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_0a","type":"switch-coeur","nom":"Cœur d'étage","statut":"actif","tags":[],"gestion":{"adresse":"10.0.99.1/24"},"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"?","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_0b","type":"switch","nom":"0b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"?","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[{"adresse":"10.0.20.11","prefixe":24},{"adresse":"10.0.30.11"}]}],"position":{"x":420,"y":0}},
+      {"id":"d_1a","type":"switch-coeur","nom":"1a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"Étage-1/prise n° 4","genre":"cuivre","nature":"physique","vitesse":2500,"admin":"actif","macs":[],"adresses":[{"adresse":"10.0.30.11"}]}],"position":{"x":0,"y":160}},
+      {"id":"d_1b","type":"switch","nom":"1b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"Liaison à l'œuvre — côté cour","genre":"cuivre","nature":"physique","vitesse":2500,"admin":"actif","macs":[],"adresses":[{"adresse":"2001:db8::11","prefixe":64}]}],"position":{"x":420,"y":160}},
+      {"id":"d_2a","type":"switch-coeur","nom":"2a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"TenGigabitEthernet1/0/1","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":320}},
+      {"id":"d_2b","type":"switch","nom":"2b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"GigabitEthernet1/0/24","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":320}},
+      {"id":"d_3a","type":"switch-coeur","nom":"3a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1/1","genre":"cuivre","nature":"physique","vitesse":1000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":480}},
+      {"id":"d_3b","type":"switch","nom":"3b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth0","genre":"cuivre","nature":"physique","vitesse":100,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":480}},
+      {"id":"d_4a","type":"switch-coeur","nom":"4a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1/1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":640}},
+      {"id":"d_4b","type":"switch","nom":"4b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth0","genre":"cuivre","nature":"physique","vitesse":40000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":640}},
+      {"id":"d_5a","type":"switch-coeur","nom":"5a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1/1","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":800}},
+      {"id":"d_5b","type":"switch","nom":"5b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth0","genre":"cuivre","nature":"physique","vitesse":10000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":800}},
+      {"id":"d_6a","type":"switch-coeur","nom":"6a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1/1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":960}},
+      {"id":"d_6b","type":"switch","nom":"6b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth0","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":960}},
+      {"id":"d_7a","type":"switch-coeur","nom":"7a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"Te1/1","genre":"cuivre","nature":"physique","vitesse":10000000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":1120}},
+      {"id":"d_7b","type":"switch","nom":"7b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"Te1/1","genre":"cuivre","nature":"physique","vitesse":10000000,"admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":1120}},
+      {"id":"d_8a","type":"switch-coeur","nom":"8a","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"Accès","genre":"cuivre","nature":"physique","vitesse":1000,"admin":"actif","macs":[],"adresses":[],"multiConnexion":true}],"position":{"x":0,"y":1280}},
+      {"id":"d_8b","type":"switch","nom":"8b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"WAN1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]},{"id":"i_2","nom":"WAN2","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":1280}},
+      {"id":"d_8c","type":"pare-feu","nom":"8c","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":1370}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_0a","interface":"i_1"},"b":{"equipement":"d_0b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_02","a":{"equipement":"d_1a","interface":"i_1"},"b":{"equipement":"d_1b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_03","a":{"equipement":"d_2a","interface":"i_1"},"b":{"equipement":"d_2b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_04","a":{"equipement":"d_3a","interface":"i_1"},"b":{"equipement":"d_3b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_05","a":{"equipement":"d_4a","interface":"i_1"},"b":{"equipement":"d_4b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_06","a":{"equipement":"d_5a","interface":"i_1"},"b":{"equipement":"d_5b","interface":"i_1"},"support":"cuivre","debit":1150,"statut":"actif","points":[]},
+      {"id":"l_07","a":{"equipement":"d_6a","interface":"i_1"},"b":{"equipement":"d_6b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_08","a":{"equipement":"d_7a","interface":"i_1"},"b":{"equipement":"d_7b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_09","a":{"equipement":"d_8a","interface":"i_1"},"b":{"equipement":"d_8b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_10","a":{"equipement":"d_8a","interface":"i_1"},"b":{"equipement":"d_8b","interface":"i_2"},"support":"cuivre","statut":"actif","points":[]},
+      {"id":"l_11","a":{"equipement":"d_8c","interface":"i_1"},"b":{"equipement":"d_8a","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [
+      {"id":"v_10","numero":10,"nom":"Utilisateurs","couleur":"#1f62b0","sousReseaux":[]},
+      {"id":"v_20","numero":20,"nom":"Serveurs","couleur":"#6a3fb0","sousReseaux":[]},
+      {"id":"v_30","numero":30,"nom":"Voix","couleur":"#a35a00","sousReseaux":[]},
+      {"id":"v_40","numero":40,"nom":"Invités","sousReseaux":[]}
+    ],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique"
+  },
+  "cables": [
+    {"id":"l_01","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,0],[393.5,0]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_02","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,160],[393.5,160]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_03","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,320],[393.5,320]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_04","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,480],[393.5,480]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_05","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,640],[393.5,640]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_06","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,800],[393.5,800]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_07","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,960],[393.5,960]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_08","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,1120],[393.5,1120]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_09","coude":false,"courbe":false,"route":null,"ecart":-8,"trace":[[26.5,1272],[393.5,1272]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_10","coude":false,"courbe":false,"route":null,"ecart":8,"trace":[[26.5,1288],[393.5,1288]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"},
+    {"id":"l_11","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[397.875,1365.2589285714287],[26.5,1285.6785714285713]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01","l_02","l_03","l_04","l_05","l_06","l_07","l_08","l_09","l_10","l_11"]
+}

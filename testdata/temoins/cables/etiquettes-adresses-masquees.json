@@ -1,0 +1,32 @@
+{
+  "cas": "etiquettes-adresses-masquees",
+  "schema": {
+    "format": 2,
+    "id": "",
+    "titre": "Adresses masquées",
+    "modeles": [],
+    "equipements": [
+      {"id":"d_0a","type":"switch-coeur","nom":"0a","statut":"actif","tags":[],"gestion":{"adresse":"10.0.99.1/24"},"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"1/1","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":0,"y":0}},
+      {"id":"d_0b","type":"switch","nom":"0b","statut":"actif","tags":[],"proprietes":{},"membres":[{"numero":1,"groupes":[]}],"interfaces":[{"id":"i_1","nom":"eth0","genre":"cuivre","nature":"physique","admin":"actif","macs":[],"adresses":[]}],"position":{"x":420,"y":0}}
+    ],
+    "liens": [
+      {"id":"l_01","a":{"equipement":"d_0a","interface":"i_1"},"b":{"equipement":"d_0b","interface":"i_1"},"support":"cuivre","statut":"actif","points":[]}
+    ],
+    "relations": [],
+    "vlans": [
+      {"id":"v_10","numero":10,"nom":"Utilisateurs","couleur":"#1f62b0","sousReseaux":[]},
+      {"id":"v_20","numero":20,"nom":"Serveurs","couleur":"#6a3fb0","sousReseaux":[]},
+      {"id":"v_30","numero":30,"nom":"Voix","couleur":"#a35a00","sousReseaux":[]},
+      {"id":"v_40","numero":40,"nom":"Invités","sousReseaux":[]}
+    ],
+    "agregats": [],
+    "groupes": [],
+    "annotations": [],
+    "vue": "physique",
+    "affichage": {"adresses":false}
+  },
+  "cables": [
+    {"id":"l_01","coude":false,"courbe":false,"route":null,"ecart":0,"trace":[[26.5,0],[393.5,0]],"brins":null,"chemins":null,"cercle":null,"epaisseur":2,"tirets":null,"support":"cuivre"}
+  ],
+  "visibles": ["l_01"]
+}

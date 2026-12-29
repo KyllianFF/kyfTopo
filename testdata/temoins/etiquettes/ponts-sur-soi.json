@@ -1,0 +1,10 @@
+{
+  "cas": "ponts-sur-soi",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["Trk1 (1–3)"],["Trk2 (1–3)"]],"vlan":null}
+  ]
+}
