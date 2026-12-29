@@ -1,0 +1,15 @@
+[package]
+name = "kyf_scene"
+description = "La scène abstraite, lue par l'écran et par les images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+skrifa.workspace = true

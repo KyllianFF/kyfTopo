@@ -2,7 +2,7 @@
 
 Un éditeur de schémas réseau pour Windows, écrit en Rust. Il fonctionne hors ligne et enregistre chaque schéma dans un fichier `.kyftopo`.
 
-**État : préparation.** Rien ne s'installe encore. Le dépôt contient les règles du projet et ses premières décisions ; le code arrive avec le lot 1.
+**État : premier essai.** Rien ne s'installe encore. Le programme montre un schéma d'exemple et trois réseaux inventés : on s'y déplace, on zoome, on cherche un équipement. On ne modifie ni n'enregistre rien.
 
 ## Ce qui est prévu
 
@@ -21,10 +21,12 @@ Le lot 1 décide si la bibliothèque d'interface est gardée ([décision 1](docs
 
 ## Travailler sur le projet
 
+`cargo run --release -p kyf_desktop` ouvre la fenêtre. F12 y montre les mesures de fluidité ([relevé du lot 1](docs/mesures/lot-1-fluidite.md)).
+
 Voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale comme l'explique [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[MIT](LICENSE). Les icônes au trait viendront de Lucide, sous licence ISC, en partie issue de Feather (MIT).
+[MIT](LICENSE). La police Atkinson Hyperlegible Next est sous licence [OFL](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt). Les icônes au trait viendront de Lucide, sous licence ISC, en partie issue de Feather (MIT).
 
 Projet indépendant, sans lien avec Cisco, Microsoft ni draw.io.

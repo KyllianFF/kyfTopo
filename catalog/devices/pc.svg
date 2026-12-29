@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><linearGradient id="dalle" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc0f0"/><stop offset="1" stop-color="#2f6fb7"/></linearGradient></defs>
+<path d="M27 46h10l2 7H25Z" fill="#3c444f" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<ellipse cx="32" cy="54" rx="13" ry="2.6" fill="#444d59" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="6" y="10" width="52" height="37" fill="#4b5563" rx="3" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="8.5" y="12.5" width="47" height="32" rx="1.5" fill="url(#dalle)"/>
+</svg>

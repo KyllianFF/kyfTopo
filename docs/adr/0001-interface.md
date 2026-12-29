@@ -9,3 +9,5 @@
 **Écarté.** Slint reste le second choix (licence à mention ou GPL, langage à part). Tauri est écarté : l'interface serait une page web.
 
 **À vérifier au lot 1.** Fluidité avec 3 000 équipements et 5 000 câbles, netteté du texte à tous les zooms, touches mortes, Narrateur. Un échec fait revoir cette décision.
+
+**Relevé du lot 1.** Fluidité tenue avec une carte graphique, pas sans ; netteté tenue ([mesures](../mesures/lot-1-fluidite.md)). La décision devient définitive après l'essai à la main : vrai écran, puce intégrée, touches mortes, Narrateur.

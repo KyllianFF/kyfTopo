@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<polygon points="32,9 50.76,18.04 55.4,38.34 42.41,54.62 21.59,54.62 8.6,38.34 13.24,18.04" fill="#6a3fb0" stroke="#40266a" stroke-width="1" stroke-linejoin="round"/>
+<g fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round">
+<circle cx="32" cy="33" r="10"/>
+<circle cx="32" cy="33" r="3.2"/>
+<line x1="32" y1="29" x2="32" y2="18"/>
+<line x1="35.13" y1="30.51" x2="43.73" y2="23.65"/>
+<line x1="35.9" y1="33.89" x2="46.62" y2="36.34"/>
+<line x1="33.74" y1="36.6" x2="38.51" y2="46.51"/>
+<line x1="30.26" y1="36.6" x2="25.49" y2="46.51"/>
+<line x1="28.1" y1="33.89" x2="17.38" y2="36.34"/>
+<line x1="28.87" y1="30.51" x2="20.27" y2="23.65"/>
+</g>
+</svg>

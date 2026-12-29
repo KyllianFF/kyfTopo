@@ -1,0 +1,76 @@
+//! La valeur de chaque couleur, selon le thème. L'écran et les images lisent cette table.
+
+use crate::Token;
+
+/// Une couleur opaque : rouge, vert, bleu.
+pub type Rgb = [u8; 3];
+
+/// L'apparence du plan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Theme {
+    /// Fond blanc.
+    #[default]
+    Light,
+    /// Fond gris foncé.
+    Dark,
+}
+
+impl Theme {
+    /// La valeur d'une couleur nommée.
+    pub const fn color(self, token: Token) -> Rgb {
+        let (light, dark) = match token {
+            Token::Plan => (0xff_ff_ff, 0x23_23_23),
+            Token::Grid => (0xf2_f2_f2, 0x2a_2a_2a),
+            Token::Text => (0x1a_1a_1a, 0xf0_f0_f0),
+            Token::Cable => (0x4b_4b_4b, 0xc6_c6_c6),
+            Token::Fiber => (0xb0_6a_00, 0xd9_9a_2b),
+            Token::Wan => (0x4f_7a_2e, 0x8f_bf_60),
+            Token::Selection => (0xc9_0f_78, 0xf4_37_89),
+        };
+        let value: u32 = match self {
+            Self::Light => light,
+            Self::Dark => dark,
+        };
+        let [_, red, green, blue] = value.to_be_bytes();
+        [red, green, blue]
+    }
+}
+
+/// Le contraste entre deux couleurs, de 1 à 21 (calcul du WCAG 2).
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let luminance = |color: Rgb| {
+        let [red, green, blue] = color.map(|channel| {
+            let value = f64::from(channel) / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_contraste_va_de_un_a_vingt_et_un() {
+        assert!((contrast([0; 3], [255; 3]) - 21.0).abs() < 1e-9);
+        assert!((contrast([90, 10, 200], [90, 10, 200]) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tout_se_distingue_du_plan_dans_les_deux_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let plan = theme.color(Token::Plan);
+            assert!(contrast(theme.color(Token::Text), plan) >= 7.0);
+            for token in [Token::Cable, Token::Fiber, Token::Wan, Token::Selection] {
+                assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
+            }
+        }
+    }
+}

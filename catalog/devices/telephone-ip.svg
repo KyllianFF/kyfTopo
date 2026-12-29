@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs><linearGradient id="dalle" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc0f0"/><stop offset="1" stop-color="#2f6fb7"/></linearGradient></defs>
+<path d="M8 50L14 26H56L58 50Z" fill="#4b5563" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="33" y="28" width="20" height="6" fill="url(#dalle)" rx="1"/>
+<path d="M10 25C10 20 13 18 17 18H24C27 18 29 20 29 24V44C29 48 27 50 24 50H17C13 50 10 48 10 44Z" fill="#38404a" stroke="#292f36" stroke-width="0.8" stroke-linejoin="round"/>
+<circle cx="37" cy="37" r="1.2" fill="#ffffff"/>
+<circle cx="42" cy="37" r="1.2" fill="#ffffff"/>
+<circle cx="47" cy="37" r="1.2" fill="#ffffff"/>
+<circle cx="37" cy="41.4" r="1.2" fill="#ffffff"/>
+<circle cx="42" cy="41.4" r="1.2" fill="#ffffff"/>
+<circle cx="47" cy="41.4" r="1.2" fill="#ffffff"/>
+<circle cx="37" cy="45.8" r="1.2" fill="#ffffff"/>
+<circle cx="42" cy="45.8" r="1.2" fill="#ffffff"/>
+<circle cx="47" cy="45.8" r="1.2" fill="#ffffff"/>
+</svg>

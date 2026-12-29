@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<path d="M8 25V42A24 9 0 0 0 56 42V25Z" fill="#1f62b0" stroke="#113661" stroke-width="0.8" stroke-linejoin="round"/>
+<path d="M8 25V42A24 9 0 0 0 23.6 50.46V33.46Z" fill="#ffffff" fill-opacity="0.12"/>
+<ellipse cx="32" cy="25" rx="24" ry="9" fill="#6291c8" stroke="#113661" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="36.94,23.97 46.45,20.41 48.74,21.27 49.76,18.34 41.95,18.72 44.24,19.58 34.74,23.15" fill="#ffffff"/>
+<polygon points="27.06,26.03 17.55,29.59 15.26,28.73 14.24,31.66 22.05,31.28 19.76,30.42 29.26,26.85" fill="#ffffff"/>
+<polygon points="11.7,18.21 21.68,21.96 19.39,22.82 27.2,23.2 26.18,20.27 23.89,21.13 13.9,17.39" fill="#ffffff"/>
+<polygon points="52.3,31.79 42.32,28.04 44.61,27.18 36.8,26.8 37.82,29.73 40.11,28.87 50.1,32.61" fill="#ffffff"/>
+</svg>

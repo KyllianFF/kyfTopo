@@ -1,0 +1,36 @@
+[package]
+name = "kyf_desktop"
+description = "La fenêtre de l'application."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kyftopo"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_app.workspace = true
+kyf_scene.workspace = true
+eframe.workspace = true
+resvg.workspace = true
+
+# Un seul moteur de dessin par système : Direct3D 12 sous Windows. Ailleurs, juste de quoi compiler et essayer.
+[target.'cfg(windows)'.dependencies]
+wgpu = { workspace = true, features = ["dx12"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { workspace = true, features = ["x11"] }
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
+
+[dev-dependencies]
+egui_kittest.workspace = true
+skrifa.workspace = true
+egui-wgpu.workspace = true
+pollster.workspace = true

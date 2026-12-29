@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<polygon points="16,14 26,7 54,7 44,14" fill="#579f88" stroke="#0c4332" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="44,14 54,7 54,51 44,58" fill="#105841" stroke="#0c4332" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="16,14 44,14 44,58 16,58" fill="#167a5a" stroke="#0c4332" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="19.36" y="17.08" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="27.48" y="17.08" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="35.6" y="17.08" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="19.36" y="25" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="27.48" y="25" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="35.6" y="25" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="19.36" y="32.92" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="27.48" y="32.92" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="35.6" y="32.92" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="19.36" y="40.84" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="27.48" y="40.84" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="35.6" y="40.84" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="19.36" y="48.76" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="27.48" y="48.76" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+<rect x="35.6" y="48.76" width="5.04" height="4.4" fill="#a2cabd" rx="0.6"/>
+</svg>

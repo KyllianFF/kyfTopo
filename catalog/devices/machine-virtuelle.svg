@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect x="15" y="7" width="39" height="50" rx="4" fill="none" stroke="#6a3fb0" stroke-width="1.4" stroke-dasharray="4 3"/>
+<polygon points="18,16 27,9.7 51,9.7 42,16" fill="#c4b3e0" stroke="#5f5275" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="42,16 51,9.7 51,47.7 42,54" fill="#7d6b99" stroke="#5f5275" stroke-width="0.8" stroke-linejoin="round"/>
+<polygon points="18,16 42,16 42,54 18,54" fill="#ad95d4" stroke="#5f5275" stroke-width="0.8" stroke-linejoin="round"/>
+<rect x="21.36" y="19.8" width="17.28" height="2.66" fill="#40266a" rx="0.8"/>
+<rect x="21.36" y="24.36" width="17.28" height="2.66" fill="#40266a" rx="0.8"/>
+<rect x="21.36" y="28.92" width="17.28" height="2.66" fill="#40266a" rx="0.8"/>
+<circle cx="37.68" cy="49.44" r="1.4" fill="#7ee08a"/>
+<g transform="translate(23 33.32) scale(0.58)" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+<rect width="20" height="14" x="2" y="3" rx="2"/>
+<line x1="8" x2="16" y1="21" y2="21"/>
+<line x1="12" x2="12" y1="17" y2="21"/>
+</g>
+</svg>
