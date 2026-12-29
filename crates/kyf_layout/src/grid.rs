@@ -57,6 +57,14 @@ impl Grid {
         self.entries
     }
 
+    /// Oublie tous les objets.
+    pub fn clear(&mut self) {
+        self.cells.iter_mut().for_each(Vec::clear);
+        self.seen.clear();
+        self.pass = 0;
+        self.entries = 0;
+    }
+
     /// Range un rectangle ; le premier objet a le numéro 0.
     pub fn add(&mut self, zone: &Rect) {
         self.add_by_column(zone, |_, _| (zone.min.y, zone.max.y));

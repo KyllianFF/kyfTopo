@@ -1,0 +1,432 @@
+//! Un texte posé sur le plan : sa taille, sa place et les zooms où il s'écrit.
+//!
+//! Une étiquette tient à un point fixe du plan, son ancre. Quand on s'approche, sa place *dans le plan* ne fait que
+//! rétrécir vers cette ancre : deux étiquettes qui ne se touchent pas à un zoom ne se touchent à aucun zoom plus proche.
+//! C'est ce qui permet de tout placer une seule fois, à l'ouverture. L'écran, les images, le clic et le survol lisent la
+//! même règle, [`View::label`].
+
+use crate::font::{self, Face};
+use crate::{NAMES_FROM, Point, Rect, Token, View};
+use std::sync::Arc;
+
+/// Taille du nom d'un équipement à 100 %.
+pub const NAME_SIZE: f64 = 13.0;
+/// Taille des autres textes à 100 %.
+pub const TEXT_SIZE: f64 = 12.0;
+/// Plus petite taille d'un texte du plan, en pixels d'écran.
+pub const MIN_TEXT: f64 = 12.0;
+/// Entre l'ancre et le fond d'une étiquette posée à côté, en pixels d'écran : un relief dépasse de 5,25.
+pub const GAP: f64 = 6.0;
+/// Marge du fond de chaque côté du texte, en pixels d'écran.
+const PAD: f64 = 2.0;
+/// Du haut du fond à la première ligne d'écriture, pour une taille de 1 : un « É » y tient.
+const ASCENT: f64 = 0.92;
+/// Sous la dernière ligne d'écriture, pour une taille de 1 : un « g » y tient.
+const DESCENT: f64 = 0.24;
+/// Au-delà de cette largeur, pour une taille de 1, un texte est coupé. Une adresse IPv6 entière y tient.
+const MAX_WIDTH: f64 = 28.0;
+
+/// Taille d'un texte à l'écran : jamais moins de [`MIN_TEXT`] ; au-delà de 100 %, il grandit deux fois moins vite que
+/// le plan.
+pub fn text_size(size: f64, zoom: f64) -> f64 {
+    if zoom <= 1.0 {
+        (size * zoom).max(MIN_TEXT)
+    } else {
+        size * (1.0 + (zoom - 1.0) / 2.0)
+    }
+}
+
+/// Où est l'étiquette, vue de son ancre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// Centrée sur l'ancre.
+    Center,
+    /// À droite.
+    Right,
+    /// À gauche.
+    Left,
+    /// Dessous.
+    Below,
+    /// Dessus.
+    Above,
+}
+
+/// De quel côté du point donné un texte s'écrit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    /// Le texte commence là.
+    Start,
+    /// Il y est centré.
+    Middle,
+    /// Il finit là.
+    End,
+}
+
+/// Ce que nomme une étiquette. [`crate::Item::object`] en donne l'identifiant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Owner {
+    /// Un équipement.
+    Device,
+    /// Un câble.
+    Cable,
+}
+
+/// Une ligne de texte.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    text: Arc<str>,
+    face: Face,
+    size: f64,
+    token: Token,
+    width: f64,
+}
+
+impl Line {
+    /// Mesure un texte. Trop long, il est coupé et finit par « … » ; un retour à la ligne devient un espace.
+    pub fn new(text: &str, face: Face, size: f64, token: Token) -> Self {
+        let mut clean: String = text
+            .trim()
+            .chars()
+            .map(|one| if one.is_control() { ' ' } else { one })
+            .collect();
+        let mut width = font::width(face, &clean);
+        if width > MAX_WIDTH {
+            let room = MAX_WIDTH - font::letter(face, '…');
+            width = 0.0;
+            let end = clean.char_indices().find_map(|(at, one)| {
+                width += font::letter(face, one);
+                (width > room).then_some(at)
+            });
+            clean.truncate(end.unwrap_or(clean.len()));
+            clean.truncate(clean.trim_end().len());
+            clean.push('…');
+            width = font::width(face, &clean);
+        }
+        Self {
+            text: clean.into(),
+            face,
+            size,
+            token,
+            width,
+        }
+    }
+
+    /// Le texte, prêt à s'écrire.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Sa police.
+    pub fn face(&self) -> Face {
+        self.face
+    }
+
+    /// Sa couleur.
+    pub fn token(&self) -> Token {
+        self.token
+    }
+
+    /// Sa largeur pour une taille de 1.
+    pub fn width(&self) -> f64 {
+        self.width
+    }
+
+    /// De la ligne d'écriture précédente à celle-ci, pour une taille de 1. Un nom coupé en deux reste serré.
+    fn advance(&self) -> f64 {
+        match self.face {
+            Face::Strong => 1.0,
+            Face::Regular | Face::Mono => 1.25,
+        }
+    }
+}
+
+/// Une étiquette : quelques lignes sur un fond de la couleur du plan, à une place fixe.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    /// Ce qu'elle nomme.
+    pub owner: Owner,
+    /// Le point du plan auquel elle tient.
+    pub anchor: Point,
+    /// De quel côté de l'ancre elle est.
+    pub side: Side,
+    /// Son décalage le long de ce côté, en demi-longueurs : 0 centrée sur l'ancre, -1 tout entière avant, 1 après.
+    pub shift: f64,
+    /// Ses lignes, de haut en bas.
+    pub lines: Arc<[Line]>,
+    /// Le zoom à partir duquel elle s'écrit.
+    pub from: f64,
+    /// Le zoom à partir duquel elle ne s'écrit plus, remplacée par un texte plus complet.
+    pub until: f64,
+}
+
+/// Une étiquette à l'écran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    /// Le fond, marges comprises.
+    pub place: Rect,
+    zoom: f64,
+}
+
+/// Une ligne à l'écran.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Written {
+    /// Taille du texte.
+    pub size: f64,
+    /// Le point d'où il s'écrit, sur la ligne d'écriture.
+    pub at: Point,
+    /// De quel côté de ce point.
+    pub align: Align,
+}
+
+impl Label {
+    /// Vrai si elle s'écrit à ce zoom.
+    pub fn shows(&self, zoom: f64) -> bool {
+        zoom >= self.from.max(NAMES_FROM) && zoom < self.until
+    }
+
+    /// Sa largeur et sa hauteur, en pixels d'écran.
+    fn size(&self, zoom: f64) -> (f64, f64) {
+        let (mut width, mut height, mut last) = (0.0_f64, 0.0, 0.0);
+        for (rank, line) in self.lines.iter().enumerate() {
+            let size = text_size(line.size, zoom);
+            width = width.max(line.width * size);
+            height += size * if rank == 0 { ASCENT } else { line.advance() };
+            last = size;
+        }
+        (width + 2.0 * PAD, height + DESCENT * last)
+    }
+
+    /// Le fond, l'ancre étant à cette place de l'écran.
+    fn back(&self, anchor: Point, zoom: f64) -> Rect {
+        let (width, height) = self.size(zoom);
+        let along = |middle: f64, length: f64| middle + (self.shift - 1.0) / 2.0 * length;
+        let (left, top) = match self.side {
+            Side::Center => (along(anchor.x, width), anchor.y - height / 2.0),
+            Side::Below => (along(anchor.x, width), anchor.y + GAP),
+            Side::Above => (along(anchor.x, width), anchor.y - GAP - height),
+            Side::Right => (anchor.x + GAP, along(anchor.y, height)),
+            Side::Left => (anchor.x - GAP - width, along(anchor.y, height)),
+        };
+        Rect::from_points(Point::new(left, top), Point::new(left + width, top + height))
+    }
+
+    /// Ce qu'elle prend dans le plan à ce zoom, jusqu'à son ancre. Plus on s'approche, plus cette zone est petite, et
+    /// chacune contient les suivantes.
+    pub fn zone(&self, zoom: f64) -> Rect {
+        let back = self.back(Point::default(), zoom);
+        let place = |point: Point| Point::new(self.anchor.x + point.x / zoom, self.anchor.y + point.y / zoom);
+        let mut zone = Rect::from_points(place(back.min), place(back.max));
+        // L'écart à l'ancre se compte en pixels : de près, le fond avance dans l'écart d'avant.
+        match self.side {
+            Side::Center => {}
+            Side::Below => zone.min.y = self.anchor.y,
+            Side::Above => zone.max.y = self.anchor.y,
+            Side::Right => zone.min.x = self.anchor.x,
+            Side::Left => zone.max.x = self.anchor.x,
+        }
+        zone
+    }
+
+    fn align(&self) -> Align {
+        match self.side {
+            Side::Center | Side::Below | Side::Above => Align::Middle,
+            Side::Right => Align::Start,
+            Side::Left => Align::End,
+        }
+    }
+}
+
+impl View {
+    /// La place d'une étiquette à l'écran, ou `None` si elle ne s'écrit pas à ce zoom.
+    pub fn label(&self, label: &Label) -> Option<Placed> {
+        label.shows(self.zoom).then(|| Placed {
+            place: label.back(self.to_screen(label.anchor), self.zoom),
+            zoom: self.zoom,
+        })
+    }
+}
+
+impl Placed {
+    /// Ses lignes, de haut en bas. `label` : celle qui a été placée.
+    pub fn lines<'a>(&self, label: &'a Label) -> impl Iterator<Item = (&'a Line, Written)> {
+        let (place, zoom, align) = (self.place, self.zoom, label.align());
+        let x = match align {
+            Align::Start => place.min.x + PAD,
+            Align::Middle => place.center().x,
+            Align::End => place.max.x - PAD,
+        };
+        let mut y = place.min.y;
+        label.lines.iter().enumerate().map(move |(rank, line)| {
+            let size = text_size(line.size, zoom);
+            y += size * if rank == 0 { ASCENT } else { line.advance() };
+            let at = Point::new(x, y);
+            (line, Written { size, at, align })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MAX_ZOOM, Token};
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::{FontRef, MetadataProvider};
+
+    const SIDES: [Side; 5] = [Side::Center, Side::Right, Side::Left, Side::Below, Side::Above];
+
+    fn block(side: Side, shift: f64) -> Label {
+        Label {
+            owner: Owner::Device,
+            anchor: Point::new(40.0, -25.0),
+            side,
+            shift,
+            lines: [
+                Line::new("SW-Étage-1", Face::Strong, NAME_SIZE, Token::Text),
+                Line::new("10.0.99.12/24", Face::Mono, TEXT_SIZE, Token::Second),
+            ]
+            .into(),
+            from: 0.55,
+            until: f64::INFINITY,
+        }
+    }
+
+    /// Tous les zooms, serrés.
+    fn zooms() -> impl Iterator<Item = f64> {
+        (0..=400).map(|step| NAMES_FROM * (MAX_ZOOM / NAMES_FROM).powf(f64::from(step) / 400.0))
+    }
+
+    #[test]
+    fn un_texte_a_la_taille_des_planches_et_jamais_moins_de_douze_pixels() {
+        for (zoom, name, address) in [
+            (0.34, 12.0, 12.0),
+            (0.9, 12.0, 12.0),
+            (1.0, 13.0, 12.0),
+            (2.0, 19.5, 18.0),
+            (4.0, 32.5, 30.0),
+        ] {
+            assert_eq!(text_size(NAME_SIZE, zoom), name);
+            assert_eq!(text_size(TEXT_SIZE, zoom), address);
+        }
+        let mut before = f64::INFINITY;
+        for zoom in zooms() {
+            let size = text_size(NAME_SIZE, zoom);
+            assert!(size >= MIN_TEXT);
+            assert!(size / zoom <= before, "à {zoom}");
+            before = size / zoom;
+        }
+    }
+
+    #[test]
+    fn de_plus_pres_une_etiquette_reste_dans_sa_place() {
+        for side in SIDES {
+            for shift in [-1.0, 0.0, 1.0] {
+                let label = block(side, shift);
+                let mut before = label.zone(NAMES_FROM).expand(1e-9);
+                for zoom in zooms() {
+                    let zone = label.zone(zoom);
+                    assert!(
+                        before.contains(zone.min) && before.contains(zone.max),
+                        "{side:?} {shift} {zoom}"
+                    );
+                    let view = View {
+                        zoom,
+                        origin: Point::new(-300.0, 120.0),
+                    };
+                    if let Some(placed) = view.label(&label) {
+                        let zone = zone.expand(1e-9);
+                        assert!(zone.contains(view.to_plan(placed.place.min)));
+                        assert!(zone.contains(view.to_plan(placed.place.max)));
+                    }
+                    before = zone.expand(1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn une_etiquette_garde_son_ecart_et_son_cote_a_l_ecran() {
+        for zoom in [0.6, 1.0, 3.0] {
+            let view = View {
+                zoom,
+                origin: Point::new(-60.0, -90.0),
+            };
+            let anchor = view.to_screen(Point::new(40.0, -25.0));
+            for side in SIDES {
+                let label = block(side, 0.0);
+                let placed = view.label(&label).unwrap();
+                let Rect { min, max } = placed.place;
+                let gap = match side {
+                    Side::Center => GAP,
+                    Side::Right => min.x - anchor.x,
+                    Side::Left => anchor.x - max.x,
+                    Side::Below => min.y - anchor.y,
+                    Side::Above => anchor.y - max.y,
+                };
+                assert!((gap - GAP).abs() < 1e-9, "{side:?}");
+                let written: Vec<Written> = placed.lines(&label).map(|(_, written)| written).collect();
+                assert!(written[0].at.y < written[1].at.y);
+                for ((line, _), written) in placed.lines(&label).zip(&written) {
+                    let width = line.width() * written.size;
+                    let left = match written.align {
+                        Align::Start => written.at.x,
+                        Align::Middle => written.at.x - width / 2.0,
+                        Align::End => written.at.x - width,
+                    };
+                    assert!(left >= min.x + PAD - 1e-9 && left + width <= max.x - PAD + 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hors_de_sa_plage_une_etiquette_ne_s_ecrit_pas() {
+        let mut label = block(Side::Right, 0.0);
+        label.until = 0.85;
+        let shown = |label: &Label, zoom| {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            view.label(label).is_some()
+        };
+        assert_eq!(
+            [0.54, 0.55, 0.84, 0.85].map(|zoom| shown(&label, zoom)),
+            [false, true, true, false]
+        );
+        // Sous le premier niveau, aucun texte, même demandé.
+        label.from = 0.0;
+        assert!(!shown(&label, 0.33) && shown(&label, NAMES_FROM));
+    }
+
+    #[test]
+    fn les_accents_et_les_jambages_tiennent_dans_le_fond() {
+        for face in Face::ALL {
+            let font = FontRef::new(face.bytes()).unwrap();
+            let metrics = font.glyph_metrics(Size::new(1.0), LocationRef::default());
+            let bounds = |letter| {
+                let glyph = font.charmap().map(letter).unwrap();
+                metrics.bounds(glyph).unwrap()
+            };
+            for letter in ['É', 'Ê', 'À', 'l', '('] {
+                assert!(f64::from(bounds(letter).y_max) <= ASCENT, "{face:?} {letter}");
+            }
+            for letter in ['g', 'j', 'p', 'ç', ')', '/'] {
+                assert!(f64::from(-bounds(letter).y_min) <= DESCENT, "{face:?} {letter}");
+            }
+        }
+    }
+
+    #[test]
+    fn un_texte_trop_long_est_coupe_et_reste_sur_une_ligne() {
+        let line = |text: &str| Line::new(text, Face::Strong, NAME_SIZE, Token::Text);
+        let long = line(&"Commutateur du bâtiment principal ".repeat(4));
+        assert!(long.width() <= MAX_WIDTH && long.width() > MAX_WIDTH - 1.5);
+        assert!(long.text().ends_with('…') && long.text().starts_with("Commutateur du bâtiment"));
+        assert_eq!(line(" SW-1\n(haut) ").text(), "SW-1 (haut)");
+        let address = "2001:0db8:85a3:0000:0000:8a2e:0370:7334/64";
+        assert_eq!(
+            Line::new(address, Face::Mono, TEXT_SIZE, Token::Second).text(),
+            address
+        );
+    }
+}

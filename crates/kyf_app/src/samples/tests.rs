@@ -2,8 +2,7 @@ use super::*;
 use kyf_layout::{Route, build_scene};
 use kyf_model::{CableShape, Cabling, Device, Link, Medium, ObjectId, Position};
 use kyf_scene::{Point, Rect, Shape};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
 
 /// Des tailles autour de chaque changement de forme, puis de plus en plus grandes.
 fn sizes() -> impl Iterator<Item = usize> {
@@ -142,23 +141,17 @@ fn tout_est_relie() {
     }
 }
 
-/// La place de chaque équipement avec son nom, au plus petit zoom où le nom s'écrit : c'est là qu'il en prend le plus.
+/// La place du dessin de chaque équipement. Celle des noms est contrôlée dans `tests/etiquettes.rs`, zoom par zoom.
 fn footprints(document: &Document) -> Vec<Rect> {
-    let mut places: HashMap<Arc<str>, Rect> = HashMap::new();
-    for item in build_scene(document).items {
-        if matches!(item.shape, Shape::Icon { .. } | Shape::Label { .. }) {
-            let reach = item.reach();
-            places
-                .entry(item.object)
-                .and_modify(|place| *place = place.union(&reach))
-                .or_insert(reach);
-        }
-    }
-    places.into_values().collect()
+    let items = build_scene(document).items;
+    let icons = items
+        .iter()
+        .filter(|item| matches!(item.shape, Shape::Icon { .. }));
+    icons.map(|item| item.bounds).collect()
 }
 
 #[test]
-fn aucun_equipement_n_est_sur_un_autre_ni_sur_un_nom() {
+fn aucun_equipement_n_est_sur_un_autre() {
     for count in sizes() {
         let document = generated(count).unwrap();
         let mut places = footprints(&document);

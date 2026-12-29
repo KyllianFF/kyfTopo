@@ -9,6 +9,8 @@ pub mod trial;
 pub use kyf_catalog as catalog;
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
+/// Les textes à écrire sur le plan en plus des noms.
+pub use kyf_layout::Texts;
 /// Côté du dessin d'un équipement, selon sa taille.
 pub use kyf_layout::side as device_side;
 /// Le document, tel que la fenêtre le lit.

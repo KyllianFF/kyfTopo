@@ -14,6 +14,8 @@ struct Entry {
     category: String,
     color: String,
     extent: [u8; 4],
+    #[serde(default)]
+    name_below: bool,
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -33,6 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         category,
         color,
         extent,
+        name_below,
     } in &entries
     {
         if key.is_empty() || !key.bytes().all(|c| c.is_ascii_lowercase() || c == b'-') {
@@ -51,7 +54,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         writeln!(
             table,
             "    DeviceKind {{ key: {key:?}, name: {name:?}, category: {category:?}, \
-             svg: include_str!({path:?}), color: [{red}, {green}, {blue}], extent: {extent:?} }},"
+             svg: include_str!({path:?}), color: [{red}, {green}, {blue}], extent: {extent:?}, \
+             name_below: {name_below} }},"
         )?;
     }
     table.push_str("];\n");

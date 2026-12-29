@@ -6,9 +6,13 @@ use eframe::egui::{
 };
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{Harness, HarnessBuilder};
+use kyf_app::Texts;
 use kyf_app::model::ObjectId;
+use kyf_app::session::Session;
 use kyf_desktop::app::{App, Sample};
 use kyf_desktop::theme;
+use kyf_scene::font::Face;
+use kyf_scene::label::{Align, NAME_SIZE, text_size};
 use kyf_scene::path::{Pen, Step};
 use kyf_scene::{Point, Rect, View};
 use skrifa::instance::{LocationRef, Size};
@@ -73,6 +77,18 @@ fn animate(window: &mut Window) {
 /// Un texte frappé, tel que Windows l'envoie après la touche.
 fn typed(window: &Window, text: &str) {
     window.event(Event::Text(text.to_owned()));
+}
+
+/// Rouvre le schéma avec une adresse inventée par équipement.
+fn address(window: &mut Window) {
+    let session = window.state_mut().session_mut();
+    let (view, document) = (session.view(), session.document().clone());
+    let addresses = (0..document.devices().len())
+        .map(|rank| Some(format!("10.{}.99.{}/24", rank / 250, rank % 250 + 1).into()))
+        .collect();
+    *session = Session::with_texts(document, &Texts { addresses });
+    session.set_view(view);
+    window.run();
 }
 
 /// Les noms écrits sur le plan : le texte, sa taille, son coin et sa largeur.
@@ -317,7 +333,7 @@ fn chaque_nom_a_la_largeur_de_la_police() {
             assert!(found.len() >= 5);
             let mut worst = 0.0_f32;
             for (text, size, corner, width) in &found {
-                assert!((f64::from(*size) - (14.0 * zoom).max(12.0)).abs() < 1e-4);
+                assert!((f64::from(*size) - text_size(NAME_SIZE, zoom)).abs() < 1e-4);
                 // Le coin tombe sur un pixel : aucun flou ne vient de la place du texte.
                 for edge in [corner.x * density, corner.y * density] {
                     assert!((edge - edge.round()).abs() < 1e-2, "{text} : {edge}");
@@ -566,45 +582,77 @@ fn mille_types_inconnus_n_arretent_pas_l_application() {
 }
 
 #[test]
-fn le_fond_et_la_ligne_d_un_nom_suivent_la_regle_des_images() {
-    for (density, zoom) in [(1.0, 0.37), (1.25, 1.0), (1.5, 2.5)] {
+fn chaque_etiquette_a_l_ecran_est_celle_de_la_scene() {
+    // `View::label` décide aussi du SVG : l'écran et le fichier disent donc la même chose au même endroit.
+    for (density, zoom) in [(1.0, 0.37), (1.25, 0.6), (1.25, 1.0), (1.5, 2.5)] {
         let mut window = build(builder(Theme::Light, [900.0, 700.0], density), Sample::Siege);
-        let session = window.state_mut().session_mut();
-        let device = session.document().devices()[0].id.clone();
-        session.reveal(&device);
-        session.zoom_to(zoom, Point::new(450.0, 350.0));
-        session.select(None);
+        address(&mut window);
+        look_at(&mut window, "SW-Core", zoom);
+        window.state_mut().session_mut().select(None);
         settle(&mut window);
-        let shapes = &window.output().shapes;
-        let mut count = 0;
-        for pair in shapes.windows(2) {
-            let (Shape::Rect(back), Shape::Text(text)) = (&pair[0].shape, &pair[1].shape) else {
+        let session = window.state().session();
+        let view = session.view();
+        let shapes: Vec<&Shape> = window
+            .output()
+            .shapes
+            .iter()
+            .map(|clipped| &clipped.shape)
+            .collect();
+        // Un pixel d'écran d'écart au plus : tout se cale sur la grille.
+        let close = |a: f32, b: f64| (f64::from(a) - b).abs() * f64::from(density) <= 1.01;
+        let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
+        let (mut count, mut mono) = (0, 0);
+        for item in &session.scene().items {
+            let kyf_scene::Shape::Label(label) = &item.shape else {
                 continue;
             };
-            let font = &text.galley.job.sections[0].format.font_id;
-            if font.family != theme::strong(1.0).family || back.rect.height() > 200.0 {
+            let Some(placed) = view.label(label) else {
+                continue;
+            };
+            if !placed.place.intersects(&screen) {
                 continue;
             }
-            let size = font.size;
-            let row = &text.galley.rows[0];
-            let line = text.pos.y + row.pos.y + row.glyphs[0].pos.y;
-            // Un pixel d'écran d'écart au plus : les deux se calent sur la grille.
-            let close = |a: f32, b: f32| (a - b).abs() * density <= 1.01;
-            assert!(
-                close(back.rect.height(), size * 1.4),
-                "{:?} pour {size}",
-                back.rect
-            );
-            assert!(
-                close(line - back.rect.top(), size * 1.05),
-                "{line} dans {:?}",
-                back.rect
-            );
-            let margin = (back.rect.width() - text.galley.size().x) / 2.0;
-            assert!((margin / size - 0.25).abs() < 0.12, "marge {margin} pour {size}");
+            // Le fond, puis une ligne après l'autre, sans rien entre eux.
+            let place = &placed.place;
+            let back = shapes.iter().position(|shape| {
+                matches!(shape, Shape::Rect(back) if close(back.rect.left(), place.min.x)
+                    && close(back.rect.top(), place.min.y)
+                    && close(back.rect.right(), place.max.x)
+                    && close(back.rect.bottom(), place.max.y))
+            });
+            let back = back.unwrap_or_else(|| panic!("{} à {zoom} n'a pas de fond", item.object));
+            for (rank, (line, written)) in placed.lines(label).enumerate() {
+                let Shape::Text(text) = shapes[back + 1 + rank] else {
+                    panic!("{} à {zoom} : il manque une ligne", item.object);
+                };
+                let font = &text.galley.job.sections[0].format.font_id;
+                assert_eq!(text.galley.text(), line.text());
+                assert_eq!(font.family, theme::written(line.face(), 1.0).family);
+                assert!((f64::from(font.size) - written.size).abs() < 1e-4);
+                let row = &text.galley.rows[0];
+                assert!(close(text.pos.y + row.pos.y + row.glyphs[0].pos.y, written.at.y));
+                let width = text.galley.size().x;
+                let start = match written.align {
+                    Align::Start => text.pos.x,
+                    Align::Middle => text.pos.x + width / 2.0,
+                    Align::End => text.pos.x + width,
+                };
+                assert!(
+                    close(start, written.at.x),
+                    "{} : {start} pour {}",
+                    line.text(),
+                    written.at.x
+                );
+                // Le texte ne sort pas de son fond.
+                let slack = 1.01 / f64::from(density);
+                assert!(f64::from(text.pos.x) >= place.min.x - slack);
+                assert!(f64::from(text.pos.x + width) <= place.max.x + slack);
+                mono += usize::from(line.face() == Face::Mono);
+            }
             count += 1;
         }
-        assert!(count > 0, "échelle {density}, zoom {zoom}");
+        assert!(count > 3, "échelle {density}, zoom {zoom}");
+        assert_eq!(mono > 0, zoom >= 0.55, "échelle {density}, zoom {zoom}");
     }
 }
 
@@ -1251,6 +1299,51 @@ mod images {
                 here,
                 "dense-survole",
             );
+        }
+    }
+
+    /// Les noms et les adresses, de loin et de près. Écrit dans le dossier que nomme `KYFTOPO_CAPTURES`.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_les_etiquettes() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (theme, tone) in [(Theme::Light, "clair"), (Theme::Dark, "fonce")] {
+            for (sample, file, center) in [
+                (Sample::Siege, "siege", "SW-Core"),
+                (Sample::Generated(500), "500", "DIST-3"),
+            ] {
+                let mut window = build(builder(theme, [1440.0, 900.0], 1.0).wgpu(), sample);
+                address(&mut window);
+                let mut shot = |zoom: f64, chosen: bool, hovered: bool, name: String| {
+                    look_at(&mut window, center, zoom);
+                    let session = window.state_mut().session_mut();
+                    let place = session.selected().unwrap().position;
+                    let origin = Point::new(place.x - 720.0 / zoom, place.y - 380.0 / zoom);
+                    session.set_view(View { zoom, origin });
+                    if !chosen {
+                        session.select(None);
+                    }
+                    if hovered {
+                        window.hover_at(pos2(720.0, 380.0));
+                    } else {
+                        window.event(Event::PointerGone);
+                    }
+                    settle(&mut window);
+                    let image = window.render().unwrap();
+                    image
+                        .save(folder.join(format!("{file}-{name}-{tone}.png")))
+                        .unwrap();
+                };
+                for zoom in [0.4, 0.6, 0.9, 2.0] {
+                    shot(zoom, false, false, format!("{:.0}", zoom * 100.0));
+                }
+                for zoom in [0.4, 0.9] {
+                    shot(zoom, false, true, format!("{:.0}-survole", zoom * 100.0));
+                    shot(zoom, true, false, format!("{:.0}-choisi", zoom * 100.0));
+                }
+            }
         }
     }
 

@@ -22,7 +22,9 @@ impl Theme {
             Token::Plan => (0xff_ff_ff, 0x23_23_23),
             Token::Grid => (0xf2_f2_f2, 0x2a_2a_2a),
             Token::Text => (0x1a_1a_1a, 0xf0_f0_f0),
-            Token::Copper | Token::Radio | Token::Console | Token::VlanGray => (0x49_49_49, 0xc6_c6_c6),
+            Token::Second | Token::Copper | Token::Radio | Token::Console | Token::VlanGray => {
+                (0x49_49_49, 0xc6_c6_c6)
+            }
             Token::Fiber => (0xb0_6a_00, 0xd9_9a_2b),
             Token::Direct | Token::VlanBlue => (0x1f_5f_c4, 0x82_b1_ff),
             Token::FibreChannel | Token::VlanRed => (0xc4_55_3a, 0xe8_8a_72),
@@ -73,7 +75,9 @@ mod tests {
     fn tout_se_distingue_du_plan_dans_les_deux_themes() {
         for theme in [Theme::Light, Theme::Dark] {
             let plan = theme.color(Token::Plan);
-            assert!(contrast(theme.color(Token::Text), plan) >= 7.0);
+            for token in [Token::Text, Token::Second] {
+                assert!(contrast(theme.color(token), plan) >= 7.0, "{theme:?} {token:?}");
+            }
             for token in Token::CABLES
                 .into_iter()
                 .chain(Token::VLANS)

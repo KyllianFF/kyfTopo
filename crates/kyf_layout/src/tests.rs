@@ -1,16 +1,17 @@
 use super::*;
 use kyf_model::{Aggregate, CableShape, Cabling, Device, End, Landing, Link, Medium, ObjectId, Position};
+use kyf_scene::Token;
 use std::time::{Duration, Instant};
 
 fn cables(document: &Document) -> Vec<Cable> {
     layout(document).cables
 }
 
-fn device(id: impl Into<String>, name: &str, x: f64, y: f64) -> Device {
+pub(crate) fn device(id: impl Into<String>, name: &str, x: f64, y: f64) -> Device {
     Device::new(ObjectId::new(id.into()), "switch", name, Position { x, y })
 }
 
-fn link(id: impl Into<String>, a: &str, b: &str) -> Link {
+pub(crate) fn link(id: impl Into<String>, a: &str, b: &str) -> Link {
     Link::new(
         ObjectId::new(id.into()),
         ObjectId::new(a),
@@ -43,7 +44,7 @@ impl Dice {
 
 /// Un document quelconque, avec tout ce qu'un fichier peut contenir de pire : équipements confondus ou aux deux bouts
 /// du plan, câbles d'un équipement à lui-même, tracés immenses.
-fn any_document(seed: u64) -> Document {
+pub(crate) fn any_document(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let places: [f64; 13] = [
         0.0, -0.0, 0.5, 1.0, -30.0, 56.0, 57.5, 120.0, 400.0, -1_000.0, 99_999.0, 100_000.0, -100_000.0,
@@ -323,7 +324,7 @@ fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
 }
 
 #[test]
-fn un_nom_est_sous_son_equipement_quelle_que_soit_sa_taille() {
+fn un_nom_garde_sa_taille_quelle_que_soit_celle_de_son_equipement() {
     use kyf_model::DeviceSize::{Large, Normal, Small};
     let mut widths = Vec::new();
     for size in [Small, Normal, Large] {
@@ -333,14 +334,13 @@ fn un_nom_est_sous_son_equipement_quelle_que_soit_sa_taille() {
         let [icon, name] = &scene.items[..] else {
             panic!("un dessin et un nom");
         };
-        assert!(name.bounds.min.y > icon.bounds.max.y);
-        assert_eq!(name.bounds.center().x, icon.bounds.center().x);
+        // À côté du dessin, à la même distance de son bord.
+        assert!(name.bounds.min.x > icon.bounds.center().x);
         widths.push((icon.bounds.width(), name.bounds.width()));
     }
     assert_eq!(widths[1].0, DEVICE_SIZE);
     assert!(widths[0].0 < 36.0 && widths[2].0 > 76.0);
-    // Le nom garde sa taille.
-    assert!(widths.iter().all(|width| width.1 == widths[0].1));
+    assert!(widths.iter().all(|width| (width.1 - widths[0].1).abs() < 1e-9));
 }
 
 #[test]
