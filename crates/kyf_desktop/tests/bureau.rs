@@ -52,8 +52,6 @@ mod windows {
     const HELD: Duration = Duration::from_millis(300);
     /// Au-delà, quelque chose n'arrive pas.
     const LIMIT: Duration = Duration::from_secs(60);
-    /// Changements de taille chronométrés pour chaque rythme.
-    const TIMED: usize = 40;
 
     /// Ce que montre une série : le thème, et la couleur posée à la place de celle de l'application.
     ///
@@ -83,23 +81,7 @@ mod windows {
             series: usize,
             next: usize,
         },
-        /// Les changements de taille chronométrés. `waiting` : le rythme normal est imposé.
-        Time {
-            waiting: bool,
-            at: Instant,
-            spent: Vec<f64>,
-        },
         Close,
-    }
-
-    impl Stage {
-        fn time(waiting: bool) -> Self {
-            Self::Time {
-                waiting,
-                at: Instant::now(),
-                spent: Vec::with_capacity(TIMED),
-            }
-        }
     }
 
     struct Held {
@@ -121,9 +103,6 @@ mod windows {
             self.stage = match stage {
                 Stage::Settle { series, since } => {
                     let Some((theme, witness)) = SERIES.get(series).copied() else {
-                        resize(SIZES[0]);
-                        self.stage = Stage::time(true);
-                        self.shown = size;
                         return;
                     };
                     match since {
@@ -162,32 +141,6 @@ mod windows {
                             series: series + 1,
                             since: None,
                         },
-                    }
-                }
-                Stage::Time {
-                    waiting,
-                    at,
-                    mut spent,
-                } => {
-                    if waiting {
-                        frame.set_wgpu_surface_config(eframe::SurfaceConfig::LOW_LATENCY);
-                    }
-                    if grown {
-                        spent.push(at.elapsed().as_secs_f64() * 1e3);
-                        resize(SIZES[spent.len() % 2]);
-                    }
-                    if spent.len() < TIMED {
-                        // Sans nouvelle taille, le temps court toujours.
-                        let at = if grown { Instant::now() } else { at };
-                        Stage::Time { waiting, at, spent }
-                    } else {
-                        spent.sort_by(f64::total_cmp);
-                        let name = if waiting { "avec attente" } else { "sans attente" };
-                        self.say(format!(
-                            "d'une taille à la suivante, {name} : {:.1} ms (médiane)",
-                            spent[TIMED / 2]
-                        ));
-                        if waiting { Stage::time(false) } else { Stage::Close }
                     }
                 }
                 same => same,
