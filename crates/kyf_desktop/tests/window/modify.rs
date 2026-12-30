@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "edges.rs"]
+mod edges;
+
 /// Le milieu de l'équipement qui porte ce nom, à l'écran.
 pub(crate) fn at(window: &Window, name: &str) -> egui::Pos2 {
     let session = window.state().session();
@@ -47,7 +50,7 @@ pub(crate) fn release(window: &mut Window, pos: egui::Pos2) {
 }
 
 /// Demande la fermeture, comme la croix de la fenêtre.
-fn ask_to_close(window: &mut Window) {
+pub(crate) fn ask_to_close(window: &mut Window) {
     let info = window.input_mut().viewports.entry(egui::ViewportId::ROOT);
     info.or_default().events.push(egui::ViewportEvent::Close);
     window.step();
@@ -79,7 +82,7 @@ pub(crate) fn focused(window: &Window) -> Option<String> {
 }
 
 /// Vrai si la fenêtre a envoyé cette commande à la dernière image.
-fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
+pub(crate) fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
     let sent = &window.output().viewport_output[&egui::ViewportId::ROOT].commands;
     sent.contains(command)
 }
@@ -223,7 +226,7 @@ fn supprimer_montre_un_message_qui_annule() {
     click(&mut window, core, Modifiers::NONE);
     window.key_press(Key::Delete);
     settle(&mut window);
-    let said = "SW-Core retiré, avec 5 câbles.";
+    let said = "SW-Core retiré, avec 5 câbles. Ctrl+Z annule.";
     let node = window.get_by_role_and_label(Role::Status, said);
     assert_eq!(node.accesskit_node().live(), egui::accesskit::Live::Polite);
     let place = area(&window, "Message");
@@ -628,7 +631,7 @@ fn un_calcul_qui_plante_se_dit_et_s_annule() {
     let from = at(&window, "PC-101");
     drag(&mut window, from, from + vec2(60.0, 40.0));
     release(&mut window, from + vec2(60.0, 40.0));
-    let said = "Le plan ne peut pas se redessiner avec ce changement.";
+    let said = "Le plan ne peut pas se redessiner avec ce changement. Ctrl+Z annule.";
     let start = Instant::now();
     while window.query_by_role_and_label(Role::Status, said).is_none() {
         assert!(start.elapsed() < Duration::from_secs(20));

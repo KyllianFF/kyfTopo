@@ -5,6 +5,7 @@ use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::closing::Closing;
 use crate::drawings::Drawings;
+use crate::input;
 use crate::insert::Insert;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
@@ -20,13 +21,14 @@ use eframe::egui::{
 };
 use kyf_app::Command;
 use kyf_app::catalog::{self, DeviceKind};
+use kyf_app::clipboard::Clipboard;
 use kyf_app::model::{Document, ObjectId};
 use kyf_app::plan::{Draft, Plan, Version};
 use kyf_app::samples::Template;
-use kyf_app::session::Session;
-use kyf_app::shortcuts::Action;
+use kyf_app::session::{Insets, Session};
+use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
-use kyf_app::tools::{Effect, Input, Tools};
+use kyf_app::tools::{Buttons, Effect, Input, Tools};
 use kyf_app::workspace::Workspace;
 use kyf_app::{samples, trial};
 use kyf_scene::Point;
@@ -34,6 +36,8 @@ use kyf_scene::Point;
 /// Ce qui se lit sur un schéma vide : la largeur du texte, sa taille, et sa place sous les barres.
 const START: (f32, f32, f32) = (456.0, 14.5, 32.0);
 const START_TEXT: &str = "Commencez par « Ajouter », en bas : choisissez un équipement, puis cliquez sur le plan. Ou tapez  `/`  sur le plan.";
+/// Hauteur d'un message d'une ligne : ce qui se pose tout seul ne va pas dessous.
+const NOTICE: f32 = 40.0;
 /// Côté des dessins dans le catalogue, puis dans la ligne « / ».
 const TILES: (f64, f64) = (44.0, 28.0);
 
@@ -120,6 +124,8 @@ pub struct App {
     measures: bool,
     graphics: String,
     fitted: bool,
+    /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
+    keyboard: Option<(egui::Id, bool)>,
     /// La couleur du plan à la dernière image.
     ground: Color32,
     #[cfg(windows)]
@@ -171,6 +177,7 @@ impl App {
             measures: false,
             graphics,
             fitted: false,
+            keyboard: None,
             ground: Color32::BLACK,
             #[cfg(windows)]
             native: crate::native::Native::default(),
@@ -218,8 +225,11 @@ impl App {
             return;
         }
         self.let_go();
+        keep_name(&mut self.rename, self.open.session_mut());
         self.put_away();
         self.tools.disarm();
+        // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
+        self.finish(false);
         self.fitted = !self.open.open(Some(sample), || sample.document());
         self.drawings = drawings(self.session().document());
         self.canvas = Canvas::default();
@@ -244,8 +254,16 @@ impl App {
 
     /// À chaque image, même fenêtre réduite : une fermeture demandée passe par une question si quelque chose serait perdu.
     pub fn watch_closing(&mut self, ctx: &Context) {
-        let open = &self.open;
-        self.closing.watch(ctx, || open.changed().next().is_some());
+        let (open, tools, rename) = (&mut self.open, &mut self.tools, &mut self.rename);
+        self.closing.watch(ctx, || {
+            keep_name(rename, open.session_mut());
+            drop_objects(ctx, tools, open.desk());
+            open.changed().next().is_some()
+        });
+        if self.carries && self.tools.placing().is_none() {
+            self.carries = false;
+            self.catalog.close();
+        }
     }
 
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
@@ -295,6 +313,8 @@ impl App {
             held: asks || is_writing,
         };
         self.learn();
+        let room = self.room(&bars, true);
+        self.session_mut().set_room(room);
         let before = self.session().version();
         let desk = self.open.desk();
         let effects = self
@@ -315,6 +335,25 @@ impl App {
         }
         self.start_here(ui, &palette, &bars);
 
+        // Avant les barres : Tab y mène juste après le plan.
+        let version = self.session().version();
+        if self.closing.asks() {
+            self.notices.wait(ui);
+        } else {
+            let armed = self
+                .tools
+                .placing()
+                .filter(|_| !self.carries && !self.catalog.is_open());
+            let hint = armed.map(|kind| texts::armed(kind.name));
+            let bottom = self.message_bottom(&bars, true);
+            let (undoes, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
+            if undoes {
+                self.act(Action::Undo, &bars, ui);
+                if has_keyboard && let Some(entry) = self.session().spots().current {
+                    self.give_keyboard(ui, &entry.id, &bars);
+                }
+            }
+        }
         let state = State {
             session: self.open.session(),
             sample: *self.open.key(),
@@ -330,6 +369,8 @@ impl App {
                 Ask::Reveal(id) => {
                     self.session_mut().reveal(&id);
                     self.search.close();
+                    // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
+                    self.give_keyboard(ui, &id, &bars);
                 }
             }
             ui.ctx().request_repaint();
@@ -339,22 +380,9 @@ impl App {
         }
         self.naming(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
-        let version = self.session().version();
-        let armed = self
-            .tools
-            .placing()
-            .filter(|_| !self.carries && !self.catalog.is_open());
-        let hint = armed.map(|kind| texts::armed(kind.name));
-        let bottom = if self.catalog.is_open() {
-            // Le catalogue est à cette place : ce qui se dit passe au-dessus.
-            bars.bottom() - EDGE + BETWEEN + self.catalog.height() + BETWEEN
-        } else {
-            bars.bottom()
-        };
-        if self.notices.show(ui, &palette, version, hint, bottom) {
-            self.act(Action::Undo, &bars, ui);
-        }
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
+            let target = self.menu.target().to_vec();
+            self.session_mut().select_only(target);
             self.act(action, &bars, ui);
         }
         if self.closing.asks() {
@@ -362,10 +390,37 @@ impl App {
             let names: Vec<&str> = changed
                 .map(|key| key.map_or("Autre schéma", Sample::name))
                 .collect();
-            self.closing.show(ui, &palette, &names);
+            if names.is_empty() {
+                self.closing.forget();
+                ui.ctx().request_repaint();
+            } else {
+                self.closing.show(ui, &palette, &names);
+            }
         }
+        let focused = ui.memory(|memory| memory.focused());
+        let focused = focused.filter(|_| !self.canvas.has_keyboard(ui));
+        self.keyboard = focused.map(|id| (id, ui.ctx().text_edit_focused()));
         // Ce qui vient de changer se calcule sans attendre l'image suivante.
         self.compute(ui.ctx());
+    }
+
+    /// Où se pose un message, au-dessus du bord. `stays` : le catalogue reste ouvert, et le message passe au-dessus de lui.
+    fn message_bottom(&self, bars: &Bars, stays: bool) -> f32 {
+        if stays && self.catalog.is_open() {
+            bars.bottom() - EDGE + BETWEEN + self.catalog.height() + BETWEEN
+        } else {
+            bars.bottom()
+        }
+    }
+
+    /// Ce que les barres, le catalogue et un message laissent voir du plan.
+    fn room(&self, bars: &Bars, stays: bool) -> Insets {
+        let above = NOTICE + BETWEEN / 2.0;
+        Insets {
+            side: f64::from(EDGE),
+            top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
+            bottom: f64::from(self.message_bottom(bars, stays) + above),
+        }
     }
 
     /// Reçoit le plan calculé, et lance le suivant. Un calcul qui échoue ne ferme rien : l'ancien plan reste, et on peut annuler.
@@ -373,10 +428,12 @@ impl App {
         let session = self.open.session_mut();
         if self.worker.update(ctx, session) {
             let version = session.version();
+            // Après « Annuler » ou « Rétablir », ce qui a échoué n'est pas la dernière action : l'annuler déferait autre chose.
+            let is_new = session.can_undo() && !session.can_redo();
             let notice = Notice {
                 name: None,
                 text: "Le plan ne peut pas se redessiner avec ce changement.".to_owned(),
-                undoes: session.can_undo().then_some(version),
+                undoes: is_new.then_some(version),
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
@@ -447,20 +504,29 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Menu { at } => {
-                let corner = ui.max_rect().min;
-                self.menu.open(corner + vec2(at.x as f32, at.y as f32));
+                let at = ui.max_rect().min + vec2(at.x as f32, at.y as f32);
+                self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
+            Effect::Window(Action::Measures) if self.closing.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}
             Effect::Window(Action::Cancel) => {
+                // Un appui, un effet : le plus proche. Un bouton disparu depuis n'avait plus le clavier.
+                let keyboard = self.keyboard.filter(|(id, _)| ctx.read_response(*id).is_some());
+                let elsewhere = keyboard.filter(|(id, _)| !self.catalog.holds(*id));
                 if let Some(device) = self.rename.close() {
                     self.give_keyboard(ui, &device, bars);
                 } else if self.insert.close() {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
+                } else if let Some((_, is_field)) = elsewhere {
+                    // egui vient de reprendre le clavier. Quitter le champ ferme aussi ce qu'il a trouvé.
+                    if is_field {
+                        self.search.close();
+                    }
                 } else if !self.catalog.escape() && !self.search.close() {
                     self.session_mut().select(None);
                 }
@@ -547,7 +613,8 @@ impl App {
         tiles.begin([large, small, large].map(|side| side * density), false);
         let armed = self.tools.placing();
         let bottom = bars.bottom() - EDGE + BETWEEN;
-        let pick = self.catalog.show(ui, palette, bottom, armed, tiles);
+        let top = bars.top() - EDGE;
+        let pick = self.catalog.show(ui, palette, (top, bottom), armed, tiles);
         let inserted = self.insert.show(ui, palette, ui.max_rect().min, tiles);
         if let Some(kind) = armed.filter(|_| self.carries && self.tools.preview().is_none())
             && let Some(at) = ui.input(|input| input.pointer.latest_pos())
@@ -585,6 +652,8 @@ impl App {
     /// Pose un équipement sans passer par le pointeur. Sauf si le catalogue reste ouvert, le clavier va à l'équipement posé.
     fn pose(&mut self, ui: &Ui, kind: &'static DeviceKind, at: Option<Point>, stays: bool, bars: &Bars) {
         self.tools.disarm();
+        let room = self.room(bars, stays);
+        self.session_mut().set_room(room);
         let effect = self.tools.pose(kind, at, self.open.session_mut());
         let is_done = !matches!(effect, Effect::Failed(_));
         self.obey(effect, bars, false, ui);
@@ -766,6 +835,31 @@ fn typed(ctx: &Context) -> String {
         });
     });
     typed
+}
+
+/// Garde le nom en train de s'écrire, comme un clic ailleurs. Un nom refusé laisse l'ancien.
+fn keep_name(rename: &mut Rename, session: &mut Session) {
+    if let Some(Named { device, name, .. }) = rename.leave() {
+        let _ = session.play(&Command::Rename { device, name });
+    }
+}
+
+/// Termine un déplacement en cours, ou pose la tuile qui glisse, comme si tout se relâchait : cela compte alors parmi les
+/// changements. Un échec remet tout en place, et il n'y a rien à perdre.
+fn drop_objects(ctx: &Context, tools: &mut Tools, (session, clipboard): (&mut Session, &mut Clipboard)) {
+    let carries = tools.is_busy() && tools.preview().is_some();
+    if session.dragged().is_none() && !carries {
+        return;
+    }
+    let tick = Input::Tick {
+        seconds: 0.0,
+        mods: input::mods(ctx.input(|input| input.modifiers)),
+        buttons: Buttons::default(),
+    };
+    let _ = tools.handle(tick, session, clipboard);
+    for arrow in Arrow::ALL {
+        let _ = tools.handle(Input::KeyUp(Key::Arrow(arrow)), session, clipboard);
+    }
 }
 
 fn drawings(document: &Document) -> Drawings {

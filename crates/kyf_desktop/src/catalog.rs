@@ -25,8 +25,12 @@ const PAD: f32 = 10.0;
 const NARROW: f32 = 620.0;
 /// Hauteur d'une tuile, côté de son dessin, et écart entre deux tuiles.
 const TILE: (f32, f32, f32) = (78.0, 44.0, 6.0);
-/// Rangées visibles.
-const ROWS: f32 = 3.0;
+/// Rangées visibles et présence de l'aide, de la forme la plus haute à la plus basse.
+const SHAPES: [(f32, bool); 3] = [(3.0, true), (2.0, true), (2.0, false)];
+/// Hauteur de l'aide : large, puis étroite.
+const HELP_TALL: (f32, f32) = (32.0, 16.0);
+/// Ce que le catalogue laisse au plan, pour un message et un équipement posé.
+const LEFT: f32 = 140.0;
 /// Largeur de la barre de défilement.
 const BAR: f32 = 6.0;
 /// Largeur de la liste des familles : large, puis étroite.
@@ -99,6 +103,7 @@ impl Catalog {
     /// L'ouvre, la recherche prête. `text` : ce qui est déjà tapé.
     pub fn open(&mut self, text: String) {
         *self = Self {
+            height: self.height,
             is_open: true,
             text,
             asks: Some(To::Search),
@@ -123,6 +128,11 @@ impl Catalog {
         was_open
     }
 
+    /// Vrai si cet objet d'egui est à lui.
+    pub fn holds(&self, id: Id) -> bool {
+        self.is_open && self.ids.contains(&id)
+    }
+
     /// Vrai si le clavier y est.
     pub fn has_keyboard(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|memory| memory.focused());
@@ -130,12 +140,12 @@ impl Catalog {
         self.is_open && (self.asks.is_some() || focused.is_some_and(|id| self.ids.contains(&id)))
     }
 
-    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `armed` : la tuile en main. Rend ce qui est demandé.
+    /// Pose le catalogue, `bottom` pixels au-dessus du bord. `top` : ce que les barres du haut prennent. `armed` : la tuile en main. Rend ce qui est demandé.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        bottom: f32,
+        (top, bottom): (f32, f32),
         armed: Option<&'static DeviceKind>,
         drawings: &mut Drawings,
     ) -> Option<Pick> {
@@ -145,6 +155,13 @@ impl Catalog {
         let whole = ui.max_rect().width();
         let is_narrow = whole < NARROW;
         let width = (whole - 2.0 * EDGE).min(WIDTH);
+        let help = if is_narrow { HELP_TALL.1 } else { HELP_TALL.0 };
+        let free = ui.max_rect().height() - top - bottom - LEFT;
+        let fits = |(rows, has_help): &(f32, bool)| {
+            let help = if *has_help { BETWEEN + help } else { 0.0 };
+            2.0 * PAD + 2.0 + HEIGHT + BETWEEN + rows * (TILE.0 + TILE.2) - TILE.2 + help <= free
+        };
+        let shape = SHAPES.into_iter().find(fits).unwrap_or(SHAPES[2]);
         let frame = panel_frame(palette)
             .stroke(Stroke::new(1.0, palette.border))
             .shadow(shadow(palette))
@@ -159,7 +176,7 @@ impl Catalog {
                     .show(ui, |ui| {
                         ui.set_width(width - 2.0 * PAD - 2.0);
                         ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
-                        self.content(ui, palette, is_narrow, armed, drawings)
+                        self.content(ui, palette, (is_narrow, shape), armed, drawings)
                     })
                     .inner
             });
@@ -171,7 +188,7 @@ impl Catalog {
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
-        is_narrow: bool,
+        (is_narrow, (rows, has_help)): (bool, (f32, bool)),
         armed: Option<&'static DeviceKind>,
         drawings: &mut Drawings,
     ) -> Option<Pick> {
@@ -242,18 +259,20 @@ impl Catalog {
             [kind, ..] => format!("{} équipements, {}", found.len(), kind.name),
         };
         announce(ui, "found", row.min, &said);
-        let pick = self.tiles(ui, palette, is_narrow, armed, &found, drawings, &mut ids);
+        let pick = self.tiles(ui, palette, (is_narrow, rows), armed, &found, drawings, &mut ids);
 
-        let help = if is_narrow {
-            HELP.to_owned()
-        } else {
-            format!("{HELP}{MORE_HELP}")
-        };
-        let spoken = help.replace(['`', '\n'], " ");
-        let help = Keyed::new(ui.painter(), &help, 12.0, ui.available_width(), Align::Min);
-        let (rect, label) = ui.allocate_exact_size(help.size(), Sense::hover());
-        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
-        help.paint(ui.painter(), palette, rect.min, palette.second);
+        if has_help {
+            let help = if is_narrow {
+                HELP.to_owned()
+            } else {
+                format!("{HELP}{MORE_HELP}")
+            };
+            let spoken = help.replace(['`', '\n'], " ");
+            let help = Keyed::new(ui.painter(), &help, 12.0, ui.available_width(), Align::Min);
+            let (rect, label) = ui.allocate_exact_size(help.size(), Sense::hover());
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+            help.paint(ui.painter(), palette, rect.min, palette.second);
+        }
 
         if is_ready {
             if self.asks.take_if(|to| *to == To::Tile).is_some()
@@ -276,7 +295,7 @@ impl Catalog {
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
-        is_narrow: bool,
+        (is_narrow, rows): (bool, f32),
         armed: Option<&'static DeviceKind>,
         found: &[&'static DeviceKind],
         drawings: &mut Drawings,
@@ -285,7 +304,7 @@ impl Catalog {
         let (height, _, gap) = TILE;
         let columns = if is_narrow { 4 } else { 6 };
         let width = ui.available_width();
-        let tall = ROWS * height + (ROWS - 1.0) * gap;
+        let tall = rows * height + (rows - 1.0) * gap;
         self.active = self.active.min(found.len().saturating_sub(1));
         let moved = self.keys(ui, found, columns);
         let scroll = &mut ui.spacing_mut().scroll;

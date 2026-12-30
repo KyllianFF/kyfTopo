@@ -6,9 +6,10 @@ use eframe::egui::{
     self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, accesskit::Role, pos2, vec2,
 };
 use kyf_app::model::{MAX_NAME, ObjectId};
+use kyf_app::plan::Version;
 use kyf_app::session::Session;
-use kyf_scene::Point;
 use kyf_scene::label::{NAME_SIZE, Side, text_size};
+use kyf_scene::{Point, View};
 
 /// Taille du nom dans le champ, au moins : de loin, il reste lisible.
 const SMALLEST: f32 = 12.0;
@@ -70,6 +71,15 @@ pub struct Named {
 #[derive(Default)]
 pub struct Rename {
     editing: Option<Editing>,
+    /// Où est la petite barre.
+    near: Option<Near>,
+}
+
+/// De quel côté de l'équipement est la petite barre, et pour quoi ce côté a été choisi.
+struct Near {
+    device: ObjectId,
+    seen: (Version, View, Rect, Rect),
+    side: usize,
 }
 
 impl Rename {
@@ -132,9 +142,11 @@ impl Rename {
                 *pressed && !editing.field.contains(*pos)
             })
         });
-        if !is_away {
-            return None;
-        }
+        if is_away { self.leave() } else { None }
+    }
+
+    /// Ferme le champ. Rend le nom à garder ; s'il ne reste rien d'écrit, l'ancien reste.
+    pub fn leave(&mut self) -> Option<Named> {
         let editing = self.editing.take()?;
         (!editing.text.trim().is_empty()).then_some(Named {
             device: editing.device,
@@ -233,6 +245,50 @@ impl Rename {
         named
     }
 
+    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
+    /// bouge, et à égalité. `None` si l'équipement n'est pas à l'écran, ou si aucun côté n'a la place.
+    fn beside(
+        &mut self,
+        id: &ObjectId,
+        session: &Session,
+        (corner, device): (Pos2, Rect),
+        size: egui::Vec2,
+        free: Rect,
+    ) -> Option<Pos2> {
+        if !free.intersects(device) {
+            return None;
+        }
+        let sides = sides(device, size, free);
+        let before = self.near.take_if(|near| near.device == *id);
+        let seen = (session.plan().version(), session.view(), device, free);
+        let known = before.as_ref().map(|near| near.side);
+        if let Some(near) = before.filter(|near| near.seen == seen) {
+            return sides[self.near.insert(near).side];
+        }
+        // Un équipement qui vient d'arriver attend le plan qui place son nom.
+        if known.is_none() && session.draft().is_some() {
+            return None;
+        }
+        let hides = |at: Pos2| {
+            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
+            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
+            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
+        };
+        let costs = sides.iter().enumerate();
+        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
+        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
+            let moves = |side: &usize| known.is_some_and(|known| known != *side);
+            let order = a.total_cmp(c).then(b.total_cmp(d));
+            order.then(moves(one).cmp(&moves(two)))
+        })?;
+        self.near = Some(Near {
+            device: id.clone(),
+            seen,
+            side,
+        });
+        sides[side]
+    }
+
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
     /// garder.
     pub fn bar(
@@ -248,12 +304,11 @@ impl Rename {
         let id = Id::unique("Nom dans la barre");
         let connect = Button::text("Connecter", Look::Bare).with(Glyph::Cable).soon();
         let size = vec2(BAR_FIELD + 9.0 + connect.needs(ui), HEIGHT) + egui::Vec2::splat(10.0);
-        let side = session.name_place().map(|(side, _)| side);
         let is_writing = self
             .editing
             .as_ref()
             .is_some_and(|editing| editing.spot == Spot::Bar);
-        let at = beside(place, size, side, free)?;
+        let at = self.beside(&device.id, session, (corner, place), size, free)?;
         let named = if is_writing { self.keys(ui, id) } else { None };
         egui::Area::new(Id::unique("Équipement choisi"))
             .accessible_name("Équipement choisi")
@@ -296,27 +351,18 @@ fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
     Rect::from_min_max(pos(place.min), pos(place.max))
 }
 
-/// Où tient la petite barre : en face du nom, sinon ailleurs autour de l'équipement. `None` s'il n'est pas à l'écran.
-fn beside(device: Rect, size: egui::Vec2, name: Option<Side>, free: Rect) -> Option<Pos2> {
-    if !free.intersects(device) {
-        return None;
-    }
-    let middle = device.center();
-    let across = middle.x - size.x / 2.0;
+/// Les places de la petite barre autour d'un équipement : dessus, dessous, à droite, à gauche. `None` là où elle ne tient pas.
+fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
+    let middle = device.center() - size / 2.0;
     // Au-dessus ou au-dessous, elle peut glisser de côté.
-    let across = across.min(free.right() - size.x).max(free.left());
-    let left = pos2(device.left() - AWAY - size.x, middle.y - size.y / 2.0);
-    let right = pos2(device.right() + AWAY, middle.y - size.y / 2.0);
-    let above = pos2(across, device.top() - AWAY - size.y);
-    let below = pos2(across, device.bottom() + AWAY);
-    let order = match name {
-        Some(Side::Left) => [right, above, below],
-        Some(Side::Below | Side::Center) | None => [above, right, left],
-        Some(Side::Above) => [below, right, left],
-        Some(Side::Right) => [left, above, below],
-    };
-    let mut fits = order.into_iter();
-    fits.find(|at| free.contains_rect(Rect::from_min_size(*at, size)))
+    let across = middle.x.min(free.right() - size.x).max(free.left());
+    let all = [
+        pos2(across, device.top() - AWAY - size.y),
+        pos2(across, device.bottom() + AWAY),
+        pos2(device.right() + AWAY, middle.y),
+        pos2(device.left() - AWAY - size.x, middle.y),
+    ];
+    all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))))
 }
 
 /// Le champ, son texte tout choisi la première fois.

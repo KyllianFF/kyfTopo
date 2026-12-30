@@ -25,7 +25,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - VLAN écrits sur les câbles, dans la couleur du VLAN : courts de loin, entiers de près. Une seule étiquette pour un agrégat, une par configuration pour des câbles parallèles.
 - Ports et débits au bout de chaque câble à partir de 150 %.
 - Le survol montre les étiquettes qui attendaient leur place, et une bulle donne la liste entière des VLAN quand elle est abrégée.
-- La recherche trouve aussi un équipement par son adresse.
+- La recherche trouve aussi un équipement par son adresse. Entrée le choisit et lui donne le clavier : les flèches et Suppr agissent sur lui.
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
 - Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte.
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.

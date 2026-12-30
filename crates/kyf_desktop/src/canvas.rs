@@ -5,6 +5,7 @@
 
 use crate::drawings::{Drawings, WHITE, push_quad};
 use crate::input;
+use crate::menu;
 use crate::relief::{self, FRAME, Raised, Relief, kept};
 use crate::still::{self, Still};
 use crate::theme::{self, Palette};
@@ -170,7 +171,7 @@ impl Canvas {
     }
 
     /// Vrai si l'objet courant du plan a le clavier.
-    fn has_keyboard(&self, ui: &Ui) -> bool {
+    pub fn has_keyboard(&self, ui: &Ui) -> bool {
         let focused = ui.memory(|memory| memory.focused());
         focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
     }
@@ -252,6 +253,7 @@ impl Canvas {
                         Input::Release { at, button, mods }
                     } else if is_plan(pos) {
                         self.pressed = true;
+                        menu::close(ctx);
                         if is_elsewhere {
                             ui.memory_mut(|memory| {
                                 if let Some(focused) = memory.focused() {
@@ -407,6 +409,11 @@ impl Canvas {
             return;
         };
         self.wheel(ui);
+        // Les événements, pas le défilement : adouci, il dure encore après l'ouverture du menu.
+        let has_turned = |event: &Event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_));
+        if ui.input(|input| input.events.iter().any(has_turned)) {
+            menu::close(ui.ctx());
+        }
         let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
         // Pincer, ou Ctrl et la molette. egui met alors le défilement à zéro.
         if pinch != 1.0 {

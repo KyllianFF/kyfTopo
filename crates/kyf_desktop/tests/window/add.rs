@@ -1,6 +1,6 @@
 //! Ajouter, copier, coller, dupliquer et renommer, dans l'application entière.
 
-use super::modify::{at, click, drag, focused, names_chosen, release, written};
+use super::modify::{ask_to_close, at, click, drag, focused, names_chosen, release, sent, written};
 use super::*;
 
 const TILE: &str = "Ajouter : Imprimante ou multifonction";
@@ -405,7 +405,7 @@ fn le_catalogue_tient_a_toutes_les_tailles() {
         window.run();
         let place = area(&window, "Catalogue");
         assert!(
-            screen.contains_rect(place) && place.height() > 300.0,
+            screen.contains_rect(place) && place.height() > 220.0,
             "{size:?} {place:?}"
         );
         for island in ISLANDS {
@@ -421,6 +421,197 @@ fn le_catalogue_tient_a_toutes_les_tailles() {
             "{size:?} {said:?}"
         );
     }
+}
+
+/// Ce qui se pose sans pointeur se voit en entier, sans fermer le catalogue, tant qu'il y a la place.
+#[test]
+fn ce_qui_se_pose_sans_pointeur_se_voit_sans_fermer_le_catalogue() {
+    for (size, count) in [([1280.0, 800.0], 8), ([470.0, 540.0], 3)] {
+        let mut window = build(builder(Theme::Light, size, 1.0), Sample::Empty);
+        letters(&mut window, "a");
+        window.run();
+        for _ in 0..count {
+            let tile = window.get_by_label("Ajouter : Routeur").rect().center();
+            click(&mut window, tile, Modifiers::SHIFT);
+            settle(&mut window);
+        }
+        let mut covers: Vec<_> = ISLANDS.iter().map(|island| area(&window, island)).collect();
+        covers.push(area(&window, "Catalogue"));
+        covers.push(area(&window, "Message"));
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
+        let session = window.state().session();
+        assert_eq!(session.document().devices().len(), count);
+        for device in session.document().devices() {
+            let place = session.place(&device.id).unwrap();
+            let pos = |point: Point| pos2(point.x as f32, point.y as f32);
+            let place = egui::Rect::from_min_max(pos(place.min), pos(place.max));
+            assert!(screen.contains_rect(place), "{size:?} {place:?}");
+            for cover in &covers {
+                assert!(
+                    !cover.intersects(place),
+                    "{size:?} {} {place:?} {cover:?}",
+                    device.name
+                );
+            }
+            let place = device.position;
+            assert_eq!((place.x % 20.0, place.y % 20.0), (0.0, 0.0), "{size:?}");
+        }
+    }
+}
+
+/// Un appui sur Échap, un effet, du plus proche au plus lointain.
+#[test]
+fn echap_ferme_un_champ_a_la_fois() {
+    let mut window = window(Sample::Siege);
+    let core = at(&window, "SW-Core");
+    let escape = |window: &mut Window| {
+        window.key_press(Key::Escape);
+        window.run();
+    };
+    window.get_by_label("Chercher un équipement").focus();
+    window.run();
+    letters(&mut window, "sw");
+    window.run();
+    click(&mut window, core, Modifiers::NONE);
+    window.run();
+    let chosen = |window: &Window| names_chosen(window) == ["SW-Core"];
+    // Le nom, puis le texte cherché, puis le choix.
+    window.key_press(Key::F2);
+    window.run();
+    escape(&mut window);
+    assert!(window.query_by_label("Renommer").is_none());
+    assert!(chosen(&window) && window.state().searched() == "sw");
+    // La ligne « / », rien d'autre.
+    letters(&mut window, "/");
+    window.run();
+    escape(&mut window);
+    assert!(window.query_by_label("Insérer un équipement").is_none());
+    assert!(chosen(&window) && window.state().searched() == "sw");
+    // Le texte du catalogue, le catalogue, ce qui était cherché, le choix.
+    letters(&mut window, "anas");
+    window.run();
+    assert!(window.query_by_label("Ajouter : Switch administrable").is_none());
+    escape(&mut window);
+    assert!(window.query_by_label("Ajouter : Switch administrable").is_some());
+    escape(&mut window);
+    assert!(!catalog_is_open(&window) && chosen(&window) && window.state().searched() == "sw");
+    escape(&mut window);
+    assert!(chosen(&window) && window.state().searched().is_empty());
+    escape(&mut window);
+    assert!(names_chosen(&window).is_empty());
+    // Un bouton hors du catalogue rend d'abord le clavier.
+    letters(&mut window, "a");
+    window.run();
+    window.get_by_label("Tout voir").focus();
+    window.run();
+    escape(&mut window);
+    assert!(catalog_is_open(&window));
+    escape(&mut window);
+    assert!(!catalog_is_open(&window));
+}
+
+/// Rien ne se perd sans question.
+#[test]
+fn fermer_pendant_un_renommage_ou_un_glissement_pose_la_question() {
+    use egui::ViewportCommand::CancelClose;
+    let stays = |window: &mut Window| {
+        ask_to_close(window);
+        assert!(sent(window, &CancelClose));
+        window.run();
+        assert!(window.query_by_label("Rester").is_some());
+        window.key_press(Key::Escape);
+        settle(window);
+        assert!(window.query_by_label("Rester").is_none());
+    };
+    let rename = |text: &str| {
+        let mut window = window(Sample::Siege);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        window.key_press(Key::F2);
+        window.run();
+        letters(&mut window, text);
+        window.run();
+        window
+    };
+    let mut named = rename("Coeur");
+    stays(&mut named);
+    assert!(all_names(&named).contains(&"Coeur".to_owned()));
+    assert_eq!(steps(&mut named), 1);
+    // Le même nom ne change rien : la fenêtre se ferme.
+    let mut same = rename("SW-Core");
+    ask_to_close(&mut same);
+    assert!(!sent(&same, &CancelClose));
+
+    let plan = pos2(100.0, 200.0);
+    let carry = |to: egui::Pos2| {
+        let mut window = window(Sample::Siege);
+        letters(&mut window, "a");
+        window.run();
+        let tile = window.get_by_label(TILE).rect().center();
+        drag(&mut window, tile, to);
+        window
+    };
+    let mut carried = carry(plan);
+    stays(&mut carried);
+    release(&mut carried, plan);
+    settle(&mut carried);
+    assert_eq!(names_chosen(&carried), ["IMP 1"]);
+    assert!(!catalog_is_open(&carried));
+    assert_eq!(steps(&mut carried), 1);
+    // Au-dessus d'une barre, elle ne se poserait pas : rien à perdre.
+    let bar = area(&carried, "Outils").center();
+    let mut nowhere = carry(bar);
+    ask_to_close(&mut nowhere);
+    assert!(!sent(&nowhere, &CancelClose));
+}
+
+/// La question passe devant ce qui s'écrit.
+#[test]
+fn les_lettres_ne_vont_a_aucun_champ_sous_la_question() {
+    for open in ["a", "/"] {
+        let mut window = window(Sample::Siege);
+        letters(&mut window, "s");
+        settle(&mut window);
+        letters(&mut window, open);
+        window.run();
+        ask_to_close(&mut window);
+        window.run();
+        assert!(window.query_by_label("Rester").is_some());
+        letters(&mut window, "nas");
+        window.run();
+        assert_eq!(all_names(&window).len(), devices(&window).len());
+        let writes = written(&window).iter().any(|(text, _)| text == "nas");
+        assert!(!writes, "{open}");
+        window.key_press(Key::Escape);
+        window.run();
+        assert!(window.query_by_label("Rester").is_none());
+    }
+}
+
+/// Changer de schéma garde le nom en cours d'écriture, même sans clic : un lecteur d'écran n'en fait pas.
+#[test]
+fn changer_de_schema_garde_le_nom_en_cours() {
+    let mut window = window(Sample::Siege);
+    let core = at(&window, "SW-Core");
+    click(&mut window, core, Modifiers::NONE);
+    window.key_press(Key::F2);
+    window.run();
+    letters(&mut window, "Coeur");
+    window.run();
+    let go = |window: &mut Window, from: &str, to: &str| {
+        window
+            .get_by_label(&format!("Schéma ouvert : {from}"))
+            .click_accesskit();
+        window.run();
+        window
+            .get_by_role_and_label(Role::MenuItemRadio, to)
+            .click_accesskit();
+        settle(window);
+    };
+    go(&mut window, "Réseau du siège", "Schéma vide");
+    assert!(all_names(&window).is_empty());
+    go(&mut window, "Schéma vide", "Réseau du siège");
+    assert!(all_names(&window).contains(&"Coeur".to_owned()));
 }
 
 /// Le texte donné au presse-papiers à cette image.
@@ -643,6 +834,56 @@ fn des_cables_seuls_ne_se_copient_pas() {
     }
 }
 
+/// La petite barre va du côté où elle cache le moins, et n'en bouge pas toute seule.
+#[test]
+fn la_petite_barre_cache_le_moins_possible() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for name in ["SW-Core", "FW-1", "FW-2", "PC-101", "SW-Etage1", "Internet"] {
+            let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+            let place = at(&window, name);
+            click(&mut window, place, Modifiers::NONE);
+            settle(&mut window);
+            let bar = area(&window, "Équipement choisi");
+            let hidden = |bar: egui::Rect| {
+                let point = |pos: egui::Pos2| Point::new(pos.x.into(), pos.y.into());
+                let bar = kyf_scene::Rect::from_points(point(bar.min), point(bar.max));
+                window.state().session().hidden_by(&bar)
+            };
+            let own = hidden(bar);
+            // Les trois autres côtés, à la même distance : aucun ne ferait mieux.
+            let free = egui::Rect::from_min_max(
+                pos2(12.0, area(&window, "Recherche").bottom()),
+                pos2(size[0] - 12.0, area(&window, "Outils").top()),
+            );
+            let device = window.state().session().selected().unwrap().id.clone();
+            let half = window.state().session().place(&device).unwrap().width() as f32 / 2.0;
+            for (x, y) in [(0.0, -1.0), (0.0, 1.0), (1.0, 0.0), (-1.0, 0.0)] {
+                let away = vec2(
+                    x * (bar.width() / 2.0 + 20.0 + half),
+                    y * (bar.height() / 2.0 + 20.0 + half),
+                );
+                let mut other = egui::Rect::from_center_size(place + away, bar.size());
+                if x == 0.0 {
+                    let slide =
+                        (free.left() - other.left()).max(0.0) + (free.right() - other.right()).min(0.0);
+                    other = other.translate(vec2(slide, 0.0));
+                }
+                if free.contains_rect(other) {
+                    assert!(
+                        own.0 <= hidden(other).0 + 40.0,
+                        "{size:?} {name} {own:?} {other:?}"
+                    );
+                }
+            }
+            for pos in [pos2(5.0, 300.0), place, pos2(200.0, 330.0)] {
+                window.hover_at(pos);
+                window.run_steps(20);
+                assert_eq!(area(&window, "Équipement choisi"), bar);
+            }
+        }
+    }
+}
+
 /// Les images à regarder.
 #[cfg(windows)]
 mod images {
@@ -686,7 +927,7 @@ mod images {
             ("05-apercu", Sample::Siege, |window| {
                 window.state_mut().session_mut().zoom_reset();
                 settle(window);
-                letters(window, "a");
+                letters(window, "aimp");
                 window.run();
                 window.get_by_label(TILE).click();
                 window.run();
@@ -694,7 +935,7 @@ mod images {
                 window.hover_at(place);
             }),
             ("06-pose-et-choisi", Sample::Siege, |window| {
-                letters(window, "a");
+                letters(window, "aimp");
                 window.run();
                 window.get_by_label(TILE).click();
                 window.run();

@@ -8,6 +8,7 @@ use eframe::egui::{
     text::LayoutJob, vec2,
 };
 use kyf_app::plan::Version;
+use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts::Notice;
 
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
@@ -24,6 +25,8 @@ struct Shown {
     left: f64,
     /// L'heure de l'image d'avant.
     before: Option<f64>,
+    /// Le pointeur ou le clavier était dessus à l'image d'avant : le temps passé depuis ne compte pas.
+    was_held: bool,
 }
 
 /// Le message à l'écran, s'il y en a un.
@@ -40,6 +43,7 @@ impl Notices {
             version,
             left: STAYS,
             before: None,
+            was_held: false,
         });
     }
 
@@ -48,8 +52,16 @@ impl Notices {
         self.shown = None;
     }
 
+    /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
+    pub fn wait(&mut self, ui: &Ui) {
+        announce(ui, "message", ui.max_rect().min, "");
+        if let Some(shown) = &mut self.shown {
+            (shown.before, shown.was_held) = (None, false);
+        }
+    }
+
     /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. `hint` : ce qui se dit quand il n'y en a pas,
-    /// tant qu'il le faut. Vrai si « Annuler » est cliqué.
+    /// tant qu'il le faut. Vrai si « Annuler » est cliqué, puis s'il avait le clavier.
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -57,16 +69,21 @@ impl Notices {
         version: Version,
         hint: Option<Notice>,
         bottom: f32,
-    ) -> bool {
+    ) -> (bool, bool) {
         let now = ui.input(|input| input.time);
         self.shown
             .take_if(|shown| shown.version != version || shown.left <= 0.0);
         // Le nœud existe toujours : seul son changement est annoncé.
         let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
-        let said = notice.as_ref().map(Notice::to_string);
+        let said = notice.as_ref().map(|notice| {
+            // Le bouton est loin au clavier : la touche se dit avec le message.
+            let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
+            let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
+            format!("{notice}{undo}")
+        });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
         let Some(notice) = notice else {
-            return false;
+            return (false, false);
         };
         let undoes = notice.undoes == Some(version);
         let area = egui::Area::new(egui::Id::unique("Message"))
@@ -89,19 +106,21 @@ impl Notices {
             });
         let (clicked, has_focus) = area.inner;
         let Some(shown) = &mut self.shown else {
-            return false;
+            return (false, false);
         };
         // Le temps s'arrête tant que l'on est dessus.
         let is_held = has_focus || area.response.contains_pointer();
         let before = shown.before.replace(now).unwrap_or(now);
-        if !is_held {
+        if !std::mem::replace(&mut shown.was_held, is_held) {
             shown.left -= now - before;
+        }
+        if !is_held || shown.left <= 0.0 {
             ui.ctx().request_repaint_after_secs(shown.left.max(0.0) as f32);
         }
         if clicked {
             self.shown = None;
         }
-        clicked
+        (clicked, has_focus)
     }
 }
 
