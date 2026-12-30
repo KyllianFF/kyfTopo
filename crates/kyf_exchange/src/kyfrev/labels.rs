@@ -27,16 +27,36 @@ pub struct Losses {
     pub cut: usize,
 }
 
+/// Vrai pour un blanc, un caractère de contrôle, et un signe invisible : ceux de sens d'écriture feraient lire un nom à
+/// l'envers, les autres donneraient deux noms pareils à l'œil.
+fn is_blank(one: char) -> bool {
+    one.is_whitespace()
+        || one.is_control()
+        || matches!(one, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}' | '\u{feff}')
+}
+
 impl Losses {
-    /// Un texte sur une seule ligne, sans caractère de contrôle, coupé à `max` caractères.
+    /// Un texte sur une seule ligne, coupé à `max` caractères. Les blancs et les signes qui ne se voient pas y font un seul
+    /// espace : l'écran et un fichier SVG écrivent alors la même chose.
     pub fn line(&mut self, text: &str, max: usize) -> String {
-        let mut characters = text.trim().chars();
-        let line = characters
-            .by_ref()
-            .take(max)
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        self.cut += usize::from(characters.next().is_some());
+        let mut line = String::new();
+        let (mut count, mut space) = (0, false);
+        for one in text.chars() {
+            if is_blank(one) {
+                space = count > 0;
+                continue;
+            }
+            count += 1 + usize::from(space);
+            if count > max {
+                self.cut += 1;
+                break;
+            }
+            if std::mem::take(&mut space) {
+                line.push(' ');
+            }
+            line.push(one);
+        }
         line
     }
 
@@ -45,13 +65,17 @@ impl Losses {
         self.line(&text, MAX_SHORT_TEXT)
     }
 
-    /// Une adresse et son préfixe : `10.0.0.1/24`. `None` si elle est vide.
+    /// Une adresse et son préfixe : `10.0.0.1/24`. `None` si elle est vide. Celle qui porte déjà son masque le garde seul,
+    /// là où kyfRev en écrit un second.
     pub fn address(&mut self, address: Loose<Box<str>>, prefix: Loose<f64>) -> Option<String> {
         let mut text = self.short(address);
         if text.is_empty() {
             return None;
         }
         if let Some(prefix) = prefix.take(&mut self.wrong) {
+            if text.contains('/') {
+                return Some(text);
+            }
             // Coupée, elle est déjà fausse : la longueur ne compte plus.
             if (0.0..=MAX_PREFIX).contains(&prefix)
                 && prefix.fract() == 0.0

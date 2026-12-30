@@ -1,5 +1,6 @@
 //! Ce qu'une étiquette ne doit pas toucher : les équipements, les câbles et les étiquettes déjà posées.
 
+use super::curve::Cuts;
 use crate::body::Body;
 use crate::cables::Cable;
 use crate::grid::Grid;
@@ -14,6 +15,8 @@ const MAX_LABELS: usize = 60_000;
 pub const MAX_WORK: usize = 50_000_000;
 /// Cases par côté, au plus.
 const CELLS: f64 = 256.0;
+/// Places dans les cases de la grille des câbles, au plus : 32 Mo. Un réseau de 2 000 équipements en demande bien moins.
+const MAX_ENTRIES: usize = 8_000_000;
 /// Vide gardé entre une étiquette et ce qui l'entoure, en pixels d'écran : chacun se cale sur un pixel entier.
 const MARGIN: f64 = 1.0;
 /// Vide gardé entre une étiquette et un autre équipement, en pixels d'écran : presque autant qu'avec le sien. Au-delà de
@@ -31,8 +34,6 @@ const CABLE_MARGIN: f64 = 6.0;
 /// Un morceau droit de câble.
 struct Piece {
     cable: u32,
-    /// Ses câbles à lui : le sien, ou tous ceux de son groupe.
-    family: u32,
     /// Vrai pour l'ellipse d'un agrégat.
     ring: bool,
     a: Point,
@@ -94,6 +95,8 @@ pub struct Board {
     body_grid: Grid,
     pieces: Vec<Piece>,
     piece_grid: Grid,
+    /// À qui est chaque câble : à lui-même, ou à ceux qui partagent un texte avec lui.
+    family: Vec<u32>,
     /// Les étiquettes posées, et le rang de ce qu'elles nomment.
     labels: Vec<(usize, Label)>,
     label_grid: Grid,
@@ -104,8 +107,8 @@ pub struct Board {
 }
 
 impl Board {
-    /// `family` : le groupe de chaque câble. `work` : objets et cases à lire, au plus.
-    pub fn new(document: &Document, cables: &[Cable], family: &[u32], work: usize) -> Self {
+    /// `work` : objets et cases à lire, au plus.
+    pub fn new(document: &Document, cables: &[Cable], work: usize) -> Self {
         let bodies: Vec<Rect> = document
             .devices()
             .iter()
@@ -120,15 +123,17 @@ impl Board {
         for body in &bodies {
             body_grid.add(body);
         }
-        let mut piece_grid = Grid::new(&area, CELLS);
-        let mut pieces = Vec::new();
+        let legs = |cable: &Cable| cable.paths.iter().map(|path| path.legs().len()).sum::<usize>();
+        let mut pieces = Vec::with_capacity(cables.iter().map(legs).sum());
+        let mut cuts = Cuts::default();
         for (rank, cable) in cables.iter().enumerate() {
-            let family = family.get(rank).copied().unwrap_or(rank as u32);
             let mut add = |a: Point, b: Point, half: f64, ring: bool| {
-                piece_grid.add_line(a, b, CABLE_MARGIN);
+                // Les ellipses et les courbes coupées s'ajoutent : un peu à la fois, sans doubler la place prise.
+                if pieces.len() == pieces.capacity() {
+                    pieces.reserve_exact(pieces.len() / 8 + 64);
+                }
                 pieces.push(Piece {
                     cable: rank as u32,
-                    family,
                     ring,
                     a,
                     b,
@@ -140,15 +145,6 @@ impl Board {
                 let mut from = path.start();
                 for leg in path.legs() {
                     match *leg {
-                        Leg::Line(end) | Leg::Curve { end, .. } => {
-                            add(from, end, half, false);
-                            from = end;
-                        }
-                        // L'arrondi reste dans l'angle.
-                        Leg::Corner { corner, .. } => {
-                            add(from, corner, half, false);
-                            from = corner;
-                        }
                         // Le demi-cercle, pris comme un trait debout de sa largeur.
                         Leg::Bridge { center, radius } => {
                             add(
@@ -158,6 +154,11 @@ impl Board {
                                 false,
                             );
                         }
+                        // L'arrondi reste dans l'angle.
+                        _ => cuts.follow(from, leg, |end| {
+                            add(from, end, half, false);
+                            from = end;
+                        }),
                     }
                 }
             }
@@ -168,17 +169,25 @@ impl Board {
                 }
             }
         }
+        let lines = pieces.iter().map(|piece| (piece.a, piece.b));
+        let piece_grid = Grid::of_lines(&area, CELLS, lines, CABLE_MARGIN, MAX_ENTRIES);
         Self {
             bodies,
             body_grid,
             pieces,
             piece_grid,
+            family: (0..cables.len() as u32).collect(),
             labels: Vec::new(),
             label_grid: Grid::new(&area, CELLS),
             crossed: Vec::new(),
             left: work,
-            skipped: false,
+            skipped: cuts.is_spent(),
         }
+    }
+
+    /// Dit quels câbles partagent un texte : ils ne se gênent pas.
+    pub fn share(&mut self, family: Vec<u32>) {
+        self.family = family;
     }
 
     /// Ce qu'occupe un équipement.
@@ -240,7 +249,9 @@ impl Board {
         crossed.clear();
         let work = self.piece_grid.visit(zone, |rank| {
             let piece = &self.pieces[rank];
-            if (piece.family == family && !piece.ring) || !piece.crosses(zone, zoom) {
+            if (self.family.get(piece.cable as usize) == Some(&family) && !piece.ring)
+                || !piece.crosses(zone, zoom)
+            {
                 return true;
             }
             if piece.ring {
@@ -273,7 +284,7 @@ impl Board {
         let mut free = true;
         let work = self.piece_grid.visit(zone, |rank| {
             let piece = &self.pieces[rank];
-            let own = piece.family == family;
+            let own = self.family.get(piece.cable as usize) == Some(&family);
             if piece.crosses(if own { back } else { zone }, zoom) {
                 free = !own && !piece.ring;
                 if !crossed.contains(&piece.cable) {
@@ -296,7 +307,7 @@ impl Board {
             if !crosses(piece.a, piece.b, &around) {
                 return true;
             }
-            let nearest = if piece.family == family {
+            let nearest = if self.family.get(piece.cable as usize) == Some(&family) {
                 &mut own
             } else {
                 &mut other

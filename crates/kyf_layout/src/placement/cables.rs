@@ -5,14 +5,15 @@
 
 use super::along::{self, Spot};
 use super::board::Board;
+use super::curve::Cuts;
 use super::{ADDRESSES_FROM, DETAILS_FROM, PORTS_FROM, STEPS, Speaker};
 use crate::Layout;
-use crate::cables::GroupKind;
+use crate::cables::{CableGroup, GroupKind};
 use crate::labels::{CableLabels, PortLabel, VlanLabel};
 use kyf_model::CableShape;
 use kyf_scene::font::Face;
 use kyf_scene::label::{Frame, Label, Line, Owner, Row, Side, TEXT_SIZE};
-use kyf_scene::{Point, Rect, Token};
+use kyf_scene::{MAX_ZOOM, Point, Rect, Token};
 use std::sync::Arc;
 
 /// Lignes au bout de câbles parallèles, au plus ; les autres sont comptées.
@@ -118,10 +119,10 @@ impl Port {
 pub fn texts(
     layout: &Layout,
     labels: &[CableLabels],
-    family: &[u32],
     mut speaker: impl FnMut(usize, &[usize]) -> Speaker,
 ) -> Vec<CableText> {
     let mut texts: Vec<CableText> = Vec::new();
+    let mut cuts = Cuts::default();
     let mut of_group: Vec<Option<usize>> = vec![None; layout.groups.len()];
     // La place de chaque cadre dans sa pile, le temps de les réunir.
     let mut places: Vec<Vec<usize>> = Vec::new();
@@ -130,19 +131,18 @@ pub fn texts(
         if empty {
             continue;
         }
-        let group = label
-            .group
-            .and_then(|group| Some((group, layout.groups.get(group)?)));
+        let group = shared(layout, label);
         let known = group.and_then(|(group, _)| of_group[group]);
         let at = known.unwrap_or_else(|| {
             let (axis, half) = match group {
                 Some((_, group)) => (layout.axis(group), group.half),
                 None => (cable.trace.as_slice(), 0.0),
             };
+            let curved = cable.shape == CableShape::Curved;
             texts.push(CableText {
-                family: family.get(rank).copied().unwrap_or(rank as u32),
-                axis: axis.to_vec(),
-                curved: cable.shape == CableShape::Curved,
+                family: group.map_or(rank as u32, |(group, _)| group_family(layout, group)),
+                axis: if curved { cuts.smooth(axis) } else { axis.to_vec() },
+                curved,
                 half,
                 edge: cable.stroke.width / 2.0,
                 rows: Vec::new(),
@@ -175,20 +175,56 @@ pub fn texts(
     texts
 }
 
-/// Le numéro de chaque câble, et celui de son groupe s'il en a un : ses voisins de groupe ne le gênent pas.
-pub fn families(layout: &Layout) -> Vec<u32> {
+/// Le numéro de chaque câble, ou celui de son groupe s'il en partage un texte. Un câble qui ne parle que pour lui n'est à
+/// personne d'autre, même au milieu d'un groupe : son texte doit être plus près de lui que de ses voisins.
+pub fn families(layout: &Layout, labels: &[CableLabels]) -> Vec<u32> {
     let mut family: Vec<u32> = (0..layout.cables.len() as u32).collect();
-    for group in &layout.groups {
-        let Some(first) = group.cables.first().copied() else {
+    for label in labels {
+        let Some((rank, group)) = shared(layout, label) else {
             continue;
         };
-        if group.kind == GroupKind::Aggregate || group.cables.len() > 1 {
+        let vlan = label.vlan.iter().flat_map(|vlan| &vlan.cables);
+        let all: &[usize] = match group.kind {
+            GroupKind::Aggregate => &group.cables,
+            GroupKind::Parallel => &[],
+        };
+        for cable in label.cables.iter().chain(vlan).chain(all) {
+            family[*cable] = group_family(layout, rank);
+        }
+    }
+    // Un seul câble dit son VLAN, et pas ses ports : ses voisins ont le même, ou rien à dire. Il peut les couvrir.
+    for group in layout
+        .groups
+        .iter()
+        .filter(|group| group.kind == GroupKind::Parallel)
+    {
+        let own = |cable: &&usize| family[**cable] == **cable as u32;
+        let speaks = |label: &CableLabels| label.vlan.is_some() || label.ports.iter().any(Option::is_some);
+        let mut speaking = group
+            .cables
+            .iter()
+            .filter(|cable| !own(cable) || labels.get(**cable).is_some_and(speaks));
+        if let (Some(only), None) = (speaking.next(), speaking.next())
+            && own(&only)
+            && labels[*only].ports.iter().all(Option::is_none)
+        {
             for cable in &group.cables {
-                family[*cable] = first as u32;
+                family[*cable] = *only as u32;
             }
         }
     }
     family
+}
+
+/// Le groupe pour lequel parle un câble.
+fn shared<'a>(layout: &'a Layout, label: &CableLabels) -> Option<(usize, &'a CableGroup)> {
+    label
+        .group
+        .and_then(|rank| Some((rank, layout.groups.get(rank)?)))
+}
+
+fn group_family(layout: &Layout, group: usize) -> u32 {
+    (layout.cables.len() + group) as u32
 }
 
 impl CableText {
@@ -419,6 +455,7 @@ pub fn place(texts: &mut [CableText], board: &mut Board) {
                         && board.next_to(&zone, &back, zoom, text.family) == Some(0)
                         && !board.on_label(&label, own(rank, 1 + end))
                         && board.is_clear(&back, zoom, text.family)
+                        && (!text.curved || stays_beside(board, &label, text.family))
                 });
                 if found {
                     let number = board.put(label, own(rank, 1 + end));
@@ -427,6 +464,19 @@ pub fn place(texts: &mut [CableText], board: &mut Board) {
             }
         }
     }
+}
+
+/// Vrai si de plus près, quand le texte se rapproche de son ancre, il ne vient pas sur sa propre courbe. Le bord du fond,
+/// d'un pixel, peut la frôler : elle n'y touche aucune lettre.
+fn stays_beside(board: &mut Board, label: &Label, family: u32) -> bool {
+    let closer = STEPS
+        .into_iter()
+        .chain([MAX_ZOOM])
+        .filter(|zoom| *zoom > label.from);
+    closer.into_iter().all(|zoom| {
+        let back = label.area(zoom).expand(-1.5 / zoom);
+        board.next_to(&back, &back, zoom, family).is_some()
+    })
 }
 
 fn put(text: &mut CableText, board: &mut Board, rank: usize, short: bool, at: Spot, from: f64, until: f64) {

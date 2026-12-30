@@ -1,6 +1,6 @@
 # Étiquettes, lot 2
 
-Relevé du 29 décembre 2026, version de livraison, sans ouvrir de fenêtre : lecture des interfaces et des VLAN, calcul des textes, placement, dessin.
+Relevé du 30 décembre 2026, version de livraison, sans ouvrir de fenêtre : lecture des interfaces et des VLAN, calcul des textes, placement, dessin.
 
 ## Le réseau inventé, 2 000 équipements
 
@@ -8,22 +8,22 @@ Relevé du 29 décembre 2026, version de livraison, sans ouvrir de fenêtre : le
 
 ### Ouvrir
 
-Médiane de quinze ouvertures, sans la lecture du fichier (9 ms) :
+Médiane de trente et une ouvertures, sans la lecture du fichier (9 ms) :
 
 | | Durée |
 |---|---|
 | Tracer les câbles | 18 ms |
-| Placer et écrire toutes les étiquettes | 30 ms |
+| Placer et écrire toutes les étiquettes | 39 ms |
 | dont calculer les textes des câbles | 5 ms |
-| **En tout** | **50 ms** |
+| **En tout** | **57 ms** |
 
-À 500 équipements, 13 ms en tout. La première version prenait 102 ms. Trois économies : une grille plus fine, des essais de place qui ne refont pas les textes, et les textes des câbles préparés dans un second fil pendant que les noms se placent.
+À 500 équipements, 15 ms en tout. Le même jour, la version d'avant la relecture prenait 54 et 14 ms : garder au nom la place de son adresse et suivre les vraies courbes coûtent 2 à 3 ms. La première version prenait 102 ms. Trois économies : une grille plus fine, des essais de place qui ne refont pas les textes, et les textes des câbles préparés dans un second fil pendant que les noms se placent.
 
 Rien n'est replacé quand on se déplace ou qu'on zoome.
 
 ### Se déplacer, zoomer, survoler
 
-RTX 4080 SUPER, 2560 × 1440, 600 images par ligne, dessin compris, en millisecondes. L'objectif est 16,6.
+RTX 4080 SUPER, 2560 × 1440, 600 images par ligne, dessin compris, en millisecondes. L'objectif est 16,6. Relevé du 29 ; refait le 30 en alternant avec la version d'avant la relecture, sans écart au-delà du bruit.
 
 | | Médiane | 95 % | 99 % | Pire |
 |---|---|---|---|---|
@@ -34,7 +34,25 @@ RTX 4080 SUPER, 2560 × 1440, 600 images par ligne, dessin compris, en milliseco
 
 ## Ce qui se montre
 
-Part des étiquettes écrites, selon le zoom. Le reste attend le survol. Les ports ne s'écrivent qu'à partir de 150 %.
+Part des étiquettes écrites, selon le zoom. Le reste attend le survol.
+
+Les noms et les adresses :
+
+| | Noms 40 % | 55 % | 85 % | Adresses 55 % | 85 % |
+|---|---|---|---|---|---|
+| Siège | 100 | 100 | 100 | 100 | 100 |
+| Petit bureau | 100 | 100 | 100 | 71 | 100 |
+| Étage | 100 | 100 | 100 | 100 | 100 |
+| Site distant | 100 | 100 | 100 | 100 | 100 |
+| Laboratoire | 100 | 100 | 100 | 100 | 100 |
+| Centre de données | 90 | 100 | 100 | 100 | 100 |
+| 50 équipements | 100 | 100 | 100 | 76 | 100 |
+| 500 | 100 | 100 | 100 | 76 | 100 |
+| 2 000 | 100 | 100 | 100 | 82 | 100 |
+
+Ce sont les adresses des documents eux-mêmes, relevées par l'essai `la_plupart_des_noms_et_des_adresses_s_ecrivent`. Le côté d'un nom se choisit libre à 85 % et, à égalité, libre aussi à 55 %.
+
+Les VLAN et les ports. Les ports ne s'écrivent qu'à partir de 150 %.
 
 | | VLAN 55 % | 85 % | 100 % | 150 % | 200 % | Ports 150 % | 200 % |
 |---|---|---|---|---|---|---|---|
@@ -45,8 +63,8 @@ Part des étiquettes écrites, selon le zoom. Le reste attend le survol. Les por
 | Laboratoire | 100 | 100 | 100 | 100 | 100 | 100 | 100 |
 | Centre de données | 100 | 100 | 100 | 100 | 100 | 100 | 100 |
 | 50 équipements | 40 | 84 | 88 | 93 | 94 | 78 | 80 |
-| 500 | 46 | 86 | 88 | 90 | 95 | 80 | 80 |
-| 2 000 | 43 | 86 | 88 | 90 | 95 | 80 | 81 |
+| 500 | 45 | 86 | 88 | 90 | 95 | 80 | 80 |
+| 2 000 | 46 | 86 | 88 | 90 | 95 | 80 | 81 |
 
 Le schéma du siège n'affiche pas ses ports ; le petit bureau n'a pas de VLAN.
 
@@ -54,28 +72,30 @@ Aucun VLAN sous 80 % à 100 % de zoom. Il manque 1 157 ports à 200 % dans le r�
 
 Un port ne s'écrit que si son câble est nettement le plus proche : un autre doit être une fois et demie plus loin. Cette règle coûte un point au plus sur les réseaux inventés, et un port sur le site distant à 150 %.
 
+Elle vaut aussi entre câbles parallèles qui ont chacun leurs ports ou leur VLAN. Sur des groupes serrés tirés au hasard, 1 496 ports sur 32 658 étaient plus près d'un voisin que de leur câble ; il n'y en a plus. En échange, un tiers des VLAN de ces groupes attend qu'on s'approche.
+
 ## Les pires fichiers
 
 400 équipements, environ 20 000 câbles. La mémoire est le plus haut niveau réservé par le programme ; entre parenthèses, celle d'avant les étiquettes (voir [le tracé des câbles](lot-2-cables.md)).
 
 | Cas | Lecture | Textes | Tout ouvrir | Mémoire |
 |---|---|---|---|---|
-| 500 000 interfaces, le plus qu'un document garde | 0,2 s | 0,1 s | 1 s | 138 Mo |
-| Listes de 500 plages de VLAN, relues par chaque câble | 0,1 s | 0,7 s | 2 s | 156 Mo |
-| Noms de 80 signes et piles de cinquante réglages | 0,05 s | 0,05 s | 0,2 s | 58 Mo |
-| Courbes à 64 points | 0,2 s | 0,1 s | 2 s | 563 Mo (152) |
-| À angle, 64 points, 9 900 câbles | 0,1 s | 0,03 s | 1 s | 497 Mo (158) |
-| À angle, 64 points | 0,2 s | 0,1 s | 2 s | 536 Mo (171) |
-| Points illisibles | 2,2 s | 0,1 s | 4 s | 623 Mo (252) |
-| Tracés d'autres pages | 0,3 s | 0,1 s | 2 s | 621 Mo (309) |
+| 500 000 interfaces, le plus qu'un document garde | 0,2 s | 0,1 s | 1 s | 147 Mo |
+| Listes de 500 plages de VLAN, relues par chaque câble | 0,1 s | 0,7 s | 2 s | 152 Mo |
+| Noms de 80 signes et piles de cinquante réglages | 0,05 s | 0,05 s | 0,2 s | 56 Mo |
+| Courbes à 64 points | 0,2 s | 0,1 s | 2 s | 409 Mo (152) |
+| À angle, 64 points, 9 900 câbles | 0,1 s | 0,03 s | 1 s | 236 Mo (158) |
+| À angle, 64 points | 0,2 s | 0,1 s | 2 s | 282 Mo (171) |
+| Points illisibles | 2,2 s | 0,1 s | 4 s | 412 Mo (252) |
+| Tracés d'autres pages | 0,3 s | 0,1 s | 2 s | 410 Mo (309) |
 
-La mémoire des tracés à 64 points a doublé ou triplé : le placement garde chaque morceau de câble, jusqu'à 1,8 million ici contre 4 600 pour le réseau inventé. Ce dernier s'ouvre avec 21 Mo.
+Les tracés à 64 points demandent jusqu'à 2,7 fois la mémoire d'avant les étiquettes : le placement garde chaque morceau de câble. Sa grille prenait à elle seule jusqu'à 38 millions de places ; au-delà de 8 millions, elle prend maintenant des cases quatre fois plus grandes. Dans quatre de ces cas, 3 à 6 ports ne s'écrivent plus ; le plan y disait déjà que des étiquettes manquent. Le réseau inventé n'occupe que 28 000 places et s'ouvre avec 26 Mo.
 
 Ce qui borne un fichier hostile :
 
 - **À la lecture**, 4 096 interfaces par équipement et 500 000 en tout, 4 094 VLAN, 80 caractères par nom, 500 plages par liste de VLAN. Le reste est compté.
 - **Au calcul**, 400 caractères par texte, 64 lignes par pile, 1 000 caractères pour le texte entier d'une étiquette coupée.
-- **Au placement**, 28 cadratins par ligne, 8 lignes au bout d'un câble, 60 000 étiquettes et 50 millions de lectures. Au-delà, des étiquettes manquent et le plan le dit. Un survol en révèle 64 au plus.
+- **Au placement**, 28 cadratins par ligne, 8 lignes au bout d'un câble, 60 000 étiquettes, 50 millions de lectures, 8 millions de places dans la grille et 500 000 morceaux de courbe ajoutés. Au-delà, des étiquettes manquent, la grille prend de plus grandes cases ou les dernières courbes sont suivies par leurs cordes. Le plan le dit, sauf pour la grille, qui reste exacte. Un survol en révèle 64 au plus.
 
 ## Refaire
 

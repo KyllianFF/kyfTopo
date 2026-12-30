@@ -6,7 +6,7 @@ use kyf_model::{
     VlanId, VlanList,
 };
 use kyf_scene::label::{MIN_TEXT, Side};
-use kyf_scene::path::Leg;
+use kyf_scene::path::{Leg, Path};
 use kyf_scene::{MAX_ZOOM, NAMES_FROM, Point, Rect, View};
 
 /// Les paliers, un zoom juste avant chacun et un entre deux.
@@ -129,6 +129,30 @@ fn check(document: &Document, labels: &Labels, what: &str) {
             assert!(pair[0].until == pair[1].from, "{what} : un trou dans les zooms");
             let place = |label: &Label| (label.anchor, label.side, label.shift, label.row.rank, label.cover);
             assert!(place(&pair[0]) == place(&pair[1]), "{what} : un texte saute");
+            // La première ligne non plus ne bouge pas, sauf à 55 % ou quand un nom coupé redevient une ligne.
+            let zoom = pair[1].from;
+            if pair[0].owner == Owner::Device
+                && zoom != ADDRESSES_FROM
+                && pair[0].lines[0] == pair[1].lines[0]
+            {
+                let line = |label: &Label| {
+                    let view = View {
+                        zoom,
+                        origin: Point::default(),
+                    };
+                    let shown = Label {
+                        until: f64::INFINITY,
+                        ..label.clone()
+                    };
+                    let (_, written) = view.label(&shown).unwrap().lines(label).next().unwrap();
+                    written.at
+                };
+                let (old, new) = (line(&pair[0]), line(&pair[1]));
+                assert!(
+                    (old.x - new.x).hypot(old.y - new.y) < 1e-6,
+                    "{what} à {zoom} : {old:?} puis {new:?}"
+                );
+            }
         }
         assert!(own.iter().all(|label| label.from >= NAMES_FROM));
         for label in own.iter().filter(|label| label.owner == Owner::Cable) {
@@ -584,11 +608,62 @@ fn les_ports_sont_au_bout_de_leur_cable_et_a_cote_de_lui() {
     }
 }
 
+/// Le trait tel qu'il se dessine, dans l'unité du plan : les courbes en trente-deux morceaux par étape, les coins à angle droit.
+fn drawn_points(path: &Path) -> Vec<Point> {
+    let mut points = vec![path.start()];
+    for leg in path.legs() {
+        match *leg {
+            Leg::Line(end) => points.push(end),
+            Leg::Corner { corner, .. } => points.push(corner),
+            Leg::Bridge { .. } => {}
+            Leg::Curve { from, to, end } => {
+                let start = points[points.len() - 1];
+                points.extend((1..=32).map(|step| {
+                    let t = f64::from(step) / 32.0;
+                    let u = 1.0 - t;
+                    let blend = |axis: fn(Point) -> f64| {
+                        u * u * u * axis(start)
+                            + 3.0 * u * u * t * axis(from)
+                            + 3.0 * u * t * t * axis(to)
+                            + t * t * t * axis(end)
+                    };
+                    Point::new(blend(|point| point.x), blend(|point| point.y))
+                }));
+            }
+        }
+    }
+    points
+}
+
+/// Chaque câble montre ses ports ; ou un sur deux seulement.
+fn own_ports(document: &Document, all: bool) -> Document {
+    let links = document
+        .links()
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(rank, mut link)| {
+            link.shows_ports = (all || rank % 2 == 0).then_some(true);
+            link
+        });
+    Document::new("Essai", document.devices().to_vec(), links.collect())
+        .unwrap()
+        .with_labels(document.labels())
+}
+
 #[test]
 fn un_port_est_nettement_plus_pres_de_son_cable_que_des_autres() {
     let mut count = 0;
-    for seed in 0..200 {
-        let document = with_ports(&any_document(seed), seed).with_cabling(Cabling {
+    let mut alone = 0;
+    for seed in 0..400 {
+        let mut document = with_ports(&any_document(seed), seed);
+        if seed % 2 == 1 {
+            // Des câbles parallèles qui montrent chacun leurs ports.
+            let settings: Vec<PortVlans> = (0..2 + seed as usize % 5).map(|_| access(10)).collect();
+            let far = [(700.0, 0.0), (0.0, 600.0), (500.0, 350.0)][seed as usize % 3];
+            document = own_ports(&pair(far, CableShape::Straight, &settings), seed % 4 == 1);
+        }
+        let document = document.with_cabling(Cabling {
             shape: CableShape::Straight,
             combed: false,
         });
@@ -598,28 +673,27 @@ fn un_port_est_nettement_plus_pres_de_son_cable_que_des_autres() {
             if label.owner != Owner::Cable || label.frame.is_some() {
                 continue;
             }
-            let own: Vec<usize> = match speaker {
-                Speaker::Cable(rank) => vec![rank],
-                Speaker::Cables(set) => labels.sets[set].clone(),
-                Speaker::Device(_) => continue,
+            // Seulement les câbles dont il parle : ses voisins de groupe sont d'autres câbles.
+            let speaks = |cable: &crate::cables::Cable| match speaker {
+                Speaker::Cable(rank) => cable.bundle == rank,
+                Speaker::Cables(set) => labels.sets[set].contains(&cable.link),
+                Speaker::Device(_) => false,
             };
-            let group = layout.groups.iter().find(|group| group.cables.contains(&own[0]));
-            let own = group.map_or(own, |group| group.cables.clone());
+            let own: Vec<usize> = (0..layout.cables.len())
+                .filter(|rank| speaks(&layout.cables[*rank]))
+                .collect();
+            alone += usize::from(seed % 2 == 1 && own.len() == 1);
             let back = label.area(label.from);
             // Le vide jusqu'au câble : il n'a qu'un creux le long d'un trait droit, qu'on cherche en resserrant.
             let away = |rank: usize| {
                 let cable = &layout.cables[rank];
                 let mut least = f64::INFINITY;
-                let drawn = cable.paths.iter().map(|path| {
-                    let ends = path.legs().iter().filter_map(|leg| match leg {
-                        Leg::Line(end) | Leg::Curve { end, .. } => Some(*end),
-                        Leg::Corner { corner, .. } => Some(*corner),
-                        Leg::Bridge { .. } => None,
-                    });
-                    [path.start()].into_iter().chain(ends).collect::<Vec<_>>()
-                });
-                let drawn: Vec<_> = drawn.collect();
+                let drawn: Vec<_> = cable.paths.iter().map(drawn_points).collect();
                 for ends in drawn.iter().flat_map(|path| path.windows(2)) {
+                    let around = Rect::from_points(ends[0], ends[1]).expand(60.0);
+                    if !around.intersects(&back) {
+                        continue;
+                    }
                     let (x, y) = (ends[1].x - ends[0].x, ends[1].y - ends[0].y);
                     let gap = |share: f64| {
                         let on = Point::new(ends[0].x + x * share, ends[0].y + y * share);
@@ -627,7 +701,7 @@ fn un_port_est_nettement_plus_pres_de_son_cable_que_des_autres() {
                         aside.hypot((back.min.y - on.y).max(on.y - back.max.y).max(0.0))
                     };
                     let (mut low, mut high) = (0.0, 1.0);
-                    for _ in 0..80 {
+                    for _ in 0..40 {
                         let third = (high - low) / 3.0;
                         if gap(low + third) <= gap(high - third) {
                             high -= third;
@@ -649,7 +723,11 @@ fn un_port_est_nettement_plus_pres_de_son_cable_que_des_autres() {
             count += 1;
         }
     }
-    assert!(count > 200, "{count} ports");
+    println!("{count} ports, dont {alone} de câbles parallèles");
+    assert!(
+        count > 200 && alone > 100,
+        "{count} ports, dont {alone} de câbles parallèles"
+    );
 }
 
 #[test]
@@ -694,9 +772,8 @@ fn un_survol_montre_ce_qui_manque_sans_rien_toucher() {
         for zoom in [0.34, 0.6, 1.0, 2.0] {
             let wanted = Wanted {
                 devices: (0..document.devices().len()).collect(),
-                always: 0,
-                held: None,
                 cables: (0..document.links().len()).collect(),
+                ..Wanted::default()
             };
             let found = labels.reveal(&wanted, zoom);
             assert!(found.len() <= MAX_REVEALED);
@@ -745,8 +822,7 @@ fn a_trente_quatre_pour_cent_le_survol_montre_les_noms() {
         .find(|rank| !written.contains(&Speaker::Device(*rank)))
         .unwrap();
     let wanted = Wanted {
-        devices: vec![hidden],
-        always: 1,
+        chosen: Some(hidden),
         ..Wanted::default()
     };
     let found = labels.reveal(&wanted, NAMES_FROM);
@@ -757,7 +833,7 @@ fn a_trente_quatre_pour_cent_le_survol_montre_les_noms() {
         "de plus loin, aucun texte"
     );
     // Il garde le côté où il est déjà.
-    let held = Some((hidden, Side::Above, 0.0));
+    let held = Some((Side::Above, 0.0));
     let found = labels.reveal(&Wanted { held, ..wanted }, 0.36);
     assert_eq!(found[0].0.side, Side::Above);
 }
@@ -799,4 +875,137 @@ fn une_liste_de_quarante_vlan_est_coupee_et_garde_son_texte_entier() {
     assert!(text.ends_with('…'), "{text}");
     let full = label.full.unwrap();
     assert!(many.iter().all(|vlan| full.contains(vlan)), "{full}");
+}
+
+/// Une courbe tirée par des points éloignés s'écarte de ses cordes. C'est la vraie qui compte : le cadre d'un VLAN est dessus,
+/// et aucun autre texte ne la touche.
+#[test]
+fn les_etiquettes_suivent_la_vraie_courbe() {
+    let (mut frames, mut others, mut hidden) = (0, 0, 0);
+    for seed in 0..1_600 {
+        let mut dice = Dice(0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(seed + 1) | 1);
+        // Un grand plan, puis un petit, où les courbes tournent court.
+        let scale = [5.0, 1.0][seed as usize % 2];
+        let mut far = |most: usize| (dice.next(2 * most) as f64 - most as f64) * scale;
+        let devices = ["a", "b", "c", "d"].map(|id| {
+            let mut device = device(id, "SW-1", far(600), far(400));
+            device.interfaces = vec![Interface {
+                speed: Speed::from_mbits(1_000),
+                vlans: Some(access(10)),
+                ..Interface::new(ObjectId::new("i"), "1/1")
+            }];
+            device
+        });
+        let links = [("a", "b"), ("c", "d"), ("a", "c")].map(|(a, b)| {
+            let mut link = link(format!("{a}{b}"), a, b);
+            link.a.interface = Some(ObjectId::new("i"));
+            link.b.interface = Some(ObjectId::new("i"));
+            link.waypoints = (0..seed / 2 % 6)
+                .map(|_| kyf_model::Position {
+                    x: far(600),
+                    y: far(400),
+                })
+                .collect();
+            link
+        });
+        let document = document(devices.into(), links.into()).with_cabling(Cabling {
+            shape: CableShape::Curved,
+            combed: false,
+        });
+        let layout = crate::layout(&document);
+        let labels = place(&document, &layout, &addresses(&document));
+        // La vraie courbe, en points serrés, dans l'unité du plan.
+        let drawn: Vec<(usize, Vec<Point>)> = layout
+            .cables
+            .iter()
+            .flat_map(|cable| cable.paths.iter().map(move |path| (cable.link, path)))
+            .map(|(link, path)| (link, drawn_points(path)))
+            .collect();
+        for (speaker, label) in labels.placed() {
+            let what = format!("{seed} : {speaker:?} à {}", label.from);
+            if label.frame.is_some() {
+                let Speaker::Cable(own) = speaker else { continue };
+                let view = View {
+                    zoom: MAX_ZOOM,
+                    origin: Point::default(),
+                };
+                let paths = layout.cables.iter().filter(|cable| cable.link == own);
+                let paths = paths.flat_map(|cable| cable.paths.iter().map(|path| (path, cable.stroke.width)));
+                let away = paths
+                    .map(|(path, width)| path.distance(&view.pen(width), view.to_screen(label.anchor)))
+                    .fold(f64::INFINITY, f64::min)
+                    / MAX_ZOOM;
+                assert!(away < 0.5, "{what} : le cadre à {away} de son câble");
+                frames += 1;
+            } else {
+                // Sans le bord du fond, et de plus près aussi : le texte se rapproche de son ancre.
+                let hit = zooms().into_iter().filter(|zoom| label.shows(*zoom)).any(|zoom| {
+                    // Les traits de ces câbles sont tous de la même épaisseur.
+                    let half = layout.cables[0].stroke.width / 2.0;
+                    let inside = label.area(zoom).expand(half - 1.6 / zoom);
+                    drawn
+                        .iter()
+                        .flat_map(|(_, points)| points)
+                        .any(|point| inside.contains(*point))
+                });
+                // Un nom sans aucune place libre cache un câble ; un port, jamais.
+                assert!(!hit || label.owner == Owner::Device, "{what} : traversé");
+                hidden += usize::from(hit);
+                others += 1;
+            }
+        }
+    }
+    println!("{frames} cadres, {others} autres textes, dont {hidden} sur un câble");
+    assert!(
+        frames > 300 && others > 1_000,
+        "{frames} cadres, {others} autres textes"
+    );
+}
+
+/// Ports masqués, des câbles parallèles aux mêmes VLAN ne le disent qu'une fois : le cadre parle pour tous et peut les
+/// couvrir. S'ils diffèrent, chacun a le sien, et il ne couvre pas ses voisins.
+#[test]
+fn un_vlan_dit_une_fois_pour_tous_peut_couvrir_ses_voisins() {
+    for place in [(0.0, 600.0), (700.0, 0.0), (500.0, 400.0)] {
+        for shape in [CableShape::Straight, CableShape::Angled, CableShape::Curved] {
+            let document = pair(place, shape, &[access(10), access(10), access(10)]);
+            let hidden = LabelSettings {
+                ports: false,
+                ..document.labels()
+            };
+            let document = document.with_labels(hidden);
+            let labels = placed(&document, &addresses(&document));
+            check(&document, &labels, "une fois");
+            assert_eq!(frames(&labels, 0.7).len(), 1, "{place:?} {shape:?}");
+        }
+        let document = pair(place, CableShape::Straight, &[access(10), access(20), access(30)]);
+        let hidden = LabelSettings {
+            ports: false,
+            ..document.labels()
+        };
+        let document = document.with_labels(hidden);
+        let layout = crate::layout(&document);
+        let labels = super::place(&document, &layout, &addresses(&document));
+        check(&document, &labels, "chacun le sien");
+        for (speaker, label) in labels.placed().filter(|(_, label)| label.frame.is_some()) {
+            let inside = label.area(label.from);
+            for (rank, cable) in layout.cables.iter().enumerate() {
+                let ends = cable.trace.windows(2).flat_map(|ends| {
+                    (0..=400).map(|step| {
+                        let share = f64::from(step) / 400.0;
+                        Point::new(
+                            ends[0].x + (ends[1].x - ends[0].x) * share,
+                            ends[0].y + (ends[1].y - ends[0].y) * share,
+                        )
+                    })
+                });
+                let covers = ends.into_iter().any(|point| inside.contains(point));
+                assert_eq!(
+                    covers,
+                    speaker == Speaker::Cable(rank),
+                    "{place:?} : {speaker:?} sur {rank}"
+                );
+            }
+        }
+    }
 }

@@ -10,6 +10,7 @@
 mod along;
 mod board;
 mod cables;
+mod curve;
 mod names;
 
 #[cfg(test)]
@@ -70,12 +71,14 @@ pub enum Speaker {
 /// Ce qu'il faut révéler.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wanted {
+    /// L'équipement choisi. Son nom passe avant tout le reste et n'en dépend pas : il ne bouge pas quand le survol change.
+    pub chosen: Option<usize>,
+    /// Le côté et le décalage où ce nom est déjà révélé.
+    pub held: Option<(Side, f64)>,
     /// Des équipements, par leur rang. Seul leur nom se révèle, avec son adresse.
     pub devices: Vec<usize>,
-    /// Combien des premiers s'écrivent quoi qu'il arrive, même par-dessus un autre.
+    /// Combien des premiers s'écrivent quoi qu'il arrive, même par-dessus un autre, comme l'équipement choisi.
     pub always: usize,
-    /// Où un de leurs noms est déjà révélé : le rang, le côté et le décalage.
-    pub held: Option<(usize, Side, f64)>,
     /// Des câbles, par leur rang dans [`Document::links`].
     pub cables: Vec<usize>,
 }
@@ -142,29 +145,24 @@ impl Labels {
             .flat_map(|text| self.texts[*text].placed.iter().map(|(number, _)| *number))
             .collect();
         kept.sort_unstable();
-        let mut rest = wanted.devices.iter().enumerate();
-        let name = |board: &mut Board, always: bool, found: &mut Vec<(Label, Speaker)>, rank: usize| {
-            let held = wanted.held.filter(|(other, ..)| *other == rank);
-            let held = held.map(|(_, side, shift)| (side, shift));
+        let devices = wanted.devices.iter().enumerate();
+        let devices = devices.map(|(order, rank)| (*rank, order < wanted.always, None, kept.as_slice()));
+        // Le nom choisi peut couvrir une étiquette de câble : sinon, il dépendrait de ce qui est survolé.
+        let chosen = wanted.chosen.map(|rank| (rank, true, wanted.held, &[][..]));
+        for (rank, always, held, kept) in chosen.into_iter().chain(devices) {
             if let Some(Some(name)) = self.names.get(rank)
                 && found.len() < MAX_REVEALED
                 && let Some(label) = name.reveal(
-                    board,
+                    &mut self.board,
                     zoom,
                     always,
                     held,
-                    |back| touches(found, back, zoom),
-                    &kept,
+                    |back| touches(&found, back, zoom),
+                    kept,
                 )
             {
                 found.push((label, Speaker::Device(rank)));
             }
-        };
-        for (_, rank) in rest.by_ref().take(wanted.always) {
-            name(&mut self.board, true, &mut found, *rank);
-        }
-        for (_, rank) in rest {
-            name(&mut self.board, false, &mut found, *rank);
         }
         for text in texts {
             if found.len() >= MAX_REVEALED {
@@ -223,23 +221,28 @@ fn together<A: Send, B>(aside: &(impl Fn() -> A + Sync), here: impl FnOnce() -> 
 }
 
 fn place_with(document: &Document, layout: &Layout, texts: &Texts, work: usize) -> Labels {
-    let family = cables::families(layout);
     let names = || {
-        let mut board = Board::new(document, &layout.cables, &family, work);
+        let mut board = Board::new(document, &layout.cables, work);
         (names::place(document, texts, &mut board), board)
     };
     let written = || {
         if texts.cables {
-            written(document, layout, &family)
+            written(document, layout)
         } else {
-            (Vec::new(), Vec::new())
+            Written::default()
         }
     };
-    let ((mut texts, sets), (names, mut board)) = if layout.cables.len() < MANY {
+    let (written, (names, mut board)) = if layout.cables.len() < MANY {
         (written(), names())
     } else {
         together(&written, names)
     };
+    let Written {
+        mut texts,
+        sets,
+        family,
+    } = written;
+    board.share(family);
     cables::place(&mut texts, &mut board);
     let mut speaks: Vec<(usize, usize)> = Vec::new();
     for (rank, text) in texts.iter().enumerate() {
@@ -262,11 +265,20 @@ fn place_with(document: &Document, layout: &Layout, texts: &Texts, work: usize) 
     }
 }
 
-/// Ce qu'écrivent les câbles, et les groupes de câbles qui partagent une étiquette.
-fn written(document: &Document, layout: &Layout, family: &[u32]) -> (Vec<CableText>, Vec<Vec<usize>>) {
+/// Ce qu'écrivent les câbles.
+#[derive(Default)]
+struct Written {
+    texts: Vec<CableText>,
+    /// Les câbles qui partagent une étiquette.
+    sets: Vec<Vec<usize>>,
+    /// À qui est chaque câble : [`Board::share`].
+    family: Vec<u32>,
+}
+
+fn written(document: &Document, layout: &Layout) -> Written {
     let mut sets: Vec<Vec<usize>> = Vec::new();
     let labels = cable_labels(document, layout);
-    let texts = cables::texts(layout, &labels, family, |cable, others| {
+    let texts = cables::texts(layout, &labels, |cable, others| {
         if others.len() < 2 {
             return Speaker::Cable(layout.cables[cable].bundle);
         }
@@ -282,5 +294,9 @@ fn written(document: &Document, layout: &Layout, family: &[u32]) -> (Vec<CableTe
             |rank| last + rank,
         ))
     });
-    (texts, sets)
+    Written {
+        texts,
+        sets,
+        family: cables::families(layout, &labels),
+    }
 }

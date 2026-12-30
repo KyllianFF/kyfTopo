@@ -226,20 +226,20 @@ impl Ties {
             Some(Target::Device(rank)) if selected != Some(rank) => Some(rank),
             _ => None,
         };
-        let mut devices: Vec<usize> = first.into_iter().chain(selected).collect();
+        let mut devices: Vec<usize> = first.into_iter().collect();
         let always = devices.len();
         if !focus.fades {
             return Wanted {
+                chosen: selected,
                 devices,
                 always,
-                held: None,
-                cables: Vec::new(),
+                ..Wanted::default()
             };
         }
         let mut others: Vec<usize> = focus
             .devices()
             .map(|(rank, _)| rank)
-            .filter(|rank| !devices.contains(rank))
+            .filter(|rank| first != Some(*rank) && selected != Some(*rank))
             .collect();
         others.sort_unstable();
         devices.append(&mut others);
@@ -252,10 +252,11 @@ impl Ties {
         };
         cables.sort_unstable();
         Wanted {
+            chosen: selected,
             devices,
             always,
-            held: None,
             cables,
+            ..Wanted::default()
         }
     }
 

@@ -56,7 +56,8 @@ pub enum Omission {
     Ports,
     /// VLAN de trop, ou qui ne se lisent pas en entier.
     Vlans,
-    /// Objets dont une valeur à écrire sur le plan ne se lit pas : une adresse, un débit, un VLAN, un choix d'affichage.
+    /// Objets dont une valeur à écrire sur le plan ne se lit pas : une adresse, un débit, un VLAN, un choix d'affichage, ou
+    /// l'interface d'un câble que son équipement n'a pas.
     LabelDetails,
     /// Noms de câbles.
     CableNames,
@@ -385,6 +386,10 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
         .filter(|device| device.ailleurs.total > 0)
         .filter_map(|device| device.id.as_deref().map(|id| (id, device)))
         .collect();
+    let known: HashSet<(&ObjectId, &ObjectId)> = devices
+        .iter()
+        .flat_map(|device| device.interfaces.iter().map(move |port| (&device.id, &port.id)))
+        .collect();
     let mut links = Vec::with_capacity(raw.liens.items.len());
     let mut points_left = MAX_ROUTE_POINTS;
     for link in &raw.liens.items {
@@ -445,8 +450,18 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
         let mut losses = Losses::default();
         let speed = losses.speed(link.debit);
         let choice = link.libelles.as_ref().take(&mut losses.wrong);
-        for end in [&link.a, &link.b].into_iter().flatten() {
-            losses.wrong |= matches!(end.interface, Loose::Wrong);
+        for (raw, end) in [(&link.a, &a), (&link.b, &b)] {
+            let named = |raw: &RawEnd| match &raw.interface {
+                Loose::Read(interface) => !interface.is_empty(),
+                Loose::Wrong => true,
+                Loose::Missing => false,
+            };
+            // Illisible, d'un identifiant trop long, ou absente de son équipement.
+            let found = end
+                .interface
+                .as_ref()
+                .is_some_and(|port| known.contains(&(&end.device, port)));
+            losses.wrong |= raw.as_ref().is_some_and(named) && !found;
         }
         report.add_losses(losses);
         links.push(Link {
@@ -594,19 +609,18 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
         report.add(Omission::CableNames, usize::from(is_named(&link.libelle)));
         // Un bout ne note que le nom de son interface : elle est créée. kyfRev invente en plus celles qui n'en ont pas.
         let mut losses = Losses::default();
+        let mut dropped = 0;
         let mut end = |device: &ObjectId, holder: usize, side: char, port: &Loose<Box<str>>| {
             let port = port.as_ref().take(&mut losses.wrong);
             let name = losses.line(port.map_or("", |port| port), MAX_SHORT_TEXT);
-            let holder = devices
-                .get_mut(holder)
-                .map(|device: &mut Device| &mut device.interfaces);
-            let interface = holder
-                .filter(|ports| !name.is_empty() && ports.len() < MAX_INTERFACES)
-                .map(|ports| {
-                    let id = ObjectId::new(format!("port-{rank}-{side}"));
-                    ports.push(Interface::new(id.clone(), name));
-                    id
-                });
+            let holder = devices.get_mut(holder).filter(|_| !name.is_empty());
+            let holder = holder.map(|device: &mut Device| &mut device.interfaces);
+            dropped += usize::from(holder.as_ref().is_some_and(|ports| ports.len() >= MAX_INTERFACES));
+            let interface = holder.filter(|ports| ports.len() < MAX_INTERFACES).map(|ports| {
+                let id = ObjectId::new(format!("port-{rank}-{side}"));
+                ports.push(Interface::new(id.clone(), name));
+                id
+            });
             End {
                 device: device.clone(),
                 interface,
@@ -616,6 +630,7 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             end(&a, *rank_a, 'a', &link.port_de),
             end(&b, *rank_b, 'b', &link.port_vers),
         );
+        report.add(Omission::Ports, dropped);
         report.add_losses(losses);
         // Son seul coude est noté depuis le milieu du câble, et ne compte pas pour un trait droit.
         let mut altered = false;

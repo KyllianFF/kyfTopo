@@ -296,7 +296,11 @@ impl Session {
         cut.clone().find(under).or_else(|| cut.next())
     }
 
-    /// L'étiquette écrite sous un point de l'écran : ce dont elle parle.
+    /// L'étiquette sous un point de l'écran : ce dont elle parle.
+    ///
+    /// La réponse ne dépend pas de ce que le survol vient de changer, sinon un pointeur immobile passerait sans fin
+    /// d'une chose à l'autre. Une étiquette révélée ne compte donc que si elle nomme ce qui est survolé ou choisi, et une
+    /// étiquette écrite compte même effacée.
     fn label_at(&self, point: Point) -> Option<Target> {
         let holds = |item: &Item| match &item.shape {
             Shape::Label(label) => {
@@ -305,18 +309,21 @@ impl Session {
             }
             _ => false,
         };
-        let revealed = self.revealed.items.iter().rev();
-        let revealed = revealed
-            .filter(|(item, _)| holds(item))
-            .map(|(_, target)| *target);
+        let revealed = |wanted: Option<Target>| {
+            wanted.filter(|wanted| {
+                let mut own = self.revealed().filter(|(_, target)| target == wanted);
+                own.any(|(item, _)| holds(item))
+            })
+        };
         let plan = self.view.to_plan(point);
-        let written = self
+        let mut written = self
             .index
             .candidates(&Rect::from_points(plan, plan))
-            .filter(|rank| !self.revealed.covered.contains(rank))
             .filter(|rank| self.scene.items.get(*rank).is_some_and(holds))
             .filter_map(|rank| self.ties.owner(rank));
-        revealed.chain(written).next()
+        revealed(self.hovered)
+            .or_else(|| revealed(self.selected_rank().map(Target::Device)))
+            .or_else(|| written.next())
     }
 
     /// L'équipement placé sous un point de l'écran : celui dont le dessin ou le nom contient le point, le plus en
@@ -443,7 +450,7 @@ impl Session {
     }
 
     fn refocus(&mut self) {
-        let selected = self.selected.as_ref().and_then(|id| self.document.rank(id));
+        let selected = self.selected_rank();
         self.focus = Arc::new(self.ties.focus(self.hovered, selected));
         self.reveal_labels();
     }
@@ -451,7 +458,7 @@ impl Session {
     /// Révèle les étiquettes qui attendent, pour ce survol, ce choix et ce zoom.
     fn reveal_labels(&mut self) {
         let before = std::mem::take(&mut self.revealed);
-        let selected = self.selected.as_ref().and_then(|id| self.document.rank(id));
+        let selected = self.selected_rank();
         if self.hovered.is_none() && selected.is_none() {
             return;
         }
@@ -460,7 +467,7 @@ impl Session {
         let held = selected.and_then(|rank| {
             let own = |(_, target): &&(Item, Target)| *target == Target::Device(rank);
             match &before.items.iter().find(own)?.0.shape {
-                Shape::Label(label) => Some((rank, label.side, label.shift)),
+                Shape::Label(label) => Some((label.side, label.shift)),
                 _ => None,
             }
         });
@@ -500,6 +507,10 @@ impl Session {
             _ => None,
         });
         self.revealed.cut = cut.collect();
+    }
+
+    fn selected_rank(&self) -> Option<usize> {
+        self.selected.as_ref().and_then(|id| self.document.rank(id))
     }
 
     /// L'équipement choisi.

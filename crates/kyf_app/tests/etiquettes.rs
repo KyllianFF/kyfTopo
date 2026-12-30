@@ -251,6 +251,56 @@ fn de_plus_pres_aucun_texte_ne_disparait_ni_ne_change_de_cote() {
     }
 }
 
+/// D'un palier à l'autre, la ligne d'écriture d'un nom reste où elle est : l'adresse n'arrive que dans la place prévue.
+/// Seul le passage du plan vu de loin aux adresses peut la déplacer. Un nom coupé en deux lignes ne l'est que de loin.
+#[test]
+fn un_nom_ne_bouge_qu_a_cinquante_cinq_pour_cent() {
+    let mut moved = 0;
+    for document in documents() {
+        let title = document.title().to_owned();
+        for session in [open(document.clone()), Session::new(document)] {
+            let items = &session.scene().items;
+            // Du point auquel il tient à sa première ligne d'écriture, en pixels.
+            let lines = |zoom: f64| -> HashMap<&str, (&str, Point)> {
+                let view = view(zoom);
+                let line = |label: &Label| {
+                    let anchor = view.to_screen(label.anchor);
+                    let (_, written) = view.label(label)?.lines(label).next()?;
+                    Some(Point::new(written.at.x - anchor.x, written.at.y - anchor.y))
+                };
+                let found = names(items, &view).into_iter();
+                found
+                    .filter_map(|(id, label)| Some((id, (label.lines[0].text(), line(label)?))))
+                    .collect()
+            };
+            let mut steps: Vec<f64> = items
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    Shape::Label(label) if label.owner == Owner::Device => Some(label.from),
+                    _ => None,
+                })
+                .collect();
+            steps.sort_by(f64::total_cmp);
+            steps.dedup();
+            for zoom in steps {
+                let (before, after) = (lines(zoom * (1.0 - 1e-9)), lines(zoom));
+                for (id, (text, old)) in before {
+                    let (now, new) = after[id];
+                    let still = text == now && (old.x - new.x).hypot(old.y - new.y) < 0.01;
+                    // De loin, un nom coupé en deux peut redevenir une ligne : c'est admis.
+                    let joined = zoom < 0.55 && text != now && now.starts_with(text);
+                    assert!(
+                        still || joined || zoom == 0.55,
+                        "{title} à {zoom} : « {text} » en {old:?} puis « {now} » en {new:?}"
+                    );
+                    moved += usize::from(!still && !joined);
+                }
+            }
+        }
+    }
+    println!("{moved} noms bougent à 55 %");
+}
+
 #[test]
 fn se_deplacer_ne_change_ni_la_place_ni_le_choix_des_etiquettes() {
     let session = open(samples::generated(500).unwrap());
@@ -502,6 +552,41 @@ fn la_plupart_des_vlan_et_des_ports_s_ecrivent() {
             assert!(
                 zoom >= 1.5 || written == 0.0,
                 "{title} à {zoom} : des ports trop tôt"
+            );
+        }
+    }
+}
+
+/// La part des noms et des adresses qui s'écrivent. Les faisceaux sont serrés exprès : un nom y attend.
+#[test]
+fn la_plupart_des_noms_et_des_adresses_s_ecrivent() {
+    for document in documents() {
+        let title = document.title().to_owned();
+        let devices = document.devices().iter();
+        let names = devices.clone().filter(|one| !one.name.trim().is_empty()).count();
+        let addresses = devices
+            .filter(|one| kyf_layout::device_label(&document, one).address.is_some())
+            .count();
+        let session = Session::new(document);
+        for zoom in [0.4, 0.55, 0.6, 0.85] {
+            let labels = written(&session.scene().items, &view(zoom));
+            let part = |face: Face, all: usize| {
+                let own = |(_, label, _): &&Written| {
+                    label.owner == Owner::Device && label.lines.iter().any(|line| line.face() == face)
+                };
+                labels.iter().filter(own).count() as f64 * 100.0 / all.max(1) as f64
+            };
+            let (named, addressed) = (part(Face::Strong, names), part(Face::Mono, addresses));
+            println!(
+                "{title} à {zoom} : {named:.1} % de {names} noms, {addressed:.0} % de {addresses} adresses"
+            );
+            assert!(
+                zoom < 0.55 || named >= if title == "Faisceaux" { 90.0 } else { 99.0 },
+                "{title} à {zoom} : {named} % des noms"
+            );
+            assert!(
+                zoom < 0.85 || addresses == 0 || addressed >= 98.0,
+                "{title} à {zoom} : {addressed} % des adresses"
             );
         }
     }

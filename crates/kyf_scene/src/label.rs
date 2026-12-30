@@ -207,6 +207,8 @@ pub struct Label {
     pub shift: f64,
     /// Ses lignes, de haut en bas.
     pub lines: Arc<[Line]>,
+    /// La ligne qui viendra dessous, de plus près : sa place est gardée, et rien ne bougera quand elle arrivera.
+    pub waiting: Option<Line>,
     /// Son cadre. Elle n'a alors qu'une ligne.
     pub frame: Option<Frame>,
     /// Sa place parmi les cadres empilés sur la même ancre.
@@ -220,6 +222,17 @@ pub struct Label {
     pub from: f64,
     /// Le zoom à partir duquel elle ne s'écrit plus, remplacée par un texte plus complet.
     pub until: f64,
+}
+
+/// La hauteur du fond de ces lignes, et de celle qui les suit, à ce zoom.
+fn height(lines: &[Line], next: Option<&Line>, zoom: f64) -> f64 {
+    let (mut height, mut last) = (0.0, 0.0);
+    for (rank, line) in lines.iter().chain(next).enumerate() {
+        let size = text_size(line.size, zoom);
+        height += size * if rank == 0 { ASCENT } else { line.advance() };
+        last = size;
+    }
+    height + DESCENT * last
 }
 
 /// Une étiquette à l'écran.
@@ -259,6 +272,7 @@ impl Label {
             side,
             shift,
             lines,
+            waiting: None,
             frame: None,
             row: Row::ALONE,
             cover: Point::default(),
@@ -298,26 +312,25 @@ impl Label {
                 (self.row.height() * size).max(2.0 * self.cover.y * zoom),
             );
         }
-        let (mut width, mut height, mut last) = (0.0_f64, 0.0, 0.0);
-        for (rank, line) in self.lines.iter().enumerate() {
-            let size = text_size(line.size, zoom);
-            width = width.max(line.width * size);
-            height += size * if rank == 0 { ASCENT } else { line.advance() };
-            last = size;
-        }
-        (width + 2.0 * PAD, height + DESCENT * last)
+        let width = |line: &Line| line.width * text_size(line.size, zoom);
+        let width = self.lines.iter().map(width).fold(0.0, f64::max);
+        (width + 2.0 * PAD, height(&self.lines, None, zoom))
     }
 
     /// Le fond de toute la pile, l'ancre étant à cette place de l'écran.
     fn back(&self, anchor: Point, zoom: f64) -> Rect {
         let (width, height) = self.size(zoom);
+        let whole = match &self.waiting {
+            Some(_) => self::height(&self.lines, self.waiting.as_ref(), zoom),
+            None => height,
+        };
         let along = |middle: f64, length: f64| middle + (self.shift - 1.0) / 2.0 * length;
         let (left, top) = match self.side {
-            Side::Center => (along(anchor.x, width), anchor.y - height / 2.0),
+            Side::Center => (along(anchor.x, width), anchor.y - whole / 2.0),
             Side::Below => (along(anchor.x, width), anchor.y + GAP),
-            Side::Above => (along(anchor.x, width), anchor.y - GAP - height),
-            Side::Right => (anchor.x + GAP, along(anchor.y, height)),
-            Side::Left => (anchor.x - GAP - width, along(anchor.y, height)),
+            Side::Above => (along(anchor.x, width), anchor.y - GAP - whole),
+            Side::Right => (anchor.x + GAP, along(anchor.y, whole)),
+            Side::Left => (anchor.x - GAP - width, along(anchor.y, whole)),
         };
         Rect::from_points(Point::new(left, top), Point::new(left + width, top + height))
     }
@@ -354,6 +367,15 @@ impl Label {
             Side::Above => zone.max.y = self.anchor.y,
             Side::Right => zone.min.x = self.anchor.x,
             Side::Left => zone.max.x = self.anchor.x,
+        }
+        // Le bord d'un nom qui garde une place dessous peut être de l'autre côté de l'ancre : il s'en approche aussi.
+        if self.waiting.is_some() {
+            zone.min.y = zone.min.y.min(self.anchor.y);
+            zone.max.y = zone.max.y.max(self.anchor.y);
+            // Vers 100 %, le nom grandit avant l'adresse, et descend d'un cheveu.
+            if zoom < 1.0 {
+                zone = zone.union(&self.zone(1.0));
+            }
         }
         zone
     }
@@ -428,6 +450,16 @@ mod tests {
         )
     }
 
+    /// Le nom de ce bloc, qui garde la place de son adresse.
+    fn alone(side: Side, shift: f64) -> Label {
+        let block = block(side, shift);
+        Label {
+            lines: block.lines[..1].into(),
+            waiting: Some(block.lines[1].clone()),
+            ..block
+        }
+    }
+
     /// Tous les zooms, serrés.
     fn zooms() -> impl Iterator<Item = f64> {
         (0..=400).map(|step| NAMES_FROM * (MAX_ZOOM / NAMES_FROM).powf(f64::from(step) / 400.0))
@@ -455,27 +487,54 @@ mod tests {
     }
 
     #[test]
+    fn un_nom_qui_attend_son_adresse_est_deja_a_sa_place() {
+        for side in SIDES {
+            for shift in [-1.0, 0.0, 1.0] {
+                let (block, alone) = (block(side, shift), alone(side, shift));
+                for zoom in zooms() {
+                    let view = View {
+                        zoom,
+                        origin: Point::default(),
+                    };
+                    let first = |label: &Label| {
+                        let placed = view.label(label)?;
+                        Some((placed.lines(label).next()?.1, placed.place))
+                    };
+                    let (Some((whole, all)), Some((name, own))) = (first(&block), first(&alone)) else {
+                        assert!(zoom < 0.55);
+                        continue;
+                    };
+                    assert!((whole.at.y - name.at.y).abs() < 1e-9, "{side:?} {shift} {zoom}");
+                    // Son fond ne cache rien sous lui.
+                    assert!(own.height() < 0.7 * all.height() && all.expand(1e-9).contains(own.min));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn de_plus_pres_une_etiquette_reste_dans_sa_place() {
         for side in SIDES {
             for shift in [-1.0, 0.0, 1.0] {
-                let label = block(side, shift);
-                let mut before = label.zone(NAMES_FROM).expand(1e-9);
-                for zoom in zooms() {
-                    let zone = label.zone(zoom);
-                    assert!(
-                        before.contains(zone.min) && before.contains(zone.max),
-                        "{side:?} {shift} {zoom}"
-                    );
-                    let view = View {
-                        zoom,
-                        origin: Point::new(-300.0, 120.0),
-                    };
-                    if let Some(placed) = view.label(&label) {
-                        let zone = zone.expand(1e-9);
-                        assert!(zone.contains(view.to_plan(placed.place.min)));
-                        assert!(zone.contains(view.to_plan(placed.place.max)));
+                for label in [block(side, shift), alone(side, shift)] {
+                    let mut before = label.zone(NAMES_FROM).expand(1e-9);
+                    for zoom in zooms() {
+                        let zone = label.zone(zoom);
+                        assert!(
+                            before.contains(zone.min) && before.contains(zone.max),
+                            "{side:?} {shift} {zoom}"
+                        );
+                        let view = View {
+                            zoom,
+                            origin: Point::new(-300.0, 120.0),
+                        };
+                        if let Some(placed) = view.label(&label) {
+                            let zone = zone.expand(1e-9);
+                            assert!(zone.contains(view.to_plan(placed.place.min)));
+                            assert!(zone.contains(view.to_plan(placed.place.max)));
+                        }
+                        before = zone.expand(1e-9);
                     }
-                    before = zone.expand(1e-9);
                 }
             }
         }

@@ -41,7 +41,22 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
     ] {
         write(&folder, name, &bundles, Some(Point::new(x, y)), &[2.0])?;
     }
-    write(&folder, "faisceaux", &bundles, None, &[0.6, 1.0])
+    write(&folder, "faisceaux", &bundles, None, &[0.6, 1.0])?;
+    // Chaque câble écrit ses propres ports, même parmi des câbles parallèles.
+    let mut links = bundles.links().to_vec();
+    for link in &mut links {
+        link.shows_ports = Some(true);
+    }
+    let own = Document::new(bundles.title(), bundles.devices().to_vec(), links)?
+        .with_cabling(bundles.cabling())
+        .with_labels(bundles.labels());
+    for (name, x) in [
+        ("paralleles-ports-propres", 360.0),
+        ("paralleles-trois-reglages-ports-propres", 720.0),
+    ] {
+        write(&folder, name, &own, Some(Point::new(x, 165.0)), &[1.0, 2.0])?;
+    }
+    Ok(())
 }
 
 /// Un document à chaque zoom, dans les deux thèmes, centré sur `center` ou sur lui-même.

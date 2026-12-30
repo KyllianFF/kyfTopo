@@ -1,6 +1,7 @@
 //! Le nom d'un équipement, puis son adresse dessous.
 //!
-//! Son côté se choisit une fois, à 85 %, avec l'adresse entière : le nom ne saute donc jamais d'un côté à l'autre.
+//! Son côté se choisit une fois, à 85 %, avec l'adresse entière : le nom ne saute donc jamais d'un côté à l'autre. À partir
+//! de 55 %, il est à la place qu'il a avec son adresse, même si elle attend encore ; plus loin, il est seul et centré.
 
 use super::board::Board;
 use super::{ADDRESSES_FROM, DETAILS_FROM, STEPS, Texts};
@@ -70,6 +71,8 @@ pub struct Name {
     alone: Arc<[Line]>,
     /// Le nom sur deux lignes, s'il se coupe.
     split: Option<Arc<[Line]>>,
+    /// L'adresse, si elle vient sous un nom : il lui garde sa place.
+    address: Option<Line>,
     /// Avec l'adresse sans son masque.
     short: Option<Arc<[Line]>>,
     /// Avec l'adresse entière.
@@ -88,8 +91,9 @@ impl Name {
             .then(|| Line::new(&device.name, Face::Strong, NAME_SIZE, Token::Text));
         let address = texts.addresses.get(rank).and_then(Option::as_deref);
         let address = address.map(str::trim).filter(|address| !address.is_empty());
+        let line = |address: &str| Line::new(address, Face::Mono, TEXT_SIZE, Token::Second);
         let block = |address: &str| {
-            let line = Line::new(address, Face::Mono, TEXT_SIZE, Token::Second);
+            let line = line(address);
             name.iter().cloned().chain([line]).collect::<Arc<[Line]>>()
         };
         let short = address.map(|address| address.split_once('/').map_or(address, |(short, _)| short));
@@ -106,6 +110,7 @@ impl Name {
                 .map(|_| Arc::from(device.name.trim())),
             split: name.as_ref().and_then(split),
             alone: name.iter().cloned().collect(),
+            address: address.filter(|_| name.is_some()).map(line),
             short: short.map(block),
             full: address.map(block),
             seat: None,
@@ -117,6 +122,12 @@ impl Name {
     /// Le texte le plus complet : c'est avec lui que la place se choisit.
     fn whole(&self) -> &Arc<[Line]> {
         self.full.as_ref().unwrap_or(&self.alone)
+    }
+
+    /// Le texte le plus complet à ce zoom.
+    fn whole_at(&self, zoom: f64) -> &Arc<[Line]> {
+        let short = self.short.as_ref().filter(|_| zoom < DETAILS_FROM);
+        short.unwrap_or_else(|| self.whole())
     }
 
     /// L'équipement.
@@ -179,7 +190,7 @@ impl Name {
                     return None;
                 }
                 for seat in places {
-                    let label = self.label(&body, *seat, lines, 0.0);
+                    let label = self.label(&body, *seat, lines, zoom);
                     let (zone, back) = (label.zone(zoom), label.area(zoom));
                     let free = !board.on_device(&zone, zoom, self.device)
                         && !touches(&back)
@@ -195,10 +206,12 @@ impl Name {
         }
         let lines = self.wanted(zoom).last().filter(|_| always && shown.is_none())?;
         let seat = places.first()?;
-        Some(self.label(&body, *seat, lines, 0.0))
+        Some(self.label(&body, *seat, lines, zoom))
     }
 
+    /// Une étiquette à cette place, à partir de ce zoom. Le nom seul y garde celle de son adresse, s'il en montre une.
     fn label(&self, body: &Rect, seat: Seat, lines: &Arc<[Line]>, from: f64) -> Label {
+        let waits = from >= ADDRESSES_FROM && Arc::ptr_eq(lines, &self.alone);
         let middle = f64::midpoint(body.min.y, body.max.y) + ASIDE * seat.shift;
         let anchor = match seat.side {
             Side::Right => Point::new(body.max.x, middle),
@@ -209,6 +222,7 @@ impl Name {
         };
         Label {
             full: self.entire.clone(),
+            waiting: self.address.clone().filter(|_| waits),
             ..Label::beside(
                 Owner::Device,
                 anchor,
@@ -248,30 +262,58 @@ pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Optio
     choose(document, &mut names, board);
     board.clear();
 
-    // Les noms d'abord, à tous les paliers.
-    for zoom in STEPS {
+    // Les noms d'abord, à la place qu'ils ont avec leur adresse.
+    for zoom in STEPS.into_iter().filter(|zoom| *zoom >= ADDRESSES_FROM) {
         for name in &mut names {
-            if name.alone.is_empty() {
+            let Some(seat) = name
+                .seat
+                .filter(|_| !name.alone.is_empty() && name.placed.is_empty())
+            else {
+                continue;
+            };
+            if !board.has_time() {
                 continue;
             }
-            let shown = name.placed.last().map(|number| board.label(*number).lines.len());
-            let split = name.split.as_ref().filter(|_| zoom < ADDRESSES_FROM);
-            let choices = match shown {
-                None => [Some(&name.alone), split],
+            let label = name.label(&board.body(name.device), seat, &name.alone, zoom);
+            if fits(board, &label, name) {
+                put(board, name, name.placed.len(), label);
+            }
+        }
+    }
+    // De plus loin, seuls, au même côté. Un nom vu de loin ne disparaît jamais de plus près : il faut qu'il soit là dès
+    // 55 %.
+    for zoom in STEPS.into_iter().filter(|zoom| *zoom < ADDRESSES_FROM) {
+        for name in &mut names {
+            let Some((near, far)) = name.placed.split_last() else {
+                continue;
+            };
+            let choices = match far.last().map(|number| board.label(*number).lines.len()) {
+                None => [Some(&name.alone), name.split.as_ref()],
                 Some(2) => [Some(&name.alone), None],
                 Some(_) => continue,
             };
-            let Some(seat) = name.seat else { continue };
+            let Some(seat) = name.seat.filter(|_| board.label(*near).from == ADDRESSES_FROM) else {
+                continue;
+            };
             if !board.has_time() {
                 continue;
             }
             let body = board.body(name.device);
             let label = choices.into_iter().flatten().find_map(|lines| {
-                let label = name.label(&body, seat, lines, zoom);
+                let label = Label {
+                    until: ADDRESSES_FROM,
+                    ..name.label(&body, seat, lines, zoom)
+                };
                 fits(board, &label, name).then_some(label)
             });
-            if let Some(label) = label {
-                put(board, name, label);
+            if let Some(mut label) = label {
+                let rank = name.placed.len() - 1;
+                // Un nom sans adresse ne change pas à 55 % : une seule étiquette suffit.
+                if name.address.is_none() && label.lines.len() == 1 {
+                    label.until = f64::INFINITY;
+                    board.end(name.placed.remove(rank), ADDRESSES_FROM);
+                }
+                put(board, name, rank, label);
             }
         }
     }
@@ -298,7 +340,7 @@ pub fn place(document: &Document, texts: &Texts, board: &mut Board) -> Vec<Optio
             let body = board.body(name.device);
             let label = name.label(&body, seat, lines, zoom);
             if fits(board, &label, name) {
-                put(board, name, label);
+                put(board, name, name.placed.len(), label);
             }
         }
     }
@@ -319,12 +361,12 @@ fn fits(board: &mut Board, label: &Label, name: &Name) -> bool {
         && (name.covers || !board.on_cable(&zone, label.from))
 }
 
-/// Pose une étiquette à la suite des autres de cet équipement.
-fn put(board: &mut Board, name: &mut Name, label: Label) {
-    if let Some(last) = name.placed.last() {
-        board.end(*last, label.from);
+/// Pose une étiquette de cet équipement à ce rang parmi les siennes : celle d'avant s'arrête là où elle commence.
+fn put(board: &mut Board, name: &mut Name, rank: usize, label: Label) {
+    if let Some(before) = rank.checked_sub(1).and_then(|before| name.placed.get(before)) {
+        board.end(*before, label.from);
     }
-    name.placed.push(board.put(label, name.device));
+    name.placed.insert(rank, board.put(label, name.device));
 }
 
 /// Choisit la place de chaque nom, à 85 %. Les noms qui ont le moins de choix passent les premiers.
@@ -362,14 +404,17 @@ fn choose(document: &Document, names: &mut [Name], board: &mut Board) {
             } else {
                 costs_at(board, name, zoom)
             };
-            let mut choices: Vec<(usize, Seat)> = known
+            // À égalité, une place libre aussi à 55 % : le nom et l'adresse s'y écrivent dès leur niveau.
+            let early = costs_at(board, name, ADDRESSES_FROM);
+            let mut choices: Vec<(usize, bool, Seat)> = known
                 .into_iter()
+                .zip(early)
                 .zip(name.seats)
-                .filter_map(|(cost, seat)| Some((cost?, *seat)))
+                .filter_map(|((cost, early), seat)| Some((cost?, early != Some(0), *seat)))
                 .collect();
             // Le tri garde l'ordre des places quand elles se valent.
-            choices.sort_by_key(|(cost, _)| *cost);
-            let choice = choices.into_iter().find_map(|(cost, seat)| {
+            choices.sort_by_key(|(cost, late, _)| (*cost, *late));
+            let choice = choices.into_iter().find_map(|(cost, _, seat)| {
                 let label = name.label(&body, seat, name.whole(), zoom);
                 (!board.on_label(&label, name.device)).then_some((cost, seat, label))
             });
@@ -387,7 +432,7 @@ fn costs_at(board: &mut Board, name: &Name, zoom: f64) -> [Option<usize>; 8] {
     let body = board.body(name.device);
     let zones = name
         .seats
-        .map(|seat| name.label(&body, seat, name.whole(), zoom).zone(zoom));
+        .map(|seat| name.label(&body, seat, name.whole_at(zoom), zoom).zone(zoom));
     let all = zones.iter().fold(body, |all, zone| all.union(zone));
     let around = board.around(&all, zoom, name.device);
     zones.map(|zone| around.cables(&zone))

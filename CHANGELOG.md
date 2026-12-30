@@ -17,6 +17,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - La recherche trouve aussi un équipement par son adresse.
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
 - Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte.
+- Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG.
 
 ### Corrigé

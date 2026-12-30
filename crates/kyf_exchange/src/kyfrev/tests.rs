@@ -853,3 +853,108 @@ fn un_fichier_abime_ne_fait_jamais_paniquer() {
         let _ = read(&bytes);
     }
 }
+
+/// Un signe de sens d'écriture ferait lire un nom à l'envers ; un signe invisible, deux noms pour un seul.
+#[test]
+fn aucun_texte_ne_garde_de_signe_invisible_ni_d_espace_en_double() {
+    let hidden = ('\u{200b}'..='\u{200f}')
+        .chain('\u{202a}'..='\u{202e}')
+        .chain('\u{2060}'..='\u{2069}')
+        .chain(['\u{feff}', '\u{61c}', '\u{2028}', '\u{a0}', '\t', '\u{7}', ' ']);
+    for sign in hidden {
+        let escaped = format!("\\u{:04x}", u32::from(sign));
+        // Seul, doublé, au bord, et mêlé à un espace.
+        let text = format!("{escaped}Le{escaped}nom{escaped}{escaped}du {escaped} plan{escaped} ");
+        let import = read_text(&format!(
+            r#"{{ "format": 2, "titre": "{text}", "vlans": [{{ "numero": 1, "nom": "{text}" }}],
+                "equipements": [{{ "id": "a", "nom": "{text}", "gestion": {{ "adresse": "{text}" }},
+                    "interfaces": [{{ "id": "i", "nom": "{text}", "adresses": [{{ "adresse": "{text}" }}] }}] }}],
+                "agregats": [{{ "id": "g", "equipement": "a", "nom": "{text}", "membres": ["i"] }}] }}"#
+        ))
+        .unwrap();
+        let document = &import.document;
+        let device = &document.devices()[0];
+        for text in [
+            document.title(),
+            &document.vlans()[0].name,
+            &device.name,
+            device.address.as_deref().unwrap(),
+            &device.interfaces[0].name,
+            device.interfaces[0].address.as_deref().unwrap(),
+            &document.aggregates()[0].name,
+        ] {
+            assert_eq!(text, "Le nom du plan", "{escaped}");
+        }
+        assert_eq!(import.report.entries(), []);
+    }
+    let import = read_text(
+        r#"{ "version": 1, "equipements": [{ "id": "a", "nom": "A\u202e  1" }, { "id": "b" }],
+            "liens": [{ "de": "a", "vers": "b", "portDe": "G1 \u200b 0" }] }"#,
+    )
+    .unwrap();
+    let device = &import.document.devices()[0];
+    assert_eq!(
+        (device.name.as_str(), device.interfaces[0].name.as_str()),
+        ("A 1", "G1 0")
+    );
+}
+
+#[test]
+fn une_adresse_qui_a_deja_son_masque_n_en_prend_pas_un_second() {
+    for (address, prefix, expected) in [
+        ("10.0.0.1/24", "24", "10.0.0.1/24"),
+        ("10.0.0.1/24", "16", "10.0.0.1/24"),
+        ("10.0.0.1", "24", "10.0.0.1/24"),
+        ("2001:db8::1/64", "64", "2001:db8::1/64"),
+    ] {
+        let import = with_ports(&format!(
+            r#"[{{ "id": "i", "adresses": [{{ "adresse": "{address}", "prefixe": {prefix} }}] }}]"#
+        ));
+        assert_eq!(import.document.devices()[0].shown_address(), Some(expected));
+        assert_eq!(import.report.entries(), []);
+    }
+}
+
+#[test]
+fn une_interface_de_cable_perdue_se_compte() {
+    let read = |a: &str, b: &str| {
+        read_text(&format!(
+            r#"{{ "format": 2, "equipements": [{{ "id": "a", "interfaces": [{{ "id": "i" }}] }}, {{ "id": "b" }}],
+                "liens": [{{ "id": "l", "a": {{ "equipement": "a"{a} }}, "b": {{ "equipement": "b"{b} }} }}] }}"#
+        ))
+        .unwrap()
+    };
+    let long = format!(r#", "interface": "{}""#, "x".repeat(65));
+    // Rien à dire, ou une interface qui existe.
+    for (a, b) in [("", ""), (r#", "interface": "i""#, r#", "interface": """#)] {
+        assert_eq!(read(a, b).report.entries(), [], "{a} {b}");
+    }
+    // Celle d'un autre, une disparue, un identifiant trop long : le câble reste, compté une fois.
+    for (a, b) in [
+        ("", r#", "interface": "i""#),
+        (r#", "interface": "partie""#, r#", "interface": "partie""#),
+        (long.as_str(), ""),
+    ] {
+        let import = read(a, b);
+        assert_eq!(import.document.links().len(), 1);
+        assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)], "{a} {b}");
+    }
+}
+
+#[test]
+fn les_ports_de_trop_du_format_1_se_comptent() {
+    let links: Vec<String> = (0..5_000)
+        .map(|rank| format!(r#"{{ "de": "a", "vers": "b", "portDe": "G{rank}" }}"#))
+        .collect();
+    let import = read_text(&format!(
+        r#"{{ "version": 1, "equipements": [{{ "id": "a" }}, {{ "id": "b" }}], "liens": [{}] }}"#,
+        links.join(",")
+    ))
+    .unwrap();
+    assert_eq!(import.document.links().len(), 5_000);
+    assert_eq!(import.document.devices()[0].interfaces.len(), MAX_INTERFACES);
+    assert_eq!(
+        import.report.entries(),
+        [(Omission::Ports, 5_000 - MAX_INTERFACES)]
+    );
+}

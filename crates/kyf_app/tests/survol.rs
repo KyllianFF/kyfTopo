@@ -2,7 +2,7 @@
 
 use kyf_app::focus::Target;
 use kyf_app::model::Document;
-use kyf_app::samples;
+use kyf_app::samples::{self, Template};
 use kyf_app::session::Session;
 use kyf_scene::label::{Label, Owner};
 use kyf_scene::{Point, Rect, Shape, View};
@@ -218,4 +218,138 @@ fn la_recherche_trouve_aussi_une_adresse() {
     names.dedup();
     assert_eq!(names.len(), one.len());
     assert!(found("203.0.113.250").is_empty());
+}
+
+/// Un tirage au hasard toujours pareil.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + (self.next() % 1_000_000) as f64 / 1e6 * (high - low)
+    }
+
+    fn rank(&mut self, count: usize) -> usize {
+        (self.next() % count as u64) as usize
+    }
+}
+
+/// Le siège, les faisceaux, tous les modèles et des réseaux inventés, avec leur nom.
+fn every_document() -> Vec<(String, Document)> {
+    let wide = samples::generated(50).ok();
+    // Le même réseau, tassé : les noms s'y gênent partout.
+    let tight = wide.as_ref().and_then(|wide| {
+        let devices = wide.devices().iter().cloned().map(|mut device| {
+            device.position.x *= 0.4;
+            device.position.y *= 0.5;
+            device
+        });
+        Document::new("Tassé", devices.collect(), wide.links().to_vec()).ok()
+    });
+    let templates = Template::ALL.map(|template| samples::template(template).ok());
+    let all: Vec<(String, Document)> = [samples::siege().ok(), samples::bundles().ok(), wide, tight]
+        .into_iter()
+        .chain([samples::generated(500).ok()])
+        .chain(templates)
+        .flatten()
+        .map(|document| (document.title().to_owned(), document))
+        .collect();
+    assert_eq!(all.len(), 10);
+    all
+}
+
+#[test]
+fn un_pointeur_immobile_survole_toujours_la_meme_chose() {
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let mut hovered = 0;
+    for (name, document) in every_document() {
+        let places: Vec<Point> = document
+            .devices()
+            .iter()
+            .map(|device| Point::new(device.position.x, device.position.y))
+            .collect();
+        let mut session = Session::new(document);
+        session.resize(1_440.0, 900.0);
+        for turn in 0..8_000 {
+            let zoom = dice.between(0.3, 2.2);
+            let center = places[dice.rank(places.len())];
+            // Parfois rien n'est survolé ni choisi avant, parfois si : le pointeur arrive d'ailleurs.
+            session.select((turn % 2 == 0).then(|| {
+                let rank = dice.rank(places.len());
+                session.document().devices()[rank].id.clone()
+            }));
+            look(
+                &mut session,
+                zoom,
+                Point::new(center.x - 720.0 / zoom, center.y - 450.0 / zoom),
+            );
+            let mut near = || {
+                Point::new(
+                    720.0 + dice.between(-250.0, 250.0),
+                    450.0 + dice.between(-150.0, 150.0),
+                )
+            };
+            let (before, point) = (near(), near());
+            session.hover_at(None);
+            let chosen = session.name_place();
+            session.hover_at((turn % 3 > 0).then_some(before));
+            session.hover_at(Some(point));
+            let first = session.hovered();
+            for _ in 0..4 {
+                session.hover_at(Some(point));
+                assert_eq!(
+                    session.hovered(),
+                    first,
+                    "{name} à {zoom}, centre {center:?}, {point:?}"
+                );
+            }
+            // Le nom de ce qui est choisi ne bouge pas non plus sous le survol.
+            assert_eq!(
+                session.name_place(),
+                chosen,
+                "{name} à {zoom}, centre {center:?}, {point:?}"
+            );
+            hovered += usize::from(first.is_some());
+        }
+    }
+    assert!(hovered > 10_000, "{hovered}");
+}
+
+#[test]
+fn survoler_un_voisin_ne_deplace_pas_le_nom_de_ce_qui_est_choisi() {
+    let mut moved = 0;
+    let mut tried = 0;
+    for (name, document) in every_document() {
+        let links = document.links().to_vec();
+        let mut session = Session::new(document);
+        session.resize(1_440.0, 900.0);
+        for link in links {
+            for zoom in [0.34, 0.4, 0.5, 0.6, 0.8] {
+                session.select(None);
+                session.hover_at(None);
+                session.set_view(View {
+                    zoom,
+                    ..View::default()
+                });
+                session.select(Some(link.a.device.clone()));
+                let chosen = session.name_place();
+                let other = session.document().device(&link.b.device).unwrap().position;
+                let point = session.view().to_screen(Point::new(other.x, other.y));
+                session.hover_at(Some(point));
+                tried += 1;
+                if session.name_place() != chosen {
+                    moved += 1;
+                    println!("{name} à {zoom} : {:?}", link.id);
+                }
+            }
+        }
+    }
+    assert!(tried > 3_000);
+    assert_eq!(moved, 0, "sur {tried}");
 }

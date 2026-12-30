@@ -1305,6 +1305,37 @@ fn les_cables_survoles_s_epaississent_et_les_autres_restent_opaques() {
     }
 }
 
+/// Ici, ce que le survol révèle tombe sous le pointeur : la cible ne doit pas en changer, ni la fenêtre se redessiner.
+#[test]
+fn un_pointeur_immobile_ne_fait_pas_clignoter_le_plan() {
+    // Le zoom, puis le point du plan sous le pointeur.
+    for (zoom, x, y) in [
+        (0.387_804_436_586_690_2, -288.523_52, 290.181_35),
+        (1.0, 0.0, 0.0),
+    ] {
+        let mut window = window(Sample::Siege);
+        animate(&mut window);
+        let origin = Point::new(x - f64::from(CORE.x) / zoom, y - f64::from(CORE.y) / zoom);
+        window.state_mut().session_mut().set_view(View { zoom, origin });
+        settle(&mut window);
+        window.hover_at(CORE);
+        window.step();
+        window.step();
+        let target = window.state().session().hovered();
+        let mut frames = 0;
+        while delay(&window) < Duration::MAX && frames < 200 {
+            window.step();
+            frames += 1;
+            assert_eq!(
+                window.state().session().hovered(),
+                target,
+                "image {frames} à {zoom}"
+            );
+        }
+        assert!(target.is_some() && frames < 60, "{frames} images à {zoom}");
+    }
+}
+
 #[test]
 fn traverser_un_equipement_ne_fait_pas_clignoter_le_plan() {
     let mut window = around_core(true, 1.0);
