@@ -93,7 +93,7 @@ pub struct Session {
     /// Ce qu'a laissé le dernier déplacement, en attendant le plan qui le montre.
     dropped: Option<Live>,
     /// Ce qui n'est plus là où le plan le montre : parti, ou dessiné par-dessus lui. Ne se vise pas.
-    aside: HashSet<Target>,
+    aside: Arc<HashSet<Target>>,
     revealed: Revealed,
     view: View,
     size: Point,
@@ -130,7 +130,7 @@ impl Session {
             ids: Ids::random(),
             drag: None,
             dropped: None,
-            aside: HashSet::new(),
+            aside: Arc::default(),
             revealed: Revealed::default(),
             view: View::default(),
             size: Point::new(1.0, 1.0),
@@ -288,7 +288,7 @@ impl Session {
         }
     }
 
-    /// Les éléments qui touchent l'écran, du fond vers l'avant, sans ce que le survol ajoute. `margin` élargit la zone, en
+    /// Les éléments du plan qui touchent l'écran, du fond vers l'avant, sans ce que le survol ajoute ni ce qui n'est plus à sa place. `margin` élargit la zone, en
     /// pixels d'écran.
     pub fn visible(&self, margin: f64) -> impl Iterator<Item = &Item> {
         self.shown(margin, margin, |_| false).map(|shown| shown.item)
@@ -316,6 +316,7 @@ impl Session {
                     covered: self.revealed.covered.contains(&rank),
                 })
             })
+            .filter(|shown| !shown.target.is_some_and(|target| self.aside.contains(&target)))
             .filter(move |shown| {
                 shown.item.on_screen(&view).is_some_and(|place| {
                     place.intersects(&near) || (place.intersects(&far) && raised(shown.target))
@@ -343,6 +344,32 @@ impl Session {
     fn owner(&self, item: usize) -> Option<Target> {
         let owner = self.plan.ties.owner(item);
         owner.filter(|target| !self.aside.contains(target))
+    }
+
+    /// Pendant un déplacement, et jusqu'au plan qui le montre : les noms des équipements déplacés, à écrire décalés de ce vecteur du
+    /// plan.
+    pub fn carried(&self) -> impl Iterator<Item = (&Item, Target, Point)> {
+        let shown = self.plan.document();
+        let by = self.dragged().unwrap_or_default();
+        self.live().into_iter().flat_map(move |live| {
+            let all = self.scene().items.iter().enumerate().rev();
+            let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_)));
+            let labels = labels.filter(|(rank, _)| !self.revealed.covered.contains(rank));
+            labels.filter_map(move |(rank, item)| {
+                let target = self.plan.ties.owner(rank)?;
+                let Target::Device(device) = target else {
+                    return None;
+                };
+                let from = shown.devices().get(device)?;
+                let to = self.document.device(&from.id).filter(|to| live.touches(&to.id))?;
+                let (from, to) = (from.position, to.position);
+                Some((
+                    item,
+                    target,
+                    Point::new(to.x + by.x - from.x, to.y + by.y - from.y),
+                ))
+            })
+        })
     }
 
     /// L'étiquette sous un point de l'écran : ce dont elle parle.
@@ -830,9 +857,15 @@ mod tests {
     #[test]
     fn un_clic_choisit_puis_deselectionne() {
         let mut session = session();
-        session.select_at(Point::new(5.0, 5.0));
+        let click = |session: &mut Session, x: f64, y: f64| {
+            let id = session
+                .device_at(Point::new(x, y))
+                .map(|device| device.id.clone());
+            session.select(id);
+        };
+        click(&mut session, 5.0, 5.0);
         assert_eq!(session.selected().unwrap().id, ObjectId::new("a"));
-        session.select_at(Point::new(400.0, 300.0));
+        click(&mut session, 400.0, 300.0);
         assert!(session.selected().is_none());
         // De très loin, la cible garde 16 pixels.
         session.zoom_to(MIN_ZOOM, Point::default());

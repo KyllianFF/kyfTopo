@@ -68,12 +68,6 @@ impl Session {
         self.select_only(devices.map(|device| device.id.clone()).collect::<Vec<_>>());
     }
 
-    /// Choisit l'équipement placé sous un point de l'écran, ou aucun si le point est vide.
-    pub fn select_at(&mut self, point: Point) {
-        let id = self.device_at(point).map(|device| device.id.clone());
-        self.select(id);
-    }
-
     /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat ou ceux dont parle une étiquette.
     pub fn objects(&self, target: Target) -> Vec<ObjectId> {
         let shown = self.plan.document();

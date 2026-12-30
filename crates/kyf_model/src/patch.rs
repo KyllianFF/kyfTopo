@@ -1,7 +1,6 @@
 //! Une différence entre deux documents : ce qui part, ce qui arrive, et à quel rang.
 
 use crate::{Aggregate, Device, Document, Interface, Link, ModelError, ObjectId, PortVlans};
-use std::collections::BTreeMap;
 use std::mem::size_of;
 
 /// Un objet qui change, avec son rang dans le document d'avant et dans celui d'après.
@@ -37,14 +36,6 @@ impl<T> Change<T> {
         Self {
             before: Some((rank, before)),
             after: Some((rank, after)),
-        }
-    }
-
-    /// L'objet avant et après, s'il est seulement remplacé.
-    fn in_place(&self) -> Option<(usize, &T, &T)> {
-        match (&self.before, &self.after) {
-            (Some((rank, before)), Some((same, after))) if rank == same => Some((*rank, before, after)),
-            _ => None,
         }
     }
 }
@@ -84,37 +75,6 @@ impl Patch {
             changes.iter().all(|change| change.before == change.after)
         }
         none(&self.devices) && none(&self.links) && none(&self.aggregates)
-    }
-
-    /// Cette différence puis la suivante, en une seule. `None` si l'une ajoute, retire ou change un rang, ou si elles ne se
-    /// suivent pas.
-    pub fn then(&self, next: &Self) -> Option<Self> {
-        fn all<T: Clone + PartialEq>(first: &[Change<T>], next: &[Change<T>]) -> Option<Vec<Change<T>>> {
-            let mut joined: BTreeMap<usize, (&T, &T)> = BTreeMap::new();
-            for change in first {
-                let (rank, before, after) = change.in_place()?;
-                joined.insert(rank, (before, after));
-            }
-            for change in next {
-                let (rank, before, after) = change.in_place()?;
-                let pair = joined.entry(rank).or_insert((before, before));
-                if pair.1 != before {
-                    return None;
-                }
-                pair.1 = after;
-            }
-            let changed = joined.into_iter().filter(|(_, (before, after))| before != after);
-            Some(
-                changed
-                    .map(|(rank, (before, after))| Change::replaced(rank, before.clone(), after.clone()))
-                    .collect(),
-            )
-        }
-        Some(Self {
-            devices: all(&self.devices, &next.devices)?,
-            links: all(&self.links, &next.links)?,
-            aggregates: all(&self.aggregates, &next.aggregates)?,
-        })
     }
 
     /// Une estimation de la mémoire qu'elle occupe, en octets.
@@ -349,31 +309,6 @@ mod tests {
         far.position.x = f64::NAN;
         let far = patch(vec![Change::replaced(0, device("a"), far)]);
         assert_eq!(start.apply(&far).unwrap_err().code(), "MDL-003");
-    }
-
-    #[test]
-    fn deux_differences_qui_se_suivent_n_en_font_qu_une() {
-        let at = |x: f64| Device {
-            position: Position { x, y: 0.0 },
-            ..device("a")
-        };
-        let step = |from: f64, to: f64| patch(vec![Change::replaced(0, at(from), at(to))]);
-        assert_eq!(step(0.0, 20.0).then(&step(20.0, 40.0)), Some(step(0.0, 40.0)));
-        assert_eq!(step(0.0, 20.0).then(&step(20.0, 0.0)), Some(Patch::default()));
-        assert_eq!(step(0.0, 20.0).then(&step(30.0, 40.0)), None);
-        let other = patch(vec![Change::replaced(
-            1,
-            device("b"),
-            Device {
-                name: "B".to_owned(),
-                ..device("b")
-            },
-        )]);
-        assert_eq!(step(0.0, 20.0).then(&other).unwrap().devices.len(), 2);
-        assert_eq!(
-            step(0.0, 20.0).then(&patch(vec![Change::removed(0, at(20.0))])),
-            None
-        );
     }
 
     #[test]

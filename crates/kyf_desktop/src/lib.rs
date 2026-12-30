@@ -1,14 +1,22 @@
 //! La fenêtre de l'application. Seul crate à connaître la bibliothèque d'interface.
 
 pub mod app;
+mod bar;
 pub mod canvas;
+mod closing;
 pub mod drawings;
+mod input;
+mod menu;
 pub mod meter;
 #[cfg(windows)]
 pub mod native;
+mod notice;
 pub mod relief;
+mod search;
+mod still;
 pub mod theme;
 pub mod widgets;
+mod worker;
 
 use eframe::egui;
 use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};

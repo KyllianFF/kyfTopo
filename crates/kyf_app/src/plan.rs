@@ -32,6 +32,8 @@ pub struct Plan {
     shortcuts: Shortcuts,
     pub(crate) index: SpatialIndex,
     pub(crate) ties: Ties,
+    /// Ce que désigne l'identifiant de chaque câble.
+    links: HashMap<ObjectId, Target>,
     /// Toutes les étiquettes, avec celles qui attendent. En révéler ne change rien pour la fois d'après, mais demande de
     /// quoi écrire : d'où le verrou.
     labels: Mutex<Labels>,
@@ -59,6 +61,10 @@ impl Plan {
         let bundles = Ties::bundles(&document, &layout);
         let drawing = layout.write(&document, texts);
         let ties = Ties::new(&document, &drawing, bundles);
+        let links = document.links().iter().enumerate();
+        let links =
+            links.filter_map(|(rank, link)| Some((link.id.clone(), Target::Cable(ties.bundle(rank)?))));
+        let links = links.collect();
         let index = SpatialIndex::new(&drawing.scene);
         let names = document
             .devices()
@@ -73,6 +79,7 @@ impl Plan {
             shortcuts: drawing.shortcuts,
             index,
             ties,
+            links,
             labels: Mutex::new(drawing.labels),
             names,
             order,
@@ -98,6 +105,13 @@ impl Plan {
     /// Ce que le tracé a dû simplifier.
     pub fn shortcuts(&self) -> Shortcuts {
         self.shortcuts
+    }
+
+    /// Ce que désigne un identifiant dans ce plan. Un câble d'un agrégat y désigne tout l'agrégat.
+    pub fn target(&self, object: &str) -> Option<Target> {
+        let rank = self.document.rank(&ObjectId::new(object));
+        rank.map(Target::Device)
+            .or_else(|| self.links.get(object).copied())
     }
 
     pub(crate) fn labels(&self) -> MutexGuard<'_, Labels> {

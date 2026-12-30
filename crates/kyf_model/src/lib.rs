@@ -35,6 +35,13 @@ impl ObjectId {
     }
 }
 
+/// Une table rangée par identifiants se lit aussi avec leur texte.
+impl std::borrow::Borrow<str> for ObjectId {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl fmt::Display for ObjectId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

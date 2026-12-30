@@ -90,12 +90,18 @@ pub struct Live {
     moving: Scene,
     by: Point,
     touched: HashSet<ObjectId>,
+    stamp: Version,
 }
 
 impl Live {
     /// Ce qui ne bouge pas. Ne change pas pendant le geste.
     pub fn still(&self) -> &Scene {
         &self.still
+    }
+
+    /// Un numéro qui change avec [`Live::still`] : la fenêtre peut garder son dessin tant qu'il reste le même.
+    pub fn stamp(&self) -> Version {
+        self.stamp
     }
 
     /// Par-dessus : les équipements déplacés et tous leurs câbles.
@@ -128,7 +134,7 @@ impl Session {
     /// # Errors
     /// Une commande impossible : rien ne change.
     pub fn play(&mut self, command: &Command) -> Result<Option<Report>, Refused> {
-        let (changed, report) = self.run(command, None)?;
+        let (changed, report) = self.run(command)?;
         Ok(changed.then_some(report))
     }
 
@@ -138,26 +144,11 @@ impl Session {
     /// Un défaut du programme : rien ne change.
     pub fn delete_selection(&mut self) -> Result<Report, Refused> {
         let objects = self.selection.clone();
-        Ok(self.run(&Command::Delete { objects }, None)?.1)
-    }
-
-    /// Comme [`Session::play`], mais les commandes d'un même geste ne font qu'un pas : une flèche tenue, par exemple. `gesture` le
-    /// désigne ; [`Session::close`] le termine.
-    ///
-    /// # Errors
-    /// Une commande impossible : rien ne change.
-    pub fn play_joined(&mut self, gesture: u64, command: &Command) -> Result<Option<Report>, Refused> {
-        let (changed, report) = self.run(command, Some(gesture))?;
-        Ok(changed.then_some(report))
-    }
-
-    /// Termine le geste en cours de [`Session::play_joined`].
-    pub fn close(&mut self) {
-        self.history.close();
+        Ok(self.run(&Command::Delete { objects })?.1)
     }
 
     /// Vrai si quelque chose a changé.
-    fn run(&mut self, command: &Command, gesture: Option<u64>) -> Result<(bool, Report), Refused> {
+    fn run(&mut self, command: &Command) -> Result<(bool, Report), Refused> {
         if self.drag.is_some() {
             return Ok((false, Report::default()));
         }
@@ -166,23 +157,13 @@ impl Session {
             return Ok((false, report));
         }
         let next = self.document.apply(&patch)?;
-        let before = self.selection.clone();
-        let after = existing(&next, before.iter().cloned());
         // Un nouveau pas commence sans routes perdues : le document d'après a la même mémoire que celui d'avant.
-        let undone = match gesture {
-            Some(gesture) => self.history.push_joined(gesture, patch, before, after.clone()),
-            None => {
-                self.history.push(patch, before, after.clone());
-                None
-            }
-        };
-        if let Some(Routes { back, .. }) = undone {
-            self.memory = Arc::new((*self.memory).clone().with(&back));
-        } else if let Some(memory) = self.memory.unseen() {
+        self.history.push(patch);
+        if let Some(memory) = self.memory.unseen() {
             // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
             self.remember(Arc::new(memory));
         }
-        self.change(next, &after);
+        self.change(next);
         Ok((true, report))
     }
 
@@ -230,16 +211,15 @@ impl Session {
         if let Some(memory) = memory {
             self.memory = Arc::new(memory);
         }
-        let chosen = self.selection.clone();
-        self.change(restored.document, &chosen);
+        self.change(restored.document);
         true
     }
 
     /// Le document a changé. Le plan est encore l'ancien.
-    fn change(&mut self, document: Document, selection: &[ObjectId]) {
+    fn change(&mut self, document: Document) {
         self.document = Arc::new(document);
         self.version = Version::next();
-        self.selection = existing(&self.document, selection.iter().cloned());
+        self.selection = existing(&self.document, self.selection.iter().cloned());
         self.keep_current();
         self.trim_dropped();
         self.look_again();
@@ -259,11 +239,12 @@ impl Session {
         for scene in [&mut live.still, &mut live.moving] {
             scene.items.retain(|item| own.contains(&*item.object));
         }
+        live.stamp = Version::next();
     }
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
     fn look_again(&mut self) {
-        self.aside = self.set_aside();
+        self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
     }
@@ -364,6 +345,7 @@ impl Session {
             moving: gesture.scene(frame, by),
             by,
             touched,
+            stamp: Version::next(),
         };
         self.drag = Some(Drag {
             objects,
@@ -412,7 +394,7 @@ impl Session {
             x: live.by.x,
             y: live.by.y,
         };
-        let played = self.run(&Command::Move { objects, by }, None);
+        let played = self.run(&Command::Move { objects, by });
         let moved = matches!(played, Ok((true, _)));
         if moved {
             // Les câbles touchés garderont la route de la dernière image, sauf s'ils étaient trop nombreux pour en chercher une.
@@ -430,6 +412,12 @@ impl Session {
             self.look_again();
         }
         found
+    }
+
+    /// Ce qui n'est plus là où le plan le montre : parti, ou dessiné par [`Session::live`]. La même valeur partagée tant que rien
+    /// ne change.
+    pub fn aside(&self) -> &Arc<HashSet<Target>> {
+        &self.aside
     }
 
     /// Le décalage du déplacement en cours. `None` s'il n'y en a pas : [`Session::live`] montre aussi le dernier.

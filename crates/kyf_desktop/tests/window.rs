@@ -17,7 +17,10 @@ use kyf_scene::path::{Pen, Step};
 use kyf_scene::{Point, Rect, View};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "window/modify.rs"]
+mod modify;
 
 type Window = Harness<'static, App>;
 
@@ -38,9 +41,9 @@ fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
             // Comme dans la vraie fenêtre : sans marge, sur la couleur dont elle s'efface.
             let all = ui.ctx().content_rect();
             ui.set_clip_rect(all);
-            ui.painter()
-                .rect_filled(all, 0, theme::background(ui.ctx().theme()));
+            ui.painter().rect_filled(all, 0, theme::background(ui.ctx()));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(all));
+            app.watch_closing(ui.ctx());
             app.show(&mut ui, Some(0.004));
         },
         App::with(sample, "Carte d'essai".to_owned()),
@@ -49,10 +52,36 @@ fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
     window
 }
 
-/// Laisse passer le délai du rendu exact, puis attend le repos.
+/// Laisse passer le délai du rendu exact, puis attend le repos et le plan calculé sur l'autre fil.
 fn settle(window: &mut Window) {
     window.run_steps(12);
     window.run();
+    let start = Instant::now();
+    while !window.state().is_settled() {
+        assert!(start.elapsed() < Duration::from_secs(60), "le plan n'arrive pas");
+        std::thread::sleep(Duration::from_millis(1));
+        window.step();
+    }
+    window.run();
+}
+
+/// Les îlots, là où ils sont.
+const ISLANDS: [&str; 5] = ["Fichier", "Schéma", "Recherche", "Commandes", "Outils"];
+
+fn area(window: &Window, name: &str) -> egui::Rect {
+    let id = egui::Id::unique(name);
+    let place = window.ctx.memory(|memory| memory.area_rect(id));
+    place.unwrap_or(egui::Rect::NOTHING)
+}
+
+/// Un bouton de la souris qui s'enfonce ou se relâche.
+fn button(button: PointerButton, pos: egui::Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 fn window(sample: Sample) -> Window {
@@ -148,15 +177,21 @@ fn le_pave_tactile_deplace_et_pince() {
 }
 
 #[test]
-fn glisser_deplace_au_bouton_gauche_comme_au_milieu() {
-    for button in [PointerButton::Primary, PointerButton::Middle] {
+fn le_milieu_la_main_et_espace_deplacent_le_plan() {
+    for (own, key) in [
+        (PointerButton::Middle, None),
+        (PointerButton::Primary, Some(Key::H)),
+        (PointerButton::Primary, Some(Key::Space)),
+    ] {
         let mut window = window(Sample::Siege);
-        let press = |pos, pressed| Event::PointerButton {
-            pos,
-            button,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
+        match key {
+            // Une lettre arrive par son texte.
+            Some(Key::H) => typed(&window, "h"),
+            Some(key) => window.key_down(key),
+            None => {}
+        }
+        window.step();
+        let press = |pos, pressed| button(own, pos, pressed);
         let before = window.state().session().view();
         window.event(Event::PointerMoved(pos2(200.0, 300.0)));
         window.event(press(pos2(200.0, 300.0), true));
@@ -167,8 +202,8 @@ fn glisser_deplace_au_bouton_gauche_comme_au_milieu() {
         window.run();
         let after = window.state().session().view();
         let moved = (before.origin.x - after.origin.x) * after.zoom;
-        assert!((moved - 40.0).abs() < 1.0, "{button:?} : {moved}");
-        assert!(window.state().session().selected().is_none());
+        assert!((moved - 40.0).abs() < 1.0, "{own:?} {key:?} : {moved}");
+        assert!(window.state().session().selection().is_empty());
     }
 }
 
@@ -277,10 +312,8 @@ fn chaque_bouton_a_un_nom_et_les_equipements_restent_muets() {
         }
     }
     for name in [
-        "Zoom arrière",
-        "Zoom avant",
-        "Tout voir (Ctrl+1)",
-        "Passer au thème foncé",
+        "Tout voir",
+        "Autres commandes",
         "Lancer l'essai",
         "Copier les mesures",
     ] {
@@ -535,7 +568,7 @@ fn la_recherche_se_dit_au_lecteur_d_ecran() {
 #[test]
 fn un_bouton_qui_a_le_focus_ne_prend_pas_les_signes() {
     let mut window = window(Sample::Siege);
-    window.get_by_label("Tout voir (Ctrl+1)").focus();
+    window.get_by_label("Tout voir").focus();
     window.run();
     let before = window.state().session().view().zoom;
     typed(&window, "+");
@@ -801,7 +834,7 @@ fn survoler_un_vlan_garde_son_cable_et_palit_les_autres_etiquettes() {
     let mut window = around_core(true, 1.0);
     let before = frames(&window);
     assert_eq!(before.len(), 11);
-    let plan = theme::background(Theme::Light);
+    let plan = theme::background(&window.ctx);
     let (place, text) = {
         let session = window.state().session();
         let view = session.view();
@@ -889,7 +922,7 @@ fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
 #[test]
 fn une_bulle_donne_toute_la_liste_et_reste_dans_la_fenetre() {
     for size in [[470.0, 540.0], [900.0, 700.0]] {
-        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.95), vec2(0.95, 0.12)] {
+        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.85), vec2(0.95, 0.25)] {
             let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
             let document = kyf_app::samples::bundles().unwrap();
             let session = window.state_mut().session_mut();
@@ -961,12 +994,8 @@ fn a_toutes_les_tailles_rien_ne_deborde_ni_ne_se_recouvre() {
         window.get_by_label("Lancer l'essai").click();
         window.run_steps(620);
         let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
-        let islands = ["Schéma", "Outils", "Zoom", "Mesures"].map(|name| {
-            let place = window
-                .ctx
-                .memory(|memory| memory.area_rect(egui::Id::unique(name)));
-            (name, place.unwrap())
-        });
+        let islands = ISLANDS.iter().chain(&["Mesures"]);
+        let islands: Vec<_> = islands.map(|name| (*name, area(&window, name))).collect();
         for (rank, (name, place)) in islands.iter().enumerate() {
             assert!(
                 place.is_positive() && screen.contains_rect(*place),
@@ -1000,16 +1029,16 @@ fn a_toutes_les_tailles_rien_ne_deborde_ni_ne_se_recouvre() {
 
 /// Les traits du plan : le nombre de points de chacun.
 fn strokes(window: &Window) -> Vec<usize> {
-    window
-        .output()
-        .shapes
-        .iter()
-        .filter_map(|clipped| match &clipped.shape {
-            Shape::Path(path) => Some(path.points.len()),
-            Shape::LineSegment { .. } => Some(2),
-            _ => None,
-        })
-        .collect()
+    // Les barres ont aussi des traits, dans leurs boutons.
+    let bars = ISLANDS.map(|name| area(window, name));
+    let shapes = window.output().shapes.iter();
+    let lines = shapes.filter_map(|clipped| match &clipped.shape {
+        Shape::Path(path) if bars.iter().any(|bar| bar.contains(path.points[0])) => None,
+        Shape::Path(path) => Some(path.points.len()),
+        Shape::LineSegment { .. } => Some(2),
+        _ => None,
+    });
+    lines.collect()
 }
 
 /// Montre l'équipement qui porte ce nom, à ce zoom.
@@ -1035,8 +1064,7 @@ fn les_coins_et_les_ponts_se_dessinent_de_pres_seulement() {
         strokes(&window).into_iter().filter(|points| *points > 4).count()
     };
     assert!(rounded(1.0) > 10);
-    // Il ne reste que les deux ronds de la loupe et de son bouton.
-    assert_eq!(rounded(0.1), 2);
+    assert_eq!(rounded(0.1), 0);
 }
 
 #[test]
@@ -1161,11 +1189,7 @@ fn pictures(window: &Window) -> Vec<(egui::Rect, egui::Color32)> {
 fn cables(window: &Window) -> Vec<(f32, egui::Color32)> {
     let shapes = window.output().shapes.iter();
     // Les barres ont aussi des traits, dans leurs boutons.
-    let bars = ["Schéma", "Outils", "Zoom"].map(|name| {
-        let id = egui::Id::unique(name);
-        let place = window.ctx.memory(|memory| memory.area_rect(id));
-        place.unwrap_or(egui::Rect::NOTHING)
-    });
+    let bars = ISLANDS.map(|name| area(window, name));
     let lines = shapes.filter_map(|clipped| match &clipped.shape {
         Shape::Path(path) if bars.iter().any(|bar| bar.contains(path.points[0])) => None,
         Shape::Path(path) if !path.closed => match path.stroke.color {
@@ -1279,7 +1303,7 @@ fn sans_animations_la_marque_vient_d_un_coup_et_rien_ne_bouge() {
 fn les_cables_survoles_s_epaississent_et_les_autres_restent_opaques() {
     let mut window = around_core(true, 1.0);
     let plain = cables(&window);
-    let plan = theme::background(Theme::Light);
+    let plan = theme::background(&window.ctx);
     window.hover_at(CORE);
     for _ in 0..14 {
         window.step();
@@ -1371,13 +1395,8 @@ fn rien_ne_se_survole_pendant_un_geste_ni_sous_une_barre() {
     window.run_steps(40);
     assert!(hovered(&window).is_some());
 
-    // Un déplacement, même si l'équipement suit le pointeur.
-    let press = |pos, pressed| Event::PointerButton {
-        pos,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    };
+    // Un déplacement du plan, même si l'équipement suit le pointeur.
+    let press = |pos, pressed| button(PointerButton::Middle, pos, pressed);
     window.event(press(CORE, true));
     window.step();
     for step in 1..6 {
@@ -1401,12 +1420,8 @@ fn rien_ne_se_survole_pendant_un_geste_ni_sous_une_barre() {
     window.run();
     assert_eq!(hovered(&window), None);
 
-    // Un équipement caché par la barre du zoom.
-    let bar = window
-        .ctx
-        .memory(|memory| memory.area_rect(egui::Id::unique("Zoom")))
-        .unwrap();
-    let at = bar.center();
+    // Un équipement caché par la barre des outils.
+    let at = area(&window, "Outils").center();
     let session = window.state_mut().session_mut();
     let device = session.document().devices()[0].id.clone();
     session.reveal(&device);
@@ -1500,8 +1515,8 @@ fn de_loin_un_cadre_remplace_le_relief() {
         .into_iter()
         .find(|square| square.contains(CORE))
         .unwrap();
-    let ink = theme::plan(Theme::Light).color(kyf_scene::Token::Text);
-    let line = egui::Stroke::new(1.5, egui::Color32::from_rgb(ink[0], ink[1], ink[2]));
+    let ink = theme::color(kyf_scene::theme::Theme::Light, kyf_scene::Token::Text);
+    let line = egui::Stroke::new(1.5, ink);
     assert_eq!(frames(&window), [(square.expand(3.5), line)]);
     assert!(pictures(&window).is_empty());
     // Choisi : le double contour, et le cadre du survol s'en va.
@@ -1519,7 +1534,7 @@ mod images {
     use std::sync::{Mutex, PoisonError};
 
     /// Un rendu à la fois : WARP s’arrête net quand deux essais dessinent ensemble.
-    static TURN: Mutex<()> = Mutex::new(());
+    pub(super) static TURN: Mutex<()> = Mutex::new(());
 
     #[test]
     fn la_fenetre_se_dessine() {
@@ -1527,7 +1542,7 @@ mod images {
         for theme in [Theme::Light, Theme::Dark] {
             let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
             let image = window.render().unwrap();
-            let ground = theme::background(theme).to_array();
+            let ground = theme::background(&window.ctx).to_array();
             assert_eq!(image.get_pixel(2, 2).0, ground);
             assert!(image.pixels().filter(|pixel| pixel.0 != ground).count() > 5_000);
         }

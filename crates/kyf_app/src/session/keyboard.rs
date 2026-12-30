@@ -117,6 +117,19 @@ impl Session {
         self.place_of(self.target_of(id)?)
     }
 
+    /// Le nom d'un objet, tel que le dit le lecteur d'écran.
+    pub fn name(&self, id: &ObjectId) -> Option<String> {
+        self.spoken(id, self.is_selected(id))
+    }
+
+    fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
+        if let Some(device) = self.document.device(id) {
+            return Some(texts::spoken_device(device, chosen));
+        }
+        let link = self.document.links().iter().find(|link| link.id == *id)?;
+        Some(texts::spoken_link(&self.document, link, chosen))
+    }
+
     /// Entrée, ou Espace : choisit l'objet qui a le clavier. `also` : l'ajoute, ou le retire s'il était choisi.
     pub fn choose_current(&mut self, also: bool) {
         let Some(target) = self.current.as_ref().and_then(|id| self.target_of(id)) else {
@@ -148,25 +161,14 @@ impl Session {
 
     /// Ce que désigne un identifiant dans le plan.
     fn target_of(&self, id: &ObjectId) -> Option<Target> {
-        let shown = self.plan.document();
-        if let Some(rank) = shown.rank(id) {
-            return Some(Target::Device(rank));
-        }
-        let rank = shown.links().iter().position(|link| link.id == *id)?;
-        self.plan.ties.bundle(rank).map(Target::Cable)
+        self.plan.target(id.as_str())
     }
 
     /// `None` si l'objet n'est plus dans le document.
     fn spot(&self, target: Target) -> Option<Spot> {
         let id = self.objects(target).into_iter().next()?;
         let chosen = self.is_selected(&id);
-        let name = match self.document.device(&id) {
-            Some(device) => texts::spoken_device(device, chosen),
-            None => {
-                let link = self.document.links().iter().find(|link| link.id == id)?;
-                texts::spoken_link(&self.document, link, chosen)
-            }
-        };
+        let name = self.spoken(&id, chosen)?;
         Some(Spot {
             target,
             name,

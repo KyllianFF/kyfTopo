@@ -83,9 +83,8 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
     for start in documents() {
         let mut ids = Ids::seeded(1);
         let mut history: History = History::default();
-        // Ce que l'historique doit rendre : chaque document, et la sélection de part et d'autre de chaque pas.
+        // Ce que l'historique doit rendre.
         let mut states = vec![start.clone()];
-        let mut sides: Vec<[Vec<ObjectId>; 2]> = Vec::new();
         let mut now = 0;
         for _ in 0..300 {
             let document = states[now].clone();
@@ -96,7 +95,6 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
                     if let Some(restored) = restored {
                         now -= 1;
                         assert_eq!(restored.document, states[now]);
-                        assert_eq!(restored.selection, sides[now][0]);
                     }
                 }
                 2 => {
@@ -105,7 +103,6 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
                     if let Some(restored) = restored {
                         now += 1;
                         assert_eq!(restored.document, states[now]);
-                        assert_eq!(restored.selection, sides[now - 1][1]);
                     }
                 }
                 3 => {
@@ -120,15 +117,10 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
                     let next = document.apply(&patch).unwrap();
                     assert!(dangling(&next).is_subset(&dangling(&document)), "{command:?}");
                     let changed = !patch.is_empty();
-                    let (Command::Move { objects, .. } | Command::Delete { objects }) = command else {
-                        unreachable!()
-                    };
-                    history.push(patch, objects.clone(), Vec::new());
+                    history.push(patch);
                     if changed {
                         states.truncate(now + 1);
-                        sides.truncate(now);
                         states.push(next);
-                        sides.push([objects, Vec::new()]);
                         now += 1;
                     }
                 }
@@ -178,7 +170,7 @@ fn une_commande_a_deux_mille_equipements_est_rapide() {
                 let planned = clock.elapsed();
                 let next = start.apply(&patch).unwrap();
                 let applied = clock.elapsed();
-                history.push(patch, Vec::new(), Vec::new());
+                history.push(patch);
                 let kept = clock.elapsed();
                 assert_eq!(
                     history

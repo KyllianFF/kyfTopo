@@ -1,8 +1,8 @@
 # kyfTopo
 
-Un éditeur de schémas réseau pour Windows, écrit en Rust. Il fonctionne hors ligne et enregistre chaque schéma dans un fichier `.kyftopo`.
+Un éditeur de schémas réseau pour Windows, écrit en Rust. Il fonctionne hors ligne et enregistrera chaque schéma dans un fichier `.kyftopo`.
 
-**État : premier essai.** Rien ne s'installe encore. Le programme montre un schéma d'exemple, les cinq modèles de kyfRev et trois réseaux inventés : on s'y déplace, on zoome, on cherche un équipement. On ne modifie ni n'enregistre rien.
+**État : premier essai.** Rien ne s'installe encore. Le programme montre un schéma d'exemple, les cinq modèles de kyfRev et trois réseaux inventés : on s'y déplace, on zoome, on cherche un équipement, on en déplace ou en supprime, et tout s'annule. **Rien ne s'enregistre encore** : les changements disparaissent à la fermeture.
 
 ## Ce qui est prévu
 
@@ -27,6 +27,6 @@ Voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale comme l'explique 
 
 ## Licence
 
-[MIT](LICENSE). Les polices Atkinson Hyperlegible Next et Mono sont sous licence OFL ([Next](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt), [Mono](assets/fonts/OFL-AtkinsonHyperlegibleMono.txt)). Les icônes au trait viendront de Lucide, sous licence ISC, en partie issue de Feather (MIT).
+[MIT](LICENSE). Les polices Atkinson Hyperlegible Next et Mono sont sous licence OFL ([Next](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt), [Mono](assets/fonts/OFL-AtkinsonHyperlegibleMono.txt)). Une partie des icônes au trait suit le dessin de [Lucide](assets/icons/ISC-Lucide.txt), sous licence ISC, en partie issu de Feather (MIT).
 
 Projet indépendant, sans lien avec Cisco, Microsoft ni draw.io.

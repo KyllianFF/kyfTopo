@@ -204,7 +204,7 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
                             idle += 1;
                             continue;
                         }
-                        history.push(patch, Vec::new(), Vec::new());
+                        history.push(patch);
                         states.truncate(now + 1);
                         states.push(next);
                         now += 1;

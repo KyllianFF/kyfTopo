@@ -90,7 +90,7 @@ fn le_petit_bureau_se_refait_s_annule_et_se_retablit() {
         assert!(next.dangling().is_empty());
         assert_eq!(document.apply(&patch).unwrap(), next);
         *document = next;
-        history.push(patch, Vec::new(), Vec::new());
+        history.push(patch);
         steps += 1;
         report
     };
