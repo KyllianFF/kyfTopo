@@ -1,29 +1,29 @@
-//! L'application : le plan, trois îlots et le panneau « Mesures ». Provisoire, le temps du lot 1.
+//! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
-use crate::canvas::Canvas;
+use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
+use crate::canvas::{Around, Canvas};
+use crate::closing::Closing;
 use crate::drawings::Drawings;
+use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
-use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{Button, Glyph, HEIGHT, Look, focus_ring, island, panel_frame, row};
+use crate::notice::Notices;
+use crate::search::Search;
+use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
+use crate::widgets::{Button, Look, island};
+use crate::worker::Worker;
 use eframe::egui::{
-    self, Align2, CornerRadius, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind,
-    Theme, Ui, WidgetInfo,
-    accesskit::{Live, Role},
-    pos2, vec2,
+    self, Align2, Color32, Context, Frame, Margin, RichText, Sense, Ui, WidgetInfo, accesskit::Role, pos2,
+    vec2,
 };
-use kyf_app::model::{Document, ObjectId};
+use kyf_app::model::Document;
+use kyf_app::plan::{Draft, Plan};
 use kyf_app::samples::Template;
-use kyf_app::session::{Insets, Session};
+use kyf_app::session::Session;
+use kyf_app::shortcuts::Action;
+use kyf_app::texts::Notice;
+use kyf_app::tools::{Effect, Input, Tools};
+use kyf_app::workspace::Workspace;
 use kyf_app::{samples, trial};
-
-/// Écart entre un îlot et le bord de la fenêtre.
-const EDGE: f32 = 12.0;
-/// Hauteur d'un îlot.
-const ISLAND: f32 = HEIGHT + 10.0;
-/// Résultats de recherche montrés.
-const RESULTS: usize = 8;
-/// Quand la recherche ne trouve rien.
-const NOBODY: &str = "Aucun équipement trouvé";
 
 /// Les schémas proposés, tous inventés.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,23 +75,25 @@ impl Sample {
     }
 }
 
-#[derive(Default)]
-struct Search {
-    text: String,
-    chosen: usize,
-}
-
 /// L'état de la fenêtre.
 pub struct App {
-    sample: Option<Sample>,
-    session: Session,
+    /// Les schémas ouverts. `None` désigne un document qui n'est pas dans le menu.
+    open: Workspace<Option<Sample>>,
+    /// Ceux du schéma qui se voit.
     drawings: Drawings,
     canvas: Canvas,
+    tools: Tools,
+    worker: Worker,
     search: Search,
+    menu: Menu,
+    notices: Notices,
+    closing: Closing,
     meter: Meter,
     measures: bool,
     graphics: String,
     fitted: bool,
+    /// La couleur du plan à la dernière image.
+    ground: Color32,
     #[cfg(windows)]
     native: crate::native::Native,
 }
@@ -112,38 +114,53 @@ impl App {
 
     /// Une application sans fenêtre, pour les essais. Il faut avoir appelé [`theme::install`].
     pub fn with(sample: Sample, graphics: String) -> Self {
-        Self {
-            sample: Some(sample),
-            ..Self::open(sample.document(), graphics)
-        }
+        Self::start(Some(sample), sample.document(), graphics)
     }
 
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
     pub fn open(document: Document, graphics: String) -> Self {
-        let drawings = Drawings::new(document.devices().iter().map(|device| &device.kind));
+        Self::start(None, document, graphics)
+    }
+
+    fn start(sample: Option<Sample>, document: Document, graphics: String) -> Self {
         Self {
-            sample: None,
-            session: Session::new(document),
-            drawings,
+            drawings: drawings(&document),
+            open: Workspace::new(sample, Session::new(document)),
             canvas: Canvas::default(),
+            tools: Tools::default(),
+            worker: Worker::default(),
             search: Search::default(),
+            menu: Menu::default(),
+            notices: Notices::default(),
+            closing: Closing::default(),
             meter: Meter::default(),
             measures: false,
             graphics,
             fitted: false,
+            ground: Color32::BLACK,
             #[cfg(windows)]
             native: crate::native::Native::default(),
         }
     }
 
+    /// Remplace le calcul du plan, pour les essais.
+    pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
+        self.worker = Worker::with(compute);
+    }
+
     /// Le schéma ouvert, pour changer sa vue.
     pub fn session_mut(&mut self) -> &mut Session {
-        &mut self.session
+        self.open.session_mut()
     }
 
     /// Le schéma ouvert, en lecture.
     pub fn session(&self) -> &Session {
-        &self.session
+        self.open.session()
+    }
+
+    /// Les outils, en lecture.
+    pub fn tools(&self) -> &Tools {
+        &self.tools
     }
 
     /// Éléments peints à la dernière image.
@@ -153,354 +170,186 @@ impl App {
 
     /// Le texte cherché.
     pub fn searched(&self) -> &str {
-        &self.search.text
+        self.search.text()
     }
 
+    /// Vrai si le plan à l'écran est celui du document.
+    pub fn is_settled(&self) -> bool {
+        !self.worker.is_busy() && self.session().draft().is_none()
+    }
+
+    /// Passe à un autre schéma. Celui que l'on quitte garde ses changements, ses annulations et sa vue.
     fn choose(&mut self, sample: Sample) {
-        let next = Self::with(sample, std::mem::take(&mut self.graphics));
-        *self = Self {
-            measures: self.measures,
-            ..next
-        };
+        if *self.open.key() == Some(sample) {
+            return;
+        }
+        self.let_go();
+        self.fitted = !self.open.open(Some(sample), || sample.document());
+        self.drawings = drawings(self.session().document());
+        self.canvas = Canvas::default();
+        self.search = Search::default();
+        self.notices = Notices::default();
+        self.meter = Meter::default();
+    }
+
+    /// Abandonne le geste en cours.
+    fn let_go(&mut self) {
+        // Un geste abandonné ne demande rien à la fenêtre.
+        let _ = self.tools.handle(Input::FocusLost, self.open.session_mut());
+    }
+
+    /// À chaque image, même fenêtre réduite : une fermeture demandée passe par une question si quelque chose serait perdu.
+    pub fn watch_closing(&mut self, ctx: &Context) {
+        let open = &self.open;
+        self.closing.watch(ctx, || open.changed().next().is_some());
     }
 
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
     pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         let size = ui.available_size();
         let (width, height) = (f64::from(size.x), f64::from(size.y));
-        self.session.resize(width, height);
+        let palette = Palette::now(ui.ctx());
+        self.ground = theme::background(ui.ctx());
+        let bars = Bars::new(ui);
+        self.session_mut().resize(width, height);
         if !std::mem::replace(&mut self.fitted, true) {
-            self.fit();
+            self.session_mut().fit(bars.insets());
         }
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
-        self.keyboard(ui);
         match self.meter.progress(now) {
             Some(done) if done >= 1.0 => self.finish(true),
             Some(done) => {
-                let view = trial::view_at(&self.session, done, width, height);
-                self.session.set_view(view);
+                let view = trial::view_at(self.session(), done, width, height);
+                self.session_mut().set_view(view);
                 ui.ctx().request_repaint();
             }
             None => {}
         }
 
-        let palette = Palette::of(ui.ctx().theme());
-        let locked = self.meter.running();
-        self.canvas
-            .show(ui, &mut self.session, &mut self.drawings, locked);
-        self.samples(ui, &palette);
-        self.tools(ui, &palette);
-        self.zoom(ui, &palette);
+        // Le plan arrivé depuis la dernière image se voit dès celle-ci.
+        self.compute(ui.ctx());
+        if self.closing.asks() && self.tools.is_busy() {
+            self.let_go();
+        }
+        let around = Around {
+            insets: bars.insets(),
+            locked: self.meter.running(),
+            held: self.closing.asks() || egui::Popup::is_any_open(ui.ctx()),
+        };
+        let corner = ui.max_rect().min;
+        let session = self.open.session_mut();
+        let effects = self
+            .canvas
+            .show(ui, session, &mut self.drawings, &mut self.tools, around);
+        for effect in effects {
+            self.obey(effect, corner, &bars, around.held, ui.ctx());
+        }
+
+        let state = State {
+            session: self.open.session(),
+            sample: *self.open.key(),
+            tool: self.tools.tool(),
+        };
+        let asks = bars.show(ui, &palette, &state, &mut self.search);
+        for ask in asks {
+            match ask {
+                Ask::Do(action) => self.act(action, corner, &bars, ui.ctx()),
+                Ask::Open(sample) => self.choose(sample),
+                Ask::Dress(theme) => ui.ctx().set_theme(theme),
+                Ask::Reveal(id) => {
+                    self.session_mut().reveal(&id);
+                    self.search.close();
+                }
+            }
+            ui.ctx().request_repaint();
+        }
         if self.measures {
-            self.panel(ui, &palette);
+            self.panel(ui, &palette, bars.top() - EDGE + BETWEEN);
+        }
+        let version = self.session().version();
+        if self.notices.show(ui, &palette, version, bars.bottom()) {
+            self.act(Action::Undo, corner, &bars, ui.ctx());
+        }
+        if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
+            self.act(action, corner, &bars, ui.ctx());
+        }
+        if self.closing.asks() {
+            let changed = self.open.changed();
+            let names: Vec<&str> = changed
+                .map(|key| key.map_or("Autre schéma", Sample::name))
+                .collect();
+            self.closing.show(ui, &palette, &names);
+        }
+        // Ce qui vient de changer se calcule sans attendre l'image suivante.
+        self.compute(ui.ctx());
+    }
+
+    /// Reçoit le plan calculé, et lance le suivant. Un calcul qui échoue ne ferme rien : l'ancien plan reste, et on peut annuler.
+    fn compute(&mut self, ctx: &Context) {
+        let session = self.open.session_mut();
+        if self.worker.update(ctx, session) {
+            let version = session.version();
+            let notice = Notice {
+                name: None,
+                text: "Le plan ne peut pas se redessiner avec ce changement.".to_owned(),
+                undoes: session.can_undo().then_some(version),
+            };
+            self.notices.say(notice, version);
+            ctx.request_repaint();
         }
     }
 
-    fn fit(&mut self) {
-        self.session.fit(Insets {
-            side: f64::from(EDGE) * 2.0,
-            top: f64::from(ISLAND + EDGE * 2.0),
-            bottom: f64::from(ISLAND + EDGE * 2.0),
-        });
+    /// Fait une action de la table, pour un bouton ou un menu.
+    fn act(&mut self, action: Action, corner: egui::Pos2, bars: &Bars, ctx: &Context) {
+        let effect = self.tools.act(action, self.open.session_mut());
+        self.obey(effect, corner, bars, false, ctx);
+        ctx.request_repaint();
+    }
+
+    /// Fait ce que demandent les outils. `held` : un menu ou une question était ouvert, et Échap est pour lui.
+    fn obey(&mut self, effect: Effect, corner: egui::Pos2, bars: &Bars, held: bool, ctx: &Context) {
+        match effect {
+            Effect::None | Effect::Taken => {}
+            Effect::Say(notice) => {
+                let version = self.session().version();
+                self.notices.say(notice, version);
+            }
+            Effect::Menu { at } => {
+                self.menu.open(corner + vec2(at.x as f32, at.y as f32));
+                ctx.request_repaint();
+            }
+            Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
+            Effect::Window(Action::Measures) => self.measures = !self.measures,
+            Effect::Window(Action::Cancel) if held => {}
+            Effect::Window(Action::Cancel) => {
+                if self.meter.running() {
+                    self.finish(false);
+                } else if !self.search.close() {
+                    self.session_mut().select(None);
+                }
+            }
+            // Les autres actions, les outils les font eux-mêmes.
+            Effect::Window(_) => {}
+            Effect::Failed(refused) => {
+                let notice = Notice {
+                    name: None,
+                    text: format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
+                    undoes: None,
+                };
+                let version = self.session().version();
+                self.notices.say(notice, version);
+            }
+        }
     }
 
     fn finish(&mut self, keep: bool) {
         if let Some(view) = self.meter.stop(keep) {
-            self.session.set_view(view);
+            self.session_mut().set_view(view);
         }
     }
 
-    fn keyboard(&mut self, ui: &Ui) {
-        let menu = egui::Popup::is_any_open(ui.ctx());
-        let pressed = |modifiers: Modifiers, key: Key| {
-            // Sur un clavier AZERTY, Ctrl et la touche « 0 » ne donnent pas un 0 : la place de la touche compte aussi.
-            ui.input(|input| {
-                input.events.iter().any(|event| {
-                    matches!(event, egui::Event::Key { key: logical, physical_key, pressed: true, modifiers: held, .. }
-                        if (*logical == key || *physical_key == Some(key)) && held.matches_logically(modifiers))
-                })
-            })
-        };
-        if pressed(Modifiers::NONE, Key::F12) {
-            self.measures = !self.measures;
-        }
-        if ui.input(|input| input.key_pressed(Key::Escape)) && !menu {
-            if self.meter.running() {
-                self.finish(false);
-            } else if self.search.text.is_empty() {
-                self.session.select(None);
-            } else {
-                self.search = Search::default();
-            }
-        }
-        if self.meter.running() {
-            return;
-        }
-        if pressed(Modifiers::COMMAND, Key::Num0) {
-            self.session.zoom_reset();
-        }
-        if pressed(Modifiers::COMMAND, Key::Num1) {
-            self.fit();
-        }
-        // Dans un champ, un signe s'écrit. Un bouton qui a le focus n'en fait rien : il reste au plan.
-        let typing = ui.ctx().text_edit_focused();
-        // Le signe lui-même, où qu'il soit sur le clavier. La répétition de la touche compte.
-        for event in ui.input(|input| input.events.clone()) {
-            match event {
-                egui::Event::Text(text) if !typing => match text.as_str() {
-                    "+" => self.session.zoom_step(true),
-                    "-" => self.session.zoom_step(false),
-                    _ => {}
-                },
-                // Avec Ctrl, Windows n'envoie pas de texte. « = » porte le signe + sur la plupart des claviers.
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if modifiers.command => match key {
-                    Key::Plus | Key::Equals => self.session.zoom_step(true),
-                    Key::Minus => self.session.zoom_step(false),
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-    }
-
-    fn samples(&mut self, ui: &Ui, palette: &Palette) {
-        let shown = self.sample.map_or("Autre schéma", Sample::name);
-        let mut picked = None;
-        island(ui, palette, "Schéma", Align2::LEFT_TOP, vec2(EDGE, EDGE), |ui| {
-            let name = format!("Schéma ouvert : {shown}");
-            let button = Button::text(&name, Look::Bare)
-                .shows(shown)
-                .opens_list()
-                .width(172.0)
-                .show(ui, palette);
-            egui::Popup::menu(&button)
-                .anchor(button.rect.expand(5.0))
-                .accessible_name("Choisir un schéma")
-                .gap(3.0)
-                .frame(panel_frame(palette).stroke(Stroke::new(1.0, palette.border)))
-                .show(|ui| {
-                    for sample in Sample::ALL {
-                        let on = self.sample == Some(sample);
-                        if row(ui, palette, Role::MenuItemRadio, sample.name(), on, 172.0).clicked() {
-                            picked = Some(sample);
-                        }
-                    }
-                });
-        });
-        if let Some(sample) = picked {
-            self.choose(sample);
-        }
-    }
-
-    fn tools(&mut self, ui: &Ui, palette: &Palette) {
-        // À gauche, l'îlot du schéma ; à droite, le champ prend ce qui reste.
-        let field = (ui.max_rect().width() - 180.0 - HEIGHT - 4.0 * EDGE - 16.0).clamp(140.0, 260.0);
-        island(
-            ui,
-            palette,
-            "Outils",
-            Align2::RIGHT_TOP,
-            vec2(-EDGE, EDGE),
-            |ui| {
-                ui.horizontal(|ui| {
-                    self.search(ui, palette, field);
-                    let (name, glyph, next) = if palette.dark {
-                        ("Passer au thème clair", Glyph::Sun, Theme::Light)
-                    } else {
-                        ("Passer au thème foncé", Glyph::Moon, Theme::Dark)
-                    };
-                    if Button::glyph(name, glyph).show(ui, palette).clicked() {
-                        ui.ctx().set_theme(next);
-                    }
-                });
-            },
-        );
-    }
-
-    fn search(&mut self, ui: &mut Ui, palette: &Palette, width: f32) {
-        const NAME: &str = "Chercher un équipement";
-        let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
-        // Un enfant à part : ce qu’on y pose ne décale pas le bouton suivant.
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let id = ui.scope_id().with("search");
-        let open = !self.search.text.trim().is_empty();
-        let mut accepted = false;
-        if open && ui.memory(|memory| memory.has_focus(id)) {
-            // Prises avant le champ, qui s'en servirait pour bouger le curseur.
-            let (down, up, enter) = ui.input_mut(|input| {
-                (
-                    input.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    input.consume_key(Modifiers::NONE, Key::ArrowUp),
-                    input.consume_key(Modifiers::NONE, Key::Enter),
-                )
-            });
-            if down {
-                self.search.chosen += 1;
-            }
-            if up {
-                self.search.chosen = self.search.chosen.saturating_sub(1);
-            }
-            accepted = enter;
-        }
-
-        let corner = CornerRadius::same(RADIUS_TOUCH);
-        ui.painter().rect(
-            rect,
-            corner,
-            palette.field,
-            Stroke::new(1.0, palette.border),
-            StrokeKind::Inside,
-        );
-        Glyph::Search.paint(
-            ui.painter(),
-            pos2(rect.left() + 18.0, rect.center().y),
-            palette.second,
-        );
-        let inside = Rect::from_min_max(
-            rect.min + vec2(32.0, 0.0),
-            rect.max - vec2(if open { HEIGHT } else { 8.0 }, 0.0),
-        );
-        let field = egui::TextEdit::singleline(&mut self.search.text)
-            .id(id)
-            .hint_text(RichText::new(NAME).color(palette.second))
-            .font(regular(TEXT))
-            .frame(Frame::NONE)
-            .margin(Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
-            .min_size(inside.size())
-            .desired_width(inside.width());
-        let response = ui.put(inside, field);
-        ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_label(NAME.to_owned());
-            node.set_description("Par son nom ou son adresse".to_owned());
-        });
-        focus_ring(ui, &response, rect, palette);
-        if response.changed() {
-            self.search.chosen = 0;
-        }
-        let found = self.session.search(&self.search.text, usize::MAX);
-        let total = found.len();
-        let found: Vec<(ObjectId, String)> = found
-            .into_iter()
-            .take(RESULTS)
-            .map(|found| {
-                let name = &found.device.name;
-                // Trouvé par son adresse : elle dit pourquoi il est là.
-                let text = found
-                    .address
-                    .map_or_else(|| name.clone(), |address| format!("{name} · {address}"));
-                (found.device.id.clone(), text)
-            })
-            .collect();
-        let text = if open { said(&found, total) } else { String::new() };
-        announce(ui, rect.min, &text);
-        if !open {
-            return;
-        }
-
-        let clear = Rect::from_min_size(pos2(rect.right() - HEIGHT, rect.top()), vec2(HEIGHT, HEIGHT));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(clear));
-        if Button::glyph("Effacer la recherche", Glyph::Close)
-            .show(&mut child, palette)
-            .clicked()
-        {
-            self.search = Search::default();
-            return;
-        }
-
-        self.search.chosen = self.search.chosen.min(found.len().saturating_sub(1));
-        let mut wanted = found
-            .get(self.search.chosen)
-            .filter(|_| accepted)
-            .map(|(id, _)| id.clone());
-        egui::Area::new(ui.scope_id().with("results"))
-            .accessible_name("Équipements trouvés")
-            .role(Role::ListBox)
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(rect.left(), rect.bottom() + 9.0))
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                panel_frame(palette)
-                    .stroke(Stroke::new(1.0, palette.border))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if found.is_empty() {
-                            ui.add_sized(
-                                vec2(width - 10.0, 30.0),
-                                egui::Label::new(RichText::new(NOBODY).color(palette.second)),
-                            );
-                        }
-                        for (rank, (device, name)) in found.iter().enumerate() {
-                            let on = rank == self.search.chosen;
-                            let row = row(ui, palette, Role::ListBoxOption, name, on, width - 10.0);
-                            if on {
-                                // Le focus reste dans le champ : c'est lui qui désigne la ligne retenue.
-                                ui.ctx().accesskit_node_builder(id, |node| {
-                                    node.set_active_descendant(row.id.accesskit_id());
-                                });
-                            }
-                            if row.clicked() {
-                                wanted = Some(device.clone());
-                            }
-                        }
-                    });
-            });
-        if let Some(id) = wanted {
-            self.session.reveal(&id);
-            self.search = Search::default();
-        }
-    }
-
-    fn zoom(&mut self, ui: &Ui, palette: &Palette) {
-        let percent = format!("{:.0} %", self.session.view().zoom * 100.0);
-        island(
-            ui,
-            palette,
-            "Zoom",
-            Align2::CENTER_BOTTOM,
-            vec2(0.0, -EDGE),
-            |ui| {
-                ui.horizontal(|ui| {
-                    if Button::glyph("Zoom arrière", Glyph::Minus)
-                        .show(ui, palette)
-                        .clicked()
-                    {
-                        self.session.zoom_step(false);
-                    }
-                    let name = format!("Zoom : {percent}. Revenir à 100 %");
-                    if Button::text(&name, Look::Bare)
-                        .shows(&percent)
-                        .width(62.0)
-                        .show(ui, palette)
-                        .on_hover_text("Revenir à 100 % (Ctrl+0)")
-                        .clicked()
-                    {
-                        self.session.zoom_reset();
-                    }
-                    if Button::glyph("Zoom avant", Glyph::Plus)
-                        .show(ui, palette)
-                        .clicked()
-                    {
-                        self.session.zoom_step(true);
-                    }
-                    if Button::glyph("Tout voir (Ctrl+1)", Glyph::Fit)
-                        .show(ui, palette)
-                        .clicked()
-                    {
-                        self.fit();
-                    }
-                });
-            },
-        );
-    }
-
-    fn panel(&mut self, ui: &Ui, palette: &Palette) {
+    fn panel(&mut self, ui: &Ui, palette: &Palette, top: f32) {
         const WIDTH: f32 = 316.0;
         let now = ui.input(|input| input.time);
         let mut start = false;
@@ -509,7 +358,7 @@ impl App {
             palette,
             "Mesures",
             Align2::RIGHT_TOP,
-            vec2(-EDGE, EDGE * 2.0 + ISLAND),
+            vec2(-EDGE, top),
             |ui| {
                 ui.set_width(WIDTH);
                 Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
@@ -546,7 +395,9 @@ impl App {
             },
         );
         if start {
-            self.meter.start(now, self.session.view());
+            // Les flèches tenues ou un geste n'ont plus cours : l'essai mène la vue.
+            self.let_go();
+            self.meter.start(now, self.session().view());
             ui.ctx().request_repaint();
         }
     }
@@ -586,7 +437,7 @@ impl App {
         format!(
             "Éléments dessinés : {} sur {}",
             self.canvas.painted,
-            self.session.scene().items.len()
+            self.session().scene().items.len()
         )
     }
 
@@ -597,7 +448,7 @@ impl App {
             format!(
                 "kyfTopo {}, {}",
                 env!("CARGO_PKG_VERSION"),
-                self.session.document().title()
+                self.session().document().title()
             ),
             format!(
                 "Fenêtre : {:.0} x {:.0} pixels, échelle {:.0} %",
@@ -627,27 +478,8 @@ impl App {
     }
 }
 
-/// Ce que la recherche a trouvé, en une phrase : le nombre, puis la première ligne.
-fn said(found: &[(ObjectId, String)], total: usize) -> String {
-    match found {
-        [] => NOBODY.to_owned(),
-        [(_, name)] => format!("1 équipement, {name}"),
-        [(_, name), ..] if total > found.len() => {
-            format!("{} équipements sur {total}, {name}", found.len())
-        }
-        [(_, name), ..] => format!("{total} équipements, {name}"),
-    }
-}
-
-/// Fait dire un texte par le lecteur d'écran, sans couper ce qu'il dit. Le nœud existe toujours : seul son
-/// changement est annoncé.
-fn announce(ui: &Ui, corner: egui::Pos2, text: &str) {
-    let rect = Rect::from_min_size(corner, vec2(1.0, 1.0));
-    let node = ui.interact(rect, ui.scope_id().with("announce"), Sense::hover());
-    node.widget_info(|| WidgetInfo::labeled(Role::Status, true, text));
-    ui.ctx().accesskit_node_builder(node.id, |node| {
-        node.set_live(Live::Polite);
-    });
+fn drawings(document: &Document) -> Drawings {
+    Drawings::new(document.devices().iter().map(|device| &device.kind))
 }
 
 type Read = fn(&trial::Summary) -> f64;
@@ -681,13 +513,12 @@ fn verdict(outcome: &Outcome) -> String {
 }
 
 impl eframe::App for App {
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        let theme = if visuals.dark_mode {
-            Theme::Dark
-        } else {
-            Theme::Light
-        };
-        theme::background(theme).to_normalized_gamma_f32()
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        self.ground.to_normalized_gamma_f32()
+    }
+
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.watch_closing(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

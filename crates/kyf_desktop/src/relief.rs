@@ -6,7 +6,7 @@ use eframe::egui::{Vec2, vec2};
 use kyf_app::focus::{Focus, Mark, Target};
 use kyf_app::plan::Plan;
 use kyf_scene::Token;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -142,6 +142,10 @@ pub struct Relief {
     revealed: HashMap<Target, Fade>,
     /// Ce dont une bulle donne le texte entier, et son arrivée.
     bubble: Option<(Target, Fade)>,
+    /// Ce qu'un déplacement a touché : ses étiquettes sont effacées tant qu'il dure.
+    hidden: Arc<HashSet<Target>>,
+    /// Leur retour, avec le plan suivant.
+    back: Fade,
 }
 
 impl Relief {
@@ -164,6 +168,9 @@ impl Relief {
         self.cables = moved(&mut self.cables, cable);
         self.own = moved(&mut self.own, &since);
         self.revealed = moved(&mut self.revealed, &since);
+        if !self.hidden.is_empty() {
+            self.hidden = Arc::new(self.hidden.iter().filter_map(|target| since(*target)).collect());
+        }
         let bubble = self.bubble.take();
         self.bubble = bubble.and_then(|(target, fade)| Some((since(target)?, fade)));
     }
@@ -231,6 +238,30 @@ impl Relief {
         });
     }
 
+    /// Suit ce qui n'est plus à sa place. Quand tout y est de nouveau, les étiquettes des câbles touchés reviennent en douceur.
+    pub fn hide(&mut self, aside: &Arc<HashSet<Target>>, still: bool) {
+        if !aside.is_empty() {
+            self.hidden = Arc::clone(aside);
+            self.back = Fade::default();
+        } else if !self.hidden.is_empty() {
+            let length = if still { 0.0 } else { LENGTH };
+            self.back.aim(1.0, self.now, 0.0, length);
+            if self.back.next(self.now).is_none() {
+                self.hidden = Arc::default();
+            }
+        }
+    }
+
+    /// La part visible d'une étiquette du plan. Le nom d'un équipement a suivi son équipement : il ne revient pas.
+    pub fn written(&self, target: Option<Target>) -> f32 {
+        match target {
+            Some(target @ (Target::Cable(_) | Target::Cables(_))) if self.hidden.contains(&target) => {
+                self.back.value(self.now)
+            }
+            _ => 1.0,
+        }
+    }
+
     /// La part visible d'une étiquette révélée.
     pub fn arrived(&self, target: Target) -> f32 {
         let fade = self.revealed.get(&target);
@@ -269,7 +300,7 @@ impl Relief {
             .chain(self.own.values())
             .chain(self.revealed.values())
             .chain(self.bubble.iter().map(|(_, fade)| fade))
-            .chain([&self.rest])
+            .chain([&self.rest, &self.back])
             .filter_map(|fade| fade.next(self.now))
             .min_by(f64::total_cmp)
     }

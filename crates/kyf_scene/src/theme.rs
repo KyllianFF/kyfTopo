@@ -16,6 +16,8 @@ pub enum Theme {
     Light,
     /// Fond gris foncé.
     Dark,
+    /// Fond noir, textes et traits blancs : pour qui a choisi un thème à contraste élevé dans Windows.
+    Contrast,
 }
 
 impl Theme {
@@ -41,14 +43,30 @@ impl Theme {
         let value: u32 = match self {
             Self::Light => light,
             Self::Dark => dark,
+            Self::Contrast => match token {
+                // Le quadrillage ne se voit pas.
+                Token::Plan | Token::Grid => 0x00_00_00,
+                Token::Selection => 0xff_7a_d1,
+                Token::Text
+                | Token::Second
+                | Token::Copper
+                | Token::Radio
+                | Token::Console
+                | Token::VlanGray => 0xff_ff_ff,
+                _ => dark,
+            },
         };
         let [_, red, green, blue] = value.to_be_bytes();
         [red, green, blue]
     }
 
-    /// Le fond d'une étiquette de cette couleur : une teinte légère, mêlée à celle du plan. Le texte y garde son contraste.
+    /// Le fond d'une étiquette de cette couleur : une teinte légère, mêlée à celle du plan. Le texte y garde son contraste. En
+    /// contraste élevé, celle du plan.
     pub fn tint(self, token: Token) -> Rgb {
         let (plan, color) = (self.color(Token::Plan), self.color(token));
+        if self == Self::Contrast {
+            return plan;
+        }
         std::array::from_fn(|rank| {
             let (plan, color) = (f64::from(plan[rank]), f64::from(color[rank]));
             (plan + (color - plan) * TINT).round() as u8
@@ -84,8 +102,8 @@ mod tests {
     }
 
     #[test]
-    fn tout_se_distingue_du_plan_dans_les_deux_themes() {
-        for theme in [Theme::Light, Theme::Dark] {
+    fn tout_se_distingue_du_plan_dans_chaque_theme() {
+        for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
             let plan = theme.color(Token::Plan);
             for token in [Token::Text, Token::Second] {
                 assert!(contrast(theme.color(token), plan) >= 7.0, "{theme:?} {token:?}");
@@ -101,7 +119,7 @@ mod tests {
                 let back = theme.tint(token);
                 let ink = theme.color(Token::Text);
                 assert!(contrast(ink, back) >= 7.0, "{theme:?} {token:?}");
-                assert!(back != plan, "{theme:?} {token:?}");
+                assert_eq!(back == plan, theme == Theme::Contrast, "{theme:?} {token:?}");
             }
         }
     }

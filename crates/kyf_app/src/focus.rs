@@ -617,7 +617,7 @@ mod tests {
         let over = at(&session, 0.0, 0.0);
         session.hover_at(over);
         assert!(session.focus().fades());
-        session.select_at(over.unwrap());
+        session.select(Some(ObjectId::new("a")));
         // Le pointeur n'a pas bougé : l'équipement est survolé et choisi.
         let focus = session.focus();
         assert!(!focus.fades() && focus.keeps(Target::Cable(0)));

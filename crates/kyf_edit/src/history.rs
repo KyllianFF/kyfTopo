@@ -1,6 +1,6 @@
 //! Annuler et rétablir.
 
-use kyf_model::{Document, ModelError, ObjectId, Patch};
+use kyf_model::{Document, ModelError, Patch};
 use std::collections::VecDeque;
 
 /// Pas gardés, au plus.
@@ -20,28 +20,21 @@ impl Extra for () {
     }
 }
 
-/// Un pas : une différence, et la sélection de chaque côté.
+/// Un pas.
 #[derive(Debug)]
 struct Step<T> {
     patch: Patch,
-    before: Vec<ObjectId>,
-    after: Vec<ObjectId>,
     extra: T,
     /// Le poids, sans `extra`.
     own: usize,
 }
 
 impl<T: Extra> Step<T> {
-    fn new(patch: Patch, before: Vec<ObjectId>, after: Vec<ObjectId>, extra: T) -> Self {
-        let own = size_of::<Self>()
-            + patch.weight()
-            + size_of_val(before.as_slice())
-            + size_of_val(after.as_slice());
+    fn new(patch: Patch) -> Self {
+        let own = size_of::<Self>() + patch.weight();
         Self {
             patch,
-            before,
-            after,
-            extra,
+            extra: T::default(),
             own,
         }
     }
@@ -58,8 +51,6 @@ pub struct Restored {
     pub document: Document,
     /// Ce qui vient de changer.
     pub patch: Patch,
-    /// La sélection de ce moment-là.
-    pub selection: Vec<ObjectId>,
 }
 
 /// Les pas d'un schéma, faits et annulés. `T` : ce que chacun garde en plus, voir [`History::revise`].
@@ -69,8 +60,6 @@ pub struct History<T = ()> {
     /// Les pas faits. Les suivants sont annulés.
     done: usize,
     weight: usize,
-    /// Le geste du dernier pas, tant qu'il peut encore grandir.
-    open: Option<u64>,
     max_steps: usize,
     max_weight: usize,
 }
@@ -87,7 +76,6 @@ impl<T: Extra> History<T> {
             steps: VecDeque::new(),
             done: 0,
             weight: 0,
-            open: None,
             max_steps,
             max_weight,
         }
@@ -97,54 +85,20 @@ impl<T: Extra> History<T> {
     /// pas : « Rétablir » reste possible.
     ///
     /// Au-delà des bornes, les pas les plus anciens partent. Le dernier reste toujours, même trop lourd à lui seul.
-    pub fn push(&mut self, patch: Patch, before: Vec<ObjectId>, after: Vec<ObjectId>) {
+    pub fn push(&mut self, patch: Patch) {
         if patch.is_empty() {
             return;
         }
-        self.open = None;
         while self.steps.len() > self.done {
             self.steps.pop_back();
         }
-        self.steps
-            .push_back(Step::new(patch, before, after, T::default()));
-        self.settle();
-    }
-
-    /// Comme [`History::push`], mais les différences d'un même geste ne font qu'un pas : une flèche tenue, par exemple. `gesture`
-    /// le désigne ; [`History::close`] le termine.
-    ///
-    /// Un geste revenu à son départ ne laisse aucun pas : ce que le sien gardait en plus est rendu.
-    pub fn push_joined(
-        &mut self,
-        gesture: u64,
-        patch: Patch,
-        before: Vec<ObjectId>,
-        after: Vec<ObjectId>,
-    ) -> Option<T> {
-        if patch.is_empty() {
-            return None;
+        self.steps.push_back(Step::new(patch));
+        // Tous les pas sont faits, et les bornes tiennent.
+        self.weight = self.steps.iter().map(Step::weight).sum();
+        while self.steps.len() > 1 && (self.steps.len() > self.max_steps || self.weight > self.max_weight) {
+            self.weight -= self.steps.pop_front().map_or(0, |step| step.weight());
         }
-        let last = self.steps.back().filter(|_| self.open == Some(gesture));
-        let joined = last
-            .filter(|last| last.after == before)
-            .and_then(|last| last.patch.then(&patch));
-        let Some(joined) = joined else {
-            self.push(patch, before, after);
-            self.open = Some(gesture);
-            return None;
-        };
-        let last = self.steps.pop_back()?;
-        let back = if joined.is_empty() {
-            // Revenu au départ : il ne reste rien à annuler, et le pas d'avant n'est pas à ce geste.
-            self.open = None;
-            Some(last.extra)
-        } else {
-            self.steps
-                .push_back(Step::new(joined, last.before, after, last.extra));
-            None
-        };
-        self.settle();
-        back
+        self.done = self.steps.len();
     }
 
     /// Ce que gardent en plus le dernier pas fait et le premier pas annulé.
@@ -169,20 +123,6 @@ impl<T: Extra> History<T> {
         self.weight += weigh(&last, &next);
     }
 
-    /// Termine le geste en cours : la prochaine différence fera un nouveau pas.
-    pub fn close(&mut self) {
-        self.open = None;
-    }
-
-    /// Après un ajout : tous les pas sont faits, et les bornes tiennent.
-    fn settle(&mut self) {
-        self.weight = self.steps.iter().map(Step::weight).sum();
-        while self.steps.len() > 1 && (self.steps.len() > self.max_steps || self.weight > self.max_weight) {
-            self.weight -= self.steps.pop_front().map_or(0, |step| step.weight());
-        }
-        self.done = self.steps.len();
-    }
-
     /// Vrai s'il y a un pas à annuler.
     pub fn can_undo(&self) -> bool {
         self.done > 0
@@ -203,7 +143,6 @@ impl<T: Extra> History<T> {
     /// # Errors
     /// Ce document n'est pas celui du dernier pas : rien ne change.
     pub fn undo(&mut self, document: &Document) -> Result<Option<Restored>, ModelError> {
-        self.open = None;
         let Some((done, step)) = self
             .done
             .checked_sub(1)
@@ -211,7 +150,7 @@ impl<T: Extra> History<T> {
         else {
             return Ok(None);
         };
-        let restored = restored(document, step.patch.reversed(), &step.before)?;
+        let restored = restored(document, step.patch.reversed())?;
         self.done = done;
         Ok(Some(restored))
     }
@@ -221,20 +160,18 @@ impl<T: Extra> History<T> {
     /// # Errors
     /// Ce document n'est pas celui d'avant ce pas : rien ne change.
     pub fn redo(&mut self, document: &Document) -> Result<Option<Restored>, ModelError> {
-        self.open = None;
         let Some(step) = self.steps.get(self.done) else {
             return Ok(None);
         };
-        let restored = restored(document, step.patch.clone(), &step.after)?;
+        let restored = restored(document, step.patch.clone())?;
         self.done += 1;
         Ok(Some(restored))
     }
 }
 
-fn restored(document: &Document, patch: Patch, selection: &[ObjectId]) -> Result<Restored, ModelError> {
+fn restored(document: &Document, patch: Patch) -> Result<Restored, ModelError> {
     Ok(Restored {
         document: document.apply(&patch)?,
         patch,
-        selection: selection.to_vec(),
     })
 }

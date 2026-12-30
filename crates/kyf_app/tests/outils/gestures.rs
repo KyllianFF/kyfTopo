@@ -102,7 +102,7 @@ fn le_centre_le_plus_proche_gagne_et_ce_qui_bouge_n_attire_pas() {
     assert_eq!((places[0], places[4]), ((303.0, -100.0), (603.0, -99.0)));
 }
 
-/// La place de départ attire comme un voisin, axe par axe, mais sans tirets.
+/// La place de départ vaut un point de la grille, axe par axe.
 #[test]
 fn hors_de_la_grille_un_equipement_retrouve_sa_place() {
     let start = |x: f64, y: f64| {
@@ -122,7 +122,7 @@ fn hors_de_la_grille_un_equipement_retrouve_sa_place() {
         assert_eq!((bench.places()[0], bench.steps()), ((x, y), 0));
     }
     // Tiré tout droit, ou presque : l'autre axe garde sa place.
-    for wobble in [0.0, 5.0, -7.0] {
+    for wobble in [0.0, 2.0, -2.0] {
         let mut bench = start(-425.0, 130.0);
         bench.drag((-425.0, 130.0), (-425.0 + wobble, 333.0));
         assert_eq!(bench.places()[0], (-425.0, 340.0));
@@ -133,6 +133,12 @@ fn hors_de_la_grille_un_equipement_retrouve_sa_place() {
     let mut bench = start(-425.0, 130.0);
     bench.drag((-425.0, 130.0), (-434.0, 333.0));
     assert_eq!(bench.places()[0], (-440.0, 340.0));
+    // De loin, un pas de grille se fait en quelques pixels : le départ ne le retient pas.
+    for zoom in [0.1, 0.25, 0.5, 1.0] {
+        let mut bench = Bench::new(document(vec![device("a", 0.0, 0.0)], Vec::new()), zoom);
+        bench.drag((0.0, 0.0), (80.0, 20.0));
+        assert_eq!(bench.places()[0], (80.0, 20.0), "{zoom}");
+    }
     // Le plus proche gagne. Un voisin déjà aligné au départ le reste, et ses tirets se voient.
     for (x, wanted, landed, guides) in [
         (894.0, 896.0, 894.0, 0),

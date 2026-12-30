@@ -1,0 +1,67 @@
+//! Le menu de ce qui est choisi : clic droit, touche Menu ou Maj+F10 (planche 3D).
+
+use crate::bar::menu_frame;
+use crate::theme::Palette;
+use crate::widgets::{Line, menu_rule, menu_title};
+use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
+use kyf_app::session::Session;
+use kyf_app::shortcuts::{self, Action};
+use kyf_app::texts;
+
+/// Largeur du menu.
+const WIDTH: f32 = 230.0;
+
+/// Le menu, et où il s'est ouvert.
+#[derive(Default)]
+pub struct Menu {
+    at: Pos2,
+    opens: bool,
+}
+
+impl Menu {
+    /// L'ouvre à cette place de la fenêtre.
+    pub fn open(&mut self, at: Pos2) {
+        *self = Self { at, opens: true };
+    }
+
+    /// Pose le menu s'il est ouvert. Rend ce qui est demandé.
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Option<Action> {
+        let opens = std::mem::take(&mut self.opens);
+        let id = egui::Id::unique("Menu du plan");
+        let mut asked = None;
+        let popup = Popup::new(id, ui.ctx().clone(), self.at, ui.layer_id())
+            .kind(PopupKind::Menu)
+            .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
+            .accessible_name("Menu de ce qui est choisi")
+            .gap(0.0)
+            .frame(menu_frame(palette));
+        popup.show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            menu_title(ui, palette, &title(session), WIDTH);
+            for (name, key) in [("Copier", "Ctrl+C"), ("Dupliquer", "Ctrl+D")] {
+                Line::new(Role::MenuItem, name, WIDTH)
+                    .key(key)
+                    .soon()
+                    .show(ui, palette);
+            }
+            menu_rule(ui, palette, WIDTH);
+            let key = shortcuts::of(Action::Delete).map_or_else(String::new, |line| line.key());
+            let remove = Line::new(Role::MenuItem, "Retirer", WIDTH).key(&key).alert();
+            if remove.show(ui, palette).clicked() {
+                asked = Some(Action::Delete);
+            }
+        });
+        asked
+    }
+}
+
+/// Ce que le menu concerne.
+fn title(session: &Session) -> String {
+    match session.selection() {
+        [id] => match session.document().device(id) {
+            Some(device) => device.name.clone(),
+            None => session.name(id).unwrap_or_default(),
+        },
+        all => texts::elements(all.len()),
+    }
+}

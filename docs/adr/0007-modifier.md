@@ -17,7 +17,7 @@
 
 **Annuler rend aussi le même dessin.** Chaque pas garde, dans les deux sens, les routes de câbles qu'il a fait changer. Elles ne sont connues qu'à l'arrivée du plan : les deux pas voisins sont alors refaits. Un plan sauté, quand les actions vont plus vite que lui, ne fait donc rien perdre.
 
-**Le choix courant demeure.** Après « Annuler » ou « Rétablir », la sélection reste ce qu'elle était, moins ce qui a disparu ; ce qui revient n'est pas choisi. C'est la règle de kyfRev. Rendre la sélection du pas changeait le choix sans qu'on le demande : Suppr, juste après, retirait autre chose que l'objet qu'on venait de choisir. L'historique garde encore la sélection de chaque côté d'un pas ; la session ne la lit plus.
+**Le choix courant demeure.** Après « Annuler » ou « Rétablir », la sélection reste ce qu'elle était, moins ce qui a disparu ; ce qui revient n'est pas choisi. C'est la règle de kyfRev. Rendre la sélection du pas changeait le choix sans qu'on le demande : Suppr, juste après, retirait autre chose que l'objet qu'on venait de choisir..
 
 **Un câble compté est un câble du document.** Un agrégat de quatre câbles se choisit d'un clic et se dessine d'un trait, mais il compte pour quatre, dans le message de suppression comme dans « 4 éléments ». La spécification du lot le comptait pour un ; le nombre dit plutôt ce qui disparaît du schéma.
 
