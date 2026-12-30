@@ -10,10 +10,12 @@ mod selection;
 pub use change::{Live, Refused};
 pub use keyboard::{Spot, Spots};
 
+use crate::files::Saving;
 use crate::focus::{Chosen, Focus, Target};
 use crate::plan::{Plan, Version, fold};
 use change::{Drag, Routes};
 use kyf_edit::{History, Ids};
+use kyf_format::{Access, Kept};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
 use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::label::{Label, Owner, Side};
@@ -86,6 +88,9 @@ pub struct Session {
     plan: Arc<Plan>,
     /// Ce que le dessin de ce document doit garder. Vaut celui du plan, une fois qu'il le montre.
     memory: Arc<Hints>,
+    /// Ce que son fichier dit et que cette version ne connaît pas.
+    kept: Arc<Kept>,
+    access: Access,
     history: History<Routes>,
     ids: Ids,
     /// Le déplacement en cours.
@@ -120,12 +125,31 @@ impl Session {
         let document = Arc::new(document);
         let version = Version::next();
         let plan = Plan::new(version, Arc::clone(&document), texts, None);
+        Self::showing(plan)
+    }
+
+    /// Un schéma enregistré : `memory` a ses routes, `kept` ce que son fichier dit et qui ne se connaît pas.
+    pub(crate) fn reopened(document: Document, memory: &Hints, kept: Kept, access: Access) -> Self {
+        let texts = Texts::of(&document);
+        let plan = Plan::new(Version::next(), Arc::new(document), &texts, Some(memory));
+        Self {
+            kept: Arc::new(kept),
+            access,
+            ..Self::showing(plan)
+        }
+    }
+
+    /// Une session qui commence par ce plan.
+    fn showing(plan: Plan) -> Self {
+        let (version, document) = (plan.version(), Arc::clone(plan.document()));
         Self {
             opened: Arc::clone(&document),
             document,
             version,
             memory: Arc::clone(&plan.memory),
             plan: Arc::new(plan),
+            kept: Arc::default(),
+            access: Access::Write,
             history: History::default(),
             ids: Ids::random(),
             drag: None,
@@ -150,6 +174,21 @@ impl Session {
     /// Le document ouvert, avec tout ce qui vient d'y changer.
     pub fn document(&self) -> &Document {
         &self.document
+    }
+
+    /// Si le schéma peut changer, et sinon pourquoi.
+    pub fn access(&self) -> &Access {
+        &self.access
+    }
+
+    /// Ce qu'il faut pour l'enregistrer tel qu'il est maintenant. Pendant un déplacement : comme avant lui.
+    pub fn saving(&self) -> Saving {
+        Saving {
+            version: self.version,
+            document: Arc::clone(&self.document),
+            kept: Arc::clone(&self.kept),
+            memory: Arc::clone(&self.memory),
+        }
     }
 
     /// L'état de ce document : un autre à chaque changement, annulations comprises.

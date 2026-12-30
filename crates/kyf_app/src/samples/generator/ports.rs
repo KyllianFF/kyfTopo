@@ -18,6 +18,7 @@ const MANAGEMENT: u16 = 99;
 pub fn declared() -> Vec<Vlan> {
     let vlan = |(number, name, color): (u16, &str, [u8; 3])| {
         Some(Vlan {
+            id: ObjectId::new(format!("v{number}")),
             number: VlanId::new(number)?,
             name: name.to_owned(),
             color: Some(Color(color)),

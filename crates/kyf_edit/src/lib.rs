@@ -18,6 +18,7 @@ pub use add::free_place;
 pub use connect::{Plug, PlugPort};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
+pub use kyf_model::Counted;
 pub use paste::Clip;
 pub use ports::{PortBlock, PortChoice, PortMenu, medium_between, ports, reconnect_ports};
 pub use shift::reach;
@@ -166,21 +167,6 @@ pub struct Added {
     pub name: String,
 }
 
-/// Ce dont un document a trop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Counted {
-    /// Des équipements.
-    Devices,
-    /// Des câbles.
-    Links,
-    /// Des agrégats.
-    Aggregates,
-    /// Des interfaces : tous équipements réunis, ou dans un seul si la borne est la sienne.
-    Interfaces,
-    /// Des points de passage, tous câbles réunis.
-    Waypoints,
-}
-
 /// Pourquoi une commande est refusée. Le document ne change pas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -253,16 +239,7 @@ impl fmt::Display for Refusal {
             Self::UnknownObject(id) => write!(f, "{} : {id} n'est pas dans le schéma", self.code()),
             Self::InvalidShift => write!(f, "{} : décalage ou place illisible", self.code()),
             Self::UnknownKind(kind) => write!(f, "{} : type inconnu, {kind}", self.code()),
-            Self::TooMany { what, most } => {
-                let what = match what {
-                    Counted::Devices => "équipements",
-                    Counted::Links => "câbles",
-                    Counted::Aggregates => "agrégats",
-                    Counted::Interfaces => "interfaces",
-                    Counted::Waypoints => "points de passage",
-                };
-                write!(f, "{} : plus de {most} {what}", self.code())
-            }
+            Self::TooMany { what, most } => write!(f, "{} : plus de {most} {what}", self.code()),
             Self::EmptyName => write!(f, "{} : nom vide", self.code()),
             Self::NameTooLong => write!(f, "{} : nom de plus de {MAX_NAME} caractères", self.code()),
             Self::SamePort => write!(f, "{} : un port relié à lui-même", self.code()),

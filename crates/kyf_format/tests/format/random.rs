@@ -1,0 +1,266 @@
+//! Des documents tirés au hasard, à graine fixe : toutes les valeurs que le modèle accepte, textes difficiles compris.
+
+use kyf_format::{Route, RouteShape, Routes};
+use kyf_model::*;
+
+/// SplitMix64.
+pub struct Dice(pub u64);
+
+const TEXTS: [&str; 12] = [
+    "",
+    "SW-1",
+    "Cœur « A »",
+    "guillemet \" et barre \\",
+    "\u{1}\u{1f}\n\t",
+    "👩\u{200d}💻 émoji",
+    "日本語",
+    "\u{7f}\u{85}\u{2028}",
+    "</script>",
+    "\\u0041",
+    "é\u{301}",
+    "10.0.0.1/24",
+];
+
+impl Dice {
+    pub fn next(&mut self, most: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % most as u64) as usize
+    }
+
+    fn is(&mut self) -> bool {
+        self.next(2) == 0
+    }
+
+    fn one<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.next(all.len())]
+    }
+
+    fn maybe<T>(&mut self, value: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        self.is().then(|| value(self))
+    }
+
+    /// Un nombre du plan : rond, à virgule, minuscule, ou au bord.
+    fn number(&mut self, most: f64) -> f64 {
+        let share = self.next(1 << 53) as f64 / (1u64 << 53) as f64;
+        match self.next(8) {
+            0 => 0.0,
+            1 => -0.0,
+            2 => most,
+            3 => -most,
+            4 => (share * 200.0).round() - 100.0,
+            5 => -share * 1e-300,
+            6 => -share * 0.001,
+            _ => (2.0 * share - 1.0) * most,
+        }
+    }
+
+    fn text(&mut self) -> String {
+        self.one(&TEXTS).to_owned()
+    }
+
+    fn position(&mut self) -> Position {
+        Position {
+            x: self.number(MAX_COORDINATE),
+            y: self.number(MAX_COORDINATE),
+        }
+    }
+
+    fn vlan_id(&mut self) -> VlanId {
+        VlanId::new(1 + self.next(4094) as u16).unwrap()
+    }
+
+    fn vlans(&mut self) -> PortVlans {
+        let ranges: Vec<String> = (0..self.next(5))
+            .map(|_| {
+                let first = 1 + self.next(4094);
+                format!("{first}-{}", first + self.next(4095 - first))
+            })
+            .collect();
+        PortVlans {
+            mode: self.one(&[PortMode::Access, PortMode::Trunk, PortMode::Hybrid]),
+            untagged: self.maybe(Self::vlan_id),
+            tagged: VlanList::parse(&ranges.join(",")),
+        }
+    }
+
+    fn speed(&mut self) -> Speed {
+        Speed::from_mbits(1 + self.next(Speed::MAX as usize) as u32).unwrap()
+    }
+
+    fn interface(&mut self, id: ObjectId) -> Interface {
+        let kinds = [
+            PortKind::Copper,
+            PortKind::Fiber,
+            PortKind::Radio,
+            PortKind::Virtual,
+            PortKind::Console,
+            PortKind::Storage,
+            PortKind::Usb,
+            PortKind::Other,
+        ];
+        let natures = [
+            PortNature::Physical,
+            PortNature::SubInterface,
+            PortNature::Vlan,
+            PortNature::Virtual,
+            PortNature::Loopback,
+        ];
+        let roles = [
+            PortRole::Access,
+            PortRole::Uplink,
+            PortRole::Management,
+            PortRole::Wan,
+            PortRole::Lan,
+            PortRole::Storage,
+            PortRole::Console,
+        ];
+        Interface {
+            kind: self.one(&kinds),
+            shared: self.is(),
+            nature: self.one(&natures),
+            role: self.maybe(|dice| dice.one(&roles)),
+            disabled: self.is(),
+            wired_elsewhere: self.is(),
+            speed: self.maybe(Self::speed),
+            vlans: self.maybe(Self::vlans),
+            address: self.maybe(Self::text),
+            ..Interface::new(id, self.text())
+        }
+    }
+
+    fn device(&mut self, rank: usize) -> Device {
+        let name = self.text();
+        let kind = self.one(&["switch", "routeur", "", "type inconnu « 7 »"]);
+        let ports = (0..self.next(4))
+            .map(|port| self.interface(port_id(port)))
+            .collect();
+        Device {
+            size: self.one(&[DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large]),
+            address: self.maybe(Self::text),
+            interfaces: ports,
+            locked: self.is(),
+            ..Device::new(ObjectId::new(format!("d{rank}")), kind, name, self.position())
+        }
+    }
+
+    fn end(&mut self, devices: usize) -> End {
+        End {
+            device: ObjectId::new(format!("d{}", self.next(devices))),
+            // Elle peut manquer à l'équipement.
+            interface: self.maybe(|dice| port_id(dice.next(5))),
+        }
+    }
+
+    fn link(&mut self, rank: usize, devices: usize) -> Link {
+        let media = [
+            Medium::Copper,
+            Medium::SingleModeFiber,
+            Medium::MultiModeFiber,
+            Medium::Dac,
+            Medium::Aoc,
+            Medium::Radio,
+            Medium::Cellular,
+            Medium::FibreChannel,
+            Medium::Usb,
+            Medium::Console,
+            Medium::Virtual,
+            Medium::Wan,
+            Medium::HighAvailability,
+            Medium::Custom,
+        ];
+        let (a, b) = (self.end(devices), self.end(devices));
+        Link {
+            style: self.maybe(|dice| dice.one(&[LineStyle::Dashed, LineStyle::Dotted])),
+            shape: self
+                .maybe(|dice| dice.one(&[CableShape::Straight, CableShape::Angled, CableShape::Curved])),
+            waypoints: if self.is() {
+                (0..self.next(4)).map(|_| self.position()).collect()
+            } else {
+                Vec::new()
+            },
+            landing: self.maybe(|dice| {
+                let place = dice.number(MAX_LANDING);
+                if dice.is() {
+                    Landing::Horizontal(place)
+                } else {
+                    Landing::Vertical(place)
+                }
+            }),
+            bend: self.maybe(|dice| dice.number(MAX_BEND)),
+            speed: self.maybe(Self::speed),
+            shows_ports: self.maybe(Self::is),
+            ..Link::new(ObjectId::new(format!("l{rank}")), a, b, self.one(&media))
+        }
+    }
+
+    fn route(&mut self) -> Route {
+        let shapes = [
+            RouteShape::VerticalZ,
+            RouteShape::HorizontalZ,
+            RouteShape::VerticalL,
+            RouteShape::HorizontalL,
+        ];
+        Route {
+            shape: self.one(&shapes),
+            start: self.number(MAX_COORDINATE),
+            end: self.number(MAX_COORDINATE),
+            middle: self.number(MAX_COORDINATE),
+            landing: self.maybe(|dice| dice.number(MAX_LANDING)),
+        }
+    }
+}
+
+fn port_id(rank: usize) -> ObjectId {
+    ObjectId::new(["i1", "i \"2\"", "é", "i\\4", "absente"][rank])
+}
+
+/// Un document, et des routes pour une partie de ses câbles.
+pub fn document(seed: u64) -> (Document, Routes) {
+    let mut dice = Dice(seed);
+    let count = 1 + dice.next(8);
+    let devices = (0..count).map(|rank| dice.device(rank)).collect();
+    let links: Vec<Link> = (0..dice.next(10)).map(|rank| dice.link(rank, count)).collect();
+    let aggregates = (0..dice.next(4)).map(|rank| Aggregate {
+        vlans: dice.maybe(Dice::vlans),
+        ..Aggregate::new(
+            ObjectId::new(format!("a{rank}")),
+            ObjectId::new(format!("d{}", dice.next(count))),
+            dice.text(),
+            (0..1 + dice.next(3)).map(port_id).collect(),
+        )
+    });
+    let aggregates = aggregates.collect();
+    let vlans = (0..dice.next(4)).map(|rank| Vlan {
+        id: ObjectId::new(format!("v{rank}")),
+        number: dice.vlan_id(),
+        name: dice.text(),
+        color: dice.maybe(|dice| Color([dice.next(256) as u8, dice.next(256) as u8, 7])),
+    });
+    let vlans = vlans.collect();
+    let routes = links
+        .iter()
+        .filter(|link| link.waypoints.is_empty() && link.landing.is_none())
+        .filter_map(|link| Some((link.id.clone(), dice.maybe(Dice::route)?)))
+        .collect();
+    let document = Document::new(dice.text(), devices, links)
+        .unwrap()
+        .with_aggregates(aggregates)
+        .unwrap()
+        .with_vlans(vlans)
+        .unwrap()
+        .with_cabling(Cabling {
+            shape: dice.one(&[CableShape::Straight, CableShape::Angled, CableShape::Curved]),
+            combed: dice.is(),
+        })
+        .with_labels(LabelSettings {
+            ports: dice.is(),
+            vlans: dice.one(&[VlanLabels::Hidden, VlanLabels::Modes, VlanLabels::All]),
+            addresses: dice.is(),
+            bundle_speeds: dice.is(),
+            compact: dice.is(),
+        });
+    (document, routes)
+}

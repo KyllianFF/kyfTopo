@@ -1,0 +1,388 @@
+//! Des octets au document.
+
+use crate::archive::{self, Found};
+use crate::error::FormatError;
+use crate::json::{List, Object, Place};
+use crate::kept::{Kept, Opened as Open, Room};
+use crate::words::Word;
+use crate::{
+    Access, MAX_DOCUMENT, MAX_KEPT, MAX_KEPT_COUNT, MAX_KEPT_ENTRIES, MAX_MANIFEST, MAX_RECOVERY, MIMETYPE,
+    Opened, PROTECTED, Route, RouteShape, Routes, entry, manifest,
+};
+use kyf_model::{
+    Aggregate, Cabling, Color, Counted, Device, Document, End, Interface, LabelSettings, Landing, Link,
+    MAX_COORDINATE, MAX_INTERFACES, MAX_LANDING, MAX_MEMBERS, MAX_OBJECTS, MAX_VLANS, MAX_WAYPOINTS, Medium,
+    ModelError, ObjectId, PortVlans, Position, Speed, Vlan, VlanId, VlanList,
+};
+use serde_json::value::RawValue;
+use std::collections::HashMap;
+
+pub fn read(bytes: &[u8]) -> Result<Opened, FormatError> {
+    let entries = archive::open(bytes)?;
+    let find = |name: &str| entries.iter().find(|entry| entry.name == name);
+    let content = |name: &'static str, most: usize| -> Result<String, FormatError> {
+        let found = find(name).ok_or(FormatError::MissingEntry(name))?;
+        String::from_utf8(found.read(name, most)?).map_err(|error| {
+            let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
+            let line = valid.iter().rposition(|byte| *byte == b'\n');
+            FormatError::Json {
+                entry: name,
+                line: valid.iter().filter(|byte| **byte == b'\n').count() + 1,
+                column: valid.len() - line.map_or(0, |at| at + 1) + 1,
+            }
+        })
+    };
+    // D'abord ce qu'est le fichier : le reste n'a de sens que pour un schéma.
+    let mimetype = find(entry::MIMETYPE).ok_or(FormatError::NotKyftopo)?;
+    if mimetype.size > PROTECTED.len() {
+        return Err(FormatError::NotKyftopo);
+    }
+    match mimetype.read(entry::MIMETYPE, PROTECTED.len())? {
+        own if own == MIMETYPE.as_bytes() => {}
+        own if own == PROTECTED.as_bytes() => return Err(FormatError::Protected),
+        _ => return Err(FormatError::NotKyftopo),
+    }
+    let manifest = manifest::read(&content(entry::MANIFEST, MAX_MANIFEST)?)?;
+
+    let result = content(entry::DOCUMENT, MAX_DOCUMENT).and_then(|text| {
+        let text = manifest::upgrade(&text, manifest.format)?;
+        let mut reader = Reader::default();
+        let document = reader.document(&text)?;
+        Ok((document, reader))
+    });
+    let (document, reader) = match (result, &manifest.newer) {
+        (Ok(read), _) => read,
+        // Il n'est pas abîmé : c'est cette version qui est trop ancienne.
+        (Err(_), Some(newer)) => return Err(FormatError::Newer(newer.clone())),
+        (Err(error), None) => return Err(error),
+    };
+    let mut kept = reader.kept;
+    let mut is_full = reader.room.is_full || manifest.is_full;
+    kept.manifest = manifest.extra;
+
+    let known = [entry::MIMETYPE, entry::MANIFEST, entry::DOCUMENT, entry::RECOVERY];
+    let others: Vec<&Found> = entries
+        .iter()
+        .filter(|entry| !known.contains(&entry.name))
+        .collect();
+    is_full |= others.len() > MAX_KEPT_COUNT;
+    is_full |= others.iter().map(|entry| entry.size).sum::<usize>() > MAX_KEPT_ENTRIES;
+    for entry in others {
+        // Contrôlée même si elle ne se garde pas : une copie à l'octet ne doit pas passer pour bonne.
+        let own = entry.keep()?;
+        if !is_full {
+            kept.entries.push(own);
+        }
+    }
+    // Illisible ou trop grosse, elle manque : elle n'empêche pas d'ouvrir un schéma ordinaire.
+    let recovery = find(entry::RECOVERY).and_then(|found| found.read(entry::RECOVERY, MAX_RECOVERY).ok());
+    let access = match manifest.newer {
+        Some(newer) => Access::Newer(newer),
+        None if is_full => Access::TooMuchUnknown,
+        None => Access::Write,
+    };
+    kept.is_locked = access != Access::Write;
+    Ok(Opened {
+        document,
+        kept,
+        routes: reader.routes,
+        access,
+        format: manifest.format,
+        recovery,
+    })
+}
+
+/// Lit un objet d'une liste, et rend son identifiant.
+type Item<T> = fn(&mut Reader, &mut Open) -> Result<(ObjectId, T), FormatError>;
+
+struct Reader {
+    kept: Kept,
+    room: Room,
+    routes: Routes,
+    /// Ce qui se compte sur tout le document, avant de remplir la mémoire.
+    ports: usize,
+    points: usize,
+}
+
+impl Default for Reader {
+    fn default() -> Self {
+        Self {
+            kept: Kept::default(),
+            room: Room::new(MAX_KEPT),
+            routes: Routes::new(),
+            ports: 0,
+            points: 0,
+        }
+    }
+}
+
+impl Reader {
+    fn document(&mut self, text: &str) -> Result<Document, FormatError> {
+        let mut root = Open::new(Object::entry(entry::DOCUMENT, text)?);
+        let title: String = root.object.read("title")?.unwrap_or_default();
+        let cabling = self.cabling(&mut root)?;
+        let labels = self.labels(&mut root)?;
+        let vlans = self.all::<_, MAX_VLANS>(&mut root, "vlans", Self::vlan)?;
+        let devices = self.all::<_, MAX_OBJECTS>(&mut root, "devices", Self::device)?;
+        let links = self.all::<_, MAX_OBJECTS>(&mut root, "links", Self::link)?;
+        let aggregates = self.all::<_, MAX_OBJECTS>(&mut root, "aggregates", Self::aggregate)?;
+        self.kept.root = root.finish(&mut self.room)?;
+        let document = Document::new(title, devices, links)?
+            .with_aggregates(aggregates)?
+            .with_vlans(vlans)?;
+        Ok(document.with_cabling(cabling).with_labels(labels))
+    }
+
+    /// Une liste d'objets.
+    fn all<T, const MAX: usize>(
+        &mut self,
+        root: &mut Open,
+        key: &'static str,
+        read: Item<T>,
+    ) -> Result<Vec<T>, FormatError> {
+        let raws: Vec<&RawValue> = root.object.list::<_, MAX>(key)?;
+        let mut all = Vec::with_capacity(raws.len());
+        for (rank, raw) in raws.into_iter().enumerate() {
+            let mut opened = Open::new(Object::nested(raw, Place::Item(key, rank))?);
+            let (id, value) = read(self, &mut opened)?;
+            let extra = opened.finish(&mut self.room)?;
+            if !extra.is_empty() {
+                self.kept.objects.insert(id, extra);
+            }
+            all.push(value);
+        }
+        Ok(all)
+    }
+
+    fn cabling(&mut self, root: &mut Open) -> Result<Cabling, FormatError> {
+        let Some(raw) = root.object.raw("cabling") else {
+            return Ok(Cabling::default());
+        };
+        let mut own = Open::new(Object::nested(raw, Place::Within(entry::DOCUMENT, "cabling"))?);
+        let cabling = Cabling {
+            shape: own.word("shape")?.unwrap_or_default(),
+            combed: own.object.read("combed")?.unwrap_or_default(),
+        };
+        self.kept.cabling = own.finish(&mut self.room)?;
+        Ok(cabling)
+    }
+
+    fn labels(&mut self, root: &mut Open) -> Result<LabelSettings, FormatError> {
+        let usual = LabelSettings::default();
+        let Some(raw) = root.object.raw("labels") else {
+            return Ok(usual);
+        };
+        let mut own = Open::new(Object::nested(raw, Place::Within(entry::DOCUMENT, "labels"))?);
+        let labels = LabelSettings {
+            ports: own.object.read("ports")?.unwrap_or(usual.ports),
+            vlans: own.word("vlans")?.unwrap_or(usual.vlans),
+            addresses: own.object.read("addresses")?.unwrap_or(usual.addresses),
+            bundle_speeds: own.object.read("bundleSpeeds")?.unwrap_or(usual.bundle_speeds),
+            compact: own.object.read("compact")?.unwrap_or(usual.compact),
+        };
+        self.kept.labels = own.finish(&mut self.room)?;
+        Ok(labels)
+    }
+
+    fn vlan(&mut self, own: &mut Open) -> Result<(ObjectId, Vlan), FormatError> {
+        let id = id(own)?;
+        let color: Option<String> = own.object.read("color")?;
+        let color = color.map(|text| Color::parse(&text).ok_or_else(|| own.object.invalid("color")));
+        let vlan = Vlan {
+            id: id.clone(),
+            number: vlan_id(own, "number")?.ok_or_else(|| own.object.invalid("number"))?,
+            name: own.object.read("name")?.unwrap_or_default(),
+            color: color.transpose()?,
+        };
+        Ok((id, vlan))
+    }
+
+    fn device(&mut self, own: &mut Open) -> Result<(ObjectId, Device), FormatError> {
+        let id = id(own)?;
+        let kind: String = own.object.need("kind")?;
+        let name: String = own.object.read("name")?.unwrap_or_default();
+        let [x, y] = own.object.need("at")?;
+        let mut device = Device::new(id.clone(), kind, name, Position { x, y });
+        device.size = own.word("size")?.unwrap_or_default();
+        device.address = own.object.read("address")?;
+        device.locked = own.object.read("locked")?.unwrap_or_default();
+        let raws: Vec<&RawValue> = own.object.list::<_, MAX_INTERFACES>("interfaces")?;
+        self.ports = self.ports.saturating_add(raws.len());
+        if self.ports > Counted::Interfaces.most() {
+            return Err(ModelError::TooMany(Counted::Interfaces).into());
+        }
+        device.interfaces.reserve_exact(raws.len());
+        let mut ports = HashMap::new();
+        for raw in raws {
+            let place = Place::Within(id.as_str(), "interfaces");
+            let mut opened = Open::new(Object::nested(raw, place)?);
+            let port = self.interface(&mut opened)?;
+            let extra = opened.finish(&mut self.room)?;
+            if !extra.is_empty() {
+                ports.insert(port.id.clone(), extra);
+            }
+            device.interfaces.push(port);
+        }
+        if !ports.is_empty() {
+            self.kept.ports.insert(id.clone(), ports);
+        }
+        Ok((id, device))
+    }
+
+    fn interface(&mut self, own: &mut Open) -> Result<Interface, FormatError> {
+        let id = id(own)?;
+        let name: String = own.object.read("name")?.unwrap_or_default();
+        Ok(Interface {
+            kind: own.word("kind")?.unwrap_or_default(),
+            nature: own.word("nature")?.unwrap_or_default(),
+            role: own.word("role")?,
+            speed: speed(own)?,
+            shared: own.object.read("shared")?.unwrap_or_default(),
+            disabled: own.object.read("disabled")?.unwrap_or_default(),
+            wired_elsewhere: own.object.read("wiredElsewhere")?.unwrap_or_default(),
+            address: own.object.read("address")?,
+            vlans: self.port_vlans(own, &id)?,
+            ..Interface::new(id, name)
+        })
+    }
+
+    fn port_vlans(&mut self, owner: &mut Open, id: &ObjectId) -> Result<Option<PortVlans>, FormatError> {
+        let Some(raw) = owner.object.raw("vlans") else {
+            return Ok(None);
+        };
+        let mut own = Open::new(Object::nested(raw, Place::Within(id.as_str(), "vlans"))?);
+        let tagged: Option<String> = own.object.read("tagged")?;
+        let tagged = tagged.map(|text| VlanList::parse(&text).ok_or_else(|| own.object.invalid("tagged")));
+        let vlans = PortVlans {
+            tagged: tagged.transpose()?,
+            untagged: vlan_id(&mut own, "untagged")?,
+            mode: own.word("mode")?.unwrap_or_default(),
+        };
+        let extra = own.finish(&mut self.room)?;
+        owner.nest("vlans", extra);
+        Ok(Some(vlans))
+    }
+
+    fn link(&mut self, own: &mut Open) -> Result<(ObjectId, Link), FormatError> {
+        let id = id(own)?;
+        let (a, b) = (end(own, "a")?, end(own, "b")?);
+        let mut link = Link::new(id.clone(), a, b, own.word("medium")?.unwrap_or(Medium::Copper));
+        link.style = own.word("style")?;
+        link.shape = own.word("shape")?;
+        let points: Vec<[f64; 2]> = own.object.list::<_, MAX_WAYPOINTS>("points")?;
+        self.points = self.points.saturating_add(points.len());
+        if self.points > Counted::Waypoints.most() {
+            return Err(ModelError::TooMany(Counted::Waypoints).into());
+        }
+        link.waypoints = points.into_iter().map(|[x, y]| Position { x, y }).collect();
+        link.landing = self.landing(own, &id)?;
+        link.bend = own.object.read("bend")?;
+        link.speed = speed(own)?;
+        link.shows_ports = own.object.read("showsPorts")?;
+        let route = own.object.raw("route").and_then(route);
+        if let Some(route) = route.filter(|_| has_route(&link)) {
+            self.routes.insert(id.clone(), route);
+        }
+        Ok((id, link))
+    }
+
+    fn landing(&mut self, owner: &mut Open, id: &ObjectId) -> Result<Option<Landing>, FormatError> {
+        let Some(raw) = owner.object.raw("landing") else {
+            return Ok(None);
+        };
+        let mut own = Open::new(Object::nested(raw, Place::Within(id.as_str(), "landing"))?);
+        let horizontal: Option<f64> = own.object.read("horizontal")?;
+        let vertical: Option<f64> = own.object.read("vertical")?;
+        let landing = match (horizontal, vertical) {
+            (Some(y), None) => Landing::Horizontal(y),
+            (None, Some(x)) => Landing::Vertical(x),
+            (Some(_), Some(_)) => return Err(owner.object.invalid("landing")),
+            // Une autre sorte de palier : comme un mot inconnu.
+            (None, None) => {
+                own.finish(&mut Room::new(MAX_KEPT))?;
+                owner.keep("landing", raw.get());
+                return Ok(None);
+            }
+        };
+        let extra = own.finish(&mut self.room)?;
+        owner.nest("landing", extra);
+        Ok(Some(landing))
+    }
+
+    fn aggregate(&mut self, own: &mut Open) -> Result<(ObjectId, Aggregate), FormatError> {
+        let id = id(own)?;
+        let device: String = own.object.need("device")?;
+        let members: Vec<String> = own.object.list::<_, MAX_MEMBERS>("members")?;
+        let aggregate = Aggregate {
+            id: id.clone(),
+            device: ObjectId::new(device),
+            name: own.object.read("name")?.unwrap_or_default(),
+            members: members.iter().map(ObjectId::new).collect(),
+            vlans: self.port_vlans(own, &id)?,
+        };
+        Ok((id, aggregate))
+    }
+}
+
+fn id(own: &mut Open) -> Result<ObjectId, FormatError> {
+    // Le nom de l'objet dans un refus reste sa place : son identifiant ne se lit pas.
+    let id: String = own.object.need("id")?;
+    own.object.name(&id);
+    Ok(ObjectId::new(id))
+}
+
+fn end(own: &mut Open, key: &'static str) -> Result<End, FormatError> {
+    let ends: List<String, 2> = own.object.need(key)?;
+    let is_whole = ends.total == ends.items.len();
+    let mut ids = ends.items.iter().map(ObjectId::new);
+    let device = ids.next().filter(|_| is_whole);
+    Ok(End {
+        device: device.ok_or_else(|| own.object.invalid(key))?,
+        interface: ids.next(),
+    })
+}
+
+fn speed(own: &mut Open) -> Result<Option<Speed>, FormatError> {
+    let mbits: Option<u32> = own.object.read("speed")?;
+    let speed = mbits.map(|mbits| Speed::from_mbits(mbits).ok_or_else(|| own.object.invalid("speed")));
+    speed.transpose()
+}
+
+fn vlan_id(own: &mut Open, key: &'static str) -> Result<Option<VlanId>, FormatError> {
+    let number: Option<u16> = own.object.read(key)?;
+    let id = number.map(|number| VlanId::new(number).ok_or_else(|| own.object.invalid(key)));
+    id.transpose()
+}
+
+/// Une route, si elle se lit et reste dans ses bornes. Sinon le câble en choisira une.
+fn route(raw: &RawValue) -> Option<Route> {
+    let parts: List<&RawValue, 5> = serde_json::from_str(raw.get()).ok()?;
+    let shape: String = serde_json::from_str(parts.items.first()?.get()).ok()?;
+    let number = |rank: usize| serde_json::from_str::<f64>(parts.items.get(rank)?.get()).ok();
+    let route = Route {
+        shape: RouteShape::find(&shape)?,
+        start: number(1)?,
+        end: number(2)?,
+        middle: number(3)?,
+        landing: match parts.total {
+            4 => None,
+            5 => Some(number(4)?),
+            _ => return None,
+        },
+    };
+    route.is_valid().then_some(route)
+}
+
+/// Vrai pour un câble dont la route peut être retenue : l'utilisateur ne l'a pas tracée lui-même.
+pub fn has_route(link: &Link) -> bool {
+    link.waypoints.is_empty() && link.landing.is_none()
+}
+
+impl Route {
+    pub(crate) fn is_valid(&self) -> bool {
+        [self.start, self.end, self.middle]
+            .iter()
+            .all(|shift| shift.abs() <= MAX_COORDINATE)
+            && self.landing.is_none_or(|place| place.abs() <= MAX_LANDING)
+    }
+}

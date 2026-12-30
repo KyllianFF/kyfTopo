@@ -8,6 +8,7 @@ use super::selection::existing;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
+use kyf_format::Access;
 use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Document, ModelError, ObjectId, Position};
 use kyf_scene::{Point, Scene};
@@ -23,8 +24,10 @@ const ROUTE_WEIGHT: usize = 200;
 pub enum Refused {
     /// La commande est impossible.
     Command(Refusal),
-    /// Le document n'en veut pas. Ne doit pas arriver : c'est un défaut du programme.
+    /// Le document n'en veut pas : il ne tiendrait plus dans un fichier. Tout autre refus est un défaut du programme.
     Document(ModelError),
+    /// Le schéma s'est ouvert en lecture seule : voir [`Session::access`].
+    ReadOnly,
 }
 
 impl Refused {
@@ -33,6 +36,7 @@ impl Refused {
         match self {
             Self::Command(refusal) => refusal.code(),
             Self::Document(error) => error.code(),
+            Self::ReadOnly => "APP-001",
         }
     }
 }
@@ -42,6 +46,7 @@ impl fmt::Display for Refused {
         match self {
             Self::Command(refusal) => refusal.fmt(f),
             Self::Document(error) => error.fmt(f),
+            Self::ReadOnly => write!(f, "{} : ce schéma est ouvert en lecture seule", self.code()),
         }
     }
 }
@@ -132,7 +137,7 @@ impl Session {
     /// ignorée.
     ///
     /// # Errors
-    /// Une commande impossible : rien ne change.
+    /// Une commande impossible, ou un schéma en lecture seule : rien ne change.
     pub fn play(&mut self, command: &Command) -> Result<Option<Report>, Refused> {
         let (changed, report) = self.run(command)?;
         Ok(changed.then_some(report))
@@ -141,10 +146,17 @@ impl Session {
     /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé.
     ///
     /// # Errors
-    /// Un défaut du programme : rien ne change.
+    /// Un schéma en lecture seule : rien ne change.
     pub fn delete_selection(&mut self) -> Result<Report, Refused> {
         let objects = self.selection.clone();
         Ok(self.run(&Command::Delete { objects })?.1)
+    }
+
+    fn can_change(&self) -> Result<(), Refused> {
+        match self.access {
+            Access::Write => Ok(()),
+            _ => Err(Refused::ReadOnly),
+        }
     }
 
     /// Vrai si quelque chose a changé.
@@ -152,6 +164,7 @@ impl Session {
         if self.drag.is_some() {
             return Ok((false, Report::default()));
         }
+        self.can_change()?;
         let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
         if patch.is_empty() {
             return Ok((false, report));
@@ -324,8 +337,9 @@ impl Session {
     /// compris : ils restent. Faux s'il n'y a rien à déplacer, ou si un déplacement est déjà en cours.
     ///
     /// # Errors
-    /// Un objet inconnu : rien ne commence.
+    /// Un objet inconnu, ou un schéma en lecture seule : rien ne commence.
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
+        self.can_change()?;
         kyf_edit::reach(&self.document, &objects, Position::default())?;
         let can_move = |id: &ObjectId| self.document.device(id).is_some_and(|device| !device.locked);
         let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();

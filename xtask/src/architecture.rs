@@ -9,6 +9,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("kyf_model", &[]),
     ("kyf_scene", &[]),
     ("kyf_catalog", &["kyf_model"]),
+    ("kyf_format", &["kyf_model"]),
     ("kyf_edit", &["kyf_model", "kyf_catalog"]),
     ("kyf_layout", &["kyf_model", "kyf_catalog", "kyf_scene"]),
     ("kyf_render", &["kyf_catalog", "kyf_scene"]),
@@ -26,6 +27,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "kyf_layout",
             "kyf_render",
             "kyf_exchange",
+            "kyf_format",
         ],
     ),
     // Les appels non sûrs à Windows, et rien d'autre : il ne connaît aucun autre crate du projet.

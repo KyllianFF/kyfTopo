@@ -1,5 +1,7 @@
 use super::*;
-use kyf_model::{Aggregate, CableShape, Cabling, Device, End, Landing, Link, Medium, ObjectId, Position};
+use kyf_model::{
+    Aggregate, CableShape, Cabling, Device, End, Landing, Link, MAX_ALL_WAYPOINTS, Medium, ObjectId, Position,
+};
 use kyf_scene::Token;
 use std::time::{Duration, Instant};
 
@@ -517,7 +519,8 @@ fn vingt_mille_cables_se_tracent_en_un_temps_borne() {
 /// Large : même sans optimisation, sur une machine lente.
 const SLOW: Duration = Duration::from_secs(30);
 
-/// `count` câbles en travers du plan, chacun avec `waypoints` points de passage et son propre agrégat de 8 ports.
+/// `count` câbles en travers du plan, chacun avec son propre agrégat de 8 ports. Les premiers ont `waypoints` points de passage, tant
+/// qu'un document en accepte.
 fn hostile(count: usize, waypoints: usize, shape: CableShape) -> Document {
     let mut dice = Dice(7);
     let mut anywhere = || dice.next(200_001) as f64 - 100_000.0;
@@ -532,6 +535,11 @@ fn hostile(count: usize, waypoints: usize, shape: CableShape) -> Document {
                 interface: Some(port(rank, 0)),
             };
             // Un câble sur cinquante revient à son équipement : sans ses points, il ne va nulle part.
+            let waypoints = if (rank + 1) * waypoints <= MAX_ALL_WAYPOINTS {
+                waypoints
+            } else {
+                0
+            };
             let away = if rank % 50 == 0 && waypoints > 0 {
                 0
             } else {
@@ -567,9 +575,9 @@ fn hostile(count: usize, waypoints: usize, shape: CableShape) -> Document {
 #[test]
 fn des_milliers_de_longs_cables_gardent_un_dessin_borne() {
     for (count, waypoints, shape, too_long) in [
-        // Plus de quatre millions de segments verticaux.
+        // Autant de points de passage qu'un document peut en avoir.
         (8_000, 64, CableShape::Angled, false),
-        (20_000, 64, CableShape::Angled, true),
+        (20_000, 64, CableShape::Angled, false),
         (20_000, 64, CableShape::Curved, true),
         (20_000, 64, CableShape::Straight, false),
         (20_000, 0, CableShape::Curved, false),
@@ -601,14 +609,8 @@ fn des_milliers_de_longs_cables_gardent_un_dessin_borne() {
         // Les câbles simplifiés sont comptés : les autres passent bien par leurs points.
         assert_eq!(shortcuts.waypoints > 0, too_long, "{shape:?} : {shortcuts:?}");
         let plain = cables.iter().filter(|cable| cable.trace.len() < 40).count();
-        assert_eq!(
-            plain,
-            if waypoints == 0 {
-                count
-            } else {
-                shortcuts.waypoints
-            }
-        );
+        let marked = MAX_ALL_WAYPOINTS.checked_div(waypoints).unwrap_or(0).min(count);
+        assert_eq!(plain, count - marked + shortcuts.waypoints);
     }
 }
 

@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod commands;
+mod files;
 mod session;
 mod skipped;
 

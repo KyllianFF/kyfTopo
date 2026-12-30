@@ -1,5 +1,6 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
+pub mod files;
 pub mod focus;
 mod index;
 pub mod plan;

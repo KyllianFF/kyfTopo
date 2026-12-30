@@ -39,7 +39,9 @@ impl Speed {
 pub struct VlanId(NonZeroU16);
 
 impl VlanId {
-    /// Le plus grand.
+    /// Le plus petit.
+    pub const MIN: Self = Self(NonZeroU16::MIN);
+    /// Le plus grand numéro.
     pub const MAX: u16 = 4_094;
 
     /// Un numéro de 1 à [`VlanId::MAX`] ; `None` en dehors.
@@ -86,6 +88,11 @@ impl VlanList {
     /// Ce que la liste occupe, en octets.
     pub(crate) fn size(&self) -> usize {
         size_of_val(&*self.0)
+    }
+
+    /// Le premier et le dernier numéro de chaque morceau.
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = (u16, u16)> {
+        self.0.iter().map(|(first, last)| (first.number(), last.number()))
     }
 }
 
@@ -249,9 +256,18 @@ impl Color {
     }
 }
 
+impl fmt::Display for Color {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [red, green, blue] = self.0;
+        write!(f, "#{red:02x}{green:02x}{blue:02x}")
+    }
+}
+
 /// Un VLAN déclaré dans le schéma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Vlan {
+    /// Identifiant unique dans le document.
+    pub id: ObjectId,
     /// Son numéro. Deux VLAN peuvent avoir le même, dans deux périmètres : le premier donne sa couleur.
     pub number: VlanId,
     /// Son nom.
@@ -344,7 +360,9 @@ mod tests {
 
     #[test]
     fn une_couleur_se_lit() {
-        assert_eq!(Color::parse("#1f62B0"), Some(Color([0x1f, 0x62, 0xb0])));
+        let color = Color([0x1f, 0x62, 0xb0]);
+        assert_eq!(Color::parse("#1f62B0"), Some(color));
+        assert_eq!(color.to_string(), "#1f62b0");
         for wrong in [
             "", "#", "1f62b0", "#1f62b", "#1f62b00", "#+f62b0", "rouge", "#é62b0",
         ] {

@@ -1,10 +1,7 @@
 //! Poser un équipement.
 
 use crate::{Added, Counted, Ids, Refusal, Report, Transaction, shift};
-use kyf_model::{
-    Aggregate, Change, Device, Document, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_COORDINATE,
-    MAX_OBJECTS, Patch, Position, one_line,
-};
+use kyf_model::{Aggregate, Change, Device, Document, Link, MAX_COORDINATE, Patch, Position, one_line};
 use std::collections::HashSet;
 
 /// Deux équipements plus proches que cela, en largeur et en hauteur, se gênent.
@@ -81,15 +78,16 @@ pub fn points(links: &[Link]) -> usize {
     links.iter().map(|link| link.waypoints.len()).sum()
 }
 
-/// Refuse ce qui dépasserait les bornes du document. Un schéma déjà trop plein n'empêche pas d'y ajouter autre chose.
+/// Refuse ce qui dépasserait les bornes du document.
 pub fn room(document: &Document, new: &[(Counted, usize)]) -> Result<(), Refusal> {
     for &(what, new) in new {
-        let (old, most) = match what {
-            Counted::Devices => (document.devices().len(), MAX_OBJECTS),
-            Counted::Links => (document.links().len(), MAX_OBJECTS),
-            Counted::Aggregates => (document.aggregates().len(), MAX_OBJECTS),
-            Counted::Interfaces => (ports(document.devices()), MAX_ALL_INTERFACES),
-            Counted::Waypoints => (points(document.links()), MAX_ALL_WAYPOINTS),
+        let most = what.most();
+        let old = match what {
+            Counted::Devices => document.devices().len(),
+            Counted::Links => document.links().len(),
+            Counted::Aggregates => document.aggregates().len(),
+            Counted::Interfaces => ports(document.devices()),
+            Counted::Waypoints => points(document.links()),
         };
         if new > 0 && old + new > most {
             return Err(Refusal::TooMany { what, most });

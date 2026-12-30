@@ -659,6 +659,25 @@ fn les_interfaces_et_les_vlan_ont_leurs_bornes() {
 }
 
 #[test]
+fn un_vlan_garde_son_identifiant_ou_en_recoit_un_a_lui() {
+    let long = "x".repeat(65);
+    let import = read_text(&format!(
+        r#"{{ "format": 2, "equipements": [{{ "id": "a" }}, {{ "id": "v_1" }}], "vlans": [
+            {{ "id": "v_x", "numero": 1 }}, {{ "id": "v_x", "numero": 2 }}, {{ "numero": 3 }}, {{ "id": "a", "numero": 4 }},
+            {{ "id": "{long}", "numero": 5 }}, {{ "id": 7, "numero": 6 }}, {{ "id": "v_9", "numero": 7 }}] }}"#
+    ))
+    .unwrap();
+    let ids: Vec<&str> = import
+        .document
+        .vlans()
+        .iter()
+        .map(|vlan| vlan.id.as_str())
+        .collect();
+    assert_eq!(ids, ["v_x", "v_2", "v_3", "v_4", "v_5", "v_6", "v_9"]);
+    assert!(import.report.entries().is_empty());
+}
+
+#[test]
 fn un_texte_d_etiquette_d_un_mo_est_coupe() {
     let long = "é".repeat(500_000);
     let import = read_text(&format!(
