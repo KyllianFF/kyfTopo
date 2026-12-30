@@ -271,6 +271,52 @@ fn dans_un_coin_la_copie_ne_tombe_pas_sur_l_original() {
     assert_eq!(next.devices()[2].position, at(-most, 40.0));
 }
 
+/// Ctrl+D plusieurs fois, sur la dernière copie, puis toujours sur l'original.
+#[test]
+fn les_copies_doubles_ne_se_recouvrent_jamais() {
+    let most = MAX_COORDINATE;
+    for (x, y) in [
+        (most, most),
+        (most, -most),
+        (-most, 0.0),
+        (most - 10.0, most - 40.0),
+        (0.0, 0.0),
+    ] {
+        let device = Device::new(id("a"), "switch", "A", at(x, y));
+        let mut document = Document::new("Coin", vec![device], vec![]).unwrap();
+        let mut ids = Ids::seeded(1);
+        for _ in 0..30 {
+            let objects = vec![document.devices().last().unwrap().id.clone()];
+            document = done(&document, &Command::Duplicate { objects }, &mut ids).0;
+        }
+        let places = document.devices().iter().map(|device| device.position);
+        let places: HashSet<_> = places
+            .map(|place| (place.x.to_bits(), place.y.to_bits()))
+            .collect();
+        assert_eq!(places.len(), 31, "{x} {y}");
+    }
+    // Loin des bords, l'original copié quatre fois donne quatre copies visibles. Ensuite, plus rien n'est libre.
+    let mut document = named(&["A"]);
+    for expected in [
+        (40.0, 40.0),
+        (-40.0, 40.0),
+        (40.0, -40.0),
+        (-40.0, -40.0),
+        (40.0, 40.0),
+    ] {
+        document = done(
+            &document,
+            &duplicate("n0"),
+            &mut Ids::seeded(document.devices().len() as u64),
+        )
+        .0;
+        assert_eq!(
+            document.devices().last().unwrap().position,
+            at(expected.0, expected.1)
+        );
+    }
+}
+
 /// Même chose pour les collages qui se suivent.
 #[test]
 fn dans_un_coin_les_collages_ne_se_recouvrent_pas() {

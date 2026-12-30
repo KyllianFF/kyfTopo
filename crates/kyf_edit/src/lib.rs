@@ -11,6 +11,7 @@ mod ids;
 mod paste;
 mod ports;
 mod rename;
+mod setting;
 mod shift;
 
 pub use add::free_place;
@@ -18,10 +19,10 @@ pub use connect::{Plug, PlugPort};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use paste::Clip;
-pub use ports::{PortBlock, PortChoice, PortMenu, medium_between, ports};
+pub use ports::{PortBlock, PortChoice, PortMenu, medium_between, ports, reconnect_ports};
 pub use shift::reach;
 
-use kyf_model::{Device, Document, MAX_NAME, Medium, ObjectId, Patch, Position};
+use kyf_model::{CableShape, Device, Document, MAX_NAME, Medium, ObjectId, Patch, Position};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -77,6 +78,31 @@ pub enum Command {
         /// Le support voulu, même s'il ne va pas à un port ; `None` : d'après les deux ports.
         medium: Option<Medium>,
     },
+    /// Branche un bout d'un câble ailleurs. Son identifiant, l'autre bout et son tracé restent.
+    Reconnect {
+        /// Le câble.
+        link: ObjectId,
+        /// Le bout détaché.
+        side: Side,
+        /// Où le brancher.
+        to: Plug,
+    },
+    /// Règle des câbles : tous ceux d'un agrégat, d'un seul pas.
+    SetLink {
+        /// Les objets choisis. Les équipements ne changent pas.
+        objects: Vec<ObjectId>,
+        /// Le réglage.
+        setting: LinkSetting,
+    },
+}
+
+/// Un réglage d'un câble.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkSetting {
+    /// Son support, même s'il ne va pas à ses ports.
+    Medium(Medium),
+    /// Sa forme : coudé à angle droit, ou droit.
+    Shape(CableShape),
 }
 
 /// Ce qu'une commande change, et ce qu'il faut en dire.
@@ -103,11 +129,11 @@ pub struct Report {
     pub added: Vec<Added>,
     /// Le nouveau nom d'un équipement, tel qu'il est gardé.
     pub renamed: Option<String>,
-    /// Le câble arrivé : c'est lui qu'il faut choisir ensuite.
+    /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite.
     pub linked: Option<Linked>,
 }
 
-/// Un câble arrivé. Ses deux bouts sont dans l'ordre demandé.
+/// Un câble arrivé ou rebranché. Ses deux bouts sont dans son ordre.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Linked {
     /// Son identifiant.
@@ -120,7 +146,7 @@ pub struct Linked {
     pub ports: [Option<String>; 2],
 }
 
-/// Un bout d'un câble à créer.
+/// Un bout d'un câble.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     /// Le premier.
@@ -274,12 +300,16 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             let devices = chosen.iter().filter(|id| document.rank(id).is_some()).count();
             add::room(document, &[(Counted::Devices, devices)])?;
             match Clip::copy(document, objects)? {
-                Some(clip) => paste::plan(document, &clip, clip.beside(), ids),
+                Some(clip) => paste::plan(document, &clip, clip.beside(document), ids),
                 None => Ok(Transaction::default()),
             }
         }
         Command::Rename { device, name } => rename::plan(document, device, name),
         Command::Connect { a, b, medium } => connect::plan(document, a, b, *medium, ids),
+        Command::Reconnect { link, side, to } => connect::move_end(document, link, *side, to, ids),
+        Command::SetLink { objects, setting } => {
+            Ok(setting::plan(document, &chosen(document, objects)?, *setting))
+        }
     }
 }
 

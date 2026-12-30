@@ -38,6 +38,86 @@ struct Ready {
     change: Option<Change<Device>>,
 }
 
+/// Branche un bout d'un câble ailleurs. L'autre bout, le support, le débit et le tracé restent, comme dans kyfRev.
+pub fn move_end(
+    document: &Document,
+    id: &ObjectId,
+    side: Side,
+    to: &Plug,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
+    let (rank, link) = link(document, id)?;
+    let (old, other) = match side {
+        Side::Source => (&link.a, &link.b),
+        Side::Destination => (&link.b, &link.a),
+    };
+    let target = device(document, &to.device)?;
+    let port = match &to.port {
+        PlugPort::Existing(port) => Some(port),
+        PlugPort::New(_) | PlugPort::Unnamed => None,
+    };
+    let is_new = matches!(to.port, PlugPort::New(_));
+    if old.device == to.device && old.interface.as_ref() == port && !is_new {
+        return Ok(Transaction::default());
+    }
+    if other.device == to.device {
+        let is_same_port = port.is_some() && other.interface.as_ref() == port;
+        return Err(on_itself(is_same_port));
+    }
+    let mut taken = Ids::taken(document);
+    taken.extend(target.1.interfaces.iter().map(|port| port.id.clone()));
+    let new = ready(document, target, &to.port, side, Some(id), ids, &mut taken)?;
+    room(document, &[(Counted::Interfaces, usize::from(is_new))])?;
+
+    let (_, facing) = device(document, &other.device)?;
+    let port = facing
+        .interfaces
+        .iter()
+        .find(|port| Some(&port.id) == other.interface.as_ref());
+    let mut after = link.clone();
+    let mut devices = [target.1.name.clone(), facing.name.clone()];
+    let mut ports = [new.port_name, port.map(|port| port.name.clone())];
+    match side {
+        Side::Source => after.a = new.end,
+        Side::Destination => {
+            after.b = new.end;
+            devices.reverse();
+            ports.reverse();
+        }
+    }
+    Ok(Transaction {
+        patch: Patch {
+            devices: new.change.into_iter().collect(),
+            links: vec![Change::replaced(rank, link.clone(), after)],
+            ..Patch::default()
+        },
+        report: Report {
+            linked: Some(Linked {
+                id: id.clone(),
+                medium: link.medium,
+                devices,
+                ports,
+            }),
+            ..Report::default()
+        },
+    })
+}
+
+/// Un câble et son rang.
+pub fn link<'a>(document: &'a Document, id: &ObjectId) -> Result<(usize, &'a Link), Refusal> {
+    let mut links = document.links().iter().enumerate();
+    let found = links.find(|(_, link)| link.id == *id);
+    found.ok_or_else(|| Refusal::UnknownObject(id.clone()))
+}
+
+fn on_itself(is_same_port: bool) -> Refusal {
+    if is_same_port {
+        Refusal::SamePort
+    } else {
+        Refusal::SameDevice
+    }
+}
+
 pub fn plan(
     document: &Document,
     a: &Plug,
@@ -48,19 +128,15 @@ pub fn plan(
     let devices = [device(document, &a.device)?, device(document, &b.device)?];
     if a.device == b.device {
         let is_same_port = a.port == b.port && matches!(a.port, PlugPort::Existing(_));
-        return Err(if is_same_port {
-            Refusal::SamePort
-        } else {
-            Refusal::SameDevice
-        });
+        return Err(on_itself(is_same_port));
     }
     let mut taken = Ids::taken(document);
     for (_, device) in devices {
         taken.extend(device.interfaces.iter().map(|port| port.id.clone()));
     }
     let [from, to] = devices;
-    let a = ready(document, from, &a.port, Side::Source, ids, &mut taken)?;
-    let b = ready(document, to, &b.port, Side::Destination, ids, &mut taken)?;
+    let a = ready(document, from, &a.port, Side::Source, None, ids, &mut taken)?;
+    let b = ready(document, to, &b.port, Side::Destination, None, ids, &mut taken)?;
     let added = [&a, &b].iter().filter(|end| end.change.is_some()).count();
     room(document, &[(Counted::Links, 1), (Counted::Interfaces, added)])?;
 
@@ -87,11 +163,13 @@ pub fn plan(
     })
 }
 
+/// `held` : le câble en main. Il n'occupe plus ses ports.
 fn ready(
     document: &Document,
     (rank, device): (usize, &Device),
     port: &PlugPort,
     side: Side,
+    held: Option<&ObjectId>,
     ids: &mut Ids,
     taken: &mut HashSet<ObjectId>,
 ) -> Result<Ready, Refusal> {
@@ -124,7 +202,7 @@ fn ready(
         }
     };
     if let Some(port) = port
-        && let Some(block) = Usage::new(document, device).block(port)
+        && let Some(block) = Usage::new(document, device, held).block(port)
     {
         return Err(Refusal::PortBlocked {
             side,

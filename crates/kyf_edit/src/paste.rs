@@ -122,9 +122,30 @@ impl Clip {
         self.carried().aside(from, PASTE_STEP * pasted as f64)
     }
 
-    /// Le décalage d'une copie double.
-    pub(crate) fn beside(&self) -> Position {
-        self.carried().aside(Position::default(), BESIDE)
+    /// Le décalage d'une copie double : le premier sens où elle tient dans le plan sans tomber exactement sur un équipement, où elle
+    /// ne se verrait pas. Faute de mieux, le plus loin possible.
+    pub(crate) fn beside(&self, document: &Document) -> Position {
+        let carried = self.carried();
+        let bits = |place: Position| (place.x.to_bits(), place.y.to_bits());
+        let taken = document.devices().iter();
+        let taken: HashSet<_> = taken
+            .map(|device| bits(shift::place(device.position, Position::default())))
+            .collect();
+        let is_free = |by: &Position| {
+            let mut places = self
+                .devices
+                .iter()
+                .map(|device| shift::place(device.position, *by));
+            carried.reach(*by) == *by && !places.any(|place| taken.contains(&bits(place)))
+        };
+        let mut ways = [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)]
+            .into_iter()
+            .map(|(x, y)| Position {
+                x: x * BESIDE,
+                y: y * BESIDE,
+            });
+        ways.find(is_free)
+            .unwrap_or_else(|| carried.aside(Position::default(), BESIDE))
     }
 
     fn carried(&self) -> Carried<'_> {

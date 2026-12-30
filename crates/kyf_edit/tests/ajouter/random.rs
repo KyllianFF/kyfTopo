@@ -1,8 +1,10 @@
 //! Des suites de commandes au hasard, à graine fixe : les invariants 1 à 6 du plan, et le critère 11.
 
 use crate::{add, at, copy, empty, id, ids, line, named};
-use kyf_edit::{Clip, Command, History, Ids, Plug, PlugPort, plan, ports};
-use kyf_model::{Aggregate, Dangling, Document, End, Link, Medium, ObjectId, Patch, PortKind, Position};
+use kyf_edit::{Clip, Command, History, Ids, LinkSetting, Plug, PlugPort, Side, plan, ports};
+use kyf_model::{
+    Aggregate, CableShape, Dangling, Document, End, Link, Medium, ObjectId, Patch, PortKind, Position,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -64,7 +66,25 @@ impl Dice {
     }
 
     fn command(&mut self, document: &Document, clips: &[Arc<Clip>]) -> Command {
-        match self.roll(13) {
+        match self.roll(19) {
+            13..=16 => {
+                let links = document.links();
+                let link = links.get(self.roll(links.len() + 1));
+                Command::Reconnect {
+                    link: link.map_or(id("absent"), |link| link.id.clone()),
+                    side: [Side::Source, Side::Destination][self.roll(2)],
+                    to: self.plug(document),
+                }
+            }
+            17 | 18 => Command::SetLink {
+                objects: self.objects(document),
+                setting: match self.roll(4) {
+                    0 => LinkSetting::Medium(Medium::Copper),
+                    1 => LinkSetting::Medium(Medium::Usb),
+                    2 => LinkSetting::Shape(CableShape::Angled),
+                    _ => LinkSetting::Shape(CableShape::Straight),
+                },
+            },
             9..=12 => Command::Connect {
                 a: self.plug(document),
                 b: self.plug(document),
@@ -125,7 +145,7 @@ fn dangling(document: &Document) -> HashSet<Dangling> {
 #[test]
 fn trois_cents_commandes_s_annulent_et_se_retablissent() {
     let mut dice = Dice(0x3c0d);
-    let (mut refusals, mut idle, mut added, mut linked) = (0, 0, 0, 0);
+    let (mut refusals, mut idle, mut added, mut linked, mut moved) = (0, 0, 0, 0, 0);
     for start in documents() {
         for round in 0..12 {
             let mut draw = Ids::seeded(round);
@@ -173,7 +193,11 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
                         }
                         if let Some(one) = &report.linked {
                             check_link(&document, &next, &one.id);
-                            linked += 1;
+                            if let Command::Reconnect { .. } = command {
+                                moved += 1;
+                            } else {
+                                linked += 1;
+                            }
                         }
                         added += report.added.len();
                         if patch.is_empty() {
@@ -203,23 +227,35 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
             assert_eq!(document, last);
         }
     }
-    let counts = [refusals, idle, added, linked];
+    let counts = [refusals, idle, added, linked, moved];
     assert!(
-        refusals > 100 && idle > 100 && added > 2_000 && linked > 500,
+        refusals > 100 && idle > 100 && added > 2_000 && linked > 500 && moved > 200,
         "{counts:?}"
     );
 }
 
-/// Un câble neuf va d'un équipement à un autre, sur des ports que nul autre n'avait, sauf s'ils sont partagés.
-fn check_link(before: &Document, after: &Document, new: &ObjectId) {
-    let link = after.links().last().unwrap();
-    assert_eq!((&link.id, after.links().len()), (new, before.links().len() + 1));
+/// Un câble neuf ou rebranché va d'un équipement à un autre, sur des ports que nul autre n'avait, sauf s'ils sont partagés.
+fn check_link(before: &Document, after: &Document, changed: &ObjectId) {
+    let rank = after.links().iter().position(|link| link.id == *changed).unwrap();
+    let link = &after.links()[rank];
+    let old = before.links().iter().position(|link| link.id == *changed);
+    // Rebranché, il garde son rang ; neuf, il est le dernier.
+    assert_eq!(old.unwrap_or(before.links().len()), rank);
+    assert_eq!(
+        after.links().len(),
+        before.links().len() + usize::from(old.is_none())
+    );
     assert_ne!(link.a.device, link.b.device);
     for end in [&link.a, &link.b] {
         let Some(port) = &end.interface else { continue };
+        // Le bout resté en place peut avoir une interface perdue, ou un port déjà en double.
+        if old.is_some_and(|old| [&before.links()[old].a, &before.links()[old].b].contains(&end)) {
+            continue;
+        }
         let mut ports = after.device(&end.device).unwrap().interfaces.iter();
         let is_shared = ports.find(|one| one.id == *port).unwrap().shared;
-        let mut others = before.links().iter().flat_map(|link| [&link.a, &link.b]);
+        let others = before.links().iter().filter(|link| link.id != *changed);
+        let mut others = others.flat_map(|link| [&link.a, &link.b]);
         assert!(is_shared || !others.any(|other| other == end));
     }
 }

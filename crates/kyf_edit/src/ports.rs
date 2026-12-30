@@ -1,6 +1,6 @@
 //! Les ports d'un équipement, vus par un câble en main : lesquels sont libres, et lequel proposer.
 
-use crate::{Refusal, device};
+use crate::{Refusal, connect, device};
 use kyf_model::{Device, Document, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed};
 use std::collections::HashMap;
 
@@ -60,8 +60,28 @@ pub fn ports(
     medium: Option<Medium>,
     other: Option<PortKind>,
 ) -> Result<PortMenu, Refusal> {
+    menu(document, id, medium, other, None)
+}
+
+/// Le menu des ports d'un équipement pour un bout détaché de `link` : les ports de ce câble y sont libres, et son support choisit
+/// celui à proposer.
+///
+/// # Errors
+/// Un équipement ou un câble inconnu.
+pub fn reconnect_ports(document: &Document, id: &ObjectId, link: &ObjectId) -> Result<PortMenu, Refusal> {
+    let (_, held) = connect::link(document, link)?;
+    menu(document, id, Some(held.medium), None, Some(link))
+}
+
+fn menu(
+    document: &Document,
+    id: &ObjectId,
+    medium: Option<Medium>,
+    other: Option<PortKind>,
+    held: Option<&ObjectId>,
+) -> Result<PortMenu, Refusal> {
     let (_, device) = device(document, id)?;
-    let state = Usage::new(document, device);
+    let state = Usage::new(document, device, held);
     let blocks: Vec<Option<PortBlock>> = device.interfaces.iter().map(|port| state.block(port)).collect();
     let mut candidates: Vec<&Interface> = device
         .interfaces
@@ -170,9 +190,10 @@ pub struct Usage<'a> {
 }
 
 impl<'a> Usage<'a> {
-    pub fn new(document: &'a Document, device: &Device) -> Self {
+    /// `held` : un câble en main, qui n'occupe rien.
+    pub fn new(document: &'a Document, device: &Device, held: Option<&ObjectId>) -> Self {
         let mut cables: HashMap<_, Vec<_>> = HashMap::new();
-        for link in document.links() {
+        for link in document.links().iter().filter(|link| Some(&link.id) != held) {
             for (end, other) in [(&link.a, &link.b), (&link.b, &link.a)] {
                 if end.device == device.id
                     && let Some(port) = &end.interface

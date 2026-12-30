@@ -31,7 +31,7 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 - **Une copie ne dépend de rien.** Elle laisse les adresses et le verrou, et ne cite que ce qu'elle porte. Un câble dont l'interface manquait déjà est gardé sans interface ; kyfRev le perdait.
 - **La copie d'une copie** s'appelle « SW 1 copie 2 », pas « SW 1 copie copie ». Un nom trop long est coupé avant « copie ».
 - **Les noms des VLAN ne suivent pas** d'un schéma à l'autre : seuls leurs numéros sont dans les interfaces.
-- **Au bord du plan**, une copie double part de l'autre côté sur l'axe bloqué, et un collage décalé aussi : posée sur l'original, la copie ne se verrait pas.
+- **Une copie double se voit toujours** : elle va à droite et en bas, sinon vers le premier des trois autres coins où elle tient dans le plan sans tomber exactement sur un équipement. Une cinquième copie du même original n'a plus de coin libre et recouvre la première. Au bord du plan, un collage décalé part de l'autre côté.
 - **Un nom** est nettoyé comme à la lecture : une ligne, aucun signe invisible, sauf ceux qui tiennent un emoji. Un accent écrit à part se joint à sa lettre, de À à ž : « Réseau » n'a donc qu'une écriture. Restent deux écritures pour une lettre à deux accents, comme en vietnamien, et pour les autres alphabets : une table complète demanderait une dépendance. Un drapeau de région, comme celui de l'Écosse, redevient un drapeau noir. Le verrou tient la place d'un équipement, pas son nom, comme dans kyfRev.
 - **Un type inconnu** est refusé. kyfRev posait un « Générique » à la place, sans le dire.
 
@@ -39,6 +39,8 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 
 - **Un port est libre, ou dit pourquoi il ne l'est pas** : déjà un câble, agrégat déjà câblé, radio, interface logique. Le menu et la commande posent la même question à la même fonction.
 - **Le port proposé** suit kyfRev : ni console, ni USB, ni radio, ni port coupé ; la gestion et les ports déjà réglés en dernier. En « Automatique », le second bout cherche d'abord le genre du premier.
+- **Rebrancher un bout** ne touche ni à l'autre, ni au support, ni au débit, ni au tracé, ni aux agrégats, comme dans kyfRev. Les ports du câble en main sont libres pour lui.
+- **Régler des câbles** se fait d'un pas pour toute une sélection : un agrégat de quatre câbles se choisit d'un clic. Un câble qui a déjà la forme voulue par le schéma continue de le suivre.
 - **Un support qui ne va pas au port** est accepté, comme dans kyfRev : la revue le dira. Le refuser empêcherait de dessiner un réseau tel qu'il est.
 - **Un équipement relié à lui-même** est refusé : la lecture écarte déjà ces câbles.
 - **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.

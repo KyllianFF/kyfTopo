@@ -6,6 +6,7 @@ mod connect;
 mod office;
 mod paste;
 mod random;
+mod reconnect;
 mod rename;
 
 use kyf_edit::{Clip, Command, Ids, Plug, PlugPort, Refusal, Report, plan};
