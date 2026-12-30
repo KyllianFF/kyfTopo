@@ -8,7 +8,7 @@ mod history;
 mod ids;
 mod shift;
 
-pub use history::{History, MAX_STEPS, MAX_WEIGHT, Restored};
+pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use shift::reach;
 

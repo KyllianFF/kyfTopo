@@ -202,7 +202,9 @@ impl Desk {
         self.document = self.document.apply(&patch).unwrap();
         let (before, after) = (self.selection.clone(), self.selection.clone());
         match gesture {
-            Some(gesture) => self.history.push_joined(gesture, patch, before, after),
+            Some(gesture) => {
+                self.history.push_joined(gesture, patch, before, after);
+            }
             None => self.history.push(patch, before, after),
         }
     }
@@ -333,4 +335,49 @@ fn un_historique_sur_le_mauvais_document_ne_change_rien() {
     desk.document = good;
     assert!(desk.undo());
     assert_eq!(desk.document, document());
+}
+
+/// Un mot gardé par chaque pas.
+#[derive(Debug, Default, PartialEq)]
+struct Word(&'static str);
+
+impl Extra for Word {
+    fn weight(&self) -> usize {
+        self.0.len()
+    }
+}
+
+#[test]
+fn chaque_pas_garde_ce_qu_on_lui_confie() {
+    let mut document = document();
+    let mut history: History<Word> = History::default();
+    let mut push = |history: &mut History<Word>, by: f64, gesture: u64| {
+        let patch = planned(&document, &shift("a", by, 0.0)).patch;
+        document = document.apply(&patch).unwrap();
+        history.push_joined(gesture, patch, Vec::new(), Vec::new())
+    };
+    let write = |history: &mut History<Word>, word| {
+        history.revise(|last, _| last.unwrap().0 = word);
+    };
+    history.revise(|last, next| assert!(last.is_none() && next.is_none()));
+    push(&mut history, 20.0, 1);
+    let bare = history.weight();
+    write(&mut history, "un");
+    assert_eq!(history.weight(), bare + 2);
+    // Le même geste garde son mot ; un autre a le sien.
+    push(&mut history, 20.0, 1);
+    push(&mut history, 20.0, 2);
+    assert_eq!(history.around(), (Some(&Word("")), None));
+    write(&mut history, "deux");
+    // Le geste revenu à son départ rend le sien.
+    assert_eq!(push(&mut history, -20.0, 2), Some(Word("deux")));
+    assert_eq!(history.around(), (Some(&Word("un")), None));
+    assert_eq!(history.weight(), bare + 2);
+    history.undo(&document).unwrap().unwrap();
+    assert_eq!(history.around(), (None, Some(&Word("un"))));
+    history.revise(|last, next| {
+        assert!(last.is_none());
+        next.unwrap().0 = "";
+    });
+    assert_eq!(history.weight(), bare);
 }

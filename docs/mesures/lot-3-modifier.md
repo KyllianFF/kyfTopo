@@ -59,3 +59,20 @@ Cent déplacements à la suite, 500 équipements, comparés au même document ro
 | Longueur de câbles superposés | 48 600 | 55 000 | 569 700 | 583 300 |
 
 Non : 6 % de croisements en plus à angle, et moins de câbles superposés.
+
+## Dans la session
+
+Une action entière, par la session, sur l'équipement le plus relié. Essai `les_temps_d_une_action`, version de livraison, médianes de quinze, en millisecondes. Le poste varie presque du simple au double d'un moment à l'autre.
+
+| | 500 | 2 000 |
+|---|---|---|
+| Commencer le geste | 3 | 7 à 13 |
+| Une image | 0,2 | 0,1 à 0,2 |
+| Lâcher | 1 | 2 à 5 |
+| Le nouveau plan, dans un autre fil | 18 | 41 à 76 |
+| Le recevoir | 2 | 5 à 10 |
+| Annuler, sans le plan | 0,6 | 1,4 à 2,6 |
+
+Recevoir un plan, c'est surtout libérer l'ancien : 4,2 ms sur 4,7 à 2 000. Le reste refait la mémoire des deux pas voisins et le relief.
+
+**L'ouverture** prend 1 ms de plus à 2 000 équipements, soit 1 % : c'est retenir les routes. Cent ouvertures de chaque version, en alternance : 100,9 ms avant, 102,1 après. Le parcours, le déplacement et le survol n'ont pas changé.

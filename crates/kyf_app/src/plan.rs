@@ -1,0 +1,204 @@
+//! Le plan : tout ce qui se calcule d'un document avant de le montrer.
+//!
+//! Il ne change jamais. Après une action, un autre se calcule, sur un autre fil si l'on veut, et le remplace d'un coup.
+//! Tous les rangs d'un plan sont ceux de son propre document : d'un plan à l'autre, on passe par [`Plan::since`].
+
+use crate::focus::{Target, Ties};
+use crate::index::SpatialIndex;
+use kyf_layout::{Hints, Labels, Shortcuts, Texts};
+use kyf_model::{Document, ObjectId};
+use kyf_scene::Scene;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Le numéro d'un état d'un document. Deux états n'ont jamais le même, même dans deux sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Version(u64);
+
+impl Version {
+    /// Un numéro encore jamais donné.
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// Un document prêt à se montrer et à se parcourir.
+pub struct Plan {
+    version: Version,
+    document: Arc<Document>,
+    scene: Scene,
+    shortcuts: Shortcuts,
+    pub(crate) index: SpatialIndex,
+    pub(crate) ties: Ties,
+    /// Toutes les étiquettes, avec celles qui attendent. En révéler ne change rien pour la fois d'après, mais demande de
+    /// quoi écrire : d'où le verrou.
+    labels: Mutex<Labels>,
+    /// Noms sans casse ni accents, dans l'ordre des équipements.
+    pub(crate) names: Vec<String>,
+    /// Ce que ce dessin laisse au suivant.
+    pub(crate) memory: Arc<Hints>,
+}
+
+impl Plan {
+    /// Le plan d'un document. `memory` : ce qu'a laissé le dessin d'avant ; ce que rien n'a touché reste en place.
+    pub(crate) fn new(
+        version: Version,
+        document: Arc<Document>,
+        texts: &Texts,
+        memory: Option<&Hints>,
+    ) -> Self {
+        let layout = match memory {
+            Some(memory) => kyf_layout::layout_after(&document, memory),
+            None => kyf_layout::layout(&document),
+        };
+        let memory = Hints::new(&document, &layout);
+        let bundles = Ties::bundles(&document, &layout);
+        let drawing = layout.write(&document, texts);
+        let ties = Ties::new(&document, &drawing, bundles);
+        let index = SpatialIndex::new(&drawing.scene);
+        let names = document
+            .devices()
+            .iter()
+            .map(|device| fold(&device.name))
+            .collect();
+        Self {
+            version,
+            document,
+            scene: drawing.scene,
+            shortcuts: drawing.shortcuts,
+            index,
+            ties,
+            labels: Mutex::new(drawing.labels),
+            names,
+            memory: Arc::new(memory),
+        }
+    }
+
+    /// L'état du document qu'il montre.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Le document qu'il montre : celui de tous ses rangs.
+    pub fn document(&self) -> &Arc<Document> {
+        &self.document
+    }
+
+    /// Sa scène.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// Ce que le tracé a dû simplifier.
+    pub fn shortcuts(&self) -> Shortcuts {
+        self.shortcuts
+    }
+
+    pub(crate) fn labels(&self) -> MutexGuard<'_, Labels> {
+        self.labels.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Où est, dans ce plan, ce que désignait un autre : les identifiants font le lien. `None` pour ce qui n'y est plus.
+    pub fn since<'a>(&'a self, before: &'a Self) -> impl Fn(Target) -> Option<Target> + use<'a> {
+        let links = self.document.links().iter().enumerate();
+        let links: HashMap<&ObjectId, usize> = links.map(|(rank, link)| (&link.id, rank)).collect();
+        let link = move |rank: usize| links.get(&before.document.links().get(rank)?.id).copied();
+        move |target| match target {
+            Target::Device(rank) => {
+                let device = before.document.devices().get(rank)?;
+                self.document.rank(&device.id).map(Target::Device)
+            }
+            Target::Cable(rank) => self.ties.bundle(link(rank)?).map(Target::Cable),
+            Target::Cables(set) => {
+                let cables = before.ties.set(set).iter().map(|rank| link(*rank));
+                let cables: Vec<usize> = cables.collect::<Option<_>>()?;
+                self.ties.set_of(&cables).map(Target::Cables)
+            }
+        }
+    }
+}
+
+/// Un plan à calculer. Il se suffit à lui-même : un autre fil peut s'en charger, et le document changer pendant ce temps.
+pub struct Draft {
+    pub(crate) version: Version,
+    pub(crate) document: Arc<Document>,
+    pub(crate) memory: Arc<Hints>,
+}
+
+impl Draft {
+    /// L'état du document à montrer.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Le calcul : quelques dizaines de millisecondes pour 2 000 équipements. Le résultat se rend à la session.
+    pub fn compute(self) -> Plan {
+        let texts = Texts::of(&self.document);
+        Plan::new(self.version, self.document, &texts, Some(&self.memory))
+    }
+}
+
+/// Met un texte en minuscules, sans accents. Couvre les lettres latines d'Europe de l'Ouest.
+pub(crate) fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for letter in text.chars().flat_map(char::to_lowercase) {
+        match letter {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
+            'ç' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'ñ' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
+            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
+            'ý' | 'ÿ' => out.push('y'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            // Les accents écrits à part, comme les rendent certains systèmes.
+            '\u{300}'..='\u{36f}' => {}
+            _ => out.push(letter),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples;
+
+    /// Un autre fil peut calculer un plan, et le lire en même temps que la fenêtre.
+    #[test]
+    fn un_plan_passe_d_un_fil_a_l_autre() {
+        fn shared<T: Send + Sync>() {}
+        shared::<Plan>();
+        shared::<Draft>();
+    }
+
+    /// Avec la mémoire du dessin d'avant et sans changement, le plan est le même.
+    #[test]
+    fn sans_changement_le_plan_est_le_meme() {
+        let templates = samples::Template::ALL.map(|template| samples::template(template).unwrap());
+        let others = [
+            samples::siege().unwrap(),
+            samples::bundles().unwrap(),
+            samples::generated(500).unwrap(),
+        ];
+        for document in templates.into_iter().chain(others) {
+            let texts = Texts::of(&document);
+            let document = Arc::new(document);
+            let plan = |memory| Plan::new(Version::next(), Arc::clone(&document), &texts, memory);
+            let first = plan(None);
+            let second = plan(Some(&*first.memory));
+            assert!(first.scene == second.scene, "{}", document.title());
+            assert_ne!(first.version, second.version);
+            assert!(first.memory.lost_in(&second.memory).is_empty());
+            // Chaque cible s'y retrouve telle quelle.
+            let since = second.since(&first);
+            for target in (0..first.scene.items.len()).filter_map(|item| first.ties.owner(item)) {
+                assert_eq!(since(target), Some(target));
+            }
+        }
+    }
+}

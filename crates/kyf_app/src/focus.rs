@@ -90,10 +90,12 @@ impl Focus {
     }
 }
 
-/// Qui tient à qui dans un schéma. Calculé une fois, à l'ouverture.
+/// Qui tient à qui dans un schéma. Calculé une fois par plan.
 pub(crate) struct Ties {
     /// Ce que représente chaque élément de la scène.
     owners: Vec<Option<Target>>,
+    /// Pour chaque câble, le premier de son agrégat : le sien s'il n'en a pas.
+    bundles: Vec<usize>,
     /// Les câbles de chaque équipement.
     cables: Vec<Vec<usize>>,
     /// Les deux équipements de chaque câble.
@@ -105,7 +107,7 @@ pub(crate) struct Ties {
 }
 
 impl Ties {
-    /// Le premier câble de l'agrégat de chaque câble.
+    /// Le premier câble de l'agrégat de chaque câble. À lire avant d'écrire les étiquettes, pour [`Ties::new`].
     pub(crate) fn bundles(document: &Document, layout: &Layout) -> Vec<usize> {
         let mut bundles: Vec<usize> = (0..document.links().len()).collect();
         for cable in &layout.cables {
@@ -116,7 +118,7 @@ impl Ties {
         bundles
     }
 
-    pub(crate) fn new(document: &Document, drawing: &Drawing, bundles: &[usize]) -> Self {
+    pub(crate) fn new(document: &Document, drawing: &Drawing, bundles: Vec<usize>) -> Self {
         let links = document.links();
         let ends: Vec<_> = links
             .iter()
@@ -134,7 +136,7 @@ impl Ties {
         }
         let ranks: HashMap<&str, usize> = links
             .iter()
-            .zip(bundles)
+            .zip(&bundles)
             .map(|(link, bundle)| (link.id.as_str(), *bundle))
             .collect();
         let cable = |object: &str| ranks.get(object).copied().map(Target::Cable);
@@ -160,6 +162,7 @@ impl Ties {
         sets_of.sort_unstable();
         Self {
             owners,
+            bundles,
             cables,
             ends,
             sets,
@@ -170,6 +173,27 @@ impl Ties {
     /// Ce que représente un élément de la scène.
     pub(crate) fn owner(&self, item: usize) -> Option<Target> {
         self.owners.get(item).copied().flatten()
+    }
+
+    /// Le premier câble de l'agrégat de celui-ci.
+    pub(crate) fn bundle(&self, cable: usize) -> Option<usize> {
+        self.bundles.get(cable).copied()
+    }
+
+    /// Les câbles dont parle chaque étiquette partagée.
+    pub(crate) fn sets(&self) -> &[Vec<usize>] {
+        &self.sets
+    }
+
+    /// Les câbles dont parle une étiquette partagée.
+    pub(crate) fn set(&self, set: usize) -> &[usize] {
+        self.sets.get(set).map_or(&[], Vec::as_slice)
+    }
+
+    /// L'étiquette partagée qui parle exactement de ces câbles.
+    pub(crate) fn set_of(&self, cables: &[usize]) -> Option<usize> {
+        self.sets_with(*cables.first()?)
+            .find(|set| self.set(*set) == cables)
     }
 
     /// Ce qui ressort pour ce survol et ce choix.
@@ -190,7 +214,7 @@ impl Ties {
                 self.cables_of(rank)
             }
             Some(Target::Cable(ref rank)) => std::slice::from_ref(rank),
-            Some(Target::Cables(set)) => self.sets.get(set).map_or(&[][..], Vec::as_slice),
+            Some(Target::Cables(set)) => self.set(set),
             None => &[],
         };
         for cable in shown {
@@ -247,7 +271,7 @@ impl Ties {
         let mut cables = match hovered {
             Some(Target::Device(rank)) => self.cables_of(rank).to_vec(),
             Some(Target::Cable(rank)) => vec![rank],
-            Some(Target::Cables(set)) => self.sets.get(set).cloned().unwrap_or_default(),
+            Some(Target::Cables(set)) => self.set(set).to_vec(),
             None => Vec::new(),
         };
         cables.sort_unstable();

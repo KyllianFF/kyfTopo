@@ -1577,6 +1577,7 @@ name = "kyf_app"
 version = "0.1.0"
 dependencies = [
  "kyf_catalog",
+ "kyf_edit",
  "kyf_exchange",
  "kyf_layout",
  "kyf_model",
@@ -4119,7 +4120,6 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "kyf_app",
- "kyf_edit",
  "kyf_layout",
  "kyf_model",
  "kyf_render",

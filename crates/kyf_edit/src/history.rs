@@ -8,18 +8,32 @@ pub const MAX_STEPS: usize = 200;
 /// Mémoire estimée de tous les pas, au plus, en octets.
 pub const MAX_WEIGHT: usize = 256 * 1024 * 1024;
 
+/// Ce qu'un pas garde en plus de sa différence. L'historique n'en lit que le poids.
+pub trait Extra: Default {
+    /// Mémoire estimée, en octets.
+    fn weight(&self) -> usize;
+}
+
+impl Extra for () {
+    fn weight(&self) -> usize {
+        0
+    }
+}
+
 /// Un pas : une différence, et la sélection de chaque côté.
 #[derive(Debug)]
-struct Step {
+struct Step<T> {
     patch: Patch,
     before: Vec<ObjectId>,
     after: Vec<ObjectId>,
-    weight: usize,
+    extra: T,
+    /// Le poids, sans `extra`.
+    own: usize,
 }
 
-impl Step {
-    fn new(patch: Patch, before: Vec<ObjectId>, after: Vec<ObjectId>) -> Self {
-        let weight = size_of::<Self>()
+impl<T: Extra> Step<T> {
+    fn new(patch: Patch, before: Vec<ObjectId>, after: Vec<ObjectId>, extra: T) -> Self {
+        let own = size_of::<Self>()
             + patch.weight()
             + size_of_val(before.as_slice())
             + size_of_val(after.as_slice());
@@ -27,8 +41,13 @@ impl Step {
             patch,
             before,
             after,
-            weight,
+            extra,
+            own,
         }
+    }
+
+    fn weight(&self) -> usize {
+        self.own + self.extra.weight()
     }
 }
 
@@ -43,10 +62,10 @@ pub struct Restored {
     pub selection: Vec<ObjectId>,
 }
 
-/// Les pas d'un schéma, faits et annulés.
+/// Les pas d'un schéma, faits et annulés. `T` : ce que chacun garde en plus, voir [`History::revise`].
 #[derive(Debug)]
-pub struct History {
-    steps: VecDeque<Step>,
+pub struct History<T = ()> {
+    steps: VecDeque<Step<T>>,
     /// Les pas faits. Les suivants sont annulés.
     done: usize,
     weight: usize,
@@ -56,13 +75,13 @@ pub struct History {
     max_weight: usize,
 }
 
-impl Default for History {
+impl<T: Extra> Default for History<T> {
     fn default() -> Self {
         Self::with_limits(MAX_STEPS, MAX_WEIGHT)
     }
 }
 
-impl History {
+impl<T: Extra> History<T> {
     pub(crate) fn with_limits(max_steps: usize, max_weight: usize) -> Self {
         Self {
             steps: VecDeque::new(),
@@ -86,15 +105,24 @@ impl History {
         while self.steps.len() > self.done {
             self.steps.pop_back();
         }
-        self.steps.push_back(Step::new(patch, before, after));
+        self.steps
+            .push_back(Step::new(patch, before, after, T::default()));
         self.settle();
     }
 
     /// Comme [`History::push`], mais les différences d'un même geste ne font qu'un pas : une flèche tenue, par exemple. `gesture`
     /// le désigne ; [`History::close`] le termine.
-    pub fn push_joined(&mut self, gesture: u64, patch: Patch, before: Vec<ObjectId>, after: Vec<ObjectId>) {
+    ///
+    /// Un geste revenu à son départ ne laisse aucun pas : ce que le sien gardait en plus est rendu.
+    pub fn push_joined(
+        &mut self,
+        gesture: u64,
+        patch: Patch,
+        before: Vec<ObjectId>,
+        after: Vec<ObjectId>,
+    ) -> Option<T> {
         if patch.is_empty() {
-            return;
+            return None;
         }
         let last = self.steps.back().filter(|_| self.open == Some(gesture));
         let joined = last
@@ -103,16 +131,42 @@ impl History {
         let Some(joined) = joined else {
             self.push(patch, before, after);
             self.open = Some(gesture);
-            return;
+            return None;
         };
-        let Some(last) = self.steps.pop_back() else { return };
-        if joined.is_empty() {
+        let last = self.steps.pop_back()?;
+        let back = if joined.is_empty() {
             // Revenu au départ : il ne reste rien à annuler, et le pas d'avant n'est pas à ce geste.
             self.open = None;
+            Some(last.extra)
         } else {
-            self.steps.push_back(Step::new(joined, last.before, after));
-        }
+            self.steps
+                .push_back(Step::new(joined, last.before, after, last.extra));
+            None
+        };
         self.settle();
+        back
+    }
+
+    /// Ce que gardent en plus le dernier pas fait et le premier pas annulé.
+    pub fn around(&self) -> (Option<&T>, Option<&T>) {
+        let extra = |rank: usize| self.steps.get(rank).map(|step| &step.extra);
+        (self.done.checked_sub(1).and_then(extra), extra(self.done))
+    }
+
+    /// Change ce que gardent en plus ces deux mêmes pas. Les bornes ne sont revues qu'au prochain ajout.
+    pub fn revise(&mut self, change: impl FnOnce(Option<&mut T>, Option<&mut T>)) {
+        let (done, undone) = self.steps.make_contiguous().split_at_mut(self.done);
+        let (mut last, mut next) = (done.last_mut(), undone.first_mut());
+        let weigh = |last: &Option<&mut Step<T>>, next: &Option<&mut Step<T>>| {
+            let both = [last, next].into_iter().flatten();
+            both.map(|step| step.extra.weight()).sum::<usize>()
+        };
+        self.weight -= weigh(&last, &next);
+        change(
+            last.as_mut().map(|step| &mut step.extra),
+            next.as_mut().map(|step| &mut step.extra),
+        );
+        self.weight += weigh(&last, &next);
     }
 
     /// Termine le geste en cours : la prochaine différence fera un nouveau pas.
@@ -122,9 +176,9 @@ impl History {
 
     /// Après un ajout : tous les pas sont faits, et les bornes tiennent.
     fn settle(&mut self) {
-        self.weight = self.steps.iter().map(|step| step.weight).sum();
+        self.weight = self.steps.iter().map(Step::weight).sum();
         while self.steps.len() > 1 && (self.steps.len() > self.max_steps || self.weight > self.max_weight) {
-            self.weight -= self.steps.pop_front().map_or(0, |step| step.weight);
+            self.weight -= self.steps.pop_front().map_or(0, |step| step.weight());
         }
         self.done = self.steps.len();
     }

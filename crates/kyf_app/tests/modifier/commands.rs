@@ -1,85 +1,13 @@
-//! Les règles de `kyf_edit`, vérifiées sur tous les schémas d'exemple avec des actions tirées d'une graine fixe.
+//! Les commandes de `kyf_edit` et l'historique.
 //!
 //! Ces essais sont ici parce que `kyf_edit` est plus bas que les exemples dans la table des couches.
-#![cfg(test)]
 
-use kyf_app::samples::{self, Template};
+use crate::{Dice, documents};
+use kyf_app::samples;
 use kyf_edit::{Command, History, Ids, MAX_STEPS, Refusal, plan, reach};
-use kyf_model::{Dangling, Document, MAX_COORDINATE, ObjectId, Patch, Position};
+use kyf_model::{Dangling, Document, ObjectId, Patch, Position};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
-
-/// Les cinq modèles, le siège, les faisceaux et un réseau de 500 équipements.
-fn documents() -> Vec<Document> {
-    let templates = Template::ALL.map(|template| samples::template(template).unwrap());
-    let others = [
-        samples::siege().unwrap(),
-        samples::bundles().unwrap(),
-        samples::generated(500).unwrap(),
-    ];
-    templates.into_iter().chain(others).collect()
-}
-
-/// Un tirage simple, toujours le même pour une même graine.
-struct Dice(u64);
-
-impl Dice {
-    /// Un nombre de 0 à `sides`, exclu.
-    fn roll(&mut self, sides: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % sides.max(1) as u64) as usize
-    }
-
-    /// Une sélection : d'un objet à tous, équipements et câbles mêlés, dans le désordre.
-    fn objects(&mut self, document: &Document) -> Vec<ObjectId> {
-        let devices = document.devices().iter().map(|device| &device.id);
-        let all: Vec<&ObjectId> = devices
-            .chain(document.links().iter().map(|link| &link.id))
-            .collect();
-        if all.is_empty() {
-            return Vec::new();
-        }
-        let count = match self.roll(10) {
-            0 => all.len(),
-            1..4 => self.roll(all.len()) + 1,
-            _ => self.roll(3) + 1,
-        };
-        (0..count).map(|_| all[self.roll(all.len())].clone()).collect()
-    }
-
-    /// À la grille, au hasard, ou bien plus loin que le bord du plan.
-    fn shift(&mut self) -> Position {
-        let mut one = |most: usize, unit: f64| (self.roll(2 * most + 1) as f64 - most as f64) * unit;
-        match one(3, 1.0) as i32 {
-            -3..=0 => Position {
-                x: one(20, 20.0),
-                y: one(20, 20.0),
-            },
-            1 | 2 => Position {
-                x: one(1_000_000, 0.000_7),
-                y: one(1_000_000, 0.000_7),
-            },
-            _ => Position {
-                x: one(4, MAX_COORDINATE),
-                y: one(4, MAX_COORDINATE),
-            },
-        }
-    }
-
-    fn command(&mut self, document: &Document) -> Command {
-        let objects = self.objects(document);
-        if self.roll(3) == 0 {
-            Command::Delete { objects }
-        } else {
-            Command::Move {
-                objects,
-                by: self.shift(),
-            }
-        }
-    }
-}
 
 fn dangling(document: &Document) -> HashSet<Dangling> {
     document.dangling().into_iter().collect()
@@ -154,7 +82,7 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
     let mut dice = Dice(0xacc0);
     for start in documents() {
         let mut ids = Ids::seeded(1);
-        let mut history = History::default();
+        let mut history: History = History::default();
         // Ce que l'historique doit rendre : chaque document, et la sélection de part et d'autre de chaque pas.
         let mut states = vec![start.clone()];
         let mut sides: Vec<[Vec<ObjectId>; 2]> = Vec::new();
@@ -240,7 +168,7 @@ fn une_commande_a_deux_mille_equipements_est_rapide() {
             } else {
                 "supprimer"
             };
-            let mut history = History::default();
+            let mut history: History = History::default();
             let mut times: Vec<[Duration; 4]> = Vec::new();
             for _ in 0..15 {
                 let clock = Instant::now();

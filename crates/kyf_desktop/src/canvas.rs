@@ -189,8 +189,12 @@ impl Canvas {
         let view = session.view();
         // Zéro : l'utilisateur ne veut pas d'animations. `native` le lit dans Windows.
         let still = ui.style().animation_time == 0.0;
-        self.relief
-            .update(session.focus(), ui.input(|input| input.time), still);
+        self.relief.update(
+            session.plan(),
+            session.focus(),
+            ui.input(|input| input.time),
+            still,
+        );
         let entire = session.entire(self.pointer);
         let bubble = session.hovered().filter(|_| entire.is_some());
         self.relief
