@@ -20,3 +20,5 @@
 Avant une PR : `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo xtask architecture`.
 
 L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste.
+
+Les essais de `kyf_storage` et `kyf_windows` écrivent sur le vrai disque, dans un dossier qu'ils créent et retirent. Ils refusent un dossier synchronisé. `KYFTOPO_ESSAI_DISQUE` en désigne un autre que le dossier temporaire du système.

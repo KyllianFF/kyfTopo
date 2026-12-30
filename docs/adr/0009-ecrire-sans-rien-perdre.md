@@ -1,0 +1,55 @@
+# 9. Écrire sans rien perdre
+
+**Statut :** accepté, 31 décembre 2026.
+
+**Décision.** Un crate, `kyf_storage`, écrit tous les fichiers de l'utilisateur. Il ne voit que des octets. Il passe par une petite interface, `Disk`, pour que les essais puissent couper le courant entre deux opérations.
+
+**Remplacer un fichier, par étapes.** L'appelant encode, relit en mémoire et compare ; puis `kyf_storage` :
+
+1. trouve le vrai fichier (un lien reste un lien), vérifie que l'on a le droit d'y écrire, et lit ce qu'il porte ;
+2. crée un temporaire dans le même dossier, seulement si le nom est libre, et lui donne ces droits avant d'y écrire ;
+3. écrit ;
+4. vide sur le disque ;
+5. relit le fichier et compare son empreinte SHA-256 à celle qu'il connaît, puis relit ses droits et vérifie que son nom mène toujours à lui ;
+6. le remplace d'un seul coup ;
+7. le relit, et alors seulement le dit enregistré.
+
+- **À tout moment, le fichier est l'ancien ou le nouveau, entier.** Son nom n'est jamais absent.
+- **Changé ailleurs** : rien n'est remplacé. Une date ou une taille ne suffit pas à le dire.
+- **Interdit d'écrire** : refusé, et rien n'est remplacé. Le remplacement ne dépend que des droits du dossier : sans cette question, il passerait outre. Windows regarde les droits (code 5) avant le partage (code 32) : « tenu » veut donc dire que le droit est là.
+- **Droits changés en route** : le temporaire est refait avec les nouveaux.
+- **Tenu par un autre programme** : dix essais en un peu plus d'une seconde, comparaison comprise, car celui qui le tenait a pu le changer. Ensuite, c'est à l'appelant de revenir.
+- **Disparu** : attendu 2 s, jamais recréé.
+- **Une réponse perdue**, quand un partage se coupe pendant le remplacement, n'est pas prise ensuite pour un changement venu d'ailleurs.
+- **Un fichier nouveau** n'est créé que si personne ne porte son nom, et si Windows garde ce nom tel quel. Point ou espace final, deux-points, CON, NUL : Windows écrirait sous un autre nom, dans un flux caché ou vers un appareil. Refusé (`STO-012`). Le fichier créé garde son vrai chemin, même si le lien par lequel on est venu change.
+
+**La porte entre comparer et remplacer.** Pendant ces deux gestes, le fichier est ouvert en interdisant à tout autre d'y écrire. Sur NTFS, Windows accepte de remplacer un fichier ouvert si on le lui demande « à la manière d'Unix » (`FileRenameInfoEx`) ; `MoveFileExW` le refuse. Un autre programme peut encore remplacer le fichier entier : le numéro du fichier le montre, et il est vérifié en dernier. Restent deux instants très courts que rien ne ferme : entre cette vérification et le remplacement, et entre la dernière lecture des droits et lui.
+
+Un disque ou un partage qui ne connaît pas cette demande le dit (codes 1, 50, 87 et 124 ; ou code 5, si le volume n'annonce pas savoir le faire). Alors seulement, `MoveFileExW` sert, après une nouvelle comparaison. Le fichier est rendu juste avant : là, la porte reste ouverte un court instant. C'est le cas du seul partage essayé, celui de ce poste. Un remplacement refusé n'est jamais retenté sans comparer de nouveau.
+
+**Ce qui suit le fichier** : la liste d'accès telle quelle, le chiffrement de Windows, la marque « venu d'Internet », l'épinglage du nuage, « caché » s'il l'était. « Archive » reste posé : c'est à lui que les sauvegardes voient un fichier changé. Jamais « temporaire » : Proton Drive et OneDrive n'envoient pas un tel fichier. Si les droits ne se recopient pas, l'enregistrement est refusé. Ne suivent pas : le propriétaire, qui devient celui qui écrit, et les autres flux cachés.
+
+**Un fichier chiffré par Windows (EFS)** donne des versions et des reprises chiffrées, dès leur création. Si leur disque ne chiffre pas, elles ne s'écrivent pas, et on le dit. Un fichier chiffré pour plusieurs certificats n'est pas remplacé : le nouveau ne s'ouvrirait plus qu'à nous. Reste à enregistrer une copie. Une copie suit son dossier : dans un dossier ordinaire, elle est en clair, et l'interface doit le dire. Tout cela est essayé en mémoire seulement : chiffrer un vrai fichier créerait un certificat sur le poste.
+
+**Un fichier qui a plusieurs noms (liens physiques)** se sépare d'eux : le nom enregistré reçoit le nouveau contenu, les autres gardent l'ancien. C'est le prix d'un remplacement d'un seul coup. Écrire sur place les garderait ensemble, mais une coupure abîmerait tout.
+
+**Le même fichier par deux chemins** se reconnaît à son volume et à son numéro, même par un partage de ce poste (`\\localhost\C$`), dont le vrai chemin est différent. Sans ces numéros, seuls les vrais chemins se comparent. L'empreinte protège dans tous les cas. Les versions, elles, sont rangées par vrai chemin : un tel fichier en a deux dossiers.
+
+**La copie de reprise est un seul fichier**, donc une seule écriture sûre. La fiche qui dit d'où elle vient (`recovery.json`) est dans l'archive, mise par l'appelant : une fiche à côté pourrait ne plus aller avec sa copie après une coupure. Chaque fenêtre a son dossier, avec un verrou que Windows rend si elle meurt. Au lancement, seul ce dossier est lu ; le chemin d'origine, peut-être sur un partage, ne l'est pas.
+
+**Le rythme** : 2 s après une modification. Quand elles s'enchaînent, une écriture part toutes les 9 s, pour être finie avant 10.
+
+**Rien ne se retire sans preuve.** Une copie de reprise ne part que contre un enregistrement relu du même travail : même numéro et même contenu, ou numéro plus grand. L'empreinte comparée est celle du travail sans sa fiche : un même état doit donc toujours s'encoder pareil, sinon la copie reste. Un reste d'arrêt brutal ne part que contre une copie identique, et chiffrée s'il l'est, dans les versions ou dans la fenêtre courante.
+
+**Les versions** gardent l'état d'ouverture avant le premier remplacement, et l'état qu'un conflit écarte. « Garder la mienne » garde les deux : l'état d'ouverture reste en mémoire jusque-là, car un conflit l'a effacé du disque. Si cette version ne peut pas s'écrire, l'enregistrement s'arrête et le dit. L'utilisateur peut passer outre.
+
+**Une erreur** est un code stable (`STO-001` à `STO-012`), une étape et le code du système. Elle ne contient aucun chemin.
+
+**Écarté.**
+
+- `ReplaceFileW` : il garde les droits, mais peut laisser le nom absent.
+- `tempfile` : il pose l'attribut « temporaire ».
+- Verrouiller le fichier de l'utilisateur : une synchronisation ne pourrait plus le lire.
+- Un journal des différences pour la reprise : un second format à tenir pour toujours.
+
+**Ce qu'on y perd.** Chaque enregistrement relit le fichier deux fois. Sur un partage lent, cela se sent : rien de tout cela ne tourne dans le fil de la fenêtre.
