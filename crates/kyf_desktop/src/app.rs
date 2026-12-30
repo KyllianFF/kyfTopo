@@ -4,6 +4,7 @@ use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
 use crate::canvas::{Around, Canvas};
 use crate::closing::Closing;
 use crate::drawings::Drawings;
+use crate::input;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::Notices;
@@ -15,13 +16,13 @@ use eframe::egui::{
     self, Align2, Color32, Context, Frame, Margin, RichText, Sense, Ui, WidgetInfo, accesskit::Role, pos2,
     vec2,
 };
-use kyf_app::model::Document;
+use kyf_app::model::{Document, ObjectId};
 use kyf_app::plan::{Draft, Plan};
 use kyf_app::samples::Template;
 use kyf_app::session::Session;
-use kyf_app::shortcuts::Action;
+use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::Notice;
-use kyf_app::tools::{Effect, Input, Tools};
+use kyf_app::tools::{Buttons, Effect, Input, Tools};
 use kyf_app::workspace::Workspace;
 use kyf_app::{samples, trial};
 
@@ -92,6 +93,8 @@ pub struct App {
     measures: bool,
     graphics: String,
     fitted: bool,
+    /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
+    keyboard: Option<(egui::Id, bool)>,
     /// La couleur du plan à la dernière image.
     ground: Color32,
     #[cfg(windows)]
@@ -137,6 +140,7 @@ impl App {
             measures: false,
             graphics,
             fitted: false,
+            keyboard: None,
             ground: Color32::BLACK,
             #[cfg(windows)]
             native: crate::native::Native::default(),
@@ -184,6 +188,8 @@ impl App {
             return;
         }
         self.let_go();
+        // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
+        self.finish(false);
         self.fitted = !self.open.open(Some(sample), || sample.document());
         self.drawings = drawings(self.session().document());
         self.canvas = Canvas::default();
@@ -200,8 +206,11 @@ impl App {
 
     /// À chaque image, même fenêtre réduite : une fermeture demandée passe par une question si quelque chose serait perdu.
     pub fn watch_closing(&mut self, ctx: &Context) {
-        let open = &self.open;
-        self.closing.watch(ctx, || open.changed().next().is_some());
+        let (open, tools) = (&mut self.open, &mut self.tools);
+        self.closing.watch(ctx, || {
+            drop_objects(ctx, tools, open.session_mut());
+            open.changed().next().is_some()
+        });
     }
 
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
@@ -246,6 +255,16 @@ impl App {
             self.obey(effect, corner, &bars, around.held, ui.ctx());
         }
 
+        // Avant les barres : Tab y mène juste après le plan.
+        let version = self.session().version();
+        if self.closing.asks() {
+            self.notices.wait(ui);
+        } else if let (true, has_keyboard) = self.notices.show(ui, &palette, version, bars.bottom()) {
+            self.act(Action::Undo, corner, &bars, ui.ctx());
+            if has_keyboard && let Some(entry) = self.session().spots().current {
+                self.give_keyboard(ui, &entry.id, &bars);
+            }
+        }
         let state = State {
             session: self.open.session(),
             sample: *self.open.key(),
@@ -260,6 +279,8 @@ impl App {
                 Ask::Reveal(id) => {
                     self.session_mut().reveal(&id);
                     self.search.close();
+                    // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
+                    self.give_keyboard(ui, &id, &bars);
                 }
             }
             ui.ctx().request_repaint();
@@ -267,11 +288,9 @@ impl App {
         if self.measures {
             self.panel(ui, &palette, bars.top() - EDGE + BETWEEN);
         }
-        let version = self.session().version();
-        if self.notices.show(ui, &palette, version, bars.bottom()) {
-            self.act(Action::Undo, corner, &bars, ui.ctx());
-        }
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
+            let target = self.menu.target().to_vec();
+            self.session_mut().select_only(target);
             self.act(action, corner, &bars, ui.ctx());
         }
         if self.closing.asks() {
@@ -279,10 +298,23 @@ impl App {
             let names: Vec<&str> = changed
                 .map(|key| key.map_or("Autre schéma", Sample::name))
                 .collect();
-            self.closing.show(ui, &palette, &names);
+            if names.is_empty() {
+                self.closing.forget();
+                ui.ctx().request_repaint();
+            } else {
+                self.closing.show(ui, &palette, &names);
+            }
         }
+        let focused = ui.memory(|memory| memory.focused());
+        let focused = focused.filter(|_| !self.canvas.has_keyboard(ui));
+        self.keyboard = focused.map(|id| (id, ui.ctx().text_edit_focused()));
         // Ce qui vient de changer se calcule sans attendre l'image suivante.
         self.compute(ui.ctx());
+    }
+
+    fn give_keyboard(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
+        let session = self.open.session_mut();
+        self.canvas.give_keyboard(ui, session, id, bars.insets());
     }
 
     /// Reçoit le plan calculé, et lance le suivant. Un calcul qui échoue ne ferme rien : l'ancien plan reste, et on peut annuler.
@@ -290,10 +322,12 @@ impl App {
         let session = self.open.session_mut();
         if self.worker.update(ctx, session) {
             let version = session.version();
+            // Après « Annuler » ou « Rétablir », ce qui a échoué n'est pas la dernière action : l'annuler déferait autre chose.
+            let is_new = session.can_undo() && !session.can_redo();
             let notice = Notice {
                 name: None,
                 text: "Le plan ne peut pas se redessiner avec ce changement.".to_owned(),
-                undoes: session.can_undo().then_some(version),
+                undoes: is_new.then_some(version),
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
@@ -316,15 +350,24 @@ impl App {
                 self.notices.say(notice, version);
             }
             Effect::Menu { at } => {
-                self.menu.open(corner + vec2(at.x as f32, at.y as f32));
+                let at = corner + vec2(at.x as f32, at.y as f32);
+                self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
+            Effect::Window(Action::Measures) if self.closing.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if held => {}
             Effect::Window(Action::Cancel) => {
+                // Un appui, un effet. Un bouton disparu depuis n'avait plus le clavier.
+                let keyboard = self.keyboard.filter(|(id, _)| ctx.read_response(*id).is_some());
                 if self.meter.running() {
                     self.finish(false);
+                } else if let Some((_, is_field)) = keyboard {
+                    // egui vient de reprendre le clavier. Quitter le champ ferme aussi ce qu'il a trouvé.
+                    if is_field {
+                        self.search.close();
+                    }
                 } else if !self.search.close() {
                     self.session_mut().select(None);
                 }
@@ -475,6 +518,23 @@ impl App {
             |outcome| verdict(&outcome),
         ));
         lines.join("\n")
+    }
+}
+
+/// Termine un déplacement en cours comme si tout se relâchait : il compte alors parmi les changements. Un échec remet tout en
+/// place, et il n'y a rien à perdre.
+fn drop_objects(ctx: &Context, tools: &mut Tools, session: &mut Session) {
+    if session.dragged().is_none() {
+        return;
+    }
+    let tick = Input::Tick {
+        seconds: 0.0,
+        mods: input::mods(ctx.input(|input| input.modifiers)),
+        buttons: Buttons::default(),
+    };
+    let _ = tools.handle(tick, session);
+    for arrow in Arrow::ALL {
+        let _ = tools.handle(Input::KeyUp(Key::Arrow(arrow)), session);
     }
 }
 

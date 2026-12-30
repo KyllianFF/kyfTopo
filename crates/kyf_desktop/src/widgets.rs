@@ -7,6 +7,7 @@ use eframe::egui::{
     accesskit::{Live, Role},
     pos2, vec2,
 };
+use kyf_scene::theme::Theme as Scene;
 
 /// Hauteur d'un bouton.
 pub const HEIGHT: f32 = 34.0;
@@ -424,7 +425,10 @@ impl<'a> Button<'a> {
             Glyph::Down.paint_in(painter, place, CHEVRON, drawn);
         }
         focus_ring(ui, &response, rect, palette);
-        let Some(tip) = self.tip else { return response };
+        // Entrée ouvre un menu dans cette même image : egui n'admet pas la bulle avec lui.
+        let Some(tip) = self.tip.filter(|_| !response.clicked()) else {
+            return response;
+        };
         let keyed = ui.memory(|memory| memory.focused_via());
         let by_key = matches!(keyed, Some(FocusDirection::Next | FocusDirection::Previous));
         if response.has_focus() && by_key && !egui::Popup::is_any_open(ui.ctx()) {
@@ -518,6 +522,8 @@ impl<'a> Line<'a> {
         let ink = match (self.enabled, lit, self.alert) {
             (false, _, _) => palette.surface.lerp_to_gamma(palette.second, FAINT.0),
             (true, true, false) => palette.on_active,
+            // En contraste élevé, le fond du survol est blanc : l'alerte n'y tranche plus.
+            (true, true, true) if palette.scene == Scene::Contrast => palette.on_active,
             (true, _, true) => palette.alert,
             (true, false, false) => palette.ink,
         };

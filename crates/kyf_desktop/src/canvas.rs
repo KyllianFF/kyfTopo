@@ -5,6 +5,7 @@
 
 use crate::drawings::{Drawings, WHITE, push_quad};
 use crate::input;
+use crate::menu;
 use crate::relief::{self, FRAME, Raised, Relief, kept};
 use crate::still::{self, Still};
 use crate::theme::{self, Palette};
@@ -147,9 +148,18 @@ impl Canvas {
     }
 
     /// Vrai si l'objet courant du plan a le clavier.
-    fn has_keyboard(&self, ui: &Ui) -> bool {
+    pub fn has_keyboard(&self, ui: &Ui) -> bool {
         let focused = ui.memory(|memory| memory.focused());
         focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
+    }
+
+    /// Donne le clavier à un objet, comme si Tab y était arrivé.
+    pub fn give_keyboard(&mut self, ui: &Ui, session: &mut Session, id: &ObjectId, insets: Insets) {
+        session.go_to(Some(id), insets);
+        let zone = zone(ui, id);
+        ui.memory_mut(|memory| memory.request_focus(zone));
+        self.zones.push((zone, id.clone()));
+        ui.ctx().request_repaint();
     }
 
     /// Avant les événements : le clavier a pu quitter le plan, ou y revenir d'un menu qui s'est fermé.
@@ -214,6 +224,7 @@ impl Canvas {
                     } else if rect.contains(pos)
                         && ctx.layer_id_at(pos).is_none_or(|layer| layer == ui.layer_id())
                     {
+                        menu::close(ctx);
                         if is_elsewhere {
                             ui.memory_mut(|memory| {
                                 if let Some(focused) = memory.focused() {
@@ -346,6 +357,11 @@ impl Canvas {
             return;
         };
         self.wheel(ui);
+        // Les événements, pas le défilement : adouci, il dure encore après l'ouverture du menu.
+        let has_turned = |event: &Event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_));
+        if ui.input(|input| input.events.iter().any(has_turned)) {
+            menu::close(ui.ctx());
+        }
         let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
         // Pincer, ou Ctrl et la molette. egui met alors le défilement à zéro.
         if pinch != 1.0 {
