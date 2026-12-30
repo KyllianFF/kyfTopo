@@ -20,12 +20,18 @@ impl Ids {
         Self(seed)
     }
 
-    /// Les identifiants que porte un document. Un nouveau doit les éviter tous.
+    /// Les identifiants que porte un document, VLAN compris. Un nouveau doit les éviter tous.
     pub fn taken(document: &Document) -> HashSet<ObjectId> {
         let devices = document.devices().iter().map(|device| &device.id);
         let links = document.links().iter().map(|link| &link.id);
         let aggregates = document.aggregates().iter().map(|aggregate| &aggregate.id);
-        devices.chain(links).chain(aggregates).cloned().collect()
+        let vlans = document.vlans().iter().map(|vlan| &vlan.id);
+        devices
+            .chain(links)
+            .chain(aggregates)
+            .chain(vlans)
+            .cloned()
+            .collect()
     }
 
     /// Un identifiant libre, de la même forme que ceux de kyfRev : `d_0k3x9…`. Il rejoint aussitôt ceux qui sont pris.

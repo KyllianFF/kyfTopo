@@ -1,6 +1,6 @@
 # 2. Format : une archive ZIP, en `.kyftopo`
 
-**Statut :** accepté, 28 décembre 2026.
+**Statut :** accepté, 28 décembre 2026. Précisé par la [décision 8](0008-fichier.md) ; les images et l'aperçu viendront plus tard.
 
 **Décision.** Un fichier par schéma : du JSON stable, les images et un aperçu, dans une archive ZIP.
 

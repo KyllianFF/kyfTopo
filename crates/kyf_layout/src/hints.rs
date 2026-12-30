@@ -6,9 +6,10 @@
 use crate::Layout;
 use crate::body::Body;
 use crate::bundles::STRAND_STEP;
+use crate::cables::Wiring;
 use crate::groups::Groups;
-use crate::routes::Wires;
-use crate::trace::Route;
+use crate::routes::{Wires, free_groups};
+use crate::trace::{Course, Route};
 use kyf_model::{CableShape, Document, Link, ObjectId};
 use kyf_scene::Point;
 use std::collections::HashMap;
@@ -165,6 +166,68 @@ impl Hints {
             devices,
             routes,
         }
+    }
+
+    /// Refait une mémoire à partir de routes enregistrées avec ce document : voir [`Hints::routes`]. Les places et les écarts se
+    /// recalculent. Une route d'un câble absent, ou qui n'en choisit pas, ne compte pas.
+    ///
+    /// Une route qui passe sur un équipement est gardée : elle était peut-être ainsi à l'écran, faute de mieux.
+    pub fn from_routes(document: &Document, routes: impl Fn(&ObjectId) -> Option<Route>) -> Self {
+        let links = document.links();
+        let bodies: Vec<Body> = document.devices().iter().map(Body::new).collect();
+        let wiring = Wiring::new(document, &bodies);
+        let courses: Vec<Course> = (0..wiring.kept.len())
+            .map(|rank| wiring.course(&links[wiring.kept[rank]], &bodies, rank))
+            .collect();
+        let wires = wiring.wires();
+        let mut known = HashMap::new();
+        for group in free_groups(&courses, &wires).1.iter() {
+            let lane = wires.lane(group);
+            for rank in group {
+                let link = &links[wiring.kept[*rank]];
+                let (a, b) = wiring.ends[*rank];
+                if let Some(route) = routes(&link.id) {
+                    let past = Past {
+                        route,
+                        ends: [link.a.device.clone(), link.b.device.clone()],
+                        at: [bodies[a].center, bodies[b].center],
+                        spread: wiring.spreads[*rank],
+                        lane,
+                        held: false,
+                    };
+                    known.insert(link.id.clone(), past);
+                }
+            }
+        }
+        let devices = document.devices().iter().zip(&bodies);
+        Self {
+            combed: document.cabling().combed,
+            partial: false,
+            devices: devices
+                .map(|(device, body)| (device.id.clone(), Place::new(body)))
+                .collect(),
+            routes: known,
+        }
+    }
+
+    /// Les routes à enregistrer avec ce document : celles des câbles dont les deux équipements sont encore là où elles ont été
+    /// choisies. Le dessin peut avoir du retard sur lui. Aucune si elles ont été choisies sans tout regarder : à l'ouverture,
+    /// mieux vaut choisir de nouveau.
+    pub fn routes<'a>(&'a self, document: &'a Document) -> impl Iterator<Item = (&'a ObjectId, Route)> {
+        let is_good = !self.partial && self.combed == document.cabling().combed;
+        let links = document.links().iter().filter(move |_| is_good);
+        links.filter_map(|link| {
+            let past = self.routes.get(&link.id)?;
+            let is_here = |end: usize, id: &ObjectId| {
+                let place = document.device(id).map(|device| device.position);
+                past.ends[end] == *id
+                    && place.is_some_and(|place| is_same(Point::new(place.x, place.y), past.at[end]))
+            };
+            let shape = link.shape.unwrap_or(document.cabling().shape);
+            let chooses = shape == CableShape::Angled && link.waypoints.is_empty() && link.landing.is_none();
+            let is_kept = chooses && is_here(0, &link.a.device) && is_here(1, &link.b.device);
+            is_kept.then_some((&link.id, past.route))
+        })
     }
 
     /// Retient qu'un câble a cette route, vue à l'écran avec ses équipements à ces places.

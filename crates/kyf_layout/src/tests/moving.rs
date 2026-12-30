@@ -2,7 +2,7 @@
 
 use super::*;
 use kyf_model::Position;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Un réseau inventé : des rangées d'équipements, chacun relié à un de la rangée du dessus, et quelques câbles en plus.
 fn network(count: usize, combed: bool) -> Document {
@@ -568,4 +568,96 @@ fn la_scene_du_reste_n_a_plus_les_cables_touches_ni_leurs_ponts() {
         paths.collect::<Vec<_>>()
     };
     assert_eq!(paths(&rest), paths(&expected));
+}
+
+/// Un schéma travaillé une heure se rouvre avec les mêmes tracés.
+#[test]
+fn les_routes_enregistrees_redonnent_le_meme_dessin() {
+    let networks = [30, 130]
+        .into_iter()
+        .flat_map(|count| [network(count, false), network(count, true)]);
+    let mut dice = Dice(23);
+    for (rank, document) in (0..400).map(any_document).chain(networks).enumerate() {
+        let mut document = document;
+        let mut hints = Hints::new(&document, &layout(&document));
+        for _ in 0..12 {
+            let mut devices = document.devices().to_vec();
+            let rank = dice.next(devices.len());
+            let mut shift = |place: f64| (place + dice.next(41) as f64 * 10.0 - 200.0).clamp(-1e5, 1e5);
+            let place = devices[rank].position;
+            devices[rank].position = Position {
+                x: shift(place.x),
+                y: shift(place.y),
+            };
+            document = rebuilt(&document, devices, document.links().to_vec());
+            hints = Hints::new(&document, &layout_after(&document, &hints));
+        }
+        let shown = layout_after(&document, &hints);
+        let routes: HashMap<ObjectId, Route> = hints
+            .routes(&document)
+            .map(|(id, route)| (id.clone(), route))
+            .collect();
+        assert_eq!(routes.len(), hints.len(), "essai {rank}");
+        let opened = Hints::from_routes(&document, |id| routes.get(id).copied());
+        let again = layout_after(&document, &opened);
+        assert_eq!(text(&again), text(&shown), "essai {rank}");
+    }
+}
+
+/// Une route du fichier se dessine telle quelle, même si elle passe sur un équipement : elle était peut-être ainsi à l'écran.
+#[test]
+fn une_route_enregistree_se_dessine_telle_quelle() {
+    let devices = [
+        ("a", 0.0, 0.0),
+        ("b", 200.0, 600.0),
+        ("milieu", 100.0, 300.0),
+        ("c", 600.0, 900.0),
+    ];
+    let devices = devices.map(|(id, x, y)| Device::new(ObjectId::new(id), "switch", id, Position { x, y }));
+    let link = |id: &str, a: &str, b: &str| {
+        Link::new(
+            ObjectId::new(id),
+            ObjectId::new(a),
+            ObjectId::new(b),
+            Medium::Copper,
+        )
+    };
+    let links = vec![link("dessus", "a", "b"), link("libre", "b", "c")];
+    let document = Document::new("", devices.to_vec(), links)
+        .unwrap()
+        .with_cabling(kyf_model::Cabling {
+            shape: CableShape::Angled,
+            combed: false,
+        });
+    let route = |middle: f64| Route {
+        shape: RouteShape::VerticalZ,
+        start: 0.0,
+        end: 0.0,
+        middle,
+        landing: None,
+    };
+    let hints = Hints::from_routes(&document, |id| match id.as_str() {
+        "dessus" => Some(route(0.0)),
+        // Une route qu'il ne choisirait pas, mais qui ne gêne personne.
+        "libre" => Some(route(-37.0)),
+        _ => None,
+    });
+    assert_eq!(hints.len(), 2);
+    let drawn = layout_after(&document, &hints);
+    assert_eq!(drawn.cables[1].route, Some(route(-37.0)));
+    assert_eq!(drawn.cables[0].route, Some(route(0.0)));
+    assert_eq!(passes_over(&document, &drawn.cables[0].trace), [2]);
+    let kept = Hints::new(&document, &drawn);
+    assert_eq!(kept.routes(&document).count(), 2);
+    assert_eq!(
+        layout_after(&document, &kept).cables[0].route,
+        drawn.cables[0].route
+    );
+
+    // Un équipement a bougé sans que le dessin ait suivi : ses câbles ne donnent pas leur route.
+    let mut devices = document.devices().to_vec();
+    devices[3].position.x += 20.0;
+    let late = rebuilt(&document, devices, document.links().to_vec());
+    let left: Vec<_> = kept.routes(&late).map(|(id, _)| id.as_str()).collect();
+    assert_eq!(left, ["dessus"]);
 }

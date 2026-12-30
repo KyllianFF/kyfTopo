@@ -21,6 +21,7 @@ kyf_scene.workspace = true
 kyf_catalog.workspace = true
 kyf_edit.workspace = true
 kyf_exchange.workspace = true
+kyf_format.workspace = true
 kyf_layout.workspace = true
 kyf_render = { workspace = true, optional = true }
 
