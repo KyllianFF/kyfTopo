@@ -13,7 +13,6 @@ use eframe::egui::{
 use kyf_app::catalog::find_or_generic;
 use resvg::{tiny_skia, usvg};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod silhouette;
@@ -22,8 +21,11 @@ mod silhouette;
 const TIERS: [u32; 16] = [
     16, 20, 25, 32, 40, 50, 64, 80, 100, 128, 160, 200, 256, 320, 400, 512,
 ];
-/// Jusqu'à cette taille, tous les types partagent une texture, gardée en mémoire. Au-delà, une texture par type.
+/// Jusqu'à cette taille, les types partagent des textures, gardées en mémoire. Au-delà, une texture par type.
 const SHARED_UP_TO: u32 = 160;
+/// Côté, en dessins, d'une texture partagée : assez pour un schéma ordinaire. Un type de plus y a sa place sans déplacer les
+/// autres.
+const PAGE: u32 = 4;
 /// Temps de rendu permis par image. Au-delà, l'ancien palier sert encore un instant.
 const BUDGET: Duration = Duration::from_millis(3);
 /// Pixels de silhouettes gardés, soit 32 Mo. Au-delà, celles qui ne servent plus sont oubliées.
@@ -75,11 +77,11 @@ struct StoredRim {
 }
 
 /// Les dessins des types présents dans le schéma.
+#[derive(Default)]
 pub struct Drawings {
     /// Rang de chaque dessin, par sa clé dans le catalogue : tous les types inconnus partagent le même.
     ranks: HashMap<&'static str, usize>,
     kinds: Vec<Kind>,
-    columns: u32,
     tiers: Vec<Tier>,
     rims: Vec<StoredRim>,
     /// Numéro de l'image en cours.
@@ -88,7 +90,7 @@ pub struct Drawings {
     targets: [u32; 3],
     previous: [u32; 3],
     moving: bool,
-    started: Instant,
+    started: Option<Instant>,
     late: bool,
     /// Vrai si un dessin ou une silhouette a déjà été rendu pour cette image.
     busy: bool,
@@ -96,17 +98,22 @@ pub struct Drawings {
 
 impl Drawings {
     /// Prépare les types d'un schéma. Rien n'est encore rendu.
-    pub fn new<'a>(used: impl IntoIterator<Item = &'a Arc<str>>) -> Self {
-        let mut ranks = HashMap::new();
-        let mut kinds = Vec::new();
+    pub fn new<'a>(used: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut drawings = Self::default();
+        drawings.learn(used);
+        drawings
+    }
+
+    /// Prépare ceux de ces types qui ne le sont pas encore. Les autres gardent leurs images.
+    pub fn learn<'a>(&mut self, used: impl IntoIterator<Item = &'a str>) {
         for kind in used {
             let device = find_or_generic(kind);
-            if ranks.contains_key(device.key) {
+            if self.ranks.contains_key(device.key) {
                 continue;
             }
-            ranks.insert(device.key, kinds.len());
+            self.ranks.insert(device.key, self.kinds.len());
             let [red, green, blue] = device.color;
-            kinds.push(Kind {
+            self.kinds.push(Kind {
                 tree: usvg::Tree::from_str(
                     device.svg,
                     &usvg::Options::default(),
@@ -116,27 +123,12 @@ impl Drawings {
                 color: egui::Color32::from_rgb(red, green, blue),
             });
         }
-        let columns = (kinds.len() as f64).sqrt().ceil().max(1.0) as u32;
-        Self {
-            ranks,
-            kinds,
-            columns,
-            tiers: Vec::new(),
-            rims: Vec::new(),
-            frame: 0,
-            targets: [0; 3],
-            previous: [0; 3],
-            moving: false,
-            started: Instant::now(),
-            late: false,
-            busy: false,
-        }
     }
 
     /// Commence une image où les dessins font `sides` pixels physiques. `moving` : un zoom est en cours.
     pub fn begin(&mut self, sides: [f64; 3], moving: bool) {
         self.moving = moving;
-        self.started = Instant::now();
+        self.started = Some(Instant::now());
         self.late = false;
         self.busy = false;
         self.frame += 1;
@@ -209,7 +201,7 @@ impl Drawings {
     /// Vrai s'il reste du temps pour un rendu. Le premier de chaque image passe toujours : même sur une machine lente,
     /// rien n'attend sans fin.
     fn has_time(&mut self) -> bool {
-        if self.busy && self.started.elapsed() > BUDGET {
+        if self.busy && self.started.is_none_or(|started| started.elapsed() > BUDGET) {
             self.late = true;
             return false;
         }
@@ -227,6 +219,19 @@ impl Drawings {
             let Some(oldest) = oldest else { return };
             total -= self.rims.swap_remove(oldest).pixels();
         }
+    }
+
+    /// Peint un dessin, posé sur les pixels. `side` : son côté, en pixels logiques.
+    pub fn paint(&mut self, painter: &egui::Painter, kind: &str, center: egui::Pos2, side: f32) {
+        let density = painter.pixels_per_point();
+        let side = (side * density).round() / density;
+        let round = |value: f32| (value * density).round() / density;
+        let Some(sprite) = self.sprite(painter.ctx(), kind, f64::from(side * density)) else {
+            return;
+        };
+        let corner = pos2(round(center.x - side / 2.0), round(center.y - side / 2.0));
+        let place = Rect::from_min_size(corner, vec2(side, side));
+        painter.image(sprite.texture, place, sprite.uv, egui::Color32::WHITE);
     }
 
     /// L'image d'un type de `side` pixels physiques, ou la plus proche déjà prête.
@@ -254,7 +259,7 @@ impl Drawings {
     }
 
     fn place(&self, tier: &Tier, rank: usize) -> Option<Sprite> {
-        let (slot, corners) = self.slot(tier.side, rank);
+        let (slot, corners) = Self::slot(tier.side, rank);
         let texture = tier.textures.get(slot)?.as_ref()?;
         let size = texture.resolution_vec2();
         let [uv, shade] = corners.map(|[x, y]| {
@@ -269,24 +274,22 @@ impl Drawings {
         })
     }
 
-    /// Les rangées de dessins dans une texture partagée. Les ombres sont dessous, dans le même ordre.
-    fn rows(&self) -> u32 {
-        (self.kinds.len() as u32).div_ceil(self.columns)
-    }
-
-    /// La texture d'un type, puis le coin de son dessin et celui de son ombre. Un pixel vide entoure chacun.
-    fn slot(&self, side: u32, rank: usize) -> (usize, [[u32; 2]; 2]) {
+    /// La texture d'un type, puis le coin de son dessin et celui de son ombre. Les ombres sont sous tous les dessins, dans le même
+    /// ordre, et un pixel vide entoure chacun.
+    fn slot(side: u32, rank: usize) -> (usize, [[u32; 2]; 2]) {
         let corner = |column: u32, row: u32| [column, row].map(|place| place * (side + 2) + 1);
         if side <= SHARED_UP_TO {
-            let (column, row) = (rank as u32 % self.columns, rank as u32 / self.columns);
-            (0, [corner(column, row), corner(column, row + self.rows())])
+            let page = (PAGE * PAGE) as usize;
+            let place = (rank % page) as u32;
+            let (column, row) = (place % PAGE, place / PAGE);
+            (rank / page, [corner(column, row), corner(column, row + PAGE)])
         } else {
             (rank, [corner(0, 0), corner(0, 1)])
         }
     }
 
     fn render(&mut self, ctx: &egui::Context, rank: usize, side: u32) -> Option<Sprite> {
-        let (slot, corners) = self.slot(side, rank);
+        let (slot, corners) = Self::slot(side, rank);
         let image = rasterize(self.kinds.get(rank)?.tree.as_ref()?, side)?;
         let shade = ColorImage::new(
             image.resolution(),
@@ -296,19 +299,15 @@ impl Drawings {
                 .map(|pixel| egui::Color32::from_white_alpha(pixel.a()))
                 .collect(),
         );
-        let (columns, rows) = if side <= SHARED_UP_TO {
-            (self.columns, self.rows())
-        } else {
-            (1, 1)
-        };
-        let size = [columns * (side + 2), 2 * rows * (side + 2)];
+        let count = if side <= SHARED_UP_TO { PAGE } else { 1 };
+        let size = [count * (side + 2), 2 * count * (side + 2)];
         let place = match self.tiers.iter().position(|tier| tier.side == side) {
             Some(place) => place,
             None => {
                 self.tiers.push(Tier {
                     side,
                     textures: Vec::new(),
-                    ready: vec![false; self.kinds.len()],
+                    ready: Vec::new(),
                 });
                 self.tiers.len() - 1
             }
@@ -324,9 +323,10 @@ impl Drawings {
         for ([x, y], image) in corners.into_iter().zip([image, shade]) {
             texture.set_partial([x as usize, y as usize], image, TextureOptions::LINEAR);
         }
-        if let Some(ready) = tier.ready.get_mut(rank) {
-            *ready = true;
+        if tier.ready.len() <= rank {
+            tier.ready.resize(rank + 1, false);
         }
+        tier.ready[rank] = true;
         self.place(self.tiers.get(place)?, rank)
     }
 }

@@ -11,11 +11,11 @@ pub use change::{Live, Refused};
 pub use keyboard::{Spot, Spots};
 
 use crate::focus::{Chosen, Focus, Target};
-use crate::plan::{Plan, Version, fold};
+use crate::plan::{Plan, Version};
 use change::{Drag, Routes};
 use kyf_edit::{History, Ids};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
-use kyf_model::{Device, Document, ObjectId};
+use kyf_model::{Device, Document, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
@@ -714,6 +714,11 @@ impl Session {
 
     fn middle(&self) -> Point {
         Point::new(self.size.x / 2.0, self.size.y / 2.0)
+    }
+
+    /// Ce que montre le plan au milieu de l'écran.
+    pub fn center(&self) -> Point {
+        self.view.to_plan(self.middle())
     }
 
     /// Place un point du plan sous un point de l'écran.

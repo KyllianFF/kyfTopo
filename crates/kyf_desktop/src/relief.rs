@@ -149,8 +149,9 @@ pub struct Relief {
 }
 
 impl Relief {
-    /// Un autre plan est à l'écran : ce qui y est encore continue son changement, le reste est oublié.
-    fn follow(&mut self, plan: &Arc<Plan>) {
+    /// Un autre plan est à l'écran : ce qui y est encore continue son changement, le reste est oublié. Un équipement qui y arrive déjà
+    /// choisi l'était à l'image d'avant, sans lui : son relief est entier.
+    fn follow(&mut self, plan: &Arc<Plan>, focus: &Focus) {
         let before = self.plan.replace(Arc::clone(plan));
         let Some(before) = before.filter(|before| !Arc::ptr_eq(before, plan)) else {
             return;
@@ -165,6 +166,23 @@ impl Relief {
             Target::Device(_) | Target::Cables(_) => None,
         };
         self.devices = moved(&mut self.devices, device);
+        let is_new = |rank: usize| {
+            let device = plan.document().devices().get(rank);
+            device.is_some_and(|device| before.document().rank(&device.id).is_none())
+        };
+        for (rank, mark) in focus.devices() {
+            if mark == Mark::Selected && is_new(rank) {
+                let whole = Mark::ALL.map(|own| {
+                    let to = if own == mark { 1.0 } else { 0.0 };
+                    Fade {
+                        from: to,
+                        to,
+                        ..Fade::default()
+                    }
+                });
+                self.devices.insert(rank, whole);
+            }
+        }
         self.cables = moved(&mut self.cables, cable);
         self.own = moved(&mut self.own, &since);
         self.revealed = moved(&mut self.revealed, &since);
@@ -177,7 +195,7 @@ impl Relief {
 
     /// Suit ce qui ressort de ce plan. `still` : tout d'un coup, l'utilisateur ne veut pas d'animations.
     pub fn update(&mut self, plan: &Arc<Plan>, focus: &Arc<Focus>, now: f64, still: bool) {
-        self.follow(plan);
+        self.follow(plan, focus);
         self.now = now;
         if Arc::ptr_eq(&self.focus, focus) {
             return;

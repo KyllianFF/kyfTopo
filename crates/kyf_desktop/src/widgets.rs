@@ -2,11 +2,16 @@
 
 use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FocusDirection, Frame, InnerResponse, Pos2, Rect, Response, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Align, Align2, Color32, CornerRadius, EventFilter, FocusDirection, FontId, Frame, Galley, Id,
+    InnerResponse, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo,
     accesskit::{Live, Role},
-    pos2, vec2,
+    pos2,
+    text::{CCursor, CCursorRange, LayoutJob, TextFormat},
+    text_edit::TextEditState,
+    vec2,
 };
+use std::sync::Arc;
 
 /// Hauteur d'un bouton.
 pub const HEIGHT: f32 = 34.0;
@@ -23,6 +28,8 @@ const CHEVRON: f32 = 14.0;
 const INNER_GAP: f32 = 6.0;
 /// Ce que gardent de leur encre le texte et le dessin de ce qui est inactif.
 const FAINT: (f32, f32) = (0.8, 0.55);
+/// Autour du nom d'une touche.
+const KEY_PAD: Vec2 = vec2(4.0, 0.0);
 /// Ce que dit un bouton d'un lot à venir.
 pub const SOON: &str = "Pas encore disponible";
 
@@ -65,6 +72,12 @@ pub enum Glyph {
     More,
     /// Retirer.
     Trash,
+    /// Relier deux équipements.
+    Cable,
+    /// La flèche du haut, et celle du bas : la police ne les a pas.
+    Up,
+    /// Vers le bas.
+    ArrowDown,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -81,7 +94,8 @@ impl Glyph {
         self.paint_in(painter, center, GLYPH, color);
     }
 
-    fn paint_in(self, painter: &egui::Painter, center: Pos2, side: f32, color: Color32) {
+    /// Le même, dans un carré de `side` pixels.
+    pub fn paint_in(self, painter: &egui::Painter, center: Pos2, side: f32, color: Color32) {
         let scale = side / 24.0;
         let at = |(x, y): (f32, f32)| center + vec2(x - 12.0, y - 12.0) * scale;
         let stroke = Stroke::new(1.4, color);
@@ -186,6 +200,29 @@ impl Glyph {
                 line(&[(8.0, 6.0), (8.0, 2.5), (16.0, 2.5), (16.0, 6.0)]);
                 line(&[(10.0, 11.0), (10.0, 17.0)]);
                 line(&[(14.0, 11.0), (14.0, 17.0)]);
+            }
+            Self::Up => {
+                line(&[(12.0, 20.0), (12.0, 4.0)]);
+                line(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]);
+            }
+            Self::ArrowDown => {
+                line(&[(12.0, 4.0), (12.0, 20.0)]);
+                line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
+            }
+            Self::Cable => {
+                ring(5.0, 18.5, 2.5);
+                ring(19.0, 5.5, 2.5);
+                let up = arc(8.5, 7.0, 3.5, 180.0, 360.0);
+                let down = arc(15.5, 17.0, 3.5, 180.0, 0.0);
+                let ends = [(5.0, 16.0), (19.0, 8.0)];
+                trace(
+                    &mut ends[..1]
+                        .iter()
+                        .copied()
+                        .chain(up)
+                        .chain(down)
+                        .chain(ends[1..].iter().copied()),
+                );
             }
         }
     }
@@ -313,7 +350,7 @@ impl<'a> Button<'a> {
         if self.tight { 6.0 } else { 10.0 }
     }
 
-    fn lettering(&self, ui: &Ui) -> Option<std::sync::Arc<egui::Galley>> {
+    fn lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
         let font = if self.look == Look::Primary && self.enabled {
             strong(TEXT)
         } else {
@@ -443,6 +480,7 @@ pub struct Line<'a> {
     key: Option<&'a str>,
     on: bool,
     enabled: bool,
+    soon: bool,
     alert: bool,
     width: f32,
 }
@@ -456,6 +494,7 @@ impl<'a> Line<'a> {
             key: None,
             on: false,
             enabled: true,
+            soon: false,
             alert: false,
             width,
         }
@@ -479,9 +518,16 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// Rend la ligne inactive si `enabled` est faux : rien, pour l'instant, à faire de ce qui est choisi.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
     /// Une ligne d'un lot à venir : à sa place, mais inactive.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
+        self.soon = true;
         self
     }
 
@@ -506,7 +552,7 @@ impl<'a> Line<'a> {
             if let Some(key) = self.key {
                 node.set_keyboard_shortcut(key.to_owned());
             }
-            if !self.enabled {
+            if self.soon {
                 node.set_description(SOON.to_owned());
             }
         });
@@ -549,9 +595,185 @@ impl<'a> Line<'a> {
                 ui.close();
             }
             response
-        } else {
+        } else if self.soon {
             response.on_hover_text(SOON)
+        } else {
+            response
         }
+    }
+}
+
+/// Un champ d'une ligne.
+pub struct Field<'a> {
+    id: Id,
+    name: &'a str,
+    hint: &'a str,
+    font: FontId,
+    /// Ce que le contenu laisse à gauche et à droite.
+    room: (f32, f32),
+    most: usize,
+    keeps_tab: bool,
+    is_wrong: bool,
+}
+
+impl<'a> Field<'a> {
+    /// Un champ. `name` : ce que dit le lecteur d'écran.
+    pub fn new(id: Id, name: &'a str) -> Self {
+        Self {
+            id,
+            name,
+            hint: "",
+            font: regular(TEXT),
+            room: (8.0, 8.0),
+            most: usize::MAX,
+            keeps_tab: false,
+            is_wrong: false,
+        }
+    }
+
+    /// Ce qui se lit tant qu'il est vide.
+    pub fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    /// La police de ce qu'on y écrit.
+    pub fn font(mut self, font: FontId) -> Self {
+        self.font = font;
+        self
+    }
+
+    /// La place à laisser à gauche et à droite du texte.
+    pub fn room(mut self, left: f32, right: f32) -> Self {
+        self.room = (left, right);
+        self
+    }
+
+    /// Le nombre de signes, au plus.
+    pub fn most(mut self, most: usize) -> Self {
+        self.most = most;
+        self
+    }
+
+    /// Tab ne le quitte pas : celui qui pose le champ s'en sert.
+    pub fn keeps_tab(mut self) -> Self {
+        self.keeps_tab = true;
+        self
+    }
+
+    /// Ce qui est écrit est refusé.
+    pub fn wrong(mut self, wrong: bool) -> Self {
+        self.is_wrong = wrong;
+        self
+    }
+
+    /// Pose le champ à cette place.
+    pub fn show(self, ui: &mut Ui, palette: &Palette, rect: Rect, text: &mut String) -> Response {
+        let edge = if self.is_wrong {
+            palette.alert
+        } else {
+            palette.border
+        };
+        let line = Stroke::new(1.0, edge);
+        let corner = CornerRadius::same(RADIUS_TOUCH);
+        ui.painter()
+            .rect(rect, corner, palette.field, line, StrokeKind::Inside);
+        let (left, right) = self.room;
+        let inside = Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(right, 0.0));
+        let filter = EventFilter {
+            tab: self.keeps_tab,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..EventFilter::default()
+        };
+        let field = egui::TextEdit::singleline(text)
+            .id(self.id)
+            .hint_text(RichText::new(self.hint).color(palette.second))
+            .font(self.font)
+            .frame(Frame::NONE)
+            .margin(Margin::ZERO)
+            .align(Align2::LEFT_CENTER)
+            .min_size(inside.size())
+            .desired_width(inside.width())
+            .char_limit(self.most)
+            .event_filter(filter);
+        let response = ui.put(inside, field);
+        ui.ctx()
+            .accesskit_node_builder(self.id, |node| node.set_label(self.name.to_owned()));
+        focus_ring(ui, &response, rect, palette);
+        response
+    }
+}
+
+/// Donne le clavier à un champ, le curseur après son texte ; ou tout le texte choisi, si `all` est vrai.
+pub fn enter_field(ui: &Ui, id: Id, text: &str, all: bool) {
+    let end = CCursor::new(text.chars().count());
+    let start = if all { CCursor::new(0) } else { end };
+    let mut state = TextEditState::default();
+    state.cursor.set_char_range(Some(CCursorRange::two(start, end)));
+    state.store(ui.ctx(), id);
+    ui.memory_mut(|memory| memory.request_focus(id));
+}
+
+/// Un texte dont les touches sont entourées : elles s'écrivent entre accents graves, « `Maj` pose tout de suite ».
+pub struct Keyed {
+    galley: Arc<Galley>,
+    keys: Vec<Rect>,
+}
+
+impl Keyed {
+    /// Met le texte en page, sur cette largeur au plus.
+    pub fn new(painter: &egui::Painter, text: &str, size: f32, width: f32, align: Align) -> Self {
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width;
+        job.halign = align;
+        let mut spans = Vec::new();
+        let mut count = 0;
+        for (rank, part) in text.split('`').enumerate() {
+            // Un saut de ligne n'a pas de signe dans le texte mis en page.
+            let end = count + part.chars().filter(|sign| *sign != '\n').count();
+            if rank % 2 == 1 {
+                spans.push(count..end);
+            }
+            count = end;
+            let space = if rank == 0 { 0.0 } else { KEY_PAD.x };
+            job.append(
+                part,
+                space,
+                TextFormat::simple(regular(size), Color32::PLACEHOLDER),
+            );
+        }
+        let galley = painter.layout_job(job);
+        let glyphs = galley.rows.iter().flat_map(|row| {
+            let glyphs = row.glyphs.iter();
+            glyphs.map(|glyph| glyph.logical_rect().translate(row.pos.to_vec2()))
+        });
+        let places: Vec<Rect> = glyphs.collect();
+        let keys = spans.into_iter().filter_map(|span| {
+            let place = places.get(span)?.iter().copied().reduce(Rect::union)?;
+            Some(place.expand2(KEY_PAD))
+        });
+        let keys = keys.collect();
+        Self { galley, keys }
+    }
+
+    /// Sa taille.
+    pub fn size(&self) -> Vec2 {
+        self.galley.size()
+    }
+
+    /// Le peint. `at` : son coin en haut à gauche, ou le milieu de son bord haut s'il est centré.
+    pub fn paint(self, painter: &egui::Painter, palette: &Palette, at: Pos2, color: Color32) {
+        for key in self.keys {
+            painter.rect(
+                key.translate(at.to_vec2()),
+                RADIUS_TOUCH,
+                palette.field,
+                Stroke::new(1.0, palette.border),
+                StrokeKind::Outside,
+            );
+        }
+        painter.galley(at, self.galley, color);
     }
 }
 
@@ -559,7 +781,7 @@ impl<'a> Line<'a> {
 pub fn menu_title(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), palette.second);
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), palette.second);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - 20.0);
     let galley = ui.painter().layout_job(job);
     let top = rect.center().y - galley.size().y / 2.0;

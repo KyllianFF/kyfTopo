@@ -1,6 +1,6 @@
 //! Le menu de ce qui est choisi : clic droit, touche Menu ou Maj+F10 (planche 3D).
 
-use crate::bar::menu_frame;
+use crate::bar::{key, menu_frame};
 use crate::theme::Palette;
 use crate::widgets::{Line, menu_rule, menu_title};
 use eframe::egui::{self, Popup, PopupKind, Pos2, SetOpenCommand, Ui, accesskit::Role};
@@ -38,14 +38,21 @@ impl Menu {
         popup.show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             menu_title(ui, palette, &title(session), WIDTH);
-            for (name, key) in [("Copier", "Ctrl+C"), ("Dupliquer", "Ctrl+D")] {
-                Line::new(Role::MenuItem, name, WIDTH)
-                    .key(key)
-                    .soon()
-                    .show(ui, palette);
+            // Des câbles seuls ne se copient pas.
+            let has_devices = session
+                .selection()
+                .iter()
+                .any(|id| session.document().rank(id).is_some());
+            for action in [Action::Copy, Action::Duplicate] {
+                let name = shortcuts::of(action).map_or("", |line| line.name);
+                let key = key(action);
+                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                if line.enabled(has_devices).show(ui, palette).clicked() {
+                    asked = Some(action);
+                }
             }
             menu_rule(ui, palette, WIDTH);
-            let key = shortcuts::of(Action::Delete).map_or_else(String::new, |line| line.key());
+            let key = key(Action::Delete);
             let remove = Line::new(Role::MenuItem, "Retirer", WIDTH).key(&key).alert();
             if remove.show(ui, palette).clicked() {
                 asked = Some(Action::Delete);

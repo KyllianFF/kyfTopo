@@ -19,6 +19,8 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider};
 use std::time::{Duration, Instant};
 
+#[path = "window/add.rs"]
+mod add;
 #[path = "window/modify.rs"]
 mod modify;
 
@@ -67,6 +69,17 @@ fn settle(window: &mut Window) {
 
 /// Les îlots, là où ils sont.
 const ISLANDS: [&str; 5] = ["Fichier", "Schéma", "Recherche", "Commandes", "Outils"];
+
+/// Les îlots, et la petite barre de l'équipement choisi si elle est là : tout ce qui n'est pas le plan.
+fn bars(window: &Window) -> Vec<egui::Rect> {
+    let small = window.query_by_label("Équipement choisi");
+    let small = small.map(|_| "Équipement choisi");
+    ISLANDS
+        .into_iter()
+        .chain(small)
+        .map(|name| area(window, name))
+        .collect()
+}
 
 fn area(window: &Window, name: &str) -> egui::Rect {
     let id = egui::Id::unique(name);
@@ -128,11 +141,13 @@ fn address(window: &mut Window) {
 
 /// Les noms écrits sur le plan : le texte, sa taille, son coin et sa largeur.
 fn names(window: &Window) -> Vec<(String, f32, egui::Pos2, f32)> {
+    let bars = bars(window);
     window
         .output()
         .shapes
         .iter()
         .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if bars.iter().any(|bar| bar.contains(text.pos)) => None,
             Shape::Text(text) => {
                 let font = &text.galley.job.sections.first()?.format.font_id;
                 (font.family == theme::strong(1.0).family).then(|| {
@@ -1030,7 +1045,7 @@ fn a_toutes_les_tailles_rien_ne_deborde_ni_ne_se_recouvre() {
 /// Les traits du plan : le nombre de points de chacun.
 fn strokes(window: &Window) -> Vec<usize> {
     // Les barres ont aussi des traits, dans leurs boutons.
-    let bars = ISLANDS.map(|name| area(window, name));
+    let bars = bars(window);
     let shapes = window.output().shapes.iter();
     let lines = shapes.filter_map(|clipped| match &clipped.shape {
         Shape::Path(path) if bars.iter().any(|bar| bar.contains(path.points[0])) => None,
@@ -1165,7 +1180,7 @@ fn le_menu_propose_les_modeles_et_les_ouvre() {
                 .is_some(),
             "{open}"
         );
-        assert!(!strokes(&window).is_empty(), "{open}");
+        assert_eq!(strokes(&window).is_empty(), sample == Sample::Empty, "{open}");
     }
 }
 
@@ -1189,7 +1204,7 @@ fn pictures(window: &Window) -> Vec<(egui::Rect, egui::Color32)> {
 fn cables(window: &Window) -> Vec<(f32, egui::Color32)> {
     let shapes = window.output().shapes.iter();
     // Les barres ont aussi des traits, dans leurs boutons.
-    let bars = ISLANDS.map(|name| area(window, name));
+    let bars = bars(window);
     let lines = shapes.filter_map(|clipped| match &clipped.shape {
         Shape::Path(path) if bars.iter().any(|bar| bar.contains(path.points[0])) => None,
         Shape::Path(path) if !path.closed => match path.stroke.color {

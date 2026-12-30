@@ -2,32 +2,49 @@
 
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
 use crate::canvas::{Around, Canvas};
+use crate::catalog::{Catalog, Pick};
 use crate::closing::Closing;
 use crate::drawings::Drawings;
+use crate::insert::Insert;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::Notices;
+use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
-use crate::widgets::{Button, Look, island};
+use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
 use eframe::egui::{
-    self, Align2, Color32, Context, Frame, Margin, RichText, Sense, Ui, WidgetInfo, accesskit::Role, pos2,
-    vec2,
+    self, Align, Align2, Color32, Context, Frame, Id, LayerId, Margin, Order, Rect, RichText, Sense, Ui,
+    WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::model::Document;
-use kyf_app::plan::{Draft, Plan};
+use kyf_app::Command;
+use kyf_app::catalog::{self, DeviceKind};
+use kyf_app::model::{Document, ObjectId};
+use kyf_app::plan::{Draft, Plan, Version};
 use kyf_app::samples::Template;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
-use kyf_app::texts::Notice;
+use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Effect, Input, Tools};
 use kyf_app::workspace::Workspace;
 use kyf_app::{samples, trial};
+use kyf_scene::Point;
+
+/// Ce qui se lit sur un schéma vide : la largeur du texte, sa taille, et sa place sous les barres.
+const START: (f32, f32, f32) = (456.0, 14.5, 32.0);
+const START_TEXT: &str = "Commencez par « Ajouter », en bas : choisissez un équipement, puis cliquez sur le plan. Ou tapez  `/`  sur le plan.";
+/// Côté des dessins dans le catalogue, puis dans la ligne « / ».
+const TILES: (f64, f64) = (44.0, 28.0);
+
+/// Le nom du schéma vide.
+const EMPTY: &str = "Schéma vide";
 
 /// Les schémas proposés, tous inventés.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sample {
+    /// Rien encore : pour partir de zéro.
+    Empty,
     /// Le réseau d'un siège.
     Siege,
     /// Un modèle intégré à kyfRev.
@@ -38,7 +55,8 @@ pub enum Sample {
 
 impl Sample {
     /// Dans l'ordre du menu.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
+        Self::Empty,
         Self::Siege,
         Self::Template(Template::SmallOffice),
         Self::Template(Template::Floor),
@@ -53,6 +71,7 @@ impl Sample {
     /// Le nom montré.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Empty => EMPTY,
             Self::Siege => "Réseau du siège",
             Self::Template(Template::SmallOffice) => "Petit bureau",
             Self::Template(Template::Floor) => "Étage type",
@@ -68,6 +87,7 @@ impl Sample {
     /// Le schéma. Vide si l'exemple est abîmé : les essais de `kyf_app` l'excluent.
     pub fn document(self) -> Document {
         match self {
+            Self::Empty => Document::new(EMPTY, Vec::new(), Vec::new()).unwrap_or_default(),
             Self::Siege => samples::siege().unwrap_or_default(),
             Self::Template(template) => samples::template(template).unwrap_or_default(),
             Self::Generated(count) => samples::generated(count).unwrap_or_default(),
@@ -79,12 +99,20 @@ impl Sample {
 pub struct App {
     /// Les schémas ouverts. `None` désigne un document qui n'est pas dans le menu.
     open: Workspace<Option<Sample>>,
-    /// Ceux du schéma qui se voit.
+    /// Ceux du schéma qui se voit, et l'état du document dont ils viennent.
     drawings: Drawings,
+    drawn: Option<Version>,
+    /// Ceux du catalogue : tous les types, préparés la première fois qu'il s'ouvre.
+    tiles: Option<Drawings>,
     canvas: Canvas,
     tools: Tools,
     worker: Worker,
     search: Search,
+    catalog: Catalog,
+    insert: Insert,
+    rename: Rename,
+    /// Une tuile glisse depuis le catalogue.
+    carries: bool,
     menu: Menu,
     notices: Notices,
     closing: Closing,
@@ -125,11 +153,17 @@ impl App {
     fn start(sample: Option<Sample>, document: Document, graphics: String) -> Self {
         Self {
             drawings: drawings(&document),
+            drawn: None,
+            tiles: None,
             open: Workspace::new(sample, Session::new(document)),
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
             search: Search::default(),
+            catalog: Catalog::default(),
+            insert: Insert::default(),
+            rename: Rename::default(),
+            carries: false,
             menu: Menu::default(),
             notices: Notices::default(),
             closing: Closing::default(),
@@ -184,6 +218,8 @@ impl App {
             return;
         }
         self.let_go();
+        self.put_away();
+        self.tools.disarm();
         self.fitted = !self.open.open(Some(sample), || sample.document());
         self.drawings = drawings(self.session().document());
         self.canvas = Canvas::default();
@@ -195,7 +231,15 @@ impl App {
     /// Abandonne le geste en cours.
     fn let_go(&mut self) {
         // Un geste abandonné ne demande rien à la fenêtre.
-        let _ = self.tools.handle(Input::FocusLost, self.open.session_mut());
+        let (session, clipboard) = self.open.desk();
+        let _ = self.tools.handle(Input::FocusLost, session, clipboard);
+    }
+
+    /// Ferme ce qui sert à ajouter et à renommer.
+    fn put_away(&mut self) {
+        self.catalog.close();
+        self.insert.close();
+        self.rename.close();
     }
 
     /// À chaque image, même fenêtre réduite : une fermeture demandée passe par une question si quelque chose serait perdu.
@@ -232,29 +276,55 @@ impl App {
         if self.closing.asks() && self.tools.is_busy() {
             self.let_go();
         }
+        // Un clic hors du champ garde le nom, avant que le plan ne voie ce clic.
+        let was_naming = self.rename.is_open();
+        let named = self.rename.left(ui);
+        if was_naming && !self.rename.is_open() {
+            self.session_mut().go_to(None, bars.insets());
+        }
+        if let Some(named) = named {
+            self.name(ui, named, &bars);
+        }
+        // Un menu ou une question passe avant tout le reste, Échap compris.
+        let asks = self.closing.asks() || egui::Popup::is_any_open(ui.ctx());
+        let is_writing =
+            self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
-            held: self.closing.asks() || egui::Popup::is_any_open(ui.ctx()),
+            held: asks || is_writing,
         };
-        let corner = ui.max_rect().min;
-        let session = self.open.session_mut();
+        self.learn();
+        let before = self.session().version();
+        let desk = self.open.desk();
         let effects = self
             .canvas
-            .show(ui, session, &mut self.drawings, &mut self.tools, around);
-        for effect in effects {
-            self.obey(effect, corner, &bars, around.held, ui.ctx());
+            .show(ui, desk, &mut self.drawings, &mut self.tools, around);
+        if self.canvas.pressed {
+            self.catalog.close();
+            self.insert.close();
         }
+        if self.carries && self.tools.placing().is_none() {
+            self.carries = false;
+            if self.session().version() != before {
+                self.catalog.close();
+            }
+        }
+        for effect in effects {
+            self.obey(effect, &bars, asks, ui);
+        }
+        self.start_here(ui, &palette, &bars);
 
         let state = State {
             session: self.open.session(),
             sample: *self.open.key(),
             tool: self.tools.tool(),
+            adds: self.catalog.is_open() || self.tools.placing().is_some(),
         };
         let asks = bars.show(ui, &palette, &state, &mut self.search);
         for ask in asks {
             match ask {
-                Ask::Do(action) => self.act(action, corner, &bars, ui.ctx()),
+                Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.choose(sample),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Reveal(id) => {
@@ -267,12 +337,25 @@ impl App {
         if self.measures {
             self.panel(ui, &palette, bars.top() - EDGE + BETWEEN);
         }
+        self.naming(ui, &palette, &bars);
+        self.adding(ui, &palette, &bars);
         let version = self.session().version();
-        if self.notices.show(ui, &palette, version, bars.bottom()) {
-            self.act(Action::Undo, corner, &bars, ui.ctx());
+        let armed = self
+            .tools
+            .placing()
+            .filter(|_| !self.carries && !self.catalog.is_open());
+        let hint = armed.map(|kind| texts::armed(kind.name));
+        let bottom = if self.catalog.is_open() {
+            // Le catalogue est à cette place : ce qui se dit passe au-dessus.
+            bars.bottom() - EDGE + BETWEEN + self.catalog.height() + BETWEEN
+        } else {
+            bars.bottom()
+        };
+        if self.notices.show(ui, &palette, version, hint, bottom) {
+            self.act(Action::Undo, &bars, ui);
         }
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
-            self.act(action, corner, &bars, ui.ctx());
+            self.act(action, &bars, ui);
         }
         if self.closing.asks() {
             let changed = self.open.changed();
@@ -300,47 +383,237 @@ impl App {
         }
     }
 
-    /// Fait une action de la table, pour un bouton ou un menu.
-    fn act(&mut self, action: Action, corner: egui::Pos2, bars: &Bars, ctx: &Context) {
-        let effect = self.tools.act(action, self.open.session_mut());
-        self.obey(effect, corner, bars, false, ctx);
-        ctx.request_repaint();
+    /// Prépare les dessins des types arrivés dans le document.
+    fn learn(&mut self) {
+        let version = self.session().version();
+        if self.drawn.replace(version) != Some(version) {
+            let devices = self.open.session().document().devices();
+            self.drawings.learn(devices.iter().map(|device| &*device.kind));
+        }
     }
 
-    /// Fait ce que demandent les outils. `held` : un menu ou une question était ouvert, et Échap est pour lui.
-    fn obey(&mut self, effect: Effect, corner: egui::Pos2, bars: &Bars, held: bool, ctx: &Context) {
+    /// Fait une action de la table, pour un bouton ou un menu.
+    fn act(&mut self, action: Action, bars: &Bars, ui: &Ui) {
+        let (session, clipboard) = self.open.desk();
+        let effect = self.tools.act(action, session, clipboard);
+        self.obey(effect, bars, false, ui);
+        ui.ctx().request_repaint();
+    }
+
+    /// Montre un message.
+    fn say(&mut self, notice: Notice) {
+        let version = self.session().version();
+        self.notices.say(notice, version);
+    }
+
+    /// Donne le clavier à un objet du plan.
+    fn give_keyboard(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
+        let session = self.open.session_mut();
+        self.canvas.give_keyboard(ui, session, id, bars.insets());
+    }
+
+    /// Fait ce que demandent les outils. `asks` : un menu ou une question était ouvert, et Échap est pour lui.
+    fn obey(&mut self, effect: Effect, bars: &Bars, asks: bool, ui: &Ui) {
+        let ctx = ui.ctx();
         match effect {
             Effect::None | Effect::Taken => {}
-            Effect::Say(notice) => {
-                let version = self.session().version();
-                self.notices.say(notice, version);
+            Effect::Say(notice) => self.say(notice),
+            Effect::Copied { text, notice } => {
+                // Sans texte dans le presse-papiers, egui ne dirait pas que l'on demande à coller.
+                ctx.copy_text(text);
+                self.say(notice);
+            }
+            Effect::Insert(here) => {
+                self.catalog.close();
+                self.tools.disarm();
+                self.insert.open(here, typed(ctx));
+                ctx.request_repaint();
+            }
+            Effect::Rename(id) => {
+                let device = self.session().document().device(&id);
+                if let Some(name) = device.map(|device| device.name.clone()) {
+                    self.session_mut().go_to(Some(&id), bars.insets());
+                    self.rename.open(&id, &name);
+                    ctx.request_repaint();
+                }
+            }
+            Effect::Window(Action::Add) => {
+                self.insert.close();
+                if self.catalog.is_open() {
+                    self.catalog.close();
+                } else {
+                    self.catalog.open(typed(ctx));
+                }
+                ctx.request_repaint();
             }
             Effect::Menu { at } => {
+                let corner = ui.max_rect().min;
                 self.menu.open(corner + vec2(at.x as f32, at.y as f32));
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Measures) => self.measures = !self.measures,
-            Effect::Window(Action::Cancel) if held => {}
+            Effect::Window(Action::Cancel) if asks => {}
             Effect::Window(Action::Cancel) => {
-                if self.meter.running() {
+                if let Some(device) = self.rename.close() {
+                    self.give_keyboard(ui, &device, bars);
+                } else if self.insert.close() {
+                    ctx.request_repaint();
+                } else if self.meter.running() {
                     self.finish(false);
-                } else if !self.search.close() {
+                } else if !self.catalog.escape() && !self.search.close() {
                     self.session_mut().select(None);
                 }
             }
             // Les autres actions, les outils les font eux-mêmes.
             Effect::Window(_) => {}
-            Effect::Failed(refused) => {
-                let notice = Notice {
-                    name: None,
-                    text: format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
-                    undoes: None,
-                };
-                let version = self.session().version();
-                self.notices.say(notice, version);
+            Effect::Failed(refused) => self.say(texts::refused(&refused)),
+        }
+    }
+
+    /// Garde un nom, ou dit pourquoi il est refusé.
+    fn name(&mut self, ui: &Ui, named: Named, bars: &Bars) {
+        let Named { device, name, then } = named;
+        let command = Command::Rename {
+            device: device.clone(),
+            name,
+        };
+        match self.session_mut().play(&command) {
+            Ok(report) => {
+                self.rename.close();
+                let known = self.session().document().device(&device);
+                if let Some(device) = known.filter(|_| report.is_some()) {
+                    let notice = texts::renamed(&device.name);
+                    self.say(notice);
+                }
+            }
+            Err(refused) if then != Then::Leave => {
+                self.rename.refuse(texts::refused(&refused).to_string());
+                return;
+            }
+            Err(refused) => self.say(texts::refused(&refused)),
+        }
+        match then {
+            Then::Leave => {}
+            Then::Back => self.give_keyboard(ui, &device, bars),
+            Then::Next { forward } => {
+                let next = self.session().next_device(&device, forward);
+                match next {
+                    Some(next) => {
+                        self.session_mut().select(Some(next.clone()));
+                        self.obey(Effect::Rename(next), bars, false, ui);
+                    }
+                    None => self.give_keyboard(ui, &device, bars),
+                }
             }
         }
+        ui.ctx().request_repaint();
+    }
+
+    /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
+    fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        let all = ui.max_rect();
+        let is_free = !(self.tools.is_busy()
+            || self.tools.placing().is_some()
+            || self.rename.is_on_plan()
+            || self.catalog.is_open()
+            || self.insert.is_open()
+            || self.meter.running());
+        let session = self.open.session();
+        let named = if is_free {
+            let free = Rect::from_min_max(
+                pos2(all.left() + EDGE, all.top() + bars.top()),
+                pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
+            );
+            self.rename.bar(ui, palette, session, all.min, free)
+        } else {
+            self.rename.show(ui, palette, session, all.min)
+        };
+        self.rename.sweep();
+        if let Some(named) = named {
+            self.name(ui, named, bars);
+        }
+    }
+
+    /// Le catalogue, la ligne « / », et la tuile qui glisse vers le plan.
+    fn adding(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        if !(self.catalog.is_open() || self.insert.is_open() || self.carries) {
+            return;
+        }
+        let all = || catalog::all().iter().map(|kind| kind.key);
+        let tiles = self.tiles.get_or_insert_with(|| Drawings::new(all()));
+        let density = f64::from(ui.ctx().pixels_per_point());
+        let (large, small) = TILES;
+        tiles.begin([large, small, large].map(|side| side * density), false);
+        let armed = self.tools.placing();
+        let bottom = bars.bottom() - EDGE + BETWEEN;
+        let pick = self.catalog.show(ui, palette, bottom, armed, tiles);
+        let inserted = self.insert.show(ui, palette, ui.max_rect().min, tiles);
+        if let Some(kind) = armed.filter(|_| self.carries && self.tools.preview().is_none())
+            && let Some(at) = ui.input(|input| input.pointer.latest_pos())
+        {
+            let layer = LayerId::new(Order::Tooltip, Id::unique("Tuile"));
+            let painter = ui.ctx().layer_painter(layer);
+            tiles.paint(&painter, kind.key, at, TILES.0 as f32);
+        }
+        if tiles.late() {
+            ui.ctx().request_repaint();
+        }
+        match pick {
+            None => {}
+            Some(Pick::Arm(kind)) => {
+                if self.tools.arm(kind) {
+                    self.catalog.close();
+                    self.notices.clear();
+                }
+            }
+            Some(Pick::Carry(kind)) => {
+                self.tools.carry(kind, self.open.session_mut());
+                self.notices.clear();
+                self.carries = true;
+            }
+            Some(Pick::Pose { kind, stays }) => self.pose(ui, kind, None, stays, bars),
+        }
+        if let Some((kind, at)) = inserted {
+            self.pose(ui, kind, at, false, bars);
+        }
+        if pick.is_some() || inserted.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Pose un équipement sans passer par le pointeur. Sauf si le catalogue reste ouvert, le clavier va à l'équipement posé.
+    fn pose(&mut self, ui: &Ui, kind: &'static DeviceKind, at: Option<Point>, stays: bool, bars: &Bars) {
+        self.tools.disarm();
+        let effect = self.tools.pose(kind, at, self.open.session_mut());
+        let is_done = !matches!(effect, Effect::Failed(_));
+        self.obey(effect, bars, false, ui);
+        if !is_done || stays {
+            return;
+        }
+        self.catalog.close();
+        if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
+            self.give_keyboard(ui, &id, bars);
+        }
+    }
+
+    /// Ce qui se lit sur un schéma vide.
+    fn start_here(&self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        if !self.session().document().devices().is_empty() {
+            return;
+        }
+        let (width, size, below) = START;
+        let all = ui.max_rect();
+        let width = width.min(all.width() - 4.0 * EDGE);
+        let text = Keyed::new(ui.painter(), START_TEXT, size, width, Align::Center);
+        let at = pos2(all.center().x, all.top() + bars.top() + below);
+        let place = Rect::from_min_size(at - vec2(width / 2.0, 0.0), vec2(width, text.size().y));
+        let ground = place.expand2(vec2(8.0, 6.0));
+        ui.painter().rect_filled(ground, 0, theme::background(ui.ctx()));
+        text.paint(ui.painter(), palette, at, palette.ink);
+        let node = ui.interact(place, ui.scope_id().with("début"), Sense::hover());
+        let spoken = START_TEXT.replace("  `/`  ", " / ");
+        node.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
     }
 
     fn finish(&mut self, keep: bool) {
@@ -397,6 +670,8 @@ impl App {
         if start {
             // Les flèches tenues ou un geste n'ont plus cours : l'essai mène la vue.
             self.let_go();
+            self.put_away();
+            self.tools.disarm();
             self.meter.start(now, self.session().view());
             ui.ctx().request_repaint();
         }
@@ -478,8 +753,23 @@ impl App {
     }
 }
 
+/// Ce qui est tapé et que personne n'a encore pris, pour un champ qui s'ouvre.
+fn typed(ctx: &Context) -> String {
+    let mut typed = String::new();
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            let egui::Event::Text(text) = event else {
+                return true;
+            };
+            typed.push_str(text);
+            false
+        });
+    });
+    typed
+}
+
 fn drawings(document: &Document) -> Drawings {
-    Drawings::new(document.devices().iter().map(|device| &device.kind))
+    Drawings::new(document.devices().iter().map(|device| &*device.kind))
 }
 
 type Read = fn(&trial::Summary) -> f64;
