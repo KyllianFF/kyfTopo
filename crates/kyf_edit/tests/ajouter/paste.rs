@@ -240,6 +240,89 @@ fn au_bord_du_plan_la_copie_s_arrete_d_un_bloc() {
     );
 }
 
+/// Au bord, la copie double part de l'autre côté : posée sur l'original, elle ne se verrait pas.
+#[test]
+fn dans_un_coin_la_copie_ne_tombe_pas_sur_l_original() {
+    let most = MAX_COORDINATE;
+    for (x, y, expected) in [
+        (most, most, (most - 40.0, most - 40.0)),
+        (most, 0.0, (most - 40.0, 40.0)),
+        (0.0, most - 10.0, (40.0, most - 50.0)),
+        (-most, most, (40.0 - most, most - 40.0)),
+        (most - 40.0, most - 41.0, (most, most - 1.0)),
+    ] {
+        let device = Device::new(id("a"), "switch", "A", at(x, y));
+        let start = Document::new("Coin", vec![device], vec![]).unwrap();
+        let next = done(&start, &duplicate("a"), &mut Ids::seeded(1)).0;
+        assert_eq!(next.devices()[1].position, at(expected.0, expected.1));
+    }
+    // Un point de passage au bord compte aussi, et le groupe garde sa forme.
+    let mut cable = Link::new(id("l"), id("n0"), id("n1"), Medium::Copper);
+    cable.waypoints = vec![at(most, 50.0)];
+    let start = Document::new("Bord", named(&["A", "B"]).devices().to_vec(), vec![cable]).unwrap();
+    let next = done(&start, &duplicate("n0 n1"), &mut Ids::seeded(1)).0;
+    assert_eq!(next.devices()[2].position, at(-40.0, 40.0));
+    assert_eq!(next.links()[1].waypoints, [at(most - 40.0, 90.0)]);
+    // Un groupe qui tient tout le plan n'a nulle part où aller.
+    let devices = [-most, most].map(|x| Device::new(id(&format!("d{x}")), "pc", "", at(x, 0.0)));
+    let start = Document::new("Large", devices.to_vec(), vec![]).unwrap();
+    let objects = start.devices().iter().map(|device| device.id.clone()).collect();
+    let next = done(&start, &Command::Duplicate { objects }, &mut Ids::seeded(1)).0;
+    assert_eq!(next.devices()[2].position, at(-most, 40.0));
+}
+
+/// Même chose pour les collages qui se suivent.
+#[test]
+fn dans_un_coin_les_collages_ne_se_recouvrent_pas() {
+    let clip = copy(&line(), "a c");
+    let corner = at(MAX_COORDINATE, 0.0);
+    let mut seen = HashSet::new();
+    let mut document = empty();
+    for pasted in 0..5 {
+        let by = clip.shift(corner, pasted);
+        document = done(
+            &document,
+            &paste(&clip, by.x, by.y),
+            &mut Ids::seeded(pasted as u64),
+        )
+        .0;
+        let [.., a, c] = document.devices() else { return };
+        assert_eq!(c.position.x - a.position.x, 200.0);
+        assert!(seen.insert(c.position.x.to_bits()), "{pasted}");
+    }
+}
+
+/// Un collage trop gros est refusé avant tout tirage.
+#[test]
+fn un_refus_ne_tire_aucun_identifiant() {
+    let full = named(&vec!["x"; MAX_OBJECTS]);
+    let pair = copy(&named(&["A", "B"]), "n0 n1");
+    let mut ids = Ids::seeded(1);
+    let before = format!("{ids:?}");
+    for command in [
+        paste(&pair, 0.0, 0.0),
+        duplicate("n0"),
+        crate::add("baie", 0.0, 0.0),
+    ] {
+        assert!(kyf_edit::plan(&full, &command, &mut ids).is_err());
+        assert_eq!(format!("{ids:?}"), before);
+    }
+}
+
+/// Un nom venu avec ses accents à part est le même nom.
+#[test]
+fn un_accent_a_part_ne_donne_pas_un_double() {
+    let start = named(&["Re\u{301}seau 1"]);
+    let mut ids = Ids::seeded(1);
+    let next = done(&start, &crate::add("equipement-reseau", 0.0, 0.0), &mut ids).0;
+    assert_eq!(names(&next)[1], "Réseau 2");
+    let start = named(&["Réseau", "Re\u{301}seau copie"]);
+    assert_eq!(
+        names(&done(&start, &duplicate("n0"), &mut ids).0)[2],
+        "Réseau copie 2"
+    );
+}
+
 #[test]
 fn un_schema_plein_refuse_la_copie_entiere() {
     let too_many = |what, most| Refusal::TooMany { what, most };

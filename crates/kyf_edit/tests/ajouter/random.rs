@@ -1,8 +1,8 @@
 //! Des suites de commandes au hasard, à graine fixe : les invariants 1 à 6 du plan, et le critère 11.
 
 use crate::{add, at, copy, empty, id, ids, line, named};
-use kyf_edit::{Clip, Command, History, Ids, plan};
-use kyf_model::{Aggregate, Dangling, Document, End, Link, Medium, ObjectId, Patch, Position};
+use kyf_edit::{Clip, Command, History, Ids, Plug, PlugPort, plan, ports};
+use kyf_model::{Aggregate, Dangling, Document, End, Link, Medium, ObjectId, Patch, PortKind, Position};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -34,8 +34,42 @@ impl Dice {
         (0..count).map(|_| all[self.roll(all.len())].clone()).collect()
     }
 
+    /// Un bout de câble, parfois impossible.
+    fn plug(&mut self, document: &Document) -> Plug {
+        let devices = document.devices();
+        let Some(device) = devices.get(self.roll(devices.len() + 1)) else {
+            return Plug {
+                device: id("absent"),
+                port: PlugPort::Unnamed,
+            };
+        };
+        let port = match self.roll(6) {
+            0 => PlugPort::Unnamed,
+            1 => PlugPort::New([PortKind::Copper, PortKind::Fiber, PortKind::Radio][self.roll(3)]),
+            2 => PlugPort::Existing(id("perdue")),
+            3 => {
+                let port = device.interfaces.get(self.roll(device.interfaces.len()));
+                port.map_or(PlugPort::Unnamed, |port| PlugPort::Existing(port.id.clone()))
+            }
+            _ => {
+                let menu = ports(document, &device.id, None, None).unwrap();
+                menu.proposed
+                    .map_or(PlugPort::New(menu.new_kind), PlugPort::Existing)
+            }
+        };
+        Plug {
+            device: device.id.clone(),
+            port,
+        }
+    }
+
     fn command(&mut self, document: &Document, clips: &[Arc<Clip>]) -> Command {
-        match self.roll(9) {
+        match self.roll(13) {
+            9..=12 => Command::Connect {
+                a: self.plug(document),
+                b: self.plug(document),
+                medium: [None, Some(Medium::Copper), Some(Medium::Aoc)][self.roll(3)],
+            },
             0 | 1 => {
                 let kinds = kyf_catalog::all();
                 let place = self.place();
@@ -91,7 +125,7 @@ fn dangling(document: &Document) -> HashSet<Dangling> {
 #[test]
 fn trois_cents_commandes_s_annulent_et_se_retablissent() {
     let mut dice = Dice(0x3c0d);
-    let (mut refusals, mut idle, mut added) = (0, 0, 0);
+    let (mut refusals, mut idle, mut added, mut linked) = (0, 0, 0, 0);
     for start in documents() {
         for round in 0..12 {
             let mut draw = Ids::seeded(round);
@@ -137,6 +171,10 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
                             assert!(document.device(&one.id).is_none());
                             assert!(!document.devices().iter().any(|other| other.name == one.name));
                         }
+                        if let Some(one) = &report.linked {
+                            check_link(&document, &next, &one.id);
+                            linked += 1;
+                        }
                         added += report.added.len();
                         if patch.is_empty() {
                             idle += 1;
@@ -165,10 +203,25 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
             assert_eq!(document, last);
         }
     }
+    let counts = [refusals, idle, added, linked];
     assert!(
-        refusals > 100 && idle > 100 && added > 3_000,
-        "{refusals}, {idle}, {added}"
+        refusals > 100 && idle > 100 && added > 2_000 && linked > 500,
+        "{counts:?}"
     );
+}
+
+/// Un câble neuf va d'un équipement à un autre, sur des ports que nul autre n'avait, sauf s'ils sont partagés.
+fn check_link(before: &Document, after: &Document, new: &ObjectId) {
+    let link = after.links().last().unwrap();
+    assert_eq!((&link.id, after.links().len()), (new, before.links().len() + 1));
+    assert_ne!(link.a.device, link.b.device);
+    for end in [&link.a, &link.b] {
+        let Some(port) = &end.interface else { continue };
+        let mut ports = after.device(&end.device).unwrap().interfaces.iter();
+        let is_shared = ports.find(|one| one.id == *port).unwrap().shared;
+        let mut others = before.links().iter().flat_map(|link| [&link.a, &link.b]);
+        assert!(is_shared || !others.any(|other| other == end));
+    }
 }
 
 /// Invariants 1, 3 et 6 : la différence se défait exactement, ne cite rien d'absent, et ne vaut que pour ce document.

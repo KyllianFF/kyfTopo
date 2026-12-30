@@ -1,7 +1,7 @@
 //! Les textes : ce que l'on en garde, et comment ils se cherchent.
 
-/// Vrai pour un blanc, un caractère de contrôle, et un signe invisible : ceux de sens d'écriture feraient lire un nom à
-/// l'envers, les autres donneraient deux noms pareils à l'œil.
+/// Vrai pour ce qui sépare deux mots : un blanc, un caractère de contrôle, ou un signe de sens d'écriture ou de coupure, qui ferait
+/// lire un nom à l'envers.
 fn is_blank(one: char) -> bool {
     one.is_whitespace()
         || one.is_control()
@@ -9,11 +9,108 @@ fn is_blank(one: char) -> bool {
             | '\u{2060}'..='\u{2069}' | '\u{feff}')
 }
 
-/// Le texte sur une seule ligne, comme il est lu dans un fichier : les blancs et les signes qui ne se voient pas y font un seul
-/// espace, et aucun aux deux bouts.
+/// Vrai pour un signe qui ne se voit pas, ou qui ne montre qu'un vide : deux noms différents seraient pareils à l'œil.
+fn is_hidden(one: char) -> bool {
+    matches!(one, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{206a}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
+        | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Vrai pour un signe dessiné qui peut être un emoji.
+fn is_emoji(one: char) -> bool {
+    matches!(one, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2122}' | '\u{2139}'
+        | '\u{2194}'..='\u{21aa}' | '\u{231a}'..='\u{23ff}' | '\u{24c2}' | '\u{25aa}'..='\u{25fe}'
+        | '\u{2600}'..='\u{27bf}' | '\u{2934}' | '\u{2935}' | '\u{2b05}'..='\u{2b55}'
+        | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}' | '\u{1f000}'..='\u{1faff}')
+}
+
+const EMOJI_STYLE: char = '\u{fe0f}';
+const JOINER: char = '\u{200d}';
+const KEYCAP: char = '\u{20e3}';
+
+/// Vrai si ce signe caché tient un emoji ensemble : sans lui, une famille deviendrait trois personnes.
+fn holds_emoji(before: Option<char>, one: char, after: Option<char>) -> bool {
+    let Some(before) = before else { return false };
+    match one {
+        EMOJI_STYLE => is_emoji(before) || (after == Some(KEYCAP) && matches!(before, '0'..='9' | '#' | '*')),
+        JOINER => (is_emoji(before) || before == EMOJI_STYLE) && after.is_some_and(is_emoji),
+        _ => false,
+    }
+}
+
+/// Chaque accent, puis les lettres qui le portent : sans lui, avec lui. De À à ž, c'est-à-dire les langues d'Europe.
+const ACCENTS: [(char, &str); 13] = [
+    ('\u{300}', "AÀEÈIÌOÒUÙaàeèiìoòuù"),
+    ('\u{301}', "AÁEÉIÍOÓUÚYÝaáeéiíoóuúyýCĆcćLĹlĺNŃnńRŔrŕSŚsśZŹzź"),
+    ('\u{302}', "AÂEÊIÎOÔUÛaâeêiîoôuûCĈcĉGĜgĝHĤhĥJĴjĵSŜsŝWŴwŵYŶyŷ"),
+    ('\u{303}', "AÃNÑOÕaãnñoõIĨiĩUŨuũ"),
+    ('\u{304}', "AĀaāEĒeēIĪiīOŌoōUŪuū"),
+    ('\u{306}', "AĂaăEĔeĕGĞgğIĬiĭOŎoŏUŬuŭ"),
+    ('\u{307}', "CĊcċEĖeėGĠgġIİZŻzż"),
+    ('\u{308}', "AÄEËIÏOÖUÜaäeëiïoöuüyÿYŸ"),
+    ('\u{30a}', "AÅaåUŮuů"),
+    ('\u{30b}', "OŐoőUŰuű"),
+    ('\u{30c}', "CČcčDĎdďEĚeěLĽlľNŇnňRŘrřSŠsšTŤtťZŽzž"),
+    ('\u{327}', "CÇcçGĢgģKĶkķLĻlļNŅnņRŖrŗSŞsşTŢtţ"),
+    ('\u{328}', "AĄaąEĘeęIĮiįUŲuų"),
+];
+
+/// La lettre avec son accent, en un seul signe.
+fn accented(letter: char, accent: char) -> Option<char> {
+    let (_, letters) = ACCENTS.iter().find(|(one, _)| *one == accent)?;
+    let mut letters = letters.chars();
+    while let (Some(plain), Some(joined)) = (letters.next(), letters.next()) {
+        if plain == letter {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+/// Le texte sur une seule ligne : ce qui sépare deux mots y fait un seul espace, et aucun aux deux bouts. Aucun signe caché n'y reste,
+/// sauf dans un emoji, et un accent écrit à part se joint à sa lettre. Deux textes pareils à l'œil sont donc égaux.
 pub fn one_line(text: &str) -> String {
-    let words = text.split(is_blank).filter(|word| !word.is_empty());
-    words.collect::<Vec<_>>().join(" ")
+    shorten(text, usize::MAX).0
+}
+
+/// Comme [`one_line`], coupé à `max` caractères. Dit aussi s'il a fallu couper.
+pub fn shorten(text: &str, max: usize) -> (String, bool) {
+    let mut line = String::new();
+    let (mut count, mut space) = (0, false);
+    // Le dernier signe écrit.
+    let mut last = None;
+    let mut signs = text.chars().peekable();
+    while let Some(one) = signs.next() {
+        let before = last.filter(|_| !space);
+        if (is_blank(one) || is_hidden(one)) && !holds_emoji(before, one, signs.peek().copied()) {
+            space |= is_blank(one) && last.is_some();
+            continue;
+        }
+        if let Some(joined) = before.and_then(|letter| accented(letter, one)) {
+            line.pop();
+            line.push(joined);
+            last = Some(joined);
+            continue;
+        }
+        count += 1 + usize::from(space);
+        if count > max {
+            // La coupe peut tomber au milieu d'un emoji : le signe qui en tenait la suite part aussi.
+            let half = line.strip_suffix(JOINER);
+            let half = half.or_else(|| {
+                line.strip_suffix(EMOJI_STYLE)
+                    .filter(|line| !line.ends_with(is_emoji))
+            });
+            line.truncate(half.unwrap_or(&line).len());
+            return (line, true);
+        }
+        if std::mem::take(&mut space) {
+            line.push(' ');
+        }
+        line.push(one);
+        last = Some(one);
+    }
+    (line, false)
 }
 
 /// Le texte tel qu'il se cherche : en minuscules, sans accents. Couvre les lettres latines d'Europe de l'Ouest.
@@ -53,6 +150,96 @@ mod tests {
             ("", ""),
         ] {
             assert_eq!(one_line(text), line);
+        }
+    }
+
+    /// Des signes sans largeur, ou qui ne montrent qu'un vide.
+    #[test]
+    fn un_signe_invisible_ne_reste_pas() {
+        for sign in [
+            '\u{ad}',
+            '\u{34f}',
+            '\u{115f}',
+            '\u{1160}',
+            '\u{180e}',
+            '\u{206e}',
+            '\u{2800}',
+            '\u{3164}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{ffa0}',
+            '\u{e0041}',
+            '\u{e01ef}',
+        ] {
+            let code = sign.escape_unicode();
+            assert_eq!(one_line(&format!("{sign} {sign}{sign}")), "", "{code}");
+            assert_eq!(
+                one_line(&format!("{sign}SW{sign} {sign}Co{sign}{sign}re{sign}")),
+                "SW Core",
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_emoji_compose_reste_entier() {
+        for emoji in [
+            "👨\u{200d}👩\u{200d}👧",
+            "👩🏽\u{200d}💻",
+            "❤\u{fe0f}\u{200d}🔥",
+            "🏳\u{fe0f}\u{200d}🌈",
+            "☁\u{fe0f}",
+            "1\u{fe0f}\u{20e3}",
+            "🇫🇷",
+        ] {
+            let name = format!("Salle {emoji} 2");
+            assert_eq!(one_line(&name), name);
+        }
+        // Hors d'un emoji, les mêmes signes ne servent à rien.
+        for (text, line) in [
+            ("SW1\u{fe0f}", "SW1"),
+            ("1\u{fe0f}2", "12"),
+            ("☁\u{fe0f}\u{fe0f}", "☁\u{fe0f}"),
+            ("👨 \u{fe0f}x", "👨 x"),
+            ("👨\u{200d}", "👨"),
+            ("👨\u{200d}x", "👨 x"),
+            ("a\u{200d}b", "a b"),
+            ("\u{200d}👨", "👨"),
+        ] {
+            assert_eq!(one_line(text), line, "{}", text.escape_unicode());
+        }
+    }
+
+    /// Nettoyer deux fois ne change plus rien, quel que soit l'ordre des signes : un nom gardé est toujours égal à lui-même.
+    #[test]
+    fn un_texte_propre_le_reste() {
+        let signs = [
+            'e', ' ', '1', '\u{301}', '\u{200d}', '\u{fe0f}', '\u{ad}', '\u{20e3}', '👨',
+        ];
+        for mut rank in 0..signs.len().pow(6) {
+            let mut text = String::new();
+            for _ in 0..6 {
+                text.push(signs[rank % signs.len()]);
+                rank /= signs.len();
+            }
+            let line = one_line(&text);
+            assert_eq!(one_line(&line), line, "{}", text.escape_unicode());
+            assert!(!line.contains("  ") && line.trim() == line);
+            assert_eq!(shorten(&line, line.chars().count()), (line, false));
+            let (cut, _) = shorten(&text, 3);
+            assert!(cut.chars().count() <= 3);
+            assert_eq!(one_line(&cut), cut, "{}", text.escape_unicode());
+        }
+    }
+
+    /// Un accent écrit à part se joint à sa lettre : deux noms pareils à l'œil sont alors égaux.
+    #[test]
+    fn un_accent_se_joint_a_sa_lettre() {
+        assert_eq!(one_line("Re\u{301}seau de\u{301}porte\u{301}"), "Réseau déporté");
+        assert_eq!(one_line("C\u{327}a, u\u{30a}, o\u{30b}, n\u{303}"), "Ça, ů, ő, ñ");
+        // Une lettre sans forme jointe, ou un accent seul, restent.
+        for text in ["x\u{301}", "\u{301}", "e \u{301}"] {
+            assert_eq!(one_line(text), text);
         }
     }
 

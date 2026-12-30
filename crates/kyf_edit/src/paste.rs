@@ -1,12 +1,14 @@
 //! Copier, coller, dupliquer.
 
 use crate::shift::{self, Carried};
-use crate::{Ids, Refusal, Transaction, add};
-use kyf_model::{Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, Position};
+use crate::{Counted, Ids, Refusal, Transaction, add};
+use kyf_model::{
+    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, Position, one_line, shorten,
+};
 use std::collections::{HashMap, HashSet};
 
-/// Le décalage d'une copie double.
-pub const BESIDE: Position = Position { x: 40.0, y: 40.0 };
+/// Le décalage d'une copie double, à droite et en bas.
+const BESIDE: f64 = 40.0;
 /// Ce que chaque collage de la même copie ajoute au précédent, à droite et en bas.
 const PASTE_STEP: f64 = 28.0;
 /// Ce que porte le nom d'une copie.
@@ -103,7 +105,7 @@ impl Clip {
     }
 
     /// Le décalage qui met le milieu de la copie en `center`. `pasted` : combien de fois elle a déjà été collée ; chaque fois la pousse
-    /// un peu, pour ne pas recouvrir la précédente.
+    /// un peu, pour ne pas recouvrir la précédente. Au bord du plan, elle est poussée de l'autre côté.
     pub fn shift(&self, center: Position, pasted: usize) -> Position {
         let axis = |of: fn(&Position) -> f64| {
             let places = self.devices.iter().map(|device| of(&device.position));
@@ -111,19 +113,40 @@ impl Clip {
                 (low.min(place), high.max(place))
             });
             // Entier : les câbles à angle gardent leur tracé exact.
-            (of(&center) - f64::midpoint(low, high) + PASTE_STEP * pasted as f64 + 0.5).floor()
+            (of(&center) - f64::midpoint(low, high) + 0.5).floor()
         };
-        Position {
+        let from = Position {
             x: axis(|place| place.x),
             y: axis(|place| place.y),
-        }
+        };
+        self.carried().aside(from, PASTE_STEP * pasted as f64)
+    }
+
+    /// Le décalage d'une copie double.
+    pub(crate) fn beside(&self) -> Position {
+        self.carried().aside(Position::default(), BESIDE)
+    }
+
+    fn carried(&self) -> Carried<'_> {
+        Carried::all(&self.devices, &self.links)
     }
 }
 
 /// Rien de la copie ne garde son identifiant, interfaces comprises.
 pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Result<Transaction, Refusal> {
     shift::readable(by)?;
-    let by = Carried::all(&clip.devices, &clip.links).reach(by);
+    // Compté d'abord : un collage trop gros ne coûte rien.
+    add::room(
+        document,
+        &[
+            (Counted::Devices, clip.devices.len()),
+            (Counted::Links, clip.links.len()),
+            (Counted::Aggregates, clip.aggregates.len()),
+            (Counted::Interfaces, add::ports(&clip.devices)),
+            (Counted::Waypoints, add::points(&clip.links)),
+        ],
+    )?;
+    let by = clip.carried().reach(by);
     let ports = clip.devices.iter().flat_map(|device| &device.interfaces);
     let mut taken = Ids::taken(document);
     taken.extend(clip.devices.iter().map(|device| device.id.clone()));
@@ -178,7 +201,7 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
         })
     });
     let aggregates = aggregates.collect();
-    add::arrive(document, devices, links, aggregates)
+    Ok(add::arrive(document, devices, links, aggregates))
 }
 
 /// Les noms pris, et le prochain numéro à essayer pour chaque nom copié : coller mille équipements du même nom reste rapide.
@@ -193,7 +216,7 @@ impl Names {
             taken: document
                 .devices()
                 .iter()
-                .map(|device| device.name.clone())
+                .map(|device| one_line(&device.name))
                 .collect(),
             next: HashMap::new(),
         }
@@ -201,9 +224,8 @@ impl Names {
 
     /// « SW 1 copie », puis « SW 1 copie 2 ». La copie d'une copie prend le numéro suivant, au lieu d'un second « copie ».
     fn copy(&mut self, name: &str) -> String {
-        let base: String = original(name).chars().take(MAX_BASE).collect();
-        let base = base.trim_end();
-        let next = self.next.entry(base.to_owned()).or_insert(1);
+        let (base, _) = shorten(original(name), MAX_BASE);
+        let next = self.next.entry(base.clone()).or_insert(1);
         loop {
             let name = match *next {
                 1 => format!("{base}{COPY}"),

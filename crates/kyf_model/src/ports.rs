@@ -147,6 +147,41 @@ pub enum PortKind {
     Other,
 }
 
+/// Ce qu'est une interface : une prise, ou un réglage qui n'existe pas dans le monde réel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PortNature {
+    /// Un vrai port.
+    #[default]
+    Physical,
+    /// Une part d'un port, avec son VLAN.
+    SubInterface,
+    /// L'adresse d'un équipement dans un VLAN.
+    Vlan,
+    /// La carte d'une machine virtuelle, l'accès à un nuage.
+    Virtual,
+    /// Une boucle locale.
+    Loopback,
+}
+
+/// À quoi sert une interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortRole {
+    /// Vers les postes.
+    Access,
+    /// Vers un autre switch.
+    Uplink,
+    /// La gestion de l'équipement.
+    Management,
+    /// Vers l'extérieur.
+    Wan,
+    /// Vers l'intérieur.
+    Lan,
+    /// Vers le stockage.
+    Storage,
+    /// La console.
+    Console,
+}
+
 /// Une interface d'un équipement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interface {
@@ -158,6 +193,12 @@ pub struct Interface {
     pub kind: PortKind,
     /// Vrai si elle accepte plusieurs câbles : Internet, un panneau de brassage.
     pub shared: bool,
+    /// Sa nature.
+    pub nature: PortNature,
+    /// Son rôle, s'il est dit.
+    pub role: Option<PortRole>,
+    /// Vrai si elle a été coupée à la main.
+    pub disabled: bool,
     /// Son débit.
     pub speed: Option<Speed>,
     /// Ses VLAN, si elle en a.
@@ -174,6 +215,9 @@ impl Interface {
             name: name.into(),
             kind: PortKind::Copper,
             shared: false,
+            nature: PortNature::Physical,
+            role: None,
+            disabled: false,
             speed: None,
             vlans: None,
             address: None,

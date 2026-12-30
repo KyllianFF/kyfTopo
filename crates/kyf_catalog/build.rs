@@ -41,6 +41,7 @@ struct Ports {
     kind: String,
     /// En Mbit/s.
     speed: Option<u32>,
+    role: Option<String>,
 }
 
 fn one() -> u16 {
@@ -55,6 +56,7 @@ impl Ports {
             first,
             kind,
             speed,
+            role,
         } = self;
         let kind = match kind.as_str() {
             "copper" => "Copper",
@@ -67,11 +69,23 @@ impl Ports {
             "other" => "Other",
             _ => return Err(format!("genre de port inconnu : {kind}")),
         };
+        let role = match role.as_deref() {
+            None => "None",
+            Some("access") => "Some(kyf_model::PortRole::Access)",
+            Some("uplink") => "Some(kyf_model::PortRole::Uplink)",
+            Some("management") => "Some(kyf_model::PortRole::Management)",
+            Some("wan") => "Some(kyf_model::PortRole::Wan)",
+            Some("lan") => "Some(kyf_model::PortRole::Lan)",
+            Some("storage") => "Some(kyf_model::PortRole::Storage)",
+            Some("console") => "Some(kyf_model::PortRole::Console)",
+            Some(role) => return Err(format!("rôle de port inconnu : {role}")),
+        };
         if *count == 0 || (*count > 1 && !name.contains("{p}")) {
             return Err(format!("{name} : {count} ports du même nom"));
         }
         Ok(format!(
-            "Ports {{ name: {name:?}, count: {count}, first: {first}, kind: kyf_model::PortKind::{kind}, speed: {speed:?} }}"
+            "Ports {{ name: {name:?}, count: {count}, first: {first}, kind: kyf_model::PortKind::{kind}, \
+             speed: {speed:?}, role: {role} }}"
         ))
     }
 }

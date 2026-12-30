@@ -6,8 +6,8 @@
 use super::raw::{List, Loose, RawPose};
 use super::{interface_id, round};
 use kyf_model::{
-    Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, PortMode, PortVlans, Speed,
-    Vlan, VlanId, VlanLabels, VlanList,
+    Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, PortKind, PortMode,
+    PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::HashSet;
@@ -27,36 +27,11 @@ pub struct Losses {
     pub cut: usize,
 }
 
-/// Vrai pour un blanc, un caractère de contrôle, et un signe invisible : ceux de sens d'écriture feraient lire un nom à
-/// l'envers, les autres donneraient deux noms pareils à l'œil.
-fn is_blank(one: char) -> bool {
-    one.is_whitespace()
-        || one.is_control()
-        || matches!(one, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}' | '\u{feff}')
-}
-
 impl Losses {
-    /// Un texte sur une seule ligne, coupé à `max` caractères. Les blancs et les signes qui ne se voient pas y font un seul
-    /// espace : l'écran et un fichier SVG écrivent alors la même chose.
+    /// Un texte sur une seule ligne, coupé à `max` caractères : voir [`kyf_model::shorten`].
     pub fn line(&mut self, text: &str, max: usize) -> String {
-        let mut line = String::new();
-        let (mut count, mut space) = (0, false);
-        for one in text.chars() {
-            if is_blank(one) {
-                space = count > 0;
-                continue;
-            }
-            count += 1 + usize::from(space);
-            if count > max {
-                self.cut += 1;
-                break;
-            }
-            if std::mem::take(&mut space) {
-                line.push(' ');
-            }
-            line.push(one);
-        }
+        let (line, is_cut) = shorten(text, max);
+        self.cut += usize::from(is_cut);
         line
     }
 
@@ -158,6 +133,16 @@ struct RawInterface {
     #[serde(default)]
     vitesse: Loose<f64>,
     #[serde(default)]
+    genre: Loose<Box<str>>,
+    #[serde(default)]
+    nature: Loose<Box<str>>,
+    #[serde(default)]
+    role: Loose<Box<str>>,
+    #[serde(default)]
+    admin: Loose<Box<str>>,
+    #[serde(default, rename = "multiConnexion")]
+    shared: Loose<bool>,
+    #[serde(default)]
     vlan: Loose<RawVlans>,
     #[serde(default)]
     adresses: Loose<List<Loose<RawAddress>, MAX_ADDRESSES>>,
@@ -179,7 +164,40 @@ impl RawInterface {
                 address = losses.address(one.adresse, one.prefixe);
             }
         }
+        // Comme dans kyfRev, un mot inconnu vaut un mot absent.
+        let kind = match self.genre.take(&mut losses.wrong).as_deref() {
+            Some("fibre") => PortKind::Fiber,
+            Some("radio") => PortKind::Radio,
+            Some("virtuel") => PortKind::Virtual,
+            Some("console") => PortKind::Console,
+            Some("stockage") => PortKind::Storage,
+            Some("usb") => PortKind::Usb,
+            Some("autre") => PortKind::Other,
+            _ => PortKind::Copper,
+        };
+        let nature = match self.nature.take(&mut losses.wrong).as_deref() {
+            Some("sous-interface") => PortNature::SubInterface,
+            Some("vlan") => PortNature::Vlan,
+            Some("virtuelle") => PortNature::Virtual,
+            Some("boucle") => PortNature::Loopback,
+            _ => PortNature::Physical,
+        };
+        let role = match self.role.take(&mut losses.wrong).as_deref() {
+            Some("acces") => Some(PortRole::Access),
+            Some("uplink") => Some(PortRole::Uplink),
+            Some("gestion") => Some(PortRole::Management),
+            Some("wan") => Some(PortRole::Wan),
+            Some("lan") => Some(PortRole::Lan),
+            Some("stockage") => Some(PortRole::Storage),
+            Some("console") => Some(PortRole::Console),
+            _ => None,
+        };
         let interface = Interface {
+            kind,
+            shared: self.shared.take(&mut losses.wrong) == Some(true),
+            nature,
+            role,
+            disabled: self.admin.take(&mut losses.wrong).as_deref() == Some("desactive"),
             speed,
             vlans,
             address,

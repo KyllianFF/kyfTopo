@@ -3,7 +3,7 @@
 use crate::{Added, Counted, Ids, Refusal, Report, Transaction, shift};
 use kyf_model::{
     Aggregate, Change, Device, Document, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_COORDINATE,
-    MAX_OBJECTS, Patch, Position,
+    MAX_OBJECTS, Patch, Position, one_line,
 };
 use std::collections::HashSet;
 
@@ -19,11 +19,19 @@ pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Res
         return Err(Refusal::UnknownKind(kind.to_owned()));
     };
     shift::readable(at)?;
-    let names: HashSet<&str> = document.devices().iter().map(|device| &*device.name).collect();
+    room(
+        document,
+        &[(Counted::Devices, 1), (Counted::Interfaces, model.port_count())],
+    )?;
+    let names: HashSet<String> = document
+        .devices()
+        .iter()
+        .map(|device| one_line(&device.name))
+        .collect();
     let mut rank = 1;
     let name = loop {
         let name = format!("{} {rank}", model.prefix);
-        if !names.contains(name.as_str()) {
+        if !names.contains(&name) {
             break name;
         }
         rank += 1;
@@ -38,47 +46,16 @@ pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Res
             shift::place(Position::default(), at),
         )
     };
-    arrive(document, vec![device], Vec::new(), Vec::new())
+    Ok(arrive(document, vec![device], Vec::new(), Vec::new()))
 }
 
-/// Tout ce qui arrive, à la suite de ce qui est déjà là. Refusé en entier s'il n'y a pas la place.
+/// Tout ce qui arrive, à la suite de ce qui est déjà là. La place est à vérifier avant : voir [`room`].
 pub fn arrive(
     document: &Document,
     devices: Vec<Device>,
     links: Vec<Link>,
     aggregates: Vec<Aggregate>,
-) -> Result<Transaction, Refusal> {
-    let ports = |devices: &[Device]| -> usize { devices.iter().map(|device| device.interfaces.len()).sum() };
-    let points = |links: &[Link]| -> usize { links.iter().map(|link| link.waypoints.len()).sum() };
-    let (old_devices, old_links, old_aggregates) =
-        (document.devices(), document.links(), document.aggregates());
-    for (what, old, new, most) in [
-        (Counted::Devices, old_devices.len(), devices.len(), MAX_OBJECTS),
-        (Counted::Links, old_links.len(), links.len(), MAX_OBJECTS),
-        (
-            Counted::Aggregates,
-            old_aggregates.len(),
-            aggregates.len(),
-            MAX_OBJECTS,
-        ),
-        (
-            Counted::Interfaces,
-            ports(old_devices),
-            ports(&devices),
-            MAX_ALL_INTERFACES,
-        ),
-        (
-            Counted::Waypoints,
-            points(old_links),
-            points(&links),
-            MAX_ALL_WAYPOINTS,
-        ),
-    ] {
-        // Un schéma déjà trop plein n'empêche pas d'y ajouter autre chose.
-        if new > 0 && old + new > most {
-            return Err(Refusal::TooMany { what, most });
-        }
-    }
+) -> Transaction {
     let added = devices.iter().map(|device| Added {
         id: device.id.clone(),
         kind: device.kind.clone(),
@@ -89,11 +66,36 @@ pub fn arrive(
         ..Report::default()
     };
     let patch = Patch {
-        devices: after(old_devices.len(), devices),
-        links: after(old_links.len(), links),
-        aggregates: after(old_aggregates.len(), aggregates),
+        devices: after(document.devices().len(), devices),
+        links: after(document.links().len(), links),
+        aggregates: after(document.aggregates().len(), aggregates),
     };
-    Ok(Transaction { patch, report })
+    Transaction { patch, report }
+}
+
+pub fn ports(devices: &[Device]) -> usize {
+    devices.iter().map(|device| device.interfaces.len()).sum()
+}
+
+pub fn points(links: &[Link]) -> usize {
+    links.iter().map(|link| link.waypoints.len()).sum()
+}
+
+/// Refuse ce qui dépasserait les bornes du document. Un schéma déjà trop plein n'empêche pas d'y ajouter autre chose.
+pub fn room(document: &Document, new: &[(Counted, usize)]) -> Result<(), Refusal> {
+    for &(what, new) in new {
+        let (old, most) = match what {
+            Counted::Devices => (document.devices().len(), MAX_OBJECTS),
+            Counted::Links => (document.links().len(), MAX_OBJECTS),
+            Counted::Aggregates => (document.aggregates().len(), MAX_OBJECTS),
+            Counted::Interfaces => (ports(document.devices()), MAX_ALL_INTERFACES),
+            Counted::Waypoints => (points(document.links()), MAX_ALL_WAYPOINTS),
+        };
+        if new > 0 && old + new > most {
+            return Err(Refusal::TooMany { what, most });
+        }
+    }
+    Ok(())
 }
 
 /// Des objets ajoutés après les `count` premiers.

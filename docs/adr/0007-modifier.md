@@ -27,12 +27,22 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 
 **Ajouter ne casse rien.** Ce qui arrive se place après le reste, sous des identifiants tirés au hasard et comparés à ceux des équipements, des câbles et des agrégats du schéma. Un collage évite aussi tous ceux de l'original. Une interface n'est unique que dans son équipement.
 
-- **Les bornes sont celles de la lecture** : 20 000 équipements, câbles ou agrégats, 500 000 interfaces, 200 000 points de passage. Au-delà, la commande est refusée en entier : le schéma ne se rouvrirait pas.
+- **Les bornes sont celles de la lecture** : 20 000 équipements, câbles ou agrégats, 500 000 interfaces, 200 000 points de passage. Au-delà, la commande est refusée en entier, avant tout travail : le schéma ne se rouvrirait pas. Elles ont une seule source, `kyf_model`. Elles ne suffisent pas : la lecture refuse aussi un fichier de plus de 32 Mo, et rien ne compte encore cette taille. À traiter au lot 4, avec l'enregistrement.
 - **Une copie ne dépend de rien.** Elle laisse les adresses et le verrou, et ne cite que ce qu'elle porte. Un câble dont l'interface manquait déjà est gardé sans interface ; kyfRev le perdait.
 - **La copie d'une copie** s'appelle « SW 1 copie 2 », pas « SW 1 copie copie ». Un nom trop long est coupé avant « copie ».
 - **Les noms des VLAN ne suivent pas** d'un schéma à l'autre : seuls leurs numéros sont dans les interfaces.
-- **Un nom** est nettoyé comme à la lecture : une ligne, aucun signe invisible. Le verrou tient la place d'un équipement, pas son nom, comme dans kyfRev.
+- **Au bord du plan**, une copie double part de l'autre côté sur l'axe bloqué, et un collage décalé aussi : posée sur l'original, la copie ne se verrait pas.
+- **Un nom** est nettoyé comme à la lecture : une ligne, aucun signe invisible, sauf ceux qui tiennent un emoji. Un accent écrit à part se joint à sa lettre, de À à ž : « Réseau » n'a donc qu'une écriture. Restent deux écritures pour une lettre à deux accents, comme en vietnamien, et pour les autres alphabets : une table complète demanderait une dépendance. Un drapeau de région, comme celui de l'Écosse, redevient un drapeau noir. Le verrou tient la place d'un équipement, pas son nom, comme dans kyfRev.
 - **Un type inconnu** est refusé. kyfRev posait un « Générique » à la place, sans le dire.
+
+**Relier.** Un câble et les ports ajoutés pour lui arrivent en un seul pas : renoncer ne laisse rien.
+
+- **Un port est libre, ou dit pourquoi il ne l'est pas** : déjà un câble, agrégat déjà câblé, radio, interface logique. Le menu et la commande posent la même question à la même fonction.
+- **Le port proposé** suit kyfRev : ni console, ni USB, ni radio, ni port coupé ; la gestion et les ports déjà réglés en dernier. En « Automatique », le second bout cherche d'abord le genre du premier.
+- **Un support qui ne va pas au port** est accepté, comme dans kyfRev : la revue le dira. Le refuser empêcherait de dessiner un réseau tel qu'il est.
+- **Un équipement relié à lui-même** est refusé : la lecture écarte déjà ces câbles.
+- **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.
+- **Un mot inconnu** dans le genre, la nature ou le rôle d'une interface vaut un mot absent, comme dans kyfRev : le fichier s'ouvre.
 
 **Écarté.**
 

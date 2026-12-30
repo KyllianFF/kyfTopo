@@ -1,0 +1,158 @@
+//! Relier.
+
+use crate::add::room;
+use crate::ports::{Usage, medium_between};
+use crate::{Counted, Ids, Linked, Refusal, Report, Side, Transaction, device};
+use kyf_model::{
+    Change, Device, Document, End, Interface, Link, MAX_INTERFACES, Medium, ObjectId, Patch, PortKind, Speed,
+};
+use std::collections::HashSet;
+
+/// Un bout de câble : un équipement, et où s'y brancher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plug {
+    /// L'équipement.
+    pub device: ObjectId,
+    /// Le port.
+    pub port: PlugPort,
+}
+
+/// Où se branche un câble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlugPort {
+    /// Sur ce port.
+    Existing(ObjectId),
+    /// Sur un port de ce genre, ajouté du même coup : « if1 ».
+    New(PortKind),
+    /// Sur l'équipement, sans dire quel port.
+    Unnamed,
+}
+
+/// Un bout prêt à recevoir le câble.
+struct Ready {
+    end: End,
+    port_name: Option<String>,
+    kind: Option<PortKind>,
+    speed: Option<Speed>,
+    /// L'équipement avec son port ajouté.
+    change: Option<Change<Device>>,
+}
+
+pub fn plan(
+    document: &Document,
+    a: &Plug,
+    b: &Plug,
+    medium: Option<Medium>,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
+    let devices = [device(document, &a.device)?, device(document, &b.device)?];
+    if a.device == b.device {
+        let is_same_port = a.port == b.port && matches!(a.port, PlugPort::Existing(_));
+        return Err(if is_same_port {
+            Refusal::SamePort
+        } else {
+            Refusal::SameDevice
+        });
+    }
+    let mut taken = Ids::taken(document);
+    for (_, device) in devices {
+        taken.extend(device.interfaces.iter().map(|port| port.id.clone()));
+    }
+    let [from, to] = devices;
+    let a = ready(document, from, &a.port, Side::Source, ids, &mut taken)?;
+    let b = ready(document, to, &b.port, Side::Destination, ids, &mut taken)?;
+    let added = [&a, &b].iter().filter(|end| end.change.is_some()).count();
+    room(document, &[(Counted::Links, 1), (Counted::Interfaces, added)])?;
+
+    let medium = medium.unwrap_or_else(|| medium_between(a.kind, b.kind));
+    let mut link = Link::new(ids.draw("l", &mut taken), a.end, b.end, medium);
+    // Le plus lent des deux ports décide.
+    link.speed = [a.speed, b.speed].into_iter().flatten().min();
+    let linked = Linked {
+        id: link.id.clone(),
+        medium,
+        devices: [from.1.name.clone(), to.1.name.clone()],
+        ports: [a.port_name, b.port_name],
+    };
+    Ok(Transaction {
+        patch: Patch {
+            devices: [a.change, b.change].into_iter().flatten().collect(),
+            links: vec![Change::added(document.links().len(), link)],
+            ..Patch::default()
+        },
+        report: Report {
+            linked: Some(linked),
+            ..Report::default()
+        },
+    })
+}
+
+fn ready(
+    document: &Document,
+    (rank, device): (usize, &Device),
+    port: &PlugPort,
+    side: Side,
+    ids: &mut Ids,
+    taken: &mut HashSet<ObjectId>,
+) -> Result<Ready, Refusal> {
+    let new;
+    let mut change = None;
+    let port = match port {
+        PlugPort::Unnamed => None,
+        PlugPort::Existing(id) => {
+            let found = device.interfaces.iter().find(|port| port.id == *id);
+            Some(found.ok_or_else(|| Refusal::UnknownPort {
+                device: device.id.clone(),
+                port: id.clone(),
+            })?)
+        }
+        PlugPort::New(kind) => {
+            if device.interfaces.len() >= MAX_INTERFACES {
+                return Err(Refusal::TooMany {
+                    what: Counted::Interfaces,
+                    most: MAX_INTERFACES,
+                });
+            }
+            new = Interface {
+                kind: *kind,
+                ..Interface::new(ids.draw("i", taken), free_name(device))
+            };
+            let mut after = device.clone();
+            after.interfaces.push(new.clone());
+            change = Some(Change::replaced(rank, device.clone(), after));
+            Some(&new)
+        }
+    };
+    if let Some(port) = port
+        && let Some(block) = Usage::new(document, device).block(port)
+    {
+        return Err(Refusal::PortBlocked {
+            side,
+            port: port.name.clone(),
+            block,
+        });
+    }
+    Ok(Ready {
+        end: End {
+            device: device.id.clone(),
+            interface: port.map(|port| port.id.clone()),
+        },
+        port_name: port.map(|port| port.name.clone()),
+        kind: port.map(|port| port.kind),
+        speed: port.and_then(|port| port.speed),
+        change,
+    })
+}
+
+/// « if1 », ou le premier numéro libre.
+fn free_name(device: &Device) -> String {
+    let names: HashSet<&str> = device.interfaces.iter().map(|port| port.name.as_str()).collect();
+    let mut rank = 1;
+    loop {
+        let name = format!("if{rank}");
+        if !names.contains(name.as_str()) {
+            return name;
+        }
+        rank += 1;
+    }
+}

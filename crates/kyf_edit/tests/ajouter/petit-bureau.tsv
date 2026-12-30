@@ -1,0 +1,17 @@
+equipement	internet	Internet	0	-330
+equipement	modem	Box	0	-190
+equipement	switch-non-administrable	Switch	0	-40
+equipement	pc	Poste 1	-425	130
+equipement	pc	Poste 2	-255	130
+equipement	pc	Poste 3	-85	130
+equipement	pc	Poste 4	85	130
+equipement	imprimante	Imprimante	255	130
+equipement	point-acces	Wi-Fi	425	130
+cable	Internet	Internet	Box	PON	operateur	-
+cable	Switch	8	Box	LAN1	cuivre	1000
+cable	Switch	1	Poste 1	Ethernet	cuivre	1000
+cable	Switch	2	Poste 2	Ethernet	cuivre	1000
+cable	Switch	3	Poste 3	Ethernet	cuivre	1000
+cable	Switch	4	Poste 4	Ethernet	cuivre	1000
+cable	Switch	5	Imprimante	Ethernet	cuivre	1000
+cable	Switch	6	Wi-Fi	eth0	cuivre	1000

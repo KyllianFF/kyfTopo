@@ -3,9 +3,8 @@
 //! Le fichier n'est jamais chargé en entier dans un arbre : un petit JSON hostile y prendrait des gigaoctets. Ce qui
 //! n'est que compté ne coûte aucune mémoire, et une liste ne garde que ses premiers éléments.
 
-use super::MAX_OBJECTS;
 use super::labels::{Ports, RawDisplay, RawVlan, RawVlans, placed};
-use kyf_model::{MAX_MEMBERS, MAX_VLANS, MAX_WAYPOINTS};
+use kyf_model::{MAX_MEMBERS, MAX_OBJECTS, MAX_VLANS, MAX_WAYPOINTS};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{
     Deserialize, Deserializer, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,

@@ -9,9 +9,10 @@ mod text;
 pub use patch::{Change, Patch};
 pub use ports::{
     Color, Interface, LabelSettings, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLAN_RANGES,
-    MAX_VLANS, PortKind, PortMode, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList,
+    MAX_VLANS, PortKind, PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels,
+    VlanList,
 };
-pub use text::{fold, one_line};
+pub use text::{fold, one_line, shorten};
 
 use ports::is_short;
 use std::collections::{HashMap, HashSet};
@@ -193,8 +194,8 @@ pub enum Landing {
     Vertical(f64),
 }
 
-/// Équipements d'un document, au plus ; autant de câbles, et autant d'agrégats. Au-delà, un fichier ne s'ouvre pas : aucune
-/// commande ne doit y mener.
+/// Équipements d'un document, au plus ; autant de câbles, et autant d'agrégats. C'est la limite de kyfRev. Au-delà, un fichier ne
+/// s'ouvre pas : aucune commande ne doit y mener.
 pub const MAX_OBJECTS: usize = 20_000;
 /// Points de passage d'un document, au plus.
 pub const MAX_ALL_WAYPOINTS: usize = 200_000;

@@ -9,8 +9,8 @@ mod raw;
 
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, Landing, LineStyle, Link,
-    MAX_ALL_INTERFACES, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_SHORT_TEXT, Medium, ModelError,
-    ObjectId, Position,
+    MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_OBJECTS,
+    MAX_SHORT_TEXT, Medium, ModelError, ObjectId, PortKind, PortNature, Position,
 };
 use labels::{Losses, Ports};
 use raw::{Loose, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawPoint, RawPoints};
@@ -19,13 +19,8 @@ use std::fmt;
 
 /// Taille maximale d'un fichier, en octets.
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Nombre maximal d'équipements, et de câbles. C'est la limite de kyfRev.
-pub const MAX_OBJECTS: usize = 20_000;
 /// Plus grande coordonnée, en valeur absolue. C'est la limite de kyfRev, qui y ramène ce qui dépasse.
 pub const MAX_COORDINATE: f64 = kyf_model::MAX_COORDINATE;
-
-/// Points de passage de tous les câbles, au plus : dix par câble dans le plus grand schéma.
-pub const MAX_ROUTE_POINTS: usize = 200_000;
 
 const MAX_ID: usize = 64;
 const MAX_KIND: usize = 64;
@@ -391,7 +386,7 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
         .flat_map(|device| device.interfaces.iter().map(move |port| (&device.id, &port.id)))
         .collect();
     let mut links = Vec::with_capacity(raw.liens.items.len());
-    let mut points_left = MAX_ROUTE_POINTS;
+    let mut points_left = MAX_ALL_WAYPOINTS;
     for link in &raw.liens.items {
         let id = object_id(link.id.as_deref())?;
         let (a, b) = (end(&link.a)?, end(&link.b)?);
@@ -607,6 +602,12 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             _ => Medium::Copper,
         };
         report.add(Omission::CableNames, usize::from(is_named(&link.libelle)));
+        // Comme dans kyfRev, le genre d'un port suit son câble.
+        let (kind, nature) = match medium {
+            Medium::MultiModeFiber => (PortKind::Fiber, PortNature::Physical),
+            Medium::Radio => (PortKind::Virtual, PortNature::Virtual),
+            _ => (PortKind::Copper, PortNature::Physical),
+        };
         // Un bout ne note que le nom de son interface : elle est créée. kyfRev invente en plus celles qui n'en ont pas.
         let mut losses = Losses::default();
         let mut dropped = 0;
@@ -618,7 +619,11 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             dropped += usize::from(holder.as_ref().is_some_and(|ports| ports.len() >= MAX_INTERFACES));
             let interface = holder.filter(|ports| ports.len() < MAX_INTERFACES).map(|ports| {
                 let id = ObjectId::new(format!("port-{rank}-{side}"));
-                ports.push(Interface::new(id.clone(), name));
+                ports.push(Interface {
+                    kind,
+                    nature,
+                    ..Interface::new(id.clone(), name)
+                });
                 id
             });
             End {

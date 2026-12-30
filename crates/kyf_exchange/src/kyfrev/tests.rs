@@ -1,5 +1,7 @@
 use super::*;
-use kyf_model::{Color, LabelSettings, MAX_VLANS, PortMode, Speed, VlanId, VlanLabels};
+use kyf_model::{
+    Color, LabelSettings, MAX_VLANS, PortKind, PortMode, PortNature, PortRole, Speed, VlanId, VlanLabels,
+};
 
 const SIEGE: &[u8] = include_bytes!("../../../../assets/samples/siege.json");
 
@@ -464,6 +466,60 @@ fn les_interfaces_et_leurs_vlan_sont_repris() {
     assert!(aggregate.vlans.is_some());
 }
 
+/// Le genre, la nature, le rôle et l'état. Un mot inconnu vaut un mot absent, comme dans kyfRev ; seule une valeur qui n'est pas un
+/// mot est comptée.
+#[test]
+fn ce_qui_se_branche_sur_une_interface_est_repris() {
+    let port = |fields: &str| {
+        let import = with_ports(&format!(r#"[{{ "id": "i"{fields} }}]"#));
+        let device = &import.document.devices()[0];
+        (device.interfaces[0].clone(), import.report.entries().len())
+    };
+    let plain = Interface::new(ObjectId::new("i"), "");
+    for fields in [
+        "",
+        r#", "genre": "cuivre", "nature": "physique", "admin": "actif", "multiConnexion": false"#,
+        r#", "genre": "Fibre", "nature": "?", "role": "roi", "admin": "off""#,
+        r#", "genre": null, "nature": null, "role": null, "admin": null, "multiConnexion": null"#,
+    ] {
+        assert_eq!(port(fields), (plain.clone(), 0), "{fields}");
+    }
+    let odd = r#", "genre": 3, "nature": {}, "role": [], "admin": true, "multiConnexion": "true""#;
+    assert_eq!(port(odd), (plain.clone(), 1));
+    for (word, kind) in [
+        ("fibre", PortKind::Fiber),
+        ("radio", PortKind::Radio),
+        ("virtuel", PortKind::Virtual),
+        ("console", PortKind::Console),
+        ("stockage", PortKind::Storage),
+        ("usb", PortKind::Usb),
+        ("autre", PortKind::Other),
+    ] {
+        assert_eq!(port(&format!(r#", "genre": "{word}""#)).0.kind, kind);
+    }
+    for (word, nature) in [
+        ("sous-interface", PortNature::SubInterface),
+        ("vlan", PortNature::Vlan),
+        ("virtuelle", PortNature::Virtual),
+        ("boucle", PortNature::Loopback),
+    ] {
+        assert_eq!(port(&format!(r#", "nature": "{word}""#)).0.nature, nature);
+    }
+    for (word, role) in [
+        ("acces", PortRole::Access),
+        ("uplink", PortRole::Uplink),
+        ("gestion", PortRole::Management),
+        ("wan", PortRole::Wan),
+        ("lan", PortRole::Lan),
+        ("stockage", PortRole::Storage),
+        ("console", PortRole::Console),
+    ] {
+        assert_eq!(port(&format!(r#", "role": "{word}""#)).0.role, Some(role));
+    }
+    let (off, _) = port(r#", "admin": "desactive", "multiConnexion": true"#);
+    assert!(off.disabled && off.shared);
+}
+
 /// Deux équipements ; le premier a ces interfaces.
 fn with_ports(ports: &str) -> Import {
     read_text(&format!(
@@ -628,7 +684,7 @@ fn un_texte_d_etiquette_d_un_mo_est_coupe() {
 #[test]
 fn les_points_de_passage_ont_un_total() {
     let points = vec![r#"{ "x": 1 }"#; 64].join(",");
-    let links: Vec<String> = (0..MAX_ROUTE_POINTS / 64 + 10)
+    let links: Vec<String> = (0..MAX_ALL_WAYPOINTS / 64 + 10)
         .map(|rank| {
             format!(
                 r#"{{ "id": "l{rank}", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }}, "points": [{points}] }}"#
@@ -648,7 +704,7 @@ fn les_points_de_passage_ont_un_total() {
         .map(|link| link.waypoints.len())
         .collect();
     assert_eq!(lengths.len(), links.len());
-    assert_eq!(lengths.iter().sum::<usize>(), MAX_ROUTE_POINTS / 64 * 64);
+    assert_eq!(lengths.iter().sum::<usize>(), MAX_ALL_WAYPOINTS / 64 * 64);
     assert_eq!(lengths.iter().filter(|length| **length == 0).count(), 10);
     assert_eq!(import.report.count(Omission::ShortenedRoutes), 10);
 }
@@ -954,6 +1010,23 @@ fn une_interface_de_cable_perdue_se_compte() {
         let import = read(a, b);
         assert_eq!(import.document.links().len(), 1);
         assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)], "{a} {b}");
+    }
+}
+
+#[test]
+fn un_port_du_format_1_a_le_genre_de_son_cable() {
+    for (style, kind, nature) in [
+        ("filaire", PortKind::Copper, PortNature::Physical),
+        ("fibre", PortKind::Fiber, PortNature::Physical),
+        ("sans-fil", PortKind::Virtual, PortNature::Virtual),
+    ] {
+        let import = read_text(&format!(
+            r#"{{ "version": 1, "equipements": [{{ "id": "a", "type": "pc" }}, {{ "id": "b", "type": "pc" }}],
+                "liens": [{{ "de": "a", "vers": "b", "style": "{style}", "portDe": "G1" }}] }}"#
+        ))
+        .unwrap();
+        let port = &import.document.devices()[0].interfaces[0];
+        assert_eq!((port.kind, port.nature), (kind, nature), "{style}");
     }
 }
 

@@ -2,11 +2,13 @@
 #![cfg(test)]
 
 mod add;
+mod connect;
+mod office;
 mod paste;
 mod random;
 mod rename;
 
-use kyf_edit::{Clip, Command, Ids, Refusal, Report, plan};
+use kyf_edit::{Clip, Command, Ids, Plug, PlugPort, Refusal, Report, plan};
 use kyf_model::{
     Aggregate, Device, Document, End, Interface, Landing, Link, Medium, ObjectId, PortVlans, Position, VlanId,
 };
@@ -89,6 +91,36 @@ fn rename(device: &str, name: &str) -> Command {
     Command::Rename {
         device: id(device),
         name: name.to_owned(),
+    }
+}
+
+/// Le bout d'un câble sur un port, tous deux donnés par leurs noms.
+fn plug(document: &Document, device: &str, port: &str) -> Plug {
+    let device = document.devices().iter().find(|one| one.name == device).unwrap();
+    let port = device.interfaces.iter().find(|one| one.name == port).unwrap();
+    Plug {
+        device: device.id.clone(),
+        port: PlugPort::Existing(port.id.clone()),
+    }
+}
+
+fn connect(a: Plug, b: Plug, medium: Option<Medium>) -> Command {
+    Command::Connect { a, b, medium }
+}
+
+/// Un support, tel que kyfRev l'écrit.
+fn medium(text: &str) -> Medium {
+    match text {
+        "cuivre" => Medium::Copper,
+        "fibre-monomode" => Medium::SingleModeFiber,
+        "fibre-multimode" => Medium::MultiModeFiber,
+        "aoc" => Medium::Aoc,
+        "fibre-channel" => Medium::FibreChannel,
+        "operateur" => Medium::Wan,
+        "virtuel" => Medium::Virtual,
+        "console" => Medium::Console,
+        "usb" => Medium::Usb,
+        other => panic!("{other}"),
     }
 }
 

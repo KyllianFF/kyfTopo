@@ -4,20 +4,24 @@
 //! rendu des noms à compter.
 
 mod add;
+mod connect;
 mod delete;
 mod history;
 mod ids;
 mod paste;
+mod ports;
 mod rename;
 mod shift;
 
 pub use add::free_place;
+pub use connect::{Plug, PlugPort};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use paste::Clip;
+pub use ports::{PortBlock, PortChoice, PortMenu, medium_between, ports};
 pub use shift::reach;
 
-use kyf_model::{Document, MAX_NAME, ObjectId, Patch, Position};
+use kyf_model::{Device, Document, MAX_NAME, Medium, ObjectId, Patch, Position};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -64,6 +68,15 @@ pub enum Command {
         /// Le nom voulu. Il est mis sur une ligne, sans signe invisible.
         name: String,
     },
+    /// Relie deux équipements. Un port ajouté pour ce câble arrive avec lui, en un seul pas.
+    Connect {
+        /// Le premier bout.
+        a: Plug,
+        /// Le second.
+        b: Plug,
+        /// Le support voulu, même s'il ne va pas à un port ; `None` : d'après les deux ports.
+        medium: Option<Medium>,
+    },
 }
 
 /// Ce qu'une commande change, et ce qu'il faut en dire.
@@ -90,6 +103,30 @@ pub struct Report {
     pub added: Vec<Added>,
     /// Le nouveau nom d'un équipement, tel qu'il est gardé.
     pub renamed: Option<String>,
+    /// Le câble arrivé : c'est lui qu'il faut choisir ensuite.
+    pub linked: Option<Linked>,
+}
+
+/// Un câble arrivé. Ses deux bouts sont dans l'ordre demandé.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    /// Son identifiant.
+    pub id: ObjectId,
+    /// Son support.
+    pub medium: Medium,
+    /// Les noms de ses équipements.
+    pub devices: [String; 2],
+    /// Les noms de ses ports, ajoutés ou non.
+    pub ports: [Option<String>; 2],
+}
+
+/// Un bout d'un câble à créer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Le premier.
+    Source,
+    /// Le second.
+    Destination,
 }
 
 /// Un équipement arrivé.
@@ -112,7 +149,7 @@ pub enum Counted {
     Links,
     /// Des agrégats.
     Aggregates,
-    /// Des interfaces, tous équipements réunis.
+    /// Des interfaces : tous équipements réunis, ou dans un seul si la borne est la sienne.
     Interfaces,
     /// Des points de passage, tous câbles réunis.
     Waypoints,
@@ -138,6 +175,26 @@ pub enum Refusal {
     EmptyName,
     /// Le nom dépasse [`MAX_NAME`] caractères.
     NameTooLong,
+    /// Les deux bouts sont le même port.
+    SamePort,
+    /// Les deux bouts sont sur le même équipement.
+    SameDevice,
+    /// L'équipement n'a pas ce port.
+    UnknownPort {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le port.
+        port: ObjectId,
+    },
+    /// Ce port ne prend pas de câble de plus.
+    PortBlocked {
+        /// À quel bout.
+        side: Side,
+        /// Le nom du port.
+        port: String,
+        /// Pourquoi.
+        block: PortBlock,
+    },
 }
 
 impl Refusal {
@@ -150,6 +207,15 @@ impl Refusal {
             Self::TooMany { .. } => "EDT-004",
             Self::EmptyName => "EDT-005",
             Self::NameTooLong => "EDT-006",
+            Self::SamePort => "EDT-007",
+            Self::SameDevice => "EDT-008",
+            Self::UnknownPort { .. } => "EDT-009",
+            Self::PortBlocked { block, .. } => match block {
+                PortBlock::Taken => "EDT-010",
+                PortBlock::InAggregate(_) => "EDT-011",
+                PortBlock::Radio => "EDT-012",
+                PortBlock::Logical => "EDT-013",
+            },
         }
     }
 }
@@ -172,6 +238,20 @@ impl fmt::Display for Refusal {
             }
             Self::EmptyName => write!(f, "{} : nom vide", self.code()),
             Self::NameTooLong => write!(f, "{} : nom de plus de {MAX_NAME} caractères", self.code()),
+            Self::SamePort => write!(f, "{} : un port relié à lui-même", self.code()),
+            Self::SameDevice => write!(f, "{} : un équipement relié à lui-même", self.code()),
+            Self::UnknownPort { device, port } => {
+                write!(f, "{} : {device} n'a pas de port {port}", self.code())
+            }
+            Self::PortBlocked { port, block, .. } => {
+                let why = match block {
+                    PortBlock::Taken => "déjà un câble",
+                    PortBlock::InAggregate(_) => "agrégat déjà câblé",
+                    PortBlock::Radio => "port radio",
+                    PortBlock::Logical => "interface logique",
+                };
+                write!(f, "{} : port {port}, {why}", self.code())
+            }
         }
     }
 }
@@ -188,12 +268,26 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
         Command::Paste { clip, by } => paste::plan(document, clip, *by, ids),
-        Command::Duplicate { objects } => match Clip::copy(document, objects)? {
-            Some(clip) => paste::plan(document, &clip, paste::BESIDE, ids),
-            None => Ok(Transaction::default()),
-        },
+        Command::Duplicate { objects } => {
+            // Compté avant de copier : un refus ne coûte rien.
+            let chosen = chosen(document, objects)?;
+            let devices = chosen.iter().filter(|id| document.rank(id).is_some()).count();
+            add::room(document, &[(Counted::Devices, devices)])?;
+            match Clip::copy(document, objects)? {
+                Some(clip) => paste::plan(document, &clip, clip.beside(), ids),
+                None => Ok(Transaction::default()),
+            }
+        }
         Command::Rename { device, name } => rename::plan(document, device, name),
+        Command::Connect { a, b, medium } => connect::plan(document, a, b, *medium, ids),
     }
+}
+
+/// Un équipement et son rang.
+fn device<'a>(document: &'a Document, id: &ObjectId) -> Result<(usize, &'a Device), Refusal> {
+    let rank = document.rank(id);
+    let found = rank.and_then(|rank| Some((rank, document.devices().get(rank)?)));
+    found.ok_or_else(|| Refusal::UnknownObject(id.clone()))
 }
 
 /// Les objets choisis. Tous doivent être des équipements ou des câbles du document.

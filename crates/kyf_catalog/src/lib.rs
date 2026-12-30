@@ -3,7 +3,7 @@
 //! Tout vient de `catalog/` : ajouter un type, c'est ajouter une ligne et un SVG, sans toucher au code. Les clés
 //! sont celles de kyfRev, puisqu'elles sont dans ses fichiers.
 
-use kyf_model::{Interface, ObjectId, PortKind, Speed, fold};
+use kyf_model::{Interface, ObjectId, PortKind, PortNature, PortRole, Speed, fold};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -51,9 +51,15 @@ struct Ports {
     kind: PortKind,
     /// En Mbit/s.
     speed: Option<u32>,
+    role: Option<PortRole>,
 }
 
 impl DeviceKind {
+    /// Combien d'interfaces a un équipement neuf.
+    pub fn port_count(&self) -> usize {
+        self.ports.iter().map(|ports| usize::from(ports.count)).sum()
+    }
+
     /// Les interfaces d'un équipement neuf, dans l'ordre. `id` donne à chacune son identifiant.
     pub fn interfaces(&self, mut id: impl FnMut() -> ObjectId) -> Vec<Interface> {
         let mut all = Vec::new();
@@ -61,6 +67,11 @@ impl DeviceKind {
             all.extend((0..ports.count).map(|rank| Interface {
                 kind: ports.kind,
                 shared: self.shared,
+                nature: match ports.kind {
+                    PortKind::Virtual => PortNature::Virtual,
+                    _ => PortNature::Physical,
+                },
+                role: ports.role,
                 speed: ports.speed.and_then(Speed::from_mbits),
                 ..Interface::new(id(), ports.name.replace("{p}", &(ports.first + rank).to_string()))
             }));
@@ -205,6 +216,7 @@ mod tests {
                 "{}",
                 device.key
             );
+            assert_eq!(ports.len(), device.port_count());
             let names: std::collections::HashSet<_> = ports.iter().map(|port| &port.name).collect();
             assert_eq!(names.len(), ports.len(), "{}", device.key);
         }

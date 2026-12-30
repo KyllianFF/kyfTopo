@@ -48,7 +48,7 @@ fn le_meme_nom_ne_fait_aucun_pas() {
 #[test]
 fn un_nom_impossible_est_refuse() {
     let start = line();
-    for typed in ["", "  \t", "\u{200b}\u{feff}", "\u{7}"] {
+    for typed in ["", "  \t", "\u{200b}\u{feff}", "\u{7}", "\u{ad} \u{3164}\u{2800}"] {
         assert_eq!(
             refused(&start, &rename("c", typed)),
             Refusal::EmptyName,

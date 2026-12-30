@@ -1,52 +1,52 @@
-switch	SW 1	1/1;copper;1000;	1/2;copper;1000;	1/3;copper;1000;	1/4;copper;1000;	1/5;copper;1000;	1/6;copper;1000;	1/7;copper;1000;	1/8;copper;1000;	1/9;copper;1000;	1/10;copper;1000;	1/11;copper;1000;	1/12;copper;1000;	1/13;copper;1000;	1/14;copper;1000;	1/15;copper;1000;	1/16;copper;1000;	1/17;copper;1000;	1/18;copper;1000;	1/19;copper;1000;	1/20;copper;1000;	1/21;copper;1000;	1/22;copper;1000;	1/23;copper;1000;	1/24;copper;1000;	1/25;fiber;10000;	1/26;fiber;10000;	1/27;fiber;10000;	1/28;fiber;10000;
-switch-non-administrable	SW 1	1;copper;1000;	2;copper;1000;	3;copper;1000;	4;copper;1000;	5;copper;1000;	6;copper;1000;	7;copper;1000;	8;copper;1000;
-switch-coeur	CORE 1	1/1;fiber;10000;	1/2;fiber;10000;	1/3;fiber;10000;	1/4;fiber;10000;	1/5;fiber;10000;	1/6;fiber;10000;	1/7;fiber;10000;	1/8;fiber;10000;	1/9;fiber;10000;	1/10;fiber;10000;	1/11;fiber;10000;	1/12;fiber;10000;	1/13;fiber;10000;	1/14;fiber;10000;	1/15;fiber;10000;	1/16;fiber;10000;	1/17;fiber;10000;	1/18;fiber;10000;	1/19;fiber;10000;	1/20;fiber;10000;	1/21;fiber;10000;	1/22;fiber;10000;	1/23;fiber;10000;	1/24;fiber;10000;	1/25;fiber;100000;	1/26;fiber;100000;	1/27;fiber;100000;	1/28;fiber;100000;
-switch-distribution	DIST 1	1/1;fiber;10000;	1/2;fiber;10000;	1/3;fiber;10000;	1/4;fiber;10000;	1/5;fiber;10000;	1/6;fiber;10000;	1/7;fiber;10000;	1/8;fiber;10000;	1/9;fiber;10000;	1/10;fiber;10000;	1/11;fiber;10000;	1/12;fiber;10000;	1/13;fiber;10000;	1/14;fiber;10000;	1/15;fiber;10000;	1/16;fiber;10000;	1/17;fiber;10000;	1/18;fiber;10000;	1/19;fiber;10000;	1/20;fiber;10000;	1/21;fiber;10000;	1/22;fiber;10000;	1/23;fiber;10000;	1/24;fiber;10000;	1/25;fiber;40000;	1/26;fiber;40000;	1/27;fiber;40000;	1/28;fiber;40000;
-routeur	RT 1	WAN1;copper;1000;	LAN1;copper;1000;	LAN2;copper;1000;	LAN3;copper;1000;	LAN4;copper;1000;
-pare-feu	FW 1	port1;copper;1000;	port2;copper;1000;	port3;copper;1000;	port4;copper;1000;	port5;copper;1000;	port6;copper;1000;	port7;copper;1000;	port8;copper;1000;	MGMT;copper;1000;
-cpe	CPE 1	WAN;copper;1000;	LAN1;copper;1000;	LAN2;copper;1000;	LAN3;copper;1000;	LAN4;copper;1000;
-modem	ONT 1	PON;fiber;;	LAN1;copper;1000;	LAN2;copper;1000;	LAN3;copper;1000;	LAN4;copper;1000;
-sd-wan	SDWAN 1	WAN1;copper;1000;	WAN2;copper;1000;	LAN1;copper;1000;	LAN2;copper;1000;	LAN3;copper;1000;	LAN4;copper;1000;
-cato-socket	Socket 1	WAN1;copper;1000;	WAN2;copper;1000;	LAN1;copper;1000;	MGMT;copper;1000;
-passerelle-vpn	VPN 1	eth0;copper;1000;	eth1;copper;1000;
-point-acces	AP 1	eth0;copper;1000;	radio0;radio;;	radio1;radio;;
-controleur-wifi	WLC 1	port1;copper;1000;	port2;copper;1000;
-repartiteur	LB 1	port1;copper;1000;	port2;copper;1000;	port3;copper;1000;	port4;copper;1000;
-equipement-reseau	Réseau 1	port1;copper;1000;	port2;copper;1000;	port3;copper;1000;	port4;copper;1000;
-serveur	SRV 1	eno1;copper;1000;	eno2;copper;1000;	eno3;copper;1000;	eno4;copper;1000;	BMC;copper;1000;
-esxi	ESXi 1	vmnic0;copper;1000;	vmnic1;copper;1000;	vmnic2;copper;1000;	vmnic3;copper;1000;	BMC;copper;1000;
-proxmox	PVE 1	eno1;copper;1000;	eno2;copper;1000;	eno3;copper;1000;	eno4;copper;1000;	BMC;copper;1000;
-hyper-v	HV 1	NIC1;copper;1000;	NIC2;copper;1000;	NIC3;copper;1000;	NIC4;copper;1000;	BMC;copper;1000;
-hyperviseur	HV 1	nic0;copper;1000;	nic1;copper;1000;
+switch	SW 1	1/1;copper;1000;;access;	1/2;copper;1000;;access;	1/3;copper;1000;;access;	1/4;copper;1000;;access;	1/5;copper;1000;;access;	1/6;copper;1000;;access;	1/7;copper;1000;;access;	1/8;copper;1000;;access;	1/9;copper;1000;;access;	1/10;copper;1000;;access;	1/11;copper;1000;;access;	1/12;copper;1000;;access;	1/13;copper;1000;;access;	1/14;copper;1000;;access;	1/15;copper;1000;;access;	1/16;copper;1000;;access;	1/17;copper;1000;;access;	1/18;copper;1000;;access;	1/19;copper;1000;;access;	1/20;copper;1000;;access;	1/21;copper;1000;;access;	1/22;copper;1000;;access;	1/23;copper;1000;;access;	1/24;copper;1000;;access;	1/25;fiber;10000;;uplink;	1/26;fiber;10000;;uplink;	1/27;fiber;10000;;uplink;	1/28;fiber;10000;;uplink;
+switch-non-administrable	SW 1	1;copper;1000;;;	2;copper;1000;;;	3;copper;1000;;;	4;copper;1000;;;	5;copper;1000;;;	6;copper;1000;;;	7;copper;1000;;;	8;copper;1000;;;
+switch-coeur	CORE 1	1/1;fiber;10000;;uplink;	1/2;fiber;10000;;uplink;	1/3;fiber;10000;;uplink;	1/4;fiber;10000;;uplink;	1/5;fiber;10000;;uplink;	1/6;fiber;10000;;uplink;	1/7;fiber;10000;;uplink;	1/8;fiber;10000;;uplink;	1/9;fiber;10000;;uplink;	1/10;fiber;10000;;uplink;	1/11;fiber;10000;;uplink;	1/12;fiber;10000;;uplink;	1/13;fiber;10000;;uplink;	1/14;fiber;10000;;uplink;	1/15;fiber;10000;;uplink;	1/16;fiber;10000;;uplink;	1/17;fiber;10000;;uplink;	1/18;fiber;10000;;uplink;	1/19;fiber;10000;;uplink;	1/20;fiber;10000;;uplink;	1/21;fiber;10000;;uplink;	1/22;fiber;10000;;uplink;	1/23;fiber;10000;;uplink;	1/24;fiber;10000;;uplink;	1/25;fiber;100000;;uplink;	1/26;fiber;100000;;uplink;	1/27;fiber;100000;;uplink;	1/28;fiber;100000;;uplink;
+switch-distribution	DIST 1	1/1;fiber;10000;;access;	1/2;fiber;10000;;access;	1/3;fiber;10000;;access;	1/4;fiber;10000;;access;	1/5;fiber;10000;;access;	1/6;fiber;10000;;access;	1/7;fiber;10000;;access;	1/8;fiber;10000;;access;	1/9;fiber;10000;;access;	1/10;fiber;10000;;access;	1/11;fiber;10000;;access;	1/12;fiber;10000;;access;	1/13;fiber;10000;;access;	1/14;fiber;10000;;access;	1/15;fiber;10000;;access;	1/16;fiber;10000;;access;	1/17;fiber;10000;;access;	1/18;fiber;10000;;access;	1/19;fiber;10000;;access;	1/20;fiber;10000;;access;	1/21;fiber;10000;;access;	1/22;fiber;10000;;access;	1/23;fiber;10000;;access;	1/24;fiber;10000;;access;	1/25;fiber;40000;;uplink;	1/26;fiber;40000;;uplink;	1/27;fiber;40000;;uplink;	1/28;fiber;40000;;uplink;
+routeur	RT 1	WAN1;copper;1000;;wan;	LAN1;copper;1000;;lan;	LAN2;copper;1000;;lan;	LAN3;copper;1000;;lan;	LAN4;copper;1000;;lan;
+pare-feu	FW 1	port1;copper;1000;;;	port2;copper;1000;;;	port3;copper;1000;;;	port4;copper;1000;;;	port5;copper;1000;;;	port6;copper;1000;;;	port7;copper;1000;;;	port8;copper;1000;;;	MGMT;copper;1000;;management;
+cpe	CPE 1	WAN;copper;1000;;wan;	LAN1;copper;1000;;lan;	LAN2;copper;1000;;lan;	LAN3;copper;1000;;lan;	LAN4;copper;1000;;lan;
+modem	ONT 1	PON;fiber;;;wan;	LAN1;copper;1000;;lan;	LAN2;copper;1000;;lan;	LAN3;copper;1000;;lan;	LAN4;copper;1000;;lan;
+sd-wan	SDWAN 1	WAN1;copper;1000;;wan;	WAN2;copper;1000;;wan;	LAN1;copper;1000;;lan;	LAN2;copper;1000;;lan;	LAN3;copper;1000;;lan;	LAN4;copper;1000;;lan;
+cato-socket	Socket 1	WAN1;copper;1000;;wan;	WAN2;copper;1000;;wan;	LAN1;copper;1000;;lan;	MGMT;copper;1000;;management;
+passerelle-vpn	VPN 1	eth0;copper;1000;;;	eth1;copper;1000;;;
+point-acces	AP 1	eth0;copper;1000;;uplink;	radio0;radio;;;;	radio1;radio;;;;
+controleur-wifi	WLC 1	port1;copper;1000;;;	port2;copper;1000;;;
+repartiteur	LB 1	port1;copper;1000;;;	port2;copper;1000;;;	port3;copper;1000;;;	port4;copper;1000;;;
+equipement-reseau	Réseau 1	port1;copper;1000;;;	port2;copper;1000;;;	port3;copper;1000;;;	port4;copper;1000;;;
+serveur	SRV 1	eno1;copper;1000;;;	eno2;copper;1000;;;	eno3;copper;1000;;;	eno4;copper;1000;;;	BMC;copper;1000;;management;
+esxi	ESXi 1	vmnic0;copper;1000;;;	vmnic1;copper;1000;;;	vmnic2;copper;1000;;;	vmnic3;copper;1000;;;	BMC;copper;1000;;management;
+proxmox	PVE 1	eno1;copper;1000;;;	eno2;copper;1000;;;	eno3;copper;1000;;;	eno4;copper;1000;;;	BMC;copper;1000;;management;
+hyper-v	HV 1	NIC1;copper;1000;;;	NIC2;copper;1000;;;	NIC3;copper;1000;;;	NIC4;copper;1000;;;	BMC;copper;1000;;management;
+hyperviseur	HV 1	nic0;copper;1000;;;	nic1;copper;1000;;;
 cluster-virtualisation	Cluster 1
-machine-virtuelle	VM 1	Carte réseau 1;virtual;;
-hote-docker	Docker 1	eth0;copper;1000;
-conteneur	Conteneur 1	eth0;virtual;;
+machine-virtuelle	VM 1	Carte réseau 1;virtual;;;;virtuelle
+hote-docker	Docker 1	eth0;copper;1000;;;
+conteneur	Conteneur 1	eth0;virtual;;;;virtuelle
 compose	Compose 1
 cluster-kubernetes	K8s 1
-noeud-kubernetes	Nœud 1	eth0;copper;1000;
-nas	NAS 1	LAN1;copper;1000;	LAN2;copper;1000;	10G-1;fiber;10000;	10G-2;fiber;10000;
-san	SAN 1	FC1;storage;32000;	FC2;storage;32000;	FC3;storage;32000;	FC4;storage;32000;	MGMT;copper;1000;
-baie-stockage	Baie 1	A1;fiber;10000;	A2;fiber;10000;	B1;fiber;10000;	B2;fiber;10000;	MGMT;copper;1000;
-controleur-stockage	CTRL 1	port1;storage;;	port2;storage;;
-switch-stockage	SAN-SW 1	1;storage;32000;	2;storage;32000;	3;storage;32000;	4;storage;32000;	5;storage;32000;	6;storage;32000;	7;storage;32000;	8;storage;32000;	9;storage;32000;	10;storage;32000;	11;storage;32000;	12;storage;32000;	13;storage;32000;	14;storage;32000;	15;storage;32000;	16;storage;32000;	17;storage;32000;	18;storage;32000;	19;storage;32000;	20;storage;32000;	21;storage;32000;	22;storage;32000;	23;storage;32000;	24;storage;32000;
-sauvegarde	BKP 1	eth0;copper;1000;	eth1;copper;1000;
-bibliotheque-bandes	LTO 1	FC1;storage;;	FC2;storage;;
-pc	PC 1	Ethernet;copper;1000;	Wi-Fi;radio;;
-portable	Portable 1	Wi-Fi;radio;;	Ethernet;copper;1000;
-client-leger	CL 1	Ethernet;copper;1000;
-telephone-ip	Tél 1	LAN;copper;1000;	PC;copper;1000;
-mobile	Mobile 1	Wi-Fi;radio;;	Cellulaire;radio;;
-imprimante	IMP 1	Ethernet;copper;1000;	Wi-Fi;radio;;
-camera-ip	CAM 1	eth0;copper;1000;
-iot	IoT 1	radio0;radio;;
-generique	Équipement 1	eth0;copper;1000;
+noeud-kubernetes	Nœud 1	eth0;copper;1000;;;
+nas	NAS 1	LAN1;copper;1000;;;	LAN2;copper;1000;;;	10G-1;fiber;10000;;;	10G-2;fiber;10000;;;
+san	SAN 1	FC1;storage;32000;;storage;	FC2;storage;32000;;storage;	FC3;storage;32000;;storage;	FC4;storage;32000;;storage;	MGMT;copper;1000;;management;
+baie-stockage	Baie 1	A1;fiber;10000;;storage;	A2;fiber;10000;;storage;	B1;fiber;10000;;storage;	B2;fiber;10000;;storage;	MGMT;copper;1000;;management;
+controleur-stockage	CTRL 1	port1;storage;;;storage;	port2;storage;;;storage;
+switch-stockage	SAN-SW 1	1;storage;32000;;storage;	2;storage;32000;;storage;	3;storage;32000;;storage;	4;storage;32000;;storage;	5;storage;32000;;storage;	6;storage;32000;;storage;	7;storage;32000;;storage;	8;storage;32000;;storage;	9;storage;32000;;storage;	10;storage;32000;;storage;	11;storage;32000;;storage;	12;storage;32000;;storage;	13;storage;32000;;storage;	14;storage;32000;;storage;	15;storage;32000;;storage;	16;storage;32000;;storage;	17;storage;32000;;storage;	18;storage;32000;;storage;	19;storage;32000;;storage;	20;storage;32000;;storage;	21;storage;32000;;storage;	22;storage;32000;;storage;	23;storage;32000;;storage;	24;storage;32000;;storage;
+sauvegarde	BKP 1	eth0;copper;1000;;;	eth1;copper;1000;;;
+bibliotheque-bandes	LTO 1	FC1;storage;;;storage;	FC2;storage;;;storage;
+pc	PC 1	Ethernet;copper;1000;;;	Wi-Fi;radio;;;;
+portable	Portable 1	Wi-Fi;radio;;;;	Ethernet;copper;1000;;;
+client-leger	CL 1	Ethernet;copper;1000;;;
+telephone-ip	Tél 1	LAN;copper;1000;;;	PC;copper;1000;;;
+mobile	Mobile 1	Wi-Fi;radio;;;;	Cellulaire;radio;;;;
+imprimante	IMP 1	Ethernet;copper;1000;;;	Wi-Fi;radio;;;;
+camera-ip	CAM 1	eth0;copper;1000;;;
+iot	IoT 1	radio0;radio;;;;
+generique	Équipement 1	eth0;copper;1000;;;
 baie	Baie 1
-panneau-brassage	PB 1	1;copper;;shared	2;copper;;shared	3;copper;;shared	4;copper;;shared	5;copper;;shared	6;copper;;shared	7;copper;;shared	8;copper;;shared	9;copper;;shared	10;copper;;shared	11;copper;;shared	12;copper;;shared	13;copper;;shared	14;copper;;shared	15;copper;;shared	16;copper;;shared	17;copper;;shared	18;copper;;shared	19;copper;;shared	20;copper;;shared	21;copper;;shared	22;copper;;shared	23;copper;;shared	24;copper;;shared
-prise-reseau	Prise 1	Prise;copper;;shared
-onduleur	UPS 1	Réseau;copper;100;
-pdu	PDU 1	Réseau;copper;100;
-internet	Internet 1	Internet;virtual;;shared
-reseau-operateur	Opérateur 1	Réseau;virtual;;shared
-reseau-distant	Site distant 1	Réseau;virtual;;shared
-cloud	Cloud 1	Réseau;virtual;;shared
+panneau-brassage	PB 1	1;copper;;shared;;	2;copper;;shared;;	3;copper;;shared;;	4;copper;;shared;;	5;copper;;shared;;	6;copper;;shared;;	7;copper;;shared;;	8;copper;;shared;;	9;copper;;shared;;	10;copper;;shared;;	11;copper;;shared;;	12;copper;;shared;;	13;copper;;shared;;	14;copper;;shared;;	15;copper;;shared;;	16;copper;;shared;;	17;copper;;shared;;	18;copper;;shared;;	19;copper;;shared;;	20;copper;;shared;;	21;copper;;shared;;	22;copper;;shared;;	23;copper;;shared;;	24;copper;;shared;;
+prise-reseau	Prise 1	Prise;copper;;shared;;
+onduleur	UPS 1	Réseau;copper;100;;management;
+pdu	PDU 1	Réseau;copper;100;;management;
+internet	Internet 1	Internet;virtual;;shared;wan;virtuelle
+reseau-operateur	Opérateur 1	Réseau;virtual;;shared;wan;virtuelle
+reseau-distant	Site distant 1	Réseau;virtual;;shared;wan;virtuelle
+cloud	Cloud 1	Réseau;virtual;;shared;wan;virtuelle

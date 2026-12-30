@@ -4,12 +4,12 @@ use crate::{add, at, done, empty, id, named, names, refused, rename};
 use kyf_edit::{Counted, Ids, Refusal, free_place};
 use kyf_model::{
     Device, Document, Interface, Link, MAX_ALL_INTERFACES, MAX_COORDINATE, MAX_INTERFACES, MAX_OBJECTS,
-    Medium, PortKind,
+    Medium, PortKind, PortNature, PortRole,
 };
 use std::collections::HashSet;
 
 /// Ce que `creerEquipement` de kyfRev rend pour chacun de ses types, au commit de `testdata/temoins/SOURCE.json` : le type, le nom,
-/// puis chaque interface avec son genre, son débit et si elle accepte plusieurs câbles.
+/// puis chaque interface avec son genre, son débit, si elle accepte plusieurs câbles, son rôle et sa nature.
 const WITNESS: &str = include_str!("catalogue.tsv");
 
 fn kind(kind: PortKind) -> &'static str {
@@ -22,6 +22,18 @@ fn kind(kind: PortKind) -> &'static str {
         PortKind::Storage => "storage",
         PortKind::Usb => "usb",
         PortKind::Other => "other",
+    }
+}
+
+fn role(role: PortRole) -> &'static str {
+    match role {
+        PortRole::Access => "access",
+        PortRole::Uplink => "uplink",
+        PortRole::Management => "management",
+        PortRole::Wan => "wan",
+        PortRole::Lan => "lan",
+        PortRole::Storage => "storage",
+        PortRole::Console => "console",
     }
 }
 
@@ -40,7 +52,13 @@ fn les_52_types_se_posent_comme_dans_kyfrev() {
                 .speed
                 .map_or_else(String::new, |speed| speed.mbits().to_string());
             let shared = if port.shared { "shared" } else { "" };
-            line += &format!("\t{};{};{speed};{shared}", port.name, kind(port.kind));
+            let nature = match port.nature {
+                PortNature::Physical => "",
+                PortNature::Virtual => "virtuelle",
+                other => panic!("{other:?}"),
+            };
+            let (kind, role) = (kind(port.kind), port.role.map_or("", role));
+            line += &format!("\t{};{kind};{speed};{shared};{role};{nature}", port.name);
         }
         assert_eq!(line, expected);
         let [added] = report.added.as_slice() else {

@@ -40,6 +40,24 @@ impl<'a> Carried<'a> {
 
     /// Le plus grand décalage possible vers `by` : rien ne sort du plan, et tout garde ses écarts.
     pub fn reach(&self, by: Position) -> Position {
+        let (x, y) = self.room();
+        Position {
+            x: x.limit(by.x),
+            y: y.limit(by.y),
+        }
+    }
+
+    /// Le décalage `from`, puis `step` plus loin sur chaque axe. S'il n'y a pas la place, l'axe part de l'autre côté : le groupe ne
+    /// se pose pas où il était.
+    pub fn aside(&self, from: Position, step: f64) -> Position {
+        let (x, y) = self.room();
+        Position {
+            x: x.aside(x.limit(from.x), step),
+            y: y.aside(y.limit(from.y), step),
+        }
+    }
+
+    fn room(&self) -> (Room, Room) {
         let mut x = Room::default();
         let mut y = Room::default();
         let devices = self.devices.iter().map(|(_, device)| &device.position);
@@ -55,10 +73,7 @@ impl<'a> Carried<'a> {
                 None => {}
             }
         }
-        Position {
-            x: x.limit(by.x),
-            y: y.limit(by.y),
-        }
+        (x, y)
     }
 }
 
@@ -85,6 +100,16 @@ impl Room {
 
     fn limit(&self, by: f64) -> f64 {
         by.max(self.low).min(self.high)
+    }
+
+    /// Sans la place voulue d'aucun côté, le plus loin des deux.
+    fn aside(&self, from: f64, step: f64) -> f64 {
+        let [ahead, behind] = [from + step, from - step].map(|by| self.limit(by));
+        if ahead == from + step || (ahead - from).abs() >= (behind - from).abs() {
+            ahead
+        } else {
+            behind
+        }
     }
 }
 
