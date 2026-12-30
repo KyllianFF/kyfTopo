@@ -7,6 +7,8 @@ mod background;
 #[cfg(windows)]
 mod contrast;
 #[cfg(windows)]
+mod files;
+#[cfg(windows)]
 mod motion;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
@@ -15,5 +17,7 @@ pub mod screen;
 pub use background::set_background;
 #[cfg(windows)]
 pub use contrast::high_contrast;
+#[cfg(windows)]
+pub use files::{Dress, place_file, replace_file};
 #[cfg(windows)]
 pub use motion::animations;

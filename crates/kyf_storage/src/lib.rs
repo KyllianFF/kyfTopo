@@ -1,0 +1,37 @@
+//! Écrire sans rien perdre. Ce crate ne voit que des octets : il ne sait pas ce qu'est un schéma.
+//!
+//! - [`OpenFile`] : un fichier ouvert. Il est remplacé d'un coup, et seulement s'il n'a pas changé ailleurs.
+//! - [`Versions`] : l'état d'ouverture, et celui qu'un conflit écarte.
+//! - [`Recovery`] : les copies de reprise d'une fenêtre, et ce qu'un arrêt brutal a laissé ([`leftovers`]).
+//! - [`Pace`] : quand écrire, sans horloge.
+//! - [`safe_stem`] : un nom de fichier que Windows accepte.
+//!
+//! Tout peut attendre un disque lent : rien d'ici ne s'appelle depuis le fil de la fenêtre. Une erreur est un code, une cause et
+//! une étape ; elle ne contient aucun chemin.
+
+mod disk;
+mod error;
+mod fingerprint;
+mod names;
+mod open;
+mod pace;
+mod recovery;
+mod system;
+mod tidy;
+mod versions;
+mod write;
+
+pub use disk::{Disk, Entry, Kind, Look};
+pub use error::{Cause, Fault, Step, StorageError};
+pub use fingerprint::Fingerprint;
+pub use names::safe_stem;
+pub use open::{OpenFile, Outside, Saved};
+pub use pace::Pace;
+pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
+pub use system::SystemDisk;
+pub use tidy::tidy;
+pub use versions::{Reason, Versions};
+pub use write::Kept;
+
+/// Taille d'un fichier, au plus, en octets : la borne du format. Au-delà, rien n'est lu en entier ni écrit.
+pub const MAX_FILE: usize = 136 * 1024 * 1024;
