@@ -13,7 +13,7 @@ pub use keyboard::{Spot, Spots};
 use crate::files::Saving;
 use crate::focus::{Chosen, Focus, Target};
 use crate::plan::{Plan, Version, fold};
-use change::{Drag, Routes};
+use change::{Beside, Drag};
 use kyf_edit::{History, Ids};
 use kyf_format::{Access, Kept};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
@@ -91,7 +91,7 @@ pub struct Session {
     /// Ce que son fichier dit et que cette version ne connaît pas.
     kept: Arc<Kept>,
     access: Access,
-    history: History<Routes>,
+    history: History<Beside>,
     ids: Ids,
     /// Le déplacement en cours.
     drag: Option<Drag>,

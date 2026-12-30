@@ -4,6 +4,7 @@ use crate::archive::{self, Found};
 use crate::error::FormatError;
 use crate::json::{List, Object, Place};
 use crate::kept::{Kept, Opened as Open, Room};
+use crate::manifest::Manifest;
 use crate::words::Word;
 use crate::{
     Access, MAX_DOCUMENT, MAX_KEPT, MAX_KEPT_COUNT, MAX_KEPT_ENTRIES, MAX_MANIFEST, MAX_RECOVERY, MIMETYPE,
@@ -17,23 +18,29 @@ use kyf_model::{
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 
+fn find<'a, 'b>(entries: &'b [Found<'a>], name: &'static str) -> Result<&'b Found<'a>, FormatError> {
+    let found = entries.iter().find(|entry| entry.name == name);
+    found.ok_or(FormatError::MissingEntry(name))
+}
+
+/// Le texte d'une entrée, de `most` octets au plus.
+fn content(entries: &[Found], name: &'static str, most: usize) -> Result<String, FormatError> {
+    String::from_utf8(find(entries, name)?.read(name, most)?).map_err(|error| {
+        let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
+        let line = valid.iter().rposition(|byte| *byte == b'\n');
+        FormatError::Json {
+            entry: name,
+            line: valid.iter().filter(|byte| **byte == b'\n').count() + 1,
+            column: valid.len() - line.map_or(0, |at| at + 1) + 1,
+        }
+    })
+}
+
+/// Lit d'abord ce qu'est le fichier : cela ne change dans aucun format. Un défaut du reste ne compte que si cette version sait le
+/// juger.
 pub fn read(bytes: &[u8]) -> Result<Opened, FormatError> {
-    let entries = archive::open(bytes)?;
-    let find = |name: &str| entries.iter().find(|entry| entry.name == name);
-    let content = |name: &'static str, most: usize| -> Result<String, FormatError> {
-        let found = find(name).ok_or(FormatError::MissingEntry(name))?;
-        String::from_utf8(found.read(name, most)?).map_err(|error| {
-            let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
-            let line = valid.iter().rposition(|byte| *byte == b'\n');
-            FormatError::Json {
-                entry: name,
-                line: valid.iter().filter(|byte| **byte == b'\n').count() + 1,
-                column: valid.len() - line.map_or(0, |at| at + 1) + 1,
-            }
-        })
-    };
-    // D'abord ce qu'est le fichier : le reste n'a de sens que pour un schéma.
-    let mimetype = find(entry::MIMETYPE).ok_or(FormatError::NotKyftopo)?;
+    let archive = archive::open(bytes)?;
+    let mimetype = find(&archive.entries, entry::MIMETYPE).map_err(|_| FormatError::NotKyftopo)?;
     if mimetype.size > PROTECTED.len() {
         return Err(FormatError::NotKyftopo);
     }
@@ -42,40 +49,41 @@ pub fn read(bytes: &[u8]) -> Result<Opened, FormatError> {
         own if own == PROTECTED.as_bytes() => return Err(FormatError::Protected),
         _ => return Err(FormatError::NotKyftopo),
     }
-    let manifest = manifest::read(&content(entry::MANIFEST, MAX_MANIFEST)?)?;
-
-    let result = content(entry::DOCUMENT, MAX_DOCUMENT).and_then(|text| {
-        let text = manifest::upgrade(&text, manifest.format)?;
-        let mut reader = Reader::default();
-        let document = reader.document(&text)?;
-        Ok((document, reader))
-    });
-    let (document, reader) = match (result, &manifest.newer) {
-        (Ok(read), _) => read,
-        // Il n'est pas abîmé : c'est cette version qui est trop ancienne.
-        (Err(_), Some(newer)) => return Err(FormatError::Newer(newer.clone())),
-        (Err(error), None) => return Err(error),
+    let manifest = manifest::read(&content(&archive.entries, entry::MANIFEST, MAX_MANIFEST)?)?;
+    let newer = manifest.newer.clone();
+    let opened = match archive.fault {
+        Some(fault) => Err(fault),
+        None => schema(&archive.entries, manifest),
     };
+    opened.map_err(|error| match newer {
+        // Il n'est pas abîmé : c'est cette version qui est trop ancienne.
+        Some(newer) => FormatError::Newer(newer),
+        None => error,
+    })
+}
+
+/// Le schéma et ce qui l'accompagne.
+fn schema(entries: &[Found], manifest: Manifest) -> Result<Opened, FormatError> {
+    let text = content(entries, entry::DOCUMENT, MAX_DOCUMENT)?;
+    let mut reader = Reader::default();
+    let document = reader.document(&manifest::upgrade(&text, manifest.format)?)?;
     let mut kept = reader.kept;
     let mut is_full = reader.room.is_full || manifest.is_full;
     kept.manifest = manifest.extra;
 
-    let known = [entry::MIMETYPE, entry::MANIFEST, entry::DOCUMENT, entry::RECOVERY];
-    let others: Vec<&Found> = entries
-        .iter()
-        .filter(|entry| !known.contains(&entry.name))
-        .collect();
+    let others = entries.iter().filter(|found| !entry::ALL.contains(&found.name));
+    let others: Vec<&Found> = others.collect();
     is_full |= others.len() > MAX_KEPT_COUNT;
-    is_full |= others.iter().map(|entry| entry.size).sum::<usize>() > MAX_KEPT_ENTRIES;
-    for entry in others {
+    is_full |= others.iter().map(|found| found.size).sum::<usize>() > MAX_KEPT_ENTRIES;
+    for found in others {
         // Contrôlée même si elle ne se garde pas : une copie à l'octet ne doit pas passer pour bonne.
-        let own = entry.keep()?;
+        let own = found.keep()?;
         if !is_full {
             kept.entries.push(own);
         }
     }
     // Illisible ou trop grosse, elle manque : elle n'empêche pas d'ouvrir un schéma ordinaire.
-    let recovery = find(entry::RECOVERY).and_then(|found| found.read(entry::RECOVERY, MAX_RECOVERY).ok());
+    let recovery = find(entries, entry::RECOVERY).and_then(|found| found.read(entry::RECOVERY, MAX_RECOVERY));
     let access = match manifest.newer {
         Some(newer) => Access::Newer(newer),
         None if is_full => Access::TooMuchUnknown,
@@ -88,7 +96,7 @@ pub fn read(bytes: &[u8]) -> Result<Opened, FormatError> {
         routes: reader.routes,
         access,
         format: manifest.format,
-        recovery,
+        recovery: recovery.ok(),
     })
 }
 

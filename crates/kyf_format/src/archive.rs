@@ -4,7 +4,7 @@
 //! faire confiance : ce qui sort de la décompression est compté.
 
 use crate::error::{Excess, FormatError, short};
-use crate::{MAX_ENTRIES, MAX_FILE, MAX_UNPACKED};
+use crate::{MAX_ENTRIES, MAX_FILE, MAX_UNPACKED, entry};
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Decompress, FlushDecompress, Status};
 use std::collections::HashSet;
@@ -47,8 +47,16 @@ pub struct Entry {
     data: Arc<[u8]>,
 }
 
+/// Une archive ouverte.
+pub struct Archive<'a> {
+    /// Ses entrées, sans les dossiers. Aucune n'est encore décompressée.
+    pub entries: Vec<Found<'a>>,
+    /// Ce que cette version n'accepte pas, sans que l'archive soit abîmée : à dire après avoir lu ce qu'est le fichier.
+    pub fault: Option<FormatError>,
+}
+
 /// Une entrée d'une archive ouverte.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Found<'a> {
     pub name: &'a str,
     method: u16,
@@ -56,6 +64,8 @@ pub struct Found<'a> {
     /// La taille annoncée. [`Found::read`] la vérifie.
     pub size: usize,
     data: &'a [u8],
+    /// Pourquoi elle ne se décompresse pas.
+    fault: Option<FormatError>,
 }
 
 fn part(bytes: &[u8], start: usize, len: usize) -> Result<&[u8], FormatError> {
@@ -85,20 +95,44 @@ fn size_at(bytes: &[u8], at: usize) -> Result<usize, FormatError> {
     }
 }
 
-/// Un nom simple : des morceaux séparés par `/`, sans rien qui ressemble à un chemin de Windows.
-fn is_simple(name: &str) -> bool {
-    let is_plain = |c: char| !c.is_control() && !['\\', ':', '*', '?', '"', '<', '>', '|'].contains(&c);
-    (1..=MAX_ENTRY_NAME).contains(&name.len())
-        && name.chars().all(is_plain)
-        && name.split('/').all(|part| !["", ".", ".."].contains(&part))
+/// Les noms que Windows garde pour ses appareils, avec ou sans extension.
+fn is_windows_device(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |prefix: &str| {
+        let rest = stem.get(prefix.len()..).filter(|rest| rest.len() == 1);
+        rest.is_some_and(|rest| rest.as_bytes()[0].is_ascii_digit())
+            && stem
+                .get(..prefix.len())
+                .is_some_and(|own| own.eq_ignore_ascii_case(prefix))
+    };
+    let known = ["con", "prn", "aux", "nul", "conin$", "conout$"];
+    known.iter().any(|known| stem.eq_ignore_ascii_case(known)) || numbered("com") || numbered("lpt")
 }
 
-/// Les entrées d'une archive, dans leur ordre. Aucune n'est encore décompressée ; toutes les tailles annoncées tiennent dans
-/// [`MAX_UNPACKED`].
-pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
-    if bytes.len() > MAX_FILE {
-        return Err(FormatError::TooLarge(Excess::File));
-    }
+/// Un nom simple : des morceaux d'ASCII séparés par `/`, qu'aucun système ne confond avec un autre ni avec un chemin.
+fn is_simple(name: &str) -> bool {
+    let is_plain = |byte: u8| (b' '..=b'~').contains(&byte) && !b"\\:*?\"<>|".contains(&byte);
+    (1..=MAX_ENTRY_NAME).contains(&name.len())
+        && name.bytes().all(is_plain)
+        && name.split('/').all(|part| {
+            // Windows ôte les points et les espaces de la fin. `.` et `..` en font partie.
+            !part.is_empty() && !part.ends_with(['.', ' ']) && !is_windows_device(part)
+        })
+}
+
+/// Vrai pour un nom de kyfTopo écrit autrement, ou pour ce qui se range dessous comme dans un dossier.
+fn is_mistaken(name: &str) -> bool {
+    let first = name.split('/').next().unwrap_or_default();
+    entry::ALL.iter().any(|own| first.eq_ignore_ascii_case(own)) && !entry::ALL.contains(&name)
+}
+
+/// Lit la table d'une archive. Sans `fault`, toutes les tailles annoncées tiennent dans [`MAX_UNPACKED`].
+///
+/// # Errors
+/// Une archive abîmée, ambiguë, ou d'une sorte qu'aucun format n'emploiera.
+pub fn open(bytes: &[u8]) -> Result<Archive<'_>, FormatError> {
+    // Le premier défaut seulement.
+    let mut fault = (bytes.len() > MAX_FILE).then_some(FormatError::TooLarge(Excess::File));
     if long_at(bytes, 0) != Ok(LOCAL) {
         return Err(FormatError::NotKyftopo);
     }
@@ -111,10 +145,14 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
         return Err(FormatError::Unsupported);
     }
     if usize::from(count) > MAX_ENTRIES {
-        return Err(FormatError::TooLarge(Excess::Entries));
+        fault = fault.or(Some(FormatError::TooLarge(Excess::Entries)));
     }
     let start = size_at(bytes, end + 16)?;
-    if short_at(bytes, end + 8)? != count || start.checked_add(size_at(bytes, end + 12)?) != Some(end) {
+    // Un commentaire annoncé ne peut pas être là : la table finit le fichier.
+    if short_at(bytes, end + 20)? != 0
+        || short_at(bytes, end + 8)? != count
+        || start.checked_add(size_at(bytes, end + 12)?) != Some(end)
+    {
         return Err(FormatError::Damaged);
     }
 
@@ -130,10 +168,15 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
             return Err(FormatError::Damaged);
         }
         let (flags, method) = (short_at(header, 8)?, short_at(header, 10)?);
-        if flags & ENCRYPTED != 0 {
-            return Err(FormatError::Encrypted);
-        }
-        if flags & !(LEVEL | DESCRIBED | UTF8) != 0 || ![STORED, DEFLATED].contains(&method) {
+        let own_fault = if flags & ENCRYPTED != 0 {
+            Some(FormatError::Encrypted)
+        } else if flags & !(LEVEL | DESCRIBED | UTF8) != 0 || ![STORED, DEFLATED].contains(&method) {
+            Some(FormatError::Unsupported)
+        } else {
+            None
+        };
+        if short_at(header, 34)? != 0 {
+            // Un autre volume.
             return Err(FormatError::Unsupported);
         }
         let crc = long_at(header, 16)?;
@@ -149,11 +192,16 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
 
         let name = std::str::from_utf8(raw);
         let name = name.map_err(|_| FormatError::EntryName(short(&String::from_utf8_lossy(raw))))?;
-        // Un dossier ne contient rien : il est vérifié comme les autres, puis oublié.
-        let folder = name.strip_suffix('/').filter(|_| size == 0);
-        if !is_simple(folder.unwrap_or(name)) {
+        if is_mistaken(name) {
             return Err(FormatError::EntryName(short(name)));
         }
+        // Un dossier ne contient rien : il est vérifié comme les autres, puis oublié.
+        let folder = name.strip_suffix('/').filter(|_| size == 0);
+        if folder.is_some() && (packed, crc) != (0, 0) {
+            return Err(FormatError::Damaged);
+        }
+        let name_fault = (!is_simple(folder.unwrap_or(name))).then(|| FormatError::EntryName(short(name)));
+        fault = fault.or_else(|| own_fault.clone()).or(name_fault);
         // Windows confond les majuscules et les minuscules : deux noms qui n'ont que cela de différent sont le même.
         if !names.insert(name.to_lowercase()) {
             return Err(FormatError::DuplicateEntry(short(name)));
@@ -162,35 +210,40 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
         let local = part(bytes, offset, LOCAL_SIZE)?;
         let local_flags = short_at(local, 6)?;
         let is_described = flags & DESCRIBED != 0;
-        let same_sizes = (long_at(local, 14)?, long_at(local, 18)?, long_at(local, 22)?)
-            == (crc, long_at(header, 20)?, long_at(header, 24)?);
+        let own = part(header, 16, 12)?;
+        let said = part(local, 14, 12)?;
+        // Si les tailles suivent les données, le titre peut les laisser à zéro.
+        let same_sizes = said
+            .chunks(4)
+            .zip(own.chunks(4))
+            .all(|(said, own)| said == own || is_described && said == [0; 4]);
         if long_at(local, 0)? != LOCAL
             || local_flags & (ENCRYPTED | DESCRIBED) != flags & (ENCRYPTED | DESCRIBED)
             || short_at(local, 8)? != method
             || usize::from(short_at(local, 26)?) != name_len
             || part(bytes, offset + LOCAL_SIZE, name_len)? != raw
-            || !(same_sizes || is_described)
+            || !same_sizes
         {
             return Err(FormatError::Damaged);
         }
         let data_start = offset + LOCAL_SIZE + name_len + usize::from(short_at(local, 28)?);
         let data = part(bytes, data_start, packed)?;
         let data_end = data_start + packed;
-        let described = if is_described {
-            // Avec ou sans sa signature.
-            12 + if long_at(bytes, data_end)? == DESCRIPTOR {
-                4
-            } else {
-                0
-            }
-        } else {
+        let described = if !is_described {
             0
+        } else if long_at(bytes, data_end)? == DESCRIPTOR && part(bytes, data_end + 4, 12)? == own {
+            16
+        } else if part(bytes, data_end, 12)? == own {
+            // La signature est facultative.
+            12
+        } else {
+            return Err(FormatError::Damaged);
         };
         places.push((offset, data_end + described));
 
         unpacked += size;
         if unpacked > MAX_UNPACKED {
-            return Err(FormatError::TooLarge(Excess::Unpacked));
+            fault = fault.or(Some(FormatError::TooLarge(Excess::Unpacked)));
         }
         if folder.is_none() {
             entries.push(Found {
@@ -199,6 +252,7 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
                 crc,
                 size,
                 data,
+                fault: own_fault,
             });
         }
     }
@@ -217,7 +271,7 @@ pub fn open(bytes: &[u8]) -> Result<Vec<Found<'_>>, FormatError> {
     if next != start {
         return Err(FormatError::Overlap);
     }
-    Ok(entries)
+    Ok(Archive { entries, fault })
 }
 
 impl Found<'_> {
@@ -253,6 +307,9 @@ impl Found<'_> {
 
     /// Donne le contenu morceau par morceau. Il s'arrête dès qu'il dépasse la taille annoncée.
     fn unpack(&self, mut take: impl FnMut(&[u8])) -> Result<(), FormatError> {
+        if let Some(fault) = &self.fault {
+            return Err(fault.clone());
+        }
         let mut crc = crc32fast::Hasher::new();
         if self.method == STORED {
             if self.data.len() != self.size {

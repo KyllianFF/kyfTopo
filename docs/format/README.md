@@ -17,14 +17,26 @@ Les fichiers JSON sont en UTF-8, sans marque d'ordre des octets.
 
 **Pour qu'un fichier s'ouvre dans kyfTopo :**
 
-- entrées sans compression (méthode 0) ou en Deflate (méthode 8) ; ni chiffrement, ni ZIP64, ni archive en plusieurs volumes, ni commentaire à la fin ;
+- entrées sans compression (méthode 0) ou en Deflate (méthode 8) ; ni chiffrement, ni ZIP64, ni archive en plusieurs volumes, ni commentaire à la fin, ni octet après la table ;
 - les entrées se suivent depuis le premier octet, sans chevauchement ni octet entre elles ; leur ordre est libre ;
-- un nom d'entrée tient en 200 octets d'UTF-8. Ses morceaux sont séparés par `/`. Ni `.`, ni `..`, ni morceau vide, ni caractère de contrôle, ni `\ : * ? " < > |`. Deux noms qui ne diffèrent que par la casse sont le même nom ;
-- une entrée de dossier, vide, est acceptée et oubliée.
+- ce que l'archive dit deux fois est pareil : le titre d'une entrée, la table, et l'annonce qui suit parfois les données. Seule exception, ce titre peut laisser à zéro la somme de contrôle et les tailles si l'annonce les donne ;
+- **un nom d'entrée est en ASCII**, de l'espace au `~`, sans `\ : * ? " < > |`, et tient en 200 octets. Un accent ou un signe invisible s'écrit de plusieurs façons, que deux systèmes ne comparent pas pareil. Le nom qu'une personne a donné, celui d'une image par exemple, a sa place dans le JSON ;
+- les morceaux d'un nom sont séparés par `/`. Aucun n'est vide, ni ne finit par un point ou une espace, ni n'est un nom que Windows réserve : `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` à `COM9`, `LPT0` à `LPT9`, avec ou sans extension ;
+- deux noms qui ne diffèrent que par la casse sont le même nom. Les quatre noms du tableau s'écrivent exactement ainsi, et aucun n'est un dossier : `Recovery.json` est refusé ;
+- une entrée de dossier est acceptée et oubliée. Elle ne porte pas de données.
 
 kyfTopo écrit `mimetype` en premier et sans compression : les octets 30 à 58 du fichier disent alors ce qu'il est. Il met toutes les dates au 1er janvier 1980. Un fichier ne dit ni quand, ni par qui, ni où il a été écrit.
 
 Un fichier dont `mimetype` contient `application/x-kyftopo-protected` est protégé par un mot de passe. Ce contenu n'est pas encore défini : la version 1 le reconnaît et le refuse.
+
+**Ce qui ne changera jamais**, dans aucun format, protégé ou non :
+
+- l'enveloppe : une archive ZIP selon les règles ci-dessus. Seuls pourront changer la compression et le chiffrement des autres entrées, les signes permis dans leurs noms, leur nombre et les tailles ;
+- `mimetype` : son nom, et son contenu, de 30 octets au plus ;
+- `manifest.json`, sauf dans un fichier protégé : son nom, un objet JSON de 64 Ko au plus, et le sens de `format` et de `requires` ;
+- ces deux entrées ne sont pas chiffrées, et sont sans compression ou en Deflate.
+
+Un lecteur commence par elles, avant de juger le reste. Même devant un contenu qu'il ne sait pas lire, il peut alors dire « version plus récente » ou « protégé », et non « abîmé ».
 
 ## Le manifeste
 
@@ -39,6 +51,8 @@ Un fichier dont `mimetype` contient `application/x-kyftopo-protected` est proté
 | `writer` | La version de kyfTopo qui a écrit le fichier. Pour information |
 
 `format` ne change que si un ancien lecteur se tromperait. Un simple ajout garde le numéro.
+
+**Relever une borne, ou élargir ce qu'une valeur connue accepte, passe par `requires`.** Un ancien lecteur refuserait la valeur sans dire pourquoi. Avec un nom dans `requires`, il répond « version plus récente ». Seuls les fichiers qui s'en servent portent ce nom. Un mot de plus dans une liste fermée n'en a pas besoin : il est gardé.
 
 **Un `format` plus grand que le sien, ou un `requires` inconnu : ne jamais réécrire le fichier.** kyfTopo montre ce qu'il comprend, en lecture seule.
 
@@ -63,7 +77,7 @@ Un fichier dont `mimetype` contient `application/x-kyftopo-protected` est proté
 
 - **Un champ absent vaut sa valeur par défaut.** `null` n'est pas une façon de dire « absent » : c'est une erreur dans un champ connu.
 - **Un champ inconnu se garde**, à tous les niveaux, avec l'objet qui le porte. Une entrée inconnue de l'archive aussi. Un autre programme doit faire de même : sinon, il efface ce qu'une version plus récente a ajouté.
-- **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne choisit pas autre chose.
+- **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne change pas ce champ. Une fois remplacé, il ne revient pas, même si l'utilisateur choisit ensuite la valeur par défaut ; annuler ce choix le rend.
 - **Une clé en double** dans un objet est une erreur, même dans un champ inconnu.
 - **Une valeur connue qui ne se lit pas, ou qui sort de ses bornes, est une erreur.** Le fichier est refusé en entier : rien n'est coupé. Seule exception, `route`.
 - L'ordre des listes compte : c'est celui du dessin et des menus. L'ordre des champs ne compte pas.
@@ -124,7 +138,7 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 |---|---|---|
 | `mode` | `access` | `access`, `trunk`, `hybrid` |
 | `untagged` | | Le VLAN sans étiquette, de 1 à 4 094 |
-| `tagged` | | Les VLAN étiquetés, en texte : `"20,30-40"`. 500 morceaux au plus |
+| `tagged` | | Les VLAN étiquetés, en texte : `"20,30-40"`. De 1 à 500 morceaux, séparés par `,`, `;` ou des espaces ; kyfTopo écrit des virgules. Un texte vide est une erreur : sans VLAN étiqueté, le champ est absent |
 
 ### `links[]`
 
@@ -136,7 +150,7 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `style` | celui du support | `dashed`, `dotted` |
 | `shape` | celle du schéma | `straight`, `angled`, `curved` |
 | `points` | `[]` | Les points de passage, de `a` à `b`, 64 au plus |
-| `landing` | | Le palier, placé à la main : `{"horizontal": y}` ou `{"vertical": x}`, jamais les deux |
+| `landing` | | Le palier, placé à la main : `{"horizontal": y}` ou `{"vertical": x}`, de -1 000 000 à 1 000 000, jamais les deux |
 | `bend` | | La courbure, de -2 000 à 2 000 |
 | `speed` | | Comme une interface |
 | `showsPorts` | celui du schéma | `true` ou `false` |
@@ -177,17 +191,20 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | VLAN | 4 094 | Refus |
 | Interfaces en tout | 500 000 | Refus |
 | Points de passage en tout | 200 000 | Refus |
-| Coordonnées | 100 000 de chaque côté de zéro | Refus |
+| Coordonnées d'un équipement ou d'un point de passage | 100 000 de chaque côté de zéro | Refus |
+| Champs d'un même objet JSON, connus ou non | 10 000 | Refus |
+| Objets et tableaux les uns dans les autres, dans la valeur d'un champ inconnu | 127 | Refus |
 | Le schéma écrit, sans l'inconnu | 64 Mo | Refus |
 | Champs inconnus de `document.json` | 8 Mo | Lecture seule |
 | Champs inconnus de `manifest.json` | 32 Ko | Lecture seule |
 | Entrées inconnues, décompressées | 48 Mo et 9 000 entrées | Lecture seule |
 | `document.json` | 72 Mo | Refus |
 | `manifest.json` | 64 Ko | Refus |
+| `recovery.json` | 64 Ko | Ignoré |
 | Toute l'archive décompressée | 128 Mo et 10 000 entrées | Refus |
 | Le fichier | 136 Mo | Refus |
 
-Un Mo vaut ici 1 048 576 octets.
+Un Ko vaut ici 1 024 octets, et un Mo 1 048 576.
 
 ## La copie de reprise
 
@@ -195,4 +212,4 @@ Un Mo vaut ici 1 048 576 octets.
 
 ## Exemples
 
-`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau.
+`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `mots-inconnus.kyftopo`, à côté, a un mot inconnu dans chaque liste fermée.

@@ -5,6 +5,7 @@
 
 mod archive;
 mod error;
+mod forgotten;
 mod json;
 mod kept;
 mod manifest;
@@ -13,6 +14,7 @@ mod words;
 mod write;
 
 pub use error::{Excess, FormatError, Newer};
+pub use forgotten::Forgotten;
 pub use kept::Kept;
 pub use write::write;
 
@@ -113,6 +115,7 @@ mod entry {
     pub const MANIFEST: &str = "manifest.json";
     pub const DOCUMENT: &str = "document.json";
     pub const RECOVERY: &str = "recovery.json";
+    pub const ALL: [&str; 4] = [MIMETYPE, MANIFEST, DOCUMENT, RECOVERY];
 }
 
 /// Le contenu de `mimetype`.

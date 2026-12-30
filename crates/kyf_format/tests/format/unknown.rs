@@ -56,7 +56,7 @@ fn strange() -> Opened {
             "images/plan.png",
             b"pas une vraie image, mais une image, une image",
         ),
-        Part::stored("meta/é.txt", b"texte"),
+        Part::stored("meta/a b.txt", b"texte"),
     ];
     let opened = kyf_format::read(&file(manifest, STRANGE, &more)).unwrap();
     assert_eq!(opened.access, Access::Write);
@@ -95,9 +95,9 @@ fn l_inconnu_demeure_a_chaque_niveau() {
     );
     assert_eq!(
         opened.kept.entries().collect::<Vec<_>>(),
-        ["images/plan.png", "meta/é.txt"]
+        ["images/plan.png", "meta/a b.txt"]
     );
-    assert_eq!(entry(&bytes, "meta/é.txt"), b"texte");
+    assert_eq!(entry(&bytes, "meta/a b.txt"), b"texte");
     assert!(entry(&bytes, "images/plan.png").starts_with(b"pas une vraie image"));
     // Ensuite, plus rien ne bouge.
     let again = kyf_format::read(&bytes).unwrap();
@@ -361,5 +361,163 @@ fn la_reprise_reste_a_part() {
         assert_eq!(opened.recovery.is_some(), content.len() < 70_000);
         assert_eq!((opened.access, &opened.kept), (Access::Write, &plain.kept));
         assert_eq!(opened.document, plain.document);
+    }
+}
+
+/// Seuls `mimetype` et `manifest.json` sont promis à un vieux programme : le reste d'un format futur peut avoir n'importe quelle
+/// forme, il répond quand même ce qu'il faut.
+#[test]
+fn ce_qu_est_un_fichier_se_lit_avant_son_contenu() {
+    let head = |mimetype: &[u8], manifest: &str| {
+        vec![
+            Part::stored("mimetype", mimetype),
+            Part::deflated("manifest.json", manifest.as_bytes()),
+        ]
+    };
+    let mut zstd = Part::stored("document.json", b"xx");
+    zstd.method = 93;
+    let mut encrypted = zstd.clone();
+    (encrypted.method, encrypted.flags) = (0, 1);
+    let mut huge = zstd.clone();
+    (huge.method, huge.size) = (8, 2_000_000_000);
+    let mut lying = Part::stored("autre", b"xx");
+    lying.crc += 1;
+    let odd = Part::stored("schéma:1", b"xx");
+    let mut strange = vec![
+        vec![],
+        vec![zstd],
+        vec![encrypted],
+        vec![huge],
+        vec![lying],
+        vec![odd],
+    ];
+    strange.push(
+        (0..10_001)
+            .map(|rank| Part::stored(&format!("{rank}"), b""))
+            .collect(),
+    );
+    for more in &strange {
+        let read = |mimetype: &[u8], manifest: &str| {
+            code(kyf_format::read(&pack(
+                &[head(mimetype, manifest), more.clone()].concat(),
+            )))
+        };
+        assert_eq!(
+            read(b"application/x-kyftopo-protected", "n'importe quoi"),
+            "FMT-002"
+        );
+        assert_eq!(read(MIMETYPE, r#"{"format":2}"#), "FMT-011");
+        assert_eq!(read(MIMETYPE, r#"{"format":1,"requires":["zones"]}"#), "FMT-011");
+        assert!(!["", "FMT-002", "FMT-011"].contains(&read(MIMETYPE, MANIFEST)));
+    }
+    // Plus gros que tout ce que cette version accepte.
+    let mut bytes = pack(
+        &[
+            head(MIMETYPE, r#"{"format":2}"#),
+            vec![Part::stored("x", &vec![0; kyf_format::MAX_FILE])],
+        ]
+        .concat(),
+    );
+    assert_eq!(code(kyf_format::read(&bytes)), "FMT-011");
+    // Une enveloppe abîmée reste abîmée, quoi qu'elle dise.
+    bytes.pop();
+    assert_eq!(code(kyf_format::read(&bytes)), "FMT-003");
+    let twice = [head(MIMETYPE, r#"{"format":2}"#), head(MIMETYPE, MANIFEST)].concat();
+    assert_eq!(code(kyf_format::read(&pack(&twice))), "FMT-007");
+    let mut hidden = head(MIMETYPE, r#"{"format":2}"#);
+    hidden[1].flags = 1;
+    assert_eq!(code(kyf_format::read(&pack(&hidden))), "FMT-004");
+}
+
+/// Chaque champ qui a une liste de mots : le choisir oublie le sien, et lui seul.
+#[test]
+fn un_choix_oublie_le_mot_inconnu_de_son_champ() {
+    let bytes = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
+    let opened = kyf_format::read(bytes).unwrap();
+    let document = &opened.document;
+    let (switch, link, landing) = (&document.devices()[0], &document.links()[0], &document.links()[1]);
+    let device = |change: fn(&mut Device)| {
+        let mut after = switch.clone();
+        change(&mut after);
+        Patch {
+            devices: vec![Change::replaced(0, switch.clone(), after)],
+            ..Patch::default()
+        }
+    };
+    let cable = |rank: usize, before: &Link, change: fn(&mut Link)| {
+        let mut after = before.clone();
+        change(&mut after);
+        Patch {
+            links: vec![Change::replaced(rank, before.clone(), after)],
+            ..Patch::default()
+        }
+    };
+    let mut set = document.aggregates()[0].clone();
+    set.vlans.as_mut().unwrap().mode = PortMode::Trunk;
+    let set = Patch {
+        aggregates: vec![Change::replaced(0, document.aggregates()[0].clone(), set)],
+        ..Patch::default()
+    };
+    let changes = [
+        ("huge", device(|device| device.size = DeviceSize::Large)),
+        (
+            "quantum",
+            device(|device| device.interfaces[0].kind = PortKind::Usb),
+        ),
+        (
+            "ghost",
+            device(|device| device.interfaces[0].nature = PortNature::Vlan),
+        ),
+        (
+            "spy",
+            device(|device| device.interfaces[0].role = Some(PortRole::Wan)),
+        ),
+        (
+            "dynamic",
+            device(|device| device.interfaces[0].vlans.as_mut().unwrap().mode = PortMode::Trunk),
+        ),
+        ("dynamic", device(|device| device.interfaces[0].vlans = None)),
+        (
+            "wavy",
+            cable(0, link, |link| link.style = Some(LineStyle::Dashed)),
+        ),
+        (
+            "spiral",
+            cable(0, link, |link| link.shape = Some(CableShape::Curved)),
+        ),
+        (
+            "diagonal",
+            cable(1, landing, |link| link.landing = Some(Landing::Vertical(3.0))),
+        ),
+        ("auto", set),
+    ];
+    let words = [
+        "spline", "colors", "huge", "quantum", "ghost", "spy", "dynamic", "wavy", "spiral", "diagonal",
+        "auto",
+    ];
+    let text = |kept: &Kept| text_of(&save(document, kept, &Routes::new()));
+    for (word, patch) in &changes {
+        let mut kept = opened.kept.clone();
+        let forgotten = kept.replaced_by(patch);
+        assert!(!forgotten.is_empty() && forgotten.weight() > word.len(), "{word}");
+        kept.forget(&forgotten);
+        // Revenu à la valeur par défaut, ce qui montrait l'ancien mot.
+        let after = text(&kept);
+        for other in words {
+            assert_eq!(after.contains(other), other != *word, "{word} : {other}");
+        }
+        kept.give_back(&forgotten);
+        assert_eq!(text(&kept), text(&opened.kept));
+    }
+    // Déplacer, renommer ou retirer n'oublie rien.
+    for patch in [
+        device(|device| device.position.x += 5.0),
+        cable(0, link, |link| link.bend = Some(4.0)),
+        Patch {
+            links: vec![Change::removed(0, link.clone())],
+            ..Patch::default()
+        },
+    ] {
+        assert!(opened.kept.replaced_by(&patch).is_empty());
     }
 }

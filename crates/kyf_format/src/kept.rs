@@ -68,6 +68,22 @@ impl Extra {
             .find_map(|(own, extra)| (*own == key).then_some(extra))
     }
 
+    pub fn nested_mut(&mut self, key: &str) -> Option<&mut Self> {
+        self.nested
+            .iter_mut()
+            .find_map(|(own, extra)| (*own == key).then_some(extra))
+    }
+
+    /// Oublie la valeur gardée d'un champ connu.
+    pub fn forget(&mut self, key: &str) {
+        self.unknown.retain(|(own, _)| *own != key);
+    }
+
+    pub fn remember(&mut self, key: &'static str, value: &str) {
+        self.forget(key);
+        self.unknown.push((key, value.to_owned()));
+    }
+
     /// Les champs inconnus, après ceux que nous connaissons.
     pub fn write(&self, json: &mut Json) {
         for (key, value) in &self.fields {
@@ -84,7 +100,7 @@ impl Extra {
 }
 
 /// Écrit un mot. `None` pour la valeur par défaut : elle ne s'écrit pas, sauf si le fichier en avait une que nous ne connaissons
-/// pas. Un mot choisi depuis la remplace.
+/// pas. Un mot choisi depuis la remplace, et [`Kept::forget`] l'oublie.
 pub fn write_word(json: &mut Json, key: &'static str, word: Option<impl Word>, extra: Option<&Extra>) {
     match (word, extra.and_then(|extra| extra.unknown(key))) {
         (Some(word), _) => json.text_field(key, word.text()),

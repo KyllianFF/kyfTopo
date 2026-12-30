@@ -5,13 +5,14 @@ use crate::session::{drawings, picture, settle};
 use kyf_app::files::{self, Access};
 use kyf_app::samples;
 use kyf_app::session::{Refused, Session};
-use kyf_edit::Command;
-use kyf_model::Position;
+use kyf_edit::{Command, LinkSetting};
+use kyf_model::{CableShape, Medium, ObjectId, Position};
 use kyf_scene::{Item, Point, Scene, Shape, View};
 use std::collections::HashMap;
 use std::time::Instant;
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
+const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
 fn save(session: &Session) -> Vec<u8> {
@@ -208,5 +209,89 @@ fn mesurer_un_grand_schema() {
             "{count} : {} octets, demande {asked:?}, écrit {written:?}, lu {read:?}, ouvert {opened:?}",
             bytes.len()
         );
+    }
+}
+
+/// Un mot que cette version ne connaît pas ne revient pas après un choix de l'utilisateur, sauf par « Annuler ».
+#[test]
+fn un_mot_inconnu_ne_survit_pas_a_un_choix() {
+    // Le mot « laser » est aussi celui d'un autre câble.
+    let words = |session: &Session| {
+        let kept = format!("{:?}", kyf_format::read(&save(session)).unwrap().kept);
+        ["laser", "spiral", "huge"].map(|word| kept.matches(word).count())
+    };
+    let link = vec![ObjectId::new("l")];
+    let set = |session: &mut Session, setting: LinkSetting, waits: bool| {
+        let objects = link.clone();
+        assert!(
+            session
+                .play(&Command::SetLink { objects, setting })
+                .unwrap()
+                .is_some()
+        );
+        if waits {
+            settle(session);
+        }
+    };
+    let first = save(&reopen(WORDS));
+    for waits in [false, true] {
+        let mut session = reopen(WORDS);
+        assert_eq!(words(&session), [2, 1, 1]);
+        let earlier = session.saving();
+        set(&mut session, LinkSetting::Medium(Medium::SingleModeFiber), waits);
+        assert_eq!(words(&session), [1, 1, 1]);
+        // Le cuivre est la valeur par défaut, celle qu'un mot inconnu montre.
+        set(&mut session, LinkSetting::Medium(Medium::Copper), waits);
+        assert_eq!(words(&session), [1, 1, 1]);
+        set(&mut session, LinkSetting::Shape(CableShape::Angled), waits);
+        assert_eq!(words(&session), [1, 0, 1]);
+        let last = save(&session);
+        let mut seen = Vec::new();
+        while session.undo().unwrap() {
+            seen.push(words(&session));
+            if waits {
+                settle(&mut session);
+            }
+        }
+        assert_eq!(seen, [[1, 1, 1], [1, 1, 1], [2, 1, 1]]);
+        assert!(save(&session) == first);
+        while session.redo().unwrap() {}
+        assert!(save(&session) == last);
+        // Un enregistrement déjà demandé ne change pas.
+        assert!(earlier.bytes(None).unwrap() == first);
+    }
+}
+
+#[test]
+fn les_mots_inconnus_reviennent_tous_en_annulant_tout() {
+    let first = save(&reopen(WORDS));
+    let mut dice = Dice(0x3075);
+    for _ in 0..30 {
+        let mut session = reopen(WORDS);
+        for _ in 0..60 {
+            let objects = dice.objects(session.document());
+            let settings = [
+                LinkSetting::Medium(Medium::Copper),
+                LinkSetting::Medium(Medium::Wan),
+                LinkSetting::Shape(CableShape::Angled),
+                LinkSetting::Shape(CableShape::Straight),
+            ];
+            let command = match dice.roll(3) {
+                0 => dice.command(session.document()),
+                _ => Command::SetLink {
+                    objects,
+                    setting: settings[dice.roll(4)],
+                },
+            };
+            session.play(&command).unwrap();
+            match dice.roll(6) {
+                0 => _ = session.undo().unwrap(),
+                1 => _ = session.redo().unwrap(),
+                2 => settle(&mut session),
+                _ => {}
+            }
+        }
+        while session.undo().unwrap() {}
+        assert!(save(&session) == first);
     }
 }

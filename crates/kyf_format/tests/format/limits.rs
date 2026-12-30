@@ -116,11 +116,15 @@ fn les_entrees_ont_leurs_bornes() {
     assert_eq!(sized(MAX_MANIFEST, MAX_DOCUMENT), "");
     assert_eq!(sized(MAX_MANIFEST + 1, 2), "FMT-009");
     assert_eq!(sized(0, MAX_DOCUMENT + 1), "FMT-009");
-    let mut huge = save(&Document::default(), &Kept::default(), &Routes::new());
-    huge.resize(MAX_FILE, 0);
-    assert_eq!(code(kyf_format::read(&huge)), "FMT-003");
-    huge.push(0);
-    assert_eq!(code(kyf_format::read(&huge)), "FMT-009");
+    // À la borne du fichier, c'est ce qu'il contient qui déborde ; un octet plus loin, c'est lui.
+    let sized = |size: usize| {
+        let bare = file(MANIFEST, "{}", &[Part::stored("x", b"")]).len();
+        let bytes = file(MANIFEST, "{}", &[Part::stored("x", &vec![0; size - bare])]);
+        assert_eq!(bytes.len(), size);
+        kyf_format::read(&bytes)
+    };
+    assert_eq!(sized(MAX_FILE), Err(FormatError::TooLarge(Excess::Unpacked)));
+    assert_eq!(sized(MAX_FILE + 1), Err(FormatError::TooLarge(Excess::File)));
 
     let with = |count: usize| {
         let more: Vec<Part> = (0..count)

@@ -22,13 +22,13 @@ C'est pourquoi un VLAN a maintenant un identifiant : deux VLAN peuvent avoir le 
 
 Un essai ouvre un fichier à toutes ces limites à la fois, remplit le document jusqu'à la sienne, enregistre une copie de reprise et la rouvre.
 
-**`recovery.json` est réservé.** Une copie de reprise doit dire d'où elle vient, donc porter un chemin. Gardé comme une entrée inconnue, ce chemin serait passé dans le fichier de l'utilisateur. Il est rendu à part, ne se garde jamais, et ne s'écrit que si on le demande. Trouvé dans un fichier ordinaire, il ne change rien à l'ouverture, même illisible, et rien ne doit suivre ce qu'il dit : n'importe qui a pu l'écrire.
+**`recovery.json` est réservé.** Une copie de reprise doit dire d'où elle vient, donc porter un chemin. Gardé comme une entrée inconnue, ce chemin serait passé dans le fichier de l'utilisateur. Il est rendu à part, ne se garde jamais, et ne s'écrit que si on le demande. `Recovery.json` est refusé : pris pour une entrée inconnue, il aurait laissé passer ce chemin. Trouvé dans un fichier ordinaire, il ne change rien à l'ouverture, même illisible, et rien ne doit suivre ce qu'il dit : n'importe qui a pu l'écrire.
 
-**Un lecteur de ZIP à nous.** Il n'accepte que ce que nous écrivons, et ce qu'en fait un outil courant qui recompresse le fichier. Il refuse ce qu'un autre lecteur pourrait comprendre autrement : deux entrées du même nom, des octets partagés ou que rien n'annonce, un chiffrement, un nom qui ressemble à un chemin. Pour la même raison, une clé JSON en double est refusée partout.
+**Un lecteur de ZIP à nous.** Il n'accepte que ce que nous écrivons, et ce qu'en fait un outil courant qui recompresse le fichier. Il refuse ce qu'un autre lecteur pourrait comprendre autrement : deux entrées du même nom, des octets partagés ou que rien n'annonce, un chiffrement, un nom qui ressemble à un chemin, une annonce, un volume ou un dossier qui contredit la table. Les noms sont en ASCII : c'est le seul moyen simple que deux noms différents le soient pour tous les systèmes. Pour la même raison, une clé JSON en double est refusée partout.
 
 **Le témoin.** `testdata/format/format-1.kyftopo` ne se réécrit jamais. Un essai le compare champ par champ : changer un mot du format, même par erreur, le fait échouer.
 
-**Un nouveau format.** `format` n'augmente que si un ancien lecteur se tromperait. Un ajout garde le numéro ; un ajout qu'il serait faux d'ignorer s'annonce dans `requires`. Un ancien format monte une marche à la fois, sur le JSON, avant d'être lu.
+**Un nouveau format.** `format` n'augmente que si un ancien lecteur se tromperait. Un ajout garde le numéro ; un ajout qu'il serait faux d'ignorer s'annonce dans `requires`. Relever une borne ou élargir une valeur connue s'y annonce aussi : sinon, un ancien lecteur dirait le fichier abîmé. `mimetype` et `manifest.json` se lisent avant de juger le reste, et ne changeront jamais. Un ancien format monte une marche à la fois, sur le JSON, avant d'être lu.
 
 **Les routes sont écrites, les étiquettes non.** Sans ses routes, un schéma travaillé se rouvre avec d'autres tracés : après 100 déplacements, 239 câbles sur 784 à 500 équipements. Elles pèsent 7 % du fichier. Les étiquettes se déduisent du document et des routes.
 
@@ -53,4 +53,4 @@ Suite possible, sans changer de format : une marque de plus sur ces routes, « v
 - Les images et l'aperçu annoncés par la décision 2 : aucun écran ne s'en sert encore. Une entrée inconnue étant gardée, ils s'ajouteront sans changer de format.
 - Une valeur illisible remplacée par la valeur par défaut, comme à l'import de kyfRev : à l'enregistrement, l'original serait perdu.
 
-**Ce qu'on y perd.** Un fichier abîmé ne s'ouvre pas à moitié : ce sont les copies et les versions qui le rattrapent. Et choisir la valeur par défaut à la place d'un mot inconnu ne l'efface pas : à l'écran, rien n'a changé.
+**Ce qu'on y perd.** Un fichier abîmé ne s'ouvre pas à moitié : ce sont les copies et les versions qui le rattrapent. Et choisir d'emblée la valeur par défaut à la place d'un mot inconnu ne l'efface pas : à l'écran, rien n'a changé, et il n'y a rien à annuler. Tout autre choix l'oublie ; il ne revient qu'avec « Annuler », car c'est le pas de l'historique qui le garde.

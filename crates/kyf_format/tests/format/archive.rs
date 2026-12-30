@@ -90,7 +90,10 @@ fn chaque_faute_a_son_refus() {
     assert_eq!(after(rename(&[b'x'; 200])), "");
     assert_eq!(after(rename(b"document.json")), "FMT-007");
     // Deux noms que Windows confond.
-    assert_eq!(after(rename(b"Document.JSON")), "FMT-007");
+    assert_eq!(
+        after(|parts| parts.push(Part::stored("NOTES.Txt", b"autre"))),
+        "FMT-007"
+    );
     assert_eq!(after(|parts| parts[3].flags = 1), "FMT-004");
     assert_eq!(after(|parts| parts[3].flags = 1 << 6), "FMT-005");
     for method in [1, 9, 12, 14, 93, 99] {
@@ -297,4 +300,157 @@ fn un_json_profond_ou_enorme_est_refuse_sans_deborder() {
     let many: Vec<String> = (0..10_001).map(|rank| format!(r#""k{rank}":0"#)).collect();
     assert_eq!(code(open_text(&format!("{{{}}}", many[1..].join(",")))), "");
     assert_eq!(code(open_text(&format!("{{{}}}", many.join(",")))), "FMT-012");
+}
+
+/// Les quatre noms de kyfTopo ne s'écrivent que d'une façon : gardée comme inconnue, une copie de reprise mal nommée ferait passer
+/// son chemin dans le fichier de l'utilisateur.
+#[test]
+fn un_nom_reserve_s_ecrit_exactement() {
+    for name in [
+        "Recovery.json",
+        "RECOVERY.JSON",
+        "Mimetype",
+        "manifest.Json",
+        "Document.json",
+        "recovery.json/",
+        "recovery.json/a",
+        "MANIFEST.json/a",
+    ] {
+        let more = Part::stored(name, if name.ends_with('/') { b"" } else { b"C:\\secret" });
+        // En plus du vrai nom, puis sans lui.
+        assert_eq!(after(|parts| parts.push(more.clone())), "FMT-006", "{name}");
+        let is_same = |part: &Part| name.as_bytes().eq_ignore_ascii_case(&part.name);
+        assert_eq!(
+            after(|parts| {
+                parts.retain(|part| !is_same(part));
+                parts.push(more.clone());
+            }),
+            "FMT-006",
+            "{name}"
+        );
+    }
+}
+
+/// Deux noms que Windows, macOS ou un œil confondraient : un nom d'entrée est en ASCII, sans fin trompeuse.
+#[test]
+fn un_nom_equivalent_a_un_autre_est_refuse() {
+    for name in [
+        "document.json.",
+        "document.json ",
+        "manifest.json. .",
+        "images./a",
+        "images /a",
+        "images/...",
+        "é",
+        "e\u{301}",
+        "\u{17f}",
+        "doc\u{200b}ument.json",
+        "\u{202e}nosj",
+        "a\u{a0}",
+        "a\u{7f}",
+        "CON",
+        "nul.txt",
+        "images/Aux",
+        "com1 .png",
+        "LPT9.a.b",
+        "conin$",
+        "CONOUT$.txt",
+    ] {
+        assert_eq!(
+            after(|parts| parts.push(Part::stored(name, b"x"))),
+            "FMT-006",
+            "{name:?}"
+        );
+    }
+    for name in [
+        "console.txt",
+        "com10",
+        "com",
+        "nul_.txt",
+        "a.con",
+        "images/a b+(1)~$#.png",
+        ".a",
+        "~",
+    ] {
+        assert_eq!(
+            after(|parts| parts.push(Part::stored(name, b"x"))),
+            "",
+            "{name:?}"
+        );
+    }
+}
+
+/// Un ZIP dit certaines choses deux fois. Un autre lecteur croirait peut-être l'autre.
+#[test]
+fn une_archive_qui_se_contredit_est_refusee() {
+    let good = pack(&parts());
+    let end = good.len() - 22;
+    let directory = usize::from(u16::from_le_bytes([good[end + 16], good[end + 17]]));
+    let with = |changes: &[(usize, u8)]| {
+        let mut bytes = good.clone();
+        for (at, value) in changes {
+            bytes[*at] = *value;
+        }
+        code(kyf_format::read(&bytes))
+    };
+    assert_eq!(with(&[]), "");
+    // Un commentaire annoncé, qui n'est pas là ; puis un vrai.
+    assert_eq!(with(&[(end + 20, 7)]), "FMT-003");
+    assert_eq!(with(&[(end + 21, 1)]), "FMT-003");
+    let mut commented = [&good[..], b"rien"].concat();
+    commented[end + 20] = 4;
+    assert_eq!(code(kyf_format::read(&commented)), "FMT-003");
+    // Une entrée sur un autre volume.
+    assert_eq!(with(&[(directory + 34, 9)]), "FMT-005");
+    assert_eq!(with(&[(directory + 35, 1)]), "FMT-005");
+    // Un dossier qui porte des données.
+    let mut folder = Part::stored("images/", b"secret");
+    (folder.size, folder.crc) = (0, 0);
+    assert_eq!(after(|parts| parts.push(folder.clone())), "FMT-003");
+    folder.method = 8;
+    assert_eq!(after(|parts| parts.push(folder.clone())), "FMT-003");
+    let mut folder = Part::stored("images/", b"");
+    folder.crc = 5;
+    assert_eq!(after(|parts| parts.push(folder)), "FMT-003");
+}
+
+#[test]
+fn l_annonce_qui_suit_les_donnees_dit_la_meme_chose() {
+    let mut part = Part::deflated("document.json", br#"{"title":"Essai"}"#);
+    part.flags = 1 << 3;
+    let own = [part.crc, part.data.len() as u32, part.size];
+    let read = |head: [u32; 3], tail: &[u8]| {
+        let (first, second) = (parts()[0].clone(), parts()[1].clone());
+        let before = [first.local(), second.local()].concat();
+        let mut local = part.local();
+        for (rank, value) in head.iter().enumerate() {
+            local[14 + 4 * rank..18 + 4 * rank].copy_from_slice(&value.to_le_bytes());
+        }
+        let body = [&before[..], &local, tail].concat();
+        let directory = [
+            first.central(0),
+            second.central(first.local().len()),
+            part.central(before.len()),
+        ];
+        let directory = directory.concat();
+        let end = end(3, directory.len(), body.len());
+        code(kyf_format::read(&[body, directory, end].concat()))
+    };
+    let tail = |signed: bool, sizes: [u32; 3]| {
+        let sizes = sizes.map(u32::to_le_bytes).concat();
+        [if signed { &b"PK\x07\x08"[..] } else { b"" }, &sizes].concat()
+    };
+    for signed in [false, true] {
+        for head in [[0; 3], own] {
+            assert_eq!(read(head, &tail(signed, own)), "");
+        }
+        for rank in 0..3 {
+            let mut wrong = own;
+            wrong[rank] += 1;
+            assert_eq!(read([0; 3], &tail(signed, wrong)), "FMT-003");
+            assert_eq!(read(wrong, &tail(signed, own)), "FMT-003");
+        }
+        assert_eq!(read([0; 3], &tail(signed, [0; 3])), "FMT-003");
+    }
+    assert_eq!(read([0; 3], b""), "FMT-003");
 }
