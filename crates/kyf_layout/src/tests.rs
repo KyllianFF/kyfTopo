@@ -3,6 +3,8 @@ use kyf_model::{Aggregate, CableShape, Cabling, Device, End, Landing, Link, Medi
 use kyf_scene::Token;
 use std::time::{Duration, Instant};
 
+mod moving;
+
 fn cables(document: &Document) -> Vec<Cable> {
     layout(document).cables
 }
