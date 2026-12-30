@@ -328,8 +328,9 @@ impl Tools {
         guides.into_iter().flatten()
     }
 
+    /// Une tuile en main passe avant l'outil : seule Espace fait alors glisser le plan.
     fn is_hand(&self) -> bool {
-        self.tool == Tool::Hand || self.space.is_some()
+        self.space.is_some() || self.tool == Tool::Hand && self.placing.is_none()
     }
 
     /// Prend un événement.

@@ -5,8 +5,8 @@ use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{Field, Glyph, HEIGHT, Keyed, announce, enter_field, panel_frame};
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, Id, Key, Modifiers, Pos2, RichText, Sense, Stroke, Ui, WidgetInfo,
-    accesskit::Role, pos2, vec2,
+    self, Align, Align2, CornerRadius, Event, Id, Key, Modifiers, Pos2, RichText, Sense, Stroke, Ui,
+    WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::tools::Here;
@@ -102,10 +102,15 @@ impl Insert {
             });
         let (wanted, has_keyboard) = area.inner;
         let at = open.here.map(|here| here.plan);
-        // Un clic ailleurs la ferme ; sur elle, il choisit.
-        let is_left = !has_keyboard && !area.response.contains_pointer();
-        if wanted.is_some() || is_left {
+        // Un clic ailleurs la ferme, une autre fenêtre aussi ; sur elle, il choisit, ou ne change rien.
+        let is_over = area.response.contains_pointer();
+        let is_left = !has_keyboard && !is_over;
+        let is_behind = ui.input(|input| input.events.contains(&Event::WindowFocused(false)));
+        if wanted.is_some() || is_left || is_behind {
             self.open = None;
+        } else if !has_keyboard && ui.memory(|memory| memory.focused().is_none()) {
+            ui.memory_mut(|memory| memory.request_focus(field()));
+            ui.ctx().request_repaint();
         }
         wanted.map(|kind| (kind, at))
     }
@@ -119,10 +124,11 @@ impl Open {
         palette: &Palette,
         drawings: &mut Drawings,
     ) -> (Option<&'static DeviceKind>, bool) {
-        let id = Id::unique("Insérer").with("champ");
+        let id = field();
         let found = |text: &str| catalog::search(text).take(RESULTS).collect::<Vec<_>>();
         let mut accepted = false;
-        if self.is_new && !ui.is_sizing_pass() {
+        let arrives = self.is_new && !ui.is_sizing_pass();
+        if arrives {
             // Avant le champ : une lettre tapée à cette image est déjà pour lui.
             self.is_new = false;
             enter_field(ui, id, &self.text, false);
@@ -147,7 +153,9 @@ impl Open {
         }
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
         let field = Field::new(id, NAME).hint(HINT).room(24.0, 58.0).keeps_tab();
-        let response = field.show(ui, palette, rect.shrink(2.0), &mut self.text);
+        let response = field
+            .arrives(arrives)
+            .show(ui, palette, rect.shrink(2.0), &mut self.text);
         let slash = pos2(rect.left() + 12.0, rect.center().y);
         let painter = ui.painter();
         painter.text(slash, Align2::LEFT_CENTER, "/", strong(TEXT), palette.ink);
@@ -219,6 +227,11 @@ impl Open {
         let has_keyboard = self.is_new || ui.memory(|memory| memory.has_focus(id));
         (wanted, has_keyboard)
     }
+}
+
+/// Le nom du champ pour egui.
+fn field() -> Id {
+    Id::unique("Insérer").with("champ")
 }
 
 /// Un résultat : son dessin et son nom entier.
