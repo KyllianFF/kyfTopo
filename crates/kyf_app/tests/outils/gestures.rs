@@ -2,7 +2,7 @@
 
 use crate::{Bench, device, document, id, ids, link, trio};
 use kyf_app::session::Session;
-use kyf_app::shortcuts::{Action, Key, Mods};
+use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
 use kyf_app::tools::{Button, Cursor, Effect, Input, Tool};
 use kyf_model::{Aggregate, Device, Document, End, Interface, Landing, Link, Medium, Position};
 use kyf_scene::Point;
@@ -100,6 +100,52 @@ fn le_centre_le_plus_proche_gagne_et_ce_qui_bouge_n_attire_pas() {
     bench.release(302.0, -100.0);
     let places = bench.places();
     assert_eq!((places[0], places[4]), ((303.0, -100.0), (603.0, -99.0)));
+}
+
+/// La place de départ attire comme un voisin, axe par axe, mais sans tirets.
+#[test]
+fn hors_de_la_grille_un_equipement_retrouve_sa_place() {
+    let start = |x: f64, y: f64| {
+        let devices = vec![device("a", x, y), device("b", 900.0, 903.0)];
+        Bench::new(document(devices, Vec::new()), 1.0)
+    };
+    for (x, y) in [(47.0, 33.0), (47.3, 33.123_456)] {
+        let mut bench = start(x, y);
+        let at = bench.screen(x, y);
+        bench.press_at(at, Button::Primary);
+        bench.move_at(Point::new(at.x + 200.0, at.y + 200.0));
+        assert_ne!(bench.session.dragged(), Some(Point::default()));
+        bench.move_at(at);
+        assert_eq!(bench.session.dragged(), Some(Point::default()));
+        assert_eq!(bench.tools.guides().count(), 0);
+        bench.release_at(at, Button::Primary);
+        assert_eq!((bench.places()[0], bench.steps()), ((x, y), 0));
+    }
+    // Tiré tout droit, ou presque : l'autre axe garde sa place.
+    for wobble in [0.0, 5.0, -7.0] {
+        let mut bench = start(-425.0, 130.0);
+        bench.drag((-425.0, 130.0), (-425.0 + wobble, 333.0));
+        assert_eq!(bench.places()[0], (-425.0, 340.0));
+        let mut bench = start(-425.0, 130.0);
+        bench.drag((-425.0, 130.0), (-201.0, 130.0 + wobble));
+        assert_eq!(bench.places()[0], (-200.0, 130.0));
+    }
+    let mut bench = start(-425.0, 130.0);
+    bench.drag((-425.0, 130.0), (-434.0, 333.0));
+    assert_eq!(bench.places()[0], (-440.0, 340.0));
+    // Le plus proche gagne. Un voisin déjà aligné au départ le reste, et ses tirets se voient.
+    for (x, wanted, landed, guides) in [
+        (894.0, 896.0, 894.0, 0),
+        (894.0, 898.0, 900.0, 1),
+        (900.0, 903.0, 900.0, 1),
+    ] {
+        let mut bench = start(x, 0.0);
+        bench.press(x, 0.0);
+        bench.move_to(wanted, 200.0);
+        assert_eq!(bench.tools.guides().count(), guides);
+        bench.release(wanted, 200.0);
+        assert_eq!(bench.places()[0], (landed, 200.0));
+    }
 }
 
 /// Critère 4.
@@ -238,6 +284,8 @@ fn un_agregat_se_choisit_en_entier() {
     let mut bench = Bench::new(grouped(), 1.0);
     bench.click(250.0, 0.0);
     assert_eq!(bench.chosen(), ["g0", "g1"]);
+    // La barre compte comme le message : ce qui partira du document.
+    assert_eq!(kyf_app::texts::elements(bench.chosen().len()), "2 éléments");
     // Il compte pour un trait à l'écran : c'est un choix seul.
     assert_eq!(bench.session.focus().chosen_cables().collect::<Vec<_>>(), [0]);
     let Effect::Say(notice) = bench.act(Action::Delete) else {
@@ -248,8 +296,9 @@ fn un_agregat_se_choisit_en_entier() {
     assert_eq!(bench.session.document().aggregates().len(), 2);
     bench.session.undo().unwrap();
     bench.settle();
-    // Maj retire l'agrégat d'un bloc.
+    // Maj prend ou retire l'agrégat d'un bloc.
     bench.mods = Mods::SHIFT;
+    bench.click(250.0, 0.0);
     assert_eq!(bench.chosen(), ["g0", "g1"]);
     bench.click(250.0, 0.0);
     assert!(bench.chosen().is_empty());
@@ -332,6 +381,41 @@ fn echap_ou_la_fenetre_perdue_abandonne_le_glissement() {
         assert_eq!((bench.steps(), bench.chosen()), (1, vec!["a"]));
         // Un second Échap n'est plus au geste.
         assert_eq!(bench.key(Mods::NONE, Key::Escape), Effect::Window(Action::Cancel));
+    }
+}
+
+/// Alt, Maj ou Ctrl peuvent servir au geste : Échap les ignore.
+#[test]
+fn echap_agit_quelles_que_soient_les_touches_tenues() {
+    let all = Mods {
+        ctrl: true,
+        shift: true,
+        alt: true,
+    };
+    for mods in [Mods::NONE, Mods::SHIFT, Mods::CTRL, Mods::ALT, all] {
+        let mut bench = Bench::new(trio(), 1.0);
+        bench.press(0.0, 0.0);
+        bench.mods = mods;
+        bench.move_to(100.0, 100.0);
+        assert_eq!(bench.key(mods, Key::Escape), Effect::Taken);
+        bench.release(100.0, 100.0);
+        assert_eq!((bench.places()[0], bench.steps()), ((0.0, 0.0), 0));
+
+        let mut bench = Bench::new(trio(), 1.0);
+        bench.select("c");
+        bench.mods = mods;
+        bench.press(-90.0, -90.0);
+        bench.move_to(500.0, 200.0);
+        assert_eq!(bench.key(mods, Key::Escape), Effect::Taken);
+        assert!(bench.tools.frame().is_none());
+        bench.release(500.0, 200.0);
+        assert_eq!(bench.chosen(), ["c"]);
+
+        bench.key(Mods::NONE, Key::Arrow(Arrow::Right));
+        assert_eq!(bench.key(mods, Key::Escape), Effect::Taken);
+        bench.give(Input::KeyUp(Key::Arrow(Arrow::Right)));
+        assert_eq!(bench.steps(), 0);
+        assert_eq!(bench.key(mods, Key::Escape), Effect::Window(Action::Cancel));
     }
 }
 
@@ -420,6 +504,27 @@ fn un_bouton_relache_hors_de_la_fenetre_termine_le_geste() {
     assert_eq!((bench.places()[0], bench.steps()), ((100.0, 60.0), 1));
 }
 
+/// Relâché puis rappuyé dans la même image, sans que le relâchement arrive : l'ancien geste est abandonné.
+#[test]
+fn un_second_appui_abandonne_le_geste_en_cours() {
+    let mut bench = Bench::new(trio(), 1.0);
+    bench.press(0.0, 0.0);
+    bench.move_to(100.0, 0.0);
+    bench.press(400.0, 130.0);
+    assert!(bench.session.dragged().is_none());
+    bench.move_to(500.0, 130.0);
+    bench.release(500.0, 130.0);
+    assert_eq!(bench.places()[..2], [(0.0, 0.0), (500.0, 130.0)]);
+    assert_eq!((bench.steps(), bench.chosen()), (1, vec!["b"]));
+    // Un cadre abandonné rend le choix d'avant ; Maj y ajoute.
+    bench.press(-90.0, -90.0);
+    bench.move_to(50.0, 50.0);
+    bench.mods = Mods::SHIFT;
+    bench.press(210.0, 470.0);
+    bench.release(210.0, 470.0);
+    assert_eq!(bench.chosen(), ["b", "c"]);
+}
+
 #[test]
 fn alt_agit_sans_bouger_la_souris() {
     let mut bench = Bench::new(trio(), 1.0);
@@ -472,7 +577,6 @@ fn pres_du_bord_le_plan_defile_a_la_meme_vitesse() {
 fn le_cadre_fait_defiler_le_plan_et_garde_son_coin() {
     let mut bench = Bench::new(trio(), 2.0);
     bench.press(-90.0, -90.0);
-    // Sans avoir encore de cadre, un appui près du bord ne fait rien défiler.
     let edge = Point::new(1200.0, 1000.0);
     bench.move_at(edge);
     for _ in 0..60 {
@@ -480,6 +584,127 @@ fn le_cadre_fait_defiler_le_plan_et_garde_son_coin() {
     }
     bench.release_at(edge, Button::Primary);
     assert_eq!(bench.chosen(), ["a", "b", "c"]);
+}
+
+/// Sans avoir encore de cadre, ni rien qui bouge, un appui près du bord ne fait rien défiler.
+#[test]
+fn un_simple_appui_pres_du_bord_ne_fait_rien_defiler() {
+    // Dans le vide, puis sur `c`, amené sous le pointeur.
+    for origin in [Point::new(5_000.0, 5_000.0), Point::new(-980.0, -520.0)] {
+        let mut bench = Bench::new(trio(), 1.0);
+        bench.session.set_view(kyf_scene::View { zoom: 1.0, origin });
+        let view = bench.session.view();
+        bench.press_at(Point::new(1190.0, 990.0), Button::Primary);
+        for x in [1190.0, 1191.0, 1192.0] {
+            bench.move_at(Point::new(x, 990.0));
+            for _ in 0..10 {
+                bench.tick(0.05);
+                assert!(!bench.tools.scrolls());
+            }
+        }
+        assert_eq!(bench.session.view(), view);
+        bench.release_at(Point::new(1192.0, 990.0), Button::Primary);
+        assert_eq!(bench.chosen().len(), usize::from(origin.x < 0.0));
+    }
+}
+
+/// Au-delà de la limite du plan, il n'y a plus rien à voir ni à atteindre.
+#[test]
+fn le_defilement_s_arrete_a_la_limite_du_plan() {
+    let far = kyf_model::MAX_COORDINATE;
+    for zoom in [1.0, 0.05] {
+        for side in [1.0, -1.0] {
+            // Un équipement, puis un cadre.
+            for from in [0.0, 150.0] {
+                let place = side * (far - 2_000.0);
+                let start = document(vec![device("a", place, 0.0)], Vec::new());
+                let mut bench = Bench::new(start, zoom);
+                bench.session.set_view(kyf_scene::View {
+                    zoom,
+                    origin: Point::new(place - 600.0 / zoom, -500.0 / zoom),
+                });
+                bench.press_at(Point::new(600.0, 500.0 + from), Button::Primary);
+                let edge = Point::new(600.0 + side * 600.0, 500.0);
+                bench.move_at(edge);
+                assert_eq!(bench.tools.scrolls(), zoom == 1.0);
+                for _ in 0..600 {
+                    bench.tick(0.016);
+                }
+                assert!(!bench.tools.scrolls());
+                let under = bench.session.view().to_plan(edge).x * side;
+                assert!(under >= far && under <= far + 12.0 / zoom + 10_000.0, "{under}");
+                let view = bench.session.view();
+                bench.tick(0.016);
+                assert_eq!(bench.session.view(), view);
+                if from == 0.0 {
+                    assert_eq!(bench.session.dragged(), Some(Point::new(side * 2_000.0, 0.0)));
+                }
+                // L'autre axe défile encore, et l'on revient par l'autre bord.
+                bench.move_at(Point::new(edge.x, 1000.0));
+                bench.tick(0.016);
+                assert!(bench.tools.scrolls());
+                assert_eq!(bench.session.view().origin.x, view.origin.x);
+                bench.move_at(Point::new(1200.0 - edge.x, 500.0));
+                assert!(bench.tools.scrolls());
+            }
+        }
+    }
+}
+
+/// Seule la souris commence un geste : le zoom et le défilement déplacent le plan sous elle, pas l'objet.
+#[test]
+fn zoomer_sans_bouger_la_souris_ne_commence_rien() {
+    for (x, y) in [(400.0, 130.0), (-90.0, -90.0)] {
+        for keys in ["+", "-", "+++", "---+"] {
+            let mut bench = Bench::new(trio(), 1.0);
+            let at = bench.screen(x, y);
+            bench.press_at(at, Button::Primary);
+            bench.tick(0.016);
+            for key in keys.chars() {
+                bench.tap(Mods::NONE, Key::Char(key));
+                bench.move_at(at);
+            }
+            bench.session.pan_by(70.0, 0.0);
+            bench.move_at(Point::new(at.x + 2.0, at.y));
+            assert!(bench.session.dragged().is_none() && bench.tools.frame().is_none());
+            // Assez loin, le geste commence, et l'objet revient sous le pointeur.
+            let away = Point::new(at.x + 30.0, at.y + 30.0);
+            bench.mods = Mods::ALT;
+            bench.move_at(away);
+            let under = bench.session.view().to_plan(away);
+            if x > 0.0 {
+                let by = bench.session.dragged().unwrap();
+                assert!((x + by.x - under.x).abs() <= 0.5 && (y + by.y - under.y).abs() <= 0.5);
+            } else {
+                let frame = bench.tools.frame().unwrap();
+                assert_eq!(frame, kyf_scene::Rect::from_points(Point::new(x, y), under));
+            }
+            bench.key(Mods::NONE, Key::Escape);
+            bench.release_at(away, Button::Primary);
+            // Sans avoir bougé, c'est un clic.
+            let mut bench = Bench::new(trio(), 1.0);
+            bench.select("c");
+            bench.press_at(at, Button::Primary);
+            bench.tap(Mods::NONE, Key::Char('+'));
+            bench.release_at(at, Button::Primary);
+            let chosen = if x > 0.0 { vec!["b"] } else { Vec::new() };
+            assert_eq!((bench.steps(), bench.chosen()), (0, chosen));
+        }
+    }
+}
+
+/// Un cadre ouvert le reste quand le plan a défilé et que le pointeur revient où il était.
+#[test]
+fn un_cadre_ouvert_ne_se_referme_pas_au_point_d_appui() {
+    let mut bench = Bench::new(trio(), 1.0);
+    bench.press(-90.0, -90.0);
+    let at = bench.screen(-90.0, -90.0);
+    bench.move_to(100.0, 100.0);
+    bench.session.pan_by(-300.0, -300.0);
+    bench.move_at(at);
+    assert!(bench.tools.frame().is_some());
+    bench.release_at(at, Button::Primary);
+    assert_eq!(bench.chosen(), ["a"]);
 }
 
 #[test]

@@ -115,6 +115,10 @@ impl Chord {
 
     /// Vrai si ce qui vient d'être tapé vaut ce raccourci.
     fn matches(self, typed: Self) -> bool {
+        // Échap arrête un geste, et des touches peuvent être tenues pour lui.
+        if self.key == Key::Escape {
+            return typed.key == Key::Escape;
+        }
         let (Key::Char(own), Key::Char(other)) = (self.key, typed.key) else {
             return self == typed;
         };
@@ -410,6 +414,15 @@ mod tests {
                 assert_eq!(find(*chord).unwrap().action, line.action);
             }
         }
+    }
+
+    #[test]
+    fn echap_vaut_avec_n_importe_quelle_touche_tenue() {
+        for mods in [Mods::NONE, Mods::SHIFT, Mods::CTRL, Mods::ALT] {
+            assert_eq!(action(mods, Key::Escape), Some(Action::Cancel));
+        }
+        // Les autres touches non.
+        assert_eq!(action(Mods::CTRL, Key::Delete), None);
     }
 
     #[test]

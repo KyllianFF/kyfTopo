@@ -15,7 +15,7 @@ pub struct Magnets {
     by_y: Vec<Point>,
 }
 
-/// Une place trouvée, et les centres qui l'ont attirée : à la verticale, puis à l'horizontale.
+/// Une place trouvée, et les voisins qui l'ont attirée : à la verticale, puis à l'horizontale.
 pub struct Landing {
     pub at: Point,
     pub guides: [Option<Point>; 2],
@@ -35,9 +35,9 @@ impl Magnets {
         Self { by_x, by_y }
     }
 
-    /// La place à prendre pour aller vers `wanted`. Chaque axe a la sienne : le centre le plus proche à moins de `reach`, sinon la
-    /// grille.
-    pub fn land(&self, wanted: Point, reach: f64) -> Landing {
+    /// La place à prendre pour aller de `start` vers `wanted`. Chaque axe a la sienne : le centre le plus proche à moins de
+    /// `reach`, sinon la grille. Le départ compte parmi les centres, sans se montrer : hors de la grille, on y revient.
+    pub fn land(&self, start: Point, wanted: Point, reach: f64) -> Landing {
         let x = nearest(
             &self.by_x,
             |place| (place.x, place.y),
@@ -50,11 +50,10 @@ impl Magnets {
             (wanted.y, wanted.x),
             reach,
         );
+        let (x_at, x) = settle(start.x, wanted.x, x.map(|place| (place.x, place)), reach);
+        let (y_at, y) = settle(start.y, wanted.y, y.map(|place| (place.y, place)), reach);
         Landing {
-            at: Point::new(
-                x.map_or_else(|| on_grid(wanted.x), |place| place.x),
-                y.map_or_else(|| on_grid(wanted.y), |place| place.y),
-            ),
+            at: Point::new(x_at, y_at),
             guides: [x, y],
         }
     }
@@ -84,6 +83,16 @@ fn nearest(
     let near = [split.checked_sub(1), Some(split)].into_iter().flatten();
     let near = near.filter_map(|rank| row.get(rank).copied());
     near.min_by(|a, b| (axes(a).1 - across).abs().total_cmp(&(axes(b).1 - across).abs()))
+}
+
+/// Une place sur un axe, et le voisin qui l'a donnée. À égalité, le voisin l'emporte sur le départ : il s'aligne avec lui.
+fn settle(start: f64, wanted: f64, near: Option<(f64, Point)>, reach: f64) -> (f64, Option<Point>) {
+    let away = (start - wanted).abs();
+    match near {
+        Some((line, place)) if (line - wanted).abs() <= away => (line, Some(place)),
+        _ if away < reach => (start, None),
+        _ => (on_grid(wanted), None),
+    }
 }
 
 /// Comme kyfRev : à mi-chemin, vers la droite ou le bas.

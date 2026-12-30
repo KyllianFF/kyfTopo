@@ -7,7 +7,7 @@
 - **Une différence** donne, pour chaque objet touché, son contenu et son rang avant et après. Le rang compte : l'ordre du document décide du dessin et du choix des routes. Un objet rendu en fin de liste changerait le plan après « Annuler ».
 - **Tout ou rien.** Le nouveau document passe par les mêmes contrôles qu'à la lecture. S'ils échouent, l'ancien est intact.
 - **Le bon document.** L'objet d'avant doit être à sa place et égal, sinon la différence est refusée.
-- **Annuler** applique la différence retournée ; **Rétablir** l'applique à nouveau. Chaque pas garde la sélection d'avant et d'après. Une flèche tenue ne fait qu'un pas.
+- **Annuler** applique la différence retournée ; **Rétablir** l'applique à nouveau. Une flèche tenue ne fait qu'un pas.
 - **Bornes** : 200 pas, et 256 Mo estimés. Les plus anciens partent ; le dernier reste toujours.
 - **Un refus** est un code et ses paramètres, jamais une phrase.
 
@@ -16,6 +16,10 @@
 **Un plan ne change jamais.** Tracés, scène, index et étiquettes d'un document forment un `Plan`, calculé à part et remplacé d'un coup. Entre une action et son plan, l'écran montre encore l'ancien, et tous les rangs sont ceux de l'ancien document : la session retrouve chaque objet par son identifiant, et ne laisse plus viser ce qui est parti. Un état a un numéro que rien d'autre ne porte ; un plan calculé pour un autre état est jeté.
 
 **Annuler rend aussi le même dessin.** Chaque pas garde, dans les deux sens, les routes de câbles qu'il a fait changer. Elles ne sont connues qu'à l'arrivée du plan : les deux pas voisins sont alors refaits. Un plan sauté, quand les actions vont plus vite que lui, ne fait donc rien perdre.
+
+**Le choix courant demeure.** Après « Annuler » ou « Rétablir », la sélection reste ce qu'elle était, moins ce qui a disparu ; ce qui revient n'est pas choisi. C'est la règle de kyfRev. Rendre la sélection du pas changeait le choix sans qu'on le demande : Suppr, juste après, retirait autre chose que l'objet qu'on venait de choisir. L'historique garde encore la sélection de chaque côté d'un pas ; la session ne la lit plus.
+
+**Un câble compté est un câble du document.** Un agrégat de quatre câbles se choisit d'un clic et se dessine d'un trait, mais il compte pour quatre, dans le message de suppression comme dans « 4 éléments ». La spécification du lot le comptait pour un ; le nombre dit plutôt ce qui disparaît du schéma.
 
 **Écarté.**
 

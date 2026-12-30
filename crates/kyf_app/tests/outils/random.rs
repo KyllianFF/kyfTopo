@@ -177,7 +177,7 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
         (at(600.0, 500.0), 'h'),
     ] {
         for button in [Button::Primary, Button::Secondary, Button::Middle] {
-            for mods in [Mods::NONE, Mods::SHIFT, Mods::ALT] {
+            for mods in [Mods::NONE, Mods::SHIFT, Mods::CTRL, Mods::ALT] {
                 for steps in 0..=5 {
                     for lost in [false, true] {
                         let mut bench = Bench::new(trio(), 1.0);
@@ -197,7 +197,8 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
                         if lost {
                             bench.give(Input::FocusLost);
                         } else {
-                            bench.key(Mods::NONE, Key::Escape);
+                            // Ce qui est tenu pour le geste l'est encore.
+                            bench.key(mods, Key::Escape);
                         }
                         bench.release_at(at(300.0, 300.0), button);
                         assert_eq!(bench.session.document(), &start);

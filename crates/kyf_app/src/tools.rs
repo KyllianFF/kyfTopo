@@ -12,11 +12,11 @@ mod select;
 pub use magnet::{GRID, MAGNET};
 pub use select::START;
 
-use crate::session::{Refused, Session};
+use crate::session::{Insets, Refused, Session};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
 use hand::Pan;
-use kyf_model::ObjectId;
+use kyf_model::{MAX_COORDINATE, ObjectId};
 use kyf_scene::{Point, Rect};
 use select::Hold;
 
@@ -291,9 +291,11 @@ impl Tools {
         done.unwrap_or_else(Effect::Failed)
     }
 
-    /// Abandonne tout geste. Rien n'a changé dans le document, et le choix est celui d'avant le cadre.
+    /// Abandonne tout geste. Rien n'a changé dans le document, et le choix est celui d'avant le cadre. Espace, si elle est tenue,
+    /// ne choisira rien.
     fn cancel(&mut self, session: &mut Session) -> Effect {
         self.scrolls = false;
+        self.space = self.space.map(|_| true);
         self.arrows.clear();
         let run = self.run.take();
         let hand = self.hand.take();
@@ -312,8 +314,11 @@ impl Tools {
         mods: Mods,
         session: &mut Session,
     ) -> Result<Effect, Refused> {
-        if self.hand.is_some() {
-            return Ok(Effect::None);
+        match &self.hand {
+            // Son relâchement s'est perdu : ce qu'il faisait ne doit pas continuer d'ici.
+            Some((own, _)) if *own == button => _ = self.cancel(session),
+            Some(_) => return Ok(Effect::None),
+            None => {}
         }
         self.settle(session)?;
         (self.at, self.mods) = (at, mods);
@@ -356,7 +361,8 @@ impl Tools {
         Ok(Effect::None)
     }
 
-    /// Près du bord, le plan défile sous un objet déplacé ou un cadre. La vitesse ne dépend pas de la fluidité.
+    /// Près du bord, le plan défile sous un objet déplacé ou un cadre, jusqu'à la limite du plan. La vitesse ne dépend pas de la
+    /// fluidité.
     fn scroll(&mut self, seconds: f64, session: &mut Session) {
         self.scrolls = false;
         let Some((_, Hand::Select(hold))) = &self.hand else {
@@ -365,12 +371,19 @@ impl Tools {
         if !hold.moves() && hold.frame().is_none() {
             return;
         }
-        let speed = |place: f64, size: f64| {
-            let deep = (EDGE - place).max(0.0) - (place - size + EDGE).max(0.0);
-            -deep.clamp(-EDGE, EDGE) / EDGE * EDGE_SPEED
+        // `under` : ce que montre le plan sous le pointeur, sur le même axe.
+        let speed = |place: f64, size: f64, under: f64| {
+            let deep = (place - size + EDGE).max(0.0) - (EDGE - place).max(0.0);
+            if deep * under > 0.0 && under.abs() >= MAX_COORDINATE {
+                return 0.0;
+            }
+            deep.clamp(-EDGE, EDGE) / EDGE * EDGE_SPEED
         };
-        let size = session.size();
-        let (x, y) = (speed(self.at.x, size.x), speed(self.at.y, size.y));
+        let (size, under) = (session.size(), session.view().to_plan(self.at));
+        let (x, y) = (
+            speed(self.at.x, size.x, under.x),
+            speed(self.at.y, size.y, under.y),
+        );
         self.scrolls = x != 0.0 || y != 0.0;
         if self.scrolls {
             let seconds = seconds.clamp(0.0, LONG_FRAME);
@@ -525,13 +538,18 @@ impl Tools {
     }
 }
 
-/// Le menu demandé au clavier s'ouvre sous l'objet qui l'a, choisi d'abord s'il ne l'était pas ; sinon sous le premier choisi.
+/// Le menu demandé au clavier s'ouvre sous l'objet qui l'a, choisi d'abord s'il ne l'était pas ; sinon sous le premier choisi. La
+/// vue glisse pour montrer l'objet ; d'un câble qui dépasse encore, c'est le point de l'écran le plus proche.
 fn menu_place(session: &mut Session) -> Option<Point> {
     let current = session.current().cloned();
     let id: ObjectId = current.or_else(|| session.selection().first().cloned())?;
     if !session.is_selected(&id) {
         session.choose(&id);
     }
-    let place = session.place(&id)?;
-    Some(Point::new(place.center().x, place.max.y))
+    session.show(&id, Insets::default());
+    let (place, size) = (session.place(&id)?, session.size());
+    Some(Point::new(
+        place.center().x.max(0.0).min(size.x),
+        place.max.y.max(0.0).min(size.y),
+    ))
 }

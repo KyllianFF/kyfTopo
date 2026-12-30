@@ -193,7 +193,8 @@ impl Session {
         self.history.can_redo()
     }
 
-    /// Annule le dernier pas, et rend la sélection de ce moment-là. Faux s'il n'y en a pas, ou pendant un déplacement.
+    /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. Faux s'il n'y en a pas, ou pendant un
+    /// déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -207,7 +208,7 @@ impl Session {
         Ok(self.restore(restored, memory))
     }
 
-    /// Refait le premier pas annulé. Faux s'il n'y en a pas, ou pendant un déplacement.
+    /// Refait le premier pas annulé. Le choix suit la même règle. Faux s'il n'y en a pas, ou pendant un déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -226,7 +227,8 @@ impl Session {
         if let Some(memory) = memory {
             self.memory = Arc::new(memory);
         }
-        self.change(restored.document, &restored.selection);
+        let chosen = self.selection.clone();
+        self.change(restored.document, &chosen);
         true
     }
 

@@ -72,7 +72,14 @@ impl Session {
     /// Donne le clavier à un objet, ou à aucun. La vue glisse juste assez pour le montrer entre les barres.
     pub fn go_to(&mut self, id: Option<&ObjectId>, insets: Insets) {
         self.current = id.cloned();
-        let target = id.and_then(|id| self.target_of(id));
+        if let Some(id) = id {
+            self.show(id, insets);
+        }
+    }
+
+    /// Fait glisser la vue juste assez pour montrer un objet.
+    pub(crate) fn show(&mut self, id: &ObjectId, insets: Insets) {
+        let target = self.target_of(id);
         let Some((target, place)) = target.and_then(|target| Some((target, self.place_of(target)?))) else {
             return;
         };

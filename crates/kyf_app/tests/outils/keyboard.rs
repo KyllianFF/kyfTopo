@@ -161,7 +161,8 @@ fn supprimer_dit_ce_qui_part_et_le_message_vaut_jusqu_a_l_action_suivante() {
     assert_eq!(notice.undoes, Some(bench.session.version()));
     bench.act(Action::Undo);
     assert_eq!(bench.session.document(), &start);
-    assert_eq!(bench.chosen(), ["b"]);
+    // Ce qui revient n'est pas choisi.
+    assert!(bench.chosen().is_empty());
     assert_ne!(notice.undoes, Some(bench.session.version()));
 
     // Deux équipements reliés entre eux : leur câble compte une fois, même choisi.
@@ -179,6 +180,27 @@ fn supprimer_dit_ce_qui_part_et_le_message_vaut_jusqu_a_l_action_suivante() {
     assert_eq!(bench.tap(Mods::NONE, Key::Delete), Effect::None);
     bench.select("a");
     assert_eq!(said(&bench.act(Action::Delete)), "A retiré, avec 1 câble.");
+}
+
+/// Le choix courant demeure, moins ce qui a disparu : ce qui se supprime ensuite est toujours ce que l'on voit choisi.
+#[test]
+fn annuler_et_retablir_gardent_le_choix_courant() {
+    let mut bench = Bench::new(trio(), 1.0);
+    bench.select("a");
+    bench.arrow(Mods::NONE, Arrow::Right);
+    bench.select("b ab");
+    bench.tap(Mods::CTRL, Key::Char('z'));
+    assert_eq!((bench.places()[0], bench.chosen()), ((0.0, 0.0), vec!["b", "ab"]));
+    bench.tap(Mods::CTRL, Key::Char('y'));
+    assert_eq!(bench.chosen(), ["b", "ab"]);
+    bench.select("b");
+    let effect = bench.tap(Mods::NONE, Key::Delete);
+    assert_eq!(said(&effect), "B retiré, avec 2 câbles.");
+    bench.tap(Mods::CTRL, Key::Char('z'));
+    // Rétablir une suppression retire du choix ce qui repart, et rien d'autre.
+    bench.select("c bc b a");
+    bench.tap(Mods::CTRL, Key::Char('y'));
+    assert_eq!(bench.chosen(), ["c", "a"]);
 }
 
 #[test]
@@ -338,6 +360,12 @@ fn chaque_objet_se_dit_et_se_choisit_au_clavier() {
     bench.click(-90.0, -90.0);
     bench.give(Input::KeyUp(Key::Space));
     assert_eq!(bench.chosen(), ["core"]);
+    // Échap y renonce, même tenue ensuite.
+    bench.key(Mods::NONE, Key::Space);
+    bench.key(Mods::NONE, Key::Escape);
+    bench.repeat(Mods::NONE, Key::Space);
+    bench.give(Input::KeyUp(Key::Space));
+    assert_eq!(bench.chosen(), ["core"]);
     bench.tap(Mods::NONE, Key::Space);
     assert_eq!(bench.chosen(), ["b"]);
     let cable = bench.session.spots().next.unwrap();
@@ -352,6 +380,40 @@ fn chaque_objet_se_dit_et_se_choisit_au_clavier() {
     let at = Point::new(place.center().x, place.max.y);
     assert_eq!(bench.key(Mods::SHIFT, Key::F10), Effect::Menu { at });
     assert_eq!(bench.chosen(), ["l"]);
+}
+
+/// La vue glisse d'abord, comme avec Tab. D'un câble plus long que l'écran, le menu prend le point visible le plus proche.
+#[test]
+fn le_menu_au_clavier_s_ouvre_toujours_a_l_ecran() {
+    for zoom in [0.3, 1.0, 4.0] {
+        for name in ["a", "b", "ab", "bc"] {
+            for (x, y) in [(0.0, 0.0), (-3_000.0, 0.0), (900.0, 5_000.0), (0.0, -700.0)] {
+                for has_keyboard in [false, true] {
+                    let mut bench = Bench::new(trio(), zoom);
+                    if has_keyboard {
+                        bench.session.go_to(Some(&id(name)), Insets::default());
+                    } else {
+                        bench.select(name);
+                    }
+                    bench.session.pan_by(x, y);
+                    let Effect::Menu { at } = bench.key(Mods::NONE, Key::Menu) else {
+                        panic!("aucun menu");
+                    };
+                    assert!(
+                        (0.0..=1200.0).contains(&at.x) && (0.0..=1000.0).contains(&at.y),
+                        "{at:?}"
+                    );
+                    let place = bench.session.place(&id(name)).unwrap();
+                    let is_device = name.len() == 1;
+                    let gap = (at.x - place.center().x).hypot(at.y - place.max.y);
+                    assert!(!is_device || gap < 1e-6);
+                    assert!(place.min.x <= 1200.0 && place.max.x >= 0.0);
+                    assert!(place.min.y <= 1000.0 && place.max.y >= 0.0);
+                    assert_eq!(bench.chosen(), [name]);
+                }
+            }
+        }
+    }
 }
 
 #[test]

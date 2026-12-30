@@ -24,6 +24,8 @@ pub enum Hold {
 /// Un équipement saisi, déjà choisi.
 pub struct Grab {
     id: ObjectId,
+    /// Où l'on a appuyé, à l'écran.
+    pressed: Point,
     /// Le point du plan sous le pointeur, à l'appui.
     from: Point,
     /// Une fois en mouvement.
@@ -42,12 +44,16 @@ struct Course {
 
 /// Un cadre de sélection, par ses deux coins dans le plan.
 pub struct Frame {
+    /// Où l'on a appuyé, à l'écran.
+    pressed: Point,
     from: Point,
     to: Point,
     /// Ce qui était choisi avant l'appui.
     before: Vec<ObjectId>,
     /// Vrai s'il s'ajoute au choix.
     adds: bool,
+    /// Vrai dès que la souris est allée assez loin : le zoom et le défilement ne commencent rien à eux seuls.
+    has_begun: bool,
     /// Vrai s'il est assez grand pour en être un.
     is_open: bool,
 }
@@ -63,10 +69,12 @@ pub fn press(at: Point, mods: Mods, session: &mut Session) -> Option<Hold> {
             session.select(None);
         }
         return Some(Hold::Frame(Frame {
+            pressed: at,
             from,
             to: from,
             before,
             adds: mods.adds(),
+            has_begun: false,
             is_open: false,
         }));
     };
@@ -82,6 +90,7 @@ pub fn press(at: Point, mods: Mods, session: &mut Session) -> Option<Hold> {
     }
     is_device.then_some(Hold::Device(Grab {
         id: first,
+        pressed: at,
         from,
         course: None,
     }))
@@ -124,16 +133,25 @@ impl Hold {
         course.guides.map(|other| Some((course.at, other?)))
     }
 
-    /// Suit le pointeur. Tout part de l'appui : le plan peut avoir bougé ou changé de zoom entre-temps, l'objet reste dessous.
+    /// Suit le pointeur. Le geste commence quand il est assez loin de l'appui, à l'écran. Ensuite tout part de l'appui : le plan peut
+    /// avoir bougé ou changé de zoom entre-temps, l'objet reste dessous.
     pub fn follow(&mut self, at: Point, mods: Mods, session: &mut Session) -> Result<(), Refused> {
         let view = session.view();
         let to = view.to_plan(at);
         match self {
-            Self::Device(grab) => grab.follow(to, mods, session),
+            Self::Device(grab) => {
+                let away = (at.x - grab.pressed.x).hypot(at.y - grab.pressed.y);
+                if grab.course.is_none() && away > START {
+                    grab.course = grab.start(session)?;
+                }
+                grab.follow(to, mods, session)
+            }
             Self::Frame(frame) => {
                 frame.to = to;
                 let size = Rect::from_points(frame.from, to);
-                frame.is_open = size.width().max(size.height()) * view.zoom >= SMALL;
+                let away = (at.x - frame.pressed.x).abs().max((at.y - frame.pressed.y).abs());
+                frame.has_begun |= away >= SMALL;
+                frame.is_open = frame.has_begun && size.width().max(size.height()) * view.zoom >= SMALL;
                 Ok(())
             }
         }
@@ -173,12 +191,6 @@ impl Grab {
     fn follow(&mut self, to: Point, mods: Mods, session: &mut Session) -> Result<(), Refused> {
         let by = Point::new(to.x - self.from.x, to.y - self.from.y);
         let zoom = session.view().zoom;
-        if self.course.is_none() {
-            if by.x.hypot(by.y) * zoom <= START {
-                return Ok(());
-            }
-            self.course = self.start(session)?;
-        }
         let Some(course) = &mut self.course else {
             return Ok(());
         };
@@ -188,9 +200,8 @@ impl Grab {
             // Une fraction ferait bouger certains câbles au lâcher.
             Point::new(round(by.x), round(by.y))
         } else {
-            let landing = course
-                .magnets
-                .land(Point::new(start.x + by.x, start.y + by.y), MAGNET / zoom);
+            let wanted = Point::new(start.x + by.x, start.y + by.y);
+            let landing = course.magnets.land(start, wanted, MAGNET / zoom);
             course.guides = landing.guides;
             Point::new(landing.at.x - start.x, landing.at.y - start.y)
         };
