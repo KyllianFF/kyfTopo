@@ -1,7 +1,7 @@
 //! Changer le nom d'un équipement : sur place (F2, double clic), ou dans la petite barre près de lui (planche 2C).
 
 use crate::theme::{Palette, SMALL, TEXT, background, regular, shadow, strong};
-use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, enter_field, panel_frame, strip};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, bound, enter_field, panel_frame, strip};
 use eframe::egui::{
     self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, accesskit::Role, pos2, vec2,
 };
@@ -19,12 +19,14 @@ const FIELD: (f32, f32) = (96.0, 260.0);
 const FIELD_PAD: (f32, f32) = (4.0, 5.0);
 /// Largeur du nom dans la petite barre.
 const BAR_FIELD: f32 = 116.0;
-/// Entre un équipement et la petite barre : son relief et son cadre.
-const AWAY: f32 = 20.0;
+/// Entre un équipement et la petite barre : son relief et son cadre, puis sa poignée quand elle est de côté.
+const AWAY: (f32, f32) = (20.0, 28.0);
 /// Entre le champ et la phrase du refus.
 const REFUSAL: f32 = 5.0;
 /// Ce que dit le champ au lecteur d'écran.
 const NAME: &str = "Nom de l'équipement";
+/// La bulle de « Connecter ».
+const CONNECT: &str = "Connecter : tirer un câble de cet équipement (C)";
 
 /// Où l'on écrit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,14 +74,83 @@ pub struct Named {
 pub struct Rename {
     editing: Option<Editing>,
     /// Où est la petite barre.
-    near: Option<Near>,
+    near: Beside,
 }
 
-/// De quel côté de l'équipement est la petite barre, et pour quoi ce côté a été choisi.
+/// La place d'une petite barre près de ce qui est choisi.
+#[derive(Default)]
+pub struct Beside(Option<Near>);
+
+/// De quel côté de l'objet est la petite barre, et pour quoi ce côté a été choisi.
 struct Near {
-    device: ObjectId,
+    object: ObjectId,
     seen: (Version, View, Rect, Rect),
     side: usize,
+}
+
+/// Près de quoi une petite barre se pose.
+pub struct Around<'a> {
+    pub object: &'a ObjectId,
+    /// Sa place dans la fenêtre.
+    pub place: Rect,
+    /// Il monte : dessus ou dessous, la barre serait sur lui.
+    pub climbs: bool,
+    /// Le coin du plan.
+    pub corner: Pos2,
+}
+
+impl Beside {
+    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
+    /// bouge, et à égalité. `None` si l'objet n'est pas à l'écran, ou si aucun côté n'a la place.
+    pub fn find(
+        &mut self,
+        session: &Session,
+        around: &Around<'_>,
+        size: egui::Vec2,
+        free: Rect,
+    ) -> Option<Pos2> {
+        let Around {
+            object,
+            place: device,
+            corner,
+            climbs,
+        } = *around;
+        if !free.intersects(device) {
+            return None;
+        }
+        let mut sides = sides(device, size, free);
+        if climbs && (sides[2].is_some() || sides[3].is_some()) {
+            sides[..2].fill(None);
+        }
+        let before = self.0.take_if(|near| near.object == *object);
+        let seen = (session.plan().version(), session.view(), device, free);
+        let known = before.as_ref().map(|near| near.side);
+        if let Some(near) = before.filter(|near| near.seen == seen) {
+            return sides[self.0.insert(near).side];
+        }
+        // Un équipement qui vient d'arriver attend le plan qui place son nom.
+        if known.is_none() && session.draft().is_some() {
+            return None;
+        }
+        let hides = |at: Pos2| {
+            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
+            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
+            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
+        };
+        let costs = sides.iter().enumerate();
+        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
+        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
+            let moves = |side: &usize| known.is_some_and(|known| known != *side);
+            let order = a.total_cmp(c).then(b.total_cmp(d));
+            order.then(moves(one).cmp(&moves(two)))
+        })?;
+        self.0 = Some(Near {
+            object: object.clone(),
+            seen,
+            side,
+        });
+        sides[side]
+    }
 }
 
 impl Rename {
@@ -245,52 +316,8 @@ impl Rename {
         named
     }
 
-    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
-    /// bouge, et à égalité. `None` si l'équipement n'est pas à l'écran, ou si aucun côté n'a la place.
-    fn beside(
-        &mut self,
-        id: &ObjectId,
-        session: &Session,
-        (corner, device): (Pos2, Rect),
-        size: egui::Vec2,
-        free: Rect,
-    ) -> Option<Pos2> {
-        if !free.intersects(device) {
-            return None;
-        }
-        let sides = sides(device, size, free);
-        let before = self.near.take_if(|near| near.device == *id);
-        let seen = (session.plan().version(), session.view(), device, free);
-        let known = before.as_ref().map(|near| near.side);
-        if let Some(near) = before.filter(|near| near.seen == seen) {
-            return sides[self.near.insert(near).side];
-        }
-        // Un équipement qui vient d'arriver attend le plan qui place son nom.
-        if known.is_none() && session.draft().is_some() {
-            return None;
-        }
-        let hides = |at: Pos2| {
-            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
-            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
-            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
-        };
-        let costs = sides.iter().enumerate();
-        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
-        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
-            let moves = |side: &usize| known.is_some_and(|known| known != *side);
-            let order = a.total_cmp(c).then(b.total_cmp(d));
-            order.then(moves(one).cmp(&moves(two)))
-        })?;
-        self.near = Some(Near {
-            device: id.clone(),
-            seen,
-            side,
-        });
-        sides[side]
-    }
-
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
-    /// garder.
+    /// garder, et vrai si « Connecter » est cliqué.
     pub fn bar(
         &mut self,
         ui: &Ui,
@@ -298,18 +325,26 @@ impl Rename {
         session: &Session,
         corner: Pos2,
         free: Rect,
-    ) -> Option<Named> {
+    ) -> Option<(Option<Named>, bool)> {
         let device = session.selected()?;
-        let place = place_on(corner, &session.place(&device.id)?);
+        let around = Around {
+            object: &device.id,
+            place: place_on(corner, &session.place(&device.id)?),
+            climbs: false,
+            corner,
+        };
         let id = Id::unique("Nom dans la barre");
-        let connect = Button::text("Connecter", Look::Bare).with(Glyph::Cable).soon();
+        let connect = Button::text("Connecter", Look::Bare)
+            .with(Glyph::Cable)
+            .tip(CONNECT);
         let size = vec2(BAR_FIELD + 9.0 + connect.needs(ui), HEIGHT) + egui::Vec2::splat(10.0);
         let is_writing = self
             .editing
             .as_ref()
             .is_some_and(|editing| editing.spot == Spot::Bar);
-        let at = self.beside(&device.id, session, (corner, place), size, free)?;
+        let at = self.near.find(session, &around, size, free)?;
         let named = if is_writing { self.keys(ui, id) } else { None };
+        let mut connects = false;
         egui::Area::new(Id::unique("Équipement choisi"))
             .accessible_name("Équipement choisi")
             .role(Role::Group)
@@ -337,16 +372,17 @@ impl Rename {
                             }
                         }
                         ui.add_space(8.0);
-                        connect.show(ui, palette);
+                        connects = connect.show(ui, palette).clicked();
                     });
                 });
+                bound(ui);
             });
-        named
+        Some((named, connects))
     }
 }
 
 /// Une place de l'écran, dans la fenêtre.
-fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
+pub fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
     let pos = |point: Point| corner + vec2(point.x as f32, point.y as f32);
     Rect::from_min_max(pos(place.min), pos(place.max))
 }
@@ -357,10 +393,10 @@ fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
     // Au-dessus ou au-dessous, elle peut glisser de côté.
     let across = middle.x.min(free.right() - size.x).max(free.left());
     let all = [
-        pos2(across, device.top() - AWAY - size.y),
-        pos2(across, device.bottom() + AWAY),
-        pos2(device.right() + AWAY, middle.y),
-        pos2(device.left() - AWAY - size.x, middle.y),
+        pos2(across, device.top() - AWAY.0 - size.y),
+        pos2(across, device.bottom() + AWAY.0),
+        pos2(device.right() + AWAY.1, middle.y),
+        pos2(device.left() - AWAY.1 - size.x, middle.y),
     ];
     all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))))
 }
@@ -368,8 +404,11 @@ fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
 /// Le champ, son texte tout choisi la première fois.
 fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, id: Id, place: Rect, font: egui::FontId) {
     if editing.is_new && !ui.is_sizing_pass() {
-        editing.is_new = false;
-        enter_field(ui, id, &editing.text, true);
+        // Le clic qui l'ouvre est hors de lui : à cette image, le champ rendrait aussitôt le clavier.
+        if !ui.input(|input| input.pointer.any_click()) {
+            editing.is_new = false;
+            enter_field(ui, id, &editing.text, true);
+        }
         ui.ctx().request_repaint();
     }
     editing.is_shown = true;

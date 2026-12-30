@@ -1,11 +1,12 @@
 //! Des suites d'événements au hasard, à graine fixe : les invariants 11 et 12 du plan, et le critère 10.
 
 use crate::{Bench, Buttons, trio};
+use kyf_app::PlugPort;
 use kyf_app::catalog;
 use kyf_app::samples::{self, Template};
 use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
-use kyf_app::tools::{Button, Effect, Input};
-use kyf_model::{Device, Document};
+use kyf_app::tools::{Button, Cable, Effect, Input};
+use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::Point;
 
 /// Un tirage simple, toujours le même pour une même graine.
@@ -50,7 +51,7 @@ impl Dice {
             8 => (Mods::NONE, Key::Space),
             9 => (Mods::NONE, Key::Enter),
             10 => (Mods::SHIFT, Key::F10),
-            11 => (Mods::NONE, Key::Char(['s', 'f'][self.roll(2)])),
+            11 => (Mods::NONE, Key::Char(['s', 'f', 'c', 'c'][self.roll(4)])),
             12 => (Mods::CTRL, Key::Char(['c', 'v', 'd'][self.roll(3)])),
             _ => (Mods::CTRL, Key::Char(['z', 'y'][self.roll(2)])),
         }
@@ -129,6 +130,19 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
         }
     };
     assert!(!matches!(effect, Effect::Failed(_)), "{effect:?}");
+    // Les poignées suivent chaque image, et un menu ouvert reçoit souvent un port, libre ou non.
+    bench.session.hover_at(Some(at));
+    bench.tools.look(&bench.session);
+    let asked = bench.tools.cable().and_then(Cable::asks);
+    let ports = asked.map(|(_, menu)| (menu.ports.clone(), menu.new_kind));
+    if let Some((ports, kind)) = ports.filter(|_| dice.roll(2) == 0) {
+        let port = match dice.roll(ports.len() + 1) {
+            0 => PlugPort::New(kind),
+            rank => PlugPort::Existing(ports[rank - 1].id.clone()),
+        };
+        let effect = bench.tools.plug(port, &mut bench.session);
+        assert!(!matches!(effect, Effect::Failed(_)), "{effect:?}");
+    }
 }
 
 /// L'état que rien ne doit changer : le document, et les pas de chaque côté.
@@ -229,7 +243,7 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
 #[test]
 fn tout_s_annule_et_se_retablit() {
     let mut dice = Dice(0x3b10);
-    let (mut steps, mut deleted, mut added) = (0, 0, 0);
+    let (mut steps, mut deleted, mut added, mut linked) = (0, 0, 0, 0);
     for start in documents() {
         let locked: Vec<Device> = start
             .devices()
@@ -253,6 +267,8 @@ fn tout_s_annule_et_se_retablit() {
             );
             deleted += missing(&start, &last);
             added += missing(&last, &start);
+            let known = |id: &ObjectId| start.links().iter().any(|link| link.id == *id);
+            linked += last.links().iter().filter(|link| !known(&link.id)).count();
             let chosen = bench.session.selection();
             let links: Vec<_> = last.links().iter().map(|link| &link.id).collect();
             assert!(
@@ -275,8 +291,11 @@ fn tout_s_annule_et_se_retablit() {
             assert_eq!(&**bench.session.plan().document(), &last);
         }
     }
-    let counts = format!("{steps} pas, {deleted} supprimés, {added} ajoutés");
-    assert!(steps > 400 && deleted > 50 && added > 50, "{counts}");
+    let counts = format!("{steps} pas, {deleted} supprimés, {added} ajoutés, {linked} câbles");
+    assert!(
+        steps > 400 && deleted > 50 && added > 50 && linked > 50,
+        "{counts}"
+    );
 }
 
 /// Les équipements du premier que le second n'a pas.

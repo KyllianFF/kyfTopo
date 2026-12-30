@@ -15,7 +15,7 @@ use crate::plan::{Plan, Version};
 use change::{Drag, Routes};
 use kyf_edit::{History, Ids};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
-use kyf_model::{Device, Document, ObjectId, fold};
+use kyf_model::{Device, Document, Link, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
@@ -107,6 +107,8 @@ pub struct Session {
     focus: Arc<Focus>,
     /// L'objet qui a le clavier.
     current: Option<ObjectId>,
+    /// Le câble dont un bout est en main.
+    apart: Option<ObjectId>,
 }
 
 impl Session {
@@ -142,6 +144,7 @@ impl Session {
             chosen: Chosen::default(),
             focus: Arc::default(),
             current: None,
+            apart: None,
         }
     }
 
@@ -536,6 +539,50 @@ impl Session {
         }
     }
 
+    /// Un câble du document.
+    pub fn link(&self, id: &ObjectId) -> Option<&Link> {
+        self.document.links().iter().find(|link| link.id == *id)
+    }
+
+    /// Les deux bouts d'un câble là où il se voit, en pixels d'écran, dans son ordre. `None` pendant qu'il change de place, ou s'il
+    /// n'est pas encore dessiné.
+    pub fn ends(&self, id: &ObjectId) -> Option<[Point; 2]> {
+        if self.live().is_some_and(|live| live.touches(id)) {
+            return None;
+        }
+        let own = |item: &&Item| *item.object == *id.as_str();
+        let path = self
+            .scene()
+            .items
+            .iter()
+            .filter(own)
+            .find_map(|item| match &item.shape {
+                Shape::Path { path, .. } => Some(path),
+                _ => None,
+            })?;
+        let shown = self.plan.document();
+        let link = shown.links().iter().find(|link| link.id == *id)?;
+        let ends = [path.start(), path.points().last()?];
+        // Le tracé peut aller de l'un à l'autre dans les deux sens.
+        let from = shown.device(&link.a.device)?.position;
+        let away = |end: &Point| (end.x - from.x).hypot(end.y - from.y);
+        let [first, last] = ends;
+        let ends = if away(&first) <= away(&last) {
+            [first, last]
+        } else {
+            [last, first]
+        };
+        Some(ends.map(|end| self.view.to_screen(end)))
+    }
+
+    /// Met un câble de côté : un de ses bouts est en main, et le plan ne le montre plus. `None` : aucun.
+    pub(crate) fn set_apart(&mut self, id: Option<&ObjectId>) {
+        if self.apart.as_ref() != id {
+            self.apart = id.cloned();
+            self.look_again();
+        }
+    }
+
     /// Ce qui est survolé.
     pub fn hovered(&self) -> Option<Target> {
         self.hovered
@@ -631,6 +678,64 @@ impl Session {
         revealed
             .chain(self.labels_of(id))
             .find_map(|label| Some((label.side, self.view.label(label)?.place)))
+    }
+
+    /// De quel côté d'un équipement s'écrit son nom, s'il s'écrit à ce zoom.
+    pub(crate) fn name_side(&self, id: &ObjectId) -> Option<Side> {
+        let mut labels = self.labels_of(id);
+        labels.find_map(|label| self.view.label(label).map(|_| label.side))
+    }
+
+    /// Où poser la barre d'un câble : le point de son tracé le plus proche de son milieu, dans `free`, en pixels d'écran. Vrai si le
+    /// câble y monte. Un câble d'un agrégat : son faisceau.
+    pub fn cable_spot(&self, id: &ObjectId, free: &Rect) -> Option<(Point, bool)> {
+        /// Un point tous les deux centièmes suffit à poser une barre.
+        const STEPS: u32 = 50;
+        if self.live().is_some_and(|live| live.touches(id)) {
+            return None;
+        }
+        let target = self.plan.target(id.as_str())?;
+        let mut items = self.scene().items.iter();
+        let path = items.find_map(|item| match &item.shape {
+            Shape::Path { path, .. } if self.plan.target(&item.object) == Some(target) => Some(path),
+            _ => None,
+        })?;
+        let to_screen = |(from, to)| (self.view.to_screen(from), self.view.to_screen(to));
+        let segments: Vec<(Point, Point)> = path.segments().map(to_screen).collect();
+        let long = |(from, to): &(Point, Point)| (to.x - from.x).hypot(to.y - from.y);
+        let middle = segments.iter().map(long).sum::<f64>() / 2.0;
+        let mut best: Option<(f64, Point, bool)> = None;
+        let mut before = 0.0;
+        for segment in &segments {
+            let (from, to) = segment;
+            let length = long(segment);
+            for step in 0..=STEPS {
+                let share = f64::from(step) / f64::from(STEPS);
+                let at = Point::new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
+                let away = (before + length * share - middle).abs();
+                if free.contains(at) && best.is_none_or(|(least, ..)| away < least) {
+                    best = Some((away, at, (to.y - from.y).abs() > 2.0 * (to.x - from.x).abs()));
+                }
+            }
+            before += length;
+        }
+        best.map(|(_, at, climbs)| (at, climbs))
+    }
+
+    /// Les câbles choisis, s'il n'y a rien d'autre et qu'un seul clic les a pris : un câble, ou tous ceux d'un agrégat.
+    pub fn chosen_cables(&self) -> Option<Vec<&Link>> {
+        let first = self.selection.first()?;
+        let links = self.document.links().iter();
+        let links: Vec<&Link> = links.filter(|link| self.selection.contains(&link.id)).collect();
+        let is_one = links.len() == self.selection.len()
+            && (links.len() == 1
+                || self.plan.target(first.as_str()).is_some_and(|target| {
+                    self.objects(target).len() == links.len()
+                        && links
+                            .iter()
+                            .all(|link| self.plan.target(link.id.as_str()) == Some(target))
+                }));
+        is_one.then_some(links)
     }
 
     /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il
@@ -789,7 +894,7 @@ fn clamp_zoom(zoom: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyf_model::{Link, Medium, Position};
+    use kyf_model::{Medium, Position};
     use kyf_scene::path::{Leg, Path};
 
     fn device(id: &str, name: &str, x: f64, y: f64) -> Device {

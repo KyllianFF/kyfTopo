@@ -1,6 +1,7 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
+use crate::cables::{CableBar, Change};
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::closing::Closing;
@@ -10,7 +11,8 @@ use crate::insert::Insert;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::Notices;
-use crate::rename::{Named, Rename, Then};
+use crate::ports::{self, Ports};
+use crate::rename::{Named, Rename, Then, place_on};
 use crate::search::Search;
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Keyed, Look, island};
@@ -22,13 +24,13 @@ use eframe::egui::{
 use kyf_app::Command;
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
-use kyf_app::model::{Document, ObjectId};
+use kyf_app::model::{Document, Medium, ObjectId};
 use kyf_app::plan::{Draft, Plan, Version};
 use kyf_app::samples::Template;
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
-use kyf_app::tools::{Buttons, Effect, Input, Tools};
+use kyf_app::tools::{Buttons, Cable, Effect, Input, Tools};
 use kyf_app::workspace::Workspace;
 use kyf_app::{samples, trial};
 use kyf_scene::Point;
@@ -115,6 +117,8 @@ pub struct App {
     catalog: Catalog,
     insert: Insert,
     rename: Rename,
+    cable_bar: CableBar,
+    ports: Ports,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -169,6 +173,8 @@ impl App {
             catalog: Catalog::default(),
             insert: Insert::default(),
             rename: Rename::default(),
+            cable_bar: CableBar::default(),
+            ports: Ports::default(),
             carries: false,
             menu: Menu::default(),
             notices: Notices::default(),
@@ -305,13 +311,17 @@ impl App {
         }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = self.closing.asks() || egui::Popup::is_any_open(ui.ctx());
-        let is_writing =
-            self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
+        let is_writing = self.insert.is_open()
+            || self.rename.is_open()
+            || self.catalog.has_keyboard(ui.ctx())
+            || self.ports.has_keyboard(ui.ctx());
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
             held: asks || is_writing,
+            asks,
         };
+        let asked = self.asked().cloned();
         self.learn();
         let room = self.room(&bars, true);
         self.session_mut().set_room(room);
@@ -323,6 +333,12 @@ impl App {
         if self.canvas.pressed {
             self.catalog.close();
             self.insert.close();
+        } else if let Some(device) = asked.filter(|_| self.asked().is_none()) {
+            // Échap repose le câble : le clavier était dans le menu des ports.
+            self.ports.close();
+            if self.session().document().rank(&device).is_some() {
+                self.give_keyboard(ui, &device, &bars);
+            }
         }
         if self.carries && self.tools.placing().is_none() {
             self.carries = false;
@@ -345,11 +361,14 @@ impl App {
                 .placing()
                 .filter(|_| !self.carries && !self.catalog.is_open());
             let hint = armed.map(|kind| texts::armed(kind.name));
+            let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
             let bottom = self.message_bottom(&bars, true);
             let (undoes, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
             if undoes {
                 self.act(Action::Undo, &bars, ui);
-                if has_keyboard && let Some(entry) = self.session().spots().current {
+                if has_keyboard
+                    && let Some(entry) = self.session().stops(self.tools.cable().is_some()).current
+                {
                     self.give_keyboard(ui, &entry.id, &bars);
                 }
             }
@@ -359,6 +378,7 @@ impl App {
             sample: *self.open.key(),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
+            links: self.tools.cable().is_some(),
         };
         let asks = bars.show(ui, &palette, &state, &mut self.search);
         for ask in asks {
@@ -366,6 +386,7 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.choose(sample),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
+                Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
                     self.session_mut().reveal(&id);
                     self.search.close();
@@ -380,10 +401,12 @@ impl App {
         }
         self.naming(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
+        self.linking(ui, &palette, &bars);
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
             self.act(action, &bars, ui);
+            self.linking(ui, &palette, &bars);
         }
         if self.closing.asks() {
             let changed = self.open.changed();
@@ -449,8 +472,17 @@ impl App {
         }
     }
 
+    /// L'équipement dont le câble en main montre les ports.
+    fn asked(&self) -> Option<&ObjectId> {
+        let asks = self.tools.cable().and_then(Cable::asks);
+        asks.map(|(device, _)| device)
+    }
+
     /// Fait une action de la table, pour un bouton ou un menu.
     fn act(&mut self, action: Action, bars: &Bars, ui: &Ui) {
+        if action == Action::Connect {
+            self.notices.clear();
+        }
         let (session, clipboard) = self.open.desk();
         let effect = self.tools.act(action, session, clipboard);
         self.obey(effect, bars, false, ui);
@@ -581,23 +613,103 @@ impl App {
         let all = ui.max_rect();
         let is_free = !(self.tools.is_busy()
             || self.tools.placing().is_some()
+            || self.tools.cable().is_some()
             || self.rename.is_on_plan()
             || self.catalog.is_open()
             || self.insert.is_open()
             || self.meter.running());
         let session = self.open.session();
+        let (mut connects, mut change) = (false, None);
         let named = if is_free {
-            let free = Rect::from_min_max(
-                pos2(all.left() + EDGE, all.top() + bars.top()),
-                pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
-            );
-            self.rename.bar(ui, palette, session, all.min, free)
+            let free = between(all, bars);
+            change = self.cable_bar.show(ui, palette, session, all.min, free);
+            let bar = self.rename.bar(ui, palette, session, all.min, free);
+            bar.and_then(|(named, asked)| {
+                connects = asked;
+                named
+            })
         } else {
             self.rename.show(ui, palette, session, all.min)
         };
         self.rename.sweep();
+        if connects {
+            self.act(Action::Connect, bars, ui);
+        }
+        match change {
+            None => {}
+            Some(Change::Remove) => self.act(Action::Delete, bars, ui),
+            Some(Change::Set(setting)) => {
+                let objects = self.session().selection().to_vec();
+                let command = Command::SetLink { objects, setting };
+                if let Err(refused) = self.session_mut().play(&command) {
+                    self.say(texts::refused(&refused));
+                }
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(named) = named {
             self.name(ui, named, bars);
+        }
+    }
+
+    /// Prend un câble en main, depuis le menu des câbles. Choisi au clavier, le clavier va au plan : Tab y mène au premier
+    /// équipement, Entrée montre ses ports.
+    fn take_cable(&mut self, ui: &Ui, medium: Option<Medium>, bars: &Bars) {
+        self.put_away();
+        self.notices.clear();
+        self.tools.take_cable(medium, self.open.session_mut());
+        let by_mouse = ui.input(|input| input.pointer.any_released());
+        let entry = self.session().stops(true).current;
+        if let Some(entry) = entry.filter(|_| !by_mouse) {
+            self.give_keyboard(ui, &entry.id, bars);
+        }
+    }
+
+    /// Le menu des ports de l'équipement que vise le câble en main.
+    fn linking(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        let session = self.open.session();
+        let asks = self.tools.cable().and_then(Cable::asks);
+        let shown = asks.and_then(|(id, menu)| {
+            let device = session.document().device(id)?;
+            Some((device, menu, session.place(id)?))
+        });
+        let Some((device, menu, place)) = shown else {
+            self.ports.close();
+            return;
+        };
+        let all = ui.max_rect();
+        let mut free = between(all, bars);
+        free.max.y -= NOTICE - BETWEEN / 2.0;
+        let place = (place_on(all.min, &place), free);
+        let id = device.id.clone();
+        let Some((pick, by_mouse)) = self.ports.show(ui, palette, device, menu, place) else {
+            return;
+        };
+        ui.ctx().request_repaint();
+        match pick {
+            ports::Pick::Close => self.tools.close_ports(),
+            ports::Pick::Plug(port) => {
+                self.notices.clear();
+                let effect = self.tools.plug(port, self.open.session_mut());
+                self.obey(effect, bars, false, ui);
+            }
+        }
+        if self.asked().is_some() {
+            // Refusé, ou l'autre équipement montre ses ports à son tour.
+            return;
+        }
+        self.ports.close();
+        if by_mouse {
+            ui.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
+            });
+        } else {
+            // Au câble qui vient d'être branché, sinon à l'équipement.
+            let done = self.session().selection().first().cloned();
+            let next = done.filter(|_| self.tools.cable().is_none());
+            self.give_keyboard(ui, &next.unwrap_or(id), bars);
         }
     }
 
@@ -820,6 +932,14 @@ impl App {
         ));
         lines.join("\n")
     }
+}
+
+/// Ce que les barres laissent du plan.
+fn between(all: Rect, bars: &Bars) -> Rect {
+    Rect::from_min_max(
+        pos2(all.left() + EDGE, all.top() + bars.top()),
+        pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
+    )
 }
 
 /// Ce qui est tapé et que personne n'a encore pris, pour un champ qui s'ouvre.

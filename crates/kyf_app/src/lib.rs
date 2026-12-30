@@ -16,10 +16,14 @@ pub mod workspace;
 pub use kyf_catalog as catalog;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
+/// Ce que propose le menu des ports, et où un câble se branche.
+pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu};
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
 /// Les textes à écrire sur le plan en plus des noms.
 pub use kyf_layout::Texts;
+/// Le trait d'un support.
+pub use kyf_layout::medium_stroke;
 /// Côté du dessin d'un équipement, selon sa taille.
 pub use kyf_layout::side as device_side;
 /// Le document, tel que la fenêtre le lit.

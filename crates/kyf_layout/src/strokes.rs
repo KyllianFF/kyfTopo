@@ -10,7 +10,25 @@ const fn even(full: f64, gap: f64) -> Dash {
 
 /// Le trait d'un câble : celui de son support, sauf les tirets choisis pour lui.
 pub fn of(link: &Link) -> Stroke {
-    let (token, width, dash) = match link.medium {
+    let own = medium_stroke(Some(link.medium));
+    let dash = match link.style {
+        Some(LineStyle::Dashed) => Some(even(8.0, 5.0)),
+        Some(LineStyle::Dotted) => Some(even(1.0, 5.0)),
+        None => own.dash,
+    };
+    Stroke { dash, ..own }
+}
+
+/// Le trait d'un support ; `None` : celui du câble « Automatique », dont les ports décideront.
+pub fn medium_stroke(medium: Option<Medium>) -> Stroke {
+    let Some(medium) = medium else {
+        return Stroke {
+            token: Token::Copper,
+            width: 2.0,
+            dash: Some(even(3.0, 3.0)),
+        };
+    };
+    let (token, width, dash) = match medium {
         Medium::Copper | Medium::Custom => (Token::Copper, 2.0, None),
         Medium::SingleModeFiber => (Token::Fiber, 3.5, None),
         Medium::MultiModeFiber => (Token::Fiber, 3.5, Some(even(14.0, 3.0))),
@@ -21,11 +39,6 @@ pub fn of(link: &Link) -> Stroke {
         Medium::Wan => (Token::Wan, 2.5, Some(even(12.0, 6.0))),
         Medium::HighAvailability => (Token::HighAvailability, 3.0, Some([16.0, 4.0, 3.0, 4.0])),
         Medium::Console | Medium::Usb => (Token::Console, 1.5, Some(even(3.0, 3.0))),
-    };
-    let dash = match link.style {
-        Some(LineStyle::Dashed) => Some(even(8.0, 5.0)),
-        Some(LineStyle::Dotted) => Some(even(1.0, 5.0)),
-        None => dash,
     };
     Stroke { token, width, dash }
 }
