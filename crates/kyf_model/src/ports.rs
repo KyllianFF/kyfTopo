@@ -199,6 +199,8 @@ pub struct Interface {
     pub role: Option<PortRole>,
     /// Vrai si elle a été coupée à la main.
     pub disabled: bool,
+    /// Vrai si un câble qui n'est pas dans ce document l'occupe : il va vers une autre page du fichier lu.
+    pub wired_elsewhere: bool,
     /// Son débit.
     pub speed: Option<Speed>,
     /// Ses VLAN, si elle en a.
@@ -218,6 +220,7 @@ impl Interface {
             nature: PortNature::Physical,
             role: None,
             disabled: false,
+            wired_elsewhere: false,
             speed: None,
             vlans: None,
             address: None,

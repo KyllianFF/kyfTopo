@@ -11,7 +11,8 @@ use kyf_model::{
 
 /// Ce que `supportPropose` de kyfRev rend pour chaque paire de genres.
 const MEDIA: &str = include_str!("supports.tsv");
-/// Le port que les règles de kyfRev proposent sur chaque type neuf, pour chaque support, puis selon le genre du premier port.
+/// Le port à proposer sur chaque type neuf, pour chaque support, puis selon le genre du premier port. Les règles sont celles de kyfRev,
+/// sauf une : en « Automatique », un port libre passe toujours avant un port à ajouter.
 const PROPOSED: &str = include_str!("ports.tsv");
 
 fn kind(text: &str) -> PortKind {
@@ -87,17 +88,16 @@ fn le_support_automatique_est_celui_de_kyfrev() {
 
 /// Critères 1 et 3.
 #[test]
-fn le_port_propose_est_celui_de_kyfrev() {
+fn le_port_propose_est_celui_attendu() {
     let mut lines = PROPOSED.lines().map(|line| line.split('\t').collect::<Vec<_>>());
     let cases = lines.next().unwrap();
     let mut count = 0;
     for line in lines {
         let document = placed(&[("X", line[0])]);
         for (case, expected) in cases.iter().zip(&line).skip(1) {
-            let (wanted, other) = match case.strip_prefix("auto") {
-                Some(other) => (None, other.strip_prefix('+').map(kind)),
-                None => (Some(medium(case)), None),
-            };
+            let (support, other) = case.split_once('+').unwrap_or((case, ""));
+            let wanted = (support != "auto").then(|| medium(support));
+            let other = (!other.is_empty()).then(|| kind(other));
             assert_eq!(
                 proposed(&menu(&document, "X", wanted, other)),
                 *expected,
@@ -167,7 +167,10 @@ fn un_port_ajoute_a_le_genre_voulu() {
             Some(PortKind::Copper),
             PortKind::Storage,
         ),
-        (Some(Medium::Dac), Some(PortKind::Fiber), PortKind::Copper),
+        (Some(Medium::Dac), None, PortKind::Copper),
+        (Some(Medium::Dac), Some(PortKind::Fiber), PortKind::Fiber),
+        (Some(Medium::Dac), Some(PortKind::Radio), PortKind::Copper),
+        (Some(Medium::Copper), Some(PortKind::Fiber), PortKind::Copper),
     ] {
         for device in ["X", "Baie"] {
             let menu = menu(&document, device, wanted, other);
@@ -177,6 +180,50 @@ fn un_port_ajoute_a_le_genre_voulu() {
     // Critère 3 : un objet qui n'a que du Wi-Fi.
     let menu = menu(&document, "X", None, None);
     assert!(menu.ports.iter().all(|port| port.block == Some(PortBlock::Radio)));
+}
+
+/// Le port d'un câble que ce schéma ne montre pas n'est pas libre, ni son agrégat. Un port partagé le reste.
+#[test]
+fn un_port_cable_sur_une_autre_page_ne_se_propose_pas() {
+    let port = |name: &str, wired_elsewhere, shared| Interface {
+        wired_elsewhere,
+        shared,
+        ..Interface::new(id(name), name)
+    };
+    let mut a = Device::new(id("A"), "switch", "A", at(0.0, 0.0));
+    a.interfaces = vec![
+        port("ailleurs", true, false),
+        port("membre", false, false),
+        port("libre", false, false),
+        port("partagé", true, true),
+    ];
+    let b = Device {
+        interfaces: vec![port("b", false, false)],
+        ..Device::new(id("B"), "switch", "B", at(200.0, 0.0))
+    };
+    let document = Document::new("", vec![a, b], vec![])
+        .unwrap()
+        .with_aggregates(vec![Aggregate::new(
+            id("po"),
+            id("A"),
+            "Po1",
+            ids("ailleurs membre"),
+        )])
+        .unwrap();
+    let shown = menu(&document, "A", None, None);
+    let blocks: Vec<_> = shown.ports.iter().map(|port| port.block.clone()).collect();
+    let group = PortBlock::InAggregate("Po1".to_owned());
+    assert_eq!(blocks, [Some(PortBlock::OnOtherPage), Some(group), None, None]);
+    assert_eq!((proposed(&shown), shown.free), ("libre", 2));
+    let on = |port: &str| connect(plug(&document, "A", port), plug(&document, "B", "b"), None);
+    let refusal = refused(&document, &on("ailleurs"));
+    assert_eq!(refusal.code(), "EDT-014");
+    assert!(refusal.to_string().ends_with("câblé sur une autre page"));
+    done(&document, &on("partagé"), &mut Ids::seeded(1));
+    // La copie n'a pas ce câble.
+    let command = Command::Duplicate { objects: ids("A") };
+    let copied = done(&document, &command, &mut Ids::seeded(1)).0;
+    assert_eq!(menu(&copied, "A copie", None, None).free, 4);
 }
 
 #[test]

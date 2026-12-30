@@ -1624,6 +1624,7 @@ dependencies = [
 name = "kyf_exchange"
 version = "0.1.0"
 dependencies = [
+ "kyf_catalog",
  "kyf_model",
  "serde",
  "serde_json",

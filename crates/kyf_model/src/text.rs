@@ -1,18 +1,16 @@
 //! Les textes : ce que l'on en garde, et comment ils se cherchent.
 
-/// Vrai pour ce qui sépare deux mots : un blanc, un caractère de contrôle, ou un signe de sens d'écriture ou de coupure, qui ferait
-/// lire un nom à l'envers.
+/// Vrai pour ce qui sépare deux mots : un blanc, une fin de ligne, un caractère de contrôle, ou l'espace sans largeur.
 fn is_blank(one: char) -> bool {
-    one.is_whitespace()
-        || one.is_control()
-        || matches!(one, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    one.is_whitespace() || one.is_control() || matches!(one, '\u{61c}' | '\u{200b}' | '\u{feff}')
 }
 
-/// Vrai pour un signe qui ne se voit pas, ou qui ne montre qu'un vide : deux noms différents seraient pareils à l'œil.
+/// Vrai pour un signe qui ne se voit pas, ou qui ne montre qu'un vide : deux noms différents seraient pareils à l'œil. Ceux qui changent
+/// le sens d'écriture feraient en plus lire un nom à l'envers.
 fn is_hidden(one: char) -> bool {
     matches!(one, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-        | '\u{180b}'..='\u{180f}' | '\u{206a}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{180b}'..='\u{180f}' | '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
         | '\u{fe00}'..='\u{fe0f}' | '\u{ffa0}' | '\u{fff0}'..='\u{fff8}'
         | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
@@ -39,8 +37,9 @@ fn holds_emoji(before: Option<char>, one: char, after: Option<char>) -> bool {
     }
 }
 
-/// Chaque accent, puis les lettres qui le portent : sans lui, avec lui. De À à ž, c'est-à-dire les langues d'Europe.
-const ACCENTS: [(char, &str); 13] = [
+/// Chaque accent, puis les lettres qui le portent : sans lui, avec lui. De À à ž, plus ș et ț : les langues d'Europe
+/// écrites en lettres latines.
+const ACCENTS: [(char, &str); 14] = [
     ('\u{300}', "AÀEÈIÌOÒUÙaàeèiìoòuù"),
     ('\u{301}', "AÁEÉIÍOÓUÚYÝaáeéiíoóuúyýCĆcćLĹlĺNŃnńRŔrŕSŚsśZŹzź"),
     ('\u{302}', "AÂEÊIÎOÔUÛaâeêiîoôuûCĈcĉGĜgĝHĤhĥJĴjĵSŜsŝWŴwŵYŶyŷ"),
@@ -52,6 +51,7 @@ const ACCENTS: [(char, &str); 13] = [
     ('\u{30a}', "AÅaåUŮuů"),
     ('\u{30b}', "OŐoőUŰuű"),
     ('\u{30c}', "CČcčDĎdďEĚeěLĽlľNŇnňRŘrřSŠsšTŤtťZŽzž"),
+    ('\u{326}', "SȘsșTȚtț"),
     ('\u{327}', "CÇcçGĢgģKĶkķLĻlļNŅnņRŖrŗSŞsşTŢtţ"),
     ('\u{328}', "AĄaąEĘeęIĮiįUŲuų"),
 ];
@@ -68,8 +68,9 @@ fn accented(letter: char, accent: char) -> Option<char> {
     None
 }
 
-/// Le texte sur une seule ligne : ce qui sépare deux mots y fait un seul espace, et aucun aux deux bouts. Aucun signe caché n'y reste,
-/// sauf dans un emoji, et un accent écrit à part se joint à sa lettre. Deux textes pareils à l'œil sont donc égaux.
+/// Le texte sur une seule ligne : ce qui sépare deux mots y fait un seul espace, et aucun aux deux bouts. Un signe caché s'en va
+/// sans laisser d'espace, sauf dans un emoji, et un accent écrit à part se joint à sa lettre s'il est dans [`ACCENTS`]. Deux textes
+/// pareils à l'œil sont donc égaux dans ces langues ; ailleurs, une lettre accentuée peut garder deux écritures.
 pub fn one_line(text: &str) -> String {
     shorten(text, usize::MAX).0
 }
@@ -146,6 +147,9 @@ mod tests {
             ("SW-Core", "SW-Core"),
             ("  SW \t Core\r\n2 ", "SW Core 2"),
             ("SW\u{200b}\u{a0}Core\u{202e}", "SW Core"),
+            ("SW\u{2028}Core\u{2029}2", "SW Core 2"),
+            ("SW\u{200e}-Core", "SW-Core"),
+            ("Bucures\u{326}ti, T\u{326}", "București, Ț"),
             ("\u{0}\u{7f}\u{feff}", ""),
             ("", ""),
         ] {
@@ -170,7 +174,12 @@ mod tests {
             '\u{ffa0}',
             '\u{e0041}',
             '\u{e01ef}',
-        ] {
+        ]
+        .into_iter()
+        .chain('\u{200c}'..='\u{200f}')
+        .chain('\u{202a}'..='\u{202e}')
+        .chain('\u{2060}'..='\u{2069}')
+        {
             let code = sign.escape_unicode();
             assert_eq!(one_line(&format!("{sign} {sign}{sign}")), "", "{code}");
             assert_eq!(
@@ -202,8 +211,8 @@ mod tests {
             ("☁\u{fe0f}\u{fe0f}", "☁\u{fe0f}"),
             ("👨 \u{fe0f}x", "👨 x"),
             ("👨\u{200d}", "👨"),
-            ("👨\u{200d}x", "👨 x"),
-            ("a\u{200d}b", "a b"),
+            ("👨\u{200d}x", "👨x"),
+            ("a\u{200d}b", "ab"),
             ("\u{200d}👨", "👨"),
         ] {
             assert_eq!(one_line(text), line, "{}", text.escape_unicode());

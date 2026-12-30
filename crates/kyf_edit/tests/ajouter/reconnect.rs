@@ -197,7 +197,7 @@ fn un_rebranchement_impossible_est_refuse() {
 #[test]
 fn le_menu_d_un_bout_detache_libere_ses_ports() {
     let mut start = net();
-    let menu = reconnect_ports(&start, &id("A"), &id("ab")).unwrap();
+    let menu = reconnect_ports(&start, &id("A"), &id("ab"), Side::Source).unwrap();
     assert_eq!((menu.free, menu.new_kind), (4, PortKind::Fiber));
     assert!(menu.ports[0].towards.is_empty() && menu.proposed.is_none());
     assert_eq!(ports(&start, &id("A"), None, None).unwrap().free, 2);
@@ -206,15 +206,29 @@ fn le_menu_d_un_bout_detache_libere_ses_ports() {
         setting: LinkSetting::Medium(Medium::Copper),
     };
     start = done(&start, &cable, &mut Ids::seeded(1)).0;
-    let menu = reconnect_ports(&start, &id("A"), &id("ab")).unwrap();
+    let menu = reconnect_ports(&start, &id("A"), &id("ab"), Side::Source).unwrap();
     assert_eq!(menu.proposed, Some(id("i1")));
-    let menu = reconnect_ports(&start, &id("B"), &id("ab")).unwrap();
+    let menu = reconnect_ports(&start, &id("B"), &id("ab"), Side::Destination).unwrap();
     assert_eq!(
         (menu.free, menu.ports[1].block.clone()),
         (3, Some(PortBlock::Taken))
     );
+    // Un support qui va partout suit le genre de l'autre bout, celui qui reste branché.
+    let mut devices = start.devices().to_vec();
+    devices[0].interfaces[0].kind = PortKind::Fiber;
+    devices[2].interfaces[3].kind = PortKind::Fiber;
+    let mut link = start.links()[0].clone();
+    link.medium = Medium::Dac;
+    let mixed = Document::new("", devices, vec![link]).unwrap();
+    for (side, expected, new_kind) in [
+        (Side::Destination, "i4", PortKind::Fiber),
+        (Side::Source, "i1", PortKind::Copper),
+    ] {
+        let menu = reconnect_ports(&mixed, &id("C"), &id("ab"), side).unwrap();
+        assert_eq!((menu.proposed, menu.new_kind), (Some(id(expected)), new_kind));
+    }
     for (device, link) in [("A", "z"), ("z", "ab")] {
-        let unknown = reconnect_ports(&start, &id(device), &id(link));
+        let unknown = reconnect_ports(&start, &id(device), &id(link), Side::Source);
         assert_eq!(unknown, Err(Refusal::UnknownObject(id("z"))));
     }
 }

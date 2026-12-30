@@ -116,6 +116,7 @@ fn medium(text: &str) -> Medium {
         "fibre-monomode" => Medium::SingleModeFiber,
         "fibre-multimode" => Medium::MultiModeFiber,
         "aoc" => Medium::Aoc,
+        "dac" => Medium::Dac,
         "fibre-channel" => Medium::FibreChannel,
         "operateur" => Medium::Wan,
         "virtuel" => Medium::Virtual,

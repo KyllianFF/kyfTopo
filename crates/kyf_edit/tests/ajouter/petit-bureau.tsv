@@ -7,6 +7,15 @@ equipement	pc	Poste 3	-85	130
 equipement	pc	Poste 4	85	130
 equipement	imprimante	Imprimante	255	130
 equipement	point-acces	Wi-Fi	425	130
+ports	Internet	Internet;virtuel;;partagé;wan;virtuelle;actif;
+ports	Box	PON;fibre;;;wan;physique;actif;	LAN1;cuivre;1000;;lan;physique;actif;	LAN2;cuivre;1000;;lan;physique;actif;	LAN3;cuivre;1000;;lan;physique;actif;	LAN4;cuivre;1000;;lan;physique;actif;
+ports	Switch	1;cuivre;1000;;;physique;actif;	2;cuivre;1000;;;physique;actif;	3;cuivre;1000;;;physique;actif;	4;cuivre;1000;;;physique;actif;	5;cuivre;1000;;;physique;actif;	6;cuivre;1000;;;physique;actif;	7;cuivre;1000;;;physique;actif;	8;cuivre;1000;;;physique;actif;
+ports	Poste 1	Ethernet;cuivre;1000;;;physique;actif;	Wi-Fi;radio;;;;physique;actif;
+ports	Poste 2	Ethernet;cuivre;1000;;;physique;actif;	Wi-Fi;radio;;;;physique;actif;
+ports	Poste 3	Ethernet;cuivre;1000;;;physique;actif;	Wi-Fi;radio;;;;physique;actif;
+ports	Poste 4	Ethernet;cuivre;1000;;;physique;actif;	Wi-Fi;radio;;;;physique;actif;
+ports	Imprimante	Ethernet;cuivre;1000;;;physique;actif;	Wi-Fi;radio;;;;physique;actif;
+ports	Wi-Fi	eth0;cuivre;1000;;uplink;physique;actif;	radio0;radio;;;;physique;actif;	radio1;radio;;;;physique;actif;
 cable	Internet	Internet	Box	PON	operateur	-
 cable	Switch	8	Box	LAN1	cuivre	1000
 cable	Switch	1	Poste 1	Ethernet	cuivre	1000

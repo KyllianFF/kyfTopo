@@ -241,6 +241,7 @@ impl Refusal {
                 PortBlock::InAggregate(_) => "EDT-011",
                 PortBlock::Radio => "EDT-012",
                 PortBlock::Logical => "EDT-013",
+                PortBlock::OnOtherPage => "EDT-014",
             },
         }
     }
@@ -275,6 +276,7 @@ impl fmt::Display for Refusal {
                     PortBlock::InAggregate(_) => "agrégat déjà câblé",
                     PortBlock::Radio => "port radio",
                     PortBlock::Logical => "interface logique",
+                    PortBlock::OnOtherPage => "câblé sur une autre page",
                 };
                 write!(f, "{} : port {port}, {why}", self.code())
             }

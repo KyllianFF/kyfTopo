@@ -1,8 +1,8 @@
 //! Les ports d'un équipement, vus par un câble en main : lesquels sont libres, et lequel proposer.
 
-use crate::{Refusal, connect, device};
+use crate::{Refusal, Side, connect, device};
 use kyf_model::{Device, Document, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Pourquoi un port ne prend pas de câble de plus.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -11,6 +11,8 @@ pub enum PortBlock {
     Taken,
     /// L'agrégat de ce nom est déjà câblé par un autre de ses ports.
     InAggregate(String),
+    /// Un câble vers une autre page y est : ce schéma ne le montre pas.
+    OnOtherPage,
     /// Le Wi-Fi n'a pas de câble.
     Radio,
     /// Une adresse dans un VLAN, une boucle locale : aucune prise.
@@ -43,7 +45,7 @@ pub struct PortMenu {
     pub ports: Vec<PortChoice>,
     /// Combien sont libres.
     pub free: usize,
-    /// Celui à proposer. `None` : aucun ne va, mieux vaut en ajouter un.
+    /// Celui à proposer. `None` : aucun ne va, il faut en ajouter un.
     pub proposed: Option<ObjectId>,
     /// Le genre d'un port ajouté.
     pub new_kind: PortKind,
@@ -63,14 +65,34 @@ pub fn ports(
     menu(document, id, medium, other, None)
 }
 
-/// Le menu des ports d'un équipement pour un bout détaché de `link` : les ports de ce câble y sont libres, et son support choisit
-/// celui à proposer.
+/// Le menu des ports d'un équipement pour le bout `side` de `link`, détaché : les ports de ce câble y sont libres. Son support et le
+/// port de l'autre bout choisissent celui à proposer.
 ///
 /// # Errors
 /// Un équipement ou un câble inconnu.
-pub fn reconnect_ports(document: &Document, id: &ObjectId, link: &ObjectId) -> Result<PortMenu, Refusal> {
+pub fn reconnect_ports(
+    document: &Document,
+    id: &ObjectId,
+    link: &ObjectId,
+    side: Side,
+) -> Result<PortMenu, Refusal> {
     let (_, held) = connect::link(document, link)?;
-    menu(document, id, Some(held.medium), None, Some(link))
+    let other = match side {
+        Side::Source => &held.b,
+        Side::Destination => &held.a,
+    };
+    let ports = document.device(&other.device).map(|device| &device.interfaces);
+    let port = ports
+        .into_iter()
+        .flatten()
+        .find(|port| Some(&port.id) == other.interface.as_ref());
+    menu(
+        document,
+        id,
+        Some(held.medium),
+        port.map(|port| port.kind),
+        Some(link),
+    )
 }
 
 fn menu(
@@ -93,21 +115,19 @@ fn menu(
     // À rang égal, le tri garde l'ordre de l'équipement.
     candidates.sort_by_key(|port| (port.vlans.is_some(), port.role == Some(PortRole::Management)));
     let first = |fits: &dyn Fn(PortKind) -> bool| candidates.iter().find(|port| fits(port.kind));
-    let proposed = match (medium, other) {
-        (Some(medium), _) => {
-            let wanted = kind_for(medium);
-            first(&|kind| wanted.is_none_or(|wanted| kind == wanted))
-        }
-        (None, None) => candidates.first(),
-        (None, Some(other)) => {
-            first(&|kind| kind == other).or_else(|| first(&|kind| go_together(other, kind)))
-        }
+    let wanted = medium.and_then(kind_for);
+    let fits = |kind| match (medium, other) {
+        (Some(medium), _) => suits(medium, kind),
+        (None, Some(other)) => go_together(other, kind),
+        (None, None) => true,
     };
-    let new_kind = match medium {
-        Some(medium) => kind_for(medium),
-        // Un port radio ajouté ne prendrait pas de câble.
-        None => other.filter(|kind| *kind != PortKind::Radio),
-    };
+    let proposed = first(&|kind| Some(kind) == wanted)
+        .or_else(|| first(&|kind| Some(kind) == other && fits(kind)))
+        .or_else(|| first(&fits))
+        // « Automatique » s'adapte : un port libre vaut mieux qu'un port de plus.
+        .or_else(|| candidates.first().filter(|_| medium.is_none()));
+    // Un port radio ajouté ne prendrait pas de câble.
+    let new_kind = wanted.or(other.filter(|kind| *kind != PortKind::Radio));
     let choice = |rank: usize| {
         let port = &device.interfaces[rank];
         let ends = state.cables.get(&port.id).into_iter().flatten();
@@ -171,14 +191,21 @@ pub fn medium_between(a: Option<PortKind>, b: Option<PortKind>) -> Medium {
     }
 }
 
-/// Vrai si le câble « Automatique » entre ces deux ports va sur l'un comme sur l'autre.
-fn go_together(a: PortKind, b: PortKind) -> bool {
-    let fits = |kind| match medium_between(Some(a), Some(b)) {
-        Medium::MultiModeFiber | Medium::FibreChannel => kind != PortKind::Copper,
+/// Faux si ce support ne va pas sur ce port : de la fibre sur du cuivre, du cuivre sur de la fibre ou du stockage.
+fn suits(medium: Medium, kind: PortKind) -> bool {
+    match medium {
+        Medium::SingleModeFiber | Medium::MultiModeFiber | Medium::Aoc | Medium::FibreChannel => {
+            kind != PortKind::Copper
+        }
         Medium::Copper => !matches!(kind, PortKind::Fiber | PortKind::Storage),
         _ => true,
-    };
-    fits(a) && fits(b)
+    }
+}
+
+/// Vrai si le câble « Automatique » entre ces deux ports va sur l'un comme sur l'autre.
+fn go_together(a: PortKind, b: PortKind) -> bool {
+    let medium = medium_between(Some(a), Some(b));
+    suits(medium, a) && suits(medium, b)
 }
 
 /// Ce qui occupe les ports d'un équipement.
@@ -202,10 +229,13 @@ impl<'a> Usage<'a> {
                 }
             }
         }
+        let elsewhere = device.interfaces.iter().filter(|port| port.wired_elsewhere);
+        let elsewhere: HashSet<&ObjectId> = elsewhere.map(|port| &port.id).collect();
         let mut aggregates = HashMap::new();
         for aggregate in document.aggregates() {
             if aggregate.device == device.id {
-                let is_wired = aggregate.members.iter().any(|port| cables.contains_key(port));
+                let is_wired = |port| cables.contains_key(port) || elsewhere.contains(port);
+                let is_wired = aggregate.members.iter().any(is_wired);
                 for port in &aggregate.members {
                     aggregates
                         .entry(port)
@@ -229,6 +259,9 @@ impl<'a> Usage<'a> {
         }
         if self.cables.contains_key(&port.id) {
             return Some(PortBlock::Taken);
+        }
+        if port.wired_elsewhere {
+            return Some(PortBlock::OnOtherPage);
         }
         match self.aggregates.get(&port.id) {
             Some((name, true)) => Some(PortBlock::InAggregate((*name).to_owned())),

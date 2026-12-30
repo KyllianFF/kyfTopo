@@ -5,6 +5,10 @@ use kyf_model::{
 
 const SIEGE: &[u8] = include_bytes!("../../../../assets/samples/siege.json");
 
+fn id(text: &str) -> ObjectId {
+    ObjectId::new(text)
+}
+
 fn read_text(json: &str) -> Result<Import, ImportError> {
     read(json.as_bytes())
 }
@@ -118,13 +122,23 @@ fn le_format_1_se_convertit() {
             (Omission::BrokenLinks, 2),
         ]
     );
-    // Le port d'un câble devient une interface.
-    let ports = &import.document.devices()[0].interfaces;
-    assert_eq!(ports.len(), 1);
-    assert_eq!(ports[0].name, "eth0");
+    // Aux ports du type s'ajoute celui que nomme le câble, ou « port 1 » s'il n'en nomme aucun.
     let link = &import.document.links()[0];
-    assert_eq!(link.a.interface.as_ref(), Some(&ports[0].id));
-    assert_eq!(link.b.interface, None);
+    for (rank, end, name) in [(0, &link.a, "eth0"), (2, &link.b, "port 1")] {
+        let device = &import.document.devices()[rank];
+        let mut ports = kyf_catalog::find_or_generic(&device.kind).interfaces(|| id("x"));
+        ports.push(Interface {
+            kind: PortKind::Fiber,
+            ..Interface::new(id("x"), name)
+        });
+        let port = device.interfaces.last().unwrap();
+        assert_eq!(end.interface.as_ref(), Some(&port.id));
+        let same_id = |port: &Interface| Interface {
+            id: id("x"),
+            ..port.clone()
+        };
+        assert_eq!(device.interfaces.iter().map(same_id).collect::<Vec<_>>(), ports);
+    }
 }
 
 #[test]
@@ -929,11 +943,14 @@ fn un_fichier_abime_ne_fait_jamais_paniquer() {
 /// Un signe de sens d'écriture ferait lire un nom à l'envers ; un signe invisible, deux noms pour un seul.
 #[test]
 fn aucun_texte_ne_garde_de_signe_invisible_ni_d_espace_en_double() {
-    let hidden = ('\u{200b}'..='\u{200f}')
+    let blank = [
+        '\u{200b}', '\u{feff}', '\u{61c}', '\u{2028}', '\u{2029}', '\u{a0}', '\t', '\u{7}', ' ',
+    ];
+    let hidden = ('\u{200c}'..='\u{200f}')
         .chain('\u{202a}'..='\u{202e}')
-        .chain('\u{2060}'..='\u{2069}')
-        .chain(['\u{feff}', '\u{61c}', '\u{2028}', '\u{a0}', '\t', '\u{7}', ' ']);
-    for sign in hidden {
+        .chain('\u{2060}'..='\u{2069}');
+    let blank = blank.into_iter().map(|sign| (sign, "Le nom du plan"));
+    for (sign, expected) in blank.chain(hidden.map(|sign| (sign, "Lenomdu plan"))) {
         let escaped = format!("\\u{:04x}", u32::from(sign));
         // Seul, doublé, au bord, et mêlé à un espace.
         let text = format!("{escaped}Le{escaped}nom{escaped}{escaped}du {escaped} plan{escaped} ");
@@ -955,7 +972,7 @@ fn aucun_texte_ne_garde_de_signe_invisible_ni_d_espace_en_double() {
             device.interfaces[0].address.as_deref().unwrap(),
             &document.aggregates()[0].name,
         ] {
-            assert_eq!(text, "Le nom du plan", "{escaped}");
+            assert_eq!(text, expected, "{escaped}");
         }
         assert_eq!(import.report.entries(), []);
     }
@@ -965,10 +982,8 @@ fn aucun_texte_ne_garde_de_signe_invisible_ni_d_espace_en_double() {
     )
     .unwrap();
     let device = &import.document.devices()[0];
-    assert_eq!(
-        (device.name.as_str(), device.interfaces[0].name.as_str()),
-        ("A 1", "G1 0")
-    );
+    let port = device.interfaces.last().unwrap();
+    assert_eq!((device.name.as_str(), port.name.as_str()), ("A 1", "G1 0"));
 }
 
 #[test]
@@ -1013,6 +1028,108 @@ fn une_interface_de_cable_perdue_se_compte() {
     }
 }
 
+/// Le câble écarté tient toujours son port : le montrer libre en ferait brancher deux.
+#[test]
+fn un_port_cable_vers_une_autre_page_est_note() {
+    let import = read_text(
+        r#"{ "format": 4, "pages": [{ "id": "p1" }, { "id": "p2" }],
+            "equipements": [
+                { "id": "a", "page": "p1", "interfaces": [{ "id": "1" }, { "id": "2" }, { "id": "3" }] },
+                { "id": "b", "page": "p1", "interfaces": [{ "id": "1" }, { "id": "2" }] },
+                { "id": "c", "page": "p2", "interfaces": [{ "id": "1" }, { "id": "2" }, { "id": "3" }] }
+            ],
+            "liens": [
+                { "id": "l1", "a": { "equipement": "a", "interface": "2" }, "b": { "equipement": "c", "interface": "1" } },
+                { "id": "l2", "a": { "equipement": "c", "interface": "2" }, "b": { "equipement": "b", "interface": "1" } },
+                { "id": "l3", "a": { "equipement": "a", "interface": "perdue" }, "b": { "equipement": "c", "interface": "3" } },
+                { "id": "l4", "a": { "equipement": "a", "interface": "1" }, "b": { "equipement": "b", "interface": "2" } }
+            ] }"#,
+    )
+    .unwrap();
+    let wired = |rank: usize| {
+        let ports = &import.document.devices()[rank].interfaces;
+        ports.iter().map(|port| port.wired_elsewhere).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (wired(0), wired(1)),
+        (vec![false, true, false], vec![true, false])
+    );
+    assert_eq!(import.report.count(Omission::LinksToOtherPages), 3);
+}
+
+/// Comme `boutDeLien` de kyfRev.
+#[test]
+fn un_cable_du_format_1_prend_un_port_de_son_equipement() {
+    let import = read_text(
+        r#"{ "version": 1,
+            "equipements": [
+                { "id": "n", "type": "internet" }, { "id": "a", "type": "routeur" }, { "id": "b", "type": "routeur" }
+            ],
+            "liens": [
+                { "de": "n", "vers": "a", "portDe": "Internet", "portVers": "WAN1" },
+                { "de": "n", "vers": "b", "portDe": "Internet", "portVers": " LAN2 " },
+                { "de": "a", "vers": "b", "style": "vpn" },
+                { "de": "a", "vers": "b", "portDe": "WAN1" },
+                { "de": "a", "vers": "b", "style": "fibre" },
+                { "de": "n", "vers": "b" }
+            ] }"#,
+    )
+    .unwrap();
+    let document = &import.document;
+    let names = document.links().iter().map(|link| {
+        [&link.a, &link.b].map(|end| {
+            let device = document.device(&end.device).unwrap();
+            let mut ports = device.interfaces.iter();
+            let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+            port.unwrap().name.as_str()
+        })
+    });
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [
+            // Un port partagé sert deux fois.
+            ["Internet", "WAN1"],
+            ["Internet", "LAN2"],
+            // Pris : un second du même nom. Sans nom : le premier libre du bon genre, ou « port » et le rang du câble.
+            ["WAN1", "WAN1"],
+            ["port 5", "port 5"],
+            ["port 6", "LAN1"],
+        ]
+    );
+    let counts = document.devices().iter().map(|device| device.interfaces.len());
+    assert_eq!(counts.collect::<Vec<_>>(), [2, 7, 6]);
+    // Un port ajouté à Internet y est partagé aussi.
+    assert!(document.devices()[0].interfaces.iter().all(|port| port.shared));
+    let mut ids: Vec<_> = document.devices()[1]
+        .interfaces
+        .iter()
+        .map(|port| &port.id)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 7);
+}
+
+#[test]
+fn les_ports_du_format_1_ont_un_total() {
+    let switches: Vec<String> = (0..MAX_OBJECTS)
+        .map(|rank| format!(r#"{{ "id": "s{rank}", "type": "switch" }}"#))
+        .collect();
+    let import = read_text(&format!(
+        r#"{{ "version": 1, "equipements": [{}], "liens": [{{ "de": "s0", "vers": "s1", "portDe": "x" }}] }}"#,
+        switches.join(",")
+    ))
+    .unwrap();
+    let ports = import
+        .document
+        .devices()
+        .iter()
+        .map(|device| device.interfaces.len());
+    assert_eq!(ports.sum::<usize>(), MAX_ALL_INTERFACES);
+    let lost = 28 * MAX_OBJECTS - MAX_ALL_INTERFACES + 1;
+    assert_eq!(import.report.entries(), [(Omission::Ports, lost)]);
+}
+
 #[test]
 fn un_port_du_format_1_a_le_genre_de_son_cable() {
     for (style, kind, nature) in [
@@ -1025,7 +1142,7 @@ fn un_port_du_format_1_a_le_genre_de_son_cable() {
                 "liens": [{{ "de": "a", "vers": "b", "style": "{style}", "portDe": "G1" }}] }}"#
         ))
         .unwrap();
-        let port = &import.document.devices()[0].interfaces[0];
+        let port = import.document.devices()[0].interfaces.last().unwrap();
         assert_eq!((port.kind, port.nature), (kind, nature), "{style}");
     }
 }
@@ -1042,8 +1159,8 @@ fn les_ports_de_trop_du_format_1_se_comptent() {
     .unwrap();
     assert_eq!(import.document.links().len(), 5_000);
     assert_eq!(import.document.devices()[0].interfaces.len(), MAX_INTERFACES);
-    assert_eq!(
-        import.report.entries(),
-        [(Omission::Ports, 5_000 - MAX_INTERFACES)]
-    );
+    // Un équipement sans type a un port en cuivre : seul le bout sans nom s'en sert.
+    let ports = kyf_catalog::find_or_generic("generique").port_count();
+    let lost = 2 * (5_000 - MAX_INTERFACES) + ports;
+    assert_eq!(import.report.entries(), [(Omission::Ports, lost)]);
 }
