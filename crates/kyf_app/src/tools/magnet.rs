@@ -1,0 +1,97 @@
+//! Où tombe un équipement déplacé : aligné sur un autre, sinon sur la grille.
+
+use kyf_model::{Document, ObjectId};
+use kyf_scene::Point;
+use std::collections::HashSet;
+
+/// Pas de la grille, dans l'unité du plan.
+pub const GRID: f64 = 20.0;
+/// Un équipement s'aligne sur un centre à moins de cette distance, en pixels d'écran.
+pub const MAGNET: f64 = 8.0;
+
+/// Les centres de ce qui ne bouge pas, triés sur chaque axe : la recherche reste courte même parmi des milliers.
+pub struct Magnets {
+    by_x: Vec<Point>,
+    by_y: Vec<Point>,
+}
+
+/// Une place trouvée, et les centres qui l'ont attirée : à la verticale, puis à l'horizontale.
+pub struct Landing {
+    pub at: Point,
+    pub guides: [Option<Point>; 2],
+}
+
+impl Magnets {
+    /// Tous les équipements du document, sauf ceux qui bougent.
+    pub fn new(document: &Document, moving: &HashSet<&ObjectId>) -> Self {
+        let others = document.devices().iter();
+        let others = others.filter(|device| !moving.contains(&device.id));
+        let mut by_x: Vec<Point> = others
+            .map(|device| Point::new(device.position.x, device.position.y))
+            .collect();
+        let mut by_y = by_x.clone();
+        by_x.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        by_y.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        Self { by_x, by_y }
+    }
+
+    /// La place à prendre pour aller vers `wanted`. Chaque axe a la sienne : le centre le plus proche à moins de `reach`, sinon la
+    /// grille.
+    pub fn land(&self, wanted: Point, reach: f64) -> Landing {
+        let x = nearest(
+            &self.by_x,
+            |place| (place.x, place.y),
+            (wanted.x, wanted.y),
+            reach,
+        );
+        let y = nearest(
+            &self.by_y,
+            |place| (place.y, place.x),
+            (wanted.y, wanted.x),
+            reach,
+        );
+        Landing {
+            at: Point::new(
+                x.map_or_else(|| on_grid(wanted.x), |place| place.x),
+                y.map_or_else(|| on_grid(wanted.y), |place| place.y),
+            ),
+            guides: [x, y],
+        }
+    }
+}
+
+/// Le centre le plus proche de `along` sur l'axe trié ; parmi ceux d'une même ligne, le plus proche de `across`.
+fn nearest(
+    places: &[Point],
+    axes: impl Fn(&Point) -> (f64, f64),
+    (along, across): (f64, f64),
+    reach: f64,
+) -> Option<Point> {
+    let after = places.partition_point(|place| axes(place).0 < along);
+    let gap = |rank: usize| places.get(rank).map(|place| (axes(place).0 - along).abs());
+    let before = after.checked_sub(1);
+    let best = [before, Some(after)].into_iter().flatten();
+    let best = best.filter_map(|rank| Some((gap(rank)?, rank)));
+    let (gap, rank) = best.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    if gap >= reach {
+        return None;
+    }
+    let line = axes(&places[rank]).0;
+    let start = places.partition_point(|place| axes(place).0 < line);
+    let end = places.partition_point(|place| axes(place).0 <= line);
+    let row = &places[start..end];
+    let split = row.partition_point(|place| axes(place).1 < across);
+    let near = [split.checked_sub(1), Some(split)].into_iter().flatten();
+    let near = near.filter_map(|rank| row.get(rank).copied());
+    near.min_by(|a, b| (axes(a).1 - across).abs().total_cmp(&(axes(b).1 - across).abs()))
+}
+
+/// Comme kyfRev : à mi-chemin, vers la droite ou le bas.
+fn on_grid(place: f64) -> f64 {
+    round(place / GRID) * GRID
+}
+
+/// Le nombre entier le plus proche ; à mi-chemin, le plus grand.
+pub fn round(value: f64) -> f64 {
+    (value + 0.5).floor()
+}

@@ -1,0 +1,220 @@
+//! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
+
+use crate::plan::Version;
+use kyf_edit::Report;
+use kyf_model::{Device, Document, End, Link, Medium};
+use std::fmt;
+
+/// Un message bref, à montrer en bas du plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    /// Le début, en gras : le nom de l'équipement retiré, s'il est seul.
+    pub name: Option<String>,
+    /// La suite, telle quelle.
+    pub text: String,
+    /// Le bouton « Annuler » défait ce que dit le message, tant que l'état du document est celui-ci. Un autre état : le message
+    /// n'a plus lieu d'être. `None` : rien à annuler.
+    pub undoes: Option<Version>,
+}
+
+impl fmt::Display for Notice {
+    /// La phrase entière, pour le lecteur d'écran.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name.as_deref().unwrap_or_default())?;
+        f.write_str(&self.text)
+    }
+}
+
+/// Ce qu'une suppression a fait, à `now`, l'état du document qui en vient. `None` s'il n'y avait rien à supprimer.
+///
+/// Chaque câble compte une fois, qu'il ait été choisi ou non.
+pub fn removed(report: &Report, now: Version) -> Option<Notice> {
+    let mut name = None;
+    let mut text = match (report.devices.as_slice(), report.links.as_slice()) {
+        ([], []) => String::new(),
+        ([], [ends]) => format!("Câble entre {} et {} retiré", named(&ends[0]), named(&ends[1])),
+        ([], links) => format!("{} câbles retirés", count(links.len())),
+        ([device], _) => {
+            name = Some(named(device).to_owned());
+            " retiré".to_owned()
+        }
+        (devices, _) => format!("{} équipements retirés", count(devices.len())),
+    };
+    if !report.devices.is_empty() {
+        text += &match report.links.len() {
+            0 => String::new(),
+            1 => ", avec 1 câble".to_owned(),
+            links => format!(", avec {} câbles", count(links)),
+        };
+    }
+    let undoes = (!text.is_empty()).then_some(now);
+    if undoes.is_some() {
+        text.push('.');
+    }
+    let locked = match report.locked.as_slice() {
+        [] => None,
+        [device] => Some(format!(
+            "« {} » est verrouillé : il ne s'efface pas.",
+            named(device)
+        )),
+        devices => Some(format!(
+            "{} équipements sont verrouillés : ils ne s'effacent pas.",
+            count(devices.len())
+        )),
+    };
+    if let Some(locked) = locked {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text += &locked;
+    }
+    (!text.is_empty()).then_some(Notice { name, text, undoes })
+}
+
+/// Ce qui est choisi, en un mot : « 3 éléments ».
+pub fn elements(chosen: usize) -> String {
+    match chosen {
+        0 => "Aucun élément".to_owned(),
+        1 => "1 élément".to_owned(),
+        _ => format!("{} éléments", count(chosen)),
+    }
+}
+
+/// Un nombre, ses milliers séparés par une espace insécable.
+fn count(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (rank, digit) in digits.chars().enumerate() {
+        if rank > 0 && (digits.len() - rank).is_multiple_of(3) {
+            text.push('\u{202f}');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// Un équipement peut n'avoir aucun nom.
+fn named(name: &str) -> &str {
+    if name.trim().is_empty() {
+        "Équipement sans nom"
+    } else {
+        name
+    }
+}
+
+/// Un équipement, tel que le dit le lecteur d'écran : « SW-Core, Switch de cœur (core), 10.0.99.1, choisi ».
+pub(crate) fn spoken_device(device: &Device, chosen: bool) -> String {
+    let kind = kyf_catalog::find_or_generic(&device.kind).name;
+    let mut parts = vec![named(&device.name), kind];
+    parts.extend(device.shown_address());
+    parts.extend(device.locked.then_some("verrouillé"));
+    parts.extend(chosen.then_some("choisi"));
+    parts.join(", ")
+}
+
+/// Un câble : « Câble entre SW-Core (1/1) et SW-Etage2 (1/48), fibre multimode, choisi ». Les interfaces distinguent des câbles
+/// parallèles.
+pub(crate) fn spoken_link(document: &Document, link: &Link, chosen: bool) -> String {
+    let end = |end: &End| {
+        let device = document.device(&end.device);
+        let name = named(device.map_or("", |device| &device.name));
+        let port = device.and_then(|device| {
+            let mut ports = device.interfaces.iter();
+            ports.find(|port| Some(&port.id) == end.interface.as_ref())
+        });
+        match port.map(|port| port.name.trim()) {
+            Some(port) if !port.is_empty() => format!("{name} ({port})"),
+            _ => name.to_owned(),
+        }
+    };
+    let (a, b) = (end(&link.a), end(&link.b));
+    let chosen = if chosen { ", choisi" } else { "" };
+    format!("Câble entre {a} et {b}, {}{chosen}", medium(link.medium))
+}
+
+/// Le support d'un câble, dans une phrase.
+fn medium(medium: Medium) -> &'static str {
+    match medium {
+        Medium::Copper => "cuivre",
+        Medium::SingleModeFiber => "fibre monomode",
+        Medium::MultiModeFiber => "fibre multimode",
+        Medium::Dac => "câble DAC",
+        Medium::Aoc => "câble AOC",
+        Medium::Radio => "liaison radio",
+        Medium::Cellular => "réseau cellulaire",
+        Medium::FibreChannel => "Fibre Channel",
+        Medium::Usb => "USB",
+        Medium::Console => "console",
+        Medium::Virtual => "connexion virtuelle",
+        Medium::Wan => "liaison d'opérateur",
+        Medium::HighAvailability => "haute disponibilité",
+        Medium::Custom => "support personnalisé",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(devices: &[&str], links: usize, locked: &[&str]) -> Option<String> {
+        let all = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        let report = Report {
+            devices: all(devices),
+            links: vec![["SW-Core".to_owned(), "SW-Etage2".to_owned()]; links],
+            locked: all(locked),
+            ..Report::default()
+        };
+        let now = Version::next();
+        let notice = removed(&report, now)?;
+        let is_undoable = !devices.is_empty() || links > 0;
+        assert_eq!(notice.undoes, is_undoable.then_some(now));
+        assert_eq!(
+            notice.name.as_deref(),
+            devices.first().copied().filter(|_| devices.len() == 1)
+        );
+        Some(notice.to_string())
+    }
+
+    #[test]
+    fn le_message_compte_et_s_accorde() {
+        let one = |links| said(&["SW-Etage1"], links, &[]).unwrap();
+        assert_eq!(one(0), "SW-Etage1 retiré.");
+        assert_eq!(one(1), "SW-Etage1 retiré, avec 1 câble.");
+        assert_eq!(one(3), "SW-Etage1 retiré, avec 3 câbles.");
+        let three = |links| said(&["A", "B", "C"], links, &[]).unwrap();
+        assert_eq!(three(0), "3 équipements retirés.");
+        assert_eq!(three(1), "3 équipements retirés, avec 1 câble.");
+        assert_eq!(three(5), "3 équipements retirés, avec 5 câbles.");
+        assert_eq!(three(12_345), "3 équipements retirés, avec 12\u{202f}345 câbles.");
+        assert_eq!(
+            said(&[], 1, &[]).unwrap(),
+            "Câble entre SW-Core et SW-Etage2 retiré."
+        );
+        assert_eq!(said(&[], 2, &[]).unwrap(), "2 câbles retirés.");
+        assert_eq!(said(&[], 0, &[]), None);
+    }
+
+    #[test]
+    fn le_message_dit_ce_qui_est_verrouille() {
+        let locked = "« FW-1 » est verrouillé : il ne s'efface pas.";
+        assert_eq!(said(&[], 0, &["FW-1"]).unwrap(), locked);
+        let both = said(&["SW-Etage1"], 1, &["FW-1"]).unwrap();
+        assert_eq!(both, format!("SW-Etage1 retiré, avec 1 câble. {locked}"));
+        assert_eq!(
+            said(&[], 0, &["FW-1", "FW-2"]).unwrap(),
+            "2 équipements sont verrouillés : ils ne s'effacent pas."
+        );
+    }
+
+    #[test]
+    fn les_elements_se_comptent() {
+        assert_eq!(
+            [0, 1, 3].map(elements),
+            ["Aucun élément", "1 élément", "3 éléments"]
+        );
+        assert_eq!(
+            [1, 999, 1_000, 1_234_567].map(count),
+            ["1", "999", "1\u{202f}000", "1\u{202f}234\u{202f}567"]
+        );
+    }
+}

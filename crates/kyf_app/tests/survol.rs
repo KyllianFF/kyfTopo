@@ -278,12 +278,18 @@ fn un_pointeur_immobile_survole_toujours_la_meme_chose() {
         session.resize(1_440.0, 900.0);
         for turn in 0..8_000 {
             let zoom = dice.between(0.3, 2.2);
-            let center = places[dice.rank(places.len())];
-            // Parfois rien n'est survolé ni choisi avant, parfois si : le pointeur arrive d'ailleurs.
-            session.select((turn % 2 == 0).then(|| {
-                let rank = dice.rank(places.len());
-                session.document().devices()[rank].id.clone()
-            }));
+            let middle = dice.rank(places.len());
+            let center = places[middle];
+            // Parfois rien n'est survolé ni choisi avant, parfois si : le pointeur arrive d'ailleurs. Un câble choisi part de
+            // l'équipement du milieu : son étiquette révélée est à portée.
+            let document = session.document();
+            let device = document.devices()[dice.rank(places.len())].id.clone();
+            let near = &document.devices()[middle].id;
+            let mut links = document.links().iter();
+            let cable = links.find(|link| link.a.device == *near || link.b.device == *near);
+            let cable = cable.filter(|_| turn % 4 >= 2).map(|link| link.id.clone());
+            // Rien, un équipement, un câble, ou les deux.
+            session.select_only((turn % 2 == 0).then_some(device).into_iter().chain(cable));
             look(
                 &mut session,
                 zoom,

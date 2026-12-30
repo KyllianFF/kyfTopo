@@ -5,7 +5,11 @@ mod index;
 pub mod plan;
 pub mod samples;
 pub mod session;
+pub mod shortcuts;
+pub mod texts;
+pub mod tools;
 pub mod trial;
+pub mod workspace;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;

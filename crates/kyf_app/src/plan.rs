@@ -6,7 +6,7 @@
 use crate::focus::{Target, Ties};
 use crate::index::SpatialIndex;
 use kyf_layout::{Hints, Labels, Shortcuts, Texts};
-use kyf_model::{Document, ObjectId};
+use kyf_model::{DeviceSize, Document, ObjectId};
 use kyf_scene::Scene;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,6 +37,8 @@ pub struct Plan {
     labels: Mutex<Labels>,
     /// Noms sans casse ni accents, dans l'ordre des équipements.
     pub(crate) names: Vec<String>,
+    /// Tout ce qui se choisit, dans l'ordre où on le lit : les équipements rangée par rangée, puis les câbles dessinés.
+    pub(crate) order: Vec<Target>,
     /// Ce que ce dessin laisse au suivant.
     pub(crate) memory: Arc<Hints>,
 }
@@ -63,6 +65,7 @@ impl Plan {
             .iter()
             .map(|device| fold(&device.name))
             .collect();
+        let order = reading_order(&document, &ties);
         Self {
             version,
             document,
@@ -72,6 +75,7 @@ impl Plan {
             ties,
             labels: Mutex::new(drawing.labels),
             names,
+            order,
             memory: Arc::new(memory),
         }
     }
@@ -118,6 +122,45 @@ impl Plan {
             }
         }
     }
+}
+
+/// Les équipements de haut en bas, rangée par rangée, et de gauche à droite dans chacune. Une rangée va jusqu'à la moitié d'un
+/// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Les câbles suivent, dans l'ordre de leurs
+/// bouts.
+fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
+    let devices = document.devices();
+    let height = kyf_layout::side(DeviceSize::Normal) / 2.0;
+    let mut order: Vec<usize> = (0..devices.len()).collect();
+    order.sort_by(|a, b| devices[*a].position.y.total_cmp(&devices[*b].position.y));
+    let mut start = 0;
+    while let Some(first) = order.get(start) {
+        let bottom = devices[*first].position.y + height;
+        let row = &mut order[start..];
+        let end = row.partition_point(|rank| devices[*rank].position.y <= bottom);
+        row[..end].sort_by(|a, b| {
+            let place = |rank: &usize| devices[*rank].position.x;
+            place(a).total_cmp(&place(b)).then(a.cmp(b))
+        });
+        start += end;
+    }
+    let mut places = vec![0; devices.len()];
+    for (place, rank) in order.iter().enumerate() {
+        places[*rank] = place;
+    }
+    let mut cables: Vec<((usize, usize), usize)> = ties
+        .drawn_cables()
+        .into_iter()
+        .filter_map(|cable| {
+            let (a, b) = ties.ends(cable)?;
+            let (a, b) = (places[a], places[b]);
+            Some(((a.min(b), a.max(b)), cable))
+        })
+        .collect();
+    cables.sort_unstable();
+    let devices = order.into_iter().map(Target::Device);
+    devices
+        .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
+        .collect()
 }
 
 /// Un plan à calculer. Il se suffit à lui-même : un autre fil peut s'en charger, et le document changer pendant ce temps.

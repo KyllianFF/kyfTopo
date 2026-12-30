@@ -5,7 +5,7 @@ use kyf_model::{Change, Document, ObjectId, Patch};
 use std::collections::HashSet;
 
 /// Un équipement part avec ses câbles et ses agrégats, comme dans kyfRev. Un câble part seul : les interfaces et les
-/// agrégats de ses deux équipements restent.
+/// agrégats de ses deux équipements restent. Un équipement verrouillé reste, avec ses câbles.
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
     let name = |id: &ObjectId| {
         document
@@ -14,24 +14,28 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
     };
     let mut patch = Patch::default();
     let mut report = Report::default();
+    let mut gone = HashSet::new();
     for (rank, device) in document.devices().iter().enumerate() {
-        if chosen.contains(&device.id) {
+        if !chosen.contains(&device.id) {
+            continue;
+        }
+        if device.locked {
+            report.locked.push(device.name.clone());
+        } else {
+            gone.insert(&device.id);
             report.devices.push(device.name.clone());
             patch.devices.push(Change::removed(rank, device.clone()));
         }
     }
     for (rank, link) in document.links().iter().enumerate() {
-        if [&link.id, &link.a.device, &link.b.device]
-            .into_iter()
-            .any(|id| chosen.contains(id))
-        {
+        if chosen.contains(&link.id) || gone.contains(&link.a.device) || gone.contains(&link.b.device) {
             report.links.push([name(&link.a.device), name(&link.b.device)]);
             patch.links.push(Change::removed(rank, link.clone()));
         }
     }
     // Un agrégat ne réunit que des interfaces de son équipement : sans lui, il n'en a plus aucune.
     for (rank, aggregate) in document.aggregates().iter().enumerate() {
-        if chosen.contains(&aggregate.device) {
+        if gone.contains(&aggregate.device) {
             report.aggregates.push(aggregate.name.clone());
             patch.aggregates.push(Change::removed(rank, aggregate.clone()));
         }

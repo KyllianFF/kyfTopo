@@ -90,6 +90,8 @@ pub struct Device {
     pub address: Option<String>,
     /// Ses interfaces, [`MAX_INTERFACES`] au plus.
     pub interfaces: Vec<Interface>,
+    /// Vrai s'il ne se déplace ni ne se supprime.
+    pub locked: bool,
 }
 
 impl Device {
@@ -103,6 +105,7 @@ impl Device {
             size: DeviceSize::Normal,
             address: None,
             interfaces: Vec::new(),
+            locked: false,
         }
     }
 

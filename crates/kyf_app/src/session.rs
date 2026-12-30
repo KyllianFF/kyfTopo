@@ -4,10 +4,13 @@
 //! rangs employés ici sont ceux du plan ; ce qui sort de la session vient du document, retrouvé par son identifiant.
 
 mod change;
+mod keyboard;
+mod selection;
 
 pub use change::{Live, Refused};
+pub use keyboard::{Spot, Spots};
 
-use crate::focus::{Focus, Target};
+use crate::focus::{Chosen, Focus, Target};
 use crate::plan::{Plan, Version, fold};
 use change::{Drag, Routes};
 use kyf_edit::{History, Ids};
@@ -71,11 +74,13 @@ struct Revealed {
     cut: Vec<Label>,
 }
 
-/// Un schéma ouvert : le document, son plan, ses annulations, la vue, ce qui est survolé et l'équipement choisi.
+/// Un schéma ouvert : le document, son plan, ses annulations, la vue, ce qui est survolé et ce qui est choisi.
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
     document: Arc<Document>,
+    /// Celui qui a été ouvert.
+    opened: Arc<Document>,
     /// L'état du document. Le plan le montre si le sien est le même.
     version: Version,
     plan: Arc<Plan>,
@@ -93,8 +98,13 @@ pub struct Session {
     view: View,
     size: Point,
     hovered: Option<Target>,
-    selected: Option<ObjectId>,
+    /// Équipements et câbles, sans doublon.
+    selection: Vec<ObjectId>,
+    /// Les mêmes, par leurs rangs dans le plan.
+    chosen: Chosen,
     focus: Arc<Focus>,
+    /// L'objet qui a le clavier.
+    current: Option<ObjectId>,
 }
 
 impl Session {
@@ -111,6 +121,7 @@ impl Session {
         let version = Version::next();
         let plan = Plan::new(version, Arc::clone(&document), texts, None);
         Self {
+            opened: Arc::clone(&document),
             document,
             version,
             memory: Arc::clone(&plan.memory),
@@ -124,8 +135,10 @@ impl Session {
             view: View::default(),
             size: Point::new(1.0, 1.0),
             hovered: None,
-            selected: None,
+            selection: Vec::new(),
+            chosen: Chosen::default(),
             focus: Arc::default(),
+            current: None,
         }
     }
 
@@ -142,6 +155,11 @@ impl Session {
     /// L'état de ce document : un autre à chaque changement, annulations comprises.
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// Vrai si le document n'est plus celui qui a été ouvert. Défaire à la main ce qu'on a fait le rend égal, comme l'annuler.
+    pub fn is_changed(&self) -> bool {
+        !Arc::ptr_eq(&self.document, &self.opened) && self.document != self.opened
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].
@@ -177,6 +195,11 @@ impl Session {
     pub fn resize(&mut self, width: f64, height: f64) -> bool {
         let size = Point::new(width.max(1.0), height.max(1.0));
         std::mem::replace(&mut self.size, size) != size
+    }
+
+    /// La taille de la zone de dessin.
+    pub fn size(&self) -> Point {
+        self.size
     }
 
     /// Déplace le plan de `dx`, `dy` pixels d'écran.
@@ -349,7 +372,7 @@ impl Session {
             .filter(|rank| self.scene().items.get(*rank).is_some_and(holds))
             .filter_map(|rank| self.owner(rank));
         revealed(self.hovered)
-            .or_else(|| revealed(self.selected_rank().map(Target::Device)))
+            .or_else(|| revealed(self.chosen.device().map(Target::Device)))
             .or_else(|| written.next())
     }
 
@@ -494,8 +517,8 @@ impl Session {
     }
 
     fn refocus(&mut self) {
-        let selected = self.selected_rank();
-        self.focus = Arc::new(self.plan.ties.focus(self.hovered, selected));
+        self.chosen = self.chosen();
+        self.focus = Arc::new(self.plan.ties.focus(self.hovered, &self.chosen));
         self.reveal_labels();
     }
 
@@ -503,14 +526,13 @@ impl Session {
     fn reveal_labels(&mut self) {
         let plan = Arc::clone(&self.plan);
         let before = std::mem::take(&mut self.revealed);
-        let selected = self.selected_rank();
-        if self.hovered.is_none() && selected.is_none() {
+        if self.hovered.is_none() && self.chosen.is_empty() {
             return;
         }
         let zoom = self.view.zoom;
         // Le nom de ce qui est choisi garde sa place d'un zoom à l'autre.
         // Il garde aussi sa place d'un plan à l'autre : son rang change, pas son identifiant.
-        let held = self.selected.as_ref().and_then(|id| {
+        let held = self.alone().and_then(|id| {
             let own = |(item, target): &&(Item, Target)| {
                 matches!(target, Target::Device(_)) && *item.object == *id.as_str()
             };
@@ -521,7 +543,7 @@ impl Session {
         });
         let wanted = Wanted {
             held,
-            ..plan.ties.wanted(&self.focus, self.hovered, selected)
+            ..plan.ties.wanted(&self.focus, self.hovered, &self.chosen)
         };
         let mut labels = plan.labels();
         let found = labels.reveal(&wanted, zoom);
@@ -558,20 +580,9 @@ impl Session {
         self.revealed.cut = cut.collect();
     }
 
-    /// Le rang de l'équipement choisi, dans le plan. `None` tant que celui-ci ne le montre pas.
-    fn selected_rank(&self) -> Option<usize> {
-        let id = self.selected.as_ref()?;
-        self.plan.document().rank(id)
-    }
-
-    /// L'équipement choisi.
-    pub fn selected(&self) -> Option<&Device> {
-        self.selected.as_ref().and_then(|id| self.document.device(id))
-    }
-
-    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il s'écrit à ce zoom.
+    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il est seul et s'écrit à ce zoom.
     pub fn name_place(&self) -> Option<(Side, Rect)> {
-        let id = self.selected.as_ref()?;
+        let id = self.alone()?;
         let revealed = self
             .revealed
             .items
@@ -584,20 +595,6 @@ impl Session {
         revealed
             .chain(self.labels_of(id))
             .find_map(|label| Some((label.side, self.view.label(label)?.place)))
-    }
-
-    /// Choisit un équipement, ou aucun.
-    pub fn select(&mut self, id: Option<ObjectId>) {
-        if self.selected != id {
-            self.selected = id;
-            self.refocus();
-        }
-    }
-
-    /// Choisit l'équipement placé sous un point de l'écran, ou aucun si le point est vide.
-    pub fn select_at(&mut self, point: Point) {
-        let id = self.device_at(point).map(|device| device.id.clone());
-        self.select(id);
     }
 
     /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il

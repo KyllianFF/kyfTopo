@@ -60,6 +60,22 @@ fn le_siege_se_lit() {
     assert!(core.interfaces.iter().any(|port| port.speed.is_some()));
 }
 
+/// Comme dans kyfRev : seul `true` verrouille.
+#[test]
+fn le_verrou_se_lit() {
+    let import = read_text(
+        r#"{ "format": 3, "titre": "Verrous", "equipements": [
+            { "id": "a", "type": "switch", "nom": "A", "position": { "x": 0, "y": 0 }, "verrou": true },
+            { "id": "b", "type": "switch", "nom": "B", "position": { "x": 100, "y": 0 } },
+            { "id": "c", "type": "switch", "nom": "C", "position": { "x": 200, "y": 0 }, "verrou": false },
+            { "id": "d", "type": "switch", "nom": "D", "position": { "x": 300, "y": 0 }, "verrou": "oui" }
+        ], "liens": [] }"#,
+    )
+    .unwrap();
+    let locked = import.document.devices().iter().map(|device| device.locked);
+    assert_eq!(locked.collect::<Vec<_>>(), [true, false, false, false]);
+}
+
 #[test]
 fn le_format_1_se_convertit() {
     let import = read_text(

@@ -134,9 +134,56 @@ fn un_equipement_part_avec_ses_cables_et_ses_agregats() {
         devices: vec!["B".to_owned()],
         links: vec![pair("A", "B"), pair("B", "C")],
         aggregates: vec!["Po1".to_owned()],
+        ..Report::default()
     };
     assert_eq!(transaction.report, expected);
     assert_eq!(next.apply(&transaction.patch.reversed()).unwrap(), start);
+}
+
+/// Le même document, avec ces équipements verrouillés.
+fn locked(names: &str) -> Document {
+    let start = document();
+    let names = ids(names);
+    let devices = start.devices().iter().cloned().map(|device| Device {
+        locked: names.contains(&device.id),
+        ..device
+    });
+    Document::new("Essai", devices.collect(), start.links().to_vec())
+        .unwrap()
+        .with_aggregates(start.aggregates().to_vec())
+        .unwrap()
+}
+
+#[test]
+fn un_equipement_verrouille_ne_bouge_pas() {
+    let start = locked("b");
+    let next = done(&start, &shift("a b c", 20.0, 0.0));
+    let places: Vec<f64> = next.devices().iter().map(|device| device.position.x).collect();
+    assert_eq!(places, [20.0, 100.0, 220.0]);
+    // Un seul bout a bougé : les tracés restent.
+    assert_eq!(next.links(), start.links());
+    assert!(planned(&start, &shift("b", 20.0, 0.0)).patch.is_empty());
+    // Sa place ne retient pas non plus les autres au bord du plan.
+    let left = reach(&start, &ids("a b"), at(1e9, 0.0));
+    assert_eq!(left, Ok(at(MAX_COORDINATE, 0.0)));
+}
+
+#[test]
+fn un_equipement_verrouille_ne_part_pas() {
+    let start = locked("a");
+    let alone = planned(&start, &delete("a"));
+    assert!(alone.patch.is_empty());
+    assert_eq!(alone.report.locked, ["A"]);
+    // Il garde ses câbles, sauf ceux de ce qui part.
+    let transaction = planned(&start, &delete("c a"));
+    let next = start.apply(&transaction.patch).unwrap();
+    assert_eq!(next.devices(), &start.devices()[..2]);
+    assert_eq!(next.links(), &start.links()[..1]);
+    assert_eq!(transaction.report.devices, ["C"]);
+    assert_eq!(transaction.report.locked, ["A"]);
+    assert_eq!(next.aggregates(), start.aggregates());
+    // Ses câbles choisis partent.
+    assert_eq!(done(&start, &delete("a ab")).links(), &start.links()[1..]);
 }
 
 #[test]

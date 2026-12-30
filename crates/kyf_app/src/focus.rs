@@ -42,11 +42,42 @@ impl Mark {
     pub const ALL: [Self; 3] = [Self::Neighbour, Self::Hovered, Self::Selected];
 }
 
+/// Ce qui est choisi, par ses rangs dans un plan.
+#[derive(Debug, Default)]
+pub(crate) struct Chosen {
+    pub(crate) devices: HashSet<usize>,
+    /// Le premier câble de chaque agrégat.
+    pub(crate) cables: HashSet<usize>,
+}
+
+impl Chosen {
+    /// L'objet choisi, s'il est seul.
+    pub(crate) fn alone(&self) -> Option<Target> {
+        let mut all = self.devices.iter().copied().map(Target::Device);
+        let mut cables = self.cables.iter().copied().map(Target::Cable);
+        let first = all.next().or_else(|| cables.next());
+        first.filter(|_| all.next().is_none() && cables.next().is_none())
+    }
+
+    /// L'équipement choisi, s'il est seul.
+    pub(crate) fn device(&self) -> Option<usize> {
+        match self.alone()? {
+            Target::Device(rank) => Some(rank),
+            Target::Cable(_) | Target::Cables(_) => None,
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.devices.is_empty() && self.cables.is_empty()
+    }
+}
+
 /// Ce qui ressort du plan en ce moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Focus {
     devices: HashMap<usize, Mark>,
     cables: HashSet<usize>,
+    chosen: HashSet<usize>,
     /// Les étiquettes partagées qui parlent de l'un de ces câbles.
     sets: HashSet<usize>,
     fades: bool,
@@ -68,7 +99,18 @@ impl Focus {
         self.cables.iter().copied()
     }
 
-    /// Vrai si le reste du plan pâlit : au survol seulement. Survoler ce qui est déjà choisi n'y change rien.
+    /// Les câbles choisis, dans un ordre quelconque. Ils sont aussi parmi les câbles épaissis.
+    pub fn chosen_cables(&self) -> impl Iterator<Item = usize> {
+        self.chosen.iter().copied()
+    }
+
+    /// Vrai si ce câble est choisi.
+    pub fn is_chosen_cable(&self, cable: usize) -> bool {
+        self.chosen.contains(&cable)
+    }
+
+    /// Vrai si le reste du plan pâlit : au survol seulement. Survoler ce qui est déjà choisi n'y change rien, et rien ne pâlit
+    /// quand plusieurs objets sont choisis.
     pub fn fades(&self) -> bool {
         self.fades
     }
@@ -175,6 +217,16 @@ impl Ties {
         self.owners.get(item).copied().flatten()
     }
 
+    /// Les câbles dessinés, chaque agrégat une fois.
+    pub(crate) fn drawn_cables(&self) -> HashSet<usize> {
+        let owners = self.owners.iter().flatten();
+        let cables = owners.filter_map(|target| match target {
+            Target::Cable(rank) => Some(*rank),
+            Target::Device(_) | Target::Cables(_) => None,
+        });
+        cables.collect()
+    }
+
     /// Le premier câble de l'agrégat de celui-ci.
     pub(crate) fn bundle(&self, cable: usize) -> Option<usize> {
         self.bundles.get(cable).copied()
@@ -196,16 +248,21 @@ impl Ties {
             .find(|set| self.set(*set) == cables)
     }
 
-    /// Ce qui ressort pour ce survol et ce choix.
-    pub(crate) fn focus(&self, hovered: Option<Target>, selected: Option<usize>) -> Focus {
-        // Rester sur l'équipement qu'on vient de choisir ne doit pas pâlir le plan : on continue à travailler.
-        let hovered = hovered.filter(|target| selected.map(Target::Device) != Some(*target));
+    /// Ce qui ressort pour ce survol et ce choix. Un équipement choisi seul montre ses câbles ; choisi avec d'autres, il n'a que sa
+    /// marque.
+    pub(crate) fn focus(&self, hovered: Option<Target>, chosen: &Chosen) -> Focus {
+        // Rester sur l'objet qu'on vient de choisir ne doit pas pâlir le plan : on continue à travailler.
+        let hovered = hovered.filter(|target| !self.is_chosen(*target, chosen));
+        let is_several = !chosen.is_empty() && chosen.alone().is_none();
         let mut focus = Focus {
-            fades: hovered.is_some(),
+            fades: hovered.is_some() && !is_several,
+            chosen: chosen.cables.clone(),
+            cables: chosen.cables.clone(),
             ..Focus::default()
         };
-        if let Some(rank) = selected {
-            focus.devices.insert(rank, Mark::Selected);
+        let marked = chosen.devices.iter().map(|rank| (*rank, Mark::Selected));
+        focus.devices.extend(marked);
+        if let Some(rank) = chosen.device() {
             focus.cables.extend(self.cables_of(rank));
         }
         let shown = match hovered {
@@ -236,6 +293,32 @@ impl Ties {
         focus
     }
 
+    fn is_chosen(&self, target: Target, chosen: &Chosen) -> bool {
+        match target {
+            Target::Device(rank) => chosen.devices.contains(&rank),
+            Target::Cable(rank) => chosen.cables.contains(&rank),
+            Target::Cables(set) => self.set(set).iter().all(|cable| chosen.cables.contains(cable)),
+        }
+    }
+
+    /// Les câbles du document que désigne une cible : tous ceux d'un agrégat, tous ceux dont parle une étiquette.
+    pub(crate) fn links_of(&self, target: Target) -> Vec<usize> {
+        let firsts = match &target {
+            Target::Device(_) => &[],
+            Target::Cable(rank) => std::slice::from_ref(rank),
+            Target::Cables(set) => self.set(*set),
+        };
+        let all = self.bundles.iter().enumerate();
+        all.filter(|(_, bundle)| firsts.contains(bundle))
+            .map(|(rank, _)| rank)
+            .collect()
+    }
+
+    /// Les deux équipements d'un câble.
+    pub(crate) fn ends(&self, cable: usize) -> Option<(usize, usize)> {
+        self.ends.get(cable).copied().flatten()
+    }
+
     /// Les étiquettes partagées qui parlent de ce câble.
     fn sets_with(&self, cable: usize) -> impl Iterator<Item = usize> {
         let start = self.sets_of.partition_point(|(other, _)| *other < cable);
@@ -244,10 +327,15 @@ impl Ties {
             .map(|(_, set)| *set)
     }
 
-    /// Les étiquettes à révéler : le nom de ce qui est choisi, et tout ce que montre le survol.
-    pub(crate) fn wanted(&self, focus: &Focus, hovered: Option<Target>, selected: Option<usize>) -> Wanted {
+    /// Les étiquettes à révéler : le nom de l'équipement ou les textes du câble choisi seul, et tout ce que montre le survol.
+    pub(crate) fn wanted(&self, focus: &Focus, hovered: Option<Target>, chosen: &Chosen) -> Wanted {
+        let selected = chosen.device();
+        let own = match chosen.alone() {
+            Some(Target::Cable(rank)) => Some(rank),
+            _ => None,
+        };
         let first = match hovered {
-            Some(Target::Device(rank)) if selected != Some(rank) => Some(rank),
+            Some(Target::Device(rank)) if !chosen.devices.contains(&rank) => Some(rank),
             _ => None,
         };
         let mut devices: Vec<usize> = first.into_iter().collect();
@@ -257,6 +345,7 @@ impl Ties {
                 chosen: selected,
                 devices,
                 always,
+                cables: own.into_iter().collect(),
                 ..Wanted::default()
             };
         }
@@ -267,14 +356,16 @@ impl Ties {
             .collect();
         others.sort_unstable();
         devices.append(&mut others);
-        // Seulement les câbles de ce qui est survolé : ceux de ce qui est choisi ressortent déjà.
+        // Pas les câbles d'un équipement choisi : ils ressortent déjà.
         let mut cables = match hovered {
             Some(Target::Device(rank)) => self.cables_of(rank).to_vec(),
             Some(Target::Cable(rank)) => vec![rank],
             Some(Target::Cables(set)) => self.set(set).to_vec(),
             None => Vec::new(),
         };
+        cables.extend(own);
         cables.sort_unstable();
+        cables.dedup();
         Wanted {
             chosen: selected,
             devices,
