@@ -2,15 +2,16 @@
 
 use crate::Layout;
 use crate::body::Body;
-use crate::budget::{self, MAX_POINTS};
-use crate::bundles::{self, STRAND_STEP};
+use crate::budget::{self, MAX_POINTS, Shortcuts};
+use crate::bundles::{self, Bundle, STRAND_STEP};
 use crate::corners;
 use crate::fan::Fan;
 use crate::groups::Groups;
-use crate::routes::{self, Wires};
+use crate::hints::Hints;
+use crate::routes::{self, Combed, Wires};
 use crate::strokes;
 use crate::trace::{Course, Route, RouteShape};
-use kyf_model::{CableShape, Document, Landing};
+use kyf_model::{CableShape, Document, Landing, Link};
 use kyf_scene::path::{Ellipse, Path};
 use kyf_scene::{Point, Stroke};
 use std::collections::HashMap;
@@ -76,40 +77,147 @@ impl Layout {
     }
 }
 
-/// Trace tous les câbles d'un document.
-pub fn trace(document: &Document) -> Layout {
-    let links = document.links();
-    let devices = document.devices();
-    let cabling = document.cabling();
-    let bodies: Vec<Body> = devices.iter().map(Body::new).collect();
-    let shape = |link: &kyf_model::Link| link.shape.unwrap_or(cabling.shape);
-    let bundles = bundles::bundles(document, shape);
+/// Ce que les câbles d'un document ont de fixe, où que soient les équipements : qui va avec qui, et de combien chacun
+/// s'écarte. Tout est rangé dans l'ordre des câbles tracés.
+pub struct Wiring {
+    /// Le rang de chaque câble dans [`Document::links`].
+    pub kept: Vec<usize>,
+    /// Ses deux équipements, du départ à l'arrivée.
+    pub ends: Vec<(usize, usize)>,
+    /// Les mêmes, toujours dans le même ordre pour une paire.
+    pub pairs: Vec<(usize, usize)>,
+    /// Vrai si le câble va du premier au second.
+    pub forward: Vec<bool>,
+    shapes: Vec<CableShape>,
+    /// Vrai s'il ne suit aucun point de passage.
+    pub loose: Vec<bool>,
+    bundles: Vec<Option<Bundle>>,
+    pub spreads: Vec<f64>,
+    /// La demi-largeur de tous les câbles de sa paire.
+    halves: Vec<f64>,
+    pub shortcuts: Shortcuts,
+}
 
-    // L'ordre des équipements d'une paire est celui de leurs identifiants, caractère par caractère.
-    let mut ordered: Vec<usize> = (0..devices.len()).collect();
-    ordered.sort_by(|a, b| {
-        let id = |rank: &usize| devices[*rank].id.as_str().encode_utf16();
-        id(a).cmp(id(b))
-    });
-    let mut order = vec![0; devices.len()];
-    for (place, device) in ordered.into_iter().enumerate() {
-        order[device] = place;
+impl Wiring {
+    pub fn new(document: &Document, bodies: &[Body]) -> Self {
+        let links = document.links();
+        let devices = document.devices();
+        let shape = |link: &Link| link.shape.unwrap_or(document.cabling().shape);
+        let bundles = bundles::bundles(document, shape);
+
+        // L'ordre des équipements d'une paire est celui de leurs identifiants, caractère par caractère.
+        let mut ordered: Vec<usize> = (0..devices.len()).collect();
+        ordered.sort_by(|a, b| {
+            let id = |rank: &usize| devices[*rank].id.as_str().encode_utf16();
+            id(a).cmp(id(b))
+        });
+        let mut order = vec![0; devices.len()];
+        for (place, device) in ordered.into_iter().enumerate() {
+            order[device] = place;
+        }
+
+        let mut courses = Vec::with_capacity(links.len());
+        let mut ends = Vec::with_capacity(links.len());
+        let mut pairs = Vec::with_capacity(links.len());
+        let mut forward = Vec::with_capacity(links.len());
+        let mut kept = Vec::with_capacity(links.len());
+        for (rank, link) in links.iter().enumerate() {
+            // Un document est cohérent : les deux équipements existent.
+            let (Some(a), Some(b)) = (document.rank(&link.a.device), document.rank(&link.b.device)) else {
+                continue;
+            };
+            courses.push(Course {
+                from: &bodies[a],
+                to: &bodies[b],
+                shape: shape(link),
+                waypoints: &link.waypoints,
+                bend: link.bend,
+                route: None,
+            });
+            let direct = order[a] <= order[b];
+            ends.push((a, b));
+            pairs.push(if direct { (a, b) } else { (b, a) });
+            forward.push(direct);
+            kept.push(rank);
+        }
+        let mut bundles: Vec<_> = kept.iter().map(|rank| bundles[*rank]).collect();
+        let shortcuts = budget::simplify(&mut courses, &mut bundles, MAX_POINTS);
+        let loose: Vec<bool> = courses.iter().map(|course| course.waypoints.is_empty()).collect();
+        let shapes = courses.iter().map(|course| course.shape).collect();
+        let way = |rank: usize| if forward[rank] { 1.0 } else { -1.0 };
+        let spreads = bundles::spreads(&bundles, |rank| loose[rank].then(|| pairs[rank]), way);
+
+        // Un câble qui a ses points de passage ne compte que ses traits.
+        let own_half = |rank: usize| bundles[rank].map_or(0.0, |bundle| bundle.half());
+        let mut widths: HashMap<(usize, usize), f64> = HashMap::new();
+        for rank in (0..kept.len()).filter(|rank| loose[*rank]) {
+            let width = widths.entry(pairs[rank]).or_default();
+            *width = width.max(spreads[rank].abs() + own_half(rank));
+        }
+        let halves = (0..kept.len())
+            .map(|rank| {
+                let width = widths.get(&pairs[rank]).filter(|_| loose[rank]);
+                width.copied().unwrap_or_else(|| own_half(rank))
+            })
+            .collect();
+        Self {
+            kept,
+            ends,
+            pairs,
+            forward,
+            shapes,
+            loose,
+            bundles,
+            spreads,
+            halves,
+            shortcuts,
+        }
     }
 
-    let mut courses = Vec::with_capacity(links.len());
-    let mut pairs = Vec::with_capacity(links.len());
-    let mut forward = Vec::with_capacity(links.len());
-    let mut kept = Vec::with_capacity(links.len());
-    for (rank, link) in links.iter().enumerate() {
-        // Un document est cohérent : les deux équipements existent.
-        let (Some(a), Some(b)) = (document.rank(&link.a.device), document.rank(&link.b.device)) else {
-            continue;
-        };
-        courses.push(Course {
+    /// Ces câbles seulement, dans cet ordre. Chacun garde sa place parmi ceux de sa paire.
+    pub fn only(&self, ranks: &[usize]) -> Self {
+        fn pick<T: Copy>(all: &[T], ranks: &[usize]) -> Vec<T> {
+            ranks.iter().map(|rank| all[*rank]).collect()
+        }
+        Self {
+            kept: pick(&self.kept, ranks),
+            ends: pick(&self.ends, ranks),
+            pairs: pick(&self.pairs, ranks),
+            forward: pick(&self.forward, ranks),
+            shapes: pick(&self.shapes, ranks),
+            loose: pick(&self.loose, ranks),
+            bundles: pick(&self.bundles, ranks),
+            spreads: pick(&self.spreads, ranks),
+            halves: pick(&self.halves, ranks),
+            shortcuts: self.shortcuts,
+        }
+    }
+
+    /// Entoure chaque agrégat ; `course` donne le câble de ce rang.
+    pub fn ring_all<'a>(&self, cables: &mut [Cable], course: impl Fn(usize) -> Course<'a>) {
+        for group in self.aggregates().iter() {
+            self.ring(cables, group, &course(group[0]));
+        }
+    }
+
+    /// Ce qu'il faut pour choisir les routes.
+    pub fn wires(&self) -> Wires<'_> {
+        Wires {
+            pairs: &self.pairs,
+            forward: &self.forward,
+            spreads: &self.spreads,
+            bundles: &self.bundles,
+        }
+    }
+
+    /// Un câble à tracer, avec la route que l'utilisateur lui a donnée.
+    pub fn course<'a>(&self, link: &'a Link, bodies: &'a [Body], rank: usize) -> Course<'a> {
+        let (a, b) = self.ends[rank];
+        Course {
             from: &bodies[a],
             to: &bodies[b],
-            shape: shape(link),
-            waypoints: &link.waypoints,
+            shape: self.shapes[rank],
+            waypoints: if self.loose[rank] { &[] } else { &link.waypoints },
             bend: link.bend,
             route: link.landing.filter(|_| link.waypoints.is_empty()).map(|landing| {
                 let (shape, place) = match landing {
@@ -121,60 +229,28 @@ pub fn trace(document: &Document) -> Layout {
                     ..Route::plain(shape)
                 }
             }),
-        });
-        let direct = order[a] <= order[b];
-        pairs.push(if direct { (a, b) } else { (b, a) });
-        forward.push(direct);
-        kept.push(rank);
+        }
     }
-    let mut bundles: Vec<_> = kept.iter().map(|rank| bundles[*rank]).collect();
-    let mut shortcuts = budget::simplify(&mut courses, &mut bundles, MAX_POINTS);
-    let way = |rank: usize| if forward[rank] { 1.0 } else { -1.0 };
-    let is_loose = |rank: usize| courses[rank].waypoints.is_empty();
-    let spreads = bundles::spreads(&bundles, |rank| is_loose(rank).then(|| pairs[rank]), way);
 
-    // La demi-largeur de tous les câbles d'une paire. Un câble qui a ses points de passage ne compte que ses traits.
-    let own_half = |rank: usize| bundles[rank].map_or(0.0, |bundle| bundle.half());
-    let mut widths: HashMap<(usize, usize), f64> = HashMap::new();
-    for rank in (0..courses.len()).filter(|rank| is_loose(*rank)) {
-        let width = widths.entry(pairs[rank]).or_default();
-        *width = width.max(spreads[rank].abs() + own_half(rank));
-    }
-    let halves: Vec<f64> = (0..courses.len())
-        .map(|rank| {
-            let width = widths.get(&pairs[rank]).filter(|_| is_loose(rank));
-            width.copied().unwrap_or_else(|| own_half(rank))
-        })
-        .collect();
-
-    let wires = Wires {
-        pairs: &pairs,
-        forward: &forward,
-        spreads: &spreads,
-        bundles: &bundles,
-    };
-    let id = |device: usize| devices[device].id.to_string();
-    shortcuts.routes = !routes::choose(&mut courses, &wires, &bodies, cabling.combed.then_some(&id));
-
-    let mut cables: Vec<Cable> = Vec::with_capacity(courses.len());
-    for (rank, course) in courses.iter().enumerate() {
-        let fan = Fan::new(course, halves[rank]);
-        let strands = bundles[rank].map_or(1, |bundle| bundle.strands);
-        let place =
-            |strand: usize| spreads[rank] + (strand as f64 - (strands - 1) as f64 / 2.0) * STRAND_STEP;
+    /// Un câble tracé, sans son dessin : [`draw`] le donne à tous à la fois.
+    pub fn cable(&self, link: &Link, course: &Course, rank: usize) -> Cable {
+        let spread = self.spreads[rank];
+        let fan = Fan::new(course, self.halves[rank]);
+        let strands = self.bundles[rank].map_or(1, |bundle| bundle.strands);
+        let place = |strand: usize| spread + (strand as f64 - (strands - 1) as f64 / 2.0) * STRAND_STEP;
         let angled = course.shape == CableShape::Angled && course.waypoints.is_empty();
-        cables.push(Cable {
-            link: kept[rank],
-            bundle: kept[rank],
+        Cable {
+            link: self.kept[rank],
+            bundle: self.kept[rank],
             shape: course.shape,
             route: angled.then(|| {
                 course
                     .route
                     .unwrap_or_else(|| Route::usual(course.from.center, course.to.center))
             }),
-            spread: spreads[rank],
-            stroke: strokes::of(&links[kept[rank]]),
-            trace: fan.trace(spreads[rank]),
+            spread,
+            stroke: strokes::of(link),
+            trace: fan.trace(spread),
             strands: if strands > 1 {
                 (0..strands).map(|strand| fan.trace(place(strand))).collect()
             } else {
@@ -182,42 +258,114 @@ pub fn trace(document: &Document) -> Layout {
             },
             paths: Vec::new(),
             ring: None,
-        });
+        }
     }
 
-    // Vus de `first` : leur milieu, et de lui au trait le plus loin. L'écart d'un câble posé dans l'autre sens est de
-    // signe opposé.
-    let middle_of = |first: usize, group: &[usize]| {
+    /// Le milieu de ces câbles d'une paire, et de lui au trait le plus loin, vus du premier. L'écart d'un câble posé dans
+    /// l'autre sens est de signe opposé.
+    fn middle(&self, group: &[usize]) -> (f64, f64) {
+        let first = group[0];
+        let own_half = |rank: usize| self.bundles[rank].map_or(0.0, |bundle| bundle.half());
+        let way = |rank: usize| if self.forward[rank] { 1.0 } else { -1.0 };
         if group.len() == 1 {
-            return (spreads[first], own_half(first));
+            return (self.spreads[first], own_half(first));
         }
         let (low, high) = group
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), rank| {
-                let middle = spreads[*rank] * way(*rank) * way(first);
+                let middle = self.spreads[*rank] * way(*rank) * way(first);
                 (
                     low.min(middle - own_half(*rank)),
                     high.max(middle + own_half(*rank)),
                 )
             });
         ((low + high) / 2.0, (high - low) / 2.0)
-    };
-    let mut groups = Vec::new();
+    }
 
-    // Les câbles d'un même agrégat, entre deux mêmes équipements, partagent une ellipse.
-    let bundled = (0..courses.len()).filter_map(|rank| Some(((pairs[rank], bundles[rank]?.key), rank)));
-    for group in Groups::new(bundled).iter() {
-        let first = group[0];
-        let (middle, half) = middle_of(first, group);
-        let axis = courses[first].trace(middle);
-        cables[first].ring = Some(bundles::ring(&axis, 2.0 * half));
+    /// Les câbles d'un même agrégat, entre deux mêmes équipements : ils partagent une ellipse.
+    pub fn aggregates(&self) -> Groups {
+        let bundled =
+            (0..self.kept.len()).filter_map(|rank| Some(((self.pairs[rank], self.bundles[rank]?.key), rank)));
+        Groups::new(bundled)
+    }
+
+    /// Les câbles ordinaires de même forme : ils sont dessinés côte à côte.
+    fn parallels(&self, links: &[Link]) -> Groups {
+        let parallel = (0..self.kept.len()).filter_map(|rank| {
+            let (a, b) = self.pairs[rank];
+            let link = &links[self.kept[rank]];
+            let is_plain = self.bundles[rank].is_none() && self.loose[rank] && a != b;
+            // Ajouter zéro réunit les deux zéros.
+            let bits = |value: f64| (value + 0.0).to_bits();
+            let landing = link.landing.map(|landing| match landing {
+                Landing::Horizontal(place) => (true, bits(place)),
+                Landing::Vertical(place) => (false, bits(place)),
+            });
+            is_plain.then_some(((a, b, self.shapes[rank], landing, link.bend.map(bits)), rank))
+        });
+        Groups::new(parallel)
+    }
+
+    /// Entoure un agrégat et affine ses traits. `course` est celui de son premier câble. Rend l'axe et la demi-largeur du
+    /// groupe.
+    pub fn ring(&self, cables: &mut [Cable], group: &[usize], course: &Course) -> (Vec<Point>, f64) {
+        let (middle, half) = self.middle(group);
+        let axis = course.trace(middle);
+        let first = &mut cables[group[0]];
+        first.ring = Some(bundles::ring(&axis, 2.0 * half));
+        let bundle = first.link;
         for rank in group {
-            cables[*rank].bundle = cables[first].link;
+            let cable = &mut cables[*rank];
+            cable.bundle = bundle;
             if half > 0.0 {
-                let width = &mut cables[*rank].stroke.width;
-                *width = width.min(MAX_STRAND_WIDTH);
+                cable.stroke.width = cable.stroke.width.min(MAX_STRAND_WIDTH);
             }
         }
+        (axis, half)
+    }
+}
+
+/// Donne leur route aux câbles qui la choisissent. Rend `false` si le travail permis n'a pas suffi.
+pub fn route(
+    document: &Document,
+    hints: Option<&Hints>,
+    bodies: &[Body],
+    wiring: &Wiring,
+    courses: &mut [Course],
+) -> bool {
+    let wires = wiring.wires();
+    let id = |device: usize| document.devices()[device].id.to_string();
+    let combed: Combed = if document.cabling().combed {
+        Some(&id)
+    } else {
+        None
+    };
+    match hints.and_then(|hints| hints.recall(document, bodies, &wiring.kept)) {
+        Some(recall) => routes::choose_again(courses, &wires, bodies, &recall, combed),
+        None => routes::choose(courses, &wires, bodies, combed),
+    }
+}
+
+/// Trace tous les câbles d'un document. `hints` : le dessin d'avant, à changer le moins possible.
+pub fn trace(document: &Document, hints: Option<&Hints>) -> Layout {
+    let links = document.links();
+    let bodies: Vec<Body> = document.devices().iter().map(Body::new).collect();
+    let wiring = Wiring::new(document, &bodies);
+    let mut shortcuts = wiring.shortcuts;
+    let count = wiring.kept.len();
+    let mut courses: Vec<Course> = (0..count)
+        .map(|rank| wiring.course(&links[wiring.kept[rank]], &bodies, rank))
+        .collect();
+    shortcuts.routes = !route(document, hints, &bodies, &wiring, &mut courses);
+
+    let mut cables: Vec<Cable> = courses
+        .iter()
+        .enumerate()
+        .map(|(rank, course)| wiring.cable(&links[wiring.kept[rank]], course, rank))
+        .collect();
+    let mut groups = Vec::new();
+    for group in wiring.aggregates().iter() {
+        let (axis, half) = wiring.ring(&mut cables, group, &courses[group[0]]);
         groups.push(CableGroup {
             kind: GroupKind::Aggregate,
             cables: group.to_vec(),
@@ -226,28 +374,12 @@ pub fn trace(document: &Document) -> Layout {
             half,
         });
     }
-
-    // Des câbles ordinaires de même forme : ils sont dessinés côte à côte.
-    let parallel = (0..courses.len()).filter_map(|rank| {
-        let course = &courses[rank];
-        let (a, b) = pairs[rank];
-        let link = &links[kept[rank]];
-        let is_plain = bundles[rank].is_none() && course.waypoints.is_empty() && a != b;
-        // Ajouter zéro réunit les deux zéros.
-        let bits = |value: f64| (value + 0.0).to_bits();
-        let landing = link.landing.map(|landing| match landing {
-            Landing::Horizontal(place) => (true, bits(place)),
-            Landing::Vertical(place) => (false, bits(place)),
-        });
-        is_plain.then_some(((a, b, course.shape, landing, link.bend.map(bits)), rank))
-    });
-    for group in Groups::new(parallel).iter().filter(|group| group.len() > 1) {
-        let first = group[0];
-        let (middle, half) = middle_of(first, group);
+    for group in wiring.parallels(links).iter().filter(|group| group.len() > 1) {
+        let (middle, half) = wiring.middle(group);
         groups.push(CableGroup {
             kind: GroupKind::Parallel,
             cables: group.to_vec(),
-            axis: courses[first].trace(middle),
+            axis: courses[group[0]].trace(middle),
             half,
         });
     }
@@ -272,13 +404,20 @@ impl Cable {
 
 /// Donne à chaque trait son chemin. Rend `false` s'il y avait trop de croisements : aucun n'a alors de pont.
 fn draw(cables: &mut [Cable]) -> bool {
+    draw_with(cables, corners::paths)
+}
+
+/// Donne à chaque trait son chemin. `angled` dessine les tracés à angle, chacun donné avec le rang de son lien.
+pub fn draw_with<T>(
+    cables: &mut [Cable],
+    angled: impl FnOnce(&[(usize, &[Point])]) -> (Vec<Option<Path>>, T),
+) -> T {
     let traces: Vec<(usize, &[Point])> = cables
         .iter()
-        .enumerate()
-        .filter(|(_, cable)| cable.shape == CableShape::Angled)
-        .flat_map(|(rank, cable)| cable.lines().iter().map(move |line| (rank, line.as_slice())))
+        .filter(|cable| cable.shape == CableShape::Angled)
+        .flat_map(|cable| cable.lines().iter().map(|line| (cable.link, line.as_slice())))
         .collect();
-    let (paths, complete) = corners::paths(&traces);
+    let (paths, rest) = angled(&traces);
     let mut angled = paths.into_iter();
     for cable in cables {
         let lines = cable.lines();
@@ -288,5 +427,5 @@ fn draw(cables: &mut [Cable]) -> bool {
             CableShape::Curved => lines.iter().filter_map(|line| Path::smooth(line)).collect(),
         };
     }
-    complete
+    rest
 }

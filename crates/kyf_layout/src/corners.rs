@@ -53,9 +53,7 @@ struct Uprights {
     height: f64,
     /// Dans chaque bande, les rangs de ses segments.
     bands: Vec<Vec<u32>>,
-    work: usize,
-    bridges: usize,
-    /// Vrai si une limite est atteinte : il manque des ponts.
+    /// Vrai s'il y en a trop : aucun n'est rangé.
     spent: bool,
 }
 
@@ -117,33 +115,62 @@ impl Uprights {
         ((y - self.top) / self.height) as usize
     }
 
-    /// Les ponts du segment horizontal de `a` à `b`, dans le sens où on le suit.
-    fn cross(&mut self, cable: usize, a: Point, b: Point, mut found: impl FnMut(f64)) {
+    /// Les segments d'une bande qu'un horizontal peut enjamber, de gauche à droite.
+    fn near(&self, a: Point, b: Point) -> &[u32] {
         if a.y < self.top || self.spent {
-            return;
+            return &[];
         }
         let Some(band) = self.bands.get(self.band(a.y)) else {
-            return;
+            return &[];
         };
-        let all = &self.all;
-        let x = |rank: &u32| all[*rank as usize].x;
+        let x = |rank: &u32| self.all[*rank as usize].x;
         let (left, right) = (a.x.min(b.x) + ROOM, a.x.max(b.x) - ROOM);
         let start = band.partition_point(|one| x(one) <= left);
         let end = band.partition_point(|one| x(one) < right);
-        let mut rest = band.get(start..end).unwrap_or_default();
+        band.get(start..end).unwrap_or_default()
+    }
+}
+
+/// Le travail déjà fait, et les ponts déjà posés.
+#[derive(Default)]
+struct Effort {
+    work: usize,
+    bridges: usize,
+    /// Vrai si une limite est atteinte : il manque des ponts.
+    spent: bool,
+}
+
+impl Effort {
+    /// Les ponts du segment horizontal de `a` à `b`, dans le sens où on le suit, au-dessus des verticaux des deux listes.
+    fn cross(&mut self, lists: [&Uprights; 2], cable: usize, a: Point, b: Point, mut found: impl FnMut(f64)) {
+        if self.spent {
+            return;
+        }
         let ahead = b.x > a.x;
-        while let Some((next, others)) = if ahead {
-            rest.split_first()
-        } else {
-            rest.split_last()
-        } {
+        let mut rest = lists.map(|list| list.near(a, b));
+        loop {
+            let next = |list: usize| {
+                let ranks = rest[list];
+                let rank = if ahead { ranks.first() } else { ranks.last() }?;
+                Some(lists[list].all[*rank as usize])
+            };
+            let (one, two) = (next(0), next(1));
+            let (list, next) = match (one, two) {
+                (Some(one), Some(two)) if (two.x < one.x) == ahead && two.x != one.x => (1, two),
+                (Some(one), _) => (0, one),
+                (None, Some(two)) => (1, two),
+                (None, None) => return,
+            };
             if self.work == MAX_WORK {
                 self.spent = true;
                 return;
             }
             self.work += 1;
-            rest = others;
-            let next = all[*next as usize];
+            rest[list] = if ahead {
+                &rest[list][1..]
+            } else {
+                &rest[list][..rest[list].len() - 1]
+            };
             // Un vrai croisement : l'autre continue des deux côtés.
             if next.cable == cable || a.y <= next.top + BRIDGE || a.y >= next.bottom - BRIDGE {
                 continue;
@@ -154,11 +181,14 @@ impl Uprights {
             }
             self.bridges += 1;
             found(next.x);
-            rest = if ahead {
-                &rest[rest.partition_point(|one| x(one) - next.x < NEXT_BRIDGE)..]
-            } else {
-                &rest[..rest.partition_point(|one| next.x - x(one) >= NEXT_BRIDGE)]
-            };
+            for (rest, list) in rest.iter_mut().zip(lists) {
+                let x = |rank: &u32| list.all[*rank as usize].x;
+                *rest = if ahead {
+                    &rest[rest.partition_point(|one| x(one) - next.x < NEXT_BRIDGE)..]
+                } else {
+                    &rest[..rest.partition_point(|one| next.x - x(one) >= NEXT_BRIDGE)]
+                };
+            }
         }
     }
 }
@@ -171,6 +201,7 @@ struct Bridge {
 }
 
 /// Les places de tous les ponts, rangée par rangée, au centième.
+#[derive(Default)]
 struct Places(Vec<(i64, i64)>);
 
 impl Places {
@@ -208,19 +239,49 @@ pub fn paths(traces: &[(usize, &[Point])]) -> (Vec<Option<Path>>, bool) {
 }
 
 fn paths_within(traces: &[(usize, &[Point])], room: usize) -> (Vec<Option<Path>>, bool) {
+    let (paths, _, complete) = paths_over(traces, &Fixed::default(), room);
+    (paths, complete)
+}
+
+/// Des tracés qui ne bougent plus : d'autres viennent par-dessus.
+#[derive(Default)]
+pub struct Fixed {
+    uprights: Uprights,
+    places: Places,
+}
+
+impl Fixed {
+    /// Le dessin de ces tracés, comme [`paths`], et de quoi en poser d'autres au-dessus.
+    pub fn new(traces: &[(usize, &[Point])]) -> (Vec<Option<Path>>, Self) {
+        let (paths, fixed, _) = paths_over(traces, &Self::default(), MAX_ENTRIES);
+        (paths, fixed)
+    }
+
+    /// Le dessin de tracés posés par-dessus : leurs ponts enjambent aussi ceux qui ne bougent plus. Les numéros des câbles
+    /// ne doivent pas être ceux des autres.
+    pub fn over(&self, traces: &[(usize, &[Point])]) -> (Vec<Option<Path>>, ()) {
+        (paths_over(traces, self, MAX_ENTRIES).0, ())
+    }
+}
+
+fn paths_over(traces: &[(usize, &[Point])], fixed: &Fixed, room: usize) -> (Vec<Option<Path>>, Fixed, bool) {
     let mut uprights = Uprights::new(traces, room);
+    let mut effort = Effort {
+        spent: uprights.spent || fixed.uprights.spent,
+        ..Effort::default()
+    };
     let mut all: Vec<(usize, Bridge)> = Vec::new();
     for (line, (cable, trace)) in traces.iter().enumerate() {
         for (segment, ends) in trace.windows(2).enumerate() {
             if is_horizontal(ends[0], ends[1]) {
-                uprights.cross(*cable, ends[0], ends[1], |x| {
+                effort.cross([&uprights, &fixed.uprights], *cable, ends[0], ends[1], |x| {
                     let center = Point::new(x, ends[0].y);
                     all.push((line, Bridge { segment, center }));
                 });
             }
         }
     }
-    let complete = !uprights.spent;
+    let complete = !effort.spent;
     if !complete {
         all.clear();
     }
@@ -232,15 +293,17 @@ fn paths_within(traces: &[(usize, &[Point])], room: usize) -> (Vec<Option<Path>>
         rest = others;
         own.clear();
         own.extend(mine.iter().map(|(_, bridge)| *bridge));
-        shared(trace, &places, &mut own);
+        shared(trace, [&places, &fixed.places], &mut own);
         rounded(trace, &own)
     });
-    (paths.collect(), complete)
+    let paths = paths.collect();
+    uprights.spent = !complete;
+    (paths, Fixed { uprights, places }, complete)
 }
 
 /// Ajoute les ponts qu'un câble superposé a près d'un coin de ce tracé.
-fn shared(trace: &[Point], places: &Places, bridges: &mut Vec<Bridge>) {
-    if places.0.is_empty() {
+fn shared(trace: &[Point], places: [&Places; 2], bridges: &mut Vec<Bridge>) {
+    if places.iter().all(|places| places.0.is_empty()) {
         return;
     }
     let last = trace.len().saturating_sub(2);
@@ -255,7 +318,9 @@ fn shared(trace: &[Point], places: &Places, bridges: &mut Vec<Bridge>) {
             if !is_corner(corner) {
                 continue;
             }
-            let Some(center) = places.near(corner, way) else {
+            let near = places.iter().filter_map(|places| places.near(corner, way));
+            let far = |a: &Point, b: &Point| distance(corner, *a).total_cmp(&distance(corner, *b));
+            let Some(center) = near.max_by(far) else {
                 continue;
             };
             let air = if is_corner(other) { BRIDGE + TIGHT } else { ROOM };

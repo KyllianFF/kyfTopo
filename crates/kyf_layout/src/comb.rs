@@ -111,6 +111,36 @@ pub fn routes(pairs: &[(usize, usize)], bodies: &[Body], id: impl Fn(usize) -> S
     routes
 }
 
+/// Les places possibles d'une paire dans un peigne déjà rangé, la meilleure d'abord : la sienne, puis avec son bout ou son
+/// palier d'avant, puis tout à côté. `top_first` : vrai si le premier équipement est celui du haut.
+pub fn slots(
+    comb: Route,
+    before: Option<Route>,
+    top_first: bool,
+    steps: &[f64],
+) -> impl Iterator<Item = Route> {
+    let turned = move |route: Route| if top_first { route } else { route.reversed() };
+    let new = turned(comb);
+    let old = before.map(turned).filter(|old| old.shape == new.shape);
+    let mixed = old.into_iter().flat_map(move |old| {
+        let landing = old.landing.filter(|_| new.landing.is_some()).or(new.landing);
+        [
+            Route { end: old.end, ..new },
+            Route {
+                start: old.start,
+                landing,
+                ..new
+            },
+            Route { landing, ..old },
+        ]
+    });
+    let beside = steps.iter().map(move |step| Route {
+        end: new.end + step,
+        ..new
+    });
+    std::iter::once(new).chain(mixed).chain(beside).map(turned)
+}
+
 /// La place de chaque paire parmi celles de même clé, dans cet ordre, et leur nombre.
 fn places<K: std::hash::Hash + Eq>(
     ties: &[Tie],

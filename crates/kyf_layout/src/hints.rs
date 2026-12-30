@@ -1,0 +1,311 @@
+//! La mémoire du dessin d'avant : après une modification, ce que rien n'a touché reste où il était.
+//!
+//! Tout est noté par identifiant : d'un document à l'autre, les rangs changent. Sans mémoire, un document se trace comme à
+//! l'ouverture.
+
+use crate::Layout;
+use crate::body::Body;
+use crate::bundles::STRAND_STEP;
+use crate::groups::Groups;
+use crate::routes::Wires;
+use crate::trace::Route;
+use kyf_model::{CableShape, Document, Link, ObjectId};
+use kyf_scene::Point;
+use std::collections::HashMap;
+
+/// Deux places plus proches que cela sont la même : un calcul peut les séparer d'une poussière.
+const SAME: f64 = 1e-6;
+
+/// Ce qu'un dessin laisse à celui d'après : la route de chaque câble, et où étaient ses équipements.
+#[derive(Clone, Debug, Default)]
+pub struct Hints {
+    /// Vrai si les câbles étaient en peigne : une autre façon de les ranger les refait tous.
+    combed: bool,
+    /// Vrai si une route a été choisie sans tout regarder.
+    partial: bool,
+    devices: HashMap<ObjectId, Place>,
+    routes: HashMap<ObjectId, Past>,
+}
+
+/// La place d'un équipement : son centre, sa largeur et sa hauteur.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    center: Point,
+    size: Point,
+}
+
+/// La route d'un câble qui l'a choisie.
+#[derive(Clone, Debug, PartialEq)]
+struct Past {
+    route: Route,
+    ends: [ObjectId; 2],
+    /// Où étaient ces deux équipements.
+    at: [Point; 2],
+    /// Son écart à l'axe, et la demi-largeur des câbles de sa paire.
+    spread: f64,
+    lane: f64,
+    /// Vrai si l'utilisateur a déjà vu cette route à cette place : elle est gardée sans rien vérifier.
+    held: bool,
+}
+
+impl Place {
+    fn new(body: &Body) -> Self {
+        Self {
+            center: body.center,
+            size: Point::new(body.extent.width(), body.extent.height()),
+        }
+    }
+}
+
+/// De `a` à `b` ; rien du tout s'ils sont au même endroit.
+fn between(a: Point, b: Point) -> Point {
+    let by = Point::new(b.x - a.x, b.y - a.y);
+    if is_same(by, Point::default()) {
+        Point::default()
+    } else {
+        by
+    }
+}
+
+fn is_same(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() < SAME && (a.y - b.y).abs() < SAME
+}
+
+impl Hints {
+    /// Retient un document tracé.
+    pub fn new(document: &Document, layout: &Layout) -> Self {
+        let links = document.links();
+        let bodies = document
+            .devices()
+            .iter()
+            .map(|device| (device, Body::new(device)));
+        let devices: HashMap<_, _> = bodies
+            .map(|(device, body)| (device.id.clone(), Place::new(&body)))
+            .collect();
+        let chosen = |rank: &usize| {
+            let cable = &layout.cables[*rank];
+            cable.shape == CableShape::Angled && cable.route.is_some() && links[cable.link].landing.is_none()
+        };
+        let pair = |rank: usize| {
+            let link = &links[layout.cables[rank].link];
+            let (a, b) = (&link.a.device, &link.b.device);
+            (if a <= b { (a, b) } else { (b, a) }, rank)
+        };
+        let mut routes = HashMap::with_capacity(layout.cables.len());
+        for group in Groups::new((0..layout.cables.len()).filter(chosen).map(pair)).iter() {
+            let reach = |rank: &usize| {
+                let cable = &layout.cables[*rank];
+                cable.spread.abs() + cable.strands.len().saturating_sub(1) as f64 * STRAND_STEP / 2.0
+            };
+            let lane = group.iter().map(reach).fold(0.0, f64::max);
+            for rank in group {
+                let cable = &layout.cables[*rank];
+                let link = &links[cable.link];
+                let ends = [link.a.device.clone(), link.b.device.clone()];
+                let at = |end: &ObjectId| devices.get(end).map(|place| place.center);
+                if let (Some(route), Some(from), Some(to)) = (cable.route, at(&ends[0]), at(&ends[1])) {
+                    let past = Past {
+                        route,
+                        at: [from, to],
+                        ends,
+                        spread: cable.spread,
+                        lane,
+                        held: false,
+                    };
+                    routes.insert(link.id.clone(), past);
+                }
+            }
+        }
+        Self {
+            combed: document.cabling().combed,
+            partial: layout.shortcuts.routes,
+            devices,
+            routes,
+        }
+    }
+
+    /// Retient qu'un câble a cette route, vue à l'écran avec ses équipements à ces places.
+    pub(crate) fn hold(&mut self, link: &Link, route: Route, at: [Point; 2], (spread, lane): (f64, f64)) {
+        let past = Past {
+            route,
+            ends: [link.a.device.clone(), link.b.device.clone()],
+            at,
+            spread,
+            lane,
+            held: true,
+        };
+        self.routes.insert(link.id.clone(), past);
+    }
+
+    /// Les routes de `self` qui ne sont plus celles de `next`. Avec elles, revenir au document d'avant rend le même dessin :
+    /// voir [`Hints::with`]. Un pas d'historique n'a que cela à garder.
+    #[must_use]
+    pub fn lost_in(&self, next: &Self) -> Self {
+        let changed = |(link, past): &(&ObjectId, &Past)| {
+            next.routes
+                .get(*link)
+                .is_none_or(|other| (other.route, other.at, other.lane) != (past.route, past.at, past.lane))
+        };
+        let own = |(link, past): (&ObjectId, &Past)| (link.clone(), past.clone());
+        Self {
+            combed: self.combed,
+            partial: self.partial,
+            devices: HashMap::new(),
+            routes: self.routes.iter().filter(changed).map(own).collect(),
+        }
+    }
+
+    /// Combien de routes sont retenues.
+    pub fn len(&self) -> usize {
+        self.routes.len()
+    }
+
+    /// Vrai si aucune ne l'est.
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty()
+    }
+
+    /// La mémoire du document d'avant, à partir de celle-ci et de ce que [`Hints::lost_in`] en a gardé. Ce document est connu :
+    /// rien n'y est à vérifier.
+    #[must_use]
+    pub fn with(mut self, lost: &Self) -> Self {
+        if lost.combed != self.combed {
+            return self;
+        }
+        self.partial = lost.partial;
+        let lost = lost
+            .routes
+            .iter()
+            .map(|(link, past)| (link.clone(), past.clone()));
+        self.routes.extend(lost);
+        self.routes.values_mut().for_each(|past| past.held = true);
+        self
+    }
+
+    /// Ce que la mémoire dit de ce document ; `None` si elle ne lui sert à rien.
+    pub(crate) fn recall<'a>(
+        &'a self,
+        document: &Document,
+        bodies: &'a [Body],
+        kept: &[usize],
+    ) -> Option<Recall<'a>> {
+        if self.combed != document.cabling().combed {
+            return None;
+        }
+        let past = |rank: &usize| {
+            let link = &document.links()[*rank];
+            let past = self.routes.get(&link.id)?;
+            ([&link.a.device, &link.b.device] == [&past.ends[0], &past.ends[1]]).then_some(past)
+        };
+        let past: Vec<_> = kept.iter().map(past).collect();
+        if past.iter().all(Option::is_none) {
+            return None;
+        }
+        let moves = |(device, body): (&kyf_model::Device, &Body)| {
+            let (before, now) = (self.devices.get(&device.id)?, Place::new(body));
+            is_same(before.size, now.size).then(|| between(before.center, now.center))
+        };
+        Some(Recall {
+            past,
+            moves: document.devices().iter().zip(bodies).map(moves).collect(),
+            bodies,
+            complete: !self.partial,
+        })
+    }
+}
+
+/// Ce que devient la route d'une paire.
+pub enum Fate {
+    /// Elle est gardée, décalée de `by`. `held` : sans rien vérifier.
+    Kept { route: Route, by: Point, held: bool },
+    /// La paire en choisit une ; voici celle qu'elle avait.
+    Free(Option<Route>),
+}
+
+/// La mémoire d'un document précis : les rangs sont les siens.
+pub struct Recall<'a> {
+    past: Vec<Option<&'a Past>>,
+    /// De combien chaque équipement a bougé ; `None` s'il est nouveau ou n'a plus la même taille.
+    moves: Vec<Option<Point>>,
+    bodies: &'a [Body],
+    /// Vrai si toutes les routes retenues ont été choisies en regardant tout.
+    pub complete: bool,
+}
+
+impl Recall<'_> {
+    /// Vrai si cet équipement a bougé de `by`, et rien d'autre.
+    pub fn moved_by(&self, device: usize, by: Point) -> bool {
+        self.moves[device].is_some_and(|own| is_same(own, by))
+    }
+
+    /// Ce que devient la route de ces câbles, une paire. Elle est vue du premier équipement de la paire.
+    pub fn fate(&self, group: &[usize], wires: &Wires) -> Fate {
+        let first = group[0];
+        let Some(past) = self.past[first] else {
+            // Un câble de plus dans une paire : les autres ont peut-être une route.
+            let route = group.iter().find_map(|rank| Some((*rank, self.past[*rank]?)));
+            return Fate::Free(route.and_then(|(rank, past)| self.carried(rank, past, wires)));
+        };
+        let carried = self.carried(first, past, wires);
+        let pair = wires.pairs[first];
+        let lane = wires.lane(group);
+        let is_as_before = |rank: &usize| {
+            self.past[*rank].is_some_and(|own| {
+                own.spread == wires.spreads[*rank]
+                    && own.lane == lane
+                    && wires.turned(*rank, own.route) == wires.turned(first, past.route)
+            })
+        };
+        let [from, to] = self.shifts(first, past, wires);
+        let held = past.held && [from, to] == [Point::default(); 2];
+        let sizes = self.moves[pair.0].is_some() && self.moves[pair.1].is_some();
+        match carried {
+            Some(route) if (held || sizes && is_same(from, to)) && group.iter().all(is_as_before) => {
+                Fate::Kept {
+                    route,
+                    by: from,
+                    held,
+                }
+            }
+            route => Fate::Free(route),
+        }
+    }
+
+    /// De combien ont bougé les deux équipements d'une paire depuis que ce câble a sa route.
+    fn shifts(&self, rank: usize, past: &Past, wires: &Wires) -> [Point; 2] {
+        let (p, q) = wires.pairs[rank];
+        let [a, b] = if wires.forward[rank] {
+            past.at
+        } else {
+            [past.at[1], past.at[0]]
+        };
+        [
+            between(a, self.bodies[p].center),
+            between(b, self.bodies[q].center),
+        ]
+    }
+
+    fn carried(&self, rank: usize, past: &Past, wires: &Wires) -> Option<Route> {
+        let (p, q) = wires.pairs[rank];
+        carried(
+            wires.turned(rank, past.route),
+            [self.bodies[p].center, self.bodies[q].center],
+            self.shifts(rank, past, wires),
+        )
+    }
+}
+
+/// Une route après un déplacement de ses deux bouts, qui sont maintenant à ces places. Un palier de peigne suit
+/// l'équipement du haut ; si ce n'est plus le même, la route n'a plus de sens.
+pub fn carried(route: Route, [p, q]: [Point; 2], [from, to]: [Point; 2]) -> Option<Route> {
+    let Some(landing) = route.landing else {
+        return Some(route);
+    };
+    let top_first = p.y < q.y;
+    let was_top_first = p.y - from.y < q.y - to.y;
+    let by = if top_first { from } else { to };
+    (top_first == was_top_first).then_some(Route {
+        landing: Some(landing + by.y),
+        ..route
+    })
+}

@@ -17,6 +17,8 @@ pub struct Grid {
     pass: u32,
     /// Places prises dans les cases : c'est elles qui occupent la mémoire.
     entries: usize,
+    /// Depuis [`Grid::mark`], combien d'objets il y avait, et la case de chaque place prise.
+    trail: Option<(usize, Vec<u32>)>,
 }
 
 impl Grid {
@@ -38,6 +40,30 @@ impl Grid {
             seen: Vec::new(),
             pass: 0,
             entries: 0,
+            trail: None,
+        }
+    }
+
+    /// Retient ce qui est rangé : [`Grid::rewind`] y revient.
+    pub fn mark(&mut self) {
+        self.trail = Some((self.seen.len(), Vec::new()));
+    }
+
+    /// Ôte tout ce qui a été rangé depuis [`Grid::mark`]. Il ne coûte que ce qu'il ôte.
+    pub fn rewind(&mut self) {
+        let Some((count, trail)) = &mut self.trail else {
+            return;
+        };
+        self.entries -= trail.len();
+        // Le dernier rangé est au bout de sa case.
+        for cell in trail.drain(..) {
+            self.cells[cell as usize].pop();
+        }
+        self.seen.truncate(*count);
+        // Un geste dure : les passages ne doivent pas déborder.
+        if self.pass > u32::MAX / 2 {
+            self.seen.fill(0);
+            self.pass = 0;
         }
     }
 
@@ -87,6 +113,7 @@ impl Grid {
         self.seen.clear();
         self.pass = 0;
         self.entries = 0;
+        self.trail = None;
     }
 
     /// Range un rectangle ; le premier objet a le numéro 0.
@@ -131,7 +158,11 @@ impl Grid {
             let place = Rect::from_points(Point::new(zone.min.x, low), Point::new(zone.max.x, high));
             let [_, _, top, bottom] = self.range(&place);
             self.entries += bottom - top + 1;
-            for cell in &mut self.cells[column * self.rows + top..=column * self.rows + bottom] {
+            let cells = column * self.rows + top..=column * self.rows + bottom;
+            if let Some((_, trail)) = &mut self.trail {
+                trail.extend(cells.clone().map(|cell| cell as u32));
+            }
+            for cell in &mut self.cells[cells] {
                 cell.push(object);
             }
         }
@@ -185,6 +216,22 @@ mod tests {
         assert_eq!(all(&Rect::square(Point::new(-390.0, 0.0), 10.0)), [0]);
         // Hors du plan, la grille répond quand même.
         assert_eq!(all(&Rect::square(Point::new(1e12, 1e12), 10.0)), [1]);
+    }
+
+    #[test]
+    fn revenir_a_une_marque_ote_ce_qui_a_suivi() {
+        let area = Rect::from_points(Point::new(0.0, 0.0), Point::new(1190.0, 1190.0));
+        let mut grid = Grid::new(&area, 512.0);
+        grid.add(&Rect::square(Point::new(300.0, 300.0), 400.0));
+        let cells = grid.cells.clone();
+        grid.mark();
+        for _ in 0..3 {
+            grid.add_line(Point::new(0.0, 0.0), Point::new(1190.0, 700.0), 40.0);
+            grid.add(&Rect::square(Point::new(300.0, 300.0), 900.0));
+            grid.rewind();
+            assert_eq!(grid.cells, cells);
+            assert_eq!(grid.entries, cells.iter().map(Vec::len).sum::<usize>());
+        }
     }
 
     #[test]
