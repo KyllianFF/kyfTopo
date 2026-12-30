@@ -44,8 +44,51 @@ struct Past {
     /// Son écart à l'axe, et la demi-largeur des câbles de sa paire.
     spread: f64,
     lane: f64,
-    /// Vrai si l'utilisateur a déjà vu cette route à cette place : elle est gardée sans rien vérifier.
+    /// Vrai si l'utilisateur vient de voir cette route à cette place, et que rien n'a bougé depuis : elle est gardée sans rien
+    /// vérifier. Une autre action l'efface : voir [`Hints::unseen`].
     held: bool,
+}
+
+/// Ce qui sépare deux mémoires : pour chaque route et chaque équipement qui diffère, ce qu'en disait la première ; `None` si
+/// elle n'en disait rien.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lost {
+    /// [`Hints::combed`] et [`Hints::partial`] ; `None` s'ils sont les mêmes.
+    kind: Option<(bool, bool)>,
+    devices: HashMap<ObjectId, Option<Place>>,
+    routes: HashMap<ObjectId, Option<Past>>,
+}
+
+impl Lost {
+    /// Combien de routes et de places sont retenues.
+    pub fn len(&self) -> usize {
+        self.routes.len() + self.devices.len()
+    }
+
+    /// Vrai si aucune ne l'est.
+    pub fn is_empty(&self) -> bool {
+        self.kind.is_none() && self.len() == 0
+    }
+}
+
+/// Ce que `before` disait et que `after` ne dit plus.
+fn differing<T: Clone + PartialEq>(
+    before: &HashMap<ObjectId, T>,
+    after: &HashMap<ObjectId, T>,
+) -> HashMap<ObjectId, Option<T>> {
+    let changed = before.iter().filter(|(id, own)| after.get(*id) != Some(*own));
+    let changed = changed.map(|(id, own)| (id.clone(), Some(own.clone())));
+    let added = after.keys().filter(|id| !before.contains_key(*id));
+    changed.chain(added.map(|id| (id.clone(), None))).collect()
+}
+
+fn put_back<T: Clone>(all: &mut HashMap<ObjectId, T>, lost: &HashMap<ObjectId, Option<T>>) {
+    for (id, own) in lost {
+        match own {
+            Some(own) => all.insert(id.clone(), own.clone()),
+            None => all.remove(id),
+        };
+    }
 }
 
 impl Place {
@@ -137,21 +180,14 @@ impl Hints {
         self.routes.insert(link.id.clone(), past);
     }
 
-    /// Les routes de `self` qui ne sont plus celles de `next`. Avec elles, revenir au document d'avant rend le même dessin :
-    /// voir [`Hints::with`]. Un pas d'historique n'a que cela à garder.
+    /// Ce qu'il faut garder pour revenir de `next` à cette mémoire : voir [`Hints::with`]. Un pas d'historique n'a que cela à garder.
     #[must_use]
-    pub fn lost_in(&self, next: &Self) -> Self {
-        let changed = |(link, past): &(&ObjectId, &Past)| {
-            next.routes
-                .get(*link)
-                .is_none_or(|other| (other.route, other.at, other.lane) != (past.route, past.at, past.lane))
-        };
-        let own = |(link, past): (&ObjectId, &Past)| (link.clone(), past.clone());
-        Self {
-            combed: self.combed,
-            partial: self.partial,
-            devices: HashMap::new(),
-            routes: self.routes.iter().filter(changed).map(own).collect(),
+    pub fn lost_in(&self, next: &Self) -> Lost {
+        let kind = (self.combed, self.partial);
+        Lost {
+            kind: (kind != (next.combed, next.partial)).then_some(kind),
+            devices: differing(&self.devices, &next.devices),
+            routes: differing(&self.routes, &next.routes),
         }
     }
 
@@ -165,21 +201,26 @@ impl Hints {
         self.routes.is_empty()
     }
 
-    /// La mémoire du document d'avant, à partir de celle-ci et de ce que [`Hints::lost_in`] en a gardé. Ce document est connu :
-    /// rien n'y est à vérifier.
+    /// La mémoire d'avant, exactement, à partir de celle-ci et de ce que [`Hints::lost_in`] en a gardé. Elle redonne le dessin
+    /// qu'elle donnait, et sait toujours où étaient les équipements quand il a été fait.
     #[must_use]
-    pub fn with(mut self, lost: &Self) -> Self {
-        if lost.combed != self.combed {
-            return self;
+    pub fn with(mut self, lost: &Lost) -> Self {
+        if let Some((combed, partial)) = lost.kind {
+            (self.combed, self.partial) = (combed, partial);
         }
-        self.partial = lost.partial;
-        let lost = lost
-            .routes
-            .iter()
-            .map(|(link, past)| (link.clone(), past.clone()));
-        self.routes.extend(lost);
-        self.routes.values_mut().for_each(|past| past.held = true);
+        put_back(&mut self.devices, &lost.devices);
+        put_back(&mut self.routes, &lost.routes);
         self
+    }
+
+    /// La même, quand le document change encore avant d'avoir été dessiné : la dernière image d'un geste ne vaut plus sans
+    /// vérifier, un équipement vient peut-être de s'y poser. `None` si elle n'a rien de tel.
+    pub fn unseen(&self) -> Option<Self> {
+        self.routes.values().any(|past| past.held).then(|| {
+            let mut memory = self.clone();
+            memory.routes.values_mut().for_each(|past| past.held = false);
+            memory
+        })
     }
 
     /// Ce que la mémoire dit de ce document ; `None` si elle ne lui sert à rien.

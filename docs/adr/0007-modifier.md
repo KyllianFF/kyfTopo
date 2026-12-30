@@ -21,6 +21,10 @@
 
 **Un câble compté est un câble du document.** Un agrégat de quatre câbles se choisit d'un clic et se dessine d'un trait, mais il compte pour quatre, dans le message de suppression comme dans « 4 éléments ». La spécification du lot le comptait pour un ; le nombre dit plutôt ce qui disparaît du schéma.
 
+La mémoire d'un état dit aussi où étaient les équipements quand ses routes ont été choisies. Revenir à un état la rend telle quelle : l'action suivante sait donc ce qui a bougé, et un câble sur lequel un équipement vient de se poser s'écarte, plan attendu ou non. Une seule route échappe à ce contrôle, celle de la dernière image d'un geste, et seulement tant que rien d'autre ne change.
+
+**Au lâcher, le plan reprend la dernière image.** Deux exceptions. Au-delà de 1 000 câbles à router pendant le geste, l'image prend la route habituelle sans chercher, et le plan choisit ensuite : à 2 000 équipements dont un sur deux se déplace, 1 438 câbles sur 2 486 changent alors de route. Et si le décalage n'est pas entier, un câble dont les deux bouts bougent se recale d'une unité environ.
+
 **Écarté.**
 
 - Une commande inverse, écrite à la main : il en faudrait une par commande, donc une occasion d'erreur par commande.

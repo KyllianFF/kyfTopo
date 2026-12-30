@@ -28,7 +28,7 @@ pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
-pub use hints::Hints;
+pub use hints::{Hints, Lost};
 pub use labels::{
     BOTH_ENDS, CableLabels, DeviceLabel, PortLabel, VlanLabel, cable_labels, device_label, tint,
 };
