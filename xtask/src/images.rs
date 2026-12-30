@@ -206,10 +206,13 @@ fn details() -> Result<Document, ModelError> {
     ] {
         link(plain("accès 1"), plain("accès 2"), medium);
     }
-    let aggregates = ["cœur 1", "cœur 2"].map(|id| Aggregate {
-        id: ObjectId::new(format!("agrégat {id}")),
-        device: ObjectId::new(id),
-        members: (0..6).map(|rank| ObjectId::new(format!("p{rank}"))).collect(),
+    let aggregates = ["cœur 1", "cœur 2"].map(|id| {
+        Aggregate::new(
+            ObjectId::new(format!("agrégat {id}")),
+            ObjectId::new(id),
+            "Po1",
+            (0..6).map(|rank| ObjectId::new(format!("p{rank}"))).collect(),
+        )
     });
     let document = Document::new("Détails", devices, links)?.with_aggregates(aggregates.into())?;
     Ok(document.with_cabling(Cabling {

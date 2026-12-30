@@ -1,0 +1,11 @@
+{
+  "cas": "agregat-parmi-des-cables",
+  "equipements": [
+    {"id":"d_z","nom":"z","adresse":null},
+    {"id":"d_m","nom":"m","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["3–4"],["3–4"]],"vlan":null},
+    {"id":"l_02","ports":[["Trk1 (1–2)"],["Trk2 (1–2)"]],"vlan":null}
+  ]
+}

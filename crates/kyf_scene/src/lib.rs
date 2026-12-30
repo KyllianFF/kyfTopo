@@ -4,9 +4,11 @@
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
 pub mod font;
+pub mod label;
 pub mod path;
 pub mod theme;
 
+use label::Label;
 use path::{Ellipse, Path, Pen};
 use std::sync::Arc;
 
@@ -107,6 +109,8 @@ pub enum Token {
     Grid,
     /// Texte principal.
     Text,
+    /// Texte second : les adresses.
+    Second,
     /// Câble en cuivre, ou nommé par l'auteur du schéma.
     Copper,
     /// Fibre monomode ou multimode.
@@ -127,6 +131,22 @@ pub enum Token {
     Console,
     /// Ce qui est choisi. Rien d'autre.
     Selection,
+    /// VLAN bleu.
+    VlanBlue,
+    /// VLAN violet.
+    VlanViolet,
+    /// VLAN vert.
+    VlanGreen,
+    /// VLAN orange.
+    VlanOrange,
+    /// VLAN rouge.
+    VlanRed,
+    /// VLAN jaune ou vert olive.
+    VlanOlive,
+    /// VLAN rose ou prune : jamais le magenta de ce qui est choisi.
+    VlanPlum,
+    /// VLAN gris.
+    VlanGray,
 }
 
 impl Token {
@@ -141,6 +161,18 @@ impl Token {
         Self::Wan,
         Self::HighAvailability,
         Self::Console,
+    ];
+
+    /// Les teintes des VLAN.
+    pub const VLANS: [Self; 8] = [
+        Self::VlanBlue,
+        Self::VlanViolet,
+        Self::VlanGreen,
+        Self::VlanOrange,
+        Self::VlanRed,
+        Self::VlanOlive,
+        Self::VlanPlum,
+        Self::VlanGray,
     ];
 }
 
@@ -210,19 +242,8 @@ pub enum Shape {
         /// Où le poser.
         rect: Rect,
     },
-    /// Une ligne de texte centrée, posée sous un point, sur un fond de la couleur du plan : aucun câble ne la traverse.
-    Label {
-        /// Milieu du haut du texte.
-        top: Point,
-        /// Le texte, sur une seule ligne.
-        text: Arc<str>,
-        /// Sa largeur pour une taille de 1. [`Item::name`] la mesure.
-        width: f64,
-        /// Taille dans l'unité du plan. À l'écran, elle ne descend pas sous [`MIN_TEXT`].
-        size: f64,
-        /// Couleur.
-        token: Token,
-    },
+    /// Un texte et son fond de la couleur du plan : aucun câble ne le traverse.
+    Label(Label),
 }
 
 /// Un élément de la scène. L'ordre de la liste est celui du dessin, du fond vers l'avant.
@@ -255,20 +276,13 @@ impl Item {
         }
     }
 
-    /// Un nom posé sous `top`, avec sa largeur lue dans la police.
-    pub fn name(object: Arc<str>, top: Point, text: Arc<str>, size: f64, token: Token) -> Self {
-        let width = font::width(&text);
-        let place = View::default().name(top, width, size);
+    /// Une étiquette. Si elle ne s'écrit pas à 100 %, sa place est celle du zoom le plus proche où elle s'écrit.
+    pub fn label(object: Arc<str>, label: Label) -> Self {
+        let zoom = label.from.max(label.until.min(1.0));
         Self {
             object,
-            bounds: place.map_or(Rect::from_points(top, top), |name| name.place),
-            shape: Shape::Label {
-                top,
-                text,
-                width,
-                size,
-                token,
-            },
+            bounds: label.zone(zoom),
+            shape: Shape::Label(label),
         }
     }
 
@@ -280,21 +294,17 @@ impl Item {
             Shape::Ring { ellipse, .. } => (ellipse.radii.1 * view.zoom >= Ellipse::MIN)
                 .then(|| view.rect_to_screen(&self.bounds).expand(MIN_STROKE)),
             Shape::Icon { rect, .. } => Some(view.rect_to_screen(rect)),
-            Shape::Label { top, width, size, .. } => view.name(*top, *width, *size).map(|name| name.place),
+            Shape::Label(label) => view
+                .label(label)
+                .map(|placed| placed.stack.unwrap_or(placed.place)),
         }
     }
 
     /// La plus grande place que l'élément prend dans le plan, tous zooms confondus.
     pub fn reach(&self) -> Rect {
-        // Un nom ne rétrécit pas sous 12 pixels : c'est au plus petit zoom où il s'écrit qu'il couvre le plus.
-        let view = View {
-            zoom: NAMES_FROM,
-            origin: Point::default(),
-        };
-        match self.shape {
-            Shape::Label { .. } => self.on_screen(&view).map_or(self.bounds, |place| {
-                Rect::from_points(view.to_plan(place.min), view.to_plan(place.max)).union(&self.bounds)
-            }),
+        match &self.shape {
+            // De plus près, elle reste dans la place qu'elle prend au premier zoom où elle s'écrit.
+            Shape::Label(label) => label.zone(label.from.max(NAMES_FROM)).union(&self.bounds),
             Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } => self.bounds,
         }
     }
@@ -325,13 +335,11 @@ impl Scene {
     }
 }
 
-/// Plus petite taille d'un texte du plan, en pixels d'écran.
-pub const MIN_TEXT: f64 = 12.0;
 /// Plus petite épaisseur d'un trait, en pixels d'écran.
 pub const MIN_STROKE: f64 = 1.0;
 /// Plus petit vide entre deux tirets, en pixels d'écran : plus court, le trait serait gris et non coupé.
 pub const MIN_GAP: f64 = 2.0;
-/// Zoom sous lequel aucun nom n'est écrit.
+/// Zoom sous lequel aucun texte n'est écrit.
 pub const NAMES_FROM: f64 = 0.34;
 /// Plus petit zoom.
 pub const MIN_ZOOM: f64 = 0.01;
@@ -343,23 +351,6 @@ pub const SIMPLE_BELOW: f64 = 16.0;
 const SQUARE: f64 = 0.8;
 /// Plus petit côté de ce carré, en pixels d'écran.
 const MIN_SQUARE: f64 = 2.0;
-/// Hauteur du fond d'un nom, pour une taille de 1.
-const NAME_HEIGHT: f64 = 1.4;
-/// Place de la ligne d'écriture sous le haut du fond, pour une taille de 1.
-const NAME_BASELINE: f64 = 1.05;
-/// Marge du fond de chaque côté du texte, pour une taille de 1.
-const NAME_MARGIN: f64 = 0.25;
-
-/// La place d'un nom à l'écran. L'écran, les images et le clic suivent la même.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Name {
-    /// Taille du texte.
-    pub size: f64,
-    /// Le fond, marges comprises. Le texte est centré dans sa largeur.
-    pub place: Rect,
-    /// Hauteur de la ligne d'écriture.
-    pub baseline: f64,
-}
 
 /// Le passage du plan à l'écran.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -412,21 +403,6 @@ impl View {
         (side < SIMPLE_BELOW).then(|| (side * SQUARE).max(MIN_SQUARE))
     }
 
-    /// La place d'un nom, ou `None` si le zoom le masque. `width` : sa largeur pour une taille de 1.
-    pub fn name(&self, top: Point, width: f64, size: f64) -> Option<Name> {
-        let size = self.text_size(size)?;
-        let top = self.to_screen(top);
-        let half = (width / 2.0 + NAME_MARGIN) * size;
-        Some(Name {
-            size,
-            place: Rect::from_points(
-                Point::new(top.x - half, top.y),
-                Point::new(top.x + half, top.y + NAME_HEIGHT * size),
-            ),
-            baseline: top.y + NAME_BASELINE * size,
-        })
-    }
-
     /// Les tirets d'un trait à l'écran ; `None` s'il est continu, ou si ses vides ne se verraient pas.
     pub fn dash(&self, stroke: &Stroke) -> Option<Dashing> {
         let floor = MIN_STROKE / stroke.width;
@@ -453,11 +429,6 @@ impl View {
         }
     }
 
-    /// Taille d'un texte à l'écran, ou `None` si le zoom le masque.
-    pub fn text_size(&self, size: f64) -> Option<f64> {
-        (self.zoom >= NAMES_FROM).then(|| (size * self.zoom).max(MIN_TEXT))
-    }
-
     /// Épaisseur d'un trait à l'écran.
     pub fn stroke_width(&self, width: f64) -> f64 {
         (width * self.zoom).max(MIN_STROKE)
@@ -476,48 +447,6 @@ mod tests {
         };
         let back = view.to_plan(view.to_screen(Point::new(310.25, -77.0)));
         assert!((back.x - 310.25).abs() < 1e-9 && (back.y + 77.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn un_texte_ne_descend_jamais_sous_douze_pixels() {
-        let view = |zoom| View {
-            zoom,
-            origin: Point::default(),
-        };
-        assert_eq!(view(0.2).text_size(14.0), None);
-        assert_eq!(view(0.5).text_size(14.0), Some(MIN_TEXT));
-        assert_eq!(view(2.0).text_size(14.0), Some(28.0));
-    }
-
-    #[test]
-    fn un_nom_a_sa_marge_et_sa_ligne_d_ecriture() {
-        let view = |zoom| View {
-            zoom,
-            origin: Point::new(10.0, 20.0),
-        };
-        let name = view(2.0).name(Point::new(60.0, 70.0), 3.0, 14.0).unwrap();
-        assert_eq!(name.size, 28.0);
-        assert_eq!(name.place.center().x, 100.0);
-        // La largeur du texte et un quart de sa taille de chaque côté.
-        assert_eq!(name.place.width(), 28.0 * 3.5);
-        assert!((name.place.height() - 28.0 * 1.4).abs() < 1e-9);
-        assert!((name.baseline - name.place.min.y - 28.0 * 1.05).abs() < 1e-9);
-        assert_eq!(view(0.3).name(Point::default(), 3.0, 14.0), None);
-    }
-
-    #[test]
-    fn la_portee_d_un_nom_couvre_sa_place_a_tous_les_zooms() {
-        let top = Point::new(300.0, 40.0);
-        let item = Item::name("a".into(), top, "SW-Étage-1".into(), 14.0, Token::Text);
-        let reach = item.reach().expand(1e-9);
-        for zoom in [NAMES_FROM, 0.5, 0.86, 1.0, 4.0] {
-            let view = View {
-                zoom,
-                origin: Point::default(),
-            };
-            let place = item.on_screen(&view).unwrap();
-            assert!(reach.contains(view.to_plan(place.min)) && reach.contains(view.to_plan(place.max)));
-        }
     }
 
     #[test]

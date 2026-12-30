@@ -359,7 +359,12 @@ impl Step {
     }
 
     /// Remplace l'étape par des segments, assez courts pour paraître lisses. `from` : la fin de l'étape précédente.
-    pub fn flatten(self, from: Point, mut emit: impl FnMut(Point)) {
+    pub fn flatten(self, from: Point, emit: impl FnMut(Point)) {
+        self.flatten_within(from, TOLERANCE, emit);
+    }
+
+    /// Comme [`Step::flatten`], à cet écart près.
+    pub fn flatten_within(self, from: Point, within: f64, mut emit: impl FnMut(Point)) {
         let mut sample = |count: f64, end: Point, at: &dyn Fn(f64) -> Point| {
             // Une borne : aucune courbe d'un plan n'a besoin de plus.
             let count = count.ceil().clamp(1.0, 64.0);
@@ -371,7 +376,7 @@ impl Step {
         match self {
             Self::Line(end) => emit(end),
             Self::Quad(corner, end) => {
-                let count = (pull(from, corner, end) / (4.0 * TOLERANCE)).sqrt();
+                let count = (pull(from, corner, end) / (4.0 * within)).sqrt();
                 sample(count, end, &|t| {
                     let u = 1.0 - t;
                     blend([(from, u * u), (corner, 2.0 * u * t), (end, t * t)])
@@ -379,7 +384,7 @@ impl Step {
             }
             Self::Cubic(first, second, end) => {
                 let most = pull(from, first, second).max(pull(first, second, end));
-                sample((0.75 * most / TOLERANCE).sqrt(), end, &|t| {
+                sample((0.75 * most / within).sqrt(), end, &|t| {
                     let u = 1.0 - t;
                     blend([
                         (from, u * u * u),
@@ -392,7 +397,7 @@ impl Step {
             Self::Arc(end) => {
                 let center = Point::new((from.x + end.x) / 2.0, from.y);
                 let radius = (end.x - from.x) / 2.0;
-                let count = std::f64::consts::PI / chord(radius.abs());
+                let count = std::f64::consts::PI / chord(radius.abs(), within);
                 sample(count, end, &|t| {
                     let angle = std::f64::consts::PI * (1.0 - t);
                     Point::new(
@@ -437,7 +442,7 @@ impl Ellipse {
     /// Des points sur son contour, assez serrés pour paraître lisses. Elle doit déjà être en pixels.
     pub fn outline(&self) -> impl Iterator<Item = Point> {
         let turn = std::f64::consts::TAU;
-        let count = (turn / chord(self.radii.0.max(self.radii.1)))
+        let count = (turn / chord(self.radii.0.max(self.radii.1), TOLERANCE))
             .ceil()
             .clamp(8.0, 128.0);
         let (sin, cos) = self.angle.to_radians().sin_cos();
@@ -470,9 +475,9 @@ impl Ellipse {
     }
 }
 
-/// L'angle d'une corde qui s'écarte juste assez peu d'un cercle de ce rayon.
-fn chord(radius: f64) -> f64 {
-    2.0 * (1.0 - TOLERANCE / radius.max(2.0 * TOLERANCE)).acos()
+/// L'angle d'une corde qui s'écarte juste de cela d'un cercle de ce rayon.
+fn chord(radius: f64, within: f64) -> f64 {
+    2.0 * (1.0 - within / radius.max(2.0 * within)).acos()
 }
 
 fn is_square(a: Point, b: Point) -> bool {

@@ -1,0 +1,19 @@
+{
+  "cas": "couts-egaux",
+  "equipements": [
+    {"id":"d_0h","nom":"0h","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1h","nom":"1h","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2h","nom":"2h","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3h","nom":"3h","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

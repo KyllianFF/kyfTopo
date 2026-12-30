@@ -1,0 +1,13 @@
+{
+  "cas": "etiquettes-zeros-de-tete",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["Po1 (eth8–10)"],["bond0"]],"vlan":null},
+    {"id":"l_02","ports":[["1–2"],["1–2"]],"vlan":null}
+  ]
+}

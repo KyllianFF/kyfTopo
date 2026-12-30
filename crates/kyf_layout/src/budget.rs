@@ -19,6 +19,8 @@ pub struct Shortcuts {
     pub routes: bool,
     /// Aucun croisement n'a de pont.
     pub bridges: bool,
+    /// Des étiquettes ne s'écrivent pas : les placer toutes aurait pris trop de temps.
+    pub labels: bool,
 }
 
 impl Shortcuts {

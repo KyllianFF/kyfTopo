@@ -41,6 +41,30 @@ impl Grid {
         }
     }
 
+    /// Range tous ces segments, élargis de `margin`, dans l'ordre. S'il y faut plus de `most` places, les cases sont quatre
+    /// fois plus grandes, jusqu'à presque une seule : la grille reste juste, elle écarte seulement moins d'objets.
+    pub fn of_lines(
+        area: &Rect,
+        mut per_side: f64,
+        lines: impl Iterator<Item = (Point, Point)> + Clone,
+        margin: f64,
+        most: usize,
+    ) -> Self {
+        loop {
+            let mut grid = Self::new(area, per_side);
+            grid.seen.reserve_exact(lines.size_hint().0);
+            let last = per_side <= 1.0;
+            let fits = lines.clone().all(|(a, b)| {
+                grid.add_line(a, b, margin);
+                last || grid.entries <= most
+            });
+            if fits {
+                return grid;
+            }
+            per_side /= 4.0;
+        }
+    }
+
     /// Les cases d'une zone : colonnes, puis lignes. Ce qui dépasse du plan est ramené à son bord.
     fn range(&self, zone: &Rect) -> [usize; 4] {
         let at = |length: f64, count: usize| ((length / self.cell) as usize).min(count - 1);
@@ -55,6 +79,14 @@ impl Grid {
     /// Places prises dans les cases.
     pub fn entries(&self) -> usize {
         self.entries
+    }
+
+    /// Oublie tous les objets.
+    pub fn clear(&mut self) {
+        self.cells.iter_mut().for_each(Vec::clear);
+        self.seen.clear();
+        self.pass = 0;
+        self.entries = 0;
     }
 
     /// Range un rectangle ; le premier objet a le numéro 0.
@@ -168,6 +200,46 @@ mod tests {
                 true
             });
             assert_eq!(found, 1, "{place}");
+        }
+    }
+
+    #[test]
+    fn une_grille_trop_lourde_prend_de_plus_grandes_cases_et_reste_juste() {
+        let area = Rect::from_points(Point::new(-5_000.0, -3_000.0), Point::new(9_000.0, 7_000.0));
+        // Un éventail : chaque segment traverse tout le plan.
+        let lines: Vec<(Point, Point)> = (0..300)
+            .map(|rank| {
+                let place = f64::from(rank) * 40.0;
+                (
+                    Point::new(-5_000.0, place - 3_000.0),
+                    Point::new(9_000.0, 7_000.0 - place),
+                )
+            })
+            .collect();
+        let build = |most: usize| Grid::of_lines(&area, 256.0, lines.iter().copied(), 6.0, most);
+        let mut fine = build(usize::MAX);
+        let zone = Rect::square(Point::new(1_000.0, 1_500.0), 200.0);
+        let found = |grid: &mut Grid| {
+            let mut found = Vec::new();
+            grid.visit(&zone, |object| {
+                found.push(object);
+                true
+            });
+            found.sort_unstable();
+            found
+        };
+        let expected = found(&mut fine);
+        assert!(!expected.is_empty() && fine.entries() > 20_000);
+        for most in [20_000, 5_000, 1] {
+            let mut grid = build(most);
+            assert!(grid.cells.len() < fine.cells.len());
+            assert!(
+                grid.entries() <= most.max(4 * lines.len()),
+                "{most} : {}",
+                grid.entries()
+            );
+            let found = found(&mut grid);
+            assert!(expected.iter().all(|line| found.contains(line)), "{most}");
         }
     }
 

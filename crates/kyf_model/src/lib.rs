@@ -2,6 +2,14 @@
 //!
 //! Ce crate ne connaît ni fichier, ni dessin, ni interface.
 
+mod ports;
+
+pub use ports::{
+    Color, Interface, LabelSettings, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLAN_RANGES,
+    MAX_VLANS, PortMode, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList,
+};
+
+use ports::is_short;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -73,6 +81,10 @@ pub struct Device {
     pub position: Position,
     /// Taille de son dessin. Le nom garde la sienne.
     pub size: DeviceSize,
+    /// Son adresse de gestion, telle qu'elle a été écrite.
+    pub address: Option<String>,
+    /// Ses interfaces, [`MAX_INTERFACES`] au plus.
+    pub interfaces: Vec<Interface>,
 }
 
 impl Device {
@@ -84,7 +96,26 @@ impl Device {
             name: name.into(),
             position,
             size: DeviceSize::Normal,
+            address: None,
+            interfaces: Vec::new(),
         }
+    }
+
+    /// L'adresse à montrer sous le nom : celle de gestion, sinon la première de ses interfaces.
+    pub fn shown_address(&self) -> Option<&str> {
+        let own = self.address.as_deref();
+        own.or_else(|| self.interfaces.iter().find_map(|port| port.address.as_deref()))
+    }
+
+    /// Une interface sans identifiant à elle, trop d'interfaces ou un texte trop long.
+    fn has_valid_interfaces(&self) -> bool {
+        let mut seen = HashSet::with_capacity(self.interfaces.len().min(MAX_INTERFACES));
+        self.interfaces.len() <= MAX_INTERFACES
+            && self.address.as_deref().is_none_or(is_short)
+            && self
+                .interfaces
+                .iter()
+                .all(|port| port.is_valid() && seen.insert(&port.id))
     }
 }
 
@@ -200,6 +231,10 @@ pub struct Link {
     pub landing: Option<Landing>,
     /// Écart du milieu d'une courbe à la droite, compté à gauche du premier bout vers le second.
     pub bend: Option<f64>,
+    /// Son débit, s'il est noté ; sinon celui de ses interfaces.
+    pub speed: Option<Speed>,
+    /// Montre-t-il ses interfaces ? Sans choix à lui, il suit le schéma.
+    pub shows_ports: Option<bool>,
 }
 
 impl Link {
@@ -215,6 +250,8 @@ impl Link {
             waypoints: Vec::new(),
             landing: None,
             bend: None,
+            speed: None,
+            shows_ports: None,
         }
     }
 
@@ -237,8 +274,25 @@ pub struct Aggregate {
     pub id: ObjectId,
     /// L'équipement.
     pub device: ObjectId,
+    /// Son nom, par exemple `Po12`. [`MAX_SHORT_TEXT`] caractères au plus.
+    pub name: String,
     /// Ses interfaces : au moins une, [`MAX_MEMBERS`] au plus.
     pub members: Vec<ObjectId>,
+    /// Ses VLAN. Ils remplacent ceux de ses interfaces, même s'il n'en a pas.
+    pub vlans: Option<PortVlans>,
+}
+
+impl Aggregate {
+    /// Un agrégat sans réglage de VLAN.
+    pub fn new(id: ObjectId, device: ObjectId, name: impl Into<String>, members: Vec<ObjectId>) -> Self {
+        Self {
+            id,
+            device,
+            name: name.into(),
+            members,
+            vlans: None,
+        }
+    }
 }
 
 /// Comment les câbles d'un schéma sont tracés.
@@ -268,6 +322,10 @@ pub enum ModelError {
     InvalidRoute(ObjectId),
     /// Un agrégat n'a pas d'équipement, pas d'interface, ou en a trop.
     InvalidAggregate(ObjectId),
+    /// Les interfaces de cet équipement sont trop nombreuses, en double, ou un de leurs textes est trop long.
+    InvalidInterfaces(ObjectId),
+    /// Trop de VLAN, ou un nom trop long.
+    InvalidVlans,
 }
 
 impl ModelError {
@@ -279,6 +337,8 @@ impl ModelError {
             Self::InvalidPosition(_) => "MDL-003",
             Self::InvalidRoute(_) => "MDL-004",
             Self::InvalidAggregate(_) => "MDL-005",
+            Self::InvalidInterfaces(_) => "MDL-006",
+            Self::InvalidVlans => "MDL-007",
         }
     }
 }
@@ -297,6 +357,12 @@ impl fmt::Display for ModelError {
                 "{} : agrégat {id} sans équipement ou sans interface",
                 self.code()
             ),
+            Self::InvalidInterfaces(id) => write!(
+                f,
+                "{} : interfaces de {id} en double, trop nombreuses ou trop longues",
+                self.code()
+            ),
+            Self::InvalidVlans => write!(f, "{} : VLAN trop nombreux ou trop longs", self.code()),
         }
     }
 }
@@ -311,6 +377,8 @@ pub struct Document {
     links: Vec<Link>,
     aggregates: Vec<Aggregate>,
     cabling: Cabling,
+    vlans: Vec<Vlan>,
+    labels: LabelSettings,
     index: HashMap<ObjectId, usize>,
 }
 
@@ -318,12 +386,17 @@ impl Document {
     /// Vérifie les objets, puis crée le document : câbles droits, aucun agrégat.
     ///
     /// # Errors
-    /// Un identifiant en double, un câble sans équipement, une position ou un tracé hors des bornes.
+    /// Un identifiant en double, un câble sans équipement, une position, un tracé ou des interfaces hors des bornes.
     pub fn new(title: impl Into<String>, devices: Vec<Device>, links: Vec<Link>) -> Result<Self, ModelError> {
         let mut index = HashMap::with_capacity(devices.len());
+        let mut interfaces = 0;
         for (rank, device) in devices.iter().enumerate() {
             if !device.position.is_valid() {
                 return Err(ModelError::InvalidPosition(device.id.clone()));
+            }
+            interfaces += device.interfaces.len();
+            if interfaces > MAX_ALL_INTERFACES || !device.has_valid_interfaces() {
+                return Err(ModelError::InvalidInterfaces(device.id.clone()));
             }
             if index.insert(device.id.clone(), rank).is_some() {
                 return Err(ModelError::DuplicateId(device.id.clone()));
@@ -352,6 +425,8 @@ impl Document {
             links,
             aggregates: Vec::new(),
             cabling: Cabling::default(),
+            vlans: Vec::new(),
+            labels: LabelSettings::default(),
             index,
         })
     }
@@ -359,7 +434,7 @@ impl Document {
     /// Le même document, avec ces agrégats.
     ///
     /// # Errors
-    /// Un identifiant en double, un équipement absent, aucune interface ou plus de [`MAX_MEMBERS`].
+    /// Un identifiant en double, un équipement absent, un nom trop long, aucune interface ou plus de [`MAX_MEMBERS`].
     pub fn with_aggregates(mut self, aggregates: Vec<Aggregate>) -> Result<Self, ModelError> {
         let mut seen: HashSet<&ObjectId> = self.links.iter().map(|link| &link.id).collect();
         for aggregate in &aggregates {
@@ -368,6 +443,7 @@ impl Document {
             }
             if !self.index.contains_key(&aggregate.device)
                 || !(1..=MAX_MEMBERS).contains(&aggregate.members.len())
+                || !is_short(&aggregate.name)
             {
                 return Err(ModelError::InvalidAggregate(aggregate.id.clone()));
             }
@@ -380,6 +456,25 @@ impl Document {
     #[must_use]
     pub fn with_cabling(mut self, cabling: Cabling) -> Self {
         self.cabling = cabling;
+        self
+    }
+
+    /// Le même document, avec ces VLAN.
+    ///
+    /// # Errors
+    /// Plus de [`MAX_VLANS`], ou un nom de plus de [`MAX_SHORT_TEXT`] caractères.
+    pub fn with_vlans(mut self, vlans: Vec<Vlan>) -> Result<Self, ModelError> {
+        if vlans.len() > MAX_VLANS || !vlans.iter().all(|vlan| is_short(&vlan.name)) {
+            return Err(ModelError::InvalidVlans);
+        }
+        self.vlans = vlans;
+        Ok(self)
+    }
+
+    /// Le même document, avec ce choix de ce qui s'écrit sur le plan.
+    #[must_use]
+    pub fn with_labels(mut self, labels: LabelSettings) -> Self {
+        self.labels = labels;
         self
     }
 
@@ -406,6 +501,16 @@ impl Document {
     /// Comment les câbles sont tracés.
     pub fn cabling(&self) -> Cabling {
         self.cabling
+    }
+
+    /// Les VLAN déclarés, dans l'ordre du document.
+    pub fn vlans(&self) -> &[Vlan] {
+        &self.vlans
+    }
+
+    /// Ce qui s'écrit sur le plan.
+    pub fn labels(&self) -> LabelSettings {
+        self.labels
     }
 
     /// Un équipement par son identifiant.
@@ -493,6 +598,8 @@ mod tests {
         let aggregate = |id: &str, device: &str, count: usize| Aggregate {
             id: ObjectId::new(id),
             device: ObjectId::new(device),
+            name: "Po1".to_owned(),
+            vlans: None,
             members: (0..count).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
         };
         let code = |aggregates| document.clone().with_aggregates(aggregates).unwrap_err().code();
@@ -510,5 +617,80 @@ mod tests {
             "MDL-001"
         );
         assert_eq!(code(vec![aggregate("l", "a", 1)]), "MDL-001");
+        let mut long = aggregate("p", "a", 1);
+        long.name = "x".repeat(MAX_SHORT_TEXT + 1);
+        assert_eq!(code(vec![long]), "MDL-005");
+    }
+
+    #[test]
+    fn des_interfaces_hors_des_bornes_sont_refusees() {
+        let port = |id: usize| Interface::new(ObjectId::new(format!("i{id}")), "é".repeat(MAX_SHORT_TEXT));
+        let with = |interfaces: Vec<Interface>| {
+            let device = Device {
+                interfaces,
+                ..device("a")
+            };
+            Document::new("Essai", vec![device], vec![])
+        };
+        assert!(with((0..MAX_INTERFACES).map(port).collect()).is_ok());
+        let mut long = port(0);
+        long.address = Some("1".repeat(MAX_SHORT_TEXT + 1));
+        for wrong in [
+            (0..=MAX_INTERFACES).map(port).collect(),
+            vec![port(1), port(1)],
+            vec![long],
+        ] {
+            assert_eq!(with(wrong).unwrap_err().code(), "MDL-006");
+        }
+        // Chaque équipement est dans ses bornes, mais pas le document.
+        let devices = (0..=MAX_ALL_INTERFACES / MAX_INTERFACES).map(|rank| Device {
+            interfaces: (0..MAX_INTERFACES)
+                .map(|id| Interface::new(ObjectId::new(format!("i{id}")), ""))
+                .collect(),
+            ..device(&format!("d{rank}"))
+        });
+        let error = Document::new("Essai", devices.collect(), vec![]).unwrap_err();
+        assert_eq!(error.code(), "MDL-006");
+    }
+
+    #[test]
+    fn les_vlan_sont_bornes() {
+        let document = Document::new("Essai", vec![], vec![]).unwrap();
+        let vlan = |name: &str| Vlan {
+            number: VlanId::new(10).unwrap(),
+            name: name.to_owned(),
+            color: None,
+        };
+        let with = |vlans| document.clone().with_vlans(vlans);
+        assert_eq!(with(vec![vlan("Voix"); 2]).unwrap().vlans().len(), 2);
+        assert_eq!(
+            with(vec![vlan("Voix"); MAX_VLANS + 1]).unwrap_err().code(),
+            "MDL-007"
+        );
+        assert_eq!(
+            with(vec![vlan(&"x".repeat(MAX_SHORT_TEXT + 1))])
+                .unwrap_err()
+                .code(),
+            "MDL-007"
+        );
+    }
+
+    #[test]
+    fn l_adresse_montree_est_celle_de_gestion_sinon_la_premiere() {
+        let mut one = device("a");
+        assert_eq!(one.shown_address(), None);
+        for (id, address) in [
+            ("i1", None),
+            ("i2", Some("10.0.20.11/24")),
+            ("i3", Some("10.0.30.11/24")),
+        ] {
+            one.interfaces.push(Interface {
+                address: address.map(str::to_owned),
+                ..Interface::new(ObjectId::new(id), id)
+            });
+        }
+        assert_eq!(one.shown_address(), Some("10.0.20.11/24"));
+        one.address = Some("10.0.99.11/24".to_owned());
+        assert_eq!(one.shown_address(), Some("10.0.99.11/24"));
     }
 }

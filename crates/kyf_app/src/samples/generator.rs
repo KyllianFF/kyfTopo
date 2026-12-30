@@ -1,5 +1,7 @@
 //! Le réseau inventé : des sites posés en grille, chacun rangé par étages.
 
+mod ports;
+
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, Document, End, Link, Medium, ModelError, ObjectId, Position,
 };
@@ -63,6 +65,12 @@ struct Builder {
     links: Vec<Link>,
     aggregates: Vec<Aggregate>,
     numbers: HashMap<&'static str, usize>,
+    /// Le site en cours, qui numérote ses adresses.
+    site: usize,
+    /// Adresses données dans chaque réseau d'un site.
+    hosts: HashMap<(usize, u16), usize>,
+    /// La place de chaque équipement dans `devices`.
+    ranks: HashMap<ObjectId, usize>,
 }
 
 impl Builder {
@@ -71,8 +79,12 @@ impl Builder {
         *number += 1;
         let id = ObjectId::new(format!("d{}", self.devices.len()));
         let name = format!("{prefix}-{number}");
-        self.devices
-            .push(Device::new(id.clone(), kind, name, Position { x, y }));
+        self.ranks.insert(id.clone(), self.devices.len());
+        let address = self.next_address(kind);
+        self.devices.push(Device {
+            address,
+            ..Device::new(id.clone(), kind, name, Position { x, y })
+        });
         id
     }
 
@@ -97,32 +109,46 @@ impl Builder {
         both
     }
 
+    /// Un câble, et une interface neuve à chaque bout.
     fn link(&mut self, a: &ObjectId, b: &ObjectId, medium: Medium) {
-        self.connect(a.clone().into(), b.clone().into(), medium);
+        let kinds = [a, b].map(|device| self.kind(device));
+        let vlans = ports::vlans(&kinds[0], &kinds[1], medium);
+        let ends = [a, b].map(|device| End {
+            device: device.clone(),
+            interface: self.port(device, medium, vlans.clone()),
+        });
+        self.connect(ends, medium);
     }
 
-    fn connect(&mut self, a: End, b: End, medium: Medium) {
+    fn connect(&mut self, [a, b]: [End; 2], medium: Medium) {
         let id = ObjectId::new(format!("l{}", self.links.len()));
         self.links.push(Link::new(id, a, b, medium));
     }
 
-    /// Un agrégat de `ports` interfaces à chaque bout, dessiné par `cables` câbles.
-    fn bundle(&mut self, a: &ObjectId, b: &ObjectId, ports: usize, cables: usize, medium: Medium) {
-        let rank = self.aggregates.len();
-        let port = |port: usize| ObjectId::new(format!("po{rank}-{port}"));
-        for device in [a, b] {
+    /// Un agrégat de `count` interfaces à chaque bout, dessiné par `cables` câbles.
+    fn bundle(&mut self, a: &ObjectId, b: &ObjectId, count: usize, cables: usize, medium: Medium) {
+        let kinds = [a, b].map(|device| self.kind(device));
+        let vlans = ports::vlans(&kinds[0], &kinds[1], medium);
+        let members = [a, b].map(|device| {
+            let members: Vec<ObjectId> = (0..count)
+                .filter_map(|_| self.port(device, medium, vlans.clone()))
+                .collect();
+            let number = self.aggregates.iter().filter(|one| one.device == *device).count() + 1;
             self.aggregates.push(Aggregate {
                 id: ObjectId::new(format!("a{}", self.aggregates.len())),
                 device: device.clone(),
-                members: (0..ports).map(port).collect(),
+                name: format!("Po{number}"),
+                members: members.clone(),
+                vlans: vlans.clone(),
             });
-        }
+            members
+        });
         for cable in 0..cables {
-            let end = |device: &ObjectId| End {
+            let end = |device: &ObjectId, members: &[ObjectId]| End {
                 device: device.clone(),
-                interface: Some(port(cable)),
+                interface: members.get(cable).cloned(),
             };
-            self.connect(end(a), end(b), medium);
+            self.connect([end(a, &members[0]), end(b, &members[1])], medium);
         }
     }
 
@@ -201,6 +227,7 @@ pub fn generate(count: usize) -> Result<Document, ModelError> {
             x: (site % columns) as f64 * pitch,
             y: (site / columns) as f64 * SITE_HEIGHT,
         };
+        builder.site = site;
         let edge = add_site(&mut builder, site, site_count(site), sites > 1, origin, width);
         let Some(edge) = edge else { continue };
         // Chaque site rejoint son voisin de gauche ; le premier d'une rangée, celui du dessus.
@@ -218,6 +245,7 @@ pub fn generate(count: usize) -> Result<Document, ModelError> {
     let document = Document::new(title, builder.devices, builder.links)?;
     Ok(document
         .with_aggregates(builder.aggregates)?
+        .with_vlans(ports::declared())?
         .with_cabling(Cabling {
             shape: CableShape::Angled,
             combed: false,

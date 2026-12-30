@@ -1,8 +1,8 @@
 //! Ce que montre le survol ou le choix d'un équipement : lui, ses câbles, ses voisins, et le reste qui pâlit.
 
-use kyf_layout::Layout;
+use kyf_layout::{Drawing, Layout, Speaker, Wanted};
 use kyf_model::{Document, ObjectId};
-use kyf_scene::{Scene, Shape};
+use kyf_scene::Shape;
 use std::collections::{HashMap, HashSet};
 
 /// Ce qu'on peut survoler.
@@ -12,6 +12,18 @@ pub enum Target {
     Device(usize),
     /// Un câble, par son rang dans [`Document::links`]. Un agrégat est désigné par le premier de ses câbles.
     Cable(usize),
+    /// Des câbles parallèles, par l'étiquette qui parle d'eux tous. Son numéro est celui de [`Speaker::Cables`].
+    Cables(usize),
+}
+
+impl From<Speaker> for Target {
+    fn from(speaker: Speaker) -> Self {
+        match speaker {
+            Speaker::Device(rank) => Self::Device(rank),
+            Speaker::Cable(rank) => Self::Cable(rank),
+            Speaker::Cables(set) => Self::Cables(set),
+        }
+    }
 }
 
 /// La marque d'un équipement.
@@ -35,6 +47,8 @@ impl Mark {
 pub struct Focus {
     devices: HashMap<usize, Mark>,
     cables: HashSet<usize>,
+    /// Les étiquettes partagées qui parlent de l'un de ces câbles.
+    sets: HashSet<usize>,
     fades: bool,
 }
 
@@ -64,13 +78,15 @@ impl Focus {
         match target {
             Target::Device(rank) => self.devices.contains_key(&rank),
             Target::Cable(rank) => self.cables.contains(&rank),
+            Target::Cables(set) => self.sets.contains(&set),
         }
     }
 
     /// Tout ce qui ressort.
     pub fn kept(&self) -> impl Iterator<Item = Target> {
         let devices = self.devices.keys().copied().map(Target::Device);
-        devices.chain(self.cables().map(Target::Cable))
+        let sets = self.sets.iter().copied().map(Target::Cables);
+        devices.chain(self.cables().map(Target::Cable)).chain(sets)
     }
 }
 
@@ -82,6 +98,10 @@ pub(crate) struct Ties {
     cables: Vec<Vec<usize>>,
     /// Les deux équipements de chaque câble.
     ends: Vec<Option<(usize, usize)>>,
+    /// Les câbles dont parle chaque étiquette partagée.
+    sets: Vec<Vec<usize>>,
+    /// Pour chaque câble, les étiquettes partagées qui parlent de lui. Triés.
+    sets_of: Vec<(usize, usize)>,
 }
 
 impl Ties {
@@ -96,7 +116,7 @@ impl Ties {
         bundles
     }
 
-    pub(crate) fn new(document: &Document, scene: &Scene, bundles: &[usize]) -> Self {
+    pub(crate) fn new(document: &Document, drawing: &Drawing, bundles: &[usize]) -> Self {
         let links = document.links();
         let ends: Vec<_> = links
             .iter()
@@ -117,18 +137,34 @@ impl Ties {
             .zip(bundles)
             .map(|(link, bundle)| (link.id.as_str(), *bundle))
             .collect();
-        let owner = |shape: &Shape, object: &str| match shape {
-            Shape::Path { .. } | Shape::Ring { .. } => ranks.get(object).copied().map(Target::Cable),
-            Shape::Icon { .. } | Shape::Label { .. } => {
-                document.rank(&ObjectId::new(object)).map(Target::Device)
-            }
-        };
-        let owners = scene
-            .items
+        let cable = |object: &str| ranks.get(object).copied().map(Target::Cable);
+        let device = |object: &str| document.rank(&ObjectId::new(object)).map(Target::Device);
+        let items = &drawing.scene.items;
+        // Les étiquettes sont à la fin, et disent elles-mêmes de quoi elles parlent.
+        let drawn = items.len() - drawing.speakers.len().min(items.len());
+        let owners = items[..drawn].iter().map(|item| match item.shape {
+            Shape::Path { .. } | Shape::Ring { .. } => cable(&item.object),
+            Shape::Icon { .. } | Shape::Label { .. } => device(&item.object),
+        });
+        let speakers = drawing
+            .speakers
             .iter()
-            .map(|item| owner(&item.shape, &item.object))
+            .map(|speaker| Some(Target::from(*speaker)));
+        let owners = owners.chain(speakers).collect();
+        let sets = drawing.labels.sets().to_vec();
+        let mut sets_of: Vec<(usize, usize)> = sets
+            .iter()
+            .enumerate()
+            .flat_map(|(set, cables)| cables.iter().map(move |cable| (*cable, set)))
             .collect();
-        Self { owners, cables, ends }
+        sets_of.sort_unstable();
+        Self {
+            owners,
+            cables,
+            ends,
+            sets,
+            sets_of,
+        }
     }
 
     /// Ce que représente un élément de la scène.
@@ -154,6 +190,7 @@ impl Ties {
                 self.cables_of(rank)
             }
             Some(Target::Cable(ref rank)) => std::slice::from_ref(rank),
+            Some(Target::Cables(set)) => self.sets.get(set).map_or(&[][..], Vec::as_slice),
             None => &[],
         };
         for cable in shown {
@@ -169,7 +206,58 @@ impl Ties {
                 focus.devices.entry(device).or_insert(Mark::Neighbour);
             }
         }
+        for cable in &focus.cables {
+            focus.sets.extend(self.sets_with(*cable));
+        }
         focus
+    }
+
+    /// Les étiquettes partagées qui parlent de ce câble.
+    fn sets_with(&self, cable: usize) -> impl Iterator<Item = usize> {
+        let start = self.sets_of.partition_point(|(other, _)| *other < cable);
+        let own = self.sets_of[start..].iter();
+        own.take_while(move |(other, _)| *other == cable)
+            .map(|(_, set)| *set)
+    }
+
+    /// Les étiquettes à révéler : le nom de ce qui est choisi, et tout ce que montre le survol.
+    pub(crate) fn wanted(&self, focus: &Focus, hovered: Option<Target>, selected: Option<usize>) -> Wanted {
+        let first = match hovered {
+            Some(Target::Device(rank)) if selected != Some(rank) => Some(rank),
+            _ => None,
+        };
+        let mut devices: Vec<usize> = first.into_iter().collect();
+        let always = devices.len();
+        if !focus.fades {
+            return Wanted {
+                chosen: selected,
+                devices,
+                always,
+                ..Wanted::default()
+            };
+        }
+        let mut others: Vec<usize> = focus
+            .devices()
+            .map(|(rank, _)| rank)
+            .filter(|rank| first != Some(*rank) && selected != Some(*rank))
+            .collect();
+        others.sort_unstable();
+        devices.append(&mut others);
+        // Seulement les câbles de ce qui est survolé : ceux de ce qui est choisi ressortent déjà.
+        let mut cables = match hovered {
+            Some(Target::Device(rank)) => self.cables_of(rank).to_vec(),
+            Some(Target::Cable(rank)) => vec![rank],
+            Some(Target::Cables(set)) => self.sets.get(set).cloned().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        cables.sort_unstable();
+        Wanted {
+            chosen: selected,
+            devices,
+            always,
+            cables,
+            ..Wanted::default()
+        }
     }
 
     fn cables_of(&self, device: usize) -> &[usize] {
@@ -180,7 +268,7 @@ impl Ties {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::Session;
+    use crate::session::{Session, Shown};
     use kyf_model::{Aggregate, CableShape, Cabling, Device, End, Link, Medium, Position};
     use kyf_scene::{Point, View};
     use std::sync::Arc;
@@ -302,10 +390,13 @@ mod tests {
             let id = ObjectId::new(format!("g{rank}"));
             links.push(Link::new(id, end("a", rank), end("b", rank), Medium::Dac));
         }
-        let aggregate = |id: &str, device: &str| Aggregate {
-            id: ObjectId::new(id),
-            device: ObjectId::new(device),
-            members: (0..4).map(port).collect(),
+        let aggregate = |id: &str, device: &str| {
+            Aggregate::new(
+                ObjectId::new(id),
+                ObjectId::new(device),
+                "Po1",
+                (0..4).map(port).collect(),
+            )
         };
         let devices = vec![
             device("a", 0.0, 0.0),
@@ -354,11 +445,11 @@ mod tests {
                 [0, 1, 2].map(|rank| focus.mark(rank)),
                 [Some(Mark::Neighbour), Some(Mark::Neighbour), None]
             );
-            // Tous les éléments de l'agrégat, ellipse comprise, tiennent au même.
+            // Tous les éléments de l'agrégat, ellipse et textes de ses deux bouts compris, tiennent au même.
             let kept = session
-                .shown(0.0)
-                .filter(|(_, target)| *target == Some(Target::Cable(1)));
-            assert_eq!(kept.count(), 5);
+                .shown(0.0, 0.0, |_| false)
+                .filter(|shown| shown.target == Some(Target::Cable(1)));
+            assert_eq!(kept.count(), 7);
         }
     }
 
@@ -385,7 +476,7 @@ mod tests {
                 .collect();
             assert_eq!(marked, near, "{}", device.name);
             // Chaque élément de la scène ressort si son câble touche l'équipement, et pas autrement.
-            for (item, target) in session.shown(1e9) {
+            for Shown { item, target, .. } in session.shown(1e9, 1e9, |_| false) {
                 if let Some(Target::Cable(_)) = target {
                     let link = document
                         .links()

@@ -1,6 +1,8 @@
 use super::*;
+use kyf_scene::font::{self, Face};
+use kyf_scene::label::{Label, Line, NAME_SIZE, Owner, Side, TEXT_SIZE};
 use kyf_scene::path::{Ellipse, Path};
-use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token, font};
+use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token};
 use resvg::tiny_skia::Pixmap;
 
 const SIZE: (u32, u32) = (400, 200);
@@ -31,8 +33,21 @@ fn line(token: Token, y: f64, width: f64) -> Item {
     })
 }
 
+/// Un nom centré à cette hauteur, au milieu de l'image.
 fn label(text: &str, y: f64) -> Item {
-    Item::name("a".into(), Point::new(200.0, y), text.into(), 14.0, Token::Text)
+    lines(
+        &[(text, Face::Strong, NAME_SIZE)],
+        Side::Center,
+        Point::new(200.0, y),
+    )
+}
+
+fn lines(lines: &[(&str, Face, f64)], side: Side, anchor: Point) -> Item {
+    let lines = lines
+        .iter()
+        .map(|(text, face, size)| Line::new(text, *face, *size, Token::Text));
+    let label = Label::beside(Owner::Device, anchor, side, 0.0, lines.collect(), NAMES_FROM);
+    Item::label("a".into(), label)
 }
 
 fn pixels(scene: &Scene, view: &View, theme: Theme) -> Pixmap {
@@ -59,19 +74,19 @@ fn aucun_cable_ne_traverse_un_nom() {
         );
         assert_eq!(pixel(&bare, 200, 110), fiber);
         let named = Scene {
-            items: vec![line(Token::Fiber, 110.0, 6.0), label("i i i i i", 100.0)],
+            items: vec![line(Token::Fiber, 110.0, 6.0), label("i i i i i", 110.0)],
         };
         let image = pixels(&named, &view(1.0), theme);
         assert_eq!(pixel(&image, 20, 110), fiber);
-        let half = (font::width("i i i i i") * 7.0) as u32;
+        let half = (font::width(Face::Strong, "i i i i i") * NAME_SIZE / 2.0) as u32;
         for x in 200 - half..200 + half {
-            for y in 101..119 {
+            for y in 104..116 {
                 let [red, green, blue] = pixel(&image, x, y);
                 // Entre le fond et l'encre, tout est gris : le moindre reste de câble serait orangé.
                 assert!(red == green && green == blue, "{theme:?} {x} {y}");
             }
         }
-        assert_eq!(pixel(&image, 200 - half - 2, 110), plan);
+        assert_eq!(pixel(&image, 200 - half - 1, 110), plan);
     }
 }
 
@@ -87,7 +102,7 @@ fn un_nom_s_ecrit_avec_la_police_livree() {
         .map(|(x, _)| x);
     let (first, last) = ink.fold((u32::MAX, 0), |(first, last), x| (first.min(x), last.max(x)));
     // La largeur dessinée est celle qui a été mesurée pour le fond, moins les blancs des deux lettres du bord.
-    let measured = font::width("SW-Étage-1") * 14.0;
+    let measured = font::width(Face::Strong, "SW-Étage-1") * NAME_SIZE;
     let drawn = f64::from(last - first);
     assert!(
         drawn <= measured && drawn > measured - 5.0,
@@ -103,7 +118,59 @@ fn les_noms_disparaissent_sous_le_seuil() {
     let svg = |zoom| to_svg(&scene, &view(zoom), SIZE, Theme::Light);
     assert!(!svg(NAMES_FROM - 0.01).contains("<text"));
     assert!(svg(NAMES_FROM).contains("font-size=\"12\""));
-    assert!(svg(2.0).contains("font-size=\"28\""));
+    assert!(svg(2.0).contains("font-size=\"19.5\""));
+}
+
+#[test]
+fn chaque_ligne_a_sa_police_et_son_bord() {
+    let block = [
+        ("SW-Core", Face::Strong, NAME_SIZE),
+        ("10.0.99.1/24", Face::Mono, TEXT_SIZE),
+    ];
+    // L'encre de chaque ligne : ses deux bords.
+    let ink = |side| {
+        let scene = Scene {
+            items: vec![lines(&block, side, Point::new(200.0, 100.0))],
+        };
+        let image = pixels(&scene, &view(1.0), Theme::Light);
+        // L'image est coupée entre les deux lignes d'écriture : la première est quatre pixels au-dessus de l'ancre.
+        [(80, 97), (99, 120)].map(|(top, bottom)| {
+            let dark = (0..SIZE.0).filter(|x| (top..bottom).any(|y| pixel(&image, *x, y)[0] < 128));
+            dark.fold((u32::MAX, 0), |(first, last), x| (first.min(x), last.max(x)))
+        })
+    };
+    let [(name, _), (address, end)] = ink(Side::Right);
+    // Rangées à gauche, à huit pixels de l'ancre, à la chasse de chaque lettre près.
+    assert!(
+        (208..=211).contains(&name) && (208..=211).contains(&address),
+        "{name} {address}"
+    );
+    let width = font::width(Face::Mono, "10.0.99.1/24") * TEXT_SIZE;
+    assert!(
+        (f64::from(end - address) - width).abs() < 4.0,
+        "{address} à {end} pour {width}"
+    );
+    let [(_, name), (_, address)] = ink(Side::Left);
+    assert!(
+        (188..=192).contains(&name) && (188..=192).contains(&address),
+        "{name} {address}"
+    );
+}
+
+#[test]
+fn seules_les_polices_employees_sont_jointes() {
+    let count = |items: Vec<Item>| {
+        let svg = to_svg(&Scene { items }, &view(1.0), SIZE, Theme::Light);
+        svg.matches("@font-face").count()
+    };
+    assert_eq!(count(vec![line(Token::Copper, 100.0, 2.0)]), 0);
+    assert_eq!(count(vec![label("SW-1", 100.0)]), 1);
+    let address = lines(
+        &[("10.0.0.1", Face::Mono, TEXT_SIZE)],
+        Side::Below,
+        Point::new(200.0, 20.0),
+    );
+    assert_eq!(count(vec![label("SW-1", 100.0), address]), 2);
 }
 
 #[test]

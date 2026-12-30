@@ -1,0 +1,22 @@
+{
+  "cas": "lab-tp-en-peigne",
+  "equipements": [
+    {"id":"d_mod2emhbkf","nom":"R1","adresse":"10.255.0.1/30"},
+    {"id":"d_kxob3n4p2k","nom":"R2","adresse":"10.255.0.2/30"},
+    {"id":"d_mm0ah61br8","nom":"SW1","adresse":"10.1.10.2/24"},
+    {"id":"d_bpzn5t6k8h","nom":"PC1-1","adresse":"10.1.10.11/24"},
+    {"id":"d_oe8upn3b24","nom":"PC1-2","adresse":"10.1.20.11/24"},
+    {"id":"d_nysxjyqhda","nom":"SW2","adresse":"10.2.10.2/24"},
+    {"id":"d_i897oxkifs","nom":"PC2-1","adresse":"10.2.10.11/24"},
+    {"id":"d_njy2g0iiwn","nom":"PC2-2","adresse":"10.2.20.11/24"}
+  ],
+  "cables": [
+    {"id":"l_3ofq6kcszv","ports":[["WAN1 · 1G"],["WAN1 · 1G"]],"vlan":null},
+    {"id":"l_qy48zassb4","ports":[["1/24 · 1G"],["LAN1 · 1G"]],"vlan":{"texte":"Trunk · T 10,20","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_ffkkv63lqm","ports":[["1/1 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_l25odx4reo","ports":[["1/2 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#6a3fb0","rang":null}},
+    {"id":"l_rfaybt6p85","ports":[["1/24 · 1G"],["LAN1 · 1G"]],"vlan":{"texte":"Trunk · T 10,20","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_s7x9awna7z","ports":[["1/1 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_mwr79za18p","ports":[["1/2 · 1G"],["Ethernet · 1G"]],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#6a3fb0","rang":null}}
+  ]
+}

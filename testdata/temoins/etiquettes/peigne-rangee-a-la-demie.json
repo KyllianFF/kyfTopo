@@ -1,0 +1,16 @@
+{
+  "cas": "peigne-rangee-a-la-demie",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null},
+    {"id":"d_c","nom":"c","adresse":null},
+    {"id":"d_p0","nom":"p0","adresse":null},
+    {"id":"d_p1","nom":"p1","adresse":null},
+    {"id":"d_p2","nom":"p2","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

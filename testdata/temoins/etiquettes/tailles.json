@@ -1,0 +1,25 @@
+{
+  "cas": "tailles",
+  "equipements": [
+    {"id":"d_10","nom":"10","adresse":null},
+    {"id":"d_11","nom":"11","adresse":null},
+    {"id":"d_12","nom":"12","adresse":null},
+    {"id":"d_20","nom":"20","adresse":null},
+    {"id":"d_21","nom":"21","adresse":null},
+    {"id":"d_22","nom":"22","adresse":null},
+    {"id":"d_30","nom":"30","adresse":null},
+    {"id":"d_31","nom":"31","adresse":null},
+    {"id":"d_32","nom":"32","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["2"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["2"],["2"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_05","ports":[["2"],["1"]],"vlan":null},
+    {"id":"l_06","ports":[["2"],["2"]],"vlan":null},
+    {"id":"l_07","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_08","ports":[["2"],["1"]],"vlan":null},
+    {"id":"l_09","ports":[["2"],["2"]],"vlan":null}
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "cas": "peigne-trois-en-haut",
+  "equipements": [
+    {"id":"d_c","nom":"c","adresse":null},
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null},
+    {"id":"d_s0","nom":"s0","adresse":null},
+    {"id":"d_s1","nom":"s1","adresse":null},
+    {"id":"d_s2","nom":"s2","adresse":null},
+    {"id":"d_s3","nom":"s3","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["2"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["3"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["2"]],"vlan":null},
+    {"id":"l_05","ports":[["2"],["2"]],"vlan":null},
+    {"id":"l_06","ports":[["3"],["2"]],"vlan":null},
+    {"id":"l_07","ports":[["3"],["1"]],"vlan":null},
+    {"id":"l_08","ports":[["3"],["2"]],"vlan":null},
+    {"id":"l_09","ports":[["3"],["3"]],"vlan":null},
+    {"id":"l_10","ports":[["1"],["4"]],"vlan":null},
+    {"id":"l_11","ports":[["2"],["4"]],"vlan":null},
+    {"id":"l_12","ports":[["3"],["4"]],"vlan":null}
+  ]
+}

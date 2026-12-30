@@ -1,4 +1,4 @@
-//! Les tracés de kyfTopo sont ceux de kyfRev : chaque témoin est refait, et comparé point par point.
+//! Les tracés et les textes de kyfTopo sont ceux de kyfRev : chaque témoin est refait, et comparé.
 
 #![allow(
     clippy::unwrap_used,
@@ -6,8 +6,8 @@
     reason = "un fichier d'essai : ses fonctions d'aide aussi"
 )]
 
-use kyf_layout::{Cable, RouteShape, layout};
-use kyf_model::CableShape;
+use kyf_layout::{Cable, CableLabels, RouteShape, cable_labels, device_label, layout, tint};
+use kyf_model::{CableShape, Color, Document};
 use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Dash, Point};
 use serde_json::Value;
@@ -19,7 +19,7 @@ const TOLERANCE: f64 = 0.01;
 /// Les chemins de kyfRev sont écrits au dixième.
 const TENTH: f64 = 0.05 + TOLERANCE;
 
-/// Une différence : le cas, le câble, le champ, et ce qui ne va pas.
+/// Une différence : le cas, le câble ou l'équipement, le champ, et ce qui ne va pas.
 struct Gap {
     case: String,
     cable: String,
@@ -266,22 +266,33 @@ fn check(expected: &Value, found: &Cable, mut report: impl FnMut(&'static str, S
     );
 }
 
-#[test]
-fn les_traces_sont_ceux_de_kyfrev() {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder().join("cables"))
+/// Les témoins d'un dossier, dans l'ordre des noms.
+fn witnesses(kind: &str) -> Vec<Value> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder().join(kind))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
     files.sort();
-    assert!(files.len() >= 70, "{} témoins", files.len());
+    let read = |file: &PathBuf| serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    files.iter().map(read).collect()
+}
+
+fn document(witness: &Value) -> Document {
+    let schema = serde_json::to_vec(&witness["schema"]).unwrap();
+    kyf_exchange::kyfrev::read(&schema).unwrap().document
+}
+
+#[test]
+fn les_traces_sont_ceux_de_kyfrev() {
+    let witnesses = witnesses("cables");
+    assert!(witnesses.len() >= 86, "{} témoins", witnesses.len());
     let mut gaps: Vec<Gap> = Vec::new();
     let mut cases: BTreeSet<String> = BTreeSet::new();
-    for file in files {
-        let witness: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for witness in &witnesses {
         let case = witness["cas"].as_str().unwrap().to_owned();
-        let import = kyf_exchange::kyfrev::read(&serde_json::to_vec(&witness["schema"]).unwrap()).unwrap();
-        let links = import.document.links();
-        let found = layout(&import.document).cables;
+        let document = document(witness);
+        let links = document.links();
+        let found = layout(&document).cables;
         let expected = witness["cables"].as_array().unwrap();
         // L'ordre de dessin est celui du fichier.
         let ids: Vec<&str> = found.iter().map(|cable| links[cable.link].id.as_str()).collect();
@@ -306,14 +317,121 @@ fn les_traces_sont_ceux_de_kyfrev() {
         }
         cases.insert(case);
     }
+    judge(&gaps, &cases, |field| !LABEL_FIELDS.contains(&field));
+}
 
-    let wanted = wanted();
+/// Ce que `ecarts.toml` peut dire d'une étiquette ; le reste parle des tracés.
+const LABEL_FIELDS: [&str; 5] = ["nom", "adresse", "port-a", "port-b", "vlan"];
+
+/// Compare les étiquettes d'un câble à celles de son témoin, ou à rien s'il n'en a pas.
+fn check_labels(expected: &Value, found: &CableLabels, mut report: impl FnMut(&'static str, String)) {
+    for (rank, field) in ["port-a", "port-b"].into_iter().enumerate() {
+        let expected: Option<Vec<&str>> = expected["ports"][rank]
+            .as_array()
+            .map(|lines| lines.iter().map(|line| line.as_str().unwrap()).collect());
+        // L'espace des milliers de kyfRev manque à la police livrée : une autre, de même allure, la remplace.
+        let expected: Option<Vec<String>> = expected.map(|lines| {
+            lines
+                .iter()
+                .map(|line| line.replace('\u{202f}', "\u{2009}"))
+                .collect()
+        });
+        let own = found.ports[rank].as_ref();
+        let lines = own.map(|label| label.lines.clone());
+        if lines != expected {
+            report(field, format!("{lines:?} au lieu de {expected:?}"));
+        }
+    }
+    let vlan = &expected["vlan"];
+    // Le signe entre les deux bouts de kyfRev manque aussi à la police.
+    let written = |field: &str| vlan[field].as_str().map(|text| text.replace('↔', "—"));
+    let same = found.vlan.as_ref().map_or(vlan.is_null(), |own| {
+        let full = own.full.as_ref().map(|full| match &own.prefix {
+            Some(prefix) => format!("{prefix} : {full}"),
+            None => full.clone(),
+        });
+        let color = vlan["couleur"]
+            .as_str()
+            .map(|color| tint(Color::parse(color).unwrap()));
+        !vlan.is_null()
+            && written("texte") == Some(own.line(false))
+            && written("entier") == full
+            && color == own.color
+            && vlan["rang"].as_u64() == own.stacked.map(|rank| rank as u64)
+    });
+    if !same {
+        report("vlan", format!("{:?} au lieu de {vlan}", found.vlan));
+    }
+}
+
+#[test]
+fn les_etiquettes_sont_celles_de_kyfrev() {
+    let (schemas, labels) = (witnesses("cables"), witnesses("etiquettes"));
+    assert_eq!(schemas.len(), labels.len());
+    let mut gaps: Vec<Gap> = Vec::new();
+    let mut cases: BTreeSet<String> = BTreeSet::new();
+    for (schema, witness) in schemas.iter().zip(&labels) {
+        let case = witness["cas"].as_str().unwrap().to_owned();
+        assert_eq!(schema["cas"], case.as_str());
+        let mut report = |object: &str, field, detail| {
+            gaps.push(Gap {
+                case: case.clone(),
+                cable: object.to_owned(),
+                field,
+                detail,
+            });
+        };
+        let document = document(schema);
+        let expected = witness["equipements"].as_array().unwrap();
+        assert_eq!(expected.len(), document.devices().len(), "{case}");
+        for (expected, device) in expected.iter().zip(document.devices()) {
+            let (id, found) = (device.id.as_str(), device_label(&document, device));
+            assert_eq!(expected["id"], id, "{case}");
+            if expected["nom"] != found.name {
+                report(
+                    id,
+                    "nom",
+                    format!("{} au lieu de {}", found.name, expected["nom"]),
+                );
+            }
+            if expected["adresse"].as_str() != found.address {
+                let detail = format!("{:?} au lieu de {}", found.address, expected["adresse"]);
+                report(id, "adresse", detail);
+            }
+        }
+        // L'ordre des câbles est celui du fichier ; un câble sans étiquette n'est pas dans le témoin.
+        let layout = layout(&document);
+        let found = cable_labels(&document, &layout);
+        assert_eq!(found.len(), layout.cables.len(), "{case}");
+        let mut expected = witness["cables"].as_array().unwrap().iter().peekable();
+        for (found, cable) in found.iter().zip(&layout.cables) {
+            let id = document.links()[cable.link].id.as_str();
+            let own = expected.next_if(|expected| expected["id"] == id);
+            check_labels(own.unwrap_or(&Value::Null), found, |field, detail| {
+                report(id, field, detail)
+            });
+        }
+        assert!(
+            expected.next().is_none(),
+            "{case} : un câble de trop, ou dans un autre ordre"
+        );
+        cases.insert(case);
+    }
+    judge(&gaps, &cases, |field| LABEL_FIELDS.contains(&field));
+}
+
+/// Échoue pour une différence qui n'est pas voulue, et pour un écart voulu qui n'existe plus. `concerns` dit de quels
+/// champs il s'agit.
+fn judge(gaps: &[Gap], cases: &BTreeSet<String>, concerns: impl Fn(&str) -> bool) {
+    let mut wanted = wanted();
+    wanted.retain(|one| concerns(&one.field));
     let fits = |wanted: &Wanted, gap: &Gap| {
         wanted.case == gap.case
             && wanted.field == gap.field
             && wanted.cable.as_ref().is_none_or(|cable| *cable == gap.cable)
     };
     for one in &wanted {
+        assert!(cases.contains(&one.case), "{} : ce cas n'existe pas", one.case);
         let name = format!(
             "{} {} {}",
             one.case,

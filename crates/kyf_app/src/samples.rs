@@ -1,5 +1,6 @@
 //! Les schémas d'exemple, tous inventés.
 
+mod bundles;
 mod generator;
 
 use kyf_exchange::kyfrev::{self, ImportError};
@@ -69,6 +70,15 @@ pub fn template(template: Template) -> Result<Document, ImportError> {
 /// Jamais en pratique : le document produit est cohérent.
 pub fn generated(count: usize) -> Result<Document, ModelError> {
     generator::generate(count)
+}
+
+/// Des câbles qui vont ensemble, par paires d'équipements : un agrégat, des câbles parallèles à un puis à plusieurs
+/// réglages, et un trunk à longue liste.
+///
+/// # Errors
+/// Jamais en pratique : le document produit est cohérent.
+pub fn bundles() -> Result<Document, ModelError> {
+    bundles::build()
 }
 
 #[cfg(test)]

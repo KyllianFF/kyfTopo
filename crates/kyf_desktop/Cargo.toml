@@ -31,6 +31,8 @@ eframe = { workspace = true, features = ["x11"] }
 wgpu = { workspace = true, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
+# Avec le SVG, pour le comparer à l'écran.
+kyf_app = { workspace = true, features = ["export"] }
 egui_kittest.workspace = true
 skrifa.workspace = true
 egui-wgpu.workspace = true

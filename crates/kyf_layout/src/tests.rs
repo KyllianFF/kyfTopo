@@ -1,16 +1,17 @@
 use super::*;
 use kyf_model::{Aggregate, CableShape, Cabling, Device, End, Landing, Link, Medium, ObjectId, Position};
+use kyf_scene::Token;
 use std::time::{Duration, Instant};
 
 fn cables(document: &Document) -> Vec<Cable> {
     layout(document).cables
 }
 
-fn device(id: impl Into<String>, name: &str, x: f64, y: f64) -> Device {
+pub(crate) fn device(id: impl Into<String>, name: &str, x: f64, y: f64) -> Device {
     Device::new(ObjectId::new(id.into()), "switch", name, Position { x, y })
 }
 
-fn link(id: impl Into<String>, a: &str, b: &str) -> Link {
+pub(crate) fn link(id: impl Into<String>, a: &str, b: &str) -> Link {
     Link::new(
         ObjectId::new(id.into()),
         ObjectId::new(a),
@@ -26,24 +27,24 @@ const fn cabling(shape: CableShape, combed: bool) -> Cabling {
 const SHAPES: [CableShape; 3] = [CableShape::Straight, CableShape::Angled, CableShape::Curved];
 
 /// Des nombres quelconques, toujours les mêmes.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn next(&mut self, count: usize) -> usize {
+    pub(crate) fn next(&mut self, count: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % count as u64) as usize
     }
 
-    fn pick<T: Copy>(&mut self, all: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, all: &[T]) -> T {
         all[self.next(all.len())]
     }
 }
 
 /// Un document quelconque, avec tout ce qu'un fichier peut contenir de pire : équipements confondus ou aux deux bouts
 /// du plan, câbles d'un équipement à lui-même, tracés immenses.
-fn any_document(seed: u64) -> Document {
+pub(crate) fn any_document(seed: u64) -> Document {
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let places: [f64; 13] = [
         0.0, -0.0, 0.5, 1.0, -30.0, 56.0, 57.5, 120.0, 400.0, -1_000.0, 99_999.0, 100_000.0, -100_000.0,
@@ -95,12 +96,15 @@ fn any_document(seed: u64) -> Document {
         })
         .collect();
     let aggregates = (0..count.min(4))
-        .map(|rank| Aggregate {
-            id: ObjectId::new(format!("a{rank}")),
-            device: ObjectId::new(format!("d{rank}")),
-            members: (0..=dice.next(12))
-                .map(|port| ObjectId::new(format!("i{port}")))
-                .collect(),
+        .map(|rank| {
+            Aggregate::new(
+                ObjectId::new(format!("a{rank}")),
+                ObjectId::new(format!("d{rank}")),
+                "Po1",
+                (0..=dice.next(12))
+                    .map(|port| ObjectId::new(format!("i{port}")))
+                    .collect(),
+            )
         })
         .collect();
     Document::new("Essai", devices, links)
@@ -218,10 +222,13 @@ fn un_cable_retourne_reste_dans_son_agregat() {
                 Link::new(ObjectId::new(format!("l{rank}")), a, b, Medium::Copper)
             })
             .collect();
-        let aggregate = |device: &str| Aggregate {
-            id: ObjectId::new(format!("agrégat {device}")),
-            device: ObjectId::new(device),
-            members: (0..3).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
+        let aggregate = |device: &str| {
+            Aggregate::new(
+                ObjectId::new(format!("agrégat {device}")),
+                ObjectId::new(device),
+                "Po1",
+                (0..3).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
+            )
         };
         let devices = vec![device("a", "", 0.0, 0.0), device("b", "", 150.0, 260.0)];
         let document = Document::new("Agrégat", devices, links).unwrap();
@@ -294,11 +301,12 @@ fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
         interface: Some(ObjectId::new("i")),
     };
     let bundled = Link::new(ObjectId::new("l1"), end, ObjectId::new("b"), Medium::Copper);
-    let aggregate = Aggregate {
-        id: ObjectId::new("g"),
-        device: ObjectId::new("a"),
-        members: ["i", "j"].map(ObjectId::new).to_vec(),
-    };
+    let aggregate = Aggregate::new(
+        ObjectId::new("g"),
+        ObjectId::new("a"),
+        "Po1",
+        ["i", "j"].map(ObjectId::new).to_vec(),
+    );
     let document = Document::new("Essai", devices, vec![bundled, link("l2", "a", "c")]).unwrap();
     let scene = build_scene(&document.with_aggregates(vec![aggregate]).unwrap());
     let layers: Vec<u8> = scene
@@ -316,7 +324,7 @@ fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
 }
 
 #[test]
-fn un_nom_est_sous_son_equipement_quelle_que_soit_sa_taille() {
+fn un_nom_garde_sa_taille_quelle_que_soit_celle_de_son_equipement() {
     use kyf_model::DeviceSize::{Large, Normal, Small};
     let mut widths = Vec::new();
     for size in [Small, Normal, Large] {
@@ -326,14 +334,13 @@ fn un_nom_est_sous_son_equipement_quelle_que_soit_sa_taille() {
         let [icon, name] = &scene.items[..] else {
             panic!("un dessin et un nom");
         };
-        assert!(name.bounds.min.y > icon.bounds.max.y);
-        assert_eq!(name.bounds.center().x, icon.bounds.center().x);
+        // À côté du dessin, à la même distance de son bord.
+        assert!(name.bounds.min.x > icon.bounds.center().x);
         widths.push((icon.bounds.width(), name.bounds.width()));
     }
     assert_eq!(widths[1].0, DEVICE_SIZE);
     assert!(widths[0].0 < 36.0 && widths[2].0 > 76.0);
-    // Le nom garde sa taille.
-    assert!(widths.iter().all(|width| width.1 == widths[0].1));
+    assert!(widths.iter().all(|width| (width.1 - widths[0].1).abs() < 1e-9));
 }
 
 #[test]
@@ -482,7 +489,9 @@ fn vingt_mille_cables_se_tracent_en_un_temps_borne() {
             let start = Instant::now();
             let layout = layout(&document.with_cabling(cabling(shape, combed)));
             let spent = start.elapsed();
-            let Layout { cables, shortcuts } = layout;
+            let Layout {
+                cables, shortcuts, ..
+            } = layout;
             println!("{name}, {shape:?}, peigne {combed} : {spent:.1?}, {shortcuts:?}");
             assert_eq!(cables.len(), 20_000);
             assert!(spent < SLOW, "{name}, {shape:?} : {spent:.1?}");
@@ -537,10 +546,13 @@ fn hostile(count: usize, waypoints: usize, shape: CableShape) -> Document {
         })
         .collect();
     let aggregates = (0..count)
-        .map(|rank| Aggregate {
-            id: ObjectId::new(format!("a{rank}")),
-            device: ObjectId::new(format!("d{}", rank % 400)),
-            members: (0..8).map(|one| port(rank, one)).collect(),
+        .map(|rank| {
+            Aggregate::new(
+                ObjectId::new(format!("a{rank}")),
+                ObjectId::new(format!("d{}", rank % 400)),
+                "Po1",
+                (0..8).map(|one| port(rank, one)).collect(),
+            )
         })
         .collect();
     let document = Document::new("Hostile", devices, links).unwrap();
@@ -562,7 +574,9 @@ fn des_milliers_de_longs_cables_gardent_un_dessin_borne() {
     ] {
         let document = hostile(count, waypoints, shape);
         let start = Instant::now();
-        let Layout { cables, shortcuts } = layout(&document);
+        let Layout {
+            cables, shortcuts, ..
+        } = layout(&document);
         let spent = start.elapsed();
         let lines = || {
             cables

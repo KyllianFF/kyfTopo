@@ -1,0 +1,17 @@
+{
+  "cas": "l-dans-les-deux-sens",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_0o","nom":"0o","adresse":null},
+    {"id":"d_0p","nom":"0p","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_1o","nom":"1o","adresse":null},
+    {"id":"d_1p","nom":"1p","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["1"]],"vlan":null}
+  ]
+}

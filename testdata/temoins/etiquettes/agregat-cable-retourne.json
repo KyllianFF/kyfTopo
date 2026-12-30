@@ -1,0 +1,11 @@
+{
+  "cas": "agregat-cable-retourne",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_b","nom":"b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["Trk1 (1–3)"],["Trk2 (1–3)"]],"vlan":null},
+    {"id":"l_02","ports":[["Trk2 (1–3)"],["Trk1 (1–3)"]],"vlan":null}
+  ]
+}

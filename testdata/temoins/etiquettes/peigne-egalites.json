@@ -1,0 +1,17 @@
+{
+  "cas": "peigne-egalites",
+  "equipements": [
+    {"id":"d_coeur","nom":"coeur","adresse":null},
+    {"id":"d_B","nom":"B","adresse":null},
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_x","nom":"x","adresse":null},
+    {"id":"d_Y","nom":"Y","adresse":null},
+    {"id":"d_bas","nom":"bas","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["1"],["2"]],"vlan":null},
+    {"id":"l_03","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_04","ports":[["1"],["2"]],"vlan":null}
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "cas": "peigne-deux-rangees",
+  "equipements": [
+    {"id":"d_a","nom":"a","adresse":null},
+    {"id":"d_p0","nom":"p0","adresse":null},
+    {"id":"d_p1","nom":"p1","adresse":null},
+    {"id":"d_p2","nom":"p2","adresse":null},
+    {"id":"d_p3","nom":"p3","adresse":null},
+    {"id":"d_p4","nom":"p4","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["1"],["1"]],"vlan":null},
+    {"id":"l_02","ports":[["2"],["1"]],"vlan":null},
+    {"id":"l_03","ports":[["3"],["1"]],"vlan":null},
+    {"id":"l_04","ports":[["4"],["1"]],"vlan":null},
+    {"id":"l_05","ports":[["5"],["1"]],"vlan":null}
+  ]
+}

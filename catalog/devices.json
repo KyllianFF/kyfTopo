@@ -10,7 +10,7 @@
   {"key":"sd-wan","name":"Équipement SD-WAN","category":"reseau","color":"#6291c8","extent":[7,15,57,52]},
   {"key":"cato-socket","name":"Cato Socket","category":"reseau","color":"#c0392b","extent":[7,20,61,49]},
   {"key":"passerelle-vpn","name":"Concentrateur ou passerelle VPN","category":"reseau","color":"#d3746b","extent":[7,15,57,52]},
-  {"key":"point-acces","name":"Point d'accès Wi-Fi","category":"reseau","color":"#1f62b0","extent":[9,5,55,52]},
+  {"key":"point-acces","name":"Point d'accès Wi-Fi","category":"reseau","name_below":true,"color":"#1f62b0","extent":[9,5,55,52]},
   {"key":"controleur-wifi","name":"Contrôleur Wi-Fi","category":"reseau","color":"#1f62b0","extent":[7,20,61,49]},
   {"key":"repartiteur","name":"Répartiteur de charge","category":"reseau","color":"#1f62b0","extent":[4,21,65,50]},
   {"key":"equipement-reseau","name":"Équipement réseau générique","category":"reseau","color":"#1f62b0","extent":[7,20,61,49]},

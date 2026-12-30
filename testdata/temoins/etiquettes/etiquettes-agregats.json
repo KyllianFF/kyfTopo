@@ -1,0 +1,23 @@
+{
+  "cas": "etiquettes-agregats",
+  "equipements": [
+    {"id":"d_0a","nom":"0a","adresse":null},
+    {"id":"d_0b","nom":"0b","adresse":null},
+    {"id":"d_1a","nom":"1a","adresse":null},
+    {"id":"d_1b","nom":"1b","adresse":null},
+    {"id":"d_2a","nom":"2a","adresse":null},
+    {"id":"d_2b","nom":"2b","adresse":null},
+    {"id":"d_3a","nom":"3a","adresse":null},
+    {"id":"d_3b","nom":"3b","adresse":null},
+    {"id":"d_4a","nom":"4a","adresse":null},
+    {"id":"d_4b","nom":"4b","adresse":null}
+  ],
+  "cables": [
+    {"id":"l_01","ports":[["Po12 (G1/0/1–4)"],["Trk1 (1/1–2, 2/1–2)"]],"vlan":{"texte":"Trunk · U 1 · T 20,99","entier":null,"couleur":null,"rang":null}},
+    {"id":"l_02","ports":[["Po2 (G1/0/1–3,9)"],["team0"]],"vlan":{"texte":"Access · U 10","entier":null,"couleur":"#1f62b0","rang":null}},
+    {"id":"l_03","ports":[["Po3 (G1/0/1–3)"],["Po3 (LAN, WAN, DMZ)"]],"vlan":null},
+    {"id":"l_06","ports":[["LACP serveurs (G1/0/7–10)"],["vmnic0–3"]],"vlan":null},
+    {"id":"l_10","ports":[["Po5 (G1/0/1) · 10G"],["eth0 · 10G"]],"vlan":null},
+    {"id":"l_11","ports":[["G1/0/2 · 10G"],["eth1 · 10G"]],"vlan":{"texte":"Access · U 20","entier":null,"couleur":"#6a3fb0","rang":null}}
+  ]
+}

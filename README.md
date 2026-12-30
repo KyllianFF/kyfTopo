@@ -27,6 +27,6 @@ Voir [CONTRIBUTING.md](CONTRIBUTING.md). Une faille se signale comme l'explique 
 
 ## Licence
 
-[MIT](LICENSE). La police Atkinson Hyperlegible Next est sous licence [OFL](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt). Les icônes au trait viendront de Lucide, sous licence ISC, en partie issue de Feather (MIT).
+[MIT](LICENSE). Les polices Atkinson Hyperlegible Next et Mono sont sous licence OFL ([Next](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt), [Mono](assets/fonts/OFL-AtkinsonHyperlegibleMono.txt)). Les icônes au trait viendront de Lucide, sous licence ISC, en partie issue de Feather (MIT).
 
 Projet indépendant, sans lien avec Cisco, Microsoft ni draw.io.

@@ -2,8 +2,7 @@ use super::*;
 use kyf_layout::{Route, build_scene};
 use kyf_model::{CableShape, Cabling, Device, Link, Medium, ObjectId, Position};
 use kyf_scene::{Point, Rect, Shape};
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashSet;
 
 /// Des tailles autour de chaque changement de forme, puis de plus en plus grandes.
 fn sizes() -> impl Iterator<Item = usize> {
@@ -74,6 +73,45 @@ fn les_types_sont_varies_et_connus() {
 }
 
 #[test]
+fn le_reseau_invente_a_de_quoi_ecrire_ses_etiquettes() {
+    for count in [50, 500, 2_000] {
+        let document = generated(count).unwrap();
+        let mut addresses = HashSet::new();
+        for device in document.devices() {
+            let address = device.shown_address();
+            assert_eq!(address.is_none(), &*device.kind == "internet", "{}", device.name);
+            if let Some(address) = address {
+                let parts: Vec<&str> = address.trim_end_matches("/24").split('.').collect();
+                assert_eq!((parts.len(), parts[0]), (4, "10"), "{address}");
+                assert!(
+                    parts[1..].iter().all(|part| part.parse::<u8>().is_ok()),
+                    "{address}"
+                );
+                assert!(addresses.insert(address.to_owned()), "{address} deux fois");
+            }
+            let names: HashSet<&str> = device.interfaces.iter().map(|port| port.name.as_str()).collect();
+            assert_eq!(names.len(), device.interfaces.len(), "{}", device.name);
+        }
+        for link in document.links() {
+            assert!(link.a.interface.is_some() && link.b.interface.is_some());
+        }
+        let labels = kyf_layout::cable_labels(&document, &kyf_layout::layout(&document));
+        let written = |find: fn(&kyf_layout::VlanLabel) -> bool| {
+            labels
+                .iter()
+                .filter_map(|one| one.vlan.as_ref())
+                .filter(|vlan| find(vlan))
+                .count()
+        };
+        // Des accès de plusieurs couleurs, et des trunks.
+        let colors: HashSet<_> = labels.iter().filter_map(|one| one.vlan.as_ref()?.color).collect();
+        assert!(colors.len() >= 3, "{count} : {colors:?}");
+        assert!(written(|vlan| vlan.text.starts_with("Trunk")) >= 5, "{count}");
+        assert!(labels.iter().any(|one| one.group.is_some()), "{count}");
+    }
+}
+
+#[test]
 fn il_y_a_environ_un_cable_et_demi_par_equipement() {
     for count in [200, 500, 2_000, 5_000] {
         let ratio = generated(count).unwrap().links().len() as f64 / count as f64;
@@ -103,23 +141,17 @@ fn tout_est_relie() {
     }
 }
 
-/// La place de chaque équipement avec son nom, au plus petit zoom où le nom s'écrit : c'est là qu'il en prend le plus.
+/// La place du dessin de chaque équipement. Celle des noms est contrôlée dans `tests/etiquettes.rs`, zoom par zoom.
 fn footprints(document: &Document) -> Vec<Rect> {
-    let mut places: HashMap<Arc<str>, Rect> = HashMap::new();
-    for item in build_scene(document).items {
-        if matches!(item.shape, Shape::Icon { .. } | Shape::Label { .. }) {
-            let reach = item.reach();
-            places
-                .entry(item.object)
-                .and_modify(|place| *place = place.union(&reach))
-                .or_insert(reach);
-        }
-    }
-    places.into_values().collect()
+    let items = build_scene(document).items;
+    let icons = items
+        .iter()
+        .filter(|item| matches!(item.shape, Shape::Icon { .. }));
+    icons.map(|item| item.bounds).collect()
 }
 
 #[test]
-fn aucun_equipement_n_est_sur_un_autre_ni_sur_un_nom() {
+fn aucun_equipement_n_est_sur_un_autre() {
     for count in sizes() {
         let document = generated(count).unwrap();
         let mut places = footprints(&document);

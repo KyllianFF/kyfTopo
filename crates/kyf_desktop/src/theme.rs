@@ -1,6 +1,7 @@
 //! Les couleurs de l'interface, les polices et les réglages d'egui.
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, Theme};
+use kyf_scene::font::Face;
 use std::sync::Arc;
 
 /// Coins de ce qui se touche.
@@ -91,6 +92,7 @@ pub fn background(theme: Theme) -> Color32 {
     let [red, green, blue] = plan(theme).color(kyf_scene::Token::Plan);
     Color32::from_rgb(red, green, blue)
 }
+
 /// Texte courant.
 pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
@@ -101,29 +103,23 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// Les deux polices livrées avec l'application. Aucune police du système n'est lue.
+/// Un texte du plan.
+pub fn written(face: Face, size: f32) -> FontId {
+    match face {
+        Face::Strong => strong(size),
+        Face::Regular => regular(size),
+        Face::Mono => FontId::new(size, FontFamily::Monospace),
+    }
+}
+
+/// Les polices livrées avec l'application, celles du plan. Aucune police du système n'est lue.
 pub fn fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::empty();
-    for (name, bytes) in [
-        (
-            "regular",
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext-Regular.ttf").as_slice(),
-        ),
-        (
-            "strong",
-            include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext-SemiBold.ttf").as_slice(),
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
-    }
-    for (family, name) in [
-        (FontFamily::Proportional, "regular"),
-        (FontFamily::Monospace, "regular"),
-        (FontFamily::Name("strong".into()), "strong"),
-    ] {
-        fonts.families.insert(family, vec![name.to_owned()]);
+    for face in Face::ALL {
+        let name = format!("{face:?}");
+        let data = egui::FontData::from_static(face.bytes());
+        fonts.font_data.insert(name.clone(), Arc::new(data));
+        fonts.families.insert(written(face, TEXT).family, vec![name]);
     }
     fonts
 }

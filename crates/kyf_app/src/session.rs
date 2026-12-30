@@ -1,11 +1,12 @@
 //! Le schéma ouvert et sa vue.
 
 use crate::focus::{Focus, Target, Ties};
-use kyf_layout::{STRAND_STEP, Shortcuts};
+use kyf_layout::{Labels, STRAND_STEP, Shortcuts, Texts, Wanted};
 use kyf_model::{Device, Document, ObjectId};
+use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -17,6 +18,8 @@ const ZOOM_STEPS: [f64; 16] = [
 const MIN_TARGET: f64 = 16.0;
 /// Un câble se survole jusqu'à cette distance de chacun de ses bords, en pixels d'écran.
 const GRAB: f64 = 6.0;
+/// Essais pour cadrer tout le plan, dans chaque sens, au plus.
+const FIT_STEPS: usize = 12;
 
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -29,6 +32,37 @@ pub struct Insets {
     pub bottom: f64,
 }
 
+/// Un élément à dessiner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown<'a> {
+    /// L'élément.
+    pub item: &'a Item,
+    /// Ce qu'il représente.
+    pub target: Option<Target>,
+    /// Vrai si une étiquette révélée le cache : il s'efface tant que dure le survol.
+    pub covered: bool,
+}
+
+/// Un équipement trouvé.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found<'a> {
+    /// L'équipement.
+    pub device: &'a Device,
+    /// Son adresse qui contient le texte cherché, si ce n'est pas son nom.
+    pub address: Option<&'a str>,
+}
+
+/// Ce que le survol ou le choix ajoute au plan.
+#[derive(Default)]
+struct Revealed {
+    /// Les étiquettes qui attendaient.
+    items: Vec<(Item, Target)>,
+    /// Les rangs, dans la scène, des étiquettes qu'elles couvrent.
+    covered: HashSet<usize>,
+    /// Les étiquettes de ce qui est survolé dont le texte est coupé.
+    cut: Vec<Label>,
+}
+
 /// Un schéma ouvert : le document, sa scène, la vue, ce qui est survolé et l'équipement choisi.
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
@@ -38,6 +72,9 @@ pub struct Session {
     shortcuts: Shortcuts,
     index: SpatialIndex,
     ties: Ties,
+    /// Toutes les étiquettes, avec celles qui attendent.
+    labels: Labels,
+    revealed: Revealed,
     /// Noms sans casse ni accents, dans l'ordre des équipements.
     names: Vec<String>,
     view: View,
@@ -50,12 +87,17 @@ pub struct Session {
 impl Session {
     /// Ouvre un document à 100 %, coin du plan en haut à gauche.
     pub fn new(document: Document) -> Self {
+        let texts = Texts::of(&document);
+        Self::with_texts(document, &texts)
+    }
+
+    /// Comme [`Session::new`], avec des textes que le document ne donne pas tels quels.
+    pub fn with_texts(document: Document, texts: &Texts) -> Self {
         let layout = kyf_layout::layout(&document);
-        let shortcuts = layout.shortcuts;
         let bundles = Ties::bundles(&document, &layout);
-        let scene = layout.into_scene(&document);
-        let ties = Ties::new(&document, &scene, &bundles);
-        let index = SpatialIndex::new(&scene);
+        let drawing = layout.write(&document, texts);
+        let ties = Ties::new(&document, &drawing, &bundles);
+        let index = SpatialIndex::new(&drawing.scene);
         let names = document
             .devices()
             .iter()
@@ -63,10 +105,12 @@ impl Session {
             .collect();
         Self {
             document,
-            scene,
-            shortcuts,
+            scene: drawing.scene,
+            shortcuts: drawing.shortcuts,
             index,
             ties,
+            labels: drawing.labels,
+            revealed: Revealed::default(),
             names,
             view: View::default(),
             size: Point::new(1.0, 1.0),
@@ -98,10 +142,16 @@ impl Session {
 
     /// Change la vue. Un zoom hors bornes est ramené à la borne.
     pub fn set_view(&mut self, view: View) {
-        self.view = View {
-            zoom: clamp_zoom(view.zoom),
-            origin: view.origin,
-        };
+        self.change_zoom(view.zoom);
+        self.view.origin = view.origin;
+    }
+
+    /// Change le zoom seul. Ce qui est révélé ne vaut que pour un zoom : il se recalcule.
+    fn change_zoom(&mut self, zoom: f64) {
+        let zoom = clamp_zoom(zoom);
+        if std::mem::replace(&mut self.view.zoom, zoom) != zoom {
+            self.reveal_labels();
+        }
     }
 
     /// Donne la taille de la zone de dessin. Rend vrai si elle a changé.
@@ -119,7 +169,7 @@ impl Session {
     /// Change le zoom sans que le point du plan placé sous `anchor` bouge.
     pub fn zoom_to(&mut self, zoom: f64, anchor: Point) {
         let fixed = self.view.to_plan(anchor);
-        self.view.zoom = clamp_zoom(zoom);
+        self.change_zoom(zoom);
         self.view.origin = Point::new(
             fixed.x - anchor.x / self.view.zoom,
             fixed.y - anchor.y / self.view.zoom,
@@ -150,22 +200,44 @@ impl Session {
         self.zoom_to(1.0, self.middle());
     }
 
-    /// Montre tout le plan entre les barres, noms compris, sans dépasser 100 %.
+    /// Montre tout le plan entre les barres, étiquettes comprises, sans dépasser 100 %.
     pub fn fit(&mut self, insets: Insets) {
-        self.view = View::default();
         let width = (self.size.x - 2.0 * insets.side).max(1.0);
         let height = (self.size.y - insets.top - insets.bottom).max(1.0);
-        // Un nom ne rétrécit pas sous 12 pixels : la bonne taille s'approche en quelques passages.
-        for _ in 0..8 {
-            let Some(place) = self.scene.on_screen(&self.view) else {
+        // La part de la place que prendrait tout le plan à ce zoom : 1 ou plus, il tient.
+        let share = |zoom: f64| {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            let place = self.scene.on_screen(&view)?;
+            Some((width / place.width()).min(height / place.height()))
+        };
+        // Les textes ont une taille minimale, et certains apparaissent en s'approchant : on recule jusqu'à ce que tout
+        // tienne, puis on revient aussi près que possible.
+        let (mut fits, mut over) = (1.0, 1.0);
+        for _ in 0..FIT_STEPS {
+            let Some(share) = share(fits) else {
                 return;
             };
-            let share = (width / place.width()).min(height / place.height());
-            if share >= 0.9999 || self.view.zoom <= MIN_ZOOM {
+            if share >= 0.9999 || fits <= MIN_ZOOM {
                 break;
             }
-            self.view.zoom = clamp_zoom(self.view.zoom * share);
+            over = fits;
+            fits = clamp_zoom(fits * share);
         }
+        for _ in 0..FIT_STEPS {
+            if over - fits < 1e-3 * fits {
+                break;
+            }
+            let middle = f64::midpoint(fits, over);
+            if share(middle).is_some_and(|share| share >= 1.0) {
+                fits = middle;
+            } else {
+                over = middle;
+            }
+        }
+        self.change_zoom(fits);
         if let Some(place) = self.scene.on_screen(&self.view) {
             self.look_at(
                 self.view.to_plan(place.center()),
@@ -174,42 +246,100 @@ impl Session {
         }
     }
 
-    /// Les éléments qui touchent l'écran, du fond vers l'avant. `margin` élargit la zone, en pixels d'écran.
+    /// Les éléments qui touchent l'écran, du fond vers l'avant, sans ce que le survol ajoute. `margin` élargit la zone, en
+    /// pixels d'écran.
     pub fn visible(&self, margin: f64) -> impl Iterator<Item = &Item> {
-        self.shown(margin).map(|(item, _)| item)
+        self.shown(margin, margin, |_| false).map(|shown| shown.item)
     }
 
-    /// Comme [`Session::visible`], avec ce que chaque élément représente.
-    pub fn shown(&self, margin: f64) -> impl Iterator<Item = (&Item, Option<Target>)> {
-        self.shown_with(margin, margin, |_| false)
-    }
-
-    /// Comme [`Session::shown`], avec une marge plus large, `reach`, pour ce que `raised` désigne.
-    pub fn shown_with(
+    /// Comme [`Session::visible`], avec ce que chaque élément représente. Ce que `raised` désigne a une marge plus large,
+    /// `reach`.
+    pub fn shown(
         &self,
         margin: f64,
         reach: f64,
         raised: impl Fn(Option<Target>) -> bool,
-    ) -> impl Iterator<Item = (&Item, Option<Target>)> {
+    ) -> impl Iterator<Item = Shown<'_>> {
         let view = self.view;
         let screen = Rect::from_points(Point::default(), self.size);
         let (near, far) = (screen.expand(margin), screen.expand(reach));
         let area = Rect::from_points(view.to_plan(far.min), view.to_plan(far.max));
         self.index
             .candidates(&area.expand(MIN_STROKE / view.zoom))
-            .filter_map(|rank| Some((self.scene.items.get(rank)?, self.ties.owner(rank))))
-            .filter(move |(item, target)| {
-                item.on_screen(&view).is_some_and(|place| {
-                    place.intersects(&near) || (place.intersects(&far) && raised(*target))
+            .filter_map(|rank| {
+                Some(Shown {
+                    item: self.scene.items.get(rank)?,
+                    target: self.ties.owner(rank),
+                    covered: self.revealed.covered.contains(&rank),
                 })
             })
+            .filter(move |shown| {
+                shown.item.on_screen(&view).is_some_and(|place| {
+                    place.intersects(&near) || (place.intersects(&far) && raised(shown.target))
+                })
+            })
+    }
+
+    /// Les étiquettes que le survol ou le choix révèle, au zoom de la vue. Elles se dessinent par-dessus tout.
+    pub fn revealed(&self) -> impl Iterator<Item = (&Item, Target)> {
+        self.revealed.items.iter().map(|(item, target)| (item, *target))
+    }
+
+    /// Le texte entier d'une étiquette coupée de ce qui est survolé, et la place de celle-ci. Celle qui est sous `point`
+    /// d'abord.
+    pub fn entire(&self, point: Option<Point>) -> Option<(Rect, &str)> {
+        let mut cut = self.revealed.cut.iter().filter_map(|label| {
+            let place = self.view.label(label)?.place;
+            Some((place, label.full.as_deref()?))
+        });
+        let under = |(place, _): &(Rect, &str)| point.is_some_and(|point| place.contains(point));
+        cut.clone().find(under).or_else(|| cut.next())
+    }
+
+    /// L'étiquette sous un point de l'écran : ce dont elle parle.
+    ///
+    /// La réponse ne dépend pas de ce que le survol vient de changer, sinon un pointeur immobile passerait sans fin
+    /// d'une chose à l'autre. Une étiquette révélée ne compte donc que si elle nomme ce qui est survolé ou choisi, et une
+    /// étiquette écrite compte même effacée.
+    fn label_at(&self, point: Point) -> Option<Target> {
+        let holds = |item: &Item| match &item.shape {
+            Shape::Label(label) => {
+                let placed = self.view.label(label);
+                placed.is_some_and(|placed| placed.place.contains(point))
+            }
+            _ => false,
+        };
+        let revealed = |wanted: Option<Target>| {
+            wanted.filter(|wanted| {
+                let mut own = self.revealed().filter(|(_, target)| target == wanted);
+                own.any(|(item, _)| holds(item))
+            })
+        };
+        let plan = self.view.to_plan(point);
+        let mut written = self
+            .index
+            .candidates(&Rect::from_points(plan, plan))
+            .filter(|rank| self.scene.items.get(*rank).is_some_and(holds))
+            .filter_map(|rank| self.ties.owner(rank));
+        revealed(self.hovered)
+            .or_else(|| revealed(self.selected_rank().map(Target::Device)))
+            .or_else(|| written.next())
     }
 
     /// L'équipement placé sous un point de l'écran : celui dont le dessin ou le nom contient le point, le plus en
     /// avant d'abord, sinon celui dont le centre est le plus proche, dans une cible de 16 pixels.
     pub fn device_at(&self, point: Point) -> Option<&Device> {
-        self.device_rank_at(point)
-            .and_then(|rank| self.document.devices().get(rank))
+        let rank = match self.target_of_device(point) {
+            Some(Target::Device(rank)) => rank,
+            _ => return None,
+        };
+        self.document.devices().get(rank)
+    }
+
+    /// L'équipement sous un point, ou l'étiquette d'un câble : ce qui passe avant un trait.
+    fn target_of_device(&self, point: Point) -> Option<Target> {
+        let label = self.label_at(point);
+        label.or_else(|| self.device_rank_at(point).map(Target::Device))
     }
 
     fn device_rank_at(&self, point: Point) -> Option<usize> {
@@ -225,7 +355,7 @@ impl Session {
             };
             match &item.shape {
                 Shape::Path { .. } | Shape::Ring { .. } => {}
-                Shape::Icon { .. } | Shape::Label { .. } if place.contains(point) => inside = Some(rank),
+                Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
                     let gap = (center.x - point.x).hypot(center.y - point.y);
@@ -240,7 +370,7 @@ impl Session {
             .or(nearest.map(|(_, rank)| rank))
             .and_then(|item| match self.ties.owner(item) {
                 Some(Target::Device(rank)) => Some(rank),
-                Some(Target::Cable(_)) | None => None,
+                _ => None,
             })
     }
 
@@ -294,11 +424,10 @@ impl Session {
         nearest.map(|(_, target)| target)
     }
 
-    /// Ce qui se survole en un point de l'écran. Un équipement passe avant un câble.
+    /// Ce qui se survole en un point de l'écran. Une étiquette passe avant un équipement, et lui avant un câble : aucune
+    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place.
     pub fn target_at(&self, point: Point) -> Option<Target> {
-        self.device_rank_at(point)
-            .map(Target::Device)
-            .or_else(|| self.cable_at(point))
+        self.target_of_device(point).or_else(|| self.cable_at(point))
     }
 
     /// Survole ce qui est sous un point de l'écran, ou rien.
@@ -321,13 +450,89 @@ impl Session {
     }
 
     fn refocus(&mut self) {
-        let selected = self.selected.as_ref().and_then(|id| self.document.rank(id));
+        let selected = self.selected_rank();
         self.focus = Arc::new(self.ties.focus(self.hovered, selected));
+        self.reveal_labels();
+    }
+
+    /// Révèle les étiquettes qui attendent, pour ce survol, ce choix et ce zoom.
+    fn reveal_labels(&mut self) {
+        let before = std::mem::take(&mut self.revealed);
+        let selected = self.selected_rank();
+        if self.hovered.is_none() && selected.is_none() {
+            return;
+        }
+        let zoom = self.view.zoom;
+        // Le nom de ce qui est choisi garde sa place d'un zoom à l'autre.
+        let held = selected.and_then(|rank| {
+            let own = |(_, target): &&(Item, Target)| *target == Target::Device(rank);
+            match &before.items.iter().find(own)?.0.shape {
+                Shape::Label(label) => Some((label.side, label.shift)),
+                _ => None,
+            }
+        });
+        let wanted = Wanted {
+            held,
+            ..self.ties.wanted(&self.focus, self.hovered, selected)
+        };
+        let found = self.labels.reveal(&wanted, zoom);
+        for (label, speaker) in found {
+            let zone = label.area(zoom);
+            for rank in self.index.candidates(&zone) {
+                if let Some(Shape::Label(other)) = self.scene.items.get(rank).map(|item| &item.shape)
+                    && other.shows(zoom)
+                    && other.area(zoom).intersects(&zone)
+                {
+                    self.revealed.covered.insert(rank);
+                }
+            }
+            if let Some(object) = self.labels.object(speaker, &self.document) {
+                let item = Item::label(Arc::from(object), label);
+                self.revealed.items.push((item, speaker.into()));
+            }
+        }
+        let Some(hovered) = self.hovered else { return };
+        let written = self.scene.items.iter().enumerate().rev();
+        let written = written
+            .take_while(|(_, item)| matches!(item.shape, Shape::Label(_)))
+            .filter(|(rank, _)| self.ties.owner(*rank) == Some(hovered))
+            .filter(|(rank, _)| !self.revealed.covered.contains(rank))
+            .map(|(_, item)| item);
+        let revealed = self.revealed.items.iter();
+        let revealed = revealed
+            .filter(|(_, target)| *target == hovered)
+            .map(|(item, _)| item);
+        let cut = revealed.chain(written).filter_map(|item| match &item.shape {
+            Shape::Label(label) if label.full.is_some() && label.shows(zoom) => Some(label.clone()),
+            _ => None,
+        });
+        self.revealed.cut = cut.collect();
+    }
+
+    fn selected_rank(&self) -> Option<usize> {
+        self.selected.as_ref().and_then(|id| self.document.rank(id))
     }
 
     /// L'équipement choisi.
     pub fn selected(&self) -> Option<&Device> {
         self.selected.as_ref().and_then(|id| self.document.device(id))
+    }
+
+    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il s'écrit à ce zoom.
+    pub fn name_place(&self) -> Option<(Side, Rect)> {
+        let id = self.selected.as_ref()?;
+        let revealed = self
+            .revealed
+            .items
+            .iter()
+            .filter(|(item, _)| *item.object == *id.as_str());
+        let revealed = revealed.filter_map(|(item, target)| match (&item.shape, target) {
+            (Shape::Label(label), Target::Device(_)) => Some(label),
+            _ => None,
+        });
+        revealed
+            .chain(self.labels_of(id))
+            .find_map(|label| Some((label.side, self.view.label(label)?.place)))
     }
 
     /// Choisit un équipement, ou aucun.
@@ -344,26 +549,39 @@ impl Session {
         self.select(id);
     }
 
-    /// Choisit un équipement et l'amène au centre. Un zoom trop faible pour lire son nom remonte à 100 %.
+    /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il
+    /// le faut.
     pub fn reveal(&mut self, id: &ObjectId) {
         let Some(position) = self.document.device(id).map(|device| device.position) else {
             return;
         };
-        if self.view.zoom < kyf_scene::NAMES_FROM {
-            self.view.zoom = 1.0;
+        let from = self.labels_of(id).map(|label| label.from).reduce(f64::min);
+        let from = from.unwrap_or(kyf_scene::NAMES_FROM);
+        if self.view.zoom < from {
+            self.change_zoom(from.max(1.0));
         }
         self.look_at(Point::new(position.x, position.y), self.middle());
         self.select(Some(id.clone()));
     }
 
-    /// Cherche des équipements par leur nom, sans tenir compte de la casse ni des accents.
-    /// Les noms qui commencent par le texte passent devant.
-    pub fn search(&self, text: &str, limit: usize) -> Vec<&Device> {
+    /// Les étiquettes d'un équipement, à tous les zooms.
+    fn labels_of(&self, id: &ObjectId) -> impl Iterator<Item = &Label> {
+        self.scene.items.iter().filter_map(move |item| match &item.shape {
+            Shape::Label(label) if label.owner == Owner::Device && *item.object == *id.as_str() => {
+                Some(label)
+            }
+            _ => None,
+        })
+    }
+
+    /// Cherche des équipements par leur nom ou par l'une de leurs adresses, sans tenir compte de la casse ni des accents.
+    /// Les noms qui commencent par le texte passent devant, puis ceux qui le contiennent, puis les adresses.
+    pub fn search(&self, text: &str, limit: usize) -> Vec<Found<'_>> {
         let wanted = fold(text.trim());
         if wanted.is_empty() {
             return Vec::new();
         }
-        let found = |start: bool| {
+        let named = |start: bool| {
             let wanted = &wanted;
             self.names
                 .iter()
@@ -371,9 +589,44 @@ impl Session {
                 .filter(move |(name, _)| {
                     name.starts_with(wanted.as_str()) == start && name.contains(wanted.as_str())
                 })
-                .map(|(_, device)| device)
+                .map(|(_, device)| Found {
+                    device,
+                    address: None,
+                })
         };
-        found(true).chain(found(false)).take(limit).collect()
+        let mut addressed: Vec<(bool, Found)> = self
+            .names
+            .iter()
+            .zip(self.document.devices())
+            .filter(|(name, _)| !name.contains(wanted.as_str()))
+            .filter_map(|(_, device)| {
+                let ports = device
+                    .interfaces
+                    .iter()
+                    .filter_map(|port| port.address.as_deref());
+                let mut found = device
+                    .address
+                    .as_deref()
+                    .into_iter()
+                    .chain(ports)
+                    .filter_map(|address| {
+                        let place = fold(address).find(wanted.as_str())?;
+                        Some((place > 0, address))
+                    });
+                // La première qui commence par le texte, sinon la première qui le contient.
+                let first = found.next()?;
+                let best = found.find(|(later, _)| first.0 && !later).unwrap_or(first);
+                let address = Some(best.1);
+                Some((best.0, Found { device, address }))
+            })
+            .collect();
+        addressed.sort_by_key(|(later, _)| *later);
+        let addressed = addressed.into_iter().map(|(_, found)| found);
+        named(true)
+            .chain(named(false))
+            .chain(addressed)
+            .take(limit)
+            .collect()
     }
 
     fn middle(&self) -> Point {
@@ -726,7 +979,7 @@ mod tests {
             session
                 .search(text, 8)
                 .iter()
-                .map(|device| device.name.clone())
+                .map(|found| found.device.name.clone())
                 .collect::<Vec<_>>()
         };
         assert_eq!(names("etage"), ["Étage 2", "Borne-Étage1", "SW-Etage1"]);
@@ -986,17 +1239,49 @@ mod tests {
     }
 
     #[test]
+    fn chercher_un_equipement_montre_toujours_son_nom() {
+        let mut session = Session::new(crate::samples::generated(500).unwrap());
+        session.resize(900.0, 700.0);
+        let ids: Vec<ObjectId> = session
+            .document()
+            .devices()
+            .iter()
+            .map(|device| device.id.clone())
+            .collect();
+        for zoom in [0.1, 0.34, 0.4] {
+            for id in &ids {
+                session.zoom_to(zoom, Point::default());
+                session.reveal(id);
+                let (_, place) = session.name_place().unwrap();
+                let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
+                assert!(place.intersects(&screen), "{id:?} à {zoom}");
+            }
+        }
+    }
+
+    #[test]
     fn un_nom_se_clique_et_se_garde_sur_toute_sa_place_a_l_ecran() {
         let devices = vec![device("a", "Commutateur-du-batiment-principal-1", 0.0, 0.0)];
         let mut session = Session::new(Document::new("Essai", devices, Vec::new()).unwrap());
         session.resize(800.0, 600.0);
         session.zoom_to(0.4, Point::default());
-        // À 40 %, le nom est écrit en 12 pixels : il descend à 16,8 pixels sous son haut, à 12 du centre.
-        let low = Point::new(0.0, 30.0 * 0.4 + 16.0);
-        assert!(session.device_at(low).is_some());
+        let place = |session: &Session| {
+            let mut places = session.scene().items.iter().filter_map(|item| match item.shape {
+                Shape::Label(_) => item.on_screen(&session.view()),
+                _ => None,
+            });
+            places.next().unwrap()
+        };
+        let Rect { min, max } = place(&session);
+        // Il est à côté du dessin, bien plus large que lui.
+        assert!(min.x > 28.0 * 0.4 && max.x - min.x > 100.0);
+        for corner in [min, max] {
+            assert!(session.device_at(corner).is_some());
+        }
+        assert!(session.device_at(Point::new(max.x + 9.0, max.y)).is_none());
         // Le dessin est à gauche de l'écran, la fin du nom y est encore.
         session.pan_by(-60.0, 100.0);
-        assert!(session.device_at(Point::new(30.0, 120.0)).is_some());
+        assert!(session.device_at(place(&session).max).is_some());
         assert_eq!(session.visible(0.0).count(), 1);
     }
 

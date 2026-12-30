@@ -1,4 +1,4 @@
-// Relève ce que le moteur de kyfRev calcule vraiment pour les câbles, un fichier par cas.
+// Relève ce que le moteur de kyfRev calcule vraiment pour les câbles et les textes de leurs étiquettes, deux fichiers par cas.
 //
 //   node tools/temoins/relever.mjs <dossier de kyfRev> [dossier de sortie]
 //
@@ -8,11 +8,12 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CAS } from "./cas.mjs";
+import { CAS_ETIQUETTES } from "./cas-etiquettes.mjs";
 import { avecIdentifiantsFixes, chargerMoteur } from "./moteur.mjs";
 
 const racine = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const source = JSON.parse(readFileSync(join(racine, "testdata/temoins/SOURCE.json"), "utf8"));
-const [kyfrev, sortie = join(racine, "testdata/temoins/cables")] = process.argv.slice(2);
+const [kyfrev, sortie = join(racine, "testdata/temoins")] = process.argv.slice(2);
 if (!kyfrev) {
   console.error("usage : node tools/temoins/relever.mjs <dossier de kyfRev> [dossier de sortie]");
   process.exit(2);
@@ -55,13 +56,63 @@ function relever(cas, brut) {
     tirets: c.trait.tirets ?? null,
     support: c.lien.support,
   }));
-  return { cas, schema: JSON.parse(texte), cables, visibles: liens.map((l) => l.id) };
+  return { cas, schema: JSON.parse(texte), cables, visibles: liens.map((l) => l.id), etiquettes: releverEtiquettes(schema, page) };
 }
+
+/** Les textes d'un schéma, sans leur place : sous chaque équipement, et sur chaque câble qui en porte. */
+function releverEtiquettes(schema, page) {
+  // Les pilules d'une même pile sont posées de haut en bas : leur hauteur dit leur rang.
+  const piles = new Map();
+  for (const [id, posees] of page.etiquettes) {
+    const vlan = posees.find((e) => e.cle === "vlan");
+    const cle = page.paralleles.get(id);
+    if (vlan && cle) piles.set(cle, [...(piles.get(cle) ?? []), { id, y: vlan.y }].sort((a, b) => a.y - b.y));
+  }
+  const cables = page.liens.flatMap(({ lien }) => {
+    const posees = page.etiquettes.get(lien.id) ?? [];
+    const de = (cle) => posees.find((e) => e.cle === cle);
+    const port = (e) => (e ? (e.lignes ?? [e.texte]) : null);
+    const [a, b, vlan] = [port(de("port-a")), port(de("port-b")), de("vlan")];
+    if (!a && !b && !vlan) return [];
+    const pile = piles.get(page.paralleles.get(lien.id)) ?? [];
+    return [
+      {
+        id: lien.id,
+        ports: [a, b],
+        vlan: vlan
+          ? {
+              texte: vlan.texte,
+              entier: vlan.titre ?? null,
+              couleur: vlan.couleur ?? null,
+              rang: pile.length > 1 ? pile.findIndex((p) => p.id === lien.id) : null,
+            }
+          : null,
+      },
+    ];
+  });
+  const equipements = schema.equipements.map((e) => ({
+    id: e.id,
+    nom: e.nom,
+    adresse: (page.affichage.adresses && moteur.adresseAffichee(e)) || null,
+  }));
+  return { equipements, cables };
+}
+
+const liste = (valeurs, retrait) =>
+  valeurs.length === 0 ? "[]" : `[\n${valeurs.map((v) => `${retrait}  ${JSON.stringify(v)}`).join(",\n")}\n${retrait}]`;
+
+/** Les étiquettes d'un témoin. Son schéma est celui de `cables/`. */
+const ecrireEtiquettes = ({ cas, etiquettes }) =>
+  [
+    "{",
+    `  "cas": ${JSON.stringify(cas)},`,
+    `  "equipements": ${liste(etiquettes.equipements, "  ")},`,
+    `  "cables": ${liste(etiquettes.cables, "  ")}`,
+    "}\n",
+  ].join("\n");
 
 /** Le JSON d'un témoin : un équipement, un câble par ligne, pour qu'une différence se lise. */
 function ecrire(temoin) {
-  const liste = (valeurs, retrait) =>
-    valeurs.length === 0 ? "[]" : `[\n${valeurs.map((v) => `${retrait}  ${JSON.stringify(v)}`).join(",\n")}\n${retrait}]`;
   const schema = Object.entries(temoin.schema).map(
     ([cle, v]) => `    ${JSON.stringify(cle)}: ${Array.isArray(v) ? liste(v, "    ") : JSON.stringify(v)}`,
   );
@@ -89,7 +140,7 @@ for (const [nom, schema] of exemples) {
   temoins.push(relever(`${nom}-en-peigne`, { ...schema, cablesCoudes: true, cablesCourbes: undefined, cablesEnPeigne: true }));
   dessins.set(nom, moteur.dessinerSchema(schema, { vue: PHYSIQUE }));
 }
-for (const cas of CAS) {
+for (const cas of [...CAS, ...CAS_ETIQUETTES]) {
   const temoin = relever(cas.nom, cas.construire());
   if (!cas.verifier(temoin)) rates.push(cas.nom);
   temoins.push(temoin);
@@ -97,16 +148,22 @@ for (const cas of CAS) {
 
 if (rates.length > 0) throw new Error(`ces cas ne montrent pas ce qu'ils annoncent : ${rates.join(", ")}`);
 
-mkdirSync(sortie, { recursive: true });
 const noms = new Set(temoins.map((t) => `${t.cas}.json`));
 if (noms.size !== temoins.length) throw new Error("deux cas portent le même nom");
 let octets = 0;
-for (const temoin of temoins) {
-  const texte = ecrire(temoin);
-  octets += Buffer.byteLength(texte);
-  writeFileSync(join(sortie, `${temoin.cas}.json`), texte);
+for (const [dossier, texteDe] of [
+  ["cables", ecrire],
+  ["etiquettes", ecrireEtiquettes],
+]) {
+  const cible = join(sortie, dossier);
+  mkdirSync(cible, { recursive: true });
+  for (const temoin of temoins) {
+    const texte = texteDe(temoin);
+    octets += Buffer.byteLength(texte);
+    writeFileSync(join(cible, `${temoin.cas}.json`), texte);
+  }
+  for (const nom of readdirSync(cible)) if (nom.endsWith(".json") && !noms.has(nom)) rmSync(join(cible, nom));
 }
-for (const nom of readdirSync(sortie)) if (nom.endsWith(".json") && !noms.has(nom)) rmSync(join(sortie, nom));
 // Le dessin entier, par kyfRev lui-même : pour comparer à l'œil, hors du dépôt.
 const galerie = join(racine, "artifacts/kyfrev");
 mkdirSync(galerie, { recursive: true });
