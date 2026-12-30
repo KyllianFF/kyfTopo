@@ -1611,6 +1611,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kyf_edit"
+version = "0.1.0"
+dependencies = [
+ "kyf_model",
+]
+
+[[package]]
 name = "kyf_exchange"
 version = "0.1.0"
 dependencies = [
@@ -4112,6 +4119,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "kyf_app",
+ "kyf_edit",
  "kyf_layout",
  "kyf_model",
  "kyf_render",

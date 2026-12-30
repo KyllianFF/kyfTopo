@@ -19,3 +19,7 @@ kyf_render.workspace = true
 kyf_scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# Ses essais ont besoin des schémas d'exemple, que `kyf_edit` ne peut pas connaître.
+kyf_edit.workspace = true

@@ -1,0 +1,146 @@
+//! Déplacer.
+
+use crate::{Refusal, Transaction};
+use kyf_model::{
+    Change, Device, Document, Landing, Link, MAX_COORDINATE, MAX_LANDING, ObjectId, Patch, Position,
+};
+use std::collections::HashSet;
+
+/// Ce qui suit un déplacement, avec son rang.
+struct Carried<'a> {
+    devices: Vec<(usize, &'a Device)>,
+    /// Les câbles dont les deux bouts bougent : leur tracé suit.
+    links: Vec<(usize, &'a Link)>,
+}
+
+impl<'a> Carried<'a> {
+    fn new(document: &'a Document, chosen: &HashSet<&ObjectId>) -> Self {
+        let devices = document.devices().iter().enumerate();
+        let links = document.links().iter().enumerate();
+        Self {
+            devices: devices
+                .filter(|(_, device)| chosen.contains(&device.id))
+                .collect(),
+            links: links
+                .filter(|(_, link)| !link.waypoints.is_empty() || link.landing.is_some())
+                .filter(|(_, link)| chosen.contains(&link.a.device) && chosen.contains(&link.b.device))
+                .collect(),
+        }
+    }
+
+    /// Le plus grand décalage possible vers `by` : rien ne sort du plan, et tout garde ses écarts.
+    fn reach(&self, by: Position) -> Position {
+        let mut x = Room::default();
+        let mut y = Room::default();
+        let devices = self.devices.iter().map(|(_, device)| &device.position);
+        let points = self.links.iter().flat_map(|(_, link)| &link.waypoints);
+        for place in devices.chain(points) {
+            x.keep(place.x, MAX_COORDINATE);
+            y.keep(place.y, MAX_COORDINATE);
+        }
+        for (_, link) in &self.links {
+            match link.landing {
+                Some(Landing::Vertical(place)) => x.keep(place, MAX_LANDING),
+                Some(Landing::Horizontal(place)) => y.keep(place, MAX_LANDING),
+                None => {}
+            }
+        }
+        Position {
+            x: x.limit(by.x),
+            y: y.limit(by.y),
+        }
+    }
+}
+
+/// Ce qui reste de place de chaque côté.
+struct Room {
+    low: f64,
+    high: f64,
+}
+
+impl Default for Room {
+    fn default() -> Self {
+        Self {
+            low: f64::NEG_INFINITY,
+            high: f64::INFINITY,
+        }
+    }
+}
+
+impl Room {
+    fn keep(&mut self, place: f64, most: f64) {
+        self.low = self.low.max(-most - place);
+        self.high = self.high.min(most - place);
+    }
+
+    fn limit(&self, by: f64) -> f64 {
+        by.max(self.low).min(self.high)
+    }
+}
+
+/// Le décalage qu'aurait [`crate::Command::Move`] : le même, sauf au bord du plan, où le groupe s'arrête d'un bloc. Un geste en
+/// cours s'en sert pour montrer ce que le lâcher donnera.
+///
+/// # Errors
+/// Un objet inconnu, ou un décalage qui n'est pas un nombre.
+pub fn reach(document: &Document, objects: &[ObjectId], by: Position) -> Result<Position, Refusal> {
+    readable(by)?;
+    Ok(Carried::new(document, &crate::chosen(document, objects)?).reach(by))
+}
+
+fn readable(by: Position) -> Result<(), Refusal> {
+    if by.x.is_finite() && by.y.is_finite() {
+        Ok(())
+    } else {
+        Err(Refusal::InvalidShift)
+    }
+}
+
+/// Une place décalée, au millionième, comme à la lecture d'un fichier : 47,3 moins 7,3 donne 40, et pas presque 40.
+fn moved(place: f64, by: f64, most: f64) -> f64 {
+    let place = ((place + by) * 1e6).round() / 1e6;
+    // `+ 0.0` : jamais de zéro négatif.
+    place.max(-most).min(most) + 0.0
+}
+
+pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> Result<Transaction, Refusal> {
+    readable(by)?;
+    let carried = Carried::new(document, chosen);
+    let by = carried.reach(by);
+    if by == Position::default() {
+        return Ok(Transaction::default());
+    }
+    let at = |place: Position| Position {
+        x: moved(place.x, by.x, MAX_COORDINATE),
+        y: moved(place.y, by.y, MAX_COORDINATE),
+    };
+    let devices = carried.devices.iter().filter_map(|(rank, device)| {
+        let position = at(device.position);
+        (position != device.position).then(|| {
+            let after = Device {
+                position,
+                ..(*device).clone()
+            };
+            Change::replaced(*rank, (*device).clone(), after)
+        })
+    });
+    let links = carried.links.iter().filter_map(|(rank, link)| {
+        let after = Link {
+            waypoints: link.waypoints.iter().copied().map(at).collect(),
+            landing: link.landing.map(|landing| match landing {
+                Landing::Vertical(place) => Landing::Vertical(moved(place, by.x, MAX_LANDING)),
+                Landing::Horizontal(place) => Landing::Horizontal(moved(place, by.y, MAX_LANDING)),
+            }),
+            ..(*link).clone()
+        };
+        (after != **link).then(|| Change::replaced(*rank, (*link).clone(), after))
+    });
+    Ok(Transaction {
+        patch: Patch {
+            devices: devices.collect(),
+            links: links.collect(),
+            aggregates: Vec::new(),
+        },
+        ..Transaction::default()
+    })
+}

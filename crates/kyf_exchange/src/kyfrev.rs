@@ -9,8 +9,8 @@ mod raw;
 
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, Landing, LineStyle, Link,
-    MAX_ALL_INTERFACES, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_SHORT_TEXT, Medium, ModelError, ObjectId,
-    Position,
+    MAX_ALL_INTERFACES, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_SHORT_TEXT, Medium, ModelError,
+    ObjectId, Position,
 };
 use labels::{Losses, Ports};
 use raw::{Loose, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawPoint, RawPoints};
@@ -29,7 +29,6 @@ pub const MAX_ROUTE_POINTS: usize = 200_000;
 
 const MAX_ID: usize = 64;
 const MAX_KIND: usize = 64;
-const MAX_NAME: usize = 120;
 const MAX_TITLE: usize = 200;
 
 /// Un schéma lu, et ce qui n'en a pas été repris.

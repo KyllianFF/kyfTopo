@@ -9,6 +9,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("kyf_model", &[]),
     ("kyf_scene", &[]),
     ("kyf_catalog", &["kyf_model"]),
+    ("kyf_edit", &["kyf_model", "kyf_catalog"]),
     ("kyf_layout", &["kyf_model", "kyf_catalog", "kyf_scene"]),
     ("kyf_render", &["kyf_catalog", "kyf_scene"]),
     (
@@ -19,6 +20,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         "kyf_app",
         &[
             "kyf_model",
+            "kyf_edit",
             "kyf_scene",
             "kyf_catalog",
             "kyf_layout",
