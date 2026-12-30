@@ -8,7 +8,7 @@ use kyf_storage::{
     tidy,
 };
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -501,4 +501,25 @@ fn des_droits_qui_changent_sans_arret_se_disent() {
     assert_eq!((error.cause, error.step), (Cause::Held, Step::Dress));
     assert_eq!(disk.content(FILE).unwrap(), OLD);
     assert!(temporaries(&disk, Path::new(FOLDER)).is_empty());
+}
+
+/// Sous Windows, un dossier joint à `z:b.kyftopo` donne `z:b.kyftopo` : le dossier disparaît, et le fichier irait sur un autre lecteur.
+/// En mémoire seulement : jamais un tel nom sur un vrai disque.
+#[test]
+fn un_chemin_sans_racine_est_refuse() {
+    let disk = disk();
+    disk.restart();
+    for path in [
+        PathBuf::from("bureau.kyftopo"),
+        PathBuf::from("schemas/bureau.kyftopo"),
+    ]
+    .into_iter()
+    .chain(cfg!(windows).then(|| Path::new(FOLDER).join("z:b.kyftopo")))
+    {
+        let made = OpenFile::create(&disk, &path, NEW, 1, Work::start()).unwrap_err();
+        assert_eq!(made.cause, Cause::Name, "{path:?}");
+        let opened = OpenFile::open(&disk, &path, Work::start()).unwrap_err();
+        assert_eq!(opened.cause, Cause::Name, "{path:?}");
+    }
+    assert!(disk.trace().is_empty(), "rien n'a été demandé au disque");
 }

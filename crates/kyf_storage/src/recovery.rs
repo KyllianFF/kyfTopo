@@ -64,6 +64,7 @@ impl<D: Disk> Recovery<D> {
         Draft {
             path,
             work,
+            highest: 0,
             holds: None,
         }
     }
@@ -79,9 +80,11 @@ impl<D: Disk> Recovery<D> {
 pub struct Draft {
     path: PathBuf,
     work: Work,
-    /// Le plus grand numéro qu'elle ait reçu, et l'empreinte du dernier travail, même si son écriture a échoué. `None` : rien n'a été
-    /// écrit.
-    holds: Option<(u64, Fingerprint)>,
+    /// Le plus grand numéro vu, écrit ou enregistré. Il reste après un retrait : un ancien enregistrement ne doit pas retirer la copie
+    /// suivante.
+    highest: u64,
+    /// L'empreinte du dernier travail, même si son écriture a échoué. `None` : rien n'est à retirer.
+    holds: Option<Fingerprint>,
 }
 
 impl Draft {
@@ -101,23 +104,24 @@ impl Draft {
         secrecy: Secrecy,
     ) -> Result<Kept, StorageError> {
         // Avant d'écrire : même après un échec, la copie n'est peut-être plus l'ancienne.
-        let highest = self.holds.map_or(revision, |(before, _)| before.max(revision));
-        self.holds = Some((highest, content));
+        self.highest = self.highest.max(revision);
+        self.holds = Some(content);
         put(disk, &self.path, bytes, secrecy)
     }
 
     /// Retire la copie, si un enregistrement prouve qu'elle ne sert plus : le même travail, et le même contenu ou un numéro plus
     /// grand. Rend faux si elle reste.
     pub fn retire<D: Disk>(&mut self, disk: &D, saved: &Saved) -> bool {
-        let Some((revision, content)) = self.holds else {
+        let Some(content) = self.holds else {
             return true;
         };
-        let same = saved.revision == revision && saved.fingerprint == content;
-        if saved.work != self.work || !(same || saved.revision > revision) {
+        let same = saved.revision == self.highest && saved.fingerprint == content;
+        if saved.work != self.work || !(same || saved.revision > self.highest) {
             return false;
         }
         let gone = clear(disk, &self.path);
         if gone {
+            self.highest = saved.revision;
             self.holds = None;
         }
         gone
