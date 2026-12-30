@@ -21,11 +21,11 @@ mod tidy;
 mod versions;
 mod write;
 
-pub use disk::{Disk, Entry, Kind, Look};
+pub use disk::{Disk, Entry, Identity, Kind, Look, Secrecy};
 pub use error::{Cause, Fault, Step, StorageError};
 pub use fingerprint::Fingerprint;
 pub use names::safe_stem;
-pub use open::{OpenFile, Outside, Saved};
+pub use open::{OpenFile, Outside, Saved, Work};
 pub use pace::Pace;
 pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
 pub use system::SystemDisk;

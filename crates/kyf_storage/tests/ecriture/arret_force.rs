@@ -1,7 +1,8 @@
 //! Un vrai processus, le nôtre, tué pendant qu'il écrit (critères 10 et 17).
 
-use crate::vrai_disque::Folder;
-use kyf_storage::{Disk, OpenFile, Recovery, SystemDisk, leftovers};
+use crate::vrai_disque::{Folder, under};
+use crate::write_draft;
+use kyf_storage::{Disk, OpenFile, Recovery, SystemDisk, Work, leftovers};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -34,14 +35,16 @@ fn ecrivain() {
         return;
     };
     let place = Path::new(&place);
-    let versions = kyf_storage::Versions::new(place.join("versions"));
-    let mut recovery = Recovery::open(&DISK, &place.join("reprise")).unwrap();
-    let mut draft = recovery.draft();
-    let (mut file, bytes) = OpenFile::open(&DISK, &place.join("bureau.kyftopo")).unwrap();
+    assert!(place.is_absolute() && place.is_dir());
+    let versions = kyf_storage::Versions::new(under(place, "versions"));
+    let mut recovery = Recovery::open(&DISK, &under(place, "reprise")).unwrap();
+    let work = Work::start();
+    let mut draft = recovery.draft(work);
+    let (mut file, bytes) = OpenFile::open(&DISK, &under(place, "bureau.kyftopo"), work).unwrap();
     let mut out = std::io::stdout();
     for turn in number(&bytes) + 1.. {
         let bytes = content(turn);
-        draft.write(&DISK, &bytes, turn).unwrap();
+        write_draft(&mut draft, &DISK, &bytes, turn).unwrap();
         writeln!(out, "copie {turn}").unwrap();
         // Une fois sur deux, la copie de reprise reste seule un moment.
         if turn % 2 == 0 {
@@ -68,11 +71,11 @@ fn start(place: &Path) -> Child {
 /// Lance l'écrivain et le tue, autant de fois. Rend le nombre d'arrêts qui ont laissé un temporaire, donc tombés en pleine écriture.
 fn kill(times: u64) -> usize {
     let folder = Folder::new();
-    let path = folder.0.join("bureau.kyftopo");
+    let path = folder.at("bureau.kyftopo");
     std::fs::write(&path, content(0)).unwrap();
     let mut torn = 0;
     for turn in 0..times {
-        let mut child = start(&folder.0);
+        let mut child = start(folder.root());
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut said = Vec::new();
         // Il écrit : on compte à partir de là.
@@ -108,7 +111,7 @@ fn kill(times: u64) -> usize {
             "« enregistré {} », et le fichier est à {file}",
             last("fichier")
         );
-        let found = leftovers(&DISK, &folder.0.join("reprise")).unwrap();
+        let found = leftovers(&DISK, &folder.at("reprise")).unwrap();
         assert_eq!(found.unreadable, 0);
         assert!(found.found.len() <= 1, "le verrou d'un mort est rendu");
         let copy = found
@@ -123,26 +126,26 @@ fn kill(times: u64) -> usize {
 
         // Le compte des temporaires, puis tout est remis en ordre pour le tour suivant.
         let temporary = |entry: &kyf_storage::Entry| entry.name.ends_with(".tmp");
-        let here = DISK.list(&folder.0).unwrap();
+        let here = DISK.list(folder.root()).unwrap();
         let mut left: Vec<_> = here
             .iter()
             .filter(|entry| temporary(entry))
-            .map(|entry| folder.0.join(&entry.name))
+            .map(|entry| folder.at(&entry.name))
             .collect();
-        for window in DISK.list(&folder.0.join("reprise")).unwrap() {
-            let window = folder.0.join("reprise").join(window.name);
+        for window in DISK.list(&folder.at("reprise")).unwrap() {
+            let window = under(&folder.at("reprise"), &window.name);
             left.extend(
                 DISK.list(&window)
                     .unwrap()
                     .iter()
                     .filter(|entry| temporary(entry))
-                    .map(|entry| window.join(&entry.name)),
+                    .map(|entry| under(&window, &entry.name)),
             );
         }
         torn += usize::from(!left.is_empty());
         drop(found);
         left.iter().for_each(|path| std::fs::remove_file(path).unwrap());
-        let _ = std::fs::remove_dir_all(folder.0.join("reprise"));
+        let _ = std::fs::remove_dir_all(folder.at("reprise"));
     }
     torn
 }

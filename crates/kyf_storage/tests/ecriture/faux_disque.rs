@@ -1,7 +1,7 @@
 //! Un disque en mémoire, plus méchant qu'un vrai. À la coupure, il oublie ce qui n'a pas été vidé : le contenu d'un fichier devient
 //! vide, coupé ou rempli de zéros, et les derniers changements de noms peuvent manquer.
 
-use kyf_storage::{Disk, Entry, Fault, Kind, Look};
+use kyf_storage::{Cause, Disk, Entry, Fault, Identity, Kind, Look, Secrecy};
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,14 +23,51 @@ struct Inode {
     locked: bool,
 }
 
+impl Inode {
+    fn look(&self) -> Look {
+        Look {
+            size: self.bytes.len() as u64,
+            modified: self.modified,
+            secrecy: self.dress.secrecy(),
+        }
+    }
+}
+
 type File = Rc<RefCell<Inode>>;
 type Names = BTreeMap<PathBuf, File>;
 
-/// Les droits, réduits à un nombre, et la lecture seule.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Les droits, réduits à un nombre, la lecture seule et le chiffrement de Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FakeDress {
+    /// Sans le bit [`WRITE`], y écrire est interdit.
     pub rights: u8,
     pub read_only: bool,
+    pub encrypted: bool,
+    /// Ceux qui peuvent lire un fichier chiffré.
+    pub accounts: u8,
+}
+
+pub const WRITE: u8 = 2;
+
+impl FakeDress {
+    fn secrecy(self) -> Secrecy {
+        if self.encrypted {
+            Secrecy::Encrypted
+        } else {
+            Secrecy::Ordinary
+        }
+    }
+}
+
+impl Default for FakeDress {
+    fn default() -> Self {
+        Self {
+            rights: 7,
+            read_only: false,
+            encrypted: false,
+            accounts: 1,
+        }
+    }
 }
 
 /// Quand un imprévu arrive.
@@ -72,6 +109,12 @@ struct State {
     dead: bool,
     breakdown: Option<Breakdown>,
     events: Vec<(When, Event)>,
+    /// Un dossier et le vrai, où il mène.
+    link: Option<(PathBuf, PathBuf)>,
+    /// Ce disque ne sait pas remplacer un fichier ouvert.
+    only_closed: bool,
+    /// Ce disque ne chiffre pas.
+    never_encrypts: bool,
 }
 
 #[derive(Clone)]
@@ -126,10 +169,7 @@ impl FakeDisk {
         let file = Rc::new(RefCell::new(Inode {
             bytes: bytes.to_vec(),
             flushed: Some(bytes.to_vec()),
-            dress: FakeDress {
-                rights: 7,
-                read_only: false,
-            },
+            dress: FakeDress::default(),
             modified: state.clock,
             readers: 0,
             held: false,
@@ -178,6 +218,26 @@ impl FakeDisk {
     /// Un autre programme retire le fichier.
     pub fn other_removes(&self, path: &str) {
         self.state().names.remove(Path::new(path));
+    }
+
+    pub fn only_closed(&self) {
+        self.state().only_closed = true;
+    }
+
+    pub fn never_encrypts(&self) {
+        self.state().never_encrypts = true;
+    }
+
+    /// Le fichier reçoit un second nom.
+    pub fn second_name(&self, path: &str, other: &str) {
+        let mut state = self.state();
+        let file = state.names[Path::new(path)].clone();
+        state.names.insert(other.into(), file);
+    }
+
+    /// Un dossier qui mène à un autre.
+    pub fn link(&self, from: &str, to: &str) {
+        self.state().link = Some((from.into(), to.into()));
     }
 
     pub fn tick(&self, time: Duration) {
@@ -342,30 +402,57 @@ impl Disk for FakeDisk {
 
     fn resolve(&self, path: &Path) -> Result<PathBuf, Fault> {
         self.act("resolve", path, |state| {
-            if !state.folders.contains(path) {
-                state.file(path)?;
+            let real = match &state.link {
+                Some((from, to)) if path == from => to.clone(),
+                Some((from, to)) if path.starts_with(from) => to.join(path.strip_prefix(from).unwrap()),
+                _ => path.to_owned(),
+            };
+            if !state.folders.contains(&real) {
+                state.file(&real)?;
             }
-            Ok(path.to_owned())
+            Ok(real)
         })
     }
 
     fn dress_of(&self, path: &Path) -> Result<FakeDress, Fault> {
-        self.act("dress_of", path, |state| Ok(state.free(path)?.borrow().dress))
+        self.act("dress_of", path, |state| {
+            let dress = state.free(path)?.borrow().dress;
+            // Comme Windows : le droit d'écrire se demande, et manque.
+            if dress.rights & WRITE == 0 && !dress.read_only {
+                return Err(Fault::windows(5));
+            }
+            Ok(dress)
+        })
     }
 
-    fn is_read_only(&self, dress: &FakeDress) -> bool {
-        dress.read_only
+    fn obstacle(&self, dress: &FakeDress) -> Option<Cause> {
+        if dress.read_only {
+            Some(Cause::ReadOnly)
+        } else {
+            (dress.encrypted && dress.accounts != 1).then_some(Cause::RightsLost)
+        }
     }
 
-    fn create(&self, path: &Path, _like: Option<&FakeDress>) -> Result<Open, Fault> {
+    fn secrecy(&self, dress: &FakeDress) -> Secrecy {
+        dress.secrecy()
+    }
+
+    fn create(&self, path: &Path, secrecy: Secrecy) -> Result<Open, Fault> {
         self.act("create", path, |state| {
             if state.names.contains_key(path) {
                 return Err(Fault::windows(80));
             }
+            let encrypted = secrecy == Secrecy::Encrypted;
+            if encrypted && state.never_encrypts {
+                return Err(Fault::windows(6004));
+            }
             let file = Rc::new(RefCell::new(Inode {
                 bytes: Vec::new(),
                 flushed: None,
-                dress: FakeDress::default(),
+                dress: FakeDress {
+                    encrypted,
+                    ..FakeDress::default()
+                },
                 modified: state.clock,
                 readers: 0,
                 held: false,
@@ -417,11 +504,33 @@ impl Disk for FakeDisk {
         })
     }
 
+    fn is_still(&self, path: &Path, guard: &Guard) -> Result<bool, Fault> {
+        self.act("is_still", path, |state| {
+            Ok(Rc::ptr_eq(&state.file(path)?, &guard.0))
+        })
+    }
+
     fn replace(&self, from: &Path, to: &Path) -> Result<(), Fault> {
         self.act("replace", to, |state| {
+            if state.only_closed {
+                return Err(Fault::windows(87));
+            }
             let file = state.free(from)?;
             if state.names.contains_key(to) {
                 state.free(to)?;
+            }
+            state.names.remove(from);
+            state.names.insert(to.to_owned(), file);
+            state.barrier();
+            Ok(())
+        })
+    }
+
+    fn replace_closed(&self, from: &Path, to: &Path) -> Result<(), Fault> {
+        self.act("replace_closed", to, |state| {
+            let file = state.free(from)?;
+            if state.names.contains_key(to) && state.free(to)?.borrow().readers > 0 {
+                return Err(Fault::windows(5));
             }
             state.names.remove(from);
             state.names.insert(to.to_owned(), file);
@@ -463,9 +572,17 @@ impl Disk for FakeDisk {
         self.act("look", path, |state| {
             let file = state.file(path)?;
             let file = file.borrow();
-            Ok(Look {
-                size: file.bytes.len() as u64,
-                modified: file.modified,
+            Ok(file.look())
+        })
+    }
+
+    /// La place de l'inode en mémoire : la même par tous ses noms.
+    fn identity(&self, path: &Path) -> Result<Identity, Fault> {
+        self.act("identity", path, |state| {
+            let number = Rc::as_ptr(&state.file(path)?).addr() as u128;
+            Ok(Identity {
+                volume: 1,
+                file: number.to_le_bytes(),
             })
         })
     }
@@ -479,15 +596,12 @@ impl Disk for FakeDisk {
             let here = |path: &&PathBuf| path.parent() == Some(folder);
             let files = state.names.keys().filter(here).map(|path| {
                 let file = state.names[path].borrow();
-                let look = Look {
-                    size: file.bytes.len() as u64,
-                    modified: file.modified,
-                };
-                (name(path), Kind::File, look)
+                (name(path), Kind::File, file.look())
             });
             let nothing = Look {
                 size: 0,
                 modified: Duration::ZERO,
+                secrecy: Secrecy::Ordinary,
             };
             let folders = state
                 .folders
@@ -565,7 +679,7 @@ impl Disk for FakeDisk {
 fn ce_qui_n_est_pas_vide_se_perd() {
     let disk = FakeDisk::default();
     disk.make_folder(Path::new("/d")).unwrap();
-    let mut file = disk.create(Path::new("/d/a"), None).unwrap();
+    let mut file = disk.create(Path::new("/d/a"), Secrecy::Ordinary).unwrap();
     disk.write(&mut file, b"abcd").unwrap();
     let found: Vec<_> = disk
         .after_reboot()

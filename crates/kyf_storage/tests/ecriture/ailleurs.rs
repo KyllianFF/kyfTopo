@@ -1,8 +1,8 @@
 //! Le fichier change ailleurs pendant que nous l'écrivons (critères 11 et 12, invariant 10).
 
-use crate::faux_disque::When;
+use crate::faux_disque::{Breakdown, When};
 use crate::{FILE, FOLDER, NEW, OLD, VERSIONS, cause, disk, kept, temporaries, versions};
-use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Reason, Step};
+use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Reason, Step, Work};
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
@@ -13,7 +13,7 @@ const THEIRS: &[u8] = b"le contenu d'un autre poste";
 #[test]
 fn change_a_chaque_etape_aucune_version_perdue() {
     let whole = disk();
-    let (mut file, _) = OpenFile::open(&whole, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&whole, Path::new(FILE), Work::start()).unwrap();
     whole.restart();
     file.save(&whole, &versions(), NEW, 1).unwrap();
     let steps = whole.trace();
@@ -21,7 +21,7 @@ fn change_a_chaque_etape_aucune_version_perdue() {
     for (rank, (name, path)) in steps.iter().enumerate() {
         for in_place in [true, false] {
             let disk = disk();
-            let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+            let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
             disk.restart();
             let wrote = Rc::new(Cell::new(true));
             let told = wrote.clone();
@@ -72,11 +72,14 @@ fn change_a_chaque_etape_aucune_version_perdue() {
 #[test]
 fn change_pendant_l_attente_est_un_conflit() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     file.skip_version();
     disk.restart();
     // Juste avant le remplacement.
-    disk.event(When::Before(7), |disk| disk.hold(FILE, true));
+    disk.event(When::Before(9), |disk| {
+        assert_eq!(disk.trace().last().unwrap().0, "replace");
+        disk.hold(FILE, true);
+    });
     disk.event(When::Wait(2), |disk| {
         assert!(disk.other_writes(FILE, THEIRS));
         disk.hold(FILE, false);
@@ -91,7 +94,7 @@ fn change_pendant_l_attente_est_un_conflit() {
 #[test]
 fn garder_la_mienne_met_l_autre_dans_les_versions() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     assert!(disk.other_writes(FILE, THEIRS));
     let Cause::Changed(found) = cause(file.save(&disk, &versions(), NEW, 1)) else {
         panic!("un conflit")
@@ -107,7 +110,7 @@ fn garder_la_mienne_met_l_autre_dans_les_versions() {
 #[test]
 fn garder_la_mienne_ne_vaut_que_pour_ce_qu_on_a_vu() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     file.overrule(Fingerprint::of(THEIRS));
     disk.other_writes(FILE, b"encore autre chose");
     assert!(matches!(
@@ -120,11 +123,11 @@ fn garder_la_mienne_ne_vaut_que_pour_ce_qu_on_a_vu() {
 #[test]
 fn le_meme_contenu_reecrit_ailleurs_n_est_pas_un_conflit() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     disk.put(FILE, OLD);
     file.save(&disk, &versions(), NEW, 1).unwrap();
     // Et si l'autre a écrit exactement ce que nous allions écrire, il n'y a rien à remplacer.
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     disk.other_writes(FILE, THEIRS);
     disk.restart();
     file.save(&disk, &versions(), THEIRS, 2).unwrap();
@@ -137,7 +140,7 @@ fn un_fichier_cree_entre_temps_reste_intact() {
     let neuf = "/schemas/neuf.kyftopo";
     let whole = disk();
     whole.restart();
-    OpenFile::create(&whole, Path::new(neuf), NEW, 1).unwrap();
+    OpenFile::create(&whole, Path::new(neuf), NEW, 1, Work::start()).unwrap();
     let place = whole
         .trace()
         .iter()
@@ -148,7 +151,7 @@ fn un_fichier_cree_entre_temps_reste_intact() {
         disk.restart();
         disk.event(When::Before(rank), move |disk| disk.put(neuf, THEIRS));
         assert_eq!(
-            cause(OpenFile::create(&disk, Path::new(neuf), NEW, 1)),
+            cause(OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start())),
             Cause::Exists
         );
         assert_eq!(disk.content(neuf).unwrap(), THEIRS);
@@ -159,7 +162,7 @@ fn un_fichier_cree_entre_temps_reste_intact() {
 #[test]
 fn disparu_n_est_jamais_recree() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     disk.other_removes(FILE);
     assert_eq!(file.check(&disk).unwrap(), Outside::Missing);
     let error = file.save(&disk, &versions(), NEW, 1).unwrap_err();
@@ -174,7 +177,7 @@ fn disparu_n_est_jamais_recree() {
 #[test]
 fn absent_un_instant_n_est_pas_introuvable() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     disk.other_removes(FILE);
     disk.event(When::Wait(15), |disk| disk.put(FILE, OLD));
     file.save(&disk, &versions(), NEW, 1).unwrap();
@@ -184,7 +187,7 @@ fn absent_un_instant_n_est_pas_introuvable() {
 #[test]
 fn le_controle_de_fond_ne_relit_que_s_il_le_faut() {
     let disk = disk();
-    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     let reads = |disk: &crate::FakeDisk| disk.trace().iter().filter(|(name, _)| *name == "read").count();
     disk.restart();
     assert_eq!(file.check(&disk).unwrap(), Outside::Same);
@@ -202,7 +205,7 @@ fn le_controle_de_fond_ne_relit_que_s_il_le_faut() {
 #[test]
 fn seul_l_etat_d_ouverture_est_garde() {
     let disk = disk();
-    let (mut file, opened) = OpenFile::open(&disk, Path::new(FILE)).unwrap();
+    let (mut file, opened) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
     for turn in 0..5u8 {
         file.save(&disk, &versions(), &[turn; 20], turn.into()).unwrap();
     }
@@ -217,4 +220,155 @@ fn seul_l_etat_d_ouverture_est_garde() {
     disk.put(FILE, OLD);
     crate::open_and_save(&disk, Path::new(FILE), &versions()).unwrap();
     assert_eq!(kept(&disk, Path::new(VERSIONS)).len(), 1);
+}
+
+/// Un remplacement refusé rend le fichier : un autre peut y écrire avant le suivant. On compare donc de nouveau.
+#[test]
+fn jamais_deux_remplacements_sans_comparer_entre_les_deux() {
+    let whole = disk();
+    let (mut file, _) = OpenFile::open(&whole, Path::new(FILE), Work::start()).unwrap();
+    whole.restart();
+    file.save(&whole, &versions(), NEW, 1).unwrap();
+    let at = whole
+        .trace()
+        .iter()
+        .position(|(name, path)| *name == "replace" && path == Path::new(FILE))
+        .unwrap();
+    for code in [5, 32] {
+        let disk = disk();
+        let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+        disk.restart();
+        disk.break_down(Some(Breakdown {
+            at,
+            code,
+            lasts: false,
+            done_anyway: false,
+        }));
+        disk.event(When::Before(at + 1), |disk| {
+            assert!(disk.other_writes(FILE, THEIRS))
+        });
+        let result = file.save(&disk, &versions(), NEW, 1);
+        assert_eq!(disk.content(FILE).unwrap(), THEIRS, "code {code}");
+        assert_eq!(cause(result), Cause::Changed(Fingerprint::of(THEIRS)));
+    }
+}
+
+/// Après un conflit, l'état d'ouverture n'est plus sur le disque : les deux états partent dans les versions.
+#[test]
+fn garder_la_mienne_garde_les_deux_autres() {
+    let disk = disk();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    assert!(disk.other_writes(FILE, THEIRS));
+    file.overrule(Fingerprint::of(THEIRS));
+    file.save(&disk, &versions(), NEW, 1).unwrap();
+    let kept = |reason| versions().read(&disk, file.version(reason).unwrap()).unwrap();
+    assert_eq!(kept(Reason::SetAside), THEIRS);
+    assert_eq!(kept(Reason::Opened), OLD);
+}
+
+/// Un disque qui ne sait pas remplacer un fichier ouvert : l'autre façon ne sert que là, et seulement après une comparaison de plus.
+#[test]
+fn l_autre_facon_de_remplacer_compare_encore() {
+    let whole = disk();
+    whole.only_closed();
+    let (mut file, _) = OpenFile::open(&whole, Path::new(FILE), Work::start()).unwrap();
+    whole.restart();
+    file.save(&whole, &versions(), NEW, 1).unwrap();
+    assert_eq!(whole.content(FILE).unwrap(), NEW);
+    let steps = whole.trace();
+    let place = |wanted| {
+        let mut steps = steps.iter();
+        steps
+            .position(|(name, path)| *name == wanted && path == Path::new(FILE))
+            .unwrap()
+    };
+    let (first, last) = (place("replace"), place("replace_closed"));
+    let between: Vec<_> = steps[first + 1..last].iter().map(|(name, _)| *name).collect();
+    assert_eq!(between, ["read", "dress_of", "is_still"]);
+    // Écrit pendant que le fichier est rendu : vu.
+    let disk = disk();
+    disk.only_closed();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    disk.restart();
+    disk.event(When::Before(first + 1), |disk| {
+        assert!(disk.other_writes(FILE, THEIRS))
+    });
+    assert!(matches!(
+        cause(file.save(&disk, &versions(), NEW, 1)),
+        Cause::Changed(_)
+    ));
+    assert_eq!(disk.content(FILE).unwrap(), THEIRS);
+    // Ailleurs, elle ne sert jamais, même quand le remplacement est refusé.
+    for code in [5, 32, 112] {
+        let whole = crate::disk();
+        let (mut file, _) = OpenFile::open(&whole, Path::new(FILE), Work::start()).unwrap();
+        whole.restart();
+        file.save(&whole, &versions(), NEW, 1).unwrap();
+        let mut steps = whole.trace().into_iter();
+        let at = steps
+            .position(|(name, path)| name == "replace" && path == Path::new(FILE))
+            .unwrap();
+        let disk = crate::disk();
+        let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+        disk.restart();
+        disk.break_down(Some(Breakdown {
+            at,
+            code,
+            lasts: true,
+            done_anyway: false,
+        }));
+        file.save(&disk, &versions(), NEW, 1).unwrap_err();
+        assert!(!disk.trace().iter().any(|(name, _)| *name == "replace_closed"));
+    }
+}
+
+/// La version de l'autre ne peut pas s'écrire : celle de l'ouverture, déjà gardée, ne l'est pas deux fois.
+#[test]
+fn les_deux_etats_se_gardent_en_deux_fois_s_il_le_faut() {
+    let whole = disk();
+    let conflict = |disk: &crate::FakeDisk| {
+        let (mut file, _) = OpenFile::open(disk, Path::new(FILE), Work::start()).unwrap();
+        assert!(disk.other_writes(FILE, THEIRS));
+        file.overrule(Fingerprint::of(THEIRS));
+        disk.restart();
+        file
+    };
+    conflict(&whole).save(&whole, &versions(), NEW, 1).unwrap();
+    let count = whole.trace().len();
+    for at in 0..count {
+        let disk = disk();
+        let mut file = conflict(&disk);
+        disk.break_down(Some(Breakdown {
+            at,
+            code: 112,
+            lasts: false,
+            done_anyway: false,
+        }));
+        let result = file.save(&disk, &versions(), NEW, 1);
+        disk.break_down(None);
+        if disk.content(FILE).unwrap() != NEW {
+            assert!(result.is_err());
+            file.save(&disk, &versions(), NEW, 1).unwrap();
+        }
+        let mut found = kept(&disk, Path::new(VERSIONS));
+        found.sort();
+        assert_eq!(found, [OLD, THEIRS], "{at}");
+    }
+}
+
+/// Deux chemins, un seul fichier : un lien, ou un second nom. Une copie du contenu n'est pas le fichier.
+#[test]
+fn le_meme_fichier_se_reconnait() {
+    let disk = disk();
+    disk.link("/lien", FOLDER);
+    disk.second_name(FILE, "/schemas/second.kyftopo");
+    disk.put("/schemas/copie.kyftopo", OLD);
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    let at = |file: &OpenFile, path: &str| file.is_at(&disk, Path::new(path));
+    assert!(at(&file, FILE) && at(&file, "/lien/bureau.kyftopo") && at(&file, "/schemas/second.kyftopo"));
+    assert!(!at(&file, "/schemas/copie.kyftopo") && !at(&file, "/schemas/absent.kyftopo"));
+    // Enregistré, il se sépare de son second nom, qui garde l'ancien contenu.
+    file.save(&disk, &versions(), NEW, 1).unwrap();
+    assert!(at(&file, FILE) && !at(&file, "/schemas/second.kyftopo"));
+    assert_eq!(disk.content("/schemas/second.kyftopo").unwrap(), OLD);
 }

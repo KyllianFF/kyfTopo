@@ -22,8 +22,7 @@ pub fn safe_stem(title: &str) -> String {
         .chars()
         .filter(|one| !is_hidden(*one))
         .map(|one| match one {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => STAND_IN,
-            one if one.is_control() => STAND_IN,
+            one if is_forbidden(one) || one.is_control() => STAND_IN,
             one if one.is_whitespace() => ' ',
             one => one,
         })
@@ -40,6 +39,21 @@ pub fn safe_stem(title: &str) -> String {
     } else {
         stem.to_owned()
     }
+}
+
+/// Vrai si Windows garde ce nom tel quel. Sinon, il écrirait sous un autre nom (« Réseau. » devient « Réseau »), dans un flux caché
+/// (« a:b ») ou vers un appareil (« NUL »). Un nom de temporaire est refusé aussi : le ménage l'emporterait.
+pub(crate) fn is_kept(name: &str) -> bool {
+    let forbidden = |one: char| is_forbidden(one) || one.is_control();
+    !name.is_empty()
+        && !name.contains(forbidden)
+        && !name.ends_with([' ', '.'])
+        && reserved(name).is_none()
+        && !is_temporary(name)
+}
+
+fn is_forbidden(one: char) -> bool {
+    matches!(one, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
 }
 
 /// Windows retire de lui-même un point ou un espace final : le fichier aurait un autre nom que celui demandé.
@@ -184,6 +198,7 @@ mod tests {
             assert!(is_valid(&stem), "{title:?} donne {stem:?}");
             assert!(is_valid(&format!("{stem} (2).kyftopo")), "{stem:?}");
             assert_eq!(safe_stem(&stem), stem);
+            assert!(is_kept(&format!("{stem}.kyftopo")), "{stem:?}");
         }
     }
 

@@ -1,6 +1,6 @@
 //! Ce qu'on demande à un disque. Les essais en ont un en mémoire, qui tombe en panne où ils veulent.
 
-use crate::Fault;
+use crate::{Cause, Fault};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,7 +11,7 @@ pub trait Disk {
     /// Tant qu'il vit, aucun autre programme ne peut écrire dans le fichier lu. Il peut encore le lire ou le remplacer.
     type Guard;
     /// Ce qu'un fichier porte en plus de son contenu : droits, attributs, marques.
-    type Dress;
+    type Dress: PartialEq;
     /// Le verrou d'une fenêtre. Le système le rend si le programme meurt.
     type Lock: std::fmt::Debug;
 
@@ -21,25 +21,30 @@ pub trait Disk {
     /// Il n'existe pas, ou ne se laisse pas trouver.
     fn resolve(&self, path: &Path) -> Result<PathBuf, Fault>;
 
-    /// Ce que porte un fichier.
+    /// Ce que porte un fichier où l'on a le droit d'écrire.
     ///
     /// # Errors
-    /// Il est absent, tenu ou interdit.
+    /// Il est absent ou tenu ; ou bien [`Cause::Refused`] : y écrire est interdit, même si son dossier permet de le remplacer.
     fn dress_of(&self, path: &Path) -> Result<Self::Dress, Fault>;
 
-    /// Vrai si c'est un fichier en lecture seule.
-    fn is_read_only(&self, dress: &Self::Dress) -> bool;
+    /// Ce qui interdit de remplacer ce fichier : il est en lecture seule, ou chiffré pour d'autres comptes que le nôtre.
+    fn obstacle(&self, dress: &Self::Dress) -> Option<Cause>;
 
-    /// Crée un fichier vide, seulement si personne ne porte ce nom. `like` : celui qu'il remplacera.
+    /// Si le système chiffre ce fichier.
+    fn secrecy(&self, dress: &Self::Dress) -> Secrecy;
+
+    /// Crée un fichier vide, seulement si personne ne porte ce nom. Le chiffrement se demande ici : ajouté après coup, il laisserait
+    /// une trace en clair.
     ///
     /// # Errors
-    /// [`crate::Cause::Exists`] si le nom est pris ; sinon, le dossier refuse. Rien n'est créé.
-    fn create(&self, path: &Path, like: Option<&Self::Dress>) -> Result<Self::File, Fault>;
+    /// [`Cause::Exists`] si le nom est pris, [`Cause::RightsLost`] si ce disque ne chiffre pas ; sinon, le dossier refuse. Rien n'est
+    /// créé.
+    fn create(&self, path: &Path, secrecy: Secrecy) -> Result<Self::File, Fault>;
 
     /// Donne à un fichier encore vide ce que porte l'autre.
     ///
     /// # Errors
-    /// [`crate::Cause::RightsLost`] si les droits ne sont pas les mêmes ensuite.
+    /// [`Cause::RightsLost`] si les droits ne sont pas les mêmes ensuite.
     fn put_on(&self, file: &mut Self::File, path: &Path, dress: &Self::Dress) -> Result<(), Fault>;
 
     /// Écrit tout le contenu.
@@ -57,19 +62,33 @@ pub trait Disk {
     /// Lit un fichier entier, au plus [`crate::MAX_FILE`] octets, quelle que soit la taille annoncée.
     ///
     /// # Errors
-    /// [`crate::Cause::TooLarge`] au-delà. [`crate::Cause::Held`] si un autre programme est en train d'y écrire.
+    /// [`Cause::TooLarge`] au-delà. [`Cause::Held`] si un autre programme est en train d'y écrire.
     fn read(&self, path: &Path) -> Result<(Vec<u8>, Self::Guard), Fault>;
 
-    /// Met un fichier à la place d'un autre, ou à un nom libre, d'un seul coup. Au retour, c'est sur le disque.
+    /// Vrai si ce chemin mène encore au fichier lu. La garde interdit d'y écrire, pas de le remplacer en entier. Un disque qui ne sait
+    /// pas le dire répond oui.
     ///
     /// # Errors
-    /// Rien n'a bougé, sauf si le réseau s'est coupé : on ne peut alors pas savoir.
+    /// Le chemin ne mène plus à rien.
+    fn is_still(&self, path: &Path, guard: &Self::Guard) -> Result<bool, Fault>;
+
+    /// Met un fichier à la place d'un autre, même ouvert, ou à un nom libre, d'un seul coup. Au retour, c'est sur le disque.
+    ///
+    /// # Errors
+    /// Rien n'a bougé, sauf si le réseau s'est coupé : on ne peut alors pas savoir. Si ce disque ne sait pas remplacer un fichier ouvert,
+    /// [`Fault::is_unknown`] le dit.
     fn replace(&self, from: &Path, to: &Path) -> Result<(), Fault>;
+
+    /// Pareil, pour un disque qui ne sait pas remplacer un fichier ouvert. Personne ne doit tenir l'ancien, pas même nous.
+    ///
+    /// # Errors
+    /// Comme [`Disk::replace`].
+    fn replace_closed(&self, from: &Path, to: &Path) -> Result<(), Fault>;
 
     /// Pareil, seulement si personne ne porte ce nom.
     ///
     /// # Errors
-    /// [`crate::Cause::Exists`] si le nom est pris.
+    /// [`Cause::Exists`] si le nom est pris.
     fn place(&self, from: &Path, to: &Path) -> Result<(), Fault>;
 
     /// Retire un fichier. Un lien est retiré lui-même, jamais ce qu'il désigne.
@@ -86,6 +105,12 @@ pub trait Disk {
     /// # Errors
     /// Il est absent ou interdit.
     fn look(&self, path: &Path) -> Result<Look, Fault>;
+
+    /// Ce qui désigne un fichier par tous ses chemins, jusqu'à ce qu'il soit remplacé.
+    ///
+    /// # Errors
+    /// Il est absent, ou ce disque ne sait pas le dire.
+    fn identity(&self, path: &Path) -> Result<Identity, Fault>;
 
     /// Ce que contient un dossier, sans suivre aucun lien.
     ///
@@ -125,6 +150,27 @@ pub struct Look {
     pub size: u64,
     /// Sa dernière modification, depuis le 1er janvier 1970.
     pub modified: Duration,
+    /// Si le système le chiffre.
+    pub secrecy: Secrecy,
+}
+
+/// Si le système chiffre un fichier pour son compte (EFS, sous Windows). Une copie ne l'est jamais moins que son original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Secrecy {
+    /// Un fichier ordinaire. Ses droits seuls le protègent.
+    #[default]
+    Ordinary,
+    /// Un fichier que le système chiffre.
+    Encrypted,
+}
+
+/// Le volume d'un fichier, et son numéro dans ce volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// Le volume.
+    pub volume: u64,
+    /// Le numéro, en octets : personne ne compte avec.
+    pub file: [u8; 16],
 }
 
 /// Une ligne d'un dossier.

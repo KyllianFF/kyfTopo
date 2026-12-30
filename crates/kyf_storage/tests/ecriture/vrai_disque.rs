@@ -1,8 +1,8 @@
 //! Le vrai disque, dans un dossier que l'essai crée et retire.
 
-use crate::{NEW, OLD, cause, kept, open_and_save, temporaries};
+use crate::{NEW, OLD, cause, kept, open_and_save, temporaries, write_draft};
 use kyf_storage::{
-    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, SystemDisk, Versions, leftovers, tidy,
+    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, SystemDisk, Versions, Work, leftovers, tidy,
 };
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -10,10 +10,26 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
 const DISK: SystemDisk = SystemDisk;
+const PREFIX: &str = "kyftopo-ecriture-";
 
 /// Un dossier à cet essai, retiré à la fin : dans celui que donne `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers temporaires du
 /// système. Jamais dans un dossier synchronisé : un nuage recevrait tout ce qui s'y écrit.
-pub struct Folder(pub PathBuf);
+pub struct Folder(PathBuf);
+
+/// Un chemin sous ce dossier, vérifié avant toute écriture et tout ménage. Un nom peut mener ailleurs : `join` lit « a:b » comme le
+/// lecteur A:, et Windows lit NUL comme un appareil. Les noms de cette sorte ne s'essaient qu'en mémoire.
+pub fn under(root: &Path, name: &str) -> PathBuf {
+    for part in name.split(['/', '\\']) {
+        let stem = part.split('.').next().unwrap().trim_end().to_uppercase();
+        let device =
+            ["", "CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) && !part.starts_with(".ecriture-");
+        let odd = part.contains(':') || part.ends_with(['.', ' ']);
+        assert!(!device && !odd, "un nom qui mène hors du dossier d'essai");
+    }
+    let path = root.join(name);
+    assert!(path.starts_with(root) && path != root);
+    path
+}
 
 /// Un nuage marque ses dossiers : épinglé, libéré, ou point d'analyse. Ceux du dessus comptent aussi.
 #[cfg(windows)]
@@ -32,23 +48,31 @@ impl Folder {
     pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
-            "kyftopo-ecriture-{}-{}",
+            "{PREFIX}{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
         assert!(!is_synced(&place), "dossier synchronisé : en choisir un autre");
-        let folder = place.join(name);
+        let folder = under(&place, &name);
         fs::create_dir(&folder).unwrap();
         Self(fs::canonicalize(folder).unwrap())
     }
 
+    pub fn root(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn at(&self, name: &str) -> PathBuf {
+        under(&self.0, name)
+    }
+
     pub fn versions(&self) -> Versions {
-        Versions::new(self.0.join("versions"))
+        Versions::new(self.at("versions"))
     }
 
     fn file(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.0.join(name);
+        let path = self.at(name);
         fs::write(&path, content).unwrap();
         path
     }
@@ -56,7 +80,35 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // Un chemin entier, et un nom à nous : rien d'autre ne s'efface.
+        let ours = self.0.file_name().and_then(|name| name.to_str());
+        if self.0.is_absolute() && ours.is_some_and(|name| name.starts_with(PREFIX)) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// La garde des essais elle-même. Rien ici ne touche un disque.
+#[test]
+fn un_nom_ne_sort_pas_du_dossier_d_essai() {
+    let root = Path::new("/essai");
+    assert!(under(root, "a/b.kyftopo").starts_with(root));
+    for name in [
+        "a:b",
+        "C:/x",
+        "../x",
+        "a/../../x",
+        "/x",
+        "",
+        "NUL",
+        "a/CON.txt",
+        "x.",
+        "x ",
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| under(root, name)).is_err(),
+            "{name:?}"
+        );
     }
 }
 
@@ -64,11 +116,11 @@ impl Drop for Folder {
 fn ouvrir_enregistrer_rouvrir() {
     let folder = Folder::new();
     let path = folder.file("bureau.kyftopo", OLD);
-    let (mut file, opened) = OpenFile::open(&DISK, &path).unwrap();
+    let (mut file, opened) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
     assert_eq!(opened, OLD);
     file.save(&DISK, &folder.versions(), NEW, 1).unwrap();
     assert_eq!(fs::read(&path).unwrap(), NEW);
-    assert_eq!(kept(&DISK, &folder.0.join("versions")), [OLD]);
+    assert_eq!(kept(&DISK, &folder.at("versions")), [OLD]);
     assert_eq!(file.check(&DISK).unwrap(), Outside::Same);
     fs::write(&path, b"ailleurs").unwrap();
     assert!(matches!(file.check(&DISK).unwrap(), Outside::Changed(_)));
@@ -79,27 +131,33 @@ fn ouvrir_enregistrer_rouvrir() {
     assert_eq!(fs::read(&path).unwrap(), b"ailleurs");
     fs::remove_file(&path).unwrap();
     assert_eq!(file.check(&DISK).unwrap(), Outside::Missing);
-    assert!(temporaries(&DISK, &folder.0).is_empty());
+    assert!(temporaries(&DISK, folder.root()).is_empty());
 }
 
 #[test]
 fn creer_ne_remplace_jamais() {
     let folder = Folder::new();
-    let path = folder.0.join("neuf.kyftopo");
-    let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1).unwrap();
-    assert_eq!(cause(OpenFile::create(&DISK, &path, NEW, 1)), Cause::Exists);
+    let path = folder.at("neuf.kyftopo");
+    let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start()).unwrap();
+    assert_eq!(
+        cause(OpenFile::create(&DISK, &path, NEW, 1, Work::start())),
+        Cause::Exists
+    );
     assert_eq!(fs::read(&path).unwrap(), OLD);
     // Un fichier né ici n'a pas d'état d'ouverture à garder.
     file.save(&DISK, &folder.versions(), NEW, 2).unwrap();
-    assert!(!folder.0.join("versions").exists());
-    assert!(temporaries(&DISK, &folder.0).is_empty());
+    assert!(!folder.at("versions").exists());
+    assert!(temporaries(&DISK, folder.root()).is_empty());
 }
 
 #[test]
 fn un_dossier_disparu_est_injoignable() {
     let folder = Folder::new();
-    let path = folder.0.join("absent").join("neuf.kyftopo");
-    assert_eq!(cause(OpenFile::create(&DISK, &path, NEW, 1)), Cause::Unreachable);
+    let path = folder.at("absent/neuf.kyftopo");
+    assert_eq!(
+        cause(OpenFile::create(&DISK, &path, NEW, 1, Work::start())),
+        Cause::Unreachable
+    );
 }
 
 #[test]
@@ -122,10 +180,10 @@ fn lecture_seule_reste_intact() {
 #[test]
 fn un_fichier_trop_grand_ne_se_lit_pas_en_entier() {
     let folder = Folder::new();
-    let path = folder.0.join("enorme.kyftopo");
+    let path = folder.at("enorme.kyftopo");
     File::create(&path).unwrap().set_len(MAX_FILE as u64 + 1).unwrap();
     assert_eq!(
-        cause(OpenFile::open(&DISK, &path).map(|(_, bytes)| bytes.len())),
+        cause(OpenFile::open(&DISK, &path, Work::start()).map(|(_, bytes)| bytes.len())),
         Cause::TooLarge
     );
 }
@@ -161,36 +219,36 @@ fn le_menage_ne_touche_que_les_notres() {
     }
     let young = folder.file(".ecriture-jeune1.tmp", b"temoin");
     aged(&young, 23);
-    fs::create_dir(folder.0.join(".ecriture-dossie.tmp")).unwrap();
-    let below = folder.0.join(".ecriture-dossie.tmp").join(".ecriture-abc123.tmp");
+    fs::create_dir(folder.at(".ecriture-dossie.tmp")).unwrap();
+    let below = folder.at(".ecriture-dossie.tmp/.ecriture-abc123.tmp");
     fs::write(&below, b"temoin").unwrap();
     aged(&below, 1000);
 
-    assert_eq!(tidy(&DISK, &folder.0).unwrap(), 1);
+    assert_eq!(tidy(&DISK, folder.root()).unwrap(), 1);
     assert!(!ours.exists());
     assert!(young.exists() && below.exists());
     for name in others {
-        assert_eq!(fs::read(folder.0.join(name)).unwrap(), b"temoin", "{name}");
+        assert_eq!(fs::read(folder.at(name)).unwrap(), b"temoin", "{name}");
     }
 }
 
 #[test]
 fn deux_fenetres_et_un_reste() {
     let folder = Folder::new();
-    let root = folder.0.join("reprise");
+    let root = folder.at("reprise");
     let mut alive = Recovery::open(&DISK, &root).unwrap();
-    alive.draft().write(&DISK, OLD, 1).unwrap();
+    write_draft(&mut alive.draft(Work::start()), &DISK, OLD, 1).unwrap();
     let mut dead = Recovery::open(&DISK, &root).unwrap();
-    let mut draft = dead.draft();
-    draft.write(&DISK, OLD, 1).unwrap();
-    draft.write(&DISK, NEW, 2).unwrap();
+    let mut draft = dead.draft(Work::start());
+    write_draft(&mut draft, &DISK, OLD, 1).unwrap();
+    write_draft(&mut draft, &DISK, NEW, 2).unwrap();
     drop(dead);
     let mut found = leftovers(&DISK, &root).unwrap().found;
     assert_eq!(found.len(), 1);
     let copy = found.remove(0);
     let bytes = copy.read(&DISK).unwrap();
     assert_eq!(bytes, NEW);
-    let kept = alive.draft().write(&DISK, &bytes, 1).unwrap();
+    let kept = write_draft(&mut alive.draft(Work::start()), &DISK, &bytes, 1).unwrap();
     copy.forget(&DISK, &kept).unwrap();
     assert_eq!(DISK.list(&root).unwrap().len(), 1);
 }
@@ -200,7 +258,7 @@ fn deux_fenetres_et_un_reste() {
 fn un_lien_reste_un_lien() {
     let folder = Folder::new();
     let path = folder.file("bureau.kyftopo", OLD);
-    let link = folder.0.join("lien.kyftopo");
+    let link = folder.at("lien.kyftopo");
     std::os::unix::fs::symlink(&path, &link).unwrap();
     open_and_save(&DISK, &link, &folder.versions()).unwrap();
     assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
@@ -210,6 +268,7 @@ fn un_lien_reste_un_lien() {
 #[cfg(windows)]
 mod windows {
     use super::*;
+    use kyf_storage::{Reason, Secrecy};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -282,7 +341,7 @@ mod windows {
     #[test]
     fn temporaire_ne_reste_jamais() {
         let folder = Folder::new();
-        let path = folder.0.join("bureau.kyftopo");
+        let path = folder.at("bureau.kyftopo");
         let mut marked = File::options()
             .write(true)
             .create_new(true)
@@ -300,7 +359,7 @@ mod windows {
     fn tenu_puis_rendu() {
         let folder = Folder::new();
         let path = folder.file("bureau.kyftopo", OLD);
-        let (mut file, _) = OpenFile::open(&DISK, &path).unwrap();
+        let (mut file, _) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
         // Ouvert sans rien partager.
         let holder = File::options().read(true).share_mode(0).open(&path).unwrap();
         let release = std::thread::spawn(move || {
@@ -313,7 +372,7 @@ mod windows {
         assert_eq!(cause(file.save(&DISK, &folder.versions(), OLD, 2)), Cause::Held);
         drop(holder);
         assert_eq!(fs::read(&path).unwrap(), NEW);
-        assert!(temporaries(&DISK, &folder.0).is_empty());
+        assert!(temporaries(&DISK, folder.root()).is_empty());
     }
 
     /// Un antivirus ou une synchronisation qui lit en partageant tout ne gêne pas.
@@ -333,12 +392,12 @@ mod windows {
     #[test]
     fn une_jonction_mene_au_vrai_fichier() {
         let folder = Folder::new();
-        fs::create_dir(folder.0.join("vrai")).unwrap();
+        fs::create_dir(folder.at("vrai")).unwrap();
         let path = folder.file(r"vrai\bureau.kyftopo", OLD);
         let far = folder.file(r"vrai\.ecriture-abc123.tmp", b"temoin");
         aged(&far, 1000);
-        let link = folder.0.join(".ecriture-lien01.tmp");
-        junction(&link, &folder.0.join("vrai"));
+        let link = folder.at(".ecriture-lien01.tmp");
+        junction(&link, &folder.at("vrai"));
         // Elle aussi est vieille, et porte un nom à nous : seule sa nature la protège.
         let itself = File::options()
             .access_mode(WRITE_ATTRIBUTES)
@@ -348,11 +407,11 @@ mod windows {
         itself.set_modified(SystemTime::UNIX_EPOCH).unwrap();
         drop(itself);
 
-        assert_eq!(tidy(&DISK, &folder.0).unwrap(), 0);
+        assert_eq!(tidy(&DISK, folder.root()).unwrap(), 0);
         assert!(far.exists() && link.exists());
 
-        let (direct, _) = OpenFile::open(&DISK, &folder.0.join(r"VRAI\Bureau.kyftopo")).unwrap();
-        let (mut linked, _) = OpenFile::open(&DISK, &link.join("bureau.kyftopo")).unwrap();
+        let (direct, _) = OpenFile::open(&DISK, &folder.at(r"VRAI\Bureau.kyftopo"), Work::start()).unwrap();
+        let (mut linked, _) = OpenFile::open(&DISK, &under(&link, "bureau.kyftopo"), Work::start()).unwrap();
         assert_eq!(direct.target(), linked.target());
         linked.save(&DISK, &folder.versions(), NEW, 1).unwrap();
         assert_eq!(fs::read(&path).unwrap(), NEW);
@@ -362,17 +421,142 @@ mod windows {
         assert!(path.exists());
     }
 
+    /// Le même fichier par le partage de ce poste. Les droits du poste peuvent le fermer : l'essai ne dit alors rien.
+    #[test]
+    fn un_partage_de_ce_poste_mene_au_meme_fichier() {
+        let folder = Folder::new();
+        let path = folder.file("bureau.kyftopo", OLD);
+        let plain = folder.root().to_str().unwrap().trim_start_matches(r"\\?\");
+        let shared = PathBuf::from(format!(r"\\localhost\{}${}", &plain[..1], &plain[2..]));
+        let shared = under(&shared, "bureau.kyftopo");
+        let (direct, _) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
+        // Avant toute écriture : ce chemin mène bien au fichier de l'essai.
+        if !direct.is_at(&DISK, &shared) {
+            println!("partage fermé : rien n'est essayé");
+            return;
+        }
+        let (mut far, _) = OpenFile::open(&DISK, &shared, Work::start()).unwrap();
+        assert_ne!(far.target(), direct.target());
+        assert!(far.is_at(&DISK, &path));
+        // Un partage ne sait pas remplacer un fichier ouvert : c'est l'autre façon qui sert.
+        far.save(&DISK, &folder.versions(), NEW, 1).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        assert!(temporaries(&DISK, folder.root()).is_empty());
+    }
+
+    /// Un autre programme remplace le fichier entier : son numéro change, et la garde ne suffit plus.
+    #[test]
+    fn un_fichier_remplace_n_est_plus_celui_qu_on_a_lu() {
+        let folder = Folder::new();
+        let path = folder.file("bureau.kyftopo", OLD);
+        let (_, guard) = DISK.read(&path).unwrap();
+        assert!(DISK.is_still(&path, &guard).unwrap());
+        DISK.replace(&folder.file("autre", OLD), &path).unwrap();
+        assert!(!DISK.is_still(&path, &guard).unwrap());
+        fs::remove_file(&path).unwrap();
+        assert_eq!(DISK.is_still(&path, &guard).unwrap_err().cause, Cause::Missing);
+    }
+
+    /// Un second nom garde l'ancien contenu : dit dans l'ADR 9.
+    #[test]
+    fn un_second_nom_garde_l_ancien_contenu() {
+        let folder = Folder::new();
+        let path = folder.file("bureau.kyftopo", OLD);
+        let second = folder.at("second.kyftopo");
+        fs::hard_link(&path, &second).unwrap();
+        open_and_save(&DISK, &path, &folder.versions()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        assert_eq!(fs::read(&second).unwrap(), OLD);
+    }
+
+    /// Le dossier permet de remplacer ces deux fichiers, pas d'y écrire.
+    #[test]
+    fn interdit_d_ecrire_reste_intact() {
+        for arguments in [
+            &["/inheritance:r", "/grant:r", "*S-1-1-0:R"][..],
+            &["/deny", "*S-1-1-0:(WD,AD)"],
+        ] {
+            let folder = Folder::new();
+            let path = folder.file("bureau.kyftopo", OLD);
+            let arguments: Vec<_> = arguments.iter().map(AsRef::as_ref).collect();
+            tool("icacls.exe", &[&[path.as_os_str()], &arguments[..]].concat());
+            let before = rights(&path);
+            let result = open_and_save(&DISK, &path, &folder.versions());
+            assert_eq!(fs::read(&path).unwrap(), OLD);
+            assert_eq!(cause(result), Cause::Refused);
+            assert_eq!(rights(&path), before);
+            assert!(!folder.at("versions").exists());
+            assert!(temporaries(&DISK, folder.root()).is_empty());
+        }
+    }
+
+    /// Un lecteur qui interdit d'écrire, mais accepte qu'on remplace : le droit est là, et le fichier s'enregistre.
+    #[test]
+    fn un_lecteur_qui_interdit_d_ecrire_ne_gene_pas() {
+        let folder = Folder::new();
+        let path = folder.file("bureau.kyftopo", OLD);
+        let reader = File::options().read(true).share_mode(5).open(&path).unwrap();
+        open_and_save(&DISK, &path, &folder.versions()).unwrap();
+        drop(reader);
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+    }
+
+    /// Un autre tient le fichier et resserre ses droits avant de le rendre.
+    #[test]
+    fn les_droits_resserres_pendant_l_attente_tiennent() {
+        let folder = Folder::new();
+        let path = folder.file("bureau.kyftopo", OLD);
+        let (mut file, _) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
+        file.skip_version();
+        let holder = File::options().append(true).open(&path).unwrap();
+        let there = path.clone();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            // Le propriétaire seul.
+            let owner = ["/inheritance:r", "/grant:r", "*S-1-3-4:F"].map(AsRef::as_ref);
+            tool("icacls.exe", &[&[there.as_os_str()], &owner[..]].concat());
+            let narrow = rights(&there);
+            drop(holder);
+            narrow
+        });
+        file.save(&DISK, &folder.versions(), NEW, 1).unwrap();
+        let narrow = other.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), NEW);
+        assert_eq!(rights(&path), narrow);
+    }
+
+    /// Les données locales peuvent être loin, elles aussi.
+    #[test]
+    fn les_versions_et_les_reprises_vont_au_bout_d_un_chemin_long() {
+        let folder = Folder::new();
+        // Sans le préfixe des chemins longs, comme l'application les donnera.
+        let mut deep = PathBuf::from(folder.root().to_str().unwrap().trim_start_matches(r"\\?\"));
+        while deep.as_os_str().len() < 230 {
+            deep = under(&deep, &"d".repeat(20));
+        }
+        assert!(fs::canonicalize(folder.root()).unwrap() == folder.root());
+        fs::create_dir_all(&deep).unwrap();
+        let mut recovery = Recovery::open(&DISK, &under(&deep, "reprise")).unwrap();
+        write_draft(&mut recovery.draft(Work::start()), &DISK, NEW, 1).unwrap();
+        let versions = Versions::new(under(&deep, "versions"));
+        let kept = versions
+            .keep(&DISK, None, Reason::SetAside, NEW, Secrecy::Ordinary)
+            .unwrap();
+        assert!(kept.path().as_os_str().len() > 270);
+        assert_eq!(versions.read(&DISK, &kept).unwrap(), NEW);
+    }
+
     #[test]
     fn un_chemin_long_s_ecrit() {
         let folder = Folder::new();
-        let mut deep = folder.0.clone();
+        let mut deep = folder.root().to_owned();
         for _ in 0..3 {
-            deep.push("dossier au nom long ".repeat(5).trim());
+            deep = under(&deep, "dossier au nom long ".repeat(5).trim());
             fs::create_dir(&deep).unwrap();
         }
-        let path = deep.join("bureau.kyftopo");
+        let path = under(&deep, "bureau.kyftopo");
         assert!(path.as_os_str().len() > 300);
-        let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1).unwrap();
+        let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start()).unwrap();
         file.save(&DISK, &folder.versions(), NEW, 2).unwrap();
         assert_eq!(fs::read(&path).unwrap(), NEW);
     }

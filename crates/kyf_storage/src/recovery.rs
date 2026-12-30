@@ -5,7 +5,7 @@
 
 use crate::tidy::sweep;
 use crate::write::{Kept, clear, put};
-use crate::{Cause, Disk, Fault, Fingerprint, Kind, Look, Saved, Step, StorageError, names};
+use crate::{Cause, Disk, Fault, Fingerprint, Kind, Look, Saved, Secrecy, Step, StorageError, Work, names};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,12 +56,16 @@ impl<D: Disk> Recovery<D> {
         Err(Fault::new(Cause::Held).at(Step::Lock))
     }
 
-    /// La copie d'un schéma de plus. Rien n'est écrit avant [`Draft::write`].
-    pub fn draft(&mut self) -> Draft {
+    /// La copie d'un travail de plus. Rien n'est écrit avant [`Draft::write`].
+    pub fn draft(&mut self, work: Work) -> Draft {
         let [start, end] = DRAFT;
         let path = self.folder.join(format!("{start}{}{end}", self.next));
         self.next += 1;
-        Draft { path, revision: None }
+        Draft {
+            path,
+            work,
+            holds: None,
+        }
     }
 
     /// La fenêtre se ferme. Son dossier s'en va s'il est vide ; les copies qui restent seront proposées au prochain lancement.
@@ -74,36 +78,49 @@ impl<D: Disk> Recovery<D> {
 #[derive(Debug)]
 pub struct Draft {
     path: PathBuf,
-    /// Ce qu'elle contient, ou contient peut-être si une écriture a échoué. `None` : rien n'a été écrit.
-    revision: Option<u64>,
+    work: Work,
+    /// Le plus grand numéro qu'elle ait reçu, et l'empreinte du dernier travail, même si son écriture a échoué. `None` : rien n'a été
+    /// écrit.
+    holds: Option<(u64, Fingerprint)>,
 }
 
 impl Draft {
     /// Écrit la copie, à la place de la précédente. `revision` est celle de [`crate::OpenFile::save`].
     ///
+    /// `content` est l'empreinte de ce que [`crate::OpenFile::save`] recevrait pour le même état. Ce n'est pas celle de `bytes`, qui
+    /// porte en plus la fiche de reprise. Le même état doit donc toujours s'encoder pareil. `secrecy` est celle du fichier.
+    ///
     /// # Errors
     /// La copie précédente est intacte. Il n'y a peut-être plus de quoi écrire du tout : il faut le dire.
-    pub fn write<D: Disk>(&mut self, disk: &D, bytes: &[u8], revision: u64) -> Result<Kept, StorageError> {
-        let kept = put(disk, &self.path, bytes);
-        // Même après un échec : la copie n'est peut-être plus l'ancienne.
-        self.revision = self.revision.max(Some(revision));
-        kept
+    pub fn write<D: Disk>(
+        &mut self,
+        disk: &D,
+        bytes: &[u8],
+        revision: u64,
+        content: Fingerprint,
+        secrecy: Secrecy,
+    ) -> Result<Kept, StorageError> {
+        // Avant d'écrire : même après un échec, la copie n'est peut-être plus l'ancienne.
+        let highest = self.holds.map_or(revision, |(before, _)| before.max(revision));
+        self.holds = Some((highest, content));
+        put(disk, &self.path, bytes, secrecy)
     }
 
-    /// Retire la copie, parce que ce travail, ou un plus récent, est enregistré. Rend faux si elle reste : elle est plus récente,
-    /// ou elle résiste.
+    /// Retire la copie, si un enregistrement prouve qu'elle ne sert plus : le même travail, et le même contenu ou un numéro plus
+    /// grand. Rend faux si elle reste.
     pub fn retire<D: Disk>(&mut self, disk: &D, saved: &Saved) -> bool {
-        match self.revision {
-            None => true,
-            Some(revision) if revision > saved.revision => false,
-            Some(_) => {
-                let gone = clear(disk, &self.path);
-                if gone {
-                    self.revision = None;
-                }
-                gone
-            }
+        let Some((revision, content)) = self.holds else {
+            return true;
+        };
+        let same = saved.revision == revision && saved.fingerprint == content;
+        if saved.work != self.work || !(same || saved.revision > revision) {
+            return false;
         }
+        let gone = clear(disk, &self.path);
+        if gone {
+            self.holds = None;
+        }
+        gone
     }
 }
 
@@ -112,7 +129,7 @@ impl Draft {
 #[derive(Debug)]
 pub struct Leftover<D: Disk> {
     path: PathBuf,
-    /// Sa taille et sa date.
+    /// Sa taille, sa date, et si elle est chiffrée : la garder ailleurs demande de l'être autant.
     pub look: Look,
     lock: Arc<D::Lock>,
 }
@@ -221,7 +238,7 @@ impl<D: Disk> Leftover<D> {
     /// reprise de cette fenêtre (« Reprendre »).
     ///
     /// # Errors
-    /// Ce qui est gardé n'est pas cette copie, ou elle résiste : elle reste, et sera proposée de nouveau. Elle est alors rendue.
+    /// Ce qui est gardé n'est pas cette copie, ou l'est en clair alors qu'elle est chiffrée, ou elle résiste : elle reste, et sera proposée de nouveau. Elle est alors rendue.
     pub fn forget(self, disk: &D, kept: &Kept) -> Result<(), (Self, StorageError)> {
         let bytes = match self.read(disk) {
             Ok(bytes) => bytes,
@@ -230,6 +247,9 @@ impl<D: Disk> Leftover<D> {
         let found = Fingerprint::of(&bytes);
         if found != kept.fingerprint || kept.path == self.path {
             return Err((self, Fault::new(Cause::Changed(found)).at(Step::Remove)));
+        }
+        if kept.secrecy < self.look.secrecy {
+            return Err((self, Fault::new(Cause::RightsLost).at(Step::Remove)));
         }
         if !clear(disk, &self.path) {
             return Err((self, Fault::new(Cause::Refused).at(Step::Remove)));

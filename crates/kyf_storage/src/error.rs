@@ -22,12 +22,15 @@ pub enum Cause {
     Exists,
     /// Le fichier est en lecture seule.
     ReadOnly,
-    /// Les droits du fichier ne se recopient pas ici : le remplacer l'ouvrirait à d'autres.
+    /// Les droits du fichier, ou son chiffrement, ne se recopient pas ici : le remplacer l'ouvrirait à d'autres, ou le leur fermerait.
+    /// Reste à enregistrer une copie.
     RightsLost,
     /// Le contenu dépasse [`crate::MAX_FILE`].
     TooLarge,
     /// Autre chose. Le code du système le dit.
     Other,
+    /// Windows écrirait sous un autre nom, ou ailleurs : point ou espace final, deux-points, CON…
+    Name,
 }
 
 impl Cause {
@@ -45,6 +48,7 @@ impl Cause {
             Self::RightsLost => "STO-009",
             Self::TooLarge => "STO-010",
             Self::Other => "STO-011",
+            Self::Name => "STO-012",
         }
     }
 }
@@ -123,6 +127,11 @@ impl Fault {
         matches!(self.cause, Cause::Held | Cause::Refused)
     }
 
+    /// Vrai si le système ne connaît pas ce qu'on lui demande : fonction, demande, paramètre ou niveau inconnus.
+    pub fn is_unknown(self) -> bool {
+        matches!(self.system, Some(1 | 50 | 87 | 124))
+    }
+
     pub(crate) fn at(self, step: Step) -> StorageError {
         StorageError {
             cause: self.cause,
@@ -191,6 +200,7 @@ impl fmt::Display for StorageError {
             Cause::RightsLost => "droits du fichier impossibles à recopier",
             Cause::TooLarge => "fichier trop grand",
             Cause::Other => "échec du disque",
+            Cause::Name => "nom que Windows changerait",
         };
         let step = match self.step {
             Step::Locate => "recherche",

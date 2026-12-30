@@ -1,8 +1,10 @@
 //! L'ordinateur s'arrête, avant, pendant et après chaque opération (critère 10, invariant 7).
 
 use crate::faux_disque::{FakeDisk, When};
-use crate::{DRAFTS, FILE, FOLDER, NEW, OLD, VERSIONS, disk, kept, open_and_save, temporaries, versions};
-use kyf_storage::{Disk, OpenFile, Recovery, leftovers, tidy};
+use crate::{
+    DRAFTS, FILE, FOLDER, NEW, OLD, VERSIONS, disk, kept, open_and_save, temporaries, versions, write_draft,
+};
+use kyf_storage::{Disk, OpenFile, Recovery, Work, leftovers, tidy};
 use std::path::Path;
 use std::time::Duration;
 
@@ -70,7 +72,7 @@ fn un_fichier_neuf_est_absent_ou_entier() {
     let neuf = "/schemas/neuf.kyftopo";
     everywhere(
         disk,
-        |disk| OpenFile::create(disk, Path::new(neuf), NEW, 1).is_ok(),
+        |disk| OpenFile::create(disk, Path::new(neuf), NEW, 1, Work::start()).is_ok(),
         |saved, after| match after.content(neuf) {
             None => assert!(!saved),
             Some(found) => assert_eq!(found, NEW),
@@ -104,14 +106,15 @@ fn le_travail_est_toujours_quelque_part() {
             let Ok(mut recovery) = Recovery::open(disk, Path::new(DRAFTS)) else {
                 return last;
             };
-            let mut draft = recovery.draft();
-            if draft.write(disk, b"premier jet", 1).is_ok() {
+            let work = Work::start();
+            let mut draft = recovery.draft(work);
+            if write_draft(&mut draft, disk, b"premier jet", 1).is_ok() {
                 last = b"premier jet".to_vec();
             }
-            if draft.write(disk, NEW, 2).is_ok() {
+            if write_draft(&mut draft, disk, NEW, 2).is_ok() {
                 last = NEW.to_vec();
             }
-            let Ok((mut file, _)) = OpenFile::open(disk, Path::new(FILE)) else {
+            let Ok((mut file, _)) = OpenFile::open(disk, Path::new(FILE), work) else {
                 return last;
             };
             if let Ok(saved) = file.save(disk, &versions(), NEW, 2) {
@@ -147,7 +150,7 @@ fn un_dossier_sans_copie_est_retire() {
         disk,
         |disk| {
             Recovery::open(disk, Path::new(DRAFTS))
-                .map(|mut recovery| drop(recovery.draft()))
+                .map(|mut recovery| drop(recovery.draft(Work::start())))
                 .is_ok()
         },
         |_, after| {

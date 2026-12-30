@@ -6,21 +6,23 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_SUPPORTED,
+    ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
     SE_DACL_PRESENT, SE_DACL_PROTECTED, SetKernelObjectSecurity,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    DELETE, ENCRYPTION_CERTIFICATE_HASH_LIST, FILE_APPEND_DATA, FILE_ATTRIBUTE_ARCHIVE,
+    FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
-    FILE_FLAG_WRITE_THROUGH, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FileBasicInfo, FileRenameInfoEx,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, READ_CONTROL, SYNCHRONIZE,
+    FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_WRITE_DATA,
+    FileBasicInfo, FileIdInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, MoveFileExW, QueryUsersOnEncryptedFile, READ_CONTROL, SYNCHRONIZE,
     SetFileInformationByHandle, WRITE_DAC,
 };
 
@@ -40,6 +42,8 @@ const MAX_ZONE: u64 = 64 * 1024;
 /// Deux demandes faites au remplacement (`FILE_RENAME_FLAG_…`), que `windows-sys` ne donne qu'aux pilotes.
 const REPLACE_IF_EXISTS: u32 = 1;
 const POSIX_SEMANTICS: u32 = 2;
+/// Ce que dit un disque qui sait remplacer un fichier ouvert (`FILE_SUPPORTS_POSIX_UNLINK_RENAME`).
+const SUPPORTS_POSIX_RENAME: u32 = 0x400;
 
 /// Ce qu'un fichier porte en plus de son contenu, et que son remplaçant doit reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,24 +51,33 @@ pub struct Dress {
     rights: Rights,
     attributes: u32,
     zone: Option<Vec<u8>>,
+    /// Combien de certificats ouvrent un fichier chiffré par Windows. `None` : il ne l'est pas, ou on ne sait pas.
+    certificates: Option<u32>,
 }
 
 impl Dress {
     /// Lit ce que porte ce fichier.
     ///
-    /// L'ouverture demande aussi le droit de le supprimer, sans s'en servir : le remplacement en aura besoin. Un fichier tenu
-    /// ou interdit se voit ainsi avant que rien ne soit écrit.
+    /// L'ouverture demande aussi le droit de le supprimer, sans s'en servir : le remplacement en aura besoin. Le droit d'y
+    /// écrire est demandé à part. Le remplacement, lui, s'en passerait : il ne dépend que du dossier.
     ///
     /// # Errors
-    /// Le fichier est absent, tenu ou interdit.
+    /// Le fichier est absent ou tenu ; ou bien y écrire est interdit (code 5).
     pub fn of(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .access_mode(READ_CONTROL | DELETE | FILE_READ_ATTRIBUTES)
             .open(path)?;
+        let attributes = file.metadata()?.file_attributes();
+        // En lecture seule, Windows refuserait aussi, et l'on ne saurait plus pourquoi.
+        if attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            may_write(path)?;
+        }
+        let encrypted = attributes & FILE_ATTRIBUTE_ENCRYPTED != 0;
         Ok(Self {
             rights: Rights::of(&file)?,
-            attributes: file.metadata()?.file_attributes(),
+            attributes,
             zone: read_zone(path),
+            certificates: if encrypted { certificates(path).ok() } else { None },
         })
     }
 
@@ -73,10 +86,15 @@ impl Dress {
         self.attributes & FILE_ATTRIBUTE_READONLY != 0
     }
 
-    /// Les attributs à demander dès la création du remplaçant : le chiffrement de Windows ne s'ajoute pas après coup sans
-    /// laisser de trace en clair.
-    pub fn at_creation(&self) -> u32 {
-        self.attributes & FILE_ATTRIBUTE_ENCRYPTED
+    /// Vrai si Windows chiffre ce fichier.
+    pub fn encrypted(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_ENCRYPTED != 0
+    }
+
+    /// Vrai si d'autres que nous peuvent ouvrir ce fichier chiffré, ou si l'on n'en sait rien. Son remplaçant, chiffré pour nous
+    /// seuls, leur serait fermé. Un compte qui a deux certificats compte aussi pour deux : mieux vaut refuser à tort.
+    pub fn shared(&self) -> bool {
+        self.encrypted() && self.certificates != Some(1)
     }
 
     /// Donne tout cela à un fichier neuf et encore vide, ouvert en écriture. Rend faux si les droits ou le chiffrement ne
@@ -97,7 +115,7 @@ impl Dress {
             }
         }
         let now = file.metadata()?.file_attributes();
-        if (now ^ self.attributes) & self.at_creation() != 0 {
+        if (now ^ self.attributes) & FILE_ATTRIBUTE_ENCRYPTED != 0 {
             return Ok(false);
         }
         if let Some(zone) = &self.zone {
@@ -110,6 +128,72 @@ impl Dress {
         }
         Ok(true)
     }
+}
+
+/// Échoue si les droits interdisent d'écrire dans ce fichier. Windows regarde les droits avant le partage : « tenu » (code 32) veut
+/// donc dire que le droit est là. Rien n'est écrit, et la date ne change pas.
+fn may_write(path: &Path) -> io::Result<()> {
+    let asked = OpenOptions::new()
+        .access_mode(FILE_WRITE_DATA | FILE_APPEND_DATA)
+        .open(path);
+    match asked {
+        Err(error) if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32) => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Combien de certificats ouvrent ce fichier chiffré. Ceux de la récupération, posés par l'entreprise, n'y sont pas.
+fn certificates(path: &Path) -> io::Result<u32> {
+    let path = wide(path)?;
+    let mut list: *mut ENCRYPTION_CERTIFICATE_HASH_LIST = std::ptr::null_mut();
+    // SAFETY: le chemin est à nous pendant l'appel, et finit par un zéro ; Windows n'écrit que l'adresse d'une liste à lui.
+    let code = unsafe { QueryUsersOnEncryptedFile(path.as_ptr(), &mut list) };
+    if code != 0 {
+        return Err(io::Error::from_raw_os_error(code as i32));
+    }
+    if list.is_null() {
+        return Ok(0);
+    }
+    // SAFETY: l'appel a réussi : l'adresse, qui n'est pas nulle, est celle d'une liste entière, jusqu'à ce qu'on la rende.
+    let count = unsafe { (*list).nCert_Hash };
+    // SAFETY: cette liste vient de Windows, n'est rendue qu'une fois, et ne sert plus ensuite.
+    unsafe { FreeEncryptionCertificateHashList(list) };
+    Ok(count)
+}
+
+/// Le volume et le numéro d'un fichier, les mêmes par tous ses chemins : un partage de ce poste, ou un second nom. Ils changent quand
+/// le fichier est remplacé.
+///
+/// # Errors
+/// Le fichier est absent, ou son disque ne donne pas de numéro sûr.
+pub fn file_identity(path: &Path) -> io::Result<(u64, [u8; 16])> {
+    open_file_identity(&OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path)?)
+}
+
+/// La même chose, pour un fichier déjà ouvert.
+///
+/// # Errors
+/// Son disque ne donne pas de numéro sûr.
+pub fn open_file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: le fichier est ouvert pendant l'appel ; Windows écrit une `FILE_ID_INFO` à nous, dont la taille est la bonne.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let number = info.FileId.Identifier;
+    // Deux façons de dire « je ne sais pas ».
+    if number == [0; 16] || number == [0xff; 16] {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok((info.VolumeSerialNumber, number))
 }
 
 /// La liste d'accès d'un fichier, telle quelle, héritages compris.
@@ -227,29 +311,22 @@ impl Eq for Rights {}
 /// Met un fichier à la place d'un autre du même disque, d'un seul coup, et attend que ce soit sur le disque. Le nom n'est jamais
 /// absent.
 ///
-/// Un programme qui lit l'ancien fichier et accepte qu'on le supprime ne gêne pas : il continue de lire l'ancien. Tous les
-/// disques ne le permettent pas ; sur les autres, l'ancien ne doit être ouvert nulle part, pas même par nous.
+/// Un programme qui lit l'ancien fichier et accepte qu'on le supprime ne gêne pas : il continue de lire l'ancien.
 ///
 /// # Errors
-/// Le code de Windows. Rien n'a bougé, sauf si le réseau s'est coupé pendant l'appel : on ne peut alors pas savoir.
+/// Le code de Windows. Rien n'a bougé, sauf si le réseau s'est coupé pendant l'appel : on ne peut alors pas savoir. Les codes 1, 50,
+/// 87 et 124 disent que ce disque, ou ce partage, ne connaît pas cette demande : reste [`replace_closed_file`].
 pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
-    match rename_over(from, to) {
-        // Un disque ou un partage qui ne connaît pas cette demande.
-        Err(error)
-            if matches!(
-                error.raw_os_error().map(|code| code as u32),
-                Some(
-                    ERROR_INVALID_FUNCTION
-                        | ERROR_NOT_SUPPORTED
-                        | ERROR_INVALID_PARAMETER
-                        | ERROR_INVALID_LEVEL
-                )
-            ) =>
-        {
-            move_file(from, to, MOVEFILE_REPLACE_EXISTING)
-        }
-        done => done,
-    }
+    rename_over(from, to)
+}
+
+/// Le remplacement d'avant, pour les disques qui ne connaissent pas l'autre. L'ancien fichier ne doit être ouvert nulle part, pas même
+/// par nous.
+///
+/// # Errors
+/// Comme [`replace_file`].
+pub fn replace_closed_file(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING)
 }
 
 /// Donne un nom à un fichier, seulement si personne ne le porte (codes 80 ou 183 sinon), et attend que ce soit sur le disque.
@@ -308,21 +385,56 @@ fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             bytes.len() as u32,
         )
     };
-    if moved == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    if moved != 0 {
+        return Ok(());
     }
+    let error = io::Error::last_os_error();
+    // Un disque peut comprendre la demande et refuser quand même un fichier ouvert, parce qu'il ne sait pas faire.
+    if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) && !knows_open_rename(&file) {
+        return Err(io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32));
+    }
+    Err(error)
 }
 
-/// Un chemin comme Windows le lit. Un zéro au milieu désignerait un autre fichier : refusé.
+/// Vrai si le disque de ce fichier dit savoir remplacer un fichier ouvert, ou ne répond pas.
+fn knows_open_rename(file: &File) -> bool {
+    let mut flags = 0;
+    // SAFETY: le fichier est ouvert pendant l'appel ; Windows n'écrit que `flags`, à nous. Les autres places sont nulles, donc non
+    // demandées, et leurs tailles sont zéro.
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    read == 0 || flags & SUPPORTS_POSIX_RENAME != 0
+}
+
+/// Un chemin comme Windows le lit : entier, avec le préfixe qui lève la limite de 260 signes. Un zéro au milieu désignerait un autre
+/// fichier : refusé.
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.contains(&0) {
+    if path.as_os_str().encode_wide().any(|unit| unit == 0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    wide.push(0);
-    Ok(wide)
+    let whole = std::path::absolute(path)?;
+    let (start, skipped) = match whole.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(_) => (r"\\?\", 0),
+            // « \\serveur » devient « \\?\UNC\serveur ».
+            Prefix::UNC(..) => (r"\\?\UNC", 1),
+            // Il l'a déjà.
+            _ => ("", 0),
+        },
+        _ => ("", 0),
+    };
+    let rest = whole.as_os_str().encode_wide().skip(skipped);
+    Ok(start.encode_utf16().chain(rest).chain([0]).collect())
 }
 
 /// Remplace les attributs d'un fichier ouvert en écriture. Ses dates ne changent pas.

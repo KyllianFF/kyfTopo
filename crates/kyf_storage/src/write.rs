@@ -1,6 +1,6 @@
 //! Les pièces communes à toute écriture : la patience, le temporaire, la relecture.
 
-use crate::{Cause, Disk, Fault, Fingerprint, MAX_FILE, Step, StorageError, names};
+use crate::{Cause, Disk, Fault, Fingerprint, MAX_FILE, Secrecy, Step, StorageError, names};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +17,7 @@ const ABSENCE_WAIT: Duration = Duration::from_millis(100);
 pub struct Kept {
     pub(crate) path: PathBuf,
     pub(crate) fingerprint: Fingerprint,
+    pub(crate) secrecy: Secrecy,
 }
 
 impl Kept {
@@ -101,6 +102,7 @@ impl<'a, D: Disk> Temporary<'a, D> {
         folder: &Path,
         bytes: &[u8],
         like: Option<&D::Dress>,
+        secrecy: Secrecy,
         patience: &mut Patience,
     ) -> Result<Self, StorageError> {
         if bytes.len() > MAX_FILE {
@@ -109,12 +111,18 @@ impl<'a, D: Disk> Temporary<'a, D> {
         let mut clashes = 0;
         let (path, mut file) = loop {
             let path = folder.join(names::temporary());
-            match disk.create(&path, like) {
+            match disk.create(&path, secrecy) {
                 Ok(file) => break (path, file),
                 // Un nom déjà pris : on en tire un autre.
                 Err(fault) if fault.cause == Cause::Exists && clashes < 100 => clashes += 1,
                 Err(fault) if patience.again(disk, fault) => {}
-                Err(fault) => return Err(fault.at(Step::Create)),
+                Err(mut fault) => {
+                    // Le chiffrement a ses propres codes : ni clé, ni règle, ni disque pour cela.
+                    if secrecy == Secrecy::Encrypted && fault.cause == Cause::Other {
+                        fault.cause = Cause::RightsLost;
+                    }
+                    return Err(fault.at(Step::Create));
+                }
             }
         };
         // À partir d'ici, tout échec le retire.
@@ -173,11 +181,20 @@ pub(crate) fn clear<D: Disk>(disk: &D, path: &Path) -> bool {
 }
 
 /// Écrit un fichier de nos propres dossiers, où personne d'autre n'écrit. L'ancien, s'il y en a un, est remplacé d'un coup.
-pub(crate) fn put<D: Disk>(disk: &D, path: &Path, bytes: &[u8]) -> Result<Kept, StorageError> {
+pub(crate) fn put<D: Disk>(
+    disk: &D,
+    path: &Path,
+    bytes: &[u8],
+    secrecy: Secrecy,
+) -> Result<Kept, StorageError> {
     let mut patience = Patience::without_absence();
     let folder = path.parent().unwrap_or(Path::new(""));
-    let temporary = Temporary::write(disk, folder, bytes, None, &mut patience)?;
-    match patience.insist(disk, Step::Replace, || disk.replace(&temporary.path, path)) {
+    let temporary = Temporary::write(disk, folder, bytes, None, secrecy, &mut patience)?;
+    let replace = || match disk.replace(&temporary.path, path) {
+        Err(fault) if fault.is_unknown() => disk.replace_closed(&temporary.path, path),
+        done => done,
+    };
+    match patience.insist(disk, Step::Replace, replace) {
         Ok(()) => temporary.placed(),
         Err(_) if arrived(disk, path, bytes) => {}
         Err(error) => return Err(error),
@@ -187,6 +204,7 @@ pub(crate) fn put<D: Disk>(disk: &D, path: &Path, bytes: &[u8]) -> Result<Kept, 
     Ok(Kept {
         path: path.to_owned(),
         fingerprint,
+        secrecy,
     })
 }
 

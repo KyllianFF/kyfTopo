@@ -18,6 +18,6 @@ pub use background::set_background;
 #[cfg(windows)]
 pub use contrast::high_contrast;
 #[cfg(windows)]
-pub use files::{Dress, place_file, replace_file};
+pub use files::{Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file};
 #[cfg(windows)]
 pub use motion::animations;

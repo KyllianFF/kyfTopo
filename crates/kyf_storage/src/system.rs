@@ -1,6 +1,6 @@
 //! Le vrai disque.
 
-use crate::{Cause, Disk, Entry, Fault, Kind, Look, MAX_FILE};
+use crate::{Cause, Disk, Entry, Fault, Identity, Kind, Look, MAX_FILE, Secrecy};
 use std::fs::{self, File, FileType, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -30,15 +30,23 @@ impl Disk for SystemDisk {
         Ok(own::Dress::of(path)?)
     }
 
-    fn is_read_only(&self, dress: &own::Dress) -> bool {
-        dress.read_only()
+    fn obstacle(&self, dress: &own::Dress) -> Option<Cause> {
+        if dress.read_only() {
+            Some(Cause::ReadOnly)
+        } else {
+            dress.shared().then_some(Cause::RightsLost)
+        }
     }
 
-    fn create(&self, path: &Path, like: Option<&own::Dress>) -> Result<File, Fault> {
+    fn secrecy(&self, dress: &own::Dress) -> Secrecy {
+        secrecy(dress.encrypted())
+    }
+
+    fn create(&self, path: &Path, secrecy: Secrecy) -> Result<File, Fault> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
-        own::alone(&mut options, like);
-        options.open(path).map_err(|error| match error.kind() {
+        own::alone(&mut options, secrecy);
+        let file = options.open(path).map_err(|error| match error.kind() {
             // Le fichier n'existe pas encore : c'est donc le dossier qui manque, ou qui ne veut pas.
             io::ErrorKind::NotFound => {
                 let mut fault = Fault::from(error);
@@ -51,7 +59,14 @@ impl Disk for SystemDisk {
                 fault
             }
             _ => error.into(),
-        })
+        })?;
+        // Un disque qui ne chiffre pas ne le dit pas toujours.
+        if secrecy == Secrecy::Encrypted && !file.metadata().is_ok_and(|found| own::is_encrypted(&found)) {
+            drop(file);
+            fs::remove_file(path)?;
+            return Err(Fault::new(Cause::RightsLost));
+        }
+        Ok(file)
     }
 
     fn put_on(&self, file: &mut File, path: &Path, dress: &own::Dress) -> Result<(), Fault> {
@@ -83,8 +98,23 @@ impl Disk for SystemDisk {
         Ok((bytes, file))
     }
 
+    fn is_still(&self, path: &Path, guard: &File) -> Result<bool, Fault> {
+        let Ok(read) = own::open_file_identity(guard) else {
+            return Ok(true);
+        };
+        match own::file_identity(path) {
+            Ok(now) => Ok(now == read),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(error.into()),
+            Err(_) => Ok(true),
+        }
+    }
+
     fn replace(&self, from: &Path, to: &Path) -> Result<(), Fault> {
         Ok(own::replace_file(from, to)?)
+    }
+
+    fn replace_closed(&self, from: &Path, to: &Path) -> Result<(), Fault> {
+        Ok(own::replace_closed_file(from, to)?)
     }
 
     fn place(&self, from: &Path, to: &Path) -> Result<(), Fault> {
@@ -101,6 +131,11 @@ impl Disk for SystemDisk {
 
     fn look(&self, path: &Path) -> Result<Look, Fault> {
         Ok(look(&fs::metadata(path)?))
+    }
+
+    fn identity(&self, path: &Path) -> Result<Identity, Fault> {
+        let (volume, file) = own::file_identity(path)?;
+        Ok(Identity { volume, file })
     }
 
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
@@ -157,6 +192,15 @@ fn look(found: &Metadata) -> Look {
     Look {
         size: found.len(),
         modified: found.modified().map(since_1970).unwrap_or_default(),
+        secrecy: secrecy(own::is_encrypted(found)),
+    }
+}
+
+fn secrecy(encrypted: bool) -> Secrecy {
+    if encrypted {
+        Secrecy::Encrypted
+    } else {
+        Secrecy::Ordinary
     }
 }
 
@@ -175,22 +219,31 @@ fn kind(found: FileType) -> Kind {
 
 #[cfg(windows)]
 mod windows {
-    use crate::{Cause, Fault};
-    use std::fs::OpenOptions;
-    use std::os::windows::fs::OpenOptionsExt;
+    use crate::{Cause, Fault, Secrecy};
+    use std::fs::{Metadata, OpenOptions};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
-    pub use kyf_windows::{Dress, place_file, replace_file};
+    pub use kyf_windows::{
+        Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,
+    };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
     const READ: u32 = 1;
     const DELETE: u32 = 4;
+    /// `FILE_ATTRIBUTE_ENCRYPTED`.
+    const ENCRYPTED: u32 = 0x4000;
 
     /// Personne d'autre n'ouvre ce fichier tant que nous l'écrivons.
-    pub fn alone(options: &mut OpenOptions, like: Option<&Dress>) {
-        options
-            .share_mode(0)
-            .attributes(like.map_or(0, Dress::at_creation));
+    pub fn alone(options: &mut OpenOptions, secrecy: Secrecy) {
+        options.share_mode(0).attributes(match secrecy {
+            Secrecy::Ordinary => 0,
+            Secrecy::Encrypted => ENCRYPTED,
+        });
+    }
+
+    pub fn is_encrypted(found: &Metadata) -> bool {
+        found.file_attributes() & ENCRYPTED != 0
     }
 
     /// Les autres peuvent lire et supprimer, pas écrire. Si l'un d'eux écrit déjà, l'ouverture échoue.
@@ -208,8 +261,10 @@ mod windows {
 /// Le projet ne se livre que pour Windows. Ceci fait tourner les essais ailleurs.
 #[cfg(not(windows))]
 mod other {
-    use std::fs::{self, File, OpenOptions, Permissions};
+    use crate::Secrecy;
+    use std::fs::{self, File, Metadata, OpenOptions, Permissions};
     use std::io;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,11 +272,23 @@ mod other {
 
     impl Dress {
         pub fn of(path: &Path) -> io::Result<Self> {
-            Ok(Self(fs::metadata(path)?.permissions()))
+            let dress = Self(fs::metadata(path)?.permissions());
+            if !dress.read_only() {
+                OpenOptions::new().append(true).open(path)?;
+            }
+            Ok(dress)
         }
 
         pub fn read_only(&self) -> bool {
             self.0.readonly()
+        }
+
+        pub fn encrypted(&self) -> bool {
+            false
+        }
+
+        pub fn shared(&self) -> bool {
+            false
         }
 
         pub fn put_on(&self, file: &File, _path: &Path) -> io::Result<bool> {
@@ -230,7 +297,20 @@ mod other {
         }
     }
 
-    pub fn alone(_options: &mut OpenOptions, _like: Option<&Dress>) {}
+    pub fn alone(_options: &mut OpenOptions, _secrecy: Secrecy) {}
+
+    pub fn is_encrypted(_found: &Metadata) -> bool {
+        false
+    }
+
+    pub fn file_identity(path: &Path) -> io::Result<(u64, [u8; 16])> {
+        open_file_identity(&File::open(path)?)
+    }
+
+    pub fn open_file_identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+        let found = file.metadata()?;
+        Ok((found.dev(), u128::from(found.ino()).to_le_bytes()))
+    }
 
     pub fn without_writers(_options: &mut OpenOptions) {}
 
@@ -241,6 +321,10 @@ mod other {
     pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)?;
         flush_folder(to)
+    }
+
+    pub fn replace_closed_file(from: &Path, to: &Path) -> io::Result<()> {
+        replace_file(from, to)
     }
 
     pub fn place_file(from: &Path, to: &Path) -> io::Result<()> {

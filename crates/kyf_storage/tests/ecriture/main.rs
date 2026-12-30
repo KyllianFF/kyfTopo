@@ -10,7 +10,9 @@ mod reprise;
 mod vrai_disque;
 
 use faux_disque::FakeDisk;
-use kyf_storage::{Cause, Disk, Kind, OpenFile, Saved, StorageError, Versions};
+use kyf_storage::{
+    Cause, Disk, Draft, Fingerprint, Kept, Kind, OpenFile, Saved, Secrecy, StorageError, Versions, Work,
+};
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "/schemas/bureau.kyftopo";
@@ -36,7 +38,7 @@ fn versions() -> Versions {
 
 /// Ouvre le fichier et y écrit le nouveau contenu.
 fn open_and_save<D: Disk>(disk: &D, path: &Path, versions: &Versions) -> Result<Saved, StorageError> {
-    let (mut file, _) = OpenFile::open(disk, path)?;
+    let (mut file, _) = OpenFile::open(disk, path, Work::start())?;
     file.save(disk, versions, NEW, 1)
 }
 
@@ -59,6 +61,16 @@ fn temporaries<D: Disk>(disk: &D, folder: &Path) -> Vec<String> {
     let entries = disk.list(folder).unwrap().into_iter();
     let found = entries.filter(|entry| entry.kind == Kind::File && entry.name.ends_with(".tmp"));
     found.map(|entry| entry.name).collect()
+}
+
+/// Écrit une copie de reprise. Ici, elle n'a pas de fiche : son travail est tout son contenu.
+fn write_draft<D: Disk>(
+    draft: &mut Draft,
+    disk: &D,
+    bytes: &[u8],
+    revision: u64,
+) -> Result<Kept, StorageError> {
+    draft.write(disk, bytes, revision, Fingerprint::of(bytes), Secrecy::Ordinary)
 }
 
 fn cause<T: std::fmt::Debug>(result: Result<T, StorageError>) -> Cause {
