@@ -822,6 +822,52 @@ mod images {
                 }
             }
         }
+        // Les traits du DAC, de l'AOC et des fibres, aux trois zooms et dans chaque thème.
+        for (theme, contrast, tone) in [
+            (Theme::Light, false, "clair"),
+            (Theme::Dark, false, "fonce"),
+            (Theme::Light, true, "contraste-clair"),
+            (Theme::Dark, true, "contraste-fonce"),
+        ] {
+            for zoom in [0.3, 1.0, 2.0] {
+                let name = format!("15-traits-{tone}-{:.0}.png", zoom * 100.0);
+                if !name.contains(&*only) {
+                    continue;
+                }
+                let mut window = build(builder(theme, [900.0, 700.0], 1.0).wgpu(), Sample::Siege);
+                if contrast {
+                    theme::set_contrast(&window.ctx, true);
+                }
+                let links = window.state().session().document().links();
+                let links: Vec<_> = links.iter().map(|link| link.id.clone()).collect();
+                let media = [
+                    Medium::Dac,
+                    Medium::Aoc,
+                    Medium::MultiModeFiber,
+                    Medium::SingleModeFiber,
+                ];
+                for (id, medium) in links.into_iter().zip(media.into_iter().cycle()) {
+                    let session = window.state_mut().session_mut();
+                    session.select_only([id]);
+                    settle(&mut window);
+                    let own = window.state().session().chosen_cables().unwrap()[0].medium;
+                    if own != medium {
+                        press(
+                            &mut window,
+                            &format!("Type de câble : {}", kyf_app::texts::medium_name(own)),
+                        );
+                        press(&mut window, kyf_app::texts::medium_name(medium));
+                        settle(&mut window);
+                    }
+                }
+                let session = window.state_mut().session_mut();
+                session.select_only([]);
+                session.zoom_to(zoom, Point::new(450.0, 350.0));
+                window.event(Event::PointerGone);
+                settle(&mut window);
+                window.render().unwrap().save(folder.join(name)).unwrap();
+            }
+        }
         type Way = fn(&mut Window);
         let ways: [(&str, Way); 2] = [("souris", with_mouse), ("clavier", with_keyboard)];
         for (way, act) in ways {
@@ -848,5 +894,207 @@ mod images {
         let id = siege_cable(session.document());
         session.select_only([id]);
         settle(window);
+    }
+}
+
+/// Ce que la barre du câble choisi cache : ses bouts, puis l'aire des équipements et des noms.
+struct Hidden {
+    ends: Vec<egui::Pos2>,
+    solids: Vec<egui::Rect>,
+}
+
+impl Hidden {
+    fn new(window: &Window) -> Self {
+        use kyf_app::focus::Target;
+        use kyf_scene::Shape;
+        let session = window.state().session();
+        let pos = |at: Point| pos2(at.x as f32, at.y as f32);
+        let ends = session.selection().iter().filter_map(|id| session.ends(id));
+        let view = session.view();
+        let shown = session.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
+        let shown = shown.map(|shown| (shown.item, shown.target));
+        let all = shown.chain(session.revealed().map(|(item, target)| (item, Some(target))));
+        let solids = all.filter(|(item, target)| match item.shape {
+            Shape::Icon { .. } => true,
+            Shape::Label(_) => matches!(target, Some(Target::Device(_))),
+            _ => false,
+        });
+        let solids = solids.filter_map(|(item, _)| item.on_screen(&view));
+        Self {
+            ends: ends.flatten().map(pos).collect(),
+            solids: solids
+                .map(|place| egui::Rect::from_min_max(pos(place.min), pos(place.max)))
+                .collect(),
+        }
+    }
+
+    fn ends(&self, bar: egui::Rect) -> usize {
+        self.ends
+            .iter()
+            .filter(|end| bar.expand(6.0).contains(**end))
+            .count()
+    }
+
+    fn area(&self, bar: egui::Rect) -> f32 {
+        let shared = self.solids.iter().map(|place| place.intersect(bar));
+        shared
+            .filter(|shared| shared.is_positive())
+            .map(|shared| shared.area())
+            .sum()
+    }
+}
+
+/// Ce que les barres laissent du plan.
+fn free(window: &Window) -> egui::Rect {
+    let screen = window.ctx.content_rect();
+    egui::Rect::from_min_max(
+        pos2(12.0, area(window, "Recherche").bottom() + 8.0),
+        pos2(screen.right() - 12.0, area(window, "Outils").top() - 8.0),
+    )
+}
+
+/// Glisser un peu la vue n'envoie pas la barre ailleurs : elle glisse avec le plan.
+#[test]
+fn la_barre_du_cable_suit_la_vue() {
+    for (sample, size) in [
+        (Sample::Siege, [470.0, 540.0]),
+        (Sample::Siege, [1280.0, 800.0]),
+        (Sample::Template(Template::DataCenter), [470.0, 540.0]),
+        (Sample::Template(Template::DataCenter), [1280.0, 800.0]),
+        (Sample::Generated(500), [1280.0, 800.0]),
+    ] {
+        let mut window = build(builder(Theme::Light, size, 1.0), sample);
+        let links = window.state().session().document().links();
+        let links: Vec<_> = links.iter().take(4).map(|link| link.id.clone()).collect();
+        for id in links {
+            for way in [vec2(3.0, 0.0), vec2(-3.0, 0.0), vec2(0.0, 3.0), vec2(0.0, -3.0)] {
+                window.state_mut().session_mut().select_only([id.clone()]);
+                settle(&mut window);
+                if window.query_by_label("Câble choisi").is_none() {
+                    continue;
+                }
+                let start = area(&window, "Câble choisi");
+                let mut before = start;
+                let mut jumps = Vec::new();
+                for _ in 0..16 {
+                    let by = (f64::from(way.x), f64::from(way.y));
+                    window.state_mut().session_mut().pan_by(by.0, by.1);
+                    window.run();
+                    let bar = area(&window, "Câble choisi");
+                    // Au bord de la place libre, elle s'arrête : c'est le plan qui passe dessous.
+                    let moved = bar.min - before.min;
+                    if (moved - way).length() > 1.5 && moved.length() > 1.5 {
+                        jumps.push((before.min, bar.min));
+                    }
+                    before = bar;
+                }
+                // Une fois au plus, et seulement au bord : ce qui passe sous elle l'oblige à partir.
+                let is_forced = |from: &egui::Pos2| {
+                    let free = free(&window).shrink(6.0);
+                    !free.contains_rect(egui::Rect::from_min_size(*from, start.size()))
+                };
+                assert!(
+                    jumps.len() <= 1 && jumps.iter().all(|(from, _)| is_forced(from)),
+                    "{sample:?} {size:?} {way:?} {start:?} {jumps:?}"
+                );
+                for _ in 0..16 {
+                    window
+                        .state_mut()
+                        .session_mut()
+                        .pan_by(-f64::from(way.x), -f64::from(way.y));
+                    window.run();
+                }
+            }
+        }
+    }
+}
+
+/// La barre d'un câble ne cache aucun de ses bouts s'il reste une place libre, ni un équipement ou un nom s'il en reste une près de lui.
+#[test]
+fn la_barre_du_cable_ne_cache_pas_ses_bouts() {
+    let samples = [
+        Sample::Siege,
+        Sample::Template(Template::SmallOffice),
+        Sample::Template(Template::Floor),
+        Sample::Template(Template::RemoteSite),
+        Sample::Template(Template::Lab),
+        Sample::Template(Template::DataCenter),
+    ];
+    for sample in samples {
+        for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+            let mut window = build(builder(Theme::Light, size, 1.0), sample);
+            let links = window.state().session().document().links();
+            let links: Vec<_> = links.iter().map(|link| link.id.clone()).collect();
+            for id in links {
+                window.state_mut().session_mut().select_only([id.clone()]);
+                settle(&mut window);
+                let bar = area(&window, "Câble choisi");
+                let hidden = Hidden::new(&window);
+                // À peu près : le milieu du câble est entre ses bouts.
+                let middle = hidden.ends[0] + (hidden.ends[1] - hidden.ends[0]) / 2.0;
+                let own = (hidden.ends(bar), hidden.area(bar));
+                if own.0 > 0 || own.1 > 0.0 {
+                    // Rien de mieux ailleurs, à quatre pixels près.
+                    let free = free(&window);
+                    let mut least = (usize::MAX, f32::MAX);
+                    let (wide, high) = (free.width() - bar.width(), free.height() - bar.height());
+                    for down in 0..=(high / 4.0) as u32 {
+                        for right in 0..=(wide / 4.0) as u32 {
+                            let from = free.min + vec2(right as f32, down as f32) * 4.0;
+                            let there = egui::Rect::from_min_size(from, bar.size());
+                            least.0 = least.0.min(hidden.ends(there));
+                            let gap = there.distance_to_pos(middle);
+                            if gap <= 160.0 && hidden.ends(there) == 0 {
+                                least.1 = least.1.min(hidden.area(there));
+                            }
+                        }
+                    }
+                    assert!(own.0 <= least.0, "{sample:?} {size:?} {id:?}");
+                    assert!(
+                        own.1 <= least.1.max(0.0) + 40.0,
+                        "{sample:?} {size:?} {id:?} {own:?} {least:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Ce que coûte de chercher la place de la barre pendant que la vue glisse, au plus serré.
+#[test]
+#[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
+fn mesurer_la_barre_du_cable() {
+    let mut window = window(Sample::Generated(2000));
+    for zoom in [0.05, 0.2, 0.5, 1.0] {
+        for is_chosen in [false, true] {
+            let session = window.state_mut().session_mut();
+            session.zoom_to(zoom, Point::new(450.0, 350.0));
+            session.select(None);
+            settle(&mut window);
+            let session = window.state_mut().session_mut();
+            let is_seen = |id: &ObjectId| {
+                let ends = session.ends(id).unwrap_or_default();
+                ends.iter()
+                    .all(|end| (300.0..600.0).contains(&end.x) && (250.0..450.0).contains(&end.y))
+            };
+            let links = session.document().links().iter().map(|link| link.id.clone());
+            let link = { links }.find(is_seen);
+            session.select_only(link.into_iter().filter(|_| is_chosen));
+            settle(&mut window);
+            let is_shown = window.query_by_label("Câble choisi").is_some();
+            let mut times = Vec::new();
+            for rank in 0..100 {
+                let way = if rank % 40 < 20 { 2.0 } else { -2.0 };
+                window.state_mut().session_mut().pan_by(way, 0.0);
+                let start = Instant::now();
+                window.step();
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{zoom} barre {is_shown} : médiane {:.2} ms, 95 % {:.2} ms",
+                times[50], times[95]
+            );
+        }
     }
 }

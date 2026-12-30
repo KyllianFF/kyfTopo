@@ -229,3 +229,11 @@ cas = "etiquettes-zeros-de-tete"
 cable = "l_02"
 champ = "port-b"
 raison = "Les zéros de tête restent."
+
+# kyfRev dessine le câble AOC comme le DAC. Ici, il a des tirets : ce sont deux câbles différents.
+
+[[ecart]]
+cas = "supports"
+cable = "l_05"
+champ = "tirets"
+raison = "Des tirets distinguent l'AOC du DAC."

@@ -1,14 +1,13 @@
 //! Le menu des câbles, chacun avec son trait, et la barre d'un câble choisi (planche 2B).
 
 use crate::bar::drop_down;
-use crate::rename::{Around, Beside, place_on};
 use crate::theme::{self, Palette, shadow};
 use crate::widgets::{Button, Glyph, HEIGHT, Line, Look, bound, menu_title, panel_frame, strip, strip_width};
 use eframe::egui::{
     self, Id, Painter, Pos2, Rect, Response, ScrollArea, Shape, Stroke, Ui, accesskit::Role, pos2, vec2,
 };
 use kyf_app::model::{CableShape, Medium};
-use kyf_app::session::Session;
+use kyf_app::session::{Beside, Session};
 use kyf_app::texts::{self, AUTOMATIC, MEDIA};
 use kyf_app::{LinkSetting, medium_stroke};
 
@@ -116,7 +115,7 @@ pub struct CableBar {
 }
 
 impl CableBar {
-    /// La pose près du milieu du câble, ou de ce qui s'en voit. `free` : ce que les barres laissent du plan.
+    /// La pose près du milieu du câble, ou de ce qui s'en voit, sans cacher ses bouts. `free` : ce que les barres laissent du plan.
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -130,13 +129,6 @@ impl CableBar {
         let inside = free.translate(-corner.to_vec2());
         let point = |pos: Pos2| kyf_scene::Point::new(f64::from(pos.x), f64::from(pos.y));
         let inside = kyf_scene::Rect::from_points(point(inside.min), point(inside.max));
-        let (middle, climbs) = session.cable_spot(&first.id, &inside)?;
-        let around = Around {
-            object: &first.id,
-            place: place_on(corner, &kyf_scene::Rect::square(middle, 2.0)),
-            climbs,
-            corner,
-        };
         let medium = links
             .iter()
             .all(|link| link.medium == first.medium)
@@ -155,7 +147,9 @@ impl CableBar {
         let remove = Button::glyph("Retirer le câble", Glyph::Trash).tip("Retirer le câble (Suppr)");
         let all = [Some(&kind), Some(&angle), Some(&remove)];
         let size = vec2(strip_width(ui, all.into_iter()), HEIGHT + 10.0);
-        let at = self.near.find(session, &around, size, free)?;
+        let ids: Vec<_> = links.iter().map(|link| &link.id).collect();
+        let at = self.near.find(session, &ids, point(size.to_pos2()), &inside)?;
+        let at = corner + vec2(at.x as f32, at.y as f32);
         let mut change = None;
         egui::Area::new(Id::unique("Câble choisi"))
             .accessible_name("Câble choisi")

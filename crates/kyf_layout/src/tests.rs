@@ -374,6 +374,26 @@ fn chaque_support_a_la_couleur_de_sa_famille() {
     }
 }
 
+/// Un DAC et un AOC sont deux câbles différents : les tirets le disent de loin comme de près.
+#[test]
+fn un_aoc_ne_ressemble_pas_a_un_dac() {
+    use kyf_scene::View;
+    let stroke = |medium| strokes::medium_stroke(Some(medium));
+    let (dac, aoc) = (stroke(Medium::Dac), stroke(Medium::Aoc));
+    assert_eq!((dac.token, dac.width), (aoc.token, aoc.width));
+    for zoom in [0.05, 0.1, 0.3, 0.5, 1.0, 2.0, 4.0] {
+        let view = View {
+            zoom,
+            origin: Point::default(),
+        };
+        assert_eq!(view.dash(&dac), None);
+        let [full, gap, ..] = view.dash(&aoc).unwrap().lengths;
+        // Un bout rond prend une demi-épaisseur de chaque côté.
+        let width = view.stroke_width(aoc.width);
+        assert!(gap - width >= 1.0 && full + width > gap - width, "{zoom}");
+    }
+}
+
 /// Du câble au dessin, pour chaque support : son pont est d'un seul tenant avec les deux droites qui le bordent.
 #[test]
 fn le_pont_de_chaque_support_est_d_un_seul_tenant() {
@@ -381,6 +401,7 @@ fn le_pont_de_chaque_support_est_d_un_seul_tenant() {
     use kyf_scene::path::Step;
     let media = [
         Medium::MultiModeFiber,
+        Medium::Aoc,
         Medium::FibreChannel,
         Medium::Radio,
         Medium::Cellular,

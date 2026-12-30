@@ -3,10 +3,12 @@
 //! Le document change tout de suite, le plan un peu plus tard : entre les deux, ce qui est à l'écran est encore l'ancien. Tous les
 //! rangs employés ici sont ceux du plan ; ce qui sort de la session vient du document, retrouvé par son identifiant.
 
+mod beside;
 mod change;
 mod keyboard;
 mod selection;
 
+pub use beside::Beside;
 pub use change::{Live, Refused};
 pub use keyboard::{Spot, Spots};
 
@@ -684,42 +686,6 @@ impl Session {
     pub(crate) fn name_side(&self, id: &ObjectId) -> Option<Side> {
         let mut labels = self.labels_of(id);
         labels.find_map(|label| self.view.label(label).map(|_| label.side))
-    }
-
-    /// Où poser la barre d'un câble : le point de son tracé le plus proche de son milieu, dans `free`, en pixels d'écran. Vrai si le
-    /// câble y monte. Un câble d'un agrégat : son faisceau.
-    pub fn cable_spot(&self, id: &ObjectId, free: &Rect) -> Option<(Point, bool)> {
-        /// Un point tous les deux centièmes suffit à poser une barre.
-        const STEPS: u32 = 50;
-        if self.live().is_some_and(|live| live.touches(id)) {
-            return None;
-        }
-        let target = self.plan.target(id.as_str())?;
-        let mut items = self.scene().items.iter();
-        let path = items.find_map(|item| match &item.shape {
-            Shape::Path { path, .. } if self.plan.target(&item.object) == Some(target) => Some(path),
-            _ => None,
-        })?;
-        let to_screen = |(from, to)| (self.view.to_screen(from), self.view.to_screen(to));
-        let segments: Vec<(Point, Point)> = path.segments().map(to_screen).collect();
-        let long = |(from, to): &(Point, Point)| (to.x - from.x).hypot(to.y - from.y);
-        let middle = segments.iter().map(long).sum::<f64>() / 2.0;
-        let mut best: Option<(f64, Point, bool)> = None;
-        let mut before = 0.0;
-        for segment in &segments {
-            let (from, to) = segment;
-            let length = long(segment);
-            for step in 0..=STEPS {
-                let share = f64::from(step) / f64::from(STEPS);
-                let at = Point::new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
-                let away = (before + length * share - middle).abs();
-                if free.contains(at) && best.is_none_or(|(least, ..)| away < least) {
-                    best = Some((away, at, (to.y - from.y).abs() > 2.0 * (to.x - from.x).abs()));
-                }
-            }
-            before += length;
-        }
-        best.map(|(_, at, climbs)| (at, climbs))
     }
 
     /// Les câbles choisis, s'il n'y a rien d'autre et qu'un seul clic les a pris : un câble, ou tous ceux d'un agrégat.

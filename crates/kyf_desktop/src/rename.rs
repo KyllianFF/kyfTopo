@@ -74,83 +74,14 @@ pub struct Named {
 pub struct Rename {
     editing: Option<Editing>,
     /// Où est la petite barre.
-    near: Beside,
+    near: Option<Near>,
 }
 
-/// La place d'une petite barre près de ce qui est choisi.
-#[derive(Default)]
-pub struct Beside(Option<Near>);
-
-/// De quel côté de l'objet est la petite barre, et pour quoi ce côté a été choisi.
+/// De quel côté de l'équipement est la petite barre, et pour quoi ce côté a été choisi.
 struct Near {
-    object: ObjectId,
+    device: ObjectId,
     seen: (Version, View, Rect, Rect),
     side: usize,
-}
-
-/// Près de quoi une petite barre se pose.
-pub struct Around<'a> {
-    pub object: &'a ObjectId,
-    /// Sa place dans la fenêtre.
-    pub place: Rect,
-    /// Il monte : dessus ou dessous, la barre serait sur lui.
-    pub climbs: bool,
-    /// Le coin du plan.
-    pub corner: Pos2,
-}
-
-impl Beside {
-    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
-    /// bouge, et à égalité. `None` si l'objet n'est pas à l'écran, ou si aucun côté n'a la place.
-    pub fn find(
-        &mut self,
-        session: &Session,
-        around: &Around<'_>,
-        size: egui::Vec2,
-        free: Rect,
-    ) -> Option<Pos2> {
-        let Around {
-            object,
-            place: device,
-            corner,
-            climbs,
-        } = *around;
-        if !free.intersects(device) {
-            return None;
-        }
-        let mut sides = sides(device, size, free);
-        if climbs && (sides[2].is_some() || sides[3].is_some()) {
-            sides[..2].fill(None);
-        }
-        let before = self.0.take_if(|near| near.object == *object);
-        let seen = (session.plan().version(), session.view(), device, free);
-        let known = before.as_ref().map(|near| near.side);
-        if let Some(near) = before.filter(|near| near.seen == seen) {
-            return sides[self.0.insert(near).side];
-        }
-        // Un équipement qui vient d'arriver attend le plan qui place son nom.
-        if known.is_none() && session.draft().is_some() {
-            return None;
-        }
-        let hides = |at: Pos2| {
-            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
-            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
-            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
-        };
-        let costs = sides.iter().enumerate();
-        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
-        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
-            let moves = |side: &usize| known.is_some_and(|known| known != *side);
-            let order = a.total_cmp(c).then(b.total_cmp(d));
-            order.then(moves(one).cmp(&moves(two)))
-        })?;
-        self.0 = Some(Near {
-            object: object.clone(),
-            seen,
-            side,
-        });
-        sides[side]
-    }
 }
 
 impl Rename {
@@ -316,6 +247,50 @@ impl Rename {
         named
     }
 
+    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
+    /// bouge, et à égalité. `None` si l'équipement n'est pas à l'écran, ou si aucun côté n'a la place.
+    fn beside(
+        &mut self,
+        id: &ObjectId,
+        session: &Session,
+        (corner, device): (Pos2, Rect),
+        size: egui::Vec2,
+        free: Rect,
+    ) -> Option<Pos2> {
+        if !free.intersects(device) {
+            return None;
+        }
+        let sides = sides(device, size, free);
+        let before = self.near.take_if(|near| near.device == *id);
+        let seen = (session.plan().version(), session.view(), device, free);
+        let known = before.as_ref().map(|near| near.side);
+        if let Some(near) = before.filter(|near| near.seen == seen) {
+            return sides[self.near.insert(near).side];
+        }
+        // Un équipement qui vient d'arriver attend le plan qui place son nom.
+        if known.is_none() && session.draft().is_some() {
+            return None;
+        }
+        let hides = |at: Pos2| {
+            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
+            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
+            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
+        };
+        let costs = sides.iter().enumerate();
+        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
+        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
+            let moves = |side: &usize| known.is_some_and(|known| known != *side);
+            let order = a.total_cmp(c).then(b.total_cmp(d));
+            order.then(moves(one).cmp(&moves(two)))
+        })?;
+        self.near = Some(Near {
+            device: id.clone(),
+            seen,
+            side,
+        });
+        sides[side]
+    }
+
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
     /// garder, et vrai si « Connecter » est cliqué.
     pub fn bar(
@@ -327,12 +302,7 @@ impl Rename {
         free: Rect,
     ) -> Option<(Option<Named>, bool)> {
         let device = session.selected()?;
-        let around = Around {
-            object: &device.id,
-            place: place_on(corner, &session.place(&device.id)?),
-            climbs: false,
-            corner,
-        };
+        let place = place_on(corner, &session.place(&device.id)?);
         let id = Id::unique("Nom dans la barre");
         let connect = Button::text("Connecter", Look::Bare)
             .with(Glyph::Cable)
@@ -342,7 +312,7 @@ impl Rename {
             .editing
             .as_ref()
             .is_some_and(|editing| editing.spot == Spot::Bar);
-        let at = self.near.find(session, &around, size, free)?;
+        let at = self.beside(&device.id, session, (corner, place), size, free)?;
         let named = if is_writing { self.keys(ui, id) } else { None };
         let mut connects = false;
         egui::Area::new(Id::unique("Équipement choisi"))

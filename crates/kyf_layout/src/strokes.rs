@@ -1,5 +1,5 @@
-//! Le trait de chaque support : sa couleur, son épaisseur et ses tirets. Deux supports se distinguent aussi sans la
-//! couleur, sauf ceux d'une même famille.
+//! Le trait de chaque support : sa couleur, son épaisseur et ses tirets. Deux supports d'une même couleur ont des tirets
+//! différents, sauf radio et cellulaire, console et USB, cuivre et support personnalisé.
 
 use kyf_model::{LineStyle, Link, Medium};
 use kyf_scene::{Dash, Stroke, Token};
@@ -32,7 +32,9 @@ pub fn medium_stroke(medium: Option<Medium>) -> Stroke {
         Medium::Copper | Medium::Custom => (Token::Copper, 2.0, None),
         Medium::SingleModeFiber => (Token::Fiber, 3.5, None),
         Medium::MultiModeFiber => (Token::Fiber, 3.5, Some(even(14.0, 3.0))),
-        Medium::Dac | Medium::Aoc => (Token::Direct, 3.0, None),
+        Medium::Dac => (Token::Direct, 3.0, None),
+        // Un écart avec kyfRev, qui le dessine comme le DAC. Le vide est assez large pour se voir à tous les zooms.
+        Medium::Aoc => (Token::Direct, 3.0, Some(even(8.0, 7.0))),
         Medium::FibreChannel => (Token::FibreChannel, 3.5, Some([2.0, 2.0, 10.0, 2.0])),
         Medium::Radio | Medium::Cellular => (Token::Radio, 2.0, Some(even(1.0, 6.0))),
         Medium::Virtual => (Token::Virtual, 2.0, Some(even(6.0, 4.0))),
