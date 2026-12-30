@@ -7,7 +7,7 @@ use super::Session;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
-use kyf_layout::{Gesture, Hints};
+use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Document, ModelError, ObjectId, Position};
 use kyf_scene::{Point, Scene};
 use std::collections::HashSet;
@@ -64,8 +64,8 @@ impl From<ModelError> for Refused {
 /// `back` mène de la mémoire d'après le pas à celle d'avant, et `forth` l'inverse.
 #[derive(Debug, Default)]
 pub(super) struct Routes {
-    back: Hints,
-    forth: Hints,
+    back: Lost,
+    forth: Lost,
 }
 
 impl Routes {
@@ -166,6 +166,9 @@ impl Session {
         };
         if let Some(Routes { back, .. }) = undone {
             self.memory = Arc::new((*self.memory).clone().with(&back));
+        } else if let Some(memory) = self.memory.unseen() {
+            // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
+            self.remember(Arc::new(memory));
         }
         self.change(next, &after);
         Ok(Some(report))
@@ -226,7 +229,24 @@ impl Session {
             .iter()
             .find(|id| self.document.rank(id).is_some())
             .cloned();
+        self.trim_dropped();
         self.look_again();
+    }
+
+    /// Le document a changé après un lâcher : la dernière image ne montre plus ce qui est parti. Si tout est revenu comme au plan,
+    /// c'est lui qui se montre.
+    fn trim_dropped(&mut self) {
+        let Some(live) = &mut self.dropped else { return };
+        if self.document == *self.plan.document() {
+            self.dropped = None;
+            return;
+        }
+        let devices = self.document.devices().iter().map(|device| &device.id);
+        let links = self.document.links().iter().map(|link| &link.id);
+        let own: HashSet<&str> = devices.chain(links).map(ObjectId::as_str).collect();
+        for scene in [&mut live.still, &mut live.moving] {
+            scene.items.retain(|item| own.contains(&*item.object));
+        }
     }
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
@@ -362,7 +382,8 @@ impl Session {
     }
 
     /// Finit le déplacement : un pas à annuler. Faux si tout est revenu à sa place, sans pas. La dernière image reste à montrer
-    /// jusqu'au nouveau plan, qui la reprend.
+    /// jusqu'au nouveau plan, qui la reprend. Au-delà de 1 000 câbles touchés, elle ne cherchait pas leur route : le plan leur
+    /// en choisit une, et beaucoup changent alors.
     ///
     /// # Errors
     /// Un défaut du programme : tout revient à sa place.
@@ -382,7 +403,7 @@ impl Session {
         let played = self.run(&Command::Move { objects, by }, None);
         let moved = matches!(played, Ok(Some(_)));
         if moved {
-            // Les câbles touchés garderont la route de la dernière image.
+            // Les câbles touchés garderont la route de la dernière image, sauf s'ils étaient trop nombreux pour en chercher une.
             self.remember(Arc::new(gesture.finish(&self.memory)));
             self.dropped = Some(live);
         }

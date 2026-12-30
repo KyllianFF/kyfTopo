@@ -4,6 +4,7 @@
 
 mod commands;
 mod session;
+mod skipped;
 
 use kyf_app::samples::{self, Template};
 use kyf_edit::Command;

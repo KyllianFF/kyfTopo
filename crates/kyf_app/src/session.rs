@@ -524,7 +524,9 @@ impl Session {
             ..plan.ties.wanted(&self.focus, self.hovered, selected)
         };
         let mut labels = plan.labels();
-        let found = labels.reveal(&wanted, zoom);
+        let mut found = labels.reveal(&wanted, zoom);
+        // Un équipement qui bouge n'est plus là où le plan écrirait son nom.
+        found.retain(|(_, speaker)| !self.aside.contains(&Target::from(*speaker)));
         for (label, speaker) in found {
             let zone = label.area(zoom);
             for rank in plan.index.candidates(&zone) {
@@ -572,6 +574,10 @@ impl Session {
     /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il s'écrit à ce zoom.
     pub fn name_place(&self) -> Option<(Side, Rect)> {
         let id = self.selected.as_ref()?;
+        let rank = self.plan.document().rank(id)?;
+        if self.aside.contains(&Target::Device(rank)) {
+            return None;
+        }
         let revealed = self
             .revealed
             .items
