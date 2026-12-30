@@ -7,7 +7,7 @@ use kyf_model::{
 use std::collections::HashSet;
 
 /// Ce qui suit un déplacement, avec son rang.
-struct Carried<'a> {
+pub(crate) struct Carried<'a> {
     devices: Vec<(usize, &'a Device)>,
     /// Les câbles dont les deux bouts bougent : leur tracé suit.
     links: Vec<(usize, &'a Link)>,
@@ -30,8 +30,16 @@ impl<'a> Carried<'a> {
         }
     }
 
+    /// Tout ce qui est donné, verrou ou non : une copie n'a pas encore de place à garder.
+    pub fn all(devices: &'a [Device], links: &'a [Link]) -> Self {
+        Self {
+            devices: devices.iter().enumerate().collect(),
+            links: links.iter().enumerate().collect(),
+        }
+    }
+
     /// Le plus grand décalage possible vers `by` : rien ne sort du plan, et tout garde ses écarts.
-    fn reach(&self, by: Position) -> Position {
+    pub fn reach(&self, by: Position) -> Position {
         let mut x = Room::default();
         let mut y = Room::default();
         let devices = self.devices.iter().map(|(_, device)| &device.position);
@@ -90,7 +98,7 @@ pub fn reach(document: &Document, objects: &[ObjectId], by: Position) -> Result<
     Ok(Carried::new(document, &crate::chosen(document, objects)?).reach(by))
 }
 
-fn readable(by: Position) -> Result<(), Refusal> {
+pub(crate) fn readable(by: Position) -> Result<(), Refusal> {
     if by.x.is_finite() && by.y.is_finite() {
         Ok(())
     } else {
@@ -105,6 +113,26 @@ fn moved(place: f64, by: f64, most: f64) -> f64 {
     place.max(-most).min(most) + 0.0
 }
 
+/// Une place du plan, décalée.
+pub(crate) fn place(place: Position, by: Position) -> Position {
+    Position {
+        x: moved(place.x, by.x, MAX_COORDINATE),
+        y: moved(place.y, by.y, MAX_COORDINATE),
+    }
+}
+
+/// Un câble dont les deux bouts bougent : son tracé suit.
+pub(crate) fn route(link: &Link, by: Position) -> Link {
+    Link {
+        waypoints: link.waypoints.iter().map(|point| place(*point, by)).collect(),
+        landing: link.landing.map(|landing| match landing {
+            Landing::Vertical(place) => Landing::Vertical(moved(place, by.x, MAX_LANDING)),
+            Landing::Horizontal(place) => Landing::Horizontal(moved(place, by.y, MAX_LANDING)),
+        }),
+        ..link.clone()
+    }
+}
+
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> Result<Transaction, Refusal> {
     readable(by)?;
     let carried = Carried::new(document, chosen);
@@ -112,12 +140,8 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> R
     if by == Position::default() {
         return Ok(Transaction::default());
     }
-    let at = |place: Position| Position {
-        x: moved(place.x, by.x, MAX_COORDINATE),
-        y: moved(place.y, by.y, MAX_COORDINATE),
-    };
     let devices = carried.devices.iter().filter_map(|(rank, device)| {
-        let position = at(device.position);
+        let position = place(device.position, by);
         (position != device.position).then(|| {
             let after = Device {
                 position,
@@ -127,14 +151,7 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> R
         })
     });
     let links = carried.links.iter().filter_map(|(rank, link)| {
-        let after = Link {
-            waypoints: link.waypoints.iter().copied().map(at).collect(),
-            landing: link.landing.map(|landing| match landing {
-                Landing::Vertical(place) => Landing::Vertical(moved(place, by.x, MAX_LANDING)),
-                Landing::Horizontal(place) => Landing::Horizontal(moved(place, by.y, MAX_LANDING)),
-            }),
-            ..(*link).clone()
-        };
+        let after = route(link, by);
         (after != **link).then(|| Change::replaced(*rank, (*link).clone(), after))
     });
     Ok(Transaction {

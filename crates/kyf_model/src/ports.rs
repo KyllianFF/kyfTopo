@@ -125,6 +125,28 @@ pub struct PortVlans {
     pub tagged: Option<VlanList>,
 }
 
+/// Le genre d'une interface : ce qui s'y branche.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PortKind {
+    /// Une prise de cuivre. Un genre absent d'un fichier en est aussi, comme dans kyfRev.
+    #[default]
+    Copper,
+    /// Un logement de fibre.
+    Fiber,
+    /// Wi-Fi ou cellulaire.
+    Radio,
+    /// Aucune prise : une carte de machine virtuelle, l'accès à un nuage.
+    Virtual,
+    /// Un port console.
+    Console,
+    /// Fibre Channel ou SAS.
+    Storage,
+    /// Un port USB.
+    Usb,
+    /// Autre chose.
+    Other,
+}
+
 /// Une interface d'un équipement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Interface {
@@ -132,6 +154,10 @@ pub struct Interface {
     pub id: ObjectId,
     /// Son nom, [`MAX_SHORT_TEXT`] caractères au plus.
     pub name: String,
+    /// Son genre.
+    pub kind: PortKind,
+    /// Vrai si elle accepte plusieurs câbles : Internet, un panneau de brassage.
+    pub shared: bool,
     /// Son débit.
     pub speed: Option<Speed>,
     /// Ses VLAN, si elle en a.
@@ -141,11 +167,13 @@ pub struct Interface {
 }
 
 impl Interface {
-    /// Une interface qui n'a que son nom.
+    /// Une interface en cuivre qui n'a que son nom.
     pub fn new(id: ObjectId, name: impl Into<String>) -> Self {
         Self {
             id,
             name: name.into(),
+            kind: PortKind::Copper,
+            shared: false,
             speed: None,
             vlans: None,
             address: None,

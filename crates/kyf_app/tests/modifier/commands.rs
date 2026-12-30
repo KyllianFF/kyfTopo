@@ -120,7 +120,9 @@ fn trois_cents_actions_s_annulent_et_se_retablissent() {
                     let next = document.apply(&patch).unwrap();
                     assert!(dangling(&next).is_subset(&dangling(&document)), "{command:?}");
                     let changed = !patch.is_empty();
-                    let (Command::Move { objects, .. } | Command::Delete { objects }) = command;
+                    let (Command::Move { objects, .. } | Command::Delete { objects }) = command else {
+                        unreachable!()
+                    };
                     history.push(patch, objects.clone(), Vec::new());
                     if changed {
                         states.truncate(now + 1);

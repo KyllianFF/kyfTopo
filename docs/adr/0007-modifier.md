@@ -25,6 +25,15 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 
 **Au lâcher, le plan reprend la dernière image.** Deux exceptions. Au-delà de 1 000 câbles à router pendant le geste, l'image prend la route habituelle sans chercher, et le plan choisit ensuite : à 2 000 équipements dont un sur deux se déplace, 1 438 câbles sur 2 486 changent alors de route. Et si le décalage n'est pas entier, un câble dont les deux bouts bougent se recale d'une unité environ.
 
+**Ajouter ne casse rien.** Ce qui arrive se place après le reste, sous des identifiants tirés au hasard et comparés à ceux des équipements, des câbles et des agrégats du schéma. Un collage évite aussi tous ceux de l'original. Une interface n'est unique que dans son équipement.
+
+- **Les bornes sont celles de la lecture** : 20 000 équipements, câbles ou agrégats, 500 000 interfaces, 200 000 points de passage. Au-delà, la commande est refusée en entier : le schéma ne se rouvrirait pas.
+- **Une copie ne dépend de rien.** Elle laisse les adresses et le verrou, et ne cite que ce qu'elle porte. Un câble dont l'interface manquait déjà est gardé sans interface ; kyfRev le perdait.
+- **La copie d'une copie** s'appelle « SW 1 copie 2 », pas « SW 1 copie copie ». Un nom trop long est coupé avant « copie ».
+- **Les noms des VLAN ne suivent pas** d'un schéma à l'autre : seuls leurs numéros sont dans les interfaces.
+- **Un nom** est nettoyé comme à la lecture : une ligne, aucun signe invisible. Le verrou tient la place d'un équipement, pas son nom, comme dans kyfRev.
+- **Un type inconnu** est refusé. kyfRev posait un « Générique » à la place, sans le dire.
+
 **Écarté.**
 
 - Une commande inverse, écrite à la main : il en faudrait une par commande, donc une occasion d'erreur par commande.

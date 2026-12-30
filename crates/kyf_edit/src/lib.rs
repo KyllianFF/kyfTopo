@@ -3,18 +3,24 @@
 //! Rien ici ne change un document en place, et rien n'écrit de phrase : un refus est un code et ses paramètres, un compte
 //! rendu des noms à compter.
 
+mod add;
 mod delete;
 mod history;
 mod ids;
+mod paste;
+mod rename;
 mod shift;
 
+pub use add::free_place;
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
+pub use paste::Clip;
 pub use shift::reach;
 
-use kyf_model::{Document, ObjectId, Patch, Position};
+use kyf_model::{Document, MAX_NAME, ObjectId, Patch, Position};
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 /// Ce qui est voulu. Une sélection se donne telle quelle, câbles compris, dans n'importe quel ordre.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +38,32 @@ pub enum Command {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
     },
+    /// Pose un équipement neuf, avec les interfaces de son type et un nom libre : « SW 3 ».
+    Add {
+        /// La clé de son type dans le catalogue.
+        kind: String,
+        /// Son centre. Hors du plan, il est ramené au bord.
+        at: Position,
+    },
+    /// Colle une copie, d'ici ou d'un autre schéma. Au bord du plan, elle s'arrête d'un bloc.
+    Paste {
+        /// La copie.
+        clip: Arc<Clip>,
+        /// Le décalage depuis la place d'origine : voir [`Clip::shift`].
+        by: Position,
+    },
+    /// Copie et colle d'un coup, juste à côté. Sans équipement choisi, rien ne se passe.
+    Duplicate {
+        /// Les objets choisis.
+        objects: Vec<ObjectId>,
+    },
+    /// Change le nom d'un équipement, même verrouillé : le verrou ne tient que sa place.
+    Rename {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le nom voulu. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+    },
 }
 
 /// Ce qu'une commande change, et ce qu'il faut en dire.
@@ -39,11 +71,11 @@ pub enum Command {
 pub struct Transaction {
     /// La différence. Elle est vide si la commande n'a aucun effet.
     pub patch: Patch,
-    /// Ce qui est parti, et ce qui n'a pas voulu.
+    /// Ce qui est parti ou arrivé, et ce qui n'a pas voulu.
     pub report: Report,
 }
 
-/// Ce qui est parti, dans l'ordre du document. Un câble n'y est qu'une fois, qu'il ait été choisi ou non.
+/// Ce qui est parti et ce qui est arrivé, dans l'ordre du document. Un câble n'y est qu'une fois, qu'il ait été choisi ou non.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Les noms des équipements.
@@ -54,6 +86,36 @@ pub struct Report {
     pub aggregates: Vec<String>,
     /// Les noms des équipements choisis qui restent, parce qu'ils sont verrouillés.
     pub locked: Vec<String>,
+    /// Les équipements arrivés : ce sont eux qu'il faut choisir ensuite.
+    pub added: Vec<Added>,
+    /// Le nouveau nom d'un équipement, tel qu'il est gardé.
+    pub renamed: Option<String>,
+}
+
+/// Un équipement arrivé.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    /// Son identifiant.
+    pub id: ObjectId,
+    /// La clé de son type.
+    pub kind: Arc<str>,
+    /// Son nom.
+    pub name: String,
+}
+
+/// Ce dont un document a trop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// Des équipements.
+    Devices,
+    /// Des câbles.
+    Links,
+    /// Des agrégats.
+    Aggregates,
+    /// Des interfaces, tous équipements réunis.
+    Interfaces,
+    /// Des points de passage, tous câbles réunis.
+    Waypoints,
 }
 
 /// Pourquoi une commande est refusée. Le document ne change pas.
@@ -61,8 +123,21 @@ pub struct Report {
 pub enum Refusal {
     /// Aucun équipement ni câble ne porte cet identifiant.
     UnknownObject(ObjectId),
-    /// Le décalage n'est pas un nombre.
+    /// Le décalage, ou la place, n'est pas un nombre.
     InvalidShift,
+    /// Le catalogue n'a pas ce type.
+    UnknownKind(String),
+    /// Le schéma en aurait trop : il ne se rouvrirait pas.
+    TooMany {
+        /// De quoi.
+        what: Counted,
+        /// Combien il peut en avoir.
+        most: usize,
+    },
+    /// Un équipement doit avoir un nom.
+    EmptyName,
+    /// Le nom dépasse [`MAX_NAME`] caractères.
+    NameTooLong,
 }
 
 impl Refusal {
@@ -71,6 +146,10 @@ impl Refusal {
         match self {
             Self::UnknownObject(_) => "EDT-001",
             Self::InvalidShift => "EDT-002",
+            Self::UnknownKind(_) => "EDT-003",
+            Self::TooMany { .. } => "EDT-004",
+            Self::EmptyName => "EDT-005",
+            Self::NameTooLong => "EDT-006",
         }
     }
 }
@@ -79,7 +158,20 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownObject(id) => write!(f, "{} : {id} n'est pas dans le schéma", self.code()),
-            Self::InvalidShift => write!(f, "{} : décalage illisible", self.code()),
+            Self::InvalidShift => write!(f, "{} : décalage ou place illisible", self.code()),
+            Self::UnknownKind(kind) => write!(f, "{} : type inconnu, {kind}", self.code()),
+            Self::TooMany { what, most } => {
+                let what = match what {
+                    Counted::Devices => "équipements",
+                    Counted::Links => "câbles",
+                    Counted::Aggregates => "agrégats",
+                    Counted::Interfaces => "interfaces",
+                    Counted::Waypoints => "points de passage",
+                };
+                write!(f, "{} : plus de {most} {what}", self.code())
+            }
+            Self::EmptyName => write!(f, "{} : nom vide", self.code()),
+            Self::NameTooLong => write!(f, "{} : nom de plus de {MAX_NAME} caractères", self.code()),
         }
     }
 }
@@ -90,10 +182,17 @@ impl std::error::Error for Refusal {}
 ///
 /// # Errors
 /// Une commande impossible, entière : elle ne se fait jamais à moitié.
-pub fn plan(document: &Document, command: &Command, _ids: &mut Ids) -> Result<Transaction, Refusal> {
+pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Transaction, Refusal> {
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
+        Command::Add { kind, at } => add::plan(document, kind, *at, ids),
+        Command::Paste { clip, by } => paste::plan(document, clip, *by, ids),
+        Command::Duplicate { objects } => match Clip::copy(document, objects)? {
+            Some(clip) => paste::plan(document, &clip, paste::BESIDE, ids),
+            None => Ok(Transaction::default()),
+        },
+        Command::Rename { device, name } => rename::plan(document, device, name),
     }
 }
 

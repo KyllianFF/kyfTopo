@@ -1,0 +1,231 @@
+//! Copier, coller, dupliquer.
+
+use crate::shift::{self, Carried};
+use crate::{Ids, Refusal, Transaction, add};
+use kyf_model::{Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, Position};
+use std::collections::{HashMap, HashSet};
+
+/// Le décalage d'une copie double.
+pub const BESIDE: Position = Position { x: 40.0, y: 40.0 };
+/// Ce que chaque collage de la même copie ajoute au précédent, à droite et en bas.
+const PASTE_STEP: f64 = 28.0;
+/// Ce que porte le nom d'une copie.
+const COPY: &str = " copie";
+/// Caractères gardés du nom d'origine : la suite tient toujours, numéro compris.
+const MAX_BASE: usize = MAX_NAME - 12;
+
+/// Une copie : des équipements, leurs câbles et leurs agrégats. Elle ne dépend plus du schéma d'où elle vient, et ne cite rien
+/// qu'elle n'a pas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    devices: Vec<Device>,
+    links: Vec<Link>,
+    aggregates: Vec<Aggregate>,
+}
+
+impl Clip {
+    /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
+    /// copie d'avant est à garder.
+    ///
+    /// Les adresses et le verrou n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau.
+    ///
+    /// # Errors
+    /// Un objet inconnu.
+    pub fn copy(document: &Document, objects: &[ObjectId]) -> Result<Option<Self>, Refusal> {
+        let chosen = crate::chosen(document, objects)?;
+        let devices = document.devices().iter();
+        let devices: Vec<Device> = devices
+            .filter(|device| chosen.contains(&device.id))
+            .map(|device| Device {
+                address: None,
+                locked: false,
+                interfaces: device
+                    .interfaces
+                    .iter()
+                    .map(|port| Interface {
+                        address: None,
+                        ..port.clone()
+                    })
+                    .collect(),
+                ..device.clone()
+            })
+            .collect();
+        if devices.is_empty() {
+            return Ok(None);
+        }
+        // Un vieux fichier peut citer des interfaces absentes : la copie ne les cite plus.
+        let ports: HashSet<(&ObjectId, &ObjectId)> = devices
+            .iter()
+            .flat_map(|device| device.interfaces.iter().map(|port| (&device.id, &port.id)))
+            .collect();
+        let end = |end: &End| End {
+            device: end.device.clone(),
+            interface: end
+                .interface
+                .clone()
+                .filter(|port| ports.contains(&(&end.device, port))),
+        };
+        let links = document.links().iter();
+        let links = links
+            .filter(|link| chosen.contains(&link.a.device) && chosen.contains(&link.b.device))
+            .map(|link| Link {
+                a: end(&link.a),
+                b: end(&link.b),
+                ..link.clone()
+            });
+        let aggregates = document.aggregates().iter();
+        let aggregates = aggregates
+            .filter(|aggregate| chosen.contains(&aggregate.device))
+            .map(|aggregate| {
+                let mut aggregate = aggregate.clone();
+                let device = &aggregate.device;
+                aggregate.members.retain(|port| ports.contains(&(device, port)));
+                aggregate
+            })
+            .filter(|aggregate| !aggregate.members.is_empty());
+        let (links, aggregates) = (links.collect(), aggregates.collect());
+        Ok(Some(Self {
+            devices,
+            links,
+            aggregates,
+        }))
+    }
+
+    /// Le nombre d'équipements : « Copié (3) ». Jamais zéro.
+    pub fn count(&self) -> usize {
+        self.devices.len()
+    }
+
+    /// Les noms des équipements, un par ligne : le texte à donner au presse-papiers de Windows.
+    pub fn text(&self) -> String {
+        let names: Vec<&str> = self.devices.iter().map(|device| &*device.name).collect();
+        names.join("\r\n")
+    }
+
+    /// Le décalage qui met le milieu de la copie en `center`. `pasted` : combien de fois elle a déjà été collée ; chaque fois la pousse
+    /// un peu, pour ne pas recouvrir la précédente.
+    pub fn shift(&self, center: Position, pasted: usize) -> Position {
+        let axis = |of: fn(&Position) -> f64| {
+            let places = self.devices.iter().map(|device| of(&device.position));
+            let (low, high) = places.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), place| {
+                (low.min(place), high.max(place))
+            });
+            // Entier : les câbles à angle gardent leur tracé exact.
+            (of(&center) - f64::midpoint(low, high) + PASTE_STEP * pasted as f64 + 0.5).floor()
+        };
+        Position {
+            x: axis(|place| place.x),
+            y: axis(|place| place.y),
+        }
+    }
+}
+
+/// Rien de la copie ne garde son identifiant, interfaces comprises.
+pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Result<Transaction, Refusal> {
+    shift::readable(by)?;
+    let by = Carried::all(&clip.devices, &clip.links).reach(by);
+    let ports = clip.devices.iter().flat_map(|device| &device.interfaces);
+    let mut taken = Ids::taken(document);
+    taken.extend(clip.devices.iter().map(|device| device.id.clone()));
+    taken.extend(clip.links.iter().map(|link| link.id.clone()));
+    taken.extend(clip.aggregates.iter().map(|aggregate| aggregate.id.clone()));
+    taken.extend(ports.map(|port| port.id.clone()));
+
+    let mut names = Names::new(document);
+    let mut new_devices: HashMap<&ObjectId, ObjectId> = HashMap::new();
+    let mut new_ports: HashMap<(&ObjectId, &ObjectId), ObjectId> = HashMap::new();
+    let mut devices = Vec::with_capacity(clip.devices.len());
+    for device in &clip.devices {
+        let id = ids.draw("d", &mut taken);
+        new_devices.insert(&device.id, id.clone());
+        let interfaces = device.interfaces.iter().map(|port| {
+            let id = ids.draw("i", &mut taken);
+            new_ports.insert((&device.id, &port.id), id.clone());
+            Interface { id, ..port.clone() }
+        });
+        devices.push(Device {
+            id,
+            interfaces: interfaces.collect(),
+            name: names.copy(&device.name),
+            position: shift::place(device.position, by),
+            ..device.clone()
+        });
+    }
+    let end = |end: &End| {
+        let port = end.interface.as_ref();
+        Some(End {
+            device: new_devices.get(&end.device)?.clone(),
+            interface: port.and_then(|port| new_ports.get(&(&end.device, port)).cloned()),
+        })
+    };
+    let links = clip.links.iter().filter_map(|link| {
+        Some(Link {
+            a: end(&link.a)?,
+            b: end(&link.b)?,
+            id: ids.draw("l", &mut taken),
+            ..shift::route(link, by)
+        })
+    });
+    let links = links.collect();
+    let aggregates = clip.aggregates.iter().filter_map(|aggregate| {
+        let members = aggregate.members.iter();
+        let members = members.filter_map(|port| new_ports.get(&(&aggregate.device, port)).cloned());
+        Some(Aggregate {
+            device: new_devices.get(&aggregate.device)?.clone(),
+            id: ids.draw("a", &mut taken),
+            members: members.collect(),
+            ..aggregate.clone()
+        })
+    });
+    let aggregates = aggregates.collect();
+    add::arrive(document, devices, links, aggregates)
+}
+
+/// Les noms pris, et le prochain numéro à essayer pour chaque nom copié : coller mille équipements du même nom reste rapide.
+struct Names {
+    taken: HashSet<String>,
+    next: HashMap<String, usize>,
+}
+
+impl Names {
+    fn new(document: &Document) -> Self {
+        Self {
+            taken: document
+                .devices()
+                .iter()
+                .map(|device| device.name.clone())
+                .collect(),
+            next: HashMap::new(),
+        }
+    }
+
+    /// « SW 1 copie », puis « SW 1 copie 2 ». La copie d'une copie prend le numéro suivant, au lieu d'un second « copie ».
+    fn copy(&mut self, name: &str) -> String {
+        let base: String = original(name).chars().take(MAX_BASE).collect();
+        let base = base.trim_end();
+        let next = self.next.entry(base.to_owned()).or_insert(1);
+        loop {
+            let name = match *next {
+                1 => format!("{base}{COPY}"),
+                rank => format!("{base}{COPY} {rank}"),
+            };
+            *next += 1;
+            // Un équipement peut n'avoir aucun nom.
+            let name = name.trim_start().to_owned();
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+}
+
+/// Le nom sans la marque d'une copie d'avant.
+fn original(name: &str) -> &str {
+    let unnumbered = name.trim_end_matches(|digit: char| digit.is_ascii_digit());
+    let unnumbered = match unnumbered.strip_suffix(' ') {
+        Some(text) if unnumbered.len() < name.len() => text,
+        _ => name,
+    };
+    let base = unnumbered.strip_suffix(COPY).map(str::trim_end);
+    base.filter(|base| !base.is_empty()).unwrap_or(name)
+}
