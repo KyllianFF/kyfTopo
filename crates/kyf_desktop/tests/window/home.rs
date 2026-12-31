@@ -19,7 +19,7 @@ fn ago(days: u64, hour: u64, minute: u64) -> Duration {
 type Line = (Recent, Option<Sample>);
 
 fn recent(folder: &str, name: &str, time: Duration, sample: Option<Sample>) -> Line {
-    let path = PathBuf::from(format!(r"{folder}\{name}.kyftopo"));
+    let path = Path::new(folder).join(format!("{name}.kyftopo"));
     let recent = Recent {
         id: RecentId::of(&path),
         path,
@@ -1694,6 +1694,7 @@ fn quitter_les_versions_autrement() {
     assert!(bench.window.query_by_label("Ajouter").is_some());
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::sync::PoisonError;
