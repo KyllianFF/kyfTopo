@@ -282,7 +282,7 @@ fn un_lien_reste_un_lien() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use kyf_storage::{Binned, Entry, Fault, Identity, Look, Reason, Secrecy, Whereabouts};
+    use kyf_storage::{Binned, Entry, Fault, Identity, Look, Owner, Reason, Secrecy, Whereabouts};
     use std::cell::Cell;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::process::CommandExt;
@@ -660,7 +660,13 @@ mod windows {
         write_draft(&mut recovery.draft(Work::start()), &DISK, NEW, 1).unwrap();
         let versions = Versions::new(under(&deep, "versions"));
         let kept = versions
-            .keep(&DISK, None, Reason::SetAside, NEW, Secrecy::Ordinary)
+            .keep(
+                &DISK,
+                Owner::Draft(&deep),
+                Reason::SetAside,
+                NEW,
+                Secrecy::Ordinary,
+            )
             .unwrap();
         assert!(kept.path().as_os_str().len() > 270);
         assert_eq!(versions.read(&DISK, &kept).unwrap(), NEW);

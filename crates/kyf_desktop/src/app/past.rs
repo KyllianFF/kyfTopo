@@ -4,7 +4,7 @@ use super::App;
 use crate::banner;
 use crate::bar::EDGE;
 use crate::theme::Palette;
-use crate::versions::{Ask, See};
+use crate::versions::{Ask, See, Versions};
 use eframe::egui::{Context, Popup, Ui};
 
 impl App {
@@ -28,10 +28,12 @@ impl App {
             self.open.tabs.hide_history(now);
             ctx.request_repaint();
         }
+        self.versions.note(None);
         self.give_view_back();
     }
 
-    /// Rend au schéma sa vue et sa taille, une fois l'écran fermé. Il peut s'être fermé seul : on est revenu à une version.
+    /// Rend au schéma sa vue et sa taille, une fois l'écran fermé. Il peut s'être fermé seul : on est revenu à une version, et le plan
+    /// ne bouge pas.
     pub(super) fn give_view_back(&mut self) {
         if let Some(work) = self.open.shown() {
             self.versions.give_back(work, self.open.session_mut());
@@ -43,6 +45,7 @@ impl App {
         self.compute(ui.ctx());
         banner::say(ui, None);
         let is_asking = self.asks();
+        self.versions.note(self.open.tabs.history());
         self.versions.plan(ui, self.open.session_mut());
         let version = self.session().version();
         let name = self
@@ -52,6 +55,7 @@ impl App {
             .map(kyf_app::tabs::Tab::name)
             .unwrap_or_default();
         let (open, versions, now) = (&self.open, &mut self.versions, self.open.date());
+        let can_go_back = open.tabs.can_go_back();
         let asks = open.tabs.history().map(|history| {
             open.dated(|clock| {
                 let see = See {
@@ -60,6 +64,7 @@ impl App {
                     now,
                     clock,
                     is_asking,
+                    can_go_back,
                 };
                 versions.show(ui, palette, &see)
             })
@@ -67,7 +72,8 @@ impl App {
         if is_asking {
             self.notices.wait(ui);
         } else {
-            let (pressed, _) = self.notices.show(ui, palette, version, None, EDGE);
+            let room = Versions::room(ui).shrink(EDGE);
+            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_tabs(ui, palette);

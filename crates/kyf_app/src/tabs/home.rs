@@ -1,7 +1,7 @@
 //! L'accueil : les récents et leurs aperçus.
 
 use super::Tabs;
-use crate::files::{Demand, Drawing, Recent, RecentId, Seen, ShelfJob, Whereabouts};
+use crate::files::{Demand, Drawing, Proof, Recent, RecentId, Seen, ShelfJob, Whereabouts};
 use kyf_storage::{Secrecy, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -163,6 +163,10 @@ impl Tabs {
     pub fn seek_recents(&mut self) {
         self.recents.marks.clear();
         self.out.push(Demand::Shelf(ShelfJob::Recents));
+        if !self.recents.is_known {
+            // Une fois par lancement, après la liste : l'accueil l'attend.
+            self.trim_versions();
+        }
     }
 
     /// Demande un aperçu, une demi-seconde après l'arrivée sur sa ligne. Il est lu sur ce poste : ni le fichier ni le réseau ne le sont.
@@ -188,9 +192,15 @@ impl Tabs {
         self.open_from([path], Some(From::Sought(id)));
     }
 
-    pub(super) fn follow_recent(&mut self, id: RecentId, place: &Path) {
+    /// `print` : l'empreinte de ce fichier. Les versions ne suivent que s'il a le contenu que l'on connaissait.
+    pub(super) fn follow_recent(&mut self, id: RecentId, place: &Path, print: Option<String>) {
         let now = RecentId::of(place);
         if now != id {
+            if let (Some(line), Some(print)) = (self.recents.get(id), print) {
+                let (old, new) = (line.path.clone(), place.to_owned());
+                let job = ShelfJob::Move(old, new, Proof::Content(print));
+                self.out.push(Demand::Shelf(job));
+            }
             self.recents.lines.retain(|line| line.id() != id);
             self.recents.drop_drawing(id);
             self.out.push(Demand::Shelf(ShelfJob::Follow(id, now)));

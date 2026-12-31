@@ -60,17 +60,23 @@ pub struct See<'a> {
     pub clock: Clock<'a>,
     /// Une question est posée par-dessus.
     pub is_asking: bool,
+    /// Voir [`kyf_app::tabs::Tabs::can_go_back`].
+    pub can_go_back: bool,
 }
 
 /// L'écran, d'une image à l'autre.
 #[derive(Default)]
 pub struct Versions {
-    /// Le schéma, sa vue et la taille de sa zone avant : elles lui sont rendues.
-    before: Option<(Work, View, Point)>,
+    /// Chaque schéma, sa vue et la taille de sa zone avant : elles lui sont rendues. Plusieurs si « Ouvrir à côté » a mené ailleurs.
+    before: Vec<(Work, View, Point)>,
     /// La vue commune à toutes les versions : on compare le même endroit.
     view: Option<View>,
     /// La place pour laquelle elle a été choisie, tant que l'on n'y a pas touché.
     fitted: Option<Vec2>,
+    /// « Revenir à cette version » attend sa réponse : fermé alors, l'écran laisse le plan où il est.
+    goes_back: bool,
+    /// La taille de sa zone.
+    size: Vec2,
     /// Quand l'écran s'est ouvert, pour monter du bas.
     opened: Option<f64>,
     arrives: bool,
@@ -124,19 +130,45 @@ fn row_id(version: Option<VersionId>) -> Id {
 impl Versions {
     /// L'écran s'ouvre : le clavier va sur « Maintenant ».
     pub fn open(&mut self, work: Work, session: &Session) {
+        let mut before = std::mem::take(&mut self.before);
+        before.retain(|(own, ..)| *own != work);
+        before.push((work, session.view(), session.size()));
         *self = Self {
-            before: Some((work, session.view(), session.size())),
+            before,
             arrives: true,
             ..Self::default()
         };
     }
 
+    /// Retient si l'on est en train de revenir à une version. `None` : on a fermé l'écran.
+    pub fn note(&mut self, history: Option<&History>) {
+        self.goes_back = history.is_some_and(History::is_going_back);
+    }
+
+    /// Ce que la liste ne couvre pas.
+    pub fn room(ui: &Ui) -> Rect {
+        Places::of(ui).free
+    }
+
     /// Rend à ce schéma la vue et la taille qu'il avait avant, une fois. La taille d'abord : la fenêtre recentre le plan d'après la
-    /// dernière qu'elle lui connaît.
+    /// dernière qu'elle lui connaît. S'il est revenu à une version, il garde celle où on la regardait : l'image ne bouge pas.
     pub fn give_back(&mut self, work: Work, session: &mut Session) {
-        if let Some((_, view, size)) = self.before.take_if(|(own, ..)| *own == work) {
-            session.resize(size.x, size.y);
-            session.set_view(view);
+        let Some(rank) = self.before.iter().position(|(own, ..)| *own == work) else {
+            return;
+        };
+        let (_, view, size) = self.before.remove(rank);
+        match self.view.filter(|_| std::mem::take(&mut self.goes_back)) {
+            Some(mut seen) => {
+                // La zone du plan passe aussi sous les onglets ; celle de cet écran, non.
+                let strip = f64::from(strip::HEIGHT);
+                session.resize(self.size.x.into(), f64::from(self.size.y) + strip);
+                seen.origin.y -= strip / seen.zoom;
+                session.set_view(seen);
+            }
+            None => {
+                session.resize(size.x, size.y);
+                session.set_view(view);
+            }
         }
     }
 
@@ -144,6 +176,7 @@ impl Versions {
     pub fn plan(&mut self, ui: &mut Ui, session: &mut Session) {
         let places = Places::of(ui);
         let rect = places.all;
+        self.size = rect.size();
         let size = places.free.size();
         if self.view.is_none() || self.fitted.is_some_and(|fitted| fitted != size) {
             session.resize(size.x.into(), size.y.into());
@@ -204,7 +237,7 @@ impl Versions {
         }));
         let chosen = see.history.chosen();
         let now = chosen.map(|past| past.id);
-        if !see.is_asking {
+        if !see.is_asking && !see.history.is_going_back() {
             listen(ui.ctx(), &lines, now, &mut asks);
         }
         self.list(ui, palette, see, &places, &lines, &mut asks);
@@ -212,8 +245,7 @@ impl Versions {
         if let Some(past) = chosen {
             let words = file_texts::viewing(past, see.clock);
             said = format!("{}. {}", words.title, words.text);
-            let is_ready = !see.history.is_opening();
-            banner(ui, palette, &places, &words, is_ready, &mut asks);
+            banner(ui, palette, &places, &words, see, &mut asks);
         }
         announce(ui, "version", places.all.min, &said);
         asks
@@ -324,7 +356,12 @@ impl Versions {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(SIDE);
-                                say(ui, texts::NO_VERSION, regular(TEXT), palette.second, Role::Label);
+                                let text = if see.history.is_unreadable() {
+                                    texts::UNREADABLE_VERSIONS
+                                } else {
+                                    texts::NO_VERSION
+                                };
+                                say(ui, text, regular(TEXT), palette.second, Role::Label);
                             });
                         }
                     });
@@ -405,14 +442,12 @@ impl Versions {
         let room = rect.width() - 2.0 * SIDE;
         let title = cut(ui, &line.title, strong(TEXT), ink, room);
         let under = cut(ui, &line.under, regular(12.5), second, room);
-        let is_alone = line.under.is_empty();
-        let height = title.size().y + if is_alone { 0.0 } else { under.size().y + 1.0 };
+        // Ses équipements se comptent après : leur place est gardée, rien ne bouge quand ils arrivent.
+        let height = title.size().y + under.size().y + 1.0;
         let at = pos2(rect.left() + SIDE - 1.0, rect.center().y - height / 2.0);
         let below = vec2(0.0, title.size().y + 1.0);
         ui.painter().galley(at, title, ink);
-        if !is_alone {
-            ui.painter().galley(at + below, under, second);
-        }
+        ui.painter().galley(at + below, under, second);
         focus_ring(ui, &response, rect.shrink(3.0), palette);
         if response.clicked() {
             response.request_focus();
@@ -486,7 +521,7 @@ fn banner(
     palette: &Palette,
     places: &Places,
     words: &file_texts::Banner,
-    is_ready: bool,
+    see: &See<'_>,
     asks: &mut Vec<Ask>,
 ) {
     let room = places.free.shrink(EDGE);
@@ -495,13 +530,21 @@ fn banner(
     } else {
         room.with_max_x(places.free.right() - EDGE)
     };
+    // Elle est à l'écran, et rien n'attend.
+    let is_ready = !see.history.is_opening() && !see.history.is_going_back();
     let buttons: Vec<_> = words
         .buttons
         .iter()
         .map(|button| {
             let is_main = *button == file_texts::Button::GoBack;
             let look = if is_main { Look::Primary } else { Look::Framed };
-            (*button, Button::text(button.text(), look).enabled(is_ready))
+            let shown = Button::text(button.text(), look);
+            let shown = if is_main && is_ready && !see.can_go_back {
+                shown.tip(texts::CANNOT_GO_BACK)
+            } else {
+                shown
+            };
+            (*button, shown.enabled(is_ready && (!is_main || see.can_go_back)))
         })
         .collect();
     let widths: Vec<f32> = buttons.iter().map(|(_, button)| button.needs(ui)).collect();

@@ -164,6 +164,12 @@ impl Recents {
         if pinned { self.pin(disk, now, true) } else { Ok(()) }
     }
 
+    /// Ce que contenait ce fichier la dernière fois qu'on l'a vu, tel qu'il s'enregistre : c'est de cela que se fait son dessin. `None`
+    /// s'il est protégé.
+    pub fn seen_content<D: Disk>(&self, disk: &D, id: RecentId) -> Option<Vec<u8>> {
+        self.0.read(disk, &drawing_of(id)).ok()?
+    }
+
     /// Le dernier dessin, lu sur ce poste seulement.
     pub fn drawing<D: Disk>(&self, disk: &D, id: RecentId) -> Option<Drawing> {
         let list = self.read(disk).ok()?;

@@ -43,6 +43,20 @@ Un disque ou un partage qui ne connaît pas cette demande le dit (codes 1, 50, 8
 
 **Les versions** gardent l'état d'ouverture avant le premier remplacement, et l'état qu'un conflit écarte. « Garder la mienne » garde les deux : l'état d'ouverture reste en mémoire jusque-là, car un conflit l'a effacé du disque. Si cette version ne peut pas s'écrire, l'enregistrement s'arrête et le dit. L'utilisateur peut passer outre.
 
+Le ménage garde les cinquante dernières versions d'un fichier, puis une par jour pendant trente jours, et 500 Mo en tout. **Ce qui vient d'être gardé reste** : rien de ce qui a moins d'une minute ne part. Une version datée de plus d'une minute après maintenant vient d'une horloge remise à l'heure depuis. Elle ne compte pas parmi les cinquante, et part la première si la place manque. En deçà, c'est l'écart ordinaire de deux postes ou de deux fenêtres : elle compte comme les autres.
+
+**Un fichier déplacé** hors de kyfTopo garde ses versions si on le retrouve par « Chercher le fichier… », et si c'est bien lui : le mauvais choix ne doit rien mélanger.
+
+- **Le même contenu que celui que l'on connaît** : elles vont à sa nouvelle place. Pour un onglet, ce contenu est celui de son dernier enregistrement. Pour une ligne de l'accueil, c'est celui de son aperçu : ce que ce poste a vu en dernier dans ce fichier. L'aperçu seul décide. La dernière version est plus vieille que lui, et une copie de sauvegarde peut l'avoir aussi.
+- **Un autre contenu, depuis un onglet** : elles y vont après « Garder la mienne » ou « Prendre celle du disque ». Jamais après « à côté » ni « plus tard ».
+- **Un autre contenu, depuis l'accueil** : jamais. Dans le doute non plus : un schéma protégé n'a pas d'aperçu, et c'est le seul cas où sa dernière version sert de preuve.
+
+**Une place qui a déjà des versions n'en reçoit jamais d'autres**, même si le contenu est le même : dans une seule liste, le ménage ferait partir celles de l'un pour celles de l'autre. Elles restent alors où elles sont, entières, et ne se voient plus depuis la nouvelle place. Aucune phrase ne le dit encore. Depuis un onglet, on regarde si la place est vide au moment où le fichier est retrouvé : l'état que l'enregistrement y met ensuite, celui que l'utilisateur vient d'écarter par exemple, ne compte pas. Cela fait deux versions au plus : s'il y en a davantage, quelqu'un a travaillé là entre-temps, et rien ne bouge.
+
+Si le déplacement échoue, elles restent où elles étaient, et le fichier s'ouvre quand même. Une coupure au milieu en laisse des deux côtés, chacune entière : aucune n'est perdue, mais celles restées à l'ancienne place ne se voient plus depuis la nouvelle, et n'y iront plus, puisqu'elle en a déjà. Rouvert autrement, par « Ouvrir… » ou depuis l'Explorateur, un fichier déplacé ne les retrouve pas : elles sont rangées par chemin, et rien ne dit que c'est le même fichier.
+
+**Des versions gardées avant qu'un fichier ne soit chiffré restent en clair.** Seules celles d'après sont chiffrées. Elles partent avec le ménage, comme les autres.
+
 **Une erreur** est un code stable (`STO-001` à `STO-013`), une étape et le code du système. Elle ne contient aucun chemin.
 
 **Écarté.**

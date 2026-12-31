@@ -4,7 +4,7 @@ use crate::faux_disque::{Breakdown, FakeDress, WRITE, When};
 use crate::{
     DRAFTS, FILE, FOLDER, NEW, OLD, VERSIONS, cause, disk, kept, temporaries, versions, write_draft,
 };
-use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Reason, Recovery, Secrecy, Step, Work};
+use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Owner, Reason, Recovery, Secrecy, Step, Work};
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
@@ -510,9 +510,9 @@ fn les_versions_d_un_fichier_viennent_la_plus_recente_d_abord() {
     let versions = versions();
     for content in [OLD, NEW, THEIRS] {
         disk.tick(Duration::from_secs(60));
-        let at = Some(Path::new(FILE));
+        let owner = Owner::File(Path::new(FILE));
         versions
-            .keep(&disk, at, Reason::Opened, content, Secrecy::Ordinary)
+            .keep(&disk, owner, Reason::Opened, content, Secrecy::Ordinary)
             .unwrap();
     }
     let found: Vec<(Duration, Secrecy, Vec<u8>)> = versions.of(&disk, Path::new(FILE)).collect();

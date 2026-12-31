@@ -1,6 +1,10 @@
 //! Une différence entre deux documents : ce qui part, ce qui arrive, et à quel rang.
 
-use crate::{Aggregate, Device, Document, Interface, Link, ModelError, ObjectId, PortVlans};
+use crate::{
+    Aggregate, Cabling, Device, Document, Interface, LabelSettings, Link, ModelError, ObjectId, PortVlans,
+    Vlan,
+};
+use std::collections::HashMap;
 use std::mem::size_of;
 
 /// Un objet qui change, avec son rang dans le document d'avant et dans celui d'après.
@@ -40,6 +44,41 @@ impl<T> Change<T> {
     }
 }
 
+/// Ce qu'un document a en plus de ses objets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// Son titre.
+    pub title: String,
+    /// Ses VLAN déclarés.
+    pub vlans: Vec<Vlan>,
+    /// L'aspect de ses câbles.
+    pub cabling: Cabling,
+    /// Ce qui s'écrit sur le plan.
+    pub labels: LabelSettings,
+}
+
+impl Settings {
+    fn of(document: &Document) -> Self {
+        Self {
+            title: document.title.clone(),
+            vlans: document.vlans.clone(),
+            cabling: document.cabling,
+            labels: document.labels,
+        }
+    }
+
+    fn weight(&self) -> usize {
+        let names = self
+            .vlans
+            .iter()
+            .map(|vlan| block(vlan.name.len()) + id(&vlan.id));
+        size_of::<Self>()
+            + block(self.title.len())
+            + block(size_of_val(self.vlans.as_slice()))
+            + names.sum::<usize>()
+    }
+}
+
 /// Une différence entière. Elle s'applique avec [`Document::apply`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Patch {
@@ -49,6 +88,8 @@ pub struct Patch {
     pub links: Vec<Change<Link>>,
     /// Les agrégats qui changent.
     pub aggregates: Vec<Change<Aggregate>>,
+    /// Le reste du document, avant et après. `None` : il ne change pas.
+    pub settings: Option<Box<(Settings, Settings)>>,
 }
 
 impl Patch {
@@ -66,6 +107,10 @@ impl Patch {
             devices: all(&self.devices),
             links: all(&self.links),
             aggregates: all(&self.aggregates),
+            settings: self
+                .settings
+                .as_deref()
+                .map(|(before, after)| Box::new((after.clone(), before.clone()))),
         }
     }
 
@@ -74,7 +119,11 @@ impl Patch {
         fn none<T: PartialEq>(changes: &[Change<T>]) -> bool {
             changes.iter().all(|change| change.before == change.after)
         }
-        none(&self.devices) && none(&self.links) && none(&self.aggregates)
+        let is_same = self
+            .settings
+            .as_deref()
+            .is_none_or(|(before, after)| before == after);
+        is_same && none(&self.devices) && none(&self.links) && none(&self.aggregates)
     }
 
     /// Une estimation de la mémoire qu'elle occupe, en octets.
@@ -88,26 +137,79 @@ impl Patch {
             };
             block(size_of_val(changes)) + changes.iter().map(weight).sum::<usize>()
         }
-        size_of::<Self>() + all(&self.devices) + all(&self.links) + all(&self.aggregates)
+        let settings = self.settings.as_deref();
+        let settings = settings.map_or(0, |(before, after)| before.weight() + after.weight());
+        size_of::<Self>() + settings + all(&self.devices) + all(&self.links) + all(&self.aggregates)
     }
 }
 
 impl Document {
+    /// La différence qui mène de ce document à `other`, quels qu'ils soient. Un objet qui reste le même n'y est pas.
+    #[must_use]
+    pub fn changes_to(&self, other: &Self) -> Patch {
+        let (before, after) = (Settings::of(self), Settings::of(other));
+        Patch {
+            devices: between(&self.devices, &other.devices, |device| &device.id),
+            links: between(&self.links, &other.links, |link| &link.id),
+            aggregates: between(&self.aggregates, &other.aggregates, |aggregate| &aggregate.id),
+            settings: (before != after).then(|| Box::new((before, after))),
+        }
+    }
+
     /// Le document après cette différence. Celui-ci ne change pas.
     ///
     /// # Errors
-    /// [`ModelError::PatchMismatch`] si un objet d'avant n'est pas à sa place, égal, ou si un rang d'après n'existe pas ;
+    /// [`ModelError::PatchMismatch`] si un objet d'avant n'est pas à sa place, égal, ou si un rang d'après n'existe pas, ou si le
+    /// reste du document n'est pas celui d'avant ;
     /// sinon ce que [`Document::new`] refuse.
     pub fn apply(&self, patch: &Patch) -> Result<Self, ModelError> {
         let devices = replaced(&self.devices, &patch.devices, |device| &device.id)?;
         let links = replaced(&self.links, &patch.links, |link| &link.id)?;
         let aggregates = replaced(&self.aggregates, &patch.aggregates, |aggregate| &aggregate.id)?;
-        Ok(Self::new(self.title.clone(), devices, links)?
+        let own = Settings::of(self);
+        let settings = match patch.settings.as_deref() {
+            Some((before, _)) if *before != own => {
+                return Err(ModelError::PatchMismatch(ObjectId::new("document")));
+            }
+            Some((_, after)) => after.clone(),
+            None => own,
+        };
+        Ok(Self::new(settings.title, devices, links)?
             .with_aggregates(aggregates)?
-            .with_vlans(self.vlans.clone())?
-            .with_cabling(self.cabling)
-            .with_labels(self.labels))
+            .with_vlans(settings.vlans)?
+            .with_cabling(settings.cabling)
+            .with_labels(settings.labels))
     }
+}
+
+/// Ce qui change d'une liste à l'autre. Un objet égal des deux côtés n'y est pas, tant que ceux-là gardent leur ordre.
+fn between<T: Clone + PartialEq>(before: &[T], after: &[T], id: fn(&T) -> &ObjectId) -> Vec<Change<T>> {
+    let mut ranks: HashMap<&ObjectId, usize> = before
+        .iter()
+        .enumerate()
+        .map(|(rank, object)| (id(object), rank))
+        .collect();
+    let mut changes = Vec::new();
+    let mut last = None;
+    for (rank, object) in after.iter().enumerate() {
+        let old = ranks.remove(id(object));
+        let is_same = old.is_some_and(|old| last < Some(old) && before[old] == *object);
+        if is_same {
+            last = old;
+            continue;
+        }
+        changes.push(Change {
+            before: old.map(|old| (old, before[old].clone())),
+            after: Some((rank, object.clone())),
+        });
+    }
+    let mut gone: Vec<usize> = ranks.into_values().collect();
+    gone.sort_unstable();
+    changes.extend(
+        gone.into_iter()
+            .map(|rank| Change::removed(rank, before[rank].clone())),
+    );
+    changes
 }
 
 /// La liste, sans les objets d'avant, puis avec ceux d'après, chacun à son rang.
@@ -309,6 +411,41 @@ mod tests {
         far.position.x = f64::NAN;
         let far = patch(vec![Change::replaced(0, device("a"), far)]);
         assert_eq!(start.apply(&far).unwrap_err().code(), "MDL-003");
+    }
+
+    /// De n'importe quel document à n'importe quel autre, et retour.
+    #[test]
+    fn la_difference_entre_deux_documents_mene_de_l_un_a_l_autre() {
+        let named = |ids: &str, title: &str| {
+            let devices = ids.chars().map(|id| device(&id.to_string())).collect();
+            Document::new(title, devices, vec![]).unwrap()
+        };
+        let all = [
+            "", "a", "abc", "cba", "bxd", "abcdef", "fabcde", "acebdf", "xyz", "fxbya",
+        ];
+        for from in all {
+            for to in all {
+                for title in ["Essai", "Autre"] {
+                    let (start, end) = (named(from, "Essai"), named(to, title));
+                    let patch = start.changes_to(&end);
+                    assert_eq!(patch.is_empty(), start == end);
+                    assert_eq!(start.apply(&patch).unwrap(), end, "{from} {to}");
+                    assert_eq!(end.apply(&patch.reversed()).unwrap(), start, "{from} {to}");
+                }
+            }
+        }
+        // Un seul ajout ne compte qu'un objet.
+        assert_eq!(document("abcd").changes_to(&document("xabcd")).devices.len(), 1);
+        // Le même équipement, ailleurs.
+        let mut moved = device("b");
+        moved.position.x = 20.0;
+        let end = Document::new("Essai", vec![device("a"), moved, device("c")], vec![]).unwrap();
+        let patch = document("abc").changes_to(&end);
+        assert_eq!(patch.devices.len(), 1);
+        assert_eq!(document("abc").apply(&patch).unwrap(), end);
+        // Le reste du document n'est pas celui d'avant.
+        let patch = named("a", "Un").changes_to(&named("a", "Deux"));
+        assert_eq!(named("a", "Trois").apply(&patch).unwrap_err().code(), "MDL-008");
     }
 
     #[test]
