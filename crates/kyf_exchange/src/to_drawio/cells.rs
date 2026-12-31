@@ -2,12 +2,13 @@
 
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Loss, Options, Report};
+use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use kyf_layout::{Cable, Drawing, Layout, Speaker, cable_labels, device_label, side, tint};
+use kyf_layout::{Cable, Drawing, GroupKind, Layout, Speaker, cable_labels, device_label, side, tint};
 use kyf_model::{
     CableShape, Device, Document, Interface, Link, Medium, PortKind, PortMode, PortNature, PortVlans, VlanId,
-    VlanLabels, one_line,
+    VlanLabels, VlanList, one_line,
 };
 use kyf_scene::label::{Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
 use kyf_scene::path::Ellipse;
@@ -77,8 +78,22 @@ fn vlan_text(vlans: &PortVlans) -> Option<String> {
     Some(text)
 }
 
+/// Les VLAN d'un port, tels qu'une étiquette du plan les dit : son mode n'y est pas toujours.
+type Numbers<'a> = (Option<VlanId>, Option<&'a VlanList>);
+
+fn numbers(vlans: &PortVlans) -> Numbers<'_> {
+    let tagged = vlans.tagged.as_ref().filter(|_| vlans.mode != PortMode::Access);
+    (vlans.untagged, tagged)
+}
+
 /// Écrit tout le fichier. Aucune date, aucun auteur, aucun identifiant du schéma : un identifiant peut venir d'un nom.
-pub fn write(document: &Document, layout: &Layout, drawing: &Drawing, options: &Options) -> (String, Report) {
+/// `None` si la lecture le refuserait : trop d'octets, ou trop d'éléments.
+pub fn write(
+    document: &Document,
+    layout: &Layout,
+    drawing: &Drawing,
+    options: &Options,
+) -> Option<(String, Report)> {
     let mut writer = Writer::new(document, options);
     writer.cables(layout, drawing);
     writer.devices(drawing);
@@ -87,7 +102,13 @@ pub fn write(document: &Document, layout: &Layout, drawing: &Drawing, options: &
     } else {
         writer.report.add(Loss::Vlan, document.vlans().len());
     }
-    writer.finish()
+    if writer.is_full() {
+        return None;
+    }
+    let (text, report) = writer.finish();
+    let bytes = text.as_bytes();
+    let elements = bytes.windows(2).filter(|pair| pair[0] == b'<' && pair[1] != b'/');
+    (text.len() <= MAX_BYTES && elements.count() <= MAX_ELEMENTS).then_some((text, report))
 }
 
 struct Writer<'a> {
@@ -112,6 +133,11 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Vrai si le fichier est déjà trop gros : inutile de continuer, il ne sera pas rendu.
+    fn is_full(&self) -> bool {
+        self.body.len() > MAX_BYTES
+    }
+
     fn theme(&self) -> Theme {
         self.options.theme
     }
@@ -126,14 +152,14 @@ impl<'a> Writer<'a> {
     }
 
     fn finish(self) -> (String, Report) {
-        let title = Some(self.document.title()).filter(|title| !title.is_empty());
+        let title = Some(one_line(self.document.title())).filter(|title| !title.is_empty());
         let text = format!(
             "<mxfile host=\"kyfTopo\">\n  <diagram id=\"page-1\" name=\"{}\">\n    \
              <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
              arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
              background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
              <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n",
-            Escaped(title.unwrap_or("Page-1")),
+            Escaped(title.as_deref().unwrap_or("Page-1")),
             self.color(Token::Plan),
             self.body
         );
@@ -147,7 +173,11 @@ impl<'a> Writer<'a> {
         let mut labels = self.cable_labels(layout, drawing);
         let mut told = Told::default();
         let mut rings = Vec::new();
-        for cable in &layout.cables {
+        let said = self.said_vlans(layout, &ports);
+        for (cable, said) in layout.cables.iter().zip(&said) {
+            if self.is_full() {
+                return;
+            }
             let Some(link) = self.document.links().get(cable.link) else {
                 continue;
             };
@@ -167,7 +197,7 @@ impl<'a> Writer<'a> {
                 self.report.add(Loss::FixedRoute, 1);
             }
             let id = format!("c{}", cable.link + 1);
-            let data = self.cable_data(link, &ports, &mut told);
+            let data = self.cable_data(link, *said, &ports, &mut told);
             self.edge(&id, &data, cable, [a, b], &route);
             for label in labels.remove(&cable.link).unwrap_or_default() {
                 self.cable_label(&id, label, &route);
@@ -219,10 +249,16 @@ impl<'a> Writer<'a> {
     }
 
     /// Les données d'un câble : son support, et ce que ses étiquettes disent, un bout après l'autre. Rien que le schéma ne montre pas.
-    fn cable_data(&mut self, link: &Link, ports: &Ports<'a>, told: &mut Told) -> String {
+    /// `said` : les VLAN que dit son étiquette. Elle n'en dit qu'une fois : ceux de l'autre bout s'écrivent s'ils sont les mêmes.
+    fn cable_data(
+        &mut self,
+        link: &Link,
+        said: Option<Numbers>,
+        ports: &Ports<'a>,
+        told: &mut Told,
+    ) -> String {
         let settings = self.document.labels();
         let shows_ports = link.shows_ports.unwrap_or(settings.ports && !settings.compact);
-        let shows_vlans = !settings.compact && self.shows_vlans(link, ports);
         let mut data = String::new();
         attribute(&mut data, "support", Some(medium_word(link.medium)));
         let mut slowest = None;
@@ -247,7 +283,7 @@ impl<'a> Writer<'a> {
                 }
             }
             if let Some(text) = ports.vlans[place].and_then(vlan_text) {
-                if shows_vlans {
+                if ports.vlans[place].map(numbers) == said {
                     attribute(&mut data, vlan_key, Some(&text));
                     self.report.shown.port_vlans += 1;
                 } else {
@@ -261,19 +297,50 @@ impl<'a> Writer<'a> {
         data
     }
 
-    /// Vrai si le plan parle des VLAN de ce câble. S'il n'en montre que les modes, il se tait quand les deux bouts ne s'accordent pas.
-    fn shows_vlans(&self, link: &Link, ports: &Ports) -> bool {
-        let modes = [&link.a, &link.b].map(|end| {
-            let place = ports.find(&end.device, end.interface.as_ref()?)?;
-            Some(ports.vlans[place]?.mode)
-        });
-        match self.document.labels().vlans {
-            VlanLabels::Hidden => false,
-            VlanLabels::All => true,
-            VlanLabels::Modes => {
-                modes == [Some(PortMode::Trunk); 2]
-                    || modes.into_iter().flatten().all(|mode| mode == PortMode::Access)
+    /// Les VLAN que dit l'étiquette de chaque câble.
+    fn said_vlans(&self, layout: &Layout, ports: &Ports<'a>) -> Vec<Option<Numbers<'a>>> {
+        let links = self.document.links();
+        let cables = layout.cables.iter();
+        let mut said: Vec<Option<Numbers>> = cables
+            .map(|cable| self.own_vlans(links.get(cable.link)?, ports))
+            .collect();
+        // Un agrégat n'a qu'une étiquette : celle de son premier câble qui a quelque chose à dire.
+        for group in layout
+            .groups
+            .iter()
+            .filter(|group| group.kind == GroupKind::Aggregate)
+        {
+            let members = || group.cables.iter().copied();
+            let first = members().find_map(|member| *said.get(member)?);
+            for member in members() {
+                if let Some(own) = said.get_mut(member) {
+                    *own = first;
+                }
             }
+        }
+        said
+    }
+
+    /// Ce que dit un câble seul : les VLAN de son premier bout qui en a. S'il ne montre que les modes, il se tait quand les deux bouts ne
+    /// s'accordent pas.
+    fn own_vlans(&self, link: &Link, ports: &Ports<'a>) -> Option<Numbers<'a>> {
+        let settings = self.document.labels();
+        if settings.compact || settings.vlans == VlanLabels::Hidden {
+            return None;
+        }
+        let ends = [&link.a, &link.b].map(|end| {
+            let place = ports.find(&end.device, end.interface.as_ref()?)?;
+            ports.vlans[place]
+        });
+        let both = || ends.into_iter().flatten();
+        let first = both().map(numbers).find(|own| *own != (None, None));
+        let is_trunk = both().filter(|vlans| vlans.mode == PortMode::Trunk).count() == 2;
+        let is_access = both().all(|vlans| vlans.mode == PortMode::Access);
+        if is_trunk {
+            // Deux trunks sans VLAN : l'étiquette dit au moins « Trunk ».
+            first.or(Some((None, None)))
+        } else {
+            first.filter(|_| is_access || settings.vlans == VlanLabels::All)
         }
     }
 
@@ -392,7 +459,7 @@ impl<'a> Writer<'a> {
         let lines: Vec<String> = label
             .lines
             .iter()
-            .map(|line| Escaped(line.text()).to_string())
+            .map(|line| Escaped(&one_line(line.text())).to_string())
             .collect();
         let offset = Point::new(center.x - point.x, center.y - point.y);
         let number = self.body.len();
@@ -440,6 +507,9 @@ impl<'a> Writer<'a> {
         self.report
             .add(Loss::PlainIcon, if has_images { 0 } else { devices.len() });
         for (rank, device) in devices.iter().enumerate() {
+            if self.is_full() {
+                return;
+            }
             let kind = kyf_catalog::find_or_generic(&device.kind);
             self.report
                 .add(Loss::UnknownKind, usize::from(kind.key != &*device.kind));

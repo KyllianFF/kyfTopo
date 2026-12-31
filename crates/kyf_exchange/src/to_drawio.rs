@@ -7,14 +7,17 @@
 //! Le tracé est donné tout fait : c'est celui de l'écran. draw.io ne le recalcule pas.
 
 mod cells;
+mod leaks;
 mod xml;
 
 pub(crate) use cells::{dash_pattern, legend_text};
 
+use crate::drawio::MAX_BYTES;
 use kyf_layout::{Layout, Texts};
 use kyf_model::{Document, ModelError};
 use kyf_scene::theme::Theme;
 use std::borrow::Cow;
+use std::fmt;
 
 /// Ce qui remplace une valeur masquée. Toujours la même longueur : elle ne dit rien de l'original.
 pub const MASK: &str = "██████";
@@ -95,11 +98,27 @@ pub struct Shown {
     pub vlans: usize,
 }
 
+/// Les textes du fichier qui répètent un nom masqué, une adresse masquée, ou qui contiennent une adresse. Ils restent en clair : c'est à
+/// leur auteur de les changer. Toujours vide quand rien n'est masqué.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leaks {
+    /// 1 si c'est le titre.
+    pub title: usize,
+    /// Noms de ports.
+    pub ports: usize,
+    /// Noms d'agrégats.
+    pub aggregates: usize,
+    /// Noms de VLAN, dans la légende.
+    pub vlans: usize,
+}
+
 /// Le compte rendu d'un export.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Ce que le fichier montre.
     pub shown: Shown,
+    /// Ce qu'il laisse en clair malgré les masques.
+    pub leaks: Leaks,
     losses: Vec<(Loss, usize)>,
 }
 
@@ -135,15 +154,62 @@ pub struct Export {
     pub report: Report,
 }
 
+/// Pourquoi un schéma ne s'écrit pas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WriteError {
+    /// Le fichier passerait [`crate::drawio::MAX_BYTES`], ou aurait trop d'éléments : kyfTopo ne saurait plus le relire.
+    TooLarge,
+    /// Une fois masqué, le schéma sort des bornes d'un document : seulement s'il y était déjà presque.
+    Model(ModelError),
+}
+
+impl WriteError {
+    /// Code stable, à traduire par l'interface.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "XCH-014",
+            Self::Model(error) => error.code(),
+        }
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => write!(
+                f,
+                "{} : le fichier draw.io serait trop gros pour se relire (plus de {} Mo, ou trop d'objets)",
+                self.code(),
+                MAX_BYTES / 1024 / 1024
+            ),
+            Self::Model(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+impl From<ModelError> for WriteError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+/// Compte, avant d'écrire, ce que ces masques laisseraient en clair.
+pub fn leaks(document: &Document, options: &Options) -> Leaks {
+    leaks::leaks(document, options)
+}
+
 /// Écrit un schéma. `layout` est son tracé, celui de l'écran.
 ///
 /// # Errors
-/// Une fois masqué, le schéma sort des bornes d'un document : seulement s'il y était déjà presque.
-pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, ModelError> {
+/// Voir [`WriteError`].
+pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, WriteError> {
     let masked = masked(document, options)?;
     // Les étiquettes se placent d'après leur texte : une valeur masquée ne laisse pas deviner sa longueur.
     let drawing = layout.clone().write(&masked, &Texts::of(&masked));
-    let (text, report) = cells::write(&masked, layout, &drawing, options);
+    let (text, mut report) = cells::write(&masked, layout, &drawing, options).ok_or(WriteError::TooLarge)?;
+    report.leaks = leaks(document, options);
     Ok(Export { text, report })
 }
 

@@ -171,6 +171,126 @@ fn deux_schemas_masques_sont_le_meme_fichier() {
     assert_eq!(first, write(devices));
 }
 
+/// Un nom masqué peut aussi être écrit ailleurs : dans un port, un VLAN, un agrégat ou le titre. Rien ne l'y masque, donc on le dit.
+#[test]
+fn ce_qu_un_masque_laisse_en_clair_est_compte() {
+    let mut a = Device::new(id("a"), "switch", "SECRET1", at(0.0));
+    a.interfaces = [
+        "vers secret2",
+        "vers 10.9.9.9",
+        "Gi1/0/3",
+        "vers SECRET2, sans câble",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(rank, name)| Interface::new(id(&format!("p{rank}")), name))
+    .collect();
+    let mut b = Device::new(id("b"), "switch", "SECRET2", at(500.0));
+    b.address = Some("SECRET-IP".into());
+    let links = (0..3).map(|rank| {
+        let end = End {
+            device: id("a"),
+            interface: Some(id(&format!("p{rank}"))),
+        };
+        Link::new(id(&format!("c{rank}")), end, id("b"), Medium::Copper)
+    });
+    let vlan = |number, name: &str| Vlan {
+        id: id(name),
+        number: VlanId::new(number).unwrap(),
+        name: name.to_owned(),
+        color: None,
+    };
+    let group = Aggregate::new(id("g"), id("a"), "Po-SECRET2", vec![id("p0")]);
+    let document = Document::new("Client 10.9.9.0", vec![a, b], links.collect())
+        .unwrap()
+        .with_aggregates(vec![group])
+        .unwrap()
+        .with_vlans(vec![
+            vlan(10, "Voix"),
+            vlan(20, "Lien secret-ip"),
+            vlan(30, "fe80::1"),
+        ])
+        .unwrap()
+        .with_labels(all_labels());
+    let options = |hide_names, hide_addresses| Options {
+        hide_names,
+        hide_addresses,
+        ..Options::default()
+    };
+    let leaks = |options: &Options| {
+        let leaks = export(&document, options).report.leaks;
+        // Le compte se demande aussi avant d'écrire.
+        assert_eq!(leaks, super::super::leaks(&document, options));
+        leaks
+    };
+    assert_eq!(leaks(&options(false, false)), Leaks::default());
+    assert_eq!(
+        leaks(&options(true, false)),
+        Leaks {
+            ports: 1,
+            aggregates: 1,
+            ..Leaks::default()
+        }
+    );
+    assert_eq!(
+        leaks(&options(false, true)),
+        Leaks {
+            title: 1,
+            ports: 1,
+            vlans: 2,
+            ..Leaks::default()
+        }
+    );
+    let all = Leaks {
+        title: 1,
+        ports: 2,
+        aggregates: 1,
+        vlans: 2,
+    };
+    assert_eq!(leaks(&options(true, true)), all);
+    // Ce que le schéma ne montre pas n'est pas dans le fichier.
+    let bare = document.clone().with_labels(NOTHING);
+    let title = Leaks {
+        title: 1,
+        ..Leaks::default()
+    };
+    assert_eq!(export(&bare, &options(true, true)).report.leaks, title);
+}
+
+#[test]
+fn un_signe_cache_ne_passe_pas() {
+    let turned = "a\u{202e}gnp.exe";
+    let device = |key: &str, x| {
+        let mut device = Device::new(id(key), "switch", turned, at(x));
+        device.address = Some(turned.to_owned());
+        device.interfaces = vec![Interface::new(id("p"), turned)];
+        device
+    };
+    let end = |key: &str| End {
+        device: id(key),
+        interface: Some(id("p")),
+    };
+    let link = Link::new(id("c"), end("a"), end("b"), Medium::Copper);
+    let vlan = Vlan {
+        id: id("v"),
+        number: VlanId::MIN,
+        name: turned.to_owned(),
+        color: None,
+    };
+    let document = Document::new(turned, vec![device("a", 0.0), device("b", 500.0)], vec![link])
+        .unwrap()
+        .with_aggregates(vec![Aggregate::new(id("g"), id("a"), turned, vec![id("p")])])
+        .unwrap()
+        .with_vlans(vec![vlan])
+        .unwrap()
+        .with_labels(all_labels());
+    let text = export(&document, &Options::default()).text;
+    assert!(text.contains("agnp.exe"));
+    for line in text.lines() {
+        assert!(!line.contains('\u{202e}'), "{line}");
+    }
+}
+
 #[test]
 fn le_fichier_ne_dit_ni_qui_ni_quand_ni_ou() {
     let document = sample(0);

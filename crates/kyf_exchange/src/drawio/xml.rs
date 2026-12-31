@@ -10,7 +10,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use flate2::{Decompress, FlushDecompress, Status};
 
 /// Éléments d'un fichier, pages comprises.
-const MAX_ELEMENTS: usize = 400_000;
+pub const MAX_ELEMENTS: usize = 400_000;
 /// Éléments les uns dans les autres.
 const MAX_DEPTH: usize = 128;
 /// Attributs d'un élément. Le lecteur compare chacun à tous les autres.
