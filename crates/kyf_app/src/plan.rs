@@ -22,6 +22,11 @@ impl Version {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// Ce numéro ne fait que croître, annulations comprises.
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// Un document prêt à se montrer et à se parcourir.
@@ -175,6 +180,11 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
     devices
         .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
         .collect()
+}
+
+/// La mémoire que laisserait le plan de ce document, sans le reste du plan : les mêmes routes.
+pub(crate) fn routes_after(document: &Document, memory: &Hints) -> Hints {
+    Hints::new(document, &kyf_layout::layout_after(document, memory))
 }
 
 /// Un plan à calculer. Il se suffit à lui-même : un autre fil peut s'en charger, et le document changer pendant ce temps.

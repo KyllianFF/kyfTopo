@@ -5,7 +5,10 @@
 
 use crate::tidy::sweep;
 use crate::write::{Kept, clear, put};
-use crate::{Cause, Disk, Fault, Fingerprint, Kind, Look, Saved, Secrecy, Step, StorageError, Work, names};
+use crate::{
+    Cause, Disk, Fault, Fingerprint, Kind, Look, Reason, Saved, Secrecy, Step, StorageError, Versions, Work,
+    names,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -125,6 +128,24 @@ impl Draft {
             self.holds = None;
         }
         gone
+    }
+
+    /// Retire la copie sans preuve. Seulement si l'utilisateur a défait ou remplacé ce qu'elle porte. Rend faux si elle reste.
+    pub fn discard<D: Disk>(&mut self, disk: &D) -> bool {
+        if self.holds.is_some() && clear(disk, &self.path) {
+            self.holds = None;
+        }
+        self.holds.is_none()
+    }
+}
+
+impl Draft {
+    /// Met la copie dans les versions : l'utilisateur accepte de perdre un travail plus récent qu'elle. Rend faux si elle reste.
+    pub fn set_aside<D: Disk>(&mut self, disk: &D, versions: &Versions, origin: Option<&Path>) -> bool {
+        if self.holds.is_some() && versions.take_in(disk, origin, Reason::SetAside, &self.path) {
+            self.holds = None;
+        }
+        self.holds.is_none()
     }
 }
 
@@ -255,6 +276,19 @@ impl<D: Disk> Leftover<D> {
         if kept.secrecy < self.look.secrecy {
             return Err((self, Fault::new(Cause::RightsLost).at(Step::Remove)));
         }
+        self.leave(disk)
+    }
+
+    /// Retire la copie parce que ce fichier, ouvert et lu à l'instant, dit exactement le même travail, et le protège autant qu'il le faut :
+    /// c'est à l'appelant de l'avoir vérifié. Tant que `_read` est tenu, personne n'écrit dedans.
+    ///
+    /// # Errors
+    /// Elle résiste : elle reste. Elle est alors rendue.
+    pub fn forget_saved(self, disk: &D, _read: &D::Guard) -> Result<(), (Self, StorageError)> {
+        self.leave(disk)
+    }
+
+    fn leave(self, disk: &D) -> Result<(), (Self, StorageError)> {
         if !clear(disk, &self.path) {
             return Err((self, Fault::new(Cause::Refused).at(Step::Remove)));
         }

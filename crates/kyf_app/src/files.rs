@@ -1,12 +1,37 @@
-//! Du schéma ouvert aux octets d'un fichier `.kyftopo`, et retour. Aucun accès au disque ici.
+//! Du schéma ouvert à son fichier, et retour.
+//!
+//! - [`open`] et [`Saving`] : d'un schéma aux octets d'un fichier `.kyftopo`, et retour.
+//! - [`Keeping`] : quand écrire, et ce qu'on peut en dire. Aucun disque, aucune horloge : l'heure lui est donnée.
+//! - [`FileDesk`] et [`RecoveryDesk`] : ce qui se fait sur le disque, une demande à la fois.
+//! - [`Disks`] : ces guichets, chacun sur son fil, un par emplacement. La fenêtre leur envoie des demandes et relève des réponses.
+//!
+//! La fenêtre ne parle qu'à [`crate::tabs::Tabs`] et à [`Disks`].
 
-use crate::plan::Version;
+mod desk;
+mod foreign;
+mod jobs;
+mod keeping;
+mod line;
+mod note;
+mod registry;
+
+pub use desk::{FileDesk, RecoveryDesk};
+pub use foreign::Foreign;
+pub use jobs::*;
+pub(crate) use keeping::{Effect, Said};
+pub use keeping::{Keeping, Leaving, State, Trouble};
+pub use line::{Disks, Folders};
+pub use note::Note;
+pub use registry::Registry;
+
+use crate::plan::{Version, routes_after};
 use crate::session::Session;
 pub use kyf_format::{Access, FormatError, Newer};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
 use kyf_model::Document;
-use std::sync::Arc;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, OnceLock};
 
 /// Ce que donne un fichier.
 pub struct Opened {
@@ -24,8 +49,12 @@ pub struct Opened {
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
     let opened = kyf_format::read(bytes)?;
     let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(id).map(drawn));
+    let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
+    if session.saving().is_locked() {
+        session.keep_original(bytes);
+    }
     Ok(Opened {
-        session: Session::reopened(opened.document, &hints, opened.kept, opened.access),
+        session,
         recovery: opened.recovery,
     })
 }
@@ -36,23 +65,70 @@ pub struct Saving {
     pub(crate) version: Version,
     pub(crate) document: Arc<Document>,
     pub(crate) kept: Arc<Kept>,
+    /// Ce que le dessin d'avant a laissé.
     pub(crate) memory: Arc<Hints>,
+    /// Les routes de cette version. Vide tant que son plan n'est pas arrivé : elles se calculent alors en écrivant, les mêmes que les
+    /// siennes. Partagées : la copie de reprise et le fichier ne les calculent qu'une fois à eux deux.
+    pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
+    /// Les octets de son fichier, si nous ne savons pas les réécrire.
+    pub(crate) original: Option<Arc<[u8]>>,
 }
 
 impl Saving {
+    /// Le schéma.
+    pub fn document(&self) -> &Arc<Document> {
+        &self.document
+    }
+
+    /// Vrai si le réécrire perdrait ce que son fichier a de plus récent : il ne peut que se copier à l'octet.
+    pub fn is_locked(&self) -> bool {
+        self.kept.is_locked()
+    }
+
+    /// Le fichier, relu avant d'être rendu : ce qui part sur le disque redonne bien ce schéma.
+    ///
+    /// # Errors
+    /// Comme [`Saving::bytes`].
+    pub(crate) fn checked(&self) -> Result<Vec<u8>, FormatError> {
+        let bytes = self.bytes(None)?;
+        if kyf_format::read(&bytes)?.document != *self.document {
+            return Err(FormatError::NotWritten);
+        }
+        Ok(bytes)
+    }
+
+    /// Les octets d'une copie. Un schéma que nous ne savons pas réécrire se copie tel qu'il a été lu, sans retourner à son fichier :
+    /// l'emplacement d'où il vient ne répond peut-être plus.
+    pub(crate) fn copied(&self) -> Result<Vec<u8>, FormatError> {
+        match &self.original {
+            Some(original) if self.is_locked() => Ok(original.to_vec()),
+            _ => self.checked(),
+        }
+    }
+
     /// L'état du document qui s'enregistre.
     pub fn version(&self) -> Version {
         self.version
     }
 
-    /// Le fichier. `recovery` : la note d'une copie de reprise ; `None` pour un fichier ordinaire.
+    /// Le fichier. Une version donne toujours les mêmes octets, sur tous les fils, que son plan soit arrivé ou non : ses routes ne
+    /// dépendent que de son document et du dessin d'avant. À appeler hors du fil de la fenêtre.
+    ///
+    /// `recovery` : la note d'une copie de reprise ; `None` pour un fichier ordinaire.
     ///
     /// # Errors
     /// Un schéma ouvert en lecture seule. Le reste serait un défaut du programme.
     pub fn bytes(&self, recovery: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
-        let routes = self.memory.routes(&self.document);
+        let drawn = self.routes.get_or_init(|| self.draw());
+        let routes = drawn.routes(&self.document);
         let routes: Routes = routes.map(|(id, route)| (id.clone(), written(&route))).collect();
         kyf_format::write(&self.document, &self.kept, &routes, recovery)
+    }
+
+    /// Les routes que montrera le plan de cette version. S'il échoue, celles d'avant : le schéma compte plus que son dessin.
+    fn draw(&self) -> Arc<Hints> {
+        let drawn = catch_unwind(AssertUnwindSafe(|| routes_after(&self.document, &self.memory)));
+        drawn.map_or_else(|_| Arc::clone(&self.memory), Arc::new)
     }
 }
 

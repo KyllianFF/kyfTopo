@@ -84,7 +84,7 @@ fn chaque_panne_a_la_creation() {
     let neuf = "/schemas/neuf.kyftopo";
     let whole = disk();
     whole.restart();
-    OpenFile::create(&whole, Path::new(neuf), NEW, 1, Work::start()).unwrap();
+    OpenFile::create(&whole, Path::new(neuf), NEW, 1, Work::start(), Secrecy::Ordinary).unwrap();
     for (at, (name, _)) in whole.trace().iter().enumerate() {
         for code in CODES {
             for (lasts, done_anyway) in [(false, false), (true, false), (false, true)] {
@@ -96,7 +96,8 @@ fn chaque_panne_a_la_creation() {
                     lasts,
                     done_anyway,
                 }));
-                let result = OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start());
+                let result =
+                    OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start(), Secrecy::Ordinary);
                 disk.break_down(None);
                 let found = disk.content(neuf);
                 assert!(found.as_deref().is_none_or(|found| found == NEW));
@@ -106,7 +107,8 @@ fn chaque_panne_a_la_creation() {
                 }
                 // Recommencer réussit, même si le fichier était déjà là sans qu'on l'ait su.
                 if result.is_err() {
-                    OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start()).unwrap();
+                    OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start(), Secrecy::Ordinary)
+                        .unwrap();
                 }
             }
         }
@@ -317,6 +319,82 @@ fn un_fichier_chiffre_pour_plusieurs_n_est_pas_remplace() {
     assert!(!disk.trace().iter().any(|(name, _)| *name == "create"));
 }
 
+/// Ouvrir ne suit pas non plus un deux-points : ce serait un flux caché. Le disque n'est pas touché.
+#[test]
+fn un_flux_cache_ne_s_ouvre_pas() {
+    for name in ["a:b.kyftopo", "a:b", "x.kyftopo:flux"] {
+        let disk = disk();
+        let path = format!("{FOLDER}/{name}");
+        disk.put(&path, OLD);
+        disk.restart();
+        let error = OpenFile::open(&disk, Path::new(&path), Work::start()).unwrap_err();
+        assert_eq!((error.cause, error.step), (Cause::Name, Step::Locate), "{name:?}");
+        assert!(disk.trace().is_empty(), "{name:?}");
+    }
+}
+
+/// Un appareil ou un canal n'est pas un fichier : le disque n'en sait rien. Un partage, si.
+#[cfg(windows)]
+#[test]
+fn un_appareil_ne_s_ouvre_pas() {
+    for path in [
+        r"\\.\COM1",
+        r"\\.\C:\a.kyftopo",
+        r"\\.\pipe\a.kyftopo",
+        r"\\?\pipe\a.kyftopo",
+        r"\\?\GLOBALROOT\Device\a.kyftopo",
+        r"\\?\Volume{0}\a.kyftopo",
+        "//./pipe/a.kyftopo",
+        "//?/pipe/a.kyftopo",
+        r"\\poste\PIPE\a.kyftopo",
+        r"\\?\UNC\poste\pipe\a.kyftopo",
+        r"\\poste\mailslot\a.kyftopo",
+    ] {
+        let disk = disk();
+        disk.restart();
+        let opened = OpenFile::open(&disk, Path::new(path), Work::start()).unwrap_err();
+        let made = OpenFile::create(&disk, Path::new(path), NEW, 1, Work::start(), Secrecy::Ordinary);
+        assert_eq!(
+            (opened.cause, made.unwrap_err().cause),
+            (Cause::Name, Cause::Name),
+            "{path}"
+        );
+        assert!(disk.trace().is_empty(), "{path}");
+    }
+    for path in [
+        r"C:\a.kyftopo",
+        r"\\?\C:\a.kyftopo",
+        r"\\poste\partage\a.kyftopo",
+        r"\\?\UNC\poste\partage\a.kyftopo",
+        "//poste/partage/a.kyftopo",
+    ] {
+        assert!(kyf_storage::openable(Path::new(path)).is_ok(), "{path}");
+    }
+}
+
+/// Le fichier n'est plus chiffré : rien n'est écrit, pas même un temporaire, avant un oui. Ses versions le restent.
+#[test]
+fn un_fichier_moins_protege_ne_recoit_rien() {
+    let disk = secret_disk();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    disk.set_dress(FILE, FakeDress::default());
+    disk.restart();
+    let error = file.save(&disk, &versions(), NEW, 1).unwrap_err();
+    assert_eq!((error.cause, error.code()), (Cause::Exposed, "STO-013"));
+    assert!(disk.trace().iter().all(|(act, _)| *act != "create"));
+    assert_eq!(disk.content(FILE).unwrap(), OLD);
+    file.protect(Secrecy::Ordinary, true);
+    file.save(&disk, &versions(), NEW, 1).unwrap();
+    assert_eq!(disk.content(FILE).unwrap(), NEW);
+    let kept = kept(&disk, Path::new(VERSIONS));
+    assert!(!kept.is_empty() && file.secrecy() == Secrecy::Encrypted);
+    // Changé ailleurs : c'est cela qui se dit.
+    file.protect(Secrecy::Ordinary, false);
+    disk.put(FILE, b"un autre");
+    let error = file.save(&disk, &versions(), OLD, 2).unwrap_err();
+    assert!(matches!(error.cause, Cause::Changed(_)));
+}
+
 /// Windows écrirait ailleurs : sous un autre nom, dans un flux caché, ou vers un appareil.
 #[test]
 fn un_nom_que_windows_changerait_est_refuse() {
@@ -349,7 +427,7 @@ fn un_nom_que_windows_changerait_est_refuse() {
         disk.restart();
         let path = format!("{FOLDER}/{name}");
         assert!(
-            OpenFile::create(&disk, Path::new(&path), NEW, 1, Work::start()).is_err(),
+            OpenFile::create(&disk, Path::new(&path), NEW, 1, Work::start(), Secrecy::Ordinary).is_err(),
             "{name:?}"
         );
         assert!(
@@ -365,7 +443,15 @@ fn un_nom_que_windows_changerait_est_refuse() {
         "été.kyftopo",
     ] {
         let path = format!("{FOLDER}/{name}");
-        OpenFile::create(&disk(), Path::new(&path), NEW, 1, Work::start()).unwrap();
+        OpenFile::create(
+            &disk(),
+            Path::new(&path),
+            NEW,
+            1,
+            Work::start(),
+            Secrecy::Ordinary,
+        )
+        .unwrap();
     }
 }
 
@@ -376,8 +462,15 @@ fn un_fichier_cree_garde_son_vrai_chemin() {
     disk.make_folder(Path::new("/autre")).unwrap();
     disk.put("/autre/neuf.kyftopo", OLD);
     disk.link("/lien", FOLDER);
-    let (mut file, _) =
-        OpenFile::create(&disk, Path::new("/lien/neuf.kyftopo"), OLD, 1, Work::start()).unwrap();
+    let (mut file, _) = OpenFile::create(
+        &disk,
+        Path::new("/lien/neuf.kyftopo"),
+        OLD,
+        1,
+        Work::start(),
+        Secrecy::Ordinary,
+    )
+    .unwrap();
     assert_eq!(file.target(), Path::new("/schemas/neuf.kyftopo"));
     disk.link("/lien", "/autre");
     file.save(&disk, &versions(), NEW, 2).unwrap();
@@ -456,7 +549,7 @@ fn sans_chiffrement_la_version_s_arrete() {
     // Le temporaire du fichier est créé, puis le disque perd ce pouvoir.
     disk.event(When::After(2), |disk| {
         assert_eq!(disk.trace().last().unwrap().0, "create");
-        disk.never_encrypts();
+        disk.never_encrypts("/");
     });
     let error = file.save(&disk, &versions(), NEW, 1).unwrap_err();
     assert_eq!(
@@ -516,7 +609,7 @@ fn un_chemin_sans_racine_est_refuse() {
     .into_iter()
     .chain(cfg!(windows).then(|| Path::new(FOLDER).join("z:b.kyftopo")))
     {
-        let made = OpenFile::create(&disk, &path, NEW, 1, Work::start()).unwrap_err();
+        let made = OpenFile::create(&disk, &path, NEW, 1, Work::start(), Secrecy::Ordinary).unwrap_err();
         assert_eq!(made.cause, Cause::Name, "{path:?}");
         let opened = OpenFile::open(&disk, &path, Work::start()).unwrap_err();
         assert_eq!(opened.cause, Cause::Name, "{path:?}");

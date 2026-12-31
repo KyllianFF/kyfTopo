@@ -23,7 +23,7 @@ use kyf_model::{Device, Document, Link, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Zooms où s'arrêtent les boutons et les touches.
 const ZOOM_STEPS: [f64; 16] = [
@@ -89,8 +89,8 @@ struct Revealed {
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
     document: Arc<Document>,
-    /// Celui qui a été ouvert.
-    opened: Arc<Document>,
+    /// Le dernier enregistré ; à défaut, celui qui a été ouvert. `None` pour un travail repris, que son fichier n'a pas encore.
+    kept_as: Option<Arc<Document>>,
     /// L'état du document. Le plan le montre si le sien est le même.
     version: Version,
     plan: Arc<Plan>,
@@ -98,7 +98,11 @@ pub struct Session {
     memory: Arc<Hints>,
     /// Ce que son fichier dit et que cette version ne connaît pas.
     kept: Arc<Kept>,
+    /// Les octets de son fichier, s'il ne peut que se copier.
+    original: Option<Arc<[u8]>>,
     access: Access,
+    /// Vrai si rien ne peut l'enregistrer : on regarde seulement.
+    frozen: bool,
     history: History<Aside>,
     ids: Ids,
     /// Le déplacement en cours.
@@ -155,13 +159,15 @@ impl Session {
     fn showing(plan: Plan) -> Self {
         let (version, document) = (plan.version(), Arc::clone(plan.document()));
         Self {
-            opened: Arc::clone(&document),
+            kept_as: Some(Arc::clone(&document)),
             document,
             version,
             memory: Arc::clone(&plan.memory),
             plan: Arc::new(plan),
             kept: Arc::default(),
+            original: None,
             access: Access::Write,
+            frozen: false,
             history: History::default(),
             ids: Ids::random(),
             drag: None,
@@ -195,12 +201,21 @@ impl Session {
         &self.access
     }
 
+    /// Il ne pourra que se copier : garde les octets de son fichier.
+    pub(crate) fn keep_original(&mut self, bytes: &[u8]) {
+        self.original = Some(bytes.into());
+    }
+
     /// Ce qu'il faut pour l'enregistrer tel qu'il est maintenant. Pendant un déplacement : comme avant lui.
     pub fn saving(&self) -> Saving {
+        let is_drawn = self.plan.version() == self.version;
+        let routes = is_drawn.then(|| Arc::clone(&self.memory));
         Saving {
+            routes: Arc::new(routes.map_or_else(OnceLock::new, OnceLock::from)),
             version: self.version,
             document: Arc::clone(&self.document),
             kept: Arc::clone(&self.kept),
+            original: self.original.clone(),
             memory: Arc::clone(&self.memory),
         }
     }
@@ -210,9 +225,27 @@ impl Session {
         self.version
     }
 
-    /// Vrai si le document n'est plus celui qui a été ouvert. Défaire à la main ce qu'on a fait le rend égal, comme l'annuler.
+    /// Vrai si le document n'est plus le dernier enregistré ; jamais enregistré, celui qui a été ouvert. Défaire à la main ce qu'on a
+    /// fait le rend égal, comme l'annuler.
     pub fn is_changed(&self) -> bool {
-        !Arc::ptr_eq(&self.document, &self.opened) && self.document != self.opened
+        let is_same = |kept: &Arc<Document>| Arc::ptr_eq(&self.document, kept) || self.document == *kept;
+        !self.kept_as.as_ref().is_some_and(is_same)
+    }
+
+    /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.
+    pub fn set_kept(&mut self, document: Option<Arc<Document>>) {
+        self.kept_as = document;
+    }
+
+    /// Interdit ou permet de le modifier. Ce que son format interdit, voir [`Session::access`], reste interdit.
+    pub fn freeze(&mut self, frozen: bool) {
+        self.frozen = frozen;
+    }
+
+    /// Reprend la vue d'un autre : le même schéma, relu.
+    pub fn look_like(&mut self, other: &Self) {
+        (self.size, self.room) = (other.size, other.room);
+        self.set_view(other.view);
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].

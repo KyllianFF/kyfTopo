@@ -113,8 +113,10 @@ struct State {
     link: Option<(PathBuf, PathBuf)>,
     /// Ce disque ne sait pas remplacer un fichier ouvert.
     only_closed: bool,
-    /// Ce disque ne chiffre pas.
-    never_encrypts: bool,
+    /// Rien ne se chiffre sous ce dossier.
+    never_encrypts: Option<PathBuf>,
+    /// Ses dossiers sont ouverts à d'autres comptes.
+    is_shared: bool,
 }
 
 #[derive(Clone)]
@@ -215,6 +217,17 @@ impl FakeDisk {
         true
     }
 
+    /// Le chemin de tous les fichiers, avec des « / » partout.
+    #[allow(dead_code, reason = "pour les essais de kyf_app")]
+    pub fn names(&self) -> Vec<String> {
+        let state = self.state();
+        state
+            .names
+            .keys()
+            .map(|path| path.to_str().unwrap().replace('\\', "/"))
+            .collect()
+    }
+
     /// Un autre programme retire le fichier.
     pub fn other_removes(&self, path: &str) {
         self.state().names.remove(Path::new(path));
@@ -224,8 +237,14 @@ impl FakeDisk {
         self.state().only_closed = true;
     }
 
-    pub fn never_encrypts(&self) {
-        self.state().never_encrypts = true;
+    /// Rien ne se chiffre sous ce dossier.
+    pub fn never_encrypts(&self, folder: &str) {
+        self.state().never_encrypts = Some(folder.into());
+    }
+
+    /// D'autres comptes ont accès à tous ses dossiers, ou non.
+    pub fn share(&self, shared: bool) {
+        self.state().is_shared = shared;
     }
 
     /// Le fichier reçoit un second nom.
@@ -264,6 +283,12 @@ impl FakeDisk {
     pub fn restart(&self) {
         self.state().trace.clear();
         self.state().waits = 0;
+    }
+
+    /// Combien d'opérations jusqu'ici.
+    #[allow(dead_code, reason = "pour les essais de kyf_app")]
+    pub fn operations(&self) -> usize {
+        self.state().trace.len()
     }
 
     pub fn trace(&self) -> Vec<(&'static str, PathBuf)> {
@@ -443,7 +468,12 @@ impl Disk for FakeDisk {
                 return Err(Fault::windows(80));
             }
             let encrypted = secrecy == Secrecy::Encrypted;
-            if encrypted && state.never_encrypts {
+            if encrypted
+                && state
+                    .never_encrypts
+                    .as_ref()
+                    .is_some_and(|folder| path.starts_with(folder))
+            {
                 return Err(Fault::windows(6004));
             }
             let file = Rc::new(RefCell::new(Inode {
@@ -629,6 +659,21 @@ impl Disk for FakeDisk {
             }
             state.folders.remove(folder);
             Ok(())
+        })
+    }
+
+    /// Un partage : tout ce qui est sous `/partage`.
+    fn is_at_hand(&self, path: &Path) -> bool {
+        !path.starts_with("/partage")
+    }
+
+    fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+        self.act("is_private", folder, |state| {
+            if state.folders.contains(folder) {
+                Ok(!state.is_shared)
+            } else {
+                Err(Fault::windows(3))
+            }
         })
     }
 

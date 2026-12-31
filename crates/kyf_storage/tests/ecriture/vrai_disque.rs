@@ -2,7 +2,7 @@
 
 use crate::{NEW, OLD, cause, kept, open_and_save, temporaries, write_draft};
 use kyf_storage::{
-    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, SystemDisk, Versions, Work, leftovers, tidy,
+    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, Secrecy, SystemDisk, Versions, Work, leftovers, tidy,
 };
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -138,9 +138,16 @@ fn ouvrir_enregistrer_rouvrir() {
 fn creer_ne_remplace_jamais() {
     let folder = Folder::new();
     let path = folder.at("neuf.kyftopo");
-    let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start()).unwrap();
+    let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start(), Secrecy::Ordinary).unwrap();
     assert_eq!(
-        cause(OpenFile::create(&DISK, &path, NEW, 1, Work::start())),
+        cause(OpenFile::create(
+            &DISK,
+            &path,
+            NEW,
+            1,
+            Work::start(),
+            Secrecy::Ordinary
+        )),
         Cause::Exists
     );
     assert_eq!(fs::read(&path).unwrap(), OLD);
@@ -155,7 +162,14 @@ fn un_dossier_disparu_est_injoignable() {
     let folder = Folder::new();
     let path = folder.at("absent/neuf.kyftopo");
     assert_eq!(
-        cause(OpenFile::create(&DISK, &path, NEW, 1, Work::start())),
+        cause(OpenFile::create(
+            &DISK,
+            &path,
+            NEW,
+            1,
+            Work::start(),
+            Secrecy::Ordinary
+        )),
         Cause::Unreachable
     );
 }
@@ -584,6 +598,12 @@ mod windows {
         fn remove_folder(&self, folder: &Path) -> Result<(), Fault> {
             DISK.remove_folder(folder)
         }
+        fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+            DISK.is_private(folder)
+        }
+        fn is_at_hand(&self, path: &Path) -> bool {
+            DISK.is_at_hand(path)
+        }
         fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
             DISK.lock(path, make)
         }
@@ -647,7 +667,7 @@ mod windows {
         }
         let path = under(&deep, "bureau.kyftopo");
         assert!(path.as_os_str().len() > 300);
-        let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start()).unwrap();
+        let (mut file, _) = OpenFile::create(&DISK, &path, OLD, 1, Work::start(), Secrecy::Ordinary).unwrap();
         file.save(&DISK, &folder.versions(), NEW, 2).unwrap();
         assert_eq!(fs::read(&path).unwrap(), NEW);
     }

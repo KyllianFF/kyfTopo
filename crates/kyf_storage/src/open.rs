@@ -5,8 +5,9 @@ use crate::{
     Cause, Disk, Fault, Fingerprint, Kept, Look, Reason, Secrecy, Step, StorageError, Versions, names, tidy,
 };
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Un travail ouvert, d'un bout à l'autre du programme : le même pour son fichier et pour sa copie de reprise. Sans lui, l'enregistrement
 /// d'un schéma ferait retirer la copie d'un autre.
@@ -41,6 +42,11 @@ pub struct OpenFile {
     /// Le vrai fichier, la dernière fois qu'on l'a trouvé.
     target: PathBuf,
     known: Fingerprint,
+    /// Faux si `known` n'est pas le contenu de ce travail : le fichier a été choisi, et a autre chose.
+    ours: bool,
+    /// Le contenu d'un autre, que l'utilisateur accepte de remplacer. Il n'est pas à nous pour autant : tant que rien n'est écrit,
+    /// le retrouver est toujours un changement venu d'ailleurs.
+    over: Option<Fingerprint>,
     /// Ce qu'un remplacement resté sans réponse a peut-être écrit. Le retrouver n'est pas un changement venu d'ailleurs.
     doubt: Option<Fingerprint>,
     /// L'état d'ouverture, tant qu'il n'est pas dans les versions. Il reste en mémoire : après un conflit, il n'est plus sur le disque.
@@ -53,6 +59,8 @@ pub struct OpenFile {
     seen: Option<Look>,
     /// Chiffré une fois, il compte comme chiffré jusqu'à la fin.
     secrecy: Secrecy,
+    /// L'utilisateur accepte que ce fichier-ci ne le soit pas.
+    in_clear: bool,
     tidied: bool,
 }
 
@@ -88,12 +96,45 @@ pub enum Outside {
 }
 
 /// Refuse un chemin sans racine. Sous Windows, un dossier joint à `z:nom` donne `z:nom` : le dossier choisi disparaît, et le fichier
-/// irait dans le dossier courant d'un autre lecteur.
+/// irait dans le dossier courant d'un autre lecteur. Refuse aussi un appareil ou un canal : l'ouvrir peut attendre sans fin, ou parler à
+/// un autre programme.
 fn rooted(path: &Path) -> Result<(), StorageError> {
-    if path.has_root() {
+    if path.has_root() && !is_device(path) {
         Ok(())
     } else {
         Err(Fault::new(Cause::Name).at(Step::Locate))
+    }
+}
+
+/// `\\.\…`, `\\?\…` sauf un disque ou un partage, et les canaux d'un poste, que Windows range avec ses partages.
+fn is_device(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => false,
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            // `//?/` et `//./` : Windows les lit comme `\\?\` et `\\.\`.
+            [".", "?"].iter().any(|name| server == *name)
+                || ["pipe", "mailslot"]
+                    .iter()
+                    .any(|name| share.eq_ignore_ascii_case(name))
+        }
+        Prefix::DeviceNS(_) | Prefix::Verbatim(_) => true,
+    }
+}
+
+/// Refuse un chemin qui ne mène pas là où il se lit : il n'est pas entier, il désigne un appareil, ou son nom a un deux-points, et Windows y lirait un flux
+/// caché du fichier. À demander avant de le montrer au disque. Les autres noms que [`OpenFile::create`] refuse peuvent exister : ceux-là
+/// s'ouvrent.
+///
+/// # Errors
+/// [`Cause::Name`].
+pub fn openable(path: &Path) -> Result<(), StorageError> {
+    rooted(path)?;
+    match path.file_name() {
+        Some(name) if !name.to_string_lossy().contains(':') => Ok(()),
+        _ => Err(Fault::new(Cause::Name).at(Step::Locate)),
     }
 }
 
@@ -101,9 +142,9 @@ impl OpenFile {
     /// Ouvre un fichier et rend son contenu. Le chemin doit être entier.
     ///
     /// # Errors
-    /// Il est absent, tenu, interdit ou trop grand. [`Cause::Name`] : le chemin n'est pas entier.
+    /// Il est absent, tenu, interdit ou trop grand. [`Cause::Name`] : [`openable`] le refuse.
     pub fn open<D: Disk>(disk: &D, path: &Path, work: Work) -> Result<(Self, Vec<u8>), StorageError> {
-        rooted(path)?;
+        openable(path)?;
         let mut patience = Patience::without_absence();
         let target = patience.insist(disk, Step::Locate, || disk.resolve(path))?;
         // La date d'abord : si le fichier change ensuite, elle ne sera plus la même.
@@ -114,6 +155,8 @@ impl OpenFile {
             path: path.to_owned(),
             target,
             known: Fingerprint::of(&bytes),
+            ours: true,
+            over: None,
             doubt: None,
             opening: Some(Held(bytes.clone())),
             theirs: false,
@@ -121,21 +164,25 @@ impl OpenFile {
             set_aside: None,
             seen: Some(seen),
             secrecy: seen.secrecy,
+            in_clear: false,
             tidied: false,
         };
         Ok((file, bytes))
     }
 
-    /// Crée un fichier, seulement si personne ne porte ce nom.
+    /// Crée un fichier, seulement si personne ne porte ce nom. `secrecy` : celle de ce qu'il copie. Elle se demande avant le premier octet.
     ///
     /// # Errors
-    /// [`Cause::Name`] : Windows écrirait ailleurs que là où on le lui demande ; rien n'est écrit. [`Cause::Exists`] : le fichier trouvé là est intact. Pour le remplacer, il faut l'ouvrir, donc connaître son contenu.
+    /// [`Cause::Name`] : Windows écrirait ailleurs que là où on le lui demande ; rien n'est écrit. [`Cause::Exists`] : le fichier trouvé
+    /// là est intact. Pour le remplacer, il faut l'ouvrir, donc connaître son contenu. [`Cause::RightsLost`] : ce dossier ne chiffre
+    /// pas, et rien n'est écrit. Accepter une copie en clair, c'est recommencer avec [`Secrecy::Ordinary`].
     pub fn create<D: Disk>(
         disk: &D,
         path: &Path,
         bytes: &[u8],
         revision: u64,
         work: Work,
+        secrecy: Secrecy,
     ) -> Result<(Self, Saved), StorageError> {
         rooted(path)?;
         let mut patience = Patience::without_absence();
@@ -156,7 +203,7 @@ impl OpenFile {
             })?;
         let target = folder.join(name);
         let fingerprint = Fingerprint::of(bytes);
-        let temporary = Temporary::write(disk, &folder, bytes, None, Secrecy::Ordinary, &mut patience)?;
+        let temporary = Temporary::write(disk, &folder, bytes, None, secrecy, &mut patience)?;
         match patience.insist(disk, Step::Replace, || disk.place(&temporary.path, &target)) {
             Ok(()) => temporary.placed(),
             // Au second essai, le nom est pris : par le nôtre, arrivé sans que le disque l'ait dit.
@@ -172,14 +219,17 @@ impl OpenFile {
             path: target.clone(),
             target,
             known: fingerprint,
+            ours: true,
+            over: None,
             doubt: None,
             opening: None,
             theirs: false,
             opened: None,
             set_aside: None,
             seen,
-            // Un dossier chiffré chiffre ce qui y naît.
-            secrecy: seen.map_or(Secrecy::Ordinary, |look| look.secrecy),
+            // Un dossier chiffré chiffre ce qui y naît, sans qu'on le demande.
+            secrecy: seen.map_or(secrecy, |look| look.secrecy),
+            in_clear: false,
             tidied: false,
         };
         let saved = Saved {
@@ -212,6 +262,13 @@ impl OpenFile {
         self.secrecy
     }
 
+    /// Ce que ce travail doit à son fichier : `secrecy`, s'il a été chiffré un jour, même dans un autre fichier ou une copie de
+    /// reprise ; `in_clear`, si l'utilisateur accepte que ce fichier-ci ne le soit pas. Ses versions le restent.
+    pub fn protect(&mut self, secrecy: Secrecy, in_clear: bool) {
+        self.secrecy = self.secrecy.max(secrecy);
+        self.in_clear = in_clear;
+    }
+
     /// L'empreinte du dernier contenu connu.
     pub fn fingerprint(&self) -> Fingerprint {
         self.known
@@ -233,7 +290,8 @@ impl OpenFile {
     ///
     /// # Errors
     /// Le fichier n'est pas remplacé, sauf à l'étape [`Step::Verify`] et, réseau coupé, [`Step::Replace`] : on ne sait pas. Dans
-    /// tous les cas, il est entier, et le travail n'est pas enregistré. Recommencer est toujours sans danger.
+    /// tous les cas, il est entier, et le travail n'est pas enregistré. Recommencer est toujours sans danger. [`Cause::Exposed`] : le
+    /// système ne chiffre plus ce fichier. Rien n'est écrit, pas même un temporaire, avant [`OpenFile::protect`].
     pub fn save<D: Disk>(
         &mut self,
         disk: &D,
@@ -259,6 +317,14 @@ impl OpenFile {
                 return Err(Fault::new(cause).at(Step::Locate));
             }
             let secrecy = disk.secrecy(&dress);
+            if secrecy < self.secrecy && !self.in_clear {
+                // S'il a changé ailleurs, c'est cela qui se dit d'abord ; s'il a déjà ce contenu, il n'y a rien à écrire.
+                let (before, _guard) = self.current(disk, &target, fingerprint, &mut patience)?;
+                if before.is_some() {
+                    return Err(Fault::new(Cause::Exposed).at(Step::Compare));
+                }
+                break 'dress;
+            }
             self.secrecy = self.secrecy.max(secrecy);
             let temporary = Temporary::write(disk, folder, bytes, Some(&dress), secrecy, &mut patience)?;
             loop {
@@ -328,8 +394,7 @@ impl OpenFile {
         }
         let seen = disk.look(&target).ok();
         verify(disk, &target, fingerprint, &mut patience)?;
-        self.known = fingerprint;
-        self.doubt = None;
+        self.is_now(fingerprint);
         self.seen = seen;
         if !self.tidied {
             // Une fois par fichier ouvert : lire le dossier à chaque enregistrement pèserait sur un partage.
@@ -374,12 +439,25 @@ impl OpenFile {
         if found == new {
             return Ok((None, guard));
         }
-        if found != self.known && Some(found) != self.doubt {
+        if self.is_ours(found) {
+            self.is_now(found);
+        } else if self.over != Some(found) {
             return Err(Fault::new(Cause::Changed(found)).at(Step::Compare));
         }
-        self.known = found;
-        self.doubt = None;
         Ok((Some(bytes), guard))
+    }
+
+    /// Vrai si ce contenu est de nous : lu en ouvrant, écrit, ou peut-être écrit.
+    fn is_ours(&self, found: Fingerprint) -> bool {
+        (self.ours && found == self.known) || Some(found) == self.doubt
+    }
+
+    /// Le fichier a ce contenu, et il est de nous.
+    fn is_now(&mut self, found: Fingerprint) {
+        self.known = found;
+        self.ours = true;
+        self.doubt = None;
+        self.over = None;
     }
 
     /// Regarde si le fichier a changé ailleurs. Il n'est relu que si sa taille ou sa date ont bougé ; [`OpenFile::save`], lui,
@@ -392,9 +470,8 @@ impl OpenFile {
         let read = self.found(disk, &mut patience);
         match read {
             Ok(None) => Ok(Outside::Same),
-            Ok(Some((seen, found))) if found == self.known || Some(found) == self.doubt => {
-                self.known = found;
-                self.doubt = None;
+            Ok(Some((seen, found))) if self.is_ours(found) => {
+                self.is_now(found);
                 self.seen = Some(seen);
                 Ok(Outside::Same)
             }
@@ -402,6 +479,45 @@ impl OpenFile {
             Err(error) if error.cause == Cause::Missing => Ok(Outside::Missing),
             Err(error) => Err(error),
         }
+    }
+
+    /// Le travail est revenu à ce que contient le fichier : tout est annulé, il n'y a rien à écrire. Relit le fichier, et rend la
+    /// preuve qu'il a toujours ce contenu ; elle vaut un enregistrement pour [`crate::Draft::retire`].
+    ///
+    /// # Errors
+    /// [`Cause::Changed`] s'il a un autre contenu, ou s'il n'a pas pu être lu.
+    pub fn confirm<D: Disk>(&mut self, disk: &D, revision: u64) -> Result<Saved, StorageError> {
+        // Le relire vraiment : une date ne prouve rien.
+        self.seen = None;
+        let mut patience = Patience::new();
+        if let Some((seen, found)) = self.found(disk, &mut patience)? {
+            if !self.ours || found != self.known {
+                return Err(Fault::new(Cause::Changed(found)).at(Step::Compare));
+            }
+            self.seen = Some(seen);
+        }
+        Ok(Saved {
+            work: self.work,
+            revision,
+            fingerprint: self.known,
+        })
+    }
+
+    /// Ce qui interdit d'écrire dans ce fichier, à le voir maintenant : [`Cause::ReadOnly`], [`Cause::Refused`] ou
+    /// [`Cause::RightsLost`]. Tenu par un autre programme, il n'est pas interdit.
+    pub fn obstacle<D: Disk>(&self, disk: &D) -> Option<Cause> {
+        match disk.dress_of(&self.target) {
+            Ok(dress) => disk.obstacle(&dress),
+            Err(fault) if fault.cause == Cause::Refused && !disk.is_held(&self.target) => {
+                Some(Cause::Refused)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// La date du fichier, la dernière fois qu'on l'a vu avec le contenu connu : depuis le 1er janvier 1970.
+    pub fn modified(&self) -> Option<Duration> {
+        self.seen.map(|look| look.modified)
     }
 
     /// `None` si la taille et la date sont celles que l'on connaît.
@@ -422,12 +538,19 @@ impl OpenFile {
     }
 
     /// « Garder la mienne » : accepte de remplacer ce contenu-là, venu d'ailleurs. Il ira d'abord dans les versions, avec
-    /// l'état d'ouverture. S'il change encore avant l'écriture, c'est un nouveau conflit.
+    /// l'état d'ouverture. S'il change encore avant l'écriture, c'est un nouveau conflit. Le fichier n'a rien de nous avant une
+    /// écriture réussie.
     pub fn overrule(&mut self, found: Fingerprint) {
-        self.known = found;
-        self.doubt = None;
+        self.over = Some(found);
         self.seen = None;
         self.theirs = true;
+    }
+
+    /// Ce que contient le fichier n'est pas ce travail : le rattacher ne suffit pas à le dire enregistré. Le remplacer demande
+    /// [`OpenFile::overrule`].
+    pub fn disown(&mut self) {
+        self.ours = false;
+        self.seen = None;
     }
 
     /// Renonce à garder l'état d'avant. Seulement sur demande de l'utilisateur, quand les versions ne peuvent pas s'écrire
