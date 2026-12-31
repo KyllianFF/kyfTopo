@@ -1,9 +1,12 @@
-//! Importer un dessin de draw.io : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
+//! Importer un dessin de draw.io ou de Visio : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
 
 use super::*;
 use kyf_app::import::Source;
 use std::fmt::Write as _;
 use std::sync::Condvar;
+
+#[path = "../../../../testdata/visio/pack.rs"]
+mod visio_file;
 
 const IMPORT: &str = "Importer…";
 const CHOOSE: &str = "Choisir le fichier…";
@@ -730,7 +733,10 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     bench.plan(&[&bad]);
     enter(&mut bench);
     comes(&mut bench, "«\u{a0}Plan.xml\u{a0}» ne s'ouvre pas");
-    assert!(has(&bench.window, "Ce n'est pas un dessin de draw.io."));
+    assert!(has(
+        &bench.window,
+        "Ce n'est pas un dessin de draw.io ni de Visio."
+    ));
     assert_eq!(
         focused(&bench.window).as_deref(),
         Some("Choisir un autre fichier…")
@@ -746,6 +752,54 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     bench.key(CONTROL, Key::O);
     comes(&mut bench, "Aucun équipement dans «\u{a0}Vide.drawio\u{a0}»");
     assert!(has(&bench.window, "1 zone\u{a0}: «\u{a0}Baie A\u{a0}»"));
+}
+
+/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer… », ou déposé.
+#[test]
+fn un_dessin_visio_mene_au_meme_compte_rendu() {
+    for way in 0..3 {
+        let mut bench = Bench::new();
+        let path = bench.folder.at("Agence nord.vsdx");
+        let bytes = visio_file::pack(&visio_file::SIEGE);
+        std::fs::write(&path, &bytes).unwrap();
+        match way {
+            0 => {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            1 => {
+                begin(&mut bench);
+                assert!(has(&bench.window, "Visio\u{a0}: .vsdx"));
+                bench.plan(&[&path]);
+                enter(&mut bench);
+            }
+            _ => {
+                let dropped = std::sync::Arc::new(Dropped(path.clone()));
+                bench.window.input_mut().dropped_files.push(dropped);
+                bench.window.step();
+            }
+        }
+        comes(&mut bench, KEEP);
+        assert_eq!(bench.names(), ["Nouveau schéma"]);
+        enter(&mut bench);
+        assert_eq!(bench.names(), ["Agence nord"], "{way}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}
+
+/// Un fichier à macros ne s'ouvre pas, et dit comment en faire un fichier qui se lit.
+#[test]
+fn un_fichier_visio_a_macros_dit_quoi_faire() {
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Baie nord.vsdm");
+    let mut parts = visio_file::SIEGE.to_vec();
+    parts.push(("visio/vbaProject.bin", b"rien"));
+    std::fs::write(&path, visio_file::pack(&parts)).unwrap();
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, "Ce fichier contient des macros");
+    assert!(has(&bench.window, "3. Importez le nouveau fichier."));
+    assert_eq!(bench.names(), ["Nouveau schéma"]);
 }
 
 /// À toute taille, le titre et les boutons se voient, et rien ne dépasse.
@@ -918,6 +972,13 @@ mod images {
         comes(bench, KEEP);
     }
 
+    fn visio(bench: &mut Bench, parts: &[(&str, &[u8])]) {
+        let path = bench.folder.at("Agence nord.vsdx");
+        std::fs::write(&path, visio_file::pack(parts)).unwrap();
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+    }
+
     /// Le milieu du compte rendu, une fois défilé jusque-là.
     fn below(bench: &mut Bench) {
         let at = bench.window.get_by_label(KEEP).rect().center() - egui::vec2(200.0, 200.0);
@@ -941,7 +1002,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 13] = [
+        let scenes: [(&str, Act); 16] = [
             ("i1-choisir", begin),
             ("i2-lire", |bench| {
                 // La première page est longue à lire : elle se voit pendant ce temps.
@@ -1001,6 +1062,24 @@ mod images {
                 begin(bench);
                 bench.plan(&[&bad]);
                 enter(bench);
+                comes(bench, "Fermer");
+            }),
+            ("v1-compte-rendu-visio", |bench| {
+                visio(bench, &visio_file::SIEGE);
+                comes(bench, KEEP);
+                below(bench);
+            }),
+            ("v2-macros", |bench| {
+                let mut parts = visio_file::SIEGE.to_vec();
+                parts.push(("visio/vbaProject.bin", b"rien"));
+                visio(bench, &parts);
+                comes(bench, "Fermer");
+            }),
+            ("v3-trop-ancien", |bench| {
+                let path = bench.folder.at("Plan 2009.vsd");
+                std::fs::write(&path, b"<VisioDocument/>").unwrap();
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
                 comes(bench, "Fermer");
             }),
             ("i9-aucun-equipement", |bench| {

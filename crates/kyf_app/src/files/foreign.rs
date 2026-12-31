@@ -2,7 +2,7 @@
 
 use kyf_exchange::kyfrev::{self, ImportError};
 
-/// Un schéma que kyfTopo ne sait pas encore ouvrir.
+/// Un schéma d'un autre programme. Ceux de draw.io et de Visio s'importent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foreign {
     /// De kyfRev. kyfTopo n'en lit pas les zones, les notes ni les autres pages.
@@ -35,6 +35,9 @@ impl Foreign {
         }
         if text.starts_with(b"<") {
             let head = &text[..text.len().min(HEAD)];
+            if holds(head, b"<VisioDocument") {
+                return Some(Self::Visio);
+            }
             let is_drawing = holds(head, b"<mxfile") || holds(head, b"<mxGraphModel");
             return is_drawing.then_some(Self::DrawIo);
         }
@@ -68,6 +71,8 @@ mod tests {
             Foreign::of(b"PK\x03\x04......visio/document.xml...."),
             Some(Foreign::Visio)
         );
+        let older = br#"<?xml version="1.0"?><VisioDocument/>"#;
+        assert_eq!(Foreign::of(older), Some(Foreign::Visio));
         let mut old = OLE.to_vec();
         old.extend("VisioDocument".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(Foreign::of(&old), Some(Foreign::Visio));

@@ -963,8 +963,8 @@ const TOO_LARGE: &str = "Il dépasse ce que kyfTopo accepte : 136 Mo au plus.";
 fn drawing(foreign: Foreign) -> &'static str {
     match foreign {
         Foreign::KyfRev => "Un schéma de kyfRev : kyfTopo ne le lit pas encore en entier.",
-        Foreign::DrawIo => "Un dessin de draw.io : kyfTopo ne le lit pas encore.",
-        Foreign::Visio => "Un dessin Visio : kyfTopo ne le lit pas encore.",
+        Foreign::DrawIo => "Un dessin de draw.io. Il s'importe avec « Importer… ».",
+        Foreign::Visio => "Un dessin Visio. Il s'importe avec « Importer… ».",
     }
 }
 
@@ -1371,7 +1371,7 @@ mod tests {
         assert_eq!(said.text, "Les 3 autres sont dans leurs onglets.");
         assert_eq!(
             said.lines[0].text,
-            "Un dessin Visio\u{a0}: kyfTopo ne le lit pas encore."
+            "Un dessin Visio. Il s'importe avec «\u{a0}Importer…\u{a0}»."
         );
         assert_eq!(
             said.lines[1].text,

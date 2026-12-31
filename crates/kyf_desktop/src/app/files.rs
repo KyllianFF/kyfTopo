@@ -570,9 +570,9 @@ impl App {
                 Told::Arrived(_) => {}
                 Told::Said(work, notice) => self.notices.tell(file_texts::notice(&notice), work),
                 Told::NotOpened(all, asked) => {
-                    // Un dessin de draw.io se reconnaît à son contenu, et s'importe.
+                    // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe.
                     let is_drawing = |(_, refused): &(PathBuf, NotOpened)| {
-                        matches!(refused.why, Unopened::Foreign(Foreign::DrawIo))
+                        matches!(refused.why, Unopened::Foreign(Foreign::DrawIo | Foreign::Visio))
                     };
                     let (drawings, all): (Vec<_>, Vec<_>) = all.into_iter().partition(is_drawing);
                     let asked = asked.saturating_sub(drawings.len());

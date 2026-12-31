@@ -5,6 +5,9 @@ use kyf_storage::{Cause, Step};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+#[path = "../../../../testdata/visio/pack.rs"]
+mod visio_file;
+
 const NOW: Duration = Duration::from_secs(5);
 
 /// Une page draw.io : `devices` rectangles « Borne-1 », « Borne-2 »… et rien d'autre.
@@ -209,7 +212,7 @@ fn chaque_refus_dit_pourquoi() {
     assert!(!one(&storage(Cause::Missing)).retries);
     for (bytes, said) in [
         (&b"\x89PNG\r\n"[..], "enregistrez le dessin en .drawio"),
-        (b"du texte", "Ce n'est pas un dessin de draw.io."),
+        (b"du texte", "Ce n'est pas un dessin de draw.io ni de Visio."),
         (b"<mxlibrary>[]</mxlibrary>", "bibliothèque"),
         (b"<mxfile><diagram>%%%</diagram></mxfile>", "La page 1"),
         (b"<mxfile><diagram", "abîmé ou incomplet"),
@@ -223,6 +226,112 @@ fn chaque_refus_dit_pourquoi() {
     assert_eq!(
         one(&empty).title,
         "Aucun équipement dans «\u{a0}Plan.drawio\u{a0}»"
+    );
+}
+
+/// Un fichier d'Office d'avant 2007, ou protégé, avec ce mot dedans.
+fn ole(word: &str) -> Vec<u8> {
+    let mut bytes = OLE.to_vec();
+    bytes.extend(word.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+#[test]
+fn un_dessin_visio_s_importe_comme_un_dessin_de_draw_io() {
+    // Son nom ne compte pas : c'est son contenu qui dit d'où il vient.
+    for name in ["Siège.vsdx", "Siège.xml"] {
+        let draft = lire(name, visio_file::pack(&visio_file::SIEGE)).unwrap();
+        assert_eq!(draft.program(), Program::Visio);
+        assert_eq!(texts::columns(draft.program())[0], "Forme dans Visio");
+        let kept = draft.finish();
+        assert!(kept.schemas.iter().all(|(name, _)| name.starts_with("Siège")));
+        assert!(kept.schemas.iter().all(|(name, _)| !name.contains('.')));
+        assert!(!kept.schemas[0].1.document().links().is_empty());
+    }
+}
+
+/// Tout ce que la lecture de Visio compte se lit : rien ne se perd sans être dit.
+#[test]
+fn le_compte_rendu_d_un_dessin_visio_dit_tout() {
+    let draft = lire("Siège.vsdx", visio_file::pack(&visio_file::SIEGE)).unwrap();
+    let said: Vec<Reason> = draft
+        .approximate()
+        .iter()
+        .chain(draft.left())
+        .map(|line| line.reason)
+        .collect();
+    for note in draft.pages().iter().flat_map(|page| page.report.notes()) {
+        assert!(said.contains(&note.reason), "{:?}", note.reason);
+    }
+    let line = texts::line(Reason::BackgroundPage, 1, &["Cartouche"]);
+    assert_eq!(line, "1 page d'arrière-plan\u{a0}: «\u{a0}Cartouche\u{a0}»");
+}
+
+/// Un fichier à macros ou trop ancien dit comment en faire un fichier qui se lit.
+#[test]
+fn chaque_refus_d_un_fichier_visio_dit_quoi_faire() {
+    let mut macros = visio_file::SIEGE.to_vec();
+    macros.push(("visio/vbaProject.bin", b"rien"));
+    let mut template = visio_file::SIEGE.to_vec();
+    let types = String::from_utf8(template[0].1.to_vec()).unwrap();
+    let types = types.replace("visio.drawing.main", "visio.template.main");
+    template[0].1 = types.as_bytes();
+    let whole = visio_file::pack(&visio_file::SIEGE);
+    for (bytes, title, said) in [
+        (
+            visio_file::pack(&macros),
+            "Ce fichier contient des macros",
+            "3. Importez le nouveau fichier.",
+        ),
+        (
+            ole("VisioDocument"),
+            "Format Visio trop ancien",
+            "Dessin Visio (*.vsdx)",
+        ),
+        (
+            b"<?xml version=\"1.0\"?><VisioDocument/>".to_vec(),
+            "Format Visio trop ancien",
+            "2013 ou plus récent",
+        ),
+        (
+            ole("EncryptedPackage"),
+            "Ce fichier est protégé",
+            "une copie sans protection",
+        ),
+        (ole("WordDocument"), "ne s'ouvre pas", "ni de Visio"),
+        (
+            visio_file::pack(&[("word/a.xml", b"<a/>")]),
+            "ne s'ouvre pas",
+            "ni de Visio",
+        ),
+        (
+            visio_file::pack(&template),
+            "ne s'ouvre pas",
+            "un gabarit ou un modèle",
+        ),
+        (
+            whole[..whole.len() / 2].to_vec(),
+            "ne s'ouvre pas",
+            "abîmé ou incomplet",
+        ),
+    ] {
+        let refused = lire("Plan.vsdx", bytes).unwrap_err();
+        let refusal = refusal("Plan.vsdx", &refused);
+        assert!(refusal.title.contains(title), "{refusal:?}");
+        let text = refusal.text.join("\n");
+        assert!(text.contains(said), "{text}");
+        assert!(!text.contains("Dans draw.io"), "{text}");
+        assert!(!refusal.retries);
+    }
+    let error = StorageError {
+        cause: Cause::TooLarge,
+        step: Step::Read,
+        system: None,
+    };
+    let refusal = refusal("Plan.vsdx", &Refused::Storage(error));
+    assert!(
+        refusal.text[0].contains("32 Mo au plus pour un dessin Visio"),
+        "{refusal:?}"
     );
 }
 
