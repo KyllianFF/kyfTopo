@@ -1,6 +1,6 @@
 name: Vérification
 
-# Dépôt privé, minutes comptées : Linux pour chaque PR, Windows seulement sur main ou à la demande.
+# Linux et Windows pour chaque PR : le programme est pour Windows, Linux dit seulement que le moteur n'en dépend pas.
 on:
   pull_request:
   push:
@@ -24,7 +24,7 @@ jobs:
   linux:
     name: Contrôles et essais
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       GITLEAKS_VERSION: 8.30.1
       GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -86,9 +86,8 @@ jobs:
 
   windows:
     name: Windows
-    if: github.event_name != 'pull_request'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,12 +114,12 @@ jobs:
       - name: Exécutable
         run: cargo build --package kyf_desktop --release --locked
 
-      # La police est dans l'exécutable : sa licence le suit.
+      # Les polices et les icônes sont dans l'exécutable : leurs licences le suivent.
       - name: Réunir l'exécutable et les licences
         shell: pwsh
         run: |
           New-Item -ItemType Directory paquet | Out-Null
-          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt, assets/fonts/OFL-AtkinsonHyperlegibleMono.txt paquet
+          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt, assets/fonts/OFL-AtkinsonHyperlegibleMono.txt, assets/icons/ISC-Lucide.txt paquet
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kyfTopo
