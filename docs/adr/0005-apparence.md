@@ -7,4 +7,5 @@
 - Trois thèmes : clair, foncé, contraste élevé.
 - Aucun texte du plan sous 12 pixels : les détails s'abrègent ou se masquent selon le zoom.
 - Aucun câble ne traverse un nom ou une adresse.
+- Chaque type de câble a son trait. Un écart voulu avec kyfRev : l'AOC a des tirets bleus, au lieu du trait plein du DAC. Ce sont deux câbles différents, et la couleur seule les confondait. Leur vide reste visible à tous les zooms.
 - Coins de 2 et 4 pixels, filets nets. Ni dégradé, ni grande ombre, ni pastille ronde.

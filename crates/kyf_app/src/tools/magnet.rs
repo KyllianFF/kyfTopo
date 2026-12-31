@@ -57,6 +57,11 @@ impl Magnets {
             guides: [x, y],
         }
     }
+
+    /// La place à prendre près de `wanted` pour un équipement qui arrive : il ne vient de nulle part.
+    pub fn fall(&self, wanted: Point, reach: f64) -> Landing {
+        self.land(Point::new(f64::INFINITY, f64::INFINITY), wanted, reach)
+    }
 }
 
 /// Le centre le plus proche de `along` sur l'axe trié ; parmi ceux d'une même ligne, le plus proche de `across`.
@@ -99,7 +104,7 @@ fn settle(start: f64, wanted: f64, near: Option<(f64, Point)>) -> (f64, Option<P
 }
 
 /// Comme kyfRev : à mi-chemin, vers la droite ou le bas.
-fn on_grid(place: f64) -> f64 {
+pub fn on_grid(place: f64) -> f64 {
     round(place / GRID) * GRID
 }
 

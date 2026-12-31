@@ -108,6 +108,15 @@ fn after<T>(count: usize, objects: Vec<T>) -> Vec<Change<T>> {
 /// Une place libre près de `near`, pour une pose sans pointeur : celle-ci, sinon en spirale autour, comme dans kyfRev. Si tout est
 /// pris, `near`. Sur la grille, le résultat y reste.
 pub fn free_place(document: &Document, near: Position) -> Position {
+    free_place_in(document, near, |_| true).unwrap_or(near)
+}
+
+/// Comme [`free_place`], parmi les places que `fits` accepte. `None` s'il n'y en a pas de libre.
+pub fn free_place_in(
+    document: &Document,
+    near: Position,
+    fits: impl Fn(&Position) -> bool,
+) -> Option<Position> {
     let is_free = |place: &Position| {
         let is_inside = place.x.abs() <= MAX_COORDINATE && place.y.abs() <= MAX_COORDINATE;
         let mut others = document.devices().iter().map(|device| device.position);
@@ -122,5 +131,5 @@ pub fn free_place(document: &Document, near: Position) -> Position {
             y: near.y + f64::from(y) * STEP,
         })
     });
-    places.find(is_free).unwrap_or(near)
+    places.find(|place| fits(place) && is_free(place))
 }

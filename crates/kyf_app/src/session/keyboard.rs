@@ -1,12 +1,12 @@
 //! Le clavier sur le plan : d'un objet à l'autre, dans l'ordre où l'on lit.
 //!
-//! La fenêtre n'a jamais plus de trois zones à déclarer : l'objet qui a le clavier, le précédent et le suivant. Après le dernier,
-//! il n'y a plus de suivant : Tab sort du plan.
+//! Tab ne connaît jamais plus de trois objets : celui qui a le clavier, le précédent et le suivant. Après le dernier, il n'y a plus
+//! de suivant : Tab sort du plan. Un lecteur d'écran, lui, trouve tous les équipements à l'écran : voir [`Session::in_sight`].
 
 use super::{Insets, MIN_TARGET, Session};
 use crate::focus::Target;
 use crate::texts;
-use kyf_model::ObjectId;
+use kyf_model::{Device, ObjectId};
 use kyf_scene::{Item, Point, Rect, Shape};
 
 /// Un objet que le clavier atteint.
@@ -14,8 +14,6 @@ use kyf_scene::{Item, Point, Rect, Shape};
 pub struct Spot {
     /// L'objet. Pour un agrégat, son premier câble.
     pub id: ObjectId,
-    /// Le même dans le plan.
-    pub target: Target,
     /// Ce que dit le lecteur d'écran : « SW-Core, Switch de cœur (core), 10.0.99.1, choisi ».
     pub name: String,
     /// Vrai s'il est choisi.
@@ -44,8 +42,22 @@ impl Session {
     /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par le premier équipement à
     /// l'écran, sinon par le tout premier objet.
     pub fn spots(&self) -> Spots {
+        self.stops(false)
+    }
+
+    /// La même chose, sans s'arrêter sur les câbles si `devices` est vrai : celui que l'on tient va d'un équipement à l'autre.
+    pub fn stops(&self, devices: bool) -> Spots {
         let order = &self.plan.order;
-        let Some(place) = self.current.as_ref().and_then(|id| self.place_in_order(id)) else {
+        let stops = |target: &&Target| !devices || matches!(target, Target::Device(_));
+        let current = self.current.as_ref();
+        let Some(place) = current.and_then(|id| self.place_in_order(id)) else {
+            // Arrivé depuis peu : le plan ne le connaît pas, et ses voisins non plus.
+            if let Some(spot) = current.and_then(|id| self.late_spot(id)) {
+                return Spots {
+                    current: Some(spot),
+                    ..Spots::default()
+                };
+            }
             let screen = Rect::from_points(Point::default(), self.size);
             let entry = self.selection.first().and_then(|id| self.place_in_order(id));
             let entry = entry.or_else(|| {
@@ -58,15 +70,53 @@ impl Session {
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
             return Spots {
-                current: first.filter_map(|target| self.spot(*target)).next(),
+                current: first.filter(stops).filter_map(|target| self.spot(*target)).next(),
                 ..Spots::default()
             };
         };
         Spots {
-            previous: order[..place].iter().rev().find_map(|target| self.spot(*target)),
+            previous: order[..place]
+                .iter()
+                .rev()
+                .filter(stops)
+                .find_map(|target| self.spot(*target)),
             current: self.spot(order[place]),
-            next: order[place + 1..].iter().find_map(|target| self.spot(*target)),
+            next: order[place + 1..]
+                .iter()
+                .filter(stops)
+                .find_map(|target| self.spot(*target)),
         }
+    }
+
+    /// Tout ce qu'un lecteur d'écran trouve sur le plan, dans l'ordre où l'on lit : les arrêts de Tab, que désigne `true`, et tous
+    /// les autres équipements à l'écran.
+    pub fn in_sight(&self, stops: Spots) -> Vec<(Spot, bool)> {
+        let screen = Rect::from_points(Point::default(), self.size);
+        let mut stops: Vec<Spot> = [stops.previous, stops.current, stops.next]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut all = Vec::new();
+        for target in &self.plan.order {
+            let shown = self.plan.document();
+            let id = match target {
+                Target::Device(rank) => shown.devices().get(*rank).map(|device| &device.id),
+                Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
+                Target::Cables(_) => None,
+            };
+            if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
+                all.push((stops.remove(rank), true));
+            } else if matches!(target, Target::Device(_))
+                && self
+                    .place_of(*target)
+                    .is_some_and(|place| screen.intersects(&place))
+            {
+                all.extend(self.spot(*target).map(|spot| (spot, false)));
+            }
+        }
+        // Le plan ne montre pas encore celui qui vient d'arriver.
+        all.extend(stops.into_iter().map(|stop| (stop, true)));
+        all
     }
 
     /// Donne le clavier à un objet, ou à aucun. La vue glisse juste assez pour le montrer entre les barres.
@@ -79,15 +129,12 @@ impl Session {
 
     /// Fait glisser la vue juste assez pour montrer un objet.
     pub(crate) fn show(&mut self, id: &ObjectId, insets: Insets) {
-        let target = self.target_of(id);
-        let Some((target, place)) = target.and_then(|target| Some((target, self.place_of(target)?))) else {
-            return;
-        };
+        let Some(place) = self.place(id) else { return };
         let area = Rect {
             min: Point::new(insets.side, insets.top),
             max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
         };
-        if matches!(target, Target::Device(_)) {
+        if self.document.rank(id).is_some() {
             let x = slide((place.min.x, place.max.x), (area.min.x, area.max.x));
             let y = slide((place.min.y, place.max.y), (area.min.y, area.max.y));
             self.pan_by(x, y);
@@ -112,9 +159,28 @@ impl Session {
         }
     }
 
-    /// La place d'un objet, en pixels d'écran. `None` si le plan ne le montre pas encore.
+    /// La place d'un objet, en pixels d'écran, là où il se voit : un déplacement en cours compte. `None` pour un câble que le plan ne
+    /// montre pas encore.
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
-        self.place_of(self.target_of(id)?)
+        match self.document.device(id) {
+            Some(device) => Some(self.place_of_device(device)),
+            None => self.place_of(self.target_of(id)?),
+        }
+    }
+
+    /// L'équipement qui suit celui-ci dans l'ordre où l'on lit, ou qui le précède.
+    pub fn next_device(&self, id: &ObjectId, forward: bool) -> Option<ObjectId> {
+        let place = self.place_in_order(id)?;
+        let order = &self.plan.order;
+        let device = |target: &Target| match target {
+            Target::Device(_) => self.objects(*target).into_iter().next(),
+            Target::Cable(_) | Target::Cables(_) => None,
+        };
+        if forward {
+            order[place + 1..].iter().find_map(device)
+        } else {
+            order[..place].iter().rev().find_map(device)
+        }
     }
 
     /// Le nom d'un objet, tel que le dit le lecteur d'écran.
@@ -170,7 +236,6 @@ impl Session {
         let chosen = self.is_selected(&id);
         let name = self.spoken(&id, chosen)?;
         Some(Spot {
-            target,
             name,
             chosen,
             place: self.place_of(target)?,
@@ -178,19 +243,41 @@ impl Session {
         })
     }
 
-    /// La place d'un objet à l'écran, là où il se voit : un déplacement en cours compte.
+    /// La même chose, pour un objet que le plan ne montre pas encore. Un câble est alors à mi-chemin de ses équipements.
+    fn late_spot(&self, id: &ObjectId) -> Option<Spot> {
+        let place = if let Some(device) = self.document.device(id) {
+            self.place_of_device(device)
+        } else {
+            let link = self.link(id)?;
+            let center = |id| Some(self.place_of_device(self.document.device(id)?).center());
+            let (a, b) = (center(&link.a.device)?, center(&link.b.device)?);
+            let middle = Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
+            Rect::square(middle, MIN_TARGET)
+        };
+        Some(Spot {
+            id: id.clone(),
+            name: self.name(id)?,
+            chosen: self.is_selected(id),
+            place,
+        })
+    }
+
+    fn place_of_device(&self, device: &Device) -> Rect {
+        let mut center = Point::new(device.position.x, device.position.y);
+        let moves = self.live().is_some_and(|live| live.touches(&device.id));
+        if let Some(by) = self.dragged().filter(|_| moves) {
+            center = Point::new(center.x + by.x, center.y + by.y);
+        }
+        let side = kyf_layout::side(device.size).max(MIN_TARGET / self.view.zoom);
+        self.view.rect_to_screen(&Rect::square(center, side))
+    }
+
     fn place_of(&self, target: Target) -> Option<Rect> {
         let shown = self.plan.document();
         match target {
             Target::Device(rank) => {
                 let device = self.document.device(&shown.devices().get(rank)?.id)?;
-                let mut center = Point::new(device.position.x, device.position.y);
-                let moves = self.live().is_some_and(|live| live.touches(&device.id));
-                if let Some(by) = self.dragged().filter(|_| moves) {
-                    center = Point::new(center.x + by.x, center.y + by.y);
-                }
-                let side = kyf_layout::side(device.size).max(MIN_TARGET / self.view.zoom);
-                Some(self.view.rect_to_screen(&Rect::square(center, side)))
+                Some(self.place_of_device(device))
             }
             Target::Cable(rank) => {
                 let link = shown.links().get(rank)?;

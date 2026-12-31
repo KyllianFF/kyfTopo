@@ -2,18 +2,19 @@
 
 use crate::bar::EDGE;
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
-use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, announce, panel_frame};
+use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, announce, bound, panel_frame};
 use eframe::egui::{
     self, Align2, Color32, Margin, Rect, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2,
     text::LayoutJob, vec2,
 };
 use kyf_app::plan::Version;
+use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts::Notice;
 
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
 pub const STAYS: f64 = 5.0;
 /// Largeur du texte, au plus.
-const WIDTH: f32 = 460.0;
+const WIDTH: f32 = 540.0;
 /// Entre le dessin, le texte et le bouton.
 const GAP: f32 = 11.0;
 
@@ -24,6 +25,8 @@ struct Shown {
     left: f64,
     /// L'heure de l'image d'avant.
     before: Option<f64>,
+    /// Le pointeur ou le clavier était dessus à l'image d'avant : le temps passé depuis ne compte pas.
+    was_held: bool,
 }
 
 /// Le message à l'écran, s'il y en a un.
@@ -40,21 +43,49 @@ impl Notices {
             version,
             left: STAYS,
             before: None,
+            was_held: false,
         });
     }
 
-    /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. Vrai si « Annuler » est cliqué.
-    pub fn show(&mut self, ui: &Ui, palette: &Palette, version: Version, bottom: f32) -> bool {
+    /// Efface le message.
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+
+    /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
+    pub fn wait(&mut self, ui: &Ui) {
+        announce(ui, "message", ui.max_rect().min, "");
+        if let Some(shown) = &mut self.shown {
+            (shown.before, shown.was_held) = (None, false);
+        }
+    }
+
+    /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. `hint` : ce qui se dit quand il n'y en a pas,
+    /// tant qu'il le faut. Vrai si « Annuler » est cliqué, puis s'il avait le clavier.
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        version: Version,
+        hint: Option<Notice>,
+        bottom: f32,
+    ) -> (bool, bool) {
         let now = ui.input(|input| input.time);
         self.shown
             .take_if(|shown| shown.version != version || shown.left <= 0.0);
         // Le nœud existe toujours : seul son changement est annoncé.
-        let said = self.shown.as_ref().map(|shown| shown.notice.to_string());
+        let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
+        let said = notice.as_ref().map(|notice| {
+            // Le bouton est loin au clavier : la touche se dit avec le message.
+            let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
+            let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
+            format!("{notice}{undo}")
+        });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
-        let Some(shown) = &mut self.shown else {
-            return false;
+        let Some(notice) = notice else {
+            return (false, false);
         };
-        let undoes = shown.notice.undoes == Some(version);
+        let undoes = notice.undoes == Some(version);
         let area = egui::Area::new(egui::Id::unique("Message"))
             .accessible_name("Message")
             .role(Role::Group)
@@ -71,22 +102,27 @@ impl Notices {
                         top: 5,
                         bottom: 5,
                     });
-                frame
-                    .show(ui, |ui| content(ui, palette, &shown.notice, undoes))
-                    .inner
+                let inner = frame.show(ui, |ui| content(ui, palette, &notice, undoes)).inner;
+                bound(ui);
+                inner
             });
         let (clicked, has_focus) = area.inner;
+        let Some(shown) = &mut self.shown else {
+            return (false, false);
+        };
         // Le temps s'arrête tant que l'on est dessus.
         let is_held = has_focus || area.response.contains_pointer();
         let before = shown.before.replace(now).unwrap_or(now);
-        if !is_held {
+        if !std::mem::replace(&mut shown.was_held, is_held) {
             shown.left -= now - before;
+        }
+        if !is_held || shown.left <= 0.0 {
             ui.ctx().request_repaint_after_secs(shown.left.max(0.0) as f32);
         }
         if clicked {
             self.shown = None;
         }
-        clicked
+        (clicked, has_focus)
     }
 }
 

@@ -1,11 +1,8 @@
 //! La recherche d'un équipement, par son nom ou son adresse.
 
-use crate::theme::{Palette, RADIUS_TOUCH, TEXT, regular};
-use crate::widgets::{Button, Glyph, HEIGHT, Line, announce, focus_ring, panel_frame};
-use eframe::egui::{
-    self, Align2, CornerRadius, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Ui,
-    accesskit::Role, pos2, vec2,
-};
+use crate::theme::Palette;
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, bound, panel_frame};
+use eframe::egui::{self, Key, Modifiers, Rect, RichText, Sense, Stroke, Ui, accesskit::Role, pos2, vec2};
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 
@@ -66,38 +63,15 @@ impl Search {
             accepted = enter;
         }
 
-        let corner = CornerRadius::same(RADIUS_TOUCH);
-        ui.painter().rect(
-            rect,
-            corner,
-            palette.field,
-            Stroke::new(1.0, palette.border),
-            StrokeKind::Inside,
-        );
-        Glyph::Search.paint(
-            ui.painter(),
-            pos2(rect.left() + 18.0, rect.center().y),
-            palette.second,
-        );
-        let inside = Rect::from_min_max(
-            rect.min + vec2(32.0, 0.0),
-            rect.max - vec2(if open { HEIGHT } else { 8.0 }, 0.0),
-        );
-        let field = egui::TextEdit::singleline(&mut self.text)
-            .id(id)
-            .hint_text(RichText::new(NAME).color(palette.second))
-            .font(regular(TEXT))
-            .frame(Frame::NONE)
-            .margin(Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
-            .min_size(inside.size())
-            .desired_width(inside.width());
-        let response = ui.put(inside, field);
+        let field = Field::new(id, NAME)
+            .hint(NAME)
+            .room(32.0, if open { HEIGHT } else { 8.0 });
+        let response = field.show(ui, palette, rect, &mut self.text);
+        let place = pos2(rect.left() + 18.0, rect.center().y);
+        Glyph::Search.paint(ui.painter(), place, palette.second);
         ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_label(NAME.to_owned());
             node.set_description("Par son nom ou son adresse".to_owned());
         });
-        focus_ring(ui, &response, rect, palette);
         if response.changed() {
             self.chosen = 0;
         }
@@ -166,6 +140,7 @@ impl Search {
                             }
                         }
                     });
+                bound(ui);
             });
         wanted
     }

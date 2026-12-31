@@ -3,25 +3,33 @@
 //! La scène est peinte telle quelle à chaque image, à la taille finale en pixels physiques : le texte est mis en
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
+use crate::cables;
 use crate::drawings::{Drawings, WHITE, push_quad};
 use crate::input;
+use crate::menu;
 use crate::relief::{self, FRAME, Raised, Relief, kept};
 use crate::still::{self, Still};
 use crate::theme::{self, Palette};
+use crate::widgets::Glyph;
 use eframe::egui::{
     self, Color32, CursorIcon, Event, EventFilter, Id, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, TextureId, Ui, Vec2, WidgetInfo, accesskit, epaint::Mesh, pos2, text::LayoutJob, vec2,
 };
-use kyf_app::device_side;
+use kyf_app::catalog::DeviceKind;
+use kyf_app::clipboard::Clipboard;
 use kyf_app::focus::{Focus, Mark, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Insets, Session, Shown};
-use kyf_app::shortcuts::{Chord, Key};
+use kyf_app::shortcuts::{self, Action, Chord, Key, Mods};
 use kyf_app::texts;
-use kyf_app::tools::{Cursor, Effect, Input, Tools};
-use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, Side, TEXT_SIZE};
+use kyf_app::tools::{Cursor, Effect, Grip, Input, Tip, Tools};
+use kyf_app::{device_side, medium_stroke};
+use kyf_scene::font::Face;
+use kyf_scene::label::{
+    Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, NAME_SIZE, Side, TEXT_SIZE, text_size,
+};
 use kyf_scene::path::{Ellipse, Pen, Step};
-use kyf_scene::{Item, Point, SIMPLE_BELOW, Token, View};
+use kyf_scene::{Item, NAMES_FROM, Point, SIMPLE_BELOW, Token, View};
 
 /// Ce qui touche presque l'écran est peint aussi : les places sont arrondies au pixel, et un carré simplifié peut
 /// dépasser d'un pixel de son dessin. En pixels logiques.
@@ -42,6 +50,13 @@ const SHARP: f32 = 0.7;
 const FRAME_AWAY: f32 = 6.0;
 /// Épaisseur de ce cadre au-dehors.
 const FRAME_LINE: f32 = 2.0;
+/// Le relief d'un équipement choisi, entier.
+const CHOSEN: Raised = Raised {
+    shares: [0.0, 0.0, 1.0],
+    settled: true,
+};
+/// Entre un équipement en main et le nom de sa tuile, en pixels.
+const PREVIEW_NAME: f32 = 6.0;
 /// Le double contour d'un câble choisi : ce que chaque passage ajoute à son trait, en pixels.
 const CABLE_OUTLINE: [(f32, Token); 2] = [(8.0, Token::Selection), (4.0, Token::Plan)];
 /// Entre un objet et le cadre du clavier, puis l'épaisseur de celui-ci.
@@ -54,6 +69,10 @@ const GUIDE: (f32, f32, f32) = (6.0, 4.0, 4.0);
 const BUBBLE: (f32, usize) = (360.0, 14);
 /// Marges dans une bulle, puis entre elle et son étiquette.
 const BUBBLE_PAD: (Vec2, f32) = (vec2(8.0, 6.0), 5.0);
+/// Entre un équipement et le bout du câble en main, en pixels.
+const CABLE_AWAY: f32 = 5.0;
+/// Du pointeur au petit dessin du câble en main.
+const CARRIED: Vec2 = vec2(18.0, 20.0);
 /// Pas du quadrillage dans l'unité du plan.
 const GRID: f64 = 24.0;
 
@@ -72,6 +91,8 @@ pub struct Canvas {
     was_held: bool,
     /// Où est le pointeur, s'il survole quelque chose.
     pointer: Option<Point>,
+    /// Un bouton de la souris vient d'être enfoncé sur le plan.
+    pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
     pub painted: usize,
 }
@@ -85,6 +106,14 @@ pub struct Around {
     pub locked: bool,
     /// Un menu ou une question a le clavier.
     pub held: bool,
+    /// Échap est pour un menu ou un champ, avant la tuile en main.
+    pub escapes: bool,
+    /// Le catalogue est ouvert : les touches sans Ctrl ne visent plus le plan, sauf F2.
+    pub covered: bool,
+    /// Le menu des ports est ouvert : la même chose, F2 compris.
+    pub ports: bool,
+    /// Le clavier est dans un champ où rien n'est tapé, et Ctrl+Z est pour le plan.
+    pub undoes: bool,
 }
 
 impl Canvas {
@@ -92,7 +121,7 @@ impl Canvas {
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        session: &mut Session,
+        (session, clipboard): (&mut Session, &mut Clipboard),
         drawings: &mut Drawings,
         tools: &mut Tools,
         around: Around,
@@ -114,7 +143,7 @@ impl Canvas {
         });
         self.keep_keyboard(ui, session, around);
         let before = session.current().cloned();
-        let effects = self.events(ui, rect, session, tools, around);
+        let mut effects = self.events(ui, rect, (session, clipboard), tools, around);
         if before.is_some()
             && session.current() != before.as_ref()
             && let Some(id) = session.current()
@@ -126,36 +155,58 @@ impl Canvas {
         if !around.locked {
             self.scrolling(ui, &response, rect, session);
             if tools.is_busy() || response.hovered() {
-                ui.ctx().set_cursor_icon(match tools.cursor() {
+                ui.ctx().set_cursor_icon(match tools.cursor(session) {
                     Cursor::Arrow => CursorIcon::Default,
                     Cursor::Open => CursorIcon::Grab,
                     Cursor::Closed => CursorIcon::Grabbing,
                     Cursor::Move => CursorIcon::Move,
+                    Cursor::Plug => CursorIcon::Crosshair,
                 });
             }
             if tools.scrolls() {
                 ui.ctx().request_repaint();
             }
         }
-        let current = self.keyboard(ui, rect, session, around);
+        let (current, clicked) = self.keyboard(ui, rect, response.id, session, tools, around);
+        if clicked {
+            // Le lecteur d'écran clique : comme Entrée sur cet objet.
+            push(&mut effects, tools.act(Action::Choose, session, clipboard));
+        }
         let moving = self.zooming(ui, session.view().zoom);
-        let busy = moving || around.locked || tools.is_busy();
-        self.hover(&response, rect, session, busy);
-        self.paint(ui, rect, session, drawings, moving);
+        let busy = moving || around.locked || tools.is_busy() || tools.placing().is_some();
+        self.hover(&response, rect, session, busy, tools.cable().is_some());
+        // Sur la pastille d'un équipement, c'est lui qui ressort, pas le câble qui passe dessous.
+        if let Some(Grip::Device(id)) = tools.grip(session)
+            && let Some(place) = session.place(id)
+        {
+            self.pointer = None;
+            session.hover_at(Some(place.center()));
+        }
+        tools.look(session);
+        self.paint(ui, rect, session, drawings, tools.preview(), moving);
         marks(ui, rect, session, tools, current);
         effects
     }
 
+    /// Donne le clavier à un objet, et le montre. Un objet arrivé depuis la dernière image est déjà connu.
+    pub fn give_keyboard(&mut self, ui: &Ui, session: &mut Session, id: &ObjectId, insets: Insets) {
+        session.go_to(Some(id), insets);
+        let zone = zone(ui, id);
+        ui.memory_mut(|memory| memory.request_focus(zone));
+        self.zones.push((zone, id.clone()));
+        ui.ctx().request_repaint();
+    }
+
     /// Vrai si l'objet courant du plan a le clavier.
-    fn has_keyboard(&self, ui: &Ui) -> bool {
+    pub fn has_keyboard(&self, ui: &Ui) -> bool {
         let focused = ui.memory(|memory| memory.focused());
         focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
     }
 
     /// Avant les événements : le clavier a pu quitter le plan, ou y revenir d'un menu qui s'est fermé.
     fn keep_keyboard(&mut self, ui: &Ui, session: &mut Session, around: Around) {
-        let was_held = std::mem::replace(&mut self.was_held, around.held);
-        if around.held || session.current().is_none() || self.has_keyboard(ui) {
+        let was_held = std::mem::replace(&mut self.was_held, around.held || around.ports);
+        if around.held || around.ports || session.current().is_none() || self.has_keyboard(ui) {
             return;
         }
         let is_free = ui.memory(|memory| memory.focused().is_none());
@@ -174,26 +225,42 @@ impl Canvas {
         &mut self,
         ui: &Ui,
         rect: Rect,
-        session: &mut Session,
+        (session, clipboard): (&mut Session, &mut Clipboard),
         tools: &mut Tools,
         around: Around,
     ) -> Vec<Effect> {
+        self.pressed = false;
         let ctx = ui.ctx();
-        let (events, held, seconds, buttons) = ctx.input(|input| {
+        let (events, held, seconds, buttons, latest, twice) = ctx.input(|input| {
             (
                 input.events.clone(),
                 input.modifiers,
                 f64::from(input.stable_dt),
                 input::buttons(&input.pointer),
+                input.pointer.latest_pos(),
+                input.pointer.button_double_clicked(egui::PointerButton::Primary),
             )
         });
+        // Une barre, un panneau ou un menu couvre le plan.
+        let is_plan = |pos: Pos2| {
+            let layer = ctx.layer_id_at(pos);
+            rect.contains(pos) && layer.is_none_or(|layer| layer == ui.layer_id())
+        };
+        let ways = |pos: Pos2| {
+            let leaves = (!is_plan(pos)).then_some(Input::Leave);
+            let at = local(rect, pos);
+            [Some(Input::Move { at }), leaves].into_iter().flatten()
+        };
         let is_typing = ctx.text_edit_focused();
         // Sur un bouton, Entrée, Espace et les flèches sont à lui.
         let mut is_elsewhere = ui.memory(|memory| memory.focused().is_some()) && !self.has_keyboard(ui);
         let mut effects = Vec::new();
         // Une souris rapide envoie dix places par image : seule la dernière compte.
         let mut moved = None;
-        for event in events {
+        let shows_ports = |tools: &Tools| tools.cable().is_some_and(|cable| cable.asks().is_some());
+        let had_ports = shows_ports(tools);
+        for (rank, event) in events.into_iter().enumerate() {
+            let mut second = None;
             let input = match event {
                 Event::PointerMoved(pos) => {
                     moved = Some(pos);
@@ -210,10 +277,12 @@ impl Canvas {
                     };
                     let (at, mods) = (local(rect, pos), input::mods(modifiers));
                     if !pressed {
+                        let is_second = twice && button == kyf_app::tools::Button::Primary && is_plan(pos);
+                        second = is_second.then_some(Input::DoubleClick { at });
                         Input::Release { at, button, mods }
-                    } else if rect.contains(pos)
-                        && ctx.layer_id_at(pos).is_none_or(|layer| layer == ui.layer_id())
-                    {
+                    } else if is_plan(pos) {
+                        self.pressed = true;
+                        menu::close(ctx);
                         if is_elsewhere {
                             ui.memory_mut(|memory| {
                                 if let Some(focused) = memory.focused() {
@@ -227,12 +296,26 @@ impl Canvas {
                         continue;
                     }
                 }
-                Event::Text(text) if !is_typing && !around.held && !around.locked => {
+                Event::Text(text) if !is_typing && !around.held && !around.ports && !around.locked => {
                     for chord in input::typed(&text) {
                         let input = Input::KeyDown { chord, repeat: false };
-                        push(&mut effects, tools.handle(input, session));
+                        push(&mut effects, tools.handle(input, session, clipboard));
+                    }
+                    if opens_field(&effects) || shows_ports(tools) && !had_ports {
+                        // La suite de ce qui est tapé va au champ qui s'ouvre, pas cette lettre.
+                        ctx.input_mut(|input| drop(input.events.drain(..=rank)));
+                        break;
                     }
                     continue;
+                }
+                // Windows garde les noms copiés, pour un autre logiciel. Ce qu'il rend ici n'est jamais lu : c'est la copie de
+                // l'application qui se colle.
+                Event::Copy | Event::Paste(_) | Event::PasteImage(_)
+                    if !is_typing && !around.held && !around.locked =>
+                {
+                    let sign = if matches!(event, Event::Copy) { 'c' } else { 'v' };
+                    let chord = Chord::new(Mods::CTRL, Key::Char(sign));
+                    Input::KeyDown { chord, repeat: false }
                 }
                 Event::Key {
                     key,
@@ -246,9 +329,23 @@ impl Canvas {
                     };
                     let is_for_all = matches!(key, Key::Escape | Key::F12);
                     let is_for_focus = matches!(key, Key::Arrow(_) | Key::Enter | Key::Space | Key::Menu);
+                    if pressed && key == Key::Escape && around.escapes && !tools.is_busy() {
+                        if !repeat {
+                            effects.push(Effect::Window(Action::Cancel));
+                        }
+                        continue;
+                    }
+                    let is_covered = !modifiers.command && (around.ports || around.covered && key != Key::F2);
+                    let undoes = around.undoes && {
+                        let line = shortcuts::find(Chord::new(input::mods(modifiers), key));
+                        line.is_some_and(|line| line.action == Action::Undo)
+                    };
                     if !pressed {
                         Input::KeyUp(key)
+                    } else if is_covered && !is_for_all {
+                        continue;
                     } else if is_for_all
+                        || undoes
                         || !(is_typing || around.held || around.locked || is_for_focus && is_elsewhere)
                     {
                         let chord = Chord::new(input::mods(modifiers), key);
@@ -263,16 +360,25 @@ impl Canvas {
             if around.locked && !matches!(input, Input::KeyDown { .. }) {
                 continue;
             }
-            if let Some(pos) = moved.take() {
-                let at = local(rect, pos);
-                push(&mut effects, tools.handle(Input::Move { at }, session));
+            for input in moved.take().into_iter().flat_map(ways) {
+                push(&mut effects, tools.handle(input, session, clipboard));
             }
-            push(&mut effects, tools.handle(input, session));
+            for input in [Some(input), second].into_iter().flatten() {
+                push(&mut effects, tools.handle(input, session, clipboard));
+            }
+            if opens_field(&effects) || shows_ports(tools) && !had_ports {
+                ctx.input_mut(|input| drop(input.events.drain(..=rank)));
+                break;
+            }
         }
         if !around.locked {
-            if let Some(pos) = moved {
-                let at = local(rect, pos);
-                push(&mut effects, tools.handle(Input::Move { at }, session));
+            // Une barre a pu s'ouvrir ou se fermer sous un pointeur immobile.
+            let moved = moved.or(latest.filter(|pos| is_plan(*pos) != tools.is_over()));
+            for input in moved.into_iter().flat_map(ways) {
+                push(&mut effects, tools.handle(input, session, clipboard));
+            }
+            if latest.is_none() && tools.is_over() {
+                push(&mut effects, tools.handle(Input::Leave, session, clipboard));
             }
             let mods = input::mods(held);
             let tick = Input::Tick {
@@ -280,18 +386,35 @@ impl Canvas {
                 mods,
                 buttons,
             };
-            push(&mut effects, tools.handle(tick, session));
+            push(&mut effects, tools.handle(tick, session, clipboard));
         }
         effects
     }
 
-    /// Déclare à egui l'objet qui a le clavier et ses deux voisins : Tab passe de l'un à l'autre, puis sort du plan. Rend la
-    /// place de celui qui l'a.
-    fn keyboard(&mut self, ui: &Ui, rect: Rect, session: &mut Session, around: Around) -> Option<Rect> {
-        let spots = session.spots();
+    /// Déclare à egui l'objet qui a le clavier et ses deux voisins : Tab passe de l'un à l'autre, puis sort du plan. Un lecteur
+    /// d'écran, s'il y en a un, trouve aussi tous les autres équipements à l'écran. `plan` : le plan, pour egui. Rend la place de
+    /// l'objet qui a le clavier, et vrai si le lecteur d'écran vient de cliquer dessus.
+    fn keyboard(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        plan: Id,
+        session: &mut Session,
+        tools: &Tools,
+        around: Around,
+    ) -> (Option<Rect>, bool) {
+        let spots = session.stops(tools.cable().is_some());
+        let is_read = ui.ctx().accesskit_node_builder(plan, |_| ()).is_some();
+        let spots: Vec<_> = if is_read {
+            session.in_sight(spots)
+        } else {
+            let stops = [spots.previous, spots.current, spots.next].into_iter().flatten();
+            stops.map(|spot| (spot, true)).collect()
+        };
         self.zones.clear();
-        let mut clicked = None;
-        for spot in [spots.previous, spots.current, spots.next].into_iter().flatten() {
+        let mut reached = None;
+        let mut is_clicked = false;
+        for (spot, is_stop) in spots {
             let id = zone(ui, &spot.id);
             let place = on_window(rect, &spot.place);
             let place = place.intersect(rect);
@@ -300,30 +423,42 @@ impl Canvas {
             } else {
                 Rect::from_min_size(rect.min, vec2(1.0, 1.0))
             };
-            let node = ui.interact(place, id, Sense::focusable_noninteractive());
+            let sense = if is_stop {
+                Sense::focusable_noninteractive()
+            } else {
+                Sense::hover()
+            };
+            let node = ui.interact(place, id, sense);
             node.widget_info(|| WidgetInfo::labeled(accesskit::Role::Button, true, &spot.name));
             ui.ctx().accesskit_node_builder(id, |node| {
                 node.add_action(accesskit::Action::Click);
+                node.add_action(accesskit::Action::Focus);
             });
-            if ui.input(|input| input.has_accesskit_action_request(id, accesskit::Action::Click)) {
-                clicked = Some(spot.id.clone());
+            let asks = |action| ui.input(|input| input.has_accesskit_action_request(id, action));
+            let is_asked = asks(accesskit::Action::Click);
+            if is_asked || asks(accesskit::Action::Focus) {
+                (reached, is_clicked) = (Some(spot.id.clone()), is_asked);
             }
-            self.zones.push((id, spot.id));
+            if is_stop {
+                self.zones.push((id, spot.id));
+            }
         }
         if around.held {
-            return None;
+            return (None, false);
         }
-        if let Some(id) = clicked {
-            // Le lecteur d'écran clique : comme Entrée sur cet objet.
-            let zone = zone(ui, &id);
-            ui.memory_mut(|memory| memory.request_focus(zone));
-            session.go_to(Some(&id), around.insets);
-            session.choose_current(false);
+        if let Some(object) = reached {
+            // Le lecteur d'écran y va, comme Tab.
+            let id = zone(ui, &object);
+            ui.memory_mut(|memory| memory.request_focus(id));
+            session.go_to(Some(&object), around.insets);
+            self.zones.push((id, object));
             ui.ctx().request_repaint();
         }
         let focused = ui.memory(|memory| memory.focused());
         let reached = self.zones.iter().find(|(id, _)| Some(*id) == focused);
-        let (id, object) = reached.cloned()?;
+        let Some((id, object)) = reached.cloned() else {
+            return (None, false);
+        };
         let filter = EventFilter {
             horizontal_arrows: true,
             vertical_arrows: true,
@@ -336,7 +471,8 @@ impl Canvas {
             // Ses voisins ne sont pas les mêmes.
             ui.ctx().request_repaint();
         }
-        session.place(&object).map(|place| on_window(rect, &place))
+        let place = session.place(&object);
+        (place.map(|place| on_window(rect, &place)), is_clicked)
     }
 
     /// La molette et le pavé tactile.
@@ -346,6 +482,11 @@ impl Canvas {
             return;
         };
         self.wheel(ui);
+        // Les événements, pas le défilement : adouci, il dure encore après l'ouverture du menu.
+        let has_turned = |event: &Event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_));
+        if ui.input(|input| input.events.iter().any(has_turned)) {
+            menu::close(ui.ctx());
+        }
         let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
         // Pincer, ou Ctrl et la molette. egui met alors le défilement à zéro.
         if pinch != 1.0 {
@@ -403,8 +544,8 @@ impl Canvas {
         }
     }
 
-    /// Ce qui est sous le pointeur, sauf pendant un geste ou un zoom, et hors du plan.
-    fn hover(&mut self, response: &Response, rect: Rect, session: &mut Session, busy: bool) {
+    /// Ce qui est sous le pointeur, sauf pendant un geste ou un zoom, et hors du plan. `devices` : les câbles ne comptent pas.
+    fn hover(&mut self, response: &Response, rect: Rect, session: &mut Session, busy: bool, devices: bool) {
         let now = response.ctx.input(|input| input.time);
         // Un pavé ne dit pas quand ses doigts se lèvent : le survol revient après un court silence.
         let gesture = self.touchpad.map_or(0.0, |at| GESTURE - (now - at));
@@ -413,11 +554,20 @@ impl Canvas {
         }
         let still = !busy && gesture <= 0.0;
         let pointer = response.hover_pos().filter(|_| still);
-        self.pointer = pointer.map(|pos| local(rect, pos));
+        let pointer = pointer.map(|pos| local(rect, pos));
+        self.pointer = pointer.filter(|at| !devices || session.device_at(*at).is_some());
         session.hover_at(self.pointer);
     }
 
-    fn paint(&mut self, ui: &Ui, rect: Rect, session: &Session, drawings: &mut Drawings, moving: bool) {
+    fn paint(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        session: &Session,
+        drawings: &mut Drawings,
+        preview: Option<(&'static DeviceKind, Point)>,
+        moving: bool,
+    ) {
         let ctx = ui.ctx();
         let view = session.view();
         // Zéro : l'utilisateur ne veut pas d'animations. `native` le lit dans Windows.
@@ -518,10 +668,21 @@ impl Canvas {
             self.still.forget();
             painted += brush.layer(shown);
         }
+        // Le plan ne les montre pas encore : leur nom et leurs câbles viendront avec lui.
+        for device in session.arriving() {
+            let center = Point::new(device.position.x, device.position.y);
+            let place = kyf_scene::Rect::square(center, device_side(device.size));
+            let raised = session.is_selected(&device.id).then_some(CHOSEN);
+            painted += 1;
+            brush.drawing(&device.kind, &place, raised, 0.0);
+        }
         // Par-dessus tout : ce que le survol révèle.
         for (item, target) in session.revealed() {
             painted += 1;
             brush.item(item, Some(target), relief.arrived(target));
+        }
+        if let Some((kind, at)) = preview {
+            brush.preview(kind, at);
         }
         brush.flush();
         painter.extend(brush.shapes);
@@ -545,6 +706,17 @@ impl Canvas {
 
 fn rgb([red, green, blue]: kyf_scene::theme::Rgb) -> Color32 {
     Color32::from_rgb(red, green, blue)
+}
+
+/// Vrai si l'un de ces effets ouvre un champ : ce qui se tape ensuite est pour lui.
+fn opens_field(effects: &[Effect]) -> bool {
+    let last = effects.last();
+    last.is_some_and(|effect| {
+        matches!(
+            effect,
+            Effect::Insert(_) | Effect::Rename(_) | Effect::Window(Action::Add)
+        )
+    })
 }
 
 fn push(effects: &mut Vec<Effect>, effect: Effect) {
@@ -660,7 +832,11 @@ impl Brush<'_> {
 
     /// Une couleur pâlie : mêlée à celle du plan, donc opaque. `kept` : ce qu'elle garde d'elle-même au plus pâle.
     fn faded(&self, color: Color32, target: Option<Target>, kept: f32) -> Color32 {
-        let away = self.relief.paleness(target) * (1.0 - kept);
+        self.pale(color, self.relief.paleness(target), kept)
+    }
+
+    fn pale(&self, color: Color32, paleness: f32, kept: f32) -> Color32 {
+        let away = paleness * (1.0 - kept);
         if away > 0.0 {
             color.lerp_to_gamma(self.color(Token::Plan), away)
         } else {
@@ -732,8 +908,51 @@ impl Brush<'_> {
     }
 
     fn icon(&mut self, kind: &str, rect: &kyf_scene::Rect, target: Option<Target>) {
-        let place = self.screen.drawing(rect, !self.moving);
         let raised = self.relief.raised(target);
+        let paleness = self.relief.paleness(target);
+        self.drawing(kind, rect, raised, paleness);
+    }
+
+    /// L'équipement en main, là où il tomberait, avec le nom de sa tuile.
+    fn preview(&mut self, kind: &DeviceKind, at: Point) {
+        self.drawings.learn([kind.key]);
+        let rect = kyf_scene::Rect::square(at, device_side(DeviceSize::Normal));
+        self.drawing(kind.key, &rect, Some(CHOSEN), 0.0);
+        self.flush();
+        let is_small = self.view.square_side(rect.width()).is_some();
+        let place = self.screen.drawing(&rect, true);
+        let ink = self.color(Token::Selection);
+        if is_small || self.colors == kyf_scene::theme::Theme::Contrast {
+            let frame = Rect::from_center_size(
+                place.center(),
+                Vec2::splat(place.width().max(SIMPLE_BELOW as f32)),
+            );
+            let line = Stroke::new(FRAME_LINE, ink);
+            let frame = self.screen.snap(frame).expand(FRAME_AWAY);
+            self.shapes
+                .push(Shape::rect_stroke(frame, 0, line, StrokeKind::Outside));
+        }
+        if self.view.zoom < NAMES_FROM {
+            return;
+        }
+        let font = theme::written(Face::Strong, text_size(NAME_SIZE, self.view.zoom) as f32);
+        let galley = self
+            .ctx
+            .fonts_mut(|fonts| fonts.layout_no_wrap(kind.short.to_owned(), font, Color32::PLACEHOLDER));
+        let corner = pos2(
+            place.center().x - galley.size().x / 2.0,
+            place.bottom() + PREVIEW_NAME,
+        );
+        let corner = self.screen.round(corner);
+        let back = Rect::from_min_size(corner, galley.size()).expand2(vec2(3.0, 0.0));
+        let (plan, text) = (self.color(Token::Plan), self.color(Token::Text));
+        self.shapes.push(Shape::rect_filled(back, 0, plan));
+        self.shapes.push(Shape::galley(corner, galley, text));
+    }
+
+    /// Peint un équipement. `paleness` : de 0 à 1.
+    fn drawing(&mut self, kind: &str, rect: &kyf_scene::Rect, raised: Option<Raised>, paleness: f32) {
+        let place = self.screen.drawing(rect, !self.moving);
         // Un relief dépasse de son dessin.
         let reach = if raised.is_some() { RELIEF } else { 0.0 };
         if !place.expand(reach).intersects(self.rect) {
@@ -751,7 +970,7 @@ impl Brush<'_> {
             let side = small.map_or(rect.width(), |side| side / self.view.zoom);
             let square = kyf_scene::Rect::square(rect.center(), side);
             let square = self.screen.drawing(&square, true);
-            let color = self.faded(self.drawings.color(kind), target, kept::SQUARE);
+            let color = self.pale(self.drawings.color(kind), paleness, kept::SQUARE);
             self.quad(TextureId::default(), square, WHITE, color);
             if let Some([_, hovered, _]) = raised.map(|raised| raised.shares)
                 && hovered > 0.0
@@ -768,7 +987,6 @@ impl Brush<'_> {
             Some(raised) => self.relief(kind, place, side, raised),
             None => place,
         };
-        let paleness = self.relief.paleness(target);
         let share = 1.0 - paleness * (1.0 - kept::DRAWING);
         if share < 1.0 {
             // Un fond de la couleur du plan et de la même forme : rien ne se voit au travers d'une icône pâlie.
@@ -1202,11 +1420,8 @@ fn selection(
     }
 
     // Un seul nœud pour ce qui est choisi, pas un par objet. Il existe toujours, pour que son changement soit annoncé.
-    let alone = session.selection().first().filter(|_| is_alone);
-    let place = alone.and_then(|id| session.place(id));
-    let place = place.map(|place| on_window(rect, &place).intersect(rect));
-    let place = place.filter(|place| place.is_positive());
-    let place = place.unwrap_or(Rect::from_min_size(rect.min, vec2(1.0, 1.0)));
+    // Dans le coin, comme les autres annonces : sur l'objet, il cacherait son bouton au lecteur d'écran.
+    let place = Rect::from_min_size(rect.min, vec2(1.0, 1.0));
     let node = ui.interact(place, ui.scope_id().with("selection"), Sense::hover());
     let label = match (session.selected(), session.selection()) {
         (_, []) => "Aucun équipement choisi".to_owned(),
@@ -1220,7 +1435,109 @@ fn selection(
     });
 }
 
-/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, et le cadre du clavier.
+/// Le câble en main, et l'équipement dont on choisit un port.
+fn cable(painter: &egui::Painter, rect: Rect, session: &Session, tools: &Tools, palette: &Palette) {
+    let Some(held) = tools.cable() else { return };
+    let ink = theme::color(palette.scene, Token::Selection);
+    let place = |place: &kyf_scene::Rect| on_window(rect, place);
+    if let Some(place) = held
+        .asks()
+        .and_then(|(id, _)| session.place(id))
+        .as_ref()
+        .map(place)
+    {
+        let line = Stroke::new(FRAME_LINE, ink);
+        painter.rect_stroke(place.expand(FRAME_AWAY), 0, line, StrokeKind::Outside);
+    }
+    let Some((from, tip)) = tools.cable_line(session) else {
+        return;
+    };
+    let at = |point: Point| rect.min + vec2(point.x as f32, point.y as f32);
+    let Some(from) = from.as_ref().map(place) else {
+        // Branché nulle part : un petit dessin suit le pointeur, à côté de sa pointe.
+        if let Tip::At(point) = tip {
+            let center = at(point) + CARRIED;
+            painter.rect(
+                Rect::from_center_size(center, Vec2::splat(22.0)),
+                theme::RADIUS_TOUCH,
+                palette.surface,
+                Stroke::new(1.0, palette.border),
+                StrokeKind::Inside,
+            );
+            Glyph::Cable.paint(painter, center, ink);
+        }
+        return;
+    };
+    let (end, stop) = match &tip {
+        Tip::At(point) => (at(*point), None),
+        Tip::On(there) => (place(there).center(), Some(place(there))),
+    };
+    let start = leave(from, end);
+    let end = stop.map_or(end, |there| leave(there, from.center()));
+    // Le pointeur est encore sur l'équipement d'où il part.
+    if from.expand(CABLE_AWAY).contains(end) {
+        return;
+    }
+    let own = medium_stroke(held.medium());
+    let color = match held.medium() {
+        Some(_) => theme::color(palette.scene, own.token),
+        None => palette.second,
+    };
+    let dashes = cables::dashes(&own);
+    // Tant qu'il est en main, un trait plein a des tirets lui aussi.
+    let dashes = if dashes.is_empty() { &[7.0, 4.0] } else { &*dashes };
+    let line = Stroke::new((own.width as f32).max(2.0), color);
+    cables::dashed(painter, &[start, end], line, dashes);
+    for end in [Some(start), stop.is_none().then_some(end)].into_iter().flatten() {
+        painter.circle(
+            end,
+            3.5,
+            theme::color(palette.scene, Token::Plan),
+            Stroke::new(2.0, ink),
+        );
+    }
+}
+
+/// Le point où un trait qui part du centre d'un équipement vers `to` en sort.
+fn leave(place: Rect, to: Pos2) -> Pos2 {
+    let (center, away) = (place.center(), to - place.center());
+    let half = place.size() / 2.0 + Vec2::splat(CABLE_AWAY);
+    let share = (half.x / away.x.abs()).min(half.y / away.y.abs());
+    if share.is_finite() && share < 1.0 {
+        center + away * share
+    } else {
+        to
+    }
+}
+
+/// Les poignées : d'où tirer un câble, et ses bouts à détacher.
+fn grips(painter: &egui::Painter, rect: Rect, (session, tools): (&Session, &Tools), palette: &Palette) {
+    let [ink, plan] = [Token::Selection, Token::Plan].map(|token| theme::color(palette.scene, token));
+    let held = tools.grip(session).cloned();
+    for (grip, place) in tools.grips() {
+        let center = rect.min + vec2(place.x as f32, place.y as f32);
+        let is_lit = held.as_ref() == Some(grip);
+        let (fill, line) = if is_lit { (ink, plan) } else { (plan, ink) };
+        match grip {
+            Grip::Device(_) => {
+                painter.circle(center, 8.0, fill, Stroke::new(1.5, ink));
+                for size in [vec2(8.0, 1.5), vec2(1.5, 8.0)] {
+                    painter.rect_filled(Rect::from_center_size(center, size), 0, line);
+                }
+            }
+            Grip::End(..) => {
+                painter.circle(
+                    center,
+                    if is_lit { 6.0 } else { 5.0 },
+                    fill,
+                    Stroke::new(2.0, ink),
+                );
+            }
+        }
+    }
+}
+
+/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le câble en main, les poignées et le cadre du clavier.
 fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<Rect>) {
     let colors = Palette::now(ui.ctx()).scene;
     let painter = ui.painter_at(rect);
@@ -1252,6 +1569,9 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<
             StrokeKind::Inside,
         );
     }
+    let palette = Palette::now(ui.ctx());
+    cable(&painter, rect, session, tools, &palette);
+    grips(&painter, rect, (session, tools), &palette);
     if let Some(place) = current {
         let (away, line) = KEYBOARD;
         let line = Stroke::new(line, theme::color(colors, Token::Selection));

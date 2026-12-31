@@ -28,6 +28,11 @@ impl Closing {
         self.asks
     }
 
+    /// Retire la question : plus rien ne serait perdu.
+    pub fn forget(&mut self) {
+        self.asks = false;
+    }
+
     /// À chaque image, même fenêtre réduite. Si la fermeture est demandée alors que quelque chose a changé, la retient et pose la
     /// question.
     ///

@@ -14,7 +14,7 @@ mod rename;
 mod setting;
 mod shift;
 
-pub use add::free_place;
+pub use add::{free_place, free_place_in};
 pub use connect::{Plug, PlugPort};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;

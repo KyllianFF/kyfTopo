@@ -2,8 +2,11 @@
 
 use super::*;
 
+#[path = "edges.rs"]
+mod edges;
+
 /// Le milieu de l'équipement qui porte ce nom, à l'écran.
-fn at(window: &Window, name: &str) -> egui::Pos2 {
+pub(crate) fn at(window: &Window, name: &str) -> egui::Pos2 {
     let session = window.state().session();
     let mut devices = session.document().devices().iter();
     let device = devices.find(|device| device.name == name);
@@ -13,7 +16,7 @@ fn at(window: &Window, name: &str) -> egui::Pos2 {
     pos2(place.x as f32, place.y as f32)
 }
 
-fn click(window: &mut Window, pos: egui::Pos2, modifiers: Modifiers) {
+pub(crate) fn click(window: &mut Window, pos: egui::Pos2, modifiers: Modifiers) {
     window.event(Event::PointerMoved(pos));
     for pressed in [true, false] {
         let button = PointerButton::Primary;
@@ -31,7 +34,7 @@ fn click(window: &mut Window, pos: egui::Pos2, modifiers: Modifiers) {
 }
 
 /// Appuie et glisse, sans relâcher.
-fn drag(window: &mut Window, from: egui::Pos2, to: egui::Pos2) {
+pub(crate) fn drag(window: &mut Window, from: egui::Pos2, to: egui::Pos2) {
     window.event(Event::PointerMoved(from));
     window.event(button(PointerButton::Primary, from, true));
     window.step();
@@ -41,19 +44,19 @@ fn drag(window: &mut Window, from: egui::Pos2, to: egui::Pos2) {
     }
 }
 
-fn release(window: &mut Window, pos: egui::Pos2) {
+pub(crate) fn release(window: &mut Window, pos: egui::Pos2) {
     window.event(button(PointerButton::Primary, pos, false));
     window.step();
 }
 
 /// Demande la fermeture, comme la croix de la fenêtre.
-fn ask_to_close(window: &mut Window) {
+pub(crate) fn ask_to_close(window: &mut Window) {
     let info = window.input_mut().viewports.entry(egui::ViewportId::ROOT);
     info.or_default().events.push(egui::ViewportEvent::Close);
     window.step();
 }
 
-fn names_chosen(window: &Window) -> Vec<String> {
+pub(crate) fn names_chosen(window: &Window) -> Vec<String> {
     let session = window.state().session();
     let chosen = session.selection().iter();
     let devices = chosen.filter_map(|id| session.document().device(id));
@@ -61,8 +64,8 @@ fn names_chosen(window: &Window) -> Vec<String> {
 }
 
 /// Les textes écrits sur le plan, barres exclues.
-fn written(window: &Window) -> Vec<(String, egui::Pos2)> {
-    let bars = ISLANDS.map(|name| area(window, name));
+pub(crate) fn written(window: &Window) -> Vec<(String, egui::Pos2)> {
+    let bars = bars(window);
     let shapes = window.output().shapes.iter();
     let texts = shapes.filter_map(|clipped| match &clipped.shape {
         Shape::Text(text) if bars.iter().any(|bar| bar.contains(text.pos)) => None,
@@ -72,14 +75,14 @@ fn written(window: &Window) -> Vec<(String, egui::Pos2)> {
     texts.collect()
 }
 
-fn focused(window: &Window) -> Option<String> {
+pub(crate) fn focused(window: &Window) -> Option<String> {
     let mut nodes = window.root().children_recursive();
     let node = nodes.find(|node| node.accesskit_node().is_focused())?;
     node.accesskit_node().label()
 }
 
 /// Vrai si la fenêtre a envoyé cette commande à la dernière image.
-fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
+pub(crate) fn sent(window: &Window, command: &egui::ViewportCommand) -> bool {
     let sent = &window.output().viewport_output[&egui::ViewportId::ROOT].commands;
     sent.contains(command)
 }
@@ -162,6 +165,9 @@ fn un_equipement_se_deplace_avec_son_nom_sans_image_vide_ni_saut() {
             assert!(start.elapsed() < Duration::from_secs(60));
             window.step();
         }
+        // La petite barre de l'équipement choisi peut couvrir une étiquette.
+        window.state_mut().session_mut().select(None);
+        settle(&mut window);
         assert_eq!(count(&window, "U 10"), 2);
         assert!(window.state().session().can_undo());
         window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -220,7 +226,7 @@ fn supprimer_montre_un_message_qui_annule() {
     click(&mut window, core, Modifiers::NONE);
     window.key_press(Key::Delete);
     settle(&mut window);
-    let said = "SW-Core retiré, avec 5 câbles.";
+    let said = "SW-Core retiré, avec 5 câbles. Ctrl+Z annule.";
     let node = window.get_by_role_and_label(Role::Status, said);
     assert_eq!(node.accesskit_node().live(), egui::accesskit::Live::Polite);
     let place = area(&window, "Message");
@@ -273,7 +279,7 @@ fn le_clic_droit_ouvre_le_menu_et_echap_ne_ferme_que_lui() {
     assert_eq!(names_chosen(&window), ["SW-Core"]);
     for name in ["Copier", "Dupliquer"] {
         let line = window.get_by_role_and_label(Role::MenuItem, name);
-        assert!(line.accesskit_node().is_disabled(), "{name}");
+        assert!(!line.accesskit_node().is_disabled(), "{name}");
     }
     window.key_press(Key::Escape);
     window.run();
@@ -423,8 +429,6 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Revue",
         "Présenter",
         "Exporter…",
-        "Ajouter",
-        "Connecter",
         "Relation",
         "Zone",
         "Texte",
@@ -442,6 +446,8 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
     }
     for name in [
         "Sélection",
+        "Ajouter",
+        "Connecter",
         "Déplacer le plan",
         "Zoom avant",
         "Zoom arrière",
@@ -625,7 +631,7 @@ fn un_calcul_qui_plante_se_dit_et_s_annule() {
     let from = at(&window, "PC-101");
     drag(&mut window, from, from + vec2(60.0, 40.0));
     release(&mut window, from + vec2(60.0, 40.0));
-    let said = "Le plan ne peut pas se redessiner avec ce changement.";
+    let said = "Le plan ne peut pas se redessiner avec ce changement. Ctrl+Z annule.";
     let start = Instant::now();
     while window.query_by_role_and_label(Role::Status, said).is_none() {
         assert!(start.elapsed() < Duration::from_secs(20));

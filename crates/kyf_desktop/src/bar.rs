@@ -5,13 +5,14 @@
 //! quand la place manque.
 
 use crate::app::Sample;
+use crate::cables;
 use crate::search::Search;
 use crate::theme::Palette;
 use crate::widgets::{
     Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, panel_frame, rule, strip, strip_width,
 };
 use eframe::egui::{self, Align2, Popup, Response, Stroke, Theme, Ui, accesskit::Role, vec2};
-use kyf_app::model::ObjectId;
+use kyf_app::model::{Medium, ObjectId};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tools::Tool;
@@ -53,6 +54,8 @@ pub enum Ask {
     Open(Sample),
     /// Changer de thème.
     Dress(Theme),
+    /// Prendre un câble en main ; sans support, les ports décideront.
+    Cable(Option<Medium>),
     /// Choisir un équipement et l'amener au centre.
     Reveal(ObjectId),
 }
@@ -63,6 +66,8 @@ enum Does {
     /// Rien pour l'instant.
     Nothing,
     Do(Action),
+    /// Prendre un câble, dans le menu des câbles.
+    Cables,
     /// Les autres commandes, en haut puis en bas.
     TopMenu,
     BottomMenu,
@@ -79,6 +84,10 @@ pub struct State<'a> {
     pub sample: Option<Sample>,
     /// L'outil en main.
     pub tool: Tool,
+    /// Le catalogue est ouvert, ou une tuile est en main.
+    pub adds: bool,
+    /// Un câble est en main.
+    pub links: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -101,7 +110,7 @@ fn tool(action: Action, glyph: Glyph) -> Button<'static> {
     Button::glyph(name, glyph).tip(tip)
 }
 
-fn key(action: Action) -> String {
+pub fn key(action: Action) -> String {
     shortcuts::of(action).map_or_else(String::new, |line| line.key())
 }
 
@@ -161,11 +170,19 @@ fn commands(tier: Tier) -> Vec<Slot<'static>> {
 }
 
 /// L'îlot du bas.
-fn tools<'a>(tier: Tier, held: Tool, zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> {
-    let pick = |action, glyph, own| Some((tool(action, glyph).held(held == own), Does::Do(action)));
+fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> {
+    let pick = |action, glyph, own| {
+        let is_held = held == own && !adds && !links;
+        Some((tool(action, glyph).held(is_held), Does::Do(action)))
+    };
     let select = pick(Action::PickSelect, Glyph::Select, Tool::Select);
     let hand = pick(Action::PickHand, Glyph::Hand, Tool::Hand);
-    let add = soon(Button::text("Ajouter", Look::Primary).with(Glyph::Plus));
+    let (name, tip) = shortcuts::of(Action::Add).map_or(("", ""), |line| (line.name, line.tip));
+    let add = Button::text(name, Look::Primary).with(Glyph::Plus).tip(tip);
+    let add = Some((add.held(adds), Does::Do(Action::Add)));
+    let (name, tip) = shortcuts::of(Action::Connect).map_or(("", ""), |line| (line.name, line.tip));
+    let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
+    let connect = Some((connect, Does::Cables));
     let list = |name| soon(soon_list(name));
     let arrange = soon(Button::glyph("Réorganiser", Glyph::Arrange).opens_list());
     let view = soon(Button::glyph("Affichage", Glyph::Eye).opens_list());
@@ -182,7 +199,7 @@ fn tools<'a>(tier: Tier, held: Tool, zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> 
             let slots = [
                 select,
                 add,
-                list("Connecter"),
+                connect,
                 list("Zone"),
                 list("Texte"),
                 fit,
@@ -195,7 +212,7 @@ fn tools<'a>(tier: Tier, held: Tool, zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> 
             select,
             hand,
             add,
-            list("Connecter"),
+            connect,
             list("Relation"),
             list("Zone"),
             list("Texte"),
@@ -213,7 +230,7 @@ fn tools<'a>(tier: Tier, held: Tool, zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> 
                 named,
                 hand,
                 add,
-                list("Connecter"),
+                connect,
                 list("Relation"),
                 list("Zone"),
                 list("Texte"),
@@ -261,7 +278,7 @@ impl Bars {
             None => room - samples - BETWEEN - 2.0 * ISLAND_PAD,
         };
         // Le pourcentage ne change pas la largeur : la sienne est fixe.
-        let fits = |tier: &Tier| width(ui, &tools(*tier, Tool::Select, ("", ""))) <= room;
+        let fits = |tier: &Tier| width(ui, &tools(*tier, (Tool::Select, false, false), ("", ""))) <= room;
         Self {
             top,
             bottom: tiers().find(fits).unwrap_or(Tier::Narrow),
@@ -331,7 +348,11 @@ impl Bars {
         );
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
-        let bottom = tools(self.bottom, state.tool, (&name, &percent));
+        let bottom = tools(
+            self.bottom,
+            (state.tool, state.adds, state.links),
+            (&name, &percent),
+        );
         let anchor = Align2::CENTER_BOTTOM;
         self.island(ui, palette, "Outils", anchor, 0.0, bottom, &mut asks);
         asks
@@ -368,6 +389,7 @@ impl Bars {
                                 asks.push(Ask::Do(action));
                             }
                         }
+                        Does::Cables => asks.extend(cables::menu(&response, palette).map(Ask::Cable)),
                         Does::TopMenu => {
                             let menu = |ui: &mut Ui| self.top_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes", menu);
@@ -432,7 +454,7 @@ fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     }
 }
 
-fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
+pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
     Popup::menu(button)
         .anchor(button.rect.expand(ISLAND_PAD))
         .accessible_name(name)

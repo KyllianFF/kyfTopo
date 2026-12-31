@@ -1,0 +1,638 @@
+//! Le menu des ports d'un équipement, pour le câble en main (planche 2B).
+
+use crate::bar::BETWEEN;
+use crate::cables;
+use crate::catalog::is_repeated;
+use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
+use crate::widgets::{
+    Button, Field, Glyph, HEIGHT, Look, announce, bound, clip_node, enter_field, focus_ring, panel_frame,
+};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
+    PointerButton, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    accesskit::Role,
+    pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
+};
+use kyf_app::model::{Device, ObjectId, fold};
+use kyf_app::{PlugPort, PortChoice, PortMenu, texts};
+
+/// Largeur du menu, et sa marge.
+const WIDTH: f32 = 332.0;
+const PAD: f32 = 10.0;
+/// Les ports : colonnes, hauteur de chacun, écart entre deux.
+const COLUMNS: usize = 3;
+const CELL: (f32, f32) = (40.0, 4.0);
+/// Rangées visibles : au plus, puis au moins.
+const ROWS: (f32, f32) = (6.0, 1.5);
+/// Hauteur d'une ligne de texte.
+const TEXT_LINE: f32 = 18.0;
+/// Entre l'équipement et le menu.
+const AWAY: f32 = 14.0;
+/// Largeur de la barre de défilement, et sa marge.
+const BAR: f32 = 6.0;
+/// Côté de la flèche devant un nom.
+const ARROW: f32 = 11.0;
+/// Côté de la case à cocher.
+const BOX: f32 = 16.0;
+const FILTER: &str = "Filtrer (1/5, eth0…)";
+const FREE_ONLY: &str = "Libres seulement";
+const ADD: &str = "Ajouter un port et y brancher";
+const NONE_FREE: &str = "Aucun port libre : ajouter un port et y brancher";
+const NO_PORT: &str = "Cet équipement n'a pas encore d'interface.";
+const NOBODY: &str = "Aucun port ne correspond.";
+const CLOSE: &str = "Fermer le menu des ports";
+
+/// Ce qui est demandé.
+#[derive(Clone, Debug)]
+pub enum Pick {
+    Plug(PlugPort),
+    /// La croix : le câble reste en main.
+    Close,
+}
+
+/// Où va le clavier.
+#[derive(Clone, Copy, PartialEq)]
+enum To {
+    Filter,
+    Port,
+    Add,
+}
+
+/// Le menu des ports. Ouvert tant qu'un équipement en montre.
+#[derive(Default)]
+pub struct Ports {
+    device: Option<ObjectId>,
+    text: String,
+    free_only: bool,
+    /// Le port où le clavier s'arrête.
+    active: Option<ObjectId>,
+    asks: Option<To>,
+    /// Il faut faire voir ce port.
+    shows: bool,
+    /// Tout ce qui peut avoir le clavier.
+    ids: Vec<Id>,
+}
+
+impl Ports {
+    /// Le ferme.
+    pub fn close(&mut self) {
+        if self.device.is_some() {
+            *self = Self::default();
+        }
+    }
+
+    /// Vrai si cet objet d'egui est à lui.
+    pub fn holds(&self, id: Id) -> bool {
+        self.ids.contains(&id)
+    }
+
+    /// Vrai s'il est ouvert.
+    pub fn is_open(&self) -> bool {
+        self.device.is_some()
+    }
+
+    /// Vrai si le clavier est dans le filtre, et que rien n'y est tapé.
+    pub fn is_blank(&self, ctx: &egui::Context) -> bool {
+        self.is_open() && self.text.is_empty() && ctx.memory(|memory| memory.has_focus(filter_id()))
+    }
+
+    /// Le clavier vient, ou revient : au filtre si l'on vient d'y taper, sinon là où il était dans les ports.
+    pub fn take_keyboard(&mut self, is_typed: bool) {
+        if self.asks.is_none() || is_typed {
+            self.asks = Some(if is_typed { To::Filter } else { To::Port });
+        }
+    }
+
+    /// Tab fait le tour du menu sans en sortir. À donner avant que rien ne soit posé : egui l'enverrait au voisin.
+    pub fn turn(&self, ctx: &egui::Context) {
+        let step: isize = ctx.input(|input| {
+            let steps = input.events.iter().map(|event| match event {
+                Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.alt => 1 - 2 * isize::from(modifiers.shift),
+                _ => 0,
+            });
+            steps.sum()
+        });
+        let count = self.ids.len() as isize;
+        if step == 0 || count == 0 {
+            return;
+        }
+        ctx.memory_mut(|memory| {
+            let own = memory.focused();
+            let own = own.and_then(|own| self.ids.iter().position(|id| *id == own));
+            // D'ailleurs, Tab entre par le premier, et Maj+Tab par le dernier.
+            let from = own.map_or(if step > 0 { -1 } else { count }, |own| own as isize);
+            memory.move_focus(FocusDirection::None);
+            memory.request_focus(self.ids[(from + step).rem_euclid(count) as usize]);
+        });
+    }
+
+    /// Prêt pour cet équipement : le port proposé a le clavier, sinon le bouton qui en ajoute un.
+    fn open(&mut self, device: &Device, menu: &PortMenu) {
+        if self.device.as_ref() == Some(&device.id) {
+            return;
+        }
+        let asks = if menu.proposed.is_some() {
+            To::Port
+        } else {
+            To::Add
+        };
+        *self = Self {
+            device: Some(device.id.clone()),
+            active: menu.proposed.clone(),
+            asks: Some(asks),
+            shows: true,
+            ..Self::default()
+        };
+    }
+
+    /// Pose le menu près de l'équipement. `place` : là où il est. `free` : ce que les barres laissent du plan. Rend ce qui est
+    /// demandé, et vrai si c'est à la souris.
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        device: &Device,
+        menu: &PortMenu,
+        (place, free): (Rect, Rect),
+    ) -> Option<(Pick, bool)> {
+        self.open(device, menu);
+        let width = WIDTH.min(free.width());
+        // Sa hauteur ne suit pas le filtre : rien ne saute pendant que l'on écrit.
+        let has_ports = !menu.ports.is_empty();
+        let head = HEIGHT
+            + if has_ports {
+                2.0 * (HEIGHT + BETWEEN) + TEXT_LINE
+            } else {
+                TEXT_LINE + BETWEEN
+            };
+        let around = 2.0 * PAD + 2.0 + head + BETWEEN + HEIGHT;
+        let rows = menu.ports.len().div_ceil(COLUMNS) as f32;
+        let tall = |rows: f32| rows * (CELL.0 + CELL.1) - CELL.1;
+        let grid = if has_ports {
+            let most = free.height() - around - BETWEEN;
+            tall(rows.min(ROWS.0)).min(most).max(tall(ROWS.1.min(rows)))
+        } else {
+            0.0
+        };
+        let height = around + if has_ports { grid + BETWEEN } else { 0.0 };
+        let at = beside(place, vec2(width, height), free);
+        let frame = panel_frame(palette)
+            .stroke(Stroke::new(1.0, palette.border))
+            .shadow(shadow(palette))
+            .inner_margin(PAD);
+        let title = format!("Brancher sur {}", texts::named(&device.name));
+        egui::Area::new(Id::unique("Ports"))
+            .accessible_name(&title)
+            .role(Role::Dialog)
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                let inner = frame.show(ui, |ui| {
+                    ui.set_width(width - 2.0 * PAD - 2.0);
+                    ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
+                    self.content(ui, palette, &title, menu, grid)
+                });
+                bound(ui);
+                inner.inner
+            })
+            .inner
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        title: &str,
+        menu: &PortMenu,
+        grid: f32,
+    ) -> Option<(Pick, bool)> {
+        let mut pick = None;
+        let mut ids = Vec::new();
+        let is_ready = !ui.is_sizing_pass();
+        let has_ports = !menu.ports.is_empty();
+        let filter = filter_id();
+        if !has_ports {
+            self.asks.take_if(|to| *to == To::Filter);
+        }
+        let mut home = None;
+        let arrives = is_ready && self.asks.take_if(|to| *to == To::Filter).is_some();
+        if arrives {
+            enter_field(ui, filter, &self.text, false);
+        }
+
+        // Le titre et la croix.
+        let width = ui.available_width();
+        let (row, label) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, title));
+        written(
+            ui,
+            title,
+            strong(TEXT),
+            palette.ink,
+            row.min + vec2(2.0, 0.0),
+            vec2(width - HEIGHT - 6.0, HEIGHT),
+        );
+        let close = Rect::from_min_max(pos2(row.right() - HEIGHT, row.top()), row.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(close));
+        let close = Button::glyph(CLOSE, Glyph::Close).show(&mut child, palette);
+        ids.push(close.id);
+        if close.clicked() {
+            pick = Some((Pick::Close, close.clicked_by(PointerButton::Primary)));
+        }
+
+        if has_ports {
+            self.filter(ui, palette, (filter, arrives), &mut ids);
+            let count = texts::free_ports(menu.free, menu.ports.len());
+            let (row, label) = ui.allocate_exact_size(vec2(width, TEXT_LINE), Sense::hover());
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &count));
+            written(
+                ui,
+                &count,
+                regular(SMALL),
+                palette.second,
+                row.min + vec2(2.0, 0.0),
+                row.size(),
+            );
+            let found = self.found(menu);
+            let said = match &*found {
+                _ if self.text.trim().is_empty() => String::new(),
+                [] => NOBODY.to_owned(),
+                [port] => texts::spoken_port(port),
+                [port, ..] => format!("{} ports, {}", found.len(), texts::spoken_port(port)),
+            };
+            announce(ui, "trouvés", row.min, &said);
+            let plugged = self.grid(ui, palette, &found, grid, &mut ids);
+            // Quand le filtre cache tout, le clavier reste au filtre.
+            home = Some(
+                self.active
+                    .as_ref()
+                    .filter(|_| !found.is_empty())
+                    .map_or(filter, cell),
+            );
+            pick = pick.or(plugged);
+        } else {
+            let (row, label) = ui.allocate_exact_size(vec2(width, TEXT_LINE), Sense::hover());
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, NO_PORT));
+            written(
+                ui,
+                NO_PORT,
+                regular(TEXT),
+                palette.second,
+                row.min + vec2(2.0, 0.0),
+                row.size(),
+            );
+        }
+
+        let add = if menu.free == 0 {
+            // Plus rien d'autre à faire ici : c'est le bouton principal.
+            Button::text(NONE_FREE, Look::Primary)
+        } else {
+            Button::text(ADD, Look::Framed).with(Glyph::Plus)
+        };
+        let add = add.width(width).show(ui, palette);
+        ids.push(add.id);
+        if add.clicked() {
+            let by_mouse = add.clicked_by(PointerButton::Primary);
+            pick = Some((Pick::Plug(PlugPort::New(menu.new_kind)), by_mouse));
+        }
+
+        if is_ready {
+            let home = home
+                .filter(|_| menu.free > 0 || !self.text.is_empty())
+                .unwrap_or(add.id);
+            let to = match self.asks.take_if(|to| *to != To::Filter) {
+                Some(To::Port) => Some(home),
+                Some(To::Add) => Some(add.id),
+                _ => None,
+            };
+            // Un clic à côté des boutons, ou sur l'équipement, a pu laisser le clavier à personne : une lettre irait au plan.
+            let is_lost =
+                ui.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none());
+            let is_lost = is_lost && !egui::Popup::is_any_open(ui.ctx());
+            if let Some(to) = to.or_else(|| is_lost.then_some(home)) {
+                ui.memory_mut(|memory| memory.request_focus(to));
+                ui.ctx().request_repaint();
+            }
+            self.ids = ids;
+        } else {
+            ui.ctx().request_repaint();
+        }
+        // Une touche tenue n'en choisit pas deux de suite.
+        pick.filter(|_| !is_repeated(ui))
+    }
+
+    /// Le champ, et la case « Libres seulement ». `arrives` : le clavier vient d'aller au champ.
+    fn filter(&mut self, ui: &mut Ui, palette: &Palette, (filter, arrives): (Id, bool), ids: &mut Vec<Id>) {
+        if ui.memory(|memory| memory.has_focus(filter)) {
+            // Prises avant le champ : depuis lui, on descend dans les ports.
+            let goes_down = ui.input_mut(|input| {
+                let down = input.consume_key(Modifiers::NONE, Key::ArrowDown);
+                input.consume_key(Modifiers::NONE, Key::Enter) || down
+            });
+            if goes_down {
+                self.asks = Some(To::Port);
+            }
+        }
+        let undoes = ui.memory(|memory| memory.has_focus(filter))
+            && ui.input(|input| input.modifiers.command && input.key_pressed(Key::Z));
+        let before = undoes.then(|| self.text.clone());
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
+        let text = ui
+            .painter()
+            .layout_no_wrap(FREE_ONLY.to_owned(), regular(SMALL), Color32::PLACEHOLDER);
+        let check = BOX + 6.0 + text.size().x + 4.0;
+        let mut field = row;
+        field.max.x -= check + BETWEEN;
+        ids.push(filter);
+        let field = Field::new(filter, "Filtrer les ports")
+            .hint(FILTER)
+            .arrives(arrives)
+            .show(ui, palette, field, &mut self.text);
+        if before.is_some_and(|before| before == self.text) {
+            // Le champ ne se souvient plus de ce qui a été tapé avant qu'on le quitte.
+            self.text.clear();
+            self.shows = true;
+        }
+        if field.changed() {
+            self.shows = true;
+        }
+
+        let place = Rect::from_min_max(pos2(row.right() - check, row.top()), row.max);
+        let id = Id::unique("Ports").with("libres");
+        let response = ui.interact(place, id, Sense::click());
+        if response.clicked() {
+            self.free_only = !self.free_only;
+            self.shows = true;
+        }
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, self.free_only, FREE_ONLY));
+        ids.push(id);
+        let square = Rect::from_center_size(
+            pos2(place.left() + 2.0 + BOX / 2.0, place.center().y),
+            egui::Vec2::splat(BOX),
+        );
+        let fill = if self.free_only {
+            palette.ink
+        } else {
+            palette.field
+        };
+        let edge = if response.hovered() {
+            palette.ink
+        } else {
+            palette.border
+        };
+        ui.painter()
+            .rect(square, 1, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
+        if self.free_only {
+            Glyph::Check.paint_in(ui.painter(), square.center(), BOX - 2.0, palette.on_ink);
+        }
+        let at = pos2(square.right() + 6.0, place.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, palette.ink);
+        focus_ring(ui, &response, place.shrink2(vec2(0.0, 5.0)), palette);
+    }
+
+    /// Les ports que montre le filtre.
+    fn found<'a>(&self, menu: &'a PortMenu) -> Vec<&'a PortChoice> {
+        let text = fold(self.text.trim());
+        let ports = menu.ports.iter();
+        let ports = ports.filter(|port| !self.free_only || port.block.is_none());
+        let holds = |port: &&PortChoice| {
+            let towards = port.towards.iter().any(|name| fold(name).contains(&text));
+            text.is_empty() || fold(&port.name).contains(&text) || towards
+        };
+        ports.filter(holds).collect()
+    }
+
+    fn grid(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        found: &[&PortChoice],
+        tall: f32,
+        ids: &mut Vec<Id>,
+    ) -> Option<(Pick, bool)> {
+        // Le port du clavier est caché par le filtre : le premier libre, sinon le premier.
+        let known = found
+            .iter()
+            .position(|port| Some(&port.id) == self.active.as_ref());
+        let first = || found.iter().position(|port| port.block.is_none());
+        let active = known.or_else(first).unwrap_or(0);
+        let active = self.keys(ui, found, active);
+        self.active = found
+            .get(active)
+            .map(|port| port.id.clone())
+            .or(self.active.take());
+        let width = ui.available_width();
+        crate::widgets::scroll_style(ui, palette, BAR);
+        let area = ScrollArea::vertical()
+            .id_salt("ports")
+            .max_height(tall)
+            .min_scrolled_height(tall)
+            .auto_shrink(false);
+        let mut pick = None;
+        area.show(ui, |ui| {
+            if found.is_empty() {
+                let (row, label) = ui.allocate_exact_size(vec2(width, CELL.0), Sense::hover());
+                label.widget_info(|| WidgetInfo::labeled(Role::Label, true, NOBODY));
+                written(
+                    ui,
+                    NOBODY,
+                    regular(TEXT),
+                    palette.second,
+                    row.min + vec2(2.0, 0.0),
+                    row.size(),
+                );
+                return;
+            }
+            let (height, gap) = CELL;
+            let count = COLUMNS as f32;
+            let room = width - BAR - gap;
+            let side = (room - (count - 1.0) * gap) / count;
+            let rows = found.len().div_ceil(COLUMNS) as f32;
+            let whole = vec2(room, rows * (height + gap) - gap);
+            let (whole, _) = ui.allocate_exact_size(whole, Sense::hover());
+            for (rank, port) in found.iter().enumerate() {
+                let (row, column) = ((rank / COLUMNS) as f32, (rank % COLUMNS) as f32);
+                let corner = whole.min + vec2(column * (side + gap), row * (height + gap));
+                let rect = Rect::from_min_size(corner, vec2(side, height));
+                let is_active = rank == active;
+                let response = port_at(ui, palette, rect, port, is_active);
+                if is_active {
+                    ids.push(response.id);
+                    if std::mem::take(&mut self.shows) {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                }
+                if response.clicked() {
+                    let by_mouse = response.clicked_by(PointerButton::Primary);
+                    pick = Some((Pick::Plug(PlugPort::Existing(port.id.clone())), by_mouse));
+                }
+            }
+        });
+        pick
+    }
+
+    /// Les touches prises par un port. Rend celui où va le clavier.
+    fn keys(&mut self, ui: &Ui, found: &[&PortChoice], active: usize) -> usize {
+        let Some(own) = found.get(active) else {
+            return active;
+        };
+        if !ui.memory(|memory| memory.has_focus(cell(&own.id))) {
+            return active;
+        }
+        let last = found.len() - 1;
+        let mut next = active;
+        ui.input(|input| {
+            for event in &input.events {
+                if let Event::Key {
+                    key, pressed: true, ..
+                } = event
+                {
+                    next = match key {
+                        Key::ArrowLeft => next.saturating_sub(1),
+                        Key::ArrowRight => (next + 1).min(last),
+                        Key::ArrowDown if next + COLUMNS <= last => next + COLUMNS,
+                        Key::ArrowDown if next / COLUMNS < last / COLUMNS => last,
+                        Key::ArrowUp if next >= COLUMNS => next - COLUMNS,
+                        Key::ArrowUp => {
+                            self.asks = Some(To::Filter);
+                            next
+                        }
+                        Key::Home => 0,
+                        Key::End => last,
+                        _ => next,
+                    };
+                }
+            }
+        });
+        if next != active {
+            ui.memory_mut(|memory| memory.request_focus(cell(&found[next].id)));
+            self.shows = true;
+        }
+        next
+    }
+}
+
+/// Le filtre, pour egui.
+fn filter_id() -> Id {
+    Id::unique("Ports").with("filtre")
+}
+
+/// Le nom d'un port pour egui.
+fn cell(id: &ObjectId) -> Id {
+    Id::unique("Ports").with(id.as_str())
+}
+
+/// Où se pose le menu : à droite de l'équipement, à gauche, sinon là où il tient.
+fn beside(device: Rect, size: egui::Vec2, free: Rect) -> Pos2 {
+    let right = device.right() + AWAY;
+    let left = device.left() - AWAY - size.x;
+    let x = if right + size.x <= free.right() || left < free.left() {
+        right
+    } else {
+        left
+    };
+    let inside = |value: f32, low: f32, high: f32| value.min(high).max(low);
+    pos2(
+        inside(x, free.left(), free.right() - size.x),
+        inside(
+            device.center().y - size.y / 2.0,
+            free.top(),
+            free.bottom() - size.y,
+        ),
+    )
+    .round()
+}
+
+/// Un texte d'une ligne, au milieu de sa hauteur. Trop long, il finit par des points.
+fn written(ui: &Ui, text: &str, font: egui::FontId, color: Color32, at: Pos2, room: egui::Vec2) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(room.x);
+    job.halign = Align::Min;
+    let galley = ui.painter().layout_job(job);
+    let top = at.y + (room.y - galley.size().y) / 2.0;
+    ui.painter().galley(pos2(at.x, top), galley, color);
+}
+
+/// Pose un port. `is_active` : le clavier s'y arrête, et sur lui seul.
+fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active: bool) -> Response {
+    let stops = if is_active {
+        Sense::FOCUSABLE
+    } else {
+        Sense::empty()
+    };
+    let response = ui.interact(rect, cell(&port.id), Sense::CLICK | stops);
+    let is_free = port.block.is_none();
+    let name = texts::spoken_port(port);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, is_free, &name));
+    if response.has_focus() {
+        let filter = EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            ..EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
+    }
+    clip_node(ui, &response);
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+    let painter = ui.painter();
+    let corner = CornerRadius::same(RADIUS_TOUCH);
+    let is_lit = is_free && (response.hovered() || response.has_focus());
+    let (fill, ink, second) = match (is_free, is_lit) {
+        (true, true) => (palette.active, palette.on_active, palette.on_active),
+        (true, false) => (palette.field, palette.ink, palette.second),
+        (false, _) => (palette.surface, palette.second, palette.second),
+    };
+    painter.rect_filled(rect, corner, fill);
+    if is_free {
+        let edge = if is_active { palette.ink } else { palette.border };
+        painter.rect_stroke(rect, corner, Stroke::new(1.0, edge), StrokeKind::Inside);
+    } else {
+        // Pris : un tour en tirets, sans compter sur la couleur.
+        let line = Stroke::new(1.0, palette.border);
+        let edge = rect.shrink(0.5);
+        for ends in [
+            [edge.left_top(), edge.right_top()],
+            [edge.right_top(), edge.right_bottom()],
+            [edge.left_bottom(), edge.right_bottom()],
+            [edge.left_top(), edge.left_bottom()],
+        ] {
+            cables::dashed(painter, &ends, line, &[3.0, 3.0]);
+        }
+    }
+    let font = if is_free { strong(TEXT) } else { regular(TEXT) };
+    // `before` : la place d'une flèche, devant le texte.
+    let line = |text: &str, font: egui::FontId, color: Color32, y: f32, before: f32| {
+        let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+        job.wrap = TextWrapping::truncate_at_width(rect.width() - 12.0 - before);
+        let galley = painter.layout_job(job);
+        let middle = pos2(rect.center().x + before / 2.0, y);
+        let at = Align2::CENTER_CENTER.anchor_size(middle, galley.size());
+        painter.galley(at.min, galley, color);
+        at.min.x - before
+    };
+    line(&port.name, font, ink, rect.top() + 13.0, 0.0);
+    let leads = texts::port_towards(port).is_some();
+    let before = if leads { ARROW + 3.0 } else { 0.0 };
+    let state = texts::port_state(port);
+    let y = rect.top() + 28.0;
+    let left = line(state, regular(SMALL), second, y, before);
+    if leads {
+        Glyph::Right.paint_in(painter, pos2(left + ARROW / 2.0, y), ARROW, second);
+    }
+    focus_ring(ui, &response, rect.shrink(2.0), palette);
+    if is_free {
+        response
+    } else {
+        response.on_hover_text(name)
+    }
+}

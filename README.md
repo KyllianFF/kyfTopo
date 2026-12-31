@@ -2,7 +2,7 @@
 
 Un éditeur de schémas réseau pour Windows, écrit en Rust. Il fonctionne hors ligne et enregistrera chaque schéma dans un fichier `.kyftopo`.
 
-**État : premier essai.** Rien ne s'installe encore. Le programme montre un schéma d'exemple, les cinq modèles de kyfRev et trois réseaux inventés : on s'y déplace, on zoome, on cherche un équipement, on en déplace ou en supprime, et tout s'annule. **Rien ne s'enregistre encore** : les changements disparaissent à la fermeture.
+**État : premier essai.** Rien ne s'installe encore. Le programme montre un schéma vide, un schéma d'exemple, les cinq modèles de kyfRev et trois réseaux inventés : on s'y déplace, on zoome, on cherche un équipement, on en ajoute, relie, copie, renomme, déplace ou supprime, et tout s'annule. **Rien ne s'enregistre encore** : les changements disparaissent à la fermeture.
 
 ## Ce qui est prévu
 
