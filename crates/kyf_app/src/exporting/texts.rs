@@ -33,7 +33,9 @@ pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 /// Un autre nom.
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
 /// Les noms que l'on cite, au plus : les autres se comptent.
-const CITED: usize = 3;
+pub const CITED: usize = 3;
+/// Longueur d'un nom ou d'un exemple cité, au plus.
+const QUOTED: usize = 40;
 
 /// Un format de la liste : son nom, ce qu'il permet, et lequel c'est. `None` : pas encore.
 pub const FORMATS: [(&str, &str, Option<Format>); 6] = [
@@ -195,31 +197,45 @@ fn said(loss: Loss, number: usize) -> Option<String> {
     }
 }
 
-/// Les noms masqués qui se lisent encore. Ils sont courts, courants, ou pris dans un mot plus long.
-pub fn left(all: &[Left]) -> Vec<String> {
+/// Ce texte, coupé s'il est trop long pour une citation.
+fn quoted(text: &str) -> String {
+    if text.chars().nth(QUOTED).is_none() {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(QUOTED - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
+/// Ce qui ressemble encore à une valeur masquée, dont `cited` en toutes lettres.
+pub fn left(all: &[Left], cited: usize) -> Vec<String> {
     let mut lines: Vec<String> = all
         .iter()
-        .take(CITED)
+        .take(cited)
         .map(|left| {
             format!(
-                "«\u{a0}{}\u{a0}» reste dans {} du schéma, comme «\u{a0}{}\u{a0}»",
-                left.name,
-                many(left.count, "autre texte", "autres textes"),
-                left.example
+                "«\u{a0}{}\u{a0}» reste dans {}, comme «\u{a0}{}\u{a0}»",
+                quoted(&left.text),
+                many(left.count, "texte", "textes"),
+                quoted(&left.example)
             )
         })
         .collect();
-    if all.len() > CITED {
-        lines.push(format!(
-            "et {} dans le même cas",
-            many(all.len() - CITED, "autre nom", "autres noms")
-        ));
+    if all.len() > cited {
+        lines.push(format!("et {}", many(all.len() - cited, "autre", "autres")));
     }
     lines
 }
 
 /// Au-dessus de ces lignes.
-pub const LEFT: &str = "Trop courts ou trop courants, ou pris dans un mot plus long\u{a0}: kyfTopo ne les a pas remplacés partout.";
+pub const LEFT: &str = "À vérifier\u{a0}: ceci ressemble encore à ce que vous masquez.";
+
+/// Le même avis, dit par le lecteur d'écran quand il arrive. Vide s'il n'y en a pas.
+pub fn left_aloud(all: &[Left]) -> String {
+    if all.is_empty() {
+        return String::new();
+    }
+    format!("{LEFT} {}", left(all, CITED).join(". "))
+}
 
 /// Pourquoi rien n'est prêt.
 pub fn unmade(why: &Unmade) -> String {
@@ -235,17 +251,25 @@ pub fn unmade(why: &Unmade) -> String {
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
 }
 
-/// Le message de la fin.
-pub fn done(path: &Path, hidden: Hidden) -> Phrase {
+/// Le message de la fin. `left` : combien de noms, puis d'adresses, se lisent peut-être encore.
+pub fn done(path: &Path, hidden: Hidden, left: (usize, usize)) -> Phrase {
     let masked = match (hidden.addresses, hidden.names) {
-        (true, true) => ", adresses et noms masqués",
-        (true, false) => ", adresses masquées",
+        (true, true) => ", adresses IP et noms masqués",
+        (true, false) => ", adresses IP masquées",
         (false, true) => ", noms masqués",
         (false, false) => "",
     };
+    let names = many(left.0, "nom", "noms");
+    let addresses = many(left.1, "adresse", "adresses");
+    let left = match left {
+        (0, 0) => String::new(),
+        (_, 0) => format!(", sauf {names}"),
+        (0, _) => format!(", sauf {addresses}"),
+        _ => format!(", sauf {names} et {addresses}"),
+    };
     Phrase {
         name: Some(subject(&whole(path))),
-        text: format!(" exporté{masked}."),
+        text: format!(" exporté{masked}{left}."),
         button: None,
     }
 }

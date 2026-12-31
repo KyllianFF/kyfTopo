@@ -1,6 +1,8 @@
 //! Exporter le schéma : choisir le format, masquer, dire où. Le schéma ouvert et son fichier ne changent jamais.
 
 use super::*;
+use crate::modify::click;
+use kyf_app::exporting::texts;
 use kyf_app::exporting::{Format, Unwritten, Writer, writer};
 use std::sync::Condvar;
 
@@ -154,7 +156,7 @@ fn ce_qui_est_masque_n_est_pas_dans_le_fichier_ni_dans_son_nom() {
     let to = bench.folder.at("Sans rien.drawio");
     bench.plan(&[&to]);
     press(&mut bench, CHOOSE);
-    done(&mut bench, "exporté, adresses et noms masqués.");
+    done(&mut bench, "exporté, adresses IP et noms masqués");
     let text = std::fs::read_to_string(&to).unwrap();
     let document = bench.window.state().session().document().clone();
     for device in document.devices() {
@@ -268,6 +270,12 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     assert!(!said(&bench, "\u{a0}» reste dans"));
     hide(&mut bench, "noms d'équipements");
     assert!(said(&bench, "«\u{a0}Port\u{a0}» reste dans"));
+    // Une case cochée reste en vue, même si le schéma n'a plus rien à masquer.
+    press(&mut bench, CANCEL);
+    bench.start_from(Document::new("Vide", Vec::new(), Vec::new()).unwrap());
+    begin(&mut bench);
+    hide(&mut bench, "nom d'équipement");
+    assert!(said(&bench, "Ni adresse, ni nom d'équipement."));
     for (name, help) in [
         ("Image SVG", "Nette à toute taille."),
         ("PDF", "Une page par feuille."),
@@ -275,6 +283,106 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
         let card = format!("{name}. {help}");
         assert!(bench.window.get_by_label(&card).accesskit_node().is_disabled());
     }
+}
+
+/// Un schéma dont deux noms masqués se lisent encore dans le titre.
+fn ambiguous(bench: &mut Bench) {
+    let mut devices = template(0).devices().to_vec();
+    devices[0].name = "Port".to_owned();
+    devices[1].name = "SW".to_owned();
+    let document = Document::new("Port 1 et SW", devices, template(0).links().to_vec());
+    bench.start_from(document.unwrap());
+}
+
+/// L'avis sur les noms qui restent passe avant tout le reste, et se voit en entier. La case ne bouge pas sous la souris, ni en la
+/// cochant, ni en la décochant. Le message de la fin le redit.
+#[test]
+fn l_avis_vient_en_premier_sans_faire_bouger_la_case() {
+    let names = |window: &Window| {
+        let nodes = window.root().children_recursive();
+        let mut rows = nodes.filter(|node| node.accesskit_node().role() == Role::CheckBox);
+        rows.find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|label| label.ends_with("noms d'équipements"))
+        })
+        .unwrap()
+        .rect()
+    };
+    let spot = |window: &Window, label: &str| window.query_all_by_label(label).last().unwrap().rect();
+    for size in [
+        [470.0, 540.0],
+        [713.0, 640.0],
+        [919.0, 500.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        for card in [None, Some(DRAWIO)] {
+            let mut bench = siege(builder(Theme::Light, size, 1.0));
+            ambiguous(&mut bench);
+            begin(&mut bench);
+            match card {
+                Some(card) if size[0] >= 560.0 => press(&mut bench, card),
+                Some(_) => {
+                    press(
+                        &mut bench,
+                        "Format\u{a0}: kyfTopo (.kyftopo). Tout, pour le rouvrir ici.",
+                    );
+                    press(&mut bench, "draw.io");
+                }
+                None => {}
+            }
+            ready(&mut bench);
+            // Le clavier amène la case en vue ; la souris fait le reste.
+            let label = "Masquer\u{a0}: 9 noms d'équipements";
+            bench.window.get_by_label(label).focus();
+            bench.window.run();
+            let before = names(&bench.window);
+            for is_hidden in [true, false, true] {
+                click(&mut bench.window, before.center(), Modifiers::NONE);
+                // Même pendant que l'export se prépare, image par image.
+                for _ in 0..400 {
+                    bench.window.step();
+                    let now = names(&bench.window);
+                    assert!(
+                        (now.min - before.min).length() < 1.0,
+                        "{size:?} {card:?} {before:?} {now:?}"
+                    );
+                    if is_ready(&bench.window) && has(&bench.window, texts::LEFT) == is_hidden {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                bench.window.run();
+                let now = names(&bench.window);
+                assert!(
+                    (now.min - before.min).length() < 1.0,
+                    "{size:?} {card:?} {before:?} {now:?}"
+                );
+                assert_eq!(has(&bench.window, texts::LEFT), is_hidden, "{size:?}");
+            }
+            // En entier, au-dessus de la case et de tout ce qui se voit encore à droite.
+            let notice = spot(&bench.window, texts::LEFT);
+            let line = "«\u{a0}Port\u{a0}» reste dans 1 texte, comme «\u{a0}Port 1 et SW\u{a0}»";
+            let line = spot(&bench.window, line);
+            assert!(
+                notice.max.y <= line.min.y && line.max.y < before.min.y,
+                "{size:?} {notice:?} {line:?}"
+            );
+            let top = spot(&bench.window, "Exporter le schéma").max.y;
+            assert!(
+                notice.min.y > top && notice.min.y < top + 60.0,
+                "{size:?} {top} {notice:?}"
+            );
+        }
+    }
+    let mut bench = bench();
+    ambiguous(&mut bench);
+    begin(&mut bench);
+    hide(&mut bench, "noms d'équipements");
+    bench.plan(&[&bench.folder.at("Plan.kyftopo")]);
+    press(&mut bench, CHOOSE);
+    done(&mut bench, "exporté, noms masqués, sauf 2 noms.");
 }
 
 /// Fermer pendant l'écriture ne l'arrête pas, et un échec se dit quand même.
@@ -339,6 +447,7 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
     }
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::sync::PoisonError;
@@ -350,7 +459,16 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 7] = [
+        let scenes: [(&str, Act); 8] = [
+            ("e8-ambigu-fait", |bench| {
+                ambiguous(bench);
+                begin(bench);
+                choose(bench, DRAWIO, "draw.io");
+                hide(bench, "noms d'équipements");
+                bench.plan(&[&bench.folder.at("Plan du siege.drawio")]);
+                press(bench, CHOOSE);
+                done(bench, "sauf 2 noms");
+            }),
             ("e1-kyftopo", begin),
             ("e2-visio", |bench| {
                 begin(bench);
@@ -386,11 +504,7 @@ mod images {
                 bench.until("le refus", |window| has(window, "Choisir un autre nom…"));
             }),
             ("e7-ambigu", |bench| {
-                let mut devices = template(0).devices().to_vec();
-                devices[0].name = "Port".to_owned();
-                devices[1].name = "SW".to_owned();
-                let document = Document::new("Port 1 et SW", devices, template(0).links().to_vec());
-                bench.start_from(document.unwrap());
+                ambiguous(bench);
                 begin(bench);
                 hide(bench, "noms d'équipements");
             }),

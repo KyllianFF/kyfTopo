@@ -768,6 +768,13 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Les fichiers des schémas ouverts, maintenant.
+    fn open_files(&self) -> Vec<PathBuf> {
+        let tabs = self.open.tabs.all().iter();
+        let open = tabs.filter_map(|tab| tab.keeping().path());
+        open.map(PathBuf::from).collect()
+    }
+
     /// Montre le dernier fichier exporté dans son dossier.
     pub(super) fn reveal_export(&mut self) {
         if let Some(path) = &self.files.exported {
@@ -779,8 +786,8 @@ impl App {
     fn tick_drawings(&mut self, ctx: &Context, now: Duration) {
         self.asking.import.tick(ctx, now);
         match self.asking.export.tick(ctx) {
-            Some(exporting::Told::Written(path, hidden)) => {
-                self.notices.exported(export_texts::done(&path, hidden));
+            Some(exporting::Told::Written(path, hidden, left)) => {
+                self.notices.exported(export_texts::done(&path, hidden, left));
                 self.files.exported = Some(path);
             }
             Some(exporting::Told::Lost(path)) => {
@@ -852,9 +859,7 @@ impl App {
             Purpose::Export(_) => {
                 if let Some(path) = paths.first() {
                     self.files.hands.demands = true;
-                    let tabs = self.open.tabs.all().iter();
-                    let open = tabs.filter_map(|tab| tab.keeping().path());
-                    let open = open.map(PathBuf::from).collect();
+                    let open = self.open_files();
                     self.asking.export.place(ctx, path, open);
                 }
             }
@@ -1026,6 +1031,10 @@ impl App {
                 self.files.hands.demands = true;
                 self.files.export_name = name;
                 self.ask_windows(Purpose::Export(format), ctx);
+            }
+            Answer::Export(exporting::Answer::Again(order)) => {
+                let open = self.open_files();
+                self.asking.export.again(ctx, *order, open);
             }
             Answer::Import(importing::Answer::Keep(kept)) => {
                 self.files.hands.demands = true;

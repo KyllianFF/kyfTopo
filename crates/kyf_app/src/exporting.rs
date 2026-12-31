@@ -8,7 +8,7 @@ pub mod texts;
 
 use crate::files::{self, Folders, Saving, Version};
 use crate::session::Session;
-use kyf_exchange::to_drawio::{self, Options, WriteError};
+use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
 use kyf_exchange::to_visio;
 use kyf_format::{Access, FormatError, Kept};
 use kyf_model::ModelError;
@@ -104,7 +104,7 @@ pub struct Made {
     pub names: usize,
     /// Ce qui change dans ce format, en phrases.
     pub changes: Vec<String>,
-    /// Les noms masqués qui se lisent encore.
+    /// Ce qui ressemble encore à une valeur masquée.
     pub left: Vec<Left>,
 }
 
@@ -154,20 +154,26 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     let original = saving.document();
     let mut mask = Mask::new(original, wish.hidden);
     let document = mask.document(original).map_err(Unmade::Model)?;
-    let mut left = mask.left();
-    let name = safe_stem(&mask.text(&subject.name));
     let ports = original.devices().iter().flat_map(|device| &device.interfaces);
     let own = |address: &Option<String>| address.as_deref().is_some_and(|text| !text.trim().is_empty());
     let mut names = original.devices().len();
-    let mut addresses = original
-        .devices()
-        .iter()
-        .filter(|device| own(&device.address))
-        .count();
+    // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
+    let all = Hidden {
+        names: false,
+        addresses: true,
+    };
+    let mut probe = Mask::new(original, all);
+    let addresses;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
-            addresses +=
-                ports.filter(|port| own(&port.address)).count() + mask::loose_addresses(original, true);
+            let fields = original.devices().iter().map(|device| &device.address);
+            let fields = fields
+                .chain(ports.map(|port| &port.address))
+                .filter(|address| own(address));
+            addresses = fields.count()
+                + mask::free_texts(original)
+                    .filter(|text| probe.has_address(text))
+                    .count();
             let bytes = if wish.hidden.any() {
                 masked(saving, &document)?
             } else {
@@ -187,11 +193,26 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
                 let export = to_visio::write(&document, &layout, &options).map_err(Unmade::Write)?;
                 (export.bytes, export.report)
             };
-            addresses = report.shown.addresses + mask::loose_addresses(original, false);
+            // Seuls comptent les textes que ce dessin écrit : ni les ports qu'il tait, ni une adresse qu'il ne montre pas.
+            mask.forget();
+            let mut count = 0;
+            for (place, text) in to_drawio::texts(original, &layout, &options) {
+                let is_field = place == Place::DeviceAddress;
+                count += usize::from(is_field || probe.has_address(text));
+                let is_whole =
+                    is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
+                if !is_whole {
+                    mask.text(text);
+                }
+            }
+            addresses = count;
             names = report.shown.devices;
             (bytes, texts::changes(&report))
         }
     };
+    // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
+    let name = safe_stem(&mask.text(&subject.name));
+    let mut left = mask.left();
     left.sort_by_key(|one| std::cmp::Reverse(one.count));
     let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
     Ok(Made {
@@ -286,12 +307,7 @@ pub fn writer(folders: Option<Folders>) -> Writer {
 /// Pose un fichier par le même chemin que les nôtres : écrit à côté, relu, puis mis à sa place.
 fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Result<(), Unwritten> {
     let path = &order.path;
-    if order.open.iter().any(|own| is_same(disk, own, path)) {
-        return Err(Unwritten::Open);
-    }
-    if order.imported.iter().any(|own| is_same(disk, own, path)) {
-        return Err(Unwritten::Imported);
-    }
+    spare(disk, order)?;
     let secrecy = if order.in_clear {
         Secrecy::Ordinary
     } else {
@@ -304,6 +320,7 @@ fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Resul
         Err(error) => return Err(Unwritten::Storage(error)),
     };
     let Some(mut file) = there else {
+        spare(disk, order)?;
         let made = OpenFile::create(disk, path, &order.bytes, revision, work, secrecy);
         return match made {
             Ok(_) => Ok(()),
@@ -318,7 +335,21 @@ fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Resul
     };
     // Un schéma chiffré ne part pas en clair : l'écriture s'y refuse d'elle-même.
     file.protect(order.secrecy, order.in_clear);
+    // Lire le fichier a pu prendre du temps : un lien a pu changer depuis.
+    spare(disk, order)?;
     file.save(disk, versions, &order.bytes, revision)?;
+    Ok(())
+}
+
+/// Refuse la place d'un schéma ouvert, et celle du dessin d'où il vient.
+fn spare<D: Disk>(disk: &D, order: &Order) -> Result<(), Unwritten> {
+    let holds = |all: &[PathBuf]| all.iter().any(|own| is_same(disk, own, &order.path));
+    if holds(&order.open) {
+        return Err(Unwritten::Open);
+    }
+    if holds(&order.imported) {
+        return Err(Unwritten::Imported);
+    }
     Ok(())
 }
 

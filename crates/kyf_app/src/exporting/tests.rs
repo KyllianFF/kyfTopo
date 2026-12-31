@@ -280,8 +280,36 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
     let kyftopo = made(telling(), Format::Kyftopo, NOTHING);
     // Trois équipements, six ports, et une dans le titre, six noms de port, un agrégat et un VLAN.
     assert_eq!((kyftopo.addresses, kyftopo.names), (9 + 9, 3));
+    // Dans un dessin : trois équipements, le titre, les quatre ports branchés, l'agrégat et le VLAN de la légende.
     let visio = made(telling(), Format::Visio, BOTH);
-    assert_eq!((visio.addresses, visio.names), (4, 3));
+    assert_eq!((visio.addresses, visio.names), (10, 3));
+    // Une adresse qui n'est que dans le nom d'un VLAN compte aussi, et seulement si le dessin l'écrit.
+    let vlan = Vlan {
+        id: id("v"),
+        number: VlanId::new(10).unwrap(),
+        name: "LAN 10.77.12.0/24".to_owned(),
+        color: None,
+    };
+    let device = Device::new(id("a"), "switch", "SW", Position::default());
+    let own = Document::new("Plan", vec![device], Vec::new())
+        .unwrap()
+        .with_vlans(vec![vlan])
+        .unwrap();
+    for (vlans, count) in [(VlanLabels::All, 1), (VlanLabels::Hidden, 0)] {
+        let labels = LabelSettings {
+            vlans,
+            compact: false,
+            ..LabelSettings::default()
+        };
+        let own = own.clone().with_labels(labels);
+        for format in [Format::DrawIo, Format::Visio] {
+            for hidden in [NOTHING, ADDRESSES] {
+                let made = made(own.clone(), format, hidden);
+                assert_eq!(made.addresses, count, "{format:?}");
+                assert_eq!(holds(&made.bytes, "10.77.12"), count == 1 && !hidden.addresses);
+            }
+        }
+    }
     let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
     for format in Format::ALL {
         let bare = made(bare.clone(), format, NOTHING);
@@ -295,6 +323,48 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
         "adresses de ports n'y sont pas",
     ] {
         assert!(changes.contains(wanted), "{wanted} : {changes}");
+    }
+}
+
+/// Ce qui n'est pas remplacé se dit, dans le texte comme dans le nom proposé, et seulement s'il s'écrit.
+#[test]
+fn ce_qui_reste_se_dit() {
+    let device = |rank: usize, name: &str| {
+        let mut device = Device::new(id(&format!("d{rank}")), "switch", name, Position::default());
+        device.interfaces = vec![Interface::new(id("p"), "vers SW-Core2")];
+        device
+    };
+    let document = Document::new("Plan", vec![device(0, "SW-Core"), device(1, "SW")], Vec::new()).unwrap();
+    for (format, count) in [(Format::Kyftopo, 1), (Format::DrawIo, 0), (Format::Visio, 0)] {
+        let plain = Subject {
+            saving: Session::new(document.clone()).saving(),
+            name: "Plan".to_owned(),
+        };
+        let made = make(
+            &plain,
+            Wish {
+                format,
+                hidden: NAMES,
+            },
+        )
+        .unwrap_or_else(|why| panic!("{why:?}"));
+        // Le port n'a pas de câble : un dessin ne l'écrit pas.
+        assert_eq!(made.left.len(), count, "{format:?}");
+        let subject = Subject {
+            saving: Session::new(document.clone()).saving(),
+            name: "SW et le reste de 10.77.12".to_owned(),
+        };
+        let made = make(&subject, Wish { format, hidden: BOTH }).unwrap_or_else(|why| panic!("{why:?}"));
+        assert_eq!(made.name, subject.name);
+        let left: Vec<_> = made
+            .left
+            .iter()
+            .map(|left| (&*left.text, left.is_address))
+            .collect();
+        assert!(
+            left.contains(&("SW", false)) && left.contains(&("10.77.12", true)),
+            "{left:?}"
+        );
     }
 }
 
@@ -319,7 +389,10 @@ fn chaque_exemple_s_exporte() {
                 if kinds.any(|kind| kind.contains(&own)) {
                     continue;
                 }
-                let is_told = made.left.iter().any(|left| left.name == device.name);
+                let is_told = made
+                    .left
+                    .iter()
+                    .any(|left| left.text.to_lowercase() == device.name.to_lowercase());
                 assert!(
                     is_told || !holds(&made.bytes, &device.name),
                     "{format:?} : {}",

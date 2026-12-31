@@ -63,10 +63,10 @@ fn un_nom_court_ou_courant_ne_se_remplace_pas_ailleurs_et_se_dit() {
         names,
         ["Équipement 1", "Équipement 2", "Équipement 3", "Équipement 4"]
     );
-    let left: Vec<_> = mask.left().into_iter().map(|one| (one.name, one.count)).collect();
+    let left: Vec<_> = mask.left().into_iter().map(|one| (one.text, one.count)).collect();
     assert_eq!(
         left,
-        [("1".to_owned(), 1), ("Port".to_owned(), 1), ("SW".to_owned(), 1)]
+        [("1".to_owned(), 1), ("port".to_owned(), 1), ("SW".to_owned(), 1)]
     );
 }
 
@@ -78,7 +78,7 @@ fn un_nom_pris_dans_un_mot_plus_long_se_dit() {
     let left = mask.left();
     assert_eq!(left.len(), 1);
     assert_eq!(
-        (&*left[0].name, &*left[0].example),
+        (&*left[0].text, &*left[0].example),
         ("SW-Core", "SW-Core2 et Équipement 1")
     );
     // Rien de cela dans un journal.
@@ -119,6 +119,11 @@ fn une_adresse_se_reconnait_dans_toutes_ses_ecritures() {
         ("10.0.99.1", "Adresse 1"),
         ("via 10.0.99.1/24.", "via Adresse 1."),
         ("10.0.99.1/255.255.255.0", "Adresse 1"),
+        ("10.0.99.1 255.255.255.0", "Adresse 1"),
+        (
+            "10.0.99.10-20 puis 10.0.99.1-10.0.99.1",
+            "Adresse 4 puis Adresse 1-Adresse 1",
+        ),
         ("010.000.099.001", "Adresse 1"),
         ("ip-10-0-99-1", "ip-Adresse 1"),
         ("Gi1_10_0_99_1", "Gi1_Adresse 1"),
@@ -128,14 +133,238 @@ fn une_adresse_se_reconnait_dans_toutes_ses_ecritures() {
         // « dhcp » n'est l'adresse de personne : il se remplace dans son champ seulement.
         ("dhcp", "dhcp"),
         // Une adresse que personne n'a n'en dit pas moins le réseau.
-        ("LAN 10.0.99.0/24", "LAN Adresse 4"),
-        ("LAN 10.0.99.x", "LAN Adresse 4"),
+        ("LAN 10.0.99.0/24", "LAN Adresse 5"),
+        ("LAN 10.0.99.x", "LAN Adresse 5"),
         ("version 2.10.5", "version 2.10.5"),
         ("00:1a:2b:3c:4d:5e", "00:1a:2b:3c:4d:5e"),
         ("14:30", "14:30"),
     ] {
         assert_eq!(mask.text(text), wanted, "{text}");
     }
+}
+
+/// Ce que devient une valeur masquée dans un texte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// Elle n'y est plus.
+    Gone,
+    /// Elle y est encore, et la fenêtre le dit.
+    Told,
+}
+use Fate::{Gone, Told};
+
+/// Un équipement (nom, adresse), puis des textes, ce qui le trahirait dans chacun, et ce que cela devient.
+type Case = (
+    (&'static str, &'static str),
+    &'static [(&'static str, &'static str, Fate)],
+);
+
+/// La règle : une valeur masquée n'est plus dans le texte, ou la fenêtre le dit. Les cas de l'audit du 31 décembre, un par ligne.
+const CASES: [Case; 13] = [
+    (
+        ("SW-Core-01", ""),
+        &[
+            ("vers SW-Core-01", "core", Gone),
+            ("sw-côre-01", "core", Gone),
+            ("SW-Co\u{302}re-01", "core", Gone),
+            ("SW\u{ad}-Core-01", "core", Gone),
+            ("SW-\nCore-01", "core", Gone),
+            ("SW Core 01", "core", Gone),
+            ("SW_Core_01", "core", Gone),
+            ("SWCore01", "core", Gone),
+            ("SW\u{2011}Core\u{2011}01", "core", Gone),
+            ("SW–Core–01", "core", Gone),
+            ("SW -\u{a0}Core-01", "core", Gone),
+            ("SW-Core-01.agence.lan", "agence", Told),
+            ("SW-Core-1", "core", Told),
+            ("Core-01", "core", Told),
+            ("SW-Core-01A", "core", Told),
+            ("xSW-Core-01", "core", Told),
+            ("SW-Core", "core", Told),
+        ],
+    ),
+    (
+        ("srv-paie.banque.lan", ""),
+        &[
+            ("vers srv-paie.banque.lan:443", "paie", Gone),
+            ("vers srv-paie", "paie", Gone),
+            ("SRV-PAIE eth0", "paie", Gone),
+            ("srv-paie.banque.lan.", "paie", Gone),
+            ("zone banque.lan", "banque", Told),
+        ],
+    ),
+    (
+        ("SW Cœur  Lyrane", ""),
+        &[
+            ("sw\u{a0}cœur lyrane", "lyrane", Gone),
+            ("SW COEUR LYRANE", "lyrane", Gone),
+            ("Cœur Lyrane", "lyrane", Told),
+        ],
+    ),
+    (
+        ("Škoda-Łódź", ""),
+        &[
+            ("SKODA-LODZ", "skoda", Gone),
+            ("škoda-łódź", "skoda", Gone),
+            ("S\u{30c}koda-Łódź", "skoda", Gone),
+        ],
+    ),
+    (("Straße-1", ""), &[("STRASSE-1", "strasse", Gone)]),
+    (("ＡＣＭＥ-9", ""), &[("ACME-9", "acme", Gone)]),
+    (
+        ("B2", ""),
+        &[
+            ("B2 eth0", "b2", Told),
+            ("B2bis", "b2", Told),
+            ("SW-B2_x", "b2", Told),
+        ],
+    ),
+    (("NAS", ""), &[("NAS2", "nas", Told), ("sur NAS", "nas", Told)]),
+    (("SW", ""), &[("SWITCHS de SW", "de sw", Told)]),
+    (("Paris", ""), &[("Parisud", "paris", Told)]),
+    (
+        ("PC", "10.0.99.1/24"),
+        &[
+            ("10.0.99.1", "99", Gone),
+            ("10.0.99.1 /24", "24", Gone),
+            ("10.0.99.1 255.255.255.0", "255", Gone),
+            ("10.0.99.0/255.255.255.0", "255", Gone),
+            ("10.0.99", "99", Told),
+            ("LAN 10.0.99.", "99", Told),
+            ("10.0.99.10-20", "20", Gone),
+            ("10.0.99.10–20", "20", Gone),
+            ("10.0.99.1-10.0.99.50", "99", Gone),
+            ("10.0.x.x", "10.0", Told),
+            ("10.0.99.xx", "99", Gone),
+            ("10 .0.99.1", "99", Gone),
+            ("10.0.99 .1", "99", Gone),
+            ("10. 0. 99. 1", "99", Gone),
+            ("10,0,99,1", "99", Gone),
+            ("10 0 99 1", "99", Gone),
+            ("10.0.99[.]1", "99", Gone),
+            ("10[.]0[.]99[.]7", "99", Gone),
+            ("10.0.99.{1,2}", "99", Told),
+            ("10.0.99.1x", "99", Gone),
+            ("ip-10-0-99-1", "99", Gone),
+            ("ip-10-0-99-7", "99", Gone),
+            ("10_0_99_7", "99", Gone),
+            ("1.99.0.10.in-addr.arpa", "99", Gone),
+            ("99.0.10.in-addr.arpa", "99", Told),
+            ("9.0.10.in-addr.arpa", "9.0.10", Told),
+            ("::ffff:0a00:6301", "6301", Gone),
+            ("SW10.0.99.1", "99", Gone),
+            ("10․0․99․1", "99", Gone),
+            ("10。0。99。1", "99", Gone),
+            ("１０.0.99.1", "99", Gone),
+            ("１０．０．９９．１", "99", Gone),
+            ("10.0.99.1:443", "99", Gone),
+            ("http://10.0.99.1/a", "99", Gone),
+            ("10.0.99.1%24", "99", Gone),
+            ("10.0.99.1/24.5", "99", Gone),
+            ("10.0.99.1234", "99", Told),
+        ],
+    ),
+    (
+        ("PC", "2001:db8:77::12/64"),
+        &[
+            ("2001:db8:77::12", "77", Gone),
+            ("2001:DB8:77:0:0:0:0:12", "77", Gone),
+            ("GW:2001:db8:77::12", "77", Gone),
+            ("MGMT:2001:db8:77::12", "77", Gone),
+            ("IPv6:2001:db8:77::12", "77", Gone),
+            ("gateway2001:db8:77::12", "77", Gone),
+            ("LAN:fe80::77", "77", Gone),
+            ("a2001:db8:77::12", "77", Gone),
+            ("2001:db8:77:", "77", Told),
+            ("2001:db8:77", "77", Told),
+            ("2001:db8:77:0", "77", Told),
+            ("2001:db8:77::/48", "77", Gone),
+            ("2001:db8:77::x", "77", Gone),
+            ("2001:db8:77:0:0:0:0:12:443", "77", Gone),
+            ("[2001:db8:77::12]:443", "77", Gone),
+            ("2001-db8-77--12.ipv6-literal.net", "77", Gone),
+            ("2001-db8-77--13.ipv6-literal.net", "77", Told),
+            ("2.1.0.0.7.7.0.0.8.b.d.0.1.0.0.2.ip6.arpa", "7.7", Gone),
+            ("64:ff9b::10.0.77.1", "77", Gone),
+            ("fe80::77%eth0", "77", Gone),
+        ],
+    ),
+    (
+        ("PC", "GW:2001:db8:77::12"),
+        &[("voir 2001:db8:77::12 et 10.0.99.2", "77", Gone)],
+    ),
+];
+
+#[test]
+fn une_valeur_masquee_n_y_est_plus_ou_la_fenetre_le_dit() {
+    let mut wrong = Vec::new();
+    for (own, texts) in CASES {
+        let hidden = if own.1.is_empty() { NAMES } else { ADDRESSES };
+        let document = plan("", &[own]);
+        for (text, secret, wanted) in texts {
+            let mut mask = Mask::new(&document, hidden);
+            let out = mask.text(text);
+            let is_there = plain(&out).contains(&plain(secret));
+            let left = mask.left();
+            let is_told = left.iter().any(|left| left.is_address == hidden.addresses);
+            let fate = match (is_there, is_told) {
+                (false, _) => Some(Gone),
+                (true, true) => Some(Told),
+                (true, false) => None,
+            };
+            if fate != Some(*wanted) {
+                wrong.push(format!(
+                    "{own:?} dans {text:?} : {out:?}, {fate:?} au lieu de {wanted:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// L'excès contraire : ce qui n'est ni un nom ni une adresse ne change pas, et la fenêtre n'en dit rien.
+#[test]
+fn ce_qui_n_est_pas_masque_ne_change_pas() {
+    let document = plan(
+        "",
+        &[
+            ("SW", "10.0.99.1/24"),
+            ("PC-1", "2001:db8:77::12"),
+            ("SW-1", "172.16.4.2"),
+            ("SW-10", ""),
+        ],
+    );
+    let mut mask = Mask::new(&document, BOTH);
+    for text in [
+        "SWITCH",
+        "SWITCHS",
+        "version 1.2.3",
+        "v2.10.5",
+        "2.5 Gb/s",
+        "10.5 Gb/s",
+        "100 Mb/s",
+        "Gi1/0/24",
+        "Gi1-0-1-24",
+        "T 10,20,30,40,99",
+        "VLAN 10-20",
+        "10/100/1000",
+        "14:30",
+        "le 31/12/2026 à 14:30:00",
+        "00:1a:2b:3c:4d:5e",
+        "std::cout",
+        "ports 1-24",
+        "8080:80",
+    ] {
+        assert_eq!(mask.text(text), text);
+        assert_eq!(
+            mask.left().len(),
+            0,
+            "{text} : {:?}",
+            mask.left().first().map(|left| &left.text)
+        );
+    }
+    // « SW-10 » n'est pas « SW-1 0/1 ».
+    assert_eq!(mask.text("SW-1 0/1"), "Équipement 3 0/1");
 }
 
 #[test]

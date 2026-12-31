@@ -26,20 +26,25 @@ use std::path::PathBuf;
 
 /// Sous cette largeur de fenêtre, elle prend toute la place, sur une colonne.
 const NARROW: f32 = 560.0;
-/// À partir de celle-ci, ce qui change se dit en haut à droite.
+/// À partir de celle-ci, elle est plus large.
 const WIDE: f32 = 920.0;
-/// Plus étroite, elle le dit en bas à partir de cette hauteur.
-const TALL: f32 = 800.0;
+/// Sa hauteur, au plus. Elle ne suit pas ce qu'elle contient : la fenêtre bougerait sous la souris.
+const HEIGHT: f32 = 720.0;
 /// Largeur, au plus, puis celle de la colonne des formats, puis l'écart entre les deux.
 const SIZE: [(f32, f32, f32); 2] = [(660.0, 250.0, 18.0), (866.0, 330.0, 22.0)];
 /// Ce qu'elle laisse au-dessus et en dessous d'elle.
 const AROUND: f32 = 40.0;
 /// Hauteur de l'aperçu.
 const PREVIEW: f32 = 188.0;
+/// Retrait d'un avis après son triangle, puis d'une ligne après son point.
+const WARNED: f32 = 26.0;
+const DOTTED: f32 = 14.0;
 /// Une ligne à masquer.
 const ROW: f32 = 32.0;
 /// En dessous de ce zoom, les noms de l'aperçu se lisent mal : une partie du plan se montre alors.
 const READABLE: f64 = 0.55;
+/// Place d'une barre de défilement, dans la marge : ce qui défile garde sa largeur, qu'elle soit là ou non.
+const BAR: f32 = 12.0;
 /// La question après un refus.
 const ASKED: f32 = 456.0;
 
@@ -54,14 +59,33 @@ enum Step {
 pub enum Answer {
     /// Demander à Windows où l'écrire, sous ce nom.
     Place(String, Format),
+    /// L'écrire après un oui : les schémas ouverts ont pu changer depuis la question.
+    Again(Box<Order>),
 }
 
 /// Ce que l'écriture a donné.
 pub enum Told {
-    /// Écrit là, sans ces valeurs.
-    Written(PathBuf, Hidden),
+    /// Écrit là, sans ces valeurs. À la fin, combien de noms et d'adresses se lisent peut-être encore.
+    Written(PathBuf, Hidden, (usize, usize)),
     /// Pas écrit, et l'écran n'est plus là pour le dire.
     Lost(PathBuf),
+}
+
+/// Où en est ce qui défile à droite. Cocher « Masquer » change ce qui est au-dessus de la case : elle, elle ne bouge pas.
+#[derive(Default)]
+struct Place {
+    /// De combien c'est descendu.
+    scrolled: f32,
+    /// Le défilement à prendre à la prochaine image.
+    goes: Option<f32>,
+    /// Un vide sous l'avis, quand il n'y a plus assez à faire défiler.
+    blank: f32,
+    /// La hauteur de chaque case, depuis le haut de la partie droite.
+    rows: [f32; 2],
+    /// La case que l'on vient de cocher.
+    ticked: Option<usize>,
+    /// Cette case doit rester à cette hauteur.
+    held: Option<(usize, f32)>,
 }
 
 /// L'export en cours.
@@ -73,7 +97,8 @@ pub struct Exporting {
     wish: Wish,
     making: Option<Making>,
     made: Option<Result<Made, Unmade>>,
-    writing: Option<(Writing, Hidden)>,
+    writing: Option<(Writing, Hidden, (usize, usize))>,
+    place: Place,
     /// Une étape de plus à chaque fois : le clavier y va alors.
     number: u64,
     /// La liste des formats était ouverte à la dernière image.
@@ -97,6 +122,7 @@ impl Default for Exporting {
             making: None,
             made: None,
             writing: None,
+            place: Place::default(),
             number: 0,
             has_list: false,
             viewer: Viewer::in_theme(Theme::Light),
@@ -118,6 +144,7 @@ impl Exporting {
         }
         self.subject = Some((subject, secrecy));
         (self.making, self.made) = (None, None);
+        self.place = Place::default();
         self.put(Step::Choosing);
     }
 
@@ -168,11 +195,24 @@ impl Exporting {
         self.write(ctx, order);
     }
 
+    /// La même écriture, après un oui.
+    pub fn again(&mut self, ctx: &Context, mut order: Order, open: Vec<PathBuf>) {
+        if self.writing.is_none() {
+            (order.open, order.imported) = (open, self.imported.clone());
+            self.write(ctx, order);
+        }
+    }
+
     fn write(&mut self, ctx: &Context, order: Order) {
         let wake = ctx.clone();
         let writer = Writer::clone(&self.writer);
         let writing = Writing::start(order, writer, move || wake.request_repaint());
-        self.writing = Some((writing, self.wish.hidden));
+        let made = self.made.as_ref().and_then(|made| made.as_ref().ok());
+        let left = made.map_or((0, 0), |made| {
+            let addresses = made.left.iter().filter(|left| left.is_address).count();
+            (made.left.len() - addresses, addresses)
+        });
+        self.writing = Some((writing, self.wish.hidden, left));
         ctx.request_repaint();
     }
 
@@ -180,6 +220,21 @@ impl Exporting {
     pub fn tick(&mut self, ctx: &Context) -> Option<Told> {
         if let Some(answer) = self.making.as_ref().and_then(Making::answer) {
             self.making = None;
+            let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
+            let is_same = self
+                .made
+                .as_ref()
+                .is_some_and(|made| format(made) == format(&answer));
+            if is_same {
+                let ticked = self.place.ticked.take();
+                self.place.held = ticked.map(|rank| (rank, self.place.rows[rank]));
+            } else {
+                // Un autre format se lit du début.
+                self.place = Place {
+                    goes: Some(0.0),
+                    ..Place::default()
+                };
+            }
             self.made = Some(answer);
             ctx.request_repaint();
         }
@@ -197,15 +252,15 @@ impl Exporting {
             let own = subject.clone();
             self.making = Some(Making::start(own, self.wish, move || wake.request_repaint()));
         }
-        let answer = self.writing.as_ref().and_then(|(writing, _)| writing.answer())?;
-        let (writing, hidden) = self.writing.take()?;
+        let answer = self.writing.as_ref().and_then(|(writing, ..)| writing.answer())?;
+        let (writing, hidden, left) = self.writing.take()?;
         ctx.request_repaint();
         let order = writing.order();
         match answer {
             Ok(()) => {
                 let path = order.path.clone();
                 self.close();
-                Some(Told::Written(path, hidden))
+                Some(Told::Written(path, hidden, left))
             }
             Err(_) if self.step.is_none() => Some(Told::Lost(order.path.clone())),
             Err(why) => {
@@ -251,8 +306,7 @@ impl Exporting {
                 Pressed::SaveAs(_) => return self.answer(),
                 _ => return None,
             }
-            self.write(ui.ctx(), order);
-            return None;
+            return Some(Answer::Again(Box::new(order)));
         }
         self.step.as_ref()?;
         let (pressed, escaped) = self.choose(ui, palette, is_new);
@@ -273,13 +327,11 @@ impl Exporting {
         let screen = ui.ctx().content_rect();
         let is_narrow = screen.width() < NARROW;
         let is_wide = screen.width() >= WIDE;
-        // Ce qui change se voit sans défiler : en bas seulement si la fenêtre est assez haute.
-        let is_told_first = is_wide || screen.height() < TALL;
         let sizes = SIZE[usize::from(is_wide)];
         let height = if is_narrow {
             screen.height()
         } else {
-            screen.height() - 2.0 * AROUND
+            (screen.height() - 2.0 * AROUND).min(HEIGHT)
         };
         let size = asking::Size {
             width: sizes.0 - 2.0 * asking::MARGIN,
@@ -298,45 +350,26 @@ impl Exporting {
             let title = ui.next_widget_position().y - top;
             let foot = SMALL_HEIGHT + 24.0;
             let room = (height - 2.0 * asking::MARGIN - 2.0 - title - foot).max(80.0);
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), room), Sense::hover());
             ui.scope(|ui| {
                 scroll_style(ui, palette, 6.0);
-                let shown = ScrollArea::vertical()
-                    .max_height(room)
-                    .min_scrolled_height(room.min(80.0))
-                    .auto_shrink([false, !is_narrow])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        if is_narrow {
-                            self.format_list(ui, palette, is_new);
-                            self.changes(ui, palette);
-                            self.preview(ui, palette);
-                            self.values(ui, palette);
-                            return;
-                        }
-                        let whole = ui.available_width();
-                        let corner = ui.next_widget_position();
-                        let column = |left: f32, width: f32| {
-                            Rect::from_min_size(corner + vec2(left, 0.0), vec2(width, f32::INFINITY))
-                        };
-                        let mut left = ui.new_child(egui::UiBuilder::new().max_rect(column(0.0, sizes.1)));
-                        self.formats(&mut left, palette, is_new);
-                        let beside = sizes.1 + sizes.2;
-                        let place = column(beside, whole - beside);
-                        let mut right = ui.new_child(egui::UiBuilder::new().max_rect(place));
-                        if is_told_first {
-                            self.changes(&mut right, palette);
-                        }
-                        self.preview(&mut right, palette);
-                        self.values(&mut right, palette);
-                        let tall = left.min_rect().height().max(right.min_rect().height());
-                        ui.allocate_exact_size(vec2(whole, tall), Sense::hover());
-                        if !is_told_first {
-                            ui.add_space(4.0);
-                            self.changes(ui, palette);
-                        }
+                let beside = if is_narrow { 0.0 } else { sizes.1 + sizes.2 };
+                if !is_narrow {
+                    let place = Rect::from_min_size(area.min, vec2(sizes.1, room));
+                    column(ui, palette, "formats", place, None, |ui| {
+                        self.formats(ui, palette, is_new);
                     });
-                scroll_edge(ui, palette, &shown);
+                }
+                let place = area.with_min_x(area.left() + beside);
+                self.beside(ui, palette, place, |this, ui| {
+                    if is_narrow {
+                        this.format_list(ui, palette, is_new);
+                    }
+                });
             });
+            let left = self.made.as_ref().and_then(|made| made.as_ref().ok());
+            let left = left.map_or(&[][..], |made| &made.left);
+            announce(ui, "noms qui restent", area.min, &texts::left_aloud(left));
             rule_across(ui, palette);
             let row = Rect::from_min_size(
                 ui.next_widget_position(),
@@ -362,6 +395,66 @@ impl Exporting {
                 _ => None,
             }
         })
+    }
+
+    /// L'avis sur les noms qui restent, toujours en vue, puis le reste, qui défile dessous. `before` : ce qui vient avant le reste.
+    fn beside(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        place: Rect,
+        before: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let left = match &self.made {
+            Some(Ok(made)) if !made.left.is_empty() => {
+                let own = |cited| texts::left(&made.left, cited);
+                // Dans une petite fenêtre, moins de noms sont cités : la case doit rester visible dessous.
+                let fits =
+                    |lines: &Vec<String>| tall(ui, place.width(), texts::LEFT, lines) <= place.height() / 2.0;
+                Some(
+                    (2..=texts::CITED)
+                        .rev()
+                        .map(own)
+                        .find(fits)
+                        .unwrap_or_else(|| own(1)),
+                )
+            }
+            _ => None,
+        };
+        let mut notice = 0.0;
+        if let Some(lines) = left {
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            framed(&mut top, palette, texts::LEFT, &lines, true);
+            notice = top.min_rect().height() + 10.0;
+        }
+        let start = notice + self.place.blank;
+        let under = place.with_min_y((place.top() + start).min(place.bottom() - ROW));
+        let goes = self.place.goes.take();
+        let scrolled = goes.unwrap_or(self.place.scrolled);
+        self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
+            before(self, ui);
+            self.changes(ui, palette);
+            self.preview(ui, palette);
+            self.values(ui, palette, place.top());
+            let mut lowest = scrolled;
+            if let Some((rank, wanted)) = self.place.held.take() {
+                // Où elle serait sans défiler ni vide, puis ce qu'il manque.
+                let natural = self.place.rows[rank] + scrolled - self.place.blank;
+                let more = natural - wanted.max(notice);
+                (self.place.goes, self.place.blank) = (Some(more.max(0.0)), (-more).max(0.0));
+                lowest = lowest.max(more);
+                ui.ctx().request_discard("la case cochée garde sa place");
+                ui.ctx().request_repaint();
+            }
+            // Le bas reste vide tant qu'il le faut pour ne pas remonter tout seul. egui retient jusqu'où l'on peut défiler : la place se
+            // fait donc avant d'y aller.
+            let missing = lowest + under.height() - ui.min_rect().height();
+            if lowest > 0.0 && missing > 0.0 {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // `add_space` n'agrandirait pas ce qui défile.
+                ui.allocate_exact_size(vec2(1.0, missing), Sense::hover());
+            }
+        });
     }
 
     /// Les formats, l'un sous l'autre. Haut et bas passent de l'un à l'autre.
@@ -525,7 +618,8 @@ impl Exporting {
     }
 
     /// Ce que le fichier montre, et ce qui s'y masque.
-    fn values(&mut self, ui: &mut Ui, palette: &Palette) {
+    /// `top` : le haut de la partie droite.
+    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::SHOWS, "");
         let mut wish = self.wish;
@@ -540,29 +634,77 @@ impl Exporting {
         let mut is_empty = true;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (count, text, is_hidden) in rows {
-                if count == 0 {
+            for (rank, (count, text, is_hidden)) in rows.into_iter().enumerate() {
+                // Une case cochée reste en vue, même si ce schéma n'a rien à masquer.
+                if count == 0 && !*is_hidden {
                     continue;
                 }
                 is_empty = false;
-                if row(ui, palette, &text, *is_hidden).clicked() {
+                let line = row(ui, palette, &text, *is_hidden);
+                self.place.rows[rank] = line.rect.top() - top;
+                // Une case que la souris touche se voit déjà, et une case tenue à sa place ne défile pas d'elle-même.
+                let by_mouse = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+                if self.place.held.is_none() && !by_mouse {
+                    into_view(&line);
+                }
+                if line.clicked() {
                     *is_hidden = !*is_hidden;
+                    self.place.ticked = Some(rank);
                 }
             }
         });
         if is_empty {
             say(ui, texts::NOTHING, regular(TEXT), palette.ink);
         }
-        if !made.left.is_empty() {
-            ui.add_space(4.0);
-            let lines = texts::left(&made.left);
-            framed(ui, palette, texts::LEFT, &lines, true);
-        }
         if wish != self.wish {
             self.wants(wish);
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Une colonne qui défile à cette place. Rend de combien elle est descendue.
+fn column(
+    ui: &mut Ui,
+    palette: &Palette,
+    name: &str,
+    place: Rect,
+    goes: Option<f32>,
+    content: impl FnOnce(&mut Ui),
+) -> f32 {
+    let whole = place.with_max_x(place.right() + BAR);
+    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+    let mut area = ScrollArea::vertical()
+        .id_salt(name)
+        .max_height(place.height())
+        .min_scrolled_height(place.height())
+        .auto_shrink(false);
+    if let Some(goes) = goes {
+        area = area.vertical_scroll_offset(goes);
+    }
+    let shown = area.show(&mut own, |ui| {
+        let size = vec2(place.width(), f32::INFINITY);
+        let own = Rect::from_min_size(ui.next_widget_position(), size);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(own), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            content(ui);
+        });
+    });
+    scroll_edge(&own, palette, &shown);
+    shown.state.clamped_offset().y
+}
+
+/// La hauteur que prendra un avis de cette largeur.
+fn tall(ui: &Ui, width: f32, heading: &str, lines: &[String]) -> f32 {
+    let room = width - 24.0 - WARNED;
+    let height = |text: &str, font, room| {
+        let galley = ui.painter().layout(text.to_owned(), font, Color32::BLACK, room);
+        galley.size().y
+    };
+    let under = lines
+        .iter()
+        .map(|line| height(line, regular(TEXT), room - DOTTED) + 3.0);
+    height(heading, strong(TEXT), room) + under.sum::<f32>() + 18.0
 }
 
 /// Le titre d'une partie, et ce qui se dit à droite.
@@ -667,13 +809,13 @@ fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns
     let under = ui.painter().add(Shape::Noop);
     let whole = ui.available_width();
     let corner = ui.next_widget_position();
-    let indent = if warns { 26.0 } else { 0.0 };
+    let indent = if warns { WARNED } else { 0.0 };
     let place = Rect::from_min_size(corner + vec2(12.0, 9.0), vec2(whole - 24.0, f32::INFINITY));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
     child.spacing_mut().item_spacing.y = 3.0;
     let first = paragraph(&mut child, heading, strong(TEXT), palette.ink, indent);
     for line in lines {
-        let own = paragraph(&mut child, line, regular(TEXT), palette.ink, indent + 14.0);
+        let own = paragraph(&mut child, line, regular(TEXT), palette.ink, indent + DOTTED);
         let dot = pos2(own.left() + indent + 5.0, own.top() + 9.0);
         child.painter().circle_filled(dot, 2.0, palette.ink);
     }
@@ -709,7 +851,6 @@ fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response 
     let spoken = format!("{}\u{a0}: {text}", texts::HIDE);
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, is_hidden, &spoken));
     clip_node(ui, &response);
-    into_view(&response);
     let painter = ui.painter();
     painter.hline(rect.x_range(), rect.top(), Stroke::new(1.0, palette.rule));
     let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), regular(TEXT), palette.ink);
