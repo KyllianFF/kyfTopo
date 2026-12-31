@@ -8,6 +8,8 @@ use kyf_app::samples::Template;
 mod past;
 #[path = "removing.rs"]
 mod removing;
+#[path = "steady.rs"]
+mod steady;
 
 const DAY: u64 = 86_400;
 
@@ -94,6 +96,8 @@ struct Shelved {
     replies: VecDeque<Reply>,
     /// Les versions ne sont pas encore comptées.
     counts_late: Arc<AtomicBool>,
+    /// Une autre fenêtre de kyfTopo a changé la liste : elle se relit.
+    is_fresh: Arc<AtomicBool>,
 }
 
 impl Store for Shelved {
@@ -166,6 +170,9 @@ impl Store for Shelved {
     }
 
     fn receive(&mut self) -> Option<Reply> {
+        if self.is_fresh.swap(false, Ordering::Relaxed) {
+            return Some(answer(&mut self.lines.lock().unwrap()));
+        }
         let is_late = self.counts_late.load(Ordering::Relaxed);
         let is_there = |reply: &Reply| !is_late || !matches!(reply, Reply::Shelf(ShelfReply::Counted(..)));
         let rank = self.replies.iter().position(is_there);
@@ -203,6 +210,7 @@ pub(super) struct Hall {
     pub(super) bench: Bench,
     pub(super) lines: Arc<Mutex<Vec<Line>>>,
     pub(super) counts_late: Arc<AtomicBool>,
+    is_fresh: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -222,19 +230,26 @@ impl Hall {
             asked: Arc::clone(&bench.asked),
             replies: VecDeque::new(),
             counts_late: Arc::default(),
+            is_fresh: Arc::default(),
         };
         let counts_late = Arc::clone(&store.counts_late);
+        let is_fresh = Arc::clone(&store.is_fresh);
         let app = App::bare("Carte d'essai".to_owned());
         let mut app = app.with_outside(Box::new(store), Box::new(bench.planned.clone()));
         app.set_today(TODAY);
         app.launch(Vec::new());
         *bench.window.state_mut() = app;
         bench.folder = folder;
+        // Les lignes attendent aussi les travaux gardés, qui viennent du vrai disque.
+        bench.until("les travaux gardés", |window| {
+            window.state().tabs().knows_leftovers()
+        });
         bench.window.run();
         Self {
             bench,
             lines,
             counts_late,
+            is_fresh,
         }
     }
 }
@@ -516,6 +531,11 @@ fn le_menu_d_une_ligne() {
     assert_eq!(menu(&bench), gone);
     bench.window.get_by_label("Épingler en haut").click();
     bench.window.run();
+    // La souris est sur la liste : la ligne monte quand elle en sort.
+    assert_eq!(names(&bench.window)[8], "Ancien réseau");
+    assert!(spoken(&bench.window, "Ancien réseau").contains("épinglé"));
+    bench.window.event(Event::PointerMoved(pos2(1.0, 1.0)));
+    bench.window.run();
     assert_eq!(names(&bench.window)[2], "Ancien réseau");
 }
 
@@ -627,10 +647,11 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
     bench.window.run();
 }
 
-/// Vrai une fois la liste des récents lue. Les brouillons peuvent arriver avant elle, qui change leurs lignes de place : un clic tomberait
-/// sur une autre.
+/// Vrai une fois la liste des récents et les travaux gardés lus : l'accueil attend les deux, un court moment. Passé ce moment, l'une peut
+/// encore changer la place des lignes de l'autre : un clic tomberait à côté.
 fn is_listed(window: &Window) -> bool {
-    window.state().tabs().recents().is_known()
+    let tabs = window.state().tabs();
+    tabs.recents().is_known() && tabs.knows_leftovers()
 }
 
 /// Ses versions n'ont pas suivi : une seule phrase dit qu'il est retrouvé et où elles sont. Elle tient dans la fenêtre, en entier.
@@ -706,9 +727,7 @@ fn les_recents_du_vrai_disque() {
     bench.window.event(Event::PointerMoved(pos2(5.0, 5.0)));
     wait(&mut bench.window, 8.0);
     bench.crash(Vec::new());
-    bench.until("la liste lue", |window| {
-        window.state().tabs().recents().is_known()
-    });
+    bench.until("la liste lue", is_listed);
     bench.window.run();
     assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
 }
@@ -1203,6 +1222,9 @@ pub(super) fn drafts(bench: &mut Bench, count: usize) {
             bench.window.run();
         }
     }
+    // Au lancement, rien ne se montre avant la liste des récents.
+    bench.until("la liste", is_listed);
+    bench.window.run();
 }
 
 fn document(bench: &Bench) -> Document {
@@ -1502,6 +1524,7 @@ fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
         }
         assert_eq!(*bench.window.state().session().document(), old);
         bench.window.get_by_label("Accueil").click();
+        bench.until("la ligne du fichier", |window| names(window).len() == 2);
         bench.window.run();
         let nodes = bench.window.root().children_recursive();
         let lines = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);

@@ -2,6 +2,7 @@
 //! (planche 3E), et un fichier qui ne s'ouvre pas (planche 3F).
 
 use crate::canvas::miniature::Miniatures;
+use crate::echo;
 use crate::exporting::{self, Exporting};
 use crate::importing::{self, Importing};
 use crate::recovery::Recovery;
@@ -77,6 +78,8 @@ pub struct Asking {
     /// Combien ont été lus.
     read: u64,
     shown: Option<Shown>,
+    /// Une de plus à chaque question nouvelle.
+    number: u64,
     /// Combien d'images de suite le clavier n'a pas été dans la question. Une seule ne dit rien : Tab, au dernier bouton, passe par
     /// là pour revenir au premier.
     lost: u8,
@@ -178,9 +181,15 @@ impl Asking {
                 imports.or_else(|| exports.then(|| Shown::Export(self.export.number())))
             }
         };
-        let is_new = next != self.shown || self.lost > 1;
+        let comes = next != self.shown;
+        let is_new = comes || self.lost > 1;
         self.shown = next;
+        self.number += u64::from(comes);
+        let what = self.shown.is_some().then(|| layer().id.with(self.number));
+        echo::asks(ui.ctx(), layer().id, what);
         let answer = self.show_one(ui, palette, question, tabs, clock, is_new);
+        // Un clic ou une touche de cette image répondait à la question d'avant : personne n'a encore lu celle-ci.
+        let answer = answer.filter(|_| !comes);
         // Un clic à côté des boutons, ou un choix qui vient d'être pris, laisse le clavier à personne : il revient au bouton qui
         // répond à Entrée.
         let is_lost = self.shown.is_some() && !has_keyboard(ui.ctx());

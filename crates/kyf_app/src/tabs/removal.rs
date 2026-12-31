@@ -462,7 +462,7 @@ impl Tabs {
     /// Le fichier n'est plus là : efface tout ce que ce poste en garde.
     fn clear(&mut self, works: Vec<Work>, clearing: Clearing) {
         let (work, path) = (clearing.work, clearing.path.clone());
-        self.recents.erased(RecentId::of(&path));
+        self.recents.erasing(RecentId::of(&path));
         self.leftovers.retain(|left| !is_left_by(left, &path));
         self.removing.clearing.push(clearing);
         self.out
@@ -490,6 +490,7 @@ impl Tabs {
         }
         // Ce qui résiste s'effacera au lancement suivant : sa marque reste.
         let one = all.remove(rank);
+        self.recents.cleared(RecentId::of(&one.path));
         let notice = match (one.left, one.was_gone) {
             (0, false) => Notice::Erased(one.name),
             (0, true) => Notice::Cleared(one.name),
