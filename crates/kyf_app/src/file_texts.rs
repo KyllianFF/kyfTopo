@@ -535,13 +535,24 @@ pub fn read_only() -> Phrase {
     )
 }
 
+const ALREADY_OPEN: &str = " était déjà ouvert. Voici son onglet.";
+const VERSIONS_STAYED: &str = "Ses versions précédentes sont restées à l'ancienne place.";
+
 /// Un message bref.
 pub fn notice(notice: &Notice) -> Phrase {
     let bold = |name: &str, text: &str, button| phrase(Some(name), text, button);
     match notice {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
         Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
-        Notice::AlreadyOpen(name) => bold(name, " était déjà ouvert. Voici son onglet.", None),
+        Notice::AlreadyOpen(name) => bold(name, ALREADY_OPEN, None),
+        Notice::VersionsStayed(name, was_open) => {
+            let found = if *was_open {
+                ALREADY_OPEN
+            } else {
+                " est retrouvé."
+            };
+            bold(name, &format!("{found} {VERSIONS_STAYED}"), None)
+        }
         Notice::TakenBy(name) => bold(
             name,
             " est ouvert dans un autre onglet. Choisissez un autre nom.",
@@ -1491,6 +1502,9 @@ mod tests {
             Notice::Saved(name()),
             Notice::Reloaded(name()),
             Notice::TakenBy(name()),
+            Notice::AlreadyOpen(name()),
+            Notice::VersionsStayed(name(), false),
+            Notice::VersionsStayed(name(), true),
             Notice::Blocked(name()),
             Notice::InClear(name()),
             Notice::Failed(name(), Failure::Crash),
@@ -1501,6 +1515,14 @@ mod tests {
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
             assert!(said.text.starts_with(' '), "{}", said.text);
         }
+        let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open)).text;
+        assert_eq!(
+            [stayed(false), stayed(true)],
+            [
+                " est retrouvé. Ses versions précédentes sont restées à l'ancienne place.",
+                " était déjà ouvert. Voici son onglet. Ses versions précédentes sont restées à l'ancienne place.",
+            ]
+        );
         assert_eq!(
             why(&Failure::Format(FormatError::Model(ModelError::TooLarge))),
             "Ce schéma dépasse 136 Mo."

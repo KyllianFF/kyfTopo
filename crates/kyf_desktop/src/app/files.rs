@@ -11,6 +11,7 @@ use crate::exporting;
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
+use crate::notice::Turn;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
@@ -600,7 +601,10 @@ impl App {
         for event in told {
             match event {
                 Told::Arrived(_) => {}
-                Told::Said(work, notice) => self.notices.tell(file_texts::notice(&notice), work),
+                Told::Said(work, notice) => {
+                    self.notices
+                        .tell(file_texts::notice(&notice), work, Turn::of(&notice));
+                }
                 Told::NotOpened(all, asked) => {
                     // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
                     let is_drawing = |(_, refused): &(PathBuf, NotOpened)| matches!(refused.why, Unopened::Foreign(foreign) if foreign.is_imported());
@@ -1042,7 +1046,7 @@ impl App {
             self.files.recalled = Some((work, None));
         } else {
             // Un autre ennui a pris la place du bandeau.
-            self.notices.tell(file_texts::read_only(), work);
+            self.notices.tell(file_texts::read_only(), work, Turn::Now);
         }
     }
 

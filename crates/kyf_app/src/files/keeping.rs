@@ -111,9 +111,9 @@ pub(crate) enum Effect {
     Stay(bool),
     /// Rouvert, il laisse la place à un autre onglet, qui a maintenant son fichier.
     GiveWay(Work),
-    /// « Chercher le fichier… » : il était au premier chemin, il est au second, qui n'avait aucune version à cette heure-là. Les
-    /// siennes le suivent.
-    Moved(PathBuf, PathBuf, Duration),
+    /// « Chercher le fichier… » : il était au premier chemin, il est au second. Ses versions le suivent si celui-là n'en avait
+    /// aucune, à cette heure-là. `None` : il en avait.
+    Moved(PathBuf, PathBuf, Option<Duration>),
     /// Son fichier vient d'être enregistré, ou relu : pour la liste des récents.
     Seen(Box<Seen>),
     /// À dire à l'utilisateur.
@@ -299,8 +299,8 @@ pub struct Keeping {
     /// L'empreinte du contenu dont ce travail est parti : ce que nous avons lu ou écrit, jamais ce qu'un autre y a mis.
     known: Option<String>,
     /// Le fichier retrouvé ailleurs a un autre contenu : l'ancienne place, dont les versions iront à la nouvelle si l'utilisateur
-    /// choisit ce fichier, et l'heure où la nouvelle n'en avait aucune. Vrai dès qu'il a choisi « Garder la mienne ».
-    following: Option<(PathBuf, Duration, bool)>,
+    /// choisit ce fichier, et l'heure où la nouvelle n'en avait aucune ; `None` si elle en avait. Vrai dès qu'il a choisi « Garder la mienne ».
+    following: Option<(PathBuf, Option<Duration>, bool)>,
     /// Si le système chiffre ce travail, ou l'a chiffré un jour : son fichier et sa copie doivent l'être aussi, jusqu'à la fin.
     secrecy: Secrecy,
     /// L'utilisateur accepte que ce fichier-ci ne le soit pas. Ne vaut pour aucun autre.
@@ -1319,15 +1319,14 @@ impl Keeping {
                 let old = self
                     .path()
                     .filter(|old| sought.is_some_and(|sought| sought != RecentId::of(old)));
-                // Jamais vers des versions qu'il a déjà.
-                let old = old.map(Path::to_owned).zip(bare_since);
+                let old = old.map(Path::to_owned);
                 self.move_to(away.errand);
-                if let Some((old, since)) = old {
+                if let Some(old) = old {
                     if found.is_none() {
-                        self.out.push(Effect::Moved(old, place.path.clone(), since));
+                        self.out.push(Effect::Moved(old, place.path.clone(), bare_since));
                     } else {
                         // Peut-être le mauvais fichier : rien ne bouge avant le choix de l'utilisateur.
-                        self.following = Some((old, since, false));
+                        self.following = Some((old, bare_since, false));
                     }
                 }
                 self.secrecy = self.secrecy.max(place.secrecy);

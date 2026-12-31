@@ -1105,3 +1105,140 @@ fn deux_travaux_refuses_reviennent_dans_leur_ordre() {
         assert_eq!(list(&world), before, "{order:?}");
     }
 }
+
+/// Les phrases sur des versions restées, parmi celles qui viennent de se dire.
+fn stayed(world: &mut World) -> Vec<Notice> {
+    let is_ours = |one: &Notice| matches!(one, Notice::VersionsStayed(..));
+    world.said().into_iter().filter(is_ours).collect()
+}
+
+/// Depuis l'onglet : la phrase ne se dit que si l'ancienne place garde des versions, une seule fois, et une fois le choix fait.
+#[test]
+fn des_versions_restees_se_disent_depuis_l_onglet() {
+    let choices = [Choice::Mine, Choice::Theirs, Choice::Beside, Choice::Later];
+    for is_taken in [false, true] {
+        for has_own in [true, false] {
+            for choice in choices.map(Some).into_iter().chain([None]) {
+                let what = format!("{is_taken} {has_own} {choice:?}");
+                let mut world = World::new();
+                if is_taken {
+                    world.disk.put(B, &bytes(small(8)));
+                    world.open(B);
+                    world.edit(20.0);
+                    world.pass(s(10));
+                    world.tabs.close(world.shown(), world.now);
+                    world.pass(s(1));
+                    world.disk.other_removes(B);
+                }
+                world.disk.put(A, &bytes(small(1)));
+                let work = world.open(A);
+                if has_own {
+                    world.edit(20.0);
+                }
+                world.pass(s(10));
+                let content = world.disk.content(A).unwrap();
+                world.disk.other_removes(A);
+                world.pass(s(20));
+                let other = bytes(small(4));
+                world
+                    .disk
+                    .put(B, if choice.is_some() { &other } else { &content });
+                world.said();
+                world.tabs.find(work, B.into());
+                world.pass(s(5));
+                if let Some(choice) = choice {
+                    assert_eq!(stayed(&mut world), [], "{what} : le choix n'est pas fait");
+                    world.tabs.choose(work, choice, world.now);
+                }
+                world.pass(s(20));
+                world.edit(20.0);
+                world.pass(s(20));
+                let is_settled = matches!(choice, None | Some(Choice::Mine | Choice::Theirs));
+                let expected = if is_taken && has_own && is_settled {
+                    vec![Notice::VersionsStayed("b".to_owned(), false)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(stayed(&mut world), expected, "{what}");
+            }
+        }
+    }
+}
+
+/// Depuis l'accueil : une place qui en a déjà, un autre contenu, un disque qui refuse. Un fichier déjà ouvert le dit dans la même phrase.
+#[test]
+fn des_versions_restees_se_disent_depuis_l_accueil() {
+    for has_own in [true, false] {
+        for (is_taken, is_other, fails, was_open) in [
+            (false, false, false, false),
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, true, false, true),
+            (false, false, false, true),
+        ] {
+            let what = format!("{has_own} {is_taken} {is_other} {fails} {was_open}");
+            let mut world = World::new();
+            if is_taken {
+                full(&mut world, B, 7);
+            }
+            world.disk.put(A, &bytes(small(1)));
+            let work = world.open(A);
+            if has_own {
+                world.edit(20.0);
+            }
+            world.pass(s(10));
+            world.tabs.close(work, world.now);
+            world.pass(s(1));
+            world.tabs.seek_recents();
+            world.pass(s(1));
+            let content = world.disk.content(A).unwrap();
+            world.disk.other_removes(A);
+            let other = bytes(small(4));
+            world.disk.put(B, if is_other { &other } else { &content });
+            if was_open {
+                world.open(B);
+                world.pass(s(1));
+            }
+            world.said();
+            world.weather.borrow_mut().local = fails.then_some(5);
+            world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+            world.pass(s(5));
+            let expected = if has_own && (is_taken || is_other || fails) {
+                vec![Notice::VersionsStayed("b".to_owned(), was_open)]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(count(&world, A), expected.len(), "{what}");
+            assert_eq!(stayed(&mut world), expected, "{what}");
+        }
+    }
+}
+
+/// Revenu à sa place et montré par un autre chemin (un lecteur réseau, un lien) : ses versions sont où il faut, il n'y a rien à dire.
+#[test]
+fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
+    for is_other in [false, true] {
+        let mut world = World::new();
+        let link = "/lecteur/a.kyftopo";
+        world.disk.link(link, A);
+        world.disk.put(A, &bytes(small(1)));
+        let work = world.open(A);
+        world.edit(20.0);
+        world.pass(s(10));
+        let content = world.disk.content(A).unwrap();
+        world.disk.other_removes(A);
+        world.pass(s(20));
+        let other = bytes(small(4));
+        world.disk.put(A, if is_other { &other } else { &content });
+        world.said();
+        world.tabs.find(work, link.into());
+        world.pass(s(5));
+        if is_other {
+            world.tabs.choose(work, Choice::Theirs, world.now);
+            world.pass(s(5));
+        }
+        assert!(count(&world, A) > 0, "{is_other}");
+        assert_eq!(stayed(&mut world), [], "{is_other}");
+    }
+}

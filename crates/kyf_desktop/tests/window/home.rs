@@ -560,6 +560,99 @@ fn un_fichier_introuvable_se_cherche() {
     assert_eq!(lines.lock().unwrap().len(), 8);
 }
 
+/// « Plan » est parti, et « Copie », au même contenu, a déjà des versions. On la choisit dans « Chercher le fichier… », depuis l'onglet ou
+/// depuis l'accueil ; `is_open` : elle est déjà ouverte.
+fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
+    let paths = ["Copie.kyftopo", "Plan.kyftopo"].map(|name| bench.file(name, template(1)));
+    for path in &paths {
+        bench.open(&[path]);
+        bench.change();
+        bench.key(CONTROL, Key::S);
+        bench.until("enregistrer", |window| message(window).contains("est enregistré"));
+        if path == &paths[0] || by_home {
+            bench.key(CONTROL, Key::W);
+        }
+    }
+    let [copy, lost] = &paths;
+    std::fs::copy(lost, copy).unwrap();
+    if by_home {
+        // Relancé : la liste se lit une fois le fichier parti.
+        std::fs::remove_file(lost).unwrap();
+        bench.crash(Vec::new());
+        if is_open {
+            bench.open(&[copy]);
+            bench.window.get_by_label("Accueil").click();
+        }
+        bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
+        if is_open {
+            // Celui que l'on vient d'ouvrir passe en tête : avant, un clic tomberait sur l'autre ligne.
+            bench.until("en tête", |window| names(window) == ["Copie", "Plan"]);
+        }
+        bench.window.run();
+        bench.plan(&[copy]);
+        let at = row(&bench.window, "Plan").center();
+        bench.click(at);
+    } else {
+        std::fs::remove_file(lost).unwrap();
+        bench.change();
+        bench.key(CONTROL, Key::S);
+        bench.until("introuvable", |window| {
+            window.query_by_label("Chercher le fichier…").is_some()
+        });
+        bench.window.run();
+        bench.plan(&[copy]);
+        bench.window.get_by_label("Chercher le fichier…").click();
+        bench.window.step();
+        // Ctrl+S attendait : « est enregistré » arrive juste après, et n'efface pas cette phrase.
+        bench.until("retrouver", |window| shown(window) == "Copie");
+        bench.slow.store(true, Ordering::Relaxed);
+        // Cette phrase ne reste que cinq secondes : l'heure de l'essai ne doit pas aller plus vite que le disque.
+        let pace = Duration::from_millis(17);
+        bench.until_at(pace, "le dire", |window| {
+            message(window).contains("ancienne place")
+        });
+        bench.slow.store(false, Ordering::Relaxed);
+        bench.until_at(pace, "enregistrer", |window| state(window) == State::Saved);
+    }
+    bench.until("retrouver", |window| message(window).contains("ancienne place"));
+    bench.window.run();
+}
+
+/// Ses versions n'ont pas suivi : une seule phrase dit qu'il est retrouvé et où elles sont. Elle tient dans la fenêtre, en entier.
+#[test]
+fn des_versions_restees_se_disent() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for (by_home, is_open) in [(false, false), (true, false), (true, true)] {
+            let what = format!("{size:?} {by_home} {is_open}");
+            let mut bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+            bench.remake = Box::new(move || builder(Theme::Light, size, 1.0));
+            seek_moved(&mut bench, by_home, is_open);
+            assert_eq!(bench.shown(), "Copie", "{what}");
+            assert_eq!(bench.names(), ["Copie"], "{what}");
+            let screen = bench.window.ctx.content_rect().size();
+            assert_eq!(screen, egui::Vec2::from(size), "{what}");
+            let found = if is_open {
+                "était déjà ouvert. Voici son onglet."
+            } else {
+                "est retrouvé."
+            };
+            let said = format!(
+                "«\u{a0}Copie\u{a0}» {found} Ses versions précédentes sont restées à l'ancienne place."
+            );
+            // Le reste de la zone d'annonce parle du choix sur le plan.
+            assert_eq!(message(&bench.window).split(" | ").last(), Some(&*said), "{what}");
+            assert!(shows(&bench.window, &said), "{what}");
+            let place = bench.window.get_by_role_and_label(Role::Group, "Message").rect();
+            let room = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            assert!(room.shrink(8.0).contains_rect(place), "{what} {place:?}");
+            if !by_home {
+                wait(&mut bench.window, 5.5);
+                assert!(message(&bench.window).contains("est enregistré"), "{what}");
+            }
+        }
+    }
+}
+
 /// Avec le vrai disque : un fichier ouvert arrive en tête des récents, son aperçu se lit sans lui, et tout est là au lancement suivant.
 #[test]
 fn les_recents_du_vrai_disque() {
@@ -1736,6 +1829,30 @@ mod images {
                 "{count} lignes, {tabs} onglets : {:?}, au plus {:?}",
                 times[45], times[89]
             );
+        }
+    }
+
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_les_versions_restees() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+            for (look, theme, high) in [
+                ("clair", Theme::Light, false),
+                ("fonce", Theme::Dark, false),
+                ("contraste", Theme::Dark, true),
+            ] {
+                for (name, by_home, is_open) in [("onglet", false, false), ("deja-ouvert", true, true)] {
+                    let mut bench = Bench::with(builder(theme, size, 1.0).wgpu(), Sample::Empty);
+                    theme::set_contrast(&bench.window.ctx, high);
+                    (bench.remake, bench.high) = (Box::new(move || builder(theme, size, 1.0).wgpu()), high);
+                    seek_moved(&mut bench, by_home, is_open);
+                    let file = format!("restees-{name}-{}-{look}.png", size[0]);
+                    bench.window.render().unwrap().save(folder.join(file)).unwrap();
+                }
+            }
         }
     }
 

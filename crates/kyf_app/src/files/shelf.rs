@@ -190,9 +190,9 @@ pub struct Seen {
 
 /// Ce qui prouve qu'un fichier trouvé ailleurs est bien celui que l'on cherchait. Un mauvais choix ne doit rien mélanger.
 pub enum Proof {
-    /// Le même contenu, ou l'utilisateur vient de choisir ce fichier. Il n'avait aucune version à cette heure-là : celles que son
-    /// enregistrement y a mises depuis n'empêchent pas les autres de suivre.
-    Given(Duration),
+    /// Le même contenu, ou l'utilisateur vient de choisir ce fichier. `Some` : il n'avait aucune version à cette heure-là, et celles
+    /// que son enregistrement y a mises depuis n'empêchent pas les autres de suivre. `None` : il en avait déjà.
+    Given(Option<Duration>),
     /// Celui-là a cette empreinte : à comparer avec ce que ce poste sait de l'ancien.
     Content(String),
 }
@@ -210,7 +210,18 @@ pub enum ShelfJob {
     /// « Chercher le fichier… » : la première ligne suit maintenant le fichier de la seconde, et lui laisse son épingle.
     Follow(RecentId, RecentId),
     /// Ce fichier était au premier chemin, il est au second : ses versions le suivent, si elles le peuvent.
-    Move(PathBuf, PathBuf, Proof),
+    Move {
+        /// Celui qui a maintenant ce fichier.
+        work: Work,
+        /// L'ancienne place.
+        old: PathBuf,
+        /// La nouvelle.
+        new: PathBuf,
+        /// Ce qui prouve que c'est le même.
+        proof: Proof,
+        /// Vrai si le fichier retrouvé était déjà ouvert : la réponse le dit avec le reste.
+        was_open: bool,
+    },
     /// Donner son dernier dessin.
     Preview(RecentId),
     /// Donner la liste des versions du fichier de ce travail, sans en ouvrir aucune.
@@ -235,7 +246,7 @@ impl ShelfJob {
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
             // Sa nouvelle place : la liste demandée ensuite doit la suivre.
-            Self::Move(_, path, _)
+            Self::Move { new: path, .. }
             | Self::Versions(_, path)
             | Self::Count(_, path, _)
             | Self::Look(_, path, _)
@@ -250,7 +261,7 @@ impl ShelfJob {
             Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
                 ShelfReply::Recents(Vec::new())
             }
-            Self::Seen(_) | Self::Move(..) | Self::Trim(_) => return None,
+            Self::Seen(_) | Self::Move { .. } | Self::Trim(_) => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Err(Failure::Crash)),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
@@ -277,6 +288,8 @@ pub enum ShelfReply {
     Looked(Work, VersionId, Result<Box<(Session, Secrecy)>, Failure>),
     /// Cet état du schéma est gardé pour cette raison, ou ne l'est pas : il ne faut alors pas le remplacer.
     Kept(Work, Reason, Revision, Result<(), Failure>),
+    /// Il est retrouvé, mais ses versions, ou une partie, sont encore à l'ancienne place. Vrai s'il était déjà ouvert.
+    Stayed(Work, bool),
     /// Combien de nos fichiers n'ont pas pu être effacés.
     Erased(Work, usize),
 }
@@ -319,15 +332,25 @@ impl<D: Disk> ShelfDesk<D> {
             ShelfJob::Pin(id, is_pinned) => recents.pin(disk, id, is_pinned),
             ShelfJob::Forget(id) => recents.forget(disk, id),
             ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
-            ShelfJob::Move(old, new, proof) => {
+            ShelfJob::Move {
+                work,
+                old,
+                new,
+                proof,
+                was_open,
+            } => {
                 let (is_proven, since) = match proof {
-                    Proof::Given(since) => (true, Some(since)),
+                    Proof::Given(since) => (true, since),
                     Proof::Content(print) => (self.is_same(&old, &new, &print), None),
                 };
                 if is_proven {
                     let _ = self.versions.follow(disk, &old, &new, since);
                 }
-                return None;
+                // Qu'elles n'aient pas dû suivre, ou pas pu, c'est l'ancienne place qui le dit. La même, par un autre chemin : rien à dire.
+                let left = self.versions.list(disk, &old);
+                let is_done =
+                    RecentId::of(&old) == RecentId::of(&new) || left.map_or(true, |all| all.is_empty());
+                return (!is_done).then_some(ShelfReply::Stayed(work, was_open));
             }
             ShelfJob::Preview(id) => {
                 return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));
