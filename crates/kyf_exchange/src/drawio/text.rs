@@ -2,6 +2,7 @@
 //!
 //! Une seule règle : ce qui n'est pas certain n'est pas lu, et reste un texte. Chaque lecture vaut pour une ligne entière.
 
+use core::cell::Cell;
 use core::net::{IpAddr, Ipv4Addr};
 use kyf_model::{Medium, PortMode, PortVlans, Speed, VlanId, VlanList, fold, one_line};
 
@@ -70,15 +71,23 @@ const BREAKS: [&str; 16] = [
 ];
 
 /// Les lignes d'une étiquette, sans balise ni ligne vide. Rien n'y est jamais interprété : ni script, ni image, ni lien.
-pub fn lines(label: &str, is_html: bool, value: impl Fn(&str) -> Option<String>) -> Vec<String> {
-    let label = replaced(label, value);
+///
+/// `value` donne la donnée que cite un repère. `left` : octets que les repères peuvent encore ajouter, dans tout le fichier. À zéro, le
+/// fichier est à refuser.
+pub fn lines<'a>(
+    label: &str,
+    is_html: bool,
+    value: impl Fn(&str) -> Option<&'a str>,
+    left: &Cell<usize>,
+) -> Vec<String> {
+    let label = replaced(label, value, left);
     let plain = if is_html { without_tags(&label) } else { label };
     let lines = plain.lines().map(one_line);
     lines.filter(|line| !line.is_empty()).collect()
 }
 
 /// Remplace `%nom%` par la donnée de ce nom, comme draw.io.
-fn replaced(label: &str, value: impl Fn(&str) -> Option<String>) -> String {
+fn replaced<'a>(label: &str, value: impl Fn(&str) -> Option<&'a str>, left: &Cell<usize>) -> String {
     let mut out = String::new();
     let mut rest = label;
     for _ in 0..MAX_PLACEHOLDERS {
@@ -91,7 +100,11 @@ fn replaced(label: &str, value: impl Fn(&str) -> Option<String>) -> String {
             .and_then(|(name, after)| Some((value(name)?, after)))
         {
             Some((text, after)) => {
-                out.push_str(&text);
+                left.set(left.get().saturating_sub(text.len()));
+                if left.get() == 0 {
+                    break;
+                }
+                out.push_str(text);
                 rest = after;
             }
             None => {
@@ -547,7 +560,7 @@ mod tests {
     use super::*;
 
     fn html(label: &str) -> Vec<String> {
-        lines(label, true, |_| None)
+        lines(label, true, |_| None, &Cell::new(1))
     }
 
     #[test]
@@ -571,20 +584,26 @@ mod tests {
         // Un méga-octet de balises jamais fermées se lit d'un trait.
         assert_eq!(html(&"<a".repeat(500_000)).len(), 1);
         // Sans HTML, rien n'est une balise.
-        assert_eq!(lines("<b>\nx", false, |_| None), ["<b>", "x"]);
+        assert_eq!(lines("<b>\nx", false, |_| None, &Cell::new(1)), ["<b>", "x"]);
     }
 
     #[test]
     fn un_repere_prend_la_donnee_de_ce_nom() {
-        let value = |name: &str| (name == "nom").then(|| "SW-1".to_owned());
+        let value = |name: &str| (name == "nom").then_some("SW-1");
+        let left = Cell::new(2_000_000);
         assert_eq!(
-            lines("%nom% à 50 % %autre% %nom%", false, value),
+            lines("%nom% à 50 % %autre% %nom%", false, value, &left),
             ["SW-1 à 50 % %autre% SW-1"]
         );
         let many = "%nom%".repeat(MAX_PLACEHOLDERS + 5);
-        assert!(lines(&many, false, value)[0].ends_with("%nom%%nom%"));
-        let heavy = lines(&many, false, |_| Some("x".repeat(1_000_000)));
+        assert!(lines(&many, false, value, &left)[0].ends_with("%nom%%nom%"));
+        let long = "x".repeat(1_000_000);
+        let heavy = lines(&many, false, |_| Some(&long), &left);
         assert!(heavy[0].len() < 1_100_000);
+        // Tout ce qui s'ajoute se compte : deux repères, puis cent, puis un.
+        assert_eq!(left.get(), 1_000_000 - 4 * 102);
+        assert!(lines(&many, false, |_| Some(&long), &left)[0].len() < 1_000);
+        assert_eq!(left.get(), 0);
     }
 
     #[test]

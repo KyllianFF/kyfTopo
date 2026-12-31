@@ -68,16 +68,16 @@ pub struct Page {
     pub report: Report,
 }
 
-/// Où en est la lecture, avant chaque page.
+/// Où en est la lecture. Une page longue redonne le même.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
-    /// La page qui va être lue, à partir de 1.
+    /// La page en cours, à partir de 1.
     pub page: usize,
     /// Combien il y en a.
     pub pages: usize,
     /// Son nom.
     pub name: String,
-    /// Les formes et les traits déjà lus.
+    /// Les formes et les traits des pages d'avant.
     pub shapes: usize,
 }
 
@@ -94,7 +94,7 @@ pub enum ImportError {
         line: usize,
         /// Colonne, à partir de 1.
         column: usize,
-        /// Le détail, en anglais, pour un journal.
+        /// La sorte d'erreur, en anglais, pour un journal. Jamais un mot du fichier.
         detail: String,
     },
     /// Du XML ou du texte, mais pas un dessin de draw.io.
@@ -180,7 +180,8 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     read_with(bytes, |_| true)
 }
 
-/// Lit un fichier draw.io. `watch` est appelé avant chaque page ; s'il rend faux, la lecture s'arrête.
+/// Lit un fichier draw.io. `watch` est appelé avant chaque page, puis pendant celles qui demandent beaucoup de
+/// comparaisons ; s'il rend faux, la lecture s'arrête.
 ///
 /// # Errors
 /// Les mêmes que [`read`], et [`ImportError::Stopped`].
@@ -232,6 +233,8 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
         if !watch(&progress) {
             return Err(ImportError::Stopped);
         }
+        let name = progress.name.clone();
+        let mut watch = || watch(&progress);
         let is_model = |node: &roxmltree::Node| node.has_tag_name("mxGraphModel");
         let own = if is_model(sheet) {
             Some(*sheet)
@@ -239,7 +242,7 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
             sheet.children().find(is_model)
         };
         let page = match own {
-            Some(model) => page::read(model, number, progress.name, &mut left, &mut shapes)?,
+            Some(model) => page::read(model, number, name, &mut left, &mut shapes, &mut watch)?,
             None => {
                 // Le texte peut être coupé en morceaux par un commentaire.
                 let texts = sheet.children().filter(|node| node.is_text());
@@ -253,7 +256,7 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
                 let inner = budget.parse(&xml, Some(number))?;
                 let model = Some(inner.root_element()).filter(is_model);
                 let model = model.ok_or(ImportError::BrokenPage(number))?;
-                page::read(model, number, progress.name, &mut left, &mut shapes)?
+                page::read(model, number, name, &mut left, &mut shapes, &mut watch)?
             }
         };
         pages.push(page);

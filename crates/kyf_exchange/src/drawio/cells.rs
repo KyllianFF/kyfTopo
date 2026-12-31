@@ -230,8 +230,11 @@ impl<'a> Cells<'a> {
         }
         let mut index = HashMap::with_capacity(all.len());
         for (rank, cell) in all.iter().enumerate() {
-            // Un identifiant en double désigne la première. Les autres restent sur le plan.
-            index.entry(cell.id).or_insert(rank);
+            // Un identifiant en double désigne la première. Les autres restent sur le plan. Une cellule sans identifiant n'est le parent
+            // de personne : sans quoi toutes celles qui n'ont pas de parent, dont la racine, seraient rangées dedans.
+            if !cell.id.is_empty() {
+                index.entry(cell.id).or_insert(rank);
+            }
         }
         let mut cells = Self {
             placed: vec![Placed::default(); all.len()],

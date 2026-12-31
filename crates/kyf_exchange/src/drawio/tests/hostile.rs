@@ -405,9 +405,124 @@ fn des_formes_toutes_l_une_sur_l_autre_arretent_la_lecture() {
     let xml = Budget::default().parse(&text, None).unwrap();
     let read = |compared: usize| {
         let mut left = page::Left::default();
-        left.compared.set(compared);
-        page::read(xml.root_element(), 1, String::new(), &mut left, &mut 0).map(|_| left.compared.get())
+        left.compared = compared;
+        let read = page::read(
+            xml.root_element(),
+            1,
+            String::new(),
+            &mut left,
+            &mut 0,
+            &mut || true,
+        );
+        read.map(|_| left.compared)
     };
     assert_eq!(read(100), Ok(99));
     assert_eq!(read(1).unwrap_err(), ImportError::TooComplex);
+}
+
+#[test]
+fn des_reperes_ne_multiplient_pas_un_fichier() {
+    let quoting = |count: usize, label: &str, name: &str| -> String {
+        let cells = (0..count).map(|rank| {
+            format!(
+                r#"<object id="s{rank}" label="{label}" placeholders="1" nom="{name}"><mxCell style="{SWITCH}" vertex="1" parent="1"/></object>"#
+            )
+        });
+        model(&cells.collect::<String>())
+    };
+    // Un mégaoctet en donnerait soixante.
+    let bomb = quoting(1_000, &"%nom%".repeat(100), &"a".repeat(640));
+    within_bounds("repères", || {
+        assert_eq!(code(&bomb), "XCH-008");
+        // Compressé, quelques kilooctets suffisent.
+        let small = file(&[pack(&quoting(200, &"%nom%".repeat(100), &"a".repeat(640)))]);
+        assert!(small.len() < 10_000);
+        assert_eq!(code(&small), "XCH-008");
+    });
+    // Le budget vaut pour tout le fichier.
+    let part = quoting(100, &"%nom%".repeat(100), &"a".repeat(640));
+    assert!(read(file(std::slice::from_ref(&part)).as_bytes()).is_ok());
+    assert_eq!(code(&file(&vec![part; 3])), "XCH-008");
+    // Un vrai dessin en reste loin.
+    let import = read(quoting(20_000, "%nom%&lt;br&gt;%nom%", "SW-COEUR-BATIMENT-A").as_bytes()).unwrap();
+    assert_eq!(import.taken().devices, 20_000);
+}
+
+#[test]
+fn une_forme_sans_identifiant_n_est_le_parent_de_personne() {
+    let nameless = shape("", "X", SWITCH, 400, 0).replace(r#" id="""#, "");
+    for one in [nameless, shape("", "X", SWITCH, 400, 0)] {
+        let page = page_of(&[
+            shape("a", "A", SWITCH, 0, 0),
+            one,
+            shape("b", "B", SWITCH, 200, 0),
+            cable("c", "a", "b", "", LINE),
+        ]);
+        assert_eq!(summary(&page)[..3], ["switch A -", "switch X -", "switch B -"]);
+        assert_eq!(page.document.links().len(), 1);
+        assert_eq!(page.report.count(Reason::LostShape), 0);
+    }
+}
+
+#[test]
+fn une_erreur_ne_cite_jamais_le_fichier() {
+    for body in [
+        r#"<a b="&Secret42;"/>"#,
+        "<a>&Secret42;</a>",
+        r#"<a Secret42="x" Secret42="y"/>"#,
+        r#"<Secret42:a/>"#,
+        r#"<a xmlns:Secret42="u:x" xmlns:Secret42="u:y"/>"#,
+        "<Secret42></Autre>",
+        "<a></Secret42>",
+    ] {
+        let error = read(model(body).as_bytes()).unwrap_err();
+        assert_eq!(error.code(), "XCH-002", "{body}");
+        let said = format!("{error} {error:?}");
+        assert!(!said.contains("Secret42"), "{said}");
+        // La sorte d'erreur et sa place restent.
+        let ImportError::Unreadable {
+            line: 1,
+            column,
+            detail,
+            ..
+        } = error
+        else {
+            panic!("{body} : {error:?}");
+        };
+        assert!(column > 1 && detail.len() > 5, "{body} : {column}, {detail}");
+    }
+}
+
+#[test]
+fn un_calcul_qui_deborde_s_arrete_aussi_en_livraison() {
+    let settings = include_str!("../../../../../Cargo.toml").replace("\r\n", "\n");
+    assert!(settings.contains("[profile.release.package.kyf_exchange]\noverflow-checks = true\n"));
+}
+
+#[test]
+fn les_longues_comparaisons_d_une_page_s_arretent() {
+    let shapes: String = (0..3_000)
+        .map(|rank| shape(&format!("s{rank}"), "x", "rounded=0;", 0, 0))
+        .collect();
+    let line = r#"<mxCell edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="9" y="9" as="sourcePoint"/><mxPoint x="9" y="9" as="targetPoint"/></mxGeometry></mxCell>"#;
+    let text = model(&(shapes + &line.repeat(3_000)));
+    let mut calls = Vec::new();
+    let done = read_with(text.as_bytes(), |progress| {
+        calls.push(progress.page);
+        true
+    });
+    assert!(done.is_ok());
+    assert!(
+        calls.len() > 3 && calls.iter().all(|page| *page == 1),
+        "{}",
+        calls.len()
+    );
+    let mut left = 3;
+    let stopped = read_with(text.as_bytes(), |_| {
+        left -= 1;
+        left > 0
+    });
+    assert_eq!(stopped.unwrap_err(), ImportError::Stopped);
+    // Après un refus, plus personne n'est appelé.
+    assert_eq!(left, 0);
 }

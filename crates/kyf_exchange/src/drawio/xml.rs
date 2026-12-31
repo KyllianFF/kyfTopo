@@ -69,8 +69,7 @@ impl Budget {
                 page,
                 line: error.pos().row as usize,
                 column: error.pos().col as usize,
-                // Le message peut citer le fichier, donc être aussi long que lui.
-                detail: error.to_string().chars().take(200).collect(),
+                detail: sort_of(&error),
             },
         })
     }
@@ -196,6 +195,12 @@ impl Budget {
             }
         }
     }
+}
+
+/// La sorte d'une erreur, comme `UnknownEntityReference`. Son message, lui, peut citer le fichier, donc un secret qui y est écrit.
+fn sort_of(error: &roxmltree::Error) -> String {
+    let text = format!("{error:?}");
+    text.chars().take_while(char::is_ascii_alphanumeric).collect()
 }
 
 /// Vrai pour un grand attribut attendu.

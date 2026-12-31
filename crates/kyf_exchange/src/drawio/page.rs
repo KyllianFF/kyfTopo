@@ -14,7 +14,7 @@ use kyf_model::{
     MAX_SHORT_TEXT, MAX_VLANS, MAX_WAYPOINTS, Medium, ObjectId, PortKind, PortNature, PortVlans, Position,
     Vlan, VlanId, fold, one_line, shorten,
 };
-use std::cell::Cell as Remaining;
+use std::cell::{Cell as Remaining, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// À quelle distance d'une forme un bout de câble la touche.
@@ -38,7 +38,9 @@ pub struct Left {
     devices: usize,
     links: usize,
     /// Comparaisons entre deux formes. Un vrai dessin en demande cent fois moins : ses formes ne sont pas toutes l'une sur l'autre.
-    pub(super) compared: Remaining<usize>,
+    pub(super) compared: usize,
+    /// Octets que les repères comme `%nom%` peuvent ajouter aux étiquettes : une donnée citée partout multiplierait le fichier par cent.
+    replaced: usize,
 }
 
 impl Default for Left {
@@ -46,8 +48,45 @@ impl Default for Left {
         Self {
             devices: MAX_OBJECTS,
             links: MAX_OBJECTS,
-            compared: Remaining::new(1_000_000_000),
+            compared: 1_000_000_000,
+            replaced: 8 * 1024 * 1024,
         }
+    }
+}
+
+/// Comparaisons entre deux questions à qui peut arrêter la lecture : une ou deux millisecondes.
+const WATCH_EVERY: usize = 1_000_000;
+
+/// Les comparaisons d'une page. Les compter les borne, et laisse l'utilisateur arrêter une page trop longue.
+struct Work<'w> {
+    left: Remaining<usize>,
+    before_watch: Remaining<usize>,
+    /// Rend faux pour arrêter.
+    watch: RefCell<&'w mut dyn FnMut() -> bool>,
+    is_stopped: Remaining<bool>,
+}
+
+impl Work<'_> {
+    /// Vrai s'il reste de quoi comparer. Sinon la page sera refusée : inutile de continuer à chercher.
+    fn goes_on(&self) -> bool {
+        self.left.get() > 0
+    }
+
+    /// Retire des comparaisons à ce qui reste.
+    fn spend(&self, count: usize) -> bool {
+        self.left.set(self.left.get().saturating_sub(count));
+        match self.before_watch.get().checked_sub(count) {
+            Some(left) => self.before_watch.set(left),
+            None if self.goes_on() => {
+                self.before_watch.set(WATCH_EVERY);
+                if !(self.watch.borrow_mut())() {
+                    self.is_stopped.set(true);
+                    self.left.set(0);
+                }
+            }
+            None => {}
+        }
+        self.goes_on()
     }
 }
 
@@ -83,17 +122,25 @@ struct Cable {
     ends: [Reached; 2],
 }
 
-/// Traduit une page. `number` : son rang dans le fichier, à partir de 1. `shapes` compte ce qui est lu.
+/// Traduit une page. `number` : son rang dans le fichier, à partir de 1. `shapes` compte ce qui est lu. `watch` est appelé pendant les
+/// longues comparaisons ; s'il rend faux, la lecture s'arrête.
 pub fn read(
     model: roxmltree::Node,
     number: usize,
     name: String,
     left: &mut Left,
     shapes: &mut usize,
+    watch: &mut dyn FnMut() -> bool,
 ) -> Result<Page, ImportError> {
     let cells = super::cells(model).ok_or(ImportError::BrokenPage(number))?;
     *shapes += cells.all.iter().filter(|cell| cell.sort != Sort::Layer).count();
-    let mut reader = Reader::new(cells, number, left.compared.clone());
+    let work = Work {
+        left: Remaining::new(left.compared),
+        before_watch: Remaining::new(WATCH_EVERY),
+        watch: RefCell::new(watch),
+        is_stopped: Remaining::new(false),
+    };
+    let mut reader = Reader::new(cells, number, work, &mut left.replaced)?;
     if model
         .attribute("backgroundImage")
         .is_some_and(|image| !image.is_empty())
@@ -106,10 +153,13 @@ pub fn read(
     let links = reader.build_links(&cables, &mut devices);
     reader.count_the_rest();
     reader.count_ports(&devices);
-    if reader.compared.get() == 0 {
+    if reader.work.is_stopped.get() {
+        return Err(ImportError::Stopped);
+    }
+    if !reader.work.goes_on() {
         return Err(ImportError::TooComplex);
     }
-    left.compared.set(reader.compared.get());
+    left.compared = reader.work.left.get();
 
     let vlans = std::mem::take(&mut reader.vlans);
     let mut report = reader.report;
@@ -141,7 +191,7 @@ fn main_shape(links: &[Link]) -> CableShape {
         .unwrap_or_default()
 }
 
-struct Reader<'a> {
+struct Reader<'a, 'w> {
     number: usize,
     cells: Cells<'a>,
     /// Le texte de chaque cellule, ligne par ligne.
@@ -162,14 +212,27 @@ struct Reader<'a> {
     ranks: HashMap<usize, usize>,
     vlans: Vec<Vlan>,
     vlan_names: HashMap<VlanId, String>,
-    compared: Remaining<usize>,
+    work: Work<'w>,
     report: Report,
 }
 
-impl<'a> Reader<'a> {
-    fn new(cells: Cells<'a>, number: usize, compared: Remaining<usize>) -> Self {
+impl<'a, 'w> Reader<'a, 'w> {
+    fn new(
+        cells: Cells<'a>,
+        number: usize,
+        work: Work<'w>,
+        replaced: &mut usize,
+    ) -> Result<Self, ImportError> {
         let count = cells.all.len();
-        let lines: Vec<Vec<String>> = cells.all.iter().map(lines_of).collect();
+        let left = Remaining::new(*replaced);
+        let mut lines = Vec::with_capacity(count);
+        for cell in &cells.all {
+            lines.push(lines_of(cell, &left));
+            if left.get() == 0 {
+                return Err(ImportError::TooComplex);
+            }
+        }
+        *replaced = left.get();
         let mut report = Report::default();
         report.add_count(Reason::Unknown, cells.strangers);
         let mut reader = Self {
@@ -184,12 +247,12 @@ impl<'a> Reader<'a> {
             ranks: HashMap::new(),
             vlans: Vec::new(),
             vlan_names: HashMap::new(),
-            compared,
+            work,
             report,
             cells,
         };
         reader.sort_cells();
-        reader
+        Ok(reader)
     }
 
     fn cell(&self, rank: usize) -> &Cell<'a> {
@@ -355,7 +418,7 @@ impl<'a> Reader<'a> {
             let is_device = match self.looks[rank] {
                 _ if self.owners[rank].is_some() => false,
                 Some(Look::Text) => self.port_text(rank).is_none() && is_named(),
-                _ => self.is_plain(rank) && !areas.has_one_inside(self.area(rank), &self.compared),
+                _ => self.is_plain(rank) && !areas.has_one_inside(self.area(rank), &self.work),
             };
             if is_device {
                 self.kinds[rank] = Some(self.kind_by_label(rank));
@@ -439,10 +502,8 @@ impl<'a> Reader<'a> {
     fn reach(&self, edge: usize, side: usize, areas: &Areas) -> Result<Reached, Reason> {
         let cell = self.cell(edge);
         let touch = |point: Position, port: Option<String>| {
-            let shape = areas
-                .innermost_at(point, &self.compared)
-                .ok_or(Reason::LooseCable)?;
-            if self.kinds[shape].is_none() && areas.has_one_inside(self.area(shape), &self.compared) {
+            let shape = areas.innermost_at(point, &self.work).ok_or(Reason::LooseCable)?;
+            if self.kinds[shape].is_none() && areas.has_one_inside(self.area(shape), &self.work) {
                 // Une zone dessinée à la main.
                 return Err(Reason::CableToDrawing);
             }
@@ -967,7 +1028,7 @@ impl<'a> Reader<'a> {
                 Look::Text if self.owners[rank].is_some() => Reason::DeviceText,
                 Look::Text => Reason::FreeText,
                 Look::Picture => Reason::Picture,
-                _ if self.has_shapes[rank] || areas.has_one_inside(area, &self.compared) => Reason::Zone,
+                _ if self.has_shapes[rank] || areas.has_one_inside(area, &self.work) => Reason::Zone,
                 _ => Reason::Drawing,
             };
             self.note(reason, rank);
@@ -1067,16 +1128,12 @@ impl Plug {
 }
 
 /// Le texte d'une cellule, repères remplacés par ses propres données.
-fn lines_of(cell: &Cell) -> Vec<String> {
+fn lines_of(cell: &Cell, left: &Remaining<usize>) -> Vec<String> {
     if cell.sort == Sort::Layer {
         return Vec::new();
     }
-    text::lines(cell.label, cell.style.is_on("html"), |name| {
-        if !cell.has_placeholders {
-            return None;
-        }
-        cell.data(name).map(str::to_owned)
-    })
+    let value = |name: &str| cell.data(name).filter(|_| cell.has_placeholders);
+    text::lines(cell.label, cell.style.is_on("html"), value, left)
 }
 
 /// Un point ramené dans le plan, au centième. `is_moved` passe à vrai s'il en sortait.
@@ -1090,12 +1147,6 @@ fn placed(point: Position, is_moved: &mut bool) -> Position {
         x: place(point.x),
         y: place(point.y),
     }
-}
-
-/// Retire des comparaisons à ce qui reste. À zéro, la page sera refusée : inutile de continuer à chercher.
-fn spend(left: &Remaining<usize>, count: usize) -> bool {
-    left.set(left.get().saturating_sub(count));
-    left.get() > 0
 }
 
 /// Des rectangles rangés de gauche à droite, pour ne pas les comparer tous.
@@ -1121,16 +1172,19 @@ impl Areas {
     }
 
     /// Vrai si l'un d'eux tient tout entier dans `area`.
-    fn has_one_inside(&self, area: Area, left: &Remaining<usize>) -> bool {
+    fn has_one_inside(&self, area: Area, work: &Work) -> bool {
+        if !work.goes_on() {
+            return false;
+        }
         let near = self.between(area.corner.x, area.corner.x + area.width);
         let found = near.iter().position(|(_, other)| area.encloses(other));
-        spend(left, found.unwrap_or(near.len())) && found.is_some()
+        work.spend(found.unwrap_or(near.len())) && found.is_some()
     }
 
     /// Celui où est ce point. S'il y en a plusieurs, celui qui est dans tous les autres ; sinon aucun.
-    fn innermost_at(&self, point: Position, left: &Remaining<usize>) -> Option<usize> {
+    fn innermost_at(&self, point: Position, work: &Work) -> Option<usize> {
         let near = self.between(point.x - TOUCH - self.widest, point.x + TOUCH);
-        if !spend(left, near.len()) {
+        if !work.spend(near.len()) {
             return None;
         }
         let found = || near.iter().filter(|(_, area)| area.has(point, TOUCH));
