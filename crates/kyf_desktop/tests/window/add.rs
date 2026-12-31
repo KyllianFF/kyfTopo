@@ -15,7 +15,7 @@ fn devices(window: &Window) -> Vec<(String, f64, f64)> {
 }
 
 /// Ce que dit le message.
-fn message(window: &Window) -> String {
+pub(crate) fn message(window: &Window) -> String {
     let nodes = window.root().children_recursive();
     let said = nodes.filter_map(|node| {
         let node = node.accesskit_node();
@@ -24,7 +24,7 @@ fn message(window: &Window) -> String {
     said.collect::<Vec<_>>().join(" | ")
 }
 
-fn letters(window: &mut Window, text: &str) {
+pub(crate) fn letters(window: &mut Window, text: &str) {
     for letter in text.chars() {
         typed(window, &letter.to_string());
         window.step();
@@ -682,7 +682,7 @@ fn copier_donne_les_noms_a_windows_et_coller_ne_lit_que_la_copie_interne() {
 }
 
 /// Les noms de tous les équipements, dans l'ordre du document.
-fn all_names(window: &Window) -> Vec<String> {
+pub(crate) fn all_names(window: &Window) -> Vec<String> {
     devices(window).into_iter().map(|(name, ..)| name).collect()
 }
 

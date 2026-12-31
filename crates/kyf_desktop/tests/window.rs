@@ -21,8 +21,12 @@ use std::time::{Duration, Instant};
 
 #[path = "window/add.rs"]
 mod add;
+#[path = "window/link.rs"]
+mod link;
 #[path = "window/modify.rs"]
 mod modify;
+#[path = "window/reach.rs"]
+mod reach;
 
 type Window = Harness<'static, App>;
 
@@ -38,6 +42,11 @@ fn builder(theme: Theme, size: [f32; 2], density: f32) -> HarnessBuilder<App> {
 }
 
 fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
+    open(builder, App::with(sample, "Carte d'essai".to_owned()))
+}
+
+/// La même chose, avec un schéma qui n'est pas dans le menu.
+fn open(builder: HarnessBuilder<App>, app: App) -> Window {
     let mut window = builder.build_ui_state(
         |ui, app| {
             // Comme dans la vraie fenêtre : sans marge, sur la couleur dont elle s'efface.
@@ -48,7 +57,7 @@ fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
             app.watch_closing(ui.ctx());
             app.show(&mut ui, Some(0.004));
         },
-        App::with(sample, "Carte d'essai".to_owned()),
+        app,
     );
     window.run();
     window
@@ -311,12 +320,13 @@ fn echap_ferme_la_recherche_puis_deselectionne() {
 }
 
 #[test]
-fn chaque_bouton_a_un_nom_et_les_equipements_restent_muets() {
+fn chaque_bouton_et_chaque_equipement_a_un_nom() {
     let mut window = window(Sample::Generated(2000));
     window.key_press(Key::F12);
     window.run();
     let nodes: Vec<_> = window.root().children_recursive().collect();
-    assert!(nodes.len() < 80, "{} nœuds", nodes.len());
+    // Un nœud par équipement à l'écran, et ceux de la fenêtre.
+    assert!((2000..2080).contains(&nodes.len()), "{} nœuds", nodes.len());
     for node in &nodes {
         let node = node.accesskit_node();
         if matches!(

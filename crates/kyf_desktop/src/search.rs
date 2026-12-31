@@ -1,7 +1,7 @@
 //! La recherche d'un équipement, par son nom ou son adresse.
 
 use crate::theme::Palette;
-use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, panel_frame};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, bound, panel_frame};
 use eframe::egui::{self, Key, Modifiers, Rect, RichText, Sense, Stroke, Ui, accesskit::Role, pos2, vec2};
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
@@ -140,6 +140,7 @@ impl Search {
                             }
                         }
                     });
+                bound(ui);
             });
         wanted
     }

@@ -188,6 +188,8 @@ pub enum Action {
     AddSwitch,
     /// Poser un pare-feu, de même.
     AddFirewall,
+    /// Prendre un câble en main ; si un équipement est choisi, il en part.
+    Connect,
     /// Copier les équipements choisis et leurs câbles.
     Copy,
     /// Coller la copie.
@@ -340,6 +342,13 @@ pub const ALL: &[Shortcut] = &[
         chords: &[sign('f')],
         name: "Poser un pare-feu",
         tip: "Poser un pare-feu sous le pointeur (F), quand rien n'est choisi",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Connect,
+        chords: &[sign('c')],
+        name: "Connecter",
+        tip: "Connecter : prendre un câble en main, puis cliquer les deux équipements et choisir leurs ports (C, quand rien n'est choisi)",
         repeats: false,
     },
     Shortcut {

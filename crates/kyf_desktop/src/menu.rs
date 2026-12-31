@@ -61,6 +61,17 @@ impl Menu {
             menu_title(ui, palette, &title(session, &self.target), WIDTH);
             // Des câbles seuls ne se copient pas.
             let has_devices = self.target.iter().any(|id| session.document().rank(id).is_some());
+            if let [only] = &*self.target
+                && session.document().rank(only).is_some()
+            {
+                let name = shortcuts::of(Action::Connect).map_or("", |line| line.name);
+                let key = key(Action::Connect);
+                let line = Line::new(Role::MenuItem, name, WIDTH).key(&key);
+                if line.show(ui, palette).clicked() {
+                    asked = Some(Action::Connect);
+                }
+                menu_rule(ui, palette, WIDTH);
+            }
             for action in [Action::Copy, Action::Duplicate] {
                 let name = shortcuts::of(action).map_or("", |line| line.name);
                 let key = key(action);

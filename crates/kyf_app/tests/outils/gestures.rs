@@ -17,7 +17,7 @@ fn un_petit_mouvement_n_est_pas_un_glissement() {
             let from = bench.screen(0.0, 0.0);
             bench.press_at(from, Button::Primary);
             bench.move_at(Point::new(from.x + pixels, from.y));
-            assert_eq!(bench.tools.cursor() == Cursor::Move, moves);
+            assert_eq!(bench.tools.cursor(&bench.session) == Cursor::Move, moves);
             bench.release_at(Point::new(from.x + pixels, from.y), Button::Primary);
             let expected = if moves { pixels / zoom } else { 0.0 };
             assert_eq!(bench.places()[0], (expected, 0.0), "{pixels} px à {zoom}");
@@ -471,7 +471,7 @@ fn un_equipement_verrouille_reste() {
     let mut bench = Bench::new(with_locked("a"), 1.0);
     bench.press(0.0, 0.0);
     bench.move_to(100.0, 100.0);
-    assert!(bench.session.live().is_none() && bench.tools.cursor() == Cursor::Arrow);
+    assert!(bench.session.live().is_none() && bench.tools.cursor(&bench.session) == Cursor::Arrow);
     bench.release(100.0, 100.0);
     assert_eq!((bench.steps(), bench.chosen()), (0, vec!["a"]));
     // Avec d'autres, ils bougent sans lui, sur la grille et sans se déformer, même si c'est lui qu'on tient.
@@ -748,7 +748,7 @@ fn le_plan_se_deplace_au_milieu_avec_espace_ou_avec_la_main() {
         let before = bench.session.view().origin;
         let (from, to) = (bench.screen(0.0, 0.0), Point::new(700.0, 480.0));
         bench.press_at(from, button);
-        assert_eq!(bench.tools.cursor(), Cursor::Closed);
+        assert_eq!(bench.tools.cursor(&bench.session), Cursor::Closed);
         bench.move_at(to);
         bench.release_at(to, button);
         let after = bench.session.view().origin;
@@ -766,10 +766,10 @@ fn le_plan_se_deplace_au_milieu_avec_espace_ou_avec_la_main() {
     let mut bench = Bench::new(trio(), 1.0);
     pan(&mut bench, Button::Middle);
     bench.key(Mods::NONE, Key::Space);
-    assert_eq!(bench.tools.cursor(), Cursor::Open);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Open);
     pan(&mut bench, Button::Primary);
     bench.give(Input::KeyUp(Key::Space));
-    assert_eq!(bench.tools.cursor(), Cursor::Arrow);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Arrow);
     bench.tap(Mods::NONE, Key::Char('h'));
     assert_eq!(bench.tools.tool(), Tool::Hand);
     pan(&mut bench, Button::Primary);
@@ -779,7 +779,7 @@ fn le_plan_se_deplace_au_milieu_avec_espace_ou_avec_la_main() {
     // Espace tenue quand la fenêtre se perd est relâchée au retour.
     bench.key(Mods::NONE, Key::Space);
     bench.give(Input::FocusLost);
-    assert_eq!(bench.tools.cursor(), Cursor::Arrow);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Arrow);
 }
 
 #[test]

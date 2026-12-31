@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod add;
+mod connect;
 mod gestures;
 mod keyboard;
 mod random;
