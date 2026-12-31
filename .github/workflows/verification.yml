@@ -114,17 +114,6 @@ jobs:
       - name: Exécutable
         run: cargo build --package kyf_desktop --release --locked
 
-      # Les polices et les icônes sont dans l'exécutable : leurs licences le suivent.
-      - name: Réunir l'exécutable et les licences
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory paquet | Out-Null
-          Copy-Item target/release/kyftopo.exe, LICENSE, assets/fonts/OFL-AtkinsonHyperlegibleNext.txt, assets/fonts/OFL-AtkinsonHyperlegibleMono.txt, assets/icons/ISC-Lucide.txt paquet
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: kyfTopo
-          path: paquet
-          if-no-files-found: error
-          retention-days: 14
+      # Pas de programme à télécharger ici : il lui faut d'abord les avis de licence de toutes ses dépendances (lot 7).
       - name: Retirer notre code du cache
         run: cargo clean --workspace
