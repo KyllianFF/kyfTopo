@@ -33,6 +33,8 @@ pub struct Search {
     chosen: usize,
     /// Où est le panneau.
     place: Option<Rect>,
+    /// Ce qui y prend le clavier.
+    ids: Vec<Id>,
 }
 
 impl Search {
@@ -44,6 +46,11 @@ impl Search {
     /// Vrai si le champ se voit.
     pub fn is_open(&self) -> bool {
         self.is_open
+    }
+
+    /// Vrai si cet objet d'egui est dans son panneau.
+    pub fn holds(&self, id: Id) -> bool {
+        self.is_open && self.ids.contains(&id)
     }
 
     /// Ouvre le champ. Déjà ouvert, il reprend le clavier, et ce qui y est écrit est choisi. `typed` : ce qui a été tapé à la même image.
@@ -85,7 +92,7 @@ impl Search {
             return None;
         }
         let all = ui.max_rect();
-        let width = WIDTH.min(all.width() - 2.0 * EDGE - AROUND);
+        let width = WIDTH.min(all.width() - 2.0 * EDGE - AROUND).max(0.0);
         let whole = width + AROUND;
         let right = loupe.map_or(all.right(), |loupe| loupe.right());
         let left = (right - whole).clamp(
@@ -114,6 +121,7 @@ impl Search {
 
     fn content(&mut self, ui: &mut Ui, palette: &Palette, width: f32, session: &Session) -> Option<ObjectId> {
         let id = Id::unique("Champ de la recherche");
+        self.ids = vec![id];
         // À la première image, egui mesure sans rien montrer : un champ n'y garde pas le clavier.
         let arrives = self.arrives.take_if(|_| !ui.is_sizing_pass());
         if let Some(all) = arrives {
@@ -178,7 +186,9 @@ impl Search {
         let clear = Rect::from_min_size(pos2(rect.right() - HEIGHT, rect.top()), vec2(HEIGHT, HEIGHT));
         let mut child = ui.new_child(UiBuilder::new().max_rect(clear.shrink(3.0)));
         let clear = Button::glyph("Effacer la recherche", Glyph::Close).small();
-        if clear.show(&mut child, palette).clicked() {
+        let clear = clear.show(&mut child, palette);
+        self.ids.push(clear.id);
+        if clear.clicked() {
             self.text.clear();
             self.open("");
             ui.ctx().request_repaint();
@@ -209,6 +219,7 @@ impl Search {
                     line = line.note(address);
                 }
                 let row = line.show(ui, palette);
+                self.ids.push(row.id);
                 if on {
                     // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
                     ui.ctx().accesskit_node_builder(id, |node| {

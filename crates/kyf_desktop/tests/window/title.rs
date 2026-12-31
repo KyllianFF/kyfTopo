@@ -134,12 +134,105 @@ fn un_menu_ouvert_se_ferme_d_un_clic_dans_le_vide() {
     let empty = zones(&mut window).drag[0].center();
     window.get_by_label("Autres commandes").click();
     window.run();
-    assert!(window.query_by_label("Mesures").is_some() && !is_for_windows(&mut window, empty));
+    assert!(window.query_by_label("Enregistrer sous…").is_some() && !is_for_windows(&mut window, empty));
+    // Les mesures ne sont pas un geste de tous les jours : F12 seulement.
+    assert!(window.query_by_label("Mesures").is_none());
     click(&mut window, empty, Modifiers::NONE);
     window.run();
-    assert!(window.query_by_label("Mesures").is_none());
+    assert!(window.query_by_label("Enregistrer sous…").is_none());
     wait(&mut window, 0.7);
     assert!(is_for_windows(&mut window, empty));
+}
+
+/// La recherche aussi, et Windows reprend le vide ensuite.
+#[test]
+fn la_recherche_se_ferme_d_un_clic_dans_le_vide() {
+    let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+    let empty = zones(&mut window).drag[0].center();
+    seek(&mut window);
+    typed(&window, "sw");
+    window.run();
+    assert!(is_shown(&window, "Recherche") && !is_for_windows(&mut window, empty));
+    click(&mut window, empty, Modifiers::NONE);
+    window.run();
+    assert!(!is_shown(&window, "Recherche") && window.state().searched().is_empty());
+    wait(&mut window, 0.7);
+    assert!(is_for_windows(&mut window, empty));
+}
+
+/// Échap ferme la recherche du premier coup, où que soit le clavier dans son panneau, et rien d'autre : le câble reste en main, puis part
+/// au suivant.
+#[test]
+fn echap_sur_un_resultat_ferme_la_recherche() {
+    let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+    let core = at(&window, "SW-Core");
+    click(&mut window, core, Modifiers::NONE);
+    let is_chosen = |window: &Window| super::super::modify::names_chosen(window) == ["SW-Core"];
+    let has_cable = |window: &Window| window.query_by_label_contains("Départ").is_some();
+    // Dans le champ, un lecteur d'écran entend la première ligne : la suivante n'a le clavier que par Tab.
+    let clear = "Effacer la recherche";
+    let (first, next) = ("SW-Core, 10.0.99.1/24", "SW-Serveurs, 10.0.99.11/24");
+    for (tabs, on, cable) in [
+        (1, clear, false),
+        (3, next, false),
+        (0, first, true),
+        (3, next, true),
+    ] {
+        if cable && !has_cable(&window) {
+            typed(&window, "c");
+            window.run();
+            click(&mut window, core, Modifiers::NONE);
+            window.run();
+            window.key_press(Key::Enter);
+            window.run();
+            assert!(has_cable(&window));
+        }
+        seek(&mut window);
+        typed(&window, "sw");
+        window.run();
+        for _ in 0..tabs {
+            window.key_press(Key::Tab);
+            window.run();
+        }
+        let keyboard = focused(&window);
+        assert_eq!(keyboard.as_deref(), Some(on), "{cable}");
+        window.key_press(Key::Escape);
+        window.run();
+        assert!(!is_shown(&window, "Recherche"), "{tabs} {cable}");
+        assert_eq!(has_cable(&window), cable, "{tabs}");
+        assert!(cable || is_chosen(&window), "{tabs}");
+    }
+}
+
+/// En contraste élevé, la ligne du thème manque, et son trait avec elle : « ··· » finit comme dans les autres thèmes.
+#[test]
+fn aucun_trait_ne_finit_un_menu() {
+    let after_last = |theme: Theme, is_contrast: bool, is_home: bool, size: [f32; 2]| {
+        let mut window = ours(theme, size, Sample::Siege);
+        theme::set_contrast(&window.ctx, is_contrast);
+        if is_home {
+            window.get_by_label("Accueil").click();
+        }
+        window.run();
+        window.get_by_label("Autres commandes").click();
+        window.run();
+        let lines = window.query_all_by_role(Role::MenuItem);
+        let lines: Vec<egui::Rect> = lines.map(|line| line.rect()).collect();
+        let last = lines.iter().map(|line| line.bottom()).fold(0.0, f32::max);
+        let layer = window.ctx.layer_id_at(lines[0].center()).unwrap();
+        let menu = window.ctx.memory(|memory| memory.area_rect(layer.id)).unwrap();
+        menu.bottom() - last
+    };
+    for size in [[900.0, 700.0], [470.0, 700.0]] {
+        for is_home in [true, false] {
+            let usual = after_last(Theme::Light, false, is_home, size);
+            let own = after_last(Theme::Light, true, is_home, size);
+            assert!(
+                (usual - own).abs() < 1.5,
+                "{size:?} {is_home} : {own} pour {usual}"
+            );
+        }
+    }
 }
 
 /// Réduire, Agrandir et Restaurer, Fermer : chacun demande ce qu'il dit.

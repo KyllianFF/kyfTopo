@@ -448,6 +448,29 @@ fn le_catalogue_cherche_range_et_se_parcourt_au_clavier() {
     assert!(!window.state().session().can_undo());
 }
 
+/// Une fenêtre presque refermée ne laisse aucune largeur : rien ne s'arrête, et le catalogue revient ensuite.
+#[test]
+fn une_fenetre_presque_refermee_n_arrete_rien() {
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "a");
+    window.run();
+    let before = area(&window, "Catalogue");
+    let whole = window.ctx.content_rect().size();
+    for (width, height) in [
+        (60.0, 60.0),
+        (30.0, 700.0),
+        (29.0, 30.0),
+        (10.0, 10.0),
+        (1.0, 1.0),
+    ] {
+        window.set_size(vec2(width, height));
+        window.run();
+    }
+    window.set_size(whole);
+    window.run();
+    assert_eq!(area(&window, "Catalogue"), before);
+}
+
 #[test]
 fn le_catalogue_tient_a_toutes_les_tailles() {
     for size in [[470.0, 540.0], [619.0, 540.0], [1440.0, 900.0], [3440.0, 1440.0]] {

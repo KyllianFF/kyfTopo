@@ -449,7 +449,7 @@ impl App {
                 || self.catalog.is_open()
                 || self
                     .keyboard
-                    .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id)),
+                    .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: !asks && self.ports.is_blank(ui.ctx()),
@@ -787,9 +787,9 @@ impl App {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
-                } else if let Some((_, is_field)) = elsewhere {
-                    // egui vient de reprendre le clavier. Quitter le champ ferme aussi ce qu'il a trouvé.
-                    if is_field {
+                } else if let Some((id, is_field)) = elsewhere {
+                    // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
+                    if is_field || self.search.holds(id) {
                         self.search.close();
                     }
                 } else if !self.catalog.escape()

@@ -2191,7 +2191,6 @@ fn lines(
     asked
 }
 
-/// Les six modèles, dans un menu.
 /// Les lignes de « ··· » dans la barre de titre, quand l'accueil se voit.
 pub fn more(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     let keys = key(Action::Open);
@@ -2206,7 +2205,6 @@ pub fn more(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     menu_rule(ui, palette, MENU);
     menu_title(ui, palette, texts::MODELS, MENU);
     models_menu(ui, palette, asks);
-    menu_rule(ui, palette, MENU);
     dress(ui, palette, MENU);
 }
 

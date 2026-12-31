@@ -597,7 +597,8 @@ fn list(response: &Response, see: &See<'_>, hidden: Vec<&Drawn>, is_new: bool, a
             menu_rule(ui, palette, MENU);
             let name = shortcuts::of(Action::New).map_or("", |line| line.name);
             let keys = key(Action::New);
-            let line = Line::new(Role::MenuItem, name, MENU).key(&keys);
+            // Un fichier au-dessus peut porter ce nom : le dessin dit que cette ligne en crée un.
+            let line = Line::new(Role::MenuItem, name, MENU).with(Glyph::Plus).key(&keys);
             if line.show(ui, palette).clicked() {
                 asks.push(Ask::New);
             }

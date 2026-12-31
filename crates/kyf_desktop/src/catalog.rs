@@ -178,7 +178,8 @@ impl Catalog {
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 let inner = frame.show(ui, |ui| {
-                    ui.set_width(width - 2.0 * PAD - 2.0);
+                    // Rétrécie presque à rien, la fenêtre n'en laisse pas.
+                    ui.set_width((width - 2.0 * PAD - 2.0).max(0.0));
                     ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
                     self.content(ui, palette, (is_narrow, shape), armed, drawings)
                 });

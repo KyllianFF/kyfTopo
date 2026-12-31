@@ -385,8 +385,8 @@ impl Bars {
 /// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi.
 pub fn top_menu(ui: &mut Ui, palette: &Palette, state: &FileState, is_tight: bool, asks: &mut Vec<Ask>) {
     files(ui, palette, state, asks);
-    menu_rule(ui, palette, MENU);
     if is_tight {
+        menu_rule(ui, palette, MENU);
         for name in ["Vue physique", "Revue", "Présenter"] {
             Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
         }
@@ -394,19 +394,18 @@ pub fn top_menu(ui: &mut Ui, palette: &Palette, state: &FileState, is_tight: boo
         if export.show(ui, palette).clicked() {
             asks.push(Ask::Export);
         }
-        menu_rule(ui, palette, MENU);
     }
     dress(ui, palette, MENU);
-    entry(ui, palette, Action::Measures, asks);
 }
 
-/// La ligne qui change de thème. En contraste élevé, il n'y en a pas : les couleurs viennent du réglage de Windows.
+/// La ligne qui change de thème, sous son trait. En contraste élevé, ni l'un ni l'autre : les couleurs viennent du réglage de Windows.
 pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
     let (name, theme) = match palette.scene {
         kyf_scene::theme::Theme::Light => ("Passer au thème foncé", Theme::Dark),
         kyf_scene::theme::Theme::Dark => ("Passer au thème clair", Theme::Light),
         kyf_scene::theme::Theme::Contrast => return,
     };
+    menu_rule(ui, palette, width);
     if Line::new(Role::MenuItem, name, width).show(ui, palette).clicked() {
         ui.ctx().set_theme(theme);
         ui.ctx().request_repaint();

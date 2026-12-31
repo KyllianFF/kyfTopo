@@ -928,6 +928,8 @@ mod images {
                         continue;
                     }
                     let mut window = build(builder(theme, size, 1.0).wgpu(), Sample::Siege);
+                    // Avec les boutons de la fenêtre, comme sous Windows.
+                    window.state_mut().draw_window(true);
                     if tone == "contraste" {
                         theme::set_contrast(&window.ctx, true);
                     }

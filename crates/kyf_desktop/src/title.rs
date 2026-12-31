@@ -323,7 +323,13 @@ impl Title {
         if let Some(places) = window {
             self.window(ui, strip.palette, places, asks);
         }
-        self.leave(ui, place(&laid.empty), window.map(|[_, maximize, _]| maximize));
+        let has_open = Popup::is_any_open(ui.ctx()) || finds == Some(true);
+        self.leave(
+            ui,
+            place(&laid.empty),
+            window.map(|[_, maximize, _]| maximize),
+            has_open,
+        );
         said.extend(pressed.into_iter().map(Ask::Tab));
         said
     }
@@ -425,14 +431,15 @@ impl Title {
     }
 
     /// Ce qui est à Windows à cette image. Le vide reste à nous là où l'on vient de cliquer, le temps d'un second clic : l'onglet que
-    /// l'on fermait a pu s'en aller, et Windows agrandirait la fenêtre. Un menu ouvert se ferme d'un clic à côté, donc là aussi.
-    fn leave(&mut self, ui: &Ui, empty: Rect, maximize: Option<Rect>) {
+    /// l'on fermait a pu s'en aller, et Windows agrandirait la fenêtre. `has_open` : un menu ou la recherche se ferme d'un clic à côté,
+    /// donc là aussi.
+    fn leave(&mut self, ui: &Ui, empty: Rect, maximize: Option<Rect>, has_open: bool) {
         self.zones = Zones::default();
         if !self.is_ours {
             return;
         }
         self.zones.maximize = maximize;
-        if Popup::is_any_open(ui.ctx()) {
+        if has_open {
             return;
         }
         self.zones.drag = match echo::around(ui.ctx()) {

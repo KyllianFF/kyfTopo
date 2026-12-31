@@ -2789,15 +2789,17 @@ mod images {
                         window.state().tabs().shown().unwrap().keeping().has_copy()
                     });
                     bench.key(CONTROL, Key::W);
-                    bench.until("fermer", |window| {
-                        window.state().tabs().shown().unwrap().is_blank()
-                    });
+                    bench.until("fermer", |window| window.state().is_home());
                     wait(&mut bench.window, 1.0);
+                    bench.key(CONTROL, Key::N);
+                    bench.window.run();
                 }
                 bench.crash(Vec::new());
                 bench.until("les restes", |window| {
                     !window.state().tabs().leftovers().is_empty()
                 });
+                bench.key(CONTROL, Key::N);
+                bench.window.run();
                 bench.window.get_by_label("Partir du modèle « Étage »").focus();
             }),
             ("22-bulle-onglet", |bench| {

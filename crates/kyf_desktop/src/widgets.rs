@@ -697,6 +697,7 @@ pub struct Line<'a> {
     alert: bool,
     width: f32,
     indent: f32,
+    glyph: Option<Glyph>,
 }
 
 impl<'a> Line<'a> {
@@ -713,6 +714,7 @@ impl<'a> Line<'a> {
             alert: false,
             width,
             indent: 0.0,
+            glyph: None,
         }
     }
 
@@ -764,6 +766,12 @@ impl<'a> Line<'a> {
     pub fn indent(mut self, indent: f32) -> Self {
         self.indent = indent;
         self
+    }
+
+    /// Pose ce dessin avant le texte.
+    pub fn with(mut self, glyph: Glyph) -> Self {
+        self.glyph = Some(glyph);
+        self.indent(GLYPH + INNER_GAP)
     }
 
     /// Pose la ligne.
@@ -820,6 +828,10 @@ impl<'a> Line<'a> {
             let place = pos2(rect.right() - 10.0, rect.center().y);
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);
             end = place.left() - 8.0;
+        }
+        if let Some(glyph) = self.glyph {
+            let place = pos2(rect.left() + 10.0 + GLYPH / 2.0, rect.center().y);
+            glyph.paint(painter, place, ink);
         }
         // Un nom trop long est coupé au bord de la ligne.
         let room = Rect::from_min_max(rect.min + vec2(8.0 + self.indent, 0.0), pos2(end, rect.bottom()));

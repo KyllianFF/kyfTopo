@@ -10,7 +10,7 @@
 - **Il vient après AccessKit, et part avant lui**, dans `on_exit`. Dans l'autre ordre, rien ne casse, mais il n'entend plus. Si la fenêtre part la première, il se retire à son dernier message.
 - **Tout autre message passe à la suite**, et une panique ne remonte pas dans Windows.
 - **Si Windows refuse l'écouteur**, la fenêtre reprend la barre de Windows : sans lui, une fenêtre sans décorations ne se déplace plus. La nôtre reste dessous, sans ses trois boutons. Hors de Windows, c'est toujours ainsi.
-- **Seul le vide de la barre est à Windows**, 48 px au moins à toutes les largeurs. Il revient à l'application tant qu'un menu est ouvert, pour qu'un clic le ferme, et autour du dernier clic pendant une demi-seconde : l'onglet que l'on ferme laisse le vide sous la souris, et un second clic agrandirait la fenêtre. Le délai et la distance sont ceux de `echo.rs`.
+- **Seul le vide de la barre est à Windows**, 48 px au moins à toutes les largeurs. Il revient à l'application tant qu'un menu ou la recherche est ouvert, pour qu'un clic le ferme, et autour du dernier clic pendant une demi-seconde : l'onglet que l'on ferme laisse le vide sous la souris, et un second clic agrandirait la fenêtre. Le délai et la distance sont ceux de `echo.rs`.
 - **Une question ne prend pas la barre.** La fenêtre se déplace et ses trois boutons répondent ; les onglets et les autres boutons attendent.
 - **Alt+Espace ouvre le menu de Windows** : winit garde cette touche, l'application le demande donc elle-même.
 

@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// La première est la plus petite, avec les 36 px de la barre de titre : la liste y a la place de ses lignes.
-const SIZES: [[f32; 2]; 3] = [[470.0, 576.0], [1280.0, 800.0], [3440.0, 1440.0]];
+const SIZES: [[f32; 2]; 3] = [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]];
 
 /// Hors de la liste.
 const AWAY: egui::Pos2 = pos2(3.0, 45.0);
@@ -61,7 +60,8 @@ const AFTER: [&str; 5] = ["Réseau du siège", "Neuf", "Site distant", "Étage t
 /// disparu se marque là où il est. La souris sortie, tout se range.
 #[test]
 fn la_ligne_visee_ne_bouge_pas() {
-    for size in SIZES {
+    // Avec les 36 px de la barre de titre : l'essai demande que chaque ligne se voie en entier.
+    for size in [[470.0, 576.0], SIZES[1], SIZES[2]] {
         let mut hall = Hall::new(size, lines());
         let before = names(&hall.bench.window);
         let places: Vec<egui::Rect> = before.iter().map(|name| hall.at(name)).collect();

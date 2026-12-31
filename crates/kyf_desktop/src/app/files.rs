@@ -1399,8 +1399,8 @@ fn plain(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     paths.into_iter().partition(is_plain)
 }
 
-/// Rien ne répond derrière une question, sauf les boutons de la fenêtre : ni ce que presse un lecteur d'écran, qui se passe de la souris, ni une touche restée
-/// enfoncée depuis la question d'avant.
+/// Rien ne répond derrière une question, sauf les boutons de la fenêtre : ni ce que presse un lecteur d'écran, qui se passe de la
+/// souris, ni une touche restée enfoncée depuis la question d'avant.
 fn shield(ctx: &Context) {
     let mut own = asking::nodes(ctx);
     own.extend(title::nodes());
