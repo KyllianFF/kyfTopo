@@ -27,7 +27,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
 - La fenêtre peut changer de taille : « Tout voir » recadre le plan tant que la vue et le schéma n'ont pas changé ; sinon le centre reste au centre, au même zoom. L'écran n'est jamais vide.
 - « Tout voir » s'approche jusqu'à 200 % d'un petit schéma sur un grand écran.
-- Le cadre du clavier entoure l'équipement et son nom, sans barrer le texte.
+- Le cadre du clavier et celui du menu des ports entourent l'équipement et son nom, sans barrer le texte.
 - Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
 - Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
 - Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.

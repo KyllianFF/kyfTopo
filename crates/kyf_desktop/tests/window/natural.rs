@@ -343,29 +343,35 @@ fn la_copie_qui_tombe_hors_de_l_ecran_se_montre() {
     assert_eq!(session.view().zoom, zoom);
 }
 
-/// Le cadre du clavier, peint sur le plan.
-fn frame(window: &Window) -> Option<egui::Rect> {
+/// Les cadres peints autour de ce point du plan : celui du clavier, et celui de l'équipement dont on choisit un port.
+fn frames(window: &Window, around: egui::Pos2) -> Vec<egui::Rect> {
     let ink = theme::color(
         theme::Palette::now(&window.ctx).scene,
         kyf_scene::Token::Selection,
     );
-    let bars = bars(window);
+    // Le menu des ports en a un à lui.
+    let menu = area(window, "Ports");
     let shapes = window.output().shapes.iter();
-    let mut frames = shapes.filter_map(|clipped| match &clipped.shape {
+    let frames = shapes.filter_map(|clipped| match &clipped.shape {
         Shape::Rect(shape) if shape.stroke.width == 2.0 && shape.stroke.color == ink => Some(shape.rect),
         _ => None,
     });
-    frames.find(|frame| !bars.iter().any(|bar| bar.contains(frame.center())))
+    let own = frames.filter(|frame| frame.contains(around) && !menu.contains_rect(*frame));
+    own.collect()
 }
 
-/// Le cadre du clavier entoure l'équipement et son nom : son trait ne barre jamais le texte.
+/// Un cadre entoure l'équipement et son nom : son trait ne barre jamais le texte, menu de ports ouvert ou non.
 #[test]
-fn le_cadre_du_clavier_ne_coupe_jamais_le_nom() {
-    let alone = |kind: &str| {
-        let device = Device::new(ObjectId::new("a"), kind, "AP 1", Position::default());
+fn aucun_cadre_ne_coupe_le_nom() {
+    let alone = |kind: &str, name: &str| {
+        let device = Device::new(ObjectId::new("a"), kind, name, Position::default());
         Document::new("Essai", vec![device], Vec::new()).unwrap()
     };
-    let samples = [alone("borne-wifi"), kyf_app::samples::siege().unwrap()];
+    let samples = [
+        alone("borne-wifi", "AP 1"),
+        alone("serveur", "SRV-Web copie"),
+        kyf_app::samples::siege().unwrap(),
+    ];
     for document in samples {
         let count = document.devices().len();
         for rank in 0..count {
@@ -381,21 +387,45 @@ fn le_cadre_du_clavier_ne_coupe_jamais_le_nom() {
                 window.run();
                 window.key_press(Key::Tab);
                 window.run();
-                let session = window.state().session();
-                let Some((_, name)) = session.name_place() else {
+                if window.state().session().name_place().is_none() {
                     continue;
-                };
-                let point = |point: Point| pos2(point.x as f32, point.y as f32);
-                let name = egui::Rect::from_min_max(point(name.min), point(name.max));
+                }
                 let mut tries = 0;
                 while !focused(&window).is_some_and(|text| text.starts_with(&device.name)) && tries < 40 {
                     window.key_press(Key::Tab);
                     window.run();
                     tries += 1;
                 }
-                let frame = frame(&window).unwrap_or_else(|| panic!("{} : pas de cadre", device.name));
-                let is_clear = frame.contains_rect(name) || !frame.expand(2.0).intersects(name);
-                assert!(is_clear, "{} à {zoom} : {frame:?} {name:?}", device.name);
+                let look = |window: &Window, step: &str| {
+                    let session = window.state().session();
+                    let point = |point: Point| pos2(point.x as f32, point.y as f32);
+                    let revealed = session.revealed().map(|(item, _)| item);
+                    let own = session.scene().items.iter().chain(revealed).filter(|item| {
+                        let is_text = matches!(item.shape, kyf_scene::Shape::Label(_));
+                        is_text && *item.object == *device.id.as_str()
+                    });
+                    let texts = own.filter_map(|item| item.on_screen(&session.view()));
+                    let texts: Vec<_> = texts
+                        .map(|text| egui::Rect::from_min_max(point(text.min), point(text.max)))
+                        .collect();
+                    assert!(!texts.is_empty(), "{step} : {} sans nom", device.name);
+                    let icon = point(session.place(&device.id).unwrap().center());
+                    let frames = frames(window, icon);
+                    assert!(!frames.is_empty(), "{step} : {} sans cadre", device.name);
+                    for (frame, text) in frames
+                        .iter()
+                        .flat_map(|frame| texts.iter().map(move |text| (frame, *text)))
+                    {
+                        let is_clear = frame.contains_rect(text) || !frame.expand(2.0).intersects(text);
+                        assert!(is_clear, "{step} : {} à {zoom} : {frame:?} {text:?}", device.name);
+                    }
+                };
+                look(&window, "clavier");
+                // Connecter : le menu de ses ports s'ouvre, et un cadre dit de qui il parle.
+                letters(&mut window, "c");
+                window.run();
+                assert!(window.state().tools().cable().unwrap().asks().is_some());
+                look(&window, "ports");
             }
         }
     }

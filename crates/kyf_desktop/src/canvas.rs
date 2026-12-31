@@ -1458,14 +1458,14 @@ fn selection(
     });
 }
 
-/// Le câble en main, et l'équipement dont on choisit un port.
+/// Le câble en main, et l'équipement dont on choisit un port : son cadre l'entoure avec son nom, sans le barrer.
 fn cable(painter: &egui::Painter, rect: Rect, session: &Session, tools: &Tools, palette: &Palette) {
     let Some(held) = tools.cable() else { return };
     let ink = theme::color(palette.scene, Token::Selection);
     let place = |place: &kyf_scene::Rect| on_window(rect, place);
     if let Some(place) = held
         .asks()
-        .and_then(|(id, _)| session.place(id))
+        .and_then(|(id, _)| session.surrounds(id))
         .as_ref()
         .map(place)
     {

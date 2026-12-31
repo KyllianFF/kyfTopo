@@ -188,7 +188,7 @@ impl Session {
         }
     }
 
-    /// Ce qu'entoure le cadre du clavier : l'objet et, pour un équipement, ce qui s'écrit à côté de lui. Le cadre ne barre ainsi jamais
+    /// Ce qu'entoure un cadre, celui du clavier ou du menu des ports : l'objet et, pour un équipement, ce qui s'écrit à côté de lui. Le cadre ne barre ainsi jamais
     /// son nom.
     pub fn surrounds(&self, id: &ObjectId) -> Option<Rect> {
         let place = self.place(id)?;
