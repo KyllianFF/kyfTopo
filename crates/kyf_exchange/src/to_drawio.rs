@@ -8,6 +8,7 @@
 
 mod cells;
 mod leaks;
+mod said;
 mod xml;
 
 pub(crate) use cells::{dash_pattern, legend_text};
@@ -207,13 +208,21 @@ impl Report {
     }
 }
 
-/// Un schéma écrit.
-#[derive(Clone, Debug)]
+/// Un schéma écrit. `Debug` ne montre que sa taille : un journal ne doit rien citer du schéma.
+#[derive(Clone)]
 pub struct Export {
     /// Le fichier `.drawio`, en UTF-8.
     pub text: String,
     /// Ce qu'il montre, et ce qu'il ne porte pas.
     pub report: Report,
+}
+
+impl fmt::Debug for Export {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("Export");
+        shown.field("bytes", &self.text.len());
+        shown.field("report", &self.report).finish()
+    }
 }
 
 /// Pourquoi un schéma ne s'écrit pas.
@@ -257,9 +266,9 @@ impl From<ModelError> for WriteError {
     }
 }
 
-/// Ce que ces masques laisseraient en clair, avant d'écrire.
-pub fn leaks(document: &Document, options: &Options) -> Leaks {
-    leaks::leaks(document, options)
+/// Ce que ces masques laisseraient en clair, avant d'écrire. `layout` est le tracé de l'écran, comme pour [`write`].
+pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
+    leaks::leaks(document, layout, options)
 }
 
 /// Écrit un schéma. `layout` est son tracé, celui de l'écran.
@@ -271,7 +280,7 @@ pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<
     // Les étiquettes se placent d'après leur texte : une valeur masquée ne laisse pas deviner sa longueur.
     let drawing = layout.clone().write(&masked, &Texts::of(&masked));
     let (text, mut report) = cells::write(&masked, layout, &drawing, options).ok_or(WriteError::TooLarge)?;
-    report.leaks = leaks(document, options);
+    report.leaks = leaks(document, layout, options);
     Ok(Export { text, report })
 }
 

@@ -1,5 +1,6 @@
 //! Les cellules d'un schéma : ses câbles et leurs étiquettes, les ellipses de ses agrégats, ses équipements, et la légende.
 
+use super::said::SaidPorts;
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
@@ -211,8 +212,9 @@ impl<'a> Writer<'a> {
         let mut told = Told::default();
         let mut rings = Vec::new();
         let speeds = says_speed(layout, &all);
+        let names = SaidPorts::new(self.document, layout, &all);
         let said = self.said_vlans(layout, &ports);
-        for ((cable, said), says_speed) in layout.cables.iter().zip(&said).zip(speeds) {
+        for (rank, ((cable, said), says_speed)) in layout.cables.iter().zip(&said).zip(speeds).enumerate() {
             if self.is_full() {
                 return;
             }
@@ -235,7 +237,8 @@ impl<'a> Writer<'a> {
                 self.report.add(Loss::FixedRoute, 1);
             }
             let id = format!("c{}", cable.link + 1);
-            let data = self.cable_data(link, *said, says_speed, &ports, &mut told);
+            let says_ports = [&link.a, &link.b].map(|end| names.has(rank, end));
+            let data = self.cable_data(link, *said, says_speed, says_ports, &ports, &mut told);
             self.edge(&id, &data, cable, [a, b], &route);
             for label in labels.remove(&cable.link).unwrap_or_default() {
                 self.cable_label(&id, label, &route);
@@ -291,23 +294,23 @@ impl<'a> Writer<'a> {
 
     /// Les données d'un câble : son support, et ce que ses étiquettes disent, un bout après l'autre. Rien que le schéma ne montre pas.
     /// `said` : ce que son étiquette dit des VLAN. Elle ne le dit qu'une fois : l'autre bout l'écrit s'il a les mêmes. `says_speed` :
-    /// elle dit aussi le débit.
+    /// elle dit aussi le débit. `says_ports` : une étiquette dit le nom du port de ce bout.
     fn cable_data(
         &mut self,
         link: &Link,
         said: Option<SaidVlans>,
         says_speed: bool,
+        says_ports: [bool; 2],
         ports: &Ports<'a>,
         told: &mut Told,
     ) -> String {
-        let settings = self.document.labels();
-        let shows_ports = link.shows_ports.unwrap_or(settings.ports && !settings.compact);
         let mut data = String::new();
         attribute(&mut data, "support", Some(medium_word(link.medium)));
         let mut slowest = None;
-        for (end, [port_key, vlan_key]) in [&link.a, &link.b]
+        for ((end, [port_key, vlan_key]), says_port) in [&link.a, &link.b]
             .into_iter()
             .zip([["portA", "vlanA"], ["portB", "vlanB"]])
+            .zip(says_ports)
         {
             let Some(place) = end.interface.as_ref().and_then(|id| ports.find(&end.device, id)) else {
                 continue;
@@ -317,7 +320,7 @@ impl<'a> Writer<'a> {
             slowest = [slowest, port.speed].into_iter().flatten().min();
             let name = one_line(&port.name);
             if !name.is_empty() {
-                if shows_ports {
+                if says_port {
                     attribute(&mut data, port_key, Some(&name));
                     self.report.shown.ports += 1;
                     told.named.insert(place);
