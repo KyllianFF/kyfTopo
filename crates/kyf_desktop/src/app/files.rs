@@ -410,7 +410,7 @@ impl App {
     }
 
     /// Passe devant, comme on vient de le demander. Si Windows refuse, la fenêtre clignote dans la barre des tâches, sans insister.
-    pub(super) fn come(&mut self, ctx: &Context, frame: &eframe::Frame) {
+    pub fn come(&mut self, ctx: &Context, frame: &eframe::Frame) {
         if self.comes(ctx) && !self.files.dialogs.come_front(frame) {
             let calm = egui::UserAttentionType::Informational;
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(calm));
