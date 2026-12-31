@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "exporting.rs"]
+mod exporting;
 #[path = "home.rs"]
 mod home;
 #[path = "importing.rs"]

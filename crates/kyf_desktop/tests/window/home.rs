@@ -193,10 +193,10 @@ fn answer(lines: &mut [Line]) -> Reply {
 }
 
 /// La fenêtre, et ce que l'accueil a demandé.
-struct Hall {
-    bench: Bench,
-    lines: Arc<Mutex<Vec<Line>>>,
-    counts_late: Arc<AtomicBool>,
+pub(super) struct Hall {
+    pub(super) bench: Bench,
+    pub(super) lines: Arc<Mutex<Vec<Line>>>,
+    pub(super) counts_late: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -249,7 +249,7 @@ impl Bench {
     }
 
     /// Va sur cette ligne au clavier.
-    fn go_to(&mut self, name: &str) {
+    pub(super) fn go_to(&mut self, name: &str) {
         self.key(CONTROL, Key::F);
         self.key(Modifiers::NONE, Key::ArrowDown);
         for _ in 0..names(&self.window).len() {
@@ -300,7 +300,7 @@ fn asked(bench: &Bench) -> Vec<&'static str> {
 }
 
 /// Où sont les noms des lignes, dans l'ordre.
-fn names(window: &Window) -> Vec<String> {
+pub(super) fn names(window: &Window) -> Vec<String> {
     let nodes = window.root().children_recursive();
     let rows = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
     let labels = rows.filter_map(|node| node.accesskit_node().label());
@@ -309,7 +309,7 @@ fn names(window: &Window) -> Vec<String> {
         .collect()
 }
 
-fn hall() -> Hall {
+pub(super) fn hall() -> Hall {
     Hall::new([960.0, 640.0], lines())
 }
 
@@ -1151,7 +1151,7 @@ fn le_survol_d_une_version_n_est_pas_son_choix() {
 }
 
 /// Une touche tenue : la première, puis ses répétitions.
-fn hold(bench: &mut Bench, key: Key, repeats: usize) {
+pub(super) fn hold(bench: &mut Bench, key: Key, repeats: usize) {
     for rank in 0..=repeats {
         bench.window.event(Event::Key {
             key,
@@ -1173,7 +1173,7 @@ fn hold(bench: &mut Bench, key: Key, repeats: usize) {
 }
 
 /// Tant de schémas sans fichier, fermés l'un après l'autre.
-fn drafts(bench: &mut Bench, count: usize) {
+pub(super) fn drafts(bench: &mut Bench, count: usize) {
     for rank in 0..count {
         bench.key(CONTROL, Key::N);
         bench.start_from(template(rank));

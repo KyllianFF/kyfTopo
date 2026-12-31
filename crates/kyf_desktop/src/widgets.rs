@@ -1021,6 +1021,13 @@ pub fn menu_rule(ui: &mut Ui, palette: &Palette, width: f32) {
     ui.painter().rect_filled(line, 0, palette.rule);
 }
 
+/// Un filet sur toute la largeur, au-dessus des boutons d'une fenêtre.
+pub fn rule_across(ui: &mut Ui, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    let line = Stroke::new(1.0, palette.rule);
+    ui.painter().hline(rect.x_range(), rect.center().y, line);
+}
+
 /// Un filet entre deux groupes de boutons.
 pub fn rule(ui: &mut Ui, palette: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(RULE, HEIGHT), Sense::hover());

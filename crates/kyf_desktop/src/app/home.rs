@@ -206,6 +206,7 @@ impl App {
         match pressed {
             Some(Pressed::File(button, work)) => self.press(button, work, ctx),
             Some(Pressed::PutBack) => self.put_back(ctx),
+            Some(Pressed::Reveal) => self.reveal_export(),
             Some(Pressed::Undo) | None => {}
         }
         if !self.notices.puts_back() {

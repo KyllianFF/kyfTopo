@@ -4,7 +4,7 @@ use super::{Brush, MARGIN, Mesh, Screen, grid, on_window};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::theme::Palette;
-use eframe::egui::{Rect, Stroke, StrokeKind, Ui};
+use eframe::egui::{Rect, Stroke, StrokeKind, Theme, Ui};
 use kyf_app::device_side;
 use kyf_app::focus::{Focus, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
@@ -26,9 +26,19 @@ pub struct Viewer {
     drawings: Drawings,
     focus: Focus,
     relief: Relief,
+    /// Toujours dans ce thème. `None` : dans celui de la fenêtre.
+    theme: Option<Theme>,
 }
 
 impl Viewer {
+    /// Dans ce thème, quel que soit celui de la fenêtre : un export est toujours en clair.
+    pub fn in_theme(theme: Theme) -> Self {
+        Self {
+            theme: Some(theme),
+            ..Self::default()
+        }
+    }
+
     /// Peint ce que montre la vue du schéma dans ce cadre, et entoure ces objets : un équipement avec son nom, un câble par une bande sous
     /// son tracé. `now` : celui dont on parle, au trait plus épais.
     pub fn paint(
@@ -40,7 +50,7 @@ impl Viewer {
         now: Option<&ObjectId>,
     ) {
         let ctx = ui.ctx();
-        let palette = Palette::now(ctx);
+        let palette = self.theme.map_or_else(|| Palette::now(ctx), Palette::of);
         let view = session.view();
         let screen = Screen::new(&view, rect, f64::from(ctx.pixels_per_point()));
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];

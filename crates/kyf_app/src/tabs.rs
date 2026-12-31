@@ -993,6 +993,11 @@ impl Tabs {
         closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
     }
 
+    /// Les fichiers des schémas fermés que l'on peut rouvrir.
+    pub fn closed_files(&self) -> impl Iterator<Item = &Path> {
+        self.closed.iter().filter_map(|(_, tab)| tab.keeping.path())
+    }
+
     /// Tous les travaux gardés dont le fichier n'a pas tout, fermés depuis le lancement ou laissés par un autre : le plus récent d'abord.
     pub fn unsaved(&self) -> Vec<Unsaved<'_>> {
         let closed = self.closed_unsaved().filter_map(|tab| {
