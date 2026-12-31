@@ -3,6 +3,9 @@
 use super::modify::{ask_to_close, at, click, drag, focused, names_chosen, release, sent, written};
 use super::*;
 
+#[path = "writing.rs"]
+mod writing;
+
 const TILE: &str = "Ajouter : Imprimante ou multifonction";
 
 fn devices(window: &Window) -> Vec<(String, f64, f64)> {

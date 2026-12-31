@@ -3,8 +3,8 @@
 use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, EventFilter, FocusDirection, FontId, Frame, Galley, Id,
-    InnerResponse, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo,
+    InnerResponse, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
+    SurrenderFocusOn, Ui, Vec2, WidgetInfo,
     accesskit::{Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
@@ -620,6 +620,7 @@ pub struct Field<'a> {
     most: usize,
     keeps_tab: bool,
     is_wrong: bool,
+    arrives: bool,
 }
 
 impl<'a> Field<'a> {
@@ -634,6 +635,7 @@ impl<'a> Field<'a> {
             most: usize::MAX,
             keeps_tab: false,
             is_wrong: false,
+            arrives: false,
         }
     }
 
@@ -673,6 +675,12 @@ impl<'a> Field<'a> {
         self
     }
 
+    /// Il vient de s'ouvrir et a le clavier : le clic qui l'ouvre, en se relâchant hors de lui, ne le lui retire pas.
+    pub fn arrives(mut self, arrives: bool) -> Self {
+        self.arrives = arrives;
+        self
+    }
+
     /// Pose le champ à cette place.
     pub fn show(self, ui: &mut Ui, palette: &Palette, rect: Rect, text: &mut String) -> Response {
         let edge = if self.is_wrong {
@@ -703,7 +711,18 @@ impl<'a> Field<'a> {
             .desired_width(inside.width())
             .char_limit(self.most)
             .event_filter(filter);
+        let usual = ui
+            .ctx()
+            .options(|options| options.input_options.surrender_focus_on);
+        let set = |ui: &Ui, when| {
+            let options = |options: &mut egui::Options| options.input_options.surrender_focus_on = when;
+            ui.ctx().options_mut(options);
+        };
+        if self.arrives {
+            set(ui, SurrenderFocusOn::Never);
+        }
         let response = ui.put(inside, field);
+        set(ui, usual);
         ui.ctx()
             .accesskit_node_builder(self.id, |node| node.set_label(self.name.to_owned()));
         focus_ring(ui, &response, rect, palette);
