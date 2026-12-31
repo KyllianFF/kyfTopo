@@ -70,21 +70,21 @@ impl From<ModelError> for Refused {
 /// Les routes : avec elles, annuler rend aussi le même dessin. `back` mène de la mémoire d'après le pas à celle d'avant, et
 /// `forth` l'inverse.
 #[derive(Debug, Default)]
-pub(super) struct Beside {
+pub(super) struct Aside {
     back: Lost,
     forth: Lost,
     /// Les mots inconnus du fichier que ce pas a remplacés.
     words: Forgotten,
 }
 
-impl Beside {
+impl Aside {
     fn set_routes(&mut self, before: &Hints, after: &Hints) {
         self.back = before.lost_in(after);
         self.forth = after.lost_in(before);
     }
 }
 
-impl Extra for Beside {
+impl Extra for Aside {
     fn weight(&self) -> usize {
         (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight()
     }
@@ -191,6 +191,10 @@ impl Session {
             self.move_keyboard(&first.id);
             self.select_only(report.added.iter().map(|added| added.id.clone()));
         }
+        if let Some(linked) = &report.linked {
+            self.move_keyboard(&linked.id);
+            self.select_only([linked.id.clone()]);
+        }
         Ok((true, report))
     }
 
@@ -286,7 +290,7 @@ impl Session {
     }
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
-    fn look_again(&mut self) {
+    pub(super) fn look_again(&mut self) {
         self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
@@ -296,8 +300,11 @@ impl Session {
     fn set_aside(&self) -> HashSet<Target> {
         let live = self.live();
         let plan = &self.plan;
+        // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
+        let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
+        let apart = apart.filter(|target| self.objects(*target).len() == 1);
         if live.is_none() && self.version == plan.version() {
-            return HashSet::new();
+            return apart.into_iter().collect();
         }
         let own: HashSet<&ObjectId> = self.document.links().iter().map(|link| &link.id).collect();
         let is_touched = |id: &ObjectId| live.is_some_and(|live| live.touches(id));
@@ -316,7 +323,7 @@ impl Session {
         let sets = sets
             .filter(|(_, cables)| cables.iter().all(|rank| is_gone(*rank)))
             .map(|(set, _)| Target::Cables(set));
-        devices.chain(cables).chain(sets).collect()
+        devices.chain(cables).chain(sets).chain(apart).collect()
     }
 
     /// Le plan à calculer, si celui à l'écran n'est plus celui du document. Un seul calcul à la fois suffit : la session n'en

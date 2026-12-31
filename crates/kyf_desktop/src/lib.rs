@@ -2,6 +2,7 @@
 
 pub mod app;
 mod bar;
+mod cables;
 pub mod canvas;
 mod catalog;
 mod closing;
@@ -13,6 +14,7 @@ pub mod meter;
 #[cfg(windows)]
 pub mod native;
 mod notice;
+mod ports;
 pub mod relief;
 mod rename;
 mod search;

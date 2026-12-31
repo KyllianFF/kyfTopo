@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, EventFilter, FocusDirection, FontId, Frame, Galley, Id,
     InnerResponse, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
     SurrenderFocusOn, Ui, Vec2, WidgetInfo,
-    accesskit::{Live, Role},
+    accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat},
     text_edit::TextEditState,
@@ -75,10 +75,14 @@ pub enum Glyph {
     Trash,
     /// Relier deux équipements.
     Cable,
+    /// Un câble coudé à angle droit.
+    Angle,
     /// La flèche du haut, et celle du bas : la police ne les a pas.
     Up,
     /// Vers le bas.
     ArrowDown,
+    /// Vers la droite.
+    Right,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -206,9 +210,18 @@ impl Glyph {
                 line(&[(12.0, 20.0), (12.0, 4.0)]);
                 line(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]);
             }
+            Self::Right => {
+                line(&[(3.0, 12.0), (21.0, 12.0)]);
+                line(&[(14.0, 5.0), (21.0, 12.0), (14.0, 19.0)]);
+            }
             Self::ArrowDown => {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
                 line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
+            }
+            Self::Angle => {
+                ring(5.0, 18.5, 2.5);
+                ring(19.0, 5.5, 2.5);
+                line(&[(7.5, 18.5), (19.0, 18.5), (19.0, 8.0)]);
             }
             Self::Cable => {
                 ring(5.0, 18.5, 2.5);
@@ -487,6 +500,7 @@ pub struct Line<'a> {
     soon: bool,
     alert: bool,
     width: f32,
+    indent: f32,
 }
 
 impl<'a> Line<'a> {
@@ -501,6 +515,7 @@ impl<'a> Line<'a> {
             soon: false,
             alert: false,
             width,
+            indent: 0.0,
         }
     }
 
@@ -535,6 +550,12 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// Garde de la place avant le texte, pour un dessin.
+    pub fn indent(mut self, indent: f32) -> Self {
+        self.indent = indent;
+        self
+    }
+
     /// Pose la ligne.
     pub fn show(self, ui: &mut Ui, palette: &Palette) -> Response {
         let sense = if self.enabled {
@@ -560,6 +581,7 @@ impl<'a> Line<'a> {
                 node.set_description(SOON.to_owned());
             }
         });
+        clip_node(ui, &response);
         let lit = self.on || self.enabled && (response.hovered() || response.has_focus());
         let painter = ui.painter();
         if lit {
@@ -586,9 +608,9 @@ impl<'a> Line<'a> {
             end = place.left() - 8.0;
         }
         // Un nom trop long est coupé au bord de la ligne.
-        let room = Rect::from_min_max(rect.min + vec2(8.0, 0.0), pos2(end, rect.bottom()));
+        let room = Rect::from_min_max(rect.min + vec2(8.0 + self.indent, 0.0), pos2(end, rect.bottom()));
         painter.with_clip_rect(room.intersect(ui.clip_rect())).text(
-            pos2(rect.left() + 10.0, rect.center().y),
+            pos2(rect.left() + 10.0 + self.indent, rect.center().y),
             Align2::LEFT_CENTER,
             self.text,
             font,
@@ -878,7 +900,62 @@ pub fn island<R>(
         .role(Role::Group)
         .anchor(anchor, offset)
         .fade_in(false)
-        .show(ui.ctx(), |ui| panel_frame(palette).show(ui, content).inner)
+        .show(ui.ctx(), |ui| {
+            let inner = panel_frame(palette).show(ui, content).inner;
+            bound(ui);
+            inner
+        })
+}
+
+/// La barre de défilement d'un panneau : fine, à côté de ce qui défile, et bien visible.
+pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
+    let gap = 6.0;
+    let scroll = &mut ui.spacing_mut().scroll;
+    *scroll = egui::style::ScrollStyle::solid();
+    (scroll.bar_width, scroll.bar_inner_margin, scroll.bar_outer_margin) = (width, gap, 0.0);
+    scroll.fade.strength = 0.0;
+    ui.visuals_mut().extreme_bg_color = palette.rule;
+    let visuals = &mut ui.visuals_mut().widgets;
+    visuals.inactive.bg_fill = palette.border;
+    for own in [&mut visuals.hovered, &mut visuals.active] {
+        own.bg_fill = palette.ink;
+        own.fg_stroke.color = palette.ink;
+    }
+    visuals.inactive.fg_stroke.color = palette.border;
+}
+
+/// Ce qui a défilé hors de son panneau n'a pas de place pour le lecteur d'écran, et ce qui en dépasse n'a que la partie qui se voit :
+/// sinon, il cacherait ce qui est à côté du panneau.
+pub fn clip_node(ui: &Ui, response: &Response) {
+    let shown = response.rect.intersect(ui.clip_rect());
+    if shown == response.rect {
+        return;
+    }
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        if shown.is_positive() {
+            node.set_bounds(bounds(shown));
+        } else {
+            node.clear_bounds();
+        }
+    });
+}
+
+fn bounds(place: Rect) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: place.min.x.into(),
+        y0: place.min.y.into(),
+        x1: place.max.x.into(),
+        y1: place.max.y.into(),
+    }
+}
+
+/// Donne au lecteur d'écran la place d'un panneau, une fois rempli. egui ne la dit pas : entre deux boutons, le doigt trouverait le
+/// plan, qui est derrière.
+pub fn bound(ui: &Ui) {
+    let place = ui.min_rect();
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_bounds(bounds(place));
+    });
 }
 
 /// Fait dire un texte par le lecteur d'écran, sans couper ce qu'il dit. Le nœud existe toujours : seul son

@@ -35,7 +35,7 @@ fn said(effect: &Effect) -> String {
 #[test]
 fn une_tuile_armee_suit_le_pointeur_s_aligne_et_se_pose_au_clic() {
     let mut bench = Bench::new(trio(), 1.0);
-    assert!(bench.tools.arm(kind("imprimante")));
+    assert!(bench.tools.arm(kind("imprimante"), &mut bench.session));
     // Tant que le pointeur n'est pas sur le plan, rien ne se voit.
     assert!(bench.tools.preview().is_none());
     // À 7 pixels de la verticale de B, et loin de tout en hauteur : la grille.
@@ -64,7 +64,7 @@ fn une_tuile_armee_suit_le_pointeur_s_aligne_et_se_pose_au_clic() {
 #[test]
 fn une_tuile_se_pose_meme_par_dessus_un_equipement() {
     let mut bench = Bench::new(trio(), 1.0);
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.click(0.0, 0.0);
     assert_eq!(bench.places()[3], (0.0, 0.0));
     assert_eq!(bench.places()[0], (0.0, 0.0));
@@ -75,22 +75,24 @@ fn on_renonce_a_une_tuile() {
     let mut bench = Bench::new(trio(), 1.0);
     let before = bench.session.document().clone();
     // Échap, tuile armée, puis pendant le clic.
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     assert_eq!(bench.key(Mods::NONE, Key::Escape), Effect::Taken);
     bench.click(300.0, 300.0);
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.press(300.0, 300.0);
     assert_eq!(bench.key(Mods::NONE, Key::Escape), Effect::Taken);
     bench.release(300.0, 300.0);
     // La même tuile une seconde fois ; un autre outil.
-    assert!(bench.tools.arm(kind("nas")) && !bench.tools.arm(kind("nas")));
+    assert!(
+        bench.tools.arm(kind("nas"), &mut bench.session) && !bench.tools.arm(kind("nas"), &mut bench.session)
+    );
     bench.click(300.0, 300.0);
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.key(Mods::NONE, Key::Char('v'));
     bench.click(300.0, 300.0);
     assert_eq!(bench.session.document(), &before);
     // Une autre fenêtre passe devant : une tuile armée le reste.
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.give(Input::FocusLost);
     assert!(bench.tools.placing().is_some());
 }
@@ -131,7 +133,7 @@ fn une_tuile_glissee_se_pose_ou_on_la_lache_sauf_sur_une_barre() {
 fn les_52_types_se_posent_avec_leur_nom() {
     let mut bench = Bench::new(empty(), 1.0);
     for (rank, kind) in catalog::all().iter().enumerate() {
-        bench.tools.arm(kind);
+        bench.tools.arm(kind, &mut bench.session);
         bench.click(200.0, -100.0);
         let device = &bench.session.document().devices()[rank];
         assert_eq!(*device.kind, *kind.key);
@@ -205,7 +207,7 @@ fn apres_un_ajout_annule_rien_n_est_choisi() {
     let before = bench.session.document().clone();
     let acts: [fn(&mut Bench); 3] = [
         |bench| {
-            bench.tools.arm(kind("nas"));
+            bench.tools.arm(kind("nas"), &mut bench.session);
             bench.click(300.0, 300.0);
         },
         |bench| {
@@ -348,7 +350,7 @@ fn renommer_demande_un_equipement_et_un_seul() {
     assert_eq!(twice(&mut bench, 210.0, 470.0), Effect::None);
     bench.mods = Mods::NONE;
     // Le premier clic pose une tuile : le second, trop vite, n'ouvre pas de nom.
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.click(-200.0, 200.0);
     bench.settle();
     bench.click(-200.0, 200.0);
@@ -426,7 +428,7 @@ fn les_noms_se_suivent_dans_l_ordre_ou_l_on_lit() {
 #[test]
 fn la_main_deplace_le_plan_meme_avec_une_tuile() {
     let mut bench = Bench::new(trio(), 1.0);
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     let origin = bench.session.view().origin;
     bench.press_at(Point::new(300.0, 300.0), Button::Middle);
     bench.move_at(Point::new(340.0, 300.0));
@@ -440,9 +442,9 @@ fn la_main_deplace_le_plan_meme_avec_une_tuile() {
 fn une_tuile_armee_se_pose_meme_avec_la_main() {
     let mut bench = Bench::new(trio(), 1.0);
     bench.key(Mods::NONE, Key::Char('h'));
-    bench.tools.arm(kind("nas"));
+    bench.tools.arm(kind("nas"), &mut bench.session);
     bench.move_to(300.0, 300.0);
-    assert_eq!(bench.tools.cursor(), Cursor::Arrow);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Arrow);
     let origin = bench.session.view().origin;
     let slide = |bench: &mut Bench, button| {
         bench.press_at(Point::new(300.0, 300.0), button);
@@ -450,7 +452,7 @@ fn une_tuile_armee_se_pose_meme_avec_la_main() {
         bench.release_at(Point::new(340.0, 300.0), button);
     };
     bench.key(Mods::NONE, Key::Space);
-    assert_eq!(bench.tools.cursor(), Cursor::Open);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Open);
     slide(&mut bench, Button::Primary);
     bench.give(Input::KeyUp(Key::Space));
     slide(&mut bench, Button::Middle);
@@ -460,7 +462,7 @@ fn une_tuile_armee_se_pose_meme_avec_la_main() {
     assert_eq!(bench.places()[3], (300.0, 300.0));
     // Posée, la main reprend.
     assert_eq!(
-        (bench.tools.tool(), bench.tools.cursor()),
+        (bench.tools.tool(), bench.tools.cursor(&bench.session)),
         (Tool::Hand, Cursor::Open)
     );
     slide(&mut bench, Button::Primary);

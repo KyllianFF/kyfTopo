@@ -282,7 +282,8 @@ fn un_lien_reste_un_lien() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use kyf_storage::{Reason, Secrecy};
+    use kyf_storage::{Entry, Fault, Identity, Look, Reason, Secrecy};
+    use std::cell::Cell;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::process::CommandExt;
     use std::process::Command;
@@ -493,7 +494,13 @@ mod windows {
             let folder = Folder::new();
             let path = folder.file("bureau.kyftopo", OLD);
             let arguments: Vec<_> = arguments.iter().map(AsRef::as_ref).collect();
+            // Sur certains postes, un fichier naît avec des droits à lui, que ces deux formes laisseraient.
+            tool("icacls.exe", &[path.as_os_str(), "/reset".as_ref()]);
             tool("icacls.exe", &[&[path.as_os_str()], &arguments[..]].concat());
+            assert!(
+                File::options().append(true).open(&path).is_err(),
+                "l'essai n'interdit rien"
+            );
             let before = rights(&path);
             let result = open_and_save(&DISK, &path, &folder.versions());
             assert_eq!(fs::read(&path).unwrap(), OLD);
@@ -515,7 +522,94 @@ mod windows {
         assert_eq!(fs::read(&path).unwrap(), NEW);
     }
 
-    /// Un autre tient le fichier et resserre ses droits avant de le rendre.
+    /// Le vrai disque, où un autre programme agit pendant notre première attente. Aucune horloge : la lenteur du poste n'y change rien.
+    struct Meanwhile<F>(Cell<Option<F>>);
+
+    impl<F: FnOnce()> Disk for Meanwhile<F> {
+        type File = <SystemDisk as Disk>::File;
+        type Guard = <SystemDisk as Disk>::Guard;
+        type Dress = <SystemDisk as Disk>::Dress;
+        type Lock = <SystemDisk as Disk>::Lock;
+
+        fn wait(&self, time: Duration) {
+            match self.0.take() {
+                Some(act) => act(),
+                None => DISK.wait(time),
+            }
+        }
+
+        fn resolve(&self, path: &Path) -> Result<PathBuf, Fault> {
+            DISK.resolve(path)
+        }
+        fn dress_of(&self, path: &Path) -> Result<Self::Dress, Fault> {
+            DISK.dress_of(path)
+        }
+        fn obstacle(&self, dress: &Self::Dress) -> Option<Cause> {
+            DISK.obstacle(dress)
+        }
+        fn secrecy(&self, dress: &Self::Dress) -> Secrecy {
+            DISK.secrecy(dress)
+        }
+        fn create(&self, path: &Path, secrecy: Secrecy) -> Result<File, Fault> {
+            DISK.create(path, secrecy)
+        }
+        fn put_on(&self, file: &mut File, path: &Path, dress: &Self::Dress) -> Result<(), Fault> {
+            DISK.put_on(file, path, dress)
+        }
+        fn write(&self, file: &mut File, bytes: &[u8]) -> Result<(), Fault> {
+            DISK.write(file, bytes)
+        }
+        fn flush(&self, file: &mut File) -> Result<(), Fault> {
+            DISK.flush(file)
+        }
+        fn read(&self, path: &Path) -> Result<(Vec<u8>, File), Fault> {
+            DISK.read(path)
+        }
+        fn is_still(&self, path: &Path, guard: &File) -> Result<bool, Fault> {
+            DISK.is_still(path, guard)
+        }
+        fn replace(&self, from: &Path, to: &Path) -> Result<(), Fault> {
+            DISK.replace(from, to)
+        }
+        fn replace_closed(&self, from: &Path, to: &Path) -> Result<(), Fault> {
+            DISK.replace_closed(from, to)
+        }
+        fn place(&self, from: &Path, to: &Path) -> Result<(), Fault> {
+            DISK.place(from, to)
+        }
+        fn remove(&self, path: &Path) -> Result<(), Fault> {
+            DISK.remove(path)
+        }
+        fn is_held(&self, path: &Path) -> bool {
+            DISK.is_held(path)
+        }
+        fn look(&self, path: &Path) -> Result<Look, Fault> {
+            DISK.look(path)
+        }
+        fn identity(&self, path: &Path) -> Result<Identity, Fault> {
+            DISK.identity(path)
+        }
+        fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
+            DISK.list(folder)
+        }
+        fn make_folder(&self, folder: &Path) -> Result<(), Fault> {
+            DISK.make_folder(folder)
+        }
+        fn remove_folder(&self, folder: &Path) -> Result<(), Fault> {
+            DISK.remove_folder(folder)
+        }
+        fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+            DISK.is_private(folder)
+        }
+        fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
+            DISK.lock(path, make)
+        }
+        fn now(&self) -> Duration {
+            DISK.now()
+        }
+    }
+
+    /// Un autre tient le fichier et resserre ses droits avant de le rendre. Nos droits sont lus avant ; la comparaison attend.
     #[test]
     fn les_droits_resserres_pendant_l_attente_tiennent() {
         let folder = Folder::new();
@@ -523,18 +617,18 @@ mod windows {
         let (mut file, _) = OpenFile::open(&DISK, &path, Work::start()).unwrap();
         file.skip_version();
         let holder = File::options().append(true).open(&path).unwrap();
-        let there = path.clone();
-        let other = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+        let wide = rights(&path);
+        let narrow = Cell::new(None);
+        let disk = Meanwhile(Cell::new(Some(|| {
             // Le propriétaire seul.
             let owner = ["/inheritance:r", "/grant:r", "*S-1-3-4:F"].map(AsRef::as_ref);
-            tool("icacls.exe", &[&[there.as_os_str()], &owner[..]].concat());
-            let narrow = rights(&there);
+            tool("icacls.exe", &[&[path.as_os_str()], &owner[..]].concat());
+            narrow.set(Some(rights(&path)));
             drop(holder);
-            narrow
-        });
-        file.save(&DISK, &folder.versions(), NEW, 1).unwrap();
-        let narrow = other.join().unwrap();
+        })));
+        file.save(&disk, &folder.versions(), NEW, 1).unwrap();
+        let narrow = narrow.take().expect("la comparaison a attendu");
+        assert_ne!(narrow, wide);
         assert_eq!(fs::read(&path).unwrap(), NEW);
         assert_eq!(rights(&path), narrow);
     }

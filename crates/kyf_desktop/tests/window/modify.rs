@@ -429,7 +429,6 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Revue",
         "Présenter",
         "Exporter…",
-        "Connecter",
         "Relation",
         "Zone",
         "Texte",
@@ -448,6 +447,7 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
     for name in [
         "Sélection",
         "Ajouter",
+        "Connecter",
         "Déplacer le plan",
         "Zoom avant",
         "Zoom arrière",

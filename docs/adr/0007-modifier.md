@@ -48,6 +48,8 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 - **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.
 - **Un mot inconnu** dans le genre, la nature ou le rôle d'une interface vaut un mot absent, comme dans kyfRev : le fichier s'ouvre.
 
+**Un lecteur d'écran voit tous les équipements à l'écran.** Tab n'en atteint que trois à la fois, le précédent, le courant et le suivant : avec 2 000 équipements, il faudrait autant de touches pour en sortir. Un lecteur d'écran explore aussi au doigt et par listes : il reçoit un nœud par équipement visible, avec sa place, un clic et le clavier. Une image entière à 2 000 équipements prend alors 2,3 ms, et rien de tout cela ne se calcule sans lecteur d'écran. Les câbles, eux, ne s'atteignent que par Tab : leur boîte couvrirait les équipements qu'ils contournent. Un panneau a une place, et ce qui a défilé hors de lui n'en a plus : sinon l'un ou l'autre cacherait ce qui est à côté.
+
 **Écarté.**
 
 - Une commande inverse, écrite à la main : il en faudrait une par commande, donc une occasion d'erreur par commande.
