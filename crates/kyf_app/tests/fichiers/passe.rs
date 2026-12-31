@@ -7,7 +7,7 @@ use kyf_app::Command;
 use kyf_app::files::{Failure, RecentId, Reply, ShelfReply, State, VersionId, open};
 use kyf_app::model::Position;
 use kyf_app::session::Session;
-use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
+use kyf_app::tabs::{Choice, Event, KeptWork, Notice, Question, Save};
 use kyf_storage::{Cause, Disk, Reason};
 use std::path::Path;
 use std::time::Duration;
@@ -707,4 +707,223 @@ fn un_dossier_de_versions_illisible_se_sait() {
     world.pass(s(1));
     assert!(!world.tabs.history().unwrap().is_unreadable());
     assert_eq!(lines(&world).len(), 1);
+}
+
+/// Une journée de travail sur ce fichier : cinquante versions. Rend leurs noms.
+fn full(world: &mut World, path: &str, number: u32) -> Vec<String> {
+    world.disk.put(path, &bytes(small(number)));
+    world.open(path);
+    world.edit(20.0);
+    world.pass(s(5));
+    let (folder, now) = (folder(path), world.disk.now().as_secs());
+    for one in 0..49_u64 {
+        let name = format!("{folder}/{:012}-working-{one:016x}.kyftopo", now + one);
+        world.disk.put(&name, b"x");
+    }
+    world.pass(minutes(5));
+    let work = world.shown();
+    world.tabs.close(work, world.now);
+    world.pass(s(3));
+    let own = world.under(&folder);
+    assert_eq!(own.len(), 50);
+    own
+}
+
+/// Le mauvais fichier, choisi dans « Chercher le fichier… » : il garde toutes ses versions, et le fichier perdu les siennes.
+#[test]
+fn le_mauvais_fichier_choisi_ne_perd_aucune_version() {
+    for by_tab in [false, true] {
+        let mut world = World::new();
+        world.disk.tick(s(40 * 86_400));
+        let theirs = full(&mut world, B, 4);
+        let ours = full(&mut world, A, 1);
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        if by_tab {
+            let work = world.open(A);
+            world.disk.other_removes(A);
+            world.pass(s(20));
+            world.tabs.find(work, B.into());
+            world.pass(s(5));
+            assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+            world.tabs.choose(work, Choice::Beside, world.now);
+        } else {
+            world.disk.other_removes(A);
+            world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+        }
+        world.pass(minutes(3));
+        for list in [&theirs, &ours] {
+            assert!(
+                list.iter().all(|name| world.disk.content(name).is_some()),
+                "{by_tab}"
+            );
+        }
+        // Rien de ce fichier-ci ne s'est joint aux siennes.
+        let joined = world
+            .local("versions")
+            .into_iter()
+            .filter(|name| name.contains("joined"));
+        assert_eq!(joined.count(), 0);
+    }
+}
+
+/// Un autre contenu : les versions attendent que l'on ait tranché, et ne vont que là où il n'y en a pas encore.
+#[test]
+fn un_autre_contenu_ne_prend_les_versions_qu_apres_un_choix() {
+    for is_empty in [true, false] {
+        for choice in [Choice::Mine, Choice::Theirs, Choice::Beside, Choice::Later] {
+            let mut world = World::new();
+            if !is_empty {
+                world.disk.put(B, &bytes(small(8)));
+                world.open(B);
+                world.edit(20.0);
+                world.pass(s(10));
+                world.tabs.close(world.shown(), world.now);
+                world.pass(s(1));
+            }
+            world.disk.put(A, &bytes(small(1)));
+            let work = world.open(A);
+            world.edit(20.0);
+            world.pass(s(10));
+            world.disk.other_removes(A);
+            world.disk.put(B, &bytes(small(4)));
+            world.pass(s(20));
+            world.tabs.find(work, B.into());
+            world.pass(s(5));
+            assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+            let before = usize::from(!is_empty);
+            assert_eq!((count(&world, A), count(&world, B)), (1, before), "{choice:?}");
+            world.tabs.choose(work, choice, world.now);
+            world.pass(s(20));
+            // Le schéma continue, dans le fichier choisi ou à côté.
+            world.edit(20.0);
+            world.pass(s(20));
+            let follows = is_empty && matches!(choice, Choice::Mine | Choice::Theirs);
+            assert_eq!(count(&world, A), usize::from(!follows), "{is_empty} {choice:?}");
+            assert!(count(&world, B) >= before + usize::from(follows));
+        }
+    }
+}
+
+/// Depuis l'accueil, un autre contenu ne prend jamais les versions, même s'il n'en a aucune.
+#[test]
+fn depuis_l_accueil_un_autre_contenu_ne_prend_rien() {
+    for is_open in [false, true] {
+        let mut world = start(&bytes(small(1)));
+        world.tabs.close(world.shown(), world.now);
+        world.pass(s(1));
+        world.disk.other_removes(A);
+        world.disk.put(B, &bytes(small(4)));
+        if is_open {
+            world.open(B);
+            world.pass(s(1));
+        }
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+        world.pass(s(5));
+        world.edit(20.0);
+        world.pass(s(20));
+        assert_eq!(world.tabs.shown().unwrap().keeping().path(), Some(Path::new(B)));
+        assert_eq!((count(&world, A), count(&world, B)), (1, 1), "{is_open}");
+    }
+}
+
+/// « Écarter » un travail fermé depuis le lancement, et le disque refuse, à n'importe quelle étape : il revient, et se dit.
+#[test]
+fn un_travail_ferme_que_le_disque_refuse_d_ecarter_revient() {
+    let mut refused = 0;
+    for ahead in 0..8 {
+        let mut world = World::new();
+        world.disk.put(A, &bytes(small(1)));
+        let work = world.open(A);
+        world.weather.borrow_mut().files = Some(112);
+        world.edit(20.0);
+        let edited = world.document();
+        world.pass(s(3));
+        world.tabs.close(work, world.now);
+        world.pass(s(10));
+        world.said();
+        let at = world.disk.operations() + ahead;
+        world.disk.break_down(Some(Breakdown {
+            at,
+            code: 5,
+            lasts: true,
+            done_anyway: false,
+        }));
+        world.tabs.set_draft_aside(work);
+        assert!(
+            world.tabs.unsaved().is_empty(),
+            "il ne revient pas le temps que le disque réponde"
+        );
+        world.pass(s(5));
+        world.disk.break_down(None);
+        let said = world.said();
+        assert!(world.is_kept(&edited));
+        if let [Notice::NotSetAside(name, _)] = said.as_slice() {
+            refused += 1;
+            assert_eq!(name, "a");
+            // Il s'écarte la fois d'après, ou se rouvre avec tout son travail.
+            assert_eq!(world.tabs.unsaved().len(), 1);
+            if ahead % 2 == 0 {
+                world.tabs.set_draft_aside(work);
+                world.pass(s(5));
+                assert!(world.tabs.unsaved().is_empty() && world.said().is_empty());
+                assert!(world.local("reprise").is_empty() && world.is_kept(&edited));
+            } else {
+                world.weather.borrow_mut().files = None;
+                world.tabs.reopen_kept(KeptWork::Closed(work), world.now);
+                world.pass(s(20));
+                assert_eq!((world.document(), world.state()), (edited.clone(), State::Saved));
+                assert_eq!(world.read(A).unwrap(), edited);
+            }
+        } else {
+            assert!(
+                said.is_empty() && world.tabs.unsaved().is_empty(),
+                "{ahead} {said:?}"
+            );
+            assert!(world.local("reprise").is_empty(), "{ahead}");
+        }
+    }
+    assert!(refused >= 2, "{refused}");
+}
+
+/// Deux travaux fermés d'un même fichier, écartés ensemble et refusés : ils reviennent dans leur ordre, et le plus récent va toujours
+/// dans le fichier.
+#[test]
+fn deux_travaux_refuses_reviennent_dans_leur_ordre() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    world.weather.borrow_mut().files = Some(112);
+    for rank in 1..=2 {
+        let work = world.open(A);
+        world.edit(20.0 * f64::from(rank));
+        world.pass(s(3));
+        world.tabs.close(work, world.now);
+        world.pass(s(10));
+    }
+    let list = |world: &World| -> Vec<(KeptWork, bool)> {
+        let all = world.tabs.unsaved().into_iter();
+        all.map(|one| (one.kept, one.goes_beside)).collect()
+    };
+    let before = list(&world);
+    assert_eq!(before.iter().map(|one| one.1).collect::<Vec<_>>(), [false, true]);
+    for order in [[0, 1], [1, 0]] {
+        // Plus aucune copie ne se relit.
+        world.disk.break_down(Some(Breakdown {
+            at: world.disk.operations(),
+            code: 5,
+            lasts: true,
+            done_anyway: false,
+        }));
+        for rank in order {
+            let KeptWork::Closed(work) = before[rank].0 else {
+                unreachable!()
+            };
+            world.tabs.set_draft_aside(work);
+        }
+        world.pass(s(10));
+        world.disk.break_down(None);
+        assert_eq!(list(&world), before, "{order:?}");
+    }
 }

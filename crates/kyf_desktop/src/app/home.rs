@@ -112,7 +112,7 @@ impl App {
             }
             Act::Forget => {
                 if let Some(name) = self.kept_name(kept) {
-                    self.remove(key, name, ctx);
+                    self.remove(key, name);
                 }
             }
             _ => {}
@@ -149,7 +149,7 @@ impl App {
             Act::Reveal => self.files.dialogs.reveal(&shown_path(&path)),
             Act::Forget => {
                 let name = recent.name();
-                self.remove(Key::File(id), name, ctx);
+                self.remove(Key::File(id), name);
             }
             Act::Recycle => self.open.tabs.recycle(Which::Recent(id), now),
             Act::Erase => self.open.tabs.ask_erase(Which::Recent(id), now),
@@ -158,9 +158,9 @@ impl App {
     }
 
     /// Retire une ligne, sans rien effacer encore : « Annuler » la rend, avec toutes celles retirées depuis que son message est là.
-    fn remove(&mut self, key: Key, name: String, ctx: &Context) {
+    fn remove(&mut self, key: Key, name: String) {
         if !self.notices.puts_back() {
-            self.let_gone_go(ctx);
+            self.let_gone_go();
         }
         if self.gone.iter().any(|(gone, _)| *gone == key) {
             return;
@@ -209,7 +209,7 @@ impl App {
             Some(Pressed::Undo) | None => {}
         }
         if !self.notices.puts_back() {
-            self.let_gone_go(ctx);
+            self.let_gone_go();
         }
     }
 
@@ -247,16 +247,13 @@ impl App {
     }
 
     /// Ce qui était retiré l'est pour de bon.
-    pub(super) fn let_gone_go(&mut self, ctx: &Context) {
+    pub(super) fn let_gone_go(&mut self) {
         self.keep_returned();
         for (key, _) in std::mem::take(&mut self.gone) {
             match key {
                 Key::File(id) => self.open.tabs.forget_recent(id),
                 Key::Draft(id) => self.open.tabs.set_aside(id),
-                Key::Closed(work) => {
-                    let now = self.open.now(ctx);
-                    self.open.tabs.set_draft_aside(work, now);
-                }
+                Key::Closed(work) => self.open.tabs.set_draft_aside(work),
             }
         }
     }

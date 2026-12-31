@@ -1,6 +1,6 @@
 //! Combien de versions restent, et lesquelles : ni trop, ni jamais la dernière d'un schéma.
 
-use crate::faux_disque::{Breakdown, FakeDisk};
+use crate::faux_disque::{Breakdown, FakeDisk, When};
 use crate::{FILE, VERSIONS, versions};
 use kyf_storage::{Cause, Disk, Kind, Owner, Reason, Secrecy, VERSIONS_ROOM, Version};
 use std::path::{Path, PathBuf};
@@ -455,7 +455,7 @@ fn les_versions_suivent_leur_fichier_et_se_joignent_aux_autres() {
         keep(&disk, path);
     }
     let folders = [FILE, OTHER].map(|path| folder_of(&disk, path));
-    // Le même état, gardé des deux côtés à la même heure : un seul suffit. Et un nom pris par un autre contenu.
+    // Le même état, gardé des deux côtés à la même heure : un seul suffit. Et le même nom pour deux contenus : les deux restent.
     for (path, folder, clash) in [
         (FILE, &folders[0], b"un".as_slice()),
         (OTHER, &folders[1], b"deux"),
@@ -473,21 +473,91 @@ fn les_versions_suivent_leur_fichier_et_se_joignent_aux_autres() {
         disk.put(&name, clash);
     }
     assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (4, 4));
-    follow(&disk);
+    assert!(follow(&disk));
     let all = list(&disk, OTHER);
-    assert_eq!(all.len(), 6);
+    assert_eq!((all.len(), list(&disk, FILE).len()), (7, 0));
     assert!(all.windows(2).all(|two| two[0].taken >= two[1].taken));
-    // Celle-là n'écrase pas l'autre : elle reste où elle est.
-    assert_eq!(list(&disk, FILE).len(), 1);
-    let name = "000000000009-opened-0123456789abcdef.kyftopo";
-    assert_eq!(disk.content(&format!("{}/{name}", folders[0])).unwrap(), b"un");
+    assert!(all.iter().all(|one| one.reason.is_some()));
+    // Chacune se relit, sauf les deux dont le nom ment.
+    let read = |one: &&Version| versions().read_one(&disk, Path::new(OTHER), one).is_ok();
+    assert_eq!(all.iter().filter(read).count(), 5);
+    let clash = "/000000000009-opened-0123456789abcdef.kyftopo";
+    assert_eq!(disk.content(&format!("{}{clash}", folders[1])).unwrap(), b"deux");
     // Le même fichier, écrit autrement.
     assert!(
         versions()
             .follow(&disk, Path::new(OTHER), Path::new(&OTHER.to_uppercase()))
             .is_ok()
     );
-    assert_eq!(list(&disk, OTHER).len(), 6);
+    assert_eq!(list(&disk, OTHER).len(), 7);
+}
+
+/// Deux listes pleines qui se joignent : le ménage garde celles que la destination avait, et retire des autres ce qui dépasse. Même
+/// ensuite, quand le travail en ajoute.
+#[test]
+fn celles_de_la_destination_passent_d_abord() {
+    let disk = midnight();
+    // Les siennes sont les plus anciennes : à l'âge, elles partiraient toutes.
+    for path in [OTHER, FILE] {
+        for _ in 0..50 {
+            disk.tick(Duration::from_secs(60));
+            keep(&disk, path);
+        }
+    }
+    let own = list(&disk, OTHER);
+    assert!(follow(&disk));
+    assert_eq!(list(&disk, OTHER).len(), 100);
+    disk.tick(Duration::from_secs(120));
+    trim(&disk, VERSIONS_ROOM);
+    assert_eq!(list(&disk, OTHER), own);
+    // Une destination qui a de la place : les plus récentes des autres la prennent, et la cèdent à mesure.
+    let disk = midnight();
+    for (path, count) in [(OTHER, 20), (FILE, 50)] {
+        for _ in 0..count {
+            disk.tick(Duration::from_secs(60));
+            keep(&disk, path);
+        }
+    }
+    let own = list(&disk, OTHER);
+    assert!(follow(&disk));
+    for more in 0..=40_usize {
+        disk.tick(Duration::from_secs(120));
+        trim(&disk, VERSIONS_ROOM);
+        let left = list(&disk, OTHER);
+        assert_eq!(left.len(), 50);
+        let kept = own.iter().filter(|one| left.contains(one)).count();
+        assert_eq!(kept, usize::min(20, 50 - more), "{more}");
+        disk.tick(Duration::from_secs(120));
+        keep(&disk, OTHER);
+    }
+}
+
+/// L'autre fenêtre a tout déplacé et retiré le dossier : Windows répond 3, « ce dossier n'existe pas ». Ce n'est pas un échec.
+#[test]
+fn un_dossier_retire_par_l_autre_fenetre_n_est_pas_un_echec() {
+    let start = || {
+        let disk = midnight();
+        for _ in 0..3 {
+            disk.tick(Duration::from_secs(60));
+            keep(&disk, FILE);
+        }
+        disk.restart();
+        disk
+    };
+    let disk = start();
+    let old = folder_of(&disk, FILE);
+    disk.restart();
+    assert!(follow(&disk));
+    for at in 0..disk.operations() {
+        let (disk, old) = (start(), old.clone());
+        disk.event(When::Before(at), move |disk| {
+            for name in disk.names().into_iter().filter(|name| name.starts_with(&old)) {
+                disk.other_removes(&name);
+            }
+            let _ = disk.remove_folder(Path::new(&old));
+        });
+        assert!(follow(&disk), "{at}");
+    }
 }
 
 /// Une panne à n'importe quelle étape : tout est à l'ancienne place, ou tout est à la nouvelle. Une panne qui dure peut en laisser des

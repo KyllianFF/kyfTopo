@@ -319,7 +319,7 @@ pub enum FileReply {
     /// Ce que contient le fichier maintenant.
     Theirs(Box<Found>),
     /// Le fichier choisi suit maintenant ce travail. `Some` : il a un autre contenu, à départager.
-    Attached(Place, Option<Lock>, Option<Fingerprint>),
+    Attached(Place, Option<Lock>, Option<Stranger>),
     /// Ce qu'est devenu le fichier.
     Outside(Outside),
     /// Le fichier a toujours le contenu connu.
@@ -379,6 +379,8 @@ pub enum RecoveryJob {
     Discard,
     /// L'utilisateur accepte de perdre ce travail, qui vient de ce fichier : sa copie, plus ancienne, va dans les versions.
     GiveUp(Option<PathBuf>),
+    /// « Écarter » un travail fermé, qui vient de ce fichier : la même chose, mais l'utilisateur attend la réponse.
+    PutAside(Option<PathBuf>),
     /// Chercher ce qu'un autre lancement a laissé.
     Leftovers,
     /// « Reprendre » : ce reste devient la copie de ce travail.
@@ -403,6 +405,14 @@ pub struct Leftover {
     pub secrecy: Secrecy,
 }
 
+/// Le fichier que l'on vient de retrouver n'a pas le contenu que l'on connaît.
+pub struct Stranger {
+    /// L'empreinte de ce qu'il contient.
+    pub print: Fingerprint,
+    /// Vrai si ce poste n'en garde aucune version : celles du fichier perdu pourront y aller, si l'utilisateur le choisit.
+    pub is_bare: bool,
+}
+
 /// Ce que répond le fil des reprises.
 pub enum RecoveryReply {
     /// La copie est écrite, vidée et relue ; ou elle ne l'est pas, et la précédente est intacte.
@@ -415,6 +425,8 @@ pub enum RecoveryReply {
     Leftovers(Vec<Leftover>, usize),
     /// Un reste est écarté, ou n'a pas pu l'être : il est alors toujours là.
     SetAside(LeftoverId, Result<(), Failure>),
+    /// La copie de ce travail est écartée, ou n'a pas pu l'être : elle est alors toujours là.
+    PutAside(Result<(), Failure>),
 }
 
 /// Une demande, pour un travail.

@@ -53,6 +53,8 @@ pub struct Tab {
     blank: Option<Version>,
     /// Plus grand : regardé plus récemment.
     seen: u64,
+    /// Son tour parmi les fermés : le plus grand est le dernier fermé.
+    closed_at: u64,
     /// L'utilisateur accepte de perdre ce qu'il a d'autre que son fichier, si toute la fermeture se fait. D'ici là, rien n'est jeté.
     is_given_up: bool,
     /// On a dit qu'il est fermé sans être dans son fichier.
@@ -70,6 +72,7 @@ impl Tab {
             keeping,
             blank: None,
             seen: 0,
+            closed_at: 0,
             is_given_up: false,
             is_told: false,
             worked_since: None,
@@ -347,6 +350,8 @@ pub struct Tabs {
     leftovers: Vec<Leftover>,
     /// Ceux que l'on vient d'écarter, tant que le disque n'a pas répondu.
     leaving: Vec<Leftover>,
+    /// De même, les travaux fermés depuis le lancement, avec leur rang.
+    going_aside: Vec<(usize, Tab)>,
     unreadable: usize,
     replacing: Option<Replacing>,
     /// La copie qui ne serait pas chiffrée.
@@ -914,7 +919,7 @@ impl Tabs {
                 self.events.push_back(Event::Said(work, notice));
             }
             if !tab.is_blank() {
-                self.closed.push((rank, tab));
+                self.push_closed(rank, tab);
             }
             self.show_neighbour(rank, work, now);
         }
@@ -931,7 +936,7 @@ impl Tabs {
             let (place, mut tab) = self.closed.remove(rank);
             tab.is_told = true;
             let (work, name, failure) = (tab.work(), tab.name(), tab.keeping.failure().cloned());
-            self.closed.push((place, tab));
+            self.push_closed(place, tab);
             if let Some(failure) = failure {
                 self.say(work, Notice::ClosedUnsaved(name, failure));
             }
@@ -1046,18 +1051,51 @@ impl Tabs {
         }
     }
 
-    /// « Écarter » l'un d'eux : sa copie va dans les versions. Rien si tout est dans son fichier.
-    pub fn set_draft_aside(&mut self, work: Work, now: Duration) {
+    /// « Écarter » l'un d'eux : sa copie va dans les versions. Rien si tout est dans son fichier. Si le disque refuse, il revient, et
+    /// [`Notice::NotSetAside`] le dit.
+    pub fn set_draft_aside(&mut self, work: Work) {
         let is_own = |(_, tab): &(usize, Tab)| {
             tab.work() == work && (tab.keeping.path().is_none() || tab.keeping.has_unsaved())
         };
         let Some(rank) = self.closed.iter().position(is_own) else {
             return;
         };
-        self.closed[rank].1.keeping.set_draft_aside();
-        self.follow(work, now);
-        let (_, tab) = self.closed.remove(rank);
-        self.forget(&tab);
+        let (place, tab) = self.closed.remove(rank);
+        if !tab.keeping.has_draft() {
+            return self.forget(&tab);
+        }
+        let origin = tab.keeping.path().map(Path::to_owned);
+        self.out
+            .push(Demand::Recovery(work, RecoveryJob::PutAside(origin)));
+        self.going_aside.push((place, tab));
+    }
+
+    /// Vrai tant que le disque n'a pas répondu à « Écarter ».
+    pub fn is_going_aside(&self, work: Work) -> bool {
+        self.going_aside.iter().any(|(_, tab)| tab.work() == work)
+    }
+
+    fn put_aside(&mut self, work: Work, done: Result<(), Failure>) {
+        let Some(rank) = self.going_aside.iter().position(|(_, tab)| tab.work() == work) else {
+            return;
+        };
+        let (place, tab) = self.going_aside.remove(rank);
+        let Err(failure) = done else {
+            return self.forget(&tab);
+        };
+        self.say(work, Notice::NotSetAside(tab.name(), failure));
+        // Les travaux d'un même fichier gardent leur ordre : le plus récent est le dernier fermé.
+        let rank = self
+            .closed
+            .partition_point(|(_, other)| other.closed_at < tab.closed_at);
+        self.closed.insert(rank, (place, tab));
+    }
+
+    /// Il est maintenant le dernier fermé.
+    fn push_closed(&mut self, place: usize, mut tab: Tab) {
+        self.counter += 1;
+        tab.closed_at = self.counter;
+        self.closed.push((place, tab));
     }
 
     /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
@@ -1141,7 +1179,8 @@ impl Tabs {
 
     fn tab(&mut self, work: Option<Work>) -> Option<&mut Tab> {
         let closed = self.closed.iter_mut().map(|(_, tab)| tab);
-        let mut all = self.all.iter_mut().chain(closed);
+        let aside = self.going_aside.iter_mut().map(|(_, tab)| tab);
+        let mut all = self.all.iter_mut().chain(closed).chain(aside);
         all.find(|tab| Some(tab.work()) == work)
     }
 
@@ -1182,6 +1221,7 @@ impl Tabs {
                     self.say(work, Notice::NotSetAside(name, failure));
                 }
             }
+            Reply::Recovery(work, RecoveryReply::PutAside(done)) => self.put_aside(work, done),
             Reply::Recovery(work, reply) => {
                 if let Some(tab) = self.tab(Some(work)) {
                     tab.tell(now);
@@ -1246,12 +1286,13 @@ impl Tabs {
                 let mut keeping = Keeping::opened(errand, &session, opened.place, opened.lock);
                 keeping.show_file(session.saving());
                 let place = keeping.path().map(Path::to_owned);
+                let print = keeping.known().map(ToOwned::to_owned);
                 self.add_tab(Tab::new(session, keeping));
                 self.announce(work, place.as_deref());
                 // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
                 self.follow(work, now);
                 if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
-                    self.follow_recent(id, place);
+                    self.follow_recent(id, place, print);
                 }
                 found = Some(work);
             }
@@ -1264,9 +1305,10 @@ impl Tabs {
                 if let Some(tab) = self.get(other) {
                     let name = tab.name();
                     let place = tab.keeping().path().map(Path::to_owned);
+                    let print = tab.keeping().known().map(ToOwned::to_owned);
                     self.say(other, Notice::AlreadyOpen(name));
                     if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
-                        self.follow_recent(id, place);
+                        self.follow_recent(id, place, print);
                     }
                     found = Some(other);
                 } else {
@@ -1331,9 +1373,9 @@ impl Tabs {
         let Some(which) = self.closed.iter().rposition(|(_, tab)| is_waiting(tab)) else {
             return;
         };
-        let waiting = self.closed.remove(which);
-        let name = waiting.1.name();
-        self.closed.push(waiting);
+        let (place, tab) = self.closed.remove(which);
+        let name = tab.name();
+        self.push_closed(place, tab);
         self.say(work, Notice::Waiting(name));
     }
 

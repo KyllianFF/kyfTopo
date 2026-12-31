@@ -152,7 +152,7 @@ impl Store for Gate {
                 _ => "autre",
             },
             Demand::Recovery(_, RecoveryJob::Write(..)) => "brouillon",
-            Demand::Recovery(_, RecoveryJob::SetAside(_)) => "écarter",
+            Demand::Recovery(_, RecoveryJob::SetAside(_) | RecoveryJob::PutAside(_)) => "écarter",
             Demand::Recovery(..) | Demand::Shelf(_) => "autre",
         };
         self.asked.lock().unwrap().push(name);

@@ -159,7 +159,7 @@ impl VersionId {
     }
 
     fn of(version: &Version) -> Self {
-        Self::named(&version.name)
+        Self::named(&version.first_name())
     }
 }
 
@@ -188,6 +188,14 @@ pub struct Seen {
     pub saving: Saving,
 }
 
+/// Ce qui prouve qu'un fichier trouvé ailleurs est bien celui que l'on cherchait. Un mauvais choix ne doit rien mélanger.
+pub enum Proof {
+    /// Le même contenu, ou l'utilisateur vient de choisir ce fichier.
+    Given,
+    /// Celui-là a cette empreinte : à comparer avec ce que ce poste sait de l'ancien.
+    Content(String),
+}
+
 /// Une demande au fil des récents et des versions. Il ne touche que les données de ce poste, et ne va jamais sur un partage.
 pub enum ShelfJob {
     /// Lire la liste, et regarder si les fichiers des disques fixes de ce poste sont encore là.
@@ -201,7 +209,7 @@ pub enum ShelfJob {
     /// « Chercher le fichier… » : la première ligne suit maintenant le fichier de la seconde, et lui laisse son épingle.
     Follow(RecentId, RecentId),
     /// Ce fichier était au premier chemin, il est au second : ses versions le suivent, si elles le peuvent.
-    Move(PathBuf, PathBuf),
+    Move(PathBuf, PathBuf, Proof),
     /// Donner son dernier dessin.
     Preview(RecentId),
     /// Donner la liste des versions du fichier de ce travail, sans en ouvrir aucune.
@@ -226,7 +234,7 @@ impl ShelfJob {
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
             // Sa nouvelle place : la liste demandée ensuite doit la suivre.
-            Self::Move(_, path)
+            Self::Move(_, path, _)
             | Self::Versions(_, path)
             | Self::Count(_, path, _)
             | Self::Look(_, path, _)
@@ -310,8 +318,14 @@ impl<D: Disk> ShelfDesk<D> {
             ShelfJob::Pin(id, is_pinned) => recents.pin(disk, id, is_pinned),
             ShelfJob::Forget(id) => recents.forget(disk, id),
             ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
-            ShelfJob::Move(old, new) => {
-                let _ = self.versions.follow(disk, &old, &new);
+            ShelfJob::Move(old, new, proof) => {
+                let is_proven = match proof {
+                    Proof::Given => true,
+                    Proof::Content(print) => self.is_same(&old, &new, &print),
+                };
+                if is_proven {
+                    let _ = self.versions.follow(disk, &old, &new);
+                }
                 return None;
             }
             ShelfJob::Preview(id) => {
@@ -337,6 +351,22 @@ impl<D: Disk> ShelfDesk<D> {
             job @ ShelfJob::Erase(..) => return job.nowhere(),
         };
         Some(ShelfReply::Recents(recents.list(disk)))
+    }
+
+    /// Vrai si le nouveau fichier, qui a cette empreinte, contient ce que ce poste a vu en dernier dans l'ancien : à son dernier
+    /// enregistrement, ou dans sa dernière version. Dans le doute, faux.
+    fn is_same(&self, old: &Path, new: &Path, print: &str) -> bool {
+        let has_print = |bytes: &[u8]| Fingerprint::of(bytes).to_string() == print;
+        let seen = |path| self.recents.seen_content(&self.disk, RecentId::of(path));
+        if let Some(own) = seen(old)
+            && (has_print(&own) || seen(new) == Some(own))
+        {
+            return true;
+        }
+        let all = self.versions.list(&self.disk, old).unwrap_or_default();
+        let last = all.first();
+        let last = last.and_then(|last| self.versions.read_one(&self.disk, old, last).ok());
+        last.is_some_and(|last| has_print(&last))
     }
 
     fn pasts(&self, path: &Path) -> Result<Vec<Past>, Failure> {

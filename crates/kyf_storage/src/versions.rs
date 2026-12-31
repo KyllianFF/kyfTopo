@@ -1,7 +1,7 @@
 //! Les versions : des états entiers, gardés à part avant d'être remplacés ou écartés.
 
 use crate::write::{Kept, Patience, clear, put};
-use crate::{Cause, Disk, Entry, Fingerprint, Kind, Secrecy, Step, StorageError};
+use crate::{Cause, Disk, Entry, Fault, Fingerprint, Kind, Secrecy, Step, StorageError};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -72,9 +72,27 @@ pub struct Version {
     pub size: u64,
     /// Si le système la chiffre.
     pub secrecy: Secrecy,
+    /// Vrai si elle vient d'un autre fichier, dont les versions se sont jointes à celles-ci : voir [`Versions::follow`].
+    pub is_joined: bool,
 }
 
 impl Version {
+    /// Ce qui la désigne, à quelque place qu'elle soit : son nom d'origine.
+    pub fn first_name(&self) -> String {
+        match self.name.rsplit_once(JOINED) {
+            Some((start, end)) if self.is_joined => format!("{start}{end}"),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// Son nom à sa nouvelle place.
+    fn name_at(&self, is_joining: bool) -> String {
+        match self.name.rsplit_once('-') {
+            Some((start, end)) if is_joining && !self.is_joined => format!("{start}{JOINED}-{end}"),
+            _ => self.name.clone(),
+        }
+    }
+
     /// Vrai si elle est datée d'après maintenant, plus que deux horloges ne s'écartent.
     fn is_ahead(&self, now: Duration) -> bool {
         self.taken > now + MARGIN
@@ -94,10 +112,13 @@ pub struct Erased {
 /// d'une horloge remise à l'heure depuis. Et ce qui a moins d'une minute vient d'être gardé : le ménage n'y touche pas.
 const MARGIN: Duration = Duration::from_secs(60);
 
+/// Le mot de plus, dans le nom d'une version venue d'une autre place.
+const JOINED: &str = "-joined";
+
 /// Le dossier des versions, dans les données locales : un dossier par fichier, une copie entière par état.
 ///
 /// Un nom de version dit sa date et sa raison : `001798700000-opened-0123456789abcdef.kyftopo`. Le dossier porte l'empreinte du
-/// chemin d'origine, pas ce chemin.
+/// chemin d'origine, pas ce chemin. `-opened-joined-` : elle vient d'une autre place, et cède la sienne à celles qui étaient là.
 #[derive(Clone, Debug)]
 pub struct Versions {
     root: PathBuf,
@@ -130,7 +151,9 @@ impl Versions {
         let entries = patience.insist(disk, Step::List, || disk.list(&folder))?;
         // Une copie en clair ne vaut pas pour un fichier chiffré, ni une copie datée d'après maintenant : elle partirait d'abord.
         let now = disk.now();
-        let last = versions_in(entries).into_iter().find(|last| !last.is_ahead(now));
+        let last = versions_in(entries)
+            .into_iter()
+            .find(|last| !last.is_ahead(now) && !last.is_joined);
         if let Some(last) = last.filter(|last| last.name.ends_with(&end) && last.secrecy >= secrecy) {
             // Relu en entier : une copie abîmée ne compte pas.
             let path = folder.join(&last.name);
@@ -148,11 +171,18 @@ impl Versions {
     }
 
     /// Déplace un de nos fichiers parmi les versions. Rien n'est recopié : cela marche sur un disque plein, et il reste chiffré s'il
-    /// l'est. Rend faux s'il est toujours là.
-    pub(crate) fn take_in<D: Disk>(&self, disk: &D, owner: Owner<'_>, reason: Reason, path: &Path) -> bool {
+    /// l'est. En cas d'échec, il est toujours là.
+    pub(crate) fn take_in<D: Disk>(
+        &self,
+        disk: &D,
+        owner: Owner<'_>,
+        reason: Reason,
+        path: &Path,
+    ) -> Result<(), StorageError> {
         let bytes = match disk.read(path) {
             Ok((bytes, _guard)) => bytes,
-            Err(fault) => return fault.cause == Cause::Missing,
+            Err(fault) if is_gone(fault) => return Ok(()),
+            Err(fault) => return Err(fault.at(Step::Read)),
         };
         let folder = self.folder(owner);
         // Il existe peut-être : c'est le déplacement qui compte.
@@ -161,7 +191,10 @@ impl Versions {
         let to = folder.join(format!("{:012}{end}", disk.now().as_secs()));
         let mut patience = Patience::without_absence();
         let moved = patience.insist(disk, Step::Replace, || disk.place(path, &to));
-        moved.is_ok() || disk.look(path).is_err_and(|fault| fault.cause == Cause::Missing)
+        if disk.look(path).is_err_and(is_gone) {
+            return Ok(());
+        }
+        moved
     }
 
     /// Relit une version, « l'état d'ouverture » par exemple.
@@ -172,7 +205,7 @@ impl Versions {
         let (bytes, _guard) = disk.read(&kept.path).map_err(|fault| fault.at(Step::Read))?;
         let found = Fingerprint::of(&bytes);
         if found != kept.fingerprint {
-            return Err(crate::Fault::new(Cause::Changed(found)).at(Step::Read));
+            return Err(Fault::new(Cause::Changed(found)).at(Step::Read));
         }
         Ok(bytes)
     }
@@ -201,8 +234,7 @@ impl Versions {
         let mut patience = Patience::without_absence();
         match patience.insist(disk, Step::List, || disk.list(&folder)) {
             Ok(entries) => Ok(versions_in(entries)),
-            // 3 : c'est ainsi que Windows dit qu'un dossier n'existe pas.
-            Err(error) if error.cause == Cause::Missing || error.system == Some(3) => Ok(Vec::new()),
+            Err(error) if says_gone(error.cause, error.system) => Ok(Vec::new()),
             Err(error) => Err(error),
         }
     }
@@ -219,21 +251,21 @@ impl Versions {
     ) -> Result<Vec<u8>, StorageError> {
         // Ce nom ne sort pas de son dossier.
         let Some(named) = Named::parse(&version.name) else {
-            return Err(crate::Fault::new(Cause::Name).at(Step::Read));
+            return Err(Fault::new(Cause::Name).at(Step::Read));
         };
         let path = self.folder(Owner::File(origin)).join(&version.name);
         let mut patience = Patience::without_absence();
         let (bytes, _guard) = patience.insist(disk, Step::Read, || disk.read(&path))?;
         let found = Fingerprint::of(&bytes);
         if found.short() != named.print {
-            return Err(crate::Fault::new(Cause::Changed(found)).at(Step::Read));
+            return Err(Fault::new(Cause::Changed(found)).at(Step::Read));
         }
         Ok(bytes)
     }
 
     /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et `room` octets en tout.
     /// Ce qui vient d'être gardé reste toujours. Une version datée d'après maintenant ne compte pas parmi les 50, et part d'abord quand la
-    /// place manque : son horloge avançait.
+    /// place manque : son horloge avançait. Celles qui se sont jointes aux autres n'ont que ce que les autres laissent.
     ///
     /// La dernière d'un fichier reste toujours. Celle d'un schéma sans fichier peut s'en aller, si la place manque : rien n'en limite le
     /// nombre. Ne touche qu'à des noms de versions. `day` : le numéro du jour d'une date, à l'heure du poste. Sa dernière version le
@@ -251,6 +283,8 @@ impl Versions {
             let mut days = HashSet::new();
             let all = versions_in(disk.list(&folder).unwrap_or_default());
             let (ahead, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.is_ahead(now));
+            // Elles ne font partir aucune de celles qui étaient là : elles viennent après.
+            all.sort_by_key(|one| one.is_joined);
             all.extend(ahead);
             for (rank, version) in all.into_iter().enumerate() {
                 let is_ahead = version.is_ahead(now);
@@ -279,8 +313,10 @@ impl Versions {
         }
     }
 
-    /// Le fichier `from` est maintenant `to` : ses versions y vont, et se joignent à celles qui y sont déjà. Une version dont le nom y est
-    /// pris n'écrase rien : elle s'en va si c'est la même, sinon elle reste à l'ancienne place.
+    /// Le fichier `from` est maintenant `to` : ses versions y vont. S'il y en avait déjà là, elles s'y joignent sans rien écraser ni faire
+    /// partir ; une version gardée des deux côtés n'y est qu'une fois.
+    ///
+    /// À n'appeler que si c'est bien le même schéma.
     ///
     /// # Errors
     /// L'une d'elles ne se déplace pas : celles qui la précèdent reviennent à l'ancienne place. Aucune n'est perdue.
@@ -290,23 +326,25 @@ impl Versions {
         if old == new || all.is_empty() {
             return Ok(());
         }
+        let is_joining = !self.list(disk, to)?.is_empty();
         let mut patience = Patience::without_absence();
         patience.insist(disk, Step::Create, || disk.make_folder(&new))?;
         let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for version in all {
-            let (here, there) = (old.join(&version.name), new.join(&version.name));
+            let here = old.join(&version.name);
+            if is_joining && Self::is_same(disk, &here, &new.join(&version.name), version.secrecy) {
+                clear(disk, &here);
+                continue;
+            }
+            let there = new.join(version.name_at(is_joining));
             let done = patience.insist(disk, Step::Replace, || disk.place(&here, &there));
-            // Une réponse perdue : c'était fait, ou une autre fenêtre l'a retirée.
-            let is_gone = || disk.look(&here).is_err_and(|fault| fault.cause == Cause::Missing);
             match done {
                 Ok(()) => moved.push((here, there)),
-                Err(_) if is_gone() => moved.push((here, there)),
+                // Une réponse perdue : c'était fait, ou une autre fenêtre l'a retirée.
+                Err(_) if disk.look(&here).is_err_and(is_gone) => moved.push((here, there)),
+                // Elle y est déjà venue.
                 Err(error) if error.cause == Cause::Exists => {
-                    let read = |path: &Path| disk.read(path).map(|(bytes, _guard)| bytes).ok();
-                    let is_as_safe = disk
-                        .look(&there)
-                        .is_ok_and(|look| look.secrecy >= version.secrecy);
-                    if is_as_safe && read(&here).is_some_and(|own| read(&there) == Some(own)) {
+                    if Self::is_same(disk, &here, &there, version.secrecy) {
                         clear(disk, &here);
                     }
                 }
@@ -325,6 +363,13 @@ impl Versions {
         Ok(())
     }
 
+    /// Vrai si la seconde a le même contenu que la première, et au moins cette protection.
+    fn is_same<D: Disk>(disk: &D, here: &Path, there: &Path, secrecy: Secrecy) -> bool {
+        let read = |path: &Path| disk.read(path).map(|(bytes, _guard)| bytes).ok();
+        disk.look(there).is_ok_and(|look| look.secrecy >= secrecy)
+            && read(here).is_some_and(|own| read(there) == Some(own))
+    }
+
     /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.
     pub fn erase<D: Disk>(&self, disk: &D, origin: &Path) -> Erased {
         let _ = (disk, self.folder(Owner::File(origin)));
@@ -339,6 +384,15 @@ impl Versions {
             Owner::Draft(path) => format!("{UNNAMED}-{}", print(path)),
         })
     }
+}
+
+/// Vrai si ce que l'on cherche n'est plus là. 3 : c'est ainsi que Windows dit que son dossier non plus.
+fn says_gone(cause: Cause, system: Option<u32>) -> bool {
+    cause == Cause::Missing || system == Some(3)
+}
+
+fn is_gone(fault: Fault) -> bool {
+    says_gone(fault.cause, fault.system)
 }
 
 /// Ce que dit un nom de version.
@@ -378,13 +432,15 @@ fn versions_in(entries: Vec<Entry>) -> Vec<Version> {
     let mut all: Vec<Version> = entries
         .filter_map(|entry| {
             let named = Named::parse(&entry.name)?;
+            let own = named.reason.strip_suffix(JOINED);
             Some(Version {
                 taken: Duration::from_secs(named.taken),
                 reason: Reason::ALL
                     .into_iter()
-                    .find(|reason| reason.word() == named.reason),
+                    .find(|reason| reason.word() == own.unwrap_or(named.reason)),
                 size: entry.look.size,
                 secrecy: entry.look.secrecy,
+                is_joined: own.is_some(),
                 name: entry.name,
             })
         })

@@ -243,7 +243,7 @@ impl App {
         }
         let wanted = ctx.input(|input| input.viewport().close_requested());
         if wanted && !self.files.is_done {
-            self.let_gone_go(ctx);
+            self.let_gone_go();
             self.begin_leaving(ctx, now);
         }
         self.exchange(ctx, now);

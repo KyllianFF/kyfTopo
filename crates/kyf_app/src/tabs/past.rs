@@ -5,7 +5,7 @@
 
 use super::{Notice, Tab, Tabs, busy};
 use crate::file_texts::Moment;
-use crate::files::{Demand, Failure, Past, Seen, ShelfJob, VersionId, Work};
+use crate::files::{Demand, Failure, Past, Proof, Seen, ShelfJob, VersionId, Work};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_storage::{Reason, Secrecy};
@@ -117,7 +117,8 @@ impl Tabs {
     pub(super) fn move_versions(&mut self, old: PathBuf, new: PathBuf) {
         let history = self.history.as_mut().filter(|history| history.path == old);
         let is_shown = history.map(|history| history.path.clone_from(&new)).is_some();
-        self.out.push(Demand::Shelf(ShelfJob::Move(old, new)));
+        self.out
+            .push(Demand::Shelf(ShelfJob::Move(old, new, Proof::Given)));
         if is_shown {
             self.seek_versions();
         }

@@ -5,7 +5,7 @@
 
 use super::jobs::{
     EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
-    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
+    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Stranger, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Removed, Saving, open};
@@ -480,10 +480,17 @@ impl<D: Disk> FileDesk<D> {
         let found = file.fingerprint();
         let is_known = known.is_some_and(|known| found.to_string() == known);
         let place = self.hold(errand, file);
-        if !is_known {
-            self.of(errand)?.file.disown();
+        if is_known {
+            return Ok(FileReply::Attached(place, lock, None));
         }
-        Ok(FileReply::Attached(place, lock, (!is_known).then_some(found)))
+        self.of(errand)?.file.disown();
+        // Avant toute écriture : garder l'autre contenu ferait déjà une version.
+        let versions = self.versions.list(&self.disk, &place.path);
+        let stranger = Stranger {
+            print: found,
+            is_bare: versions.is_ok_and(|all| all.is_empty()),
+        };
+        Ok(FileReply::Attached(place, lock, Some(stranger)))
     }
 
     fn check(&mut self, errand: &Errand) -> Answer {
@@ -574,9 +581,15 @@ impl<D: Disk> RecoveryDesk<D> {
             RecoveryJob::GiveUp(origin) => {
                 let versions = self.versions.clone();
                 RecoveryReply::Retired(self.withdraw(work, |disk, draft| {
-                    draft.set_aside(disk, &versions, origin.as_deref())
+                    draft.set_aside(disk, &versions, origin.as_deref()).is_ok()
                 }))
             }
+            RecoveryJob::PutAside(origin) => RecoveryReply::PutAside(guarded(|| {
+                let draft = self.drafts.get_mut(&work);
+                draft.map_or(Ok(()), |draft| {
+                    Ok(draft.set_aside(&self.disk, &self.versions, origin.as_deref())?)
+                })
+            })),
             RecoveryJob::Leftovers => {
                 let mut found = Vec::new();
                 let looked = catch_unwind(AssertUnwindSafe(|| self.look(&mut found)));

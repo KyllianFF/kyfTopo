@@ -227,7 +227,7 @@ fn une_vieille_copie_ecartee_ne_se_perd_pas() {
         write_draft(&mut draft, &disk, NEW, 1).unwrap();
         disk.restart();
         disk.break_down(broken);
-        let is_gone = draft.set_aside(&disk, &versions(), Some(Path::new(FILE)));
+        let is_gone = draft.set_aside(&disk, &versions(), Some(Path::new(FILE))).is_ok();
         let count = disk.trace().len();
         disk.break_down(None);
         let holds = |folder: &str| {

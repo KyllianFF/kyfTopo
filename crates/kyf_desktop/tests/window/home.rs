@@ -1313,14 +1313,16 @@ fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
     }
 }
 
-/// « Écarter » un travail d'un lancement d'avant : sa ligne ne revient pas le temps que le disque réponde. S'il refuse, elle revient, et
+/// « Écarter » un travail, de ce lancement ou d'avant : sa ligne ne revient pas le temps que le disque réponde. S'il refuse, elle revient, et
 /// un message le dit.
 #[test]
 fn un_travail_ecarte_ne_reparait_que_si_le_disque_refuse() {
-    for refuses in [false, true] {
+    for (refuses, is_new_launch) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut bench = Bench::new();
         drafts(&mut bench, 1);
-        bench.crash(Vec::new());
+        if is_new_launch {
+            bench.crash(Vec::new());
+        }
         bench.until("sa ligne", |window| names(window).len() == 1);
         bench.window.run();
         let name = names(&bench.window)[0].clone();

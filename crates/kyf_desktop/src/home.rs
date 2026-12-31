@@ -515,7 +515,8 @@ impl Home {
     pub fn date_drafts(&mut self, tabs: &Tabs, now: impl Fn() -> Duration) {
         self.closed.retain(|work, _| {
             let mut all = tabs.closed_drafts().chain(tabs.closed_unsaved());
-            all.any(|tab| tab.work() == *work)
+            // Le disque peut encore refuser d'écarter celui-là : il reviendrait avec sa date.
+            tabs.is_going_aside(*work) || all.any(|tab| tab.work() == *work)
         });
         for tab in tabs.closed_drafts().chain(tabs.closed_unsaved()) {
             self.closed.entry(tab.work()).or_insert_with(&now);
