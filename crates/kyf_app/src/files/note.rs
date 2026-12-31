@@ -1,6 +1,7 @@
 //! La fiche d'une copie de reprise : d'où vient le travail.
 
 use kyf_format::MAX_RECOVERY;
+use kyf_storage::Secrecy;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -21,6 +22,9 @@ pub struct Note {
     pub written: u64,
     /// Vrai si l'utilisateur a fermé l'onglet : son travail attend, sans revenir seul.
     pub closed: bool,
+    /// Vrai si le système protège ce travail, ou l'a protégé un jour. La copie elle-même ne le dit pas : elle est chiffrée aussi quand le
+    /// dossier de ce poste l'est. `None` : elle vient d'une version qui ne le disait pas.
+    pub protected: Option<bool>,
 }
 
 /// Sans le chemin entier : voir [`super::Place`].
@@ -32,6 +36,7 @@ impl fmt::Debug for Note {
             .field("fingerprint", &self.fingerprint)
             .field("written", &self.written)
             .field("closed", &self.closed)
+            .field("protected", &self.protected)
             .finish()
     }
 }
@@ -53,6 +58,14 @@ impl Note {
             })
     }
 
+    /// Comment garder ce travail, d'après sa copie. Dans le doute, comme elle.
+    pub(crate) fn secrecy(&self, copy: Secrecy) -> Secrecy {
+        match self.protected {
+            Some(false) => Secrecy::Ordinary,
+            Some(true) | None => copy,
+        }
+    }
+
     /// `None` si ce n'en est pas une.
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
         serde_json::from_slice(bytes).ok()
@@ -71,6 +84,7 @@ mod tests {
             fingerprint: Some("0a1b".into()),
             written: 1_798_700_000,
             closed: true,
+            protected: Some(true),
         };
         assert_eq!(Note::read(&note.bytes()).unwrap(), note);
         let long = Note {
@@ -82,5 +96,10 @@ mod tests {
         // Un champ de plus, ou de moins, ne gêne pas.
         assert_eq!(Note::read(br#"{"name":"a","plus":1}"#).unwrap().name, "a");
         assert_eq!(Note::read(b"rien"), None);
+        // Une fiche qui ne dit rien de la protection : la copie fait foi.
+        let secrecy = |text: &[u8]| Note::read(text).unwrap().secrecy(Secrecy::Encrypted);
+        assert_eq!(secrecy(br#"{"name":"a"}"#), Secrecy::Encrypted);
+        assert_eq!(secrecy(br#"{"protected":true}"#), Secrecy::Encrypted);
+        assert_eq!(secrecy(br#"{"protected":false}"#), Secrecy::Ordinary);
     }
 }

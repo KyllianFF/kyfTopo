@@ -564,6 +564,12 @@ impl<D: Disk> RecoveryDesk<D> {
             RecoveryJob::Discard => {
                 RecoveryReply::Retired(self.withdraw(work, |disk, draft| draft.discard(disk)))
             }
+            RecoveryJob::GiveUp(origin) => {
+                let versions = self.versions.clone();
+                RecoveryReply::Retired(self.withdraw(work, |disk, draft| {
+                    draft.set_aside(disk, &versions, origin.as_deref())
+                }))
+            }
             RecoveryJob::Leftovers => {
                 let mut found = Vec::new();
                 let looked = catch_unwind(AssertUnwindSafe(|| self.look(&mut found)));
@@ -628,14 +634,13 @@ impl<D: Disk> RecoveryDesk<D> {
             let theirs = whole(&open(&bytes).ok()?.session)?;
             let found = self.disk.look(path).ok()?;
             let is_later = left.look.modified > found.modified + TOGETHER;
-            (!is_later && whole(session)? == theirs).then_some((found.secrecy, read))
+            let is_exposed = found.secrecy < note.secrecy(left.look.secrecy);
+            (!is_later && !is_exposed && whole(session)? == theirs).then_some(read)
         };
-        let Ok(Some((secrecy, read))) = catch_unwind(AssertUnwindSafe(look)) else {
+        let Ok(Some(read)) = catch_unwind(AssertUnwindSafe(look)) else {
             return Some(left);
         };
-        left.forget_saved(&self.disk, secrecy, &read)
-            .err()
-            .map(|(left, _)| left)
+        left.forget_saved(&self.disk, &read).err().map(|(left, _)| left)
     }
 
     /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
@@ -660,7 +665,7 @@ impl<D: Disk> RecoveryDesk<D> {
             };
             let id = LeftoverId(self.next);
             self.next += 1;
-            let secrecy = left.look.secrecy;
+            let secrecy = note.secrecy(left.look.secrecy);
             self.leftovers.insert(id, (left, note.path.clone()));
             found.push(Leftover {
                 id,

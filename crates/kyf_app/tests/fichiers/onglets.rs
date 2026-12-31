@@ -653,6 +653,72 @@ fn rester_rend_ce_qu_on_allait_fermer_sans_garder() {
     }
 }
 
+/// « Fermer sans garder », puis l'utilisateur redemande ce schéma pendant qu'un autre retient la fermeture : il ne part plus sans un
+/// nouveau oui.
+#[test]
+fn un_schema_redemande_ne_part_plus_sans_garder() {
+    for how in ["onglets", "kyfTopo", "rouvert"] {
+        let far = "/partage/loin.kyftopo";
+        let mut world = opened();
+        world.disk.put(far, &bytes(small(3)));
+        // Un premier enregistrement : l'état d'ouverture est dans les versions.
+        world.edit(20.0);
+        world.pass(s(5));
+        world.edit(20.0);
+        let (work, mine) = (world.shown(), world.document());
+        (world.weather.borrow_mut().files, world.weather.borrow_mut().local) = (Some(112), Some(112));
+        world.pass(s(5));
+        let other = world.open(far);
+        world.mute(far, true);
+        world.edit(20.0);
+        world.pass(s(2));
+        if how == "kyfTopo" {
+            world.tabs.quit(world.now);
+        } else {
+            world.tabs.close(work, world.now);
+            world.tabs.close(other, world.now);
+        }
+        world.pass(s(5));
+        world.tabs.close_anyway(work, world.now);
+        world.pass(s(1));
+        assert_eq!(
+            world.tabs.question(world.now),
+            Some(Question::Leave(other)),
+            "{how}"
+        );
+        if how == "rouvert" {
+            // La place revient : il s'enregistre, donc se ferme, et l'utilisateur le rouvre.
+            world.weather.borrow_mut().files = None;
+            world.pass(s(60));
+            assert!(world.tabs.get(work).is_none());
+            world.tabs.reopen(world.now);
+        } else {
+            world.tabs.open([PathBuf::from(A)]);
+        }
+        world.pass(s(1));
+        assert_eq!(world.shown(), work, "{how}");
+        let is_leaving = world.tabs.close_anyway(other, world.now);
+        world.pass(s(2));
+        assert!(!is_leaving, "{how}");
+        let tab = world.tabs.get(work).expect("il est parti sans un oui");
+        assert_eq!(tab.session().document(), &mine);
+        if how == "kyfTopo" {
+            assert_eq!(world.tabs.question(world.now), Some(Question::Leave(work)));
+        } else {
+            // Le refermer repose la question, ou l'enregistre.
+            world.edit(20.0);
+            world.weather.borrow_mut().files = Some(112);
+            world.tabs.close(work, world.now);
+            world.pass(s(5));
+            assert_eq!(
+                world.tabs.question(world.now),
+                Some(Question::Leave(work)),
+                "{how}"
+            );
+        }
+    }
+}
+
 #[test]
 fn quitter_avec_trois_schemas_modifies_ne_demande_rien() {
     let mut world = opened();

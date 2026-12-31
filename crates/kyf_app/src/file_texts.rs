@@ -750,16 +750,21 @@ pub fn resume(all: &[(&Leftover, Origin)], clock: Clock<'_>) -> Resume {
             choices,
         }
     };
-    let what = match all {
-        [(left, _)] => format!("« {} »", left.note.name),
-        _ => format!("{} schémas", count(all.len())),
+    let (what, place) = match all {
+        [(left, _)] => (format!("« {} »", left.note.name), "le fichier"),
+        _ => (format!("{} schémas", count(all.len())), "leurs fichiers"),
+    };
+    // L'utilisateur en a fermé un lui-même : rien ne s'est arrêté tout seul.
+    let text = if all.iter().any(|(left, _)| left.note.closed) {
+        format!("Votre dernier travail sur {what} n'est pas dans {place}.")
+    } else {
+        format!("L'application s'est arrêtée avant d'enregistrer {what}.")
     };
     let (buttons, keyboard): (&[Button], _) = match all {
         [(_, Origin::Open)] => (&[Button::SetAside, Button::Both], Button::Both),
         [_] => (&[Button::SetAside, Button::Both, Button::Resume], Button::Resume),
         _ => (&[Button::Continue], Button::Continue),
     };
-    let text = format!("L'application s'est arrêtée avant d'enregistrer {what}.");
     Resume {
         asked: Asked {
             help: Some("Écarté, votre travail reste dans les versions précédentes.".to_owned()),
@@ -1277,6 +1282,30 @@ mod tests {
             many.asked.text,
             "L'application s'est arrêtée avant d'enregistrer 2 schémas."
         );
+        // Fermé exprès : rien ne s'est arrêté tout seul.
+        let closed = Leftover {
+            id: crate::files::LeftoverId(2),
+            note: crate::files::Note {
+                closed: true,
+                ..left.note.clone()
+            },
+            session: crate::session::Session::new(crate::samples::siege().unwrap()),
+            secrecy: kyf_storage::Secrecy::Ordinary,
+        };
+        let text = |all: &[&Leftover]| {
+            let all: Vec<_> = all.iter().map(|left| (*left, Origin::Unknown)).collect();
+            resume(&all, clock()).asked.text
+        };
+        assert_eq!(
+            text(&[&closed]),
+            "Votre dernier travail sur «\u{a0}Réseau du siège\u{a0}» n'est pas dans le fichier."
+        );
+        for all in [[&closed, &closed], [&left, &closed]] {
+            assert_eq!(
+                text(&all),
+                "Votre dernier travail sur 2 schémas n'est pas dans leurs fichiers."
+            );
+        }
         assert!(one.lines[0].choices.is_empty());
         assert_eq!(many.lines[0].choices[0], Button::Resume);
         assert!(many.lines[1].choices.is_empty());
