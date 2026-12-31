@@ -1,0 +1,348 @@
+//! Le plan, dessiné en cellules de draw.io.
+
+use super::Options;
+use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Wire};
+use super::xml::{At, Color, Escaped, Number, Style, attribute};
+use super::{Report, cells::draw};
+use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use kyf_catalog::DeviceKind;
+use kyf_layout::{Drawing, Layout};
+use kyf_model::{CableShape, Document, one_line};
+use kyf_scene::label::{Side, TEXT_SIZE};
+use kyf_scene::path::Ellipse;
+use kyf_scene::theme::Theme;
+use kyf_scene::{Point, Token};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+/// Octets de toutes les images, au plus. Chaque équipement porte la sienne : draw.io n'a pas de dessin partagé.
+const MAX_IMAGES: usize = 16 * 1024 * 1024;
+
+/// Écrit tout le fichier. `None` si la lecture le refuserait : trop d'octets, ou trop d'éléments.
+pub fn write(
+    document: &Document,
+    layout: &Layout,
+    drawing: &Drawing,
+    options: &Options,
+) -> Option<(String, Report)> {
+    let ink = Cells {
+        theme: options.theme,
+        body: String::new(),
+        images: HashMap::new(),
+    };
+    let (ink, report) = draw(document, layout, drawing, options, ink)?;
+    let text = ink.finish(document.title());
+    let bytes = text.as_bytes();
+    let elements = bytes.windows(2).filter(|pair| pair[0] == b'<' && pair[1] != b'/');
+    (text.len() <= MAX_BYTES && elements.count() <= MAX_ELEMENTS).then_some((text, report))
+}
+
+struct Cells {
+    theme: Theme,
+    body: String,
+    /// L'image de chaque type déjà employé.
+    images: HashMap<&'static str, String>,
+}
+
+fn cable_id(link: usize) -> String {
+    format!("c{}", link + 1)
+}
+
+fn attributes(data: &Data) -> String {
+    data.iter().fold(String::new(), |mut text, (name, value)| {
+        attribute(&mut text, name, Some(value));
+        text
+    })
+}
+
+impl Cells {
+    fn color(&self, token: Token) -> Color {
+        Color(self.theme.color(token))
+    }
+
+    fn finish(self, title: &str) -> String {
+        let title = Some(one_line(title)).filter(|title| !title.is_empty());
+        format!(
+            "<mxfile host=\"kyfTopo\">\n  <diagram id=\"page-1\" name=\"{}\">\n    \
+             <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
+             arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
+             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
+             <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n",
+            Escaped(title.as_deref().unwrap_or("Page-1")),
+            self.color(Token::Plan),
+            self.body
+        )
+    }
+}
+
+impl Ink for Cells {
+    fn len(&self) -> usize {
+        self.body.len()
+    }
+
+    fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool {
+        kinds.map(|kind| kind.svg.len() * 4 / 3).sum::<usize>() <= MAX_IMAGES
+    }
+
+    fn wire(&mut self, wire: &Wire) {
+        let stroke = &wire.cable.stroke;
+        let shape = match wire.cable.shape {
+            CableShape::Straight => "endArrow=none;startArrow=none;html=1;rounded=0;",
+            // La forme est dite, et `noEdgeStyle` empêche draw.io de refaire la route.
+            CableShape::Angled => {
+                "endArrow=none;startArrow=none;html=1;rounded=1;edgeStyle=orthogonalEdgeStyle;noEdgeStyle=1;"
+            }
+            CableShape::Curved => "endArrow=none;startArrow=none;html=1;rounded=0;curved=1;",
+        };
+        let mut style = Style::new(shape)
+            .with("strokeColor", self.color(stroke.token))
+            .with("strokeWidth", Number(stroke.width));
+        if let Some(dash) = stroke.dash {
+            style = style
+                .with("dashed", 1)
+                .with("dashPattern", dash_pattern(dash))
+                .with("fixDash", 1);
+        }
+        let route = wire.route;
+        for (side, (_, square), point) in [
+            ("exit", wire.ends[0], route.first()),
+            ("entry", wire.ends[1], route.last()),
+        ] {
+            let Some(point) = point else { continue };
+            style = style
+                .with(
+                    &format!("{side}X"),
+                    Fraction((point.x - square.min.x) / square.width()),
+                )
+                .with(
+                    &format!("{side}Y"),
+                    Fraction((point.y - square.min.y) / square.height()),
+                )
+                .with(&format!("{side}Dx"), 0)
+                .with(&format!("{side}Dy"), 0)
+                .with(&format!("{side}Perimeter"), 0);
+        }
+        let mut id = cable_id(wire.link);
+        if let Some(strand) = wire.strand {
+            let _ = write!(id, "-brin-{strand}");
+        }
+        let [source, target] = wire.ends.map(|(rank, _)| rank + 1);
+        let _ = write!(
+            self.body,
+            "        <object id=\"{id}\" label=\"\"{}><mxCell style=\"{style}\" edge=\"1\" parent=\"1\" \
+             source=\"d{source}\" target=\"d{target}\"><mxGeometry relative=\"1\" as=\"geometry\">",
+            attributes(wire.data)
+        );
+        if let Some(inner) = route
+            .get(1..route.len().saturating_sub(1))
+            .filter(|inner| !inner.is_empty())
+        {
+            self.body.push_str("<Array as=\"points\">");
+            for point in inner {
+                let _ = write!(self.body, "<mxPoint {}/>", At(*point));
+            }
+            self.body.push_str("</Array>");
+        }
+        self.body.push_str("</mxGeometry></mxCell></object>\n");
+    }
+
+    /// L'étiquette est posée sur son câble : elle le suivra dans draw.io.
+    fn tag(&mut self, tag: &Tag) {
+        let center = tag.place.center();
+        let (place, point) = nearest(tag.route, center);
+        let mut style =
+            Style::new("edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];")
+                .with("fontSize", Number(tag.size))
+                .with("fontColor", self.color(tag.token));
+        if tag.is_bold {
+            style = style.with("fontStyle", 1);
+        }
+        style = match tag.frame {
+            Some(frame) => style
+                .with("labelBackgroundColor", Color(cells::back(self.theme, frame)))
+                .with("labelBorderColor", self.color(frame.token)),
+            None => style.with("labelBackgroundColor", self.color(Token::Plan)),
+        };
+        let lines = tag.lines.iter().map(|line| Escaped(line).to_string());
+        let lines = lines.collect::<Vec<String>>().join("<br>");
+        let offset = Point::new(center.x - point.x, center.y - point.y);
+        let (cable, number) = (cable_id(tag.link), self.body.len());
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"{cable}-t{number}\" label=\"{}\" decor=\"etiquette\"><mxCell style=\"{style}\" \
+             vertex=\"1\" connectable=\"0\" parent=\"{cable}\"><mxGeometry x=\"{}\" relative=\"1\" as=\"geometry\">\
+             <mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",
+            Escaped(&lines),
+            Fraction(place),
+            At(offset)
+        );
+    }
+
+    fn ring(&mut self, link: usize, ring: &Ellipse, token: Token) {
+        let (x, y) = ring.radii;
+        let corner = Point::new(ring.center.x - x, ring.center.y - y);
+        let style = Style::new("ellipse;html=1;fillColor=none;pointerEvents=0;strokeWidth=1.6;")
+            .with("strokeColor", self.color(token))
+            .with("rotation", Number(ring.angle));
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"{}-ellipse\" label=\"\" decor=\"cercle\"><mxCell style=\"{style}\" vertex=\"1\" \
+             connectable=\"0\" parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            cable_id(link),
+            At(corner),
+            Number(2.0 * x),
+            Number(2.0 * y)
+        );
+    }
+
+    fn node(&mut self, node: &Node) {
+        let square = node.square;
+        let look = if node.has_icon {
+            let kind = node.kind;
+            let image = self.images.entry(kind.key).or_insert_with(|| image(kind.svg));
+            Style::new("shape=image;aspect=fixed;imageAspect=0;").with("image", image)
+        } else {
+            Style::new("rounded=1;strokeColor=none;").with("fillColor", Color(node.kind.color))
+        };
+        let [size, small] = node.sizes;
+        let mut html = format!("<b>{}</b>", Escaped(node.name));
+        if let Some(address) = node.address {
+            let _ = write!(
+                html,
+                "<br><span style=\"font-family:monospace;font-size:{}px;color:{}\">{}</span>",
+                Number(small),
+                self.color(Token::Second),
+                Escaped(address)
+            );
+        }
+        let (words, offset) = match node.place {
+            Some((Side::Right, place)) => (
+                "labelPosition=right;align=left;verticalLabelPosition=middle;verticalAlign=middle;",
+                Point::new(place.min.x - square.max.x, place.center().y - square.center().y),
+            ),
+            Some((Side::Left, place)) => (
+                "labelPosition=left;align=right;verticalLabelPosition=middle;verticalAlign=middle;",
+                Point::new(place.max.x - square.min.x, place.center().y - square.center().y),
+            ),
+            Some((Side::Above, place)) => (
+                "labelPosition=center;align=center;verticalLabelPosition=top;verticalAlign=bottom;",
+                Point::new(place.center().x - square.center().x, place.max.y - square.min.y),
+            ),
+            Some((Side::Below | Side::Center, place)) => (
+                "labelPosition=center;align=center;verticalLabelPosition=bottom;verticalAlign=top;",
+                Point::new(place.center().x - square.center().x, place.min.y - square.max.y),
+            ),
+            None => (
+                "labelPosition=center;align=center;verticalLabelPosition=bottom;verticalAlign=top;",
+                Point::default(),
+            ),
+        };
+        let style = format!("{look}html=1;whiteSpace=nowrap;spacing=0;{words}");
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"d{}\" label=\"{}\"{}><mxCell style=\"{style}fontSize={};fontColor={};\
+             labelBackgroundColor={};\" vertex=\"1\" parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" \
+             as=\"geometry\"><mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",
+            node.rank + 1,
+            Escaped(&html),
+            attributes(node.data),
+            Number(size),
+            self.color(Token::Text),
+            self.color(Token::Plan),
+            At(square.min),
+            Number(square.width()),
+            Number(square.height()),
+            At(offset)
+        );
+    }
+
+    fn entry(&mut self, entry: &Entry) {
+        let style = Style::new(
+            "text;html=1;align=left;verticalAlign=middle;whiteSpace=nowrap;strokeColor=none;fillColor=none;",
+        )
+        .with("fontSize", TEXT_SIZE)
+        .with("fontColor", self.color(entry.token));
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"v{}\" label=\"{}\"{}><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{LEGEND_WIDTH}\" height=\"{LEGEND_LINE}\" as=\"geometry\"/></mxCell></object>",
+            entry.rank,
+            Escaped(&Escaped(entry.text).to_string()),
+            attributes(entry.data),
+            At(entry.corner)
+        );
+    }
+}
+
+/// Une part d'une longueur : le plan peut mesurer cent mille unités, trois décimales n'y suffiraient pas.
+struct Fraction(f64);
+
+impl std::fmt::Display for Fraction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", (self.0 * 1e6).round() / 1e6 + 0.0)
+    }
+}
+
+/// Des tirets, en unités du plan : `fixDash` dit à draw.io de ne pas les multiplier par l'épaisseur.
+pub fn dash_pattern([full, gap, next, last]: kyf_scene::Dash) -> String {
+    if (full, gap) == (next, last) {
+        format!("{} {}", Number(full), Number(gap))
+    } else {
+        format!(
+            "{} {} {} {}",
+            Number(full),
+            Number(gap),
+            Number(next),
+            Number(last)
+        )
+    }
+}
+
+/// L'image d'un type. Sans « ;base64 » : le point-virgule finirait la clé, et draw.io la lit ainsi.
+fn image(svg: &str) -> String {
+    // Sans taille à elle, une image vectorielle se dessine mal dans certains navigateurs.
+    let svg = svg.replacen("<svg ", "<svg width=\"64\" height=\"64\" ", 1);
+    format!("data:image/svg+xml,{}", STANDARD.encode(svg))
+}
+
+/// L'endroit d'un tracé le plus proche d'un point : de −1 au départ à 1 à l'arrivée, puis le point où draw.io y pose une étiquette. Il
+/// arrondit la distance à l'unité.
+fn nearest(route: &[Point], to: Point) -> (f64, Point) {
+    let far = |a: Point, b: Point| (b.x - a.x).hypot(b.y - a.y);
+    let at =
+        |a: Point, b: Point, share: f64| Point::new(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share);
+    let (mut length, mut best, mut along) = (0.0, f64::INFINITY, 0.0);
+    for pair in route.windows(2) {
+        let &[a, b] = pair else { continue };
+        let own = far(a, b);
+        let dot = (to.x - a.x) * (b.x - a.x) + (to.y - a.y) * (b.y - a.y);
+        let share = if own > 0.0 {
+            (dot / (own * own)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let gap = far(at(a, b, share), to);
+        if gap < best {
+            (best, along) = (gap, length + share * own);
+        }
+        length += own;
+    }
+    let first = route.first().copied().unwrap_or_default();
+    if length <= 0.0 {
+        return (0.0, first);
+    }
+    let mut left = along.round();
+    let mut point = first;
+    for pair in route.windows(2) {
+        let &[a, b] = pair else { continue };
+        let own = far(a, b);
+        point = at(a, b, if own > 0.0 { (left / own).min(1.0) } else { 0.0 });
+        if left <= own {
+            break;
+        }
+        left -= own;
+    }
+    (along.round() / length * 2.0 - 1.0, point)
+}

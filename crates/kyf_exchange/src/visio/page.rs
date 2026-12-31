@@ -402,6 +402,11 @@ fn look(shape: &Seen, master: Option<&Master>, is_part: bool) -> Look {
     if shape.own.sort == Sort::Object {
         return Look::Object;
     }
+    if shape.own.mark.is_some() {
+        let kind = shape.own.properties.iter().find(|own| own.key == "type");
+        let kind = kind.and_then(|own| kyf_catalog::find(own.value.as_deref()?));
+        return kind.map_or(Look::Text, |kind| Look::Device(Some(kind.key), false));
+    }
     let label = shape.text();
     let role = shape
         .own
@@ -570,6 +575,18 @@ fn draw_line(
             .styled(name, 0)
             .is_some_and(|arrow| arrow != "0" && arrow != "Themed")
     });
+    // Un câble de kyfTopo dit sa forme, même si son tracé est droit ; tout autre tiret y est celui de son support.
+    let is_ours = shape.own.mark.is_some();
+    let is_angled = if is_ours {
+        shape.get("ShapeRouteStyle") == Some("1")
+    } else {
+        is_angled
+    };
+    let dash = if is_ours && !["2", "3"].contains(&shape.get("LinePattern").unwrap_or("1")) {
+        0
+    } else {
+        dash
+    };
     let shape_rank = if is_curved { 2 } else { usize::from(is_angled) };
     let color = shape.own.cells.get("LineColor");
     let usual = shape.base.and_then(|base| base.cells.get("LineColor"));
@@ -583,7 +600,11 @@ fn draw_line(
         } else {
             "endArrow=none;"
         },
-        if has_color { "strokeColor=other;" } else { "" },
+        if has_color && !is_ours {
+            "strokeColor=other;"
+        } else {
+            ""
+        },
     ]
     .concat();
     if let (Some(x), Some(y)) = (
@@ -660,6 +681,24 @@ fn along(route: &[Position], to: Position) -> f64 {
     if place.abs() > 0.5 { place } else { 0.0 }
 }
 
+/// Les données que kyfTopo écrit pour se relire, les mêmes que dans draw.io.
+const OURS: [&str; 11] = [
+    "type", "nom", "ip", "support", "portA", "portB", "vlanA", "vlanB", "debit", "vlan", "couleur",
+];
+
+/// Ce qu'une forme de kyfTopo dit d'elle-même. `None` : elle vient d'ailleurs.
+fn own_data(shape: &Shape) -> Option<Vec<(&'static str, String)>> {
+    let mark = shape.mark.as_deref()?;
+    if mark != "1" {
+        return Some(vec![("decor", mark.to_owned())]);
+    }
+    let known = shape.properties.iter().filter_map(|own| {
+        let name = OURS.iter().find(|name| **name == own.key)?;
+        Some((*name, own.value.clone()?))
+    });
+    Some(known.collect())
+}
+
 /// Le masque de sous-réseau d'une adresse, en nombre de bits : 24 pour 255.255.255.0.
 fn prefix(mask: &str) -> Option<u32> {
     let mask = u32::from(mask.trim().parse::<std::net::Ipv4Addr>().ok()?);
@@ -668,6 +707,10 @@ fn prefix(mask: &str) -> Option<u32> {
 
 /// Les données de forme : l'adresse et le nom sont repris s'ils se lisent, les autres sont citées par leur nom.
 fn read_data(shape: &Seen, drawn: &mut Drawn) {
+    if let Some(data) = own_data(shape.own) {
+        drawn.data = data;
+        return;
+    }
     let bases = shape
         .base
         .map(|base| base.properties.as_slice())

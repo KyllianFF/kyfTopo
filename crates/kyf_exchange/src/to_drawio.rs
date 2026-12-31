@@ -6,15 +6,17 @@
 //!
 //! Le tracé est donné tout fait : c'est celui de l'écran. draw.io ne le recalcule pas.
 
-mod cells;
+pub(crate) mod cells;
+mod ink;
 mod leaks;
 mod said;
-mod xml;
+pub(crate) mod xml;
 
-pub(crate) use cells::{dash_pattern, legend_text};
+pub(crate) use cells::legend_text;
+pub(crate) use ink::dash_pattern;
 
 use crate::drawio::MAX_BYTES;
-use kyf_layout::{Layout, Texts};
+use kyf_layout::{Drawing, Layout, Texts};
 use kyf_model::{Document, ModelError, one_line};
 use kyf_scene::theme::Theme;
 use std::borrow::Cow;
@@ -82,6 +84,12 @@ pub enum Loss {
     Lock,
     /// Équipements dessinés par un carré de couleur : avec tant d'images, le fichier serait trop gros.
     PlainIcon,
+    /// Étiquettes de câble posées sur la page : dans Visio, elles ne suivent pas leur câble.
+    LooseLabel,
+    /// Câbles en tirets : Visio a les siens, un peu différents.
+    Dash,
+    /// Titre coupé : une page de Visio n'a que 31 caractères pour son nom.
+    Title,
     /// VLAN absents de la légende : un autre a le même numéro, ou elle n'est pas demandée.
     Vlan,
 }
@@ -197,7 +205,7 @@ impl Report {
         own.map_or(0, |(_, count)| *count)
     }
 
-    fn add(&mut self, loss: Loss, count: usize) {
+    pub(crate) fn add(&mut self, loss: Loss, count: usize) {
         if count == 0 {
             return;
         }
@@ -249,7 +257,7 @@ impl fmt::Display for WriteError {
         match self {
             Self::TooLarge => write!(
                 f,
-                "{} : le fichier draw.io serait trop gros pour se relire (plus de {} Mo, ou trop d'objets)",
+                "{} : le fichier serait trop gros pour se relire (plus de {} Mo, ou trop d'objets)",
                 self.code(),
                 MAX_BYTES / 1024 / 1024
             ),
@@ -276,12 +284,23 @@ pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
 /// # Errors
 /// Voir [`WriteError`].
 pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, WriteError> {
+    let (text, report) = write_masked(document, layout, options, ink::write)?;
+    Ok(Export { text, report })
+}
+
+/// Masque, puis écrit avec `write`, qui ne voit rien de l'original. Le compte rendu dit ce qui reste en clair.
+pub(crate) fn write_masked<T>(
+    document: &Document,
+    layout: &Layout,
+    options: &Options,
+    write: impl FnOnce(&Document, &Layout, &Drawing, &Options) -> Option<(T, Report)>,
+) -> Result<(T, Report), WriteError> {
     let masked = masked(document, options)?;
     // Les étiquettes se placent d'après leur texte : une valeur masquée ne laisse pas deviner sa longueur.
     let drawing = layout.clone().write(&masked, &Texts::of(&masked));
-    let (text, mut report) = cells::write(&masked, layout, &drawing, options).ok_or(WriteError::TooLarge)?;
+    let (written, mut report) = write(&masked, layout, &drawing, options).ok_or(WriteError::TooLarge)?;
     report.leaks = leaks(document, layout, options);
-    Ok(Export { text, report })
+    Ok((written, report))
 }
 
 /// Le schéma, valeurs masquées déjà remplacées : rien de ce qui suit ne voit l'original.
@@ -310,4 +329,4 @@ fn masked<'a>(document: &'a Document, options: &Options) -> Result<Cow<'a, Docum
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

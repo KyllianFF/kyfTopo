@@ -10,9 +10,9 @@ use kyf_model::{
 use kyf_scene::Point;
 use std::collections::{HashMap, HashSet};
 
-mod plan;
-mod random;
-mod secrets;
+pub(crate) mod plan;
+pub(crate) mod random;
+pub(crate) mod secrets;
 
 use random::Random;
 
@@ -42,7 +42,7 @@ fn sample(rank: usize) -> Document {
 }
 
 /// Les exemples et les modèles, tels quels, puis avec toutes leurs étiquettes : le siège cache ses ports.
-fn samples() -> impl Iterator<Item = (String, Document)> {
+pub(crate) fn samples() -> impl Iterator<Item = (String, Document)> {
     (0..SAMPLES.len()).flat_map(|rank| {
         let (plain, name) = (sample(rank), SAMPLES[rank].0);
         let full = plain.clone().with_labels(all_labels());
@@ -50,7 +50,7 @@ fn samples() -> impl Iterator<Item = (String, Document)> {
     })
 }
 
-fn all_labels() -> LabelSettings {
+pub(crate) fn all_labels() -> LabelSettings {
     LabelSettings {
         vlans: VlanLabels::All,
         ..LabelSettings::default()
@@ -346,10 +346,40 @@ fn check(name: &str, document: &Document, options: &Options) -> Export {
     let export = export(document, options);
     check_syntax(name, &export.text);
     check_said(name, document, &export.text);
-    let page = read_back(&export.text);
+    check_read(
+        name,
+        document,
+        options,
+        &export.report,
+        &read_back(&export.text),
+        false,
+    );
+    export
+}
+
+/// Compare le schéma au même, relu. `is_moved` : seul l'écart entre les équipements compte, une page de Visio commence où elle veut.
+pub(crate) fn check_read(
+    name: &str,
+    document: &Document,
+    options: &Options,
+    report: &Report,
+    page: &drawio::Page,
+    is_moved: bool,
+) {
     let shown = page.document.clone().with_labels(all_labels());
-    let (before, after) = (said(document, options.legend, false), said(&shown, true, true));
-    let shown = export.report.shown;
+    let (mut before, mut after) = (said(document, options.legend, false), said(&shown, true, true));
+    if let (true, Some(from), Some(to)) = (is_moved, before.devices.first(), after.devices.first()) {
+        let shift = [0, 1].map(|axis| from.3[axis] - to.3[axis]);
+        for device in before.devices.iter_mut().chain(&mut after.devices) {
+            device.3 = device.3.map(|value| (value * 100.0).round() / 100.0);
+        }
+        for device in &mut after.devices {
+            for (value, shift) in device.3.iter_mut().zip(shift) {
+                *value = ((*value + shift) * 100.0).round() / 100.0;
+            }
+        }
+    }
+    let shown = report.shown;
     let vlans = before.links.iter().flat_map(|link| link.6.iter().flatten());
     assert_eq!(shown.port_vlans, vlans.count());
     let (before, odd) = with_shared_ports(before);
@@ -380,7 +410,6 @@ fn check(name: &str, document: &Document, options: &Options) -> Export {
     assert_eq!(shown.addresses, addresses.count());
     let ports = before.links.iter().flat_map(|link| link.5.iter().flatten());
     assert_eq!(shown.ports, ports.count());
-    export
 }
 
 /// Ce que draw.io exige, et ce qui le ferait mal lire.
@@ -732,11 +761,11 @@ fn chaque_support_a_un_mot_que_la_lecture_connait() {
     }
 }
 
-fn id(text: &str) -> ObjectId {
+pub(crate) fn id(text: &str) -> ObjectId {
     ObjectId::new(text)
 }
 
-fn at(x: f64) -> Position {
+pub(crate) fn at(x: f64) -> Position {
     Position { x, y: 0.0 }
 }
 
