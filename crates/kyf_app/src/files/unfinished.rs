@@ -83,6 +83,14 @@ impl Unfinished {
         self.mark(disk, path, None).is_ok() && verdict(disk, path, true) == Verdict::Finish
     }
 
+    /// Vrai si la marque de ce fichier dit que kyfTopo l'a effacé. Ne regarde que ce poste.
+    pub fn was_erased<D: Disk>(&self, disk: &D, path: &Path) -> bool {
+        let name = name_of(path);
+        let bytes = self.0.read(disk, &name).ok().flatten();
+        let mark = bytes.and_then(|bytes| serde_json::from_slice::<Mark>(&bytes).ok());
+        mark.is_some_and(|mark| mark.format == FORMAT && name_of(&mark.path) == name && mark.file.is_none())
+    }
+
     /// Ce qu'un arrêt a laissé. La marque d'un fichier qui est à sa place s'en va ; dans le doute, elle attend.
     pub fn all<D: Disk>(&self, disk: &D) -> Left {
         let mut left = Left::default();

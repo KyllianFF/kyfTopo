@@ -258,7 +258,6 @@ impl Tabs {
                 new: place.to_owned(),
                 // Sans empreinte, rien ne prouve que c'est le même.
                 proof: Proof::Content(print.unwrap_or_default()),
-                has_line: true,
                 was_open,
             });
         }

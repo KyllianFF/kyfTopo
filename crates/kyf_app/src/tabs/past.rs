@@ -125,7 +125,6 @@ impl Tabs {
             old,
             new,
             proof: Proof::Given(since),
-            has_line: false,
             was_open: false,
         });
         if is_shown {

@@ -208,7 +208,8 @@ pub enum ShelfJob {
     Pin(RecentId, bool),
     /// Le retirer de la liste, avec son aperçu. Son fichier et ses versions restent.
     Forget(RecentId),
-    /// « Chercher le fichier… » : il était au premier chemin, il est au second. Ses versions le suivent, si elles le peuvent. Répond
+    /// « Chercher le fichier… » : il était au premier chemin, il est au second. Ses versions le suivent, si elles le peuvent, et sa ligne
+    /// de l'accueil avec elles. S'il en reste à l'ancienne place, une ligne y reste : c'est elle qui permet de les effacer. Répond
     /// toujours : un effacement attend de savoir où elles sont.
     Move {
         /// Celui qui a maintenant ce fichier.
@@ -219,9 +220,6 @@ pub enum ShelfJob {
         new: PathBuf,
         /// Ce qui prouve que c'est le même.
         proof: Proof,
-        /// Vrai depuis une ligne de l'accueil : elle le suit aussi, et lui laisse son épingle. S'il reste des versions à l'ancienne place,
-        /// elle y reste : c'est elle qui permet de les effacer.
-        has_line: bool,
         /// Vrai si le fichier retrouvé était déjà ouvert : la réponse le dit avec le reste.
         was_open: bool,
     },
@@ -384,7 +382,6 @@ impl<D: Disk> ShelfDesk<D> {
                 old,
                 new,
                 proof,
-                has_line,
                 was_open,
             } => {
                 let (from, to) = (RecentId::of(&old), RecentId::of(&new));
@@ -400,9 +397,9 @@ impl<D: Disk> ShelfDesk<D> {
                     .versions
                     .list(disk, &old)
                     .map(|all| from != to && !all.is_empty());
-                let lines = has_line.then(|| {
+                let lines = (from != to).then(|| {
                     // Un dossier qui ne se lit pas en a peut-être.
-                    let _ = recents.follow(disk, from, to, left != Ok(false));
+                    let _ = recents.follow(disk, &old, &new, left != Ok(false));
                     recents.list(disk)
                 });
                 return Some(ShelfReply::Moved(Moved {

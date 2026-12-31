@@ -1226,6 +1226,7 @@ fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
         let work = world.open(A);
         world.edit(20.0);
         world.pass(s(10));
+        world.tabs.pin_recent(RecentId::of(Path::new(A)), true);
         let content = world.disk.content(A).unwrap();
         world.disk.other_removes(A);
         world.pass(s(20));
@@ -1240,5 +1241,9 @@ fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
         }
         assert!(count(&world, A) > 0, "{is_other}");
         assert_eq!(stayed(&mut world), [], "{is_other}");
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        let own = world.tabs.recents().get(RecentId::of(Path::new(A)));
+        assert!(own.is_some_and(|line| line.is_pinned), "{is_other}");
     }
 }

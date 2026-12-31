@@ -184,24 +184,31 @@ impl Recents {
         left
     }
 
-    /// Cette ligne suit maintenant un autre fichier, déjà dans la liste : elle lui laisse son épingle, et s'en va. `has_more` : ce poste
-    /// garde encore autre chose à l'ancienne place, et elle y reste.
-    pub fn follow<D: Disk>(
-        &self,
-        disk: &D,
-        id: RecentId,
-        now: RecentId,
-        has_more: bool,
-    ) -> Result<(), Failure> {
-        let mut pinned = false;
-        self.change(disk, id, |line| {
-            pinned = line.pinned;
-            has_more.then_some(Line {
+    /// Cette ligne suit maintenant un autre fichier : elle devient la sienne, ou lui laisse son épingle s'il en a déjà une. `has_more` : ce
+    /// poste garde encore autre chose à l'ancienne place, et une ligne y reste.
+    pub fn follow<D: Disk>(&self, disk: &D, old: &Path, new: &Path, has_more: bool) -> Result<(), Failure> {
+        let _lock = self.0.hold(disk);
+        let mut list = self.read(disk)?;
+        let (from, to) = (RecentId::of(old), RecentId::of(new));
+        let Some(rank) = list.lines.iter().position(|line| line.id() == from) else {
+            return Ok(());
+        };
+        let line = list.lines.remove(rank);
+        if has_more {
+            list.lines.push(Line {
                 pinned: false,
+                ..line.clone()
+            });
+        }
+        if let Some(other) = list.lines.iter_mut().find(|other| other.id() == to) {
+            other.pinned |= line.pinned;
+        } else {
+            list.lines.push(Line {
+                path: new.to_owned(),
                 ..line
-            })
-        })?;
-        if pinned { self.pin(disk, now, true) } else { Ok(()) }
+            });
+        }
+        self.write(disk, list)
     }
 
     /// Ce que contenait ce fichier la dernière fois qu'on l'a vu, tel qu'il s'enregistre : c'est de cela que se fait son dessin. `None`

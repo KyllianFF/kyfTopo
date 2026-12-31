@@ -582,15 +582,31 @@ impl<D: Disk> FileDesk<D> {
     /// Vrai si ce fichier n'est sûrement plus là : son disque fixe le dit, ou le dossier de son partage répond, sans lui. Un partage coupé
     /// ne dit rien. Un lecteur amovible non plus, même s'il répond : c'en est peut-être un autre, à la même lettre. La même règle que
     /// [`crate::tabs::Recents::is_surely_missing`].
+    ///
+    /// Là où le disque ne prouve rien, une marque sans numéro suffit : kyfTopo a effacé ce fichier, et un arrêt l'a empêché de finir. Un
+    /// fichier à cette place passe avant elle.
     fn is_gone(&self, path: &Path) -> Result<bool, Failure> {
-        Ok(match self.disk.whereabouts(path) {
-            Whereabouts::Missing(_) => true,
-            Whereabouts::Here | Whereabouts::Online | Whereabouts::Unsure => false,
-            Whereabouts::Far => {
-                let sight = self.seek(path)?;
-                sight.is_absent && (sight.target == path || RecentId::of(&sight.target) == RecentId::of(path))
+        let is_far = match self.disk.whereabouts(path) {
+            Whereabouts::Missing(_) => return Ok(true),
+            Whereabouts::Here | Whereabouts::Online => return Ok(false),
+            Whereabouts::Far => true,
+            Whereabouts::Unsure => false,
+        };
+        let was_erased = self.unfinished.was_erased(&self.disk, path);
+        if !is_far && !was_erased {
+            return Ok(false);
+        }
+        match self.seek(path) {
+            Ok(sight) => {
+                let is_there = sight.target == path || RecentId::of(&sight.target) == RecentId::of(path);
+                Ok(sight.is_absent && (is_there || was_erased))
             }
-        })
+            // Ni lui, ni son dossier : la clé est débranchée, ou le partage coupé.
+            Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) && was_erased => {
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn recycle(&self, errand: &Errand, path: &Path) -> Result<Removed, Failure> {

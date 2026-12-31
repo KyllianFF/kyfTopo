@@ -7,7 +7,7 @@ use crate::reprise::restarted;
 use kyf_app::file_texts;
 use kyf_app::files::{Doomed, Failure, Proof, RecentId, ShelfJob, ShelfReply, Work, open};
 use kyf_app::model::Document;
-use kyf_app::tabs::{Event, KeptWork, Notice, Preview, Question, Which};
+use kyf_app::tabs::{Choice, Event, KeptWork, Notice, Preview, Question, Which};
 use kyf_storage::{Cause, Disk};
 use std::path::Path;
 use std::time::Duration;
@@ -1803,7 +1803,6 @@ fn des_versions_en_route_ont_toujours_une_reponse() {
         old: T.into(),
         new: NEW.into(),
         proof: Proof::Given(None),
-        has_line: true,
         was_open: false,
     };
     let Some(ShelfReply::Moved(moved)) = job.nowhere() else {
@@ -1943,4 +1942,189 @@ fn un_lecteur_amovible_ne_prouve_jamais_qu_un_fichier_est_parti() {
     assert_eq!(told(&mut world), [expected]);
     assert_eq!(world.local("versions").len(), 1);
     assert!(is_listed(&world, KEY));
+}
+
+/// Coupé après le départ du fichier, sur une place qui ne prouve rien : c'est kyfTopo qui l'a effacé, et sa marque le dit. La question du
+/// fichier parti permet de finir, même si la clé n'est plus là.
+#[test]
+fn un_effacement_coupe_se_finit_sur_une_cle() {
+    for path in [KEY, FAR] {
+        let mut finished = 0;
+        for rank in 0.. {
+            let mut world = about_to_erase(path);
+            world.disk.crash(When::Before(rank));
+            world.tabs.erase(world.now);
+            world.pass(s(5));
+            if !world.disk.is_dead() {
+                break;
+            }
+            for disk in world.disk.after_reboot() {
+                let mark = disk.content(&mark_of(path)).unwrap_or_default();
+                if disk.content(path).is_some() || !mark.ends_with(b"null}") {
+                    continue;
+                }
+                let mut world = relaunched(disk);
+                if !is_listed(&world, path) {
+                    continue;
+                }
+                finished += 1;
+                assert!(ask(&mut world, line(path)).is_gone(), "{path}, coupure {rank}");
+                erase(&mut world);
+                world.pass(s(3));
+                assert!(
+                    matches!(&world.said()[..], [Notice::Cleared(_)]),
+                    "{path}, {rank}"
+                );
+                assert_eq!(traces(&world), Vec::<String>::new(), "{path}, {rank}");
+            }
+        }
+        assert!(finished > 5, "{path} : {finished}");
+    }
+}
+
+/// La marque dit que kyfTopo a effacé ce fichier. Un fichier à cette place passe avant ; une marque qui porte encore un numéro ne dit rien.
+#[test]
+fn sur_une_cle_seule_une_marque_sans_numero_prouve_le_depart() {
+    let numbered = format!("[1,{:?}]", [7; 16]);
+    // La dernière est d'une autre version de kyfTopo, l'avant-dernière d'un autre fichier.
+    for (format, path, file, is_there, is_gone) in [
+        (1, KEY, "null", false, true),
+        (1, KEY, "null", true, false),
+        (1, KEY, &numbered, false, false),
+        (1, FAR, "null", false, false),
+        (2, KEY, "null", false, false),
+    ] {
+        let mut world = with_a_version(KEY);
+        let mark = format!(r#"{{"format":{format},"path":"{path}","file":{file}}}"#);
+        world.disk.put(&mark_of(KEY), mark.as_bytes());
+        if !is_there {
+            world.disk.other_removes(KEY);
+        }
+        world.tabs.ask_erase(line(KEY), world.now);
+        world.pass(s(3));
+        let what = format!("{mark} {is_there}");
+        match world.tabs.question(world.now) {
+            Some(Question::Erase(doomed)) => assert_eq!(doomed.is_gone(), is_gone, "{what}"),
+            other => assert!(other.is_none() && !is_gone && !is_there, "{what}"),
+        }
+        assert_eq!(world.local("versions").len(), 1, "{what}");
+    }
+}
+
+/// Celui qu'on retrouve était épinglé, l'ancienne ligne non : il le reste.
+#[test]
+fn retrouver_un_fichier_epingle_le_laisse_epingle() {
+    let mut world = with_a_version(NEW);
+    world.tabs.pin_recent(id(NEW), true);
+    world.pass(s(1));
+    world.disk.put(T, &bytes(witness()));
+    let work = world.open(T);
+    world.pass(s(1));
+    let content = world.disk.content(T).unwrap();
+    world.disk.other_removes(T);
+    world.disk.put(NEW, &content);
+    world.pass(s(20));
+    world.tabs.find(work, NEW.into());
+    world.pass(s(5));
+    home(&mut world);
+    assert!(!is_listed(&world, T));
+    assert!(
+        world
+            .tabs
+            .recents()
+            .get(id(NEW))
+            .is_some_and(|line| line.is_pinned)
+    );
+}
+
+/// La clé débranchée, le partage coupé : la marque sans numéro suffit encore, et tout s'en va.
+#[test]
+fn une_cle_debranchee_n_empeche_pas_de_finir() {
+    for path in [
+        "/usb/partie/temoin-7f3.kyftopo",
+        "/partage/parti/temoin-7f3.kyftopo",
+    ] {
+        let mut world = with_a_version(path);
+        world.disk.other_removes(path);
+        let mark = format!(r#"{{"format":1,"path":"{path}","file":null}}"#);
+        world.disk.put(&mark_of(path), mark.as_bytes());
+        assert!(ask(&mut world, line(path)).is_gone(), "{path}");
+        erase(&mut world);
+        world.pass(s(3));
+        assert!(matches!(&world.said()[..], [Notice::Cleared(_)]), "{path}");
+        assert_eq!(traces(&world), Vec::<String>::new(), "{path}");
+    }
+}
+
+/// Le fichier est revenu, mais le système refuse de le montrer : un refus n'est pas une absence.
+#[test]
+fn un_refus_ne_prouve_pas_le_depart() {
+    let mut refused = 0;
+    for path in [KEY, FAR] {
+        for rank in 0..12 {
+            let mut world = with_a_version(path);
+            let mark = format!(r#"{{"format":1,"path":"{path}","file":null}}"#);
+            world.disk.put(&mark_of(path), mark.as_bytes());
+            world.disk.break_down(Some(Breakdown {
+                at: world.disk.operations() + rank,
+                code: 5,
+                lasts: true,
+                done_anyway: false,
+            }));
+            world.tabs.ask_erase(line(path), world.now);
+            world.pass(s(3));
+            match world.tabs.question(world.now) {
+                Some(Question::Erase(doomed)) => assert!(!doomed.is_gone(), "{path}, {rank}"),
+                other => refused += usize::from(other.is_none()),
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+/// Retrouvé depuis son onglet, comme depuis l'accueil : l'ancienne ligne donne son épingle, et ne reste que si des versions y sont encore.
+#[test]
+fn retrouve_depuis_l_onglet_l_ancienne_ligne_suit() {
+    for choice in [
+        None,
+        Some(Choice::Mine),
+        Some(Choice::Theirs),
+        Some(Choice::Beside),
+    ] {
+        for is_taken in [false, true] {
+            let what = format!("{choice:?} {is_taken}");
+            let mut world = if is_taken {
+                with_a_version(NEW)
+            } else {
+                World::new()
+            };
+            world.disk.put(T, &bytes(witness()));
+            let work = world.open(T);
+            world.edit(20.0);
+            world.pass(s(5));
+            world.tabs.pin_recent(id(T), true);
+            world.pass(s(1));
+            let content = world.disk.content(T).unwrap();
+            world.disk.other_removes(T);
+            let other = bytes(small(6));
+            let there = if choice.is_none() { &content } else { &other };
+            world.disk.put(NEW, there);
+            world.pass(s(20));
+            world.tabs.find(work, NEW.into());
+            world.pass(s(5));
+            if let Some(choice) = choice {
+                world.tabs.choose(work, choice, world.now);
+                world.pass(s(5));
+            }
+            home(&mut world);
+            let has_moved = choice != Some(Choice::Beside);
+            let stays = !has_moved || is_taken;
+            assert_eq!(versions_of(&world, T) > 0, stays, "{what}");
+            let pin = |path| world.tabs.recents().get(id(path)).map(|line| line.is_pinned);
+            assert_eq!(pin(T), stays.then_some(!has_moved), "{what}");
+            if has_moved {
+                assert_eq!(pin(NEW), Some(true), "{what}");
+            }
+        }
+    }
 }
