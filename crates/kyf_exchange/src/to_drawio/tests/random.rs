@@ -27,7 +27,7 @@ impl Random {
         Self(seed)
     }
 
-    fn below(&mut self, count: usize) -> usize {
+    pub fn below(&mut self, count: usize) -> usize {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut mixed = self.0;
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -35,11 +35,11 @@ impl Random {
         ((mixed ^ (mixed >> 31)) % count as u64) as usize
     }
 
-    fn chance(&mut self, out_of: usize) -> bool {
+    pub fn chance(&mut self, out_of: usize) -> bool {
         self.below(out_of) == 0
     }
 
-    fn one<T: Copy>(&mut self, among: &[T]) -> T {
+    pub fn one<T: Copy>(&mut self, among: &[T]) -> T {
         among[self.below(among.len())]
     }
 

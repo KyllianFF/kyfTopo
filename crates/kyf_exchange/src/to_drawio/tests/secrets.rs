@@ -218,9 +218,15 @@ fn ce_qu_un_masque_laisse_en_clair_est_compte() {
         ..Options::default()
     };
     let leaks = |document: &Document, options: &Options| {
-        let leaks = export(document, options).report.leaks;
+        let export = export(document, options);
+        let debug = format!("{export:?}").to_lowercase();
+        assert!(debug.contains(&export.text.len().to_string()) && !debug.contains("secret"));
+        let leaks = export.report.leaks;
         // Cela se demande aussi avant d'écrire.
-        assert_eq!(leaks, super::super::leaks(document, options));
+        assert_eq!(
+            leaks,
+            super::super::leaks(document, &kyf_layout::layout(document), options)
+        );
         assert_eq!(leaks.total(), leaks.texts().len());
         // Un journal ou une erreur qui citerait le compte rendu ne dirait rien du schéma.
         let debug = format!("{leaks:?}").to_lowercase();
@@ -300,7 +306,7 @@ fn la_liste_de_ce_qui_reste_en_clair_est_bornee() {
         hide_addresses: true,
         ..Options::default()
     };
-    let leaks = super::super::leaks(&document, &options);
+    let leaks = super::super::leaks(&document, &kyf_layout::layout(&document), &options);
     assert_eq!((leaks.total(), leaks.texts().len()), (300, MAX_LEAKS));
     assert_eq!(leaks.count(Place::DeviceName), 300);
 }

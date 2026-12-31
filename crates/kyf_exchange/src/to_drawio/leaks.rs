@@ -1,16 +1,17 @@
 //! Ce que les masques laissent en clair : un nom ou une adresse recopiés dans un port, un agrégat, un VLAN ou le titre, une adresse dans un
 //! nom d'équipement, un nom dans une adresse.
 
+use super::said::SaidPorts;
 use super::{Leaks, Options, Place};
-use kyf_model::{Document, Interface, VlanLabels, fold, one_line};
-use std::collections::HashSet;
+use kyf_layout::{Layout, cable_labels};
+use kyf_model::{Document, VlanLabels, fold, one_line};
 use std::net::Ipv6Addr;
 
 /// En dessous, un nom n'est cherché que comme mot entier : « A » est dans presque tous les textes.
 const SHORT: usize = 3;
 
 /// Les textes du fichier où quelque chose reste. Un texte n'y compte que si le schéma le montre.
-pub fn leaks(document: &Document, options: &Options) -> Leaks {
+pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
     if !options.hide_names && !options.hide_addresses {
         return Leaks::default();
     }
@@ -24,34 +25,13 @@ pub fn leaks(document: &Document, options: &Options) -> Leaks {
     };
     look(Place::Title, document.title());
 
-    // Les ports où mène un câble, et si ce câble les montre.
-    let shows_ports = settings.ports && !settings.compact;
-    let mut wired = HashSet::new();
-    let mut shown = HashSet::new();
-    for link in document.links() {
-        for end in [&link.a, &link.b] {
-            let Some(port) = &end.interface else { continue };
-            wired.insert((&end.device, port));
-            if link.shows_ports.unwrap_or(shows_ports) {
-                shown.insert((&end.device, port));
-            }
-        }
-    }
-    // Le texte d'un agrégat dit son nom et tous ses ports, câblés ou non. En compact, son nom seul.
-    for group in document.aggregates() {
-        let has = |ports: &HashSet<_>| {
-            group
-                .members
-                .iter()
-                .any(|port| ports.contains(&(&group.device, port)))
-        };
-        let is_shown = has(&shown);
-        if is_shown || (settings.compact && has(&wired)) {
-            look(Place::AggregateName, &group.name);
-        }
-        if is_shown {
-            shown.extend(group.members.iter().map(|port| (&group.device, port)));
-        }
+    let said = SaidPorts::new(document, layout, &cable_labels(document, layout));
+    for group in document
+        .aggregates()
+        .iter()
+        .filter(|group| said.has_aggregate(group))
+    {
+        look(Place::AggregateName, &group.name);
     }
     for device in document.devices() {
         if !options.hide_names {
@@ -63,9 +43,10 @@ pub fn leaks(document: &Document, options: &Options) -> Leaks {
         if let Some(address) = address {
             look(Place::DeviceAddress, address);
         }
-        let is_shown = |port: &&Interface| shown.contains(&(&device.id, &port.id));
-        for port in device.interfaces.iter().filter(is_shown) {
-            look(Place::PortName, &port.name);
+        for port in &device.interfaces {
+            if said.has_port(&device.id, &port.id) {
+                look(Place::PortName, &port.name);
+            }
         }
     }
     if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
@@ -76,25 +57,21 @@ pub fn leaks(document: &Document, options: &Options) -> Leaks {
     leaks
 }
 
-/// Ce qui est masqué.
+/// Ce qui est masqué, sans majuscules ni accents.
 struct Secrets {
-    /// Les noms et les adresses masqués, sans majuscules ni accents.
-    words: HashSet<Vec<char>>,
-    /// Leurs longueurs, de la plus petite à la plus grande.
-    lengths: Vec<usize>,
+    /// Rangés, et aucun n'est le début d'un autre : celui par lequel commence un texte, s'il y en a un, est donc le dernier qui n'est pas
+    /// après ce texte.
+    words: Vec<String>,
+    /// Ceux de moins de [`SHORT`] signes.
+    short: Vec<String>,
     /// Une adresse compte, même si aucun équipement ne la porte.
     any_address: bool,
 }
 
 impl Secrets {
     fn new(document: &Document, options: &Options) -> Self {
-        let mut words = HashSet::new();
-        let mut hide = |text: &str| {
-            let word: Vec<char> = fold(&one_line(text)).chars().collect();
-            if !word.is_empty() {
-                words.insert(word);
-            }
-        };
+        let mut words = Vec::new();
+        let mut hide = |text: &str| words.push(fold(&one_line(text)));
         for device in document.devices() {
             if options.hide_names {
                 hide(&device.name);
@@ -108,12 +85,16 @@ impl Secrets {
                 }
             }
         }
-        let mut lengths: Vec<usize> = words.iter().map(Vec::len).collect();
-        lengths.sort_unstable();
-        lengths.dedup();
+        words.retain(|word| !word.is_empty());
+        words.sort_unstable();
+        let is_short = |word: &String| word.chars().nth(SHORT - 1).is_none();
+        let (mut short, mut words): (Vec<String>, Vec<String>) = words.into_iter().partition(is_short);
+        short.dedup();
+        // Qui contient « sw-10 » contient « sw-1 » : le plus court suffit.
+        words.dedup_by(|next, kept| next.starts_with(kept.as_str()));
         Self {
             words,
-            lengths,
+            short,
             any_address: options.hide_addresses,
         }
     }
@@ -123,21 +104,24 @@ impl Secrets {
         if self.any_address && has_address(text) {
             return true;
         }
-        let text: Vec<char> = fold(&one_line(text)).chars().collect();
-        let is_edge = |at: Option<usize>| {
-            let near = at.and_then(|at| text.get(at));
-            near.is_none_or(|near| !near.is_alphanumeric())
-        };
-        (0..text.len()).any(|from| {
-            let lengths = self
-                .lengths
-                .iter()
-                .take_while(|length| from + **length <= text.len());
-            lengths.copied().any(|length| {
-                let is_whole = || is_edge(from.checked_sub(1)) && is_edge(Some(from + length));
-                text.get(from..from + length)
-                    .is_some_and(|part| self.words.contains(part) && (length >= SHORT || is_whole()))
-            })
+        let text = fold(&one_line(text));
+        let mut before = None;
+        text.char_indices().any(|(at, one)| {
+            let rest = &text[at..];
+            let is_start = !before.replace(one).is_some_and(char::is_alphanumeric);
+            let next = self.words.partition_point(|word| word.as_str() <= rest);
+            let last = next.checked_sub(1).and_then(|last| self.words.get(last));
+            last.is_some_and(|word| rest.starts_with(word.as_str())) || (is_start && self.has_short(rest))
+        })
+    }
+
+    /// Vrai si ce texte commence par un mot court, entier.
+    fn has_short(&self, text: &str) -> bool {
+        let ends = text.char_indices().map(|(at, one)| at + one.len_utf8());
+        ends.take(SHORT - 1).any(|end| {
+            let (word, rest) = text.split_at(end);
+            let is_whole = !rest.starts_with(char::is_alphanumeric);
+            is_whole && self.short.binary_search_by(|own| own.as_str().cmp(word)).is_ok()
         })
     }
 }
@@ -159,6 +143,59 @@ fn has_address(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kyf_model::{Device, ObjectId, Position};
+
+    /// La recherche en un passage trouve la même chose qu'en essayant chaque nom à chaque place.
+    #[test]
+    fn un_nom_masque_se_trouve_ou_qu_il_soit() {
+        let signs: Vec<char> = "aabé-. ".chars().collect();
+        let mut seed = 5_u64;
+        let mut text = |most: u64| -> String {
+            let mut below = |count: u64| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) % count
+            };
+            (0..below(most))
+                .map(|_| signs[below(signs.len() as u64) as usize])
+                .collect()
+        };
+        let options = Options {
+            hide_names: true,
+            ..Options::default()
+        };
+        let mut found = 0;
+        for _ in 0..4_000 {
+            let names: Vec<String> = (0..4).map(|_| text(7)).collect();
+            let devices = names.iter().enumerate().map(|(rank, name)| {
+                Device::new(
+                    ObjectId::new(format!("d{rank}")),
+                    "switch",
+                    name.as_str(),
+                    Position::default(),
+                )
+            });
+            let document = Document::new("", devices.collect(), Vec::new()).unwrap();
+            let text = text(16);
+            let plain = fold(&one_line(&text));
+            let expected = names.iter().map(|name| fold(&one_line(name))).any(|name| {
+                let is_part = |one: Option<char>| one.is_some_and(char::is_alphanumeric);
+                !name.is_empty()
+                    && plain.char_indices().any(|(at, _)| {
+                        let (before, rest) = plain.split_at(at);
+                        rest.strip_prefix(name.as_str()).is_some_and(|after| {
+                            let is_whole = !is_part(before.chars().last()) && !is_part(after.chars().next());
+                            name.chars().count() >= SHORT || is_whole
+                        })
+                    })
+            });
+            let is_found = Secrets::new(&document, &options).are_in(&text);
+            assert_eq!(is_found, expected, "{names:?} dans « {text} »");
+            found += usize::from(is_found);
+        }
+        assert!((400..3_600).contains(&found), "{found}");
+    }
 
     #[test]
     fn une_adresse_se_reconnait_dans_un_texte() {

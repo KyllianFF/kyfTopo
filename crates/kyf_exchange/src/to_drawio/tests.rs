@@ -10,6 +10,7 @@ use kyf_model::{
 use kyf_scene::Point;
 use std::collections::{HashMap, HashSet};
 
+mod plan;
 mod random;
 mod secrets;
 
@@ -184,6 +185,11 @@ fn said(document: &Document, legend: bool, is_read: bool) -> Said {
     // Un agrégat n'a qu'une étiquette.
     let layout = kyf_layout::layout(document);
     let texts = kyf_layout::cable_labels(document, &layout);
+    let names = said::SaidPorts::new(document, &layout, &texts);
+    let says_port = |link: usize, end: &End| {
+        let cable = layout.cables.iter().position(|cable| cable.link == link);
+        names.has(cable.unwrap(), end)
+    };
     let says_speed = |link: usize| {
         let cable = layout.cables.iter().position(|cable| cable.link == link).unwrap();
         texts.iter().enumerate().any(|(rank, label)| {
@@ -217,7 +223,6 @@ fn said(document: &Document, legend: bool, is_read: bool) -> Said {
         .map(|(rank, link)| {
             let label = labels.get(&rank).cloned().unwrap_or_else(|| own_label(link));
             let ends = [&link.a, &link.b];
-            let shows_ports = link.shows_ports.unwrap_or(settings.ports && !settings.compact);
             let speeds = ends.map(|end| port(end)?.speed).into_iter().flatten();
             (
                 ends.map(|end| document.rank(&end.device).unwrap()),
@@ -228,7 +233,8 @@ fn said(document: &Document, legend: bool, is_read: bool) -> Said {
                     .or(speeds.min())
                     .filter(|_| is_read || says_speed(rank)),
                 ends.map(|end| {
-                    Some(one_line(&port(end)?.name)).filter(|name| shows_ports && !name.is_empty())
+                    let name = one_line(&port(end)?.name);
+                    (says_port(rank, end) && !name.is_empty()).then_some(name)
                 }),
                 ends.map(|end| {
                     let own = vlans(end)?;
