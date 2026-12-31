@@ -106,8 +106,10 @@ pub struct Around {
     pub locked: bool,
     /// Un menu ou une question a le clavier.
     pub held: bool,
-    /// Un menu ou une question est ouvert : Échap est pour lui.
-    pub asks: bool,
+    /// Échap est pour un menu ou un champ, avant la tuile en main.
+    pub escapes: bool,
+    /// Le catalogue est ouvert : les touches sans Ctrl ne visent plus le plan.
+    pub covered: bool,
 }
 
 impl Canvas {
@@ -314,10 +316,19 @@ impl Canvas {
                     let Some(key) = input::key(key, physical_key, modifiers) else {
                         continue;
                     };
-                    let is_for_all = matches!(key, Key::F12) || key == Key::Escape && !around.asks;
+                    let is_for_all = matches!(key, Key::Escape | Key::F12);
                     let is_for_focus = matches!(key, Key::Arrow(_) | Key::Enter | Key::Space | Key::Menu);
+                    if pressed && key == Key::Escape && around.escapes && !tools.is_busy() {
+                        if !repeat {
+                            effects.push(Effect::Window(Action::Cancel));
+                        }
+                        continue;
+                    }
+                    let is_covered = around.covered && !modifiers.command && key != Key::F2;
                     if !pressed {
                         Input::KeyUp(key)
+                    } else if is_covered && !is_for_all {
+                        continue;
                     } else if is_for_all
                         || !(is_typing || around.held || around.locked || is_for_focus && is_elsewhere)
                     {

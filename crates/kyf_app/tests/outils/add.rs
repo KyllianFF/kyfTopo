@@ -5,7 +5,7 @@ use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{Action, Key, Mods};
-use kyf_app::tools::{Button, Effect, Input};
+use kyf_app::tools::{Button, Cursor, Effect, Input, Tool};
 use kyf_app::workspace::Workspace;
 use kyf_model::{Device, Document, Interface, MAX_ALL_INTERFACES, MAX_INTERFACES, ObjectId};
 use kyf_scene::Point;
@@ -433,4 +433,37 @@ fn la_main_deplace_le_plan_meme_avec_une_tuile() {
     bench.release_at(Point::new(340.0, 300.0), Button::Middle);
     assert_eq!(bench.session.view().origin.x, origin.x - 40.0);
     assert!(bench.tools.placing().is_some() && !bench.session.can_undo());
+}
+
+/// La main n'empêche pas de poser ; Espace et le bouton du milieu déplacent toujours le plan.
+#[test]
+fn une_tuile_armee_se_pose_meme_avec_la_main() {
+    let mut bench = Bench::new(trio(), 1.0);
+    bench.key(Mods::NONE, Key::Char('h'));
+    bench.tools.arm(kind("nas"));
+    bench.move_to(300.0, 300.0);
+    assert_eq!(bench.tools.cursor(), Cursor::Arrow);
+    let origin = bench.session.view().origin;
+    let slide = |bench: &mut Bench, button| {
+        bench.press_at(Point::new(300.0, 300.0), button);
+        bench.move_at(Point::new(340.0, 300.0));
+        bench.release_at(Point::new(340.0, 300.0), button);
+    };
+    bench.key(Mods::NONE, Key::Space);
+    assert_eq!(bench.tools.cursor(), Cursor::Open);
+    slide(&mut bench, Button::Primary);
+    bench.give(Input::KeyUp(Key::Space));
+    slide(&mut bench, Button::Middle);
+    assert_eq!(bench.session.view().origin.x, origin.x - 80.0);
+    assert!(bench.tools.placing().is_some() && !bench.session.can_undo());
+    bench.click(300.0, 300.0);
+    assert_eq!(bench.places()[3], (300.0, 300.0));
+    // Posée, la main reprend.
+    assert_eq!(
+        (bench.tools.tool(), bench.tools.cursor()),
+        (Tool::Hand, Cursor::Open)
+    );
+    slide(&mut bench, Button::Primary);
+    assert_eq!(bench.session.view().origin.x, origin.x - 120.0);
+    assert_eq!(bench.steps(), 1);
 }

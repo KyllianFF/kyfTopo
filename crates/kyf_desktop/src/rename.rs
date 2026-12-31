@@ -3,7 +3,12 @@
 use crate::theme::{Palette, SMALL, TEXT, background, regular, shadow, strong};
 use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, bound, enter_field, panel_frame, strip};
 use eframe::egui::{
-    self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, accesskit::Role, pos2, vec2,
+    self, Color32, Context, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextBuffer, Ui,
+    accesskit::Role,
+    pos2,
+    text::{CCursor, CCursorRange},
+    text_edit::TextEditState,
+    vec2,
 };
 use kyf_app::model::{MAX_NAME, ObjectId};
 use kyf_app::plan::Version;
@@ -37,6 +42,16 @@ enum Spot {
     Bar,
 }
 
+impl Spot {
+    /// Le nom du champ pour egui.
+    fn id(self) -> Id {
+        Id::unique(match self {
+            Self::Plan => "Nom sur le plan",
+            Self::Bar => "Nom dans la barre",
+        })
+    }
+}
+
 struct Editing {
     device: ObjectId,
     spot: Spot,
@@ -44,10 +59,53 @@ struct Editing {
     /// Pourquoi le nom est refusé.
     refusal: Option<String>,
     is_new: bool,
-    /// Le champ est à l'écran depuis la dernière image.
+    /// Son texte a été tapé avant qu'il n'arrive : le curseur va à la fin, au lieu de tout choisir.
+    is_typed: bool,
+    /// Le champ est à l'écran depuis la dernière image, ou vient de s'ouvrir.
     is_shown: bool,
     /// Sa place.
     field: Rect,
+}
+
+impl Editing {
+    /// Écrit ce qui est tapé dans ces événements, que le champ ne verra pas : il n'est pas encore là, ou il se ferme.
+    fn catch_up(&mut self, ctx: &Context, events: &[Event]) {
+        let id = self.spot.id();
+        let end = CCursor::new(self.text.chars().count());
+        let mut chosen = if self.is_new {
+            let start = if self.is_typed { end } else { CCursor::new(0) };
+            CCursorRange::two(start, end)
+        } else if ctx.memory(|memory| memory.has_focus(id)) {
+            let state = TextEditState::load(ctx, id);
+            let chosen = state.and_then(|state| state.cursor.char_range());
+            chosen.unwrap_or(CCursorRange::one(end))
+        } else {
+            return;
+        };
+        for event in events {
+            let at = match event {
+                Event::Text(text) | Event::Paste(text) => {
+                    let mut at = self.text.delete_selected(&chosen);
+                    let text = text.replace(['\r', '\n'], " ");
+                    self.text.insert_text_at(&mut at, &text, MAX_NAME);
+                    at
+                }
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } if chosen.is_empty() => self.text.delete_previous_char(chosen.primary),
+                Event::Key {
+                    key: Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } if !chosen.is_empty() => self.text.delete_selected(&chosen),
+                _ => continue,
+            };
+            chosen = CCursorRange::one(at);
+            self.is_typed = true;
+        }
+    }
 }
 
 /// Ce qui se passe ensuite.
@@ -97,9 +155,34 @@ impl Rename {
             .is_some_and(|editing| editing.spot == Spot::Plan)
     }
 
-    /// Ouvre le nom d'un équipement sur le plan, tout choisi.
-    pub fn open(&mut self, device: &ObjectId, name: &str) {
+    /// La place du nom qui s'écrit, et du refus s'il y en a un.
+    pub fn place(&self) -> Option<(&ObjectId, Rect)> {
+        let editing = self.editing.as_ref()?;
+        let refusal = if editing.refusal.is_some() { 32.0 } else { 0.0 };
+        Some((&editing.device, editing.field.expand2(vec2(0.0, refusal))))
+    }
+
+    /// Ouvre le nom d'un équipement sur le plan, tout choisi. Ce qui reste à lire de cette image est pour lui. Rend le nom à garder,
+    /// si Entrée ou Tab est déjà venue.
+    pub fn open(&mut self, ctx: &Context, device: &ObjectId, name: &str) -> Option<Named> {
         self.start(device, name, Spot::Plan);
+        let named = self.keys(ctx);
+        if named.is_none()
+            && let Some(editing) = &mut self.editing
+        {
+            let is_typed = |event: &Event| {
+                let is_text = matches!(event, Event::Text(_) | Event::Paste(_));
+                is_text || matches!(event, Event::Key { pressed: true, .. })
+            };
+            let events = ctx.input_mut(|input| {
+                let (typed, rest): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut input.events).into_iter().partition(is_typed);
+                input.events = rest;
+                typed
+            });
+            editing.catch_up(ctx, &events);
+        }
+        named
     }
 
     fn start(&mut self, device: &ObjectId, name: &str, spot: Spot) {
@@ -109,7 +192,8 @@ impl Rename {
             text: name.to_owned(),
             refusal: None,
             is_new: true,
-            is_shown: false,
+            is_typed: false,
+            is_shown: true,
             field: Rect::NOTHING,
         });
     }
@@ -119,37 +203,44 @@ impl Rename {
         self.editing.take().map(|editing| editing.device)
     }
 
-    /// À la fin d'une image : un champ qui n'a plus sa place à l'écran se ferme, et le nom d'avant reste.
-    pub fn sweep(&mut self) {
-        self.editing
-            .take_if(|editing| !std::mem::take(&mut editing.is_shown) && !editing.is_new);
+    /// À la fin d'une image : un champ qui n'a plus sa place à l'écran se ferme. Rend le nom à garder, comme pour un clic ailleurs.
+    pub fn sweep(&mut self, ctx: &Context) -> Option<Named> {
+        let is_shown = std::mem::take(&mut self.editing.as_mut()?.is_shown);
+        if is_shown {
+            None
+        } else {
+            self.leave(ctx, usize::MAX)
+        }
     }
 
     /// Le nom est refusé : le champ reste ouvert, et dit pourquoi.
     pub fn refuse(&mut self, why: String) {
         if let Some(editing) = &mut self.editing {
             editing.refusal = Some(why);
-            editing.is_new = true;
+            (editing.is_new, editing.is_typed) = (true, false);
         }
     }
 
     /// À donner avant que le plan ne voie le clic : appuyer ailleurs garde le nom, ou l'ancien s'il ne reste rien.
     pub fn left(&mut self, ui: &Ui) -> Option<Named> {
         let editing = self.editing.as_ref()?;
-        let is_away = ui.input(|input| {
-            input.events.iter().any(|event| {
-                let egui::Event::PointerButton { pos, pressed, .. } = event else {
+        let away = ui.input(|input| {
+            input.events.iter().position(|event| {
+                let Event::PointerButton { pos, pressed, .. } = event else {
                     return false;
                 };
                 *pressed && !editing.field.contains(*pos)
             })
         });
-        if is_away { self.leave() } else { None }
+        self.leave(ui.ctx(), away?)
     }
 
-    /// Ferme le champ. Rend le nom à garder ; s'il ne reste rien d'écrit, l'ancien reste.
-    pub fn leave(&mut self) -> Option<Named> {
-        let editing = self.editing.take()?;
+    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend le nom à garder ; s'il ne reste
+    /// rien d'écrit, l'ancien reste.
+    pub fn leave(&mut self, ctx: &Context, count: usize) -> Option<Named> {
+        let mut editing = self.editing.take()?;
+        let events: Vec<Event> = ctx.input(|input| input.events.iter().take(count).cloned().collect());
+        editing.catch_up(ctx, &events);
         (!editing.text.trim().is_empty()).then_some(Named {
             device: editing.device,
             name: editing.text,
@@ -157,36 +248,48 @@ impl Rename {
         })
     }
 
-    /// Les touches du champ, prises avant lui.
-    fn keys(&self, ui: &Ui, id: Id) -> Option<Named> {
-        let editing = self.editing.as_ref()?;
-        if !ui.memory(|memory| memory.has_focus(id)) {
+    /// Les touches du champ, prises avant lui, avec ce qui est tapé à la même image juste avant elles.
+    fn keys(&mut self, ctx: &Context) -> Option<Named> {
+        let editing = self.editing.as_mut()?;
+        let spot = editing.spot;
+        if !editing.is_new && !ctx.memory(|memory| memory.has_focus(spot.id())) {
             return None;
         }
-        let then = ui.input_mut(|input| {
-            if input.consume_key(Modifiers::NONE, Key::Enter) {
-                Some(Then::Back)
-            } else if input.consume_key(Modifiers::SHIFT, Key::Tab) {
-                Some(Then::Next { forward: false })
-            } else if input.consume_key(Modifiers::NONE, Key::Tab) {
-                Some(Then::Next { forward: true })
-            } else {
-                None
-            }
-        });
+        let closes = |event: &Event| match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.matches_logically(Modifiers::NONE) => match (key, spot) {
+                (Key::Enter, _) => Some(Then::Back),
+                (Key::Tab, Spot::Plan) => Some(Then::Next {
+                    forward: !modifiers.shift,
+                }),
+                // Le clavier passe au bouton suivant, ou au précédent : egui s'en charge.
+                (Key::Tab, Spot::Bar) => Some(Then::Leave),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (events, then) = ctx.input_mut(|input| {
+            let mut all = input.events.iter().enumerate();
+            let (rank, then) = all.find_map(|(rank, event)| Some((rank, closes(event)?)))?;
+            Some((input.events.drain(..=rank).collect::<Vec<_>>(), then))
+        })?;
+        editing.catch_up(ctx, &events[..events.len() - 1]);
         Some(Named {
             device: editing.device.clone(),
             name: editing.text.clone(),
-            then: then?,
+            then,
         })
     }
 
     /// Pose le champ sur le plan, s'il est ouvert. `corner` : le coin du plan. Rend le nom à garder.
     pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session, corner: Pos2) -> Option<Named> {
-        let id = Id::unique("Nom sur le plan");
         let is_known = |editing: &Editing| session.document().device(&editing.device).is_some();
         self.editing.take_if(|editing| !is_known(editing));
-        let named = self.keys(ui, id);
+        let named = self.keys(ui.ctx());
         let editing = self
             .editing
             .as_mut()
@@ -233,7 +336,7 @@ impl Rename {
                     let painter = ui.ctx().layer_painter(ui.layer_id());
                     painter.rect_filled(name, 0, background(ui.ctx()));
                 }
-                write(ui, palette, editing, id, place, font);
+                write(ui, palette, editing, place, font);
                 if let Some(why) = &refusal {
                     refused(ui, palette, place, why);
                 }
@@ -303,7 +406,6 @@ impl Rename {
     ) -> Option<(Option<Named>, bool)> {
         let device = session.selected()?;
         let place = place_on(corner, &session.place(&device.id)?);
-        let id = Id::unique("Nom dans la barre");
         let connect = Button::text("Connecter", Look::Bare)
             .with(Glyph::Cable)
             .tip(CONNECT);
@@ -313,7 +415,17 @@ impl Rename {
             .as_ref()
             .is_some_and(|editing| editing.spot == Spot::Bar);
         let at = self.beside(&device.id, session, (corner, place), size, free)?;
-        let named = if is_writing { self.keys(ui, id) } else { None };
+        let named = if is_writing { self.keys(ui.ctx()) } else { None };
+        // Tab sort du champ, même vide : l'ancien nom reste, comme pour un clic ailleurs.
+        let is_blank = |named: &Named| named.then == Then::Leave && named.name.trim().is_empty();
+        let named = named.map(|named| Named {
+            name: if is_blank(&named) {
+                device.name.clone()
+            } else {
+                named.name
+            },
+            ..named
+        });
         let mut connects = false;
         egui::Area::new(Id::unique("Équipement choisi"))
             .accessible_name("Équipement choisi")
@@ -327,14 +439,14 @@ impl Rename {
                         let place = place.shrink2(vec2(0.0, 2.0));
                         if let Some(editing) = self.editing.as_mut().filter(|_| is_writing) {
                             editing.field = place;
-                            write(ui, palette, editing, id, place, regular(TEXT));
+                            write(ui, palette, editing, place, regular(TEXT));
                             if let Some(why) = editing.refusal.clone() {
                                 refused(ui, palette, place, &why);
                                 announce(ui, "refusé", place.min, &why);
                             }
                         } else {
                             let mut text = device.name.clone();
-                            let field = Field::new(id, NAME).most(MAX_NAME).keeps_tab();
+                            let field = Field::new(Spot::Bar.id(), NAME).most(MAX_NAME);
                             let response = field.show(ui, palette, place, &mut text);
                             if response.has_focus() {
                                 self.start(&device.id, &device.name, Spot::Bar);
@@ -371,14 +483,13 @@ fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
     all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))))
 }
 
-/// Le champ, son texte tout choisi la première fois.
-fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, id: Id, place: Rect, font: egui::FontId) {
-    if editing.is_new && !ui.is_sizing_pass() {
-        // Le clic qui l'ouvre est hors de lui : à cette image, le champ rendrait aussitôt le clavier.
-        if !ui.input(|input| input.pointer.any_click()) {
-            editing.is_new = false;
-            enter_field(ui, id, &editing.text, true);
-        }
+/// Le champ, son texte tout choisi la première fois, sauf si l'on a déjà tapé.
+fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, place: Rect, font: egui::FontId) {
+    let id = editing.spot.id();
+    let arrives = editing.is_new && !ui.is_sizing_pass();
+    if arrives {
+        editing.is_new = false;
+        enter_field(ui, id, &editing.text, !editing.is_typed);
         ui.ctx().request_repaint();
     }
     editing.is_shown = true;
@@ -387,7 +498,13 @@ fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, id: Id, place: R
         .font(font)
         .room(pad, pad)
         .most(MAX_NAME)
-        .keeps_tab();
+        .arrives(arrives);
+    // Sur le plan, Tab passe au nom suivant.
+    let field = if editing.spot == Spot::Plan {
+        field.keeps_tab()
+    } else {
+        field
+    };
     let field = field.wrong(editing.refusal.is_some());
     if field.show(ui, palette, place, &mut editing.text).changed() {
         editing.refusal = None;

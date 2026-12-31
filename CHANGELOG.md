@@ -13,7 +13,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Choisir et déplacer : un clic choisit un équipement ou un câble, Ctrl ou Maj en ajoute, glisser dans le vide trace un cadre, Ctrl+A prend tout. Les câbles suivent l'équipement déplacé, qui s'aligne sur la grille et sur ses voisins ; Alt l'en empêche.
 - Ajouter un équipement : le catalogue des 52 types (A) se cherche et se range par familles ; on clique une tuile puis le plan, ou on la glisse. Maj pose tout de suite et garde le catalogue ouvert. « / » insère sous le pointeur, S pose un switch et F un pare-feu.
 - Copier, coller et dupliquer (Ctrl+C, Ctrl+V, Ctrl+D), aussi d'un schéma à l'autre, avec les câbles qui relient les équipements copiés. Les copies n'ont pas les adresses de l'original.
-- Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Tab passe au nom suivant.
+- Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Sur le plan, Tab passe au nom suivant.
 - Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout.
 - Rebrancher un câble en prenant l'un de ses bouts. Près du câble choisi, une petite barre change son type, le coude ou le retire ; elle s'écarte pour ne cacher ni ses bouts ni un nom.
 - Un « Schéma vide » dans la liste, pour partir de zéro.
@@ -37,6 +37,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Corrigé
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
-- Un double clic sur un équipement qui vient d'être posé à la souris ouvre bien son nom, et rouvrir le catalogue à la souris donne bien le clavier à sa recherche.
-- Une tuile prise au catalogue avec l'outil main se pose.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.

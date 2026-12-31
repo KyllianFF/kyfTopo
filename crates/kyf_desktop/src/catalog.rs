@@ -112,6 +112,11 @@ impl Catalog {
         };
     }
 
+    /// Donne le clavier à la recherche, qui garde son texte.
+    pub fn take_keyboard(&mut self) {
+        self.asks = Some(To::Search);
+    }
+
     /// Le ferme.
     pub fn close(&mut self) {
         *self = Self::default();
@@ -195,9 +200,8 @@ impl Catalog {
         let mut ids = Vec::new();
         let search = Id::unique("Catalogue").with("recherche");
         let is_ready = !ui.is_sizing_pass();
-        // Demandé par un clic, il attend l'image suivante : le champ rend le clavier quand on clique hors de lui.
-        let has_clicked = ui.input(|input| input.pointer.any_click());
-        if is_ready && !has_clicked && self.asks.take_if(|to| *to == To::Search).is_some() {
+        let arrives = is_ready && self.asks.take_if(|to| *to == To::Search).is_some();
+        if arrives {
             // Avant le champ : une lettre tapée à cette image est déjà pour lui.
             enter_field(ui, search, &self.text, false);
         }
@@ -237,11 +241,11 @@ impl Catalog {
             }
         }
         ids.push(search);
-        let response =
-            Field::new(search, NAME)
-                .hint(NAME)
-                .room(32.0, 8.0)
-                .show(ui, palette, field, &mut self.text);
+        let response = Field::new(search, NAME)
+            .hint(NAME)
+            .room(32.0, 8.0)
+            .arrives(arrives)
+            .show(ui, palette, field, &mut self.text);
         let glyph = pos2(field.left() + 18.0, field.center().y);
         Glyph::Search.paint(ui.painter(), glyph, palette.second);
         if response.changed() {

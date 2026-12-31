@@ -226,12 +226,12 @@ impl App {
     }
 
     /// Passe à un autre schéma. Celui que l'on quitte garde ses changements, ses annulations et sa vue.
-    fn choose(&mut self, sample: Sample) {
+    fn choose(&mut self, ctx: &Context, sample: Sample) {
         if *self.open.key() == Some(sample) {
             return;
         }
         self.let_go();
-        keep_name(&mut self.rename, self.open.session_mut());
+        keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.put_away();
         self.tools.disarm();
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
@@ -262,7 +262,7 @@ impl App {
     pub fn watch_closing(&mut self, ctx: &Context) {
         let (open, tools, rename) = (&mut self.open, &mut self.tools, &mut self.rename);
         self.closing.watch(ctx, || {
-            keep_name(rename, open.session_mut());
+            keep_name(ctx, rename, open.session_mut());
             drop_objects(ctx, tools, open.desk());
             open.changed().next().is_some()
         });
@@ -311,15 +311,23 @@ impl App {
         }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = self.closing.asks() || egui::Popup::is_any_open(ui.ctx());
-        let is_writing = self.insert.is_open()
-            || self.rename.is_open()
-            || self.catalog.has_keyboard(ui.ctx())
-            || self.ports.has_keyboard(ui.ctx());
+        if !asks && !self.tools.is_busy() {
+            self.listen(ui.ctx());
+        }
+        let is_adding = self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
+        let is_writing = is_adding || self.ports.has_keyboard(ui.ctx());
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
             held: asks || is_writing,
-            asks,
+            // Échap repose le câble même depuis son menu des ports : il n'est pas un champ comme les autres.
+            escapes: asks
+                || is_adding
+                || self.catalog.is_open()
+                || self
+                    .keyboard
+                    .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id)),
+            covered: self.catalog.is_open(),
         };
         let asked = self.asked().cloned();
         self.learn();
@@ -362,7 +370,7 @@ impl App {
                 .filter(|_| !self.carries && !self.catalog.is_open());
             let hint = armed.map(|kind| texts::armed(kind.name));
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
-            let bottom = self.message_bottom(&bars, true);
+            let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
             let (undoes, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
             if undoes {
                 self.act(Action::Undo, &bars, ui);
@@ -384,7 +392,7 @@ impl App {
         for ask in asks {
             match ask {
                 Ask::Do(action) => self.act(action, &bars, ui),
-                Ask::Open(sample) => self.choose(sample),
+                Ask::Open(sample) => self.choose(ui.ctx(), sample),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
@@ -399,7 +407,12 @@ impl App {
         if self.measures {
             self.panel(ui, &palette, bars.top() - EDGE + BETWEEN);
         }
+        let usual = self.message_bottom(&bars, true);
+        let before = self.clear_of_name(ui, &bars, usual);
         self.naming(ui, &palette, &bars);
+        if self.clear_of_name(ui, &bars, usual) != before {
+            ui.ctx().request_repaint();
+        }
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
@@ -433,6 +446,37 @@ impl App {
             bars.bottom() - EDGE + BETWEEN + self.catalog.height() + BETWEEN
         } else {
             bars.bottom()
+        }
+    }
+
+    /// Où se pose un message pour laisser à découvert le nom qui s'écrit, et l'équipement s'il y a la place. `bottom` : sa place
+    /// d'habitude, au-dessus du bord.
+    fn clear_of_name(&self, ui: &Ui, bars: &Bars, bottom: f32) -> f32 {
+        let said = ui.memory(|memory| memory.area_rect(Id::unique("Message")));
+        let Some(((device, name), said)) = self.rename.place().zip(said) else {
+            return bottom;
+        };
+        let (all, size) = (ui.max_rect(), said.size());
+        let corner = pos2(all.center().x - size.x / 2.0, all.bottom() - bottom - size.y);
+        if !Rect::from_min_size(corner, size).intersects(name) {
+            return bottom;
+        }
+        let place = self.session().place(device);
+        let device = place.map_or(name.top(), |place| all.top() + place.min.y as f32);
+        let fits = |top: &f32| top - BETWEEN - size.y >= all.top() + bars.top();
+        let top = Some(name.top().min(device)).filter(fits).unwrap_or(name.top());
+        all.bottom() - top + BETWEEN
+    }
+
+    /// Le catalogue est ouvert et aucun champ n'a le clavier : ce qui se tape est une recherche.
+    fn listen(&mut self, ctx: &Context) {
+        let types = |event: &egui::Event| matches!(event, egui::Event::Text(text) if !text.trim().is_empty());
+        if self.catalog.is_open()
+            && !self.catalog.has_keyboard(ctx)
+            && !ctx.text_edit_focused()
+            && ctx.input(|input| input.events.iter().any(types))
+        {
+            self.catalog.take_keyboard();
         }
     }
 
@@ -521,8 +565,12 @@ impl App {
             Effect::Rename(id) => {
                 let device = self.session().document().device(&id);
                 if let Some(name) = device.map(|device| device.name.clone()) {
+                    self.catalog.close();
+                    self.insert.close();
                     self.session_mut().go_to(Some(&id), bars.insets());
-                    self.rename.open(&id, &name);
+                    if let Some(named) = self.rename.open(ctx, &id, &name) {
+                        self.name(ui, named, bars);
+                    }
                     ctx.request_repaint();
                 }
             }
@@ -559,7 +607,7 @@ impl App {
                     if is_field {
                         self.search.close();
                     }
-                } else if !self.catalog.escape() && !self.search.close() {
+                } else if !self.catalog.escape() && !self.tools.disarm() && !self.search.close() {
                     self.session_mut().select(None);
                 }
             }
@@ -589,7 +637,10 @@ impl App {
                 self.rename.refuse(texts::refused(&refused).to_string());
                 return;
             }
-            Err(refused) => self.say(texts::refused(&refused)),
+            Err(refused) => {
+                self.rename.close();
+                self.say(texts::refused(&refused));
+            }
         }
         match then {
             Then::Leave => {}
@@ -631,7 +682,9 @@ impl App {
         } else {
             self.rename.show(ui, palette, session, all.min)
         };
-        self.rename.sweep();
+        if let Some(named) = named.or_else(|| self.rename.sweep(ui.ctx())) {
+            self.name(ui, named, bars);
+        }
         if connects {
             self.act(Action::Connect, bars, ui);
         }
@@ -646,9 +699,6 @@ impl App {
                 }
                 ui.ctx().request_repaint();
             }
-        }
-        if let Some(named) = named {
-            self.name(ui, named, bars);
         }
     }
 
@@ -958,8 +1008,8 @@ fn typed(ctx: &Context) -> String {
 }
 
 /// Garde le nom en train de s'écrire, comme un clic ailleurs. Un nom refusé laisse l'ancien.
-fn keep_name(rename: &mut Rename, session: &mut Session) {
-    if let Some(Named { device, name, .. }) = rename.leave() {
+fn keep_name(ctx: &Context, rename: &mut Rename, session: &mut Session) {
+    if let Some(Named { device, name, .. }) = rename.leave(ctx, usize::MAX) {
         let _ = session.play(&Command::Rename { device, name });
     }
 }

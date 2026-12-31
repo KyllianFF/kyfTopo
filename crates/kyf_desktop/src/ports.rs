@@ -86,7 +86,12 @@ impl Ports {
     /// Vrai si le clavier y est, ou va y être.
     pub fn has_keyboard(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|memory| memory.focused());
-        self.device.is_some() && (self.asks.is_some() || focused.is_some_and(|id| self.ids.contains(&id)))
+        self.device.is_some() && (self.asks.is_some() || focused.is_some_and(|id| self.holds(id)))
+    }
+
+    /// Vrai si cet objet d'egui est à lui.
+    pub fn holds(&self, id: Id) -> bool {
+        self.ids.contains(&id)
     }
 
     /// Prêt pour cet équipement : le port proposé a le clavier, sinon le bouton qui en ajoute un.
@@ -175,7 +180,8 @@ impl Ports {
         let is_ready = !ui.is_sizing_pass();
         let has_ports = !menu.ports.is_empty();
         let filter = Id::unique("Ports").with("filtre");
-        if is_ready && self.asks.take_if(|to| *to == To::Filter).is_some() {
+        let arrives = is_ready && self.asks.take_if(|to| *to == To::Filter).is_some();
+        if arrives {
             enter_field(ui, filter, &self.text, false);
         }
 
@@ -200,7 +206,7 @@ impl Ports {
         }
 
         if has_ports {
-            self.filter(ui, palette, filter, &mut ids);
+            self.filter(ui, palette, (filter, arrives), &mut ids);
             let count = texts::free_ports(menu.free, menu.ports.len());
             let (row, label) = ui.allocate_exact_size(vec2(width, TEXT_LINE), Sense::hover());
             label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &count));
@@ -254,7 +260,11 @@ impl Ports {
                 Some(To::Add) => Some(add.id),
                 _ => None,
             };
-            if let Some(to) = to {
+            // Un clic à côté des boutons, ou sur l'équipement, a pu laisser le clavier à personne : une lettre irait au plan.
+            let is_lost =
+                ui.memory(|memory| memory.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
+            let usual = || self.active.as_ref().map_or(add.id, cell);
+            if let Some(to) = to.or_else(|| is_lost.then(usual)) {
                 ui.memory_mut(|memory| memory.request_focus(to));
                 ui.ctx().request_repaint();
             }
@@ -266,8 +276,8 @@ impl Ports {
         pick.filter(|_| !is_repeated(ui))
     }
 
-    /// Le champ, et la case « Libres seulement ».
-    fn filter(&mut self, ui: &mut Ui, palette: &Palette, filter: Id, ids: &mut Vec<Id>) {
+    /// Le champ, et la case « Libres seulement ». `arrives` : le clavier vient d'aller au champ.
+    fn filter(&mut self, ui: &mut Ui, palette: &Palette, (filter, arrives): (Id, bool), ids: &mut Vec<Id>) {
         if ui.memory(|memory| memory.has_focus(filter)) {
             // Prises avant le champ : depuis lui, on descend dans les ports.
             let goes_down = ui.input_mut(|input| {
@@ -286,10 +296,10 @@ impl Ports {
         let mut field = row;
         field.max.x -= check + BETWEEN;
         ids.push(filter);
-        let field =
-            Field::new(filter, "Filtrer les ports")
-                .hint(FILTER)
-                .show(ui, palette, field, &mut self.text);
+        let field = Field::new(filter, "Filtrer les ports")
+            .hint(FILTER)
+            .arrives(arrives)
+            .show(ui, palette, field, &mut self.text);
         if field.changed() {
             self.shows = true;
         }

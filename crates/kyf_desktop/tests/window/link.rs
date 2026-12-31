@@ -219,6 +219,84 @@ fn echap_ferme_d_abord_la_liste_ouverte() {
     assert!(window.state().tools().cable().is_none());
 }
 
+/// Échap : le champ ou la liste, puis le câble en main. Le menu des ports, lui, part avec le câble.
+#[test]
+fn echap_quitte_le_champ_avant_de_reposer_le_cable() {
+    let held = || {
+        let mut window = window(Sample::Siege);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        letters(&mut window, "c");
+        window.run();
+        window
+    };
+    let holds = |window: &Window| window.state().tools().cable().is_some();
+    // La recherche du haut.
+    let mut window = held();
+    window.get_by_label("Chercher un équipement").focus();
+    window.run();
+    letters(&mut window, "pc");
+    key(&mut window, Key::Escape);
+    assert!(holds(&window) && window.state().searched().is_empty());
+    key(&mut window, Key::Escape);
+    assert!(!holds(&window));
+    // Le filtre des ports : tout part d'un coup.
+    let mut window = held();
+    let title = window.get_by_role_and_label(Role::Label, "Brancher sur SW-Core");
+    let title = title.rect().center();
+    // Un clic à côté des boutons ne prend pas le clavier.
+    click(&mut window, title, Modifiers::NONE);
+    window.run();
+    letters(&mut window, "1/2");
+    window.run();
+    assert_eq!(focused(&window).as_deref(), Some("Filtrer les ports"));
+    key(&mut window, Key::Escape);
+    assert!(!holds(&window) && asked(&window).is_none());
+    assert!(focused(&window).unwrap().starts_with("SW-Core"));
+}
+
+/// Le catalogue ouvert garde les lettres pour sa recherche : C n'y prend pas de câble.
+#[test]
+fn c_dans_le_catalogue_est_une_lettre() {
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "a");
+    window.run();
+    press(&mut window, "Famille : Tous");
+    key(&mut window, Key::Escape);
+    letters(&mut window, "c");
+    window.run();
+    assert!(window.state().tools().cable().is_none());
+    assert_eq!(focused(&window).as_deref(), Some("Chercher un équipement"));
+    assert!(window.query_by_label("Famille : Tous").is_some());
+}
+
+/// F2 dans le menu des ports ne fait rien : le câble reste en main. Le clavier ailleurs, il repose le câble, comme toute autre action ; rien n'étant
+/// choisi, aucun nom ne s'ouvre.
+#[test]
+fn f2_dans_le_menu_des_ports() {
+    for is_inside in [true, false] {
+        let mut window = window(Sample::Siege);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        settle(&mut window);
+        // C part de l'équipement choisi ; un clic de plus sur lui laisse le clavier à ses ports.
+        letters(&mut window, "c");
+        window.run();
+        click(&mut window, core, Modifiers::NONE);
+        window.run();
+        assert!(focused(&window).unwrap().starts_with("Port 1/6, "));
+        assert_eq!(asked(&window).as_deref(), Some("SW-Core"));
+        if !is_inside {
+            window.get_by_label("Tout voir").focus();
+            window.run();
+        }
+        key(&mut window, Key::F2);
+        assert_eq!(asked(&window).is_some(), is_inside);
+        assert_eq!(window.state().tools().cable().is_some(), is_inside);
+        assert!(window.query_by_label("Nom de l'équipement").is_none());
+    }
+}
+
 #[test]
 fn connecter_part_de_l_equipement_choisi() {
     let mut window = window(Sample::Siege);

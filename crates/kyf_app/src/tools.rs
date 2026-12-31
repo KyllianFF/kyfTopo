@@ -372,8 +372,6 @@ impl Tools {
     pub fn arm(&mut self, kind: &'static DeviceKind) -> bool {
         let same = self.placing().is_some_and(|held| held.key == kind.key);
         self.disarm();
-        // Avec la main, un clic ne poserait rien.
-        self.tool = Tool::Select;
         self.placing = (!same).then(|| Placing::new(kind));
         !same
     }
@@ -434,8 +432,9 @@ impl Tools {
         guides.into_iter().flatten()
     }
 
+    /// Une tuile en main passe avant l'outil : seule Espace fait alors glisser le plan.
     fn is_hand(&self) -> bool {
-        self.tool == Tool::Hand || self.space.is_some()
+        self.space.is_some() || self.tool == Tool::Hand && self.placing.is_none()
     }
 
     /// Prend un événement.
