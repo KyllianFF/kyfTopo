@@ -12,9 +12,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Survol et choix en relief : l'icône se soulève, ses câbles s'épaississent, ses voisins ont un fin liseré, et le reste du plan pâlit au survol. Un câble et un agrégat se survolent aussi.
 - Choisir et déplacer : un clic choisit un équipement ou un câble, Ctrl ou Maj en ajoute, glisser dans le vide trace un cadre, Ctrl+A prend tout. Les câbles suivent l'équipement déplacé, qui s'aligne sur la grille et sur ses voisins ; Alt l'en empêche.
 - Ajouter un équipement : le catalogue des 52 types (A) se cherche et se range par familles ; on clique une tuile puis le plan, ou on la glisse. Maj pose tout de suite et garde le catalogue ouvert. « / » insère sous le pointeur, S pose un switch et F un pare-feu.
-- Copier, coller et dupliquer (Ctrl+C, Ctrl+V, Ctrl+D), aussi d'un schéma à l'autre, avec les câbles qui relient les équipements copiés. Les copies n'ont pas les adresses de l'original.
+- Copier, coller et dupliquer (Ctrl+C, Ctrl+V, Ctrl+D), aussi d'un schéma à l'autre, avec les câbles qui relient les équipements copiés. Les copies n'ont pas les adresses de l'original. Une copie double se pose à une place libre, d'abord à droite, et reste à l'écran.
 - Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Sur le plan, Tab passe au nom suivant.
-- Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout. Au clavier, C puis Entrée reprennent de l'équipement qui vient d'être branché.
+- Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. Cliquer ensuite le second équipement prend ce port et ouvre la liste du second : Entrée suffit. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout. Au clavier, C puis Entrée reprennent de l'équipement qui vient d'être branché.
 - Rebrancher un câble en prenant l'un de ses bouts, dès qu'il est assez grand à l'écran : de loin, un clic prend toujours l'équipement. Près du câble choisi, une petite barre change son type, le coude ou le retire ; elle s'écarte pour ne cacher ni ses bouts ni un nom.
 - Enregistrer (Ctrl+S) et « Enregistrer sous… » (Ctrl+Maj+S) dans un fichier `.kyftopo`. Ensuite, kyfTopo enregistre tout seul. Entre deux, et pour un schéma sans fichier, un brouillon garde le travail sur ce poste.
 - Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
@@ -25,6 +25,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un fichier changé ailleurs demande quoi garder : la vôtre à côté, la vôtre, ou celle du disque. Celle qui n'est pas gardée va dans les versions précédentes.
 - Un fichier abîmé propose la dernière version gardée sur ce poste, avec son image. Elle s'ouvre à côté : le fichier ne change pas.
 - Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
+- La fenêtre peut changer de taille : « Tout voir » recadre le plan tant que la vue et le schéma n'ont pas changé ; sinon le centre reste au centre, au même zoom. L'écran n'est jamais vide.
+- « Tout voir » s'approche jusqu'à 200 % d'un petit schéma sur un grand écran.
+- Le cadre du clavier entoure l'équipement et son nom, sans barrer le texte.
 - Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
 - Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
 - Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.

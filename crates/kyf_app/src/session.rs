@@ -41,6 +41,10 @@ const APART: f64 = 24.0;
 const GRAB: f64 = 6.0;
 /// Essais pour cadrer tout le plan, dans chaque sens, au plus.
 const FIT_STEPS: usize = 12;
+/// Le plus près où va « Tout voir » : au-delà, trois équipements empliraient l'écran.
+const FIT_MOST: f64 = 2.0;
+/// La taille d'une zone de dessin qui n'en a pas encore.
+const NO_SIZE: Point = Point { x: 1.0, y: 1.0 };
 
 /// Place réservée aux barres quand on cadre le plan, en pixels d'écran.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -126,6 +130,46 @@ pub struct Session {
     current: Option<ObjectId>,
     /// Le câble dont un bout est en main.
     apart: Option<ObjectId>,
+    /// D'où part la vue quand la fenêtre change de taille. `None` : rien ne l'a encore cadrée.
+    frame: Option<Frame>,
+}
+
+/// Ce que l'utilisateur a choisi de voir. La vue à une autre taille se calcule toujours de là, jamais d'une image à l'autre : revenir à
+/// la première taille rend la première vue.
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    /// Sa vue, et la taille de la zone de dessin à ce moment-là.
+    view: View,
+    size: Point,
+    /// Le document que « Tout voir » a cadré, si cette vue est la sienne.
+    whole: Option<Version>,
+    /// La vue à la taille de maintenant, sans bandeau.
+    base: View,
+    /// De combien un bandeau fait descendre le plan, en pixels d'écran. `None` : il n'a rien fait depuis cette vue.
+    lowered: Option<f64>,
+}
+
+impl Frame {
+    /// La vue à l'écran, si personne n'y a touché depuis.
+    fn shown(&self) -> View {
+        lowered(self.base, self.lowered.unwrap_or(0.0))
+    }
+}
+
+/// La vue, plan descendu de `by` pixels d'écran.
+fn lowered(view: View, by: f64) -> View {
+    let origin = Point::new(view.origin.x, view.origin.y - by / view.zoom);
+    View { origin, ..view }
+}
+
+/// La vue qui garde, d'une taille à l'autre, le même point au centre et le même zoom.
+fn centered(view: View, from: Point, to: Point) -> View {
+    let half = 2.0 * view.zoom;
+    let origin = Point::new(
+        view.origin.x + (from.x - to.x) / half,
+        view.origin.y + (from.y - to.y) / half,
+    );
+    View { origin, ..view }
 }
 
 impl Session {
@@ -175,7 +219,7 @@ impl Session {
             aside: Arc::default(),
             revealed: Revealed::default(),
             view: View::default(),
-            size: Point::new(1.0, 1.0),
+            size: NO_SIZE,
             room: Insets::default(),
             hovered: None,
             selection: Vec::new(),
@@ -183,6 +227,7 @@ impl Session {
             focus: Arc::default(),
             current: None,
             apart: None,
+            frame: None,
         }
     }
 
@@ -246,6 +291,12 @@ impl Session {
     pub fn look_like(&mut self, other: &Self) {
         (self.size, self.room) = (other.size, other.room);
         self.set_view(other.view);
+        // « Tout voir » le reste : c'est le même schéma.
+        let is_same = |version: &Version| *version == other.version;
+        self.frame = other.frame.map(|frame| Frame {
+            whole: frame.whole.filter(is_same).map(|_| self.version),
+            ..frame
+        });
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].
@@ -277,10 +328,81 @@ impl Session {
         }
     }
 
-    /// Donne la taille de la zone de dessin. Rend vrai si elle a changé.
+    /// Donne la taille de la zone de dessin, sans toucher à la vue. Rend vrai si elle a changé.
     pub fn resize(&mut self, width: f64, height: f64) -> bool {
         let size = Point::new(width.max(1.0), height.max(1.0));
         std::mem::replace(&mut self.size, size) != size
+    }
+
+    /// La fenêtre a cette taille : la vue la suit. `insets` : les barres. Elle recadre tout si l'on voyait encore ce que montre « Tout
+    /// voir », et si plus aucun équipement ne se verrait. Sinon, le point au centre y reste, au même zoom. `is_held` : un geste est en
+    /// cours, et seul le centre compte.
+    pub fn reframe(&mut self, width: f64, height: f64, insets: Insets, is_held: bool) {
+        // Réduite dans la barre des tâches, une fenêtre n'a plus de taille : rien ne change.
+        if width <= 1.0 || height <= 1.0 {
+            return;
+        }
+        let before = self.size;
+        // La toute première taille ne vient d'aucune autre.
+        if !self.resize(width, height) || before == NO_SIZE {
+            return;
+        }
+        let mut frame = self.framed(before);
+        let is_held = is_held || self.drag.is_some();
+        if is_held {
+            frame.base = centered(frame.base, before, self.size);
+        } else if frame.whole == Some(self.version) {
+            self.fit(insets);
+            return;
+        } else {
+            frame.base = centered(frame.view, frame.size, self.size);
+        }
+        self.set_view(frame.shown());
+        if !is_held && self.size != frame.size && !self.shows_device(insets) {
+            // Son choix reste celui d'avant : une fenêtre plus grande le lui rendra.
+            self.show_all(insets);
+            (frame.base, frame.lowered) = (self.view, None);
+        }
+        self.frame = Some(frame);
+    }
+
+    /// Fait descendre le plan de `by` pixels en tout, pour un bandeau. Ce n'est pas un choix de l'utilisateur.
+    pub fn lower(&mut self, by: f64) {
+        let mut frame = self.framed(self.size);
+        frame.lowered = Some(by);
+        self.set_view(frame.shown());
+        self.frame = Some(frame);
+    }
+
+    /// De combien [`Session::lower`] l'a fait descendre. `None` si la vue a été choisie ou cadrée depuis.
+    pub fn lowered(&self) -> Option<f64> {
+        let frame = self.frame.filter(|frame| frame.shown() == self.view)?;
+        frame.lowered
+    }
+
+    /// D'où part la vue de maintenant. Si l'utilisateur l'a changée, à la taille `size`, c'est d'elle.
+    fn framed(&self, size: Point) -> Frame {
+        let known = self.frame.filter(|frame| frame.shown() == self.view);
+        known.unwrap_or(Frame {
+            view: self.view,
+            size,
+            whole: None,
+            base: self.view,
+            lowered: None,
+        })
+    }
+
+    /// Vrai si un équipement au moins se voit entre les barres, ou s'il n'y en a aucun.
+    fn shows_device(&self, insets: Insets) -> bool {
+        let area = Rect {
+            min: Point::new(insets.side, insets.top),
+            max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
+        };
+        let devices = self.document.devices();
+        devices.is_empty()
+            || devices
+                .iter()
+                .any(|device| self.place_of_device(device).intersects(&area))
     }
 
     /// La taille de la zone de dessin.
@@ -328,8 +450,22 @@ impl Session {
         self.zoom_to(1.0, self.middle());
     }
 
-    /// Montre tout le plan entre les barres, étiquettes comprises, sans dépasser 100 %.
+    /// « Tout voir » : montre tout le plan entre les barres, étiquettes comprises, sans dépasser 200 %. Tant que ni la vue ni le document
+    /// ne changent, [`Session::reframe`] le recadre avec la fenêtre.
     pub fn fit(&mut self, insets: Insets) {
+        if self.show_all(insets) {
+            self.frame = Some(Frame {
+                view: self.view,
+                size: self.size,
+                whole: Some(self.version),
+                base: self.view,
+                lowered: None,
+            });
+        }
+    }
+
+    /// Cadre tout le plan. Faux s'il est vide.
+    fn show_all(&mut self, insets: Insets) -> bool {
         let width = (self.size.x - 2.0 * insets.side).max(1.0);
         let height = (self.size.y - insets.top - insets.bottom).max(1.0);
         // La part de la place que prendrait tout le plan à ce zoom : 1 ou plus, il tient.
@@ -346,13 +482,20 @@ impl Session {
         let (mut fits, mut over) = (1.0, 1.0);
         for _ in 0..FIT_STEPS {
             let Some(share) = share(fits) else {
-                return;
+                return false;
             };
             if share >= 0.9999 || fits <= MIN_ZOOM {
                 break;
             }
             over = fits;
             fits = clamp_zoom(fits * share);
+        }
+        if over == fits {
+            // Il tient à 100 % : on s'approche.
+            over = FIT_MOST;
+            if share(over).is_some_and(|share| share >= 1.0) {
+                fits = over;
+            }
         }
         for _ in 0..FIT_STEPS {
             if over - fits < 1e-3 * fits {
@@ -372,6 +515,7 @@ impl Session {
                 Point::new(self.size.x / 2.0, insets.top + height / 2.0),
             );
         }
+        true
     }
 
     /// Les éléments du plan qui touchent l'écran, du fond vers l'avant, sans ce que le survol ajoute ni ce qui n'est plus à sa place. `margin` élargit la zone, en
@@ -1094,11 +1238,41 @@ mod tests {
         assert!(min.x >= 19.9 && min.y >= 59.9 && max.x <= 780.1 && max.y <= 530.1);
     }
 
+    /// Au-dessous de 100 %, « Tout voir » n'a pas changé ; au-dessus, il va jusqu'à 200 %.
+    #[test]
+    fn tout_cadrer_ne_change_pas_pour_un_grand_plan() {
+        for (count, width, height, zoom) in [
+            (50, 470.0, 540.0, 0.096_114_373_264_168_15),
+            (50, 2560.0, 1440.0, 0.546_126_433_118_711_7),
+            (500, 1280.0, 800.0, 0.087_614_982_913_585_94),
+            (2000, 2560.0, 1440.0, 0.084_455_552_606_058_2),
+        ] {
+            let mut session = Session::new(crate::samples::generated(count).unwrap());
+            session.resize(width, height);
+            session.fit(Insets {
+                side: 20.0,
+                top: 60.0,
+                bottom: 70.0,
+            });
+            assert_eq!(session.view().zoom, zoom);
+        }
+        let alone = vec![device("a", "Seul", 340.0, -80.0)];
+        let mut session = Session::new(Document::new("Un seul", alone, vec![]).unwrap());
+        session.resize(2560.0, 1440.0);
+        session.fit(Insets::default());
+        assert_eq!(session.view().zoom, FIT_MOST);
+    }
+
     #[test]
     fn un_document_vide_se_cadre_sans_erreur() {
         let mut session = Session::new(Document::default());
         session.fit(Insets::default());
         assert_eq!(session.view(), View::default());
+        // Il n'entre pas dans « Tout voir » : c'est son centre qui reste.
+        session.resize(800.0, 600.0);
+        session.fit(Insets::default());
+        session.reframe(600.0, 400.0, Insets::default(), false);
+        assert_eq!(session.view().origin, Point::new(100.0, 100.0));
         assert_eq!(session.visible(0.0).count(), 0);
         assert!(session.device_at(Point::default()).is_none());
     }

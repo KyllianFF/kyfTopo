@@ -68,6 +68,8 @@ pub struct Ports {
     free_only: bool,
     /// Le port où le clavier s'arrête.
     active: Option<ObjectId>,
+    /// Vrai s'il se voit : le filtre peut tout cacher.
+    is_lit: bool,
     asks: Option<To>,
     /// Il faut faire voir ce port.
     shows: bool,
@@ -86,6 +88,11 @@ impl Ports {
     /// Vrai si cet objet d'egui est à lui.
     pub fn holds(&self, id: Id) -> bool {
         self.ids.contains(&id)
+    }
+
+    /// Le port en évidence : le proposé, ou celui où les flèches sont allées.
+    pub fn active(&self) -> Option<&ObjectId> {
+        self.active.as_ref().filter(|_| self.is_lit)
     }
 
     /// Vrai s'il est ouvert.
@@ -425,6 +432,7 @@ impl Ports {
         let first = || found.iter().position(|port| port.block.is_none());
         let active = known.or_else(first).unwrap_or(0);
         let active = self.keys(ui, found, active);
+        self.is_lit = !found.is_empty();
         self.active = found
             .get(active)
             .map(|port| port.id.clone())

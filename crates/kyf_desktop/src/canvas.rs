@@ -494,7 +494,7 @@ impl Canvas {
             // Ses voisins ne sont pas les mêmes.
             ui.ctx().request_repaint();
         }
-        let place = session.place(&object);
+        let place = session.surrounds(&object);
         (place.map(|place| on_window(rect, &place)), is_clicked)
     }
 
@@ -1560,7 +1560,7 @@ fn grips(painter: &egui::Painter, rect: Rect, (session, tools): (&Session, &Tool
     }
 }
 
-/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le câble en main, les poignées et le cadre du clavier.
+/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier, le câble en main et les poignées.
 fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<Rect>) {
     let colors = Palette::now(ui.ctx()).scene;
     let painter = ui.painter_at(rect);
@@ -1592,12 +1592,13 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<
             StrokeKind::Inside,
         );
     }
-    let palette = Palette::now(ui.ctx());
-    cable(&painter, rect, session, tools, &palette);
-    grips(&painter, rect, (session, tools), &palette);
+    // Sous les poignées : un nom large peut mener le cadre jusqu'à elles.
     if let Some(place) = current {
         let (away, line) = KEYBOARD;
         let line = Stroke::new(line, theme::color(colors, Token::Selection));
         painter.rect_stroke(place.expand(away), theme::RADIUS_PANEL, line, StrokeKind::Outside);
     }
+    let palette = Palette::now(ui.ctx());
+    cable(&painter, rect, session, tools, &palette);
+    grips(&painter, rect, (session, tools), &palette);
 }

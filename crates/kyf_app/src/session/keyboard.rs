@@ -135,14 +135,34 @@ impl Session {
             max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
         };
         if self.document.rank(id).is_some() {
-            let x = slide((place.min.x, place.max.x), (area.min.x, area.max.x));
-            let y = slide((place.min.y, place.max.y), (area.min.y, area.max.y));
-            self.pan_by(x, y);
+            self.slide_to(&place, insets);
         } else if !area.intersects(&place) {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
             let (from, to) = (place.center(), area.center());
             self.pan_by(to.x - from.x, to.y - from.y);
         }
+    }
+
+    /// Fait glisser la vue juste assez pour montrer les équipements choisis entre les barres.
+    pub(crate) fn show_selection(&mut self) {
+        let chosen = self.selection().iter().filter_map(|id| self.document.device(id));
+        let places = chosen.map(|device| self.place_of_device(device));
+        if let Some(place) = places.reduce(|all, one| all.union(&one)) {
+            self.slide_to(&place, self.room);
+        }
+    }
+
+    /// Fait glisser la vue juste assez pour montrer cette place de l'écran.
+    fn slide_to(&mut self, place: &Rect, insets: Insets) {
+        let x = slide(
+            (place.min.x, place.max.x),
+            (insets.side, self.size.x - insets.side),
+        );
+        let y = slide(
+            (place.min.y, place.max.y),
+            (insets.top, self.size.y - insets.bottom),
+        );
+        self.pan_by(x, y);
     }
 
     /// Le pointeur vient de choisir un objet : si le plan a le clavier, Tab repart de là.
@@ -166,6 +186,35 @@ impl Session {
             Some(device) => Some(self.place_of_device(device)),
             None => self.place_of(self.target_of(id)?),
         }
+    }
+
+    /// Ce qu'entoure le cadre du clavier : l'objet et, pour un équipement, ce qui s'écrit à côté de lui. Le cadre ne barre ainsi jamais
+    /// son nom.
+    pub fn surrounds(&self, id: &ObjectId) -> Option<Rect> {
+        let place = self.place(id)?;
+        let shown = self.plan.document();
+        let Some((rank, from)) = shown
+            .rank(id)
+            .and_then(|rank| Some((rank, shown.devices().get(rank)?)))
+        else {
+            return Some(place);
+        };
+        let own = Target::Device(rank);
+        let items = self.scene().items.iter().enumerate().rev();
+        let written = items
+            .take_while(|(_, item)| matches!(item.shape, Shape::Label(_)))
+            .filter(|(rank, _)| self.plan.ties.owner(*rank) == Some(own))
+            .map(|(_, item)| item);
+        let revealed = self.revealed().filter(|(_, target)| *target == own);
+        // Un équipement déplacé emporte ses textes, que le plan montre encore à l'ancienne place.
+        let old = self.view.to_screen(Point::new(from.position.x, from.position.y));
+        let (x, y) = (place.center().x - old.x, place.center().y - old.y);
+        let texts = written.chain(revealed.map(|(item, _)| item)).filter_map(|item| {
+            let text = item.on_screen(&self.view)?;
+            let moved = |point: Point| Point::new(point.x + x, point.y + y);
+            Some(Rect::from_points(moved(text.min), moved(text.max)))
+        });
+        Some(texts.fold(place, |all, text| all.union(&text)))
     }
 
     /// L'équipement qui suit celui-ci dans l'ordre où l'on lit, ou qui le précède.
@@ -262,7 +311,7 @@ impl Session {
         })
     }
 
-    fn place_of_device(&self, device: &Device) -> Rect {
+    pub(super) fn place_of_device(&self, device: &Device) -> Rect {
         let mut center = Point::new(device.position.x, device.position.y);
         let moves = self.live().is_some_and(|live| live.touches(&device.id));
         if let Some(by) = self.dragged().filter(|_| moves) {

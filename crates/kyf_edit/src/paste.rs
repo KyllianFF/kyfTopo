@@ -1,5 +1,6 @@
 //! Copier, coller, dupliquer.
 
+use crate::add::{ROOM, STEP};
 use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
@@ -7,8 +8,8 @@ use kyf_model::{
 };
 use std::collections::{HashMap, HashSet};
 
-/// Le décalage d'une copie double, à droite et en bas.
-const BESIDE: f64 = 40.0;
+/// Tours de la recherche d'une place pour une copie double, au plus. Après, elle sort du rectangle de tout le schéma.
+const TURNS: u32 = 100;
 /// Ce que chaque collage de la même copie ajoute au précédent, à droite et en bas.
 const PASTE_STEP: f64 = 28.0;
 /// Ce que porte le nom d'une copie.
@@ -124,34 +125,104 @@ impl Clip {
         self.carried().aside(from, PASTE_STEP * pasted as f64)
     }
 
-    /// Le décalage d'une copie double : le premier sens où elle tient dans le plan sans tomber exactement sur un équipement, où elle
-    /// ne se verrait pas. Faute de mieux, le plus loin possible.
+    /// Le décalage d'une copie double : à droite, sinon dessous, sinon à gauche, sinon au-dessus, puis de plus en plus loin, là où aucun
+    /// équipement n'en gêne un autre. Le groupe se déplace d'une pièce, d'un nombre entier de cases, et sort toujours du rectangle de
+    /// l'original. Si tout le plan est pris, à côté, comme un collage.
     pub(crate) fn beside(&self, document: &Document) -> Position {
         let carried = self.carried();
-        let bits = |place: Position| (place.x.to_bits(), place.y.to_bits());
-        let taken = document.devices().iter();
-        let taken: HashSet<_> = taken
-            .map(|device| bits(shift::place(device.position, Position::default())))
-            .collect();
+        let taken = Taken::new(document.devices());
         let is_free = |by: &Position| {
             let mut places = self
                 .devices
                 .iter()
                 .map(|device| shift::place(device.position, *by));
-            carried.reach(*by) == *by && !places.any(|place| taken.contains(&bits(place)))
+            carried.reach(*by) == *by && places.all(|place| taken.is_free(place))
         };
-        let mut ways = [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)]
-            .into_iter()
-            .map(|(x, y)| Position {
-                x: x * BESIDE,
-                y: y * BESIDE,
-            });
+        let own = Bounds::of(&self.devices);
+        // Le plus petit nombre de pas qui fait au moins cette distance.
+        let steps = |away: f64| (away / STEP).ceil() * STEP;
+        let (across, down) = (
+            steps(own.high.x - own.low.x + ROOM.x),
+            steps(own.high.y - own.low.y + ROOM.y),
+        );
+        let around = |right: f64, below: f64, left: f64, above: f64| {
+            [(right, 0.0), (0.0, below), (-left, 0.0), (0.0, -above)].map(|(x, y)| Position { x, y })
+        };
+        let turns = (0..TURNS).flat_map(|turn| {
+            let more = f64::from(turn) * STEP;
+            let (across, down) = (across + more, down + more);
+            around(across, down, across, down)
+        });
+        let all = Bounds::of(document.devices());
+        let outside = around(
+            steps(all.high.x - own.low.x + ROOM.x),
+            steps(all.high.y - own.low.y + ROOM.y),
+            steps(own.high.x - all.low.x + ROOM.x),
+            steps(own.high.y - all.low.y + ROOM.y),
+        );
+        let mut ways = turns.chain(outside);
         ways.find(is_free)
-            .unwrap_or_else(|| carried.aside(Position::default(), BESIDE))
+            .unwrap_or_else(|| carried.aside(Position::default(), STEP))
     }
 
     fn carried(&self) -> Carried<'_> {
         Carried::all(&self.devices, &self.links)
+    }
+}
+
+/// Le rectangle des centres.
+struct Bounds {
+    low: Position,
+    high: Position,
+}
+
+impl Bounds {
+    fn of(devices: &[Device]) -> Self {
+        let mut places = devices.iter().map(|device| device.position);
+        let first = places.next().unwrap_or_default();
+        let one = Self {
+            low: first,
+            high: first,
+        };
+        places.fold(one, |all, place| Self {
+            low: Position {
+                x: all.low.x.min(place.x),
+                y: all.low.y.min(place.y),
+            },
+            high: Position {
+                x: all.high.x.max(place.x),
+                y: all.high.y.max(place.y),
+            },
+        })
+    }
+}
+
+/// Les places prises, rangées par case de la taille de [`ROOM`] : seules les voisines comptent.
+struct Taken(HashMap<(i64, i64), Vec<Position>>);
+
+impl Taken {
+    fn new(devices: &[Device]) -> Self {
+        let mut all: HashMap<_, Vec<_>> = HashMap::new();
+        for device in devices {
+            all.entry(Self::cell(device.position))
+                .or_default()
+                .push(device.position);
+        }
+        Self(all)
+    }
+
+    fn cell(place: Position) -> (i64, i64) {
+        (
+            (place.x / ROOM.x).floor() as i64,
+            (place.y / ROOM.y).floor() as i64,
+        )
+    }
+
+    fn is_free(&self, place: Position) -> bool {
+        let (column, row) = Self::cell(place);
+        let near = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (column + x, row + y)));
+        let mut others = near.filter_map(|cell| self.0.get(&cell)).flatten();
+        !others.any(|other| add::is_near(*other, place))
     }
 }
 

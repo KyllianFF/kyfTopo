@@ -5,14 +5,12 @@
 
 use kyf_app::files::Work;
 use kyf_app::session::Session;
-use kyf_scene::{Point, Rect, View};
+use kyf_scene::{Point, Rect};
 
 struct One {
     work: Work,
     /// La place prise par le bandeau, la dernière fois.
     space: f64,
-    /// La vue avant de faire place.
-    base: View,
     /// De combien le plan est descendu, d'où il part, et où il va.
     given: f64,
     from: f64,
@@ -44,11 +42,6 @@ pub struct Now {
     pub is_held: bool,
 }
 
-fn moved(base: View, by: f64) -> View {
-    let origin = Point::new(base.origin.x, base.origin.y - by / base.zoom);
-    View { origin, ..base }
-}
-
 impl Slide {
     /// Déplace la vue de ce schéma s'il le faut. Vrai tant qu'elle n'est pas arrivée.
     pub fn turn(&mut self, work: Work, session: &mut Session, now: &Now) -> bool {
@@ -63,7 +56,6 @@ impl Slide {
             self.all.push(One {
                 work,
                 space: now.space,
-                base: session.view(),
                 given: 0.0,
                 from: 0.0,
                 aim: 0.0,
@@ -71,8 +63,8 @@ impl Slide {
             });
             return false;
         };
-        if session.view() != moved(one.base, one.given) {
-            (one.base, one.given, one.aim) = (session.view(), 0.0, 0.0);
+        if session.lowered().is_none() {
+            (one.given, one.aim) = (0.0, 0.0);
         }
         if now.is_held {
             return false;
@@ -115,7 +107,7 @@ impl Slide {
             // Part vite, arrive doucement.
             one.from + (one.aim - one.from) * (1.0 - (1.0 - share.max(0.0)).powi(3))
         };
-        session.set_view(moved(one.base, one.given));
+        session.lower(one.given);
         one.given != one.aim
     }
 
