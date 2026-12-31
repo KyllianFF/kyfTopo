@@ -187,9 +187,7 @@ fn un_import_s_annule_en_fermant_l_onglet() {
     assert!(message(&bench.window).contains("Agence\u{a0}» est importé."));
     assert!(has(&bench.window, "Enregistrer…"));
     bench.key(CONTROL, Key::W);
-    bench.until("fermer", |window| {
-        window.state().tabs().shown().unwrap().is_blank()
-    });
+    bench.until("fermer", |window| window.state().is_home());
     assert!(path.exists());
 }
 

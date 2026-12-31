@@ -1,6 +1,6 @@
 //! Un disque qui demande la permission avant chaque opération : l'essai peut la refuser, ou la faire attendre.
 
-use kyf_storage::{Cause, Disk, Entry, Fault, Identity, Look, Secrecy};
+use kyf_storage::{Binned, Cause, Disk, Entry, Fault, Identity, Look, Secrecy, Whereabouts};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -93,6 +93,18 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
         self.before.ask(path, Act::Read)?;
         self.disk.remove(path)
     }
+    fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.recycle(path, known)
+    }
+    fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.restore(binned, path)
+    }
+    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.erase(path, known)
+    }
     fn is_held(&self, path: &Path) -> bool {
         self.disk.is_held(path)
     }
@@ -122,8 +134,8 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
             .owns()
             .map_or_else(|| self.disk.is_private(folder), Ok)
     }
-    fn is_at_hand(&self, path: &Path) -> bool {
-        self.disk.is_at_hand(path)
+    fn whereabouts(&self, path: &Path) -> Whereabouts {
+        self.disk.whereabouts(path)
     }
     fn lock(&self, path: &Path, make: bool) -> Result<Option<D::Lock>, Fault> {
         self.before.ask(path, Act::Read)?;

@@ -9,12 +9,13 @@
 //! 4. Un bouton qui ne peut pas réussir n'est pas montré.
 
 use crate::files::{
-    Failure, Foreign, FormatError, Leftover, Lock, NotOpened, State, Trouble, Unopened, shown_name,
+    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, Past, State, Trouble, Unopened,
+    shown_name,
 };
 use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
 use kyf_model::{Counted, ModelError};
-use kyf_storage::Cause;
+use kyf_storage::{Cause, Reason};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,7 +83,8 @@ impl Moment {
         year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + i64::from(self.day)
     }
 
-    fn time(self) -> String {
+    /// « 14 h 28 ».
+    pub(crate) fn time(self) -> String {
         format!("{}\u{a0}h\u{a0}{:02}", self.hour, self.minute)
     }
 }
@@ -90,29 +92,48 @@ impl Moment {
 impl Clock<'_> {
     /// « 14 h 28 », « hier à 17 h 05 », « le 18 déc. à 9 h 40 ».
     pub fn when(&self, time: Duration) -> String {
-        let then = (self.local)(time);
-        match self.now.days() - then.days() {
+        let (age, then) = self.age(time);
+        match age {
             0 => then.time(),
             1 => format!("hier à {}", then.time()),
-            _ => {
-                let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
-                let year = if then.year == self.now.year {
-                    String::new()
-                } else {
-                    format!(" {}", then.year)
-                };
-                let day = if then.day == 1 {
-                    "1er".to_owned()
-                } else {
-                    then.day.to_string()
-                };
-                format!("le {day}\u{a0}{month}{year} à {}", then.time())
-            }
+            _ => format!("le {} à {}", self.date(then), then.time()),
         }
     }
 
+    /// Combien de jours depuis ce temps, et son heure locale.
+    pub(crate) fn age(&self, time: Duration) -> (i64, Moment) {
+        let then = (self.local)(time);
+        (self.now.days() - then.days(), then)
+    }
+
+    /// « 14 h 28 », « hier », « 24 déc. » : pour une colonne étroite.
+    pub fn day(&self, time: Duration) -> String {
+        let (age, then) = self.age(time);
+        match age {
+            0 => then.time(),
+            1 => "hier".to_owned(),
+            _ => self.date(then),
+        }
+    }
+
+    /// « 1er déc. », « 24 déc. 2025 ».
+    fn date(&self, then: Moment) -> String {
+        let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
+        let day = if then.day == 1 {
+            "1er".to_owned()
+        } else {
+            then.day.to_string()
+        };
+        let year = if then.year == self.now.year {
+            String::new()
+        } else {
+            format!(" {}", then.year)
+        };
+        format!("{day}\u{a0}{month}{year}")
+    }
+
     /// « à 14 h 28 », « hier à 17 h 05 ».
-    fn at(&self, time: Duration) -> String {
+    pub(crate) fn at(&self, time: Duration) -> String {
         let when = self.when(time);
         if when.starts_with(|first: char| first.is_ascii_digit()) {
             format!("à {when}")
@@ -228,6 +249,20 @@ pub enum Button {
     SetAside,
     /// Fait ce qui est choisi sur chaque ligne.
     Continue,
+    /// « Annuler », après la Corbeille : [`crate::tabs::Tabs::restore`].
+    Restore,
+    /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::Erase`].
+    Erase,
+    /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::NoBin`].
+    EraseFile,
+    /// [`crate::tabs::Tabs::spare`].
+    KeepFile,
+    /// [`crate::tabs::Tabs::open_beside`].
+    OpenBeside,
+    /// [`crate::tabs::Tabs::go_back`].
+    GoBack,
+    /// [`crate::tabs::Tabs::forget_recent`].
+    Forget,
 }
 
 const ELSEWHERE: Button = Button::SaveAs("Enregistrer ailleurs…");
@@ -261,6 +296,13 @@ impl Button {
             Self::Both => "Voir les deux",
             Self::SetAside => "Écarter",
             Self::Continue => "Continuer",
+            Self::Restore => "Annuler",
+            Self::Erase => "Supprimer pour de bon",
+            Self::EraseFile => "Effacer le fichier",
+            Self::KeepFile => "Garder le fichier",
+            Self::OpenBeside => "Ouvrir à côté",
+            Self::GoBack => "Revenir à cette version",
+            Self::Forget => "Retirer de la liste",
         }
     }
 
@@ -276,7 +318,10 @@ impl Button {
 
     /// Vrai s'il ne doit jamais être celui par défaut : il perd du travail, remplace un fichier ou lève une protection.
     pub fn is_dangerous(self) -> bool {
-        matches!(self, Self::Replace | Self::InClear | Self::Lose)
+        matches!(
+            self,
+            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseFile
+        )
     }
 }
 
@@ -542,6 +587,32 @@ pub fn notice(notice: &Notice) -> Phrase {
             let text = format!(" n'a pas pu être écarté : il est toujours là. {}", why(failure));
             bold(name, &text, None)
         }
+        Notice::Recycled(name) => bold(name, " mis à la Corbeille de Windows.", Some(Button::Restore)),
+        Notice::Restored(name) => bold(name, " est revenu à sa place.", None),
+        Notice::NotRestored(name, failure) => {
+            let text = format!(" est toujours dans la Corbeille de Windows. {}", why(failure));
+            bold(name, &text, None)
+        }
+        Notice::NotRemoved(name, failure) => {
+            let text = format!(" n'a pas été supprimé. {}", why(failure));
+            bold(name, &text, None)
+        }
+        Notice::Erased(name) => bold(name, " est effacé.", None),
+        Notice::PartlyErased(name, left) => {
+            let left = match left {
+                1 => "une copie gardée par kyfTopo reste sur ce poste".to_owned(),
+                many => format!("{} copies gardées par kyfTopo restent sur ce poste", count(*many)),
+            };
+            bold(name, &format!(" est effacé, mais {left}."), None)
+        }
+        Notice::VersionLost(name) => bold(name, " : cette version ne s'ouvre pas. Rien n'a changé.", None),
+        Notice::NotGoneBack(name, failure) => {
+            let text = format!(
+                " n'a pas changé : ce qu'il contient n'a pas pu être gardé d'abord. {}",
+                why(failure)
+            );
+            bold(name, &text, None)
+        }
     }
 }
 
@@ -699,6 +770,82 @@ pub enum Origin {
     Open,
 }
 
+/// « Supprimer « X » pour de bon ? » : ce qui partirait, et rien d'autre.
+pub fn erase(doomed: &Doomed) -> Asked {
+    let mut parts = vec!["Le fichier".to_owned()];
+    match doomed.versions() {
+        0 => {}
+        1 => parts.push("sa version".to_owned()),
+        many => parts.push(format!("ses {} versions", count(many))),
+    }
+    parts.extend(doomed.has_draft().then(|| "son brouillon".to_owned()));
+    parts.extend(doomed.has_preview().then(|| "sa vignette".to_owned()));
+    let last = parts.pop().unwrap_or_default();
+    let what = if parts.is_empty() {
+        format!("{last} sera effacé.")
+    } else {
+        format!("{} et {last} seront effacés de ce poste.", parts.join(", "))
+    };
+    Asked {
+        help: Some(spaced(
+            "Un nuage, une sauvegarde ou un disque SSD peuvent en garder une trace : l'application n'y peut rien.",
+        )),
+        ..asked(
+            &format!("Supprimer « {} » pour de bon ?", doomed.name()),
+            &format!("{what} Ce geste ne s'annule pas."),
+            &[Button::Erase, Button::Cancel],
+            Button::Cancel,
+        )
+    }
+}
+
+/// Pas de Corbeille où est ce fichier.
+pub fn no_bin(doomed: &Doomed) -> Asked {
+    let place = if doomed.is_far() {
+        "sur un dossier partagé"
+    } else {
+        "à un endroit sans Corbeille"
+    };
+    Asked {
+        help: Some("Si vous l'effacez, ses versions restent 30 jours sur ce poste.".to_owned()),
+        ..asked(
+            "Pas de Corbeille à cet endroit",
+            &format!(
+                "« {} » est {place} : Windows l'effacerait tout de suite. Rien n'a été supprimé.",
+                doomed.name()
+            ),
+            &[Button::EraseFile, Button::KeepFile],
+            Button::KeepFile,
+        )
+    }
+}
+
+/// Au-dessus du plan, pendant qu'on regarde une version.
+pub fn viewing(version: &Past, clock: Clock<'_>) -> Banner {
+    Banner {
+        title: format!("Version {}", of(&clock.when(version.taken))),
+        text: "Vous regardez, rien n'est changé.".to_owned(),
+        tone: Tone::Quiet,
+        buttons: vec![Button::OpenBeside, Button::GoBack],
+    }
+}
+
+/// Sous la date d'une version : pourquoi elle est gardée, ou ses équipements. Vide tant qu'ils ne sont pas comptés.
+pub fn version_line(version: &Past) -> String {
+    let why = match version.reason {
+        Some(Reason::Opened) => "À l'ouverture",
+        Some(Reason::SetAside) => "Écartée lors d'un choix",
+        Some(Reason::GoingBack) => "Avant un retour à une version",
+        Some(Reason::Removing) => "Avant la mise à la Corbeille",
+        Some(Reason::Working) | None => return version.devices.map_or_else(String::new, devices_of),
+    };
+    why.to_owned()
+}
+
+/// Au pied du panneau des versions.
+pub const KEPT_VERSIONS: &str =
+    "Gardées sur ce poste : les 50 dernières, puis une par jour pendant 30 jours.";
+
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resumed {
@@ -845,7 +992,8 @@ pub fn open_spare(refused: &Refused) -> String {
     format!("Ouvrir la version gardée de {}", refused.name)
 }
 
-fn devices_of(number: usize) -> String {
+/// « 21 équipements ».
+pub(crate) fn devices_of(number: usize) -> String {
     let word = if number == 1 {
         "équipement"
     } else {

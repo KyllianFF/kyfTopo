@@ -20,6 +20,8 @@ mod motion;
 mod owner;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
+#[cfg(windows)]
+mod trash;
 
 #[cfg(windows)]
 pub use background::set_background;
@@ -29,7 +31,8 @@ pub use clock::local_time;
 pub use contrast::high_contrast;
 #[cfg(windows)]
 pub use files::{
-    Dress, file_identity, is_at_hand, open_file_identity, place_file, replace_closed_file, replace_file,
+    Dress, Whereabouts, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,
+    whereabouts,
 };
 #[cfg(windows)]
 pub use folders::documents;
@@ -39,3 +42,5 @@ pub use front::{come_front, give_front};
 pub use motion::animations;
 #[cfg(windows)]
 pub use owner::{computer, is_private, session};
+#[cfg(windows)]
+pub use trash::{erase_file, recycle, restore, show_in_folder};

@@ -1,5 +1,6 @@
 //! Exporter le schéma : choisir le format, masquer, dire où. Le schéma ouvert et son fichier ne changent jamais.
 
+use super::home::{Hall, drafts, hall, hold, names};
 use super::*;
 use crate::modify::click;
 use kyf_app::exporting::texts;
@@ -385,10 +386,24 @@ fn l_avis_vient_en_premier_sans_faire_bouger_la_case() {
     done(&mut bench, "exporté, noms masqués, sauf 2 noms.");
 }
 
-/// Fermer pendant l'écriture ne l'arrête pas, et un échec se dit quand même.
-#[test]
-fn une_ecriture_lente_n_enferme_personne() {
-    let mut bench = bench();
+/// Retient une écriture qui échouera.
+struct Gate(Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    /// Laisse l'écriture échouer, et la fenêtre l'apprendre.
+    fn open(self, bench: &mut Bench) {
+        *self.0.0.lock().unwrap() = true;
+        self.0.1.notify_all();
+        for _ in 0..40 {
+            bench.window.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        bench.window.run();
+    }
+}
+
+/// Une écriture qui n'aboutit pas avant qu'on le dise, et qui échoue.
+fn failing_late(bench: &mut Bench) -> Gate {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let own = Arc::clone(&gate);
     let slow: Writer = Arc::new(move |_| {
@@ -399,6 +414,14 @@ fn une_ecriture_lente_n_enferme_personne() {
         Err(Unwritten::Crash)
     });
     bench.window.state_mut().set_exports(slow);
+    Gate(gate)
+}
+
+/// Fermer pendant l'écriture ne l'arrête pas, et un échec se dit quand même.
+#[test]
+fn une_ecriture_lente_n_enferme_personne() {
+    let mut bench = bench();
+    let gate = failing_late(&mut bench);
     begin(&mut bench);
     bench.plan(&[&bench.folder.at("Lent.kyftopo")]);
     press(&mut bench, CHOOSE);
@@ -408,9 +431,115 @@ fn une_ecriture_lente_n_enferme_personne() {
     bench.key(Modifiers::NONE, Key::Escape);
     bench.window.run();
     assert!(!has(&bench.window, TITLE));
-    *gate.0.lock().unwrap() = true;
-    gate.1.notify_all();
+    gate.open(&mut bench);
     done(&mut bench, "«\u{a0}Lent.kyftopo\u{a0}» n'a pas pu s'écrire.");
+}
+
+/// L'accueil ne montre aucun schéma : rien ne s'y exporte, même avec un onglet ouvert derrière.
+#[test]
+fn rien_ne_s_exporte_depuis_l_accueil() {
+    let mut bench = bench();
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    assert!(bench.window.state().is_home());
+    assert_eq!(bench.window.state().tabs().all().len(), 1);
+    assert!(!has(&bench.window, EXPORT) && !has(&bench.window, "Autres commandes"));
+    bench.key(CONTROL | Modifiers::SHIFT, Key::E);
+    bench.window.run();
+    assert!(bench.window.state().is_home() && !has(&bench.window, TITLE));
+    assert!(bench.planned.wanted.lock().unwrap().is_empty());
+}
+
+/// Le message de l'export passe devant « Annuler » d'une ligne retirée, puis le rend.
+#[test]
+fn l_export_ne_perd_pas_une_ligne_retiree() {
+    let Hall { mut bench, .. } = hall();
+    bench
+        .window
+        .state_mut()
+        .set_exports(writer(Some(bench.folder.folders())));
+    drafts(&mut bench, 1);
+    let before = names(&bench.window);
+    hold(&mut bench, Key::Delete, 0);
+    assert!(message(&bench.window).contains("écarté"));
+    bench.key(CONTROL, Key::N);
+    bench.start_from(template(1));
+    begin(&mut bench);
+    let to = bench.folder.at("Plan.kyftopo");
+    bench.plan(&[&to]);
+    press(&mut bench, CHOOSE);
+    done(&mut bench, "exporté");
+    let left = |bench: &Bench| bench.window.state().tabs().closed_drafts().count();
+    assert_eq!(left(&bench), 1);
+    press(&mut bench, REVEAL);
+    assert_eq!(bench.planned.revealed.lock().unwrap().len(), 1);
+    assert!(
+        message(&bench.window).contains("écarté"),
+        "{}",
+        message(&bench.window)
+    );
+    // Celui du message est le plus bas : l'autre est dans la barre.
+    let undo = bench.window.query_all_by_label(CANCEL).map(|node| node.rect());
+    let undo = undo.max_by(|one, other| one.top().total_cmp(&other.top()));
+    click(&mut bench.window, undo.unwrap().center(), Modifiers::NONE);
+    bench.window.run();
+    assert!(!message(&bench.window).contains("écarté"));
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), before);
+}
+
+/// Un échec arrivé pendant qu'une ligne se rend encore attend son tour, et se dit.
+#[test]
+fn un_echec_attend_qu_une_ligne_ne_se_rende_plus() {
+    let Hall { mut bench, .. } = hall();
+    drafts(&mut bench, 1);
+    bench.key(CONTROL, Key::N);
+    bench.start_from(template(1));
+    let gate = failing_late(&mut bench);
+    begin(&mut bench);
+    bench.plan(&[&bench.folder.at("Lent.kyftopo")]);
+    press(&mut bench, CHOOSE);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    let draft = names(&bench.window);
+    let draft = draft.iter().rfind(|name| name.starts_with("Nouveau schéma"));
+    bench.go_to(&draft.unwrap().clone());
+    hold(&mut bench, Key::Delete, 0);
+    assert!(message(&bench.window).contains("écarté"));
+    gate.open(&mut bench);
+    assert!(message(&bench.window).contains("écarté"));
+    wait(&mut bench.window, 12.0);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    done(&mut bench, "«\u{a0}Lent.kyftopo\u{a0}» n'a pas pu s'écrire.");
+}
+
+/// Un `.kyftopo` exporté est pour quelqu'un d'autre : il n'entre dans les récents que si on l'ouvre.
+#[test]
+fn un_export_n_entre_pas_dans_les_recents() {
+    let mut bench = Bench::new();
+    bench
+        .window
+        .state_mut()
+        .set_exports(writer(Some(bench.folder.folders())));
+    let path = bench.file("Siege.kyftopo", template(1));
+    bench.open(&[&path]);
+    begin(&mut bench);
+    let copy = bench.folder.at("Copie.kyftopo");
+    bench.plan(&[&copy]);
+    press(&mut bench, CHOOSE);
+    done(&mut bench, "exporté");
+    bench.window.get_by_label("Accueil").click();
+    bench.until("sa ligne", |window| names(window) == ["Siege"]);
+    // Ni au lancement suivant.
+    bench.crash(Vec::new());
+    bench.until("sa ligne", |window| names(window) == ["Siege"]);
+    bench.open(&[&copy]);
+    bench.window.get_by_label("Accueil").click();
+    bench.until("les deux", |window| names(window).len() == 2);
+    assert!(names(&bench.window).contains(&"Copie".to_owned()));
 }
 
 /// Du mobile au très large : le bas reste visible, et rien ne sort de la fenêtre.

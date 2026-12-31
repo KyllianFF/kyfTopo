@@ -17,7 +17,7 @@ use super::jobs::{
     Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob,
     RecoveryReply, Written,
 };
-use super::{Note, Saving};
+use super::{Note, Saving, Seen};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_model::Document;
@@ -111,6 +111,8 @@ pub(crate) enum Effect {
     Stay(bool),
     /// Rouvert, il laisse la place à un autre onglet, qui a maintenant son fichier.
     GiveWay(Work),
+    /// Son fichier vient d'être enregistré, ou relu : pour la liste des récents.
+    Seen(Box<Seen>),
     /// À dire à l'utilisateur.
     Say(Said),
 }
@@ -1229,7 +1231,11 @@ impl Keeping {
                 self.is_back(now);
             }
             // L'onglet n'existe qu'une fois son fichier ouvert ; les autres répondent à la demande d'un autre fichier.
-            FileReply::Opened(_) | FileReply::Attached(..) | FileReply::Own | FileReply::Exists(..) => {}
+            FileReply::Opened(_)
+            | FileReply::Attached(..)
+            | FileReply::Own
+            | FileReply::Exists(..)
+            | FileReply::Removed(_) => {}
         }
     }
 
@@ -1293,7 +1299,12 @@ impl Keeping {
                         self.conflict(found, now);
                     }
                     // Le même contenu : ce qui attendait part.
-                    None => self.resume(now),
+                    None => {
+                        if self.is_clean() {
+                            self.show_file(self.current.clone());
+                        }
+                        self.resume(now);
+                    }
                 }
                 return self.hide_if_closed();
             }
@@ -1326,7 +1337,8 @@ impl Keeping {
             | FileReply::NotOpened(_)
             | FileReply::Theirs(_)
             | FileReply::Outside(_)
-            | FileReply::Confirmed(_) => return,
+            | FileReply::Confirmed(_)
+            | FileReply::Removed(_) => return,
         };
         // Le schéma garde son fichier, et son état.
         if !is_search {
@@ -1394,6 +1406,7 @@ impl Keeping {
         self.secrecy = self.secrecy.max(place.secrecy);
         self.known = Some(place.fingerprint.to_string());
         self.set_place(place, lock);
+        self.show_file(saving.clone());
         self.base = Some(Arc::clone(saving.document()));
         self.out.push(Effect::Kept(Some(Arc::clone(saving.document()))));
         self.doubt = false;
@@ -1407,6 +1420,19 @@ impl Keeping {
         self.resume(now);
         if !self.changed {
             self.answer();
+        }
+    }
+
+    /// Ce que contient maintenant son fichier : pour la liste des récents.
+    pub(crate) fn show_file(&mut self, saving: Saving) {
+        if let Some(place) = &self.place {
+            self.out.push(Effect::Seen(Box::new(Seen {
+                path: place.path.clone(),
+                modified: place.modified,
+                // Un travail protégé un jour le reste ici, même si son fichier ne l'est plus.
+                secrecy: self.secrecy.max(place.secrecy),
+                saving,
+            })));
         }
     }
 
@@ -1576,8 +1602,10 @@ impl Keeping {
         if self.is_closed {
             self.discard();
         }
+        let saving = session.saving();
         self.out.push(Effect::Replace(Box::new(session)));
         self.set_place(place, lock);
+        self.show_file(saving);
         if !is_chosen {
             self.out.push(Effect::Say(Said::Reloaded));
         }

@@ -101,6 +101,18 @@ pub enum Glyph {
     File,
     /// Une question : à choisir.
     Question,
+    /// Gardé en haut.
+    Pin,
+    /// Un schéma dans son fichier.
+    Diagram,
+    /// Un dossier partagé.
+    Network,
+    /// Un disque.
+    Drive,
+    /// Rien à montrer.
+    EyeOff,
+    /// Des modèles côte à côte.
+    Grid,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -288,6 +300,60 @@ impl Glyph {
                 painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
                 line(&[(14.0, 2.5), (14.0, 7.5), (19.0, 7.5)]);
             }
+            Self::Pin => {
+                let body = [
+                    (9.0, 6.5),
+                    (9.0, 11.5),
+                    (5.0, 15.0),
+                    (5.0, 17.0),
+                    (19.0, 17.0),
+                    (19.0, 15.0),
+                    (15.0, 11.5),
+                    (15.0, 6.5),
+                ];
+                line(&body);
+                let head = [(9.0, 6.5), (7.5, 2.5), (16.5, 2.5), (15.0, 6.5)];
+                line(&head);
+                line(&[(12.0, 17.0), (12.0, 22.0)]);
+            }
+            Self::Diagram => {
+                for corner in [3.0, 13.0] {
+                    let place = Rect::from_min_max(at((corner, corner)), at((corner + 8.0, corner + 8.0)));
+                    painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                }
+                line(&[(7.0, 11.0), (7.0, 17.0), (13.0, 17.0)]);
+            }
+            Self::Network => {
+                for (x, y) in [(9.0, 2.0), (2.0, 16.0), (16.0, 16.0)] {
+                    let place = Rect::from_min_max(at((x, y)), at((x + 6.0, y + 6.0)));
+                    painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                }
+                line(&[(5.0, 16.0), (5.0, 12.0), (19.0, 12.0), (19.0, 16.0)]);
+                line(&[(12.0, 12.0), (12.0, 8.0)]);
+            }
+            Self::Drive => {
+                let edge = [
+                    (6.5, 4.0),
+                    (17.5, 4.0),
+                    (22.0, 12.0),
+                    (22.0, 20.0),
+                    (2.0, 20.0),
+                    (2.0, 12.0),
+                ];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(2.0, 12.0), (22.0, 12.0)]);
+                line(&[(6.0, 16.0), (10.0, 16.0)]);
+            }
+            Self::EyeOff => {
+                Self::Eye.paint_in(painter, center, side, color);
+                line(&[(3.5, 3.5), (20.5, 20.5)]);
+            }
+            Self::Grid => {
+                for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
+                    let place = Rect::from_min_max(at((x, y)), at((x + 7.0, y + 7.0)));
+                    painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                }
+            }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
@@ -397,6 +463,12 @@ impl<'a> Button<'a> {
     /// Un outil : retenu ou non.
     pub fn held(mut self, held: bool) -> Self {
         self.held = Some(held);
+        self
+    }
+
+    /// Lui donne un tour : un bouton sans texte, hors d'un îlot.
+    pub fn framed(mut self) -> Self {
+        self.look = Look::Framed;
         self
     }
 
@@ -585,7 +657,7 @@ pub struct Line<'a> {
     note: Option<&'a str>,
     on: bool,
     enabled: bool,
-    soon: bool,
+    why: Option<&'a str>,
     alert: bool,
     width: f32,
     indent: f32,
@@ -601,7 +673,7 @@ impl<'a> Line<'a> {
             note: None,
             on: false,
             enabled: true,
-            soon: false,
+            why: None,
             alert: false,
             width,
             indent: 0.0,
@@ -641,7 +713,14 @@ impl<'a> Line<'a> {
     /// Une ligne d'un lot à venir : à sa place, mais inactive.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
-        self.soon = true;
+        self.why = Some(SOON);
+        self
+    }
+
+    /// Une ligne inactive, qui dit pourquoi.
+    pub fn because(mut self, why: &'a str) -> Self {
+        self.enabled = false;
+        self.why = Some(why);
         self
     }
 
@@ -676,8 +755,8 @@ impl<'a> Line<'a> {
             if let Some(key) = self.key {
                 node.set_keyboard_shortcut(key.to_owned());
             }
-            if self.soon {
-                node.set_description(SOON.to_owned());
+            if let Some(why) = self.why {
+                node.set_description(why.to_owned());
             }
         });
         clip_node(ui, &response);
@@ -722,8 +801,8 @@ impl<'a> Line<'a> {
                 ui.close();
             }
             response
-        } else if self.soon {
-            response.on_hover_text(SOON)
+        } else if let Some(why) = self.why {
+            response.on_hover_text(why)
         } else {
             response
         }

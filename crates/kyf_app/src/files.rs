@@ -2,7 +2,7 @@
 //!
 //! - [`open`] et [`Saving`] : d'un schéma aux octets d'un fichier `.kyftopo`, et retour.
 //! - [`Keeping`] : quand écrire, et ce qu'on peut en dire. Aucun disque, aucune horloge : l'heure lui est donnée.
-//! - [`FileDesk`] et [`RecoveryDesk`] : ce qui se fait sur le disque, une demande à la fois.
+//! - [`FileDesk`], [`RecoveryDesk`] et [`ShelfDesk`] : ce qui se fait sur le disque, une demande à la fois.
 //! - [`Disks`] : ces guichets, chacun sur son fil, un par emplacement. La fenêtre leur envoie des demandes et relève des réponses.
 //!
 //! La fenêtre ne parle qu'à [`crate::tabs::Tabs`] et à [`Disks`].
@@ -13,7 +13,10 @@ mod jobs;
 mod keeping;
 mod line;
 mod note;
+mod recents;
 mod registry;
+mod removal;
+mod shelf;
 
 pub use desk::{FileDesk, RecoveryDesk};
 pub use foreign::Foreign;
@@ -23,6 +26,8 @@ pub use keeping::{Keeping, Leaving, State, Trouble};
 pub use line::{Disks, Folders};
 pub use note::Note;
 pub use registry::Registry;
+pub use removal::*;
+pub use shelf::*;
 
 pub use crate::plan::Version;
 use crate::plan::routes_after;
@@ -104,6 +109,14 @@ impl Saving {
         match &self.original {
             Some(original) if self.is_locked() => Ok(original.to_vec()),
             _ => self.checked(),
+        }
+    }
+
+    /// De quoi le dessiner plus tard : une copie, sans la relire.
+    pub(crate) fn picture(&self) -> Result<Vec<u8>, FormatError> {
+        match &self.original {
+            Some(original) if self.is_locked() => Ok(original.to_vec()),
+            _ => self.bytes(None),
         }
     }
 

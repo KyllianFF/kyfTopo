@@ -11,6 +11,7 @@ mod catalog;
 pub mod dialogs;
 pub mod drawings;
 mod exporting;
+pub mod home;
 mod importing;
 mod input;
 mod insert;
@@ -31,6 +32,7 @@ mod still;
 pub mod store;
 mod strip;
 pub mod theme;
+mod versions;
 pub mod widgets;
 mod worker;
 

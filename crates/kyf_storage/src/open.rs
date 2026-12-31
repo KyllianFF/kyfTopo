@@ -280,6 +280,8 @@ impl OpenFile {
         match reason {
             Reason::Opened => self.opened.as_ref(),
             Reason::SetAside => self.set_aside.as_ref(),
+            // Gardées ailleurs, à la demande des onglets.
+            Reason::Working | Reason::GoingBack | Reason::Removing => None,
         }
     }
 

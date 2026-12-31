@@ -305,7 +305,8 @@ fn ask(ui: &Ui, palette: &Palette, question: &Question, asked: &Asked, is_new: b
     });
     let escape = match question {
         Question::Leave(_) => Button::Stay,
-        Question::Replace(..) | Question::Unprotected(..) => Button::Cancel,
+        Question::Replace(..) | Question::Unprotected(..) | Question::Erase(_) => Button::Cancel,
+        Question::NoBin(_) => Button::KeepFile,
         Question::Conflict(_) => Button::Pick(Choice::Later),
     };
     pressed.or_else(|| escaped.then_some(escape))
