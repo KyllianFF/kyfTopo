@@ -4,12 +4,15 @@
 
 use core::cell::Cell;
 use core::net::{IpAddr, Ipv4Addr};
-use kyf_model::{Medium, PortMode, PortVlans, Speed, VlanId, VlanList, fold, one_line};
+use kyf_model::{MAX_VLAN_RANGES, Medium, PortMode, PortVlans, Speed, VlanId, VlanList, fold, one_line};
 
 /// Repères remplacés dans une étiquette, au plus.
 const MAX_PLACEHOLDERS: usize = 100;
 /// Octets d'une étiquette au-delà desquels ses repères restent tels quels : une longue donnée citée cent fois remplirait la mémoire.
 const MAX_REPLACED: usize = 64 * 1024;
+
+/// Octets d'une ligne qui parle de VLAN, au plus : assez pour toutes les plages qu'un port peut avoir.
+const MAX_VLAN_LINE: usize = 10 * MAX_VLAN_RANGES;
 
 /// Les entités HTML qu'un clavier français peut donner, et celles que draw.io écrit.
 const ENTITIES: [(&str, &str); 35] = [
@@ -363,7 +366,7 @@ pub fn vlans(line: &str) -> Option<VlanText> {
         Untagged,
         Tagged,
     }
-    if line.len() > 2_000 {
+    if line.len() > MAX_VLAN_LINE {
         return None;
     }
     let spaced = line.replace([':', '=', '(', ')'], " ");
@@ -389,11 +392,11 @@ pub fn vlans(line: &str) -> Option<VlanText> {
                 // « natif VLAN 99 » : le mot d'avant dit déjà quoi lire.
                 next = next.or(Some(Next::Listed));
             }
-            "trunk" | "access" | "acces" if mode.is_none() => {
-                mode = Some(if keyword == "trunk" {
-                    PortMode::Trunk
-                } else {
-                    PortMode::Access
+            "trunk" | "access" | "acces" | "hybride" | "hybrid" if mode.is_none() => {
+                mode = Some(match keyword {
+                    "trunk" => PortMode::Trunk,
+                    "hybride" | "hybrid" => PortMode::Hybrid,
+                    _ => PortMode::Access,
                 });
                 next = Some(Next::Listed);
             }
@@ -458,12 +461,12 @@ pub fn vlans(line: &str) -> Option<VlanText> {
             tagged: None,
         },
         ([], ..) => PortVlans {
-            mode: PortMode::Trunk,
+            mode: mode.unwrap_or(PortMode::Trunk),
             untagged,
             tagged: read(tagged)?,
         },
         (listed, true, _) => PortVlans {
-            mode: PortMode::Trunk,
+            mode: mode.unwrap_or(PortMode::Trunk),
             untagged,
             tagged: read(listed)?,
         },

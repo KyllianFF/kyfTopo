@@ -1,4 +1,6 @@
-//! La lecture des schémas venus d'ailleurs. Un fichier lu ici peut être hostile : tout est borné, rien ne panique.
+//! Les schémas d'autres logiciels. Un fichier lu ici peut être hostile : tout est borné, rien ne panique. Un fichier écrit ici ne dit que
+//! ce que le plan montre.
 
 pub mod drawio;
 pub mod kyfrev;
+pub mod to_drawio;

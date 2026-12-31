@@ -45,6 +45,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
 - Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte.
 - Lecture des dessins draw.io, en clair ou compressés, page par page : équipements reconnus à leur icône, câbles, ports, VLAN et adresses quand le dessin les dit sans doute. Tout ce qui est approché ou laissé est compté, avec sa raison. Aucun écran ne s'en sert encore.
+- Écriture d'un schéma en dessin draw.io, tel qu'il se voit : icônes, noms, adresses, câbles avec leurs coudes, étiquettes de ports et de VLAN, en clair ou en foncé. Noms et adresses peuvent être masqués, et ce que le schéma cache n'est pas dans le fichier. Aucun écran ne s'en sert encore.
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG.
 
