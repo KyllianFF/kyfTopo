@@ -29,7 +29,7 @@
 
 **Une copie d'un fichier protégé par Windows** demande la même protection avant d'exister. Si l'emplacement ne la connaît pas, rien n'est écrit et une question revient ; l'écrire en clair est un choix à part.
 
-**Une seule fenêtre par séance.** La première tient un verrou dans un dossier de ce compte. Un lancement de plus y dépose un message, un fichier de 256 chemins au plus ; la fenêtre ouverte le relève en une demi-seconde, et ouvre ces fichiers comme les autres. Prendre un message, c'est créer un fichier que le disque ne laisse créer qu'une fois : il est fait une fois, et une seule. Le dossier est refusé s'il est accessible à un autre compte. Si personne ne répond en trois secondes, une nouvelle fenêtre s'ouvre. Le système rend le verrou d'une fenêtre morte. kyfTopo lancé en tant qu'administrateur ne reçoit rien : les autres programmes n'ont pas ses droits.
+**Une seule fenêtre par séance.** La première tient un verrou dans un dossier de ce compte. Un lancement de plus y dépose un message, un fichier de 256 chemins au plus ; la fenêtre ouverte le relève en une demi-seconde, et ouvre ces fichiers comme les autres. Prendre un message, c'est créer un fichier que le disque ne laisse créer qu'une fois : il est fait une fois, et une seule. Le lancement qui l'a confié s'arrête aussitôt : une fenêtre qui se ferme attend donc les messages qu'elle est en train de prendre, trente secondes au plus, et reste ouverte pour les servir. Le dossier est refusé s'il est accessible à un autre compte. Si personne ne répond en trois secondes, une nouvelle fenêtre s'ouvre. Le système rend le verrou d'une fenêtre morte. kyfTopo lancé en tant qu'administrateur ne reçoit rien : les autres programmes n'ont pas ses droits.
 
 **Écarté.**
 

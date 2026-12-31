@@ -7,7 +7,9 @@ use kyf_app::files::Folders;
 use kyf_app::launch::{Call, Door, Launch, MAX_PATHS};
 use kyf_storage::{Disk, Fault, SystemDisk};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -96,6 +98,50 @@ fn une_faute_rend_la_place() {
     drop(first(&folders, || {}));
 }
 
+/// La fenêtre se ferme juste après avoir pris un message, et le disque est lent : le lancement s'est déjà arrêté, donc ce fichier ne doit
+/// pas se perdre.
+#[test]
+fn un_appel_pris_a_la_fermeture_est_rendu() {
+    #[derive(Clone)]
+    struct Slow(Arc<AtomicBool>, Sender<()>);
+    impl Gate for Slow {
+        fn ask(&self, path: &Path, _: Act) -> Result<(), Fault> {
+            // L'opération qui suit la marque.
+            if self.0.swap(false, Ordering::SeqCst) {
+                let _ = self.1.send(());
+                thread::sleep(Duration::from_millis(1500));
+            }
+            if path.extension().is_some_and(|end| end == "pris") {
+                self.0.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        }
+        fn owns(&self) -> Option<bool> {
+            Some(true)
+        }
+    }
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let (taken, takes) = channel();
+    let disk = Detour {
+        disk: SystemDisk,
+        before: Slow(Arc::default(), taken),
+    };
+    let Launch::First(place) = Launch::with(disk, &folders, &[], LONG) else {
+        panic!("la place est libre")
+    };
+    let door = place.listen(|| {}).unwrap();
+    let paths = vec![folder.at("a.kyftopo")];
+    let (from, own) = (folders.clone(), paths.clone());
+    let other = thread::spawn(move || matches!(launch(&from, &own, LONG), Launch::Handed));
+    // La marque est cherchée, puis posée : la seconde fois, le message est pris.
+    takes.recv_timeout(LONG).unwrap();
+    takes.recv_timeout(LONG).unwrap();
+    let left = door.close();
+    assert!(other.join().unwrap());
+    assert_eq!(left, [Call { paths }]);
+}
+
 /// Des lancements en même temps, des fenêtres qui s'ouvrent et se ferment : chaque fichier s'ouvre une fois, jamais deux, jamais zéro.
 #[test]
 fn chaque_fichier_s_ouvre_une_seule_fois() {
@@ -129,13 +175,15 @@ fn chaque_fichier_s_ouvre_une_seule_fois() {
         .collect();
     drop(opened);
     let windows: usize = runs.into_iter().map(|run| run.join().unwrap()).sum();
-    let mut paths: Vec<_> = found.iter().collect();
-    paths.sort();
-    let mut expected: Vec<_> = (0..RUNS)
-        .map(|run| folder.at(&format!("s{run}.kyftopo")))
-        .collect();
-    expected.sort();
-    assert_eq!(paths, expected);
+    let paths: Vec<_> = found.iter().collect();
+    let all = (0..RUNS).map(|run| format!("s{run}.kyftopo"));
+    let count = |name: &String| paths.iter().filter(|path| path.ends_with(name)).count();
+    let (missing, found): (Vec<_>, Vec<_>) = all.partition(|name| count(name) == 0);
+    let twice: Vec<_> = found.iter().filter(|name| count(name) > 1).collect();
+    assert!(
+        missing.is_empty() && twice.is_empty(),
+        "jamais ouverts : {missing:?} ; ouverts plusieurs fois : {twice:?}"
+    );
     assert!(windows < RUNS, "personne n'a rien confié à personne");
 }
 

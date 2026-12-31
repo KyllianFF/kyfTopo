@@ -850,3 +850,20 @@ fn annuler_pendant_une_ecriture_garde_la_copie_a_refaire() {
     world.pass(s(20));
     assert!(world.is_kept(&mine));
 }
+
+/// « Prendre celle du disque », puis tout annuler avant qu'elle n'arrive : le fichier a toujours l'autre contenu, et rien ne dit le
+/// contraire en attendant. Il se relit ensuite, puisque plus rien n'a changé ici.
+#[test]
+fn annuler_pendant_que_celle_du_disque_arrive_n_enregistre_rien() {
+    let mut world = opened();
+    let work = world.shown();
+    world.disk.put(A, &bytes(small(7)));
+    world.edit(20.0);
+    pass(&mut world, s(3));
+    world.slow(ms(500), ms(20));
+    world.tabs.choose(work, Choice::Theirs, world.now);
+    pass(&mut world, ms(100));
+    world.undo();
+    pass(&mut world, s(10));
+    assert_eq!((world.state(), world.document()), (State::Saved, small(7)));
+}
