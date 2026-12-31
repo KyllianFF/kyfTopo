@@ -19,6 +19,8 @@ use std::collections::VecDeque;
 
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
 pub const STAYS: f64 = 5.0;
+/// Celui qui sort un fichier de la Corbeille reste plus longtemps : après, il faut l'y chercher soi-même.
+const RESTORES: f64 = 10.0;
 /// Largeur du texte, au plus.
 const WIDTH: f32 = 540.0;
 /// Entre le dessin, le texte et le bouton.
@@ -197,7 +199,10 @@ impl Notices {
             about,
             came_back: false,
             version,
-            left: STAYS,
+            left: match button {
+                Some(Pressed::File(file_texts::Button::Restore, _)) => RESTORES,
+                _ => STAYS,
+            },
             before: None,
             was_held: false,
         };

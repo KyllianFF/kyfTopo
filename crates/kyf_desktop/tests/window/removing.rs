@@ -99,6 +99,31 @@ fn a_la_corbeille_puis_annuler() {
     assert!(focused(&bench.window).unwrap().starts_with("Deux,"));
 }
 
+/// Le temps de lire, puis d'aller au bouton : dix secondes, pas cinq.
+#[test]
+fn annuler_apres_la_corbeille_reste_dix_secondes() {
+    let (mut bench, _) = listed(&["Un", "Deux"]);
+    let pace = Duration::from_millis(17);
+    for undoes in [false, true] {
+        let name = if undoes { "Deux" } else { "Un" };
+        bench.choose(name, TRASH);
+        bench.window.hover_at(pos2(1.0, 1.0));
+        // L'heure de l'essai ne va pas plus vite que le disque.
+        bench.until_at(pace, "la Corbeille", |window| {
+            message(window).contains("mis à la Corbeille de Windows.")
+        });
+        bench.window.run_steps(60 * 9);
+        assert!(message(&bench.window).contains(name), "{name} : neuf secondes");
+        if undoes {
+            bench.window.get_by_label("Annuler").click();
+            bench.says("est revenu à sa place.");
+        } else {
+            bench.window.run_steps(90);
+            assert_eq!(message(&bench.window), "");
+        }
+    }
+}
+
 /// Ouvert dans un onglet : il se ferme, et cela se dit.
 #[test]
 fn a_la_corbeille_avec_son_onglet() {
