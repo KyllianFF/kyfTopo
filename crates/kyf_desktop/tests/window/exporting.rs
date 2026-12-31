@@ -843,7 +843,7 @@ fn une_ecriture_lente_n_enferme_personne() {
 #[test]
 fn rien_ne_s_exporte_depuis_l_accueil() {
     let mut bench = bench();
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     assert!(bench.window.state().is_home());
     assert_eq!(bench.window.state().tabs().all().len(), 1);
@@ -888,7 +888,7 @@ fn l_export_ne_perd_pas_une_ligne_retiree() {
     click(&mut bench.window, undo.unwrap().center(), Modifiers::NONE);
     bench.window.run();
     assert!(!message(&bench.window).contains("écarté"));
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     assert_eq!(names(&bench.window), before);
 }
@@ -905,7 +905,7 @@ fn un_echec_attend_qu_une_ligne_ne_se_rende_plus() {
     bench.plan(&[&bench.folder.at("Lent.kyftopo")]);
     press(&mut bench, CHOOSE);
     bench.key(Modifiers::NONE, Key::Escape);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     let draft = names(&bench.window);
     let draft = draft.iter().rfind(|name| name.starts_with("Nouveau schéma"));
@@ -935,13 +935,13 @@ fn un_export_n_entre_pas_dans_les_recents() {
     bench.plan(&[&copy]);
     press(&mut bench, CHOOSE);
     done(&mut bench, "exporté");
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.until("sa ligne", |window| names(window) == ["Siege"]);
     // Ni au lancement suivant.
     bench.crash(Vec::new());
     bench.until("sa ligne", |window| names(window) == ["Siege"]);
     bench.open(&[&copy]);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.until("les deux", |window| names(window).len() == 2);
     assert!(names(&bench.window).contains(&"Copie".to_owned()));
 }

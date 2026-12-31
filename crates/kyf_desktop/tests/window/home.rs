@@ -610,7 +610,7 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         bench.crash(Vec::new());
         if is_open {
             bench.open(&[copy]);
-            bench.window.get_by_label("Accueil").click();
+            bench.go_home();
         }
         bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
         if is_open {
@@ -696,7 +696,7 @@ fn les_recents_du_vrai_disque() {
     let path = bench.file("Siege.kyftopo", template(1));
     bench.open(&[&path]);
     let line = |window: &Window| names(window) == ["Siege"];
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.until("sa ligne", line);
     bench.window.run();
     // Le clavier est sur la ligne du schéma d'où l'on vient. Son onglet est ouvert : Entrée y retourne.
@@ -740,7 +740,7 @@ fn quitter_l_accueil_et_y_revenir() {
     bench.window.run();
     assert!(!bench.window.state().is_home());
     assert_eq!(*bench.window.state().session().document(), template(1));
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     assert!(bench.window.state().is_home());
     assert_eq!(bench.names().len(), 1);
@@ -769,7 +769,7 @@ fn quitter_l_accueil_et_y_revenir() {
     bench.key(CONTROL, Key::Tab);
     assert!(!bench.window.state().is_home());
     assert!(marked(&bench.window));
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench.key(CONTROL, Key::N);
     assert!(!bench.window.state().is_home());
@@ -979,7 +979,7 @@ fn un_modele_donne_son_nom() {
     for _ in 0..2 {
         bench.window.get_by_label("Partir du modèle « Étage »").click();
         bench.window.run();
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
     }
     bench.key(CONTROL, Key::N);
@@ -993,7 +993,7 @@ fn un_modele_donne_son_nom() {
     bench.key(CONTROL, Key::W);
     bench.window.run();
     if !bench.window.state().is_home() {
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
     }
     bench.window.run();
     assert!(
@@ -1143,7 +1143,7 @@ fn sans_recent_mais_avec_un_onglet() {
         let Hall { mut bench, .. } = Hall::new(size, Vec::new());
         assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
         bench.key(CONTROL, Key::N);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         assert!(!shows(&bench.window, "Aucun schéma pour l'instant"));
         assert!(shows(&bench.window, "Aucun fichier récent."));
@@ -1218,7 +1218,7 @@ pub(super) fn drafts(bench: &mut Bench, count: usize) {
         });
         bench.window.run();
         if !bench.window.state().is_home() {
-            bench.window.get_by_label("Accueil").click();
+            bench.go_home();
             bench.window.run();
         }
     }
@@ -1382,7 +1382,7 @@ fn le_compte_des_lignes_retirees_reste_juste() {
         said.contains(&format!("«\u{a0}{}\u{a0}» écarté.", all[2])),
         "{said}"
     );
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     assert!(names(&bench.window).is_empty());
     bench.window.get_by_label("Annuler").click();
@@ -1441,7 +1441,7 @@ fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
                 bench.until("enregistrer", |window| state(window) == State::Saved);
             }
             assert_eq!(read(&path), *kept, "{name} {crashes:?}");
-            bench.window.get_by_label("Accueil").click();
+            bench.go_home();
             bench.window.run();
         }
     }
@@ -1523,7 +1523,7 @@ fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
             bench.window.run();
         }
         assert_eq!(*bench.window.state().session().document(), old);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.until("la ligne du fichier", |window| names(window).len() == 2);
         bench.window.run();
         let nodes = bench.window.root().children_recursive();
@@ -1585,7 +1585,7 @@ fn annuler_vaut_aussi_sur_le_plan() {
     let Hall { mut bench, lines, .. } = hall();
     bench.key(CONTROL, Key::N);
     bench.start_from(template(0));
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     drafts(&mut bench, 1);
     let before = names(&bench.window);
@@ -1607,7 +1607,7 @@ fn annuler_vaut_aussi_sur_le_plan() {
     bench.window.run();
     assert_eq!(*bench.window.state().session().document(), document);
     assert!(!message(&bench.window).contains("retirés"));
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     assert_eq!(names(&bench.window), before);
     // Sur le plan, le délai court aussi.
@@ -1855,7 +1855,7 @@ mod images {
                 bench.open(&[&path]);
             }
             if tabs > 0 {
-                bench.window.get_by_label("Accueil").click();
+                bench.go_home();
                 bench.window.run();
             }
             let mut times = Vec::new();

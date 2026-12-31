@@ -387,6 +387,15 @@ impl Bench {
         self.until_at(Duration::from_millis(1), what, done);
     }
 
+    /// Va à l'accueil par son bouton. La barre se mesure sans se voir à la première image d'un plan : le bouton n'y est pas encore.
+    #[track_caller]
+    fn go_home(&mut self) {
+        self.until("le bouton de l'accueil", |window| {
+            window.query_by_label("Accueil").is_some()
+        });
+        self.window.get_by_label("Accueil").click();
+    }
+
     /// Laisse partir le dernier brouillon. La fenêtre dit qu'il n'y en a plus dès qu'elle demande de le retirer : seul le dossier dit
     /// quand c'est fait.
     #[track_caller]
