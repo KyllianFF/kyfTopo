@@ -35,6 +35,8 @@ pub(crate) const MAX_PAGE_NAME: usize = 80;
 pub struct Import {
     /// Ses pages, dans l'ordre du fichier. Une page vide y est aussi.
     pub pages: Vec<Page>,
+    /// Ce qui reste dans le fichier sans être à une page.
+    pub apart: Report,
 }
 
 impl Import {
@@ -53,9 +55,10 @@ impl Import {
         all
     }
 
-    /// Combien d'objets pour une raison, toutes pages réunies.
+    /// Combien d'objets pour une raison, dans tout le fichier.
     pub fn count(&self, reason: Reason) -> usize {
-        self.pages.iter().map(|page| page.report.count(reason)).sum()
+        let pages = self.pages.iter().map(|page| page.report.count(reason));
+        pages.sum::<usize>() + self.apart.count(reason)
     }
 }
 
@@ -263,7 +266,10 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
         };
         pages.push(page);
     }
-    Ok(Import { pages })
+    Ok(Import {
+        pages,
+        apart: Report::default(),
+    })
 }
 
 /// Les cellules d'une page.

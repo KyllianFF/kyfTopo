@@ -29,7 +29,10 @@ use std::fmt;
 use std::rc::Rc;
 
 /// Le début d'un fichier `.vsd`, et de tout fichier Office protégé par un mot de passe ou des droits.
-const OLD: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+pub const OLD: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+
+/// Le début d'une archive, comme tout `.vsdx`.
+pub const ARCHIVE: [u8; 2] = *b"PK";
 
 /// Pourquoi un fichier est refusé.
 #[derive(Clone, Debug, PartialEq)]
@@ -110,7 +113,7 @@ pub fn read_with(bytes: &[u8], mut watch: impl FnMut(&Progress) -> bool) -> Resu
     if bytes.starts_with(&OLD) || is_old_xml(bytes) {
         return Err(ImportError::OldVisio);
     }
-    if !bytes.starts_with(b"PK") {
+    if !bytes.starts_with(&ARCHIVE) {
         return Err(ImportError::NotVisio);
     }
     let mut budget = Budget::default();
@@ -137,13 +140,10 @@ fn is_old_xml(bytes: &[u8]) -> bool {
 
 /// Une page, telle que la liste l'annonce.
 struct Listed {
-    id: String,
     name: String,
     /// Le fichier de son contenu.
     file: Option<Rc<str>>,
     is_background: bool,
-    /// L'arrière-plan qu'elle montre.
-    behind: Option<String>,
     settings: Cells,
     /// Les rangs de ses calques cachés.
     hidden: HashSet<String>,
@@ -198,11 +198,14 @@ impl Reader<'_> {
             .iter()
             .filter(|page| !page.is_background || !has_front)
             .collect();
-        let shown: HashSet<&str> = fronts.iter().filter_map(|page| page.behind.as_deref()).collect();
-        let is_orphan = |page: &&Listed| page.is_background && !shown.contains(page.id.as_str());
-        let orphans: Vec<&Listed> = listed.iter().filter(|_| has_front).filter(is_orphan).collect();
-        let connections = usize::from(file("connections").is_some() || self.package.count("visio/data/") > 0);
-        let comments = usize::from(file("comments").is_some());
+        let mut apart = Report::default();
+        // Une seule fois, même derrière plusieurs pages, ou derrière aucune.
+        for page in listed.iter().filter(|page| page.is_background && has_front) {
+            apart.add(Reason::BackgroundPage, || page.name.clone(), None, None);
+        }
+        let has_data = file("connections").is_some() || self.package.count("visio/data/") > 0;
+        apart.add_count(Reason::DataConnection, usize::from(has_data));
+        apart.add_count(Reason::Unknown, usize::from(file("comments").is_some()));
 
         let mut left = Left::default();
         let mut pages = Vec::with_capacity(fronts.len());
@@ -230,32 +233,18 @@ impl Reader<'_> {
                 &mut || watch(&progress),
             );
             let flat = flat.map_err(ImportError::Drawing)?;
-            let behind = listed_page.behind.as_deref();
-            let behind = behind.and_then(|id| listed.iter().find(|page| page.is_background && page.id == id));
-            let count = |report: &mut Report| {
-                report.add_count(Reason::CableToDrawing, flat.handles);
-                // Ce qui n'est d'aucune page se dit à la première.
-                let orphans = orphans.iter().filter(|_| rank == 0);
-                for page in behind.iter().filter(|_| has_front).chain(orphans) {
-                    report.add(Reason::BackgroundPage, || page.name.clone(), None, None);
-                }
-                if rank == 0 {
-                    report.add_count(Reason::DataConnection, connections);
-                    report.add_count(Reason::Unknown, comments);
-                }
-            };
             let page = read_cells(
                 flat.cells(),
                 rank + 1,
                 listed_page.name.clone(),
-                count,
+                |report| flat.tell(report),
                 &mut left,
                 &mut shapes,
                 &mut || watch(&progress),
             );
             pages.push(page.map_err(ImportError::Drawing)?);
         }
-        Ok(Import { pages })
+        Ok(Import { pages, apart })
     }
 
     /// Le contenu d'une page ou d'un maître. Sans fichier, il est vide.
@@ -366,7 +355,6 @@ impl Reader<'_> {
                 return Err(ImportError::Drawing(drawio::ImportError::BrokenPage(rank + 1)));
             }
             pages.push(Listed {
-                id: node.attribute("ID").unwrap_or_default().trim().to_owned(),
                 name: if name.is_empty() {
                     format!("Page {}", rank + 1)
                 } else {
@@ -374,7 +362,6 @@ impl Reader<'_> {
                 },
                 file,
                 is_background: node.attribute("Background") == Some("1"),
-                behind: node.attribute("BackPage").map(|id| id.trim().to_owned()),
                 settings: sheet.map(Cells::read).unwrap_or_default(),
                 hidden: hidden.collect(),
             });

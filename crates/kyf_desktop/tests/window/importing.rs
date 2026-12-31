@@ -1,9 +1,12 @@
-//! Importer un dessin de draw.io : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
+//! Importer un dessin de draw.io ou de Visio : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
 
 use super::*;
 use kyf_app::import::Source;
 use std::fmt::Write as _;
 use std::sync::Condvar;
+
+#[path = "../../../../testdata/visio/pack.rs"]
+mod visio_file;
 
 const IMPORT: &str = "Importer draw.io ou Visio…";
 const CHOOSE: &str = "Choisir le fichier…";
@@ -82,7 +85,7 @@ fn put(bench: &Bench, name: &str, pages: &[(&str, usize, usize)]) -> PathBuf {
     path
 }
 
-/// Presse « Importer… » du schéma vide.
+/// Presse « Importer draw.io ou Visio… » du schéma vide.
 fn begin(bench: &mut Bench) {
     bench.window.run();
     bench.window.get_by_label(IMPORT).click();
@@ -188,7 +191,7 @@ fn un_import_s_annule_en_fermant_l_onglet() {
     assert!(path.exists());
 }
 
-/// « Importer… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
+/// « Importer draw.io ou Visio… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
 #[test]
 fn importer_du_menu_autres_commandes() {
     let mut bench = Bench::new();
@@ -203,7 +206,7 @@ fn importer_du_menu_autres_commandes() {
     bench.plan(&[&path]);
     bench.window.get_by_label("Autres commandes").click();
     bench.window.run();
-    bench.window.get_by_label("Importer draw.io ou Visio…").click();
+    bench.window.get_by_label(IMPORT).click();
     comes(&mut bench, CHOOSE);
     bench.window.get_by_label(CHOOSE).click();
     comes(&mut bench, KEEP);
@@ -560,35 +563,45 @@ fn renoncer_rend_le_clavier() {
     assert_eq!(focused(&bench.window).as_deref(), Some(IMPORT));
 }
 
-/// Une question de fermeture passe devant la lecture. Revenir retrouve son titre, même si le dessin est lu entre-temps.
+/// Une question de fermeture passe devant la lecture. « Rester » la retrouve avec son titre, même si le dessin est lu entre-temps.
 #[test]
 fn rester_retrouve_le_titre_de_la_lecture() {
-    let mut bench = Bench::new();
-    let plan = bench.file("Siege.kyftopo", template(0));
-    bench.open(&[&plan]);
-    let path = put(&bench, "Agence.drawio", &THREE);
-    let gate = held_back(&mut bench);
-    bench.plan(&[&path]);
-    bench.key(CONTROL, Key::O);
-    comes(&mut bench, STOP);
-    bench.cut.store(true, Ordering::Relaxed);
-    bench
-        .window
-        .state_mut()
-        .session_mut()
-        .set_view(kyf_scene::View::default());
     let title = "Lecture de «\u{a0}Agence.drawio\u{a0}»";
-    let_through(&gate);
-    let mut seen = 0;
-    for _ in 0..400 {
-        bench.window.step();
-        std::thread::sleep(Duration::from_millis(1));
-        if has(&bench.window, STOP) {
-            seen += 1;
-            assert!(has(&bench.window, title));
+    for is_read_meanwhile in [false, true] {
+        let mut bench = Bench::new();
+        let plan = bench.file("Siege.kyftopo", template(0));
+        bench.open(&[&plan]);
+        let path = put(&bench, "Agence.drawio", &THREE);
+        let gate = held_back(&mut bench);
+        // Rien ne s'écrit plus : fermer pose alors une question.
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+        comes(&mut bench, STOP);
+        close(&mut bench.window);
+        bench.until("la question", |window| has(window, "Rester"));
+        if is_read_meanwhile {
+            let_through(&gate);
         }
+        for _ in 0..200 {
+            bench.window.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!has(&bench.window, STOP));
+        bench.window.get_by_label("Rester").click();
+        let mut seen = 0;
+        for _ in 0..200 {
+            bench.window.step();
+            if has(&bench.window, STOP) {
+                seen += 1;
+                assert!(has(&bench.window, title), "{is_read_meanwhile}, image {seen}");
+            }
+        }
+        assert!(seen > 0, "{is_read_meanwhile}");
+        let_through(&gate);
+        comes(&mut bench, KEEP);
     }
-    assert!(seen > 0);
 }
 
 /// « Voir » montre l'objet au milieu du plan, sans rien pouvoir y changer. Les flèches vont au suivant ; Échap revient à la même ligne.
@@ -728,7 +741,10 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     bench.plan(&[&bad]);
     enter(&mut bench);
     comes(&mut bench, "«\u{a0}Plan.xml\u{a0}» ne s'ouvre pas");
-    assert!(has(&bench.window, "Ce n'est pas un dessin de draw.io."));
+    assert!(has(
+        &bench.window,
+        "Ce n'est pas un dessin de draw.io ni de Visio."
+    ));
     assert_eq!(
         focused(&bench.window).as_deref(),
         Some("Choisir un autre fichier…")
@@ -744,6 +760,90 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     bench.key(CONTROL, Key::O);
     comes(&mut bench, "Aucun équipement dans «\u{a0}Vide.drawio\u{a0}»");
     assert!(has(&bench.window, "1 zone\u{a0}: «\u{a0}Baie A\u{a0}»"));
+}
+
+/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer draw.io ou Visio… », ou déposé.
+#[test]
+fn un_dessin_visio_mene_au_meme_compte_rendu() {
+    for way in 0..3 {
+        let mut bench = Bench::new();
+        let path = bench.folder.at("Agence nord.vsdx");
+        let bytes = visio_file::pack(&visio_file::SIEGE);
+        std::fs::write(&path, &bytes).unwrap();
+        match way {
+            0 => {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            1 => {
+                begin(&mut bench);
+                assert!(has(&bench.window, "Visio\u{a0}: .vsdx"));
+                bench.plan(&[&path]);
+                enter(&mut bench);
+            }
+            _ => {
+                let dropped = std::sync::Arc::new(Dropped(path.clone()));
+                bench.window.input_mut().dropped_files.push(dropped);
+                bench.window.step();
+            }
+        }
+        comes(&mut bench, KEEP);
+        assert_eq!(bench.names(), ["Nouveau schéma"]);
+        enter(&mut bench);
+        assert_eq!(bench.names(), ["Agence nord"], "{way}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+}
+
+/// Un fichier à macros ne s'ouvre pas, et dit comment en faire un fichier qui se lit.
+#[test]
+fn un_fichier_visio_a_macros_dit_quoi_faire() {
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Baie nord.vsdm");
+    let mut parts = visio_file::SIEGE.to_vec();
+    parts.push(("visio/vbaProject.bin", b"rien"));
+    std::fs::write(&path, visio_file::pack(&parts)).unwrap();
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, "Ce fichier contient des macros");
+    assert!(has(&bench.window, "3. Importez le nouveau fichier."));
+    assert_eq!(bench.names(), ["Nouveau schéma"]);
+}
+
+/// Un fichier protégé dit la même chose par Ctrl+O, par « Importer draw.io ou Visio… » ou déposé, même avec un schéma qui s'ouvre.
+#[test]
+fn un_fichier_protege_dit_la_meme_chose_partout() {
+    for way in 0..4 {
+        let mut bench = Bench::new();
+        let path = bench.folder.at("Baie nord.vsdx");
+        let mut bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec();
+        bytes.extend("EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, bytes).unwrap();
+        match way {
+            0 => {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            1 => {
+                begin(&mut bench);
+                bench.plan(&[&path]);
+                enter(&mut bench);
+            }
+            2 => {
+                let dropped = std::sync::Arc::new(Dropped(path.clone()));
+                bench.window.input_mut().dropped_files.push(dropped);
+                bench.window.step();
+            }
+            _ => {
+                let plan = bench.file("Siege.kyftopo", template(1));
+                bench.plan(&[&plan, &path]);
+                bench.key(CONTROL, Key::O);
+            }
+        }
+        comes(&mut bench, "Ce fichier est protégé");
+        let said = "S'il vient de Visio, enregistrez-en là-bas une copie sans protection, puis importez-la.";
+        assert!(has(&bench.window, said), "{way}");
+    }
 }
 
 /// À toute taille, le titre et les boutons se voient, et rien ne dépasse.
@@ -916,6 +1016,13 @@ mod images {
         comes(bench, KEEP);
     }
 
+    fn visio(bench: &mut Bench, parts: &[(&str, &[u8])]) {
+        let path = bench.folder.at("Agence nord.vsdx");
+        std::fs::write(&path, visio_file::pack(parts)).unwrap();
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+    }
+
     /// Le milieu du compte rendu, une fois défilé jusque-là.
     fn below(bench: &mut Bench) {
         let at = bench.window.get_by_label(KEEP).rect().center() - egui::vec2(200.0, 200.0);
@@ -939,7 +1046,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 13] = [
+        let scenes: [(&str, Act); 16] = [
             ("i1-choisir", begin),
             ("i2-lire", |bench| {
                 // La première page est longue à lire : elle se voit pendant ce temps.
@@ -999,6 +1106,24 @@ mod images {
                 begin(bench);
                 bench.plan(&[&bad]);
                 enter(bench);
+                comes(bench, "Fermer");
+            }),
+            ("v1-compte-rendu-visio", |bench| {
+                visio(bench, &visio_file::SIEGE);
+                comes(bench, KEEP);
+                below(bench);
+            }),
+            ("v2-macros", |bench| {
+                let mut parts = visio_file::SIEGE.to_vec();
+                parts.push(("visio/vbaProject.bin", b"rien"));
+                visio(bench, &parts);
+                comes(bench, "Fermer");
+            }),
+            ("v3-trop-ancien", |bench| {
+                let path = bench.folder.at("Plan 2009.vsd");
+                std::fs::write(&path, b"<VisioDocument/>").unwrap();
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
                 comes(bench, "Fermer");
             }),
             ("i9-aucun-equipement", |bench| {

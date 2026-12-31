@@ -80,6 +80,11 @@ impl Recents {
         }
     }
 
+    /// Vrai si cette ligne vient d'être retirée, et peut encore se rendre.
+    pub fn is_hidden(&self, id: RecentId) -> bool {
+        self.hidden.iter().any(|line| line.id() == id)
+    }
+
     pub(super) fn arrived(&mut self, lines: Vec<Recent>) {
         (self.lines, self.is_known) = (lines, true);
         let is_hidden = |line: &Recent, all: &[Recent]| all.iter().any(|gone| gone.id() == line.id());

@@ -216,7 +216,9 @@ fn at(x: f64, y: f64) -> Position {
 
 #[test]
 fn le_siege_se_lit() {
-    let page = one(&with(&[]));
+    let import = read(&with(&[])).unwrap();
+    assert_eq!(import.apart.count(Reason::BackgroundPage), 1);
+    let [page] = import.pages.as_slice() else { panic!() };
     assert_eq!(page.name, "Siège");
     let devices = page.document.devices();
     let said: Vec<_> = devices
@@ -254,7 +256,6 @@ fn le_siege_se_lit() {
         counts,
         [
             (Reason::Arrow, 1),
-            (Reason::BackgroundPage, 1),
             (Reason::FreeText, 1),
             (Reason::Hidden, 1),
             (Reason::LooseCable, 1),
@@ -435,6 +436,98 @@ fn un_groupe_fait_a_la_main_au_bout_d_un_cable_est_un_equipement() {
     assert_eq!(page.report.unsure()[0].name, "groupe");
 }
 
+/// Un groupe de quatre pouces, au milieu à droite, avec ce contenu.
+fn group(id: usize, inside: &str) -> String {
+    let place = cells(&[("PinX", 7.0), ("PinY", 5.0), ("Width", 4.0), ("Height", 4.0)]);
+    format!("<Shape ID=\"{id}\" Type=\"Group\">{place}<Shapes>{inside}</Shapes></Shape>")
+}
+
+/// Un groupe où un câble relie deux formes est une zone : ses formes et son câble sont repris, qu'un autre câble mène au groupe ou non.
+#[test]
+fn un_groupe_qui_contient_un_cable_colle_garde_ses_formes() {
+    let inside = [
+        shape(5, RECTANGLE, 0.5, 1.0, "Appli", ""),
+        shape(6, RECTANGLE, 3.0, 1.0, "Base", ""),
+        cable(7, [0.8, 1.0], [2.8, 1.0], ""),
+    ];
+    // Les deux formes peuvent être rangées plus bas que le câble.
+    let deeper = [group(8, &inside[..2].concat()), inside[2].clone()];
+    for inside in [inside.concat(), deeper.concat()] {
+        let shapes = [
+            shape(1, SWITCH, 2.0, 5.0, "A", ""),
+            group(4, &inside),
+            cable(3, [2.5, 5.0], [5.0, 5.0], ""),
+        ];
+        let page = read_page(&shapes, &[glue(3, 1, 4), glue(7, 5, 6)]);
+        assert_eq!(
+            names(&page.document),
+            [("A", "switch"), ("Appli", "generique"), ("Base", "generique")]
+        );
+        assert_eq!(page.document.links().len(), 1);
+        assert_eq!(page.report.count(Reason::CableToDrawing), 1);
+    }
+}
+
+/// Ce qu'une icône dessinée à la main contient ne va pas dans le schéma, et se compte.
+#[test]
+fn ce_qu_un_groupe_devenu_equipement_contient_est_compte() {
+    let place = cells(&[("PinX", 1.0), ("PinY", 1.0), ("Width", 1.0), ("Height", 1.0)]);
+    let secret = "<Section N=\"Property\"><Row N=\"Serie\"><Cell N=\"Label\" V=\"Numéro\"/><Cell N=\"Value\" \
+                  V=\"TEMOIN\"/></Row></Section><Section N=\"Hyperlink\"><Row N=\"a\"><Cell N=\"Address\" \
+                  V=\"http://temoin\"/></Row></Section>";
+    let foreign = |id: usize, kind: &str, text: &str| {
+        format!(
+            "<Shape ID=\"{id}\" Type=\"Foreign\">{place}<ForeignData ForeignType=\"{kind}\"/><Text>{text}</Text></Shape>"
+        )
+    };
+    let hidden = cells(&[("LayerMember", 0.0)]);
+    let inside = [
+        shape(5, RECTANGLE, 1.0, 1.0, "", secret),
+        shape(6, RECTANGLE, 1.0, 1.0, "", &hidden),
+        foreign(7, "Object", ""),
+        foreign(8, "Bitmap", ""),
+        // Le texte d'une image nomme l'équipement, et l'image se compte.
+        foreign(9, "Bitmap", "Badgeuse"),
+        // Un trait du dessin, et un câble dont un seul bout est collé.
+        cable(10, [0.2, 0.2], [1.8, 0.2], ""),
+        cable(11, [0.2, 0.4], [1.8, 0.4], ""),
+        // Un câble rangé avec le groupe où il mène.
+        cable(12, [0.2, 0.6], [1.8, 0.6], ""),
+    ];
+    let shapes = [
+        shape(1, SWITCH, 2.0, 5.0, "A", ""),
+        group(4, &inside.concat()),
+        cable(3, [2.5, 5.0], [5.0, 5.0], ""),
+    ];
+    let half = "<Connect FromSheet=\"11\" FromCell=\"BeginX\" ToSheet=\"5\"/>".to_owned();
+    let settings = "<Section N=\"Layer\"><Row IX=\"0\"><Cell N=\"Visible\" V=\"0\"/></Row></Section>";
+    let page = one(&drawing(
+        settings,
+        &page(&shapes, &[glue(3, 1, 4), half, glue(12, 1, 5)]),
+    ));
+    assert_eq!(
+        names(&page.document),
+        [("A", "switch"), ("Badgeuse", "generique")]
+    );
+    assert_eq!(page.document.links().len(), 2);
+    let mut counts = counts(&page.report);
+    counts.sort_by_key(|(reason, _)| format!("{reason:?}"));
+    assert_eq!(
+        counts,
+        [
+            (Reason::Drawing, 2),
+            (Reason::EmbeddedObject, 1),
+            (Reason::Hidden, 1),
+            (Reason::Hyperlink, 1),
+            (Reason::LooseCable, 1),
+            (Reason::Picture, 2),
+            (Reason::Properties, 1),
+        ]
+    );
+    let said = format!("{:?}", page.report);
+    assert!(said.contains("Numéro") && !said.contains("TEMOIN") && !said.contains("temoin"));
+}
+
 /// Une formule n'est jamais regardée : seule compte la valeur que Visio a gardée.
 #[test]
 fn une_formule_ne_s_execute_pas() {
@@ -500,9 +593,9 @@ fn ce_qui_vient_d_ailleurs_est_compte_sans_s_ouvrir() {
     assert!(!format!("{:?}", page.report).contains("temoin"));
 
     let secret = "Password=TEMOIN; pas même du XML";
-    let page = one(&with(&[("visio/data/connections.xml", secret)]));
-    assert_eq!(page.report.count(Reason::DataConnection), 1);
-    assert!(!format!("{page:?}").contains("Password"));
+    let import = read(&with(&[("visio/data/connections.xml", secret)])).unwrap();
+    assert_eq!(import.count(Reason::DataConnection), 1);
+    assert!(!format!("{import:?}").contains("Password"));
 }
 
 #[test]

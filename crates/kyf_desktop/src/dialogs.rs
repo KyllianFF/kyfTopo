@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub enum Wanted {
     /// Des fichiers à ouvrir.
     Files,
-    /// Des dessins de draw.io à importer.
+    /// Des dessins de draw.io ou de Visio à importer.
     Drawings,
     /// Un seul fichier, celui d'un schéma qui a perdu le sien : son dossier d'avant.
     One(Option<PathBuf>),
@@ -105,12 +105,19 @@ mod system {
         }
     }
 
+    /// Les dessins des autres programmes. Un fichier Visio à macros ou trop ancien ne se lit pas, mais il se choisit : l'import dit quoi en
+    /// faire.
+    const DRAWINGS: [&str; 5] = ["drawio", "xml", "vsdx", "vsdm", "vsd"];
+
     /// Ouvre la fenêtre, et attend. Le disque se regarde ici, jamais sur le fil de la fenêtre.
     fn ask(dialog: FileDialog, wanted: Wanted) -> Vec<PathBuf> {
         let dialog = match wanted {
-            // Un dessin de draw.io mène au compte rendu de son import.
-            Wanted::Files => dialog.add_filter("Schémas kyfTopo et draw.io", &[EXTENSION, "drawio", "xml"]),
-            Wanted::Drawings => dialog.add_filter("Dessins draw.io", &["drawio", "xml"]),
+            // Un dessin de draw.io ou de Visio mène au compte rendu de son import.
+            Wanted::Files => dialog.add_filter(
+                "Schémas kyfTopo, draw.io et Visio",
+                &[&[EXTENSION], &DRAWINGS[..]].concat(),
+            ),
+            Wanted::Drawings => dialog.add_filter("Dessins draw.io et Visio", &DRAWINGS),
             Wanted::One(_) | Wanted::Place(..) => dialog.add_filter("Schémas kyfTopo", &[EXTENSION]),
         };
         let start = |dialog: FileDialog, folder: Option<PathBuf>| {
@@ -133,6 +140,13 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn un_fichier_visio_qui_ne_se_lit_pas_se_choisit() {
+            for end in ["drawio", "xml", "vsdx", "vsdm", "vsd"] {
+                assert!(DRAWINGS.contains(&end), "{end}");
+            }
+        }
 
         #[test]
         fn sans_fenetre_rien_ne_passe_devant() {
