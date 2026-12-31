@@ -483,7 +483,10 @@ mod windows {
             // Sur certains postes, un fichier naît avec des droits à lui, que ces deux formes laisseraient.
             tool("icacls.exe", &[path.as_os_str(), "/reset".as_ref()]);
             tool("icacls.exe", &[&[path.as_os_str()], &arguments[..]].concat());
-            assert!(File::options().append(true).open(&path).is_err(), "l'essai n'interdit rien");
+            assert!(
+                File::options().append(true).open(&path).is_err(),
+                "l'essai n'interdit rien"
+            );
             let before = rights(&path);
             let result = open_and_save(&DISK, &path, &folder.versions());
             assert_eq!(fs::read(&path).unwrap(), OLD);
