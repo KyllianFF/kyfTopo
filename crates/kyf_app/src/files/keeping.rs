@@ -270,13 +270,15 @@ struct Copy {
     retired_at: Option<u64>,
     /// Le numéro du travail de la dernière écriture partie.
     holds: u64,
-    /// Vrai si le fichier a prouvé qu'il a ce travail-là, ou un plus récent. Son retrait a pu réussir même si le disque dit non : ne
+    /// Vrai si elle s'en va : le fichier a prouvé qu'il a ce travail-là ou un plus récent, ou plus personne n'en veut. Son retrait a pu réussir même si le disque dit non : ne
     /// plus compter sur elle.
     is_leaving: bool,
     /// Combien de fois elle a résisté.
     refusals: u32,
     /// L'heure du dernier échec.
     failed_at: Option<Duration>,
+    /// Vrai si elle est partie dans les versions : l'utilisateur acceptait de perdre ce travail.
+    is_given_up: bool,
 }
 
 /// L'enregistrement d'un schéma.
@@ -796,10 +798,14 @@ impl Keeping {
         }
     }
 
-    /// On reste.
+    /// On reste. Si la copie de reprise vient de partir dans les versions, ce travail, encore à l'écran, en demande une autre.
     pub(crate) fn stay(&mut self, now: Duration) {
         self.closing = None;
         self.set_left(false, now);
+        if std::mem::take(&mut self.copy.is_given_up) && !self.is_clean() {
+            self.draft.changed(now);
+            self.draft.hurry();
+        }
     }
 
     /// L'onglet est fermé. Rien ne part plus vers un fichier, sauf ce qui est déjà en route.
@@ -899,7 +905,10 @@ impl Keeping {
     pub(crate) fn set_draft_aside(&mut self) {
         if self.copy.exists && self.copy.retired_at != Some(self.copy.sent) {
             self.copy.retired_at = Some(self.copy.sent);
+            // Une écriture encore en route ira dans les versions elle aussi.
+            self.copy.is_leaving = true;
             self.copy.works = false;
+            self.copy.is_given_up = true;
             let origin = self.path().map(Path::to_owned);
             self.out.push(Effect::Recovery(RecoveryJob::GiveUp(origin)));
         }
@@ -1131,6 +1140,7 @@ impl Keeping {
         self.copy.refusals = 0;
         self.copy.holds = self.current.version().number();
         self.copy.is_leaving = false;
+        self.copy.is_given_up = false;
         let job = RecoveryJob::Write(self.current.clone(), note, self.secrecy);
         self.out.push(Effect::Recovery(job));
     }
