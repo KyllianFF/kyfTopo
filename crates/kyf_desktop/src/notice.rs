@@ -37,6 +37,8 @@ struct Shown {
     button: Option<Pressed>,
     /// Le temps passé, il attend encore le prochain geste.
     lingers: bool,
+    /// Un message sans bouton attend qu'il ait fini : il dit une chose que rien d'autre ne dira.
+    holds: bool,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
     version: Option<Version>,
     left: f64,
@@ -58,7 +60,7 @@ pub struct Notices {
     shown: Option<Shown>,
     /// « Annuler » d'une ligne retirée, quand un autre bouton est passé devant. Il revient ensuite, s'il lui reste du temps.
     behind: Option<Shown>,
-    /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore : il attend son tour.
+    /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore, ou qu'une phrase tenait la place : il attend son tour.
     next: Option<Shown>,
     /// Où il était à la dernière image.
     place: Option<Rect>,
@@ -67,11 +69,11 @@ pub struct Notices {
 impl Notices {
     /// Montre un message, à la place de l'autre ; sans bouton, il laisse passer celui qui peut rendre une ligne. `version` : l'état du document.
     pub fn say(&mut self, notice: Notice, version: Version) {
-        self.put(notice, None, Some(version));
+        self.put(notice, None, Some(version), false);
     }
 
-    /// Montre une phrase sur le fichier de cet onglet.
-    pub fn tell(&mut self, phrase: Phrase, work: Work) {
+    /// Montre une phrase sur le fichier de cet onglet. `holds` : la suivante, sans bouton, attend que celle-ci ait fini.
+    pub fn tell(&mut self, phrase: Phrase, work: Work, holds: bool) {
         let notice = Notice {
             name: phrase.name,
             text: phrase.text,
@@ -81,6 +83,7 @@ impl Notices {
             notice,
             phrase.button.map(|button| Pressed::File(button, work)),
             None,
+            holds,
         );
     }
 
@@ -89,7 +92,7 @@ impl Notices {
     pub fn removed(&mut self, notice: Notice, lingers: bool) {
         self.behind = None;
         self.shown.take_if(|shown| shown.puts_back());
-        self.put(notice, Some(Pressed::PutBack), None);
+        self.put(notice, Some(Pressed::PutBack), None, false);
         if let Some(shown) = self.shown.as_mut().filter(|_| lingers) {
             (shown.left, shown.lingers) = (2.0 * STAYS, true);
         }
@@ -114,23 +117,27 @@ impl Notices {
         self.shown.take_if(|shown| shown.puts_back());
     }
 
-    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>) {
+    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>, holds: bool) {
         let acts = button.is_some() || notice.undoes.is_some();
         let shown = Shown {
             notice,
             button,
             lingers: false,
+            holds,
             version,
             left: STAYS,
             before: None,
             was_held: false,
         };
-        if !self.shown.as_ref().is_some_and(Shown::puts_back) {
-            self.shown = Some(shown);
-        } else if acts {
-            self.behind = self.shown.replace(shown);
-        } else {
-            self.next = Some(shown);
+        match self.shown.take() {
+            Some(own) if own.puts_back() && acts => {
+                (self.behind, self.shown) = (Some(own), Some(shown));
+            }
+            // Un geste sur le plan se dit tout de suite, et passe avant.
+            Some(own) if own.puts_back() || own.holds && !acts && shown.version.is_none() => {
+                (self.shown, self.next) = (Some(own), Some(shown));
+            }
+            _ => self.shown = Some(shown),
         }
     }
 

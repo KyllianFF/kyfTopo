@@ -183,6 +183,9 @@ pub enum Notice {
     Reloaded(String),
     /// Il était déjà ouvert.
     AlreadyOpen(String),
+    /// « Chercher le fichier… » l'a trouvé, mais ses versions sont restées à l'ancienne place. Vrai s'il était déjà ouvert : cette phrase
+    /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place.
+    VersionsStayed(String, bool),
     /// « Enregistrer sous » vise le fichier d'un autre onglet.
     TakenBy(String),
     /// Fermé, sans fichier. Son travail est gardé.
@@ -1241,6 +1244,13 @@ impl Tabs {
             ShelfReply::Counted(work, counts) => self.counted(work, &counts),
             ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
+            // Son message est là où il s'est ouvert ; fermé depuis, il n'y a plus rien à dire.
+            ShelfReply::Stayed(work, was_open) => {
+                if let Some(tab) = self.get(work) {
+                    let name = tab.name();
+                    self.say(work, Notice::VersionsStayed(name, was_open));
+                }
+            }
             // En attendant le corps : personne ne le demande encore.
             ShelfReply::Erased(..) => {}
         }
@@ -1292,7 +1302,7 @@ impl Tabs {
                 // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
                 self.follow(work, now);
                 if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
-                    self.follow_recent(id, place, print);
+                    self.follow_recent(id, work, place, print, false);
                 }
                 found = Some(work);
             }
@@ -1308,7 +1318,7 @@ impl Tabs {
                     let print = tab.keeping().known().map(ToOwned::to_owned);
                     self.say(other, Notice::AlreadyOpen(name));
                     if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
-                        self.follow_recent(id, place, print);
+                        self.follow_recent(id, other, place, print, true);
                     }
                     found = Some(other);
                 } else {
@@ -1466,7 +1476,7 @@ impl Tabs {
                     self.say(other, Notice::AlreadyOpen(name));
                 }
             }
-            Effect::Moved(old, new, since) => self.move_versions(old, new, since),
+            Effect::Moved(old, new, since) => self.move_versions(work, old, new, since),
             Effect::Seen(seen) => {
                 self.keep_working(work, &seen, now);
                 self.recents.saw(&seen);

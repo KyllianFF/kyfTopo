@@ -465,6 +465,7 @@ impl Reply {
                 | ShelfReply::Looked(work, ..)
                 | ShelfReply::Counted(work, _)
                 | ShelfReply::Kept(work, ..)
+                | ShelfReply::Stayed(work, _)
                 | ShelfReply::Erased(work, _) => Some(*work),
             },
         }
