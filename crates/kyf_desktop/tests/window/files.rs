@@ -141,6 +141,20 @@ fn count(folder: &Path) -> usize {
     entries.map(count).sum()
 }
 
+/// Les schémas que gardent les fichiers de ce dossier. Un fichier qui part ou s'écrit en ce moment n'y est pas.
+fn kept_in(folder: &Path) -> Vec<Document> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(kept_in(&path));
+        } else if let Ok(opened) = kyf_app::files::open(&std::fs::read(&path).unwrap_or_default()) {
+            found.push(opened.session.document().clone());
+        }
+    }
+    found
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let name = self.0.file_name().unwrap().to_string_lossy();
@@ -2204,7 +2218,8 @@ fn seeds(few: u64) -> std::ops::RangeInclusive<u64> {
     given.map_or(1..=few, |(from, to)| from..=to)
 }
 
-/// Des gestes, des touches et un disque capricieux, mêlés au hasard : à la fin, chaque fichier est ce que l'on voit.
+/// Des gestes, des touches et un disque capricieux, mêlés au hasard : à la fin, chaque fichier est ce que l'on voit, et le travail d'un
+/// onglet sans fichier est dans son brouillon.
 #[test]
 fn au_hasard_rien_ne_se_perd() {
     for seed in seeds(6) {
@@ -2258,19 +2273,27 @@ fn au_hasard_rien_ne_se_perd() {
         }
         for _ in 0..bench.names().len() {
             bench.key(CONTROL, Key::Tab);
-            let has_file = |window: &Window| {
+            let file = |window: &Window| {
                 let tab = window.state().tabs().shown();
-                tab.is_some_and(|tab| tab.keeping().path().is_some())
+                tab.and_then(|tab| tab.keeping().path().map(Path::to_owned))
             };
-            if !has_file(&bench.window) {
+            let Some(path) = file(&bench.window) else {
                 continue;
-            }
+            };
             bench.key(CONTROL, Key::S);
             // Un onglet fermé sans écrire, puis rouvert après que son fichier a changé dans un autre : à départager.
             let asks = |window: &Window| window.query_by_label(MINE).is_some();
             bench.until("tout écrire", |window| {
-                state(window) == State::Saved || asks(window)
+                state(window) == State::Saved || asks(window) || file(window).is_none()
             });
+            if file(&bench.window).is_none() {
+                // Fermé sans écrire, puis rouvert alors qu'un autre onglet a ce fichier. Le disque ne le dit parfois que maintenant : il
+                // le laisse à l'autre, et seulement alors.
+                let mut tabs = bench.window.state().tabs().all().iter();
+                let is_taken = tabs.any(|tab| tab.keeping().path() == Some(&path));
+                assert!(is_taken, "graine {seed} : un onglet a perdu son fichier");
+                continue;
+            }
             if asks(&bench.window) {
                 bench.window.get_by_label(MINE).click();
                 bench.until("garder la mienne", |window| state(window) == State::Saved);
@@ -2284,6 +2307,13 @@ fn au_hasard_rien_ne_se_perd() {
             let is_written = read(path) == *tab.session().document();
             assert!(is_written, "graine {seed} : {}, {:?}", tab.name(), tab.state(now));
         }
+        let drafts = bench.folder.folders().recovery;
+        bench.until("chaque travail sans fichier dans un brouillon", |window| {
+            let tabs = window.state().tabs().all().iter();
+            let mut bare = tabs.filter(|tab| tab.keeping().path().is_none() && !tab.is_blank());
+            let kept = kept_in(&drafts);
+            bare.all(|tab| kept.contains(tab.session().document()))
+        });
     }
 }
 

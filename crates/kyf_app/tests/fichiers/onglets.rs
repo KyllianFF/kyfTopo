@@ -265,6 +265,59 @@ fn rouvrir_un_fichier_deja_revenu_montre_son_onglet() {
     assert_eq!(world.said(), [Notice::AlreadyOpen("a".into())]);
 }
 
+/// Fermé avec un travail que son fichier n'a pas, puis rouvert alors que ce fichier a déjà un autre onglet. Ctrl+S, avant même que le
+/// disque réponde, n'écrit rien dans ce fichier : l'onglet rouvert le perd, le dit, et garde son travail dans son brouillon.
+#[test]
+fn rouvrir_un_travail_dont_le_fichier_est_repris_le_laisse_sans_fichier() {
+    for saves in [false, true] {
+        let mut world = opened();
+        let before = world.disk.content(A);
+        let first = world.shown();
+        world.weather.borrow_mut().files = Some(112);
+        world.edit(20.0);
+        let mine = world.document();
+        world.pass(s(3));
+        world.tabs.close(first, world.now);
+        world.pass(s(5));
+        world.weather.borrow_mut().files = None;
+        let second = world.open(A);
+        assert_eq!(world.document(), small(1));
+        world.pass(s(1));
+        world.said();
+        world.slow(s(1), ms(5));
+        world.tabs.reopen(world.now);
+        world.pass(ms(100));
+        // Le disque n'a pas répondu : les deux onglets montrent encore ce fichier.
+        let path = |world: &World, work| world.tabs.get(work).unwrap().keeping().path().map(Path::to_owned);
+        assert_eq!((world.shown(), path(&world, first)), (first, Some(A.into())));
+        if saves {
+            assert_eq!(world.tabs.save(first, world.now), Save::Underway);
+        }
+        world.pass(s(60));
+        assert_eq!(world.said(), [Notice::TakenBy("a".into())], "{saves}");
+        assert_eq!((world.shown(), world.state()), (first, State::NoFile));
+        assert_eq!((world.document(), world.tabs.all().len()), (mine.clone(), 2));
+        let drafts = world.local("reprise");
+        assert!(
+            drafts.iter().any(|path| world.read(path).as_ref() == Some(&mine)),
+            "{saves}"
+        );
+        assert_eq!(
+            (path(&world, second), world.disk.content(A)),
+            (Some(A.into()), before.clone())
+        );
+        // Ensuite, Ctrl+S demande où. Ce fichier-là reste à l'autre onglet ; un autre nom convient.
+        assert_eq!(world.tabs.save(first, world.now), Save::Where);
+        world.tabs.save_as(first, Path::new(A), world.now);
+        world.pass(s(5));
+        assert_eq!(world.said(), [Notice::TakenBy("a".into())]);
+        assert_eq!(world.disk.content(A), before);
+        world.tabs.save_as(first, Path::new(B), world.now);
+        world.pass(s(5));
+        assert_eq!((world.state(), world.read(B)), (State::Saved, Some(mine)));
+    }
+}
+
 #[test]
 fn ouvrir_prend_la_place_d_un_schema_vide_intact() {
     let mut world = World::new();
