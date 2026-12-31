@@ -1352,13 +1352,18 @@ mod tests {
             })
             .collect();
         let document = Document::new("Travers", devices, links).unwrap();
-        let start = std::time::Instant::now();
-        let session = Session::new(document);
-        let spent = start.elapsed();
-        println!("ouverture : {spent:.1?}");
-        assert_eq!(session.scene().items.len(), 20_800);
-        assert!(session.shortcuts().is_none());
-        // Large : même sans optimisation, sur une machine lente.
-        assert!(spent.as_secs_f64() < 3.0, "{spent:.1?}");
+        let open = || {
+            let document = document.clone();
+            let start = std::time::Instant::now();
+            let session = Session::new(document);
+            let spent = start.elapsed();
+            println!("ouverture : {spent:.1?}");
+            assert_eq!(session.scene().items.len(), 20_800);
+            assert!(session.shortcuts().is_none());
+            spent
+        };
+        // Large : même sans optimisation, sur une machine lente. La meilleure de trois, car les autres essais tournent en même temps.
+        let is_fast = (0..3).any(|_| open().as_secs_f64() < 3.0);
+        assert!(is_fast, "plus de 3 s, trois fois de suite");
     }
 }
