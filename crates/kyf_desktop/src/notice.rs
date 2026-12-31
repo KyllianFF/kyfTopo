@@ -41,7 +41,7 @@ pub enum Turn {
     Polite,
     /// Tout de suite, mais celle qui passe en dernier la redit : elle prend sa place.
     Repeated,
-    /// Après toutes les autres. Rien d'autre ne le dira : si une autre passe devant, elle revient.
+    /// Après toutes les autres. Rien d'autre ne le dira : si une autre passe devant, elle revient, une fois.
     Last,
 }
 
@@ -64,6 +64,8 @@ struct Shown {
     /// Le temps passé, il attend encore le prochain geste.
     lingers: bool,
     turn: Turn,
+    /// Elle est déjà revenue une fois.
+    came_back: bool,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
     version: Option<Version>,
     left: f64,
@@ -151,6 +153,7 @@ impl Notices {
             button,
             lingers: false,
             turn,
+            came_back: false,
             version,
             left: STAYS,
             before: None,
@@ -171,14 +174,15 @@ impl Notices {
                 (self.shown, self.next) = (Some(own), Some(shown));
             }
             Some(own) if own.turn == Turn::Last => {
-                // Elle reviendra le temps de se lire. « est enregistré », dit avant, ne se dit plus après.
-                let again = Shown {
+                // Elle reviendra le temps de se lire, une seule fois. « est enregistré », dit avant, ne se dit plus après.
+                let again = (!own.came_back).then_some(Shown {
+                    came_back: true,
                     left: STAYS,
                     before: None,
                     was_held: false,
                     ..own
-                };
-                (self.shown, self.next, self.last) = (Some(shown), None, Some(again));
+                });
+                (self.shown, self.next, self.last) = (Some(shown), None, again);
             }
             _ => self.shown = Some(shown),
         }
@@ -384,6 +388,7 @@ mod tests {
         File(Said),
         Plan,
         Removed,
+        Nothing,
     }
 
     /// Dit tout cela, à une demi-seconde d'écart, puis laisse passer le temps. Rend ce qui s'est vu, dans l'ordre, et combien de
@@ -408,7 +413,7 @@ mod tests {
                     }
                     Some(Come::Plan) => notices.say(plain("geste"), version),
                     Some(Come::Removed) => notices.removed(plain("retiré"), false),
-                    None => {}
+                    Some(Come::Nothing) | None => {}
                 }
             }
             let input = egui::RawInput {
@@ -499,6 +504,14 @@ mod tests {
         }
         let told = seen(vec![Come::File(stayed()), Come::Plan]);
         assert_eq!(told, [stay(1), ("geste".to_owned(), 10), stay(10)]);
+        // Un seul retour : elle ne revient pas entre deux gestes tant que l'on dessine.
+        let mut all = vec![Come::File(stayed()), Come::Plan];
+        for _ in 0..3 {
+            all.extend((0..11).map(|_| Come::Nothing));
+            all.push(Come::Plan);
+        }
+        let gesture = || ("geste".to_owned(), 10);
+        assert_eq!(seen(all), [stay(1), gesture(), stay(2), gesture()]);
         // Un échec s'est vu, même si autre chose s'enregistre ensuite.
         let told = seen(vec![
             Come::File(stayed()),
