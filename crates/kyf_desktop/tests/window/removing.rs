@@ -104,7 +104,7 @@ fn a_la_corbeille_puis_annuler() {
 fn a_la_corbeille_avec_son_onglet() {
     let (mut bench, paths) = listed(&["Un"]);
     bench.open(&[&paths[0]]);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench.choose("Un", TRASH);
     bench.says("mis à la Corbeille de Windows. Son onglet est fermé.");
@@ -123,7 +123,7 @@ fn voir_l_onglet_qui_retient_le_fichier() {
     bench.stuck.store(true, Ordering::Relaxed);
     bench.change();
     bench.key(CONTROL, Key::Tab);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench.choose("Un", TRASH);
     bench.says("n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.");
@@ -293,7 +293,7 @@ fn l_ancienne_place_efface_ses_versions_restees() {
         seek_moved(&mut bench, by_home, false);
         let copy = bench.folder.at("Copie.kyftopo");
         let (content, before) = (read(&copy), bench.folder.kept().1);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.until("ses lignes", |window| {
             window.state().is_home() && names(window) == ["Copie", "Plan"]
         });
@@ -379,7 +379,7 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     bench.until("ce qui a été interrompu", |window| {
         message(window).contains("l'effacement a été interrompu") && shown(window) == "Trois"
     });
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     // Le pointeur dessus : elle attend, et tout se fait au clavier.
     let place = area(&bench.window, "Message");
@@ -462,7 +462,7 @@ const SCENES: [Scene; 11] = [
     ("corbeille", |bench| {
         let (mut bench, paths) = listed_in(bench, &["Un", LONG]);
         bench.open(&[&paths[1]]);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         bench.choose(LONG, TRASH);
         bench.says("Son onglet est fermé.");
@@ -479,7 +479,7 @@ const SCENES: [Scene; 11] = [
         let other = bench.folder.at("Autre nom.kyftopo");
         once_free(|| std::fs::hard_link(&paths[0], &other));
         bench.open(&[&other]);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         bench.choose("Un", DESTROY);
         bench.says("Un onglet l'a ouvert par un autre chemin.");
@@ -515,7 +515,7 @@ fn unsaved(bench: Bench) -> Bench {
     bench.open(&[&paths[1]]);
     bench.stuck.store(true, Ordering::Relaxed);
     bench.change();
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench
 }

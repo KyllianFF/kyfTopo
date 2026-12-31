@@ -356,7 +356,7 @@ fn une_ligne_recreee_ne_pousse_pas_celle_que_l_on_vise() {
             }
         }
         let [_, copy, lost] = &paths;
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.until("les lignes", |window| names(window).len() == 3);
         bench.go_to("Plan");
         hold(&mut bench, Key::Delete, 0);
@@ -379,7 +379,7 @@ fn une_ligne_recreee_ne_pousse_pas_celle_que_l_on_vise() {
         bench.plan(&[copy]);
         bench.window.get_by_label("Chercher le fichier…").click();
         bench.until("retrouver", |window| shown(window) == "Copie");
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         assert_eq!(names(&bench.window), ["Copie", "Autre"], "{size:?}");
         let places = ["Copie", "Autre"].map(|name| row(&bench.window, name));
@@ -642,7 +642,7 @@ fn la_rangee_des_onglets_part_sans_que_rien_ne_monte() {
         let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
         let (mut bench, paths) = removing::listed_in(bench, &["Un", "Deux", "Trois", "Quatre"]);
         bench.open(&[&paths[0]]);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.until("les lignes", |window| names(window).len() == 4);
         bench.window.run();
         let before = row(&bench.window, "Trois");
