@@ -7,14 +7,17 @@
 //! Le tracé est donné tout fait : c'est celui de l'écran. draw.io ne le recalcule pas.
 
 mod cells;
+mod leaks;
 mod xml;
 
 pub(crate) use cells::{dash_pattern, legend_text};
 
+use crate::drawio::MAX_BYTES;
 use kyf_layout::{Layout, Texts};
-use kyf_model::{Document, ModelError};
+use kyf_model::{Document, ModelError, one_line};
 use kyf_scene::theme::Theme;
 use std::borrow::Cow;
+use std::fmt;
 
 /// Ce qui remplace une valeur masquée. Toujours la même longueur : elle ne dit rien de l'original.
 pub const MASK: &str = "██████";
@@ -50,8 +53,12 @@ pub enum Loss {
     AddressOff,
     /// Bouts de câble dont le schéma ne montre pas le port.
     PortOff,
-    /// Bouts de câble dont le schéma ne montre pas les VLAN.
+    /// Bouts de câble dont le schéma ne montre pas les VLAN, ou pas tous : une étiquette trop longue est coupée.
     VlanOff,
+    /// Bouts de câble dont le schéma montre les VLAN, mais pas le mode.
+    ModeOff,
+    /// Câbles dont le schéma ne montre pas le débit.
+    SpeedOff,
     /// Adresses des ports : le plan ne les montre pas.
     PortAddress,
     /// Ports sans câble : le plan ne les dessine pas.
@@ -95,11 +102,85 @@ pub struct Shown {
     pub vlans: usize,
 }
 
+/// Où est un texte resté en clair malgré les masques.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Le titre.
+    Title,
+    /// Le nom d'un équipement, quand seules les adresses sont masquées.
+    DeviceName,
+    /// L'adresse d'un équipement, quand seuls les noms sont masqués.
+    DeviceAddress,
+    /// Le nom d'un port.
+    PortName,
+    /// Le nom d'un agrégat.
+    AggregateName,
+    /// Le nom d'un VLAN, dans la légende.
+    VlanName,
+}
+
+/// Un texte resté en clair. Il est là pour l'écran d'export seulement : ni journal, ni erreur. `Debug` ne le montre donc pas.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Leak {
+    /// Où il est.
+    pub place: Place,
+    /// Le texte, sur une ligne.
+    pub text: String,
+}
+
+impl fmt::Debug for Leak {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.place)
+    }
+}
+
+/// Textes restés en clair que l'on rend, au plus. Le compte, lui, est toujours entier.
+pub const MAX_LEAKS: usize = 200;
+
+/// Les textes du fichier qui répètent un nom masqué, une adresse masquée, ou qui contiennent une adresse. Ils restent en clair : c'est à
+/// leur auteur de les changer. Toujours vide quand rien n'est masqué.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Leaks {
+    counts: Vec<(Place, usize)>,
+    texts: Vec<Leak>,
+}
+
+impl Leaks {
+    /// Combien, dans une sorte de texte.
+    pub fn count(&self, place: Place) -> usize {
+        let own = self.counts.iter().find(|(own, _)| *own == place);
+        own.map_or(0, |(_, count)| *count)
+    }
+
+    /// Combien en tout.
+    pub fn total(&self) -> usize {
+        self.counts.iter().map(|(_, count)| count).sum()
+    }
+
+    /// Les premiers, [`MAX_LEAKS`] au plus, dans l'ordre du schéma. À ne montrer qu'à l'écran.
+    pub fn texts(&self) -> &[Leak] {
+        &self.texts
+    }
+
+    fn add(&mut self, place: Place, text: &str) {
+        match self.counts.iter_mut().find(|(own, _)| *own == place) {
+            Some((_, count)) => *count += 1,
+            None => self.counts.push((place, 1)),
+        }
+        if self.texts.len() < MAX_LEAKS {
+            let text = one_line(text);
+            self.texts.push(Leak { place, text });
+        }
+    }
+}
+
 /// Le compte rendu d'un export.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     /// Ce que le fichier montre.
     pub shown: Shown,
+    /// Ce qu'il laisse en clair malgré les masques.
+    pub leaks: Leaks,
     losses: Vec<(Loss, usize)>,
 }
 
@@ -135,15 +216,62 @@ pub struct Export {
     pub report: Report,
 }
 
+/// Pourquoi un schéma ne s'écrit pas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WriteError {
+    /// Le fichier passerait [`crate::drawio::MAX_BYTES`], ou aurait trop d'éléments : kyfTopo ne saurait plus le relire.
+    TooLarge,
+    /// Une fois masqué, le schéma sort des bornes d'un document : seulement s'il y était déjà presque.
+    Model(ModelError),
+}
+
+impl WriteError {
+    /// Code stable, à traduire par l'interface.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "XCH-014",
+            Self::Model(error) => error.code(),
+        }
+    }
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => write!(
+                f,
+                "{} : le fichier draw.io serait trop gros pour se relire (plus de {} Mo, ou trop d'objets)",
+                self.code(),
+                MAX_BYTES / 1024 / 1024
+            ),
+            Self::Model(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {}
+
+impl From<ModelError> for WriteError {
+    fn from(error: ModelError) -> Self {
+        Self::Model(error)
+    }
+}
+
+/// Ce que ces masques laisseraient en clair, avant d'écrire.
+pub fn leaks(document: &Document, options: &Options) -> Leaks {
+    leaks::leaks(document, options)
+}
+
 /// Écrit un schéma. `layout` est son tracé, celui de l'écran.
 ///
 /// # Errors
-/// Une fois masqué, le schéma sort des bornes d'un document : seulement s'il y était déjà presque.
-pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, ModelError> {
+/// Voir [`WriteError`].
+pub fn write(document: &Document, layout: &Layout, options: &Options) -> Result<Export, WriteError> {
     let masked = masked(document, options)?;
     // Les étiquettes se placent d'après leur texte : une valeur masquée ne laisse pas deviner sa longueur.
     let drawing = layout.clone().write(&masked, &Texts::of(&masked));
-    let (text, report) = cells::write(&masked, layout, &drawing, options);
+    let (text, mut report) = cells::write(&masked, layout, &drawing, options).ok_or(WriteError::TooLarge)?;
+    report.leaks = leaks(document, options);
     Ok(Export { text, report })
 }
 

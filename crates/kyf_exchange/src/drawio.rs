@@ -21,6 +21,7 @@ use cells::Cells;
 use kyf_model::{Counted, Document, ModelError, shorten};
 use std::fmt;
 use xml::Budget;
+pub(crate) use xml::MAX_ELEMENTS;
 
 /// Taille maximale d'un fichier, en octets.
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;

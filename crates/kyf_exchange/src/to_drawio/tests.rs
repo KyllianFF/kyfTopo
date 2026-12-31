@@ -1,6 +1,7 @@
 use super::cells::medium_word;
 use super::*;
 use crate::{drawio, kyfrev};
+use kyf_layout::GroupKind;
 use kyf_model::{
     Aggregate, CableShape, Cabling, Color, Device, DeviceSize, End, Interface, LabelSettings, Landing,
     LineStyle, Link, Medium, ObjectId, PortKind, PortMode, PortRole, PortVlans, Position, Speed, Vlan,
@@ -87,7 +88,8 @@ struct Said {
 }
 
 /// Ce que montre un schéma, calculé sans l'aide de ce qui écrit.
-fn said(document: &Document, legend: bool) -> Said {
+/// `is_read` : le schéma vient d'être relu, et tous les VLAN de ses ports comptent.
+fn said(document: &Document, legend: bool, is_read: bool) -> Said {
     let settings = document.labels();
     let hundredth = |value: f64| (value * 100.0 + 0.5).floor() / 100.0;
     let devices = document.devices().iter().map(|device| {
@@ -123,35 +125,120 @@ fn said(document: &Document, legend: bool) -> Said {
             _ => Some(own),
         }
     };
+    // Les VLAN que dit l'étiquette d'un câble : ceux de son premier bout qui en a.
+    let numbers = |vlans: &PortVlans| {
+        let tagged = vlans.tagged.clone().filter(|_| vlans.mode != PortMode::Access);
+        (vlans.untagged, tagged)
+    };
+    // Le mode que dit cette étiquette, et ce qu'en rend la lecture : sans mode, « VLAN 10 » est un accès, et une liste un trunk.
+    let as_read = |own: &PortVlans, mode: Option<PortMode>| {
+        let (untagged, tagged) = numbers(own);
+        let word = mode.map(|_| {
+            if own.mode == PortMode::Access {
+                "Access"
+            } else {
+                "Trunk"
+            }
+        });
+        let parts = [
+            word.map(str::to_owned),
+            untagged.map(|one| format!("U {one}")),
+            tagged.as_ref().map(|list| format!("T {list}")),
+        ];
+        let label = kyf_layout::cut_vlans(parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")).0;
+        let tagged = tagged.and_then(|_| VlanList::parse(label.split("T ").last()?.trim_end_matches(",…")));
+        let guess = if tagged.is_some() {
+            PortMode::Trunk
+        } else {
+            PortMode::Access
+        };
+        PortVlans {
+            mode: mode.unwrap_or(guess),
+            untagged,
+            tagged,
+        }
+    };
+    let own_label = |link: &Link| {
+        let ends = [vlans(&link.a), vlans(&link.b)];
+        // « Modes » : les câbles en trunk des deux côtés, ou en accès des deux côtés.
+        let has = |mode: PortMode| ends.iter().flatten().filter(|own| own.mode == mode).count();
+        let sides = ends.iter().flatten().count();
+        let is_trunk = has(PortMode::Trunk) == 2;
+        let is_shown = match settings.vlans {
+            VlanLabels::Hidden => false,
+            VlanLabels::Modes => is_trunk || has(PortMode::Access) == sides,
+            VlanLabels::All => true,
+        };
+        let mut all = ends.iter().flatten().map(numbers);
+        let label = all.clone().find(|own| *own != (None, None));
+        let label = label.or_else(|| all.next().filter(|_| is_trunk));
+        let mode = if is_trunk {
+            Some(PortMode::Trunk)
+        } else {
+            (has(PortMode::Access) == sides).then_some(PortMode::Access)
+        };
+        label
+            .filter(|_| is_shown && !settings.compact)
+            .map(|label| (label, mode))
+    };
+    // Un agrégat n'a qu'une étiquette.
+    let layout = kyf_layout::layout(document);
+    let texts = kyf_layout::cable_labels(document, &layout);
+    let says_speed = |link: usize| {
+        let cable = layout.cables.iter().position(|cable| cable.link == link).unwrap();
+        texts.iter().enumerate().any(|(rank, label)| {
+            let group = label.group.map(|group| &layout.groups[group]);
+            let is_same = group
+                .is_some_and(|group| group.kind == GroupKind::Aggregate && group.cables.contains(&cable));
+            label.says_speed && (rank == cable || is_same || label.cables.contains(&cable))
+        })
+    };
+    let mut labels: HashMap<usize, _> = HashMap::new();
+    for group in layout
+        .groups
+        .iter()
+        .filter(|group| group.kind == GroupKind::Aggregate)
+    {
+        let members: Vec<usize> = group
+            .cables
+            .iter()
+            .map(|cable| layout.cables[*cable].link)
+            .collect();
+        let label = members
+            .iter()
+            .find_map(|link| own_label(&document.links()[*link]));
+        labels.extend(members.into_iter().map(|link| (link, label.clone())));
+    }
     let links = document
         .links()
         .iter()
-        .filter(|link| link.a.device != link.b.device || !link.waypoints.is_empty())
-        .map(|link| {
+        .enumerate()
+        .filter(|(_, link)| link.a.device != link.b.device || !link.waypoints.is_empty())
+        .map(|(rank, link)| {
+            let label = labels.get(&rank).cloned().unwrap_or_else(|| own_label(link));
             let ends = [&link.a, &link.b];
             let shows_ports = link.shows_ports.unwrap_or(settings.ports && !settings.compact);
-            // « Modes » : les câbles en trunk des deux côtés, ou en accès des deux côtés.
-            let modes: HashSet<PortMode> = ends.iter().filter_map(|end| Some(vlans(end)?.mode)).collect();
-            let sides = ends.iter().filter(|end| vlans(end).is_some()).count();
-            let agrees = modes == HashSet::from([PortMode::Trunk]) && sides == 2
-                || modes == HashSet::from([PortMode::Access]);
-            let shows_vlans = !settings.compact
-                && match settings.vlans {
-                    VlanLabels::Hidden => false,
-                    VlanLabels::Modes => agrees,
-                    VlanLabels::All => true,
-                };
             let speeds = ends.map(|end| port(end)?.speed).into_iter().flatten();
             (
                 ends.map(|end| document.rank(&end.device).unwrap()),
                 link.medium,
                 link.style,
                 link.shape.unwrap_or(document.cabling().shape),
-                link.speed.or(speeds.min()).filter(|_| shows_ports),
+                link.speed
+                    .or(speeds.min())
+                    .filter(|_| is_read || says_speed(rank)),
                 ends.map(|end| {
                     Some(one_line(&port(end)?.name)).filter(|name| shows_ports && !name.is_empty())
                 }),
-                ends.map(|end| vlans(end).filter(|_| shows_vlans)),
+                ends.map(|end| {
+                    let own = vlans(end)?;
+                    if is_read {
+                        return Some(own);
+                    }
+                    let (said, mode) = label.as_ref()?;
+                    let is_said = *said == numbers(&own) && mode.is_none_or(|mode| mode == own.mode);
+                    is_said.then(|| as_read(&own, *mode))
+                }),
             )
         });
     let mut seen = HashSet::new();
@@ -167,13 +254,18 @@ fn said(document: &Document, legend: bool) -> Said {
     }
 }
 
-/// Un port où mènent deux câbles n'a qu'un réglage : ce que l'un en dit vaut pour l'autre.
-fn with_shared_ports(mut said: Said) -> Said {
-    let mut known = HashMap::new();
+/// Un port où mènent deux câbles n'a qu'un réglage : ce que le premier en dit vaut pour l'autre. Rend aussi combien se contredisent : l'un
+/// peut dire le mode que l'autre tait.
+fn with_shared_ports(mut said: Said) -> (Said, usize) {
+    let mut known: HashMap<_, PortVlans> = HashMap::new();
+    let mut odd = 0;
     for (ends, .., ports, vlans) in &said.links {
         for side in 0..2 {
             if let (Some(port), Some(vlans)) = (&ports[side], &vlans[side]) {
-                known.insert((ends[side], port.clone()), vlans.clone());
+                let first = known
+                    .entry((ends[side], port.clone()))
+                    .or_insert_with(|| vlans.clone());
+                odd += usize::from(first != vlans);
             }
         }
     }
@@ -184,20 +276,77 @@ fn with_shared_ports(mut said: Said) -> Said {
             }
         }
     }
-    said
+    (said, odd)
+}
+
+/// Chaque VLAN, chaque mode et chaque débit écrits avec un câble sont dans une étiquette du plan, entre les deux mêmes équipements.
+fn check_said(name: &str, document: &Document, text: &str) {
+    let layout = kyf_layout::layout(document);
+    let pair = |ends: [&str; 2]| {
+        let mut ends = ends.map(str::to_owned);
+        ends.sort();
+        ends
+    };
+    let mut labels: HashMap<[String; 2], Vec<String>> = HashMap::new();
+    for (cable, own) in layout
+        .cables
+        .iter()
+        .zip(kyf_layout::cable_labels(document, &layout))
+    {
+        let link = &document.links()[cable.link];
+        let ends = [&link.a, &link.b].map(|end| format!("d{}", document.rank(&end.device).unwrap() + 1));
+        let ends = pair([&ends[0], &ends[1]]);
+        let ports = own.ports.into_iter().flatten().flat_map(|label| label.lines);
+        let lines = own.vlan.map(|label| label.line(false)).into_iter().chain(ports);
+        labels.entry(ends).or_default().extend(lines);
+    }
+    let xml = roxmltree::Document::parse(text).unwrap();
+    for object in xml.descendants() {
+        if object.attribute("debit").is_some() {
+            let cell = object.first_element_child().unwrap();
+            let ends = pair(["source", "target"].map(|key| cell.attribute(key).unwrap()));
+            assert!(labels[&ends].iter().any(|line| line.contains('·')), "{name}");
+        }
+        for vlans in ["vlanA", "vlanB"].iter().filter_map(|key| object.attribute(*key)) {
+            let cell = object.first_element_child().unwrap();
+            let ends = pair(["source", "target"].map(|key| cell.attribute(key).unwrap()));
+            // « Trunk 10,20 natif 99 » se dit « Trunk · U 99 · T 10,20 » sur le plan, « VLAN 10 » de même, et « Access 10 », « Access · U 10 ».
+            let (mode, own) = vlans.split_once(' ').unwrap_or((vlans, ""));
+            let (tagged, untagged) = match own.split_once("natif ") {
+                Some((tagged, untagged)) => (tagged.trim(), untagged),
+                None if ["Access", "VLAN"].contains(&mode) => ("", own),
+                None => (own, ""),
+            };
+            let word = |start: &str, text: &str| (!text.is_empty()).then(|| format!("{start} {text}"));
+            let is_silent = ["tagged", "VLAN"].contains(&mode);
+            let parts = [
+                (!is_silent).then(|| mode.to_owned()),
+                word(if mode == "VLAN" { "VLAN" } else { "U" }, untagged),
+                word("T", tagged),
+            ];
+            let said = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let is_said = |label: &String| label.trim_end_matches(",…").ends_with(&said);
+            assert!(
+                labels[&ends].iter().any(is_said),
+                "{name} : {vlans}, {:?}",
+                labels[&ends]
+            );
+        }
+    }
 }
 
 /// Écrit, relit, compare. Rend ce qui a été écrit.
 fn check(name: &str, document: &Document, options: &Options) -> Export {
     let export = export(document, options);
     check_syntax(name, &export.text);
+    check_said(name, document, &export.text);
     let page = read_back(&export.text);
     let shown = page.document.clone().with_labels(all_labels());
-    let (before, after) = (said(document, options.legend), said(&shown, true));
+    let (before, after) = (said(document, options.legend, false), said(&shown, true, true));
     let shown = export.report.shown;
     let vlans = before.links.iter().flat_map(|link| link.6.iter().flatten());
     assert_eq!(shown.port_vlans, vlans.count());
-    let before = with_shared_ports(before);
+    let (before, odd) = with_shared_ports(before);
     for (before, after) in before.devices.iter().zip(&after.devices) {
         assert_eq!(before, after, "{name}");
     }
@@ -215,7 +364,8 @@ fn check(name: &str, document: &Document, options: &Options) -> Export {
         drawio::Reason::UnnamedDevice,
     ];
     for note in page.report.notes() {
-        assert!(sure.contains(&note.reason), "{name} : {note:?}");
+        let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
+        assert!(is_odd || sure.contains(&note.reason), "{name} : {note:?}");
     }
     assert_eq!(shown.devices, before.devices.len());
     assert_eq!(shown.links, before.links.len());
@@ -648,6 +798,182 @@ fn ce_qui_ne_passe_pas_est_dit() {
         (report.count(Loss::AddressOff), report.count(Loss::PortOff)),
         (1, 2)
     );
+}
+
+/// Deux ports en trunk qui ne disent pas la même chose : le plan n'écrit que les VLAN du premier.
+#[test]
+fn un_vlan_que_le_plan_ne_montre_pas_n_est_pas_dans_le_fichier() {
+    let device = |rank: usize, tagged: &str| {
+        let mut port = Interface::new(id("p"), "Gi1");
+        port.vlans = Some(PortVlans {
+            mode: PortMode::Trunk,
+            untagged: None,
+            tagged: VlanList::parse(tagged),
+        });
+        let mut device = Device::new(
+            id(&format!("d{rank}")),
+            "switch",
+            format!("SW-{rank}"),
+            at(rank as f64 * 600.0),
+        );
+        device.interfaces = vec![port];
+        device
+    };
+    let end = |rank: usize| End {
+        device: id(&format!("d{rank}")),
+        interface: Some(id("p")),
+    };
+    let link = Link::new(id("c"), end(0), end(1), Medium::Copper);
+    for vlans in [VlanLabels::Modes, VlanLabels::All] {
+        for (second, is_shown) in [("10,666", false), ("10,20", true)] {
+            let devices = vec![device(0, "10,20"), device(1, second)];
+            let document = Document::new("T", devices, vec![link.clone()]).unwrap();
+            let document = document.with_labels(LabelSettings {
+                vlans,
+                ..all_labels()
+            });
+            let export = check("deux trunks", &document, &Options::default());
+            assert!(!export.text.contains("666"));
+            assert!(export.text.contains("vlanA=\"Trunk 10,20\""));
+            assert_eq!(export.text.contains("vlanB"), is_shown);
+            assert_eq!(export.report.count(Loss::VlanOff), usize::from(!is_shown));
+        }
+    }
+}
+
+/// Deux équipements, et autant de câbles que de paires de ports.
+fn wired(ports: &[[Interface; 2]], labels: LabelSettings) -> Document {
+    let devices = [0, 1].map(|side| {
+        let mut device = Device::new(
+            id(&format!("d{side}")),
+            "switch",
+            format!("SW-{side}"),
+            at(side as f64 * 600.0),
+        );
+        device.interfaces = ports.iter().map(|two| two[side].clone()).collect();
+        device
+    });
+    let links = ports.iter().enumerate().map(|(rank, two)| {
+        let [a, b] = [0, 1].map(|side| End {
+            device: id(&format!("d{side}")),
+            interface: Some(two[side].id.clone()),
+        });
+        Link::new(id(&format!("c{rank}")), a, b, Medium::Copper)
+    });
+    Document::new("T", devices.to_vec(), links.collect())
+        .unwrap()
+        .with_labels(labels)
+}
+
+fn port_with(rank: usize, mode: PortMode, untagged: Option<u16>, tagged: &str) -> Interface {
+    let mut port = Interface::new(id(&format!("p{rank}")), format!("Gi1/0/{rank}"));
+    port.speed = Speed::from_mbits(10_000);
+    port.vlans = Some(PortVlans {
+        mode,
+        untagged: untagged.and_then(VlanId::new),
+        tagged: VlanList::parse(tagged),
+    });
+    port
+}
+
+/// Le débit d'un agrégat, ou de câbles parallèles, n'est écrit que si « Débit des faisceaux » est allumé.
+#[test]
+fn le_debit_d_un_faisceau_eteint_n_est_pas_dans_le_fichier() {
+    let port = |rank| port_with(rank, PortMode::Access, Some(10), "");
+    let ports = [1, 2].map(|rank| [port(rank), port(rank)]);
+    let group = Aggregate::new(id("g"), id("d0"), "Po1", vec![id("p1"), id("p2")]);
+    for is_grouped in [false, true] {
+        for bundle_speeds in [false, true] {
+            let labels = LabelSettings {
+                bundle_speeds,
+                ..all_labels()
+            };
+            let groups = if is_grouped {
+                vec![group.clone()]
+            } else {
+                Vec::new()
+            };
+            let document = wired(&ports, labels).with_aggregates(groups).unwrap();
+            let export = check("faisceau", &document, &Options::default());
+            assert_eq!(export.text.contains("debit="), bundle_speeds);
+            let off = if bundle_speeds { 0 } else { 2 };
+            assert_eq!(export.report.count(Loss::SpeedOff), off);
+        }
+    }
+    // Un câble seul dit toujours le sien.
+    let export = check("seul", &wired(&ports[..1], all_labels()), &Options::default());
+    assert!(export.text.contains("debit=\"10000 Mb/s\""));
+}
+
+/// Deux bouts qui ne s'accordent pas : l'étiquette dit les VLAN, pas le mode.
+#[test]
+fn un_mode_que_le_plan_ne_dit_pas_n_est_pas_dans_le_fichier() {
+    let silent = |mode, untagged, tagged| {
+        let ports = [
+            port_with(1, mode, untagged, tagged),
+            Interface::new(id("p1"), "eth0"),
+        ];
+        let export = check("sans mode", &wired(&[ports], all_labels()), &Options::default());
+        for word in ["Trunk", "Hybride", "Access"] {
+            assert!(!export.text.contains(word), "{word}");
+        }
+        assert_eq!(export.report.count(Loss::ModeOff), 1);
+        export.text
+    };
+    assert!(silent(PortMode::Hybrid, Some(10), "20,30").contains("vlanA=\"tagged 20,30 natif 10\""));
+    assert!(silent(PortMode::Trunk, None, "20,30").contains("vlanA=\"tagged 20,30\""));
+    assert!(silent(PortMode::Trunk, Some(10), "").contains("vlanA=\"VLAN 10\""));
+    let both = [1, 1].map(|rank| port_with(rank, PortMode::Trunk, None, "20,30"));
+    let export = check("deux trunks", &wired(&[both], all_labels()), &Options::default());
+    assert!(export.text.contains("vlanB=\"Trunk 20,30\""));
+    assert_eq!(export.report.count(Loss::ModeOff), 0);
+}
+
+/// Une liste trop longue pour son étiquette s'écrit coupée au même endroit.
+#[test]
+fn une_liste_de_vlan_coupee_reste_coupee() {
+    let both = [1, 1].map(|rank| port_with(rank, PortMode::Trunk, Some(99), "10,20,30,40,50,60,666,777"));
+    let export = check("liste", &wired(&[both], all_labels()), &Options::default());
+    assert!(export.text.contains("Trunk · U 99 · T 10,20,30,40,…"));
+    assert!(export.text.contains("vlanA=\"Trunk 10,20,30,40 natif 99\""));
+    assert!(!export.text.contains("666") && !export.text.contains("50,60"));
+    // Une fois à chaque bout.
+    assert_eq!(export.report.count(Loss::VlanOff), 2);
+}
+
+/// Un fichier que la lecture refuserait ne s'écrit pas.
+#[test]
+fn un_fichier_trop_gros_est_refuse() {
+    let devices = (0..20_000).map(|rank| {
+        let place = Position {
+            x: f64::from(rank % 200) * 150.0,
+            y: f64::from(rank / 200) * 150.0,
+        };
+        let mut device = Device::new(
+            id(&format!("d{rank}")),
+            "panneau-brassage",
+            format!("{}{rank}", "&\"".repeat(40)),
+            place,
+        );
+        device.interfaces = vec![Interface::new(id("p"), "\"&<>".repeat(20))];
+        device
+    });
+    let end = |rank: usize| End {
+        device: id(&format!("d{rank}")),
+        interface: Some(id("p")),
+    };
+    let links = (1..20_000).map(|rank| {
+        Link::new(
+            id(&format!("c{rank}")),
+            end(rank - 1),
+            end(rank),
+            Medium::SingleModeFiber,
+        )
+    });
+    let document = Document::new("Lourd", devices.collect(), links.collect()).unwrap();
+    let layout = kyf_layout::layout(&document);
+    let written = write(&document, &layout, &Options::default());
+    assert_eq!(written.map(|export| export.text.len()), Err(WriteError::TooLarge));
 }
 
 #[test]
