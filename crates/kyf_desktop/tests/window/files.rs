@@ -110,12 +110,13 @@ impl Drop for Folder {
 }
 
 /// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus : il lit et regarde
-/// encore.
+/// encore. Coincé, il n'écrit plus que les brouillons.
 struct Gate {
     disks: Disks,
     broken: Nowhere,
     held: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
+    stuck: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -133,7 +134,9 @@ impl Store for Gate {
         };
         self.asked.lock().unwrap().push(name);
         let writes = !matches!(name, "ouvrir" | "autre");
-        if writes && self.cut.load(Ordering::Relaxed) {
+        let is_file = name.starts_with("enregistrer");
+        let is_stuck = is_file && self.stuck.load(Ordering::Relaxed);
+        if is_stuck || writes && self.cut.load(Ordering::Relaxed) {
             self.broken.send(demand);
         } else {
             Disks::send(&self.disks, demand);
@@ -178,10 +181,16 @@ struct Bench {
     folder: Folder,
     held: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
+    stuck: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     planned: Planned,
+    /// De quoi rouvrir la même fenêtre, et si le contraste y est élevé.
+    remake: Box<dyn Fn() -> HarnessBuilder<App>>,
+    high: bool,
+    today: Duration,
 }
 
+const MINE: &str = "Garder la mienne. Elle remplace celle du disque";
 const TODAY: Duration = Duration::from_secs(1_797_800_000);
 
 impl Bench {
@@ -193,11 +202,13 @@ impl Bench {
         let folder = Folder::new();
         let disks = Disks::start(folder.folders(), || {}).unwrap();
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
+        let stuck = Arc::default();
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
             held: Arc::clone(&held),
             cut: Arc::clone(&cut),
+            stuck: Arc::clone(&stuck),
             asked: Arc::clone(&asked),
         };
         let planned = Planned::default();
@@ -209,8 +220,12 @@ impl Bench {
             folder,
             held,
             cut,
+            stuck,
             asked,
             planned,
+            remake: Box::new(normal),
+            high: false,
+            today: TODAY,
         }
     }
 
@@ -273,6 +288,57 @@ impl Bench {
         self.plan(&[path]);
         self.key(SHIFTED, Key::S);
         self.until("enregistrer sous", |window| state(window) == State::Saved);
+    }
+
+    /// Arrête kyfTopo net, puis le relance avec ces fichiers à ouvrir.
+    fn crash(&mut self, paths: Vec<PathBuf>) {
+        // Le verrou part avec le programme : ici, avec ses fils. Rien de plus ne leur est demandé.
+        self.window.state_mut().finish_files();
+        let disks = Disks::start(self.folder.folders(), || {}).unwrap();
+        let gate = Gate {
+            disks,
+            broken: Nowhere::new(false),
+            held: Arc::clone(&self.held),
+            cut: Arc::clone(&self.cut),
+            stuck: Arc::clone(&self.stuck),
+            asked: Arc::clone(&self.asked),
+        };
+        let app = App::with(Sample::Empty, "Carte d'essai".to_owned());
+        let mut app = app.with_outside(Box::new(gate), Box::new(self.planned.clone()));
+        app.set_today(self.today);
+        app.launch(paths);
+        self.window = open((self.remake)(), app);
+        theme::set_contrast(&self.window.ctx, self.high);
+    }
+
+    /// Modifie chacun de ces fichiers, et arrête kyfTopo quand seuls les brouillons sont écrits. Rend chaque travail.
+    fn stopped(&mut self, paths: &[PathBuf]) -> Vec<Document> {
+        let mut works = Vec::new();
+        self.stuck.store(true, Ordering::Relaxed);
+        for path in paths {
+            self.open(&[path]);
+            self.change();
+            self.until("le brouillon", |window| {
+                window.state().tabs().shown().unwrap().keeping().has_copy()
+            });
+            let work = self.window.state().session().document().clone();
+            assert!(read(path) != work);
+            works.push(work);
+        }
+        self.stuck.store(false, Ordering::Relaxed);
+        self.crash(Vec::new());
+        works
+    }
+
+    /// Met le clavier dans la recherche.
+    fn search(&mut self) {
+        self.window.get_by_label("Chercher un équipement").focus();
+        self.window.step();
+    }
+
+    fn asks(&mut self, what: &'static str) {
+        self.until(what, |window| window.query_by_label(what).is_some());
+        self.window.run();
     }
 
     /// Déplace le premier équipement.
@@ -368,6 +434,9 @@ fn ouvrir_modifier_enregistrer_se_fait_au_clavier() {
     });
     assert_eq!(read(&path), *bench.window.state().session().document());
     assert_eq!(tabs(&bench.window), ["Agence, onglet 1 sur 1, enregistré"]);
+    bench.until("le brouillon s'en va", |window| {
+        !window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
     assert_eq!(bench.folder.kept().0, 0);
     // Ctrl+S répond toujours, même s'il n'y a rien à écrire.
     wait(&mut bench.window, 10.0);
@@ -395,8 +464,9 @@ fn rien_ne_s_ecrit_sans_raison() {
         .session_mut()
         .zoom_to(1.7, Point::new(300.0, 300.0));
     letters(&mut bench.window, "1");
-    bench.key(CONTROL, Key::F);
+    bench.search();
     letters(&mut bench.window, "PC");
+    assert_eq!(bench.window.state().searched(), "PC");
     bench.window.key_press(Key::Enter);
     wait(&mut bench.window, 12.0);
     assert!(!asked(&bench).iter().any(|name| *name != "autre"));
@@ -466,10 +536,10 @@ fn remplacer_un_fichier_se_demande_et_garde_l_ancien() {
         bench.plan(&[&bare]);
         bench.key(SHIFTED, Key::S);
         bench.until("la question", |window| {
-            window.query_by_label("Ne pas remplacer").is_some()
+            window.query_by_label("Choisir un autre nom…").is_some()
         });
         bench.window.run();
-        assert_eq!(focused(&bench.window).as_deref(), Some("Ne pas remplacer"));
+        assert_eq!(focused(&bench.window).as_deref(), Some("Choisir un autre nom…"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
     };
     ask(&mut bench);
@@ -483,6 +553,453 @@ fn remplacer_un_fichier_se_demande_et_garde_l_ancien() {
     bench.until("remplacer", |window| state(window) == State::Saved);
     assert_eq!(read(&path), *bench.window.state().session().document());
     assert_eq!(bench.folder.kept().1, 1);
+}
+
+/// Un fichier coupé net, dont une version est gardée sur ce poste.
+fn damaged(bench: &mut Bench) -> PathBuf {
+    let path = bench.file("Salle serveurs.kyftopo", template(4));
+    bench.open(&[&path]);
+    bench.change();
+    bench.key(CONTROL, Key::S);
+    bench.until("enregistrer", |window| state(window) == State::Saved);
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| shown(window) != "Salle serveurs");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
+    path
+}
+
+fn normal() -> HarnessBuilder<App> {
+    builder(Theme::Light, [900.0, 700.0], 1.0)
+}
+
+/// Critère 40 : après un arrêt brutal, un travail qui a un fichier demande ce qu'on en fait.
+#[test]
+fn reprendre_un_travail_se_demande_et_entree_suffit() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    let before = std::fs::read(&path).unwrap();
+    let works = bench.stopped(std::slice::from_ref(&path));
+    bench.asks("Reprendre");
+    assert!(shows(&bench.window, "Reprendre votre travail\u{a0}?"));
+    assert!(shows(&bench.window, "avant d'enregistrer «\u{a0}Siege\u{a0}»."));
+    assert_eq!(focused(&bench.window).as_deref(), Some("Reprendre"));
+    // Rien d'autre ne répond derrière.
+    bench.key(CONTROL, Key::N);
+    assert_eq!(bench.names().len(), 1);
+    // Renoncer ne décide rien : ni écriture, ni question de plus ici. Elle revient au lancement suivant.
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    wait(&mut bench.window, 12.0);
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(bench.folder.kept().0, 1);
+    bench.crash(Vec::new());
+    bench.asks("Reprendre");
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("reprendre", |window| shown(window) == "Siege");
+    assert_eq!(*bench.window.state().session().document(), works[0]);
+    bench.key(CONTROL, Key::S);
+    bench.until("enregistrer", |window| state(window) == State::Saved);
+    assert_eq!(read(&path), works[0]);
+    bench.until("le brouillon s'en va", |window| {
+        !window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    assert_eq!(bench.folder.kept().0, 0);
+}
+
+#[test]
+fn voir_les_deux_et_ecarter_gardent_tout() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    let old = read(&path);
+    let works = bench.stopped(std::slice::from_ref(&path));
+    bench.asks("Voir les deux");
+    bench.window.get_by_label("Voir les deux").click();
+    bench.until("les deux", |window| window.state().tabs().all().len() == 2);
+    let names = bench.names();
+    assert_eq!(names, ["Siege (reprise)", "Siege"]);
+    let documents = bench.window.state().tabs().all().iter();
+    let documents: Vec<_> = documents.map(|tab| tab.session().document().clone()).collect();
+    assert_eq!(documents, [works[0].clone(), old.clone()]);
+    assert_eq!(read(&path), old);
+
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    bench.stopped(std::slice::from_ref(&path));
+    bench.asks("Écarter");
+    let (drafts, versions) = bench.folder.kept();
+    bench.window.get_by_label("Écarter").click();
+    bench.until("écarter", |window| window.state().tabs().leftovers().is_empty());
+    assert_eq!(bench.folder.kept(), (drafts - 1, versions + 1));
+    assert!(bench.window.state().tabs().shown().unwrap().is_blank());
+    assert_eq!(read(&path), old);
+}
+
+/// Critère 41 : le fichier a changé depuis. Reprendre mène au choix entre les deux versions, et rien n'est remplacé avant.
+#[test]
+fn reprendre_un_fichier_change_depuis_mene_au_conflit() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    let works = bench.stopped(std::slice::from_ref(&path));
+    let other = bench.file("autre.kyftopo", template(1));
+    std::fs::copy(other, &path).unwrap();
+    bench.asks("Reprendre");
+    bench.key(Modifiers::NONE, Key::Enter);
+    let beside = "Enregistrer la mienne à côté. Les deux fichiers restent";
+    bench.asks(beside);
+    assert_eq!(focused(&bench.window).as_deref(), Some(beside));
+    assert_eq!(read(&path), template(1));
+    assert_eq!(*bench.window.state().session().document(), works[0]);
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("à côté", |window| state(window) == State::Saved);
+    assert_eq!(read(&path), template(1));
+    assert_eq!(read(&path.with_file_name("Siege (2).kyftopo")), works[0]);
+}
+
+/// Critère 40, pour plusieurs : un choix par ligne, au clavier.
+#[test]
+fn reprendre_plusieurs_travaux_en_une_question() {
+    let mut bench = Bench::new();
+    let paths = ["A.kyftopo", "B.kyftopo", "C.kyftopo"].map(|name| bench.file(name, template(0)));
+    let old = read(&paths[0]);
+    let works = bench.stopped(&paths);
+    bench.asks("Continuer");
+    assert_eq!(focused(&bench.window).as_deref(), Some("Continuer"));
+    for name in ["A", "B", "C"] {
+        let name = format!("Reprendre, {name}");
+        let one = bench.window.get_by_label(&name);
+        assert_eq!(
+            one.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+    }
+    // Au clavier seul : Tab mène aux choix, Espace en prend un.
+    let reach = |bench: &mut Bench, wanted: &str| {
+        for _ in 0..12 {
+            if focused(&bench.window).as_deref() == Some(wanted) {
+                return;
+            }
+            bench.key(Modifiers::NONE, Key::Tab);
+        }
+        panic!("« {wanted} » ne s'atteint pas au clavier");
+    };
+    reach(&mut bench, "Écarter, B");
+    bench.key(Modifiers::NONE, Key::Space);
+    reach(&mut bench, "Voir les deux, C");
+    bench.key(Modifiers::NONE, Key::Space);
+    reach(&mut bench, "Continuer");
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("reprendre", |window| {
+        window.state().tabs().all().len() == 3 && window.state().tabs().leftovers().is_empty()
+    });
+    bench.window.run();
+    let mut names = bench.names();
+    names.sort();
+    assert_eq!(names, ["A", "C", "C (reprise)"]);
+    for tab in bench.window.state().tabs().all() {
+        let wanted = match &*tab.name() {
+            "A" => &works[0],
+            "C" => &old,
+            _ => &works[2],
+        };
+        assert_eq!(tab.session().document(), wanted, "{}", tab.name());
+    }
+    assert_eq!(read(&paths[1]), old);
+    assert!(bench.folder.kept().1 >= 1);
+}
+
+/// La question attend que l'utilisateur ait fini : elle ne prend ni un geste, ni ce qu'il tape.
+#[test]
+fn la_reprise_n_interrompt_rien() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    bench.stopped(std::slice::from_ref(&path));
+    bench.held.store(true, Ordering::Relaxed);
+    bench.crash(Vec::new());
+    // La fenêtre est là avant la question, et l'on s'en sert déjà.
+    bench.start_from(template(1));
+    bench.search();
+    letters(&mut bench.window, "sw");
+    bench.held.store(false, Ordering::Relaxed);
+    bench.until("le travail laissé", |window| {
+        !window.state().tabs().leftovers().is_empty()
+    });
+    wait(&mut bench.window, 1.0);
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    letters(&mut bench.window, "itch");
+    assert_eq!(bench.window.state().searched(), "switch");
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.key(Modifiers::NONE, Key::Escape);
+    let from = pos2(300.0, 400.0);
+    drag(&mut bench.window, from, from + vec2(40.0, 20.0));
+    wait(&mut bench.window, 0.5);
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    release(&mut bench.window, from + vec2(40.0, 20.0));
+    bench.asks("Reprendre");
+    // La croix ferme sans rien demander, et le brouillon reste.
+    close(&mut bench.window);
+    bench.window.run_steps(30);
+    assert!(bench.window.query_by_label("Rester").is_none());
+    bench.crash(Vec::new());
+    bench.asks("Reprendre");
+}
+
+/// Le fichier demandé au lancement a aussi un travail en attente : il s'ouvre, et le travail se propose à côté.
+#[test]
+fn un_fichier_deja_ouvert_ne_se_reprend_qu_a_cote() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    let works = bench.stopped(std::slice::from_ref(&path));
+    bench.crash(vec![path.clone()]);
+    bench.asks("Voir les deux");
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    assert_eq!(focused(&bench.window).as_deref(), Some("Voir les deux"));
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("les deux", |window| window.state().tabs().all().len() == 2);
+    let all = bench.window.state().tabs().all();
+    assert_eq!(*all[1].session().document(), works[0]);
+    assert_eq!(all[1].name(), "Siege (reprise)");
+}
+
+/// Un fichier abîmé dont une version est gardée : elle s'ouvre à côté, et le fichier ne bouge pas.
+#[test]
+fn un_fichier_abime_propose_sa_version() {
+    let mut bench = Bench::new();
+    let path = damaged(&mut bench);
+    let broken = std::fs::read(&path).unwrap();
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    bench.asks("Ouvrir cette version");
+    assert!(shows(&bench.window, "Une version est gardée sur ce poste"));
+    let button = focused(&bench.window);
+    assert_eq!(button.as_deref(), Some("Ouvrir cette version"));
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("la version", |window| {
+        !window.state().session().document().devices().is_empty()
+    });
+    assert_eq!(*bench.window.state().session().document(), template(4));
+    assert_eq!(state(&bench.window), State::NoFile);
+    assert_eq!(std::fs::read(&path).unwrap(), broken);
+}
+
+/// Critères 36 et 39 : chaque choix garde les deux contenus, et « plus tard » n'écrit rien dans le fichier.
+#[test]
+fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
+    let own = "Enregistrer la mienne à côté. Les deux fichiers restent";
+    let theirs = "Prendre celle du disque. Elle remplace la vôtre dans cette fenêtre";
+    for choice in [own, MINE, theirs, ""] {
+        let mut bench = Bench::new();
+        let path = bench.file("Siege.kyftopo", template(0));
+        let other = bench.file("autre.kyftopo", template(1));
+        bench.open(&[&path]);
+        std::fs::copy(&other, &path).unwrap();
+        bench.change();
+        let work = bench.window.state().session().document().clone();
+        bench.key(CONTROL, Key::S);
+        bench.asks(own);
+        assert_eq!(focused(&bench.window).as_deref(), Some(own));
+        assert!(!shows(&bench.window, "Plus tard"));
+        if choice.is_empty() {
+            bench.key(Modifiers::NONE, Key::Escape);
+            bench.change();
+            wait(&mut bench.window, 12.0);
+            assert_eq!(read(&path), template(1));
+            assert!(tabs(&bench.window)[0].ends_with("changé ailleurs"));
+            assert_eq!(bench.folder.kept().0, 1);
+            bench.window.get_by_label("Choisir…").click();
+            bench.asks(own);
+            continue;
+        }
+        bench.window.get_by_label(choice).click();
+        bench.until("le choix", |window| state(window) == State::Saved);
+        let now = bench.window.state().session().document().clone();
+        let (file, versions) = (read(&path), bench.folder.kept().1);
+        if choice == own {
+            assert_eq!((now, file, versions), (work.clone(), template(1), 0));
+            assert_eq!(read(&path.with_file_name("Siege (2).kyftopo")), work);
+        } else if choice == MINE {
+            assert!(now == work, "à l'écran");
+            assert!(file == work, "dans le fichier");
+            assert!(versions >= 1);
+        } else {
+            assert!(now == template(1) && file == template(1) && versions >= 1);
+        }
+    }
+}
+
+/// Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis remonte, sauf si l'on a bougé la vue entre-temps.
+#[test]
+fn un_bandeau_ne_cache_pas_un_equipement() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(0));
+    bench.open(&[&path]);
+    let animate = |bench: &Bench, time| {
+        let ctx = &bench.window.ctx;
+        ctx.all_styles_mut(|style| style.animation_time = time);
+    };
+    animate(&bench, 0.1);
+    let first = bench.window.state().session().document().devices()[0].clone();
+    let top = |bench: &Bench| bench.window.state().session().place(&first.id).unwrap().min.y;
+    // Juste sous les barres : là où le bandeau viendra.
+    let raise = |bench: &mut Bench| {
+        let by = 100.0 - top(bench);
+        bench.window.state_mut().session_mut().pan_by(0.0, by);
+        settle(&mut bench.window);
+    };
+    let fail = |bench: &mut Bench| {
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
+        bench.key(CONTROL, Key::S);
+        bench.until("le bandeau", |window| {
+            shows(window, "Non enregistré") || shows(window, "gardé nulle part")
+        });
+    };
+    let heal = |bench: &mut Bench| {
+        bench.cut.store(false, Ordering::Relaxed);
+        bench.key(CONTROL, Key::S);
+        bench.until("revenir", |window| state(window) == State::Saved);
+        bench.window.run();
+    };
+    raise(&mut bench);
+    let view = bench.window.state().session().view();
+    fail(&mut bench);
+    let mut last = top(&bench);
+    let mut steps = 0;
+    for _ in 0..60 {
+        bench.window.step();
+        let now = top(&bench);
+        assert!(now >= last, "le plan ne descend que dans un sens");
+        steps += usize::from(now > last);
+        last = now;
+    }
+    // En douceur, et en dessous du bandeau.
+    assert!(steps > 3, "{steps}");
+    let banner = bench
+        .window
+        .get_by_role_and_label(Role::Group, "État du fichier")
+        .rect();
+    assert!(last >= f64::from(banner.bottom()), "{last} {banner:?}");
+    heal(&mut bench);
+    bench.window.run();
+    assert_eq!(bench.window.state().session().view(), view);
+    // La vue que l'on a bougée soi-même reste où elle est.
+    fail(&mut bench);
+    bench.window.run_steps(60);
+    bench.window.state_mut().session_mut().pan_by(30.0, 0.0);
+    let own = bench.window.state().session().view();
+    heal(&mut bench);
+    assert_eq!(bench.window.state().session().view(), own);
+    // Pas pendant un geste ; et sans animation si Windows n'en veut pas.
+    raise(&mut bench);
+    animate(&bench, 0.0);
+    let from = pos2(120.0, 620.0);
+    drag(&mut bench.window, from, from + vec2(4.0, 0.0));
+    let before = top(&bench);
+    fail(&mut bench);
+    bench.window.run_steps(30);
+    assert!((top(&bench) - before).abs() < 1.0);
+    release(&mut bench.window, from + vec2(4.0, 0.0));
+    bench.window.run_steps(2);
+    let after = top(&bench);
+    assert!(after > before + 20.0, "{before} {after}");
+    bench.window.run_steps(30);
+    assert_eq!(top(&bench), after);
+}
+
+/// Le schéma vide propose ses modèles, et ce qui a été fermé sans fichier.
+#[test]
+fn un_schema_vide_propose_par_ou_commencer() {
+    let mut bench = Bench::new();
+    bench.window.run();
+    // Au clavier : le modèle prend la place du schéma vide.
+    bench.window.get_by_label("Partir du modèle « Étage »").focus();
+    bench.window.step();
+    bench.key(Modifiers::NONE, Key::Enter);
+    settle(&mut bench.window);
+    assert_eq!(*bench.window.state().session().document(), template(1));
+    assert_eq!(bench.names().len(), 1);
+    assert!(bench.window.query_by_label("Ouvrir…").is_none());
+    // Modifié puis fermé sans fichier : il attend ici, au lancement suivant aussi.
+    bench.change();
+    let work = bench.window.state().session().document().clone();
+    bench.until("le brouillon", |window| {
+        window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    let name = bench.shown();
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| {
+        window.state().tabs().shown().unwrap().is_blank()
+    });
+    wait(&mut bench.window, 1.0);
+    bench.crash(Vec::new());
+    let again = format!("Rouvrir « {name} »");
+    bench.until("le schéma resté", |window| {
+        window.query_by_label(&again).is_some()
+    });
+    assert!(bench.window.query_by_label("Reprendre").is_none());
+    bench.window.run();
+    // Un équipement en main : tout le plan est à prendre.
+    bench.window.get_by_label("Ajouter").click();
+    bench.window.run();
+    assert!(bench.window.query_by_label(&again).is_none());
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    bench.window.get_by_label(&again).click();
+    bench.until("rouvrir", |window| {
+        !window.state().tabs().shown().unwrap().is_blank()
+    });
+    assert_eq!(*bench.window.state().session().document(), work);
+    // Fermé encore, puis écarté : il va dans les versions.
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| {
+        window.state().tabs().shown().unwrap().is_blank()
+    });
+    wait(&mut bench.window, 1.0);
+    bench.crash(Vec::new());
+    let drop = format!("Écarter « {name} » : il va dans les versions précédentes");
+    bench.until("le schéma resté", |window| {
+        window.query_by_label(&drop).is_some()
+    });
+    let versions = bench.folder.kept().1;
+    bench.window.run();
+    bench.window.get_by_label(&drop).click();
+    bench.until("écarter", |window| window.query_by_label(&drop).is_none());
+    assert_eq!(bench.folder.kept().1, versions + 1);
+}
+
+/// La bulle d'un schéma sans fichier permet de lui en donner un.
+#[test]
+fn la_bulle_d_un_onglet_enregistre() {
+    let mut bench = Bench::new();
+    bench.start_from(template(0));
+    bench.change();
+    bench.window.run();
+    let nodes = |window: &Window| {
+        let mut nodes = window.root().children_recursive();
+        nodes
+            .find(|node| node.accesskit_node().role() == Role::Tab)
+            .unwrap()
+            .rect()
+    };
+    let at = nodes(&bench.window).left_center() + vec2(20.0, 0.0);
+    bench.window.event(Event::PointerMoved(at));
+    wait(&mut bench.window, 1.0);
+    let before = focused(&bench.window);
+    let button = bench.window.get_by_label("Enregistrer…").rect().center();
+    // La bulle reste pendant que la souris y va.
+    for share in 1..=10 {
+        let to = at + (button - at) * share as f32 / 10.0;
+        bench.window.event(Event::PointerMoved(to));
+        bench.window.step();
+    }
+    let path = bench.folder.at("Neuf.kyftopo");
+    bench.plan(&[&path]);
+    assert_eq!(focused(&bench.window), before);
+    click(&mut bench.window, button, Modifiers::NONE);
+    bench.until("enregistrer", |window| state(window) == State::Saved);
+    assert_eq!(bench.shown(), "Neuf");
 }
 
 /// Critères 26 et 27.
@@ -680,8 +1197,9 @@ fn les_touches_des_onglets() {
     bench.key(SHIFTED, Key::PageDown);
     assert_eq!(works(&bench), all);
     // Dans la recherche aussi.
-    bench.key(CONTROL, Key::F);
+    bench.search();
     letters(&mut bench.window, "sw");
+    assert_eq!(bench.window.state().searched(), "sw");
     bench.key(CONTROL, Key::W);
     bench.until("fermer", |window| window.state().tabs().all().len() == 2);
     assert_eq!(works(&bench), all[..2]);
@@ -900,7 +1418,7 @@ fn la_rangee_tient_a_toutes_les_tailles() {
             for _ in 1..count {
                 window.get_by_role_and_label(Role::Button, "Modèles").click();
                 window.run();
-                window.get_by_role_and_label(Role::MenuItem, "Lab TP").click();
+                window.get_by_role_and_label(Role::MenuItem, "Lab de TP").click();
                 window.run();
             }
             for _ in 0..3 {
@@ -1087,12 +1605,12 @@ fn au_hasard_rien_ne_se_perd() {
             }
             bench.key(CONTROL, Key::S);
             // Un onglet fermé sans écrire, puis rouvert après que son fichier a changé dans un autre : à départager.
-            let asks = |window: &Window| window.query_by_label("Garder la mienne").is_some();
+            let asks = |window: &Window| window.query_by_label(MINE).is_some();
             bench.until("tout écrire", |window| {
                 state(window) == State::Saved || asks(window)
             });
             if asks(&bench.window) {
-                bench.window.get_by_label("Garder la mienne").click();
+                bench.window.get_by_label(MINE).click();
                 bench.until("garder la mienne", |window| state(window) == State::Saved);
             }
         }
@@ -1101,6 +1619,74 @@ fn au_hasard_rien_ne_se_perd() {
                 continue;
             };
             assert_eq!(read(path), *tab.session().document(), "graine {seed}");
+        }
+    }
+}
+
+/// Un arrêt brutal n'importe quand, et parfois un second pendant la question : chaque travail est dans son fichier ou revient.
+#[test]
+fn un_arret_au_hasard_ne_perd_rien() {
+    for seed in 1..=2_u64 {
+        let mut bench = Bench::new();
+        let paths = ["A.kyftopo", "B.kyftopo", "C.kyftopo"].map(|name| bench.file(name, template(0)));
+        bench.open(&[&paths[0], &paths[1], &paths[2]]);
+        let mut state_of = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut pick = |most: u64| {
+            state_of ^= state_of << 13;
+            state_of ^= state_of >> 7;
+            state_of ^= state_of << 17;
+            state_of % most
+        };
+        for _ in 0..60 {
+            match pick(10) {
+                0..=3 if !bench.window.state().session().document().devices().is_empty() => bench.change(),
+                4 => bench.key(CONTROL, Key::Z),
+                5 => bench.key(CONTROL, Key::S),
+                6 => bench.key(CONTROL, Key::Tab),
+                7 => bench.stuck.store(pick(3) != 0, Ordering::Relaxed),
+                8 if bench.names().len() < 6 => bench.start_from(template(pick(3) as usize)),
+                _ => wait(&mut bench.window, pick(4) as f32),
+            }
+            std::thread::sleep(Duration::from_micros(300));
+        }
+        bench.key(Modifiers::NONE, Key::Escape);
+        // Le temps que les brouillons partent, comme si l'on s'arrêtait un instant.
+        wait(&mut bench.window, 4.0);
+        bench.until("les brouillons", |window| {
+            let now = Duration::from_secs_f64(window.ctx.input(|input| input.time));
+            let mut tabs = window.state().tabs().all().iter();
+            tabs.all(|tab| {
+                let session = tab.session();
+                !session.can_undo() || tab.keeping().has_copy() || tab.state(now) == State::Saved
+            })
+        });
+        let tabs = bench.window.state().tabs().all().iter();
+        let works: Vec<(String, Document)> = tabs
+            .filter(|tab| tab.session().can_undo())
+            .map(|tab| (tab.name(), tab.session().document().clone()))
+            .collect();
+        bench.crash(Vec::new());
+        if pick(2) == 0 {
+            wait(&mut bench.window, 3.0);
+            bench.crash(Vec::new());
+        }
+        // Entrée répond à la question, s'il y en a une ; un schéma sans fichier revient seul.
+        for _ in 0..40 {
+            wait(&mut bench.window, 0.25);
+            std::thread::sleep(Duration::from_millis(5));
+            let asks = ["Reprendre", "Continuer"];
+            if asks
+                .iter()
+                .any(|label| bench.window.query_by_label(label).is_some())
+            {
+                bench.key(Modifiers::NONE, Key::Enter);
+            }
+        }
+        let open = bench.window.state().tabs().all();
+        for (name, work) in &works {
+            let is_back = open.iter().any(|tab| tab.session().document() == work);
+            let is_kept = paths.iter().any(|path| read(path) == *work);
+            assert!(is_back || is_kept, "graine {seed} : {name}, {:?}", bench.names());
         }
     }
 }
@@ -1132,6 +1718,15 @@ mod images {
         wait(&mut bench.window, 12.0);
     }
 
+    fn several(bench: &mut Bench) -> [PathBuf; 3] {
+        [
+            ("Reseau du siege.kyftopo", Sample::Siege.document()),
+            ("Salle serveurs.kyftopo", template(4)),
+            ("Etage type.kyftopo", template(1)),
+        ]
+        .map(|(name, document)| bench.file(name, document))
+    }
+
     fn conflict(bench: &mut Bench) {
         three(bench);
         let path = bench.folder.at("Reseau du siege.kyftopo");
@@ -1139,9 +1734,7 @@ mod images {
         std::fs::copy(other, path).unwrap();
         bench.change();
         bench.key(CONTROL, Key::S);
-        bench.until("le conflit", |window| {
-            window.query_by_label("Garder la mienne").is_some()
-        });
+        bench.until("le conflit", |window| window.query_by_label(MINE).is_some());
     }
 
     #[test]
@@ -1151,7 +1744,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 14] = [
+        let scenes: [(&str, Act); 23] = [
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -1185,7 +1778,7 @@ mod images {
                 bench.plan(&[&bare]);
                 bench.key(SHIFTED, Key::S);
                 bench.until("la question", |window| {
-                    window.query_by_label("Ne pas remplacer").is_some()
+                    window.query_by_label("Choisir un autre nom…").is_some()
                 });
             }),
             ("09-refus", |bench| {
@@ -1231,6 +1824,82 @@ mod images {
                 bench.window.input_mut().hovered_files.push(file);
                 bench.window.step();
             }),
+            ("15-reprendre-un", |bench| {
+                let path = bench.file("Reseau du siege.kyftopo", Sample::Siege.document());
+                bench.stopped(&[path]);
+                bench.asks("Reprendre");
+            }),
+            ("16-reprendre-plusieurs", |bench| {
+                let paths = several(bench);
+                bench.stopped(&paths);
+                bench.asks("Continuer");
+                bench.window.get_by_label("Voir les deux, Salle serveurs").click();
+            }),
+            ("17-reprendre-deja-ouvert", |bench| {
+                let paths = several(bench);
+                bench.stopped(&paths);
+                bench.crash(vec![paths[1].clone()]);
+                bench.asks("Continuer");
+            }),
+            ("18-refus-version", |bench| {
+                let path = damaged(bench);
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+                bench.asks("Ouvrir cette version");
+            }),
+            ("19-plusieurs-refus", |bench| {
+                let path = damaged(bench);
+                let bad = bench.folder.at("Ancien.kyftopo");
+                std::fs::write(&bad, b"rien d'un schema").unwrap();
+                let good = bench.file("Etage.kyftopo", template(1));
+                bench.plan(&[&path, &bad, &good]);
+                bench.key(CONTROL, Key::O);
+                bench.asks("Fermer");
+            }),
+            ("20-schema-vide", |bench| {
+                bench.window.run();
+            }),
+            ("21-schema-vide-restes", |bench| {
+                for rank in [0, 3] {
+                    bench.start_from(template(rank));
+                    bench.change();
+                    bench.until("le brouillon", |window| {
+                        window.state().tabs().shown().unwrap().keeping().has_copy()
+                    });
+                    bench.key(CONTROL, Key::W);
+                    bench.until("fermer", |window| {
+                        window.state().tabs().shown().unwrap().is_blank()
+                    });
+                    wait(&mut bench.window, 1.0);
+                }
+                bench.crash(Vec::new());
+                bench.until("les restes", |window| {
+                    !window.state().tabs().leftovers().is_empty()
+                });
+                bench.window.get_by_label("Partir du modèle « Étage »").focus();
+            }),
+            ("22-bulle-onglet", |bench| {
+                bench.start_from(template(0));
+                bench.change();
+                bench.until("le brouillon", |window| {
+                    window.state().tabs().shown().unwrap().keeping().has_copy()
+                });
+                bench.window.event(Event::PointerMoved(pos2(30.0, 17.0)));
+                wait(&mut bench.window, 1.5);
+            }),
+            ("23-bandeau-place", |bench| {
+                three(bench);
+                let by = {
+                    let session = bench.window.state().session();
+                    let first = session.document().devices()[0].id.clone();
+                    110.0 - session.place(&first).unwrap().min.y
+                };
+                bench.window.state_mut().session_mut().pan_by(0.0, by);
+                bench.cut.store(true, Ordering::Relaxed);
+                bench.change();
+                bench.key(CONTROL, Key::S);
+                wait(&mut bench.window, 2.0);
+            }),
             ("14-menu-onglet", |bench| {
                 three(bench);
                 let label = "Reseau du siege, onglet 2 sur 3, enregistré";
@@ -1252,6 +1921,12 @@ mod images {
                 for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
                     let mut bench = Bench::with(builder(theme, size, 1.0).wgpu(), Sample::Empty);
                     theme::set_contrast(&bench.window.ctx, high);
+                    (bench.remake, bench.high) = (Box::new(move || builder(theme, size, 1.0).wgpu()), high);
+                    // Ce qui vient de s'écrire est d'aujourd'hui.
+                    let now = std::time::SystemTime::now();
+                    bench.today = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+                    let today = bench.today;
+                    bench.window.state_mut().set_today(today);
                     act(&mut bench);
                     if !name.contains("deposer") {
                         bench.window.run_steps(12);

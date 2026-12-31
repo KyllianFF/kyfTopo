@@ -4,6 +4,7 @@ use crate::banner::color;
 use crate::bar::{drop_down, key, menu_frame};
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Glyph, Line, Look, bound, focus_ring, menu_rule, menu_title, scroll_style};
+use crate::words;
 use eframe::egui::{
     self, Align2, Color32, Context, Event, EventFilter, FocusDirection, Galley, Id, Popup, PopupKind, Pos2,
     Rect, Response, RichText, ScrollArea, Sense, SetOpenCommand, Ui, WidgetInfo, accesskit::Role, pos2,
@@ -61,6 +62,8 @@ pub enum Ask {
     CopyPath(Work),
     /// Ouvrir le dossier de son fichier.
     Reveal(Work),
+    /// Lui donner un fichier.
+    Save(Work),
 }
 
 /// Ce que la rangée retient d'une image à l'autre.
@@ -449,7 +452,9 @@ impl Strip {
             self.open_menu(work, at);
         }
         if self.drag.is_none() && self.menu.is_none() {
-            hint(ui, palette, &response, bubble);
+            if hint(ui, palette, &response, bubble) {
+                asks.push(Ask::Save(work));
+            }
             let tip = shortcuts::of(Action::CloseTab).map_or("", |line| line.tip);
             cross.on_hover_text(tip);
         }
@@ -600,8 +605,9 @@ fn others(
     });
 }
 
-/// La bulle : au survol, et quand le clavier s'arrête sur l'onglet.
-fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) {
+/// La bulle : au survol, et quand le clavier s'arrête sur l'onglet. Vrai si l'on presse son bouton.
+fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) -> bool {
+    let mut saves = false;
     let content = |ui: &mut Ui| {
         ui.set_max_width(360.0);
         let [name, folder, state] = text;
@@ -611,6 +617,12 @@ fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) {
                 ui.label(RichText::new(more).font(regular(SMALL)).color(palette.second));
             }
         }
+        if state.is_empty() {
+            // Sans fichier.
+            ui.add_space(4.0);
+            let button = Button::text(words::SAVE, Look::Primary).small();
+            saves = button.show(ui, palette).clicked();
+        }
     };
     let via = ui.memory(|memory| memory.focused_via());
     let by_key = matches!(via, Some(FocusDirection::Next | FocusDirection::Previous));
@@ -619,6 +631,7 @@ fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) {
     } else {
         response.clone().on_hover_ui(content);
     }
+    saves
 }
 
 /// Le texte de la bulle d'un onglet : le nom de son fichier, son dossier, et où il en est.

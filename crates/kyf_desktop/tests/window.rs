@@ -1194,7 +1194,8 @@ fn le_menu_propose_les_modeles_et_les_ouvre_dans_un_onglet() {
             .click();
         window.run();
         assert_eq!(*window.state().session().document(), sample.document());
-        assert_eq!(window.state().tabs().all().len(), rank + 2);
+        // Le premier prend la place du schéma vide.
+        assert_eq!(window.state().tabs().all().len(), rank + 1);
         assert!(!strokes(&window).is_empty(), "{}", sample.name());
     }
 }

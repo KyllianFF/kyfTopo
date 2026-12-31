@@ -85,7 +85,11 @@ impl Open {
     pub fn brings(&self, reply: &Reply) -> bool {
         match reply {
             Reply::File(work, _) => self.tabs.get(*work).is_none(),
-            Reply::Recovery(_, RecoveryReply::Leftovers(found, _)) => !found.is_empty(),
+            // Un travail qui a un fichier ne revient pas seul : il se demande.
+            Reply::Recovery(_, RecoveryReply::Leftovers(found, _)) => {
+                let mut notes = found.iter().map(|left| &left.note);
+                notes.any(|note| note.path.is_none() && !note.closed)
+            }
             Reply::Recovery(..) => false,
         }
     }

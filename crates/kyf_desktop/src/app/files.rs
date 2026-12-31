@@ -4,18 +4,21 @@
 use super::{App, Sample, drawings, drop_objects, keep_name};
 use crate::asking::{Answer, Refused};
 use crate::banner::{self, Banner};
+use crate::bar::{Bars, EDGE};
 use crate::canvas::Canvas;
 use crate::dialogs::{Dialogs, Wanted};
 use crate::input;
 use crate::meter::Meter;
 use crate::notice::Notices;
 use crate::search::Search;
+use crate::slide::{self, Slide};
 use crate::store::Store;
 use crate::strip::{self, Strip};
 use crate::theme::Palette;
+use crate::words::{self, Asked, Button};
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
-use kyf_app::file_texts::{self, Asked, Button};
-use kyf_app::files::{FormatError, Leaving, NotOpened, State, Unopened, Work, shown_path};
+use kyf_app::file_texts;
+use kyf_app::files::{FormatError, Leaving, LeftoverId, NotOpened, State, Unopened, Work, shown_path};
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
 use kyf_app::texts::Notice;
@@ -26,6 +29,9 @@ use std::time::Duration;
 
 /// Le temps laissé au disque quand la fenêtre se ferme : tout est déjà gardé, il ne reste qu'à finir.
 const LAST: Duration = Duration::from_secs(2);
+/// Après ce temps sans toucher au clavier, une question peut le prendre : sinon, la touche suivante y répondrait. Le second vaut dans
+/// un champ.
+const QUIET: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 /// Le disque répond parfois dans l'instant : on relève alors sa réponse sans attendre l'image suivante. Ce nombre de fois au plus.
 const TURNS: usize = 6;
 
@@ -55,10 +61,14 @@ pub(super) struct Files {
     is_done: bool,
     /// La question de la fermeture est déjà à l'écran.
     is_asking: bool,
+    /// La dernière fois que l'on a tapé quelque chose.
+    typed: Option<Duration>,
     /// Ce qui est arrivé, et reste à dire.
     told: Vec<Told>,
     /// Où en étaient les onglets à la dernière image.
     looks: Vec<(Work, State, bool)>,
+    /// La place faite aux bandeaux.
+    slide: Slide,
     /// Le titre de la fenêtre.
     title: String,
 }
@@ -75,8 +85,10 @@ impl Files {
             is_leaving: false,
             is_done: false,
             is_asking: false,
+            typed: None,
             told: Vec::new(),
             looks: Vec::new(),
+            slide: Slide::default(),
             title: String::new(),
         }
     }
@@ -123,6 +135,7 @@ impl App {
         }
         self.settle(now);
         self.hear();
+        self.seek(ctx);
         if self.carries && self.tools.placing().is_none() {
             self.carries = false;
             self.catalog.close();
@@ -133,10 +146,28 @@ impl App {
     pub(super) fn turn_again(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
         self.exchange(ctx, now);
-        let is_new = self.settle(now);
+        let is_new = self.settle(now) | self.seek(ctx);
         if self.hear() || is_new || self.looks(now) != self.files.looks {
             ctx.request_repaint();
         }
+    }
+
+    /// Pose la question de la reprise dès qu'elle ne gêne personne. Vrai si elle vient d'arriver.
+    fn seek(&mut self, ctx: &Context) -> bool {
+        let now = self.open.now(ctx);
+        let writes = |event: &Event| matches!(event, Event::Text(_) | Event::Key { .. } | Event::Paste(_));
+        if ctx.input(|input| input.events.iter().any(writes)) {
+            self.files.typed = Some(now);
+        }
+        // Le clavier reste souvent dans la recherche : on n'y écrit pas pour autant.
+        let is_field = self.keyboard.is_some_and(|(_, is_field)| is_field);
+        let quiet = |typed: Duration| (typed + QUIET[usize::from(is_field)]).saturating_sub(now);
+        let left = self.files.typed.map(quiet).unwrap_or_default();
+        let is_free = self.is_free(ctx) && left.is_zero();
+        if !left.is_zero() && self.asking.recovery.waits(&self.open.tabs) {
+            ctx.request_repaint_after(left);
+        }
+        self.asking.recovery.turn(&self.open.tabs, is_free)
     }
 
     fn looks(&self, now: Duration) -> Vec<(Work, State, bool)> {
@@ -153,7 +184,21 @@ impl App {
 
     /// Vrai si une question ou un refus passe avant tout le reste.
     pub(super) fn asks(&self, ctx: &Context) -> bool {
-        self.asking.has_refusals() || self.open.tabs.question(self.open.now(ctx)).is_some()
+        self.asking.has_refusals()
+            || self.asking.recovery.is_open()
+            || self.open.tabs.question(self.open.now(ctx)).is_some()
+    }
+
+    /// Vrai si l'utilisateur n'est au milieu de rien : ni geste, ni nom, ni recherche, ni menu, ni fichier en train de s'ouvrir.
+    fn is_free(&self, ctx: &Context) -> bool {
+        let has_hands = self.tools.is_busy()
+            || self.tools.placing().is_some()
+            || self.tools.cable().is_some()
+            || ctx.input(|input| input.pointer.any_down());
+        let writes = self.rename.is_open() || self.insert.is_open();
+        let waits = self.files.asked.is_some() || self.open.tabs.is_opening() > 0;
+        let is_away = self.files.is_leaving || self.files.is_done || self.meter.running();
+        !(has_hands || writes || waits || is_away || egui::Popup::is_any_open(ctx))
     }
 
     /// La croix de la fenêtre. Ce qui est en train de se faire est d'abord gardé.
@@ -406,7 +451,17 @@ impl App {
     pub(super) fn start_from(&mut self, sample: Sample, ctx: &Context) {
         let now = self.open.now(ctx);
         self.leave_plan(ctx);
-        self.open.tabs.add_from(sample.document(), now);
+        // Un schéma vide intact lui laisse sa place, comme à un fichier que l'on ouvre.
+        let blank = self.open.tabs.shown().filter(|tab| tab.is_blank());
+        let blank = blank.map(Tab::work);
+        let tabs = &mut self.open.tabs;
+        let work = tabs.add_from(sample.document(), now);
+        if let Some(blank) = blank {
+            if let Some(rank) = tabs.rank(blank) {
+                tabs.place(work, rank);
+            }
+            tabs.close(blank, now);
+        }
     }
 
     /// Ouvre une fenêtre de Windows, si aucune ne l'est déjà.
@@ -466,9 +521,10 @@ impl App {
     }
 
     /// Le bouton d'un bandeau, d'un message ou d'un refus, pour cet onglet.
-    pub(super) fn press(&mut self, button: Button, work: Work, ctx: &Context) {
+    pub(super) fn press(&mut self, button: file_texts::Button, work: Work, ctx: &Context) {
         let now = self.open.now(ctx);
         ctx.request_repaint();
+        use file_texts::Button;
         match button {
             Button::SaveAs(_) => {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
@@ -523,6 +579,13 @@ impl App {
                         });
                     }
                 }
+                strip::Ask::Save(work) => {
+                    if self.open.shown() == Some(work) {
+                        keep_name(ctx, &mut self.rename, self.open.session_mut());
+                        self.rename.close();
+                    }
+                    self.ask_windows(Purpose::SaveAs(work), ctx);
+                }
                 strip::Ask::Reveal(work) => {
                     let path = self.open.tabs.get(work).and_then(|tab| tab.keeping().path());
                     if let Some(path) = path {
@@ -569,33 +632,17 @@ impl App {
         let ctx = ui.ctx();
         let now = self.open.now(ctx);
         let question = self.open.tabs.question(now);
-        let asked = question.map(|question| {
-            let asked = self.asked_text(&question);
-            (question, asked)
+        let asked = question.and_then(|question| {
+            let asked = self.asked_text(&question)?;
+            Some((question, asked))
         });
         let (open, asking) = (&self.open, &mut self.asking);
-        let answer = open.dated(|clock| asking.show(ui, palette, asked, clock));
+        let answer = open.dated(|clock| asking.show(ui, palette, asked, &open.tabs, clock));
         let Some(answer) = answer else { return };
         ctx.request_repaint();
-        let tabs = &mut self.open.tabs;
         match answer {
-            Answer::CloseAnyway(work) => {
-                self.leave_plan(ctx);
-                // Si rien d'autre ne la retient, la fenêtre se ferme dès l'image suivante.
-                let _ = self.open.tabs.close_anyway(work, now);
-            }
-            Answer::Elsewhere(work) => {
-                tabs.stay(now);
-                self.files.is_leaving = false;
-                self.ask_windows(Purpose::SaveAs(work), ctx);
-            }
-            Answer::Stay => {
-                tabs.stay(now);
-                self.files.is_leaving = false;
-            }
-            Answer::Replace => tabs.replace(now),
-            Answer::KeepOther => tabs.keep_other(),
-            Answer::Choose(work, choice) => tabs.choose(work, choice, now),
+            Answer::Question(question, button) => self.reply(&question, button, ctx),
+            Answer::Recovery(decided) => self.recover(&decided, ctx),
             Answer::Spare(rank) => {
                 let refused = self.asking.refusal();
                 let one = refused.and_then(|refused| refused.all.get_mut(rank));
@@ -606,39 +653,116 @@ impl App {
                     self.leave_plan(ctx);
                     self.open.tabs.open_spare(&path, spare, now);
                 }
-                self.asking.done();
+                // Les autres versions gardées restent à portée.
+                let left = self.asking.refusal();
+                if !left.is_some_and(|left| left.all.iter().any(|(_, one)| one.spare.is_some())) {
+                    self.asking.done();
+                }
             }
             Answer::Read(button) => {
                 let refused = self.asking.done();
                 match button {
-                    Some(Button::Retry) => {
+                    Some(Button::Usual(file_texts::Button::Retry)) => {
                         let all = refused.into_iter().flat_map(|refused| refused.all);
                         let paths = all.map(|(path, _)| path).collect();
                         self.open_paths(paths);
                     }
-                    Some(Button::Open) => self.ask_windows(Purpose::Open, ctx),
+                    Some(Button::Usual(file_texts::Button::Open)) => self.ask_windows(Purpose::Open, ctx),
                     _ => {}
                 }
             }
         }
     }
 
-    fn asked_text(&self, question: &Question) -> Asked {
-        let empty = Asked {
-            title: String::new(),
-            text: String::new(),
-        };
-        match question {
-            Question::Leave(work) => {
-                let name = self.open.tabs.get(*work).map(Tab::name).unwrap_or_default();
-                file_texts::leave(&name)
+    /// Fait ce que dit ce bouton, à cette question.
+    fn reply(&mut self, question: &Question, button: Button, ctx: &Context) {
+        let now = self.open.now(ctx);
+        let (Question::Leave(work) | Question::Replace(work, _) | Question::Conflict(work)) = *question;
+        let tabs = &mut self.open.tabs;
+        match button {
+            Button::Lose => {
+                self.leave_plan(ctx);
+                // Si rien d'autre ne la retient, la fenêtre se ferme dès l'image suivante.
+                let _ = self.open.tabs.close_anyway(work, now);
             }
-            Question::Replace(_, path) => file_texts::replace(path),
-            Question::Conflict(work) => match self.open.tabs.get(*work) {
-                Some(tab) => self.open.dated(|clock| file_texts::conflict(tab, clock)),
-                None => empty,
-            },
+            Button::Stay => {
+                tabs.stay(now);
+                self.files.is_leaving = false;
+            }
+            Button::Replace => tabs.replace(now),
+            Button::Cancel => tabs.keep_other(),
+            Button::Pick(choice) => tabs.choose(work, choice, now),
+            // Enregistrer ailleurs, ou sous un autre nom : la question n'a plus lieu d'être.
+            Button::Usual(button) => {
+                if matches!(question, Question::Leave(_)) {
+                    tabs.stay(now);
+                    self.files.is_leaving = false;
+                } else {
+                    tabs.keep_other();
+                }
+                self.press(button, work, ctx);
+            }
+            _ => {}
         }
+    }
+
+    /// Reprend, ouvre à côté ou écarte chacun de ces travaux. Le premier de la liste se voit.
+    fn recover(&mut self, decided: &[(LeftoverId, Button)], ctx: &Context) {
+        if decided.is_empty() {
+            return;
+        }
+        let now = self.open.now(ctx);
+        self.leave_plan(ctx);
+        let tabs = &mut self.open.tabs;
+        let (mut first, mut files) = (None, Vec::new());
+        for (id, button) in decided {
+            if *button == Button::SetAside {
+                tabs.set_aside(*id);
+                continue;
+            }
+            let is_beside = *button == Button::Both;
+            let mut left = tabs.leftovers().iter();
+            let path = left
+                .find(|left| left.id == *id)
+                .and_then(|left| left.note.path.clone());
+            let work = tabs.take(*id, is_beside, now);
+            first = first.or(work);
+            files.extend(path.filter(|_| is_beside));
+        }
+        if let Some(first) = first {
+            tabs.show(first, now);
+        }
+        // Le fichier d'à côté arrive dans son onglet. S'il y est déjà, c'est lui qui se montre.
+        self.open_paths(files);
+    }
+
+    fn asked_text(&self, question: &Question) -> Option<Asked> {
+        let tab = |work: &Work| self.open.tabs.get(*work);
+        Some(match question {
+            Question::Leave(work) => words::leave(tab(work)?),
+            Question::Replace(_, path) => words::replace(path),
+            Question::Conflict(work) => {
+                let tab = tab(work)?;
+                self.open.dated(|clock| words::conflict(tab, clock))
+            }
+        })
+    }
+
+    /// Fait place au bandeau, ou reprend cette place.
+    pub(super) fn slide(&mut self, ui: &Ui, bars: &Bars, bare: &Bars) {
+        let Some(work) = self.open.shown() else { return };
+        let now = slide::Now {
+            time: ui.input(|input| input.time),
+            lasts: f64::from(ui.style().animation_time) * 2.0,
+            under: f64::from(bare.top() - EDGE),
+            space: f64::from(bars.top() - bare.top()),
+            is_held: self.tools.is_busy() || self.meter.running(),
+        };
+        if self.files.slide.turn(work, self.open.session_mut(), &now) {
+            ui.ctx().request_repaint();
+        }
+        let tabs = &self.open.tabs;
+        self.files.slide.keep(|work| tabs.get(work).is_some());
     }
 
     /// La fenêtre qui attend les réponses de celles de Windows.

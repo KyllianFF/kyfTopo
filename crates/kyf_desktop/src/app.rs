@@ -18,6 +18,7 @@ use crate::open::Open;
 use crate::ports::{self, Ports};
 use crate::rename::{Named, Rename, Then, place_on};
 use crate::search::Search;
+use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Keyed, Look, island};
@@ -85,12 +86,12 @@ impl Sample {
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => EMPTY,
-            Self::Siege => "Réseau du siège",
+            Self::Siege => "Siège",
             Self::Template(Template::SmallOffice) => "Petit bureau",
-            Self::Template(Template::Floor) => "Étage type",
+            Self::Template(Template::Floor) => "Étage",
             Self::Template(Template::RemoteSite) => "Site distant",
-            Self::Template(Template::Lab) => "Lab TP",
-            Self::Template(Template::DataCenter) => "Datacenter",
+            Self::Template(Template::Lab) => "Lab de TP",
+            Self::Template(Template::DataCenter) => "Salle serveurs",
             Self::Generated(50) => "50 équipements",
             Self::Generated(500) => "500 équipements",
             Self::Generated(_) => "2 000 équipements",
@@ -131,6 +132,7 @@ pub struct App {
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
+    start: Start,
     notices: Notices,
     meter: Meter,
     measures: bool,
@@ -215,6 +217,7 @@ impl App {
             ports: Ports::default(),
             carries: false,
             menu: Menu::default(),
+            start: Start::default(),
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
@@ -286,11 +289,13 @@ impl App {
         let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
         self.act_on_tabs(asks, ui.ctx());
         let banner = self.banner(ui);
+        let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
         self.session_mut().resize(width, height);
         if !std::mem::replace(&mut self.fitted, true) {
             self.session_mut().fit(bars.insets());
         }
+        self.slide(ui, &bars, &bare);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
         match self.meter.progress(now) {
@@ -350,6 +355,8 @@ impl App {
         self.session_mut().set_room(room);
         let before = self.session().version();
         let had_cable = self.tools.cable().is_some();
+        let taken = std::mem::take(&mut self.start.places);
+        self.canvas.taken = taken;
         let desk = self.open.desk();
         let effects = self
             .canvas
@@ -878,7 +885,7 @@ impl App {
     }
 
     /// Ce qui se lit sur un schéma vide.
-    fn start_here(&self, ui: &Ui, palette: &Palette, bars: &Bars) {
+    fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
         if !self.session().document().devices().is_empty() {
             return;
         }
@@ -894,6 +901,30 @@ impl App {
         let node = ui.interact(place, ui.scope_id().with("début"), Sense::hover());
         let spoken = START_TEXT.replace("  `/`  ", " / ");
         node.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+        // Avec quelque chose en main, tout le plan est à prendre.
+        let has_hands = self.tools.is_busy()
+            || self.tools.placing().is_some()
+            || self.tools.cable().is_some()
+            || self.catalog.is_open()
+            || self.insert.is_open();
+        if has_hands {
+            return;
+        }
+        let room = (ground.bottom() + 8.0 - all.top(), bars.bottom());
+        let (open, start) = (&self.open, &mut self.start);
+        let asked = open.dated(|clock| start.show(ui, palette, &open.tabs, room, clock));
+        let Some(asked) = asked else { return };
+        ui.ctx().request_repaint();
+        let now = self.open.now(ui.ctx());
+        match asked {
+            start::Ask::Model(sample) => self.start_from(sample, ui.ctx()),
+            start::Ask::Open => self.act_on_files(Action::Open, ui.ctx()),
+            start::Ask::Take(id) => {
+                self.leave_plan(ui.ctx());
+                let _ = self.open.tabs.take(id, false, now);
+            }
+            start::Ask::SetAside(id) => self.open.tabs.set_aside(id),
+        }
     }
 
     fn finish(&mut self, keep: bool) {

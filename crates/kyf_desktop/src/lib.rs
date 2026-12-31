@@ -18,14 +18,18 @@ pub mod native;
 mod notice;
 mod open;
 mod ports;
+mod recovery;
 pub mod relief;
 mod rename;
 mod search;
+mod slide;
+mod start;
 mod still;
 pub mod store;
 mod strip;
 pub mod theme;
 pub mod widgets;
+mod words;
 mod worker;
 
 use eframe::egui;

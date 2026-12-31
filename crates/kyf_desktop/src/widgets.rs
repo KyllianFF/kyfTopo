@@ -87,6 +87,18 @@ pub enum Glyph {
     Warning,
     /// Ne se modifie pas.
     Lock,
+    /// Enregistrer.
+    Save,
+    /// Écrire.
+    Pen,
+    /// Prendre ce qui est ailleurs.
+    Take,
+    /// Ouvrir un fichier.
+    Folder,
+    /// Mène plus loin.
+    Next,
+    /// Un fichier.
+    File,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -234,6 +246,41 @@ impl Glyph {
                 let bow = arc(12.0, 7.5, 4.5, 180.0, 360.0);
                 trace(&mut [(7.5, 11.0)].into_iter().chain(bow).chain([(16.5, 11.0)]));
             }
+            Self::Save => {
+                let edge = [(4.0, 4.0), (16.0, 4.0), (20.0, 8.0), (20.0, 20.0), (4.0, 20.0)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)]);
+                line(&[(7.0, 20.0), (7.0, 13.5), (17.0, 13.5), (17.0, 20.0)]);
+            }
+            Self::Pen => {
+                let edge = [(3.5, 20.5), (4.5, 16.0), (16.5, 4.0), (20.0, 7.5), (8.0, 19.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 20.5), (21.0, 20.5)]);
+            }
+            Self::Take => {
+                line(&[(12.0, 3.0), (12.0, 15.0)]);
+                line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+                line(&[(4.0, 15.5), (4.0, 20.5), (20.0, 20.5), (20.0, 15.5)]);
+            }
+            Self::Folder => {
+                line(&[
+                    (6.0, 19.5),
+                    (3.0, 19.5),
+                    (3.0, 4.5),
+                    (9.0, 4.5),
+                    (11.0, 7.0),
+                    (18.5, 7.0),
+                    (18.5, 10.5),
+                ]);
+                let front = [(6.5, 10.5), (22.0, 10.5), (18.5, 19.5), (3.0, 19.5)];
+                painter.add(Shape::closed_line(front.map(at).to_vec(), stroke));
+            }
+            Self::File => {
+                let edge = [(5.0, 2.5), (14.0, 2.5), (19.0, 7.5), (19.0, 21.5), (5.0, 21.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 2.5), (14.0, 7.5), (19.0, 7.5)]);
+            }
+            Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);

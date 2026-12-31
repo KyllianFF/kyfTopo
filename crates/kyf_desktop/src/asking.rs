@@ -1,22 +1,27 @@
-//! Les questions et les refus, dans la fenêtre : fermer sans rien garder, remplacer, choisir entre deux versions, et un fichier qui
-//! ne s'ouvre pas (planche 3F).
+//! Les questions et les refus, dans la fenêtre : reprendre un travail, fermer sans rien garder, remplacer, choisir entre deux versions
+//! (planche 3E), et un fichier qui ne s'ouvre pas (planche 3F).
 
-use crate::theme::{Palette, RADIUS_TOUCH, TEXT, regular, shadow, strong};
-use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, clip_node, panel_frame, scroll_style};
+use crate::canvas::miniature::Miniatures;
+use crate::recovery::Recovery;
+use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
+use crate::widgets::{self, Glyph, Look, SMALL_HEIGHT, clip_node, focus_ring, panel_frame, scroll_style};
+use crate::words::{Asked, Button};
 use eframe::egui::{
     self, Color32, Modal, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2,
     vec2,
 };
-use kyf_app::file_texts::{self, Asked, Clock};
-use kyf_app::files::{NotOpened, Work};
-use kyf_app::tabs::{Choice, Question};
+use kyf_app::file_texts::{self, Clock};
+use kyf_app::files::{LeftoverId, NotOpened};
+use kyf_app::tabs::{Choice, Question, Tabs};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
-/// Largeur, au plus.
-const WIDTH: f32 = 440.0;
+/// Largeur, au plus : une question, puis le choix entre deux versions.
+const WIDTH: (f32, f32) = (456.0, 560.0);
 /// Marge autour.
 const PAD: i8 = 18;
+/// Hauteur d'un choix sur sa ligne.
+const CARD: f32 = 52.0;
 /// Entre deux boutons.
 const BETWEEN: f32 = 8.0;
 /// Côté du triangle d'un refus, et sa place.
@@ -24,22 +29,14 @@ const ICON: f32 = 20.0;
 
 /// La réponse.
 pub enum Answer {
-    /// Fermer, et perdre ce qui n'est écrit nulle part.
-    CloseAnyway(Work),
-    /// Enregistrer ailleurs, sans fermer.
-    Elsewhere(Work),
-    /// Ne rien fermer.
-    Stay,
-    /// Remplacer le fichier qui porte déjà ce nom.
-    Replace,
-    /// Ne rien écrire.
-    KeepOther,
-    /// L'une des deux versions, ou plus tard.
-    Choose(Work, Choice),
+    /// Ce bouton, à cette question.
+    Question(Question, Button),
     /// Ouvrir la version gardée de ce fichier refusé, par son rang.
     Spare(usize),
     /// Le refus est lu. Faire ensuite ce que dit ce bouton.
-    Read(Option<file_texts::Button>),
+    Read(Option<Button>),
+    /// Ce qui est décidé pour chaque travail laissé par un arrêt. Aucun : plus tard.
+    Recovery(Vec<(LeftoverId, Button)>),
 }
 
 /// Des fichiers qui ne s'ouvrent pas, sur tant de demandés.
@@ -55,6 +52,7 @@ pub struct Refused {
 enum Shown {
     Question(Question),
     Refusal(u64),
+    Recovery,
 }
 
 /// Les questions à poser.
@@ -65,6 +63,9 @@ pub struct Asking {
     /// Combien ont été lus.
     read: u64,
     shown: Option<Shown>,
+    /// Les travaux à reprendre après un arrêt.
+    pub recovery: Recovery,
+    pictures: Miniatures,
 }
 
 impl Asking {
@@ -89,115 +90,141 @@ impl Asking {
         self.refused.pop_front()
     }
 
-    /// Pose la question, s'il y en a une, sinon montre le plus ancien refus. `name` : l'onglet dont parle la question.
+    /// Pose la question, s'il y en a une, sinon montre le plus ancien refus, sinon ce qu'un arrêt a laissé.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
         question: Option<(Question, Asked)>,
+        tabs: &Tabs,
         clock: Clock<'_>,
     ) -> Option<Answer> {
         let next = match (&question, self.refused.is_empty()) {
             (Some((question, _)), _) => Some(Shown::Question(question.clone())),
             (None, false) => Some(Shown::Refusal(self.read)),
-            (None, true) => None,
+            (None, true) => self.recovery.is_open().then_some(Shown::Recovery),
         };
         let is_new = next != self.shown;
         self.shown = next;
         if let Some((question, asked)) = question {
-            return ask(ui, palette, &question, &asked, is_new);
+            let button = ask(ui, palette, &question, &asked, is_new);
+            return button.map(|button| Answer::Question(question, button));
+        }
+        if self.shown == Some(Shown::Recovery) {
+            let decided = self.recovery.show(ui, palette, tabs, clock, is_new);
+            return decided.map(Answer::Recovery);
         }
         let refused = self.refused.front()?;
         if let ([(path, why)], 1) = (&*refused.all, refused.asked) {
             let refusal = file_texts::refusal(path, why, clock);
-            return refusal_window(ui, palette, &refusal, is_new);
+            let spare = why.spare.as_ref().map(|spare| &spare.session);
+            self.pictures.begin(ui.ctx());
+            let pictures = &mut self.pictures;
+            return refusal_window(
+                ui,
+                palette,
+                &refusal,
+                |painter, rect| {
+                    if let Some(session) = spare {
+                        pictures.paint(painter, rect, session);
+                    }
+                },
+                is_new,
+            );
         }
         many(ui, palette, refused, clock, is_new)
     }
 }
 
-/// Une question, ses réponses, et celle d'Échap.
-fn ask(ui: &Ui, palette: &Palette, question: &Question, asked: &Asked, is_new: bool) -> Option<Answer> {
-    let danger = |text| Button::text(text, Look::Danger).small();
-    let plain = |text| Button::text(text, Look::Framed).small();
-    let main = |text| Button::text(text, Look::Primary).small();
-    let (answers, escape) = match *question {
-        Question::Leave(work) => (
-            vec![
-                (danger("Fermer sans garder"), Answer::CloseAnyway(work)),
-                (plain("Enregistrer ailleurs…"), Answer::Elsewhere(work)),
-                (main("Rester"), Answer::Stay),
-            ],
-            Answer::Stay,
-        ),
-        Question::Replace(..) => (
-            vec![
-                (plain("Remplacer"), Answer::Replace),
-                (main("Ne pas remplacer"), Answer::KeepOther),
-            ],
-            Answer::KeepOther,
-        ),
-        Question::Conflict(work) => (
-            vec![
-                (
-                    plain("Prendre celle du disque"),
-                    Answer::Choose(work, Choice::Theirs),
-                ),
-                (plain("Garder la mienne"), Answer::Choose(work, Choice::Mine)),
-                (
-                    main("Enregistrer la mienne à côté"),
-                    Answer::Choose(work, Choice::Beside),
-                ),
-            ],
-            Answer::Choose(work, Choice::Later),
-        ),
-    };
-    let note = matches!(question, Question::Conflict(_))
-        .then_some("Celle que vous ne gardez pas va dans les versions précédentes.");
-    let (answer, escaped) = window(ui, palette, "Question", &asked.title, |ui| {
-        heading(ui, palette, &asked.title, false);
+/// Une question. Rend le bouton pressé ; Échap en presse un aussi, qui ne perd rien.
+fn ask(ui: &Ui, palette: &Palette, question: &Question, asked: &Asked, is_new: bool) -> Option<Button> {
+    let is_choice = matches!(question, Question::Conflict(_));
+    let width = if is_choice { WIDTH.1 } else { WIDTH.0 };
+    let (pressed, escaped) = window(ui, palette, &asked.title, width, |ui| {
+        heading(ui, palette, &asked.title, None);
         write(ui, &asked.text, palette.ink);
-        if let Some(note) = note {
-            write(ui, note, palette.second);
+        ui.add_space(2.0);
+        if !is_choice {
+            return answers(ui, palette, asked, is_new);
         }
-        ui.add_space(4.0);
-        choose(ui, palette, answers, is_new)
+        let mut pressed = None;
+        for button in &asked.buttons {
+            let is_main = *button == asked.keyboard;
+            let response = card(ui, palette, *button, is_main);
+            if is_main && is_new {
+                response.request_focus();
+            }
+            if response.clicked() {
+                pressed = Some(*button);
+            }
+        }
+        if let Some(help) = &asked.help {
+            write(ui, help, palette.second);
+        }
+        pressed
     });
-    answer.or_else(|| escaped.then_some(escape))
+    let escape = match question {
+        Question::Leave(_) => Button::Stay,
+        Question::Replace(..) => Button::Cancel,
+        Question::Conflict(_) => Button::Pick(Choice::Later),
+    };
+    pressed.or_else(|| escaped.then_some(escape))
 }
 
 /// Un seul fichier, qui ne s'ouvre pas.
-fn refusal_window(ui: &Ui, palette: &Palette, refusal: &file_texts::Refusal, is_new: bool) -> Option<Answer> {
-    let (answer, escaped) = window(ui, palette, "Question", &refusal.title, |ui| {
-        heading(ui, palette, &refusal.title, true);
-        write(ui, &refusal.text, palette.ink);
+fn refusal_window(
+    ui: &Ui,
+    palette: &Palette,
+    refusal: &file_texts::Refusal,
+    picture: impl FnOnce(&egui::Painter, Rect),
+    is_new: bool,
+) -> Option<Answer> {
+    let main = match (&refusal.spare, refusal.button) {
+        (Some(_), _) => Some(Button::OpenSpare),
+        (None, button) => button.map(Button::Usual),
+    };
+    let asked = Asked {
+        title: refusal.title.clone(),
+        text: refusal.text.clone(),
+        buttons: [Some(Button::Close), main].into_iter().flatten().collect(),
+        keyboard: main.unwrap_or(Button::Close),
+        help: None,
+    };
+    let (pressed, escaped) = window(ui, palette, &asked.title, WIDTH.0, |ui| {
+        // Rien n'est perdu quand une version est gardée.
+        let tint = if refusal.spare.is_some() {
+            palette.warning
+        } else {
+            palette.alert
+        };
+        heading(ui, palette, &asked.title, Some(tint));
+        write(ui, &asked.text, palette.ink);
         if let Some([title, text]) = &refusal.spare {
-            card(ui, palette, title, text);
+            kept(ui, palette, title, text, picture);
         }
         ui.add_space(4.0);
-        let close = Button::text("Fermer", Look::Framed).small();
-        let main = |text| Button::text(text, Look::Primary).small();
-        let answers = match (&refusal.spare, refusal.button) {
-            (Some(_), _) => vec![
-                (close, Answer::Read(None)),
-                (main("Ouvrir cette version"), Answer::Spare(0)),
-            ],
-            (None, Some(button)) => vec![
-                (close, Answer::Read(None)),
-                (main(button.text()), Answer::Read(Some(button))),
-            ],
-            (None, None) => vec![(main("Fermer"), Answer::Read(None))],
-        };
-        choose(ui, palette, answers, is_new)
+        answers(ui, palette, &asked, is_new)
     });
-    answer.or_else(|| escaped.then_some(Answer::Read(None)))
+    match pressed {
+        Some(Button::OpenSpare) => Some(Answer::Spare(0)),
+        Some(Button::Close) => Some(Answer::Read(None)),
+        Some(button) => Some(Answer::Read(Some(button))),
+        None => escaped.then_some(Answer::Read(None)),
+    }
 }
 
 /// Plusieurs fichiers demandés, dont ceux-ci ne s'ouvrent pas.
 fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new: bool) -> Option<Answer> {
     let texts = file_texts::refusals(&refused.all, refused.asked, clock);
-    let (answer, escaped) = window(ui, palette, "Question", &texts.title, |ui| {
-        heading(ui, palette, &texts.title, true);
+    let close = Asked {
+        title: String::new(),
+        text: String::new(),
+        buttons: vec![Button::Close],
+        keyboard: Button::Close,
+        help: None,
+    };
+    let (answer, escaped) = window(ui, palette, &texts.title, WIDTH.1, |ui| {
+        heading(ui, palette, &texts.title, Some(palette.alert));
         if !texts.text.is_empty() {
             write(ui, &texts.text, palette.ink);
         }
@@ -206,49 +233,95 @@ fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new:
         ui.scope(|ui| {
             scroll_style(ui, palette, 6.0);
             ScrollArea::vertical().max_height(room).show(ui, |ui| {
-                for (rank, ((name, why), (_, refused))) in texts.lines.iter().zip(&refused.all).enumerate() {
-                    write(ui, name, palette.ink);
-                    write(ui, why, palette.second);
-                    if refused.spare.is_some() {
-                        let spoken = format!("Ouvrir la version gardée de {name}");
-                        let button = Button::text(&spoken, Look::Framed).shows("Ouvrir cette version");
-                        if button.small().show(ui, palette).clicked() {
-                            answer = Some(Answer::Spare(rank));
-                        }
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (rank, (line, (_, refused))) in texts.lines.iter().zip(&refused.all).enumerate() {
+                    if refused_line(ui, palette, line, refused.spare.is_some(), rank == 0) {
+                        answer = Some(Answer::Spare(rank));
                     }
                 }
             });
         });
         ui.add_space(4.0);
-        let close = Button::text("Fermer", Look::Primary).small();
-        answer.or_else(|| choose(ui, palette, vec![(close, Answer::Read(None))], is_new))
+        let pressed = answers(ui, palette, &close, is_new);
+        answer.or(pressed.map(|_| Answer::Read(None)))
     });
     answer.or_else(|| escaped.then_some(Answer::Read(None)))
 }
 
+/// Un fichier refusé parmi d'autres. Vrai si l'on ouvre sa version gardée.
+fn refused_line(
+    ui: &mut Ui,
+    palette: &Palette,
+    (name, why): &(String, String),
+    has_spare: bool,
+    is_first: bool,
+) -> bool {
+    let pad = vec2(12.0, 9.0);
+    let whole = ui.available_width();
+    let spoken = format!("Ouvrir la version gardée de {name}");
+    let button = widgets::Button::text(&spoken, Look::Framed).shows(Button::OpenSpare.text());
+    let button = has_spare.then(|| button.small());
+    let needs = button.as_ref().map_or(0.0, |button| button.needs(ui));
+    // Trop étroit : le bouton passe sous le texte.
+    let is_tall = has_spare && whole < 430.0;
+    let beside = if has_spare && !is_tall { needs + pad.x } else { 0.0 };
+    let room = whole - 2.0 * pad.x - beside;
+    let lay = |text: &str, font, tint| ui.painter().layout(text.to_owned(), font, tint, room);
+    let title = lay(name, strong(TEXT), palette.ink);
+    let text = lay(why, regular(SMALL), palette.second);
+    let written = title.size().y + 2.0 + text.size().y;
+    let below = if is_tall { 8.0 + SMALL_HEIGHT } else { 0.0 };
+    let (rect, label) = ui.allocate_exact_size(vec2(whole, written + below + 2.0 * pad.y), Sense::hover());
+    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {why}")));
+    clip_node(ui, &label);
+    // Une seule bordure entre deux lignes.
+    let frame = if is_first {
+        rect
+    } else {
+        rect.with_min_y(rect.top() - 1.0)
+    };
+    let line = Stroke::new(1.0, palette.border);
+    ui.painter()
+        .rect(frame, 0, palette.field, line, StrokeKind::Inside);
+    let at = rect.min + pad;
+    let below = title.size().y + 2.0;
+    ui.painter().galley(at, title, palette.ink);
+    ui.painter().galley(at + vec2(0.0, below), text, palette.second);
+    let Some(button) = button else { return false };
+    let corner = if is_tall {
+        pos2(at.x, rect.bottom() - pad.y - SMALL_HEIGHT)
+    } else {
+        pos2(rect.right() - pad.x - needs, rect.center().y - SMALL_HEIGHT / 2.0)
+    };
+    let place = Rect::from_min_size(corner, vec2(needs, SMALL_HEIGHT));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    button.show(&mut child, palette).clicked()
+}
+
 /// Une fenêtre qui passe avant tout. Rend ce que rend son contenu, puis vrai si l'on y a renoncé.
-fn window<R>(
+pub fn window<R>(
     ui: &Ui,
     palette: &Palette,
-    id: &str,
     title: &str,
+    width: f32,
     content: impl FnOnce(&mut Ui) -> Option<R>,
 ) -> (Option<R>, bool) {
     let ctx = ui.ctx();
-    let area = Modal::default_area(egui::Id::unique(id))
+    let id = egui::Id::unique("Question");
+    let area = Modal::default_area(id)
         .accessible_name(title)
         .role(Role::AlertDialog);
     let frame = panel_frame(palette)
         .stroke(Stroke::new(1.0, palette.border))
         .shadow(shadow(palette))
         .inner_margin(PAD);
-    let modal = Modal::new(egui::Id::unique(id))
+    let modal = Modal::new(id)
         .area(area)
         .frame(frame)
         .backdrop_color(palette.veil);
     let room = ctx.content_rect().width() - 2.0 * f32::from(PAD) - 26.0;
     let response = modal.show(ctx, |ui| {
-        ui.set_width(room.min(WIDTH));
+        ui.set_width(room.min(width));
         ui.spacing_mut().item_spacing.y = 10.0;
         content(ui)
     });
@@ -256,9 +329,9 @@ fn window<R>(
     (response.inner, escaped)
 }
 
-/// Le titre, avec le triangle d'un refus.
-fn heading(ui: &mut Ui, palette: &Palette, title: &str, is_refusal: bool) {
-    let indent = if is_refusal { ICON + 10.0 } else { 0.0 };
+/// Le titre, avec le triangle d'un refus dans cette couleur.
+pub fn heading(ui: &mut Ui, palette: &Palette, title: &str, triangle: Option<Color32>) {
+    let indent = triangle.map_or(0.0, |_| ICON + 10.0);
     let room = ui.available_width() - indent;
     let galley = ui
         .painter()
@@ -266,19 +339,19 @@ fn heading(ui: &mut Ui, palette: &Palette, title: &str, is_refusal: bool) {
     let size = vec2(indent + galley.size().x, galley.size().y.max(ICON));
     let (rect, label) = ui.allocate_exact_size(size, Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
-    if is_refusal {
+    if let Some(tint) = triangle {
         let place = pos2(
             rect.left() + ICON / 2.0,
             rect.top() + galley.rows[0].height() / 2.0,
         );
-        Glyph::Warning.paint_in(ui.painter(), place, ICON, palette.alert);
+        Glyph::Warning.paint_in(ui.painter(), place, ICON, tint);
     }
     ui.painter()
         .galley(rect.min + vec2(indent, 0.0), galley, palette.ink);
 }
 
 /// Un paragraphe, lu d'un seul tenant.
-fn write(ui: &mut Ui, text: &str, color: Color32) {
+pub fn write(ui: &mut Ui, text: &str, color: Color32) {
     let galley = ui
         .painter()
         .layout(text.to_owned(), regular(TEXT), color, ui.available_width());
@@ -288,75 +361,149 @@ fn write(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(rect.min, galley, color);
 }
 
-/// La version gardée sur ce poste.
-fn card(ui: &mut Ui, palette: &Palette, title: &str, text: &str) {
-    let pad = vec2(12.0, 9.0);
-    let room = ui.available_width() - 2.0 * pad.x;
-    let title_line = ui
-        .painter()
-        .layout(title.to_owned(), strong(TEXT), palette.ink, room);
-    let text_line = ui
-        .painter()
-        .layout(text.to_owned(), regular(TEXT), palette.second, room);
-    let height = title_line.size().y + 3.0 + text_line.size().y + 2.0 * pad.y;
-    let (rect, label) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+/// La version gardée sur ce poste, avec son image.
+fn kept(ui: &mut Ui, palette: &Palette, title: &str, text: &str, picture: impl FnOnce(&egui::Painter, Rect)) {
+    let (pad, size) = (vec2(12.0, 10.0), vec2(104.0, 64.0));
+    let whole = ui.available_width();
+    let left = 2.0 * pad.x + size.x;
+    let lay = |text: &str, font, tint| {
+        let room = whole - left - pad.x;
+        ui.painter().layout(text.to_owned(), font, tint, room)
+    };
+    let title_line = lay(title, strong(TEXT), palette.ink);
+    let text_line = lay(text, regular(SMALL), palette.second);
+    let written = title_line.size().y + 3.0 + text_line.size().y;
+    let height = written.max(size.y) + 2.0 * pad.y;
+    let (rect, label) = ui.allocate_exact_size(vec2(whole, height), Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}. {text}")));
-    ui.painter().rect(
-        rect,
-        RADIUS_TOUCH,
-        palette.field,
-        Stroke::new(1.0, palette.rule),
-        StrokeKind::Inside,
-    );
+    let painter = ui.painter();
+    let line = Stroke::new(1.0, palette.border);
+    painter.rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
+    let corner = pos2(rect.left() + pad.x, rect.center().y - size.y / 2.0);
+    let place = Rect::from_min_size(corner, size);
+    picture(painter, place);
+    painter.rect_stroke(place, 0, Stroke::new(1.0, palette.rule), StrokeKind::Outside);
+    let at = pos2(rect.left() + left, rect.center().y - written / 2.0);
     let below = title_line.size().y + 3.0;
-    ui.painter().galley(rect.min + pad, title_line, palette.ink);
-    let at = rect.min + pad + vec2(0.0, below);
-    ui.painter().galley(at, text_line, palette.second);
+    painter.galley(at, title_line, palette.ink);
+    painter.galley(at + vec2(0.0, below), text_line, palette.second);
 }
 
-/// Les réponses, la dernière à droite : elle a le clavier. L'une sous l'autre, la dernière en haut, si la place manque.
-fn choose(
-    ui: &mut Ui,
-    palette: &Palette,
-    mut answers: Vec<(Button<'_>, Answer)>,
-    is_new: bool,
-) -> Option<Answer> {
-    let widths: Vec<f32> = answers.iter().map(|(button, _)| button.needs(ui)).collect();
+/// Un choix sur toute la largeur : ce qu'il fait, et ce que devient l'autre version.
+fn card(ui: &mut Ui, palette: &Palette, button: Button, is_main: bool) -> egui::Response {
+    let whole = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(whole, CARD), Sense::click());
+    let (title, detail) = (button.text(), button.detail().unwrap_or_default());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}. {detail}")));
+    let (fill, ink, second) = if response.hovered() {
+        (palette.active, palette.on_active, palette.on_active)
+    } else {
+        (palette.field, palette.ink, palette.second)
+    };
+    let line = if is_main {
+        Stroke::new(2.0, palette.ink)
+    } else {
+        Stroke::new(1.0, palette.border)
+    };
+    let painter = ui.painter();
+    painter.rect(rect, RADIUS_TOUCH, fill, line, StrokeKind::Inside);
+    let glyph = match button {
+        Button::Pick(Choice::Beside) => Glyph::Save,
+        Button::Pick(Choice::Mine) => Glyph::Pen,
+        _ => Glyph::Take,
+    };
+    glyph.paint_in(painter, pos2(rect.left() + 25.0, rect.center().y), 18.0, ink);
+    let chevron = pos2(rect.right() - 20.0, rect.center().y);
+    Glyph::Next.paint_in(painter, chevron, 16.0, ink);
+    let left = rect.left() + 48.0;
+    let lay = |text: &str, font, tint| painter.layout_no_wrap(text.to_owned(), font, tint);
+    let title = lay(title, strong(TEXT), ink);
+    let detail = lay(detail, regular(SMALL), second);
+    let top = rect.center().y - (title.size().y + 2.0 + detail.size().y) / 2.0;
+    let below = title.size().y + 2.0;
+    painter.galley(pos2(left, top), title, ink);
+    painter.galley(pos2(left, top + below), detail, second);
+    focus_ring(ui, &response, rect, palette);
+    response
+}
+
+/// Les boutons d'une question, celui du clavier à droite, et ce qui perd quelque chose à part, à gauche. L'un sous l'autre, celui du
+/// clavier en haut, si la place manque. L'aide va dessous, ou devant un bouton seul.
+pub fn answers(ui: &mut Ui, palette: &Palette, asked: &Asked, is_new: bool) -> Option<Button> {
+    let look = |button: Button| match button {
+        button if button == asked.keyboard => Look::Primary,
+        button if button.is_dangerous() => Look::Danger,
+        _ => Look::Framed,
+    };
+    let all = asked.buttons.iter();
+    let mut all: Vec<_> = all
+        .map(|button| {
+            (
+                widgets::Button::text(button.text(), look(*button)).small(),
+                *button,
+            )
+        })
+        .collect();
+    let widths: Vec<f32> = all.iter().map(|(button, _)| button.needs(ui)).collect();
     let needs: f32 = widths.iter().sum::<f32>() + BETWEEN * (widths.len().max(1) - 1) as f32;
     let whole = ui.available_width();
     let is_tall = needs > whole;
-    let last = answers.len().saturating_sub(1);
-    let rows = if is_tall { answers.len() } else { 1 };
-    let height = rows as f32 * (SMALL_HEIGHT + BETWEEN) - BETWEEN;
+    let rows = if is_tall { all.len() } else { 1 };
+    let (help, beside) = match &asked.help {
+        Some(help) if all.len() == 1 => {
+            let room = whole - needs - 16.0;
+            let text = ui
+                .painter()
+                .layout(help.clone(), regular(SMALL), palette.second, room);
+            (None, Some((help, text)))
+        }
+        help => (help.as_ref(), None),
+    };
+    let tall = beside.as_ref().map_or(0.0, |(_, text)| text.size().y);
+    let height = (rows as f32 * (SMALL_HEIGHT + BETWEEN) - BETWEEN).max(tall);
     let (rect, _) = ui.allocate_exact_size(vec2(whole, height), Sense::hover());
-    let mut left = rect.left();
-    let mut clicked = None;
-    // Dans l'ordre de lecture : la première réponse est celle du dessus, ou de gauche.
-    if is_tall {
-        answers.reverse();
+    if let Some((help, text)) = beside {
+        let at = pos2(rect.left(), rect.center().y - text.size().y / 2.0);
+        let place = Rect::from_min_size(at, text.size());
+        let node = ui.interact(place, ui.scope_id().with("aide"), Sense::hover());
+        node.widget_info(|| WidgetInfo::labeled(Role::Label, true, help));
+        ui.painter().galley(at, text, palette.second);
     }
-    for (rank, (button, answer)) in answers.into_iter().enumerate() {
-        let is_main = rank == if is_tall { 0 } else { last };
-        let place = if is_tall {
+    let mut places = vec![Rect::NOTHING; all.len()];
+    if is_tall {
+        all.reverse();
+        for (rank, place) in places.iter_mut().enumerate() {
             let top = rect.top() + rank as f32 * (SMALL_HEIGHT + BETWEEN);
-            Rect::from_min_size(pos2(rect.left(), top), vec2(whole, SMALL_HEIGHT))
-        } else {
-            let width = widths[rank];
-            if is_main {
-                left = rect.right() - width;
-            }
-            let place = Rect::from_min_size(pos2(left, rect.top()), vec2(width, SMALL_HEIGHT));
-            left += width + BETWEEN;
-            place
-        };
+            *place = Rect::from_min_size(pos2(rect.left(), top), vec2(whole, SMALL_HEIGHT));
+        }
+    } else {
+        let top = rect.center().y - SMALL_HEIGHT / 2.0;
+        let (mut left, mut right) = (rect.left(), rect.right());
+        for (rank, width) in widths.iter().enumerate().rev() {
+            // Dans l'ordre donné, ce qui perd quelque chose vient toujours en premier.
+            let at = if all[rank].1.is_dangerous() {
+                left += width + BETWEEN;
+                left - width - BETWEEN
+            } else {
+                right -= width + BETWEEN;
+                right + BETWEEN
+            };
+            places[rank] = Rect::from_min_size(pos2(at, top), vec2(*width, SMALL_HEIGHT));
+        }
+    }
+    let mut pressed = None;
+    for ((button, own), place) in all.into_iter().zip(places) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
         let response = button.width(place.width()).show(&mut child, palette);
-        if is_main && is_new {
+        if own == asked.keyboard && is_new {
             response.request_focus();
         }
         if response.clicked() {
-            clicked = Some(answer);
+            pressed = Some(own);
         }
     }
-    clicked
+    if let Some(help) = help {
+        write(ui, help, palette.second);
+    }
+    pressed
 }

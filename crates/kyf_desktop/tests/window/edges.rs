@@ -398,6 +398,13 @@ fn fermer_pendant_un_deplacement_pose_la_question() {
         let (mut window, from) = start(keyboard);
         let to = at(&window, "PC-101");
         assert_ne!(from, to);
+        // Sur le plan : un bandeau fait descendre ce qui se voit.
+        let place = |window: &Window| {
+            let devices = window.state().session().document().devices().to_vec();
+            let one = devices.into_iter().find(|device| device.name == "PC-101");
+            one.unwrap().position
+        };
+        let start = place(&window);
         ask_to_close(&mut window);
         assert!(sent(&window, &CancelClose), "clavier : {keyboard}");
         window.run();
@@ -412,10 +419,10 @@ fn fermer_pendant_un_deplacement_pose_la_question() {
             release(&mut window, to);
         }
         settle(&mut window);
-        assert!((at(&window, "PC-101") - to).length() < 0.01);
+        assert_ne!(place(&window), start);
         window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         settle(&mut window);
-        assert_eq!(at(&window, "PC-101"), from);
+        assert_eq!(place(&window), start);
         assert!(!window.state().session().can_undo());
     }
     // Un cadre de sélection ne change rien : la fenêtre se ferme.
