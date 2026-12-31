@@ -449,6 +449,20 @@ fn changer_de_schema_repose_le_cable() {
     assert!(window.state().tools().cable().is_none() && asked(&window).is_none());
 }
 
+/// L'icône d'un équipement, et ce qui s'écrit à côté.
+fn surrounds(window: &Window, name: &str) -> Vec<egui::Rect> {
+    let session = window.state().session();
+    let mut devices = session.document().devices().iter();
+    let device = devices.find(|device| device.name == name);
+    let id = device.map(|device| &device.id);
+    let places = id.map(|id| [session.place(id), session.text_place(id)]);
+    let places = places.into_iter().flatten().flatten();
+    let point = |point: Point| pos2(point.x as f32, point.y as f32);
+    places
+        .map(|place| egui::Rect::from_min_max(point(place.min), point(place.max)))
+        .collect()
+}
+
 /// Du plus petit au plus grand, chaque menu tient entre les barres, où que soit l'équipement, et rien n'y sort de son cadre.
 #[test]
 fn les_menus_tiennent_a_toutes_les_tailles() {
@@ -469,9 +483,24 @@ fn les_menus_tiennent_a_toutes_les_tailles() {
             window.run();
             assert_eq!(asked(&window).as_deref(), Some(name));
             let panel = area(&window, "Ports");
-            let others = ["Fichier", "Schéma", "Recherche", "Commandes", "Outils", "Message"];
-            for other in others.map(|other| area(&window, other)) {
+            // Dans une fenêtre étroite, il se pose en bas, par-dessus les outils et à la place de la consigne.
+            let is_low = size[0] < 620.0;
+            let below = if is_low { &[][..] } else { &["Outils", "Message"] };
+            for other in ["Fichier", "Schéma", "Recherche", "Commandes"]
+                .iter()
+                .chain(below)
+            {
+                let other = area(&window, other);
                 assert!(!panel.intersects(other), "{size:?} {name} {panel:?} {other:?}");
+            }
+            if is_low {
+                assert_eq!((panel.left(), panel.right()), (12.0, size[0] - 12.0), "{name}");
+                assert_eq!(panel.bottom(), size[1] - 12.0, "{name}");
+            }
+            // Ni l'équipement, ni son nom ne sont cachés.
+            for place in surrounds(&window, name) {
+                assert!(!panel.intersects(place), "{size:?} {name} {panel:?} {place:?}");
+                assert!(screen.contains_rect(place), "{size:?} {name} {place:?}");
             }
             assert!(screen.contains_rect(panel), "{size:?} {name} {panel:?}");
             // Le port proposé se voit en entier.

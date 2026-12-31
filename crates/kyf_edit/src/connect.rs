@@ -222,8 +222,8 @@ fn ready(
     })
 }
 
-/// « if1 », ou le premier numéro libre.
-fn free_name(device: &Device) -> String {
+/// Le nom d'un port que l'on ajouterait à cet équipement : « if1 », ou le premier numéro libre.
+pub fn free_name(device: &Device) -> String {
     let names: HashSet<&str> = device.interfaces.iter().map(|port| port.name.as_str()).collect();
     let mut rank = 1;
     loop {

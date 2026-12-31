@@ -1,6 +1,9 @@
-//! Le menu des ports d'un équipement, pour le câble en main (planche 2B).
+//! Le menu des ports d'un équipement, pour le câble en main (planches 2B et 2E).
 
-use crate::bar::BETWEEN;
+mod glide;
+mod spot;
+
+use crate::bar::{BETWEEN, EDGE};
 use crate::cables;
 use crate::catalog::is_repeated;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
@@ -9,14 +12,25 @@ use crate::widgets::{
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
-    PointerButton, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    PointerButton, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     accesskit::Role,
     pos2,
     text::{LayoutJob, TextWrapping},
     vec2,
 };
+use glide::Glide;
+use kyf_app::files::Work;
 use kyf_app::model::{Device, ObjectId, fold};
+use kyf_app::session::Session;
 use kyf_app::{PlugPort, PortChoice, PortMenu, texts};
+use kyf_scene::{Point, View};
+use spot::Scene;
+
+/// Dans une fenêtre moins large, le menu se pose en bas, d'un bord à l'autre.
+const NARROW: f32 = 620.0;
+/// Le trait qui relie le menu à son équipement, et le bord du port proposé.
+const TIE: f32 = 2.0;
+const NEXT: f32 = 2.0;
 
 /// Largeur du menu, et sa marge.
 const WIDTH: f32 = 332.0;
@@ -24,12 +38,10 @@ const PAD: f32 = 10.0;
 /// Les ports : colonnes, hauteur de chacun, écart entre deux.
 const COLUMNS: usize = 3;
 const CELL: (f32, f32) = (40.0, 4.0);
-/// Rangées visibles : au plus, puis au moins.
-const ROWS: (f32, f32) = (6.0, 1.5);
+/// Rangées visibles : au plus, au moins, et au moins en bas d'une fenêtre étroite, où l'équipement se voit au-dessus.
+const ROWS: (f32, f32, f32) = (6.0, 1.5, 1.0);
 /// Hauteur d'une ligne de texte.
 const TEXT_LINE: f32 = 18.0;
-/// Entre l'équipement et le menu.
-const AWAY: f32 = 14.0;
 /// Largeur de la barre de défilement, et sa marge.
 const BAR: f32 = 6.0;
 /// Côté de la flèche devant un nom.
@@ -50,6 +62,28 @@ pub enum Pick {
     Plug(PlugPort),
     /// La croix : le câble reste en main.
     Close,
+}
+
+/// Ce qui entoure le menu, en pixels de la fenêtre.
+#[derive(Clone, Copy, Debug)]
+pub struct Near {
+    /// L'icône de son équipement, puis la place de ce qui s'écrit à côté.
+    pub icon: Rect,
+    pub text: Option<Rect>,
+    /// L'autre bout du câble : son icône, puis tout ce qu'il occupe.
+    pub other: Option<(Rect, Rect)>,
+    /// Ce que les barres laissent du plan.
+    pub free: Rect,
+    /// La fenêtre entière, et la hauteur du message qui s'y montre.
+    pub all: Rect,
+    pub message: f32,
+    /// De combien le plan a glissé pour ce menu, puis ce qu'il lui reste à faire.
+    pub slid: (Vec2, Vec2),
+}
+
+/// Vrai si le menu se pose en bas dans une fenêtre de cette largeur.
+pub fn is_low(width: f32) -> bool {
+    width < NARROW
 }
 
 /// Où va le clavier.
@@ -75,13 +109,113 @@ pub struct Ports {
     shows: bool,
     /// Tout ce qui peut avoir le clavier.
     ids: Vec<Id>,
+    /// Le clavier a bougé depuis l'ouverture : son cadre se voit.
+    is_moved: bool,
+    /// Le menu ne fait que s'ouvrir : les touches de cette image ne sont pas pour lui.
+    is_new: bool,
+    /// La place pour laquelle le plan a déjà glissé : la fenêtre, ce que les barres en laissent, et le message.
+    settled: Option<(Rect, Rect, f32)>,
+    /// Un bandeau déplace le plan : la place est à revoir.
+    is_shaken: bool,
+    /// De combien il doit encore glisser, et si c'est d'un coup.
+    wants: Option<(Vec2, bool)>,
+    glide: Option<Glide>,
+    /// Où commence le menu, s'il est posé en bas.
+    low: Option<f32>,
 }
 
 impl Ports {
-    /// Le ferme.
+    /// Le ferme. Le plan revient d'où il a glissé.
     pub fn close(&mut self) {
         if self.device.is_some() {
-            *self = Self::default();
+            let mut glide = self.glide.take();
+            if let Some(glide) = &mut glide {
+                glide.go_back(Point::default());
+            }
+            *self = Self {
+                glide,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Le ferme, et le clavier va au plan. Le plan revient d'où il a glissé, puis là où le mène `goes`, d'un seul mouvement.
+    pub fn close_to(&mut self, work: Option<Work>, session: &mut Session, goes: impl FnOnce(&mut Session)) {
+        self.lift(work, session);
+        let home = session.view();
+        goes(session);
+        if let Some(mut glide) = self.glide.take() {
+            let to = session.view().origin;
+            let by = |from: f64, to: f64| (from - to) * home.zoom;
+            glide.go_back(Point::new(by(home.origin.x, to.x), by(home.origin.y, to.y)));
+            session.set_view(home);
+            glide.lay(session);
+            self.glide = Some(glide);
+        }
+        self.close();
+    }
+
+    /// Avant que la fenêtre ne change la vue, pour sa taille ou un bandeau : lui rend celle de départ. [`Ports::lay`] repose le
+    /// glissement.
+    pub fn lift(&mut self, work: Option<Work>, session: &mut Session) {
+        let glide = self.glide.take().zip(work);
+        let own = glide.and_then(|(glide, work)| glide.lift(work, session).then_some(glide));
+        self.glide = own;
+    }
+
+    /// Repose le glissement. `shakes` : un bandeau déplace encore le plan.
+    pub fn lay(&mut self, session: &mut Session, shakes: bool) {
+        if let Some(glide) = &mut self.glide {
+            glide.lay(session);
+        }
+        self.is_shaken = shakes && self.is_open();
+    }
+
+    /// On va ailleurs : le plan ne revient pas.
+    pub fn stay(&mut self) {
+        self.glide = None;
+    }
+
+    /// On quitte ce schéma : le menu se ferme, et le plan revient d'un coup.
+    pub fn give_back(&mut self, work: Option<Work>, session: &mut Session) {
+        self.close();
+        if let Some((mut glide, work)) = self.glide.take().zip(work) {
+            glide.turn(work, session, (0.0, 0.0));
+        }
+    }
+
+    /// Vrai si le cadre du clavier se voit dans le menu.
+    pub fn rings(&self) -> bool {
+        self.is_moved
+    }
+
+    /// Où commence le menu, s'il est posé en bas.
+    pub fn low(&self) -> Option<f32> {
+        self.low
+    }
+
+    /// De combien le plan a glissé, puis ce qu'il lui reste à faire.
+    pub fn slid(&self, work: Option<Work>, view: View) -> (Vec2, Vec2) {
+        let glide = self.glide.as_ref().zip(work);
+        glide.map_or((Vec2::ZERO, Vec2::ZERO), |(glide, work)| glide.slid(work, view))
+    }
+
+    /// Fait glisser le plan, ou le ramène. À appeler à chaque image, menu ouvert ou non.
+    pub fn turn_plan(&mut self, ui: &Ui, work: Option<Work>, session: &mut Session) {
+        let Some(work) = work else { return };
+        if let Some(by) = self.wants.take() {
+            self.glide = Some(Glide::new(work, session.view(), by, self.glide.take()));
+        }
+        let time = ui.input(|input| input.time);
+        let lasts = f64::from(ui.style().animation_time) * 2.0;
+        if let Some(glide) = &mut self.glide {
+            let (moves, is_done) = glide.turn(work, session, (time, lasts));
+            if is_done {
+                self.glide = None;
+            }
+            if moves {
+                ui.ctx().request_repaint();
+            }
         }
     }
 
@@ -113,7 +247,7 @@ impl Ports {
     }
 
     /// Tab fait le tour du menu sans en sortir. À donner avant que rien ne soit posé : egui l'enverrait au voisin.
-    pub fn turn(&self, ctx: &egui::Context) {
+    pub fn turn(&mut self, ctx: &egui::Context) {
         let step: isize = ctx.input(|input| {
             let steps = input.events.iter().map(|event| match event {
                 Event::Key {
@@ -130,6 +264,7 @@ impl Ports {
         if step == 0 || count == 0 {
             return;
         }
+        self.is_moved = true;
         ctx.memory_mut(|memory| {
             let own = memory.focused();
             let own = own.and_then(|own| self.ids.iter().position(|id| *id == own));
@@ -155,41 +290,77 @@ impl Ports {
             active: menu.proposed.clone(),
             asks: Some(asks),
             shows: true,
+            is_new: true,
+            glide: self.glide.take(),
             ..Self::default()
         };
     }
 
-    /// Pose le menu près de l'équipement. `place` : là où il est. `free` : ce que les barres laissent du plan. Rend ce qui est
-    /// demandé, et vrai si c'est à la souris.
+    /// Pose le menu près de l'équipement, ou en bas d'une fenêtre étroite. Rend ce qui est demandé, et vrai si c'est à la souris.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
         device: &Device,
         menu: &PortMenu,
-        (place, free): (Rect, Rect),
+        near: &Near,
     ) -> Option<(Pick, bool)> {
         self.open(device, menu);
-        let width = WIDTH.min(free.width());
+        let is_new = std::mem::take(&mut self.is_new);
+        self.is_moved |= !is_new && ui.input(|input| input.events.iter().any(moves_keyboard));
         // Sa hauteur ne suit pas le filtre : rien ne saute pendant que l'on écrit.
         let has_ports = !menu.ports.is_empty();
         let head = HEIGHT
             + if has_ports {
-                2.0 * (HEIGHT + BETWEEN) + TEXT_LINE
+                BETWEEN + HEIGHT + BETWEEN + TEXT_LINE
             } else {
                 TEXT_LINE + BETWEEN
             };
         let around = 2.0 * PAD + 2.0 + head + BETWEEN + HEIGHT;
         let rows = menu.ports.len().div_ceil(COLUMNS) as f32;
         let tall = |rows: f32| rows * (CELL.0 + CELL.1) - CELL.1;
-        let grid = if has_ports {
-            let most = free.height() - around - BETWEEN;
-            tall(rows.min(ROWS.0)).min(most).max(tall(ROWS.1.min(rows)))
-        } else {
-            0.0
+        let height = |most: f32| {
+            let grid = if has_ports {
+                BETWEEN + tall(rows.min(most))
+            } else {
+                0.0
+            };
+            around + grid
         };
-        let height = around + if has_ports { grid + BETWEEN } else { 0.0 };
-        let at = beside(place, vec2(width, height), free);
+        // Le plan ne glisse que pour un menu qui s'ouvre, ou pour une autre place : jamais contre la main qui le déplace.
+        let message = self.low.map_or(0.0, |_| near.message);
+        let before = self.settled.replace((near.all, near.free, message));
+        let is_shaken = std::mem::take(&mut self.is_shaken);
+        let slides = is_shaken || self.settled != before;
+        // Pour une autre place, on repart de la vue sans menu : le plan ne reste pas décalé pour rien.
+        let (slid, rest) = near.slid;
+        let from = if slides && before.is_some() { -slid } else { rest };
+        let scene = Scene {
+            icon: near.icon.translate(from),
+            text: near.text.map(|text| text.translate(from)),
+            other: near
+                .other
+                .map(|(icon, all)| (icon.translate(from), all.translate(from))),
+            free: near.free,
+            width: WIDTH.min(near.free.width()),
+            heights: (height(ROWS.1), height(ROWS.0)),
+            is_narrow: is_low(near.all.width()),
+            low: (near.all.bottom() - EDGE, height(ROWS.2), near.message),
+        };
+        let spot = spot::find(&scene, slides);
+        let rest = from + spot.slide;
+        if rest != near.slid.1 {
+            // La fenêtre ou le bandeau bougent déjà : le plan les suit sans traîner.
+            let at_once = is_shaken || before.is_some_and(|(all, ..)| all != near.all);
+            self.wants = Some((rest, at_once));
+        }
+        self.low = spot.is_low.then_some(spot.menu.top());
+        // Tant que le plan glisse, le trait n'aurait pas de bout.
+        if let Some(tie) = spot.tie.filter(|_| rest.length() < 0.5) {
+            ui.painter().line_segment(tie, Stroke::new(TIE, palette.ink));
+        }
+        let (at, width) = (spot.menu.min.round(), spot.menu.width());
+        let grid = (spot.menu.height() - around - BETWEEN).max(0.0);
         let frame = panel_frame(palette)
             .stroke(Stroke::new(1.0, palette.border))
             .shadow(shadow(palette))
@@ -203,7 +374,8 @@ impl Ports {
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 let inner = frame.show(ui, |ui| {
-                    ui.set_width(width - 2.0 * PAD - 2.0);
+                    // Réduite, une fenêtre n'a plus de largeur.
+                    ui.set_width((width - 2.0 * PAD - 2.0).max(0.0));
                     ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
                     self.content(ui, palette, &title, menu, grid)
                 });
@@ -276,7 +448,7 @@ impl Ports {
                 [port, ..] => format!("{} ports, {}", found.len(), texts::spoken_port(port)),
             };
             announce(ui, "trouvés", row.min, &said);
-            let plugged = self.grid(ui, palette, &found, grid, &mut ids);
+            let plugged = self.grid(ui, palette, (&found, menu.proposed.as_ref()), grid, &mut ids);
             // Quand le filtre cache tout, le clavier reste au filtre.
             home = Some(
                 self.active
@@ -304,7 +476,8 @@ impl Ports {
         } else {
             Button::text(ADD, Look::Framed).with(Glyph::Plus)
         };
-        let add = add.width(width).show(ui, palette);
+        // Le menu s'ouvre avec le clavier sur ce bouton : son cadre attend que le clavier bouge.
+        let add = add.width(width).rings(self.is_moved).show(ui, palette);
         ids.push(add.id);
         if add.clicked() {
             let by_mouse = add.clicked_by(PointerButton::Primary);
@@ -369,7 +542,7 @@ impl Ports {
             self.shows = true;
         }
         if field.changed() {
-            self.shows = true;
+            (self.shows, self.is_moved) = (true, false);
         }
 
         let place = Rect::from_min_max(pos2(row.right() - check, row.top()), row.max);
@@ -421,7 +594,7 @@ impl Ports {
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
-        found: &[&PortChoice],
+        (found, proposed): (&[&PortChoice], Option<&ObjectId>),
         tall: f32,
         ids: &mut Vec<Id>,
     ) -> Option<(Pick, bool)> {
@@ -461,7 +634,7 @@ impl Ports {
             }
             let (height, gap) = CELL;
             let count = COLUMNS as f32;
-            let room = width - BAR - gap;
+            let room = width - BAR - ui.spacing().scroll.bar_inner_margin;
             let side = (room - (count - 1.0) * gap) / count;
             let rows = found.len().div_ceil(COLUMNS) as f32;
             let whole = vec2(room, rows * (height + gap) - gap);
@@ -471,7 +644,13 @@ impl Ports {
                 let corner = whole.min + vec2(column * (side + gap), row * (height + gap));
                 let rect = Rect::from_min_size(corner, vec2(side, height));
                 let is_active = rank == active;
-                let response = port_at(ui, palette, rect, port, is_active);
+                // Le port proposé garde son bord épais quand le clavier est allé ailleurs.
+                let is_next = if self.is_moved {
+                    Some(&port.id) == proposed
+                } else {
+                    is_active
+                };
+                let response = port_at(ui, palette, rect, port, (is_active, is_next, self.is_moved));
                 if is_active {
                     ids.push(response.id);
                     if std::mem::take(&mut self.shows) {
@@ -538,25 +717,18 @@ fn cell(id: &ObjectId) -> Id {
     Id::unique("Ports").with(id.as_str())
 }
 
-/// Où se pose le menu : à droite de l'équipement, à gauche, sinon là où il tient.
-fn beside(device: Rect, size: egui::Vec2, free: Rect) -> Pos2 {
-    let right = device.right() + AWAY;
-    let left = device.left() - AWAY - size.x;
-    let x = if right + size.x <= free.right() || left < free.left() {
-        right
-    } else {
-        left
+/// Vrai si cette touche peut mener le clavier ailleurs dans le menu.
+fn moves_keyboard(event: &Event) -> bool {
+    let Event::Key {
+        key, pressed: true, ..
+    } = event
+    else {
+        return false;
     };
-    let inside = |value: f32, low: f32, high: f32| value.min(high).max(low);
-    pos2(
-        inside(x, free.left(), free.right() - size.x),
-        inside(
-            device.center().y - size.y / 2.0,
-            free.top(),
-            free.bottom() - size.y,
-        ),
+    matches!(
+        key,
+        Key::Tab | Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End
     )
-    .round()
 }
 
 /// Un texte d'une ligne, au milieu de sa hauteur. Trop long, il finit par des points.
@@ -569,8 +741,14 @@ fn written(ui: &Ui, text: &str, font: egui::FontId, color: Color32, at: Pos2, ro
     ui.painter().galley(pos2(at.x, top), galley, color);
 }
 
-/// Pose un port. `is_active` : le clavier s'y arrête, et sur lui seul.
-fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active: bool) -> Response {
+/// Pose un port. `is_active` : le clavier s'y arrête, et sur lui seul. `is_next` : c'est le port proposé. `rings` : le cadre du clavier se voit.
+fn port_at(
+    ui: &Ui,
+    palette: &Palette,
+    rect: Rect,
+    port: &PortChoice,
+    (is_active, is_next, rings): (bool, bool, bool),
+) -> Response {
     let stops = if is_active {
         Sense::FOCUSABLE
     } else {
@@ -594,7 +772,8 @@ fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active:
     }
     let painter = ui.painter();
     let corner = CornerRadius::same(RADIUS_TOUCH);
-    let is_lit = is_free && (response.hovered() || response.has_focus());
+    let is_next = is_free && is_next;
+    let is_lit = is_free && response.hovered();
     let (fill, ink, second) = match (is_free, is_lit) {
         (true, true) => (palette.active, palette.on_active, palette.on_active),
         (true, false) => (palette.field, palette.ink, palette.second),
@@ -602,8 +781,12 @@ fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active:
     };
     painter.rect_filled(rect, corner, fill);
     if is_free {
-        let edge = if is_active { palette.ink } else { palette.border };
-        painter.rect_stroke(rect, corner, Stroke::new(1.0, edge), StrokeKind::Inside);
+        let edge = if is_next {
+            Stroke::new(NEXT, palette.ink)
+        } else {
+            Stroke::new(1.0, palette.border)
+        };
+        painter.rect_stroke(rect, corner, edge, StrokeKind::Inside);
     } else {
         // Pris : un tour en tirets, sans compter sur la couleur.
         let line = Stroke::new(1.0, palette.border);
@@ -617,7 +800,7 @@ fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active:
             cables::dashed(painter, &ends, line, &[3.0, 3.0]);
         }
     }
-    let font = if is_free { strong(TEXT) } else { regular(TEXT) };
+    let font = if is_next { strong(TEXT) } else { regular(TEXT) };
     // `before` : la place d'une flèche, devant le texte.
     let line = |text: &str, font: egui::FontId, color: Color32, y: f32, before: f32| {
         let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
@@ -637,7 +820,10 @@ fn port_at(ui: &Ui, palette: &Palette, rect: Rect, port: &PortChoice, is_active:
     if leads {
         Glyph::Right.paint_in(painter, pos2(left + ARROW / 2.0, y), ARROW, second);
     }
-    focus_ring(ui, &response, rect.shrink(2.0), palette);
+    if rings {
+        // Au bord du port : le bord épais reste entier dedans.
+        focus_ring(ui, &response, rect.shrink(1.0), palette);
+    }
     if is_free {
         response
     } else {

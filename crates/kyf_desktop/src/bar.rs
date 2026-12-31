@@ -207,7 +207,9 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let hand = pick(Action::PickHand, Glyph::Hand, Tool::Hand);
     let (name, tip) = shortcuts::of(Action::Add).map_or(("", ""), |line| (line.name, line.tip));
     let add = Button::text(name, Look::Primary).with(Glyph::Plus).tip(tip);
-    let add = Some((add.held(adds), Does::Do(Action::Add)));
+    // Un seul bouton plein : celui de l'outil en main. Avec la sélection, c'est lui.
+    let add = add.held(adds).rests(!adds && (links || held != Tool::Select));
+    let add = Some((add, Does::Do(Action::Add)));
     let (name, tip) = shortcuts::of(Action::Connect).map_or(("", ""), |line| (line.name, line.tip));
     let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
     let connect = Some((connect, Does::Cables));

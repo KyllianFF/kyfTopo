@@ -31,7 +31,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
 - La fenêtre peut changer de taille : « Tout voir » recadre le plan tant que la vue et le schéma n'ont pas changé ; sinon le centre reste au centre, au même zoom. L'écran n'est jamais vide.
 - « Tout voir » s'approche jusqu'à 200 % d'un petit schéma sur un grand écran.
-- Le cadre du clavier et celui du menu des ports entourent l'équipement et son nom, sans barrer le texte.
+- Le cadre du clavier entoure l'équipement et son nom, sans barrer le texte.
+- Pendant que l'on tire un câble, l'équipement que l'on branche se soulève, celui sous le pointeur aussi, et rien ne pâlit. Une étiquette dit le port de départ (« Départ 1/5 »). En contraste élevé, quatre coins épais entourent l'équipement.
+- La liste des ports ne cache plus l'équipement, ni son nom, ni l'autre bout du câble : elle se pose à côté, reliée par un petit trait. S'il n'y a pas la place, le plan glisse juste assez, puis revient, même si la fenêtre a changé de taille entre-temps. Si vous l'avez bougé vous-même, il reste où il est. Dans une petite fenêtre, elle se pose en bas, sur toute la largeur.
+- Le port proposé a un bord épais. Le cadre du clavier n'apparaît qu'après une flèche ou Tab, dans la liste comme sur le plan ; Entrée branche dès l'ouverture. Sur l'équipement de départ, il n'entoure que l'étiquette « Départ ».
+- Le câble que l'on tire se lit aussi par-dessus un câble déjà là.
+- Dans la barre du bas, seul l'outil en main est mis en avant : « Ajouter » n'est plus plein quand on tient « Connecter » ou la main.
 - Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
 - Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
 - Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.

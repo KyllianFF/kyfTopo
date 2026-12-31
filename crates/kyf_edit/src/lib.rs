@@ -15,7 +15,7 @@ mod setting;
 mod shift;
 
 pub use add::{free_place, free_place_in};
-pub use connect::{Plug, PlugPort};
+pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;

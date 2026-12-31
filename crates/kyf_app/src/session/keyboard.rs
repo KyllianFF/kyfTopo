@@ -127,6 +127,19 @@ impl Session {
         }
     }
 
+    /// Donne le clavier à un objet, sans bouger la vue.
+    pub fn hold(&mut self, id: &ObjectId) {
+        self.current = Some(id.clone());
+    }
+
+    /// Vrai si cet objet se voit en entier entre les barres.
+    pub fn sees(&self, id: &ObjectId, insets: Insets) -> bool {
+        self.place(id).is_some_and(|place| {
+            let across = place.min.x >= insets.side && place.max.x <= self.size.x - insets.side;
+            across && place.min.y >= insets.top && place.max.y <= self.size.y - insets.bottom
+        })
+    }
+
     /// Fait glisser la vue juste assez pour montrer un objet.
     pub(crate) fn show(&mut self, id: &ObjectId, insets: Insets) {
         let Some(place) = self.place(id) else { return };
@@ -188,23 +201,22 @@ impl Session {
         }
     }
 
-    /// Ce qu'entoure un cadre, celui du clavier ou du menu des ports : l'objet et, pour un équipement, ce qui s'écrit à côté de lui. Le cadre ne barre ainsi jamais
+    /// Ce qu'entoure le cadre du clavier : l'objet et, pour un équipement, ce qui s'écrit à côté de lui. Le cadre ne barre ainsi jamais
     /// son nom.
     pub fn surrounds(&self, id: &ObjectId) -> Option<Rect> {
         let place = self.place(id)?;
+        Some(self.text_place(id).map_or(place, |text| place.union(&text)))
+    }
+
+    /// La place à l'écran de ce qui s'écrit à côté d'un équipement : son nom et son adresse. `None` si rien ne s'y écrit à ce zoom.
+    pub fn text_place(&self, id: &ObjectId) -> Option<Rect> {
+        let place = self.place(id)?;
         let shown = self.plan.document();
-        let Some((rank, from)) = shown
-            .rank(id)
-            .and_then(|rank| Some((rank, shown.devices().get(rank)?)))
-        else {
-            return Some(place);
-        };
+        let rank = shown.rank(id)?;
+        let from = shown.devices().get(rank)?;
         let own = Target::Device(rank);
-        let items = self.scene().items.iter().enumerate().rev();
-        let written = items
-            .take_while(|(_, item)| matches!(item.shape, Shape::Label(_)))
-            .filter(|(rank, _)| self.plan.ties.owner(*rank) == Some(own))
-            .map(|(_, item)| item);
+        let written = self.plan.ties.written(rank).iter();
+        let written = written.filter_map(|item| self.scene().items.get(*item));
         let revealed = self.revealed().filter(|(_, target)| *target == own);
         // Un équipement déplacé emporte ses textes, que le plan montre encore à l'ancienne place.
         let old = self.view.to_screen(Point::new(from.position.x, from.position.y));
@@ -214,7 +226,7 @@ impl Session {
             let moved = |point: Point| Point::new(point.x + x, point.y + y);
             Some(Rect::from_points(moved(text.min), moved(text.max)))
         });
-        Some(texts.fold(place, |all, text| all.union(&text)))
+        texts.reduce(|all, text| all.union(&text))
     }
 
     /// L'équipement qui suit celui-ci dans l'ordre où l'on lit, ou qui le précède.

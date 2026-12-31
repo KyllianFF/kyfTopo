@@ -343,7 +343,7 @@ fn la_copie_qui_tombe_hors_de_l_ecran_se_montre() {
     assert_eq!(session.view().zoom, zoom);
 }
 
-/// Les cadres peints autour de ce point du plan : celui du clavier, et celui de l'équipement dont on choisit un port.
+/// Les cadres magenta peints autour de ce point du plan : celui du clavier.
 fn frames(window: &Window, around: egui::Pos2) -> Vec<egui::Rect> {
     let ink = theme::color(
         theme::Palette::now(&window.ctx).scene,
@@ -360,7 +360,7 @@ fn frames(window: &Window, around: egui::Pos2) -> Vec<egui::Rect> {
     own.collect()
 }
 
-/// Un cadre entoure l'équipement et son nom : son trait ne barre jamais le texte, menu de ports ouvert ou non.
+/// Le cadre du clavier entoure l'équipement et son nom : son trait ne barre jamais le texte. Menu des ports ouvert, il n'y en a plus.
 #[test]
 fn aucun_cadre_ne_coupe_le_nom() {
     let alone = |kind: &str, name: &str| {
@@ -421,11 +421,19 @@ fn aucun_cadre_ne_coupe_le_nom() {
                     }
                 };
                 look(&window, "clavier");
-                // Connecter : le menu de ses ports s'ouvre, et un cadre dit de qui il parle.
+                // Connecter : le menu de ses ports s'ouvre et prend le clavier. L'icône soulevée dit de qui il parle.
                 letters(&mut window, "c");
                 window.run();
                 assert!(window.state().tools().cable().unwrap().asks().is_some());
-                look(&window, "ports");
+                let session = window.state().session();
+                let icon = session.place(&device.id).unwrap().center();
+                let frames = frames(&window, pos2(icon.x as f32, icon.y as f32));
+                assert!(frames.is_empty(), "{} : {frames:?}", device.name);
+                let marks: Vec<_> = session.focus().devices().collect();
+                assert!(
+                    marks.contains(&(rank, kyf_app::focus::Mark::Plugged)),
+                    "{marks:?}"
+                );
             }
         }
     }

@@ -22,6 +22,7 @@ pub mod meter;
 pub mod native;
 mod notice;
 mod open;
+mod plug;
 mod ports;
 mod recovery;
 pub mod relief;

@@ -130,6 +130,8 @@ pub struct Session {
     current: Option<ObjectId>,
     /// Le câble dont un bout est en main.
     apart: Option<ObjectId>,
+    /// Les équipements où va le câble en main. `None` : il n'y en a pas.
+    plugged: Option<Vec<ObjectId>>,
     /// D'où part la vue quand la fenêtre change de taille. `None` : rien ne l'a encore cadrée.
     frame: Option<Frame>,
 }
@@ -229,6 +231,7 @@ impl Session {
             focus: Arc::default(),
             current: None,
             apart: None,
+            plugged: None,
             frame: None,
         }
     }
@@ -847,6 +850,16 @@ impl Session {
         }
     }
 
+    /// Un câble est en main, et va à ces équipements : ils ressortent, et rien ne pâlit. `None` : il n'y en a pas. Vrai si cela change.
+    pub(crate) fn set_plugged(&mut self, ends: Option<Vec<ObjectId>>) -> bool {
+        let is_new = self.plugged != ends;
+        if is_new {
+            self.plugged = ends;
+            self.refocus();
+        }
+        is_new
+    }
+
     /// Ce qui est survolé.
     pub fn hovered(&self) -> Option<Target> {
         self.hovered
@@ -859,7 +872,15 @@ impl Session {
 
     fn refocus(&mut self) {
         self.chosen = self.chosen();
-        self.focus = Arc::new(self.plan.ties.focus(self.hovered, &self.chosen));
+        let ties = &self.plan.ties;
+        self.focus = Arc::new(match &self.plugged {
+            Some(ends) => {
+                let shown = self.plan.document();
+                let ends: Vec<usize> = ends.iter().filter_map(|id| shown.rank(id)).collect();
+                ties.plugging(&ends, &self.chosen)
+            }
+            None => ties.focus(self.hovered, &self.chosen),
+        });
         self.reveal_labels();
     }
 
@@ -867,7 +888,7 @@ impl Session {
     fn reveal_labels(&mut self) {
         let plan = Arc::clone(&self.plan);
         let before = std::mem::take(&mut self.revealed);
-        if self.hovered.is_none() && self.chosen.is_empty() {
+        if self.hovered.is_none() && self.chosen.is_empty() && self.plugged.is_none() {
             return;
         }
         let zoom = self.view.zoom;

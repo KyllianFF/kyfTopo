@@ -121,7 +121,7 @@ fn deux_clics_et_deux_ports_font_un_cable_choisi() {
     assert!(from.is_some() && tip == Tip::At(bench.screen(100.0, 300.0)));
     bench.move_to(400.0, 130.0);
     let (_, tip) = bench.tools.cable_line(&bench.session).unwrap();
-    assert!(matches!(tip, Tip::On(place) if place.contains(bench.screen(400.0, 130.0))));
+    assert_eq!(tip, Tip::On(ObjectId::new("pc")));
     bench.click(400.0, 130.0);
     assert_eq!(*bench.session.document(), start);
     let (name, effect) = bench.accept();

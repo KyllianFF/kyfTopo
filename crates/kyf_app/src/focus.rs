@@ -35,11 +35,13 @@ pub enum Mark {
     Hovered,
     /// Choisi.
     Selected,
+    /// Au bout du câble en main : le port s'y choisit, y est choisi, ou s'y choisirait d'un clic.
+    Plugged,
 }
 
 impl Mark {
-    /// Les trois, de la plus discrète à la plus franche.
-    pub const ALL: [Self; 3] = [Self::Neighbour, Self::Hovered, Self::Selected];
+    /// Toutes, dans l'ordre où elles se dessinent.
+    pub const ALL: [Self; 4] = [Self::Neighbour, Self::Hovered, Self::Selected, Self::Plugged];
 }
 
 /// Ce qui est choisi, par ses rangs dans un plan.
@@ -146,6 +148,8 @@ pub(crate) struct Ties {
     sets: Vec<Vec<usize>>,
     /// Pour chaque câble, les étiquettes partagées qui parlent de lui. Triés.
     sets_of: Vec<(usize, usize)>,
+    /// Ce qui s'écrit à côté de chaque équipement, dans la scène.
+    written: Vec<Vec<usize>>,
 }
 
 impl Ties {
@@ -194,7 +198,16 @@ impl Ties {
             .speakers
             .iter()
             .map(|speaker| Some(Target::from(*speaker)));
-        let owners = owners.chain(speakers).collect();
+        let owners: Vec<Option<Target>> = owners.chain(speakers).collect();
+        let mut written = vec![Vec::new(); document.devices().len()];
+        let labels = items.iter().zip(&owners).enumerate().rev();
+        for (item, (_, owner)) in labels.take_while(|(_, (item, _))| matches!(item.shape, Shape::Label(_))) {
+            if let Some(Target::Device(rank)) = owner
+                && let Some(own) = written.get_mut(*rank)
+            {
+                own.push(item);
+            }
+        }
         let sets = drawing.labels.sets().to_vec();
         let mut sets_of: Vec<(usize, usize)> = sets
             .iter()
@@ -209,7 +222,13 @@ impl Ties {
             ends,
             sets,
             sets_of,
+            written,
         }
+    }
+
+    /// Ce qui s'écrit à côté de cet équipement : ses éléments dans la scène.
+    pub(crate) fn written(&self, device: usize) -> &[usize] {
+        self.written.get(device).map_or(&[], Vec::as_slice)
     }
 
     /// Ce que représente un élément de la scène.
@@ -293,6 +312,16 @@ impl Ties {
         focus
     }
 
+    /// Ce qui ressort tant qu'un câble est en main : ce qui est choisi, et les équipements où il va. Rien ne pâlit, et aucun câble ne
+    /// s'épaissit pour eux : on voit où l'on branche.
+    pub(crate) fn plugging(&self, ends: &[usize], chosen: &Chosen) -> Focus {
+        let mut focus = self.focus(None, chosen);
+        focus
+            .devices
+            .extend(ends.iter().map(|rank| (*rank, Mark::Plugged)));
+        focus
+    }
+
     fn is_chosen(&self, target: Target, chosen: &Chosen) -> bool {
         match target {
             Target::Device(rank) => chosen.devices.contains(&rank),
@@ -339,6 +368,11 @@ impl Ties {
             _ => None,
         };
         let mut devices: Vec<usize> = first.into_iter().collect();
+        // Le nom de ce que l'on branche se lit toujours.
+        let plugged = focus.devices().filter(|(_, mark)| *mark == Mark::Plugged);
+        let plugged = plugged.map(|(rank, _)| rank);
+        devices.extend(plugged.filter(|rank| first != Some(*rank) && selected != Some(*rank)));
+        devices.sort_unstable();
         let always = devices.len();
         if !focus.fades {
             return Wanted {

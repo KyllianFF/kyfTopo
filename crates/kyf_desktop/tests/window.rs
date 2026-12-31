@@ -33,6 +33,12 @@ mod link;
 mod modify;
 #[path = "window/natural.rs"]
 mod natural;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/ports.rs"]
+mod ports;
 #[path = "window/reach.rs"]
 mod reach;
 

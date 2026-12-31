@@ -406,6 +406,8 @@ pub struct Button<'a> {
     small: bool,
     tight: bool,
     enabled: bool,
+    rests: bool,
+    rings: bool,
 }
 
 impl<'a> Button<'a> {
@@ -423,6 +425,8 @@ impl<'a> Button<'a> {
             small: false,
             tight: false,
             enabled: true,
+            rests: false,
+            rings: true,
         }
     }
 
@@ -496,6 +500,18 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Le bouton principal perd son fond si `rests` est vrai, sans changer de largeur : un autre outil est en main.
+    pub fn rests(mut self, rests: bool) -> Self {
+        self.rests = rests;
+        self
+    }
+
+    /// Le cadre du clavier ne se voit pas si `rings` est faux.
+    pub fn rings(mut self, rings: bool) -> Self {
+        self.rings = rings;
+        self
+    }
+
     /// Un bouton d'un lot à venir : à sa place, mais inactif.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
@@ -566,7 +582,7 @@ impl<'a> Button<'a> {
         let is_ringed = is_contrast && lit && self.look == Look::Framed && self.held.is_none();
         let lit = lit && !is_ringed;
         let (fill, ink) = match self.look {
-            Look::Primary if self.enabled => (palette.ink, palette.on_ink),
+            Look::Primary if self.enabled && !self.rests => (palette.ink, palette.on_ink),
             _ if lit => (palette.active, palette.on_active),
             Look::Danger => (palette.surface, palette.alert),
             Look::Framed => (palette.field, palette.ink),
@@ -633,7 +649,9 @@ impl<'a> Button<'a> {
             let place = pos2(left + CHEVRON / 2.0, rect.center().y);
             Glyph::Down.paint_in(painter, place, CHEVRON, drawn);
         }
-        focus_ring(ui, &response, rect, palette);
+        if self.rings {
+            focus_ring(ui, &response, rect, palette);
+        }
         // Entrée ouvre un menu dans cette même image : egui n'admet pas la bulle avec lui.
         let Some(tip) = self.tip.filter(|_| !response.clicked()) else {
             return response;
