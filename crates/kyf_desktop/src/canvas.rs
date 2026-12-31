@@ -4,6 +4,7 @@
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
 pub mod miniature;
+pub mod viewer;
 
 use crate::cables;
 use crate::drawings::{Drawings, WHITE, push_quad};
@@ -819,7 +820,8 @@ impl Brush<'_> {
         for (more, token) in CABLE_OUTLINE {
             for (item, target) in &*cables {
                 if matches!(target, Some(Target::Cable(rank)) if self.focus.is_chosen_cable(*rank)) {
-                    self.outline(item, *target, more, token);
+                    let color = self.color(token);
+                    self.outline(item, *target, more, color);
                 }
             }
         }
@@ -829,8 +831,7 @@ impl Brush<'_> {
     }
 
     /// Le trait d'un câble, plein et plus large de `more`.
-    fn outline(&mut self, item: &Item, target: Option<Target>, more: f32, token: Token) {
-        let color = self.color(token);
+    fn outline(&mut self, item: &Item, target: Option<Target>, more: f32, color: Color32) {
         let extra = self.relief.extra(target);
         match &item.shape {
             kyf_scene::Shape::Path { path, stroke } => {

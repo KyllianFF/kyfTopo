@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub enum Wanted {
     /// Des fichiers à ouvrir.
     Files,
+    /// Des dessins de draw.io à importer.
+    Drawings,
     /// Un seul fichier, celui d'un schéma qui a perdu le sien : son dossier d'avant.
     One(Option<PathBuf>),
     /// Où enregistrer : le dossier d'avant, et le nom à proposer.
@@ -105,7 +107,12 @@ mod system {
 
     /// Ouvre la fenêtre, et attend. Le disque se regarde ici, jamais sur le fil de la fenêtre.
     fn ask(dialog: FileDialog, wanted: Wanted) -> Vec<PathBuf> {
-        let dialog = dialog.add_filter("Schémas kyfTopo", &[EXTENSION]);
+        let dialog = match wanted {
+            // Un dessin de draw.io mène au compte rendu de son import.
+            Wanted::Files => dialog.add_filter("Schémas kyfTopo et draw.io", &[EXTENSION, "drawio", "xml"]),
+            Wanted::Drawings => dialog.add_filter("Dessins draw.io", &["drawio", "xml"]),
+            Wanted::One(_) | Wanted::Place(..) => dialog.add_filter("Schémas kyfTopo", &[EXTENSION]),
+        };
         let start = |dialog: FileDialog, folder: Option<PathBuf>| {
             let usual = || kyf_windows::documents().map(|documents| documents.join(FOLDER));
             match folder.or_else(usual).filter(|folder| folder.is_dir()) {
@@ -114,7 +121,7 @@ mod system {
             }
         };
         match wanted {
-            Wanted::Files => start(dialog, None).pick_files().unwrap_or_default(),
+            Wanted::Files | Wanted::Drawings => start(dialog, None).pick_files().unwrap_or_default(),
             Wanted::One(folder) => start(dialog, folder).pick_file().into_iter().collect(),
             Wanted::Place(folder, name) => {
                 let dialog = start(dialog, folder).set_file_name(name);

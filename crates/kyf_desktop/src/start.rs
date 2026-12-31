@@ -22,7 +22,7 @@ const TITLE: &str = "Ou partez d'un modèle";
 /// Choisir un fichier à ouvrir.
 const OPEN: &str = "Ouvrir…";
 /// Lire un fichier d'un autre programme.
-const IMPORT: &str = "Importer…";
+pub const IMPORT: &str = "Importer…";
 /// Les modèles, dans l'ordre des planches.
 const MODELS: [Sample; 6] = [
     Sample::Template(Template::SmallOffice),
@@ -49,6 +49,8 @@ pub enum Ask {
     Model(Sample),
     /// Choisir un fichier à ouvrir.
     Open,
+    /// Importer un dessin d'un autre programme.
+    Import,
     /// Reprendre ce travail.
     Take(LeftoverId),
     /// L'écarter : il va dans les versions précédentes.
@@ -149,9 +151,11 @@ impl Start {
         }
         ui.add_space(if is_small { GAP } else { BETWEEN });
         let open = Button::text(OPEN, Look::Framed).with(Glyph::Folder);
-        let import = Button::text(IMPORT, Look::Framed).with(Glyph::Take).soon();
-        if row(ui, palette, vec![open, import], &mut self.places) == Some(0) {
-            asked = Some(Ask::Open);
+        let import = Button::text(IMPORT, Look::Framed).with(Glyph::Take);
+        match row(ui, palette, vec![open, import], &mut self.places) {
+            Some(0) => asked = Some(Ask::Open),
+            Some(_) => asked = Some(Ask::Import),
+            None => {}
         }
         let left = tabs.leftovers().iter().filter(|left| left.note.closed);
         let left: Vec<&Leftover> = left.collect();
