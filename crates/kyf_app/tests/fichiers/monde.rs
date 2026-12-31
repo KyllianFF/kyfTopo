@@ -508,6 +508,7 @@ fn recovery_job(job: &RecoveryJob) -> &'static str {
         RecoveryJob::SetAside(_) => "set aside",
         RecoveryJob::Discard => "discard",
         RecoveryJob::GiveUp(_) => "give up",
+        RecoveryJob::PutAside(_) => "put aside",
     }
 }
 

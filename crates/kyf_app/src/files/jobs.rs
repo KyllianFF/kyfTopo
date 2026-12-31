@@ -318,8 +318,8 @@ pub enum FileReply {
     Changed(Fingerprint, Option<Duration>),
     /// Ce que contient le fichier maintenant.
     Theirs(Box<Found>),
-    /// Le fichier choisi suit maintenant ce travail. `Some` : il a un autre contenu, à départager.
-    Attached(Place, Option<Lock>, Option<Fingerprint>),
+    /// Le fichier choisi suit maintenant ce travail.
+    Attached(Box<Attached>),
     /// Ce qu'est devenu le fichier.
     Outside(Outside),
     /// Le fichier a toujours le contenu connu.
@@ -379,6 +379,8 @@ pub enum RecoveryJob {
     Discard,
     /// L'utilisateur accepte de perdre ce travail, qui vient de ce fichier : sa copie, plus ancienne, va dans les versions.
     GiveUp(Option<PathBuf>),
+    /// « Écarter » un travail fermé, qui vient de ce fichier : la même chose, mais l'utilisateur attend la réponse.
+    PutAside(Option<PathBuf>),
     /// Chercher ce qu'un autre lancement a laissé.
     Leftovers,
     /// « Reprendre » : ce reste devient la copie de ce travail.
@@ -403,6 +405,18 @@ pub struct Leftover {
     pub secrecy: Secrecy,
 }
 
+/// Le fichier que l'on vient de retrouver.
+pub struct Attached {
+    /// Où il est.
+    pub place: Place,
+    /// S'il ne se modifie pas.
+    pub lock: Option<Lock>,
+    /// L'empreinte de ce qu'il contient, si ce n'est pas le contenu que l'on connaît : il faudra départager.
+    pub stranger: Option<Fingerprint>,
+    /// À cette heure-là, ce poste n'en gardait aucune version : celles du fichier perdu peuvent y aller. `None` : il en a déjà.
+    pub bare_since: Option<Duration>,
+}
+
 /// Ce que répond le fil des reprises.
 pub enum RecoveryReply {
     /// La copie est écrite, vidée et relue ; ou elle ne l'est pas, et la précédente est intacte.
@@ -415,6 +429,8 @@ pub enum RecoveryReply {
     Leftovers(Vec<Leftover>, usize),
     /// Un reste est écarté, ou n'a pas pu l'être : il est alors toujours là.
     SetAside(LeftoverId, Result<(), Failure>),
+    /// La copie de ce travail est écartée, ou n'a pas pu l'être : elle est alors toujours là.
+    PutAside(Result<(), Failure>),
 }
 
 /// Une demande, pour un travail.
@@ -447,11 +463,17 @@ impl Reply {
                 ShelfReply::Recents(_) | ShelfReply::Preview(..) => None,
                 ShelfReply::Versions(work, _)
                 | ShelfReply::Looked(work, ..)
-                | ShelfReply::Kept(work, _)
+                | ShelfReply::Counted(work, _)
+                | ShelfReply::Kept(work, ..)
                 | ShelfReply::Erased(work, _) => Some(*work),
             },
         }
     }
+}
+
+/// Le nom d'un travail qui s'ouvre à côté de son fichier.
+pub(crate) fn beside(name: &str) -> String {
+    format!("{name} (reprise)")
 }
 
 /// Le nom à montrer pour un fichier : sans son extension, si c'est la nôtre.

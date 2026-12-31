@@ -16,6 +16,7 @@ mod hasard;
 mod lancement;
 mod monde;
 mod onglets;
+mod passe;
 mod protege;
 mod recents;
 mod relecture;

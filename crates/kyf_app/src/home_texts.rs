@@ -73,6 +73,10 @@ pub const NO_PICTURE: [&str; 2] = [
     "Pas d'aperçu sur ce poste",
     "Il sera gardé quand vous ouvrirez le schéma. D'ici là, le fichier n'est pas lu.",
 ];
+/// Et quand il n'y en aura jamais.
+pub const PROTECTED: &str = "Pas d'aperçu : ce schéma est protégé.";
+/// Sur « Revenir à cette version », grisé.
+pub const CANNOT_GO_BACK: &str = "Lecture seule : rien ne peut changer ici.";
 
 /// Les lignes du menu d'un schéma.
 pub mod menu {
@@ -237,6 +241,8 @@ pub const EARLIER: &str = "Plus tôt";
 pub const NOW: &str = "Maintenant";
 /// Il n'y en a pas d'autre.
 pub const NO_VERSION: &str = "Pas encore d'autre version.";
+/// Leur dossier ne s'est pas laissé lire.
+pub const UNREADABLE_VERSIONS: &str = "Les versions n'ont pas pu être lues.";
 /// Ferme le panneau.
 pub const CLOSE: &str = "Fermer les versions";
 

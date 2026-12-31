@@ -14,10 +14,10 @@
 //! même si le fichier d'avant ne répond plus. Le travail ne change de fichier qu'à leur réussite.
 
 use super::jobs::{
-    Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob,
+    Attached, Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob,
     RecoveryReply, Written,
 };
-use super::{Note, Saving, Seen};
+use super::{Note, RecentId, Saving, Seen};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_model::Document;
@@ -111,6 +111,9 @@ pub(crate) enum Effect {
     Stay(bool),
     /// Rouvert, il laisse la place à un autre onglet, qui a maintenant son fichier.
     GiveWay(Work),
+    /// « Chercher le fichier… » : il était au premier chemin, il est au second, qui n'avait aucune version à cette heure-là. Les
+    /// siennes le suivent.
+    Moved(PathBuf, PathBuf, Duration),
     /// Son fichier vient d'être enregistré, ou relu : pour la liste des récents.
     Seen(Box<Seen>),
     /// À dire à l'utilisateur.
@@ -295,6 +298,9 @@ pub struct Keeping {
     sought: Option<PathBuf>,
     /// L'empreinte du contenu dont ce travail est parti : ce que nous avons lu ou écrit, jamais ce qu'un autre y a mis.
     known: Option<String>,
+    /// Le fichier retrouvé ailleurs a un autre contenu : l'ancienne place, dont les versions iront à la nouvelle si l'utilisateur
+    /// choisit ce fichier, et l'heure où la nouvelle n'en avait aucune. Vrai dès qu'il a choisi « Garder la mienne ».
+    following: Option<(PathBuf, Duration, bool)>,
     /// Si le système chiffre ce travail, ou l'a chiffré un jour : son fichier et sa copie doivent l'être aussi, jusqu'à la fin.
     secrecy: Secrecy,
     /// L'utilisateur accepte que ce fichier-ci ne le soit pas. Ne vaut pour aucun autre.
@@ -359,6 +365,7 @@ impl Keeping {
             errand: None,
             sought: None,
             known: None,
+            following: None,
             secrecy: Secrecy::Ordinary,
             in_clear: false,
             is_exposed: false,
@@ -398,6 +405,7 @@ impl Keeping {
             errand: Some(errand),
             secrecy: place.secrecy,
             known: Some(place.fingerprint.to_string()),
+            following: None,
             place: Some(place),
             lock,
             ..Self::blank(work, String::new(), session)
@@ -831,6 +839,12 @@ impl Keeping {
         self.reopening = self.place.is_some();
     }
 
+    /// Fermé, il perd son fichier, et prend ce nom : un travail plus récent y a droit.
+    pub(crate) fn leave_file(&mut self, title: String, now: Duration) {
+        self.detach(now);
+        self.title = title;
+    }
+
     /// Si l'onglet peut se fermer. D'abord le fichier ; après deux secondes, la copie de reprise suffit ; si aucun des deux n'a le
     /// travail, c'est à l'utilisateur de décider.
     pub fn leaving(&self, now: Duration) -> Leaving {
@@ -903,9 +917,19 @@ impl Keeping {
         }
     }
 
+    /// Vrai si une copie de reprise est là, que personne n'a encore demandé de retirer.
+    pub(crate) fn has_draft(&self) -> bool {
+        self.copy.exists && self.copy.retired_at != Some(self.copy.sent)
+    }
+
+    /// L'empreinte de son fichier, tel qu'on l'a vu la dernière fois.
+    pub(crate) fn known(&self) -> Option<&str> {
+        self.known.as_deref()
+    }
+
     /// L'utilisateur accepte de perdre ce travail : sa copie de reprise, s'il en reste une, va dans les versions.
     pub(crate) fn set_draft_aside(&mut self) {
-        if self.copy.exists && self.copy.retired_at != Some(self.copy.sent) {
+        if self.has_draft() {
             self.copy.retired_at = Some(self.copy.sent);
             // Une écriture encore en route ira dans les versions elle aussi.
             self.copy.is_leaving = true;
@@ -1154,6 +1178,9 @@ impl Keeping {
         };
         match wish {
             Wish::Mine => {
+                if let Some((.., is_chosen)) = &mut self.following {
+                    *is_chosen = true;
+                }
                 self.file.start(self.current.clone(), now);
                 self.demand(FileJob::KeepMine(found, self.written()));
             }
@@ -1271,9 +1298,33 @@ impl Keeping {
                 }
                 return self.hide_if_closed();
             }
-            FileReply::Attached(place, lock, found) => {
+            FileReply::Attached(attached) => {
+                let Attached {
+                    place,
+                    lock,
+                    stranger: found,
+                    bare_since,
+                } = *attached;
                 let behind = self.file.behind;
+                let sought = match &away.goal {
+                    Goal::Find(path, _) => Some(RecentId::of(path)),
+                    _ => None,
+                };
+                // Une recherche que personne n'a demandée va où il était déjà.
+                let old = self
+                    .path()
+                    .filter(|old| sought.is_some_and(|sought| sought != RecentId::of(old)));
+                // Jamais vers des versions qu'il a déjà.
+                let old = old.map(Path::to_owned).zip(bare_since);
                 self.move_to(away.errand);
+                if let Some((old, since)) = old {
+                    if found.is_none() {
+                        self.out.push(Effect::Moved(old, place.path.clone(), since));
+                    } else {
+                        // Peut-être le mauvais fichier : rien ne bouge avant le choix de l'utilisateur.
+                        self.following = Some((old, since, false));
+                    }
+                }
                 self.secrecy = self.secrecy.max(place.secrecy);
                 self.theirs_at = place.modified;
                 self.outdated = false;
@@ -1354,6 +1405,7 @@ impl Keeping {
         self.file = Writer::default();
         self.asked = None;
         self.wish = None;
+        self.following = None;
         self.reopening = false;
         self.in_clear = false;
         self.is_exposed = false;
@@ -1372,6 +1424,14 @@ impl Keeping {
         self.out.push(Effect::Freeze(lock.is_some()));
     }
 
+    /// Le conflit d'un fichier retrouvé ailleurs est tranché. `is_chosen` : l'utilisateur a pris ce fichier-là, et ses versions y vont.
+    fn lead_versions(&mut self, is_chosen: bool) {
+        let old = self.following.take().filter(|_| is_chosen);
+        if let (Some((old, since, _)), Some(place)) = (old, &self.place) {
+            self.out.push(Effect::Moved(old, place.path.clone(), since));
+        }
+    }
+
     fn detach(&mut self, now: Duration) {
         self.demand(FileJob::Forget);
         self.errand = None;
@@ -1379,6 +1439,7 @@ impl Keeping {
         self.place = None;
         self.sought = None;
         self.known = None;
+        self.following = None;
         self.outdated = false;
         self.lock = None;
         self.base = None;
@@ -1401,6 +1462,8 @@ impl Keeping {
         self.secrecy = self.secrecy.max(place.secrecy);
         self.known = Some(place.fingerprint.to_string());
         self.set_place(place, lock);
+        let is_chosen = matches!(self.following, Some((.., true)));
+        self.lead_versions(is_chosen);
         self.show_file(saving.clone());
         self.base = Some(Arc::clone(saving.document()));
         self.out.push(Effect::Kept(Some(Arc::clone(saving.document()))));
@@ -1416,6 +1479,16 @@ impl Keeping {
         if !self.changed {
             self.answer();
         }
+    }
+
+    /// S'il doit rester chiffré par le système.
+    pub(crate) fn secrecy(&self) -> Secrecy {
+        self.secrecy
+    }
+
+    /// Ce travail vient de recevoir un contenu protégé : il ne s'écrit plus en clair sans un oui.
+    pub(crate) fn protect(&mut self, secrecy: Secrecy) {
+        self.secrecy = self.secrecy.max(secrecy);
     }
 
     /// Ce que contient maintenant son fichier : pour la liste des récents.
@@ -1447,6 +1520,7 @@ impl Keeping {
 
     fn is_back(&mut self, now: Duration) {
         let was_broken = self.broken.take().is_some();
+        self.following = None;
         self.is_exposed = false;
         self.resume(now);
         self.file.at_once |= was_broken;
@@ -1600,6 +1674,7 @@ impl Keeping {
         let saving = session.saving();
         self.out.push(Effect::Replace(Box::new(session)));
         self.set_place(place, lock);
+        self.lead_versions(is_chosen);
         self.show_file(saving);
         if !is_chosen {
             self.out.push(Effect::Say(Said::Reloaded));
@@ -1651,7 +1726,7 @@ impl Keeping {
                     self.copy.retired_at = None;
                 }
             }
-            RecoveryReply::Leftovers(..) | RecoveryReply::SetAside(..) => {}
+            RecoveryReply::Leftovers(..) | RecoveryReply::SetAside(..) | RecoveryReply::PutAside(_) => {}
         }
     }
 }

@@ -1177,6 +1177,64 @@ mod tests {
         session
     }
 
+    /// Le dessin dépend de ceux d'avant : revenir à une version, annuler, rétablir, rendent chacun les mêmes octets, quel que soit le
+    /// chemin pris entre-temps.
+    #[test]
+    fn revenir_annuler_et_retablir_rendent_les_memes_octets() {
+        let bytes = |session: &Session| session.saving().bytes(None).unwrap();
+        let settle = |session: &mut Session| {
+            if let Some(draft) = session.draft() {
+                assert!(session.receive(draft.compute()));
+            }
+        };
+        for turn in 0..12_usize {
+            let mut session = Session::new(crate::samples::siege().unwrap());
+            let count = session.document().devices().len();
+            let walk = |session: &mut Session, start: usize| {
+                for step in start..start + 6 {
+                    let objects = vec![
+                        session.document().devices()[(step * 7 + turn * 3) % count]
+                            .id
+                            .clone(),
+                    ];
+                    let (x, y) = [(260.0, 0.0), (0.0, 180.0), (-340.0, 60.0)][(step + turn) % 3];
+                    let command = kyf_edit::Command::Move {
+                        objects,
+                        by: Position { x, y },
+                    };
+                    session.play(&command).unwrap();
+                    settle(session);
+                }
+            };
+            walk(&mut session, 0);
+            let old = bytes(&session);
+            walk(&mut session, 6);
+            let before = bytes(&session);
+            let past = crate::files::open(&old).unwrap().session;
+            assert!(session.go_back_to(&past).unwrap());
+            assert!(session.draft().is_none(), "son plan est déjà fait");
+            assert!(bytes(&session) == old, "revenir {turn}");
+            assert!(
+                session.undo().unwrap() && bytes(&session) == before,
+                "annuler {turn}"
+            );
+            settle(&mut session);
+            assert!(bytes(&session) == before, "annuler, une fois dessiné {turn}");
+            assert!(
+                session.redo().unwrap() && bytes(&session) == old,
+                "rétablir {turn}"
+            );
+            settle(&mut session);
+            assert!(bytes(&session) == old, "rétablir, une fois dessiné {turn}");
+            // Y revenir encore ne fait pas un pas de plus.
+            assert!(
+                !session
+                    .go_back_to(&crate::files::open(&old).unwrap().session)
+                    .unwrap()
+            );
+        }
+    }
+
     /// Vrai si le segment `a`-`b` touche le rectangle.
     fn crosses(a: Point, b: Point, area: &Rect) -> bool {
         let (mut enter, mut leave) = (0.0_f64, 1.0_f64);

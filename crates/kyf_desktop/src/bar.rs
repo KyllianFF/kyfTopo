@@ -505,7 +505,7 @@ fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>)
             asks.push(Ask::Versions);
         }
     } else {
-        versions.soon().show(ui, palette);
+        versions.because(home_texts::NO_FILE).show(ui, palette);
     }
 }
 
