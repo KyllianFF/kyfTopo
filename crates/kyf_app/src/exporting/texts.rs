@@ -244,6 +244,44 @@ pub fn left_aloud(all: &[Left]) -> String {
     format!("{LEFT} {}", lines.join(". "))
 }
 
+/// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
+pub(super) fn stays(title: &str, names: &[&str], has_addresses: bool) -> String {
+    let title = title.trim();
+    let mut all = Vec::new();
+    if !title.is_empty() {
+        all.push(format!("le titre «\u{a0}{}\u{a0}»", quoted(title)));
+    }
+    all.push("le nom du fichier".to_owned());
+    if !names.is_empty() {
+        all.push(format!("les noms {}", listed(names, true)));
+    }
+    if has_addresses {
+        all.push("les adresses IP".to_owned());
+    }
+    let start = if all.len() > 1 {
+        "Restent lisibles"
+    } else {
+        "Reste lisible"
+    };
+    // Un seul « et » par phrase.
+    format!("{start}\u{a0}: {}.", listed(&all, names.len() < 2))
+}
+
+/// « a, b et c », ou sans son « et ».
+fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
+    let mut text = String::new();
+    for (rank, one) in all.iter().enumerate() {
+        let is_last = rank + 1 == all.len();
+        text.push_str(match rank {
+            0 => "",
+            _ if is_last && has_and => " et ",
+            _ => ", ",
+        });
+        text.push_str(one.as_ref());
+    }
+    text
+}
+
 /// Pourquoi rien n'est prêt.
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
@@ -261,9 +299,9 @@ pub fn unmade(why: &Unmade) -> String {
 /// Le message de la fin. `left` : combien de noms, puis d'adresses, se lisent peut-être encore.
 pub fn done(path: &Path, hidden: Hidden, left: (usize, usize)) -> Phrase {
     let masked = match (hidden.addresses, hidden.names) {
-        (true, true) => ", adresses IP et noms masqués",
+        (true, true) => ", adresses IP et noms d'équipements masqués",
         (true, false) => ", adresses IP masquées",
-        (false, true) => ", noms masqués",
+        (false, true) => ", noms d'équipements masqués",
         (false, false) => "",
     };
     let names = many(left.0, "nom", "noms");

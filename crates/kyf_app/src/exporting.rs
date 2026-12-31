@@ -15,6 +15,7 @@ use kyf_model::ModelError;
 use kyf_storage::{Cause, Disk, OpenFile, SystemDisk, Versions, Work, safe_stem};
 pub use kyf_storage::{Secrecy, StorageError};
 use mask::{Hidden, Left, Mask, Renamed};
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -106,6 +107,8 @@ pub struct Made {
     pub changes: Vec<String>,
     /// Ce qui ressemble encore à une valeur masquée.
     pub left: Vec<Left>,
+    /// Ce que l'on ne masque pas, en une phrase. À ne montrer que si l'on masque quelque chose.
+    pub stays: String,
 }
 
 /// Un export en préparation, sur son fil.
@@ -164,6 +167,9 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     };
     let mut probe = Mask::new(original, all);
     let addresses;
+    // Où ce format écrit un texte.
+    let mut places: HashSet<Place> = HashSet::new();
+    let mut has_types = false;
     let (bytes, changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
@@ -172,8 +178,12 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
                 .filter(|address| own(address));
             addresses = fields.count()
                 + mask::free_texts(original)
-                    .filter(|text| probe.has_address(text))
+                    .filter(|(_, text)| probe.has_address(text))
                     .count();
+            for (place, _) in mask::free_texts(original).filter(|(_, text)| !text.trim().is_empty()) {
+                has_types |= place.is_none();
+                places.extend(place);
+            }
             let bytes = if wish.hidden.any() {
                 masked(saving, &document)?
             } else {
@@ -199,6 +209,9 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
             for (place, text) in to_drawio::texts(original, &layout, &options) {
                 let is_field = place == Place::DeviceAddress;
                 count += usize::from(is_field || probe.has_address(text));
+                if !text.trim().is_empty() {
+                    places.insert(place);
+                }
                 let is_whole =
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
                 if !is_whole {
@@ -215,6 +228,20 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     let mut left = mask.left();
     // Seuls les premiers se lisent sans rien ouvrir : les adresses, puis les noms les plus rares. Un nom fréquent se remarque déjà.
     left.sort_by_key(|one| (!one.is_address, one.count));
+    let names_left = [
+        (names > 0 && !wish.hidden.names, "d'équipements"),
+        (places.contains(&Place::PortName), "de ports"),
+        (places.contains(&Place::AggregateName), "d'agrégats"),
+        (places.contains(&Place::VlanName), "de VLAN"),
+        (has_types, "de types inconnus"),
+    ];
+    let names_left: Vec<&str> = names_left
+        .iter()
+        .filter(|(is, _)| *is)
+        .map(|(_, own)| *own)
+        .collect();
+    let has_addresses = addresses > 0 && !wish.hidden.addresses;
+    let stays = texts::stays(document.title(), &names_left, has_addresses);
     let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
     Ok(Made {
         wish,
@@ -225,6 +252,7 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
         names,
         changes,
         left,
+        stays,
     })
 }
 

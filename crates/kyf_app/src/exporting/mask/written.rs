@@ -3,6 +3,7 @@
 //! Une adresse écrite en un seul nombre, décimal ou hexadécimal (« 167797505 », « 0x0a006301 »), n'est pas reconnue : rien ne la distingue
 //! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : elle reste.
 
+use super::GAP;
 use kyf_model::fold;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -88,6 +89,46 @@ pub(super) fn folded(line: &str) -> (Vec<char>, Vec<usize>) {
     }
     places.push(line.len());
     (signs, places)
+}
+
+/// Un texte tel qu'il se compare, et ses mots collés : ils ne se voient qu'avant de retirer les majuscules.
+pub(super) struct Plain {
+    pub(super) signs: Vec<char>,
+    /// Vrai là où une majuscule commence un mot : « SrvPaie », « SWPaie ».
+    humps: Vec<bool>,
+}
+
+impl Plain {
+    pub(super) fn new(line: &str) -> Self {
+        let (signs, places) = folded(line);
+        let humps = humps(line, &places);
+        Self { signs, humps }
+    }
+
+    pub(super) fn text(&self) -> String {
+        self.signs.iter().collect()
+    }
+
+    /// Vrai si un mot peut commencer ou finir là.
+    pub(super) fn is_seam(&self, at: usize) -> bool {
+        self.humps.get(at) == Some(&true) || super::is_seam(&self.signs, at)
+    }
+}
+
+/// Pour chaque signe de [`folded`], vrai si une majuscule y commence un mot collé au précédent.
+pub(super) fn humps(line: &str, places: &[usize]) -> Vec<bool> {
+    let from = |at: usize| line.get(places[at]..).unwrap_or_default().chars();
+    let count = places.len() - 1;
+    let is_hump = |at: usize| {
+        if at == 0 || places[at] == places[at - 1] {
+            return false;
+        }
+        let (before, mut own) = (from(at - 1).next(), from(at));
+        let is_upper = own.next().is_some_and(char::is_uppercase);
+        let goes_down = own.next().is_some_and(char::is_lowercase);
+        is_upper && before.is_some_and(|sign| sign.is_lowercase() || sign.is_uppercase() && goes_down)
+    };
+    (0..count).map(is_hump).collect()
 }
 
 /// Une adresse trouvée dans un texte.
@@ -254,6 +295,13 @@ fn prefix_end(text: &[char], end: usize) -> usize {
     }
 }
 
+/// Où reprend une adresse, après un à trois signes qui ne sont ni des lettres ni des chiffres.
+fn after_joint(text: &[char], at: usize) -> Option<usize> {
+    let rest = text.get(at..)?.iter();
+    let size = rest.take_while(|sign| !sign.is_alphanumeric()).count();
+    (1..=GAP).contains(&size).then_some(at + size)
+}
+
 /// Vrai pour une adresse de réseau privé : c'est presque toujours ce qu'un plan contient.
 fn is_private(parts: [u8; 4]) -> bool {
     let address = Ipv4Addr::from(parts);
@@ -281,13 +329,10 @@ impl Starts {
         }
     }
 
-    /// Trois ou quatre nombres qui commencent comme l'une d'elles, joints par autre chose que des points : « srv10-0-99-7 », « 10 0 99 ».
+    /// Trois ou quatre nombres qui commencent comme l'une d'elles, quoi qui les joigne : « srv10-0-99-7 », « (10)(0)(99) ».
     fn four_end(&self, text: &[char], start: usize) -> Option<usize> {
         let (mut parts, mut at) = ([0_u8; 3], start);
-        let next = |at: usize| {
-            let is_joint = matches!(text.get(at)?, '-' | '_' | ',' | ' ' | '.');
-            is_joint.then(|| byte_at(text, at + 1)).flatten()
-        };
+        let next = |at: usize| byte_at(text, after_joint(text, at)?);
         for (rank, part) in parts.iter_mut().enumerate() {
             (*part, at) = if rank == 0 { byte_at(text, at)? } else { next(at)? };
         }
@@ -305,10 +350,7 @@ impl Starts {
                 .flatten()?;
             Some((value, at + own.len()))
         };
-        let next = |at: usize| {
-            let is_joint = matches!(text.get(at)?, ':' | '-' | '_' | ' ');
-            is_joint.then(|| group(at + 1)).flatten()
-        };
+        let next = |at: usize| group(after_joint(text, at)?);
         let (first, at) = group(start)?;
         let (second, mut end) = next(at)?;
         // Un premier groupe court se lit dans trop de textes : « 1-0 ».

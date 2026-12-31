@@ -36,6 +36,11 @@ const SIZE: [(f32, f32, f32); 2] = [(660.0, 250.0, 18.0), (866.0, 330.0, 22.0)];
 const AROUND: f32 = 40.0;
 /// Hauteur de l'aperçu.
 const PREVIEW: f32 = 188.0;
+/// La même quand la partie droite est plus basse que cela : les cases se voient alors sans rien faire défiler.
+const LOW: f32 = 420.0;
+const SHORT_PREVIEW: f32 = 148.0;
+/// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
+const STAYS: f32 = 8.0;
 /// Retrait d'un avis après son triangle, puis d'une ligne après son point.
 const WARNED: f32 = 26.0;
 const DOTTED: f32 = 14.0;
@@ -96,6 +101,8 @@ struct Place {
     listed: f32,
     /// Jusqu'où elle peut descendre.
     lowest: f32,
+    /// La hauteur gardée en bas pour dire ce qui reste lisible, case cochée ou non : la cocher ne pousse rien.
+    foot: f32,
     /// La liste vient de s'ouvrir : le clavier y va. Ou de se refermer : il revient au bouton.
     calls: bool,
 }
@@ -410,6 +417,30 @@ impl Exporting {
         })
     }
 
+    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
+    fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
+        let Some(Ok(made)) = &self.made else { return place };
+        if !made.wish.hidden.any() && made.addresses + made.names == 0 {
+            return place;
+        }
+        let height = lines(ui, &made.stays, place.width());
+        self.place.foot = self.place.foot.max(height + STAYS);
+        place.with_max_y(place.bottom() - self.place.foot)
+    }
+
+    /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
+    fn stays(&self, ui: &mut Ui, palette: &Palette, above: Rect) {
+        let Some(Ok(made)) = &self.made else { return };
+        if !made.wish.hidden.any() {
+            return;
+        }
+        let rows = above.top() + self.place.rows.iter().fold(0.0_f32, |one, other| one.max(*other)) + ROW;
+        let from = pos2(above.left(), rows.clamp(above.top(), above.bottom()) + STAYS);
+        let under = Rect::from_min_size(from, vec2(above.width(), self.place.foot));
+        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(under));
+        say(&mut own, &made.stays, regular(SMALL), palette.ink);
+    }
+
     /// L'avis sur les noms qui restent, toujours en vue, puis le reste, qui défile dessous. `before` : ce qui vient avant le reste.
     fn beside(
         &mut self,
@@ -418,6 +449,7 @@ impl Exporting {
         place: Rect,
         before: impl FnOnce(&mut Self, &mut Ui),
     ) {
+        let place = self.above_stays(ui, place);
         let mut notice = 0.0;
         if let Some(Ok(made)) = &self.made
             && !made.left.is_empty()
@@ -433,13 +465,22 @@ impl Exporting {
         self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
             before(self, ui);
             self.changes(ui, palette);
-            self.preview(ui, palette);
+            self.preview(
+                ui,
+                palette,
+                if place.height() < LOW {
+                    SHORT_PREVIEW
+                } else {
+                    PREVIEW
+                },
+            );
             self.values(ui, palette, place.top());
             let mut lowest = scrolled;
             if let Some((rank, wanted)) = self.place.held.take() {
                 // Où elle serait sans défiler ni vide, puis ce qu'il manque.
                 let natural = self.place.rows[rank] + scrolled - self.place.blank;
-                let more = natural - wanted.max(notice);
+                // Une ligne de plus en bas ne doit pas la couvrir.
+                let more = natural - wanted.min(place.height() - ROW).max(notice);
                 (self.place.goes, self.place.blank) = (Some(more.max(0.0)), (-more).max(0.0));
                 lowest = lowest.max(more);
                 ui.ctx().request_discard("la case cochée garde sa place");
@@ -454,6 +495,7 @@ impl Exporting {
                 ui.allocate_exact_size(vec2(1.0, missing), Sense::hover());
             }
         });
+        self.stays(ui, palette, place);
     }
 
     /// Les formats, l'un sous l'autre. Haut et bas passent de l'un à l'autre.
@@ -563,13 +605,13 @@ impl Exporting {
     }
 
     /// Le plan tel qu'il sortira, toujours en clair. Il se déplace, et rien d'autre.
-    fn preview(&mut self, ui: &mut Ui, palette: &Palette) {
+    fn preview(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
         let whole = ui.available_width();
         let mut made = self.made.as_mut().and_then(|made| made.as_mut().ok());
         let mut is_part = false;
         if let Some(made) = &mut made {
             let session = &mut made.session;
-            let wanted = kyf_scene::Point::new(whole.into(), PREVIEW.into());
+            let wanted = kyf_scene::Point::new(whole.into(), height.into());
             if session.size() != wanted {
                 let insets = Insets {
                     side: 12.0,
@@ -599,7 +641,7 @@ impl Exporting {
             if is_part { texts::PART } else { "" },
         );
         let sense = if is_part { Sense::drag() } else { Sense::hover() };
-        let (rect, plan) = ui.allocate_exact_size(vec2(whole, PREVIEW), sense);
+        let (rect, plan) = ui.allocate_exact_size(vec2(whole, height), sense);
         plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PREVIEW));
         clip_node(ui, &plan);
         if ui.is_rect_visible(rect)
@@ -796,6 +838,14 @@ fn list(ui: &mut Ui, palette: &Palette, lines: &[String], room: f32, place: &mut
         all.request_focus();
     }
     focus_ring(ui, &all, inner.expand2(vec2(5.0, 1.0)), palette);
+}
+
+/// La hauteur d'un petit texte de cette largeur.
+fn lines(ui: &Ui, text: &str, width: f32) -> f32 {
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), regular(SMALL), Color32::BLACK, width);
+    galley.size().y
 }
 
 /// La hauteur que prendra un avis de cette largeur.

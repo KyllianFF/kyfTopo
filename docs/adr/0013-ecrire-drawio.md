@@ -27,23 +27,29 @@ Une étiquette qui n'a pas trouvé sa place sur le plan n'est pas écrite, mais 
 
 La règle : une valeur masquée n'est plus dans le fichier, ou la fenêtre le dit. Après avoir masqué, les textes que ce format écrit sont donc relus. S'annoncent, sans être remplacés :
 
-- une partie de nom, un nom collé à un mot, un domaine ; un mot de cinq lettres ou plus pris dans un nom, même au milieu d'un autre (« SwitchLyrane ») ;
-- un nom fait de chiffres, quel que soit ce qui les sépare (« 4501 22 » pour « 4501-22 ») ;
+- une partie de nom, un nom collé à un mot, un domaine ; un nom collé se découpe à ses majuscules avant qu'elles ne soient retirées (« Paie » pour « SrvPaie ») ;
+- un mot de cinq lettres ou plus, dans les deux sens : pris dans un nom et lu au milieu d'un texte (« SwitchLyrane »), ou écrit dans un texte et lu au milieu d'un nom (« Lyrane » pour « srvlyrane01 ») ;
+- un nom fait de chiffres, quel que soit ce qui les sépare (« 4501 22 » pour « 4501-22 ») ; un nombre de quatre chiffres ou plus pris dans un nom, d'un seul tenant (« 88412 » pour « Client 88412 ») ;
 - un nom écrit dans un champ d'adresse, traité comme celui d'un équipement ;
-- un début d'adresse ; trois ou quatre nombres joints par un tiret, un souligné, une virgule ou une espace, s'ils commencent comme une adresse du schéma (« srv10-0-99-7 ») ; le début d'une IPv6 du schéma (« 2001:db8 »).
+- un début d'adresse ; trois ou quatre nombres séparés par un à trois signes quelconques, s'ils commencent comme une adresse du schéma (« srv10-0-99-7 », « (10)(0)(99)(7) ») ; de même, le début d'une IPv6 du schéma (« 2001:db8 »).
 
-Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres » ouvre toute la liste. Un avis de trop vaut mieux qu'un silence, mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue (« Internet », « NAS ») et « Web » ne s'annoncent pas.
+Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres » ouvre toute la liste. Un mot du catalogue ou un mot de lieu reste muet, même collé. Un avis de trop vaut mieux qu'un silence, mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue (« Internet », « NAS ») et « Web » ne s'annoncent pas.
+
+**Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris ; dans une fenêtre basse, l'aperçu en perd un peu.
 
 Ce qui reste en clair sans être annoncé :
 
 - une adresse écrite en un seul nombre, décimal ou hexadécimal ; une adresse MAC ;
 - trois nombres comme « 1.2.3 » ou « 8.8.8 », pris pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma ;
-- des écritures rares : « 10·0·99·1 », « 10/0/99/7 », ou des lettres d'un autre alphabet qui imitent les nôtres ;
-- un mot de lieu seul (« étage », « accueil »), et une partie d'un nom fait de chiffres (« 4501 » pour « 4501-22 »).
+- le milieu ou la fin d'une adresse (« 0.99 », « :db8:77 »), des nombres séparés par quatre signes ou plus, une IPv6 sans aucun séparateur ;
+- un mot de quatre lettres ou moins collé à un autre sans majuscule (« paie » pour « srvpaie »), ou suivi d'un « s » ;
+- un mot tronqué (« Lyra »), un mot collé des deux côtés quand le nom l'est aussi, ou ses lettres espacées ; un nombre tronqué, ou de trois chiffres et moins ;
+- des lettres d'un autre alphabet qui imitent les nôtres ;
+- un mot de lieu seul (« étage », « accueil »).
 
 À l'inverse, « VLAN 10 20 30 40 » devient une adresse si le schéma contient 10.20.30.40. « C::D » reste tel quel : une IPv6 courte ne se reconnaît qu'avec un groupe de trois signes ou plus, ou « :: » au début ou à la fin, sauf si le schéma la contient.
 
-**Ne rien remplacer par erreur.** Ni le fichier d'un schéma ouvert, ni celui d'un onglet fermé que l'on peut rouvrir, ni un dessin importé ne se remplacent. Le compte se refait au moment du oui.
+**Ne rien remplacer par erreur.** Ni le fichier d'un schéma ouvert, ni celui d'un onglet fermé que l'on peut rouvrir, ni un dessin importé ne se remplacent. Le compte se refait au moment du oui. Un schéma ouvert par kyfTopo dans une autre session Windows, ou sur un autre poste, n'est pas reconnu : son fichier peut se remplacer après un oui, et l'ancien va dans les versions précédentes.
 
 **Écrire puis relire** rend les mêmes équipements, câbles, ports et VLAN montrés. Un mode tu se relit au plus simple : un VLAN seul est un accès, une liste un trunk. Un compte rendu dit ce qui ne passe pas : agrégats, rôles et adresses des ports, ports sans câble, verrous, étiquettes sans place, câbles dont les coudes, calculés jusque-là, sont maintenant posés.
 

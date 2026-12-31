@@ -272,6 +272,12 @@ const CASES: &[Case] = &[
             ("10,0,99,7", "99", Told),
             ("10-0-99-x", "99", Told),
             ("10.0-99.7", "99", Told),
+            ("10, 0, 99, 7", "99", Told),
+            ("(10)(0)(99)(7)", "99", Told),
+            ("10..0..99..7", "99", Told),
+            ("10 - 0 - 99 - 7", "99", Told),
+            ("10·0·99·1", "99", Told),
+            ("10/0/99/7", "99", Told),
         ],
     ),
     (
@@ -302,6 +308,7 @@ const CASES: &[Case] = &[
             ("2001-db8-77", "77", Told),
             ("2001_db8_77__12", "77", Told),
             ("2001 db8 77 12", "77", Told),
+            ("2001 : db8 : 77", "77", Told),
             ("gw2001:db8", "db8", Told),
         ],
     ),
@@ -342,6 +349,60 @@ const CASES: &[Case] = &[
         ],
     ),
     (("450122", ""), &[("4501-22", "4501", Told)]),
+    // Un nom collé : ses mots se cherchent aux majuscules, et un long mot d'un texte se cherche dans le nom.
+    (
+        ("SrvLyrane", ""),
+        &[
+            ("vers srvlyrane", "lyrane", Gone),
+            ("vers Lyrane", "lyrane", Told),
+            ("Lyranes", "lyrane", Told),
+            ("PaieLyrane", "lyrane", Told),
+        ],
+    ),
+    (
+        ("srvlyrane01", ""),
+        &[
+            ("vers Lyrane", "lyrane", Told),
+            ("LYRANE_2", "lyrane", Told),
+            ("Lyranes", "lyrane", Told),
+            ("ClientLyrane", "lyrane", Told),
+        ],
+    ),
+    (("SwitchLyrane", ""), &[("baie Lyrane", "lyrane", Told)]),
+    (
+        ("LyranePaie", ""),
+        &[("Lyrane", "lyrane", Told), ("la paie", "paie", Told)],
+    ),
+    (
+        ("SW-LyraneParis", ""),
+        &[
+            ("Lyrane", "lyrane", Told),
+            ("vers Paris", "paris", Told),
+            ("lyrane paris", "lyrane", Told),
+        ],
+    ),
+    (
+        ("SWPaie", ""),
+        &[("Paie", "paie", Told), ("ClientPaie", "paie", Told)],
+    ),
+    (("srv-paie", ""), &[("ClientPaie", "paie", Told)]),
+    (("ÉtéPaie", ""), &[("Paie", "paie", Told)]),
+    // Un nombre de quatre chiffres ou plus dit de qui l'on parle.
+    (
+        ("Client 88412", ""),
+        &[
+            ("88412", "88412", Told),
+            ("dossier 88412", "88412", Told),
+            ("Client88412", "88412", Gone),
+            ("n88412b", "88412", Told),
+        ],
+    ),
+    (("SW-75013", ""), &[("site 75013", "75013", Told)]),
+    (("4501-22", ""), &[("salle 4501", "4501", Told)]),
+    (
+        ("PC", "10.0.99.1 (SrvLyrane)"),
+        &[("vers Lyrane", "lyrane", Told)],
+    ),
 ];
 
 #[test]
@@ -419,6 +480,34 @@ fn ce_qui_n_est_pas_masque_ne_change_pas() {
     }
     // « SW-10 » n'est pas « SW-1 0/1 ».
     assert_eq!(mask.text("SW-1 0/1"), "Équipement 3 0/1");
+}
+
+/// Le même excès autour d'un nom collé et d'un nombre.
+#[test]
+fn un_nom_colle_n_annonce_pas_les_mots_de_tous() {
+    let document = plan(
+        "",
+        &[
+            ("ServeurLyrane", ""),
+            ("switchetage", ""),
+            ("SW-1001", ""),
+            ("Baie 12", ""),
+            ("VLANs", ""),
+        ],
+    );
+    let mut mask = Mask::new(&document, BOTH);
+    for text in [
+        "Serveur", "serveurs", "Switch", "étage 2", "Étages", "rane", "VLAN 12", "Gi10/0/1", "11001",
+        "10012", "baie 3", "réseau",
+    ] {
+        assert_eq!(mask.text(text), text);
+        let left = mask.left();
+        assert!(
+            left.is_empty(),
+            "{text} : {:?}",
+            left.first().map(|one| &one.text)
+        );
+    }
 }
 
 /// Un mot du catalogue ne dit rien de personne : l'annoncer à chaque export ferait ignorer les autres avis.

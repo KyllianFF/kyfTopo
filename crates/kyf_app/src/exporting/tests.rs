@@ -368,6 +368,66 @@ fn ce_qui_reste_se_dit() {
     }
 }
 
+/// Sous les cases, ce que l'on ne masque pas : seulement ce que ce format écrit, et que ce schéma contient.
+#[test]
+fn ce_qui_reste_lisible_se_dit() {
+    let of = |document: &Document, format, hidden| made(document.clone(), format, hidden).stays;
+    let whole = telling();
+    let title = "le titre «\u{a0}Plan de Équipement 1 Adresse 2\u{a0}»";
+    assert_eq!(
+        of(&whole, Format::Kyftopo, BOTH),
+        format!(
+            "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats, de VLAN et de types inconnus."
+        )
+    );
+    for format in [Format::DrawIo, Format::Visio] {
+        assert_eq!(
+            of(&whole, format, BOTH),
+            format!(
+                "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats et de VLAN."
+            )
+        );
+    }
+    // Une seule case : l'autre valeur reste.
+    let one = of(&whole, Format::DrawIo, ADDRESSES);
+    assert!(
+        one.contains("les noms d'équipements, de ports, d'agrégats et de VLAN"),
+        "{one}"
+    );
+    let one = of(&whole, Format::DrawIo, NAMES);
+    assert!(
+        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les adresses IP."),
+        "{one}"
+    );
+    // Un dessin ne dit ni les ports ni les VLAN que le plan cache ; un fichier de kyfTopo les garde.
+    let quiet = whole.clone().with_labels(LabelSettings {
+        ports: false,
+        vlans: VlanLabels::Hidden,
+        addresses: false,
+        bundle_speeds: false,
+        compact: false,
+    });
+    let said = of(&quiet, Format::DrawIo, BOTH);
+    assert!(
+        !said.contains("port") && !said.contains("VLAN") && !said.contains("IP"),
+        "{said}"
+    );
+    assert!(of(&quiet, Format::Kyftopo, NAMES).contains("de ports"));
+    // Le strict nécessaire, puis un long titre.
+    let device = Device::new(id("a"), "switch", "SW-1", Position::default());
+    let bare = |title: &str| Document::new(title, vec![device.clone()], Vec::new()).unwrap();
+    assert_eq!(
+        of(&bare(" "), Format::Visio, BOTH),
+        "Reste lisible\u{a0}: le nom du fichier."
+    );
+    assert_eq!(
+        of(&bare("Siège"), Format::Visio, BOTH),
+        "Restent lisibles\u{a0}: le titre «\u{a0}Siège\u{a0}» et le nom du fichier."
+    );
+    let long = of(&bare(&"très ".repeat(30)), Format::Visio, BOTH);
+    assert!(long.contains("très…\u{a0}» et le nom du fichier."), "{long}");
+}
+
 /// L'adresse qui reste vient avant tous les noms, puis le nom le plus rare : c'est le plus fréquent qui se compte sans se lire.
 #[test]
 fn l_adresse_qui_reste_vient_en_premier() {
@@ -387,6 +447,38 @@ fn l_adresse_qui_reste_vient_en_premier() {
     let made = made(document, Format::Kyftopo, BOTH);
     let left: Vec<_> = made.left.iter().map(|one| (&*one.text, one.count)).collect();
     assert_eq!(left, [("10.0.99", 1), ("E4", 1), ("D3", 2), ("C2", 3), ("B1", 4)]);
+}
+
+/// Un nom collé se dit aussi quand il n'est que dans le nom de l'onglet, donc du fichier.
+#[test]
+fn un_nom_colle_se_dit_dans_le_nom_du_fichier() {
+    for (name, said) in [
+        ("SrvLyrane", "Lyrane"),
+        ("srvlyrane01", "Lyrane"),
+        ("SwitchLyrane", "Lyrane"),
+        ("LyranePaie", "Lyrane"),
+        ("SW-LyraneParis", "Lyrane"),
+        ("SrvPaie", "Paie"),
+    ] {
+        let device = Device::new(id("a"), "switch", name, Position::default());
+        let document = Document::new("Plan", vec![device], Vec::new()).unwrap();
+        for format in Format::ALL {
+            let subject = Subject {
+                saving: Session::new(document.clone()).saving(),
+                name: format!("Atelier {said}"),
+            };
+            let made = make(
+                &subject,
+                Wish {
+                    format,
+                    hidden: NAMES,
+                },
+            )
+            .unwrap_or_else(|why| panic!("{why:?}"));
+            let left: Vec<&str> = made.left.iter().map(|left| &*left.text).collect();
+            assert_eq!(left, [said], "{name}");
+        }
+    }
 }
 
 /// Aucun exemple ne fait échouer l'export, quel que soit le format.

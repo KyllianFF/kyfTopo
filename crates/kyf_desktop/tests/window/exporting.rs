@@ -160,7 +160,7 @@ fn ce_qui_est_masque_n_est_pas_dans_le_fichier_ni_dans_son_nom() {
     let to = bench.folder.at("Sans rien.drawio");
     bench.plan(&[&to]);
     press(&mut bench, CHOOSE);
-    done(&mut bench, "exporté, adresses IP et noms masqués");
+    done(&mut bench, "exporté, adresses IP et noms d'équipements masqués");
     let text = std::fs::read_to_string(&to).unwrap();
     let document = bench.window.state().session().document().clone();
     for device in document.devices() {
@@ -289,6 +289,84 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     }
 }
 
+/// Un schéma au long titre, avec des ports et des VLAN.
+fn long_title(bench: &mut Bench) {
+    let own = bench.window.state().session().document().clone();
+    let title = "Réseau du siège et de ses trois agences, version de janvier à relire";
+    let document = Document::new(title, own.devices().to_vec(), own.links().to_vec()).unwrap();
+    let document = document.with_vlans(own.vlans().to_vec()).unwrap();
+    bench.start_from(document);
+}
+
+/// Dès qu'une case est cochée, une ligne sous les cases dit ce qui reste. Elle se lit en entier, à toutes les tailles.
+#[test]
+fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
+    for size in [
+        [470.0, 540.0],
+        [560.0, 600.0],
+        [713.0, 640.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        long_title(&mut bench);
+        begin(&mut bench);
+        let line = |window: &Window| {
+            let nodes = window.root().children_recursive();
+            let mut nodes = nodes.filter(|node| {
+                let said = node.accesskit_node().value();
+                said.is_some_and(|said| said.starts_with("Restent lisibles"))
+            });
+            nodes
+                .next()
+                .map(|node| (node.accesskit_node().value().unwrap(), node.rect()))
+        };
+        assert_eq!(line(&bench.window), None);
+        if size[0] >= 713.0 {
+            // Les deux cases se voient sans rien faire défiler.
+            let row = to_hide(&bench.window, "noms d'équipements");
+            let row = bench.window.get_by_label(&row).rect();
+            assert!(row.height() > 30.0, "{size:?} {row:?}");
+        }
+        for end in ["adresses IP", "noms d'équipements"] {
+            // La souris : la case se voit déjà, et la ligne doit se voir aussi sans rien faire.
+            let label = to_hide(&bench.window, end);
+            bench.window.get_by_label(&label).focus();
+            bench.window.run();
+            let place = bench.window.get_by_label(&label).rect();
+            click(&mut bench.window, place.center(), Modifiers::NONE);
+            ready(&mut bench);
+            let (text, place) = line(&bench.window).unwrap();
+            assert!(
+                text.contains("le titre «\u{a0}Réseau du siège et de ses trois agences…\u{a0}»"),
+                "{text}"
+            );
+            let foot = last(&bench.window, CHOOSE).rect();
+            assert!(
+                place.min.x >= 0.0 && place.max.x <= size[0] && place.max.y <= foot.min.y,
+                "{size:?} {end} {place:?} {foot:?}"
+            );
+            let row = bench
+                .window
+                .get_by_label(&to_hide(&bench.window, "noms d'équipements"))
+                .rect();
+            assert!(
+                (row.max.y..row.max.y + 30.0).contains(&place.min.y),
+                "{size:?} {row:?} {place:?}"
+            );
+        }
+        let (text, _) = line(&bench.window).unwrap();
+        assert!(
+            !text.contains("équipements") && !text.contains("adresses"),
+            "{text}"
+        );
+        for end in ["adresses IP", "noms d'équipements"] {
+            hide(&mut bench, end);
+        }
+        assert_eq!(line(&bench.window), None);
+    }
+}
+
 /// Un schéma dont deux noms masqués se lisent encore dans le titre.
 fn ambiguous(bench: &mut Bench) {
     let mut devices = template(0).devices().to_vec();
@@ -386,7 +464,7 @@ fn l_avis_vient_en_premier_sans_faire_bouger_la_case() {
     hide(&mut bench, "noms d'équipements");
     bench.plan(&[&bench.folder.at("Plan.kyftopo")]);
     press(&mut bench, CHOOSE);
-    done(&mut bench, "exporté, noms masqués, sauf 2 noms.");
+    done(&mut bench, "exporté, noms d'équipements masqués, sauf 2 noms.");
 }
 
 /// Retient une écriture qui échouera.
@@ -600,7 +678,7 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                 reach(&mut bench, CHOOSE, Role::Button);
                 done(&mut bench, "exporté");
                 let bytes = std::fs::read(&to).unwrap();
-                let masked = message(&bench.window).contains("adresses IP et noms masqués");
+                let masked = message(&bench.window).contains("adresses IP et noms d'équipements masqués");
                 assert_eq!(masked, is_masked, "{what}");
                 match card {
                     KYFTOPO if is_masked => {
@@ -832,7 +910,13 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 10] = [
+        let scenes: [(&str, Act); 11] = [
+            ("e11-reste", |bench| {
+                long_title(bench);
+                begin(bench);
+                hide(bench, "adresses IP");
+                hide(bench, "noms d'équipements");
+            }),
             ("e10-avis-replie", |bench| {
                 many_ambiguous(bench);
                 begin(bench);
