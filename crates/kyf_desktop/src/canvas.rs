@@ -95,6 +95,8 @@ pub struct Canvas {
     pointer: Option<Point>,
     /// Ce qui se touche sur le plan sans être à lui, à cette image.
     pub taken: Vec<Rect>,
+    /// L'appui en cours sur V est arrivé, en lettre ou en collage.
+    has_v: bool,
     /// Un bouton de la souris vient d'être enfoncé sur le plan.
     pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
@@ -268,6 +270,7 @@ impl Canvas {
         let had_ports = shows_ports(tools);
         for (rank, event) in events.into_iter().enumerate() {
             let mut second = None;
+            let event = self.pasted(event);
             let input = match event {
                 Event::PointerMoved(pos) => {
                     moved = Some(pos);
@@ -284,6 +287,10 @@ impl Canvas {
                     };
                     let (at, mods) = (local(rect, pos), input::mods(modifiers));
                     if !pressed {
+                        if is_plan(pos) && !tools.is_over() {
+                            // Une tuile prise à l'image d'avant n'a pas encore vu le plan.
+                            moved = Some(pos);
+                        }
                         let is_second = twice && button == kyf_app::tools::Button::Primary && is_plan(pos);
                         second = is_second.then_some(Input::DoubleClick { at });
                         Input::Release { at, button, mods }
@@ -396,6 +403,25 @@ impl Canvas {
             push(&mut effects, tools.handle(tick, session, clipboard));
         }
         effects
+    }
+
+    /// Quand Windows n'a ni texte ni image à donner, un fichier copié par exemple, egui avale l'appui de Ctrl+V. V se relâche
+    /// alors sans s'être enfoncée : c'est là que l'on colle.
+    fn pasted(&mut self, event: Event) -> Event {
+        match event {
+            Event::Paste(_) | Event::PasteImage(_) => self.has_v = true,
+            Event::Key {
+                key: egui::Key::V,
+                pressed,
+                ..
+            } => {
+                if !std::mem::replace(&mut self.has_v, pressed) && !pressed {
+                    return Event::Paste(String::new());
+                }
+            }
+            _ => {}
+        }
+        event
     }
 
     /// Déclare à egui l'objet qui a le clavier et ses deux voisins : Tab passe de l'un à l'autre, puis sort du plan. Un lecteur
