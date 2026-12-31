@@ -14,7 +14,6 @@ pub mod tabs;
 pub mod texts;
 pub mod tools;
 pub mod trial;
-pub mod workspace;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;

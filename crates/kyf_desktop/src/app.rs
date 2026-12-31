@@ -1,19 +1,26 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
+mod files;
+
+use crate::asking::Asking;
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
 use crate::cables::{CableBar, Change};
+use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
-use crate::closing::Closing;
+use crate::dialogs::{Dialogs, Without};
 use crate::drawings::Drawings;
 use crate::input;
 use crate::insert::Insert;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
-use crate::notice::Notices;
+use crate::notice::{Notices, Pressed};
+use crate::open::Open;
 use crate::ports::{self, Ports};
 use crate::rename::{Named, Rename, Then, place_on};
 use crate::search::Search;
+use crate::start::{self, Start};
+use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
@@ -21,19 +28,22 @@ use eframe::egui::{
     self, Align, Align2, Color32, Context, Frame, Id, LayerId, Margin, Order, Rect, RichText, Sense, Ui,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
+use files::Files;
 use kyf_app::Command;
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
+use kyf_app::files::{Disks, Folders};
 use kyf_app::model::{Document, Medium, ObjectId};
 use kyf_app::plan::{Draft, Plan, Version};
 use kyf_app::samples::Template;
-use kyf_app::session::{Insets, Session};
+use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Cable, Effect, Input, Tools};
-use kyf_app::workspace::Workspace;
-use kyf_app::{samples, trial};
+use kyf_app::{file_texts, samples, trial};
 use kyf_scene::Point;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Ce qui se lit sur un schéma vide : la largeur du texte, sa taille, et sa place sous les barres.
 const START: (f32, f32, f32) = (456.0, 14.5, 32.0);
@@ -44,7 +54,7 @@ const NOTICE: f32 = 40.0;
 const TILES: (f64, f64) = (44.0, 28.0);
 
 /// Le nom du schéma vide.
-const EMPTY: &str = "Schéma vide";
+const EMPTY: &str = "Nouveau schéma";
 
 /// Les schémas proposés, tous inventés.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,9 +70,8 @@ pub enum Sample {
 }
 
 impl Sample {
-    /// Dans l'ordre du menu.
-    pub const ALL: [Self; 10] = [
-        Self::Empty,
+    /// Dans l'ordre du menu. Le schéma vide n'y est pas : c'est « + ».
+    pub const ALL: [Self; 9] = [
         Self::Siege,
         Self::Template(Template::SmallOffice),
         Self::Template(Template::Floor),
@@ -78,12 +87,12 @@ impl Sample {
     pub fn name(self) -> &'static str {
         match self {
             Self::Empty => EMPTY,
-            Self::Siege => "Réseau du siège",
+            Self::Siege => "Siège",
             Self::Template(Template::SmallOffice) => "Petit bureau",
-            Self::Template(Template::Floor) => "Étage type",
+            Self::Template(Template::Floor) => "Étage",
             Self::Template(Template::RemoteSite) => "Site distant",
-            Self::Template(Template::Lab) => "Lab TP",
-            Self::Template(Template::DataCenter) => "Datacenter",
+            Self::Template(Template::Lab) => "Lab de TP",
+            Self::Template(Template::DataCenter) => "Salle serveurs",
             Self::Generated(50) => "50 équipements",
             Self::Generated(500) => "500 équipements",
             Self::Generated(_) => "2 000 équipements",
@@ -103,8 +112,12 @@ impl Sample {
 
 /// L'état de la fenêtre.
 pub struct App {
-    /// Les schémas ouverts. `None` désigne un document qui n'est pas dans le menu.
-    open: Workspace<Option<Sample>>,
+    /// Les schémas ouverts.
+    open: Open,
+    files: Files,
+    /// Ce que les autres lancements demandent à cette fenêtre.
+    calls: Calls,
+    asking: Asking,
     /// Ceux du schéma qui se voit, et l'état du document dont ils viennent.
     drawings: Drawings,
     drawn: Option<Version>,
@@ -126,8 +139,8 @@ pub struct App {
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
+    start: Start,
     notices: Notices,
-    closing: Closing,
     meter: Meter,
     measures: bool,
     graphics: String,
@@ -141,8 +154,8 @@ pub struct App {
 }
 
 impl App {
-    /// Règle egui et ouvre le premier schéma.
-    pub fn new(context: &eframe::CreationContext<'_>) -> Self {
+    /// Le vrai lancement : règle egui, prend le disque et les fenêtres de Windows, et ouvre ces fichiers.
+    pub fn new(context: &eframe::CreationContext<'_>, paths: Vec<PathBuf>, calls: Calls) -> Self {
         theme::install(&context.egui_ctx);
         let graphics = context.wgpu_render_state.as_ref().map_or_else(
             || "inconnue".to_owned(),
@@ -151,25 +164,58 @@ impl App {
                 format!("{} ({:?})", info.name, info.backend)
             },
         );
-        Self::with(Sample::Siege, graphics)
+        let ctx = context.egui_ctx.clone();
+        let disks =
+            Folders::local().and_then(|folders| Disks::start(folders, move || ctx.request_repaint()).ok());
+        let store: Box<dyn Store> = match disks {
+            Some(disks) => Box::new(disks),
+            None => Box::new(Nowhere::new(false)),
+        };
+        #[cfg(windows)]
+        let dialogs: Box<dyn Dialogs> = Box::new(crate::dialogs::System::default());
+        #[cfg(not(windows))]
+        let dialogs: Box<dyn Dialogs> = Box::new(Without);
+        let mut app = Self::start(graphics).with_outside(store, dialogs);
+        app.open.start = Some(Instant::now());
+        app.open.tabs.add(Duration::ZERO);
+        app.launch(paths);
+        // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
+        app.set_calls(calls, &context.egui_ctx);
+        app
+    }
+
+    /// Ouvre les fichiers donnés au lancement, et cherche ce qu'un autre a laissé.
+    pub fn launch(&mut self, paths: Vec<PathBuf>) {
+        self.open.tabs.seek_leftovers();
+        self.open_paths(paths);
     }
 
     /// Une application sans fenêtre, pour les essais. Il faut avoir appelé [`theme::install`].
     pub fn with(sample: Sample, graphics: String) -> Self {
-        Self::start(Some(sample), sample.document(), graphics)
+        if sample == Sample::Empty {
+            let mut app = Self::start(graphics);
+            app.open.tabs.add(Duration::ZERO);
+            return app;
+        }
+        Self::open(sample.document(), graphics)
     }
 
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
     pub fn open(document: Document, graphics: String) -> Self {
-        Self::start(None, document, graphics)
+        let mut app = Self::start(graphics);
+        app.open.tabs.add_from(document, Duration::ZERO);
+        app
     }
 
-    fn start(sample: Option<Sample>, document: Document, graphics: String) -> Self {
+    fn start(graphics: String) -> Self {
         Self {
-            drawings: drawings(&document),
+            drawings: drawings(&Document::default()),
             drawn: None,
             tiles: None,
-            open: Workspace::new(sample, Session::new(document)),
+            open: Open::new(Box::new(Nowhere::new(true))),
+            files: Files::new(Box::new(Without)),
+            calls: Calls::default(),
+            asking: Asking::default(),
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
@@ -183,8 +229,8 @@ impl App {
             ports: Ports::default(),
             carries: false,
             menu: Menu::default(),
+            start: Start::default(),
             notices: Notices::default(),
-            closing: Closing::default(),
             meter: Meter::default(),
             measures: false,
             graphics,
@@ -231,25 +277,6 @@ impl App {
         !self.worker.is_busy() && self.session().draft().is_none()
     }
 
-    /// Passe à un autre schéma. Celui que l'on quitte garde ses changements, ses annulations et sa vue.
-    fn choose(&mut self, ctx: &Context, sample: Sample) {
-        if *self.open.key() == Some(sample) {
-            return;
-        }
-        self.let_go();
-        keep_name(ctx, &mut self.rename, self.open.session_mut());
-        self.put_away();
-        self.tools.disarm(self.open.session_mut());
-        // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
-        self.finish(false);
-        self.fitted = !self.open.open(Some(sample), || sample.document());
-        self.drawings = drawings(self.session().document());
-        self.canvas.reset();
-        self.search = Search::default();
-        self.notices = Notices::default();
-        self.meter = Meter::default();
-    }
-
     /// Un bouton de la souris finit l'image où il s'enfonce, et a la sienne quand il se relâche ; la suite attend. egui ne regarde
     /// que la dernière place du pointeur : une image lente, qui reçoit aussi les mouvements et les lettres d'après, ne verrait ni
     /// la tuile que l'on tire ni le champ où l'on vient de cliquer.
@@ -292,20 +319,6 @@ impl App {
         self.rename.close();
     }
 
-    /// À chaque image, même fenêtre réduite : une fermeture demandée passe par une question si quelque chose serait perdu.
-    pub fn watch_closing(&mut self, ctx: &Context) {
-        let (open, tools, rename) = (&mut self.open, &mut self.tools, &mut self.rename);
-        self.closing.watch(ctx, || {
-            keep_name(ctx, rename, open.session_mut());
-            drop_objects(ctx, tools, open.desk());
-            open.changed().next().is_some()
-        });
-        if self.carries && self.tools.placing().is_none() {
-            self.carries = false;
-            self.catalog.close();
-        }
-    }
-
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
     pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
         self.given = 0;
@@ -316,11 +329,19 @@ impl App {
         let (width, height) = (f64::from(size.x), f64::from(size.y));
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
-        let bars = Bars::new(ui);
+        self.file_keys(ui);
+        if !self.asks() {
+            let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
+            self.act_on_tabs(asks, ui.ctx());
+        }
+        let banner = self.banner(ui);
+        let bare = Bars::new(ui);
+        let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
         self.session_mut().resize(width, height);
         if !std::mem::replace(&mut self.fitted, true) {
             self.session_mut().fit(bars.insets());
         }
+        self.slide(ui, &bars, &bare);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
         match self.meter.progress(now) {
@@ -335,7 +356,8 @@ impl App {
 
         // Le plan arrivé depuis la dernière image se voit dès celle-ci.
         self.compute(ui.ctx());
-        if self.closing.asks() && self.tools.is_busy() {
+        let is_asking = self.asks();
+        if is_asking && self.tools.is_busy() {
             self.let_go();
         }
         // Un clic hors du champ garde le nom, avant que le plan ne voie ce clic.
@@ -348,7 +370,7 @@ impl App {
             self.name(ui, named, &bars);
         }
         // Un menu ou une question passe avant tout le reste, Échap compris.
-        let asks = self.closing.asks() || egui::Popup::is_any_open(ui.ctx());
+        let asks = is_asking || egui::Popup::is_any_open(ui.ctx());
         if !asks && !self.tools.is_busy() {
             self.listen(ui.ctx());
         }
@@ -379,6 +401,8 @@ impl App {
         self.session_mut().set_room(room);
         let before = self.session().version();
         let had_cable = self.tools.cable().is_some();
+        let taken = std::mem::take(&mut self.start.places);
+        self.canvas.taken = taken;
         let desk = self.open.desk();
         let effects = self
             .canvas
@@ -410,7 +434,7 @@ impl App {
 
         // Avant les barres : Tab y mène juste après le plan.
         let version = self.session().version();
-        if self.closing.asks() {
+        if is_asking {
             self.notices.wait(ui);
         } else {
             let armed = self
@@ -420,8 +444,11 @@ impl App {
             let hint = armed.map(|kind| texts::armed(kind.name));
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
-            let (undoes, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
-            if undoes {
+            let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
+            if let Some(Pressed::File(button, work)) = pressed {
+                self.press(button, work, ui.ctx());
+            }
+            if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
                 if has_keyboard
                     && let Some(entry) = self.session().stops(self.tools.cable().is_some()).current
@@ -430,9 +457,24 @@ impl App {
                 }
             }
         }
+        self.show_tabs(ui, &palette);
+        if let Some(banner) = banner
+            && let Some(button) = banner.show(ui, &palette, bars.banner_top(), self.files.stands_out(ui))
+            && let Some(work) = self.open.shown()
+        {
+            self.press(button, work, ui.ctx());
+        }
+        let now = self.open.now(ui.ctx());
+        let tab = self.open.tabs.shown();
+        let file = tab.map(|tab| self.open.dated(|clock| file_texts::line(tab, now, clock)));
+        let file = file.unwrap_or_default();
         let state = State {
             session: self.open.session(),
-            sample: *self.open.key(),
+            file: &file,
+            saves: tab.map_or(["", ""], |tab| {
+                [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
+            }),
+            is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
@@ -441,7 +483,7 @@ impl App {
         for ask in asks {
             match ask {
                 Ask::Do(action) => self.act(action, &bars, ui),
-                Ask::Open(sample) => self.choose(ui.ctx(), sample),
+                Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
@@ -472,23 +514,13 @@ impl App {
             self.act(action, &bars, ui);
             self.linking(ui, &palette, &bars);
         }
-        if self.closing.asks() {
-            let changed = self.open.changed();
-            let names: Vec<&str> = changed
-                .map(|key| key.map_or("Autre schéma", Sample::name))
-                .collect();
-            if names.is_empty() {
-                self.closing.forget();
-                ui.ctx().request_repaint();
-            } else {
-                self.closing.show(ui, &palette, &names);
-            }
-        }
+        self.show_asking(ui, &palette);
         let focused = ui.memory(|memory| memory.focused());
         let focused = focused.filter(|_| !self.canvas.has_keyboard(ui));
         self.keyboard = focused.map(|id| (id, ui.ctx().text_edit_focused()));
-        // Ce qui vient de changer se calcule sans attendre l'image suivante.
+        // Ce qui vient de changer se calcule et part vers le disque sans attendre l'image suivante.
         self.compute(ui.ctx());
+        self.turn_again(ui.ctx());
     }
 
     /// Où se pose un message, au-dessus du bord. `stays` : le catalogue reste ouvert, et le message passe au-dessus de lui.
@@ -576,6 +608,10 @@ impl App {
 
     /// Fait une action de la table, pour un bouton ou un menu.
     fn act(&mut self, action: Action, bars: &Bars, ui: &Ui) {
+        if action.is_for_files() {
+            self.act_on_files(action, ui.ctx());
+            return;
+        }
         if action == Action::Connect {
             self.notices.clear();
         }
@@ -589,6 +625,14 @@ impl App {
     fn say(&mut self, notice: Notice) {
         let version = self.session().version();
         self.notices.say(notice, version);
+    }
+
+    /// Dit pourquoi une action est refusée.
+    fn refuse(&mut self, refused: &Refused, ctx: &egui::Context) {
+        match self.open.shown() {
+            Some(work) if *refused == Refused::ReadOnly => self.stay_locked(work, ctx),
+            _ => self.say(texts::refused(refused)),
+        }
     }
 
     /// Donne le clavier à un objet du plan.
@@ -641,7 +685,7 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
-            Effect::Window(Action::Measures) if self.closing.asks() => {}
+            Effect::Window(Action::Measures) if self.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}
             Effect::Window(Action::Cancel) => {
@@ -668,7 +712,7 @@ impl App {
             }
             // Les autres actions, les outils les font eux-mêmes.
             Effect::Window(_) => {}
-            Effect::Failed(refused) => self.say(texts::refused(&refused)),
+            Effect::Failed(refused) => self.refuse(&refused, ui.ctx()),
         }
     }
 
@@ -688,13 +732,13 @@ impl App {
                     self.say(notice);
                 }
             }
-            Err(refused) if then != Then::Leave => {
+            Err(refused) if then != Then::Leave && refused != Refused::ReadOnly => {
                 self.rename.refuse(texts::refused(&refused).to_string());
                 return;
             }
             Err(refused) => {
                 self.rename.close();
-                self.say(texts::refused(&refused));
+                self.refuse(&refused, ui.ctx());
             }
         }
         match then {
@@ -752,7 +796,7 @@ impl App {
                 let objects = self.session().selection().to_vec();
                 let command = Command::SetLink { objects, setting };
                 if let Err(refused) = self.session_mut().play(&command) {
-                    self.say(texts::refused(&refused));
+                    self.refuse(&refused, ui.ctx());
                 }
                 ui.ctx().request_repaint();
             }
@@ -889,7 +933,7 @@ impl App {
     }
 
     /// Ce qui se lit sur un schéma vide.
-    fn start_here(&self, ui: &Ui, palette: &Palette, bars: &Bars) {
+    fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
         if !self.session().document().devices().is_empty() {
             return;
         }
@@ -905,6 +949,30 @@ impl App {
         let node = ui.interact(place, ui.scope_id().with("début"), Sense::hover());
         let spoken = START_TEXT.replace("  `/`  ", " / ");
         node.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+        // Avec quelque chose en main, tout le plan est à prendre.
+        let has_hands = self.tools.is_busy()
+            || self.tools.placing().is_some()
+            || self.tools.cable().is_some()
+            || self.catalog.is_open()
+            || self.insert.is_open();
+        if has_hands {
+            return;
+        }
+        let room = (ground.bottom() + 8.0 - all.top(), bars.bottom());
+        let (open, start) = (&self.open, &mut self.start);
+        let asked = open.dated(|clock| start.show(ui, palette, &open.tabs, room, clock));
+        let Some(asked) = asked else { return };
+        ui.ctx().request_repaint();
+        let now = self.open.now(ui.ctx());
+        match asked {
+            start::Ask::Model(sample) => self.start_from(sample, ui.ctx()),
+            start::Ask::Open => self.act_on_files(Action::Open, ui.ctx()),
+            start::Ask::Take(id) => {
+                self.leave_plan(ui.ctx());
+                let _ = self.open.tabs.take(id, false, now);
+            }
+            start::Ask::SetAside(id) => self.open.tabs.set_aside(id),
+        }
     }
 
     fn finish(&mut self, keep: bool) {
@@ -1135,13 +1203,19 @@ impl eframe::App for App {
         self.pace(&mut input.events);
     }
 
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        self.watch_closing(ctx);
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        self.turn(ctx);
+        self.come(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         #[cfg(windows)]
         self.native.update(ui.ctx(), frame);
+        self.stand_over(frame);
         self.show(ui, frame.info().cpu_usage);
+    }
+
+    fn on_exit(&mut self) {
+        self.finish_files();
     }
 }

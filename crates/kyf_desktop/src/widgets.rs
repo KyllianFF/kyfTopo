@@ -83,6 +83,22 @@ pub enum Glyph {
     ArrowDown,
     /// Vers la droite.
     Right,
+    /// Quelque chose ne va pas.
+    Warning,
+    /// Ne se modifie pas.
+    Lock,
+    /// Enregistrer.
+    Save,
+    /// Écrire.
+    Pen,
+    /// Prendre ce qui est ailleurs.
+    Take,
+    /// Ouvrir un fichier.
+    Folder,
+    /// Mène plus loin.
+    Next,
+    /// Un fichier.
+    File,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -218,6 +234,53 @@ impl Glyph {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
                 line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
             }
+            Self::Warning => {
+                let points = [(12.0, 3.5), (22.0, 20.5), (2.0, 20.5)];
+                painter.add(Shape::closed_line(points.map(at).to_vec(), stroke));
+                line(&[(12.0, 10.0), (12.0, 14.5)]);
+                painter.circle_filled(at((12.0, 17.5)), 1.1 * scale.max(0.6), color);
+            }
+            Self::Lock => {
+                let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                let bow = arc(12.0, 7.5, 4.5, 180.0, 360.0);
+                trace(&mut [(7.5, 11.0)].into_iter().chain(bow).chain([(16.5, 11.0)]));
+            }
+            Self::Save => {
+                let edge = [(4.0, 4.0), (16.0, 4.0), (20.0, 8.0), (20.0, 20.0), (4.0, 20.0)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)]);
+                line(&[(7.0, 20.0), (7.0, 13.5), (17.0, 13.5), (17.0, 20.0)]);
+            }
+            Self::Pen => {
+                let edge = [(3.5, 20.5), (4.5, 16.0), (16.5, 4.0), (20.0, 7.5), (8.0, 19.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 20.5), (21.0, 20.5)]);
+            }
+            Self::Take => {
+                line(&[(12.0, 3.0), (12.0, 15.0)]);
+                line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+                line(&[(4.0, 15.5), (4.0, 20.5), (20.0, 20.5), (20.0, 15.5)]);
+            }
+            Self::Folder => {
+                line(&[
+                    (6.0, 19.5),
+                    (3.0, 19.5),
+                    (3.0, 4.5),
+                    (9.0, 4.5),
+                    (11.0, 7.0),
+                    (18.5, 7.0),
+                    (18.5, 10.5),
+                ]);
+                let front = [(6.5, 10.5), (22.0, 10.5), (18.5, 19.5), (3.0, 19.5)];
+                painter.add(Shape::closed_line(front.map(at).to_vec(), stroke));
+            }
+            Self::File => {
+                let edge = [(5.0, 2.5), (14.0, 2.5), (19.0, 7.5), (19.0, 21.5), (5.0, 21.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 2.5), (14.0, 7.5), (19.0, 7.5)]);
+            }
+            Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);
@@ -495,6 +558,7 @@ pub struct Line<'a> {
     role: Role,
     text: &'a str,
     key: Option<&'a str>,
+    note: Option<&'a str>,
     on: bool,
     enabled: bool,
     soon: bool,
@@ -510,6 +574,7 @@ impl<'a> Line<'a> {
             role,
             text,
             key: None,
+            note: None,
             on: false,
             enabled: true,
             soon: false,
@@ -528,6 +593,12 @@ impl<'a> Line<'a> {
     /// Montre sa touche à droite.
     pub fn key(mut self, key: &'a str) -> Self {
         self.key = Some(key);
+        self
+    }
+
+    /// Dit autre chose à droite, lu après le texte.
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = Some(note);
         self
     }
 
@@ -564,9 +635,13 @@ impl<'a> Line<'a> {
             Sense::focusable_noninteractive()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(self.width, 30.0), sense);
+        let spoken = match self.note {
+            Some(note) => format!("{}, {note}", self.text),
+            None => self.text.to_owned(),
+        };
         response.widget_info(|| match self.role {
-            Role::MenuItem => WidgetInfo::labeled(self.role, self.enabled, self.text),
-            _ => WidgetInfo::selected(self.role, self.enabled, self.on, self.text),
+            Role::MenuItem => WidgetInfo::labeled(self.role, self.enabled, &spoken),
+            _ => WidgetInfo::selected(self.role, self.enabled, self.on, &spoken),
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             if self.role == Role::ListBoxOption {
@@ -601,7 +676,7 @@ impl<'a> Line<'a> {
         }
         let font = if self.on { strong(TEXT) } else { regular(TEXT) };
         let mut end = rect.right() - 8.0;
-        if let Some(key) = self.key {
+        if let Some(key) = self.key.or(self.note) {
             let color = if lit { ink } else { palette.second };
             let place = pos2(rect.right() - 10.0, rect.center().y);
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);

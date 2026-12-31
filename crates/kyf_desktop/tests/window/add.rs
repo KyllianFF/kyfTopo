@@ -456,7 +456,7 @@ fn le_catalogue_tient_a_toutes_les_tailles() {
         window.run();
         let place = area(&window, "Catalogue");
         assert!(
-            screen.contains_rect(place) && place.height() > 220.0,
+            screen.contains_rect(place) && place.height() > 180.0,
             "{size:?} {place:?}"
         );
         for island in ISLANDS {
@@ -649,19 +649,13 @@ fn changer_de_schema_garde_le_nom_en_cours() {
     window.run();
     letters(&mut window, "Coeur");
     window.run();
-    let go = |window: &mut Window, from: &str, to: &str| {
-        window
-            .get_by_label(&format!("Schéma ouvert : {from}"))
-            .click_accesskit();
-        window.run();
-        window
-            .get_by_role_and_label(Role::MenuItemRadio, to)
-            .click_accesskit();
-        settle(window);
-    };
-    go(&mut window, "Réseau du siège", "Schéma vide");
+    window.get_by_label("Nouveau schéma").click_accesskit();
+    settle(&mut window);
     assert!(all_names(&window).is_empty());
-    go(&mut window, "Schéma vide", "Réseau du siège");
+    window
+        .get_by_label("Nouveau schéma, onglet 1 sur 2, sans fichier")
+        .click_accesskit();
+    settle(&mut window);
     assert!(all_names(&window).contains(&"Coeur".to_owned()));
 }
 
@@ -688,11 +682,7 @@ fn copier_donne_les_noms_a_windows_et_coller_ne_lit_que_la_copie_interne() {
     window.event(Event::Cut);
     window.step();
     // Dans un autre schéma, quoi que Windows ait dans son presse-papiers.
-    window.get_by_label("Schéma ouvert : Réseau du siège").click();
-    window.run();
-    window
-        .get_by_role_and_label(Role::MenuItemRadio, "Schéma vide")
-        .click();
+    window.get_by_label("Nouveau schéma").click();
     window.run();
     let picture = std::sync::Arc::new(egui::ColorImage::filled([1, 1], egui::Color32::WHITE));
     for event in [Event::Paste("switch".to_owned()), Event::PasteImage(picture)] {
@@ -1167,8 +1157,8 @@ fn la_petite_barre_cache_le_moins_possible() {
             let own = hidden(bar);
             // Les trois autres côtés, à la même distance : aucun ne ferait mieux.
             let free = egui::Rect::from_min_max(
-                pos2(12.0, area(&window, "Recherche").bottom()),
-                pos2(size[0] - 12.0, area(&window, "Outils").top()),
+                pos2(12.0, area(&window, "Recherche").bottom() + 12.0),
+                pos2(size[0] - 12.0, area(&window, "Outils").top() - 12.0),
             );
             let device = window.state().session().selected().unwrap().id.clone();
             let half = window.state().session().place(&device).unwrap().width() as f32 / 2.0;

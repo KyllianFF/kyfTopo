@@ -53,6 +53,12 @@ pub enum Key {
     F10,
     /// F12.
     F12,
+    /// Tab. Avec Ctrl seulement : seule, elle mène le clavier d'un élément à l'autre.
+    Tab,
+    /// Page précédente, avec Ctrl.
+    PageUp,
+    /// Page suivante, avec Ctrl.
+    PageDown,
 }
 
 /// Les touches tenues avec une autre.
@@ -160,6 +166,9 @@ impl Chord {
             Key::Menu => text += "Menu",
             Key::F10 => text += "F10",
             Key::F12 => text += "F12",
+            Key::Tab => text += "Tab",
+            Key::PageUp => text += "Page préc.",
+            Key::PageDown => text += "Page suiv.",
         }
         text
     }
@@ -216,6 +225,45 @@ pub enum Action {
     Measures,
     /// Renoncer. Une fois le geste en cours abandonné, le reste est à la fenêtre : menu, texte cherché, puis choix.
     Cancel,
+    /// Un schéma vide, dans un onglet de plus. À la fenêtre, comme les suivantes.
+    New,
+    /// Choisir des fichiers à ouvrir.
+    Open,
+    /// Enregistrer maintenant.
+    Save,
+    /// Enregistrer sous un autre nom.
+    SaveAs,
+    /// Fermer l'onglet que l'on regarde.
+    CloseTab,
+    /// Rendre le dernier onglet fermé.
+    ReopenTab,
+    /// Montrer l'onglet suivant.
+    NextTab,
+    /// Montrer l'onglet précédent.
+    PreviousTab,
+    /// Mettre l'onglet un rang plus tôt.
+    TabEarlier,
+    /// Mettre l'onglet un rang plus loin.
+    TabLater,
+}
+
+impl Action {
+    /// Vrai pour ce qui se fait des fichiers et des onglets : à la fenêtre, et depuis un champ aussi.
+    pub fn is_for_files(self) -> bool {
+        matches!(
+            self,
+            Self::New
+                | Self::Open
+                | Self::Save
+                | Self::SaveAs
+                | Self::CloseTab
+                | Self::ReopenTab
+                | Self::NextTab
+                | Self::PreviousTab
+                | Self::TabEarlier
+                | Self::TabLater
+        )
+    }
 }
 
 /// Une ligne de la table.
@@ -272,7 +320,25 @@ const fn step(arrow: Arrow, chords: &'static [Chord], name: &'static str, tip: &
     }
 }
 
-/// Tous les raccourcis du plan. Aucun n'agit dans un champ, sauf Échap et F12.
+/// Un raccourci des fichiers ou des onglets.
+const fn file(
+    action: Action,
+    chords: &'static [Chord],
+    name: &'static str,
+    tip: &'static str,
+    repeats: bool,
+) -> Shortcut {
+    Shortcut {
+        action,
+        chords,
+        name,
+        tip,
+        repeats,
+    }
+}
+
+/// Tous les raccourcis. Aucun n'agit dans un champ, sauf Échap, F12, et ceux des fichiers et des onglets : ce qui s'écrit est alors
+/// d'abord gardé.
 pub const ALL: &[Shortcut] = &[
     Shortcut {
         action: Action::Undo,
@@ -464,6 +530,70 @@ pub const ALL: &[Shortcut] = &[
         tip: "Renoncer (Échap)",
         repeats: false,
     },
+    file(
+        Action::New,
+        &[ctrl('n')],
+        "Nouveau schéma",
+        "Nouveau schéma (Ctrl+N)",
+        false,
+    ),
+    file(
+        Action::Open,
+        &[ctrl('o')],
+        "Ouvrir…",
+        "Ouvrir des schémas (Ctrl+O)",
+        false,
+    ),
+    file(
+        Action::Save,
+        &[ctrl('s')],
+        "Enregistrer",
+        "Enregistrer maintenant (Ctrl+S)",
+        false,
+    ),
+    file(
+        Action::SaveAs,
+        &[Chord::new(CTRL_SHIFT, Key::Char('s'))],
+        "Enregistrer sous…",
+        "Enregistrer sous un autre nom (Ctrl+Maj+S)",
+        false,
+    ),
+    file(Action::CloseTab, &[ctrl('w')], "Fermer", "Fermer (Ctrl+W)", false),
+    file(
+        Action::ReopenTab,
+        &[Chord::new(CTRL_SHIFT, Key::Char('t'))],
+        "Rouvrir le dernier fermé",
+        "Rouvrir le dernier fermé (Ctrl+Maj+T)",
+        false,
+    ),
+    file(
+        Action::NextTab,
+        &[Chord::new(Mods::CTRL, Key::Tab)],
+        "Onglet suivant",
+        "Onglet suivant (Ctrl+Tab)",
+        true,
+    ),
+    file(
+        Action::PreviousTab,
+        &[Chord::new(CTRL_SHIFT, Key::Tab)],
+        "Onglet précédent",
+        "Onglet précédent (Ctrl+Maj+Tab)",
+        true,
+    ),
+    file(
+        Action::TabEarlier,
+        &[Chord::new(CTRL_SHIFT, Key::PageUp)],
+        "Déplacer l'onglet à gauche",
+        "Déplacer l'onglet à gauche (Ctrl+Maj+Page préc.)",
+        true,
+    ),
+    file(
+        Action::TabLater,
+        &[Chord::new(CTRL_SHIFT, Key::PageDown)],
+        "Déplacer l'onglet à droite",
+        "Déplacer l'onglet à droite (Ctrl+Maj+Page suiv.)",
+        true,
+    ),
 ];
 
 /// Ce que demande une touche. `None` si elle n'est pas dans la table.

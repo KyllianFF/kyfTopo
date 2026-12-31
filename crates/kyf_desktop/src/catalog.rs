@@ -26,7 +26,7 @@ const NARROW: f32 = 620.0;
 /// Hauteur d'une tuile, côté de son dessin, et écart entre deux tuiles.
 const TILE: (f32, f32, f32) = (78.0, 44.0, 6.0);
 /// Rangées visibles et présence de l'aide, de la forme la plus haute à la plus basse.
-const SHAPES: [(f32, bool); 3] = [(3.0, true), (2.0, true), (2.0, false)];
+const SHAPES: [(f32, bool); 4] = [(3.0, true), (2.0, true), (2.0, false), (1.5, false)];
 /// Hauteur de l'aide : large, puis étroite.
 const HELP_TALL: (f32, f32) = (32.0, 16.0);
 /// Ce que le catalogue laisse au plan, pour un message et un équipement posé.
@@ -166,7 +166,7 @@ impl Catalog {
             let help = if *has_help { BETWEEN + help } else { 0.0 };
             2.0 * PAD + 2.0 + HEIGHT + BETWEEN + rows * (TILE.0 + TILE.2) - TILE.2 + help <= free
         };
-        let shape = SHAPES.into_iter().find(fits).unwrap_or(SHAPES[2]);
+        let shape = SHAPES.into_iter().find(fits).unwrap_or(SHAPES[3]);
         let frame = panel_frame(palette)
             .stroke(Stroke::new(1.0, palette.border))
             .shadow(shadow(palette))

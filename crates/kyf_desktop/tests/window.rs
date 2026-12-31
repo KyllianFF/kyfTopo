@@ -21,6 +21,12 @@ use std::time::{Duration, Instant};
 
 #[path = "window/add.rs"]
 mod add;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/files.rs"]
+mod files;
 #[path = "window/link.rs"]
 mod link;
 #[path = "window/modify.rs"]
@@ -54,7 +60,7 @@ fn open(builder: HarnessBuilder<App>, app: App) -> Window {
             ui.set_clip_rect(all);
             ui.painter().rect_filled(all, 0, theme::background(ui.ctx()));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(all));
-            app.watch_closing(ui.ctx());
+            app.turn(ui.ctx());
             app.show(&mut ui, Some(0.004));
         },
         app,
@@ -77,7 +83,14 @@ fn settle(window: &mut Window) {
 }
 
 /// Les îlots, là où ils sont.
-const ISLANDS: [&str; 5] = ["Fichier", "Schéma", "Recherche", "Commandes", "Outils"];
+const ISLANDS: [&str; 6] = [
+    "Onglets",
+    "Fichier",
+    "Modèles",
+    "Recherche",
+    "Commandes",
+    "Outils",
+];
 
 /// Les îlots, et la petite barre de l'équipement choisi si elle est là : tout ce qui n'est pas le plan.
 fn bars(window: &Window) -> Vec<egui::Rect> {
@@ -947,7 +960,7 @@ fn le_survol_ecrit_ce_qui_attend_puis_l_enleve() {
 #[test]
 fn une_bulle_donne_toute_la_liste_et_reste_dans_la_fenetre() {
     for size in [[470.0, 540.0], [900.0, 700.0]] {
-        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.85), vec2(0.95, 0.25)] {
+        for corner in [vec2(0.5, 0.5), vec2(0.1, 0.85), vec2(0.95, 0.4)] {
             let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
             let document = kyf_app::samples::bundles().unwrap();
             let session = window.state_mut().session_mut();
@@ -1165,32 +1178,25 @@ fn les_tirets_de_l_ecran_sont_ceux_de_la_scene() {
 }
 
 #[test]
-fn le_menu_propose_les_modeles_et_les_ouvre() {
+fn le_menu_propose_les_modeles_et_les_ouvre_dans_un_onglet() {
     let size = [470.0, 540.0];
     let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
-    let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
-    let mut open = Sample::Siege.name();
-    for sample in Sample::ALL {
-        window.get_by_label(&format!("Schéma ouvert : {open}")).click();
+    let mut window = build(builder(Theme::Light, size, 1.0), Sample::Empty);
+    for (rank, sample) in Sample::ALL.into_iter().enumerate() {
+        window.get_by_role_and_label(Role::Button, "Modèles").click();
         window.run();
         for one in Sample::ALL {
-            let row = window
-                .get_by_role_and_label(Role::MenuItemRadio, one.name())
-                .rect();
+            let row = window.get_by_role_and_label(Role::MenuItem, one.name()).rect();
             assert!(screen.contains_rect(row), "{} : {row:?}", one.name());
         }
         window
-            .get_by_role_and_label(Role::MenuItemRadio, sample.name())
+            .get_by_role_and_label(Role::MenuItem, sample.name())
             .click();
         window.run();
-        open = sample.name();
-        assert!(
-            window
-                .query_by_label(&format!("Schéma ouvert : {open}"))
-                .is_some(),
-            "{open}"
-        );
-        assert_eq!(strokes(&window).is_empty(), sample == Sample::Empty, "{open}");
+        assert_eq!(*window.state().session().document(), sample.document());
+        // Le premier prend la place du schéma vide.
+        assert_eq!(window.state().tabs().all().len(), rank + 1);
+        assert!(!strokes(&window).is_empty(), "{}", sample.name());
     }
 }
 
@@ -1815,7 +1821,7 @@ mod images {
                 save(&mut window, name("recherche"));
                 window.key_press(Key::Enter);
                 window.run();
-                window.get_by_label("Schéma ouvert : Réseau du siège").click();
+                window.get_by_role_and_label(Role::Button, "Modèles").click();
                 window.run();
                 save(&mut window, name("choisi"));
             }
@@ -1826,7 +1832,7 @@ mod images {
                 }
             }
             let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
-            window.get_by_label("Schéma ouvert : Réseau du siège").click();
+            window.get_by_role_and_label(Role::Button, "Modèles").click();
             window.run();
             save(&mut window, format!("menu-{tone}"));
             for (name, zoom) in [("COEUR-2", 1.0), ("COEUR-2", 4.0), ("FW-2", 1.5), ("FW-1", 4.0)] {
