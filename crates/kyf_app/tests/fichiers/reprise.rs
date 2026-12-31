@@ -18,7 +18,7 @@ fn stopped() -> (World, Document) {
 }
 
 /// Le programme s'arrête net : le disque rend ses verrous, et tout recommence.
-fn restarted(world: World) -> World {
+pub fn restarted(world: World) -> World {
     let disk = world.disk.clone();
     drop(world);
     let mut next = World::on(disk);

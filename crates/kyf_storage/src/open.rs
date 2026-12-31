@@ -42,6 +42,11 @@ pub struct OpenFile {
     /// Le vrai fichier, la dernière fois qu'on l'a trouvé.
     target: PathBuf,
     known: Fingerprint,
+    /// Faux si `known` n'est pas le contenu de ce travail : le fichier a été choisi, et a autre chose.
+    ours: bool,
+    /// Le contenu d'un autre, que l'utilisateur accepte de remplacer. Il n'est pas à nous pour autant : tant que rien n'est écrit,
+    /// le retrouver est toujours un changement venu d'ailleurs.
+    over: Option<Fingerprint>,
     /// Ce qu'un remplacement resté sans réponse a peut-être écrit. Le retrouver n'est pas un changement venu d'ailleurs.
     doubt: Option<Fingerprint>,
     /// L'état d'ouverture, tant qu'il n'est pas dans les versions. Il reste en mémoire : après un conflit, il n'est plus sur le disque.
@@ -98,13 +103,27 @@ fn rooted(path: &Path) -> Result<(), StorageError> {
     }
 }
 
+/// Refuse un chemin qui ne mène pas là où il se lit : il n'est pas entier, ou son nom a un deux-points, et Windows y lirait un flux
+/// caché du fichier. À demander avant de le montrer au disque. Les autres noms que [`OpenFile::create`] refuse peuvent exister : ceux-là
+/// s'ouvrent.
+///
+/// # Errors
+/// [`Cause::Name`].
+pub fn openable(path: &Path) -> Result<(), StorageError> {
+    rooted(path)?;
+    match path.file_name() {
+        Some(name) if !name.to_string_lossy().contains(':') => Ok(()),
+        _ => Err(Fault::new(Cause::Name).at(Step::Locate)),
+    }
+}
+
 impl OpenFile {
     /// Ouvre un fichier et rend son contenu. Le chemin doit être entier.
     ///
     /// # Errors
-    /// Il est absent, tenu, interdit ou trop grand. [`Cause::Name`] : le chemin n'est pas entier.
+    /// Il est absent, tenu, interdit ou trop grand. [`Cause::Name`] : [`openable`] le refuse.
     pub fn open<D: Disk>(disk: &D, path: &Path, work: Work) -> Result<(Self, Vec<u8>), StorageError> {
-        rooted(path)?;
+        openable(path)?;
         let mut patience = Patience::without_absence();
         let target = patience.insist(disk, Step::Locate, || disk.resolve(path))?;
         // La date d'abord : si le fichier change ensuite, elle ne sera plus la même.
@@ -115,6 +134,8 @@ impl OpenFile {
             path: path.to_owned(),
             target,
             known: Fingerprint::of(&bytes),
+            ours: true,
+            over: None,
             doubt: None,
             opening: Some(Held(bytes.clone())),
             theirs: false,
@@ -127,16 +148,19 @@ impl OpenFile {
         Ok((file, bytes))
     }
 
-    /// Crée un fichier, seulement si personne ne porte ce nom.
+    /// Crée un fichier, seulement si personne ne porte ce nom. `secrecy` : celle de ce qu'il copie. Elle se demande avant le premier octet.
     ///
     /// # Errors
-    /// [`Cause::Name`] : Windows écrirait ailleurs que là où on le lui demande ; rien n'est écrit. [`Cause::Exists`] : le fichier trouvé là est intact. Pour le remplacer, il faut l'ouvrir, donc connaître son contenu.
+    /// [`Cause::Name`] : Windows écrirait ailleurs que là où on le lui demande ; rien n'est écrit. [`Cause::Exists`] : le fichier trouvé
+    /// là est intact. Pour le remplacer, il faut l'ouvrir, donc connaître son contenu. [`Cause::RightsLost`] : ce dossier ne chiffre
+    /// pas, et rien n'est écrit. Accepter une copie en clair, c'est recommencer avec [`Secrecy::Ordinary`].
     pub fn create<D: Disk>(
         disk: &D,
         path: &Path,
         bytes: &[u8],
         revision: u64,
         work: Work,
+        secrecy: Secrecy,
     ) -> Result<(Self, Saved), StorageError> {
         rooted(path)?;
         let mut patience = Patience::without_absence();
@@ -157,7 +181,7 @@ impl OpenFile {
             })?;
         let target = folder.join(name);
         let fingerprint = Fingerprint::of(bytes);
-        let temporary = Temporary::write(disk, &folder, bytes, None, Secrecy::Ordinary, &mut patience)?;
+        let temporary = Temporary::write(disk, &folder, bytes, None, secrecy, &mut patience)?;
         match patience.insist(disk, Step::Replace, || disk.place(&temporary.path, &target)) {
             Ok(()) => temporary.placed(),
             // Au second essai, le nom est pris : par le nôtre, arrivé sans que le disque l'ait dit.
@@ -173,14 +197,16 @@ impl OpenFile {
             path: target.clone(),
             target,
             known: fingerprint,
+            ours: true,
+            over: None,
             doubt: None,
             opening: None,
             theirs: false,
             opened: None,
             set_aside: None,
             seen,
-            // Un dossier chiffré chiffre ce qui y naît.
-            secrecy: seen.map_or(Secrecy::Ordinary, |look| look.secrecy),
+            // Un dossier chiffré chiffre ce qui y naît, sans qu'on le demande.
+            secrecy: seen.map_or(secrecy, |look| look.secrecy),
             tidied: false,
         };
         let saved = Saved {
@@ -329,8 +355,7 @@ impl OpenFile {
         }
         let seen = disk.look(&target).ok();
         verify(disk, &target, fingerprint, &mut patience)?;
-        self.known = fingerprint;
-        self.doubt = None;
+        self.is_now(fingerprint);
         self.seen = seen;
         if !self.tidied {
             // Une fois par fichier ouvert : lire le dossier à chaque enregistrement pèserait sur un partage.
@@ -375,12 +400,25 @@ impl OpenFile {
         if found == new {
             return Ok((None, guard));
         }
-        if found != self.known && Some(found) != self.doubt {
+        if self.is_ours(found) {
+            self.is_now(found);
+        } else if self.over != Some(found) {
             return Err(Fault::new(Cause::Changed(found)).at(Step::Compare));
         }
-        self.known = found;
-        self.doubt = None;
         Ok((Some(bytes), guard))
+    }
+
+    /// Vrai si ce contenu est de nous : lu en ouvrant, écrit, ou peut-être écrit.
+    fn is_ours(&self, found: Fingerprint) -> bool {
+        (self.ours && found == self.known) || Some(found) == self.doubt
+    }
+
+    /// Le fichier a ce contenu, et il est de nous.
+    fn is_now(&mut self, found: Fingerprint) {
+        self.known = found;
+        self.ours = true;
+        self.doubt = None;
+        self.over = None;
     }
 
     /// Regarde si le fichier a changé ailleurs. Il n'est relu que si sa taille ou sa date ont bougé ; [`OpenFile::save`], lui,
@@ -393,9 +431,8 @@ impl OpenFile {
         let read = self.found(disk, &mut patience);
         match read {
             Ok(None) => Ok(Outside::Same),
-            Ok(Some((seen, found))) if found == self.known || Some(found) == self.doubt => {
-                self.known = found;
-                self.doubt = None;
+            Ok(Some((seen, found))) if self.is_ours(found) => {
+                self.is_now(found);
                 self.seen = Some(seen);
                 Ok(Outside::Same)
             }
@@ -415,7 +452,7 @@ impl OpenFile {
         self.seen = None;
         let mut patience = Patience::new();
         if let Some((seen, found)) = self.found(disk, &mut patience)? {
-            if found != self.known {
+            if !self.ours || found != self.known {
                 return Err(Fault::new(Cause::Changed(found)).at(Step::Compare));
             }
             self.seen = Some(seen);
@@ -462,12 +499,19 @@ impl OpenFile {
     }
 
     /// « Garder la mienne » : accepte de remplacer ce contenu-là, venu d'ailleurs. Il ira d'abord dans les versions, avec
-    /// l'état d'ouverture. S'il change encore avant l'écriture, c'est un nouveau conflit.
+    /// l'état d'ouverture. S'il change encore avant l'écriture, c'est un nouveau conflit. Le fichier n'a rien de nous avant une
+    /// écriture réussie.
     pub fn overrule(&mut self, found: Fingerprint) {
-        self.known = found;
-        self.doubt = None;
+        self.over = Some(found);
         self.seen = None;
         self.theirs = true;
+    }
+
+    /// Ce que contient le fichier n'est pas ce travail : le rattacher ne suffit pas à le dire enregistré. Le remplacer demande
+    /// [`OpenFile::overrule`].
+    pub fn disown(&mut self) {
+        self.ours = false;
+        self.seen = None;
     }
 
     /// Renonce à garder l'état d'avant. Seulement sur demande de l'utilisateur, quand les versions ne peuvent pas s'écrire

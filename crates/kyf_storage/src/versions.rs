@@ -90,25 +90,28 @@ impl Versions {
         Ok(bytes)
     }
 
-    /// Les versions gardées de ce fichier, la plus récente d'abord, avec leur date depuis le 1er janvier 1970. Pour un fichier qui ne
-    /// s'ouvre plus. Une version illisible n'y est pas.
+    /// Les versions gardées de ce fichier, la plus récente d'abord, avec leur date depuis le 1er janvier 1970, et si elles sont
+    /// chiffrées. Pour un fichier qui ne s'ouvre plus. Une version illisible n'y est pas.
     pub fn of<'a, D: Disk>(
         &'a self,
         disk: &'a D,
         origin: &Path,
-    ) -> impl Iterator<Item = (Duration, Vec<u8>)> + 'a {
+    ) -> impl Iterator<Item = (Duration, Secrecy, Vec<u8>)> + 'a {
         let folder = self.folder(Some(origin));
         let mut entries: Vec<_> = disk
             .list(&folder)
             .unwrap_or_default()
             .into_iter()
             .filter(|entry| entry.kind == Kind::File && entry.name.ends_with(".kyftopo"))
-            .filter_map(|entry| Some((entry.name.split('-').next()?.parse().ok()?, entry.name)))
+            .filter_map(|entry| {
+                let taken: u64 = entry.name.split('-').next()?.parse().ok()?;
+                Some((taken, entry.name, entry.look.secrecy))
+            })
             .collect();
-        entries.sort_unstable_by(|a: &(u64, String), b| b.cmp(a));
-        entries.into_iter().filter_map(move |(taken, name)| {
+        entries.sort_unstable_by(|a, b| b.cmp(a));
+        entries.into_iter().filter_map(move |(taken, name, secrecy)| {
             let (bytes, _guard) = disk.read(&folder.join(name)).ok()?;
-            Some((Duration::from_secs(taken), bytes))
+            Some((Duration::from_secs(taken), secrecy, bytes))
         })
     }
 

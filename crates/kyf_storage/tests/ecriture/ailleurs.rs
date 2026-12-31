@@ -109,6 +109,51 @@ fn garder_la_mienne_met_l_autre_dans_les_versions() {
     assert_eq!(versions().read(&disk, aside).unwrap(), THEIRS);
 }
 
+/// « Garder la mienne » n'a pas pu s'écrire : le fichier est à l'autre, et rien ne dit le contraire. Annuler tout ne le prouve pas non
+/// plus.
+#[test]
+fn garder_la_mienne_sans_ecrire_ne_rend_pas_le_fichier_a_nous() {
+    let disk = disk();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    assert!(disk.other_writes(FILE, THEIRS));
+    let theirs = Cause::Changed(Fingerprint::of(THEIRS));
+    file.overrule(Fingerprint::of(THEIRS));
+    disk.restart();
+    disk.break_down(Some(Breakdown {
+        at: 0,
+        code: 112,
+        lasts: true,
+        done_anyway: false,
+    }));
+    assert!(file.save(&disk, &versions(), NEW, 1).is_err());
+    disk.break_down(None);
+    assert_eq!(disk.content(FILE).unwrap(), THEIRS);
+    assert_eq!(cause(file.confirm(&disk, 2)), theirs);
+    assert_eq!(
+        file.check(&disk).unwrap(),
+        Outside::Changed(Fingerprint::of(THEIRS))
+    );
+    // Le choix vaut encore, une fois le disque revenu.
+    file.save(&disk, &versions(), NEW, 3).unwrap();
+    assert_eq!(disk.content(FILE).unwrap(), NEW);
+    file.confirm(&disk, 4).unwrap();
+}
+
+/// Rattaché à un fichier d'un autre contenu : ni preuve, ni remplacement sans l'accord de l'utilisateur.
+#[test]
+fn un_fichier_d_un_autre_contenu_n_est_pas_le_notre() {
+    let disk = disk();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    file.disown();
+    let old = Cause::Changed(Fingerprint::of(OLD));
+    assert_eq!(cause(file.confirm(&disk, 1)), old);
+    assert_eq!(cause(file.save(&disk, &versions(), NEW, 2)), old);
+    assert_eq!(disk.content(FILE).unwrap(), OLD);
+    file.overrule(Fingerprint::of(OLD));
+    file.save(&disk, &versions(), NEW, 3).unwrap();
+    assert_eq!(file.check(&disk).unwrap(), Outside::Same);
+}
+
 /// Le choix portait sur un contenu précis. S'il change encore, la question se repose.
 #[test]
 fn garder_la_mienne_ne_vaut_que_pour_ce_qu_on_a_vu() {
@@ -143,7 +188,7 @@ fn un_fichier_cree_entre_temps_reste_intact() {
     let neuf = "/schemas/neuf.kyftopo";
     let whole = disk();
     whole.restart();
-    OpenFile::create(&whole, Path::new(neuf), NEW, 1, Work::start()).unwrap();
+    OpenFile::create(&whole, Path::new(neuf), NEW, 1, Work::start(), Secrecy::Ordinary).unwrap();
     let place = whole
         .trace()
         .iter()
@@ -154,7 +199,14 @@ fn un_fichier_cree_entre_temps_reste_intact() {
         disk.restart();
         disk.event(When::Before(rank), move |disk| disk.put(neuf, THEIRS));
         assert_eq!(
-            cause(OpenFile::create(&disk, Path::new(neuf), NEW, 1, Work::start())),
+            cause(OpenFile::create(
+                &disk,
+                Path::new(neuf),
+                NEW,
+                1,
+                Work::start(),
+                Secrecy::Ordinary
+            )),
             Cause::Exists
         );
         assert_eq!(disk.content(neuf).unwrap(), THEIRS);
@@ -391,6 +443,19 @@ fn confirmer_prouve_que_le_fichier_a_toujours_ce_contenu() {
     assert_eq!(saved.fingerprint(), Fingerprint::of(OLD));
     assert!(draft.retire(&disk, &saved));
 
+    // Retirée sans preuve, elle ne revient pas ; un disque en panne la laisse, et le dit.
+    write_draft(&mut draft, &disk, NEW, 3).unwrap();
+    disk.restart();
+    disk.break_down(Some(Breakdown {
+        at: 0,
+        code: 5,
+        lasts: true,
+        done_anyway: false,
+    }));
+    assert!(!draft.discard(&disk));
+    disk.break_down(None);
+    assert!(draft.discard(&disk) && draft.discard(&disk));
+
     // Changé ailleurs : aucune preuve.
     write_draft(&mut draft, &disk, NEW, 3).unwrap();
     assert!(disk.other_writes(FILE, THEIRS));
@@ -450,8 +515,8 @@ fn les_versions_d_un_fichier_viennent_la_plus_recente_d_abord() {
             .keep(&disk, at, Reason::Opened, content, Secrecy::Ordinary)
             .unwrap();
     }
-    let found: Vec<(Duration, Vec<u8>)> = versions.of(&disk, Path::new(FILE)).collect();
-    let contents: Vec<&[u8]> = found.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    let found: Vec<(Duration, Secrecy, Vec<u8>)> = versions.of(&disk, Path::new(FILE)).collect();
+    let contents: Vec<&[u8]> = found.iter().map(|(_, _, bytes)| bytes.as_slice()).collect();
     assert_eq!(contents, [THEIRS, NEW, OLD]);
     assert!(found[0].0 > found[1].0);
     assert_eq!(versions.of(&disk, Path::new("/schemas/autre.kyftopo")).count(), 0);

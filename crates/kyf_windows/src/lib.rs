@@ -12,6 +12,8 @@ mod contrast;
 mod files;
 #[cfg(windows)]
 mod motion;
+#[cfg(windows)]
+mod owner;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
 
@@ -25,3 +27,5 @@ pub use contrast::high_contrast;
 pub use files::{Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file};
 #[cfg(windows)]
 pub use motion::animations;
+#[cfg(windows)]
+pub use owner::{is_private, session};

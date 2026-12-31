@@ -383,3 +383,29 @@ fn un_chemin_recoit_le_prefixe_des_chemins_longs() {
         );
     }
 }
+
+/// Un dossier n'est à nous que si aucun autre compte n'y a accès, même pour lire, même par ses fichiers à venir.
+#[test]
+fn un_dossier_ouvert_a_un_autre_compte_n_est_pas_a_nous() {
+    let folder = Folder::new();
+    let mine = folder.at("a-nous");
+    fs::create_dir(&mine).unwrap();
+    // « Celui qui crée », le système et les administrateurs.
+    let ours = ["*S-1-3-4:F", "*S-1-5-18:F", "*S-1-5-32-544:F"];
+    icacls(&mine, &[&["/inheritance:r", "/grant:r"][..], &ours].concat());
+    assert!(crate::is_private(&mine).unwrap());
+    for other in ["*S-1-1-0:R", "*S-1-5-32-546:(OI)(IO)R", "*S-1-5-11:(W)"] {
+        icacls(&mine, &["/grant", other]);
+        assert!(!crate::is_private(&mine).unwrap(), "{other}");
+        let account = other.split(':').next().unwrap();
+        icacls(&mine, &["/remove", account]);
+        assert!(crate::is_private(&mine).unwrap());
+    }
+    assert!(!crate::is_private(&folder.file("fichier", "a")).unwrap());
+    assert!(crate::is_private(&folder.at("absent")).is_err());
+}
+
+#[test]
+fn la_seance_se_lit() {
+    assert_eq!(crate::session().unwrap(), crate::session().unwrap());
+}

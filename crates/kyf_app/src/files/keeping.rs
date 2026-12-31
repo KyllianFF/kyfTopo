@@ -8,10 +8,13 @@
 //! - **« Enregistré » se prouve.** Il faut la réponse du disque, pour l'état qui est à l'écran.
 //! - **Le fichier et la copie de reprise partent ensemble**, sur deux fils. La copie ne s'en va que contre la preuve que le fichier a
 //!   le même travail.
-//! - **Une seule demande à la fois** au fil des fichiers. Ce qui change pendant ce temps part ensuite, dans son dernier état.
+//! - **Une seule demande à la fois** pour son fichier. Ce qui change pendant ce temps part ensuite, dans son dernier état.
+//!
+//! « Enregistrer ailleurs » et « Chercher le fichier… » ont leur propre place : ils partent tout de suite, vers un autre emplacement,
+//! même si le fichier d'avant ne répond plus. Le travail ne change de fichier qu'à leur réussite.
 
 use super::jobs::{
-    Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply,
+    Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply,
 };
 use super::{Note, Saving};
 use crate::plan::Version;
@@ -93,7 +96,7 @@ pub enum Leaving {
 /// Ce que l'automate demande autour de lui.
 pub(crate) enum Effect {
     /// Au disque.
-    Demand(FileJob),
+    Demand(Errand, FileJob),
     /// Aux copies de reprise.
     Recovery(RecoveryJob),
     /// Le fichier contient maintenant ce document, ou plus rien de ce travail : à dire à la session.
@@ -102,6 +105,9 @@ pub(crate) enum Effect {
     Freeze(bool),
     /// Le fichier a une autre version : elle prend la place de celle de l'onglet, à la même vue.
     Replace(Box<Session>),
+    /// L'utilisateur attend la réponse à « Enregistrer sous » : la fermeture s'arrête. Vrai si c'est une question ; un onglet déjà
+    /// fermé revient alors.
+    Stay(bool),
     /// Rouvert, il laisse la place à un autre onglet, qui a maintenant son fichier.
     GiveWay(Work),
     /// À dire à l'utilisateur.
@@ -116,41 +122,61 @@ pub(crate) enum Said {
     Reloaded,
     /// Une demande de l'utilisateur a échoué. Rien n'a changé.
     Failed(Failure),
-    /// Un fichier porte déjà ce nom.
-    Exists(PathBuf, Fingerprint),
+    /// Windows refuse encore d'écrire, alors que l'utilisateur vient de le demander.
+    Blocked,
+    /// Un fichier porte déjà ce nom. Vrai si une copie en clair est acceptée.
+    Exists(PathBuf, Fingerprint, bool),
+    /// La copie ne serait pas chiffrée ici, alors que l'original l'est. Rien n'est écrit.
+    Unprotected(PathBuf),
     /// Un autre onglet a ce fichier.
     TakenBy(Work),
     /// La version du disque ne se lit pas.
     NotOpened(Box<NotOpened>),
-    /// L'original était chiffré par Windows, la copie ne l'est pas.
+    /// La copie devait être chiffrée par Windows, et ne l'est pas : il ne l'a dit qu'après.
     InClear,
 }
 
-/// Une demande de l'utilisateur, faite dès que le fil des fichiers est libre.
+/// Une réponse de l'utilisateur sur son fichier, donnée dès que celui-ci n'a plus de demande en route.
 enum Wish {
-    As(PathBuf, Overwrite),
-    Beside,
     Mine,
     Theirs,
-    Find(PathBuf),
 }
 
-/// Ce qu'on attend du fil des fichiers, en plus d'une écriture.
+/// Un autre fichier pour ce travail.
+#[derive(Clone)]
+enum Goal {
+    As(PathBuf, Overwrite),
+    Beside,
+    /// Le retrouver, avec l'empreinte qu'il doit avoir.
+    Find(PathBuf, Option<String>),
+}
+
+/// La demande d'un autre fichier, en route.
+struct Away {
+    errand: Errand,
+    goal: Goal,
+    /// Ce qui s'y enregistre.
+    saving: Saving,
+    /// Vrai si l'utilisateur accepte une copie en clair.
+    in_clear: bool,
+    /// La première modification faite depuis.
+    later: Option<Duration>,
+}
+
+/// Ce qu'on attend de son fichier, en plus d'une écriture.
 enum Asked {
     Check,
     Confirm,
     /// Pour cette version de l'onglet. Vrai si l'utilisateur l'a choisi.
     Theirs(Version, bool),
-    Find,
     Show,
 }
 
 /// Une écriture en route.
 struct Run {
     saving: Saving,
-    /// Pour le fichier, vrai si l'utilisateur a choisi où : un échec ne touche pas celui d'avant. Pour la copie, vrai si elle porte
-    /// un travail remplacé depuis par celui du disque.
-    is_elsewhere: bool,
+    /// Pour la copie de reprise : vrai si elle porte un travail remplacé depuis par celui du disque.
+    is_replaced: bool,
     /// La première modification faite depuis.
     later: Option<Duration>,
 }
@@ -194,12 +220,12 @@ impl Writer {
         self.next().is_some_and(|due| due <= now)
     }
 
-    fn start(&mut self, saving: Saving, is_elsewhere: bool, now: Duration) {
+    fn start(&mut self, saving: Saving, now: Duration) {
         self.pace.started(now);
         self.at_once = false;
         self.run = Some(Run {
             saving,
-            is_elsewhere,
+            is_replaced: false,
             later: None,
         });
     }
@@ -248,6 +274,8 @@ struct Copy {
     is_leaving: bool,
     /// Combien de fois elle a résisté.
     refusals: u32,
+    /// L'heure du dernier échec.
+    failed_at: Option<Duration>,
 }
 
 /// L'enregistrement d'un schéma.
@@ -256,8 +284,12 @@ pub struct Keeping {
     /// Le nom de l'onglet, sans fichier.
     title: String,
     place: Option<Place>,
-    /// Le fichier d'un travail repris, tant qu'il n'a pas été retrouvé, et l'empreinte qu'il doit avoir.
-    sought: Option<(PathBuf, Option<String>)>,
+    /// Ce qui désigne ce fichier auprès du disque.
+    errand: Option<Errand>,
+    /// Le fichier d'un travail repris, tant qu'il n'a pas été retrouvé.
+    sought: Option<PathBuf>,
+    /// L'empreinte du contenu dont ce travail est parti : ce que nous avons lu ou écrit, jamais ce qu'un autre y a mis.
+    known: Option<String>,
     /// S'il est chiffré par le système : sa copie doit l'être aussi.
     secrecy: Secrecy,
     lock: Option<Lock>,
@@ -269,6 +301,11 @@ pub struct Keeping {
     changed: bool,
     /// Vrai si une écriture sans réponse a peut-être changé le fichier : lui seul sait ce qu'il contient.
     doubt: bool,
+    /// Vrai si plus aucun fichier n'a ce schéma, même sans modification : le sien a disparu, est abîmé, ou a autre chose. Il lui faut
+    /// une copie de reprise.
+    alone: bool,
+    /// Vrai si le fichier a changé ailleurs, et rien ici : la nouvelle version est à lire.
+    outdated: bool,
     file: Writer,
     draft: Writer,
     copy: Copy,
@@ -277,12 +314,22 @@ pub struct Keeping {
     theirs_at: Option<Duration>,
     asked: Option<Asked>,
     wish: Option<Wish>,
+    /// Rouvert : savoir si un autre onglet a pris le fichier, avant toute autre demande.
+    reopening: bool,
+    /// L'autre fichier demandé, qui part au prochain passage. Vrai si une copie en clair est acceptée.
+    goal: Option<(Goal, bool)>,
+    /// Celui qui est en route.
+    away: Option<Away>,
+    /// Celui dont la copie ne serait pas chiffrée : rien n'est écrit, l'utilisateur choisit.
+    in_doubt: Option<Goal>,
     /// Le dernier contrôle, si l'on regarde ce schéma.
     watched: Option<Duration>,
     /// Un contrôle demandé.
     look_at: Option<Duration>,
     /// Ctrl+S attend sa réponse.
     is_awaited: bool,
+    /// L'utilisateur vient de redemander l'écriture : un refus se redit.
+    insists: bool,
     /// Le début de la fermeture.
     closing: Option<Duration>,
     /// L'utilisateur ferme cet onglet, et non kyfTopo : sans fichier, son travail attendra sans revenir de lui-même.
@@ -300,13 +347,17 @@ impl Keeping {
             work,
             title,
             place: None,
+            errand: None,
             sought: None,
+            known: None,
             secrecy: Secrecy::Ordinary,
             lock: None,
             base: Some(Arc::clone(current.document())),
             current,
             changed: false,
             doubt: false,
+            alone: false,
+            outdated: false,
             file: Writer::default(),
             draft: Writer::default(),
             copy: Copy::default(),
@@ -314,9 +365,14 @@ impl Keeping {
             theirs_at: None,
             asked: None,
             wish: None,
+            reopening: false,
+            goal: None,
+            away: None,
+            in_doubt: None,
             watched: None,
             look_at: None,
             is_awaited: false,
+            insists: false,
             closing: None,
             is_left: false,
             is_closed: false,
@@ -325,9 +381,12 @@ impl Keeping {
     }
 
     /// Un schéma lu dans son fichier.
-    pub(crate) fn opened(work: Work, session: &Session, place: Place, lock: Option<Lock>) -> Self {
+    pub(crate) fn opened(errand: Errand, session: &Session, place: Place, lock: Option<Lock>) -> Self {
+        let work = errand.work();
         Self {
+            errand: Some(errand),
             secrecy: place.secrecy,
+            known: Some(place.fingerprint.to_string()),
             place: Some(place),
             lock,
             ..Self::blank(work, String::new(), session)
@@ -370,9 +429,10 @@ impl Keeping {
         // Sa fiche parle encore de l'autre lancement : elle est à refaire, même si le travail ne change pas.
         this.draft.pace.changed(now);
         if let Some(path) = &note.path {
-            this.sought = Some((path.clone(), note.fingerprint.clone()));
+            this.sought = Some(path.clone());
+            this.known.clone_from(&note.fingerprint);
             this.file.changed(now);
-            this.wish = Some(Wish::Find(path.clone()));
+            this.goal = Some((Goal::Find(path.clone(), note.fingerprint.clone()), false));
         }
         this
     }
@@ -394,18 +454,8 @@ impl Keeping {
 
     /// Le chemin de son fichier, retrouvé ou non.
     pub fn path(&self) -> Option<&Path> {
-        let sought = self.sought.as_ref().map(|(path, _)| path);
-        self.place
-            .as_ref()
-            .map(|place| &place.path)
-            .or(sought)
-            .map(|path| &**path)
-    }
-
-    /// L'empreinte que ce fichier doit avoir.
-    fn known(&self) -> Option<String> {
-        let place = self.place.as_ref().map(|place| place.fingerprint.to_string());
-        place.or_else(|| self.sought.as_ref()?.1.clone())
+        let place = self.place.as_ref().map(|place| &place.path);
+        place.or(self.sought.as_ref()).map(|path| &**path)
     }
 
     /// La date de l'autre version, quand le fichier a changé ailleurs : depuis le 1er janvier 1970.
@@ -420,12 +470,22 @@ impl Keeping {
 
     /// Vrai si tout son travail est dans son fichier, ou s'il n'en a pas, et que plus rien n'est en route.
     pub(crate) fn is_settled(&self) -> bool {
-        self.is_clean() && !self.copy.exists && self.is_idle() && self.draft.run.is_none()
+        self.is_clean() && !self.copy.exists && self.is_quiet() && self.draft.run.is_none()
     }
 
     /// Pourquoi il ne se modifie pas, si c'est le cas.
     pub fn lock(&self) -> Option<Lock> {
         self.lock
+    }
+
+    /// Vrai s'il change de fichier : la demande attend, ou est en route.
+    pub(crate) fn is_moving(&self) -> bool {
+        self.goal.is_some() || self.away.is_some()
+    }
+
+    /// Vrai s'il a un travail que son fichier n'a pas.
+    pub(crate) fn has_unsaved(&self) -> bool {
+        !self.is_clean()
     }
 
     /// Vrai s'il y a une copie de reprise, et que la dernière s'est bien écrite : alors seulement on peut dire que le travail y est.
@@ -450,7 +510,9 @@ impl Keeping {
 
     /// Vrai si la question « Ce fichier a changé ailleurs » attend une réponse. Elle peut attendre la fin d'un geste.
     pub fn asks_choice(&self) -> bool {
-        matches!(&self.broken, Some(broken) if broken.kind == Trouble::Changed(false)) && self.is_idle()
+        matches!(&self.broken, Some(broken) if broken.kind == Trouble::Changed(false))
+            && self.is_quiet()
+            && self.goal.is_none()
     }
 
     /// Où il en est.
@@ -461,7 +523,8 @@ impl Keeping {
         if self.path().is_none() {
             return State::NoFile;
         }
-        let is_reading = matches!(self.asked, Some(Asked::Theirs(..) | Asked::Find));
+        let is_reading =
+            matches!(self.asked, Some(Asked::Theirs(..))) || (self.away.is_some() && !self.saves_away());
         if let Some(broken) = self.broken.as_ref().filter(|_| !is_reading) {
             return State::Trouble(match broken.kind {
                 Trouble::Held(_) => Trouble::Held(now.saturating_sub(broken.since) >= HELD_LONG),
@@ -471,7 +534,8 @@ impl Keeping {
         if let Some(lock) = self.lock {
             return State::ReadOnly(lock);
         }
-        if self.file.run.is_some() || is_reading {
+        let is_shown_again = self.reopening || matches!(self.asked, Some(Asked::Show));
+        if self.file.run.is_some() || self.away.is_some() || is_reading || self.outdated || is_shown_again {
             State::Writing
         } else if self.needs_file() || self.place.is_none() {
             State::Modified
@@ -497,17 +561,36 @@ impl Keeping {
 
     /// Vrai s'il y a quelque chose à écrire dans le fichier.
     fn needs_file(&self) -> bool {
-        self.place.is_some() && self.lock.is_none() && (self.changed || self.doubt)
+        self.place.is_some() && self.lock.is_none() && !self.is_clean()
     }
 
     /// Vrai si le fichier a tout le travail.
     fn is_clean(&self) -> bool {
-        !self.changed && !self.doubt
+        !self.changed && !self.doubt && !self.alone
     }
 
-    /// Vrai si le fil des fichiers n'a rien à nous.
+    /// Vrai si son fichier n'a aucune demande en route.
     fn is_idle(&self) -> bool {
         self.file.run.is_none() && self.asked.is_none()
+    }
+
+    /// Vrai si rien n'est en route, ni vers son fichier, ni vers un autre.
+    fn is_quiet(&self) -> bool {
+        self.is_idle() && self.away.is_none()
+    }
+
+    /// Vrai si une copie s'écrit ailleurs, ou va le faire.
+    fn saves_away(&self) -> bool {
+        let goal = self.goal.as_ref().map(|(goal, _)| goal);
+        let goals = goal.into_iter().chain(self.away.as_ref().map(|away| &away.goal));
+        goals.into_iter().any(|goal| !matches!(goal, Goal::Find(..)))
+    }
+
+    /// Ce qui désigne ses fichiers auprès du disque.
+    pub(crate) fn errands(&self) -> impl Iterator<Item = &Errand> {
+        self.errand
+            .iter()
+            .chain(self.away.as_ref().map(|away| &away.errand))
     }
 
     fn compare(&mut self) {
@@ -520,12 +603,15 @@ impl Keeping {
     pub(crate) fn edited(&mut self, saving: Saving, now: Duration) {
         self.current = saving;
         self.compare();
+        if let Some(away) = &mut self.away {
+            away.later.get_or_insert(now);
+        }
         let is_clean = self.is_clean();
         if let Some(broken) = self.broken.as_mut().filter(|broken| broken.found.is_some()) {
             // Plus rien n'a changé ici : il n'y a plus à choisir, seulement à relire.
             broken.retry = is_clean.then_some(now);
         }
-        if self.changed || self.doubt || self.file.run.is_some() {
+        if !is_clean || self.file.run.is_some() {
             self.draft.changed(now);
             if self.path().is_some() || self.file.run.is_some() {
                 self.file.changed(now);
@@ -554,13 +640,14 @@ impl Keeping {
         self.is_awaited = true;
         self.postpone(false);
         self.retry(now);
-        if self.broken.is_none() && self.is_idle() && !self.needs_file() {
+        if self.broken.is_none() && self.place.is_some() && self.is_quiet() && !self.needs_file() {
             self.answer();
         }
     }
 
     /// « Réessayer ».
     pub(crate) fn retry(&mut self, now: Duration) {
+        self.insists = true;
         self.flush();
         self.file.hurry();
         if let Some(retry) = self.broken.as_mut().and_then(|broken| broken.retry.as_mut()) {
@@ -574,18 +661,34 @@ impl Keeping {
         }
     }
 
-    pub(crate) fn save_as(&mut self, path: PathBuf, overwrite: Overwrite) {
+    /// « Enregistrer sous ». `in_clear` : l'utilisateur accepte que la copie ne soit pas chiffrée.
+    pub(crate) fn save_as(&mut self, path: PathBuf, overwrite: Overwrite, in_clear: bool) {
         self.closing = None;
-        self.wish = Some(Wish::As(path, overwrite));
+        self.goal = Some((Goal::As(path, overwrite), in_clear));
     }
 
     pub(crate) fn find(&mut self, path: PathBuf) {
-        self.wish = Some(Wish::Find(path));
+        self.goal = Some((Goal::Find(path, self.known.clone()), false));
+    }
+
+    /// « Enregistrer sans protection ».
+    pub(crate) fn accept_in_clear(&mut self) {
+        if let Some(goal) = self.in_doubt.take() {
+            self.closing = None;
+            self.goal = Some((goal, true));
+        }
+    }
+
+    /// « Annuler ».
+    pub(crate) fn refuse_in_clear(&mut self) {
+        self.in_doubt = None;
     }
 
     /// « Enregistrer la mienne à côté ». Sans effet s'il n'y a plus de question.
     pub(crate) fn choose_beside(&mut self) {
-        self.choose(Wish::Beside);
+        if self.has_changed_outside() {
+            self.goal = Some((Goal::Beside, false));
+        }
     }
 
     /// « Garder la mienne ».
@@ -599,9 +702,13 @@ impl Keeping {
     }
 
     fn choose(&mut self, wish: Wish) {
-        if matches!(&self.broken, Some(broken) if broken.found.is_some()) {
+        if self.has_changed_outside() {
             self.wish = Some(wish);
         }
+    }
+
+    fn has_changed_outside(&self) -> bool {
+        matches!(&self.broken, Some(broken) if broken.found.is_some())
     }
 
     /// Le choix attendra, ou « Choisir… » le redemande.
@@ -625,16 +732,31 @@ impl Keeping {
 
     /// L'onglet va se fermer. `is_all` : kyfTopo aussi, et un travail sans fichier reviendra de lui-même.
     pub(crate) fn close(&mut self, is_all: bool, now: Duration) {
-        self.flush();
-        if self.closing.is_none() {
-            self.closing = Some(now);
+        if self.is_clean() {
+            if self.path().is_none() {
+                self.draft.nothing_left();
+            } else if let Some(broken) = &mut self.broken {
+                // Tout a été annulé : une dernière relecture, pour ne pas laisser sa copie au lancement suivant.
+                broken.retry = Some(now);
+            }
         }
+        self.flush();
+        self.linger(now);
         self.set_left(!is_all, now);
     }
 
-    /// Sans fichier, la fiche de la copie dit si le travail revient de lui-même : elle seule change.
+    /// Le temps de la fermeture commence.
+    pub(crate) fn linger(&mut self, now: Duration) {
+        self.closing.get_or_insert(now);
+    }
+
+    pub(crate) fn stop_lingering(&mut self) {
+        self.closing = None;
+    }
+
+    /// La fiche de la copie dit si l'utilisateur a fermé l'onglet : elle seule change.
     fn set_left(&mut self, left: bool, now: Duration) {
-        if std::mem::replace(&mut self.is_left, left) != left && self.path().is_none() && self.copy.exists {
+        if std::mem::replace(&mut self.is_left, left) != left && !self.is_clean() && self.copy.exists {
             self.draft.pace.changed(now);
             self.draft.at_once = true;
         }
@@ -646,34 +768,39 @@ impl Keeping {
         self.set_left(false, now);
     }
 
-    /// L'onglet est fermé. Rien ne part plus vers le fichier, sauf ce qui est déjà en route.
+    /// L'onglet est fermé. Rien ne part plus vers un fichier, sauf ce qui est déjà en route.
     pub(crate) fn closed(&mut self) {
         self.is_closed = true;
         self.closing = None;
         self.watched = None;
         self.wish = None;
+        self.goal = None;
+        self.in_doubt = None;
         self.is_awaited = false;
-        if self.place.is_some() {
-            self.out.push(Effect::Demand(FileJob::Hide));
-        }
+        self.demand(FileJob::Hide);
     }
 
     /// Il se rouvre, tel qu'on l'a laissé.
     pub(crate) fn reopened(&mut self, now: Duration) {
         self.is_closed = false;
+        self.closing = None;
         self.set_left(false, now);
-        if self.place.is_some() {
-            // La réponse d'une demande encore en route viendra d'abord : l'ordre est gardé.
-            self.ask(Asked::Show, FileJob::Show);
-        }
+        // Une demande est peut-être encore en route : sa réponse d'abord.
+        self.reopening = self.place.is_some();
     }
 
     /// Si l'onglet peut se fermer. D'abord le fichier ; après deux secondes, la copie de reprise suffit ; si aucun des deux n'a le
     /// travail, c'est à l'utilisateur de décider.
     pub fn leaving(&self, now: Duration) -> Leaving {
-        let time = self
-            .closing
-            .map_or(Duration::ZERO, |since| now.saturating_sub(since));
+        let time = self.closing_time(now);
+        if self.is_uncertain() && (time < CLOSING || !self.alone) {
+            return Leaving::Wait;
+        }
+        if time < CLOSING && (self.asked.is_some() || (self.is_clean() && self.copy.exists)) {
+            // Le fichier est en train d'être relu : il est peut-être abîmé, et ce schéma en est la dernière bonne version. Ou rien n'est
+            // à garder, et la copie s'en va d'abord : sinon le prochain lancement la proposerait.
+            return Leaving::Wait;
+        }
         let file_is_out = self.place.is_none() || self.broken.is_some() || self.lock.is_some();
         if self.place.is_some() && self.file.behind.is_none() && self.is_clean() {
             return Leaving::Ready;
@@ -685,7 +812,8 @@ impl Keeping {
                 Leaving::Wait
             };
         }
-        let draft_is_out = self.copy.failure.is_some() && self.draft.run.is_none();
+        // Un échec d'avant ne compte pas : la copie vient de repartir. Ensuite, la question reste posée pendant les nouveaux essais.
+        let draft_is_out = self.copy.failure.is_some() && self.copy.failed_at >= self.closing;
         if (draft_is_out && (file_is_out || time >= CLOSING)) || time >= CLOSING_DRAFT {
             Leaving::Ask
         } else {
@@ -693,10 +821,59 @@ impl Keeping {
         }
     }
 
+    fn closing_time(&self, now: Duration) -> Duration {
+        self.closing
+            .map_or(Duration::ZERO, |since| now.saturating_sub(since))
+    }
+
+    /// Vrai si l'on ne sait pas encore où finira ce travail : il s'enregistre ailleurs, ou son fichier a un autre contenu, pas encore
+    /// lu.
+    fn is_uncertain(&self) -> bool {
+        self.saves_away() || (self.outdated && !self.is_closed)
+    }
+
+    /// Fermé, il a encore quelque chose en route que kyfTopo attend un peu avant de quitter.
+    pub(crate) fn lingers(&self, now: Duration) -> bool {
+        let time = self.closing_time(now);
+        let is_writing = self.draft.behind.is_some() || self.draft.run.is_some();
+        (self.is_uncertain() && (time < CLOSING || !self.alone))
+            || (is_writing && self.copy.failure.is_none() && time < CLOSING_DRAFT)
+    }
+
+    /// Plus aucun fichier n'a ce schéma à coup sûr : il lui faut une copie, même s'il n'a pas changé.
+    fn orphan(&mut self, now: Duration) {
+        self.alone = true;
+        self.outdated = false;
+        self.file.changed(now);
+        self.draft.changed(now);
+        if self.is_closed || self.closing.is_some() {
+            self.draft.hurry();
+        }
+    }
+
+    /// Retire la copie de reprise sans preuve : ce qu'elle porte a été défait, ou remplacé à la demande de l'utilisateur.
+    fn discard(&mut self) {
+        if self.copy.exists && self.copy.retired_at != Some(self.copy.sent) {
+            self.copy.retired_at = Some(self.copy.sent);
+            self.copy.is_leaving = true;
+            self.copy.works = false;
+            self.out.push(Effect::Recovery(RecoveryJob::Discard));
+        }
+    }
+
     /// L'heure où il faudra repasser, sans autre événement. `None` : rien ne presse.
     pub fn wake(&self, now: Duration) -> Option<Duration> {
+        let closing = self.closing.map(|since| {
+            since
+                + if now < since + CLOSING {
+                    CLOSING
+                } else {
+                    CLOSING_DRAFT
+                }
+        });
         if self.is_closed {
-            return self.draft.next();
+            let closing = closing.filter(|time| *time > now);
+            return self.draft.next().into_iter().chain(closing).min();
         }
         let is_idle = self.is_idle();
         let retry = self.broken.as_ref().and_then(|broken| broken.retry);
@@ -709,22 +886,15 @@ impl Keeping {
         let look = self.look_at.filter(|_| is_idle && self.can_look());
         let held = self.broken.as_ref().map(|broken| broken.since + HELD_LONG);
         let unkept = self.unkept_since().map(|since| since + UNKEPT);
-        let closing = self.closing.map(|since| {
-            since
-                + if now < since + CLOSING {
-                    CLOSING
-                } else {
-                    CLOSING_DRAFT
-                }
-        });
         let coming = [held, unkept, closing].into_iter().flatten();
         let coming = coming.filter(|time| *time > now);
         let due = [
             self.draft.next(),
             file,
-            retry.filter(|_| is_idle),
+            retry.filter(|_| is_idle && (self.place.is_some() || self.away.is_none())),
             look,
             watch.map(|last| last + WATCH),
+            (self.reopening && is_idle).then_some(now),
         ];
         due.into_iter().flatten().chain(coming).min()
     }
@@ -735,30 +905,48 @@ impl Keeping {
 
     /// Vrai si regarder le fichier a un sens : il est là, et rien d'autre n'est en cours.
     fn can_look(&self) -> bool {
-        self.place.is_some() && self.broken.is_none() && !self.needs_file()
+        self.place.is_some() && self.broken.is_none() && !self.needs_file() && self.away.is_none()
+    }
+
+    /// Ce que l'automate demande depuis la dernière fois.
+    pub(crate) fn effects(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.out)
     }
 
     /// Fait ce qui est dû, et rend tout ce que l'automate demande.
     pub(crate) fn act(&mut self, now: Duration) -> Vec<Effect> {
+        if self.is_uncertain() && !self.alone && self.closing.is_some() && self.closing_time(now) >= CLOSING {
+            // On ne l'attend plus : ce travail se retrouvera au prochain lancement.
+            self.orphan(now);
+        }
         if self.draft.is_due(now) {
             self.write_draft(now);
         }
-        if !self.is_closed && self.is_idle() {
-            self.act_on_file(now);
+        if self.closing.is_some() && self.path().is_none() && self.is_clean() && self.draft.run.is_none() {
+            self.discard();
         }
-        std::mem::take(&mut self.out)
+        if !self.is_closed {
+            if let Some((goal, in_clear)) = self.goal.take() {
+                self.go(goal, in_clear);
+            }
+            if self.is_idle() {
+                self.act_on_file(now);
+            }
+        }
+        self.effects()
     }
 
     fn act_on_file(&mut self, now: Duration) {
+        if std::mem::take(&mut self.reopening) {
+            return self.ask(Asked::Show, FileJob::Show);
+        }
         if let Some(wish) = self.wish.take() {
             return self.grant(wish, now);
         }
         if self.place.is_none() {
             // Le fichier d'un travail repris n'était pas là : on le cherche encore.
-            if self.is_retry_due(now)
-                && let Some((path, known)) = self.sought.clone()
-            {
-                self.ask(Asked::Find, FileJob::Find(path, known));
+            if self.is_retry_due(now) && self.away.is_none() {
+                self.seek();
             }
             return;
         }
@@ -779,6 +967,8 @@ impl Keeping {
             if self.file.is_due(now) {
                 self.write_file(now);
             }
+        } else if self.away.is_some() {
+            // Le travail change peut-être de fichier : celui-ci n'est plus à relire.
         } else if can_look
             && self.is_clean()
             && self.copy.exists
@@ -803,25 +993,85 @@ impl Keeping {
         retry.is_some_and(|retry| retry <= now)
     }
 
+    fn demand(&mut self, job: FileJob) {
+        if let Some(errand) = self.errand.clone() {
+            self.out.push(Effect::Demand(errand, job));
+        }
+    }
+
     fn ask(&mut self, asked: Asked, job: FileJob) {
         self.asked = Some(asked);
-        self.out.push(Effect::Demand(job));
+        self.demand(job);
     }
 
     fn write_file(&mut self, now: Duration) {
-        self.file.start(self.current.clone(), false, now);
-        self.out.push(Effect::Demand(FileJob::Save(self.current.clone())));
+        self.file.start(self.current.clone(), now);
+        self.demand(FileJob::Save(self.current.clone()));
+    }
+
+    /// Cherche le fichier d'un travail repris.
+    fn seek(&mut self) {
+        if let Some(path) = self.sought.clone() {
+            self.go(Goal::Find(path, self.known.clone()), false);
+        }
+    }
+
+    /// Demande un autre fichier, tout de suite. Celui qui était déjà en route ne compte plus : l'utilisateur a changé d'avis.
+    fn go(&mut self, goal: Goal, in_clear: bool) {
+        let saving = self.current.clone();
+        let secrecy = if in_clear { Secrecy::Ordinary } else { self.secrecy };
+        let (errand, job) = match &goal {
+            Goal::As(path, overwrite) => {
+                let job = FileJob::SaveAs {
+                    path: path.clone(),
+                    saving: saving.clone(),
+                    overwrite: *overwrite,
+                    secrecy,
+                    own: self.errand.clone(),
+                };
+                (Errand::new(self.work, path), job)
+            }
+            Goal::Beside => {
+                let place = self.place.as_ref().filter(|_| self.has_changed_outside());
+                let (Some(place), Some(errand)) = (place, &self.errand) else {
+                    // La question a trouvé sa réponse entre-temps.
+                    return;
+                };
+                let job = FileJob::SaveBeside {
+                    path: place.path.clone(),
+                    saving: saving.clone(),
+                    secrecy,
+                };
+                (errand.beside(), job)
+            }
+            Goal::Find(path, known) => {
+                let job = FileJob::Find(path.clone(), known.clone());
+                (Errand::new(self.work, path), job)
+            }
+        };
+        self.in_doubt = None;
+        let before = self.away.replace(Away {
+            errand: errand.clone(),
+            goal,
+            saving,
+            in_clear,
+            later: None,
+        });
+        if let Some(before) = before {
+            self.out.push(Effect::Demand(before.errand, FileJob::Forget));
+        }
+        self.out.push(Effect::Demand(errand, job));
     }
 
     fn write_draft(&mut self, now: Duration) {
         let note = Note {
             name: self.name(),
             path: self.path().map(Path::to_owned),
-            fingerprint: self.known(),
+            fingerprint: self.known.clone(),
             written: 0,
             closed: self.is_left,
         };
-        self.draft.start(self.current.clone(), false, now);
+        self.draft.start(self.current.clone(), now);
         self.copy.exists = true;
         self.copy.sent += 1;
         self.copy.refusals = 0;
@@ -832,93 +1082,191 @@ impl Keeping {
     }
 
     fn grant(&mut self, wish: Wish, now: Duration) {
-        let found = self.broken.as_ref().and_then(|broken| broken.found);
-        let saving = self.current.clone();
-        let (job, is_elsewhere) = match (wish, found) {
-            (Wish::As(path, overwrite), _) => {
-                let job = FileJob::SaveAs {
-                    path,
-                    saving: saving.clone(),
-                    overwrite,
-                };
-                (job, true)
-            }
-            (Wish::Beside, Some(_)) => (FileJob::SaveBeside(saving.clone()), true),
-            (Wish::Mine, Some(found)) => (FileJob::KeepMine(found, saving.clone()), false),
-            (Wish::Theirs, Some(_)) => {
-                let asked = Asked::Theirs(self.current.version(), true);
-                return self.ask(asked, FileJob::ReadTheirs(Some(saving)));
-            }
-            (Wish::Find(path), _) => {
-                return self.ask(Asked::Find, FileJob::Find(path, self.known()));
-            }
+        let Some(found) = self.broken.as_ref().and_then(|broken| broken.found) else {
             // La question a trouvé sa réponse entre-temps.
-            (Wish::Beside | Wish::Mine | Wish::Theirs, None) => return,
+            return;
         };
-        self.file.start(saving, is_elsewhere, now);
-        self.out.push(Effect::Demand(job));
+        let saving = self.current.clone();
+        match wish {
+            Wish::Mine => {
+                self.file.start(saving.clone(), now);
+                self.demand(FileJob::KeepMine(found, saving));
+            }
+            Wish::Theirs => {
+                let asked = Asked::Theirs(self.current.version(), true);
+                self.ask(asked, FileJob::ReadTheirs(Some(saving)));
+            }
+        }
     }
 
-    /// Une réponse du fil des fichiers. `is_dragging` : un geste est en cours sur ce schéma.
-    pub(crate) fn file_reply(&mut self, reply: FileReply, is_dragging: bool, now: Duration) {
+    /// Une réponse d'un fil des fichiers. `is_dragging` : un geste est en cours sur ce schéma.
+    pub(crate) fn file_reply(&mut self, errand: &Errand, reply: FileReply, is_dragging: bool, now: Duration) {
+        if let Some(away) = self.away.take_if(|away| away.errand == *errand) {
+            return self.arrived(away, reply, now);
+        }
+        if self.errand.as_ref() != Some(errand) {
+            // Un fichier abandonné depuis.
+            return;
+        }
         match reply {
-            FileReply::Saved(proof, place) => self.saved(proof, place, now),
+            FileReply::Saved(proof, place) => {
+                if let Some(run) = self.file.succeed() {
+                    self.saved(&run.saving, proof, place, now);
+                }
+            }
             FileReply::Failed(failure) => self.failed(failure, now),
             FileReply::Changed(found, modified) => {
                 self.theirs_at = modified;
                 self.failed(changed(found), now);
             }
-            FileReply::Exists(path, found) => self.not_elsewhere(Said::Exists(path, found)),
             FileReply::TakenBy(other) => {
-                let was_shown = matches!(self.asked, Some(Asked::Show));
-                if was_shown && self.is_clean() && !self.copy.exists {
-                    self.asked = None;
+                self.asked = None;
+                if self.is_clean() && !self.copy.exists {
                     return self.out.push(Effect::GiveWay(other));
                 }
-                if was_shown || (self.place.is_none() && self.sought.is_some()) {
-                    // Deux onglets n'écrivent pas au même endroit : ce travail-ci n'a plus de fichier.
-                    self.detach(now);
-                }
-                self.not_elsewhere(Said::TakenBy(other));
+                // Deux onglets n'écrivent pas au même endroit : ce travail-ci n'a plus de fichier.
+                self.detach(now);
+                self.out.push(Effect::Say(Said::TakenBy(other)));
             }
             FileReply::Theirs(found) => self.theirs(*found, is_dragging, now),
             FileReply::NotOpened(refused) => {
                 let asked = self.asked.take();
                 if let Some(Asked::Theirs(_, is_chosen)) = asked {
-                    if is_chosen {
-                        self.out.push(Effect::Say(Said::NotOpened(refused)));
-                    } else if let Some(broken) = &mut self.broken {
-                        broken.kind = Trouble::Changed(false);
+                    if !is_chosen {
+                        // Ce que montre l'onglet est peut-être la dernière bonne version.
+                        self.orphan(now);
                     }
-                }
-            }
-            FileReply::Attached(place, lock, found) => {
-                self.asked = None;
-                self.secrecy = self.secrecy.max(place.secrecy);
-                self.theirs_at = place.modified;
-                self.set_place(place, lock);
-                self.broken = None;
-                match found {
-                    Some(found) => self.conflict(found, now),
-                    // Le même contenu : ce qui attendait part.
-                    None => self.resume(now),
+                    if !self.is_closed {
+                        self.out.push(Effect::Say(Said::NotOpened(refused)));
+                    }
                 }
             }
             FileReply::Outside(outside) => {
                 self.asked = None;
                 match outside {
-                    Outside::Same => self.is_back(now),
+                    Outside::Same => {
+                        self.alone = false;
+                        self.outdated = false;
+                        self.is_back(now);
+                    }
                     Outside::Changed(found) => self.changed_outside(found, now),
                     Outside::Missing => self.failed_with(storage(Cause::Missing), now),
                 }
             }
             FileReply::Confirmed(proof) => {
                 self.asked = None;
+                self.outdated = false;
                 self.retire(proof);
                 self.is_back(now);
             }
-            // L'onglet n'existe qu'une fois son fichier ouvert.
-            FileReply::Opened(_) => {}
+            // L'onglet n'existe qu'une fois son fichier ouvert ; les autres répondent à la demande d'un autre fichier.
+            FileReply::Opened(_)
+            | FileReply::Attached(..)
+            | FileReply::Own
+            | FileReply::Exists(..)
+            | FileReply::Unprotected(_) => {}
+        }
+    }
+
+    /// La réponse à la demande d'un autre fichier.
+    fn arrived(&mut self, away: Away, reply: FileReply, now: Duration) {
+        let is_search = matches!(away.goal, Goal::Find(..));
+        let said = match reply {
+            FileReply::Saved(proof, place) => {
+                if !away.in_clear && self.secrecy > place.secrecy {
+                    self.out.push(Effect::Say(Said::InClear));
+                }
+                self.move_to(away.errand);
+                if let Some(later) = away.later {
+                    self.file.changed(later);
+                }
+                self.saved(&away.saving, proof, place, now);
+                if self.changed {
+                    // L'ancien fichier a pu prouver ce travail, et la copie s'en aller. Le nouveau ne l'a pas encore.
+                    self.draft.changed(now);
+                }
+                return self.hide_if_closed();
+            }
+            FileReply::Attached(place, lock, found) => {
+                let behind = self.file.behind;
+                self.move_to(away.errand);
+                self.secrecy = self.secrecy.max(place.secrecy);
+                self.theirs_at = place.modified;
+                self.outdated = false;
+                if found.is_none() {
+                    self.known = Some(place.fingerprint.to_string());
+                    self.alone = false;
+                }
+                // Une lecture seule qui n'a pas tout le travail n'est pas une simple lecture : l'écriture échoue, et cela se dit.
+                let lock = lock.filter(|_| found.is_none() && self.is_clean());
+                self.set_place(place, lock);
+                self.broken = None;
+                if let Some(behind) = behind {
+                    self.file.changed(behind);
+                }
+                match found {
+                    Some(found) => {
+                        self.orphan(now);
+                        self.conflict(found, now);
+                    }
+                    // Le même contenu : ce qui attendait part.
+                    None => self.resume(now),
+                }
+                return self.hide_if_closed();
+            }
+            FileReply::Own if self.lock.is_none() => return self.save(now),
+            FileReply::Own => Said::Failed(storage(Cause::ReadOnly)),
+            FileReply::Exists(path, found) => Said::Exists(path, found, away.in_clear),
+            FileReply::Unprotected(path) => {
+                self.in_doubt = Some(away.goal);
+                Said::Unprotected(path)
+            }
+            FileReply::TakenBy(other) => {
+                if is_search && self.sought.is_some() {
+                    self.detach(now);
+                }
+                Said::TakenBy(other)
+            }
+            FileReply::Failed(failure) if is_search && self.sought.is_some() => {
+                return self.failed_with(failure, now);
+            }
+            FileReply::Failed(failure) if !is_search && failure.cause() == Some(Cause::Refused) => {
+                Said::Blocked
+            }
+            FileReply::Failed(failure) => Said::Failed(failure),
+            FileReply::Changed(found, _) => Said::Failed(changed(found)),
+            // Rien de cela ne répond à ces demandes.
+            FileReply::Opened(_)
+            | FileReply::NotOpened(_)
+            | FileReply::Theirs(_)
+            | FileReply::Outside(_)
+            | FileReply::Confirmed(_) => return,
+        };
+        // Le schéma garde son fichier, et son état.
+        if !is_search {
+            let is_question = matches!(said, Said::Exists(..) | Said::Unprotected(_));
+            self.out.push(Effect::Stay(is_question));
+        }
+        self.out.push(Effect::Say(said));
+        if self.place.is_none() && self.broken.is_none() && self.goal.is_none() && !self.is_closed {
+            // Cette demande avait pris la place d'une recherche.
+            self.seek();
+        }
+    }
+
+    /// Le travail a un autre fichier. Ce que l'ancien n'a pas encore répondu ne compte plus.
+    fn move_to(&mut self, errand: Errand) {
+        self.demand(FileJob::Forget);
+        self.errand = Some(errand);
+        self.file = Writer::default();
+        self.asked = None;
+        self.wish = None;
+        self.reopening = false;
+    }
+
+    fn hide_if_closed(&mut self) {
+        if self.is_closed {
+            self.demand(FileJob::Hide);
         }
     }
 
@@ -930,34 +1278,36 @@ impl Keeping {
     }
 
     fn detach(&mut self, now: Duration) {
+        self.demand(FileJob::Forget);
+        self.errand = None;
         self.title = self.name();
         self.place = None;
         self.sought = None;
+        self.known = None;
+        self.outdated = false;
         self.lock = None;
         self.base = None;
         self.changed = true;
         self.broken = None;
         self.file = Writer::default();
         self.draft.changed(now);
-        self.out.push(Effect::Demand(FileJob::Forget));
         self.out.push(Effect::Kept(None));
         self.out.push(Effect::Freeze(false));
     }
 
-    fn saved(&mut self, proof: Saved, place: Place, now: Duration) {
-        let Some(run) = self.file.succeed() else { return };
-        let before = self.place.as_ref().map(|place| place.secrecy);
-        if run.is_elsewhere && before == Some(Secrecy::Encrypted) && place.secrecy == Secrecy::Ordinary {
-            self.out.push(Effect::Say(Said::InClear));
-        }
+    /// Son fichier a maintenant cet état.
+    fn saved(&mut self, saving: &Saving, proof: Saved, place: Place, now: Duration) {
         // Une copie peut se modifier, sauf si elle a été faite à l'octet faute de savoir la réécrire.
-        let lock = run.saving.is_locked().then_some(Lock::Newer);
+        let lock = saving.is_locked().then_some(Lock::Newer);
+        self.insists = false;
         self.secrecy = place.secrecy;
+        self.known = Some(place.fingerprint.to_string());
         self.set_place(place, lock);
-        self.base = Some(Arc::clone(run.saving.document()));
-        self.out
-            .push(Effect::Kept(Some(Arc::clone(run.saving.document()))));
+        self.base = Some(Arc::clone(saving.document()));
+        self.out.push(Effect::Kept(Some(Arc::clone(saving.document()))));
         self.doubt = false;
+        self.alone = false;
+        self.outdated = false;
         self.broken = None;
         self.look_at = None;
         self.watched = self.watched.map(|_| now);
@@ -971,7 +1321,7 @@ impl Keeping {
 
     /// Le fichier répond de nouveau comme il faut : reprend l'écriture, s'il reste à écrire.
     fn resume(&mut self, now: Duration) {
-        if !self.changed && !self.doubt {
+        if self.is_clean() {
             self.file.nothing_left();
             self.draft.nothing_left();
         } else {
@@ -1004,34 +1354,14 @@ impl Keeping {
         }
     }
 
-    /// Ce que l'utilisateur a choisi n'a pas pu se faire. Le schéma garde son fichier, et son état.
-    fn not_elsewhere(&mut self, said: Said) {
-        self.asked = None;
-        self.file.pace.succeeded();
-        self.file.run = None;
-        self.is_awaited = false;
-        self.out.push(Effect::Say(said));
-        if self.changed && self.file.pace.next().is_none() && self.file.behind.is_some() {
-            // Ce qui attendait l'ancien fichier attend toujours.
-            self.file.pace.changed(self.file.behind.unwrap_or_default());
-        }
-    }
-
     fn failed(&mut self, failure: Failure, now: Duration) {
-        if self.file.run.as_ref().is_some_and(|run| run.is_elsewhere) {
-            return self.not_elsewhere(Said::Failed(failure));
-        }
-        if let Some(run) = self.file.run.take() {
+        if self.file.run.take().is_some() {
             self.file.pace.succeeded();
             // Le fichier a peut-être cet état, qui n'est plus forcément celui de l'onglet.
             self.doubt |= failure.is_doubtful();
-            drop(run);
         }
         match self.asked.take() {
             Some(Asked::Theirs(_, true)) => return self.out.push(Effect::Say(Said::Failed(failure))),
-            Some(Asked::Find) if self.place.is_some() => {
-                return self.out.push(Effect::Say(Said::Failed(failure)));
-            }
             // Rien n'attend d'être écrit, et le fichier est là : on reviendra.
             Some(Asked::Check | Asked::Confirm | Asked::Show)
                 if self.broken.is_none()
@@ -1059,6 +1389,10 @@ impl Keeping {
         };
         let before = self.broken.take().filter(|broken| broken.kind == kind);
         let is_new = before.is_none();
+        if std::mem::take(&mut self.insists) && !is_new && failure.cause() == Some(Cause::Refused) {
+            self.is_awaited = false;
+            self.out.push(Effect::Say(Said::Blocked));
+        }
         let since = before.map_or(now, |broken| broken.since);
         let wait = match kind {
             Trouble::Held(_) => SOON,
@@ -1066,10 +1400,7 @@ impl Keeping {
             _ => LATER,
         };
         if kind == Trouble::Missing && self.place.is_some() && self.is_clean() {
-            // Plus aucun disque n'a ce schéma, même s'il n'a pas changé : il lui faut une copie.
-            self.doubt = true;
-            self.file.changed(now);
-            self.draft.changed(now);
+            self.orphan(now);
         }
         // Tout a été annulé pendant l'essai : il ne reste qu'à vérifier le fichier.
         let is_over = is_new && !self.needs_file() && kind != Trouble::Missing;
@@ -1084,12 +1415,18 @@ impl Keeping {
 
     /// Le fichier a un autre contenu que le nôtre.
     fn changed_outside(&mut self, found: Fingerprint, now: Duration) {
-        if self.changed || self.doubt {
-            return self.conflict(found, now);
+        self.conflict(found, now);
+        if !self.is_clean() {
+            return;
         }
         // Rien n'a changé ici : la nouvelle version prend la place.
-        self.conflict(found, now);
-        if !self.is_closed {
+        self.outdated = true;
+        if self.away.is_some() {
+            // Le travail change peut-être de fichier. Sinon, on reviendra.
+            if let Some(broken) = &mut self.broken {
+                broken.retry = Some(now + SOON);
+            }
+        } else if !self.is_closed && !self.reopening {
             let asked = Asked::Theirs(self.current.version(), false);
             self.ask(asked, FileJob::ReadTheirs(None));
         }
@@ -1111,9 +1448,10 @@ impl Keeping {
             return;
         };
         let print = found.place.fingerprint;
-        if version != self.current.version() || is_dragging {
+        if version != self.current.version() || is_dragging || self.away.is_some() {
             // Le schéma a changé depuis la demande : rien n'est remplacé.
-            if self.changed || self.doubt {
+            if !self.is_clean() {
+                self.outdated = false;
                 self.conflict(print, now);
             } else {
                 self.broken = None;
@@ -1122,18 +1460,24 @@ impl Keeping {
             return;
         }
         let Found { session, place, lock } = found;
-        self.out.push(Effect::Demand(FileJob::Adopt(print)));
+        self.demand(FileJob::Adopt(print));
         self.current = session.saving();
         self.base = Some(Arc::clone(self.current.document()));
+        self.known = Some(print.to_string());
         self.changed = false;
         self.doubt = false;
+        self.alone = false;
+        self.outdated = false;
         self.broken = None;
         self.file.nothing_left();
         self.draft.nothing_left();
         // S'il reste une copie, c'est celle du travail remplacé.
         self.copy.works = false;
         if let Some(run) = &mut self.draft.run {
-            run.is_elsewhere = true;
+            run.is_replaced = true;
+        }
+        if self.is_closed {
+            self.discard();
         }
         self.out.push(Effect::Replace(Box::new(session)));
         self.set_place(place, lock);
@@ -1149,11 +1493,12 @@ impl Keeping {
                 let run = self.draft.succeed();
                 self.copy.failure = None;
                 // Le retrait de cette copie est peut-être déjà fait.
-                self.copy.works = !self.copy.is_leaving && run.is_some_and(|run| !run.is_elsewhere);
+                self.copy.works = !self.copy.is_leaving && run.is_some_and(|run| !run.is_replaced);
             }
             RecoveryReply::Written(_, Err(failure)) => {
                 self.draft.run = None;
                 self.draft.pace.failed(now);
+                self.copy.failed_at = Some(now);
                 self.copy.failure = Some(failure.clone());
                 self.copy.works = false;
                 if self.draft.behind.is_none() {
@@ -1161,8 +1506,8 @@ impl Keeping {
                     self.draft.nothing_left();
                     self.copy.failure = None;
                     self.copy.works = true;
-                } else if self.path().is_some() && !self.changed && !self.doubt {
-                    // Le fichier a tout le travail.
+                } else if self.path().is_some() && self.is_clean() && self.file.run.is_none() {
+                    // Le fichier a tout le travail. Une écriture en route peut encore y mettre un autre état.
                     self.draft.nothing_left();
                 }
             }

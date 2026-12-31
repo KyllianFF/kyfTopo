@@ -161,6 +161,10 @@ impl Disk for SystemDisk {
         Ok(fs::remove_dir(folder)?)
     }
 
+    fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+        Ok(own::is_private(folder)?)
+    }
+
     fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
         let file = OpenOptions::new()
             .read(true)
@@ -182,6 +186,12 @@ impl Disk for SystemDisk {
     fn now(&self) -> Duration {
         since_1970(SystemTime::now())
     }
+}
+
+/// Le numéro de la séance du système où tourne ce programme : une fenêtre d'une autre séance ne se voit pas d'ici. `None` s'il ne doit
+/// rien recevoir d'un autre : lancé avec plus de droits qu'eux, ou dans une séance inconnue.
+pub fn session() -> Option<u32> {
+    own::session().ok().flatten()
 }
 
 fn since_1970(time: SystemTime) -> Duration {
@@ -225,7 +235,8 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,
+        Dress, file_identity, is_private, open_file_identity, place_file, replace_closed_file, replace_file,
+        session,
     };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
@@ -301,6 +312,16 @@ mod other {
 
     pub fn is_encrypted(_found: &Metadata) -> bool {
         false
+    }
+
+    /// Ici, seule l'écriture compte : le dossier et ses fichiers sont au même compte.
+    pub fn is_private(folder: &Path) -> io::Result<bool> {
+        let found = fs::symlink_metadata(folder)?;
+        Ok(found.is_dir() && found.mode() & 0o022 == 0)
+    }
+
+    pub fn session() -> io::Result<Option<u32>> {
+        Ok(Some(0))
     }
 
     pub fn file_identity(path: &Path) -> io::Result<(u64, [u8; 16])> {

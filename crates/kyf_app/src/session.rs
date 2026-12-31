@@ -21,7 +21,7 @@ use kyf_model::{Device, Document, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Zooms où s'arrêtent les boutons et les touches.
 const ZOOM_STEPS: [f64; 16] = [
@@ -90,6 +90,8 @@ pub struct Session {
     memory: Arc<Hints>,
     /// Ce que son fichier dit et que cette version ne connaît pas.
     kept: Arc<Kept>,
+    /// Les octets de son fichier, s'il ne peut que se copier.
+    original: Option<Arc<[u8]>>,
     access: Access,
     /// Vrai si rien ne peut l'enregistrer : on regarde seulement.
     frozen: bool,
@@ -153,6 +155,7 @@ impl Session {
             memory: Arc::clone(&plan.memory),
             plan: Arc::new(plan),
             kept: Arc::default(),
+            original: None,
             access: Access::Write,
             frozen: false,
             history: History::default(),
@@ -187,12 +190,21 @@ impl Session {
         &self.access
     }
 
+    /// Il ne pourra que se copier : garde les octets de son fichier.
+    pub(crate) fn keep_original(&mut self, bytes: &[u8]) {
+        self.original = Some(bytes.into());
+    }
+
     /// Ce qu'il faut pour l'enregistrer tel qu'il est maintenant. Pendant un déplacement : comme avant lui.
     pub fn saving(&self) -> Saving {
+        let is_drawn = self.plan.version() == self.version;
+        let routes = is_drawn.then(|| Arc::clone(&self.memory));
         Saving {
+            routes: Arc::new(routes.map_or_else(OnceLock::new, OnceLock::from)),
             version: self.version,
             document: Arc::clone(&self.document),
             kept: Arc::clone(&self.kept),
+            original: self.original.clone(),
             memory: Arc::clone(&self.memory),
         }
     }

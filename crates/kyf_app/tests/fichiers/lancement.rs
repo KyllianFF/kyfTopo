@@ -1,0 +1,154 @@
+//! Une seule fenêtre par séance, sur de vrais fils et le vrai disque, dans un dossier que l'essai crée et retire.
+
+use crate::detour::{Act, Detour, Gate};
+use crate::faux_disque::FakeDisk;
+use crate::fils::Folder;
+use kyf_app::files::Folders;
+use kyf_app::launch::{Call, Door, Launch, MAX_PATHS};
+use kyf_storage::{Disk, Fault, SystemDisk};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const LONG: Duration = Duration::from_secs(30);
+
+/// Le vrai disque, dont le dossier d'essai passe pour être à nous seuls : ses droits dépendent du poste. Le vrai contrôle s'essaie dans
+/// `kyf_windows`.
+#[derive(Clone)]
+struct Ours;
+
+impl Gate for Ours {
+    fn ask(&self, _: &Path, _: Act) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    fn owns(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+
+fn launch(folders: &Folders, paths: &[PathBuf], limit: Duration) -> Launch<Detour<SystemDisk, Ours>> {
+    let disk = Detour {
+        disk: SystemDisk,
+        before: Ours,
+    };
+    Launch::with(disk, folders, paths, limit)
+}
+
+fn first(folders: &Folders, wake: impl Fn() + Send + 'static) -> Door {
+    match launch(folders, &[], LONG) {
+        Launch::First(place) => place.listen(wake).unwrap(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn un_second_lancement_donne_ses_fichiers_a_la_fenetre_ouverte() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let (wake, woken) = channel();
+    let door = first(&folders, move || {
+        let _ = wake.send(());
+    });
+    assert_eq!(door.receive(), None);
+    let paths = vec![folder.at("a.kyftopo"), folder.at("b.kyftopo")];
+    assert!(matches!(launch(&folders, &paths, LONG), Launch::Handed));
+    woken.recv_timeout(LONG).unwrap();
+    assert_eq!(door.receive(), Some(Call { paths }));
+    // Relancé sans fichier : la fenêtre passe devant.
+    assert!(matches!(launch(&folders, &[], LONG), Launch::Handed));
+    woken.recv_timeout(LONG).unwrap();
+    assert_eq!(door.receive(), Some(Call { paths: Vec::new() }));
+    assert!(door.close().is_empty());
+    // La place est libre.
+    drop(first(&folders, || {}));
+}
+
+#[test]
+fn une_fenetre_qui_n_ecoute_pas_ne_retient_que_le_temps_dit() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let place = launch(&folders, &[], LONG);
+    assert!(matches!(place, Launch::First(_)));
+    let start = Instant::now();
+    let limit = Duration::from_millis(200);
+    let path = folder.at("a.kyftopo");
+    assert!(matches!(launch(&folders, &[path], limit), Launch::Alone));
+    assert!(start.elapsed() >= limit && start.elapsed() < LONG);
+    // Elle se met enfin à écouter : ce fichier est déjà ouvert ailleurs.
+    let Launch::First(place) = place else {
+        unreachable!()
+    };
+    let door = place.listen(|| {}).unwrap();
+    thread::sleep(Duration::from_millis(700));
+    assert!(door.close().is_empty());
+}
+
+/// Une faute du programme sur le fil qui écoute rend la place : les suivants ne l'attendent pas.
+#[test]
+fn une_faute_rend_la_place() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let door = first(&folders, || panic!("faute voulue par l'essai"));
+    assert!(matches!(launch(&folders, &[], LONG), Launch::Handed));
+    assert_eq!(door.close().len(), 1);
+    drop(first(&folders, || {}));
+}
+
+/// Des lancements en même temps, des fenêtres qui s'ouvrent et se ferment : chaque fichier s'ouvre une fois, jamais deux, jamais zéro.
+#[test]
+fn chaque_fichier_s_ouvre_une_seule_fois() {
+    const RUNS: usize = 24;
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let (opened, found) = channel::<PathBuf>();
+    let runs: Vec<_> = (0..RUNS)
+        .map(|run| {
+            let (folders, opened) = (folders.clone(), opened.clone());
+            let path = folder.at(&format!("s{run}.kyftopo"));
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(run as u64 * 53 % 900));
+                let own = std::slice::from_ref(&path);
+                let place = match launch(&folders, own, Duration::from_millis(900)) {
+                    Launch::Handed => return 0,
+                    Launch::First(place) => Some(place),
+                    Launch::Alone => None,
+                };
+                opened.send(path).unwrap();
+                if let Some(place) = place {
+                    let door = place.listen(|| {}).unwrap();
+                    thread::sleep(Duration::from_millis(650));
+                    for call in door.close() {
+                        call.paths.into_iter().for_each(|path| opened.send(path).unwrap());
+                    }
+                }
+                1
+            })
+        })
+        .collect();
+    drop(opened);
+    let windows: usize = runs.into_iter().map(|run| run.join().unwrap()).sum();
+    let mut paths: Vec<_> = found.iter().collect();
+    paths.sort();
+    let mut expected: Vec<_> = (0..RUNS)
+        .map(|run| folder.at(&format!("s{run}.kyftopo")))
+        .collect();
+    expected.sort();
+    assert_eq!(paths, expected);
+    assert!(windows < RUNS, "personne n'a rien confié à personne");
+}
+
+/// Sans dossier d'appels, ou avec trop de fichiers : sa propre fenêtre, et rien d'écrit.
+#[test]
+fn ce_qui_ne_peut_pas_se_dire_ouvre_sa_fenetre() {
+    let disk = FakeDisk::default();
+    let mut folders = Folders::under(Path::new("/local"));
+    let many = vec![PathBuf::from("/schemas/a.kyftopo"); MAX_PATHS + 1];
+    let launched = Launch::with(disk.clone(), &folders, &many, LONG);
+    assert!(matches!(launched, Launch::Alone));
+    folders.calls = None;
+    let launched = Launch::with(disk.clone(), &folders, &[], LONG);
+    assert!(matches!(launched, Launch::Alone));
+    assert!(disk.list(Path::new("/local")).is_err() && disk.names().is_empty());
+}

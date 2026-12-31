@@ -1,19 +1,22 @@
-//! Ce qui se fait sur le disque, une demande à la fois : un guichet pour les fichiers, un autre pour les copies de reprise.
+//! Ce qui se fait sur le disque, une demande à la fois : un guichet par emplacement pour les fichiers, un autre pour les copies de
+//! reprise.
 //!
 //! Un guichet répond toujours, même si un schéma le fait échouer : sans réponse, son onglet attendrait sans fin.
 
 use super::jobs::{
-    EXTENSION, Failure, FileJob, FileReply, Found, Leftover, LeftoverId, Lock, NotOpened, Overwrite, Place,
-    RecoveryJob, RecoveryReply, Spare, Unopened,
+    EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
+    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened,
 };
+use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Saving, open};
 use kyf_storage::{
-    Cause, Disk, Draft, Fingerprint, OpenFile, Outside, Reason, Recovery, Saved, Secrecy, Step, StorageError,
-    Versions, Work, leftovers,
+    Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
+    Step, StorageError, Versions, Work, leftovers, openable,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Les noms essayés pour « Enregistrer la mienne à côté », au plus.
 const BESIDE: u32 = 99;
@@ -21,38 +24,64 @@ const BESIDE: u32 = 99;
 /// Le fichier d'un travail.
 struct Held {
     file: OpenFile,
-    /// Son onglet est fermé : un autre peut ouvrir le même fichier.
-    hidden: bool,
     /// Relu à la demande, pas encore adopté.
     theirs: Option<OpenFile>,
 }
 
-/// Le guichet des fichiers.
+/// Combien de fois demander à qui est un fichier, et combien de temps attendre entre deux : un réseau a des ratés.
+const TRIES: u32 = 3;
+const AGAIN: Duration = Duration::from_millis(100);
+/// Au-delà, ce n'est plus un raté.
+const PROMPT: Duration = Duration::from_secs(1);
+
+/// Un guichet des fichiers.
 pub struct FileDesk<D: Disk> {
     disk: D,
     versions: Versions,
-    held: HashMap<Work, Held>,
+    held: HashMap<Handle, Held>,
+    registry: Registry,
+}
+
+/// Ce que donne la création d'une copie.
+enum Made {
+    Done(Box<OpenFile>, Saved),
+    /// Le nom est pris.
+    Taken,
+    /// Elle ne serait pas chiffrée. Rien n'est écrit.
+    Unprotected,
 }
 
 /// Comment finit une demande : par sa réponse, ou par un échec.
 type Answer = Result<FileReply, Failure>;
 
 impl<D: Disk> FileDesk<D> {
-    /// `versions` : le dossier des versions.
-    pub fn new(disk: D, versions: PathBuf) -> Self {
+    /// `versions` : le dossier des versions. `registry` : le même pour tous les guichets.
+    pub fn new(disk: D, versions: PathBuf, registry: Registry) -> Self {
         Self {
             disk,
             versions: Versions::new(versions),
             held: HashMap::new(),
+            registry,
         }
     }
 
     /// Fait une demande. `None` pour celles qui n'ont pas de réponse.
-    pub fn run(&mut self, work: Work, job: FileJob) -> Option<FileReply> {
+    pub fn run(&mut self, errand: &Errand, job: FileJob) -> Option<FileReply> {
         let is_open = matches!(job, FileJob::Open(_));
-        let done = catch_unwind(AssertUnwindSafe(|| self.answer(work, job)));
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            let answer = self.answer(errand, job);
+            if let Some(Ok(reply)) = &answer
+                && !matches!(reply, FileReply::TakenBy(_))
+            {
+                self.refresh(errand);
+            }
+            answer
+        }));
+        if !self.held.contains_key(&errand.handle()) {
+            self.registry.forget(errand.handle());
+        }
         Some(match done {
-            Ok(answer) => self.dated(work, answer?.unwrap_or_else(FileReply::Failed)),
+            Ok(answer) => self.dated(errand, answer?.unwrap_or_else(FileReply::Failed)),
             Err(_) if is_open => FileReply::NotOpened(Box::new(NotOpened {
                 why: Unopened::Crash,
                 spare: None,
@@ -62,7 +91,7 @@ impl<D: Disk> FileDesk<D> {
     }
 
     /// Un fichier changé ailleurs : dit aussi depuis quand.
-    fn dated(&self, work: Work, reply: FileReply) -> FileReply {
+    fn dated(&self, errand: &Errand, reply: FileReply) -> FileReply {
         let found = match &reply {
             FileReply::Outside(Outside::Changed(found)) => Some(*found),
             FileReply::Failed(failure) => match failure.cause() {
@@ -72,95 +101,167 @@ impl<D: Disk> FileDesk<D> {
             _ => None,
         };
         let Some(found) = found else { return reply };
-        let held = self.held.get(&work);
+        let held = self.held.get(&errand.handle());
         let look = held.and_then(|held| self.disk.look(held.file.target()).ok());
         FileReply::Changed(found, look.map(|look| look.modified))
     }
 
-    fn answer(&mut self, work: Work, job: FileJob) -> Option<Answer> {
+    fn answer(&mut self, errand: &Errand, job: FileJob) -> Option<Answer> {
         Some(match job {
-            FileJob::Open(path) => self.open(work, &path),
-            FileJob::Save(saving) => self.save(work, &saving),
+            FileJob::Open(path) => self.open(errand, &path),
+            FileJob::Save(saving) => self.save(errand, &saving),
             FileJob::SaveAs {
                 path,
                 saving,
                 overwrite,
-            } => self.save_as(work, &path, &saving, overwrite),
-            FileJob::SaveBeside(saving) => self.save_beside(work, &saving),
+                secrecy,
+                own,
+            } => self.save_as(errand, &path, &saving, overwrite, secrecy, own.as_ref()),
+            FileJob::SaveBeside {
+                path,
+                saving,
+                secrecy,
+            } => self.save_beside(errand, &path, &saving, secrecy),
             FileJob::KeepMine(found, saving) => {
-                let held = self.of(work);
+                let held = self.of(errand);
                 held.map(|held| held.file.overrule(found))
-                    .and_then(|()| self.save(work, &saving))
+                    .and_then(|()| self.save(errand, &saving))
             }
-            FileJob::ReadTheirs(mine) => self.read_theirs(work, mine.as_ref()),
+            FileJob::ReadTheirs(mine) => self.read_theirs(errand, mine.as_ref()),
             FileJob::Adopt(found) => {
-                self.adopt(work, found);
+                self.adopt(errand, found);
+                self.refresh(errand);
                 return None;
             }
-            FileJob::Find(path, known) => self.find(work, &path, known.as_deref()),
-            FileJob::Check => self.check(work),
+            FileJob::Find(path, known) => self.find(errand, &path, known.as_deref()),
+            FileJob::Check => self.check(errand),
             FileJob::Confirm(version) => {
                 let disk = &self.disk;
-                let held = held(&mut self.held, work);
+                let held = held(&mut self.held, errand);
                 held.and_then(|held| Ok(held.file.confirm(disk, version.number())?))
                     .map(FileReply::Confirmed)
             }
             FileJob::Hide => {
-                if let Ok(held) = self.of(work) {
-                    held.hidden = true;
-                }
+                self.registry.hide(errand.handle());
                 return None;
             }
             FileJob::Show => {
-                let path = self.of(work).map(|held| held.file.target().to_owned());
-                match path.map(|path| self.other_at(work, &path)) {
-                    Ok(Some(other)) => Ok(FileReply::TakenBy(other)),
-                    Ok(None) => {
-                        let _ = self.of(work).map(|held| held.hidden = false);
-                        self.check(work)
+                // D'abord sans le disque : même s'il fait échouer la suite, le fichier n'est qu'à un onglet.
+                let shown = self.registry.show(errand.work(), errand.handle());
+                let target = self.of(errand).map(|held| held.file.target().to_owned());
+                target.and_then(|target| match shown.and_then(|()| self.claim(errand, target)) {
+                    Err(other) => {
+                        self.registry.hide(errand.handle());
+                        Ok(FileReply::TakenBy(other))
                     }
-                    Err(failure) => Err(failure),
-                }
+                    Ok(()) => self.check(errand),
+                })
             }
             FileJob::Forget => {
-                self.held.remove(&work);
+                self.held.remove(&errand.handle());
                 return None;
             }
         })
     }
 
-    fn of(&mut self, work: Work) -> Result<&mut Held, Failure> {
-        held(&mut self.held, work)
+    fn of(&mut self, errand: &Errand) -> Result<&mut Held, Failure> {
+        held(&mut self.held, errand)
     }
 
-    /// L'autre onglet qui a ce fichier, par n'importe quel chemin.
-    fn other_at(&self, work: Work, path: &Path) -> Option<Work> {
-        let others = self
-            .held
-            .iter()
-            .filter(|(other, held)| **other != work && !held.hidden);
-        let mut same = others.filter(|(_, held)| held.file.is_at(&self.disk, path));
-        same.next().map(|(other, _)| *other)
+    /// Demande encore, un peu, sauf si la réponse est qu'il n'y a rien. Un emplacement qui met longtemps à dire non ne se redemande pas.
+    fn insist<T>(&self, ask: impl Fn() -> Result<T, Fault>) -> Result<T, Fault> {
+        let start = self.disk.now();
+        for _ in 1..TRIES {
+            match ask() {
+                Err(fault)
+                    if fault.cause != Cause::Missing && self.disk.now().saturating_sub(start) < PROMPT =>
+                {
+                    self.disk.wait(AGAIN);
+                }
+                found => return found,
+            }
+        }
+        ask()
     }
 
-    fn hold(&mut self, work: Work, file: OpenFile) -> Place {
-        let place = Place::of(&file);
-        let held = Held {
-            file,
-            hidden: false,
-            theirs: None,
+    /// Ce que ce disque dit d'un vrai chemin.
+    fn sight(&self, target: PathBuf) -> Sight {
+        let identity = self.disk.identity(&target);
+        Self::seen(target, identity)
+    }
+
+    fn seen(target: PathBuf, identity: Result<Identity, Fault>) -> Sight {
+        Sight {
+            is_absent: matches!(&identity, Err(fault) if fault.cause == Cause::Missing),
+            identity: identity.ok(),
+            target,
+        }
+    }
+
+    /// Redit au registre ce qu'est devenu ce fichier.
+    fn refresh(&self, errand: &Errand) {
+        if let Some(held) = self.held.get(&errand.handle()) {
+            let sight = self.sight(held.file.target().to_owned());
+            self.registry.note(errand.work(), errand.handle(), sight);
+        }
+    }
+
+    /// Ce qui se trouve à ce chemin, à comparer au registre. D'abord, les fichiers de ce guichet sont revus : un autre programme a pu
+    /// les remplacer. Ceux des autres guichets ne sont pas touchés : leur emplacement ne répond peut-être plus.
+    ///
+    /// Une erreur n'est pas « personne ne l'a » : la demande s'arrête là.
+    fn seek(&self, path: &Path) -> Result<Sight, StorageError> {
+        openable(path)?;
+        let resolve = |path: &Path| {
+            self.insist(|| self.disk.resolve(path))
+                .map_err(|fault| fault.at(Step::Locate))
         };
-        self.held.insert(work, held);
+        let target = match (resolve(path), path.parent(), path.file_name()) {
+            // Un fichier disparu est peut-être encore celui d'un onglet : son nom n'est pas libre.
+            (Err(error), Some(folder), Some(name)) if error.cause == Cause::Missing => {
+                resolve(folder)?.join(name)
+            }
+            (found, ..) => found?,
+        };
+        for (handle, held) in &self.held {
+            let sight = self.sight(held.file.target().to_owned());
+            self.registry.renew(*handle, sight);
+        }
+        let identity = self.insist(|| self.disk.identity(&target));
+        Ok(Self::seen(target, identity))
+    }
+
+    fn claim(&self, errand: &Errand, target: PathBuf) -> Result<(), Work> {
+        self.registry
+            .claim(errand.work(), errand.handle(), self.sight(target))
+    }
+
+    fn hold(&mut self, errand: &Errand, file: OpenFile) -> Place {
+        let place = Place::of(&file);
+        self.held.insert(errand.handle(), Held { file, theirs: None });
         place
     }
 
-    fn open(&mut self, work: Work, path: &Path) -> Answer {
-        if let Some(other) = self.other_at(work, path) {
-            return Ok(FileReply::TakenBy(other));
+    /// L'autre onglet qui a ce fichier, par n'importe quel chemin.
+    fn other_at(&self, errand: &Errand, path: &Path) -> Result<Option<Work>, StorageError> {
+        Ok(self.registry.other(errand.work(), &self.seek(path)?))
+    }
+
+    fn open(&mut self, errand: &Errand, path: &Path) -> Answer {
+        match self.other_at(errand, path) {
+            Ok(None) => {}
+            Ok(Some(other)) => return Ok(FileReply::TakenBy(other)),
+            Err(error) => {
+                let why = Unopened::Storage(error);
+                return Ok(FileReply::NotOpened(Box::new(NotOpened { why, spare: None })));
+            }
         }
-        Ok(match self.read(path, work) {
+        Ok(match self.read(path, errand.work()) {
             Ok((file, found)) => {
-                self.hold(work, file);
+                if let Err(other) = self.claim(errand, file.target().to_owned()) {
+                    return Ok(FileReply::TakenBy(other));
+                }
+                self.hold(errand, file);
                 FileReply::Opened(Box::new(found))
             }
             Err(why) => FileReply::NotOpened(Box::new(self.not_opened(path, why))),
@@ -187,100 +288,105 @@ impl<D: Disk> FileDesk<D> {
             Unopened::Crash => true,
             Unopened::Storage(_) | Unopened::Foreign(_) => false,
         };
-        let target = self.disk.resolve(path).ok().filter(|_| is_damaged);
-        let spare = target.and_then(|target| {
+        // Pas un regard de plus sur le disque si cela ne sert à rien.
+        let target = is_damaged.then(|| self.disk.resolve(path).ok());
+        let spare = target.flatten().and_then(|target| {
             let mut all = self.versions.of(&self.disk, &target);
-            all.find_map(|(taken, bytes)| {
+            all.find_map(|(taken, secrecy, bytes)| {
                 let session = read_schema(&bytes).ok()?;
-                Some(Spare { session, taken })
+                Some(Spare {
+                    session,
+                    secrecy,
+                    taken,
+                })
             })
         });
         NotOpened { why, spare }
     }
 
-    fn save(&mut self, work: Work, saving: &Saving) -> Answer {
+    fn save(&mut self, errand: &Errand, saving: &Saving) -> Answer {
         let bytes = saving.checked()?;
-        let held = held(&mut self.held, work)?;
+        let held = held(&mut self.held, errand)?;
         let saved = held
             .file
             .save(&self.disk, &self.versions, &bytes, saving.version().number())?;
         Ok(FileReply::Saved(saved, Place::of(&held.file)))
     }
 
-    /// Les octets d'une copie. Un schéma que nous ne savons pas réécrire se copie tel quel.
-    fn copied(&mut self, work: Work, saving: &Saving) -> Result<Vec<u8>, Failure> {
-        if !saving.is_locked() {
-            return Ok(saving.checked()?);
-        }
-        let disk = &self.disk;
-        let held = held(&mut self.held, work)?;
-        let (now, bytes) = OpenFile::open(disk, held.file.target(), work)?;
-        if now.fingerprint() != held.file.fingerprint() {
-            let cause = Cause::Changed(now.fingerprint());
-            return Err(refused(cause, Step::Compare));
-        }
-        Ok(bytes)
-    }
-
-    fn save_as(&mut self, work: Work, path: &Path, saving: &Saving, overwrite: Overwrite) -> Answer {
-        if let Some(other) = self.other_at(work, path) {
+    fn save_as(
+        &mut self,
+        errand: &Errand,
+        path: &Path,
+        saving: &Saving,
+        overwrite: Overwrite,
+        secrecy: Secrecy,
+        own: Option<&Errand>,
+    ) -> Answer {
+        let sight = self.seek(path)?;
+        if let Some(other) = self.registry.other(errand.work(), &sight) {
             return Ok(FileReply::TakenBy(other));
         }
-        let is_own = self
-            .held
-            .get(&work)
-            .is_some_and(|held| held.file.is_at(&self.disk, path));
-        if is_own {
-            return self.save(work, saving);
+        // Le sien, disparu, se recrée comme un neuf : c'est ce que l'utilisateur demande.
+        if !sight.is_absent && own.is_some_and(|own| self.registry.is(own.handle(), &sight)) {
+            return Ok(FileReply::Own);
         }
-        let bytes = self.copied(work, saving)?;
+        let bytes = saving.copied()?;
         let revision = saving.version().number();
-        let there = match OpenFile::open(&self.disk, path, work) {
+        let there = match OpenFile::open(&self.disk, path, errand.work()) {
             Ok((file, _)) => Some(file),
             Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) => None,
             Err(error) => return Err(error.into()),
         };
         let (file, saved) = match there {
             Some(mut file) => {
+                if secrecy > file.secrecy() {
+                    return Ok(FileReply::Unprotected(path.to_owned()));
+                }
                 let found = file.fingerprint();
                 if !(overwrite == Overwrite::Confirmed || overwrite == Overwrite::Only(found)) {
                     return Ok(FileReply::Exists(path.to_owned(), found));
                 }
+                if let Err(other) = self.claim(errand, file.target().to_owned()) {
+                    return Ok(FileReply::TakenBy(other));
+                }
                 let saved = file.save(&self.disk, &self.versions, &bytes, revision)?;
                 (file, saved)
             }
-            None => match self.create(work, path, &bytes, revision)? {
-                Some(done) => done,
+            None => match self.create(errand, path, &bytes, revision, secrecy)? {
+                Made::Done(file, saved) => (*file, saved),
                 // Apparu à l'instant : personne n'a dit oui pour celui-là.
-                None => {
-                    let (file, _) = OpenFile::open(&self.disk, path, work)?;
+                Made::Taken => {
+                    let (file, _) = OpenFile::open(&self.disk, path, errand.work())?;
                     return Ok(FileReply::Exists(path.to_owned(), file.fingerprint()));
                 }
+                Made::Unprotected => return Ok(FileReply::Unprotected(path.to_owned())),
             },
         };
-        Ok(FileReply::Saved(saved, self.hold(work, file)))
+        Ok(FileReply::Saved(saved, self.hold(errand, file)))
     }
 
-    /// `None` si le nom est pris.
     fn create(
         &self,
-        work: Work,
+        errand: &Errand,
         path: &Path,
         bytes: &[u8],
         revision: u64,
-    ) -> Result<Option<(OpenFile, Saved)>, Failure> {
-        match OpenFile::create(&self.disk, path, bytes, revision, work) {
-            Ok(done) => Ok(Some(done)),
-            Err(error) if error.cause == Cause::Exists => Ok(None),
+        secrecy: Secrecy,
+    ) -> Result<Made, Failure> {
+        match OpenFile::create(&self.disk, path, bytes, revision, errand.work(), secrecy) {
+            Ok((file, saved)) => Ok(Made::Done(Box::new(file), saved)),
+            Err(error) if error.cause == Cause::Exists => Ok(Made::Taken),
+            Err(error) if error.cause == Cause::RightsLost && secrecy == Secrecy::Encrypted => {
+                Ok(Made::Unprotected)
+            }
             Err(error) => Err(error.into()),
         }
     }
 
-    fn save_beside(&mut self, work: Work, saving: &Saving) -> Answer {
-        let target = self.of(work)?.file.target().to_owned();
+    fn save_beside(&mut self, errand: &Errand, target: &Path, saving: &Saving, secrecy: Secrecy) -> Answer {
         let folder = target.parent().unwrap_or(Path::new(""));
         let stem = target.file_stem().unwrap_or_default().to_string_lossy();
-        let bytes = self.copied(work, saving)?;
+        let bytes = saving.copied()?;
         for number in 2..=BESIDE {
             let name = format!("{} ({number}).{EXTENSION}", unnumbered(&stem));
             let path = folder.join(name);
@@ -288,24 +394,28 @@ impl<D: Disk> FileDesk<D> {
             if self.disk.look(&path).is_ok() {
                 continue;
             }
-            if let Some((file, saved)) = self.create(work, &path, &bytes, saving.version().number())? {
-                return Ok(FileReply::Saved(saved, self.hold(work, file)));
+            match self.create(errand, &path, &bytes, saving.version().number(), secrecy)? {
+                Made::Done(file, saved) => {
+                    return Ok(FileReply::Saved(saved, self.hold(errand, *file)));
+                }
+                Made::Taken => {}
+                Made::Unprotected => return Ok(FileReply::Unprotected(path)),
             }
         }
         Err(refused(Cause::Exists, Step::Create))
     }
 
-    fn read_theirs(&mut self, work: Work, mine: Option<&Saving>) -> Answer {
-        let file = &self.of(work)?.file;
+    fn read_theirs(&mut self, errand: &Errand, mine: Option<&Saving>) -> Answer {
+        let file = &self.of(errand)?.file;
         let (target, secrecy) = (file.target().to_owned(), file.secrecy());
         if let Some(mine) = mine {
             let bytes = mine.checked()?;
             self.versions
                 .keep(&self.disk, Some(&target), Reason::SetAside, &bytes, secrecy)?;
         }
-        match self.read(&target, work) {
+        match self.read(&target, errand.work()) {
             Ok((file, found)) => {
-                self.of(work)?.theirs = Some(file);
+                self.of(errand)?.theirs = Some(file);
                 Ok(FileReply::Theirs(Box::new(found)))
             }
             Err(Unopened::Storage(error)) => Err(error.into()),
@@ -316,36 +426,42 @@ impl<D: Disk> FileDesk<D> {
         }
     }
 
-    fn adopt(&mut self, work: Work, found: Fingerprint) {
-        if let Ok(held) = self.of(work)
+    fn adopt(&mut self, errand: &Errand, found: Fingerprint) {
+        if let Ok(held) = self.of(errand)
             && let Some(file) = held.theirs.take_if(|file| file.fingerprint() == found)
         {
             held.file = file;
         }
     }
 
-    fn find(&mut self, work: Work, path: &Path, known: Option<&str>) -> Answer {
-        if let Some(other) = self.other_at(work, path) {
+    fn find(&mut self, errand: &Errand, path: &Path, known: Option<&str>) -> Answer {
+        if let Some(other) = self.other_at(errand, path)? {
             return Ok(FileReply::TakenBy(other));
         }
-        let (file, _) = OpenFile::open(&self.disk, path, work)?;
+        let (file, _) = OpenFile::open(&self.disk, path, errand.work())?;
+        if let Err(other) = self.claim(errand, file.target().to_owned()) {
+            return Ok(FileReply::TakenBy(other));
+        }
         let access = kyf_format::Access::Write;
         let lock = Lock::of(&access, file.obstacle(&self.disk));
         let found = file.fingerprint();
         let is_known = known.is_some_and(|known| found.to_string() == known);
-        let place = self.hold(work, file);
+        let place = self.hold(errand, file);
+        if !is_known {
+            self.of(errand)?.file.disown();
+        }
         Ok(FileReply::Attached(place, lock, (!is_known).then_some(found)))
     }
 
-    fn check(&mut self, work: Work) -> Answer {
-        let held = held(&mut self.held, work)?;
+    fn check(&mut self, errand: &Errand) -> Answer {
+        let held = held(&mut self.held, errand)?;
         Ok(FileReply::Outside(held.file.check(&self.disk)?))
     }
 }
 
 /// Le fichier d'un travail. Il y en a toujours un quand on le demande : sinon, c'est un défaut du programme.
-fn held(all: &mut HashMap<Work, Held>, work: Work) -> Result<&mut Held, Failure> {
-    all.get_mut(&work).ok_or(Failure::Crash)
+fn held<'a>(all: &'a mut HashMap<Handle, Held>, errand: &Errand) -> Result<&'a mut Held, Failure> {
+    all.get_mut(&errand.handle()).ok_or(Failure::Crash)
 }
 
 fn refused(cause: Cause, step: Step) -> Failure {
@@ -404,7 +520,7 @@ impl<D: Disk> RecoveryDesk<D> {
         }
     }
 
-    /// Fait une demande.
+    /// Fait une demande. Une faute du programme est un échec comme un autre : le fil continue.
     pub fn run(&mut self, work: Work, job: RecoveryJob) -> RecoveryReply {
         match job {
             RecoveryJob::Write(saving, note, secrecy) => {
@@ -412,16 +528,27 @@ impl<D: Disk> RecoveryDesk<D> {
                 RecoveryReply::Written(saving.version(), done)
             }
             RecoveryJob::Retire(saved) => {
-                let draft = self.drafts.get_mut(&work);
-                RecoveryReply::Retired(draft.is_none_or(|draft| draft.retire(&self.disk, &saved)))
+                RecoveryReply::Retired(self.withdraw(work, |disk, draft| draft.retire(disk, &saved)))
+            }
+            RecoveryJob::Discard => {
+                RecoveryReply::Retired(self.withdraw(work, |disk, draft| draft.discard(disk)))
             }
             RecoveryJob::Leftovers => {
-                let (found, unreadable) = self.look();
-                RecoveryReply::Leftovers(found, unreadable)
+                let mut found = Vec::new();
+                let looked = catch_unwind(AssertUnwindSafe(|| self.look(&mut found)));
+                RecoveryReply::Leftovers(found, looked.unwrap_or(1))
             }
             RecoveryJob::Take(id, saving) => RecoveryReply::Taken(guarded(|| self.take(work, id, &saving))),
             RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, guarded(|| self.set_aside(id))),
         }
+    }
+
+    /// Retire la copie de ce travail. Faux si elle reste.
+    fn withdraw(&mut self, work: Work, act: impl FnOnce(&D, &mut Draft) -> bool) -> bool {
+        let Some(draft) = self.drafts.get_mut(&work) else {
+            return true;
+        };
+        catch_unwind(AssertUnwindSafe(|| act(&self.disk, draft))).unwrap_or(false)
     }
 
     fn write(&mut self, work: Work, saving: &Saving, note: Note, secrecy: Secrecy) -> Result<(), Failure> {
@@ -451,19 +578,20 @@ impl<D: Disk> RecoveryDesk<D> {
         Ok(draft.write(&self.disk, bytes, saving.version().number(), content, secrecy)?)
     }
 
-    fn look(&mut self) -> (Vec<Leftover>, usize) {
+    /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
+    fn look(&mut self, found: &mut Vec<Leftover>) -> usize {
         let Ok(all) = leftovers(&self.disk, &self.root) else {
-            return (Vec::new(), 1);
+            return 1;
         };
         let mut unreadable = all.unreadable;
-        let mut found = Vec::new();
         for left in all.found {
-            let read = left.read(&self.disk).ok().and_then(|bytes| {
-                let opened = catch_unwind(|| open(&bytes)).ok()?.ok()?;
+            let read = || {
+                let opened = open(&left.read(&self.disk).ok()?).ok()?;
                 let note = opened.recovery.as_deref().and_then(Note::read);
                 Some((opened.session, note.unwrap_or_default()))
-            });
-            let Some((session, note)) = read else {
+            };
+            let read = catch_unwind(AssertUnwindSafe(read));
+            let Ok(Some((session, note))) = read else {
                 unreadable += 1;
                 continue;
             };
@@ -478,7 +606,7 @@ impl<D: Disk> RecoveryDesk<D> {
                 secrecy,
             });
         }
-        (found, unreadable)
+        unreadable
     }
 
     /// Fait quelque chose d'un reste, puis l'oublie. En cas d'échec, il est toujours là.

@@ -6,6 +6,7 @@ mod arret_force;
 mod coupures;
 mod faux_disque;
 mod pannes;
+mod poste;
 mod reprise;
 mod vrai_disque;
 

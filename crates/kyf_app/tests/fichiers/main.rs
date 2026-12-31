@@ -1,7 +1,9 @@
 //! Les onglets et leurs fichiers, avec un disque en mémoire qui tombe en panne et des fils simulés ; puis les vrais fils.
 #![cfg(test)]
 
+mod ailleurs;
 mod detour;
+mod emplacements;
 #[path = "../../../kyf_storage/tests/ecriture/faux_disque.rs"]
 #[allow(
     dead_code,
@@ -9,7 +11,10 @@ mod detour;
 )]
 mod faux_disque;
 mod fils;
+mod gestes;
 mod hasard;
+mod lancement;
 mod monde;
 mod onglets;
+mod relecture;
 mod reprise;

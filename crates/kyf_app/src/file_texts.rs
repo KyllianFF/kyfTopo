@@ -1,7 +1,17 @@
-//! Les phrases sur les fichiers : le mot d'un onglet, les bandeaux, les questions, les refus. Celles des planches 1F, 1G, 3F et 3G.
+//! Les phrases sur les fichiers, et leurs boutons : le mot d'un onglet, les bandeaux, les questions, les refus, la reprise. Celles des
+//! planches 1B, 1F, 1G, 3E, 3F et 3G. Aucune n'est écrite ailleurs.
+//!
+//! Quatre règles pour la fenêtre :
+//!
+//! 1. Un message ou un bandeau ne prend jamais le clavier. Une question le prend, sur `keyboard`, son seul bouton plein.
+//! 2. Ce bouton-là ne perd jamais rien.
+//! 3. [`Button::is_dangerous`] : en rouge, à gauche, jamais plein et jamais par défaut.
+//! 4. Un bouton qui ne peut pas réussir n'est pas montré.
 
-use crate::files::{Failure, Foreign, FormatError, Lock, NotOpened, State, Trouble, Unopened, shown_name};
-use crate::tabs::{Notice, Tab};
+use crate::files::{
+    Failure, Foreign, FormatError, Leftover, Lock, NotOpened, State, Trouble, Unopened, shown_name,
+};
+use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
 use kyf_model::{Counted, ModelError};
 use kyf_storage::Cause;
@@ -123,12 +133,13 @@ pub enum Tone {
     Alert,
 }
 
-/// Le mot de l'onglet, et sa force. `None` : tout va bien, un point suffit.
+/// Le mot de l'onglet, et sa force. `None` : pas de mot. Un schéma enregistré a sa croix ; un point dit « pas encore écrit », ou « sans
+/// fichier ».
 pub fn word(state: State) -> Option<(&'static str, Tone)> {
-    use Tone::{Alert, Quiet, Warning};
+    use Tone::{Alert, Warning};
     Some(match state {
         State::Saved | State::Modified | State::Writing | State::NoFile => return None,
-        State::ReadOnly(_) => ("lecture seule", Quiet),
+        State::ReadOnly(_) => ("lecture seule", Warning),
         State::Trouble(Trouble::Held(_)) => ("occupé", Warning),
         State::Trouble(Trouble::Unreachable) => ("injoignable", Warning),
         State::Trouble(Trouble::Missing) => ("introuvable", Warning),
@@ -160,7 +171,7 @@ pub fn line(tab: &Tab, now: Duration, clock: Clock<'_>) -> String {
     let copy = tab.keeping().has_copy();
     let whole = match tab.state(now) {
         State::Saved => match tab.keeping().place().and_then(|place| place.modified) {
-            Some(time) => return format!("Enregistré {}", clock.at(time)),
+            Some(time) => return spaced(&format!("Enregistré {}", clock.at(time))),
             None => "Enregistré",
         },
         State::NoFile if copy => "Pas encore de fichier, brouillon gardé",
@@ -175,7 +186,7 @@ pub fn line(tab: &Tab, now: Duration, clock: Clock<'_>) -> String {
         State::Trouble(Trouble::Refused) => "Non enregistré",
         State::Unkept => "Non gardé",
     };
-    whole.to_owned()
+    spaced(whole)
 }
 
 /// Ce qu'un bouton fait.
@@ -193,11 +204,37 @@ pub enum Button {
     Reopen,
     /// Choisir un fichier à ouvrir.
     Open,
+    /// Fermer cette fenêtre-là. Rien d'autre ne se passe.
+    Close,
+    /// « Annuler » : rien n'est écrit. Échap fait pareil.
+    Cancel,
+    /// [`crate::tabs::Tabs::open_spare`].
+    OpenSpare,
+    /// [`crate::tabs::Tabs::replace`].
+    Replace,
+    /// [`crate::tabs::Tabs::accept_in_clear`].
+    InClear,
+    /// [`crate::tabs::Tabs::close_anyway`].
+    Lose,
+    /// [`crate::tabs::Tabs::stay`].
+    Stay,
+    /// [`crate::tabs::Tabs::choose`].
+    Pick(Choice),
+    /// [`crate::tabs::Tabs::take`], à la place du fichier.
+    Resume,
+    /// [`crate::tabs::Tabs::take`], à côté du fichier.
+    Both,
+    /// [`crate::tabs::Tabs::set_aside`].
+    SetAside,
+    /// Fait ce qui est choisi sur chaque ligne.
+    Continue,
 }
 
 const ELSEWHERE: Button = Button::SaveAs("Enregistrer ailleurs…");
 const COPY: Button = Button::SaveAs("Enregistrer une copie…");
 const SAVE: Button = Button::SaveAs("Enregistrer…");
+const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
+const OTHER_FOLDER: Button = Button::SaveAs("Choisir un autre dossier…");
 
 impl Button {
     /// Son texte.
@@ -205,11 +242,41 @@ impl Button {
         match self {
             Self::SaveAs(text) => text,
             Self::Retry => "Réessayer",
-            Self::Choose => "Choisir…",
+            Self::Choose | Self::Pick(Choice::Again) => "Choisir…",
             Self::Find => "Chercher le fichier…",
             Self::Reopen => "Rouvrir",
             Self::Open => "Choisir un autre fichier…",
+            Self::Close => "Fermer",
+            Self::Cancel => "Annuler",
+            Self::OpenSpare => "Ouvrir cette version",
+            Self::Replace => "Remplacer",
+            Self::InClear => "Enregistrer sans protection",
+            Self::Lose => "Fermer sans garder",
+            Self::Stay => "Rester",
+            Self::Pick(Choice::Beside) => "Enregistrer la mienne à côté",
+            Self::Pick(Choice::Mine) => "Garder la mienne",
+            Self::Pick(Choice::Theirs) => "Prendre celle du disque",
+            Self::Pick(Choice::Later) => "Plus tard",
+            Self::Resume => "Reprendre",
+            Self::Both => "Voir les deux",
+            Self::SetAside => "Écarter",
+            Self::Continue => "Continuer",
         }
+    }
+
+    /// La ligne sous son texte, pour les choix d'un conflit.
+    pub fn detail(self) -> Option<&'static str> {
+        match self {
+            Self::Pick(Choice::Beside) => Some("Les deux fichiers restent"),
+            Self::Pick(Choice::Mine) => Some("Elle remplace celle du disque"),
+            Self::Pick(Choice::Theirs) => Some("Elle remplace la vôtre dans cette fenêtre"),
+            _ => None,
+        }
+    }
+
+    /// Vrai s'il ne doit jamais être celui par défaut : il perd du travail, remplace un fichier ou lève une protection.
+    pub fn is_dangerous(self) -> bool {
+        matches!(self, Self::Replace | Self::InClear | Self::Lose)
     }
 }
 
@@ -222,7 +289,7 @@ pub struct Banner {
     pub text: String,
     /// Sa force.
     pub tone: Tone,
-    /// Ses boutons, dans l'ordre.
+    /// Ses boutons, dans l'ordre. Aucun n'est plein, et aucun ne prend le clavier.
     pub buttons: Vec<Button>,
 }
 
@@ -291,30 +358,56 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             &[ELSEWHERE],
         ),
         State::Trouble(Trouble::Refused) => {
-            let title = match keeping.failure().and_then(Failure::cause) {
-                Some(Cause::Refused) => "Non enregistré : Windows refuse l'écriture.".to_owned(),
-                Some(Cause::ReadOnly) => {
-                    "Non enregistré : ce fichier est maintenant en lecture seule.".to_owned()
+            let (title, before, after, buttons): (_, _, _, &[Button]) = match keeping.failure() {
+                Some(failure) if is_too_large(failure) => {
+                    // Ailleurs, la limite est la même.
+                    let limit = "Un fichier ne peut pas dépasser 136 Mo.";
+                    ("Non enregistré : ce schéma est trop gros.", limit, None, &[])
                 }
-                Some(Cause::RightsLost) => {
-                    "Non enregistré : les droits de ce fichier ne se recopient pas.".to_owned()
-                }
-                _ => {
-                    let code = keeping.failure().map_or("", Failure::code);
-                    format!("Non enregistré ({code}).")
-                }
+                failure => match failure.and_then(Failure::cause) {
+                    Some(Cause::Refused) => (
+                        "Non enregistré : Windows refuse l'écriture.",
+                        "Windows protège peut-être ce dossier.",
+                        None,
+                        &[Button::Retry, ELSEWHERE],
+                    ),
+                    Some(Cause::ReadOnly) => (
+                        "Non enregistré : ce fichier est maintenant en lecture seule.",
+                        "",
+                        None,
+                        &[Button::Retry, ELSEWHERE],
+                    ),
+                    // Réessayer donnerait la même réponse.
+                    Some(Cause::RightsLost) => (
+                        "Non enregistré : écrire ici changerait qui peut ouvrir ce fichier.",
+                        "",
+                        None,
+                        &[ELSEWHERE],
+                    ),
+                    _ => (
+                        "Non enregistré : l'écriture a échoué.",
+                        "",
+                        failure.map(|failure| format!("Code : {}.", failure.code())),
+                        &[Button::Retry, ELSEWHERE],
+                    ),
+                },
             };
+            let parts = [before.to_owned(), failed(), after.unwrap_or_default()];
+            let parts: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).collect();
             return Some(Banner {
-                title: spaced(&title),
-                text: spaced(&failed()),
+                title: spaced(title),
+                text: spaced(&parts.join(" ")),
                 tone: Tone::Alert,
-                buttons: vec![Button::Retry, ELSEWHERE],
+                buttons: buttons.to_vec(),
             });
         }
-        State::ReadOnly(lock) => (Tone::Quiet, "Lecture seule.", locked(lock).to_owned(), &[COPY]),
+        State::ReadOnly(lock) => (Tone::Warning, "Lecture seule.", locked(lock).to_owned(), &[COPY]),
         State::Unkept => {
             let is_full = |failure: Option<&Failure>| failure.and_then(Failure::cause) == Some(Cause::Full);
-            let text = if is_full(keeping.copy_failure()) || is_full(keeping.failure()) {
+            let is_heavy = exceeds(tab);
+            let text = if is_heavy {
+                "Ce schéma dépasse 136 Mo. Supprimez-en une partie avant de fermer."
+            } else if is_full(keeping.copy_failure()) || is_full(keeping.failure()) {
                 "Le disque est plein. Libérez de la place, ou enregistrez ailleurs avant de fermer."
             } else {
                 "Enregistrez ailleurs avant de fermer."
@@ -323,7 +416,7 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
                 Tone::Alert,
                 "Votre travail n'est gardé nulle part.",
                 text.to_owned(),
-                &[ELSEWHERE],
+                if is_heavy { &[] } else { &[ELSEWHERE] },
             )
         }
     };
@@ -333,6 +426,23 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
         tone,
         buttons: buttons.to_vec(),
     })
+}
+
+fn is_too_large(failure: &Failure) -> bool {
+    match failure {
+        Failure::Storage(error) => error.cause == Cause::TooLarge,
+        Failure::Format(error) => matches!(
+            error,
+            FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge)
+        ),
+        Failure::Crash => false,
+    }
+}
+
+/// Vrai si ce schéma est trop gros pour un fichier : l'enregistrer ailleurs échouerait aussi.
+fn exceeds(tab: &Tab) -> bool {
+    let failures = [tab.keeping().copy_failure(), tab.keeping().failure()];
+    failures.into_iter().flatten().any(is_too_large)
 }
 
 fn locked(lock: Lock) -> &'static str {
@@ -379,43 +489,44 @@ pub fn notice(notice: &Notice) -> Phrase {
     let bold = |name: &str, text: &str, button| phrase(Some(name), text, button);
     match notice {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
-        Notice::Reloaded(name) => phrase(
-            None,
-            &format!("« {name} » a changé ailleurs. Voici la nouvelle version."),
-            None,
-        ),
+        Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
         Notice::AlreadyOpen(name) => bold(name, " était déjà ouvert. Voici son onglet.", None),
-        Notice::TakenBy(name) => phrase(
-            None,
-            &format!("« {name} » est ouvert dans un autre onglet. Choisissez un autre nom."),
+        Notice::TakenBy(name) => bold(
+            name,
+            " est ouvert dans un autre onglet. Choisissez un autre nom.",
             None,
         ),
         Notice::ClosedWithoutFile(name) => {
             bold(name, " fermé. Son brouillon est gardé.", Some(Button::Reopen))
         }
+        Notice::Waiting(name) => bold(
+            name,
+            " a aussi un travail que vous avez fermé, et qui n'est pas dans le fichier.",
+            Some(Button::Reopen),
+        ),
         Notice::Back(name) => bold(
             name,
             " n'avait pas de fichier. Le voici, comme vous l'aviez laissé.",
             Some(SAVE),
         ),
-        Notice::Failed(name, failure) => phrase(
-            None,
-            &format!("« {name} » n'est pas enregistré. {}", why(failure)),
-            None,
-        ),
-        Notice::InClear(name) => phrase(
-            None,
-            &format!("« {name} » n'est plus chiffré par Windows : cet emplacement ne le permet pas."),
-            None,
-        ),
-        Notice::NotSetAside(name, failure) => phrase(
-            None,
-            &format!(
-                "« {name} » n'a pas pu être écarté : il est toujours là. {}",
-                why(failure)
-            ),
+        Notice::Failed(name, failure) => {
+            bold(name, &format!(" n'est pas enregistré. {}", why(failure)), None)
+        }
+        Notice::Blocked(name) => bold(
+            name,
+            " n'est pas enregistré. Windows refuse l'écriture dans ce dossier. Regardez « Accès contrôlé aux dossiers » dans \
+             Sécurité Windows.",
             None,
         ),
+        Notice::InClear(name) => bold(
+            name,
+            " est enregistré, mais Windows ne protège pas cette copie. D'autres personnes pourraient la lire.",
+            None,
+        ),
+        Notice::NotSetAside(name, failure) => {
+            let text = format!(" n'a pas pu être écarté : il est toujours là. {}", why(failure));
+            bold(name, &text, None)
+        }
     }
 }
 
@@ -429,68 +540,295 @@ fn phrase(name: Option<&str>, text: &str, button: Option<Button>) -> Phrase {
 
 /// Pourquoi une demande a échoué, en une phrase.
 pub fn why(failure: &Failure) -> String {
+    if is_too_large(failure) {
+        return spaced("Ce schéma dépasse 136 Mo.");
+    }
     let text = match failure.cause() {
         Some(Cause::Full) => "Le disque est plein.",
         Some(Cause::Held) => "Un autre programme tient ce fichier.",
-        Some(Cause::Refused) => "Windows ne vous laisse pas écrire à cet endroit.",
+        Some(Cause::Refused) => "Windows refuse l'écriture à cet endroit.",
         Some(Cause::Missing) => "Le fichier n'est plus à sa place.",
         Some(Cause::Unreachable) => "Ce dossier ne répond pas.",
         Some(Cause::Changed(_)) => "Le fichier a changé ailleurs.",
         Some(Cause::Exists) => "Ce nom est déjà pris.",
         Some(Cause::ReadOnly) => "Ce fichier est en lecture seule.",
-        Some(Cause::RightsLost) => "Les droits de ce fichier ne se recopient pas.",
+        Some(Cause::RightsLost) => "Écrire ici changerait qui peut ouvrir ce fichier.",
         Some(Cause::Name) => "Windows n'accepte pas ce nom. Choisissez-en un autre.",
-        Some(Cause::TooLarge) => "Il est trop gros.",
-        Some(Cause::Other) | None => return format!("Cette action a échoué ({}).", failure.code()),
+        Some(Cause::Other | Cause::TooLarge) | None => {
+            return format!("Cette action a échoué ({}).", failure.code());
+        }
     };
     text.to_owned()
 }
 
-/// Une question : son titre, et son texte.
+/// Une question. Échap fait comme « Annuler », ou comme « Rester ».
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     /// Le titre.
     pub title: String,
     /// Le texte.
     pub text: String,
+    /// Ses boutons, de gauche à droite.
+    pub buttons: Vec<Button>,
+    /// Le seul plein : Entrée le presse. Il ne perd rien.
+    pub keyboard: Button,
+    /// Une ligne dessous.
+    pub help: Option<String>,
 }
 
-fn asked(title: &str, text: &str) -> Asked {
+fn asked(title: &str, text: &str, buttons: &[Button], keyboard: Button) -> Asked {
     Asked {
         title: spaced(title),
         text: spaced(text),
+        buttons: buttons.to_vec(),
+        keyboard,
+        help: None,
     }
 }
 
-/// Fermer perdrait du travail. Les boutons : « Fermer sans garder », « Enregistrer ailleurs… », « Rester », qui a le clavier.
-pub fn leave(name: &str) -> Asked {
+/// Fermer perdrait du travail.
+pub fn leave(tab: &Tab) -> Asked {
+    let (all, short) = (
+        [Button::Lose, ELSEWHERE, Button::Stay],
+        [Button::Lose, Button::Stay],
+    );
     asked(
-        &format!("« {name} » n'est pas enregistré"),
+        &format!("« {} » n'est pas enregistré", tab.name()),
         "Ni le fichier ni le brouillon n'ont pu s'écrire. Si vous fermez, vos derniers changements seront perdus.",
+        if exceeds(tab) { &short } else { &all },
+        Button::Stay,
     )
 }
 
-/// Le fichier a changé ailleurs. Les boutons : « Enregistrer la mienne à côté », « Garder la mienne », « Prendre celle du disque ».
-/// Dessous : « Celle que vous ne gardez pas va dans les versions précédentes. »
+/// Les deux colonnes d'un conflit.
+pub const COLUMNS: [&str; 2] = ["La vôtre", "Celle du disque"];
+
+/// Le fichier a changé ailleurs. Les choix ont une ligne chacun, avec [`Button::detail`].
 pub fn conflict(tab: &Tab, clock: Clock<'_>) -> Asked {
     let time = tab.keeping().theirs_at();
     let time = time.map_or_else(String::new, |time| format!(" {}", clock.at(time)));
-    asked(
-        "Ce fichier a changé ailleurs",
-        &format!(
-            "« {} » a été modifié{time}, hors de cette fenêtre. L'enregistrement attend votre choix.",
-            tab.name()
-        ),
-    )
+    let choices = [Choice::Beside, Choice::Mine, Choice::Theirs].map(Button::Pick);
+    let text = format!(
+        "« {} » a été modifié{time}, hors de cette fenêtre. L'enregistrement attend votre choix.",
+        tab.name()
+    );
+    Asked {
+        help: Some("Celle que vous ne gardez pas va dans les versions précédentes.".to_owned()),
+        ..asked("Ce fichier a changé ailleurs", &text, &choices, choices[0])
+    }
 }
 
 /// Un fichier porte déjà ce nom.
 pub fn replace(path: &Path) -> Asked {
-    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     asked(
-        &format!("Remplacer « {name} » ?"),
+        &format!("Remplacer « {} » ?", whole_name(path)),
         "Un fichier porte déjà ce nom. Son contenu ira dans les versions précédentes.",
+        &[Button::Replace, Button::Cancel, OTHER_NAME],
+        OTHER_NAME,
     )
+}
+
+/// La copie d'un schéma chiffré par Windows ne le serait pas. Rien n'est encore écrit.
+pub fn unprotected(tab: &Tab) -> Asked {
+    asked(
+        "La copie ne sera pas protégée",
+        &format!(
+            "Windows réserve « {} » à certaines personnes. Il ne protégera pas la copie dans ce dossier. D'autres personnes \
+             pourraient la lire.",
+            tab.name()
+        ),
+        &[Button::InClear, Button::Cancel, OTHER_FOLDER],
+        OTHER_FOLDER,
+    )
+}
+
+/// La bulle d'un schéma sans fichier. Elle ne prend pas le clavier.
+pub fn no_file(tab: &Tab) -> Banner {
+    let once = "Enregistrez-le une fois : la suite s'écrira toute seule.";
+    let text = if tab.keeping().has_copy() {
+        format!("Un brouillon est gardé sur ce poste. {once}")
+    } else {
+        once.to_owned()
+    };
+    Banner {
+        title: "Pas encore de fichier".to_owned(),
+        text: spaced(&text),
+        tone: Tone::Quiet,
+        buttons: vec![SAVE],
+    }
+}
+
+/// Au-dessus des travaux que l'utilisateur a fermés sans fichier, dans l'invite d'un schéma vide.
+pub const WITHOUT_FILE: &str = "Ou reprenez un schéma resté sans fichier";
+
+/// Ce que l'on sait du fichier d'un travail à reprendre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Rien : il ne répond pas, ou pas encore.
+    Unknown,
+    /// Il est comme on l'avait laissé : sa date, et ses équipements.
+    Same(Duration, usize),
+    /// Il a changé depuis. Le choix se fera dans l'onglet.
+    Changed,
+    /// Un onglet l'a déjà, et le garde : le travail s'ouvre à côté.
+    Open,
+}
+
+/// Un travail à reprendre.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// Son nom.
+    pub name: String,
+    /// « Votre travail : 14 h 32 · 13 équipements ».
+    pub yours: String,
+    /// « Le fichier : 14 h 10 · 12 équipements », et sa force. En ambre : il a changé.
+    pub file: Option<(String, Tone)>,
+    /// Les choix de sa ligne, le premier déjà pris. Aucun si le choix se fera dans son onglet.
+    pub choices: Vec<Button>,
+}
+
+/// La question « Reprendre votre travail ? ».
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resume {
+    /// Le titre, le texte et les boutons.
+    pub asked: Asked,
+    /// Les travaux, dans l'ordre donné.
+    pub lines: Vec<Resumed>,
+}
+
+/// « Reprendre votre travail ? », pour ces travaux-là. Un seul : ses trois choix sont les boutons. Plusieurs : un choix par ligne, puis
+/// « Continuer ».
+pub fn resume(all: &[(&Leftover, Origin)], clock: Clock<'_>) -> Resume {
+    let line = |(left, origin): &(&Leftover, Origin)| {
+        let written = Duration::from_secs(left.note.written);
+        let sized = |time, devices| format!("{} · {}", clock.when(time), devices_of(devices));
+        let file = match origin {
+            Origin::Unknown => None,
+            Origin::Same(time, devices) => {
+                Some((format!("Le fichier : {}", sized(*time, *devices)), Tone::Quiet))
+            }
+            Origin::Changed => Some((
+                "Le fichier a changé depuis. Vous choisirez dans son onglet.".to_owned(),
+                Tone::Warning,
+            )),
+            Origin::Open => Some((
+                "Le fichier est déjà ouvert dans un onglet.".to_owned(),
+                Tone::Quiet,
+            )),
+        };
+        let choices = match origin {
+            _ if all.len() == 1 => Vec::new(),
+            Origin::Changed => Vec::new(),
+            Origin::Open => vec![Button::Both, Button::SetAside],
+            Origin::Unknown | Origin::Same(..) => vec![Button::Resume, Button::Both, Button::SetAside],
+        };
+        let devices = left.session.document().devices().len();
+        Resumed {
+            name: left.note.name.clone(),
+            yours: spaced(&format!("Votre travail : {}", sized(written, devices))),
+            file: file.map(|(text, tone)| (spaced(&text), tone)),
+            choices,
+        }
+    };
+    let what = match all {
+        [(left, _)] => format!("« {} »", left.note.name),
+        _ => format!("{} schémas", count(all.len())),
+    };
+    let (buttons, keyboard): (&[Button], _) = match all {
+        [(_, Origin::Open)] => (&[Button::SetAside, Button::Both], Button::Both),
+        [_] => (&[Button::SetAside, Button::Both, Button::Resume], Button::Resume),
+        _ => (&[Button::Continue], Button::Continue),
+    };
+    let text = format!("L'application s'est arrêtée avant d'enregistrer {what}.");
+    Resume {
+        asked: Asked {
+            help: Some("Écarté, votre travail reste dans les versions précédentes.".to_owned()),
+            ..asked("Reprendre votre travail ?", &text, buttons, keyboard)
+        },
+        lines: all.iter().map(line).collect(),
+    }
+}
+
+/// « Hier à 17 h 05 · 6 équipements », pour un travail resté sans fichier : sous [`WITHOUT_FILE`].
+pub fn waiting(left: &Leftover, clock: Clock<'_>) -> String {
+    let written = clock.when(Duration::from_secs(left.note.written));
+    let mut letters = written.chars();
+    let first: String = letters.next().into_iter().flat_map(char::to_uppercase).collect();
+    let devices = devices_of(left.session.document().devices().len());
+    format!("{first}{} · {devices}", letters.as_str())
+}
+
+/// La première ligne du groupe « Fichier » qui enregistre. Les points disent qu'une question suit.
+pub fn save_line(tab: &Tab) -> &'static str {
+    if tab.keeping().path().is_some() {
+        "Enregistrer"
+    } else {
+        "Enregistrer…"
+    }
+}
+
+/// La seconde : ailleurs, ou sous un autre nom. Un schéma en lecture seule ne peut que se copier.
+pub fn save_as_line(tab: &Tab, now: Duration) -> &'static str {
+    if matches!(tab.state(now), State::ReadOnly(_)) {
+        "Enregistrer une copie…"
+    } else {
+        "Enregistrer sous…"
+    }
+}
+
+/// Le reste du groupe « Fichier ».
+pub const VERSIONS: &str = "Versions précédentes…";
+/// Le nom du menu d'un onglet, pour un lecteur d'écran. Sa première ligne est [`Button::Close`], la troisième « Rouvrir le dernier
+/// fermé », dans la table des raccourcis.
+pub const TAB_MENU: &str = "Menu de l'onglet";
+/// Sa deuxième ligne.
+pub const CLOSE_OTHERS: &str = "Fermer les autres";
+/// Une ligne du même menu.
+pub const COPY_PATH: &str = "Copier le chemin";
+/// La dernière.
+pub const REVEAL: &str = "Ouvrir son dossier";
+/// Le message après [`COPY_PATH`].
+pub const PATH_COPIED: &str = "Chemin copié.";
+/// Le titre de la liste des onglets qui n'ont pas la place de se montrer.
+pub const OTHERS: &str = "Les autres fichiers ouverts";
+/// Sur le plan, pendant qu'un fichier est tenu au-dessus.
+pub const DROP: &str = "Déposez pour ouvrir";
+
+/// Le bouton de cette liste, pour un lecteur d'écran. `has_trouble` : l'un d'eux a un ennui.
+pub fn others(number: usize, has_trouble: bool) -> String {
+    let text = match (number, has_trouble) {
+        (1, false) => "1 autre fichier ouvert".to_owned(),
+        (1, true) => "1 autre fichier ouvert, à regarder".to_owned(),
+        (_, false) => format!("{} autres fichiers ouverts", count(number)),
+        (_, true) => format!("{} autres fichiers ouverts, dont un à regarder", count(number)),
+    };
+    spaced(&text)
+}
+
+/// La croix d'un onglet, pour un lecteur d'écran.
+pub fn close_tab(tab: &Tab) -> String {
+    spaced(&format!("Fermer « {} »", tab.name()))
+}
+
+/// [`Button::OpenSpare`] d'une ligne parmi d'autres, pour un lecteur d'écran.
+pub fn open_spare(refused: &Refused) -> String {
+    format!("Ouvrir la version gardée de {}", refused.name)
+}
+
+fn devices_of(number: usize) -> String {
+    let word = if number == 1 {
+        "équipement"
+    } else {
+        "équipements"
+    };
+    format!("{} {word}", count(number))
+}
+
+fn whole_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Un fichier qui ne s'ouvre pas.
@@ -498,12 +836,14 @@ pub fn replace(path: &Path) -> Asked {
 pub struct Refusal {
     /// Le titre.
     pub title: String,
-    /// Pourquoi, et ce qu'on peut faire.
-    pub text: String,
-    /// La version gardée sur ce poste : son titre, puis sa date et sa taille. [`crate::tabs::Tabs::open_spare`] l'ouvre.
-    pub spare: Option<[String; 2]>,
-    /// Le bouton, avec « Fermer ». Aucun avec une version gardée : c'est « Ouvrir cette version ».
-    pub button: Option<Button>,
+    /// Pourquoi, et ce qu'on peut faire : un ou deux paragraphes.
+    pub text: Vec<String>,
+    /// Une information, dans son cadre.
+    pub note: Option<String>,
+    /// La carte de la version gardée sur ce poste : son titre, sa date et sa taille, et ce qui se passera.
+    pub spare: Option<[String; 3]>,
+    /// Ses boutons, de gauche à droite. Le dernier est plein et a le clavier.
+    pub buttons: Vec<Button>,
 }
 
 /// Le refus d'un fichier. Il n'a pas été changé.
@@ -511,13 +851,15 @@ pub fn refusal(path: &Path, refused: &NotOpened, clock: Clock<'_>) -> Refusal {
     let name = shown_name(path);
     let mut title = format!("« {name} » ne s'ouvre pas");
     let mut button = Some(Button::Open);
-    let mut spare = None;
+    let (mut spare, mut note, mut second) = (None, None, None);
     let text = match &refused.why {
         Unopened::Foreign(Foreign::KyfRev) => {
             title = format!("« {name} » vient de kyfRev");
             button = None;
-            "kyfTopo ne le lit pas encore en entier : ses zones, ses notes et ses autres pages manqueraient. Il s'ouvrira quand \
-             rien ne se perdra. D'ici là, continuez-le dans kyfRev : le fichier n'a pas été changé."
+            note = Some(
+                "Il s'ouvrira quand rien ne se perdra. D'ici là, continuez-le dans kyfRev : le fichier n'a pas été changé.",
+            );
+            "kyfTopo ne le lit pas encore en entier : ses zones, ses notes et ses autres pages manqueraient."
                 .to_owned()
         }
         Unopened::Foreign(foreign) => format!("{} Le fichier n'a pas été changé.", drawing(*foreign)),
@@ -533,7 +875,10 @@ pub fn refusal(path: &Path, refused: &NotOpened, clock: Clock<'_>) -> Refusal {
             "Ce fichier est protégé par un mot de passe : il faut une version plus récente de kyfTopo."
                 .to_owned()
         }
-        Unopened::Format(error) if limit(error).is_some() => limit(error).unwrap_or_default(),
+        Unopened::Format(error) if limit(error).is_some() => {
+            button = None;
+            limit(error).unwrap_or_default()
+        }
         Unopened::Storage(error) => match error.cause {
             Cause::Unreachable => {
                 button = Some(Button::Retry);
@@ -541,43 +886,45 @@ pub fn refusal(path: &Path, refused: &NotOpened, clock: Clock<'_>) -> Refusal {
                     .to_owned()
             }
             Cause::Refused => "Windows ne vous laisse pas lire ce fichier.".to_owned(),
-            Cause::Missing => "Le fichier n'est plus à sa place.".to_owned(),
+            Cause::Missing => {
+                "Le fichier n'est plus à sa place. Il a pu être déplacé, renommé ou supprimé.".to_owned()
+            }
             Cause::Held => {
                 button = Some(Button::Retry);
-                "Un autre programme tient ce fichier. Fermez-le, puis réessayez.".to_owned()
+                "Un autre programme tient ce fichier. Fermez ce programme, puis réessayez.".to_owned()
             }
-            Cause::TooLarge => TOO_LARGE.to_owned(),
+            Cause::TooLarge => {
+                button = None;
+                TOO_LARGE.to_owned()
+            }
             _ => format!("Windows n'a pas pu le lire ({}).", error.code()),
         },
         Unopened::Format(_) | Unopened::Crash => {
-            let damaged = "Le fichier est abîmé ou incomplet. Il n'a pas été changé.";
             if let Some(kept) = &refused.spare {
-                button = None;
-                let devices = kept.session.document().devices().len();
-                let word = if devices == 1 {
-                    "équipement"
-                } else {
-                    "équipements"
-                };
+                button = Some(Button::OpenSpare);
                 let when = capital(&clock.at(kept.taken));
+                let devices = kept.session.document().devices().len();
                 spare = Some([
                     "Une version est gardée sur ce poste".to_owned(),
-                    format!("{when} · {} {word}", count(devices)),
+                    format!("{when} · {}", devices_of(devices)),
+                    "Elle s'ouvre à côté, sans fichier. L'original reste où il est.".to_owned(),
                 ]);
-                format!("{damaged} Elle s'ouvre à côté, sans fichier. L'original reste où il est.")
             } else {
-                format!(
-                    "{damaged} Ce poste n'en garde aucune version. Cherchez une copie : dans la Corbeille, une sauvegarde, ou \
-                     l'historique de votre dossier synchronisé."
-                )
+                second = Some(
+                    "Ce poste n'en garde aucune version. Cherchez une copie : dans la Corbeille, une sauvegarde, ou \
+                     l'historique de votre dossier synchronisé.",
+                );
             }
+            "Le fichier est abîmé ou incomplet. Il n'a pas été changé.".to_owned()
         }
     };
+    let text = [Some(&*text), second].into_iter().flatten().map(spaced);
     Refusal {
         title: spaced(&title),
-        text: spaced(&text),
+        text: text.collect(),
+        note: note.map(spaced),
         spare,
-        button,
+        buttons: [Some(Button::Close), button].into_iter().flatten().collect(),
     }
 }
 
@@ -626,8 +973,21 @@ pub struct Refusals {
     pub title: String,
     /// Ce que sont devenus les autres.
     pub text: String,
-    /// Chaque fichier, et pourquoi.
-    pub lines: Vec<(String, String)>,
+    /// Chaque fichier.
+    pub lines: Vec<Refused>,
+    /// Le bouton de la fenêtre, plein : il a le clavier.
+    pub button: Button,
+}
+
+/// Un des fichiers qui ne s'ouvrent pas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    /// Son nom entier, avec son extension : ici, elle aide à le reconnaître.
+    pub name: String,
+    /// Pourquoi.
+    pub text: String,
+    /// « Ouvrir cette version », si ce poste en garde une.
+    pub button: Option<Button>,
 }
 
 /// Le refus de plusieurs fichiers, sur `asked` demandés. Pour un seul demandé : [`refusal`].
@@ -655,17 +1015,22 @@ pub fn refusals(all: &[(PathBuf, NotOpened)], asked: usize, clock: Clock<'_>) ->
                 FormatError::NotKyftopo
                 | FormatError::Newer(_)
                 | FormatError::Protected
-                | FormatError::Encrypted => refusal(path, refused, clock).text,
+                | FormatError::Encrypted => refusal(path, refused, clock).text.join(" "),
                 error => limit(error).unwrap_or_else(|| "Abîmé ou incomplet.".to_owned()),
             },
-            (Unopened::Storage(_), None) => refusal(path, refused, clock).text,
+            (Unopened::Storage(_), None) => refusal(path, refused, clock).text.join(" "),
         };
-        (shown_name(path), spaced(&text))
+        Refused {
+            name: whole_name(path),
+            text: spaced(&text),
+            button: refused.spare.as_ref().map(|_| Button::OpenSpare),
+        }
     };
     Refusals {
         title: spaced(&title),
         text: spaced(&text),
         lines: all.iter().map(line).collect(),
+        button: Button::Close,
     }
 }
 
@@ -809,25 +1174,133 @@ mod tests {
         ))));
         assert_eq!(limit.title, "«\u{a0}Réseau\u{a0}» ne s'ouvre pas");
         assert_eq!(
-            limit.text,
+            limit.text.concat(),
             format!(
                 "Il dépasse ce que kyfTopo accepte\u{a0}: {} équipements au plus.",
                 count(20_000)
             )
         );
+        assert_eq!(limit.buttons, [Button::Close]);
         let damaged = said(Unopened::Format(FormatError::Damaged));
-        assert!(
-            damaged
-                .text
-                .starts_with("Le fichier est abîmé ou incomplet. Il n'a pas été changé.")
+        assert_eq!(
+            damaged.text[0],
+            "Le fichier est abîmé ou incomplet. Il n'a pas été changé."
         );
-        assert_eq!(damaged.button, Some(Button::Open));
+        assert!(damaged.text[1].starts_with("Ce poste n'en garde aucune version."));
+        assert_eq!(damaged.buttons, [Button::Close, Button::Open]);
+        let disk = |cause| {
+            said(Unopened::Storage(kyf_storage::StorageError {
+                cause,
+                step: kyf_storage::Step::Read,
+                system: None,
+            }))
+        };
+        assert_eq!(disk(Cause::Held).buttons, [Button::Close, Button::Retry]);
+        assert_eq!(disk(Cause::Missing).buttons, [Button::Close, Button::Open]);
+        assert_eq!(disk(Cause::TooLarge).buttons, [Button::Close]);
+        let mut kept = refused(Unopened::Crash);
+        kept.spare = Some(spare());
+        let kept = refusal(path, &kept, clock());
+        assert_eq!(kept.text, [damaged.text[0].clone()]);
+        assert_eq!(
+            kept.spare.unwrap()[2],
+            "Elle s'ouvre à côté, sans fichier. L'original reste où il est."
+        );
+        assert_eq!(kept.buttons, [Button::Close, Button::OpenSpare]);
         let foreign = refusal(
             Path::new("/schemas/Agence nord.json"),
             &refused(Unopened::Foreign(Foreign::KyfRev)),
             clock(),
         );
         assert_eq!(foreign.title, "«\u{a0}Agence nord.json\u{a0}» vient de kyfRev");
+        assert!(foreign.note.unwrap().contains("continuez-le dans kyfRev"));
+        assert_eq!(foreign.buttons, [Button::Close]);
+    }
+
+    fn spare() -> crate::files::Spare {
+        crate::files::Spare {
+            session: crate::session::Session::new(crate::samples::siege().unwrap()),
+            secrecy: kyf_storage::Secrecy::Ordinary,
+            taken: DAY * 99,
+        }
+    }
+
+    /// Entrée ne perd jamais rien, et un bouton dangereux n'est jamais seul.
+    #[test]
+    fn le_clavier_ne_perd_jamais_rien() {
+        let mut tabs = crate::tabs::Tabs::new();
+        tabs.add(Duration::ZERO);
+        let tab = tabs.shown().unwrap();
+        let note = crate::files::Note {
+            name: "Réseau du siège".to_owned(),
+            written: 100 * 86_400,
+            ..crate::files::Note::default()
+        };
+        let left = Leftover {
+            id: crate::files::LeftoverId(1),
+            note,
+            session: crate::session::Session::new(crate::samples::siege().unwrap()),
+            secrecy: kyf_storage::Secrecy::Ordinary,
+        };
+        let one = resume(&[(&left, Origin::Same(DAY * 99, 12))], clock());
+        let many = resume(&[(&left, Origin::Unknown), (&left, Origin::Changed)], clock());
+        let open = resume(&[(&left, Origin::Open)], clock());
+        assert_eq!((open.asked.buttons.len(), open.asked.keyboard), (2, Button::Both));
+        let two = resume(&[(&left, Origin::Open), (&left, Origin::Unknown)], clock());
+        assert_eq!(two.lines[0].choices, [Button::Both, Button::SetAside]);
+        assert!(waiting(&left, clock()).contains(" · "));
+        assert_eq!(
+            one.asked.text,
+            "L'application s'est arrêtée avant d'enregistrer «\u{a0}Réseau du siège\u{a0}»."
+        );
+        assert_eq!(
+            many.asked.text,
+            "L'application s'est arrêtée avant d'enregistrer 2 schémas."
+        );
+        assert!(one.lines[0].choices.is_empty());
+        assert_eq!(many.lines[0].choices[0], Button::Resume);
+        assert!(many.lines[1].choices.is_empty());
+        let devices = devices_of(left.session.document().devices().len());
+        assert_eq!(
+            one.lines[0].yours,
+            format!("Votre travail\u{a0}: 14\u{a0}h\u{a0}05 · {devices}")
+        );
+        for asked in [
+            leave(tab),
+            conflict(tab, clock()),
+            replace(Path::new("/s/X.kyftopo")),
+            unprotected(tab),
+            one.asked,
+            many.asked,
+        ] {
+            assert!(!asked.keyboard.is_dangerous(), "{}", asked.title);
+            assert!(asked.buttons.contains(&asked.keyboard), "{}", asked.title);
+            // Le dangereux est à gauche.
+            let first = asked.buttons.iter().rposition(|button| button.is_dangerous());
+            assert!(first.is_none_or(|rank| rank == 0), "{}", asked.title);
+        }
+    }
+
+    #[test]
+    fn un_nom_se_dit_en_gras_et_en_tete() {
+        let name = || "Lab".to_owned();
+        for one in [
+            Notice::Saved(name()),
+            Notice::Reloaded(name()),
+            Notice::TakenBy(name()),
+            Notice::Blocked(name()),
+            Notice::InClear(name()),
+            Notice::Failed(name(), Failure::Crash),
+            Notice::NotSetAside(name(), Failure::Crash),
+        ] {
+            let said = notice(&one);
+            assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
+            assert!(said.text.starts_with(' '), "{}", said.text);
+        }
+        assert_eq!(
+            why(&Failure::Format(FormatError::Model(ModelError::TooLarge))),
+            "Ce schéma dépasse 136 Mo."
+        );
     }
 
     #[test]
@@ -837,20 +1310,22 @@ mod tests {
             refused(Unopened::Foreign(Foreign::Visio)),
         );
         let mut lab = (PathBuf::from("/s/Lab.kyftopo"), refused(Unopened::Crash));
-        lab.1.spare = Some(crate::files::Spare {
-            session: crate::session::Session::new(crate::samples::siege().unwrap()),
-            taken: DAY * 99,
-        });
+        lab.1.spare = Some(spare());
         let said = refusals(&[visio, lab], 5, clock());
         assert_eq!(said.title, "2 fichiers sur 5 ne s'ouvrent pas");
         assert_eq!(said.text, "Les 3 autres sont dans leurs onglets.");
         assert_eq!(
-            said.lines[0].1,
+            said.lines[0].text,
             "Un dessin Visio\u{a0}: kyfTopo ne le lit pas encore."
         );
         assert_eq!(
-            said.lines[1].1,
+            said.lines[1].text,
             "Abîmé ou incomplet. Version gardée\u{a0}: hier à 14\u{a0}h\u{a0}05."
+        );
+        assert_eq!(said.lines[1].name, "Lab.kyftopo");
+        assert_eq!(
+            (said.lines[0].button, said.lines[1].button),
+            (None, Some(Button::OpenSpare))
         );
     }
 }

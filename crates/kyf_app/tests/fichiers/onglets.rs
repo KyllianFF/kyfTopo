@@ -643,7 +643,7 @@ fn un_meme_etat_part_toujours_avec_les_memes_octets() {
     assert_eq!(before.bytes(None).unwrap(), first, "le figé ne bouge pas");
 }
 
-/// Un fichier que Windows chiffre : sa copie de reprise l'est aussi, et une copie en clair se dit.
+/// Un fichier que Windows chiffre : sa copie de reprise l'est aussi, et une copie ailleurs également.
 #[test]
 fn un_fichier_chiffre_a_une_reprise_chiffree() {
     let mut world = World::new();
@@ -662,6 +662,6 @@ fn un_fichier_chiffre_a_une_reprise_chiffree() {
     world.weather.borrow_mut().files = None;
     world.tabs.save_as(work, Path::new(B), world.now);
     world.pass(s(1));
-    assert_eq!(world.said(), [Notice::InClear("b".into())]);
+    assert!(world.said().is_empty() && world.disk.dress(B).encrypted);
     assert_eq!(world.state(), State::Saved);
 }

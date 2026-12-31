@@ -14,6 +14,11 @@ pub enum Act {
 /// Celui à qui l'on demande.
 pub trait Gate {
     fn ask(&self, path: &Path, act: Act) -> Result<(), Fault>;
+
+    /// Si ses dossiers sont à nous seuls. `None` : au disque de le dire.
+    fn owns(&self) -> Option<bool> {
+        None
+    }
 }
 
 impl<F: Fn(&Path, Act) -> Result<(), Fault>> Gate for F {
@@ -110,6 +115,12 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
     fn remove_folder(&self, folder: &Path) -> Result<(), Fault> {
         self.before.ask(folder, Act::Read)?;
         self.disk.remove_folder(folder)
+    }
+    fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+        self.before.ask(folder, Act::Read)?;
+        self.before
+            .owns()
+            .map_or_else(|| self.disk.is_private(folder), Ok)
     }
     fn lock(&self, path: &Path, make: bool) -> Result<Option<D::Lock>, Fault> {
         self.before.ask(path, Act::Read)?;
