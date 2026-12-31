@@ -1,11 +1,9 @@
 //! Les cellules d'un schéma : ses câbles et leurs étiquettes, les ellipses de ses agrégats, ses équipements, et la légende.
 
 use super::said::SaidPorts;
-use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Loss, Options, Report};
-use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use crate::drawio::MAX_BYTES;
+use kyf_catalog::DeviceKind;
 use kyf_layout::{
     Cable, CableLabels, Drawing, GroupKind, Layout, Speaker, cable_labels, cut_vlans, device_label, side,
     tint,
@@ -14,12 +12,11 @@ use kyf_model::{
     CableShape, Device, Document, Interface, Link, Medium, PortKind, PortMode, PortNature, PortVlans, VlanId,
     VlanLabels, VlanList, one_line,
 };
-use kyf_scene::label::{Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
+use kyf_scene::label::{Frame, Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Token, View};
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 /// Le plan s'écrit comme on le voit à ce zoom : les ports y sont, et aucun texte n'en touche un autre. Les textes sont donc un peu plus
 /// petits qu'à 100 %.
@@ -29,10 +26,10 @@ const ZOOM: f64 = 1.5;
 const CURVE_POINTS: usize = 7;
 /// Points de toute autre courbe, au plus : ce qu'un câble de kyfTopo peut relire.
 const MAX_CURVE_POINTS: usize = 60;
-/// Octets de toutes les images, au plus. Chaque équipement porte la sienne : draw.io n'a pas de dessin partagé.
-const MAX_IMAGES: usize = 16 * 1024 * 1024;
 /// Hauteur d'une ligne de la légende.
-const LEGEND_LINE: f64 = 18.0;
+pub const LEGEND_LINE: f64 = 18.0;
+/// Largeur d'une ligne de la légende.
+pub const LEGEND_WIDTH: f64 = 240.0;
 /// Entre le plan et la légende.
 const LEGEND_GAP: f64 = 32.0;
 
@@ -123,15 +120,98 @@ impl SaidVlans<'_> {
     }
 }
 
-/// Écrit tout le fichier. Aucune date, aucun auteur, aucun identifiant du schéma : un identifiant peut venir d'un nom.
-/// `None` si la lecture le refuserait : trop d'octets, ou trop d'éléments.
-pub fn write(
+/// Les données attachées à une forme : leur nom, puis leur valeur, jamais vide.
+pub type Data = Vec<(&'static str, String)>;
+
+fn datum(data: &mut Data, name: &'static str, value: Option<&str>) {
+    data.extend(
+        value
+            .filter(|value| !value.is_empty())
+            .map(|value| (name, value.to_owned())),
+    );
+}
+
+/// Un trait, collé à ses deux équipements, qui passe où il passe sur le plan.
+pub struct Wire<'w> {
+    /// Le rang de son câble dans le document.
+    pub link: usize,
+    /// Un trait de plus d'un agrégat, à partir de 2.
+    pub strand: Option<usize>,
+    pub data: &'w Data,
+    pub cable: &'w Cable,
+    /// Le rang de ses deux équipements, et leur place.
+    pub ends: [(usize, Rect); 2],
+    pub route: &'w [Point],
+}
+
+/// Une étiquette de câble.
+pub struct Tag<'w> {
+    pub link: usize,
+    /// Le tracé de son câble.
+    pub route: &'w [Point],
+    pub place: Rect,
+    pub size: f64,
+    pub token: Token,
+    pub is_bold: bool,
+    pub frame: Option<Frame>,
+    pub lines: Vec<String>,
+}
+
+/// Un équipement.
+pub struct Node<'w> {
+    pub rank: usize,
+    pub square: Rect,
+    pub kind: &'static DeviceKind,
+    /// Sinon, un carré de la couleur de son type.
+    pub has_icon: bool,
+    pub name: &'w str,
+    pub address: Option<&'w str>,
+    /// La taille du nom, puis celle de l'adresse.
+    pub sizes: [f64; 2],
+    /// Où est son nom. `None` : sans place à lui, il va dessous.
+    pub place: Option<(Side, Rect)>,
+    pub data: &'w Data,
+}
+
+/// Une ligne de la légende.
+pub struct Entry<'w> {
+    /// À partir de 1.
+    pub rank: usize,
+    pub text: &'w str,
+    pub corner: Point,
+    pub token: Token,
+    pub data: &'w Data,
+}
+
+/// Ce qui dessine dans un format. Il ne reçoit que ce que le plan montre, et ne voit jamais le document.
+pub trait Ink {
+    /// Octets déjà écrits.
+    fn len(&self) -> usize;
+    /// Vrai si ces dessins de types tiennent dans le fichier.
+    fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool;
+    fn wire(&mut self, wire: &Wire);
+    fn tag(&mut self, tag: &Tag);
+    fn ring(&mut self, link: usize, ring: &Ellipse, token: Token);
+    fn node(&mut self, node: &Node);
+    fn entry(&mut self, entry: &Entry);
+}
+
+/// Dessine tout le plan. Aucune date, aucun auteur, aucun identifiant du schéma : un identifiant peut venir d'un nom.
+/// `None` si le fichier est trop gros.
+pub fn draw<I: Ink>(
     document: &Document,
     layout: &Layout,
     drawing: &Drawing,
     options: &Options,
-) -> Option<(String, Report)> {
-    let mut writer = Writer::new(document, options);
+    ink: I,
+) -> Option<(I, Report)> {
+    let mut writer = Writer {
+        document,
+        options,
+        view: view(),
+        ink,
+        report: Report::default(),
+    };
     writer.cables(layout, drawing);
     writer.devices(drawing);
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
@@ -139,68 +219,54 @@ pub fn write(
     } else {
         writer.report.add(Loss::Vlan, document.vlans().len());
     }
-    if writer.is_full() {
-        return None;
-    }
-    let (text, report) = writer.finish();
-    let bytes = text.as_bytes();
-    let elements = bytes.windows(2).filter(|pair| pair[0] == b'<' && pair[1] != b'/');
-    (text.len() <= MAX_BYTES && elements.count() <= MAX_ELEMENTS).then_some((text, report))
+    (!writer.is_full()).then_some((writer.ink, writer.report))
 }
 
-struct Writer<'a> {
+/// Le fond d'une étiquette encadrée.
+pub fn back(theme: Theme, frame: Frame) -> Rgb {
+    if frame.tinted {
+        theme.tint(frame.token)
+    } else {
+        theme.color(Token::Plan)
+    }
+}
+
+/// Le plan, vu à [`ZOOM`].
+fn view() -> View {
+    View {
+        zoom: ZOOM,
+        origin: Point::default(),
+    }
+}
+
+/// Ce qu'occupe le plan, légende comprise.
+pub fn bounds(document: &Document, drawing: &Drawing) -> Option<Rect> {
+    let view = view();
+    let mut bounds = drawing.scene.on_screen(&view)?;
+    bounds = Rect::from_points(view.to_plan(bounds.min), view.to_plan(bounds.max));
+    let legend = LEGEND_GAP + (document.vlans().len() + 1) as f64 * LEGEND_LINE;
+    bounds.max.y += legend;
+    bounds.max.x = bounds.max.x.max(bounds.min.x + LEGEND_WIDTH);
+    Some(bounds)
+}
+
+struct Writer<'a, I> {
     document: &'a Document,
     options: &'a Options,
     view: View,
-    body: String,
+    ink: I,
     report: Report,
 }
 
-impl<'a> Writer<'a> {
-    fn new(document: &'a Document, options: &'a Options) -> Self {
-        Self {
-            document,
-            options,
-            view: View {
-                zoom: ZOOM,
-                origin: Point::default(),
-            },
-            body: String::new(),
-            report: Report::default(),
-        }
-    }
-
+impl<'a, I: Ink> Writer<'a, I> {
     /// Vrai si le fichier est déjà trop gros : inutile de continuer, il ne sera pas rendu.
     fn is_full(&self) -> bool {
-        self.body.len() > MAX_BYTES
-    }
-
-    fn theme(&self) -> Theme {
-        self.options.theme
-    }
-
-    fn color(&self, token: Token) -> Color {
-        Color(self.theme().color(token))
+        self.ink.len() > MAX_BYTES
     }
 
     /// Un rectangle de l'écran, sur le plan.
     fn on_plan(&self, rect: &Rect) -> Rect {
         Rect::from_points(self.view.to_plan(rect.min), self.view.to_plan(rect.max))
-    }
-
-    fn finish(self) -> (String, Report) {
-        let title = Some(one_line(self.document.title())).filter(|title| !title.is_empty());
-        let text = format!(
-            "<mxfile host=\"kyfTopo\">\n  <diagram id=\"page-1\" name=\"{}\">\n    \
-             <mxGraphModel dx=\"1200\" dy=\"800\" grid=\"1\" gridSize=\"10\" guides=\"1\" tooltips=\"1\" connect=\"1\" \
-             arrows=\"1\" fold=\"1\" page=\"0\" pageScale=\"1\" pageWidth=\"1169\" pageHeight=\"827\" \
-             background=\"{}\" math=\"0\" shadow=\"0\">\n      <root>\n        <mxCell id=\"0\"/>\n        \
-             <mxCell id=\"1\" parent=\"0\"/>\n{}      </root>\n    </mxGraphModel>\n  </diagram>\n</mxfile>\n",
-            Escaped(title.as_deref().unwrap_or("Page-1")),
-            self.color(Token::Plan),
-            self.body
-        );
-        (text, self.report)
     }
 
     // --- Les câbles.
@@ -236,27 +302,44 @@ impl<'a> Writer<'a> {
             if link.waypoints.is_empty() && route.len() > 2 {
                 self.report.add(Loss::FixedRoute, 1);
             }
-            let id = format!("c{}", cable.link + 1);
             let says_ports = [&link.a, &link.b].map(|end| names.has(rank, end));
             let data = self.cable_data(link, *said, says_speed, says_ports, &ports, &mut told);
-            self.edge(&id, &data, cable, [a, b], &route);
+            let devices = self.document.devices();
+            let ends = [a, b].map(|rank| {
+                (
+                    rank,
+                    devices
+                        .get(rank)
+                        .map(square)
+                        .unwrap_or(Rect::from_points(Point::default(), Point::default())),
+                )
+            });
+            let wire = Wire {
+                link: cable.link,
+                strand: None,
+                data: &data,
+                cable,
+                ends,
+                route: &route,
+            };
+            self.ink.wire(&wire);
             for label in labels.remove(&cable.link).unwrap_or_default() {
-                self.cable_label(&id, label, &route);
+                self.cable_label(cable.link, label, &route);
             }
+            let data = vec![("decor", "brin".to_owned())];
             for (rank, line) in others.iter().enumerate() {
-                let id = format!("{id}-brin-{}", rank + 2);
-                self.edge(
-                    &id,
-                    " decor=\"brin\"",
-                    cable,
-                    [a, b],
-                    &self::route(cable, link, line),
-                );
+                let route = self::route(cable, link, line);
+                self.ink.wire(&Wire {
+                    strand: Some(rank + 2),
+                    data: &data,
+                    route: &route,
+                    ..wire
+                });
             }
-            rings.extend(cable.ring.map(|ring| (id, ring, cable.stroke.token)));
+            rings.extend(cable.ring.map(|ring| (cable.link, ring, cable.stroke.token)));
         }
-        for (id, ring, token) in rings {
-            self.ring(&id, &ring, token);
+        for (link, ring, token) in rings {
+            self.ink.ring(link, &ring, token);
         }
         self.count_ports(&ports, &told);
     }
@@ -303,9 +386,9 @@ impl<'a> Writer<'a> {
         says_ports: [bool; 2],
         ports: &Ports<'a>,
         told: &mut Told,
-    ) -> String {
-        let mut data = String::new();
-        attribute(&mut data, "support", Some(medium_word(link.medium)));
+    ) -> Data {
+        let mut data = Data::new();
+        datum(&mut data, "support", Some(medium_word(link.medium)));
         let mut slowest = None;
         for ((end, [port_key, vlan_key]), says_port) in [&link.a, &link.b]
             .into_iter()
@@ -321,7 +404,7 @@ impl<'a> Writer<'a> {
             let name = one_line(&port.name);
             if !name.is_empty() {
                 if says_port {
-                    attribute(&mut data, port_key, Some(&name));
+                    datum(&mut data, port_key, Some(&name));
                     self.report.shown.ports += 1;
                     told.named.insert(place);
                 } else {
@@ -331,7 +414,7 @@ impl<'a> Writer<'a> {
             let Some(vlans) = ports.vlans[place] else { continue };
             if let Some(said) = said.filter(|said| said.is_about(vlans)) {
                 let (text, was_cut) = said.text();
-                attribute(&mut data, vlan_key, Some(&text));
+                datum(&mut data, vlan_key, Some(&text));
                 self.report.shown.port_vlans += 1;
                 self.report.add(Loss::VlanOff, usize::from(was_cut));
                 self.report.add(Loss::ModeOff, usize::from(said.mode.is_none()));
@@ -341,7 +424,7 @@ impl<'a> Writer<'a> {
         }
         if let Some(speed) = link.speed.or(slowest) {
             if says_speed {
-                attribute(&mut data, "debit", Some(&format!("{} Mb/s", speed.mbits())));
+                datum(&mut data, "debit", Some(&format!("{} Mb/s", speed.mbits())));
             } else {
                 self.report.add(Loss::SpeedOff, 1);
             }
@@ -422,130 +505,28 @@ impl<'a> Writer<'a> {
         self.report.add(Loss::Aggregate, self.document.aggregates().len());
     }
 
-    /// Un trait, collé à ses deux équipements, qui passe où il passe sur le plan.
-    fn edge(&mut self, id: &str, data: &str, cable: &Cable, ends: [usize; 2], route: &[Point]) {
-        let stroke = &cable.stroke;
-        let shape = match cable.shape {
-            CableShape::Straight => "endArrow=none;startArrow=none;html=1;rounded=0;",
-            // La forme est dite, et `noEdgeStyle` empêche draw.io de refaire la route.
-            CableShape::Angled => {
-                "endArrow=none;startArrow=none;html=1;rounded=1;edgeStyle=orthogonalEdgeStyle;noEdgeStyle=1;"
-            }
-            CableShape::Curved => "endArrow=none;startArrow=none;html=1;rounded=0;curved=1;",
-        };
-        let mut style = Style::new(shape)
-            .with("strokeColor", self.color(stroke.token))
-            .with("strokeWidth", Number(stroke.width));
-        if let Some(dash) = stroke.dash {
-            style = style
-                .with("dashed", 1)
-                .with("dashPattern", dash_pattern(dash))
-                .with("fixDash", 1);
-        }
-        for (side, rank, point) in [("exit", ends[0], route.first()), ("entry", ends[1], route.last())] {
-            if let Some((device, point)) = self.document.devices().get(rank).zip(point) {
-                let square = square(device);
-                style = style
-                    .with(
-                        &format!("{side}X"),
-                        Fraction((point.x - square.min.x) / square.width()),
-                    )
-                    .with(
-                        &format!("{side}Y"),
-                        Fraction((point.y - square.min.y) / square.height()),
-                    )
-                    .with(&format!("{side}Dx"), 0)
-                    .with(&format!("{side}Dy"), 0)
-                    .with(&format!("{side}Perimeter"), 0);
-            }
-        }
-        let [source, target] = ends.map(|rank| rank + 1);
-        let _ = write!(
-            self.body,
-            "        <object id=\"{id}\" label=\"\"{data}><mxCell style=\"{style}\" edge=\"1\" parent=\"1\" \
-             source=\"d{source}\" target=\"d{target}\"><mxGeometry relative=\"1\" as=\"geometry\">"
-        );
-        if let Some(inner) = route
-            .get(1..route.len().saturating_sub(1))
-            .filter(|inner| !inner.is_empty())
-        {
-            self.body.push_str("<Array as=\"points\">");
-            for point in inner {
-                let _ = write!(self.body, "<mxPoint {}/>", At(*point));
-            }
-            self.body.push_str("</Array>");
-        }
-        self.body.push_str("</mxGeometry></mxCell></object>\n");
-    }
-
-    /// Une étiquette posée sur son câble : elle le suivra dans draw.io.
-    fn cable_label(&mut self, cable: &str, label: &Label, route: &[Point]) {
+    /// Une étiquette posée près de son câble.
+    fn cable_label(&mut self, link: usize, label: &Label, route: &[Point]) {
         let Some(placed) = self.view.label(label) else {
             return;
         };
-        let center = self.on_plan(&placed.place).center();
-        let (place, point) = nearest(route, center);
-        let mut style =
-            Style::new("edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];");
-        let line = label.lines.first();
         let (token, size) = placed
             .lines(label)
             .next()
             .map_or((Token::Text, TEXT_SIZE), |(line, written)| {
                 (line.token(), written.size / ZOOM)
             });
-        style = style
-            .with("fontSize", Number(size))
-            .with("fontColor", self.color(token));
-        if line.is_some_and(|line| line.face().weight() > 400) {
-            style = style.with("fontStyle", 1);
-        }
-        style = match label.frame {
-            Some(frame) => {
-                let back = if frame.tinted {
-                    Color(self.theme().tint(frame.token))
-                } else {
-                    self.color(Token::Plan)
-                };
-                style
-                    .with("labelBackgroundColor", back)
-                    .with("labelBorderColor", self.color(frame.token))
-            }
-            None => style.with("labelBackgroundColor", self.color(Token::Plan)),
-        };
-        let lines: Vec<String> = label
-            .lines
-            .iter()
-            .map(|line| Escaped(&one_line(line.text())).to_string())
-            .collect();
-        let offset = Point::new(center.x - point.x, center.y - point.y);
-        let number = self.body.len();
-        let _ = writeln!(
-            self.body,
-            "        <object id=\"{cable}-t{number}\" label=\"{}\" decor=\"etiquette\"><mxCell style=\"{style}\" \
-             vertex=\"1\" connectable=\"0\" parent=\"{cable}\"><mxGeometry x=\"{}\" relative=\"1\" as=\"geometry\">\
-             <mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",
-            Escaped(&lines.join("<br>")),
-            Fraction(place),
-            At(offset)
-        );
-    }
-
-    /// L'ellipse d'un agrégat.
-    fn ring(&mut self, cable: &str, ring: &Ellipse, token: Token) {
-        let (x, y) = ring.radii;
-        let corner = Point::new(ring.center.x - x, ring.center.y - y);
-        let style = Style::new("ellipse;html=1;fillColor=none;pointerEvents=0;strokeWidth=1.6;")
-            .with("strokeColor", self.color(token))
-            .with("rotation", Number(ring.angle));
-        let _ = writeln!(
-            self.body,
-            "        <object id=\"{cable}-ellipse\" label=\"\" decor=\"cercle\"><mxCell style=\"{style}\" vertex=\"1\" \
-             connectable=\"0\" parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
-            At(corner),
-            Number(2.0 * x),
-            Number(2.0 * y)
-        );
+        let first = label.lines.first();
+        self.ink.tag(&Tag {
+            link,
+            route,
+            place: self.on_plan(&placed.place),
+            size,
+            token,
+            is_bold: first.is_some_and(|line| line.face().weight() > 400),
+            frame: label.frame,
+            lines: label.lines.iter().map(|line| one_line(line.text())).collect(),
+        });
     }
 
     // --- Les équipements.
@@ -558,11 +539,13 @@ impl<'a> Writer<'a> {
             }
         }
         let devices = self.document.devices();
-        let mut images: HashMap<&str, String> = HashMap::new();
-        let weight = |device: &Device| kyf_catalog::find_or_generic(&device.kind).svg.len() * 4 / 3;
-        let has_images = devices.iter().map(weight).sum::<usize>() <= MAX_IMAGES;
+        let has_icons = self.ink.has_room(
+            &mut devices
+                .iter()
+                .map(|device| kyf_catalog::find_or_generic(&device.kind)),
+        );
         self.report
-            .add(Loss::PlainIcon, if has_images { 0 } else { devices.len() });
+            .add(Loss::PlainIcon, if has_icons { 0 } else { devices.len() });
         for (rank, device) in devices.iter().enumerate() {
             if self.is_full() {
                 return;
@@ -571,84 +554,43 @@ impl<'a> Writer<'a> {
             self.report
                 .add(Loss::UnknownKind, usize::from(kind.key != &*device.kind));
             self.report.add(Loss::Lock, usize::from(device.locked));
-            let look = if has_images {
-                let image = images.entry(kind.key).or_insert_with(|| image(kind.svg));
-                Style::new("shape=image;aspect=fixed;imageAspect=0;").with("image", image)
-            } else {
-                Style::new("rounded=1;strokeColor=none;").with("fillColor", Color(kind.color))
-            };
-            self.device(rank, device, kind.key, look, labels.get(&rank).copied());
+            self.device(rank, device, kind, has_icons, labels.get(&rank).copied());
         }
     }
 
-    fn device(&mut self, rank: usize, device: &Device, kind: &str, look: Style, label: Option<&Label>) {
-        let square = square(device);
+    fn device(
+        &mut self,
+        rank: usize,
+        device: &Device,
+        kind: &'static DeviceKind,
+        has_icon: bool,
+        label: Option<&Label>,
+    ) {
         let text = device_label(self.document, device);
         self.report.shown.devices += 1;
         self.report.shown.addresses += usize::from(text.address.is_some());
         let is_off = text.address.is_none() && device.shown_address().is_some();
         self.report.add(Loss::AddressOff, usize::from(is_off));
 
-        let (size, small) = (
-            text_size(NAME_SIZE, ZOOM) / ZOOM,
-            text_size(TEXT_SIZE, ZOOM) / ZOOM,
-        );
         let name = one_line(text.name);
         let address = text.address.map(one_line).filter(|address| !address.is_empty());
-        let mut html = format!("<b>{}</b>", Escaped(&name));
-        if let Some(address) = &address {
-            let _ = write!(
-                html,
-                "<br><span style=\"font-family:monospace;font-size:{}px;color:{}\">{}</span>",
-                Number(small),
-                self.color(Token::Second),
-                Escaped(address)
-            );
-        }
-        // Le nom reste du côté où il est sur le plan. Sans place à lui, il va dessous.
+        let mut data = Data::new();
+        datum(&mut data, "type", Some(kind.key));
+        datum(&mut data, "nom", Some(&name));
+        datum(&mut data, "ip", address.as_deref());
+        // Le nom reste du côté où il est sur le plan.
         let place = label.and_then(|label| Some((label.side, self.on_plan(&self.view.label(label)?.place))));
-        let (words, offset) = match place {
-            Some((Side::Right, place)) => (
-                "labelPosition=right;align=left;verticalLabelPosition=middle;verticalAlign=middle;",
-                Point::new(place.min.x - square.max.x, place.center().y - square.center().y),
-            ),
-            Some((Side::Left, place)) => (
-                "labelPosition=left;align=right;verticalLabelPosition=middle;verticalAlign=middle;",
-                Point::new(place.max.x - square.min.x, place.center().y - square.center().y),
-            ),
-            Some((Side::Above, place)) => (
-                "labelPosition=center;align=center;verticalLabelPosition=top;verticalAlign=bottom;",
-                Point::new(place.center().x - square.center().x, place.max.y - square.min.y),
-            ),
-            Some((Side::Below | Side::Center, place)) => (
-                "labelPosition=center;align=center;verticalLabelPosition=bottom;verticalAlign=top;",
-                Point::new(place.center().x - square.center().x, place.min.y - square.max.y),
-            ),
-            None => (
-                "labelPosition=center;align=center;verticalLabelPosition=bottom;verticalAlign=top;",
-                Point::default(),
-            ),
-        };
-        let mut data = String::new();
-        attribute(&mut data, "type", Some(kind));
-        attribute(&mut data, "nom", Some(&name));
-        attribute(&mut data, "ip", address.as_deref());
-        let style = format!("{look}html=1;whiteSpace=nowrap;spacing=0;{words}");
-        let _ = writeln!(
-            self.body,
-            "        <object id=\"d{}\" label=\"{}\"{data}><mxCell style=\"{style}fontSize={};fontColor={};\
-             labelBackgroundColor={};\" vertex=\"1\" parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" \
-             as=\"geometry\"><mxPoint {} as=\"offset\"/></mxGeometry></mxCell></object>",
-            rank + 1,
-            Escaped(&html),
-            Number(size),
-            self.color(Token::Text),
-            self.color(Token::Plan),
-            At(square.min),
-            Number(square.width()),
-            Number(square.height()),
-            At(offset)
-        );
+        self.ink.node(&Node {
+            rank,
+            square: square(device),
+            kind,
+            has_icon,
+            name: &name,
+            address: address.as_deref(),
+            sizes: [NAME_SIZE, TEXT_SIZE].map(|size| text_size(size, ZOOM) / ZOOM),
+            place,
+            data: &data,
+        });
     }
 
     // --- La légende.
@@ -668,23 +610,18 @@ impl<'a> Writer<'a> {
             let label = legend_text(vlan.number, &name);
             let number = vlan.number.to_string();
             let color = vlan.color.map(|color| color.to_string());
-            let mut data = String::new();
-            attribute(&mut data, "vlan", Some(&number));
-            attribute(&mut data, "nom", Some(&name));
-            attribute(&mut data, "couleur", color.as_deref());
-            let style = Style::new("text;html=1;align=left;verticalAlign=middle;whiteSpace=nowrap;strokeColor=none;fillColor=none;")
-                .with("fontSize", TEXT_SIZE)
-                .with("fontColor", self.color(vlan.color.map_or(Token::Text, tint)));
+            let mut data = Data::new();
+            datum(&mut data, "vlan", Some(&number));
+            datum(&mut data, "nom", Some(&name));
+            datum(&mut data, "couleur", color.as_deref());
             let row = seen.len() as f64 - 1.0;
-            let corner = Point::new(left.min.x, left.max.y + LEGEND_GAP + row * LEGEND_LINE);
-            let _ = writeln!(
-                self.body,
-                "        <object id=\"v{}\" label=\"{}\"{data}><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
-                 <mxGeometry {} width=\"240\" height=\"{LEGEND_LINE}\" as=\"geometry\"/></mxCell></object>",
-                seen.len(),
-                Escaped(&Escaped(&label).to_string()),
-                At(corner)
-            );
+            self.ink.entry(&Entry {
+                rank: seen.len(),
+                text: &label,
+                corner: Point::new(left.min.x, left.max.y + LEGEND_GAP + row * LEGEND_LINE),
+                token: vlan.color.map_or(Token::Text, tint),
+                data: &data,
+            });
         }
         self.report.shown.vlans = seen.len();
         self.report.add(Loss::Vlan, vlans.len() - seen.len());
@@ -707,37 +644,6 @@ fn says_speed(layout: &Layout, labels: &[CableLabels]) -> Vec<bool> {
     says
 }
 
-/// Une part d'une longueur : le plan peut mesurer cent mille unités, trois décimales n'y suffiraient pas.
-struct Fraction(f64);
-
-impl std::fmt::Display for Fraction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", (self.0 * 1e6).round() / 1e6 + 0.0)
-    }
-}
-
-/// Des tirets, en unités du plan : `fixDash` dit à draw.io de ne pas les multiplier par l'épaisseur.
-pub fn dash_pattern([full, gap, next, last]: kyf_scene::Dash) -> String {
-    if (full, gap) == (next, last) {
-        format!("{} {}", Number(full), Number(gap))
-    } else {
-        format!(
-            "{} {} {} {}",
-            Number(full),
-            Number(gap),
-            Number(next),
-            Number(last)
-        )
-    }
-}
-
-/// L'image d'un type. Sans « ;base64 » : le point-virgule finirait la clé, et draw.io la lit ainsi.
-fn image(svg: &str) -> String {
-    // Sans taille à elle, une image vectorielle se dessine mal dans certains navigateurs.
-    let svg = svg.replacen("<svg ", "<svg width=\"64\" height=\"64\" ", 1);
-    format!("data:image/svg+xml,{}", STANDARD.encode(svg))
-}
-
 fn square(device: &Device) -> Rect {
     let center = Point::new(device.position.x, device.position.y);
     Rect::square(center, side(device.size))
@@ -757,46 +663,6 @@ fn route(cable: &Cable, link: &Link, line: &[Point]) -> Vec<Point> {
     let step = (inner + 1) as f64 / (most + 1) as f64;
     let ranks = (0..=most + 1).map(|rank| (rank as f64 * step).round() as usize);
     ranks.filter_map(|rank| line.get(rank).copied()).collect()
-}
-
-/// L'endroit d'un tracé le plus proche d'un point : de −1 au départ à 1 à l'arrivée, puis le point où draw.io y pose une étiquette. Il
-/// arrondit la distance à l'unité.
-fn nearest(route: &[Point], to: Point) -> (f64, Point) {
-    let far = |a: Point, b: Point| (b.x - a.x).hypot(b.y - a.y);
-    let at =
-        |a: Point, b: Point, share: f64| Point::new(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share);
-    let (mut length, mut best, mut along) = (0.0, f64::INFINITY, 0.0);
-    for pair in route.windows(2) {
-        let &[a, b] = pair else { continue };
-        let own = far(a, b);
-        let dot = (to.x - a.x) * (b.x - a.x) + (to.y - a.y) * (b.y - a.y);
-        let share = if own > 0.0 {
-            (dot / (own * own)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let gap = far(at(a, b, share), to);
-        if gap < best {
-            (best, along) = (gap, length + share * own);
-        }
-        length += own;
-    }
-    let first = route.first().copied().unwrap_or_default();
-    if length <= 0.0 {
-        return (0.0, first);
-    }
-    let mut left = along.round();
-    let mut point = first;
-    for pair in route.windows(2) {
-        let &[a, b] = pair else { continue };
-        let own = far(a, b);
-        point = at(a, b, if own > 0.0 { (left / own).min(1.0) } else { 0.0 });
-        if left <= own {
-            break;
-        }
-        left -= own;
-    }
-    (along.round() / length * 2.0 - 1.0, point)
 }
 
 /// Ce que les câbles ont déjà dit des ports, par leur rang.

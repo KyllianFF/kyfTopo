@@ -1,0 +1,42 @@
+name: Un défaut
+description: Quelque chose ne marche pas comme prévu.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Ne joignez jamais un vrai schéma de réseau : noms, adresses et VLAN seraient visibles de tous. Refaites le cas avec des données inventées."
+  - type: textarea
+    id: constat
+    attributes:
+      label: Ce qui se passe
+      description: Et ce que vous attendiez.
+    validations:
+      required: true
+  - type: textarea
+    id: gestes
+    attributes:
+      label: Comment le refaire
+      placeholder: |
+        1. Ouvrir le modèle « Petit bureau »
+        2. …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version de kyfTopo
+      description: Ou le commit, si vous l'avez compilé.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version de Windows, taille d'écran et agrandissement
+      placeholder: Windows 11, 2560 × 1440, 125 %
+  - type: checkboxes
+    id: donnees
+    attributes:
+      label: Données
+      options:
+        - label: Rien ici ne vient d'un vrai réseau.
+          required: true

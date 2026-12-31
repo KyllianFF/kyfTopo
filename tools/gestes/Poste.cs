@@ -73,16 +73,34 @@ namespace KyfTopo.Gestes
         /// <summary>La boîte de Windows que ce programme a ouverte, « Ouvrir » ou « Enregistrer sous », ou zéro. Son titre suit la langue de Windows.</summary>
         public static IntPtr Boite(int pid) => Chercher(pid, fenetre => Classe(fenetre) == "#32770");
 
-        static IntPtr Chercher(int pid, Predicate<IntPtr> voulue)
+        /// <summary>Tout ce que ce programme montre : chaque fenêtre, sa classe et son titre.</summary>
+        public static string[] Fenetres(int pid) => Visibles(fenetre => Proprietaire(fenetre) == (uint)pid).ConvertAll(Decrire).ToArray();
+
+        /// <summary>Les fenêtres de l'explorateur de fichiers dont le titre contient ce mot.</summary>
+        public static IntPtr[] Explorateurs(string titre) =>
+            Visibles(fenetre => Classe(fenetre) == "CabinetWClass" && Titre(fenetre).Contains(titre, StringComparison.Ordinal)).ToArray();
+
+        /// <summary>Demande à cette fenêtre de l'explorateur de se fermer. Aucune autre : le mot est celui d'un dossier à nous.</summary>
+        public static void FermerExplorateur(IntPtr fenetre, string titre)
         {
-            var trouvee = IntPtr.Zero;
+            if (titre.Length == 0 || Array.IndexOf(Explorateurs(titre), fenetre) < 0)
+                throw new InvalidOperationException($"{Decrire(fenetre)} n'est pas une fenêtre à fermer.");
+            Exiger(PostMessageW(fenetre, 0x10, IntPtr.Zero, IntPtr.Zero), "WM_CLOSE");
+        }
+
+        static IntPtr Chercher(int pid, Predicate<IntPtr> voulue) =>
+            Visibles(fenetre => Proprietaire(fenetre) == (uint)pid && voulue(fenetre)).Find(_ => true);
+
+        /// <summary>De la fenêtre de devant à celle du fond.</summary>
+        static List<IntPtr> Visibles(Predicate<IntPtr> voulue)
+        {
+            var trouvees = new List<IntPtr>();
             EnumWindows((fenetre, _) =>
             {
-                if (Proprietaire(fenetre) != (uint)pid || !IsWindowVisible(fenetre) || !voulue(fenetre)) return true;
-                trouvee = fenetre;
-                return false;
+                if (IsWindowVisible(fenetre) && voulue(fenetre)) trouvees.Add(fenetre);
+                return true;
             }, IntPtr.Zero);
-            return trouvee;
+            return trouvees;
         }
 
         /// <summary>Met la fenêtre dans la place libre de l'écran. Rend sa place : gauche, haut, largeur, hauteur.</summary>
@@ -117,21 +135,30 @@ namespace KyfTopo.Gestes
         /// <summary>La fenêtre de devant : son programme, sa classe et son titre.</summary>
         public static string Devant() => Decrire(GetForegroundWindow());
 
+        /// <summary>Vrai si la fenêtre est réduite dans la barre des tâches.</summary>
+        public static bool Reduite(IntPtr fenetre) => IsIconic(fenetre);
+
         /// <summary>Le milieu de la croix de la fenêtre. Windows confirme que c'est elle.</summary>
-        public static int[] Croix(IntPtr fenetre)
+        public static int[] Croix(IntPtr fenetre) => BoutonDeTitre(fenetre, 5, 20);
+
+        /// <summary>Le milieu du bouton « Réduire ». Windows confirme que c'est lui.</summary>
+        public static int[] Reduction(IntPtr fenetre) => BoutonDeTitre(fenetre, 1, 8);
+
+        /// <summary>Un des trois boutons de la barre de titre : sa place en sixièmes, et le nom que Windows lui donne.</summary>
+        static int[] BoutonDeTitre(IntPtr fenetre, int sixieme, int attendu)
         {
             Exiger(GetWindowRect(fenetre, out var place), "GetWindowRect");
             var boutons = new Rectangle();
             var refus = DwmGetWindowAttribute(fenetre, 5, ref boutons, Marshal.SizeOf<Rectangle>());
             if (refus != 0) throw new InvalidOperationException($"DWMWA_CAPTION_BUTTON_BOUNDS : 0x{refus:X8}");
-            int x = place.Gauche + boutons.Droite - (boutons.Droite - boutons.Gauche) / 6;
+            int x = place.Gauche + boutons.Gauche + (boutons.Droite - boutons.Gauche) * sixieme / 6;
             int y = place.Haut + (boutons.Haut + boutons.Bas) / 2;
             var ici = Sous(fenetre, x, y);
-            if (ici != 20) throw new InvalidOperationException($"La croix n'est pas en {x}, {y} : Windows y voit {ici}, 20 attendu.");
+            if (ici != attendu) throw new InvalidOperationException($"Le bouton de titre n'est pas en {x}, {y} : Windows y voit {ici}, {attendu} attendu.");
             return new[] { x, y };
         }
 
-        /// <summary>Ce que la fenêtre dit avoir en ce point : 2 pour la barre de titre, 20 pour la croix.</summary>
+        /// <summary>Ce que la fenêtre dit avoir en ce point : 2 pour la barre de titre, 8 pour « Réduire », 20 pour la croix.</summary>
         static long Sous(IntPtr fenetre, int x, int y)
         {
             var point = new IntPtr((y << 16) | (x & 0xFFFF));
@@ -384,6 +411,21 @@ namespace KyfTopo.Gestes
             return pid;
         }
 
+        /// <summary>Le jeton de ce programme : kyfTopo « complet », lancé en tant qu'administrateur, n'écoute aucun autre lancement.</summary>
+        public static string Jeton(int pid)
+        {
+            using var lance = Process.GetProcessById(pid);
+            Exiger(OpenProcessToken(lance.Handle, 8, out var jeton), "OpenProcessToken");
+            try
+            {
+                Exiger(GetTokenInformation(jeton, 18, out var genre, 4, out _), "TokenElevationType");
+                Exiger(GetTokenInformation(jeton, 20, out var eleve, 4, out _), "TokenElevation");
+                var nom = genre switch { 1 => "ordinaire", 2 => "complet, en tant qu'administrateur", 3 => "limité", _ => "inconnu" };
+                return $"{genre} ({nom}), élevé : {eleve}, séance {lance.SessionId}";
+            }
+            finally { CloseHandle(jeton); }
+        }
+
         public static string Titre(IntPtr fenetre)
         {
             var texte = new StringBuilder(256);
@@ -398,7 +440,8 @@ namespace KyfTopo.Gestes
             return texte.ToString();
         }
 
-        static string Decrire(IntPtr fenetre)
+        /// <summary>Le programme de cette fenêtre, sa classe et son titre.</summary>
+        public static string Decrire(IntPtr fenetre)
         {
             if (fenetre == IntPtr.Zero) return "aucune fenêtre";
             string nom;
@@ -424,6 +467,10 @@ namespace KyfTopo.Gestes
         [StructLayout(LayoutKind.Sequential)]
         struct Clavier { public ushort Touche, Place; public uint Drapeaux, Heure; public IntPtr Plus; }
 
+        [DllImport("advapi32", SetLastError = true)] static extern bool OpenProcessToken(IntPtr programme, uint droits, out IntPtr jeton);
+        [DllImport("advapi32", SetLastError = true)]
+        static extern bool GetTokenInformation(IntPtr jeton, int quoi, out uint valeur, uint taille, out uint rendue);
+        [DllImport("kernel32")] static extern bool CloseHandle(IntPtr poignee);
         [DllImport("user32", SetLastError = true)] static extern uint SendInput(uint nombre, Entree[] entrees, int taille);
         [DllImport("user32", SetLastError = true)] static extern bool GetCursorPos(out Point point);
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
@@ -451,6 +498,7 @@ namespace KyfTopo.Gestes
         [DllImport("user32", SetLastError = true)] static extern bool SystemParametersInfoW(uint quoi, uint a, ref Rectangle b, uint c);
         [DllImport("user32")] static extern bool EnumWindows(Visite visite, IntPtr rien);
         [DllImport("user32")] static extern bool IsWindowVisible(IntPtr fenetre);
+        [DllImport("user32")] static extern bool IsIconic(IntPtr fenetre);
         [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr fenetre, out uint pid);
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr fenetre, StringBuilder texte, int taille);
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr fenetre, StringBuilder texte, int taille);
