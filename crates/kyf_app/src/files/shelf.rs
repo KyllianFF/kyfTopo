@@ -346,10 +346,11 @@ impl<D: Disk> ShelfDesk<D> {
                 if is_proven {
                     let _ = self.versions.follow(disk, &old, &new, since);
                 }
-                // Qu'elles n'aient pas dû suivre, ou pas pu, c'est l'ancienne place qui le dit.
+                // Qu'elles n'aient pas dû suivre, ou pas pu, c'est l'ancienne place qui le dit. La même, par un autre chemin : rien à dire.
                 let left = self.versions.list(disk, &old);
-                let is_empty = left.map_or(true, |all| all.is_empty());
-                return (!is_empty).then_some(ShelfReply::Stayed(work, was_open));
+                let is_done =
+                    RecentId::of(&old) == RecentId::of(&new) || left.map_or(true, |all| all.is_empty());
+                return (!is_done).then_some(ShelfReply::Stayed(work, was_open));
             }
             ShelfJob::Preview(id) => {
                 return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));

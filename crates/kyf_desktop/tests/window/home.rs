@@ -584,6 +584,10 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
             bench.window.get_by_label("Accueil").click();
         }
         bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
+        if is_open {
+            // Celui que l'on vient d'ouvrir passe en tête : avant, un clic tomberait sur l'autre ligne.
+            bench.until("en tête", |window| names(window) == ["Copie", "Plan"]);
+        }
         bench.window.run();
         bench.plan(&[copy]);
         let at = row(&bench.window, "Plan").center();
@@ -602,9 +606,13 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         // Ctrl+S attendait : « est enregistré » arrive juste après, et n'efface pas cette phrase.
         bench.until("retrouver", |window| shown(window) == "Copie");
         bench.slow.store(true, Ordering::Relaxed);
-        bench.until("le dire", |window| message(window).contains("ancienne place"));
+        // Cette phrase ne reste que cinq secondes : l'heure de l'essai ne doit pas aller plus vite que le disque.
+        let pace = Duration::from_millis(17);
+        bench.until_at(pace, "le dire", |window| {
+            message(window).contains("ancienne place")
+        });
         bench.slow.store(false, Ordering::Relaxed);
-        bench.until("enregistrer", |window| state(window) == State::Saved);
+        bench.until_at(pace, "enregistrer", |window| state(window) == State::Saved);
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));
     bench.window.run();

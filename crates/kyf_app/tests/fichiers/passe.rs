@@ -1214,3 +1214,31 @@ fn des_versions_restees_se_disent_depuis_l_accueil() {
         }
     }
 }
+
+/// Revenu à sa place et montré par un autre chemin (un lecteur réseau, un lien) : ses versions sont où il faut, il n'y a rien à dire.
+#[test]
+fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
+    for is_other in [false, true] {
+        let mut world = World::new();
+        let link = "/lecteur/a.kyftopo";
+        world.disk.link(link, A);
+        world.disk.put(A, &bytes(small(1)));
+        let work = world.open(A);
+        world.edit(20.0);
+        world.pass(s(10));
+        let content = world.disk.content(A).unwrap();
+        world.disk.other_removes(A);
+        world.pass(s(20));
+        let other = bytes(small(4));
+        world.disk.put(A, if is_other { &other } else { &content });
+        world.said();
+        world.tabs.find(work, link.into());
+        world.pass(s(5));
+        if is_other {
+            world.tabs.choose(work, Choice::Theirs, world.now);
+            world.pass(s(5));
+        }
+        assert!(count(&world, A) > 0, "{is_other}");
+        assert_eq!(stayed(&mut world), [], "{is_other}");
+    }
+}

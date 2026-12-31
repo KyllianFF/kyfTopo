@@ -369,6 +369,8 @@ fn remplacer_un_fichier_depuis_une_version() {
     assert_ne!(document(&bench), last);
     bench.window.get_by_label("Remplacer").click();
     bench.until("remplacer", |_| read(&other) == last);
+    // Le fichier est écrit un peu avant que la fenêtre ne l'apprenne.
+    bench.until("son nouveau nom", |window| shown(window) == "autre");
     bench.window.run();
     assert!(history(&bench.window).is_none());
     assert_eq!((bench.shown(), document(&bench)), ("autre".to_owned(), last));
