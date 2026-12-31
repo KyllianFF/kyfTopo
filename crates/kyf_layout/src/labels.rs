@@ -305,6 +305,11 @@ impl<'a> Reader<'a> {
         self.port(end).map(shown_name)
     }
 
+    /// Un port peut vraiment s'appeler « ? » : c'est le nom vide qui compte.
+    fn is_named(&self, end: &'a End) -> bool {
+        self.port(end).is_some_and(|port| !port.name.is_empty())
+    }
+
     fn aggregate(&self, end: &'a End) -> Option<&'a Aggregate> {
         self.owners.get(&port_key(end)?).copied()
     }
@@ -454,17 +459,20 @@ impl<'a> Reader<'a> {
         let mut named: HashSet<PortKey> = HashSet::new();
         let mut write = |link: &'a Link, mode: Option<VlanText>| {
             let shows_ports = link.shows_ports.unwrap_or(settings.ports && !settings.compact);
+            let speed = self.speed(link).filter(|_| shows_ports);
             let mut port = |end: &'a End| {
                 let is_new = port_key(end).is_some_and(|key| named.insert(key));
                 let text = is_new.then(|| {
-                    let own = || self.name(end).map(str::to_owned);
+                    // Un port sans nom ne s'écrit que pour porter le débit.
+                    let is_useful = speed.is_some() || self.is_named(end);
+                    let own = || self.name(end).filter(|_| is_useful).map(str::to_owned);
                     self.aggregate_text(end).or_else(own)
                 });
                 text.flatten().map(|text| vec![text])
             };
             Draft {
                 ports: shows_ports.then(|| [port(&link.a), port(&link.b)]),
-                speed: self.speed(link).filter(|_| shows_ports),
+                speed,
                 vlan: self.written_vlan(link, mode).map(|text| (text, None)),
                 ..Draft::default()
             }
@@ -564,7 +572,17 @@ impl<'a> Reader<'a> {
                 &link.b
             }
         };
-        let name = |cable: usize, side: usize| self.name(end_of(cable, side)).unwrap_or_default();
+        if drafts[first].ports.is_some() {
+            self.count_speeds(drafts, members, members.len());
+        }
+        // Un « ? » garde le rang d'un port parmi d'autres, ou porte le débit. Sinon il n'apprend rien.
+        let has_speed = drafts[first].ports.is_some() && drafts[first].speed.is_some();
+        let says =
+            [0, 1].map(|side| has_speed || members.iter().any(|cable| self.is_named(end_of(*cable, side))));
+        let name = |cable: usize, side: usize| {
+            let name = self.name(end_of(cable, side)).filter(|_| says[side]);
+            name.unwrap_or_default()
+        };
         // De haut en bas, ou de gauche à droite là où les câbles sont plutôt verticaux.
         let is_upright = |a: &Point, b: &Point| (b.y - a.y).abs() > (b.x - a.x).abs();
         let sorted = |place: &dyn Fn(usize) -> Point, upright: bool| {
@@ -611,7 +629,8 @@ impl<'a> Reader<'a> {
                     .all(|cable| end_of(*cable, side).interface == *port)
                 {
                     // Une seule interface pour tous : son étiquette, si aucun câble d'avant ne l'a déjà.
-                    return members.iter().find_map(|cable| {
+                    let is_useful = says[side] || self.aggregate(end_of(first, side)).is_some();
+                    return members.iter().filter(|_| is_useful).find_map(|cable| {
                         let own = if goes_with(*cable) { side } else { 1 - side };
                         drafts[*cable].ports.as_ref()?[own].clone()
                     });
@@ -632,7 +651,6 @@ impl<'a> Reader<'a> {
             let ports = [text(0), text(1)];
             drafts[first].ports = Some(ports);
             drafts[first].cables[0] = members.to_vec();
-            self.count_speeds(drafts, members, members.len());
             for member in &members[1..] {
                 drafts[*member].ports = None;
             }

@@ -25,7 +25,7 @@ Une icône qui en contient d'autres, sans câble à elle, est un cadre : une bai
 | Formes et calques cachés | Laissés et comptés |
 | Groupes repliés | Leur contenu est repris, déplié |
 | « Fibre » sans dire laquelle | Multimode, comme kyfRev. Dit « approché » |
-| VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout |
+| VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout. Le plan ne l'écrit pas : un « ? » n'y reste que pour porter un débit, ou pour garder son rang dans une pile dont un autre port a un nom |
 | Deux câbles au même port | Un seul port, partagé |
 | Une page abîmée | Tout le fichier est refusé, et la page est nommée |
 | Schéma que kyfRev joint à son export draw.io | Laissé et compté : c'est le dessin qui se lit, peut-être retouché depuis |
