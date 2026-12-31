@@ -93,6 +93,13 @@ pub struct CableLabels {
     pub group: Option<usize>,
     /// Les câbles parallèles dont `ports` donne les bouts, dans [`Layout::cables`]. Vide si ce n'est que le sien.
     pub cables: Vec<usize>,
+    /// Vrai si l'un de ses bouts dit un débit.
+    pub says_speed: bool,
+}
+
+/// Ce qu'une étiquette garde d'un texte sur les VLAN, comme `Trunk · U 1 · T 10,20`, et vrai s'il a fallu le couper.
+pub fn cut_vlans(text: String) -> (String, bool) {
+    cut_list(text, MAX_VLAN)
 }
 
 /// Le nom et l'adresse d'un équipement de ce document.
@@ -184,11 +191,11 @@ impl VlanText {
     fn finish(self, prefix: Option<String>, stacked: Option<usize>, cables: Vec<usize>) -> VlanLabel {
         let whole = [self.mode, &self.rest];
         let whole: Vec<&str> = whole.into_iter().filter(|part| !part.is_empty()).collect();
-        let (text, was_cut) = cut_list(whole.join(" · "), MAX_VLAN);
+        let (text, was_cut) = cut_vlans(whole.join(" · "));
         let short = if self.rest.is_empty() {
             text.clone()
         } else {
-            cut_list(self.rest.clone(), MAX_VLAN).0
+            cut_vlans(self.rest.clone()).0
         };
         VlanLabel {
             prefix: prefix.map(|prefix| cut(prefix, MAX_WHOLE).0),
@@ -232,8 +239,10 @@ impl Draft {
             }
             PortLabel { lines, full }
         };
+        let ports = self.ports.unwrap_or_default();
         CableLabels {
-            ports: self.ports.unwrap_or_default().map(|end| end.map(finish)),
+            says_speed: speed.is_some() && ports.iter().any(Option::is_some),
+            ports: ports.map(|end| end.map(finish)),
             vlan: self
                 .vlan
                 .map(|(text, prefix)| text.finish(prefix, self.stacked, vlan_cables)),

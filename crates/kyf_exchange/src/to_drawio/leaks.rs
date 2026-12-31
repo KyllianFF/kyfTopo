@@ -1,6 +1,7 @@
-//! Ce que les masques laissent en clair : un nom ou une adresse recopiés dans un port, un agrégat, un VLAN ou le titre.
+//! Ce que les masques laissent en clair : un nom ou une adresse recopiés dans un port, un agrégat, un VLAN ou le titre, une adresse dans un
+//! nom d'équipement, un nom dans une adresse.
 
-use super::{Leaks, Options};
+use super::{Leaks, Options, Place};
 use kyf_model::{Document, Interface, VlanLabels, fold, one_line};
 use std::collections::HashSet;
 use std::net::Ipv6Addr;
@@ -15,10 +16,13 @@ pub fn leaks(document: &Document, options: &Options) -> Leaks {
     }
     let secrets = Secrets::new(document, options);
     let settings = document.labels();
-    let mut leaks = Leaks {
-        title: usize::from(secrets.are_in(document.title())),
-        ..Leaks::default()
+    let mut leaks = Leaks::default();
+    let mut look = |place: Place, text: &str| {
+        if secrets.are_in(text) {
+            leaks.add(place, text);
+        }
     };
+    look(Place::Title, document.title());
 
     // Les ports où mène un câble, et si ce câble les montre.
     let shows_ports = settings.ports && !settings.compact;
@@ -42,21 +46,32 @@ pub fn leaks(document: &Document, options: &Options) -> Leaks {
                 .any(|port| ports.contains(&(&group.device, port)))
         };
         let is_shown = has(&shown);
-        if (is_shown || (settings.compact && has(&wired))) && secrets.are_in(&group.name) {
-            leaks.aggregates += 1;
+        if is_shown || (settings.compact && has(&wired)) {
+            look(Place::AggregateName, &group.name);
         }
         if is_shown {
             shown.extend(group.members.iter().map(|port| (&group.device, port)));
         }
     }
     for device in document.devices() {
+        if !options.hide_names {
+            look(Place::DeviceName, &device.name);
+        }
+        let address = device
+            .shown_address()
+            .filter(|_| settings.addresses && !options.hide_addresses);
+        if let Some(address) = address {
+            look(Place::DeviceAddress, address);
+        }
         let is_shown = |port: &&Interface| shown.contains(&(&device.id, &port.id));
-        let ports = device.interfaces.iter().filter(is_shown);
-        leaks.ports += ports.filter(|port| secrets.are_in(&port.name)).count();
+        for port in device.interfaces.iter().filter(is_shown) {
+            look(Place::PortName, &port.name);
+        }
     }
     if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
-        let vlans = document.vlans().iter();
-        leaks.vlans = vlans.filter(|vlan| secrets.are_in(&vlan.name)).count();
+        for vlan in document.vlans() {
+            look(Place::VlanName, &vlan.name);
+        }
     }
     leaks
 }

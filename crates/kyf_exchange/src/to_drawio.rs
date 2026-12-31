@@ -14,7 +14,7 @@ pub(crate) use cells::{dash_pattern, legend_text};
 
 use crate::drawio::MAX_BYTES;
 use kyf_layout::{Layout, Texts};
-use kyf_model::{Document, ModelError};
+use kyf_model::{Document, ModelError, one_line};
 use kyf_scene::theme::Theme;
 use std::borrow::Cow;
 use std::fmt;
@@ -53,8 +53,12 @@ pub enum Loss {
     AddressOff,
     /// Bouts de câble dont le schéma ne montre pas le port.
     PortOff,
-    /// Bouts de câble dont le schéma ne montre pas les VLAN.
+    /// Bouts de câble dont le schéma ne montre pas les VLAN, ou pas tous : une étiquette trop longue est coupée.
     VlanOff,
+    /// Bouts de câble dont le schéma montre les VLAN, mais pas le mode.
+    ModeOff,
+    /// Câbles dont le schéma ne montre pas le débit.
+    SpeedOff,
     /// Adresses des ports : le plan ne les montre pas.
     PortAddress,
     /// Ports sans câble : le plan ne les dessine pas.
@@ -98,18 +102,76 @@ pub struct Shown {
     pub vlans: usize,
 }
 
+/// Où est un texte resté en clair malgré les masques.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Le titre.
+    Title,
+    /// Le nom d'un équipement, quand seules les adresses sont masquées.
+    DeviceName,
+    /// L'adresse d'un équipement, quand seuls les noms sont masqués.
+    DeviceAddress,
+    /// Le nom d'un port.
+    PortName,
+    /// Le nom d'un agrégat.
+    AggregateName,
+    /// Le nom d'un VLAN, dans la légende.
+    VlanName,
+}
+
+/// Un texte resté en clair. Il est là pour l'écran d'export seulement : ni journal, ni erreur. `Debug` ne le montre donc pas.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Leak {
+    /// Où il est.
+    pub place: Place,
+    /// Le texte, sur une ligne.
+    pub text: String,
+}
+
+impl fmt::Debug for Leak {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.place)
+    }
+}
+
+/// Textes restés en clair que l'on rend, au plus. Le compte, lui, est toujours entier.
+pub const MAX_LEAKS: usize = 200;
+
 /// Les textes du fichier qui répètent un nom masqué, une adresse masquée, ou qui contiennent une adresse. Ils restent en clair : c'est à
 /// leur auteur de les changer. Toujours vide quand rien n'est masqué.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leaks {
-    /// 1 si c'est le titre.
-    pub title: usize,
-    /// Noms de ports.
-    pub ports: usize,
-    /// Noms d'agrégats.
-    pub aggregates: usize,
-    /// Noms de VLAN, dans la légende.
-    pub vlans: usize,
+    counts: Vec<(Place, usize)>,
+    texts: Vec<Leak>,
+}
+
+impl Leaks {
+    /// Combien, dans une sorte de texte.
+    pub fn count(&self, place: Place) -> usize {
+        let own = self.counts.iter().find(|(own, _)| *own == place);
+        own.map_or(0, |(_, count)| *count)
+    }
+
+    /// Combien en tout.
+    pub fn total(&self) -> usize {
+        self.counts.iter().map(|(_, count)| count).sum()
+    }
+
+    /// Les premiers, [`MAX_LEAKS`] au plus, dans l'ordre du schéma. À ne montrer qu'à l'écran.
+    pub fn texts(&self) -> &[Leak] {
+        &self.texts
+    }
+
+    fn add(&mut self, place: Place, text: &str) {
+        match self.counts.iter_mut().find(|(own, _)| *own == place) {
+            Some((_, count)) => *count += 1,
+            None => self.counts.push((place, 1)),
+        }
+        if self.texts.len() < MAX_LEAKS {
+            let text = one_line(text);
+            self.texts.push(Leak { place, text });
+        }
+    }
 }
 
 /// Le compte rendu d'un export.
@@ -195,7 +257,7 @@ impl From<ModelError> for WriteError {
     }
 }
 
-/// Compte, avant d'écrire, ce que ces masques laisseraient en clair.
+/// Ce que ces masques laisseraient en clair, avant d'écrire.
 pub fn leaks(document: &Document, options: &Options) -> Leaks {
     leaks::leaks(document, options)
 }

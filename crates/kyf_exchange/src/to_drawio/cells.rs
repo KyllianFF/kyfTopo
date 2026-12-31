@@ -5,7 +5,10 @@ use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use kyf_layout::{Cable, Drawing, GroupKind, Layout, Speaker, cable_labels, device_label, side, tint};
+use kyf_layout::{
+    Cable, CableLabels, Drawing, GroupKind, Layout, Speaker, cable_labels, cut_vlans, device_label, side,
+    tint,
+};
 use kyf_model::{
     CableShape, Device, Document, Interface, Link, Medium, PortKind, PortMode, PortNature, PortVlans, VlanId,
     VlanLabels, VlanList, one_line,
@@ -61,29 +64,62 @@ pub fn legend_text(number: VlanId, name: &str) -> String {
     }
 }
 
-/// Les VLAN d'un port, comme la lecture les attend : « Trunk 10,20 natif 99 ». `None` s'ils ne disent rien.
-fn vlan_text(vlans: &PortVlans) -> Option<String> {
-    let mode = match vlans.mode {
-        PortMode::Access => return vlans.untagged.map(|own| format!("Access {own}")),
-        PortMode::Trunk => "Trunk",
-        PortMode::Hybrid => "Hybride",
-    };
-    let mut text = mode.to_owned();
-    if let Some(tagged) = &vlans.tagged {
-        let _ = write!(text, " {tagged}");
+/// Les VLAN d'un port, comme la lecture les attend : « Trunk 10,20 natif 99 », ou « tagged 10,20 natif 99 » si le plan tait le mode.
+fn vlan_text(mode: Option<PortMode>, untagged: Option<VlanId>, tagged: Option<&str>) -> String {
+    let mut words = Vec::new();
+    match (mode, untagged, tagged) {
+        (Some(PortMode::Access), Some(own), _) => return format!("Access {own}"),
+        (None, Some(own), None) => return format!("VLAN {own}"),
+        (None, ..) => words.push("tagged".to_owned()),
+        (Some(_), ..) => words.push("Trunk".to_owned()),
     }
-    if let Some(untagged) = vlans.untagged {
-        let _ = write!(text, " natif {untagged}");
-    }
-    Some(text)
+    words.extend(tagged.map(str::to_owned));
+    words.extend(untagged.map(|own| format!("natif {own}")));
+    words.join(" ")
 }
 
-/// Les VLAN d'un port, tels qu'une étiquette du plan les dit : son mode n'y est pas toujours.
+/// Les VLAN d'un port : celui sans étiquette, puis les autres.
 type Numbers<'a> = (Option<VlanId>, Option<&'a VlanList>);
 
 fn numbers(vlans: &PortVlans) -> Numbers<'_> {
     let tagged = vlans.tagged.as_ref().filter(|_| vlans.mode != PortMode::Access);
     (vlans.untagged, tagged)
+}
+
+/// Ce que l'étiquette d'un câble dit de ses VLAN.
+#[derive(Clone, Copy)]
+struct SaidVlans<'a> {
+    /// `None` : elle tait le mode.
+    mode: Option<PortMode>,
+    numbers: Numbers<'a>,
+}
+
+impl SaidVlans<'_> {
+    /// Vrai si elle parle aussi pour ce bout.
+    fn is_about(&self, vlans: &PortVlans) -> bool {
+        self.mode.is_none_or(|mode| mode == vlans.mode) && self.numbers == numbers(vlans)
+    }
+
+    /// Le texte à écrire, et vrai si le plan coupe la liste : elle s'arrête alors au même numéro.
+    fn text(&self) -> (String, bool) {
+        let (untagged, tagged) = self.numbers;
+        let mode = self.mode.map(|mode| match mode {
+            PortMode::Access => "Access".to_owned(),
+            _ => "Trunk".to_owned(),
+        });
+        let parts = [
+            mode,
+            untagged.map(|own| format!("U {own}")),
+            tagged.map(|list| format!("T {list}")),
+        ];
+        let label: Vec<String> = parts.into_iter().flatten().collect();
+        let (label, was_cut) = cut_vlans(label.join(" · "));
+        let list = label
+            .rsplit_once("T ")
+            .map(|(_, list)| list.trim_end_matches(['…', ',']));
+        let list = list.filter(|list| tagged.is_some() && !list.is_empty());
+        (vlan_text(self.mode, untagged, list), was_cut)
+    }
 }
 
 /// Écrit tout le fichier. Aucune date, aucun auteur, aucun identifiant du schéma : un identifiant peut venir d'un nom.
@@ -170,11 +206,13 @@ impl<'a> Writer<'a> {
 
     fn cables(&mut self, layout: &Layout, drawing: &Drawing) {
         let ports = Ports::new(self.document);
-        let mut labels = self.cable_labels(layout, drawing);
+        let all = cable_labels(self.document, layout);
+        let mut labels = self.placed_labels(&all, drawing);
         let mut told = Told::default();
         let mut rings = Vec::new();
+        let speeds = says_speed(layout, &all);
         let said = self.said_vlans(layout, &ports);
-        for (cable, said) in layout.cables.iter().zip(&said) {
+        for ((cable, said), says_speed) in layout.cables.iter().zip(&said).zip(speeds) {
             if self.is_full() {
                 return;
             }
@@ -197,7 +235,7 @@ impl<'a> Writer<'a> {
                 self.report.add(Loss::FixedRoute, 1);
             }
             let id = format!("c{}", cable.link + 1);
-            let data = self.cable_data(link, *said, &ports, &mut told);
+            let data = self.cable_data(link, *said, says_speed, &ports, &mut told);
             self.edge(&id, &data, cable, [a, b], &route);
             for label in labels.remove(&cable.link).unwrap_or_default() {
                 self.cable_label(&id, label, &route);
@@ -221,7 +259,11 @@ impl<'a> Writer<'a> {
     }
 
     /// Les étiquettes de câble qui s'écrivent, rangées par câble. Celles qui n'ont pas de place sont comptées.
-    fn cable_labels<'d>(&mut self, layout: &Layout, drawing: &'d Drawing) -> HashMap<usize, Vec<&'d Label>> {
+    fn placed_labels<'d>(
+        &mut self,
+        all: &[CableLabels],
+        drawing: &'d Drawing,
+    ) -> HashMap<usize, Vec<&'d Label>> {
         let mut labels: HashMap<usize, Vec<&Label>> = HashMap::new();
         let mut written = 0;
         for (speaker, label) in drawing.labels.placed().filter(|(_, label)| label.shows(ZOOM)) {
@@ -239,7 +281,6 @@ impl<'a> Writer<'a> {
                 labels.entry(cable).or_default().push(label);
             }
         }
-        let all = cable_labels(self.document, layout);
         let wanted = all
             .iter()
             .map(|own| own.ports.iter().flatten().count() + usize::from(own.vlan.is_some()));
@@ -249,11 +290,13 @@ impl<'a> Writer<'a> {
     }
 
     /// Les données d'un câble : son support, et ce que ses étiquettes disent, un bout après l'autre. Rien que le schéma ne montre pas.
-    /// `said` : les VLAN que dit son étiquette. Elle n'en dit qu'une fois : ceux de l'autre bout s'écrivent s'ils sont les mêmes.
+    /// `said` : ce que son étiquette dit des VLAN. Elle ne le dit qu'une fois : l'autre bout l'écrit s'il a les mêmes. `says_speed` :
+    /// elle dit aussi le débit.
     fn cable_data(
         &mut self,
         link: &Link,
-        said: Option<Numbers>,
+        said: Option<SaidVlans>,
+        says_speed: bool,
         ports: &Ports<'a>,
         told: &mut Told,
     ) -> String {
@@ -282,26 +325,32 @@ impl<'a> Writer<'a> {
                     self.report.add(Loss::PortOff, 1);
                 }
             }
-            if let Some(text) = ports.vlans[place].and_then(vlan_text) {
-                if ports.vlans[place].map(numbers) == said {
-                    attribute(&mut data, vlan_key, Some(&text));
-                    self.report.shown.port_vlans += 1;
-                } else {
-                    self.report.add(Loss::VlanOff, 1);
-                }
+            let Some(vlans) = ports.vlans[place] else { continue };
+            if let Some(said) = said.filter(|said| said.is_about(vlans)) {
+                let (text, was_cut) = said.text();
+                attribute(&mut data, vlan_key, Some(&text));
+                self.report.shown.port_vlans += 1;
+                self.report.add(Loss::VlanOff, usize::from(was_cut));
+                self.report.add(Loss::ModeOff, usize::from(said.mode.is_none()));
+            } else if vlans.mode != PortMode::Access || vlans.untagged.is_some() {
+                self.report.add(Loss::VlanOff, 1);
             }
         }
-        if let Some(speed) = link.speed.or(slowest).filter(|_| shows_ports) {
-            attribute(&mut data, "debit", Some(&format!("{} Mb/s", speed.mbits())));
+        if let Some(speed) = link.speed.or(slowest) {
+            if says_speed {
+                attribute(&mut data, "debit", Some(&format!("{} Mb/s", speed.mbits())));
+            } else {
+                self.report.add(Loss::SpeedOff, 1);
+            }
         }
         data
     }
 
-    /// Les VLAN que dit l'étiquette de chaque câble.
-    fn said_vlans(&self, layout: &Layout, ports: &Ports<'a>) -> Vec<Option<Numbers<'a>>> {
+    /// Ce que l'étiquette de chaque câble dit de ses VLAN.
+    fn said_vlans(&self, layout: &Layout, ports: &Ports<'a>) -> Vec<Option<SaidVlans<'a>>> {
         let links = self.document.links();
         let cables = layout.cables.iter();
-        let mut said: Vec<Option<Numbers>> = cables
+        let mut said: Vec<Option<SaidVlans>> = cables
             .map(|cable| self.own_vlans(links.get(cable.link)?, ports))
             .collect();
         // Un agrégat n'a qu'une étiquette : celle de son premier câble qui a quelque chose à dire.
@@ -323,7 +372,7 @@ impl<'a> Writer<'a> {
 
     /// Ce que dit un câble seul : les VLAN de son premier bout qui en a. S'il ne montre que les modes, il se tait quand les deux bouts ne
     /// s'accordent pas.
-    fn own_vlans(&self, link: &Link, ports: &Ports<'a>) -> Option<Numbers<'a>> {
+    fn own_vlans(&self, link: &Link, ports: &Ports<'a>) -> Option<SaidVlans<'a>> {
         let settings = self.document.labels();
         if settings.compact || settings.vlans == VlanLabels::Hidden {
             return None;
@@ -336,12 +385,17 @@ impl<'a> Writer<'a> {
         let first = both().map(numbers).find(|own| *own != (None, None));
         let is_trunk = both().filter(|vlans| vlans.mode == PortMode::Trunk).count() == 2;
         let is_access = both().all(|vlans| vlans.mode == PortMode::Access);
-        if is_trunk {
+        let (mode, numbers) = if is_trunk {
             // Deux trunks sans VLAN : l'étiquette dit au moins « Trunk ».
-            first.or(Some((None, None)))
+            (Some(PortMode::Trunk), first.unwrap_or_default())
+        } else if is_access {
+            (Some(PortMode::Access), first?)
+        } else if settings.vlans == VlanLabels::All {
+            (None, first?)
         } else {
-            first.filter(|_| is_access || settings.vlans == VlanLabels::All)
-        }
+            return None;
+        };
+        Some(SaidVlans { mode, numbers })
     }
 
     fn count_ports(&mut self, ports: &Ports, told: &Told) {
@@ -632,6 +686,22 @@ impl<'a> Writer<'a> {
         self.report.shown.vlans = seen.len();
         self.report.add(Loss::Vlan, vlans.len() - seen.len());
     }
+}
+
+/// Si le plan dit le débit de chaque câble. L'étiquette d'un faisceau parle pour tous les siens.
+fn says_speed(layout: &Layout, labels: &[CableLabels]) -> Vec<bool> {
+    let mut says: Vec<bool> = labels.iter().map(|label| label.says_speed).collect();
+    for label in labels.iter().filter(|label| label.says_speed) {
+        let group = label.group.and_then(|group| layout.groups.get(group));
+        let group = group.filter(|group| group.kind == GroupKind::Aggregate);
+        let others = group.map(|group| &group.cables).into_iter().flatten();
+        for cable in others.chain(&label.cables) {
+            if let Some(own) = says.get_mut(*cable) {
+                *own = true;
+            }
+        }
+    }
+    says
 }
 
 /// Une part d'une longueur : le plan peut mesurer cent mille unités, trois décimales n'y suffiraient pas.

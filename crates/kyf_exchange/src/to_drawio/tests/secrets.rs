@@ -217,44 +217,92 @@ fn ce_qu_un_masque_laisse_en_clair_est_compte() {
         hide_addresses,
         ..Options::default()
     };
-    let leaks = |options: &Options| {
-        let leaks = export(&document, options).report.leaks;
-        // Le compte se demande aussi avant d'écrire.
-        assert_eq!(leaks, super::super::leaks(&document, options));
-        leaks
+    let leaks = |document: &Document, options: &Options| {
+        let leaks = export(document, options).report.leaks;
+        // Cela se demande aussi avant d'écrire.
+        assert_eq!(leaks, super::super::leaks(document, options));
+        assert_eq!(leaks.total(), leaks.texts().len());
+        // Un journal ou une erreur qui citerait le compte rendu ne dirait rien du schéma.
+        let debug = format!("{leaks:?}").to_lowercase();
+        assert!(!debug.contains("secret") && !debug.contains("10."), "{debug}");
+        let texts = leaks.texts().iter().map(|leak| (leak.place, leak.text.clone()));
+        texts.collect::<Vec<_>>()
     };
-    assert_eq!(leaks(&options(false, false)), Leaks::default());
+    let said = |all: &[(Place, &str)]| -> Vec<(Place, String)> {
+        all.iter()
+            .map(|(place, text)| (*place, (*text).to_owned()))
+            .collect()
+    };
+    use Place::{AggregateName, DeviceAddress, DeviceName, PortName, Title, VlanName};
+    assert_eq!(leaks(&document, &options(false, false)), []);
     assert_eq!(
-        leaks(&options(true, false)),
-        Leaks {
-            ports: 1,
-            aggregates: 1,
-            ..Leaks::default()
-        }
+        leaks(&document, &options(true, false)),
+        said(&[(AggregateName, "Po-SECRET2"), (PortName, "vers secret2")])
     );
     assert_eq!(
-        leaks(&options(false, true)),
-        Leaks {
-            title: 1,
-            ports: 1,
-            vlans: 2,
-            ..Leaks::default()
-        }
+        leaks(&document, &options(false, true)),
+        said(&[
+            (Title, "Client 10.9.9.0"),
+            (PortName, "vers 10.9.9.9"),
+            (VlanName, "Lien secret-ip"),
+            (VlanName, "fe80::1"),
+        ])
     );
-    let all = Leaks {
-        title: 1,
-        ports: 2,
-        aggregates: 1,
-        vlans: 2,
-    };
-    assert_eq!(leaks(&options(true, true)), all);
+    assert_eq!(
+        leaks(&document, &options(true, true)),
+        said(&[
+            (Title, "Client 10.9.9.0"),
+            (AggregateName, "Po-SECRET2"),
+            (PortName, "vers secret2"),
+            (PortName, "vers 10.9.9.9"),
+            (VlanName, "Lien secret-ip"),
+            (VlanName, "fe80::1"),
+        ])
+    );
     // Ce que le schéma ne montre pas n'est pas dans le fichier.
     let bare = document.clone().with_labels(NOTHING);
-    let title = Leaks {
-        title: 1,
-        ..Leaks::default()
+    assert_eq!(
+        leaks(&bare, &options(true, true)),
+        said(&[(Title, "Client 10.9.9.0")])
+    );
+
+    // Un nom qui contient une adresse, une adresse qui contient un nom : masquer l'un laisse l'autre.
+    let mut c = Device::new(id("c"), "switch", "SECRET-3 10.9.9.3", at(0.0));
+    c.address = Some("secret4.lan".into());
+    let d = Device::new(id("d"), "switch", "SECRET4", at(500.0));
+    let crossed = Document::new("T", vec![c, d], Vec::new()).unwrap();
+    assert_eq!(
+        leaks(&crossed, &options(false, true)),
+        said(&[(DeviceName, "SECRET-3 10.9.9.3")])
+    );
+    assert_eq!(
+        leaks(&crossed, &options(true, false)),
+        said(&[(DeviceAddress, "secret4.lan")])
+    );
+    assert_eq!(leaks(&crossed, &options(true, true)), []);
+    let bare = crossed.with_labels(NOTHING);
+    assert_eq!(leaks(&bare, &options(true, false)), []);
+}
+
+#[test]
+fn la_liste_de_ce_qui_reste_en_clair_est_bornee() {
+    let devices = (0..300).map(|rank| {
+        let name = format!("10.0.0.{}", rank % 250);
+        Device::new(
+            id(&format!("d{rank}")),
+            "switch",
+            name,
+            at(f64::from(rank) * 100.0),
+        )
+    });
+    let document = Document::new("T", devices.collect(), Vec::new()).unwrap();
+    let options = Options {
+        hide_addresses: true,
+        ..Options::default()
     };
-    assert_eq!(export(&bare, &options(true, true)).report.leaks, title);
+    let leaks = super::super::leaks(&document, &options);
+    assert_eq!((leaks.total(), leaks.texts().len()), (300, MAX_LEAKS));
+    assert_eq!(leaks.count(Place::DeviceName), 300);
 }
 
 #[test]
