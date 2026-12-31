@@ -2,7 +2,7 @@
 
 use crate::faux_disque::{Breakdown, FakeDisk};
 use crate::{FILE, VERSIONS, versions};
-use kyf_storage::{Cause, Disk, Kind, Reason, Secrecy, VERSIONS_ROOM, Version};
+use kyf_storage::{Cause, Disk, Kind, Owner, Reason, Secrecy, VERSIONS_ROOM, Version};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,12 +14,46 @@ fn list(disk: &FakeDisk, path: &str) -> Vec<Version> {
     versions().list(disk, Path::new(path)).unwrap()
 }
 
+/// Le ménage, à l'heure de Greenwich.
+fn trim(disk: &FakeDisk, room: u64) {
+    trim_at(disk, room, 0);
+}
+
+/// Le ménage d'un poste en avance de tant d'heures.
+fn trim_at(disk: &FakeDisk, room: u64, ahead: i64) {
+    let day = |time: Duration| (time.as_secs() as i64 + ahead * 3_600).div_euclid(DAY as i64);
+    versions().trim(disk, room, &day);
+}
+
+/// Combien de versions dans chaque dossier dont le nom commence ainsi.
+fn counts(disk: &FakeDisk, start: &str) -> Vec<usize> {
+    let mut folders = std::collections::BTreeMap::new();
+    for name in disk.names() {
+        if name.starts_with(&format!("{VERSIONS}/{start}")) && disk.content(&name).is_some() {
+            *folders
+                .entry(Path::new(&name).parent().unwrap().to_owned())
+                .or_insert(0) += 1;
+        }
+    }
+    folders.into_values().collect()
+}
+
+/// Garde un état jamais vu d'un schéma sans fichier.
+fn keep_draft(disk: &FakeDisk, copy: &str) {
+    disk.tick(Duration::from_secs(60));
+    let bytes = disk.now().as_secs().to_string();
+    let owner = Owner::Draft(Path::new(copy));
+    versions()
+        .keep(disk, owner, Reason::SetAside, bytes.as_bytes(), Secrecy::Ordinary)
+        .unwrap();
+}
+
 /// Garde un état jamais vu. Il porte sa date.
 fn keep(disk: &FakeDisk, path: &str) {
     let bytes = format!("{path} {}", disk.now().as_secs());
-    let origin = Some(Path::new(path));
+    let owner = Owner::File(Path::new(path));
     versions()
-        .keep(disk, origin, Reason::Working, bytes.as_bytes(), Secrecy::Ordinary)
+        .keep(disk, owner, Reason::Working, bytes.as_bytes(), Secrecy::Ordinary)
         .unwrap();
 }
 
@@ -43,7 +77,7 @@ fn soixante_jours_laissent_le_compte_exact() {
             keep(&disk, FILE);
         }
         keep(&disk, OTHER);
-        versions().trim(&disk, VERSIONS_ROOM);
+        trim(&disk, VERSIONS_ROOM);
         assert_eq!(list(&disk, QUIET).len(), 1, "jour {day}");
         assert_eq!(list(&disk, OTHER).len(), usize::min(day + 1, 50), "jour {day}");
         // 50 en dix jours, puis une par jour jusqu'à trente.
@@ -69,8 +103,8 @@ fn la_place_se_rend_par_les_plus_anciennes_jamais_la_derniere() {
     let disk = midnight();
     let state = |path: &str, number: u8| {
         disk.tick(Duration::from_secs(60));
-        let origin = Some(Path::new(path));
-        let kept = versions().keep(&disk, origin, Reason::Opened, &[number; 1_000], Secrecy::Ordinary);
+        let owner = Owner::File(Path::new(path));
+        let kept = versions().keep(&disk, owner, Reason::Opened, &[number; 1_000], Secrecy::Ordinary);
         kept.unwrap();
     };
     state(QUIET, 0);
@@ -78,16 +112,79 @@ fn la_place_se_rend_par_les_plus_anciennes_jamais_la_derniere() {
         state(FILE, number);
         state(OTHER, number);
     }
-    versions().trim(&disk, 21_000);
+    trim(&disk, 21_000);
     assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (10, 10));
-    versions().trim(&disk, 20_999);
+    trim(&disk, 20_999);
     assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (9, 10));
-    versions().trim(&disk, 10_000);
+    trim(&disk, 10_000);
     assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (4, 5));
     let last = list(&disk, FILE)[0].clone();
-    versions().trim(&disk, 0);
+    trim(&disk, 0);
     assert_eq!(list(&disk, FILE), [last]);
     assert_eq!((list(&disk, OTHER).len(), list(&disk, QUIET).len()), (1, 1));
+}
+
+/// Cinquante pour chacun, pas pour tous ensemble.
+#[test]
+fn un_schema_sans_fichier_n_efface_pas_les_versions_d_un_autre() {
+    let disk = midnight();
+    let (quiet, busy) = (
+        "/local/reprise/a/schema-1.kyftopo",
+        "/local/reprise/a/schema-2.kyftopo",
+    );
+    keep_draft(&disk, quiet);
+    for _ in 0..60 {
+        keep_draft(&disk, busy);
+    }
+    // Celui d'une version de kyfTopo où ils étaient tous ensemble.
+    for at in 1..=60 {
+        disk.make_folder(Path::new(&format!("{VERSIONS}/unnamed")))
+            .unwrap();
+        disk.put(
+            &format!("{VERSIONS}/unnamed/{at:012}-set-aside-0123456789abcdef.kyftopo"),
+            b"ancien",
+        );
+    }
+    disk.tick(Duration::from_secs(40 * DAY));
+    trim(&disk, VERSIONS_ROOM);
+    assert_eq!(counts(&disk, "unnamed/"), [50]);
+    let mut each = counts(&disk, "unnamed-");
+    each.sort_unstable();
+    assert_eq!(each, [1, 50]);
+}
+
+/// Un schéma écarté sans fichier a un dossier à lui : sans cela, des milliers dépasseraient la place pour toujours.
+#[test]
+fn la_derniere_d_un_schema_sans_fichier_rend_sa_place() {
+    let disk = midnight();
+    keep(&disk, FILE);
+    for number in 0..5 {
+        keep_draft(&disk, &format!("/local/reprise/a/schema-{number}.kyftopo"));
+    }
+    let each = 10;
+    trim(&disk, 2 * each + list(&disk, FILE)[0].size);
+    assert_eq!((counts(&disk, "unnamed-").len(), list(&disk, FILE).len()), (2, 1));
+    trim(&disk, 0);
+    assert_eq!((counts(&disk, "unnamed-").len(), list(&disk, FILE).len()), (0, 1));
+}
+
+/// 22 h 30 et 23 h 30 à Greenwich : deux jours à Paris, un seul à Londres ou à New York.
+#[test]
+fn un_jour_change_a_minuit_du_poste() {
+    for (ahead, expected) in [(0, 51), (1, 52), (-5, 51)] {
+        let disk = midnight();
+        for wait in [22 * 3_600 + 1_800, 3_600] {
+            disk.tick(Duration::from_secs(wait));
+            keep(&disk, FILE);
+        }
+        disk.tick(Duration::from_secs(10 * DAY));
+        for _ in 0..50 {
+            disk.tick(Duration::from_secs(1));
+            keep(&disk, FILE);
+        }
+        trim_at(&disk, VERSIONS_ROOM, ahead);
+        assert_eq!(list(&disk, FILE).len(), expected, "{ahead}");
+    }
 }
 
 /// Ce qui n'est pas une version ne s'efface pas, même au même endroit, même très vieux.
@@ -111,15 +208,19 @@ fn le_menage_ne_touche_qu_a_nos_versions() {
         format!("{VERSIONS}/{version}"),
         format!("{VERSIONS}/photos/{version}"),
         format!("{VERSIONS}/photos/000000000002-opened-0123456789abcdef.kyftopo"),
+        format!("{VERSIONS}/unnamed-photos/{version}"),
+        format!("{VERSIONS}/unnamed0123456789abcdef/{version}"),
         format!("/schemas/{version}"),
     ];
-    disk.make_folder(Path::new(&format!("{VERSIONS}/photos")))
-        .unwrap();
+    for name in ["photos", "unnamed-photos", "unnamed0123456789abcdef"] {
+        disk.make_folder(Path::new(&format!("{VERSIONS}/{name}")))
+            .unwrap();
+    }
     disk.make_folder(Path::new("/schemas")).unwrap();
     for path in &strangers {
         disk.put(path, b"a l'utilisateur");
     }
-    versions().trim(&disk, 0);
+    trim(&disk, 0);
     assert_eq!(list(&disk, FILE).len(), 1);
     for path in &strangers {
         assert!(disk.content(path).is_some(), "{path}");
@@ -140,7 +241,7 @@ fn une_panne_pendant_le_menage_laisse_la_derniere() {
         disk
     };
     let disk = start();
-    versions().trim(&disk, 0);
+    trim(&disk, 0);
     let operations = disk.operations();
     assert!(operations >= 9);
     for at in 0..operations {
@@ -154,7 +255,7 @@ fn une_panne_pendant_le_menage_laisse_la_derniere() {
                 lasts,
                 done_anyway: false,
             }));
-            versions().trim(&disk, 0);
+            trim(&disk, 0);
             disk.break_down(None);
             assert_eq!(
                 [FILE, OTHER].map(|path| list(&disk, path)[0].clone()),
@@ -171,9 +272,9 @@ fn un_etat_deja_garde_ne_compte_que_s_il_est_le_dernier() {
     let disk = midnight();
     let keep = |bytes: &[u8]| {
         disk.tick(Duration::from_secs(60));
-        let origin = Some(Path::new(FILE));
+        let owner = Owner::File(Path::new(FILE));
         versions()
-            .keep(&disk, origin, Reason::GoingBack, bytes, Secrecy::Ordinary)
+            .keep(&disk, owner, Reason::GoingBack, bytes, Secrecy::Ordinary)
             .unwrap();
         list(&disk, FILE).len()
     };

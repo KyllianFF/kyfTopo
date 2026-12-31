@@ -27,8 +27,10 @@ pub struct Open {
 impl Open {
     /// Aucun onglet encore.
     pub fn new(store: Box<dyn Store>) -> Self {
+        let mut tabs = Tabs::new();
+        tabs.set_local(local);
         Self {
-            tabs: Tabs::new(),
+            tabs,
             store,
             none: (Session::new(Document::default()), Clipboard::default()),
             start: None,

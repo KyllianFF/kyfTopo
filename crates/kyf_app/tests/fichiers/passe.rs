@@ -7,7 +7,7 @@ use kyf_app::files::{Failure, Reply, ShelfReply, State, VersionId, open};
 use kyf_app::model::Position;
 use kyf_app::session::Session;
 use kyf_app::tabs::{Event, Notice, Save};
-use kyf_storage::{Cause, Reason};
+use kyf_storage::{Cause, Disk, Reason};
 use std::path::Path;
 use std::time::Duration;
 
@@ -283,6 +283,13 @@ fn dix_minutes_de_travail_font_une_version() {
     world.tabs.show_history(work, world.now);
     world.pass(minutes(60));
     assert_eq!(lines(&world), []);
+    // Un autre fichier en a une de trop : elle s'en va avec la première gardée.
+    let other = "/local/versions/0123456789abcdef";
+    world.disk.make_folder(Path::new(other)).unwrap();
+    for taken in 1..=51 {
+        let name = format!("{other}/{taken:012}-working-0123456789abcdef.kyftopo");
+        world.disk.put(&name, b"une version");
+    }
     // 35 minutes de travail : l'état d'ouverture, puis trois.
     for _ in 0..70 {
         world.edit(20.0);
@@ -290,6 +297,7 @@ fn dix_minutes_de_travail_font_une_version() {
     }
     use Reason::{Opened, Working};
     assert_eq!(reasons(&world), [Working, Working, Working, Opened]);
+    assert_eq!(world.under(other).len(), 50);
     // Le panneau ouvert les a vues venir, avec leur nombre d'équipements.
     assert!(lines(&world).iter().all(|line| line.2.is_some()));
     world.pass(minutes(600));

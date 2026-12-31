@@ -6,8 +6,8 @@
 use crate::tidy::sweep;
 use crate::write::{Kept, clear, put};
 use crate::{
-    Cause, Disk, Fault, Fingerprint, Kind, Look, Reason, Saved, Secrecy, Step, StorageError, Versions, Work,
-    names,
+    Cause, Disk, Fault, Fingerprint, Kind, Look, Owner, Reason, Saved, Secrecy, Step, StorageError, Versions,
+    Work, names,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,9 +140,11 @@ impl Draft {
 }
 
 impl Draft {
-    /// Met la copie dans les versions : l'utilisateur accepte de perdre un travail plus récent qu'elle. Rend faux si elle reste.
+    /// Met la copie dans les versions : l'utilisateur accepte de perdre un travail plus récent qu'elle. `origin` : le vrai chemin de son
+    /// fichier, s'il en a un. Rend faux si elle reste.
     pub fn set_aside<D: Disk>(&mut self, disk: &D, versions: &Versions, origin: Option<&Path>) -> bool {
-        if self.holds.is_some() && versions.take_in(disk, origin, Reason::SetAside, &self.path) {
+        let owner = origin.map_or(Owner::Draft(&self.path), Owner::File);
+        if self.holds.is_some() && versions.take_in(disk, owner, Reason::SetAside, &self.path) {
             self.holds = None;
         }
         self.holds.is_none()
@@ -250,6 +252,11 @@ fn remove_if_empty<D: Disk>(disk: &D, folder: &Path) {
 }
 
 impl<D: Disk> Leftover<D> {
+    /// À qui seront ses versions. `origin` : le vrai chemin de son fichier, s'il en a un.
+    pub fn owner<'a>(&'a self, origin: Option<&'a Path>) -> Owner<'a> {
+        origin.map_or(Owner::Draft(&self.path), Owner::File)
+    }
+
     /// Lit la copie. Elle est entière, à moins que le disque ne l'ait abîmée : c'est au format de le dire. Dans ce cas, elle reste.
     ///
     /// # Errors

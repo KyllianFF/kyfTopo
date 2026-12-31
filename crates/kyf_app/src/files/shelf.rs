@@ -3,10 +3,11 @@
 use super::jobs::Hidden;
 use super::recents::Recents;
 use super::{Failure, Saving, Work, open, shown_name, shown_path};
+use crate::file_texts::Moment;
 use crate::plan::Version as Revision;
 use crate::session::Session;
 use kyf_storage::{
-    Cause, Disk, Fingerprint, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
+    Cause, Disk, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
 };
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -200,10 +201,10 @@ pub enum ShelfJob {
     Count(Work, PathBuf, Vec<VersionId>),
     /// Ouvrir l'une d'elles, pour la regarder.
     Look(Work, PathBuf, VersionId),
-    /// Garder cet état dans les versions, puis retirer celles de trop.
+    /// Garder cet état dans les versions.
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
-    /// Retirer les versions de trop, pour tous les fichiers.
-    Trim,
+    /// Retirer les versions de trop, pour tous les fichiers. Un jour se compte à cette heure-là.
+    Trim(fn(Duration) -> Moment),
     /// « Supprimer pour de bon » : effacer la ligne, l'aperçu, les versions et les brouillons de ce fichier, qui n'est plus là.
     Erase(Work, PathBuf),
 }
@@ -212,7 +213,7 @@ impl ShelfJob {
     /// Le fichier dont elle parle. `None` : la liste.
     pub(crate) fn file(&self) -> Option<RecentId> {
         match self {
-            Self::Recents | Self::Trim => None,
+            Self::Recents | Self::Trim(_) => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
             Self::Versions(_, path)
@@ -229,7 +230,7 @@ impl ShelfJob {
             Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
                 ShelfReply::Recents(Vec::new())
             }
-            Self::Seen(_) | Self::Trim => return None,
+            Self::Seen(_) | Self::Trim(_) => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Vec::new()),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
@@ -310,11 +311,11 @@ impl<D: Disk> ShelfDesk<D> {
             }
             ShelfJob::Keep(work, path, reason, saving, secrecy) => {
                 let kept = self.keep(&path, reason, &saving, secrecy);
-                self.versions.trim(disk, VERSIONS_ROOM);
                 return Some(ShelfReply::Kept(work, reason, saving.version(), kept));
             }
-            ShelfJob::Trim => {
-                self.versions.trim(disk, VERSIONS_ROOM);
+            ShelfJob::Trim(local) => {
+                self.versions
+                    .trim(disk, VERSIONS_ROOM, &|time| local(time).days());
                 return None;
             }
             // En attendant le corps : rien n'est effacé.
@@ -362,7 +363,7 @@ impl<D: Disk> ShelfDesk<D> {
     fn keep(&self, path: &Path, reason: Reason, saving: &Saving, secrecy: Secrecy) -> Result<(), Failure> {
         let bytes = saving.copied()?;
         self.versions
-            .keep(&self.disk, Some(path), reason, &bytes, secrecy)?;
+            .keep(&self.disk, Owner::File(path), reason, &bytes, secrecy)?;
         Ok(())
     }
 }

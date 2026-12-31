@@ -18,6 +18,7 @@ pub use past::History;
 pub use removal::Which;
 
 use crate::clipboard::Clipboard;
+use crate::file_texts::Moment;
 use crate::files::{
     self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
     NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfJob, ShelfReply, Spare, State, Work,
@@ -328,6 +329,8 @@ pub struct Tabs {
     clipboard: Clipboard,
     out: Vec<Demand>,
     events: VecDeque<Event>,
+    /// L'heure du poste : voir [`Tabs::set_local`].
+    local: Option<fn(Duration) -> Moment>,
     /// Vrai si kyfTopo a le clavier.
     is_active: bool,
     /// Vrai si kyfTopo se ferme.
@@ -342,6 +345,11 @@ impl Tabs {
             is_active: true,
             ..Self::default()
         }
+    }
+
+    /// L'heure du poste, celle de [`crate::file_texts::Clock`] : les versions se gardent par jour. Sans elle, c'est celle de Greenwich.
+    pub fn set_local(&mut self, local: fn(Duration) -> Moment) {
+        self.local = Some(local);
     }
 
     /// Les onglets, dans l'ordre affiché.

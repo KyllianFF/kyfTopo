@@ -81,12 +81,18 @@ fn un_reste_ne_part_que_garde_ailleurs() {
     drop(dead);
     let copy = leftovers(&disk, root()).unwrap().found.remove(0);
     let wrong = versions()
-        .keep(&disk, None, Reason::SetAside, OLD, Secrecy::Ordinary)
+        .keep(&disk, copy.owner(None), Reason::SetAside, OLD, Secrecy::Ordinary)
         .unwrap();
     let (copy, _) = copy.forget(&disk, &wrong).unwrap_err();
     let bytes = copy.read(&disk).unwrap();
     let right = versions()
-        .keep(&disk, None, Reason::SetAside, &bytes, Secrecy::Ordinary)
+        .keep(
+            &disk,
+            copy.owner(None),
+            Reason::SetAside,
+            &bytes,
+            Secrecy::Ordinary,
+        )
         .unwrap();
     copy.forget(&disk, &right).unwrap();
     assert!(kept(&disk, Path::new(VERSIONS)).contains(&NEW.to_vec()));
@@ -123,7 +129,7 @@ fn ce_qui_n_est_pas_a_nous_reste() {
     disk.put("/local/reprise/autre/schema-1.kyftopo", b"a moi");
     let copy = leftovers(&disk, root()).unwrap().found.remove(0);
     let aside = versions()
-        .keep(&disk, None, Reason::SetAside, NEW, Secrecy::Ordinary)
+        .keep(&disk, copy.owner(None), Reason::SetAside, NEW, Secrecy::Ordinary)
         .unwrap();
     copy.forget(&disk, &aside).unwrap();
     assert!(leftovers(&disk, root()).unwrap().found.is_empty());

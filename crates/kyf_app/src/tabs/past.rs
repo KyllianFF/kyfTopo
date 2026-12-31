@@ -4,6 +4,7 @@
 //! vue. Elle ne se modifie pas, et rien d'elle ne s'enregistre.
 
 use super::{Notice, Tab, Tabs, busy};
+use crate::file_texts::Moment;
 use crate::files::{Demand, Failure, Past, Seen, ShelfJob, VersionId, Work};
 use crate::plan::Version;
 use crate::session::Session;
@@ -301,6 +302,9 @@ impl Tabs {
         kept: Result<(), Failure>,
         now: Duration,
     ) {
+        if kept.is_ok() {
+            self.trim_versions();
+        }
         match (reason, kept) {
             (Reason::GoingBack, kept) => self.gone_back(work, state, kept, now),
             (Reason::Working, Err(_)) => {
@@ -314,6 +318,11 @@ impl Tabs {
             }
             _ => {}
         }
+    }
+
+    pub(super) fn trim_versions(&mut self) {
+        let local = self.local.unwrap_or(Moment::utc);
+        self.out.push(Demand::Shelf(ShelfJob::Trim(local)));
     }
 
     fn gone_back(&mut self, work: Work, state: Version, kept: Result<(), Failure>, now: Duration) {

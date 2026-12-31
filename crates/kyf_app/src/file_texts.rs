@@ -72,7 +72,7 @@ impl Moment {
     }
 
     /// Le nombre de jours, pour savoir si deux dates se suivent.
-    fn days(self) -> i64 {
+    pub(crate) fn days(self) -> i64 {
         // L'année commence en mars : le 29 février est alors son dernier jour.
         let (year, month) = (i64::from(self.year), i64::from(self.month));
         let (year, month) = if month <= 2 {
