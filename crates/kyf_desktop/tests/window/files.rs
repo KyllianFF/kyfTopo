@@ -2244,7 +2244,9 @@ fn un_arret_au_hasard_ne_perd_rien() {
             let mut tabs = window.state().tabs().all().iter();
             tabs.all(|tab| {
                 let session = tab.session();
-                !session.can_undo() || tab.keeping().has_copy() || tab.state(now) == State::Saved
+                !session.can_undo()
+                    || tab.keeping().unkept_since().is_none()
+                    || tab.state(now) == State::Saved
             })
         });
         let tabs = bench.window.state().tabs().all().iter();
