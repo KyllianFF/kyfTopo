@@ -1,4 +1,4 @@
-//! Importer un dessin de draw.io (planche 3B) : choisir le fichier, le lire, voir le compte rendu, puis garder.
+//! Importer un dessin de draw.io ou de Visio (planche 3B) : choisir le fichier, le lire, voir le compte rendu, puis garder.
 //!
 //! La lecture se fait sur son fil, et n'est montrée que si elle dure. Rien n'est posé avant « Garder ».
 
@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use kyf_app::catalog::{self, GENERIC};
 use kyf_app::file_texts::Clock;
-use kyf_app::import::{self, Draft, Kept, Reading, Refused, Seen, Source, Stop, texts};
+use kyf_app::import::{self, Draft, Kept, Program, Reading, Refused, Seen, Source, Stop, texts};
 use kyf_app::session::Insets;
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ impl Importing {
         self.source = source;
     }
 
-    /// « Importer… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
+    /// « Importer draw.io ou Visio… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
     pub fn begin(&mut self) {
         if self.step.is_none() {
             self.put(Step::Choosing);
@@ -357,7 +357,13 @@ fn choose(ui: &Ui, palette: &Palette, is_busy: bool, is_new: bool) -> (bool, boo
         if is_new {
             pressed.request_focus();
         }
-        chip(ui, palette, texts::FORMATS);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            for format in texts::FORMATS {
+                chip(ui, palette, format);
+            }
+        });
+        say(ui, texts::OLD, regular(SMALL), palette.second);
         let cancel = at_right(ui, palette, vec![Button::text("Annuler", Look::Framed).small()]);
         let gives_up = cancel.iter().any(Response::clicked);
         Some((pressed.clicked() && !is_busy, gives_up))
@@ -1047,7 +1053,7 @@ impl Report<'_> {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if !is_narrow {
-                columns(ui, palette);
+                columns(ui, palette, draft.program());
             }
             for (rank, shape) in draft.shapes().iter().enumerate() {
                 if let Some(kind) = self.shape(ui, shape, rank, is_narrow) {
@@ -1185,10 +1191,10 @@ impl Places {
 }
 
 /// Le haut du tableau des formes.
-fn columns(ui: &mut Ui, palette: &Palette) {
+fn columns(ui: &mut Ui, palette: &Palette, program: Program) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     let places = Places::of(rect, false);
-    let [name, count, becomes] = texts::COLUMNS;
+    let [name, count, becomes] = texts::columns(program);
     let middle = rect.center().y;
     for (text, at, side) in [
         (name, pos2(places.name.0.x, middle), Align2::LEFT_CENTER),

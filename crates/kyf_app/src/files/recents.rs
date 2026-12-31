@@ -16,6 +16,8 @@ use std::time::Duration;
 const LIST: &str = "recents.json";
 /// Une liste abîmée, gardée de côté : ce nom, puis l'heure.
 const BROKEN: &str = "recents-abime-";
+/// Autant de ces copies, au plus : elles contiennent des chemins.
+const MAX_BROKEN: usize = 3;
 /// Un aperçu plus gros n'est pas gardé : trente d'entre eux rempliraient le disque.
 const MAX_DRAWING: usize = 8 * 1024 * 1024;
 
@@ -218,6 +220,14 @@ impl Recents {
             if !self.0.names(disk).iter().any(is_own) {
                 let name = format!("{BROKEN}{}.json", millis(disk.now()));
                 self.0.write(disk, &name, broken)?;
+            }
+            // Leur nom porte l'heure : dans l'ordre, les plus anciennes d'abord.
+            let mut copies = self.0.names(disk);
+            copies.retain(|name| name.starts_with(BROKEN));
+            copies.sort_by_key(|name| (name.len(), name.clone()));
+            let excess = copies.len().saturating_sub(MAX_BROKEN);
+            for name in &copies[..excess] {
+                self.0.remove(disk, name);
             }
         }
         let lines = sorted(list.lines);

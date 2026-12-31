@@ -912,6 +912,23 @@ fn l_apercu_ne_coupe_aucun_nom() {
     }
 }
 
+/// Les deux boutons sous l'aperçu d'un fichier parti restent dans son cadre, sans se toucher.
+#[test]
+fn les_boutons_de_l_apercu_restent_dedans() {
+    for width in [470.0, 760.0, 830.0, 960.0, 1440.0] {
+        let Hall { mut bench, .. } = Hall::new([width, 900.0], lines());
+        bench.go_to("Ancien réseau");
+        wait(&mut bench.window, 0.7);
+        let place = bench.window.get_by_label_contains("Aperçu de «").rect();
+        let place = place.expand(0.5);
+        let one = |name| bench.window.get_by_label(name).rect();
+        let [find, forget] = [one("Chercher le fichier…"), one("Retirer de la liste")];
+        assert!(place.contains_rect(find), "{width} {find:?} {place:?}");
+        assert!(place.contains_rect(forget), "{width} {forget:?} {place:?}");
+        assert!(!find.intersects(forget), "{width}");
+    }
+}
+
 /// Le bord droit du menu et celui de son bouton s'alignent, et tout le menu tient dans la fenêtre.
 #[test]
 fn le_menu_s_aligne_sur_son_bouton() {
@@ -1166,12 +1183,100 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
         assert!(!shows(&bench.window, "Reprendre"));
         bench.rest_on("Cle USB", 0.7);
         assert!(shows(&bench.window, "Voici le brouillon gardé"));
+        assert_eq!(shows(&bench.window, "Fichier introuvable. Voici"), is_gone);
         let asked = bench.planned.wanted.lock().unwrap().len();
         let at = row(&bench.window, "Cle USB").center();
         bench.click(at);
         bench.until("ouvrir", |window| !window.state().is_home());
         assert_eq!(*bench.window.state().session().document(), work);
         assert_eq!(bench.planned.wanted.lock().unwrap().len(), asked);
+    }
+}
+
+/// Retiré, rouvert par Ctrl+Maj+T, modifié puis refermé pendant « Annuler » : le travail garde sa ligne, et la garde après le message.
+#[test]
+fn un_travail_rouvert_n_est_plus_a_ecarter() {
+    let mut bench = Bench::new();
+    drafts(&mut bench, 1);
+    let name = names(&bench.window)[0].clone();
+    bench.go_to(&name);
+    hold(&mut bench, Key::Delete, 0);
+    assert!(names(&bench.window).is_empty());
+    bench.key(SHIFTED, Key::T);
+    bench.until("rouvrir", |window| !window.state().is_home());
+    bench.window.run();
+    assert!(!shows(&bench.window, "Annuler"), "rien n'est plus à rendre");
+    bench.change();
+    let work = bench.window.state().session().document().clone();
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| window.state().is_home());
+    for _ in 0..8 {
+        bench.window.event(Event::PointerMoved(pos2(20.0, 620.0)));
+        wait(&mut bench.window, 5.0);
+        bench.window.event(Event::PointerMoved(pos2(25.0, 620.0)));
+        assert_eq!(names(&bench.window).len(), 1);
+    }
+    bench.crash(Vec::new());
+    bench.until("sa ligne", |window| names(window).len() == 1);
+    let at = row(&bench.window, &name).center();
+    bench.click(at);
+    bench.until("ouvrir", |window| !window.state().is_home());
+    assert_eq!(*bench.window.state().session().document(), work);
+}
+
+/// Le fichier est ouvert, et un travail qu'il n'a pas est gardé : deux lignes, et chacune mène à ce qu'elle montre.
+#[test]
+fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
+    for is_new_launch in [false, true] {
+        let mut bench = Bench::new();
+        let path = bench.file("Cle USB.kyftopo", template(0));
+        bench.open(&[&path]);
+        let old = bench.window.state().session().document().clone();
+        bench.stuck.store(true, Ordering::Relaxed);
+        bench.change();
+        let work = bench.window.state().session().document().clone();
+        bench.until("le brouillon", |window| {
+            window.state().tabs().shown().unwrap().keeping().has_copy()
+        });
+        wait(&mut bench.window, 12.0);
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+        bench.stuck.store(false, Ordering::Relaxed);
+        if is_new_launch {
+            bench.crash(Vec::new());
+            bench.until("sa ligne", |window| {
+                spoken(window, "Cle USB").contains("non enregistrés")
+            });
+        }
+        bench.open(&[&path]);
+        if is_new_launch {
+            // La question vient d'abord ; y renoncer laisse le travail en place.
+            bench.until("la question", |window| shows(window, "Reprendre votre travail"));
+            bench.key(Modifiers::NONE, Key::Escape);
+            bench.window.run();
+        }
+        assert_eq!(*bench.window.state().session().document(), old);
+        bench.window.get_by_label("Accueil").click();
+        bench.window.run();
+        let nodes = bench.window.root().children_recursive();
+        let lines = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
+        let lines: Vec<(String, egui::Rect)> = lines
+            .map(|node| (node.accesskit_node().label().unwrap(), node.rect()))
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        let (kept, file): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .partition(|(line, _)| line.contains("non enregistrés"));
+        assert_eq!((kept.len(), file.len()), (1, 1));
+        assert!(file[0].0.contains("ouvert"));
+        bench.click(kept[0].1.center());
+        bench.until("ouvrir", |window| !window.state().is_home());
+        assert_eq!(*bench.window.state().session().document(), work);
+        assert_eq!(bench.window.state().tabs().all().len(), 2);
+        // Les deux ne se disputent pas le même fichier.
+        wait(&mut bench.window, 5.0);
+        bench.window.run();
+        assert_eq!(read(&path), old, "{is_new_launch}");
     }
 }
 

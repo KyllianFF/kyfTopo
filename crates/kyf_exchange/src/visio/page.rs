@@ -5,7 +5,7 @@ use super::names;
 use super::shape::{Cells, Property, Shape, Sheet, Sort, Step, trace};
 use crate::drawio::cells::{self, Area, Cell, Given};
 use crate::drawio::shapes::{self, Look};
-use crate::drawio::{ImportError, text};
+use crate::drawio::{ImportError, Reason, Report, text};
 use crate::kyfrev::medium;
 use crate::to_drawio::xml::Color;
 use kyf_model::{Position, fold, one_line};
@@ -157,9 +157,11 @@ struct Drawn<'a> {
 /// Une page mise à plat.
 pub struct Flat<'a> {
     all: Vec<Drawn<'a>>,
+    /// Ce qu'un groupe devenu équipement contient et que le schéma n'aura pas : pourquoi, où, et la forme, sauf si son texte est lu.
+    left: Vec<(Reason, Area, Option<Drawn<'a>>)>,
     strangers: usize,
     /// Poignées collées à une forme : les branches d'un réseau dessiné en barre ou en anneau.
-    pub handles: usize,
+    handles: usize,
 }
 
 /// Ce que notre marque dit d'une forme.
@@ -329,14 +331,19 @@ pub fn flatten<'a>(
         rank = shapes[rank].parent?;
     };
     let mut glued = HashSet::new();
-    for glue in sheet.glues.iter().filter(|glue| glue.side.is_some()) {
-        glued.extend(
-            ranks
-                .get(glue.to.as_str())
-                .and_then(|rank| kept_above(&kept, *rank)),
-        );
+    let mut cables: HashMap<&str, [Option<usize>; 2]> = HashMap::new();
+    for glue in &sheet.glues {
+        let Some(side) = glue.side else { continue };
+        let to = ranks.get(glue.to.as_str());
+        let to = to.and_then(|rank| kept_above(&kept, *rank));
+        glued.extend(to);
+        let own = &mut cables.entry(&glue.line).or_default()[side];
+        *own = own.or(to);
     }
-    draw_groups(shapes, &glued, &mut looks, &mut kept);
+    let lines: Vec<bool> = (0..shapes.len())
+        .map(|rank| seen(rank).is_line() && !is_part(rank))
+        .collect();
+    let told = draw_groups(shapes, &glued, (&lines, &cables), &mut looks, &mut kept);
 
     let mut ends: HashMap<&str, [Option<&str>; 2]> = HashMap::new();
     let mut handles = 0;
@@ -355,7 +362,8 @@ pub fn flatten<'a>(
     }
 
     let mut frames: Vec<Frame> = Vec::with_capacity(shapes.len());
-    let mut all = Vec::new();
+    let (mut all, mut left) = (Vec::new(), Vec::new());
+    let mut hides: Vec<bool> = Vec::with_capacity(shapes.len());
     for (rank, shape) in shapes.iter().enumerate() {
         let one = seen(rank);
         go_on(&one)?;
@@ -365,10 +373,12 @@ pub fn flatten<'a>(
         let mut is_wrong = false;
         let (frame, size) = frame(&one, &outer, &mut is_wrong);
         frames.push(frame);
-        if !kept[rank] {
+        let is_inside = shape.parent.is_some_and(|parent| hides[parent]);
+        hides.push(is_inside || is_hidden(one.get("LayerMember"), hidden));
+        if !kept[rank] && told[rank].is_none() {
             continue;
         }
-        let is_line = one.is_line() && !is_part(rank);
+        let is_line = lines[rank] && kept[rank];
         let parent = shape.parent.and_then(|parent| kept_above(&kept, parent));
         let mut drawn = Drawn {
             id: &shape.id,
@@ -385,7 +395,7 @@ pub fn flatten<'a>(
             along: 0.0,
             data: Vec::new(),
             cited: Vec::new(),
-            is_hidden: is_hidden(one.get("LayerMember"), hidden),
+            is_hidden: hides[rank],
             is_wrong: false,
         };
         if is_line {
@@ -396,10 +406,18 @@ pub fn flatten<'a>(
         }
         drawn.is_wrong = is_wrong;
         read_data(&one, &mut drawn);
-        all.push(drawn);
+        match told[rank] {
+            Some(reason) if !kept[rank] => left.push((reason, drawn.area, Some(drawn))),
+            Some(reason) if !drawn.is_hidden => {
+                left.push((reason, drawn.area, None));
+                all.push(drawn);
+            }
+            _ => all.push(drawn),
+        }
     }
     Ok(Flat {
         all,
+        left,
         strangers: sheet.strangers,
         handles,
     })
@@ -532,10 +550,41 @@ fn look(shape: &Seen, master: Option<&Master>, is_part: bool) -> Look {
     }
 }
 
-/// Un groupe fait à la main, sans équipement connu dedans, où un câble est collé : c'est lui l'équipement. Il devient une forme simple,
-/// et n'en restent que les textes.
-fn draw_groups(shapes: &[Shape], glued: &HashSet<usize>, looks: &mut [Look], kept: &mut [bool]) {
+/// Le groupe le plus proche qui contient ces deux formes. Un parent est toujours avant ce qu'il contient.
+fn common_group(shapes: &[Shape], [a, b]: [usize; 2]) -> Option<usize> {
+    let (mut a, mut b) = (shapes[a].parent?, shapes[b].parent?);
+    while a != b {
+        if a > b {
+            a = shapes[a].parent?;
+        } else {
+            b = shapes[b].parent?;
+        }
+    }
+    Some(a)
+}
+
+/// Un groupe fait à la main où un câble est collé, sans équipement connu dedans ni câble entre deux de ses formes : c'est lui l'équipement.
+/// Il devient une forme simple, et n'en restent que les textes et les câbles collés aux deux bouts. `lines` : les traits, et où mènent ceux
+/// qui sont collés. Rend, pour chaque forme, sous quelle raison compter ce qui n'en est pas repris.
+fn draw_groups(
+    shapes: &[Shape],
+    glued: &HashSet<usize>,
+    (lines, cables): (&[bool], &HashMap<&str, [Option<usize>; 2]>),
+    looks: &mut [Look],
+    kept: &mut [bool],
+) -> Vec<Option<Reason>> {
     let mut has_device = vec![false; shapes.len()];
+    let mut is_cable = vec![false; shapes.len()];
+    for (rank, shape) in shapes.iter().enumerate().filter(|(rank, _)| lines[*rank]) {
+        if let Some([Some(a), Some(b)]) = cables.get(shape.id.as_str())
+            && a != b
+        {
+            is_cable[rank] = true;
+            if let Some(group) = common_group(shapes, [*a, *b]) {
+                has_device[group] = true;
+            }
+        }
+    }
     for rank in (0..shapes.len()).rev() {
         has_device[rank] |= kept[rank] && matches!(looks[rank], Look::Device(..));
         if let Some(parent) = shapes[rank].parent.filter(|_| has_device[rank]) {
@@ -543,16 +592,24 @@ fn draw_groups(shapes: &[Shape], glued: &HashSet<usize>, looks: &mut [Look], kep
         }
     }
     let mut is_drawn = vec![false; shapes.len()];
+    let mut told = vec![None; shapes.len()];
     for rank in 0..shapes.len() {
         let is_inside = shapes[rank].parent.is_some_and(|parent| is_drawn[parent]);
         if is_inside {
             is_drawn[rank] = true;
-            let has_text = shapes[rank]
-                .text
-                .as_ref()
-                .is_some_and(|text| !text.trim().is_empty());
-            // Un trait dans un tel groupe est un dessin.
-            kept[rank] &= has_text && !shapes[rank].is_line();
+            // Un morceau d'icône ne se compte pas, et un câble reste un câble.
+            if !kept[rank] || is_cable[rank] {
+                continue;
+            }
+            let text = shapes[rank].text.as_ref();
+            kept[rank] = text.is_some_and(|text| !text.trim().is_empty()) && !lines[rank];
+            told[rank] = match looks[rank] {
+                _ if lines[rank] && cables.contains_key(shapes[rank].id.as_str()) => Some(Reason::LooseCable),
+                Look::Object => Some(Reason::EmbeddedObject),
+                Look::Picture => Some(Reason::Picture),
+                // Une forme dont le texte est lu est déjà dite.
+                _ => (!kept[rank]).then_some(Reason::Drawing),
+            };
             looks[rank] = Look::Text;
         } else if matches!(looks[rank], Look::Frame(_))
             && shapes[rank].sort == Sort::Group
@@ -564,6 +621,7 @@ fn draw_groups(shapes: &[Shape], glued: &HashSet<usize>, looks: &mut [Look], kep
             looks[rank] = Look::Drawing;
         }
     }
+    told
 }
 
 /// Le repère d'une forme, et sa taille.
@@ -889,39 +947,52 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
     }
 }
 
+impl Drawn<'_> {
+    fn cell(&self) -> Cell<'_> {
+        let sort = if self.is_line {
+            cells::Sort::Edge
+        } else {
+            cells::Sort::Vertex
+        };
+        let given = Given {
+            look: self.look,
+            name: &self.name,
+            data: &self.cited,
+        };
+        let data = self.data.iter().map(|(key, value)| (*key, value.as_str()));
+        let mut cell = Cell::given(self.id, self.parent, sort, self.area, given);
+        cell.label = self.label;
+        cell.style = cells::Style(&self.style);
+        cell.ends = self.ends;
+        cell.points = self.points;
+        cell.waypoints.clone_from(&self.waypoints);
+        if self.is_line {
+            (cell.x, cell.is_relative) = (self.along, true);
+        }
+        cell.is_visible = !self.is_hidden;
+        cell.data = data.collect();
+        cell.is_wrong = self.is_wrong;
+        cell
+    }
+}
+
 impl Flat<'_> {
     /// Les cellules que lit la suite, commune à draw.io.
     pub fn cells(&self) -> cells::Cells<'_> {
-        let all = self.all.iter().map(|one| {
-            let sort = if one.is_line {
-                cells::Sort::Edge
-            } else {
-                cells::Sort::Vertex
-            };
-            let given = Given {
-                look: one.look,
-                name: &one.name,
-                data: &one.cited,
-            };
-            let data: Vec<(&str, &str)> = one
-                .data
-                .iter()
-                .map(|(key, value)| (*key, value.as_str()))
-                .collect();
-            let mut cell = Cell::given(one.id, one.parent, sort, one.area, given);
-            cell.label = one.label;
-            cell.style = cells::Style(&one.style);
-            cell.ends = one.ends;
-            cell.points = one.points;
-            cell.waypoints.clone_from(&one.waypoints);
-            if one.is_line {
-                (cell.x, cell.is_relative) = (one.along, true);
+        cells::Cells::new(self.all.iter().map(Drawn::cell).collect(), self.strangers)
+    }
+
+    /// Compte ce que ces cellules ne disent pas.
+    pub fn tell(&self, report: &mut Report) {
+        report.add_count(Reason::CableToDrawing, self.handles);
+        for (reason, area, drawn) in &self.left {
+            let is_hidden = drawn.as_ref().is_some_and(|drawn| drawn.is_hidden);
+            let reason = if is_hidden { Reason::Hidden } else { *reason };
+            let text = || drawn.as_ref().map(|drawn| one_line(drawn.label));
+            report.add(reason, || text().unwrap_or_default(), None, Some(*area));
+            if let Some(drawn) = drawn.as_ref().filter(|_| !is_hidden) {
+                report.add_data(&drawn.cell(), &[], Some(*area));
             }
-            cell.is_visible = !one.is_hidden;
-            cell.data = data;
-            cell.is_wrong = one.is_wrong;
-            cell
-        });
-        cells::Cells::new(all.collect(), self.strangers)
+        }
     }
 }

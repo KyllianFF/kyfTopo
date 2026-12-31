@@ -327,11 +327,6 @@ impl Shape {
         shape
     }
 
-    /// Vrai pour un trait : il a un début et une fin.
-    pub fn is_line(&self) -> bool {
-        self.cells.get("BeginX").is_some() && self.cells.get("EndX").is_some()
-    }
-
     /// Vrai si l'un de ses tracés se voit.
     pub fn has_geometry(&self) -> bool {
         self.has_outline

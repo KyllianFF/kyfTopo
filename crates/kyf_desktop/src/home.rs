@@ -559,7 +559,12 @@ impl Home {
         let tabs = see.tabs;
         let recents = tabs.recents().all();
         let (mut works, mut lone) = (HashMap::new(), Vec::new());
-        let known: HashSet<RecentId> = recents.iter().map(Recent::id).collect();
+        // Une empreinte par onglet et par image, et non par ligne.
+        let own = |tab: &Tab| Some((RecentId::of(tab.keeping().path()?), tab.work()));
+        let open: HashMap<RecentId, Work> = tabs.all().iter().filter_map(own).collect();
+        // La ligne d'un fichier ouvert mène à son onglet : un travail gardé, que cet onglet n'a pas, a la sienne.
+        let known = recents.iter().map(Recent::id).filter(|id| !open.contains_key(id));
+        let known: HashSet<RecentId> = known.collect();
         for (id, draft) in unsaved(tabs, &self.closed) {
             if known.contains(&id) && !works.contains_key(&id) {
                 works.insert(id, draft);
@@ -567,9 +572,6 @@ impl Home {
                 lone.push(draft);
             }
         }
-        // Une empreinte par onglet et par image, et non par ligne.
-        let own = |tab: &Tab| Some((RecentId::of(tab.keeping().path()?), tab.work()));
-        let open: HashMap<RecentId, Work> = tabs.all().iter().filter_map(own).collect();
         let drafts = Row::drafts(tabs, &self.closed, lone);
         let files = recents.iter().map(|recent| {
             let id = recent.id();
@@ -1462,7 +1464,12 @@ impl Home {
         let sub = lay(ui, &counts, regular(13.0), palette.second, inside, Align::LEFT);
         let note = match row.picture {
             Picture::Known(..) if row.draft.is_some() => {
-                Some((Glyph::Warning, palette.warning, texts::DRAFT_KEPT.to_owned()))
+                let text = if row.is_missing() {
+                    texts::DRAFT_ALONE
+                } else {
+                    texts::DRAFT_KEPT
+                };
+                Some((Glyph::Warning, palette.warning, text.to_owned()))
             }
             Picture::Known(..) if row.is_missing() => {
                 Some((Glyph::Warning, palette.warning, texts::LAST_KNOWN.to_owned()))
@@ -1478,10 +1485,13 @@ impl Home {
         });
         let mut head = 10.0 + title.size().y + 3.0 + sub.size().y + 9.0;
         head += note.as_ref().map_or(0.0, |(.., galley)| galley.size().y + 8.0);
-        let foot = if row.is_missing() {
-            SMALL_HEIGHT + 18.0
-        } else {
-            0.0
+        // Trop étroit pour deux boutons côte à côte : l'un sous l'autre.
+        let buttons = FOOT.map(|name| Button::text(name, Look::Framed).small().needs(ui));
+        let stacks = buttons.iter().sum::<f32>() + GAP > inside;
+        let foot = match (row.is_missing(), stacks) {
+            (false, _) => 0.0,
+            (true, false) => SMALL_HEIGHT + 18.0,
+            (true, true) => 2.0 * SMALL_HEIGHT + GAP + 18.0,
         };
         let (place, image) = spot.fit(head.round(), foot);
         let is_wide = spot.is_wide;
@@ -1535,14 +1545,17 @@ impl Home {
                 if foot > 0.0 {
                     let top = image.bottom();
                     painter.hline(image.x_range(), top, Stroke::new(1.0, palette.rule));
-                    let at = pos2(rect.left() + SIDE, top + 9.0);
+                    let mut at = pos2(rect.left() + SIDE, top + 9.0);
                     let acts = [Act::Find, Act::Forget];
-                    let mut left = at.x;
                     for (name, act) in FOOT.into_iter().zip(acts) {
                         let button = Button::text(name, Look::Framed).small();
-                        let size = vec2(button.needs(ui), SMALL_HEIGHT);
-                        let place = Rect::from_min_size(pos2(left, at.y), size);
-                        left += size.x + GAP;
+                        let size = vec2(button.needs(ui).min(inside), SMALL_HEIGHT);
+                        let place = Rect::from_min_size(at, size);
+                        at += if stacks {
+                            vec2(0.0, SMALL_HEIGHT + GAP)
+                        } else {
+                            vec2(size.x + GAP, 0.0)
+                        };
                         let mut child = ui.new_child(UiBuilder::new().max_rect(place));
                         let button = button.show(&mut child, palette);
                         ids.push(button.id);

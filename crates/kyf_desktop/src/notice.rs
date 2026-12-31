@@ -100,6 +100,12 @@ impl Notices {
         self.behind.is_some() || self.shown.as_ref().is_some_and(Shown::puts_back)
     }
 
+    /// Plus aucune ligne n'est à rendre : « Annuler » s'en va.
+    pub fn no_longer_puts_back(&mut self) {
+        self.behind = None;
+        self.shown.take_if(|shown| shown.puts_back());
+    }
+
     fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>) {
         let acts = button.is_some() || notice.undoes.is_some();
         let shown = Shown {
