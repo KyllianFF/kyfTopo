@@ -26,15 +26,18 @@ fn trunk(untagged: u16, tagged: &str) -> PortVlans {
     }
 }
 
+fn port_id(rank: usize) -> ObjectId {
+    ObjectId::new(format!("i{rank}"))
+}
+
 /// Deux équipements côte à côte, et des câbles entre leurs interfaces de même rang : nom à gauche, nom à droite, VLAN.
 fn pair(cables: &[(&str, &str, Option<PortVlans>)]) -> Document {
-    let port = |rank: usize| ObjectId::new(format!("i{rank}"));
     let device = |id: &str, x: f64, side: usize| {
         let mut device = Device::new(ObjectId::new(id), "switch", id, Position { x, y: 0.0 });
         let ports = cables.iter().enumerate().map(|(rank, (a, b, vlans))| Interface {
             speed: Speed::from_mbits(10_000),
             vlans: vlans.clone(),
-            ..Interface::new(port(rank), [*a, *b][side])
+            ..Interface::new(port_id(rank), [*a, *b][side])
         });
         device.interfaces = ports.collect();
         device
@@ -42,7 +45,7 @@ fn pair(cables: &[(&str, &str, Option<PortVlans>)]) -> Document {
     let links = (0..cables.len()).map(|rank| {
         let end = |device: &str| End {
             device: ObjectId::new(device),
-            interface: Some(port(rank)),
+            interface: Some(port_id(rank)),
         };
         Link::new(
             ObjectId::new(format!("l{rank}")),
@@ -123,6 +126,121 @@ fn des_cables_paralleles_partagent_leurs_etiquettes() {
     assert_eq!(vlan(0), Some((first, Some(0))));
     assert_eq!(vlan(1), Some(("G1/0/2 — eth1 : T 20,99".to_owned(), Some(1))));
     assert_eq!((vlan(2), vlan(3)), (None, None));
+}
+
+/// Le même schéma, ses interfaces sans débit.
+fn without_speed(document: &Document) -> Document {
+    let mut devices = document.devices().to_vec();
+    for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+        port.speed = None;
+    }
+    let (vlans, links) = (document.vlans().to_vec(), document.links().to_vec());
+    let document = Document::new("Essai", devices, links).unwrap();
+    document.with_vlans(vlans).unwrap()
+}
+
+/// Les lignes d'un câble, à chaque bout.
+fn port_lines(labels: &CableLabels) -> [Vec<String>; 2] {
+    let lines = |label: &Option<PortLabel>| label.as_ref().map(|label| label.lines.clone());
+    [0, 1].map(|end| lines(&labels.ports[end]).unwrap_or_default())
+}
+
+/// Un « ? » n'apprend rien : il n'est là que pour porter un débit, ou pour garder son rang dans une pile.
+#[test]
+fn un_port_sans_nom_ne_s_ecrit_que_s_il_sert() {
+    let vlans = || Some(trunk(10, "20"));
+    let shown = |document: &Document| port_lines(&labels(document)[0]);
+    let one = pair(&[("", "eth0", vlans())]);
+    assert_eq!(shown(&one), [vec!["? · 10G"], vec!["eth0 · 10G"]]);
+    let one = without_speed(&one);
+    assert_eq!(shown(&one), [vec![], vec!["eth0"]]);
+    // Son VLAN reste écrit.
+    assert!(labels(&one)[0].vlan.is_some());
+
+    // Un port vraiment nommé « ? » garde son nom.
+    let odd = without_speed(&pair(&[("?", "", vlans())]));
+    assert_eq!(shown(&odd), [vec!["?"], vec![]]);
+}
+
+#[test]
+fn des_cables_paralleles_sans_nom_de_port_n_ecrivent_rien() {
+    let settings = [Some(access(10)), Some(trunk(0, "20")), Some(access(10))];
+    let named = |names: [[&str; 2]; 3]| {
+        let cables = [0, 1, 2].map(|rank| (names[rank][0], names[rank][1], settings[rank].clone()));
+        pair(&cables)
+    };
+    let prefixes = |document: &Document| -> Vec<Option<String>> {
+        let found = labels(document);
+        let vlans = found.iter().filter_map(|labels| labels.vlan.as_ref());
+        vlans.map(|vlan| vlan.prefix.clone()).collect()
+    };
+    let shown = |document: &Document| port_lines(&labels(document)[0]);
+
+    // Aucun nom, d'aucun côté : ni pile de « ? », ni « ? » devant les VLAN.
+    let none = named([["", ""]; 3]);
+    let nothing: [Vec<String>; 2] = Default::default();
+    assert_eq!(shown(&without_speed(&none)), nothing);
+    assert_eq!(prefixes(&without_speed(&none)), [None, None]);
+    // Le débit d'un faisceau ne s'écrit que si le schéma le demande : sinon, il n'a rien à porter.
+    assert_eq!(shown(&none), nothing);
+    let counted = none.clone().with_labels(LabelSettings {
+        bundle_speeds: true,
+        ..LabelSettings::default()
+    });
+    assert_eq!(shown(&counted), [vec!["? · 10G"; 3], vec!["? · 10G"; 3]]);
+
+    // Trois câbles sur le même port sans nom : pareil.
+    let shared = |document: &Document| {
+        let mut links = document.links().to_vec();
+        for link in &mut links {
+            link.a.interface = Some(port_id(0));
+        }
+        let devices = document.devices().to_vec();
+        Document::new("Essai", devices, links)
+            .unwrap()
+            .with_labels(document.labels())
+    };
+    assert_eq!(shown(&shared(&none)), nothing);
+    assert_eq!(shown(&shared(&counted))[0], ["? · 3×10G"]);
+
+    // Des noms d'un seul côté : l'autre se tait.
+    let side = without_speed(&named([["1", ""], ["2", ""], ["3", ""]]));
+    assert_eq!(shown(&side), [vec!["1–3"], vec![]]);
+    assert_eq!(prefixes(&side), [Some("1, 3".to_owned()), Some("2".to_owned())]);
+
+    // Un seul nom suffit : les autres gardent leur place dans la pile.
+    let mixed = without_speed(&named([["1", ""], ["", ""], ["3", ""]]));
+    assert_eq!(shown(&mixed), [vec!["1", "?", "3"], vec![]]);
+}
+
+/// Les membres sans nom d'un agrégat comptent : ils restent dits.
+#[test]
+fn un_agregat_garde_ses_ports_sans_nom() {
+    let document = without_speed(&pair(&[("", "", None), ("", "", None)]));
+    let aggregate = Aggregate {
+        id: ObjectId::new("g"),
+        device: ObjectId::new("a"),
+        name: "Po1".to_owned(),
+        members: vec![port_id(0), port_id(1)],
+        vlans: None,
+    };
+    let document = document.with_aggregates(vec![aggregate.clone()]).unwrap();
+    // En face, sans agrégat, il n'y a rien à dire.
+    assert_eq!(port_lines(&labels(&document)[0]), [vec!["Po1 (?)"], vec![]]);
+
+    // Un nom, ou un débit à porter : l'autre bout s'écrit.
+    let shown = |names: [&str; 2], bundle_speeds: bool| {
+        let settings = LabelSettings {
+            bundle_speeds,
+            ..LabelSettings::default()
+        };
+        let document = pair(&[("", names[0], None), ("", names[1], None)]);
+        let document = document.with_aggregates(vec![aggregate.clone()]).unwrap();
+        port_lines(&labels(&document.with_labels(settings))[0])[1].clone()
+    };
+    assert_eq!(shown(["1", "2"], false), ["1–2"]);
+    assert!(shown(["", ""], false).is_empty());
+    assert_eq!(shown(["", ""], true), ["? · 2×10G"]);
 }
 
 #[test]
