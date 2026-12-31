@@ -159,7 +159,7 @@ impl VersionId {
     }
 
     fn of(version: &Version) -> Self {
-        Self::named(&version.first_name())
+        Self::named(&version.name)
     }
 }
 
@@ -190,8 +190,9 @@ pub struct Seen {
 
 /// Ce qui prouve qu'un fichier trouvé ailleurs est bien celui que l'on cherchait. Un mauvais choix ne doit rien mélanger.
 pub enum Proof {
-    /// Le même contenu, ou l'utilisateur vient de choisir ce fichier.
-    Given,
+    /// Le même contenu, ou l'utilisateur vient de choisir ce fichier. Il n'avait aucune version à cette heure-là : celles que son
+    /// enregistrement y a mises depuis n'empêchent pas les autres de suivre.
+    Given(Duration),
     /// Celui-là a cette empreinte : à comparer avec ce que ce poste sait de l'ancien.
     Content(String),
 }
@@ -319,12 +320,12 @@ impl<D: Disk> ShelfDesk<D> {
             ShelfJob::Forget(id) => recents.forget(disk, id),
             ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
             ShelfJob::Move(old, new, proof) => {
-                let is_proven = match proof {
-                    Proof::Given => true,
-                    Proof::Content(print) => self.is_same(&old, &new, &print),
+                let (is_proven, since) = match proof {
+                    Proof::Given(since) => (true, Some(since)),
+                    Proof::Content(print) => (self.is_same(&old, &new, &print), None),
                 };
                 if is_proven {
-                    let _ = self.versions.follow(disk, &old, &new);
+                    let _ = self.versions.follow(disk, &old, &new, since);
                 }
                 return None;
             }
@@ -353,15 +354,14 @@ impl<D: Disk> ShelfDesk<D> {
         Some(ShelfReply::Recents(recents.list(disk)))
     }
 
-    /// Vrai si le nouveau fichier, qui a cette empreinte, contient ce que ce poste a vu en dernier dans l'ancien : à son dernier
-    /// enregistrement, ou dans sa dernière version. Dans le doute, faux.
+    /// Vrai si le nouveau fichier, qui a cette empreinte, contient ce que ce poste a vu en dernier dans l'ancien. Son aperçu seul le
+    /// dit : sa dernière version est plus vieille, et une copie de sauvegarde peut l'avoir aussi. Elle ne sert que pour un schéma
+    /// protégé, qui n'a pas d'aperçu. Dans le doute, faux.
     fn is_same(&self, old: &Path, new: &Path, print: &str) -> bool {
         let has_print = |bytes: &[u8]| Fingerprint::of(bytes).to_string() == print;
         let seen = |path| self.recents.seen_content(&self.disk, RecentId::of(path));
-        if let Some(own) = seen(old)
-            && (has_print(&own) || seen(new) == Some(own))
-        {
-            return true;
+        if let Some(own) = seen(old) {
+            return has_print(&own) || seen(new) == Some(own);
         }
         let all = self.versions.list(&self.disk, old).unwrap_or_default();
         let last = all.first();

@@ -618,9 +618,9 @@ fn enregistrer_en_clair_pendant_qu_on_regarde() {
 /// joignent à celles de la nouvelle place.
 #[test]
 fn chercher_le_fichier_fait_suivre_ses_versions() {
-    for (is_looking, is_joined) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (is_looking, is_taken) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut world = World::new();
-        if is_joined {
+        if is_taken {
             world.disk.put(B, &bytes(small(8)));
             world.open(B);
             world.edit(20.0);
@@ -644,16 +644,14 @@ fn chercher_le_fichier_fait_suivre_ses_versions() {
         world.pass(s(20));
         world.tabs.find(work, B.into());
         world.pass(s(5));
-        let expected = 1 + usize::from(is_joined);
-        assert_eq!(
-            (count(&world, A), count(&world, B)),
-            (0, expected),
-            "{is_looking}"
-        );
-        assert_eq!(lines(&world).len(), expected, "{is_looking}");
+        // Une place qui a déjà des versions n'en reçoit pas d'autres.
+        let left = usize::from(is_taken);
+        assert_eq!((count(&world, A), count(&world, B)), (left, 1), "{is_looking}");
+        assert_eq!(lines(&world).len(), 1, "{is_looking}");
         assert_eq!(world.tabs.shown().unwrap().is_past(), is_looking);
-        for rank in 0..expected {
-            look(&mut world, rank);
+        look(&mut world, 0);
+        if is_taken {
+            continue;
         }
         // Un tout autre schéma prend l'ancien nom : il n'a que les siennes.
         world.disk.put(A, &bytes(small(9)));
@@ -758,13 +756,152 @@ fn le_mauvais_fichier_choisi_ne_perd_aucune_version() {
                 "{by_tab}"
             );
         }
-        // Rien de ce fichier-ci ne s'est joint aux siennes.
-        let joined = world
-            .local("versions")
-            .into_iter()
-            .filter(|name| name.contains("joined"));
-        assert_eq!(joined.count(), 0);
+        assert_eq!(count(&world, A), ours.len(), "{by_tab}");
     }
+}
+
+/// Toutes ces versions sont encore là.
+fn all_left(world: &World, names: &[String]) -> bool {
+    names.iter().all(|name| world.disk.content(name).is_some())
+}
+
+/// Une vieille copie de sauvegarde, faite à l'état de la dernière version : ce n'est pas ce que le fichier perdu contenait. Les deux
+/// listes sont pleines, et aucune ne perd rien.
+#[test]
+fn une_copie_de_sauvegarde_ne_prend_pas_les_versions() {
+    let mut world = World::new();
+    world.disk.tick(s(40 * 86_400));
+    let theirs = full(&mut world, B, 4);
+    let mut ours = full(&mut world, A, 1);
+    let old = bytes(small(5));
+    let print = kyf_storage::Fingerprint::of(&old).to_string();
+    let now = world.disk.now().as_secs();
+    // À la place de la plus ancienne : le ménage n'a rien à retirer.
+    let name = format!("{}/{now:012}-working-{}.kyftopo", folder(A), &print[..16]);
+    world.disk.put(&name, &old);
+    ours.push(name);
+    world.disk.other_removes(&ours.remove(0));
+    world.disk.put(B, &old);
+    world.tabs.seek_recents();
+    world.pass(minutes(5));
+    world.disk.other_removes(A);
+    world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+    world.pass(minutes(3));
+    assert_eq!(world.tabs.shown().unwrap().keeping().path(), Some(Path::new(B)));
+    assert_eq!((count(&world, A), count(&world, B)), (50, 50));
+    assert!(all_left(&world, &ours) && all_left(&world, &theirs));
+    for _ in 0..3 {
+        world.edit(20.0);
+        world.pass(minutes(11));
+    }
+    assert!(all_left(&world, &ours));
+}
+
+/// Deux copies d'un même modèle : l'une a été travaillée, l'autre est choisie par erreur. Seule celle qui n'a jamais changé est bien le
+/// même schéma, et ses versions suivent.
+#[test]
+fn deux_copies_d_un_modele_ne_se_melangent_pas() {
+    for (is_edited, number, is_full) in [
+        (true, 1, false),
+        (true, 1, true),
+        (true, 3, false),
+        (false, 1, false),
+        (false, 1, true),
+    ] {
+        let what = format!("{is_edited} {number} {is_full}");
+        let mut world = World::new();
+        world.disk.tick(s(40 * 86_400));
+        let theirs = if is_full {
+            full(&mut world, B, 7)
+        } else {
+            Vec::new()
+        };
+        world.disk.put(A, &bytes(small(1)));
+        let work = world.open(A);
+        if is_edited {
+            world.edit(20.0);
+        } else {
+            // Gardée un autre jour. Son dossier existe.
+            let folder = folder(A);
+            world.disk.make_folder(Path::new(&folder)).unwrap();
+            let name = format!("{folder}/000003000000-working-0123456789abcdef.kyftopo");
+            world.disk.put(&name, b"x");
+        }
+        world.pass(s(10));
+        world.tabs.close(work, world.now);
+        world.pass(s(1));
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        let ours = world.under(&folder(A));
+        assert!(!ours.is_empty(), "{what}");
+        world.disk.put(B, &bytes(small(number)));
+        world.disk.other_removes(A);
+        world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+        world.pass(minutes(3));
+        let follows = !is_edited && !is_full;
+        assert!(all_left(&world, &theirs), "{what}");
+        assert_eq!(count(&world, A), if follows { 0 } else { ours.len() }, "{what}");
+        for _ in 0..2 {
+            world.edit(20.0);
+            world.pass(minutes(11));
+        }
+        assert_eq!(all_left(&world, &ours), !follows, "{what}");
+    }
+}
+
+/// Le même contenu, mais une place qui a déjà des versions, depuis l'onglet et depuis l'accueil : les deux listes sont pleines, et
+/// aucune n'en perd.
+#[test]
+fn une_place_qui_a_des_versions_n_en_recoit_pas_d_autres() {
+    for by_tab in [false, true] {
+        let mut world = World::new();
+        world.disk.tick(s(40 * 86_400));
+        let theirs = full(&mut world, B, 4);
+        let ours = full(&mut world, A, 1);
+        let content = world.disk.content(A).unwrap();
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        if by_tab {
+            let work = world.open(A);
+            world.disk.other_removes(A);
+            world.disk.put(B, &content);
+            world.pass(s(20));
+            world.tabs.find(work, B.into());
+        } else {
+            world.disk.other_removes(A);
+            world.disk.put(B, &content);
+            world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+        }
+        world.pass(minutes(3));
+        assert_eq!(world.tabs.question(world.now), None);
+        assert_eq!(world.tabs.shown().unwrap().keeping().path(), Some(Path::new(B)));
+        assert_eq!((count(&world, A), count(&world, B)), (50, 50), "{by_tab}");
+        assert!(all_left(&world, &ours) && all_left(&world, &theirs), "{by_tab}");
+        for _ in 0..3 {
+            world.edit(20.0);
+            world.pass(minutes(11));
+        }
+        assert!(all_left(&world, &ours), "{by_tab}");
+    }
+}
+
+/// Le fichier retrouvé a le contenu connu, et du travail attendait : il s'écrit aussitôt, et garde l'état d'avant dans les versions. Ce
+/// que cette écriture vient d'y mettre n'empêche pas les autres de suivre.
+#[test]
+fn les_versions_suivent_meme_quand_du_travail_attendait() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    let content = world.disk.content(A).unwrap();
+    world.disk.other_removes(A);
+    world.edit(20.0);
+    world.pass(s(20));
+    world.disk.put(B, &content);
+    world.tabs.find(work, B.into());
+    world.pass(s(20));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.read(B).unwrap(), world.document());
+    assert_eq!(count(&world, A), 0);
+    assert!(count(&world, B) >= 2);
 }
 
 /// Un autre contenu : les versions attendent que l'on ait tranché, et ne vont que là où il n'y en a pas encore.

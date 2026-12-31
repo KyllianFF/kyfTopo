@@ -47,13 +47,13 @@ Le ménage garde les cinquante dernières versions d'un fichier, puis une par jo
 
 **Un fichier déplacé** hors de kyfTopo garde ses versions si on le retrouve par « Chercher le fichier… », et si c'est bien lui : le mauvais choix ne doit rien mélanger.
 
-- **Le même contenu que celui que l'on connaît** : elles vont à sa nouvelle place. Pour un onglet, ce contenu est celui de son dernier enregistrement. Pour une ligne de l'accueil, c'est celui que ce poste a vu en dernier dans ce fichier, ou sa dernière version.
-- **Un autre contenu, depuis un onglet** : elles y vont après « Garder la mienne » ou « Prendre celle du disque », et seulement si la nouvelle place n'avait aucune version. Jamais après « à côté » ni « plus tard ».
-- **Un autre contenu, depuis l'accueil** : jamais. Dans le doute non plus : un schéma protégé n'a pas d'aperçu, et seule sa dernière version peut servir de preuve.
+- **Le même contenu que celui que l'on connaît** : elles vont à sa nouvelle place. Pour un onglet, ce contenu est celui de son dernier enregistrement. Pour une ligne de l'accueil, c'est celui de son aperçu : ce que ce poste a vu en dernier dans ce fichier. L'aperçu seul décide. La dernière version est plus vieille que lui, et une copie de sauvegarde peut l'avoir aussi.
+- **Un autre contenu, depuis un onglet** : elles y vont après « Garder la mienne » ou « Prendre celle du disque ». Jamais après « à côté » ni « plus tard ».
+- **Un autre contenu, depuis l'accueil** : jamais. Dans le doute non plus : un schéma protégé n'a pas d'aperçu, et c'est le seul cas où sa dernière version sert de preuve.
 
-S'il y avait déjà des versions à cette place, les autres s'y joignent sans rien écraser, avec le mot `joined` dans leur nom. Le ménage compte d'abord celles qui étaient là, comme si elles étaient seules ; les autres n'ont que la place qui reste.
+**Une place qui a déjà des versions n'en reçoit jamais d'autres**, même si le contenu est le même : dans une seule liste, le ménage ferait partir celles de l'un pour celles de l'autre. Elles restent alors où elles sont, entières, et ne se voient plus depuis la nouvelle place. Aucune phrase ne le dit encore. Depuis un onglet, on regarde si la place est vide au moment où le fichier est retrouvé : l'état que l'enregistrement y met ensuite, celui que l'utilisateur vient d'écarter par exemple, ne compte pas.
 
-Si le déplacement échoue, elles restent où elles étaient, et le fichier s'ouvre quand même. Une coupure au milieu en laisse des deux côtés, chacune entière : aucune n'est perdue, mais celles restées à l'ancienne place ne se voient plus depuis la nouvelle. Rouvert autrement, par « Ouvrir… » ou depuis l'Explorateur, un fichier déplacé ne les retrouve pas : elles sont rangées par chemin, et rien ne dit que c'est le même fichier.
+Si le déplacement échoue, elles restent où elles étaient, et le fichier s'ouvre quand même. Une coupure au milieu en laisse des deux côtés, chacune entière : aucune n'est perdue, mais celles restées à l'ancienne place ne se voient plus depuis la nouvelle, et n'y iront plus, puisqu'elle en a déjà. Rouvert autrement, par « Ouvrir… » ou depuis l'Explorateur, un fichier déplacé ne les retrouve pas : elles sont rangées par chemin, et rien ne dit que c'est le même fichier.
 
 **Des versions gardées avant qu'un fichier ne soit chiffré restent en clair.** Seules celles d'après sont chiffrées. Elles partent avec le ménage, comme les autres.
 

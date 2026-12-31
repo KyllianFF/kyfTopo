@@ -113,12 +113,13 @@ impl Tabs {
         self.seek_versions();
     }
 
-    /// « Chercher le fichier… » l'a retrouvé là : ses versions y vont. Si elles ne le peuvent pas, elles restent où elles sont.
-    pub(super) fn move_versions(&mut self, old: PathBuf, new: PathBuf) {
+    /// « Chercher le fichier… » l'a retrouvé là, où il n'y avait aucune version à cette heure : les siennes y vont. Si elles ne le
+    /// peuvent pas, elles restent où elles sont.
+    pub(super) fn move_versions(&mut self, old: PathBuf, new: PathBuf, since: Duration) {
         let history = self.history.as_mut().filter(|history| history.path == old);
         let is_shown = history.map(|history| history.path.clone_from(&new)).is_some();
         self.out
-            .push(Demand::Shelf(ShelfJob::Move(old, new, Proof::Given)));
+            .push(Demand::Shelf(ShelfJob::Move(old, new, Proof::Given(since))));
         if is_shown {
             self.seek_versions();
         }

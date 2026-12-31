@@ -4,8 +4,8 @@
 //! Un guichet répond toujours, même si un schéma le fait échouer : sans réponse, son onglet attendrait sans fin.
 
 use super::jobs::{
-    EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
-    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Stranger, Unopened, Written,
+    Attached, EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock,
+    NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Removed, Saving, open};
@@ -480,17 +480,18 @@ impl<D: Disk> FileDesk<D> {
         let found = file.fingerprint();
         let is_known = known.is_some_and(|known| found.to_string() == known);
         let place = self.hold(errand, file);
-        if is_known {
-            return Ok(FileReply::Attached(place, lock, None));
-        }
-        self.of(errand)?.file.disown();
-        // Avant toute écriture : garder l'autre contenu ferait déjà une version.
+        // Avant toute écriture : elle garderait déjà une version.
         let versions = self.versions.list(&self.disk, &place.path);
-        let stranger = Stranger {
-            print: found,
-            is_bare: versions.is_ok_and(|all| all.is_empty()),
-        };
-        Ok(FileReply::Attached(place, lock, Some(stranger)))
+        let bare_since = versions.is_ok_and(|all| all.is_empty()).then(|| self.disk.now());
+        if !is_known {
+            self.of(errand)?.file.disown();
+        }
+        Ok(FileReply::Attached(Box::new(Attached {
+            place,
+            lock,
+            stranger: (!is_known).then_some(found),
+            bare_since,
+        })))
     }
 
     fn check(&mut self, errand: &Errand) -> Answer {

@@ -1466,7 +1466,7 @@ impl Tabs {
                     self.say(other, Notice::AlreadyOpen(name));
                 }
             }
-            Effect::Moved(old, new) => self.move_versions(old, new),
+            Effect::Moved(old, new, since) => self.move_versions(old, new, since),
             Effect::Seen(seen) => {
                 self.keep_working(work, &seen, now);
                 self.recents.saw(&seen);

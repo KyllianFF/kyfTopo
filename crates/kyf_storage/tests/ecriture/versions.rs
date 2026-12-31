@@ -442,93 +442,70 @@ fn un_exemplaire_date_du_futur_ne_vaut_pas_pour_maintenant() {
 }
 
 fn follow(disk: &FakeDisk) -> bool {
-    versions().follow(disk, Path::new(FILE), Path::new(OTHER)).is_ok()
+    versions()
+        .follow(disk, Path::new(FILE), Path::new(OTHER), None)
+        .is_ok()
 }
 
-/// Un fichier déplacé, dont la nouvelle place a déjà des versions : les deux listes n'en font qu'une, et rien n'est écrasé.
+/// Un fichier déplacé : toutes ses versions vont à sa nouvelle place, et s'y relisent.
 #[test]
-fn les_versions_suivent_leur_fichier_et_se_joignent_aux_autres() {
+fn les_versions_suivent_leur_fichier() {
     let disk = midnight();
     assert!(follow(&disk), "rien à déplacer n'est pas un échec");
-    for path in [FILE, OTHER, FILE, OTHER] {
+    for _ in 0..3 {
         disk.tick(Duration::from_secs(60));
-        keep(&disk, path);
+        keep(&disk, FILE);
     }
-    let folders = [FILE, OTHER].map(|path| folder_of(&disk, path));
-    // Le même état, gardé des deux côtés à la même heure : un seul suffit. Et le même nom pour deux contenus : les deux restent.
-    for (path, folder, clash) in [
-        (FILE, &folders[0], b"un".as_slice()),
-        (OTHER, &folders[1], b"deux"),
-    ] {
-        versions()
-            .keep(
-                &disk,
-                Owner::File(Path::new(path)),
-                Reason::Opened,
-                b"commun",
-                Secrecy::Ordinary,
-            )
-            .unwrap();
-        let name = format!("{folder}/000000000009-opened-0123456789abcdef.kyftopo");
-        disk.put(&name, clash);
-    }
-    assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (4, 4));
+    let own = list(&disk, FILE);
     assert!(follow(&disk));
-    let all = list(&disk, OTHER);
-    assert_eq!((all.len(), list(&disk, FILE).len()), (7, 0));
-    assert!(all.windows(2).all(|two| two[0].taken >= two[1].taken));
-    assert!(all.iter().all(|one| one.reason.is_some()));
-    // Chacune se relit, sauf les deux dont le nom ment.
-    let read = |one: &&Version| versions().read_one(&disk, Path::new(OTHER), one).is_ok();
-    assert_eq!(all.iter().filter(read).count(), 5);
-    let clash = "/000000000009-opened-0123456789abcdef.kyftopo";
-    assert_eq!(disk.content(&format!("{}{clash}", folders[1])).unwrap(), b"deux");
+    assert_eq!((list(&disk, FILE), list(&disk, OTHER)), (Vec::new(), own.clone()));
+    let read = |one: &Version| versions().read_one(&disk, Path::new(OTHER), one).is_ok();
+    assert!(own.iter().all(read));
     // Le même fichier, écrit autrement.
-    assert!(
-        versions()
-            .follow(&disk, Path::new(OTHER), Path::new(&OTHER.to_uppercase()))
-            .is_ok()
-    );
-    assert_eq!(list(&disk, OTHER).len(), 7);
+    let capitals = OTHER.to_uppercase();
+    let done = versions().follow(&disk, Path::new(OTHER), Path::new(&capitals), None);
+    assert!(done.is_ok());
+    assert_eq!(list(&disk, OTHER), own);
 }
 
-/// Deux listes pleines qui se joignent : le ménage garde celles que la destination avait, et retire des autres ce qui dépasse. Même
-/// ensuite, quand le travail en ajoute.
+/// Une place qui a déjà des versions n'en reçoit pas d'autres : les deux listes restent telles quelles, même après le ménage.
 #[test]
-fn celles_de_la_destination_passent_d_abord() {
-    let disk = midnight();
-    // Les siennes sont les plus anciennes : à l'âge, elles partiraient toutes.
-    for path in [OTHER, FILE] {
-        for _ in 0..50 {
-            disk.tick(Duration::from_secs(60));
-            keep(&disk, path);
+fn une_place_qui_a_deja_des_versions_ne_recoit_rien() {
+    for (theirs, ours) in [(1, 1), (50, 50), (1, 50), (50, 1)] {
+        let disk = midnight();
+        for (path, count) in [(OTHER, theirs), (FILE, ours)] {
+            for _ in 0..count {
+                disk.tick(Duration::from_secs(60));
+                keep(&disk, path);
+            }
         }
-    }
-    let own = list(&disk, OTHER);
-    assert!(follow(&disk));
-    assert_eq!(list(&disk, OTHER).len(), 100);
-    disk.tick(Duration::from_secs(120));
-    trim(&disk, VERSIONS_ROOM);
-    assert_eq!(list(&disk, OTHER), own);
-    // Une destination qui a de la place : les plus récentes des autres la prennent, et la cèdent à mesure.
-    let disk = midnight();
-    for (path, count) in [(OTHER, 20), (FILE, 50)] {
-        for _ in 0..count {
-            disk.tick(Duration::from_secs(60));
-            keep(&disk, path);
-        }
-    }
-    let own = list(&disk, OTHER);
-    assert!(follow(&disk));
-    for more in 0..=40_usize {
+        let before = (list(&disk, FILE), list(&disk, OTHER));
+        assert!(follow(&disk));
         disk.tick(Duration::from_secs(120));
         trim(&disk, VERSIONS_ROOM);
-        let left = list(&disk, OTHER);
-        assert_eq!(left.len(), 50);
-        let kept = own.iter().filter(|one| left.contains(one)).count();
-        assert_eq!(kept, usize::min(20, 50 - more), "{more}");
-        disk.tick(Duration::from_secs(120));
+        assert_eq!((list(&disk, FILE), list(&disk, OTHER)), before);
+    }
+}
+
+/// La place était vide quand on a retrouvé le fichier, et l'écriture vient d'y garder un état : les versions suivent. Une seule
+/// version d'avant, et rien ne bouge.
+#[test]
+fn ce_que_l_ecriture_vient_de_garder_n_empeche_rien() {
+    for (has_older, expected) in [(false, (0, 3)), (true, (2, 2))] {
+        let disk = midnight();
+        for _ in 0..2 {
+            disk.tick(Duration::from_secs(60));
+            keep(&disk, FILE);
+        }
+        if has_older {
+            keep(&disk, OTHER);
+        }
+        disk.tick(Duration::from_secs(1));
+        let since = disk.now();
         keep(&disk, OTHER);
+        let done = versions().follow(&disk, Path::new(FILE), Path::new(OTHER), Some(since));
+        assert!(done.is_ok());
+        assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), expected);
     }
 }
 
@@ -566,9 +543,9 @@ fn un_dossier_retire_par_l_autre_fenetre_n_est_pas_un_echec() {
 fn une_panne_pendant_le_deplacement_ne_perd_aucune_version() {
     let start = || {
         let disk = midnight();
-        for path in [FILE, FILE, OTHER, FILE] {
+        for _ in 0..3 {
             disk.tick(Duration::from_secs(60));
-            keep(&disk, path);
+            keep(&disk, FILE);
         }
         disk.restart();
         disk
@@ -590,9 +567,9 @@ fn une_panne_pendant_le_deplacement_ne_perd_aucune_version() {
                 disk.break_down(None);
                 let counts = (list(&disk, FILE).len(), list(&disk, OTHER).len());
                 let what = format!("{at} {code} {lasts} {done_anyway} {is_done} {counts:?}");
-                assert_eq!(counts.0 + counts.1, 4, "{what}");
+                assert_eq!(counts.0 + counts.1, 3, "{what}");
                 if !lasts {
-                    assert!(counts == if is_done { (0, 4) } else { (3, 1) }, "{what}");
+                    assert!(counts == if is_done { (0, 3) } else { (3, 0) }, "{what}");
                 }
             }
         }
