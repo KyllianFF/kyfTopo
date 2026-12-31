@@ -23,7 +23,7 @@ use eframe::egui::{
     vec2,
 };
 use kyf_app::file_texts::{self, Clock};
-use kyf_app::files::{LeftoverId, Recent, RecentId, Work};
+use kyf_app::files::{LeftoverId, Recent, RecentId, Whereabouts, Work};
 use kyf_app::home_texts::{self as texts, menu};
 use kyf_app::model::fold;
 use kyf_app::session::Session;
@@ -162,6 +162,8 @@ pub struct Home {
     pictures: Miniatures,
     /// Les lignes de la dernière image, dans l'ordre.
     keys: Vec<Key>,
+    /// La ligne d'où l'on vient : la liste qui la porte peut arriver après, tant que l'on n'a rien fait.
+    awaited: Option<Key>,
     /// Quand chaque schéma sans fichier de ce lancement s'est fermé.
     closed: HashMap<Work, Duration>,
     /// L'aperçu déjà demandé.
@@ -178,8 +180,8 @@ struct Row<'a> {
     under: String,
     glyph: Glyph,
     is_pinned: bool,
-    is_far: bool,
-    is_missing: bool,
+    /// Ce que l'on sait de son endroit.
+    place: Whereabouts,
     devices: Option<usize>,
     time: Option<Duration>,
     picture: Picture<'a>,
@@ -201,13 +203,12 @@ enum Picture<'a> {
 
 impl<'a> Row<'a> {
     fn file(recent: &'a Recent, tabs: &'a Tabs) -> Self {
-        let is_far = recent.is_far();
-        let (glyph, under) = if recent.is_missing {
-            (Glyph::Warning, texts::MISSING.to_owned())
-        } else if is_far {
-            (Glyph::Network, texts::SHARED.to_owned())
-        } else {
-            (Glyph::Diagram, texts::folder(&recent.folder()))
+        let (glyph, under) = match recent.whereabouts {
+            Whereabouts::Here => (Glyph::Diagram, texts::folder(&recent.folder())),
+            Whereabouts::Shared => (Glyph::Network, texts::SHARED.to_owned()),
+            Whereabouts::Online => (Glyph::Network, texts::ONLINE.to_owned()),
+            Whereabouts::Missing(_) => (Glyph::Warning, texts::MISSING.to_owned()),
+            Whereabouts::Silent => (Glyph::Warning, texts::SILENT.to_owned()),
         };
         let is_own = |tab: &&Tab| {
             let path = tab.keeping().path();
@@ -219,8 +220,7 @@ impl<'a> Row<'a> {
             under,
             glyph,
             is_pinned: recent.is_pinned,
-            is_far,
-            is_missing: recent.is_missing,
+            place: recent.whereabouts,
             devices: recent.devices,
             time: recent.modified,
             picture: match tabs.recents().preview(recent.id()) {
@@ -241,8 +241,7 @@ impl<'a> Row<'a> {
             under: texts::NO_FILE.to_owned(),
             glyph: Glyph::File,
             is_pinned: false,
-            is_far: false,
-            is_missing: false,
+            place: Whereabouts::Here,
             devices: Some(session.document().devices().len()),
             time: Some(time),
             picture: Picture::Known(session, time),
@@ -265,11 +264,28 @@ impl<'a> Row<'a> {
         all
     }
 
+    fn is_missing(&self) -> bool {
+        matches!(self.place, Whereabouts::Missing(_))
+    }
+
+    /// Vrai s'il faut le voir : on ne sait pas l'ouvrir d'ici.
+    fn is_alert(&self) -> bool {
+        self.is_missing() || self.place == Whereabouts::Silent
+    }
+
+    /// Vrai si son fichier a pu changer ailleurs, sans qu'on aille le voir.
+    fn is_far(&self) -> bool {
+        matches!(
+            self.place,
+            Whereabouts::Shared | Whereabouts::Online | Whereabouts::Silent
+        )
+    }
+
     /// Ce que fait un clic, ou Entrée.
     fn act(&self) -> Act {
         match self.tab {
             Some(work) => Act::Show(work),
-            None if self.is_missing => Act::Find,
+            None if self.is_missing() => Act::Find,
             None => Act::Open,
         }
     }
@@ -282,8 +298,10 @@ impl<'a> Row<'a> {
                 self.time.unwrap_or_default(),
                 clock,
             ),
-            Key::File(_) if self.is_missing => texts::seen(self.devices, self.time, clock),
-            Key::File(_) if self.is_far => texts::shared(self.devices),
+            Key::File(_) if self.is_missing() => texts::seen(self.devices, self.time, clock),
+            Key::File(_) if matches!(self.place, Whereabouts::Shared | Whereabouts::Silent) => {
+                texts::shared(self.devices)
+            }
             Key::File(_) => texts::changed(self.devices, self.time, clock),
         }
     }
@@ -346,6 +364,7 @@ impl Home {
         if !std::mem::replace(&mut self.is_open, true) {
             let has_row = returns && self.current.is_some();
             self.arrives = Some(if has_row { Arrival::Row } else { Arrival::Start });
+            self.awaited = self.current.filter(|_| returns);
         }
     }
 
@@ -358,6 +377,12 @@ impl Home {
 
     /// Une ligne partie laisse sa place à la suivante, ou à la précédente si c'était la dernière. Le clavier y va s'il était sur elle.
     fn keep_place(&mut self, ctx: &Context, keys: Vec<Key>) {
+        let acts = |event: &Event| matches!(event, Event::Key { .. } | Event::PointerButton { .. });
+        if let Some(key) = self.awaited.filter(|key| keys.contains(key)) {
+            (self.current, self.arrives, self.awaited) = (Some(key), Some(Arrival::Row), None);
+        } else if ctx.input(|input| input.events.iter().any(acts)) {
+            self.awaited = None;
+        }
         let gone = self.current.filter(|current| !keys.contains(current));
         if let Some(gone) = gone {
             let rank = self.keys.iter().position(|key| *key == gone).unwrap_or_default();
@@ -484,14 +509,14 @@ impl Home {
         }
         let shown = self.peek.shown();
         if let Some(row) = shown.and_then(|key| rows.all.iter().find(|row| row.key == key)) {
-            // Une seule demande par arrivée : il est lu sur ce poste, jamais dans le fichier.
-            match (row.key, row.picture) {
-                (Key::File(id), Picture::Waiting) if self.sought != Some(id) => {
-                    self.sought = Some(id);
-                    asks.push(Ask::Peek(id));
+            // Il est lu sur ce poste, jamais dans le fichier.
+            if let (Key::File(id), Picture::Waiting) = (row.key, row.picture) {
+                asks.push(Ask::Peek(id));
+                if self.sought.replace(id) != Some(id) {
+                    ui.ctx().request_repaint();
                 }
-                (_, Picture::Waiting) => {}
-                _ => self.sought = None,
+            } else {
+                self.sought = None;
             }
             let place = list.rows.iter().find(|(key, _)| *key == row.key);
             let spot = Spot::of(all, pane, &list, place.map(|(_, place)| *place));
@@ -1069,7 +1094,7 @@ impl Home {
         let is_contrast = palette.scene == kyf_scene::theme::Theme::Contrast;
         let amber = if lit && is_contrast { ink } else { palette.warning };
         let middle = rect.center().y;
-        let tint = if row.is_missing { amber } else { ink };
+        let tint = if row.is_alert() { amber } else { ink };
         row.glyph
             .paint_in(&painter, pos2(rect.left() + 21.0, middle), 17.0, tint);
         let mut right = rect.right() - DOTS;
@@ -1078,7 +1103,7 @@ impl Home {
         painter.text(at, Align2::LEFT_CENTER, &day, regular(TEXT), ink);
         right -= DATE;
         if has_columns {
-            let count = row.devices.filter(|_| !row.is_missing);
+            let count = row.devices.filter(|_| !row.is_missing());
             let count = count.map_or_else(|| "–".to_owned(), |count| count.to_string());
             painter.text(
                 pos2(right, middle),
@@ -1093,7 +1118,7 @@ impl Home {
         let room = right - left - 8.0;
         let pin = if row.is_pinned { 18.0 } else { 0.0 };
         let name = cut(ui, &row.name, strong(TEXT), ink, room - pin);
-        let tint = if row.is_missing { amber } else { second };
+        let tint = if row.is_alert() { amber } else { second };
         let under = cut(ui, &row.under, regular(12.0), tint, room);
         let top = middle - (name.size().y + under.size().y + 1.0) / 2.0;
         let (width, below) = (name.size().x, name.size().y + 1.0);
@@ -1230,10 +1255,10 @@ impl Home {
         let counts = row.counts(clock);
         let sub = lay(ui, &counts, regular(13.0), palette.second, inside, Align::LEFT);
         let note = match row.picture {
-            Picture::Known(..) if row.is_missing => {
+            Picture::Known(..) if row.is_missing() => {
                 Some((Glyph::Warning, palette.warning, texts::LAST_KNOWN.to_owned()))
             }
-            Picture::Known(_, taken) if row.is_far => {
+            Picture::Known(_, taken) if row.is_far() => {
                 Some((Glyph::Drive, palette.second, texts::aged(taken, clock)))
             }
             _ => None,
@@ -1244,7 +1269,11 @@ impl Home {
         });
         let mut head = 10.0 + title.size().y + 3.0 + sub.size().y + 9.0;
         head += note.as_ref().map_or(0.0, |(.., galley)| galley.size().y + 8.0);
-        let foot = if row.is_missing { SMALL_HEIGHT + 18.0 } else { 0.0 };
+        let foot = if row.is_missing() {
+            SMALL_HEIGHT + 18.0
+        } else {
+            0.0
+        };
         let (place, image) = spot.fit(head.round(), foot);
         let is_wide = spot.is_wide;
         let (mut asked, mut ids) = (None, Vec::new());
@@ -1455,10 +1484,16 @@ fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>) -> Option<Act> {
     line(ui, item(pin), Act::Pin(!row.is_pinned));
     menu_rule(ui, palette, MENU);
     line(ui, item(file_texts::COPY_PATH), Act::CopyPath);
-    line(ui, item(file_texts::REVEAL), Act::Reveal);
+    let reveal = item(file_texts::REVEAL);
+    let reveal = if row.place == Whereabouts::Missing(true) {
+        reveal.because(menu::NO_FOLDER)
+    } else {
+        reveal
+    };
+    line(ui, reveal, Act::Reveal);
     menu_rule(ui, palette, MENU);
     line(ui, item(menu::FORGET).key("Suppr"), Act::Forget);
-    if !row.is_missing {
+    if !row.is_missing() {
         line(ui, item(menu::TRASH), Act::Recycle);
         menu_rule(ui, palette, MENU);
         line(ui, item(menu::DESTROY).alert(), Act::Erase);

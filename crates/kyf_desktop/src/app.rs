@@ -158,6 +158,8 @@ pub struct App {
     start: Start,
     home: Home,
     versions: Versions,
+    /// L'écran des versions se montre. En attendant que `kyf_app` lise les versions : sans elles, il dirait qu'il n'y en a pas.
+    has_versions: bool,
     /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
     gone: Option<RowKey>,
     notices: Notices,
@@ -228,6 +230,11 @@ impl App {
         Self::start(graphics)
     }
 
+    /// Rend « Versions précédentes… » active. À retirer quand `kyf_app` les lira.
+    pub fn see_versions(&mut self) {
+        self.has_versions = true;
+    }
+
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
     pub fn open(document: Document, graphics: String) -> Self {
         let mut app = Self::start(graphics);
@@ -260,6 +267,7 @@ impl App {
             start: Start::default(),
             home: Home::default(),
             versions: Versions::default(),
+            has_versions: false,
             gone: None,
             notices: Notices::default(),
             meter: Meter::default(),
@@ -521,7 +529,7 @@ impl App {
             saves: tab.map_or(["", ""], |tab| {
                 [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
             }),
-            has_versions: tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
+            has_versions: self.has_versions && tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
             is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),

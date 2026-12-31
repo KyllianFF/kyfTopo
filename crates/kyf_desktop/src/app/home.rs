@@ -70,7 +70,9 @@ impl App {
         }
         self.show_tabs(ui, palette);
         for ask in asks {
-            ui.ctx().request_repaint();
+            if !matches!(ask, Ask::Peek(_)) {
+                ui.ctx().request_repaint();
+            }
             self.act_at_home(ask, ui.ctx());
         }
         self.show_asking(ui, palette);
@@ -152,6 +154,9 @@ impl App {
     /// Retire une ligne, sans rien effacer encore : « Annuler » la rend.
     fn remove(&mut self, key: Key, name: &str, text: &str, ctx: &Context) {
         self.let_gone_go(ctx);
+        if let Key::File(id) = key {
+            self.open.tabs.hide_recent(id);
+        }
         self.gone = Some(key);
         let notice = Notice {
             name: Some(home_texts::quoted(name)),
@@ -164,6 +169,9 @@ impl App {
 
     fn put_back(&mut self, ctx: &Context) {
         if let Some(key) = self.gone.take() {
+            if let Key::File(id) = key {
+                self.open.tabs.unhide_recent(id);
+            }
             self.home.go_to(key);
             ctx.request_repaint();
         }

@@ -1,7 +1,7 @@
 //! L'accueil : commencer, retrouver un schéma récent, et le voir sans l'ouvrir. Tous les fichiers sont inventés.
 
 use super::*;
-use kyf_app::files::{Drawing, Past, Recent, ShelfJob, ShelfReply, VersionId};
+use kyf_app::files::{Drawing, Past, Recent, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
 
 const DAY: u64 = 86_400;
@@ -21,9 +21,14 @@ fn recent(folder: &str, name: &str, time: Duration, sample: Option<Sample>) -> L
         path,
         devices: sample.map(|sample| sample.document().devices().len()),
         modified: Some(time),
+        seen: time,
         is_pinned: false,
         is_protected: false,
-        is_missing: false,
+        whereabouts: if folder.starts_with(r"\\") {
+            Whereabouts::Shared
+        } else {
+            Whereabouts::Here
+        },
     };
     (recent, sample)
 }
@@ -70,7 +75,8 @@ fn lines() -> Vec<Line> {
         recent(OWN, "Ancien réseau", ago(28, 9, 0), model(Template::Lab)),
     ];
     (all[0].0.is_pinned, all[1].0.is_pinned) = (true, true);
-    all[8].0.is_missing = true;
+    all[7].0.whereabouts = Whereabouts::Online;
+    all[8].0.whereabouts = Whereabouts::Missing(false);
     all
 }
 
@@ -103,6 +109,10 @@ impl Store for Shelved {
             }
             ShelfJob::Forget(id) => {
                 asked.push("retirer");
+                lines.retain(|(line, _)| line.id() != id);
+            }
+            ShelfJob::Follow(id, _) => {
+                asked.push("suivre");
                 lines.retain(|(line, _)| line.id() != id);
             }
             ShelfJob::Preview(id) => {
@@ -142,7 +152,7 @@ impl Store for Shelved {
 
 /// La liste, les épinglés d'abord.
 fn answer(lines: &mut [Line]) -> Reply {
-    lines.sort_by_key(|(line, _)| (!line.is_pinned, std::cmp::Reverse(line.modified)));
+    lines.sort_by_key(|(line, _)| (!line.is_pinned, std::cmp::Reverse(line.seen)));
     Reply::Shelf(ShelfReply::Recents(
         lines.iter().map(|(line, _)| line.clone()).collect(),
     ))
@@ -174,6 +184,7 @@ impl Hall {
         let app = App::bare("Carte d'essai".to_owned());
         let mut app = app.with_outside(Box::new(store), Box::new(bench.planned.clone()));
         app.set_today(TODAY);
+        app.see_versions();
         app.launch(Vec::new());
         *bench.window.state_mut() = app;
         bench.folder = folder;
@@ -503,6 +514,51 @@ fn un_fichier_introuvable_se_cherche() {
     assert_eq!(*bench.planned.wanted.lock().unwrap(), [Wanted::One(Some(folder))]);
     assert_eq!(bench.names(), ["Retrouve"]);
     assert_eq!(lines.lock().unwrap().len(), 8);
+}
+
+/// Avec le vrai disque : un fichier ouvert arrive en tête des récents, son aperçu se lit sans lui, et tout est là au lancement suivant.
+#[test]
+fn les_recents_du_vrai_disque() {
+    let mut bench = Bench::new();
+    let path = bench.file("Siege.kyftopo", template(1));
+    bench.open(&[&path]);
+    let line = |window: &Window| names(window) == ["Siege"];
+    bench.window.get_by_label("Accueil").click();
+    bench.until("sa ligne", line);
+    bench.window.run();
+    // Le clavier est sur la ligne du schéma d'où l'on vient. Son onglet est ouvert : Entrée y retourne.
+    assert!(focused(&bench.window).unwrap().starts_with("Siege, ouvert"));
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.window.run();
+    assert!(!bench.window.state().is_home());
+    assert_eq!(bench.names(), ["Siege"]);
+    bench.crash(Vec::new());
+    bench.until("sa ligne", line);
+    bench.window.run();
+    bench.rest_on("Siege", 0.7);
+    bench.until("l'aperçu", |window| shows(window, "10 équipements · modifié"));
+    assert!(!shows(&bench.window, "Pas d'aperçu sur ce poste"));
+    // Parti sans que l'on sache où : la ligne le dit, et garde son dernier dessin.
+    std::fs::remove_file(&path).unwrap();
+    bench.crash(Vec::new());
+    bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
+    bench.window.run();
+    bench.rest_on("Siege", 0.7);
+    bench.until("l'aperçu", |window| {
+        shows(window, "Voici son dernier dessin connu.")
+    });
+    // Retiré, il ne revient pas au lancement suivant.
+    bench.window.get_by_label("Retirer de la liste").click();
+    bench.window.run();
+    assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
+    bench.window.event(Event::PointerMoved(pos2(5.0, 5.0)));
+    wait(&mut bench.window, 8.0);
+    bench.crash(Vec::new());
+    bench.until("la liste lue", |window| {
+        window.state().tabs().recents().is_known()
+    });
+    bench.window.run();
+    assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
 }
 
 /// Un modèle, un schéma vide, un fichier : chacun quitte l'accueil. « ← » y ramène, et le schéma reste ouvert.

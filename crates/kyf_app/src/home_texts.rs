@@ -46,8 +46,12 @@ pub const BACK: &str = "Accueil. Le schéma reste ouvert";
 pub const NO_FILE: &str = "Pas encore de fichier";
 /// Sous le nom d'un schéma d'un dossier partagé.
 pub const SHARED: &str = "Dossier partagé, lu seulement au clic";
+/// Sous le nom d'un schéma d'un dossier en ligne.
+pub const ONLINE: &str = "Dossier en ligne";
 /// Sous le nom d'un fichier parti.
 pub const MISSING: &str = "Fichier introuvable";
+/// Sous le nom d'un fichier dont le partage ne répond pas.
+pub const SILENT: &str = "Ne répond pas";
 
 /// Dans l'aperçu d'un fichier parti.
 pub const LAST_KNOWN: &str = "Fichier introuvable. Voici son dernier dessin connu.";
@@ -77,6 +81,8 @@ pub mod menu {
     pub const DESTROY: &str = "Supprimer pour de bon…";
     /// Laisser un travail sans fichier.
     pub const SET_ASIDE: &str = "Écarter";
+    /// Pourquoi « Ouvrir son dossier » est grisé.
+    pub const NO_FOLDER: &str = "Ce dossier n'est plus là";
 }
 
 /// Combien d'équipements, en toutes lettres.
