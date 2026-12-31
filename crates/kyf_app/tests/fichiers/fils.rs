@@ -261,7 +261,11 @@ fn un_partage_muet_ne_retarde_pas_un_disque_sain() {
     let near = folder.at("a.kyftopo");
     std::fs::write(&near, bytes(small(1))).unwrap();
     // Un partage qui n'existe pas : le détour le retient avant que le vrai disque n'en sache rien.
-    let far = PathBuf::from(r"\\partage.invalid\plans\a.kyftopo");
+    let far = PathBuf::from(if cfg!(windows) {
+        r"\\partage.invalid\plans\a.kyftopo"
+    } else {
+        "//partage.invalid/plans/a.kyftopo"
+    });
     let (gate, mute) = channel::<()>();
     let (mute, held) = (Arc::new(Mutex::new(mute)), far.clone());
     let disk = Detour {

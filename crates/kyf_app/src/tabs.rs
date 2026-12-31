@@ -105,6 +105,12 @@ impl Tab {
         self.is_given_up || self.keeping.leaving(now) == Leaving::Ready
     }
 
+    /// Il ne se ferme plus. Un oui donné pour cette fermeture ne vaut pas pour la suivante.
+    fn stay(&mut self, now: Duration) {
+        self.keeping.stay(now);
+        self.is_given_up = false;
+    }
+
     fn leave(&mut self) {
         self.session.cancel_drag();
         self.session.hover_at(None);
@@ -660,8 +666,7 @@ impl Tabs {
     pub fn stay(&mut self, now: Duration) {
         self.is_leaving = false;
         for tab in &mut self.all {
-            tab.keeping.stay(now);
-            tab.is_given_up = false;
+            tab.stay(now);
         }
         for (_, tab) in &mut self.closed {
             tab.keeping.stop_lingering();
@@ -685,8 +690,22 @@ impl Tabs {
         if self.is_leaving || self.all.iter().any(is_held) {
             return;
         }
+        self.set_drafts_aside(now);
         while let Some(rank) = self.all.iter().position(|tab| tab.is_given_up) {
             self.drop_tab(rank, now);
+        }
+    }
+
+    /// Le brouillon d'un travail que l'on accepte de perdre est plus ancien que lui : il va dans les versions, pour ne pas revenir au
+    /// lancement suivant à la place de ce qui a été jeté.
+    fn set_drafts_aside(&mut self, now: Duration) {
+        let given_up = self.all.iter_mut().filter(|tab| tab.is_given_up);
+        let works = given_up.map(|tab| {
+            tab.keeping.set_draft_aside();
+            tab.work()
+        });
+        for work in works.collect::<Vec<_>>() {
+            self.follow(work, now);
         }
     }
 
@@ -780,7 +799,7 @@ impl Tabs {
     fn reopen_at(&mut self, which: usize, now: Duration) {
         let (rank, mut tab) = self.closed.remove(which);
         tab.keeping.reopened(now);
-        tab.is_told = false;
+        (tab.is_told, tab.is_given_up) = (false, false);
         let work = tab.work();
         self.all.insert(rank.min(self.all.len()), tab);
         self.show(work, now);
@@ -950,12 +969,8 @@ impl Tabs {
                 found = Some(work);
             }
             FileReply::TakenBy(other) => {
-                // Il se ferme peut-être : l'utilisateur vient de le redemander. Ou il vient de se fermer, et son fil ne le sait pas encore.
-                if !self.is_leaving
-                    && let Some(tab) = self.all.iter_mut().find(|tab| tab.work() == other)
-                {
-                    tab.keeping.stay(now);
-                }
+                // Il se ferme peut-être. Ou il vient de se fermer, et son fil ne le sait pas encore.
+                self.want(other, now);
                 if let Some(which) = self.closed.iter().position(|(_, tab)| tab.work() == other) {
                     self.reopen_at(which, now);
                 }
@@ -995,6 +1010,19 @@ impl Tabs {
         }
     }
 
+    /// L'utilisateur vient de redemander cet onglet : il ne se ferme plus. Si kyfTopo se ferme, il part avec lui, mais pas sans un nouveau
+    /// oui s'il a un travail à perdre.
+    fn want(&mut self, work: Work, now: Duration) {
+        let is_leaving = self.is_leaving;
+        if let Some(tab) = self.all.iter_mut().find(|tab| tab.work() == work) {
+            if is_leaving {
+                tab.is_given_up = false;
+            } else {
+                tab.stay(now);
+            }
+        }
+    }
+
     /// Ce fichier vient de s'ouvrir : dit si un onglet fermé garde un autre travail sur lui, et le met en tête de « Rouvrir ».
     fn announce(&mut self, work: Work, path: Option<&Path>) {
         let is_waiting = |tab: &Tab| tab.keeping.has_unsaved() && tab.keeping.path() == path;
@@ -1019,6 +1047,9 @@ impl Tabs {
             self.advance(work, now);
         }
         self.close_ready(now);
+        if self.is_ready_to_quit(now) {
+            self.set_drafts_aside(now);
+        }
         let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
         for work in closed {
             self.advance(work, now);
@@ -1082,6 +1113,7 @@ impl Tabs {
                 if let Some(rank) = self.rank(work) {
                     self.drop_tab(rank, now);
                 }
+                self.want(other, now);
                 self.show(other, now);
                 if let Some(tab) = self.get(other) {
                     let name = tab.name();

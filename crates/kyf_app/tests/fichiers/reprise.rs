@@ -1,5 +1,6 @@
 //! Ce qu'un arrêt brutal laisse, et ce qu'on en fait.
 
+use crate::faux_disque::FakeDress;
 use crate::monde::{A, World, bytes, ms, s, small};
 use kyf_app::files::{State, Trouble};
 use kyf_app::model::Document;
@@ -126,6 +127,106 @@ fn une_copie_deja_dans_son_fichier_s_en_va_sans_question() {
         assert_eq!(world.tabs.leftovers().len(), usize::from(is_kept));
         assert_eq!(world.local("reprise").len(), usize::from(is_kept));
         assert_eq!((world.read(path).unwrap(), world.tabs.unreadable()), (work, 0));
+    }
+}
+
+/// « Fermer sans garder » alors qu'un brouillon plus ancien est là : il va dans les versions, et n'est plus proposé.
+#[test]
+fn le_vieux_brouillon_d_un_travail_jete_n_est_plus_propose() {
+    for (has_file, quit) in [(true, false), (true, true), (false, false), (false, true)] {
+        let mut world = World::new();
+        let work = if has_file {
+            world.disk.put(A, &bytes(small(1)));
+            world.open(A)
+        } else {
+            world.tabs.add_from(small(3), world.now)
+        };
+        world.weather.borrow_mut().files = Some(112);
+        world.edit(20.0);
+        world.pass(s(5));
+        let old = world.document();
+        assert_eq!(world.local("reprise").len(), 1);
+        world.weather.borrow_mut().local = Some(112);
+        world.edit(20.0);
+        world.pass(s(5));
+        if quit {
+            world.tabs.quit(world.now);
+        } else {
+            world.tabs.close(work, world.now);
+        }
+        world.pass(s(5));
+        assert_eq!(world.tabs.question(world.now), Some(Question::Leave(work)));
+        assert_eq!(world.local("reprise").len(), 1, "rien n'est encore accepté");
+        assert_eq!(world.tabs.close_anyway(work, world.now), quit);
+        world.pass(s(1));
+        assert_eq!(world.tabs.is_ready_to_quit(world.now), quit);
+        assert_eq!(world.local("reprise").len(), 0, "{has_file} {quit}");
+        let versions = world.local("versions");
+        assert!(
+            versions
+                .iter()
+                .any(|path| world.read(path).as_ref() == Some(&old))
+        );
+        let world = restarted(world);
+        assert!(world.tabs.all().is_empty() && world.tabs.leftovers().is_empty());
+    }
+}
+
+/// Il ne peut pas partir : il reste, et la fermeture ne l'attend pas.
+#[test]
+fn un_vieux_brouillon_qui_resiste_ne_retient_rien() {
+    let mut world = World::new();
+    let work = world.tabs.add_from(small(3), world.now);
+    world.edit(20.0);
+    world.pass(s(5));
+    world.weather.borrow_mut().local = Some(112);
+    world.edit(20.0);
+    world.pass(s(5));
+    world.tabs.quit(world.now);
+    world.pass(s(5));
+    // Un autre programme tient ce brouillon.
+    world.disk.hold(&world.local("reprise")[0], true);
+    assert!(world.tabs.close_anyway(work, world.now));
+    world.pass(s(5));
+    assert!(world.tabs.is_ready_to_quit(world.now));
+    assert_eq!(
+        (world.tabs.question(world.now), world.local("reprise").len()),
+        (None, 1)
+    );
+}
+
+/// Le dossier des données de ce poste est chiffré par Windows, donc les copies aussi ; le travail, lui, n'a jamais été protégé.
+#[test]
+fn un_dossier_local_chiffre_ne_protege_pas_le_travail() {
+    for is_saved in [false, true] {
+        let mut world = World::new();
+        world.disk.put(A, &bytes(small(1)));
+        world.open(A);
+        world.weather.borrow_mut().files = (!is_saved).then_some(112);
+        world.edit(20.0);
+        if is_saved {
+            // Le fichier a tout, et la copie est encore là.
+            world.slow(s(600), ms(20));
+        }
+        world.pass(s(3));
+        let mine = world.document();
+        let copies = world.local("reprise");
+        assert_eq!(copies.len(), 1);
+        let encrypted = FakeDress {
+            encrypted: true,
+            ..FakeDress::default()
+        };
+        world.disk.set_dress(&copies[0], encrypted);
+        let mut world = restarted(world);
+        if is_saved {
+            assert!(world.tabs.leftovers().is_empty() && world.local("reprise").is_empty());
+            continue;
+        }
+        let id = world.tabs.leftovers()[0].id;
+        world.tabs.take(id, false, world.now);
+        world.pass(s(5));
+        assert_eq!(world.tabs.question(world.now), None);
+        assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, mine));
     }
 }
 

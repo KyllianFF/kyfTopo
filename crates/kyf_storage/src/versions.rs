@@ -77,6 +77,29 @@ impl Versions {
         put(disk, &path, bytes, secrecy)
     }
 
+    /// Déplace un de nos fichiers parmi les versions. Rien n'est recopié : cela marche sur un disque plein, et il reste chiffré s'il
+    /// l'est. Rend faux s'il est toujours là.
+    pub(crate) fn take_in<D: Disk>(
+        &self,
+        disk: &D,
+        origin: Option<&Path>,
+        reason: Reason,
+        path: &Path,
+    ) -> bool {
+        let bytes = match disk.read(path) {
+            Ok((bytes, _guard)) => bytes,
+            Err(fault) => return fault.cause == Cause::Missing,
+        };
+        let folder = self.folder(origin);
+        // Il existe peut-être : c'est le déplacement qui compte.
+        let _ = disk.make_folder(&folder);
+        let end = format!("-{}-{}.kyftopo", reason.word(), Fingerprint::of(&bytes).short());
+        let to = folder.join(format!("{:012}{end}", disk.now().as_secs()));
+        let mut patience = Patience::without_absence();
+        let moved = patience.insist(disk, Step::Replace, || disk.place(path, &to));
+        moved.is_ok() || disk.look(path).is_err_and(|fault| fault.cause == Cause::Missing)
+    }
+
     /// Relit une version, « l'état d'ouverture » par exemple.
     ///
     /// # Errors
