@@ -1,6 +1,6 @@
 //! Un disque qui demande la permission avant chaque opération : l'essai peut la refuser, ou la faire attendre.
 
-use kyf_storage::{Binned, Cause, Disk, Entry, Fault, Identity, Look, Secrecy};
+use kyf_storage::{Binned, Cause, Disk, Entry, Fault, Identity, Look, Secrecy, Whereabouts};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -134,8 +134,8 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
             .owns()
             .map_or_else(|| self.disk.is_private(folder), Ok)
     }
-    fn is_at_hand(&self, path: &Path) -> bool {
-        self.disk.is_at_hand(path)
+    fn whereabouts(&self, path: &Path) -> Whereabouts {
+        self.disk.whereabouts(path)
     }
     fn lock(&self, path: &Path, make: bool) -> Result<Option<D::Lock>, Fault> {
         self.before.ask(path, Act::Read)?;

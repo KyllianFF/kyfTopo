@@ -1,9 +1,13 @@
 //! L'accueil : les récents et leurs aperçus.
 
 use super::Tabs;
-use crate::files::{Demand, Drawing, Recent, RecentId, ShelfJob};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use crate::files::{Demand, Drawing, Recent, RecentId, Seen, ShelfJob, Whereabouts};
+use kyf_storage::{Secrecy, StorageError};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Les aperçus gardés en mémoire, au plus. Les autres se relisent, sur ce poste.
+const DRAWINGS: usize = 8;
 
 /// Un aperçu.
 pub enum Preview<'a> {
@@ -15,13 +19,28 @@ pub enum Preview<'a> {
     Absent,
 }
 
+/// D'où vient l'ouverture d'un fichier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum From {
+    /// Un clic sur cette ligne.
+    Line(RecentId),
+    /// « Chercher le fichier… », pour cette ligne.
+    Sought(RecentId),
+}
+
 /// La liste des récents, telle que ce poste la garde.
 #[derive(Default)]
 pub struct Recents {
-    pub(super) lines: Vec<Recent>,
-    pub(super) is_known: bool,
-    /// Les derniers aperçus lus.
-    pub(super) drawings: HashMap<RecentId, Option<Box<Drawing>>>,
+    lines: Vec<Recent>,
+    is_known: bool,
+    /// Les derniers aperçus lus, le plus récent à la fin.
+    drawings: Vec<(RecentId, Option<Box<Drawing>>)>,
+    /// Les aperçus demandés, qui n'ont pas répondu.
+    sought: HashSet<RecentId>,
+    /// Ce qu'un clic a appris. Vaut jusqu'à la lecture suivante de la liste.
+    marks: HashMap<RecentId, Whereabouts>,
+    /// La ligne que l'on vient de retirer, tant que « Annuler » la rend.
+    hidden: Option<Recent>,
 }
 
 impl Recents {
@@ -51,12 +70,80 @@ impl Recents {
 
     /// Son aperçu. Ne lit rien : voir [`Tabs::seek_preview`].
     pub fn preview(&self, id: RecentId) -> Preview<'_> {
-        match self.drawings.get(&id) {
-            Some(Some(drawing)) => Preview::Known(drawing),
-            Some(None) => Preview::Absent,
+        match self.drawings.iter().find(|(one, _)| *one == id) {
+            Some((_, Some(drawing))) => Preview::Known(drawing),
+            Some((_, None)) => Preview::Absent,
             None if self.get(id).is_some_and(|line| line.is_protected) => Preview::Absent,
             None => Preview::Waiting,
         }
+    }
+
+    pub(super) fn arrived(&mut self, lines: Vec<Recent>) {
+        (self.lines, self.is_known) = (lines, true);
+        let hidden = self.hidden.as_ref().map(Recent::id);
+        self.lines.retain(|line| Some(line.id()) != hidden);
+        for line in &mut self.lines {
+            let mark = self.marks.get(&line.id());
+            // Ce que le disque de ce poste vient de dire l'emporte.
+            if let Some(mark) = mark
+                && matches!(line.whereabouts, Whereabouts::Here | Whereabouts::Shared)
+            {
+                line.whereabouts = *mark;
+            }
+        }
+    }
+
+    pub(super) fn drew(&mut self, id: RecentId, drawing: Option<Box<Drawing>>) {
+        // Le schéma a pu s'enregistrer depuis la demande : ce dessin-là ne vaut plus.
+        if !self.sought.remove(&id) {
+            return;
+        }
+        self.drawings.retain(|(one, _)| *one != id);
+        self.drawings.push((id, drawing));
+        let excess = self.drawings.len().saturating_sub(DRAWINGS);
+        self.drawings.drain(..excess);
+    }
+
+    /// Ce fichier vient d'être ouvert ou enregistré.
+    pub(super) fn saw(&mut self, seen: &Seen) {
+        let id = RecentId::of(&seen.path);
+        self.drop_drawing(id);
+        self.marks.remove(&id);
+        // Sa ligne revient : l'oublier maintenant retirerait le fichier que l'on regarde.
+        self.hidden.take_if(|line| line.id() == id);
+        if let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) {
+            line.is_protected = seen.secrecy == Secrecy::Encrypted;
+            line.devices = (!line.is_protected).then(|| seen.saving.document().devices().len());
+            line.modified = seen.modified;
+            if matches!(line.whereabouts, Whereabouts::Missing(_) | Whereabouts::Silent) {
+                line.whereabouts = Whereabouts::Here;
+            }
+        }
+    }
+
+    /// Ce qu'un clic a appris de ce fichier. Faux si cela ne dit rien de sa place.
+    pub(super) fn mark(&mut self, id: RecentId, error: &StorageError) -> bool {
+        let Some(found) = Whereabouts::after(error) else {
+            return false;
+        };
+        let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) else {
+            return false;
+        };
+        line.whereabouts = found;
+        self.marks.insert(id, found);
+        true
+    }
+
+    fn drop_drawing(&mut self, id: RecentId) {
+        self.drawings.retain(|(one, _)| *one != id);
+        self.sought.remove(&id);
+    }
+
+    /// Remet une ligne à sa place dans l'ordre.
+    fn insert(&mut self, line: Recent) {
+        self.lines.push(line);
+        self.lines
+            .sort_by_key(|line| (!line.is_pinned, std::cmp::Reverse(line.seen)));
     }
 }
 
@@ -66,40 +153,79 @@ impl Tabs {
         &self.recents
     }
 
-    /// Relit la liste, qu'une autre fenêtre a pu changer : au lancement, et quand l'accueil se montre. Ne va sur aucun partage.
+    /// Relit la liste, qu'une autre fenêtre a pu changer : au lancement, et chaque fois que l'accueil se montre. Ne va sur aucun partage.
     pub fn seek_recents(&mut self) {
+        self.recents.marks.clear();
         self.out.push(Demand::Shelf(ShelfJob::Recents));
     }
 
     /// Demande un aperçu, une demi-seconde après l'arrivée sur sa ligne. Il est lu sur ce poste : ni le fichier ni le réseau ne le sont.
+    /// Peut se redemander à chaque image.
     pub fn seek_preview(&mut self, id: RecentId) {
-        if matches!(self.recents.preview(id), Preview::Waiting) {
+        if matches!(self.recents.preview(id), Preview::Waiting) && self.recents.sought.insert(id) {
             self.out.push(Demand::Shelf(ShelfJob::Preview(id)));
         }
     }
 
-    /// Un clic sur une ligne. C'est le premier accès au fichier d'un partage. S'il n'est plus là, la ligne le dit
-    /// ([`Recent::is_missing`]) ; tout autre refus est un [`super::Event::NotOpened`].
+    /// Un clic sur une ligne. C'est le premier accès au fichier d'un partage. S'il n'est plus là, ou si sa place ne répond pas, la ligne
+    /// le dit : [`Recent::whereabouts`]. Tout autre refus est un [`super::Event::NotOpened`].
     pub fn open_recent(&mut self, id: RecentId) {
         let path = self.recents.get(id).map(|line| line.path.clone());
-        self.open(path);
+        self.open_from(path, Some(From::Line(id)));
     }
 
-    /// « Chercher le fichier… » : cette ligne suit maintenant ce fichier-là, qui s'ouvre.
+    /// « Chercher le fichier… » : ouvre celui-là, et la ligne le suit s'il s'ouvre. Elle garde son épingle.
     pub fn find_recent(&mut self, id: RecentId, path: PathBuf) {
-        self.forget_recent(id);
-        self.open([path]);
+        self.open_from([path], Some(From::Sought(id)));
+    }
+
+    pub(super) fn follow_recent(&mut self, id: RecentId, place: &Path) {
+        let now = RecentId::of(place);
+        if now != id {
+            self.recents.lines.retain(|line| line.id() != id);
+            self.recents.drop_drawing(id);
+            self.out.push(Demand::Shelf(ShelfJob::Follow(id, now)));
+        }
     }
 
     /// « Épingler », ou non.
     pub fn pin_recent(&mut self, id: RecentId, is_pinned: bool) {
+        if let Some(rank) = self.recents.lines.iter().position(|line| line.id() == id) {
+            let line = self.recents.lines.remove(rank);
+            self.recents.insert(Recent { is_pinned, ..line });
+        }
         self.out.push(Demand::Shelf(ShelfJob::Pin(id, is_pinned)));
     }
 
-    /// « Retirer de la liste », avec son aperçu. Le fichier reste, et ses versions aussi.
+    /// « Retirer de la liste ». La ligne s'en va tout de suite, mais rien n'est encore effacé : [`Tabs::unhide_recent`] la rend. Quand
+    /// son message part, appeler [`Tabs::forget_recent`] ; la fermeture de kyfTopo et le retrait d'une autre ligne le font aussi.
+    pub fn hide_recent(&mut self, id: RecentId) {
+        self.forget_hidden(Some(id));
+        if let Some(rank) = self.recents.lines.iter().position(|line| line.id() == id) {
+            self.recents.hidden = Some(self.recents.lines.remove(rank));
+        }
+    }
+
+    /// « Annuler », sur le retrait d'une ligne.
+    pub fn unhide_recent(&mut self, id: RecentId) {
+        if let Some(line) = self.recents.hidden.take_if(|line| line.id() == id) {
+            self.recents.insert(line);
+        }
+    }
+
+    /// Retire la ligne pour de bon, avec son aperçu. Le fichier reste, et ses versions aussi. Sans effet si elle est revenue.
     pub fn forget_recent(&mut self, id: RecentId) {
-        self.recents.lines.retain(|line| line.id() != id);
-        self.recents.drawings.remove(&id);
-        self.out.push(Demand::Shelf(ShelfJob::Forget(id)));
+        if self.recents.hidden.as_ref().is_some_and(|line| line.id() == id) {
+            self.forget_hidden(None);
+        }
+    }
+
+    /// Oublie la ligne retirée, sauf si c'est celle-ci.
+    pub(super) fn forget_hidden(&mut self, except: Option<RecentId>) {
+        let hidden = self.recents.hidden.take_if(|line| Some(line.id()) != except);
+        if let Some(line) = hidden {
+            self.recents.drop_drawing(line.id());
+            self.out.push(Demand::Shelf(ShelfJob::Forget(line.id())));
+        }
     }
 }

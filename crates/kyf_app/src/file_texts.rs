@@ -112,15 +112,6 @@ impl Clock<'_> {
         }
     }
 
-    /// Pour une colonne étroite : « 14 h 28 », « hier », « 24 déc. ».
-    pub fn short(&self, time: Duration) -> String {
-        let when = self.when(time);
-        match when.split_once(" à ") {
-            Some((day, _)) => day.strip_prefix("le ").unwrap_or(day).to_owned(),
-            None => when,
-        }
-    }
-
     /// « à 14 h 28 », « hier à 17 h 05 ».
     fn at(&self, time: Duration) -> String {
         let when = self.when(time);

@@ -48,34 +48,70 @@ const SUPPORTS_POSIX_RENAME: u32 = 0x400;
 
 /// Ce que rend `GetDriveTypeW` pour un disque fixe (`DRIVE_FIXED`).
 const FIXED: u32 = 3;
+/// Et pour un lecteur réseau (`DRIVE_REMOTE`).
+const REMOTE: u32 = 4;
 /// Le contenu de ce fichier est ailleurs : le lire le ferait venir.
 const AWAY: u32 =
     FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
-/// Vrai si lire ce fichier n'attend personne : il est sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu est là.
-/// Ni un partage, ni un lecteur amovible, ni le but d'un lien n'est touché pour le dire.
-pub fn is_at_hand(path: &Path) -> bool {
+/// Ce que l'on sait de la place d'un fichier sans rien attendre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// Il est là, sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu aussi : le lire n'attend personne.
+    Here,
+    /// Pareil, mais son contenu est en ligne : le lire le ferait venir.
+    Online,
+    /// Ce disque fixe est là, pas lui. Vrai si son dossier manque aussi.
+    Missing(bool),
+    /// Un partage. Il n'est pas touché.
+    Far,
+    /// Un lecteur amovible, ou un lien : le regarder pourrait attendre.
+    Unsure,
+}
+
+/// Où est ce fichier. Ni un partage, ni un lecteur amovible, ni le but d'un lien n'est touché pour le dire.
+pub fn whereabouts(path: &Path) -> Whereabouts {
     if !path.is_absolute() {
-        return false;
+        return Whereabouts::Unsure;
     }
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
-        return false;
+        return Whereabouts::Unsure;
     };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return false;
+    let letter = match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return Whereabouts::Far,
+        _ => return Whereabouts::Unsure,
     };
     let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
     // SAFETY: `root` finit par un zéro et vit pendant l'appel, qui ne fait que le lire.
-    if unsafe { GetDriveTypeW(root.as_ptr()) } != FIXED {
-        return false;
+    match unsafe { GetDriveTypeW(root.as_ptr()) } {
+        FIXED => {}
+        REMOTE => return Whereabouts::Far,
+        _ => return Whereabouts::Unsure,
     }
     let mut place = PathBuf::from(prefix.as_os_str());
-    parts.all(|part| {
+    let mut parts = parts.peekable();
+    while let Some(part) = parts.next() {
         place.push(part);
-        let found = place.symlink_metadata();
-        found.is_ok_and(|found| !found.is_symlink() && found.file_attributes() & AWAY == 0)
-    })
+        let is_last = parts.peek().is_none();
+        match place.symlink_metadata() {
+            Ok(found) if found.is_symlink() => return Whereabouts::Unsure,
+            Ok(found) if found.file_attributes() & AWAY != 0 => return Whereabouts::Online,
+            Ok(found) if is_last != found.is_file() => return Whereabouts::Missing(!is_last),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Whereabouts::Missing(!is_last);
+            }
+            Err(_) => return Whereabouts::Unsure,
+        }
+    }
+    Whereabouts::Here
 }
 
 /// Ce qu'un fichier porte en plus de son contenu, et que son remplaçant doit reprendre.
