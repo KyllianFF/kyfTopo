@@ -80,6 +80,12 @@ pub enum Reason {
     ExtraPort,
     /// Étiquettes et renvois que kyfRev et kyfTopo ajoutent à leur export, et le schéma que kyfRev y joint.
     KyfrevExtra,
+    /// Page d'arrière-plan de Visio.
+    BackgroundPage,
+    /// Document d'un autre logiciel, posé dans un dessin de Visio. Il n'est jamais ouvert.
+    EmbeddedObject,
+    /// Connexion d'un dessin de Visio à des données. Elle n'est jamais ouverte, ni lue : elle peut porter un mot de passe.
+    DataConnection,
 }
 
 impl Reason {
@@ -114,7 +120,10 @@ impl Reason {
             | Self::LostShape
             | Self::Unknown
             | Self::ExtraPort
-            | Self::KyfrevExtra => Level::Left,
+            | Self::KyfrevExtra
+            | Self::BackgroundPage
+            | Self::EmbeddedObject
+            | Self::DataConnection => Level::Left,
         }
     }
 }
@@ -217,14 +226,14 @@ impl Report {
         }
     }
 
-    pub(super) fn add_count(&mut self, reason: Reason, count: usize) {
+    pub(crate) fn add_count(&mut self, reason: Reason, count: usize) {
         if count > 0 {
             self.entry(reason).count += count;
         }
     }
 
     /// `text` ne se fabrique que s'il est gardé.
-    pub(super) fn add(
+    pub(crate) fn add(
         &mut self,
         reason: Reason,
         text: impl FnOnce() -> String,
@@ -254,7 +263,8 @@ impl Report {
         let is_left = |name: &&str| {
             !["link", "linkTarget", "kyfrev", "kyfrevPage"].contains(name) && !used.contains(name)
         };
-        let left: Vec<&str> = names().filter(is_left).collect();
+        let given = cell.given.iter().flat_map(|given| given.data);
+        let left: Vec<&str> = names().filter(is_left).chain(given.map(String::as_str)).collect();
         if !left.is_empty() {
             self.add(Reason::Properties, || left.join(", "), None, area);
         }

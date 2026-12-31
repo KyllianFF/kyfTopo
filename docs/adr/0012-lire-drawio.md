@@ -37,7 +37,7 @@ Une icône qui en contient d'autres, sans câble à elle, est un cadre : une bai
 - Les bornes sont celles du dossier de sécurité : 32 Mo, 200 pages, 20 000 équipements et 20 000 câbles dans tout le fichier, 400 000 éléments, 128 niveaux, 128 Mo décompressés, et cent octets pour un au plus.
 - Un premier passage compte les éléments, les niveaux et les attributs avant le vrai lecteur, `roxmltree`, qui compare chaque attribut d'un élément à tous les autres.
 - Les parents d'une forme se suivent sans récursion, et une boucle se voit. Les comparaisons entre formes sont comptées : au-delà d'un milliard, le fichier est refusé. Pendant une page longue, l'utilisateur peut arrêter.
-- Un repère comme `%nom%` recopie une donnée dans une étiquette : tous ensemble, ils ajoutent 8 Mo au plus.
+- Un repère comme `%nom%` recopie une donnée dans une étiquette : tous ensemble, ils ajoutent 8 Mo au plus. Les étiquettes de tout le fichier tiennent en un million de lignes.
 - Une erreur de XML donne sa sorte, sa ligne et sa colonne, sans un mot du fichier.
 - Les données ajoutées à une forme peuvent être des secrets. Le compte rendu cite leur nom, jamais leur valeur ; ni l'adresse d'un lien, ni celle d'une image.
 

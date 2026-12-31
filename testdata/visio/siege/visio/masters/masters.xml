@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Masters xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
+  <Master ID="2" NameU="Router" Name="Routeur"><Rel r:id="rId1"/></Master>
+  <Master ID="3" NameU="Workgroup switch" Name="Commutateur"><Rel r:id="rId2"/></Master>
+  <Master ID="4" NameU="Server" Name="Serveur"><Rel r:id="rId3"/></Master>
+  <Master ID="8" NameU="Dynamic connector" Name="Connecteur dynamique"><Rel r:id="rId4"/></Master>
+  <Master ID="9" NameU="Rectangle" Name="Rectangle"><Rel r:id="rId5"/></Master>
+</Masters>

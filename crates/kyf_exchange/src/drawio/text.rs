@@ -75,18 +75,22 @@ const BREAKS: [&str; 16] = [
 
 /// Les lignes d'une étiquette, sans balise ni ligne vide. Rien n'y est jamais interprété : ni script, ni image, ni lien.
 ///
-/// `value` donne la donnée que cite un repère. `left` : octets que les repères peuvent encore ajouter, dans tout le fichier. À zéro, le
-/// fichier est à refuser.
+/// `value` donne la donnée que cite un repère. `left` : octets que les repères peuvent encore ajouter, dans tout le fichier. `room` :
+/// lignes qu'il peut encore donner, vides comprises, car chacune prend bien plus de place que son texte. À zéro, le fichier est à refuser.
 pub fn lines<'a>(
     label: &str,
     is_html: bool,
     value: impl Fn(&str) -> Option<&'a str>,
     left: &Cell<usize>,
+    room: &Cell<usize>,
 ) -> Vec<String> {
     let label = replaced(label, value, left);
     let plain = if is_html { without_tags(&label) } else { label };
-    let lines = plain.lines().map(one_line);
-    lines.filter(|line| !line.is_empty()).collect()
+    let lines = plain.lines().take_while(|_| {
+        room.set(room.get().saturating_sub(1));
+        room.get() > 0
+    });
+    lines.map(one_line).filter(|line| !line.is_empty()).collect()
 }
 
 /// Remplace `%nom%` par la donnée de ce nom, comme draw.io.
@@ -561,6 +565,26 @@ pub fn cable(line: &str) -> Option<CableText> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lines<'a>(
+        label: &str,
+        is_html: bool,
+        value: impl Fn(&str) -> Option<&'a str>,
+        left: &Cell<usize>,
+    ) -> Vec<String> {
+        super::lines(label, is_html, value, left, &Cell::new(10))
+    }
+
+    /// Ce qui reste compte aussi les lignes vides, et arrête la lecture.
+    #[test]
+    fn les_lignes_d_une_etiquette_sont_comptees() {
+        let room = Cell::new(5);
+        let read = |label: &str| super::lines(label, true, |_| None, &Cell::new(1), &room);
+        assert_eq!(read("a<br><br>b"), ["a", "b"]);
+        assert_eq!(room.get(), 2);
+        assert_eq!(read(&"c\n".repeat(1_000)), ["c"]);
+        assert_eq!(room.get(), 0);
+    }
 
     fn html(label: &str) -> Vec<String> {
         lines(label, true, |_| None, &Cell::new(1))
