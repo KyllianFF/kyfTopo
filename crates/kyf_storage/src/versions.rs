@@ -74,6 +74,13 @@ pub struct Version {
     pub secrecy: Secrecy,
 }
 
+impl Version {
+    /// Vrai si elle est datée d'après maintenant, plus que deux horloges ne s'écartent.
+    fn is_ahead(&self, now: Duration) -> bool {
+        self.taken > now + MARGIN
+    }
+}
+
 /// Ce qu'a donné l'effacement des versions d'un fichier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Erased {
@@ -82,6 +89,10 @@ pub struct Erased {
     /// Combien sont encore là.
     pub left: usize,
 }
+
+/// Ce qu'une horloge peut avancer sur une autre, d'un poste ou d'une fenêtre à l'autre. Une version datée de plus tard que cela vient
+/// d'une horloge remise à l'heure depuis. Et ce qui a moins d'une minute vient d'être gardé : le ménage n'y touche pas.
+const MARGIN: Duration = Duration::from_secs(60);
 
 /// Le dossier des versions, dans les données locales : un dossier par fichier, une copie entière par état.
 ///
@@ -117,8 +128,9 @@ impl Versions {
         let fingerprint = Fingerprint::of(bytes);
         let end = format!("-{}-{}.kyftopo", reason.word(), fingerprint.short());
         let entries = patience.insist(disk, Step::List, || disk.list(&folder))?;
-        // Une copie en clair ne vaut pas pour un fichier chiffré.
-        let last = versions_in(entries).into_iter().next();
+        // Une copie en clair ne vaut pas pour un fichier chiffré, ni une copie datée d'après maintenant : elle partirait d'abord.
+        let now = disk.now();
+        let last = versions_in(entries).into_iter().find(|last| !last.is_ahead(now));
         if let Some(last) = last.filter(|last| last.name.ends_with(&end) && last.secrecy >= secrecy) {
             // Relu en entier : une copie abîmée ne compte pas.
             let path = folder.join(&last.name);
@@ -189,7 +201,8 @@ impl Versions {
         let mut patience = Patience::without_absence();
         match patience.insist(disk, Step::List, || disk.list(&folder)) {
             Ok(entries) => Ok(versions_in(entries)),
-            Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) => Ok(Vec::new()),
+            // 3 : c'est ainsi que Windows dit qu'un dossier n'existe pas.
+            Err(error) if error.cause == Cause::Missing || error.system == Some(3) => Ok(Vec::new()),
             Err(error) => Err(error),
         }
     }
@@ -219,11 +232,15 @@ impl Versions {
     }
 
     /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et `room` octets en tout.
+    /// Ce qui vient d'être gardé reste toujours. Une version datée d'après maintenant ne compte pas parmi les 50, et part d'abord quand la
+    /// place manque : son horloge avançait.
+    ///
     /// La dernière d'un fichier reste toujours. Celle d'un schéma sans fichier peut s'en aller, si la place manque : rien n'en limite le
     /// nombre. Ne touche qu'à des noms de versions. `day` : le numéro du jour d'une date, à l'heure du poste. Sa dernière version le
     /// représente.
     pub fn trim<D: Disk>(&self, disk: &D, room: u64, day: &dyn Fn(Duration) -> i64) {
-        let today = day(disk.now());
+        let now = disk.now();
+        let today = day(now);
         let folders = disk.list(&self.root).unwrap_or_default().into_iter();
         let folders = folders.filter(|entry| entry.kind == Kind::Folder && is_folder(&entry.name));
         // Celles qui restent, sauf la dernière de chaque fichier : de quoi rendre de la place.
@@ -232,25 +249,27 @@ impl Versions {
             let is_draft = !is_print(&folder.name);
             let folder = self.root.join(folder.name);
             let mut days = HashSet::new();
-            for (rank, version) in versions_in(disk.list(&folder).unwrap_or_default())
-                .into_iter()
-                .enumerate()
-            {
+            let all = versions_in(disk.list(&folder).unwrap_or_default());
+            let (ahead, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| one.is_ahead(now));
+            all.extend(ahead);
+            for (rank, version) in all.into_iter().enumerate() {
+                let is_ahead = version.is_ahead(now);
+                let is_new = !is_ahead && now.saturating_sub(version.taken) < MARGIN;
                 let day = day(version.taken);
-                let is_first = days.insert(day);
-                let is_kept = rank < LAST || (is_first && today - day < DAYS);
+                let is_first = !is_ahead && days.insert(day);
+                let is_kept = is_ahead || is_new || rank < LAST || (is_first && today - day < DAYS);
                 let path = folder.join(&version.name);
                 if !is_kept && clear(disk, &path) {
                     continue;
                 }
                 total += version.size;
-                if rank > 0 || is_draft {
-                    spare.push((version.taken, version.size, path));
+                if !is_new && (rank > 0 || is_draft) {
+                    spare.push((!is_ahead, version.taken, version.size, path));
                 }
             }
         }
         spare.sort_unstable();
-        for (_, size, path) in spare {
+        for (.., size, path) in spare {
             if total <= room {
                 return;
             }
@@ -258,6 +277,52 @@ impl Versions {
                 total -= size;
             }
         }
+    }
+
+    /// Le fichier `from` est maintenant `to` : ses versions y vont, et se joignent à celles qui y sont déjà. Une version dont le nom y est
+    /// pris n'écrase rien : elle s'en va si c'est la même, sinon elle reste à l'ancienne place.
+    ///
+    /// # Errors
+    /// L'une d'elles ne se déplace pas : celles qui la précèdent reviennent à l'ancienne place. Aucune n'est perdue.
+    pub fn follow<D: Disk>(&self, disk: &D, from: &Path, to: &Path) -> Result<(), StorageError> {
+        let (old, new) = (self.folder(Owner::File(from)), self.folder(Owner::File(to)));
+        let all = self.list(disk, from)?;
+        if old == new || all.is_empty() {
+            return Ok(());
+        }
+        let mut patience = Patience::without_absence();
+        patience.insist(disk, Step::Create, || disk.make_folder(&new))?;
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for version in all {
+            let (here, there) = (old.join(&version.name), new.join(&version.name));
+            let done = patience.insist(disk, Step::Replace, || disk.place(&here, &there));
+            // Une réponse perdue : c'était fait, ou une autre fenêtre l'a retirée.
+            let is_gone = || disk.look(&here).is_err_and(|fault| fault.cause == Cause::Missing);
+            match done {
+                Ok(()) => moved.push((here, there)),
+                Err(_) if is_gone() => moved.push((here, there)),
+                Err(error) if error.cause == Cause::Exists => {
+                    let read = |path: &Path| disk.read(path).map(|(bytes, _guard)| bytes).ok();
+                    let is_as_safe = disk
+                        .look(&there)
+                        .is_ok_and(|look| look.secrecy >= version.secrecy);
+                    if is_as_safe && read(&here).is_some_and(|own| read(&there) == Some(own)) {
+                        clear(disk, &here);
+                    }
+                }
+                Err(error) => {
+                    for (here, there) in moved.iter().rev() {
+                        let mut patience = Patience::without_absence();
+                        let _ = patience.insist(disk, Step::Replace, || disk.place(there, here));
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        // Vide, il ne sert plus. S'il ne l'est pas, le système le garde.
+        let _ = crate::tidy(disk, &old);
+        let _ = disk.remove_folder(&old);
+        Ok(())
     }
 
     /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.

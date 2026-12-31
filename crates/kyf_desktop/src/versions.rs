@@ -356,7 +356,12 @@ impl Versions {
                             ui.add_space(12.0);
                             ui.horizontal(|ui| {
                                 ui.add_space(SIDE);
-                                say(ui, texts::NO_VERSION, regular(TEXT), palette.second, Role::Label);
+                                let text = if see.history.is_unreadable() {
+                                    texts::UNREADABLE_VERSIONS
+                                } else {
+                                    texts::NO_VERSION
+                                };
+                                say(ui, text, regular(TEXT), palette.second, Role::Label);
                             });
                         }
                     });

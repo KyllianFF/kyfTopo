@@ -123,8 +123,8 @@ impl Drop for Folder {
     }
 }
 
-/// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus : il lit et regarde
-/// encore. Coincé, il n'écrit plus que les brouillons.
+/// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus et ne range rien : il
+/// lit et regarde encore. Coincé, il n'écrit plus que les brouillons.
 struct Gate {
     disks: Disks,
     broken: Nowhere,
@@ -136,6 +136,9 @@ struct Gate {
     /// Le prochain « Enregistrer sous » vise un endroit que Windows ne chiffre pas.
     bare: Arc<AtomicBool>,
     refused: Option<Reply>,
+    /// Les fichiers répondent plus tard que le reste : leurs réponses attendent ici.
+    slow: Arc<AtomicBool>,
+    behind: VecDeque<Reply>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -149,6 +152,7 @@ impl Store for Gate {
                 _ => "autre",
             },
             Demand::Recovery(_, RecoveryJob::Write(..)) => "brouillon",
+            Demand::Recovery(_, RecoveryJob::SetAside(_)) => "écarter",
             Demand::Recovery(..) | Demand::Shelf(_) => "autre",
         };
         self.asked.lock().unwrap().push(name);
@@ -173,8 +177,20 @@ impl Store for Gate {
         if self.held.load(Ordering::Relaxed) || self.late.swap(false, Ordering::Relaxed) {
             return None;
         }
-        let broken = self.refused.take().or_else(|| self.broken.receive());
-        broken.or_else(|| Disks::receive(&self.disks))
+        if !self.slow.load(Ordering::Relaxed)
+            && let Some(reply) = self.behind.pop_front()
+        {
+            return Some(reply);
+        }
+        loop {
+            let broken = self.refused.take().or_else(|| self.broken.receive());
+            let reply = broken.or_else(|| Disks::receive(&self.disks))?;
+            if self.slow.load(Ordering::Relaxed) && matches!(reply, Reply::File(..)) {
+                self.behind.push_back(reply);
+            } else {
+                return Some(reply);
+            }
+        }
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
@@ -219,6 +235,7 @@ struct Bench {
     cut: Arc<AtomicBool>,
     stuck: Arc<AtomicBool>,
     bare: Arc<AtomicBool>,
+    slow: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     planned: Planned,
     /// De quoi rouvrir la même fenêtre, et si le contraste y est élevé.
@@ -240,6 +257,7 @@ impl Bench {
         let disks = Disks::start(folder.folders(), || {}).unwrap();
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
         let (late, stuck, bare) = (Arc::default(), Arc::default(), Arc::default());
+        let slow = Arc::default();
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
@@ -249,6 +267,8 @@ impl Bench {
             stuck: Arc::clone(&stuck),
             bare: Arc::clone(&bare),
             refused: None,
+            slow: Arc::clone(&slow),
+            behind: VecDeque::new(),
             asked: Arc::clone(&asked),
         };
         let planned = Planned::default();
@@ -263,6 +283,7 @@ impl Bench {
             cut,
             stuck,
             bare,
+            slow,
             asked,
             planned,
             remake: Box::new(normal),
@@ -386,6 +407,8 @@ impl Bench {
             stuck: Arc::clone(&self.stuck),
             bare: Arc::clone(&self.bare),
             refused: None,
+            slow: Arc::clone(&self.slow),
+            behind: VecDeque::new(),
             asked: Arc::clone(&self.asked),
         };
         let app = App::bare("Carte d'essai".to_owned());
@@ -713,8 +736,11 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     bench.asks("Écarter");
     let (drafts, versions) = bench.folder.kept();
     bench.window.get_by_label("Écarter").click();
-    bench.until("écarter", |window| window.state().tabs().leftovers().is_empty());
-    assert_eq!(bench.folder.kept(), (drafts - 1, versions + 1));
+    let folder = bench.folder.folders();
+    bench.until("écarter", |_| {
+        (count(&folder.recovery), count(&folder.versions)) == (drafts - 1, versions + 1)
+    });
+    assert!(bench.window.state().tabs().leftovers().is_empty());
     assert!(bench.window.state().is_home());
     assert_eq!(read(&path), old);
 }
@@ -789,7 +815,8 @@ fn reprendre_plusieurs_travaux_en_une_question() {
         assert_eq!(tab.session().document(), wanted, "{}", tab.name());
     }
     assert_eq!(read(&paths[1]), old);
-    assert!(bench.folder.kept().1 >= 1);
+    let versions = bench.folder.folders().versions;
+    bench.until("la version", |_| count(&versions) >= 1);
 }
 
 /// La question attend que l'utilisateur ait fini : elle ne prend ni un geste, ni ce qu'il tape.

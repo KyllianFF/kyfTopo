@@ -1,12 +1,13 @@
 //! Les versions précédentes : les regarder, y revenir, en ouvrir une à côté.
 
 use crate::ailleurs::secret;
+use crate::faux_disque::Breakdown;
 use crate::monde::{A, B, World, bytes, ms, s, small};
 use kyf_app::Command;
-use kyf_app::files::{Failure, Reply, ShelfReply, State, VersionId, open};
+use kyf_app::files::{Failure, RecentId, Reply, ShelfReply, State, VersionId, open};
 use kyf_app::model::Position;
 use kyf_app::session::Session;
-use kyf_app::tabs::{Event, Notice, Save};
+use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
 use kyf_storage::{Cause, Disk, Reason};
 use std::path::Path;
 use std::time::Duration;
@@ -414,4 +415,296 @@ fn ce_qui_ne_se_modifie_pas_ne_revient_pas() {
             .iter()
             .any(|event| matches!(event, Event::NotOpened(..)))
     );
+}
+
+/// Le dossier des versions de ce fichier.
+fn folder(path: &str) -> String {
+    let print = kyf_storage::Fingerprint::of(path.to_lowercase().as_bytes()).to_string();
+    format!("/local/versions/{}", &print[..16])
+}
+
+/// Combien de versions a ce fichier.
+fn count(world: &World, path: &str) -> usize {
+    let start = folder(path);
+    let all = world.local("versions").into_iter();
+    all.filter(|name| name.replace('\\', "/").starts_with(&start))
+        .count()
+}
+
+/// L'horloge avançait : cinquante versions sont datées de plus tard. Ce que l'on quitte en revenant est gardé quand même, après le ménage.
+#[test]
+fn revenir_apres_une_horloge_qui_a_recule_garde_ce_que_l_on_quitte() {
+    let mut world = start(&bytes(small(1)));
+    let later = world.disk.now().as_secs() + 3_600;
+    let content = bytes(small(7));
+    let print = kyf_storage::Fingerprint::of(&content).to_string();
+    for one in 0..50 {
+        let name = format!(
+            "{}/{:012}-working-{}.kyftopo",
+            folder(A),
+            later + one,
+            &print[..16]
+        );
+        world.disk.put(&name, &content);
+    }
+    world.edit(60.0);
+    world.pass(s(10));
+    let before = world.document();
+    world.tabs.show_history(world.shown(), world.now);
+    world.pass(ms(100));
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    world.pass(s(10));
+    assert_eq!(world.document(), small(7));
+    assert!(world.is_kept(&before), "l'état quitté est perdu");
+}
+
+/// « Un fichier porte ce nom : le remplacer ? », alors que l'on regarde une version. Oui ferme les versions, et remplace.
+#[test]
+fn remplacer_pendant_qu_on_regarde_remplace() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    let own = world.document();
+    world.disk.put(B, &bytes(small(9)));
+    world.slow(s(3), ms(20));
+    // Sans l'extension : kyfTopo pose lui-même la question.
+    world
+        .tabs
+        .save_as(work, Path::new(B.trim_end_matches(".kyftopo")), world.now);
+    world.pass(ms(100));
+    look(&mut world, 0);
+    world.pass(s(5));
+    assert!(matches!(
+        world.tabs.question(world.now),
+        Some(Question::Replace(..))
+    ));
+    assert!(world.tabs.shown().unwrap().is_past());
+    world.tabs.replace(world.now);
+    assert!(!world.tabs.shown().unwrap().is_past() && world.tabs.history().is_none());
+    world.pass(s(20));
+    assert_eq!((world.read(B).unwrap(), world.document()), (own.clone(), own));
+    assert_eq!(world.tabs.question(world.now), None);
+    assert!(world.is_kept(&small(9)));
+}
+
+/// Un conflit arrive pendant que l'on regarde. Chaque réponse porte sur le schéma, jamais sur la version, qui reste à l'écran.
+#[test]
+fn un_conflit_se_tranche_pendant_qu_on_regarde() {
+    for choice in [Choice::Beside, Choice::Mine, Choice::Theirs] {
+        let mut world = start(&bytes(small(1)));
+        let work = world.shown();
+        world.edit(20.0);
+        let mine = world.document();
+        assert!(world.disk.other_writes(A, &bytes(small(5))));
+        look(&mut world, 0);
+        world.pass(s(20));
+        assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+        world.tabs.choose(work, choice, world.now);
+        world.pass(s(10));
+        assert_eq!(world.tabs.question(world.now), None, "{choice:?}");
+        assert_eq!(world.document(), small(1), "{choice:?}");
+        // Le schéma, lui, est celui que l'on a choisi, dans son fichier.
+        world.tabs.hide_history(world.now);
+        let (shown, in_a) = match choice {
+            Choice::Theirs => (small(5), small(5)),
+            Choice::Mine => (mine.clone(), mine.clone()),
+            _ => (mine.clone(), small(5)),
+        };
+        assert_eq!(world.document(), shown, "{choice:?}");
+        assert_eq!(world.read(A).unwrap(), in_a, "{choice:?}");
+        assert_eq!(world.state(), State::Saved);
+        for kept in [&mine, &small(5)] {
+            assert!(world.is_kept(kept), "{choice:?}");
+        }
+    }
+}
+
+/// Le schéma a changé de fichier pendant que l'on regardait : ce que l'on quitte se range avec son fichier d'aujourd'hui.
+#[test]
+fn l_etat_quitte_se_range_sous_le_fichier_d_aujourd_hui() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    world.edit(20.0);
+    let mine = world.document();
+    assert!(world.disk.other_writes(A, &bytes(small(5))));
+    look(&mut world, 0);
+    world.pass(s(20));
+    world.tabs.choose(work, Choice::Beside, world.now);
+    world.pass(s(10));
+    let tab = world.tabs.get(work).unwrap();
+    let now = tab.keeping().path().unwrap().to_string_lossy().into_owned();
+    assert!(tab.is_past() && now != A);
+    let before = (count(&world, A), count(&world, &now));
+    world.tabs.go_back(world.now);
+    world.pass(s(10));
+    assert_eq!(world.document(), small(1));
+    assert_eq!((count(&world, A), count(&world, &now)), (before.0, before.1 + 1));
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    assert!(reasons(&world).contains(&Reason::GoingBack));
+    let rank = reasons(&world).iter().position(|one| *one == Reason::GoingBack);
+    look(&mut world, rank.unwrap());
+    assert_eq!(world.document(), mine);
+}
+
+/// kyfTopo se ferme pendant que l'on regarde, et le travail n'est nulle part : la question vient, et « Rester » ne change rien.
+#[test]
+fn fermer_pendant_qu_on_regarde_garde_le_travail() {
+    for goes_back in [false, true] {
+        let mut world = start(&bytes(small(1)));
+        world.edit(20.0);
+        let edited = world.document();
+        look(&mut world, 0);
+        if goes_back {
+            world.tabs.go_back(world.now);
+        }
+        world.tabs.quit(world.now);
+        world.pass(s(5));
+        assert!(world.tabs.is_ready_to_quit(world.now));
+        assert!(world.is_kept(&edited), "{goes_back}");
+    }
+    // Ni le fichier ni ce poste n'écrivent.
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    world.weather.borrow_mut().files = Some(112);
+    world.weather.borrow_mut().local = Some(112);
+    world.edit(20.0);
+    let edited = world.document();
+    look(&mut world, 0);
+    world.tabs.quit(world.now);
+    world.pass(s(5));
+    assert_eq!(world.tabs.question(world.now), Some(Question::Leave(work)));
+    world.tabs.stay(world.now);
+    world.pass(s(1));
+    assert_eq!(
+        (world.tabs.question(world.now), world.document()),
+        (None, small(1))
+    );
+    world.weather.borrow_mut().files = None;
+    world.weather.borrow_mut().local = None;
+    world.tabs.retry(work, world.now);
+    world.pass(s(5));
+    assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, edited));
+}
+
+/// La copie ne serait pas protégée, et la question vient pendant que l'on regarde. Oui ferme les versions, et enregistre.
+#[test]
+fn enregistrer_en_clair_pendant_qu_on_regarde() {
+    let mut world = secret("/usb");
+    let work = world.shown();
+    world.edit(20.0);
+    world.pass(s(10));
+    let own = world.document();
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    world.slow(s(3), ms(20));
+    world
+        .tabs
+        .save_as(work, Path::new("/usb/copie.kyftopo"), world.now);
+    world.pass(ms(100));
+    look(&mut world, 0);
+    world.pass(s(5));
+    assert!(matches!(
+        world.tabs.question(world.now),
+        Some(Question::Unprotected(..))
+    ));
+    world.tabs.accept_in_clear(world.now);
+    assert!(!world.tabs.shown().unwrap().is_past() && world.tabs.history().is_none());
+    world.pass(s(20));
+    assert_eq!(world.read("/usb/copie.kyftopo").unwrap(), own);
+}
+
+/// Le fichier est déplacé hors de kyfTopo, puis retrouvé : ses versions le suivent, même pendant que l'on en regarde une, et se
+/// joignent à celles de la nouvelle place.
+#[test]
+fn chercher_le_fichier_fait_suivre_ses_versions() {
+    for (is_looking, is_joined) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut world = World::new();
+        if is_joined {
+            world.disk.put(B, &bytes(small(8)));
+            world.open(B);
+            world.edit(20.0);
+            world.pass(s(10));
+            world.tabs.close(world.shown(), world.now);
+            world.pass(s(1));
+            world.disk.other_removes(B);
+        }
+        world.disk.put(A, &bytes(small(1)));
+        let work = world.open(A);
+        world.edit(20.0);
+        world.pass(s(10));
+        world.tabs.show_history(work, world.now);
+        world.pass(ms(100));
+        if is_looking {
+            look(&mut world, 0);
+        }
+        let content = world.disk.content(A).unwrap();
+        world.disk.other_removes(A);
+        world.disk.put(B, &content);
+        world.pass(s(20));
+        world.tabs.find(work, B.into());
+        world.pass(s(5));
+        let expected = 1 + usize::from(is_joined);
+        assert_eq!(
+            (count(&world, A), count(&world, B)),
+            (0, expected),
+            "{is_looking}"
+        );
+        assert_eq!(lines(&world).len(), expected, "{is_looking}");
+        assert_eq!(world.tabs.shown().unwrap().is_past(), is_looking);
+        for rank in 0..expected {
+            look(&mut world, rank);
+        }
+        // Un tout autre schéma prend l'ancien nom : il n'a que les siennes.
+        world.disk.put(A, &bytes(small(9)));
+        let other = world.open(A);
+        world.tabs.show_history(other, world.now);
+        world.pass(ms(100));
+        assert_eq!(lines(&world), []);
+    }
+}
+
+/// Depuis l'accueil aussi. Si le déplacement échoue, tout reste à l'ancienne place, et le fichier s'ouvre quand même.
+#[test]
+fn chercher_le_fichier_d_une_ligne_fait_suivre_ses_versions() {
+    for fails in [false, true] {
+        let mut world = start(&bytes(small(1)));
+        world.tabs.close(world.shown(), world.now);
+        world.pass(s(1));
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        let content = world.disk.content(A).unwrap();
+        world.disk.other_removes(A);
+        world.disk.put(B, &content);
+        world.weather.borrow_mut().local = fails.then_some(5);
+        world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
+        world.pass(s(5));
+        assert_eq!(world.tabs.shown().unwrap().keeping().path(), Some(Path::new(B)));
+        let left = if fails { (1, 0) } else { (0, 1) };
+        assert_eq!((count(&world, A), count(&world, B)), left);
+    }
+}
+
+/// Le dossier des versions ne se lit pas : cela se sait, et ne passe pas pour « aucune version ». La fois d'après, il se lit.
+#[test]
+fn un_dossier_de_versions_illisible_se_sait() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    let at = world.disk.operations();
+    let breakdown = Breakdown {
+        at,
+        code: 5,
+        lasts: true,
+        done_anyway: false,
+    };
+    world.disk.break_down(Some(breakdown));
+    world.tabs.show_history(work, world.now);
+    world.pass(s(2));
+    let history = world.tabs.history().unwrap();
+    assert!(history.is_known() && history.is_unreadable() && history.lines().is_empty());
+    world.disk.break_down(None);
+    world.tabs.show_history(work, world.now);
+    world.pass(s(1));
+    assert!(!world.tabs.history().unwrap().is_unreadable());
+    assert_eq!(lines(&world).len(), 1);
 }

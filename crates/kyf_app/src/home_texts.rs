@@ -241,6 +241,8 @@ pub const EARLIER: &str = "Plus tôt";
 pub const NOW: &str = "Maintenant";
 /// Il n'y en a pas d'autre.
 pub const NO_VERSION: &str = "Pas encore d'autre version.";
+/// Leur dossier ne s'est pas laissé lire.
+pub const UNREADABLE_VERSIONS: &str = "Les versions n'ont pas pu être lues.";
 /// Ferme le panneau.
 pub const CLOSE: &str = "Fermer les versions";
 

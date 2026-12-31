@@ -73,6 +73,43 @@ fn reprendre_sans_le_fichier_attend_son_retour() {
     assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, work));
 }
 
+/// Trois travaux pour un même fichier, de trois lancements : seul le plus récent peut y aller, dans quelque ordre qu'on les rouvre.
+#[test]
+fn seul_le_travail_le_plus_recent_va_dans_son_fichier() {
+    for order in [[2, 1, 0], [1, 0, 2], [0, 1, 2]] {
+        let mut world = World::new();
+        world.disk.put(A, &bytes(small(1)));
+        for rank in 0..3 {
+            world.open(A);
+            world.weather.borrow_mut().files = Some(112);
+            world.edit(20.0 * f64::from(rank + 1));
+            world.pass(s(3));
+            world.disk.tick(s(60));
+            world = restarted(world);
+        }
+        let kept: Vec<_> = world
+            .tabs
+            .unsaved()
+            .iter()
+            .map(|one| (one.kept, one.session.document().clone()))
+            .collect();
+        let beside: Vec<bool> = world.tabs.unsaved().iter().map(|one| one.goes_beside).collect();
+        assert_eq!(beside, [false, true, true]);
+        for rank in order {
+            world.tabs.reopen_kept(kept[rank].0, world.now);
+            world.pass(s(5));
+            assert_eq!(world.document(), kept[rank].1);
+        }
+        assert_eq!(world.read(A).unwrap(), kept[0].1, "{order:?}");
+        let files = world
+            .tabs
+            .all()
+            .iter()
+            .filter(|tab| tab.keeping().path().is_some());
+        assert_eq!(files.count(), 1);
+    }
+}
+
 #[test]
 fn ecarter_met_le_travail_dans_les_versions() {
     let (mut world, work) = stopped();

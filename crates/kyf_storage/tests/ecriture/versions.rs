@@ -164,6 +164,10 @@ fn la_derniere_d_un_schema_sans_fichier_rend_sa_place() {
     let each = 10;
     trim(&disk, 2 * each + list(&disk, FILE)[0].size);
     assert_eq!((counts(&disk, "unnamed-").len(), list(&disk, FILE).len()), (2, 1));
+    // La toute dernière vient d'être gardée : elle attend une minute.
+    trim(&disk, 0);
+    assert_eq!((counts(&disk, "unnamed-").len(), list(&disk, FILE).len()), (1, 1));
+    disk.tick(Duration::from_secs(60));
     trim(&disk, 0);
     assert_eq!((counts(&disk, "unnamed-").len(), list(&disk, FILE).len()), (0, 1));
 }
@@ -317,4 +321,228 @@ fn une_version_abimee_ou_d_un_autre_nom_ne_se_lit_pas() {
     assert!(list(&disk, OTHER).is_empty());
     let entries = disk.list(&PathBuf::from(VERSIONS)).unwrap();
     assert!(entries.iter().all(|entry| entry.kind == Kind::Folder));
+}
+
+/// Des versions datées de tant de secondes après maintenant, dans le dossier de ce fichier.
+fn put_ahead(disk: &FakeDisk, path: &str, count: u64, ahead: u64) {
+    versions()
+        .keep(
+            disk,
+            Owner::File(Path::new(path)),
+            Reason::Working,
+            b"x",
+            Secrecy::Ordinary,
+        )
+        .unwrap();
+    let folder = folder_of(disk, path);
+    for one in 0..count {
+        let taken = disk.now().as_secs() + ahead + one;
+        disk.put(
+            &format!("{folder}/{taken:012}-working-{one:016x}.kyftopo"),
+            b"avance",
+        );
+    }
+}
+
+/// Le dossier de ses versions.
+fn folder_of(disk: &FakeDisk, path: &str) -> String {
+    let version = list(disk, path).remove(0).name;
+    let mut names = disk.names().into_iter();
+    let own = names.rfind(|name| name.ends_with(&version)).unwrap();
+    Path::new(&own).parent().unwrap().to_string_lossy().into_owned()
+}
+
+/// L'horloge avançait, puis elle est remise à l'heure : ce que l'on vient de garder reste, quelle que soit la raison, et ce qui est daté
+/// d'après maintenant part d'abord quand la place manque.
+#[test]
+fn l_horloge_qui_recule_ne_retire_pas_ce_qui_vient_d_etre_garde() {
+    for ahead in [5, 59, 61, 600, 365 * DAY] {
+        for reason in [Reason::Opened, Reason::SetAside, Reason::GoingBack] {
+            let disk = midnight();
+            put_ahead(&disk, FILE, 60, ahead);
+            for hour in 0_u8..4 {
+                disk.tick(Duration::from_secs(1));
+                let owner = Owner::File(Path::new(FILE));
+                let kept = versions().keep(&disk, owner, reason, &[hour; 10], Secrecy::Ordinary);
+                let kept = kept.unwrap().path().to_string_lossy().into_owned();
+                for room in [VERSIONS_ROOM, 0] {
+                    trim(&disk, room);
+                    assert!(disk.content(&kept).is_some(), "{ahead} {reason:?} {hour} {room}");
+                }
+                if ahead > 100 {
+                    assert!(
+                        list(&disk, FILE).iter().all(|one| one.taken <= disk.now()),
+                        "{ahead}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Une avance de quelques secondes, d'un autre poste ou d'une autre fenêtre, n'est pas « après maintenant » : ces versions-là comptent
+/// parmi les cinquante. Au-delà d'une minute, elles ne prennent la place de personne.
+#[test]
+fn quelques_secondes_d_avance_comptent_comme_maintenant() {
+    for (ahead, left) in [(3, 50), (59, 50), (3_600, 61)] {
+        let disk = midnight();
+        put_ahead(&disk, FILE, 0, 0);
+        let folder = folder_of(&disk, FILE);
+        for one in 0..60 {
+            let taken = disk.now().as_secs() + ahead;
+            disk.put(&format!("{folder}/{taken:012}-working-{one:016x}.kyftopo"), b"x");
+        }
+        // Elles viennent d'arriver : le ménage attend une minute.
+        trim(&disk, VERSIONS_ROOM);
+        assert_eq!(list(&disk, FILE).len(), 61, "{ahead}");
+        disk.tick(Duration::from_secs(120));
+        trim(&disk, VERSIONS_ROOM);
+        assert_eq!(list(&disk, FILE).len(), left, "{ahead}");
+    }
+}
+
+/// Un état déjà gardé, mais daté d'après maintenant, partirait d'abord : il se garde de nouveau.
+#[test]
+fn un_exemplaire_date_du_futur_ne_vaut_pas_pour_maintenant() {
+    let disk = midnight();
+    let keep = || {
+        versions()
+            .keep(
+                &disk,
+                Owner::File(Path::new(FILE)),
+                Reason::Opened,
+                b"a",
+                Secrecy::Ordinary,
+            )
+            .unwrap()
+            .path()
+            .to_owned()
+    };
+    let kept = keep();
+    let folder = folder_of(&disk, FILE);
+    let content = disk.content(&kept.to_string_lossy()).unwrap();
+    let end = kept.file_name().unwrap().to_string_lossy()[12..].to_owned();
+    disk.other_removes(&kept.to_string_lossy());
+    disk.put(
+        &format!("{folder}/{:012}{end}", disk.now().as_secs() + DAY),
+        &content,
+    );
+    let again = keep();
+    assert_eq!(list(&disk, FILE).len(), 2);
+    trim(&disk, 0);
+    assert!(disk.content(&again.to_string_lossy()).is_some());
+    // S'il n'y a que lui, c'est la dernière de ce fichier : elle reste.
+    disk.other_removes(&again.to_string_lossy());
+    disk.put(
+        &format!("{folder}/{:012}{end}", disk.now().as_secs() + DAY),
+        &content,
+    );
+    trim(&disk, 0);
+    assert_eq!(list(&disk, FILE).len(), 1);
+}
+
+fn follow(disk: &FakeDisk) -> bool {
+    versions().follow(disk, Path::new(FILE), Path::new(OTHER)).is_ok()
+}
+
+/// Un fichier déplacé, dont la nouvelle place a déjà des versions : les deux listes n'en font qu'une, et rien n'est écrasé.
+#[test]
+fn les_versions_suivent_leur_fichier_et_se_joignent_aux_autres() {
+    let disk = midnight();
+    assert!(follow(&disk), "rien à déplacer n'est pas un échec");
+    for path in [FILE, OTHER, FILE, OTHER] {
+        disk.tick(Duration::from_secs(60));
+        keep(&disk, path);
+    }
+    let folders = [FILE, OTHER].map(|path| folder_of(&disk, path));
+    // Le même état, gardé des deux côtés à la même heure : un seul suffit. Et un nom pris par un autre contenu.
+    for (path, folder, clash) in [
+        (FILE, &folders[0], b"un".as_slice()),
+        (OTHER, &folders[1], b"deux"),
+    ] {
+        versions()
+            .keep(
+                &disk,
+                Owner::File(Path::new(path)),
+                Reason::Opened,
+                b"commun",
+                Secrecy::Ordinary,
+            )
+            .unwrap();
+        let name = format!("{folder}/000000000009-opened-0123456789abcdef.kyftopo");
+        disk.put(&name, clash);
+    }
+    assert_eq!((list(&disk, FILE).len(), list(&disk, OTHER).len()), (4, 4));
+    follow(&disk);
+    let all = list(&disk, OTHER);
+    assert_eq!(all.len(), 6);
+    assert!(all.windows(2).all(|two| two[0].taken >= two[1].taken));
+    // Celle-là n'écrase pas l'autre : elle reste où elle est.
+    assert_eq!(list(&disk, FILE).len(), 1);
+    let name = "000000000009-opened-0123456789abcdef.kyftopo";
+    assert_eq!(disk.content(&format!("{}/{name}", folders[0])).unwrap(), b"un");
+    // Le même fichier, écrit autrement.
+    assert!(
+        versions()
+            .follow(&disk, Path::new(OTHER), Path::new(&OTHER.to_uppercase()))
+            .is_ok()
+    );
+    assert_eq!(list(&disk, OTHER).len(), 6);
+}
+
+/// Une panne à n'importe quelle étape : tout est à l'ancienne place, ou tout est à la nouvelle. Une panne qui dure peut en laisser des
+/// deux côtés, jamais en perdre.
+#[test]
+fn une_panne_pendant_le_deplacement_ne_perd_aucune_version() {
+    let start = || {
+        let disk = midnight();
+        for path in [FILE, FILE, OTHER, FILE] {
+            disk.tick(Duration::from_secs(60));
+            keep(&disk, path);
+        }
+        disk.restart();
+        disk
+    };
+    let disk = start();
+    assert!(follow(&disk));
+    let operations = disk.operations();
+    for at in 0..operations {
+        for (code, lasts) in [(5, false), (5, true), (112, false), (112, true)] {
+            for done_anyway in [false, true] {
+                let disk = start();
+                disk.break_down(Some(Breakdown {
+                    at,
+                    code,
+                    lasts,
+                    done_anyway,
+                }));
+                let is_done = follow(&disk);
+                disk.break_down(None);
+                let counts = (list(&disk, FILE).len(), list(&disk, OTHER).len());
+                let what = format!("{at} {code} {lasts} {done_anyway} {is_done} {counts:?}");
+                assert_eq!(counts.0 + counts.1, 4, "{what}");
+                if !lasts {
+                    assert!(counts == if is_done { (0, 4) } else { (3, 1) }, "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// Un dossier illisible n'est pas un dossier vide.
+#[test]
+fn un_dossier_de_versions_illisible_se_dit() {
+    let disk = midnight();
+    assert_eq!(list(&disk, FILE), []);
+    keep(&disk, FILE);
+    for code in [5, 53, 1117] {
+        disk.restart();
+        disk.break_down(Some(Breakdown {
+            at: 0,
+            code,
+            lasts: true,
+            done_anyway: false,
+        }));
+        assert!(versions().list(&disk, Path::new(FILE)).is_err(), "{code}");
+    }
 }

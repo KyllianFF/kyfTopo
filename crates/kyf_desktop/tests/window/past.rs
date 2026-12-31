@@ -15,10 +15,6 @@ fn later(bench: &mut Bench, seconds: f64) {
     bench.window.input_mut().time = None;
 }
 
-fn document(bench: &Bench) -> Document {
-    bench.window.state().session().document().clone()
-}
-
 fn save(bench: &mut Bench) {
     bench.key(CONTROL, Key::S);
     bench.until("enregistrer", |window| state(window) == State::Saved);
@@ -350,4 +346,61 @@ fn un_schema_protege_n_a_pas_d_apercu() {
     bench.rest_on("Étage type", 0.8);
     assert!(shows(&bench.window, "Pas d'aperçu : ce schéma est protégé."));
     assert!(!shows(&bench.window, "Il sera gardé"));
+}
+
+/// « Remplacer ? » se pose alors que l'on regarde une version : Oui ferme les versions, rend sa vue au schéma, et c'est lui qui s'écrit.
+#[test]
+fn remplacer_un_fichier_depuis_une_version() {
+    let mut bench = Bench::new();
+    let (_, _, last) = worked(&mut bench);
+    let other = bench.file("autre.kyftopo", template(0));
+    bench.window.state_mut().session_mut().pan_by(35.0, -20.0);
+    bench.window.run();
+    let before = seen_at(&bench, 0.0);
+    // La question attend sa réponse du disque pendant que l'on va aux versions.
+    bench.plan(&[&bench.folder.at("autre")]);
+    bench.slow.store(true, Ordering::Relaxed);
+    bench.key(SHIFTED, Key::S);
+    open_history(&mut bench, 2);
+    look(&mut bench, 1);
+    bench.slow.store(false, Ordering::Relaxed);
+    bench.until("la question", |window| shows(window, "Remplacer"));
+    bench.window.run();
+    assert_ne!(document(&bench), last);
+    bench.window.get_by_label("Remplacer").click();
+    bench.until("remplacer", |_| read(&other) == last);
+    bench.window.run();
+    assert!(history(&bench.window).is_none());
+    assert_eq!((bench.shown(), document(&bench)), ("autre".to_owned(), last));
+    assert!(is_near(seen_at(&bench, 0.0), before), "le plan a bougé");
+}
+
+/// Leur dossier ne se lit pas : une phrase le dit, et jamais « Pas encore d'autre version. ».
+#[test]
+fn des_versions_illisibles_se_disent() {
+    let mut bench = Bench::new();
+    worked(&mut bench);
+    let folder = bench.folder.folders().versions;
+    // La seconde version s'écrit après l'enregistrement.
+    bench.until("les versions", |_| count(&folder) == 2);
+    wait(&mut bench.window, 1.0);
+    let own = std::fs::read_dir(&folder)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let aside = folder.with_file_name("a-cote");
+    std::fs::rename(&own, &aside).unwrap();
+    // Un fichier à la place du dossier : Windows refuse de le lire comme un dossier.
+    std::fs::write(&own, b"").unwrap();
+    open_history(&mut bench, 0);
+    assert!(shows(&bench.window, "Les versions n'ont pas pu être lues."));
+    assert!(!shows(&bench.window, "Pas encore d'autre version."));
+    std::fs::remove_file(&own).unwrap();
+    std::fs::rename(&aside, &own).unwrap();
+    bench.window.get_by_label("Fermer les versions").click();
+    bench.window.run();
+    open_history(&mut bench, 2);
+    assert!(!shows(&bench.window, "Les versions n'ont pas pu être lues."));
 }

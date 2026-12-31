@@ -17,7 +17,7 @@ use super::jobs::{
     Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob,
     RecoveryReply, Written,
 };
-use super::{Note, Saving, Seen};
+use super::{Note, RecentId, Saving, Seen};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_model::Document;
@@ -111,6 +111,8 @@ pub(crate) enum Effect {
     Stay(bool),
     /// Rouvert, il laisse la place à un autre onglet, qui a maintenant son fichier.
     GiveWay(Work),
+    /// « Chercher le fichier… » : il était au premier chemin, il est au second. Ses versions le suivent.
+    Moved(PathBuf, PathBuf),
     /// Son fichier vient d'être enregistré, ou relu : pour la liste des récents.
     Seen(Box<Seen>),
     /// À dire à l'utilisateur.
@@ -831,6 +833,12 @@ impl Keeping {
         self.reopening = self.place.is_some();
     }
 
+    /// Fermé, il perd son fichier, et prend ce nom : un travail plus récent y a droit.
+    pub(crate) fn leave_file(&mut self, title: String, now: Duration) {
+        self.detach(now);
+        self.title = title;
+    }
+
     /// Si l'onglet peut se fermer. D'abord le fichier ; après deux secondes, la copie de reprise suffit ; si aucun des deux n'a le
     /// travail, c'est à l'utilisateur de décider.
     pub fn leaving(&self, now: Duration) -> Leaving {
@@ -1273,6 +1281,17 @@ impl Keeping {
             }
             FileReply::Attached(place, lock, found) => {
                 let behind = self.file.behind;
+                let sought = match &away.goal {
+                    Goal::Find(path, _) => Some(RecentId::of(path)),
+                    _ => None,
+                };
+                // Une recherche que personne n'a demandée va où il était déjà.
+                if let Some(old) = self.path()
+                    && sought.is_some_and(|sought| sought != RecentId::of(old))
+                {
+                    let moved = Effect::Moved(old.to_owned(), place.path.clone());
+                    self.out.push(moved);
+                }
                 self.move_to(away.errand);
                 self.secrecy = self.secrecy.max(place.secrecy);
                 self.theirs_at = place.modified;

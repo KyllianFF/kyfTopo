@@ -100,6 +100,14 @@ impl Notices {
         self.behind.is_some() || self.shown.as_ref().is_some_and(Shown::puts_back)
     }
 
+    /// Moins de lignes sont à rendre : leur message change de mots, et garde le temps qui lui reste.
+    pub fn reword(&mut self, notice: Notice) {
+        let mut all = [&mut self.shown, &mut self.behind].into_iter().flatten();
+        if let Some(own) = all.find(|own| own.puts_back()) {
+            own.notice = notice;
+        }
+    }
+
     /// Plus aucune ligne n'est à rendre : « Annuler » s'en va.
     pub fn no_longer_puts_back(&mut self) {
         self.behind = None;

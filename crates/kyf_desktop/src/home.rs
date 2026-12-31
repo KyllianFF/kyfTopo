@@ -29,7 +29,7 @@ use kyf_app::home_texts::{self as texts, menu};
 use kyf_app::model::fold;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
-use kyf_app::tabs::{Preview, Tab, Tabs};
+use kyf_app::tabs::{KeptWork, Preview, Tab, Tabs, Unsaved};
 use peek::Peek;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -81,6 +81,15 @@ pub enum Key {
     Draft(LeftoverId),
     /// Un schéma sans fichier, fermé depuis ce lancement.
     Closed(Work),
+}
+
+impl From<KeptWork> for Key {
+    fn from(kept: KeptWork) -> Self {
+        match kept {
+            KeptWork::Closed(work) => Self::Closed(work),
+            KeptWork::Left(id) => Self::Draft(id),
+        }
+    }
 }
 
 /// Ce que l'accueil demande.
@@ -231,40 +240,6 @@ struct Row<'a> {
     draft: Option<Key>,
 }
 
-/// Un travail fermé qui a un fichier, mais qui n'y est pas en entier.
-#[derive(Clone)]
-struct Unsaved<'a> {
-    key: Key,
-    name: String,
-    session: &'a Session,
-    time: Duration,
-}
-
-/// Ces travaux, par fichier. Un seul par fichier va sur sa ligne : le plus récent. Les autres ont la leur.
-fn unsaved<'a>(tabs: &'a Tabs, closed: &HashMap<Work, Duration>) -> Vec<(RecentId, Unsaved<'a>)> {
-    let own = tabs.closed_unsaved().filter_map(|tab| {
-        let draft = Unsaved {
-            key: Key::Closed(tab.work()),
-            name: tab.name(),
-            session: tab.session(),
-            time: closed.get(&tab.work()).copied().unwrap_or_default(),
-        };
-        Some((RecentId::of(tab.keeping().path()?), draft))
-    });
-    let left = tabs.leftovers().iter().filter_map(|left| {
-        let draft = Unsaved {
-            key: Key::Draft(left.id),
-            name: left.note.name.clone(),
-            session: &left.session,
-            time: Duration::from_secs(left.note.written),
-        };
-        Some((RecentId::of(left.note.path.as_ref()?), draft))
-    });
-    let mut all: Vec<_> = own.chain(left).collect();
-    all.sort_by_key(|(_, draft)| std::cmp::Reverse(draft.time));
-    all
-}
-
 /// Son dernier dessin connu.
 #[derive(Clone, Copy)]
 enum Picture<'a> {
@@ -280,7 +255,12 @@ enum Picture<'a> {
 
 impl<'a> Row<'a> {
     /// `tab` : l'onglet où il est. `draft` : son travail gardé.
-    fn file(recent: &'a Recent, tabs: &'a Tabs, tab: Option<Work>, draft: Option<Unsaved<'a>>) -> Self {
+    fn file(
+        recent: &'a Recent,
+        tabs: &'a Tabs,
+        tab: Option<Work>,
+        draft: Option<(Unsaved<'a>, Duration)>,
+    ) -> Self {
         let (glyph, under) = match recent.whereabouts {
             Whereabouts::Here => (Glyph::Diagram, texts::folder(&recent.folder())),
             Whereabouts::Shared => (Glyph::Network, texts::SHARED.to_owned()),
@@ -307,7 +287,7 @@ impl<'a> Row<'a> {
             tab,
             draft: None,
         };
-        if let Some(draft) = draft {
+        if let Some((draft, time)) = draft {
             let is_missing = row.is_missing();
             row.under = if is_missing {
                 texts::MISSING_DRAFT
@@ -316,15 +296,19 @@ impl<'a> Row<'a> {
             }
             .to_owned();
             row.devices = Some(draft.session.document().devices().len());
-            row.time = Some(draft.time);
-            row.picture = Picture::Known(draft.session, draft.time);
-            row.draft = Some(draft.key);
+            row.time = Some(time);
+            row.picture = Picture::Known(draft.session, time);
+            row.draft = Some(draft.kept.into());
         }
         row
     }
 
     /// Les schémas sans fichier, et les travaux dont le fichier n'a pas de ligne, le plus récent d'abord.
-    fn drafts(tabs: &'a Tabs, closed: &HashMap<Work, Duration>, lone: Vec<Unsaved<'a>>) -> Vec<Self> {
+    fn drafts(
+        tabs: &'a Tabs,
+        closed: &HashMap<Work, Duration>,
+        lone: Vec<(Unsaved<'a>, Duration)>,
+    ) -> Vec<Self> {
         let row = |key, name: String, under: &str, session: &'a Session, time: Duration| Self {
             key,
             name,
@@ -351,7 +335,7 @@ impl<'a> Row<'a> {
             draft(Key::Draft(left.id), left.note.name.clone(), &left.session, time)
         });
         let lone = lone.into_iter();
-        let lone = lone.map(|own| row(own.key, own.name, texts::UNSAVED, own.session, own.time));
+        let lone = lone.map(|(own, time)| row(own.kept.into(), own.name, texts::UNSAVED, own.session, time));
         let mut all: Vec<Self> = own.chain(left).chain(lone).collect();
         all.sort_by_key(|row| std::cmp::Reverse(row.time));
         all
@@ -562,14 +546,18 @@ impl Home {
         // Une empreinte par onglet et par image, et non par ligne.
         let own = |tab: &Tab| Some((RecentId::of(tab.keeping().path()?), tab.work()));
         let open: HashMap<RecentId, Work> = tabs.all().iter().filter_map(own).collect();
-        // La ligne d'un fichier ouvert mène à son onglet : un travail gardé, que cet onglet n'a pas, a la sienne.
-        let known = recents.iter().map(Recent::id).filter(|id| !open.contains_key(id));
-        let known: HashSet<RecentId> = known.collect();
-        for (id, draft) in unsaved(tabs, &self.closed) {
-            if known.contains(&id) && !works.contains_key(&id) {
-                works.insert(id, draft);
+        let known: HashSet<RecentId> = recents.iter().map(Recent::id).collect();
+        for draft in tabs.unsaved() {
+            let time = match draft.kept {
+                KeptWork::Closed(work) => self.closed.get(&work).copied(),
+                KeptWork::Left(_) => draft.written,
+            };
+            let time = time.unwrap_or_default();
+            // Un seul travail va sur la ligne de son fichier, et aucun si ce fichier est ouvert : elle mène alors à son onglet.
+            if !draft.goes_beside && known.contains(&draft.file) {
+                works.insert(draft.file, (draft, time));
             } else {
-                lone.push(draft);
+                lone.push((draft, time));
             }
         }
         let drafts = Row::drafts(tabs, &self.closed, lone);

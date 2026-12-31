@@ -200,6 +200,8 @@ pub enum ShelfJob {
     Forget(RecentId),
     /// « Chercher le fichier… » : la première ligne suit maintenant le fichier de la seconde, et lui laisse son épingle.
     Follow(RecentId, RecentId),
+    /// Ce fichier était au premier chemin, il est au second : ses versions le suivent, si elles le peuvent.
+    Move(PathBuf, PathBuf),
     /// Donner son dernier dessin.
     Preview(RecentId),
     /// Donner la liste des versions du fichier de ce travail, sans en ouvrir aucune.
@@ -223,7 +225,9 @@ impl ShelfJob {
             Self::Recents | Self::Trim(_) => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
-            Self::Versions(_, path)
+            // Sa nouvelle place : la liste demandée ensuite doit la suivre.
+            Self::Move(_, path)
+            | Self::Versions(_, path)
             | Self::Count(_, path, _)
             | Self::Look(_, path, _)
             | Self::Keep(_, path, ..)
@@ -237,9 +241,9 @@ impl ShelfJob {
             Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
                 ShelfReply::Recents(Vec::new())
             }
-            Self::Seen(_) | Self::Trim(_) => return None,
+            Self::Seen(_) | Self::Move(..) | Self::Trim(_) => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
-            Self::Versions(work, _) => ShelfReply::Versions(*work, Vec::new()),
+            Self::Versions(work, _) => ShelfReply::Versions(*work, Err(Failure::Crash)),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
             Self::Look(work, _, id) => ShelfReply::Looked(*work, *id, Err(Failure::Crash)),
             Self::Keep(work, _, reason, saving, _) => {
@@ -256,8 +260,8 @@ pub enum ShelfReply {
     Recents(Vec<Recent>),
     /// Le dernier dessin. `None` : il n'y en a pas sur ce poste.
     Preview(RecentId, Option<Box<Drawing>>),
-    /// Les versions, la plus récente d'abord, sans leurs équipements.
-    Versions(Work, Vec<Past>),
+    /// Les versions, la plus récente d'abord, sans leurs équipements. Un dossier illisible n'est pas une liste vide.
+    Versions(Work, Result<Vec<Past>, Failure>),
     /// Les équipements de certaines. Une version qui ne s'ouvre pas n'y est pas.
     Counted(Work, Vec<(VersionId, usize)>),
     /// La version demandée, avec sa protection.
@@ -306,6 +310,10 @@ impl<D: Disk> ShelfDesk<D> {
             ShelfJob::Pin(id, is_pinned) => recents.pin(disk, id, is_pinned),
             ShelfJob::Forget(id) => recents.forget(disk, id),
             ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
+            ShelfJob::Move(old, new) => {
+                let _ = self.versions.follow(disk, &old, &new);
+                return None;
+            }
             ShelfJob::Preview(id) => {
                 return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));
             }
@@ -331,15 +339,15 @@ impl<D: Disk> ShelfDesk<D> {
         Some(ShelfReply::Recents(recents.list(disk)))
     }
 
-    fn pasts(&self, path: &Path) -> Vec<Past> {
-        let all = self.versions.list(&self.disk, path).unwrap_or_default();
+    fn pasts(&self, path: &Path) -> Result<Vec<Past>, Failure> {
+        let all = self.versions.list(&self.disk, path)?;
         let past = |version: &Version| Past {
             id: VersionId::of(version),
             taken: version.taken,
             reason: version.reason,
             devices: None,
         };
-        all.iter().map(past).collect()
+        Ok(all.iter().map(past).collect())
     }
 
     fn count(&self, path: &Path, ids: &[VersionId]) -> Vec<(VersionId, usize)> {

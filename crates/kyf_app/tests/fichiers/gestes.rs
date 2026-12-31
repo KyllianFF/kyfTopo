@@ -8,7 +8,7 @@ use crate::monde::{A, B, Weather, World, bytes, ms, s, small};
 use crate::reprise::restarted;
 use kyf_app::files::{State, Trouble, Work};
 use kyf_app::model::Document;
-use kyf_app::tabs::{Choice, Question, Tab};
+use kyf_app::tabs::{Choice, KeptWork, Question, Tab};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -188,7 +188,14 @@ impl Witness {
                 }
                 world.tabs.close(work, world.now);
             }
-            (17..=18, _) => world.tabs.reopen(world.now),
+            (17, _) => world.tabs.reopen(world.now),
+            // Depuis l'accueil, dans n'importe quel ordre : un travail ancien va à côté.
+            (18, _) => {
+                let kept: Vec<_> = world.tabs.unsaved().iter().map(|one| one.kept).collect();
+                if let Some(kept) = kept.get(dice.roll(3) as usize) {
+                    world.tabs.reopen_kept(*kept, world.now);
+                }
+            }
             (19, Some(_)) => {
                 let all = world.tabs.all();
                 let work = all[dice.roll(all.len() as u64) as usize].work();
@@ -376,6 +383,17 @@ impl Witness {
             match dice.roll(3) {
                 0 => drop(world.tabs.take(id, dice.roll(3) == 0, world.now)),
                 1 => world.tabs.set_aside(id),
+                _ if dice.roll(2) == 0 => {
+                    let kept = world
+                        .tabs
+                        .unsaved()
+                        .iter()
+                        .map(|one| one.kept)
+                        .find(|kept| *kept == KeptWork::Left(id));
+                    if let Some(kept) = kept {
+                        world.tabs.reopen_kept(kept, world.now);
+                    }
+                }
                 _ => {}
             }
         }

@@ -1121,8 +1121,15 @@ impl App {
             Button::Erase | Button::EraseFile => tabs.erase(now),
             Button::KeepFile => tabs.spare(),
             Button::Cancel if matches!(question, Question::Erase(_) | Question::NoBin(_)) => tabs.spare(),
-            Button::Replace => tabs.replace(now),
-            Button::InClear => tabs.accept_in_clear(now),
+            // C'est le schéma qui s'écrit : la version que l'on regarde lui rend sa place, et sa vue.
+            Button::Replace => {
+                self.hide_history(ctx);
+                self.open.tabs.replace(now);
+            }
+            Button::InClear => {
+                self.hide_history(ctx);
+                self.open.tabs.accept_in_clear(now);
+            }
             Button::Cancel if matches!(question, Question::Unprotected(..)) => tabs.refuse_in_clear(),
             Button::Cancel => tabs.keep_other(),
             Button::Pick(choice) => tabs.choose(work, choice, now),

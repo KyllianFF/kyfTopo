@@ -195,6 +195,10 @@ impl Tabs {
     pub(super) fn follow_recent(&mut self, id: RecentId, place: &Path) {
         let now = RecentId::of(place);
         if now != id {
+            if let Some(line) = self.recents.get(id) {
+                let old = line.path.clone();
+                self.move_versions(old, place.to_owned());
+            }
             self.recents.lines.retain(|line| line.id() != id);
             self.recents.drop_drawing(id);
             self.out.push(Demand::Shelf(ShelfJob::Follow(id, now)));

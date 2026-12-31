@@ -43,6 +43,12 @@ Un disque ou un partage qui ne connaît pas cette demande le dit (codes 1, 50, 8
 
 **Les versions** gardent l'état d'ouverture avant le premier remplacement, et l'état qu'un conflit écarte. « Garder la mienne » garde les deux : l'état d'ouverture reste en mémoire jusque-là, car un conflit l'a effacé du disque. Si cette version ne peut pas s'écrire, l'enregistrement s'arrête et le dit. L'utilisateur peut passer outre.
 
+Le ménage garde les cinquante dernières versions d'un fichier, puis une par jour pendant trente jours, et 500 Mo en tout. **Ce qui vient d'être gardé reste** : rien de ce qui a moins d'une minute ne part. Une version datée de plus d'une minute après maintenant vient d'une horloge remise à l'heure depuis. Elle ne compte pas parmi les cinquante, et part la première si la place manque. En deçà, c'est l'écart ordinaire de deux postes ou de deux fenêtres : elle compte comme les autres.
+
+**Un fichier déplacé** hors de kyfTopo garde ses versions si on le retrouve par « Chercher le fichier… » : elles vont à sa nouvelle place, et se joignent à celles qui y seraient déjà, sans rien écraser. Si le déplacement échoue, elles restent où elles étaient, et le fichier s'ouvre quand même. Rouvert autrement, par « Ouvrir… » ou depuis l'Explorateur, il ne les retrouve pas : elles sont rangées par chemin, et rien ne dit que c'est le même fichier.
+
+**Des versions gardées avant qu'un fichier ne soit chiffré restent en clair.** Seules celles d'après sont chiffrées. Elles partent avec le ménage, comme les autres.
+
 **Une erreur** est un code stable (`STO-001` à `STO-013`), une étape et le code du système. Elle ne contient aucun chemin.
 
 **Écarté.**

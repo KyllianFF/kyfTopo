@@ -455,6 +455,11 @@ impl Reply {
     }
 }
 
+/// Le nom d'un travail qui s'ouvre à côté de son fichier.
+pub(crate) fn beside(name: &str) -> String {
+    format!("{name} (reprise)")
+}
+
 /// Le nom à montrer pour un fichier : sans son extension, si c'est la nôtre.
 pub fn shown_name(path: &Path) -> String {
     let is_ours = path

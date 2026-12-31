@@ -138,7 +138,7 @@ impl Store for Shelved {
             ShelfJob::Versions(work, _) => {
                 asked.push("versions");
                 self.replies
-                    .push_back(Reply::Shelf(ShelfReply::Versions(work, versions())));
+                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(versions()))));
             }
             // Comme pour de vrai, les équipements arrivent après la liste.
             ShelfJob::Count(work, _, ids) => {
@@ -1097,6 +1097,10 @@ fn drafts(bench: &mut Bench, count: usize) {
     }
 }
 
+fn document(bench: &Bench) -> Document {
+    bench.window.state().session().document().clone()
+}
+
 /// Ce que dit la ligne de ce nom.
 fn spoken(window: &Window, name: &str) -> String {
     let nodes = window.root().children_recursive();
@@ -1222,6 +1226,133 @@ fn un_travail_rouvert_n_est_plus_a_ecarter() {
     bench.click(at);
     bench.until("ouvrir", |window| !window.state().is_home());
     assert_eq!(*bench.window.state().session().document(), work);
+}
+
+/// Trois schémas écartés, et deux rouverts pendant « Annuler » : le message compte ceux qui restent à rendre, puis nomme le dernier.
+#[test]
+fn le_compte_des_lignes_retirees_reste_juste() {
+    let mut bench = Bench::new();
+    drafts(&mut bench, 3);
+    let all = names(&bench.window);
+    for _ in 0..3 {
+        hold(&mut bench, Key::Delete, 0);
+    }
+    assert!(message(&bench.window).contains("3 schémas retirés"));
+    bench.key(SHIFTED, Key::T);
+    bench.until("rouvrir", |window| !window.state().is_home());
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(said.contains("2 schémas retirés"), "{said}");
+    bench.key(SHIFTED, Key::T);
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(
+        said.contains(&format!("«\u{a0}{}\u{a0}» écarté.", all[2])),
+        "{said}"
+    );
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    assert!(names(&bench.window).is_empty());
+    bench.window.get_by_label("Annuler").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), [all[2].clone()]);
+}
+
+/// Deux travaux gardés pour un même fichier, de ce lancement ou d'avant : le plus récent est sur sa ligne, l'autre s'ouvre à côté, même
+/// en premier. Il ne va jamais dans le fichier.
+#[test]
+fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
+    for crashes in [[false, false], [true, false], [true, true]] {
+        let mut bench = Bench::new();
+        let path = bench.file("Cle USB.kyftopo", template(0));
+        let old = template(0);
+        bench.stuck.store(true, Ordering::Relaxed);
+        let mut works = Vec::new();
+        for (rank, is_new_launch) in crashes.into_iter().enumerate() {
+            bench.open(&[&path]);
+            if rank > 0 && crashes[0] {
+                bench.until("la question", |window| shows(window, "Reprendre votre travail"));
+                bench.key(Modifiers::NONE, Key::Escape);
+                bench.window.run();
+            }
+            for _ in 0..=rank {
+                bench.change();
+            }
+            works.push(document(&bench));
+            bench.until("le brouillon", |window| {
+                window.state().tabs().shown().unwrap().keeping().has_copy()
+            });
+            wait(&mut bench.window, 12.0);
+            bench.key(CONTROL, Key::W);
+            bench.until("fermer", |window| window.state().is_home());
+            if is_new_launch {
+                bench.crash(Vec::new());
+            }
+            bench.until("ses lignes", |window| names(window).len() == rank + 1);
+            bench.window.run();
+        }
+        bench.stuck.store(false, Ordering::Relaxed);
+        let mut all = names(&bench.window);
+        all.sort();
+        assert_eq!(all, ["Cle USB", "Cle USB (reprise)"], "{crashes:?}");
+        for (name, work, kept) in [("Cle USB (reprise),", 0, &old), ("Cle USB,", 1, &works[1])] {
+            let at = row(&bench.window, name).center();
+            bench.click(at);
+            bench.until("ouvrir", |window| !window.state().is_home());
+            wait(&mut bench.window, 5.0);
+            bench.window.run();
+            assert_eq!(document(&bench), works[work], "{name} {crashes:?}");
+            assert_eq!(format!("{},", bench.shown()), name);
+            if work == 1 {
+                bench.until("enregistrer", |window| state(window) == State::Saved);
+            }
+            assert_eq!(read(&path), *kept, "{name} {crashes:?}");
+            bench.window.get_by_label("Accueil").click();
+            bench.window.run();
+        }
+    }
+}
+
+/// « Écarter » un travail d'un lancement d'avant : sa ligne ne revient pas le temps que le disque réponde. S'il refuse, elle revient, et
+/// un message le dit.
+#[test]
+fn un_travail_ecarte_ne_reparait_que_si_le_disque_refuse() {
+    for refuses in [false, true] {
+        let mut bench = Bench::new();
+        drafts(&mut bench, 1);
+        bench.crash(Vec::new());
+        bench.until("sa ligne", |window| names(window).len() == 1);
+        bench.window.run();
+        let name = names(&bench.window)[0].clone();
+        let versions = bench.folder.kept().1;
+        bench.go_to(&name);
+        hold(&mut bench, Key::Delete, 0);
+        wait(&mut bench.window, 12.0);
+        bench.held.store(true, Ordering::Relaxed);
+        bench.cut.store(refuses, Ordering::Relaxed);
+        asked(&bench);
+        // Le message attend un geste après son temps.
+        bench.key(Modifiers::NONE, Key::A);
+        bench.until("écarter", |window| !shows(window, "Annuler"));
+        for _ in 0..30 {
+            bench.window.step();
+            assert!(names(&bench.window).is_empty(), "elle est revenue");
+        }
+        assert!(asked(&bench).contains(&"écarter"));
+        bench.held.store(false, Ordering::Relaxed);
+        if refuses {
+            bench.until("son retour", |window| names(window) == [name.clone()]);
+            bench.window.run();
+            let said = message(&bench.window);
+            assert!(said.contains("n'a pas pu être écarté"), "{said}");
+            assert_eq!(bench.folder.kept().1, versions);
+        } else {
+            let folder = bench.folder.folders().versions;
+            bench.until("la version", |_| count(&folder) == versions + 1);
+            bench.window.run();
+            assert!(names(&bench.window).is_empty());
+        }
+    }
 }
 
 /// Le fichier est ouvert, et un travail qu'il n'a pas est gardé : deux lignes, et chacune mène à ce qu'elle montre.

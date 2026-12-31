@@ -26,6 +26,7 @@ pub struct History {
     path: PathBuf,
     lines: Vec<Past>,
     is_known: bool,
+    is_unreadable: bool,
     /// Celles dont les équipements restent à compter.
     uncounted: VecDeque<VersionId>,
     /// Celle que l'on regarde, ou qui s'ouvre.
@@ -47,6 +48,11 @@ impl History {
     /// Faux tant que la liste n'a pas été lue.
     pub fn is_known(&self) -> bool {
         self.is_known
+    }
+
+    /// Vrai si leur dossier n'a pas pu être lu : ne pas dire alors qu'il n'y en a aucune.
+    pub fn is_unreadable(&self) -> bool {
+        self.is_unreadable
     }
 
     /// Les versions, la plus récente d'abord. « Maintenant » n'y est pas.
@@ -97,6 +103,7 @@ impl Tabs {
             path,
             lines: Vec::new(),
             is_known: false,
+            is_unreadable: false,
             uncounted: VecDeque::new(),
             chosen: None,
             seen: None,
@@ -104,6 +111,16 @@ impl Tabs {
             leaving: None,
         });
         self.seek_versions();
+    }
+
+    /// « Chercher le fichier… » l'a retrouvé là : ses versions y vont. Si elles ne le peuvent pas, elles restent où elles sont.
+    pub(super) fn move_versions(&mut self, old: PathBuf, new: PathBuf) {
+        let history = self.history.as_mut().filter(|history| history.path == old);
+        let is_shown = history.map(|history| history.path.clone_from(&new)).is_some();
+        self.out.push(Demand::Shelf(ShelfJob::Move(old, new)));
+        if is_shown {
+            self.seek_versions();
+        }
     }
 
     fn seek_versions(&mut self) {
@@ -183,10 +200,14 @@ impl Tabs {
         }
     }
 
-    pub(super) fn listed(&mut self, work: Work, mut lines: Vec<Past>) {
+    pub(super) fn listed(&mut self, work: Work, lines: Result<Vec<Past>, Failure>) {
         let Some(history) = self.history.as_mut().filter(|history| history.work == work) else {
             return;
         };
+        history.is_known = true;
+        history.is_unreadable = lines.is_err();
+        // Celles que l'on connaissait restent.
+        let Ok(mut lines) = lines else { return };
         let counts: HashMap<VersionId, Option<usize>> =
             history.lines.iter().map(|line| (line.id, line.devices)).collect();
         for line in &mut lines {
@@ -202,7 +223,7 @@ impl Tabs {
             let rank = lines.partition_point(|line| line.taken >= chosen.taken);
             lines.insert(rank, chosen.clone());
         }
-        (history.lines, history.is_known) = (lines, true);
+        history.lines = lines;
         self.out.extend(history.next_batch());
     }
 
@@ -273,7 +294,9 @@ impl Tabs {
         };
         tab.tell(now);
         history.leaving = Some(tab.session.version());
-        let (path, saving) = (history.path.clone(), tab.session.saving());
+        // Il a pu changer de fichier pendant qu'on regardait : c'est avec celui d'aujourd'hui que cet état se cherchera.
+        let path = tab.keeping.path().unwrap_or(&history.path).to_owned();
+        let saving = tab.session.saving();
         let secrecy = tab.keeping.secrecy();
         let job = ShelfJob::Keep(history.work, path, Reason::GoingBack, saving, secrecy);
         self.out.push(Demand::Shelf(job));

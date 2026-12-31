@@ -159,7 +159,7 @@ pub struct App {
     home: Home,
     versions: Versions,
     /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
-    gone: Vec<RowKey>,
+    gone: Vec<(RowKey, String)>,
     notices: Notices,
     meter: Meter,
     measures: bool,
