@@ -104,7 +104,7 @@ fn a_la_corbeille_puis_annuler() {
 fn a_la_corbeille_avec_son_onglet() {
     let (mut bench, paths) = listed(&["Un"]);
     bench.open(&[&paths[0]]);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench.choose("Un", TRASH);
     bench.says("mis à la Corbeille de Windows. Son onglet est fermé.");
@@ -123,7 +123,7 @@ fn voir_l_onglet_qui_retient_le_fichier() {
     bench.stuck.store(true, Ordering::Relaxed);
     bench.change();
     bench.key(CONTROL, Key::Tab);
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench.choose("Un", TRASH);
     bench.says("n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.");
@@ -146,7 +146,10 @@ fn supprimer_pour_de_bon_se_choisit() {
         assert_eq!(focused(&bench.window).as_deref(), Some("Annuler"));
         match key {
             Some(key) => bench.key(Modifiers::NONE, key),
-            None => bench.click(pos2(4.0, 400.0)),
+            None => {
+                bench.reads();
+                bench.click(pos2(4.0, 400.0));
+            }
         }
         bench.rest();
         assert_eq!(asked_title(&bench.window), None, "{key:?}");
@@ -203,6 +206,7 @@ fn sans_corbeille_le_bouton_n_efface_que_le_fichier() {
     bench.choose("Un", TRASH);
     bench.question();
     let kept = bench.folder.kept().1;
+    bench.reads();
     bench.window.get_by_label("Effacer le fichier").click();
     bench.says("est effacé.");
     assert!(!paths[0].exists() && kept > 0);
@@ -229,6 +233,7 @@ fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
     assert!(bench.folder.kept().1 > 0);
     bench.choose("Un", CLEAR);
     bench.question();
+    bench.reads();
     bench.window.get_by_label(EMPTY).click();
     bench.says("ce poste n'en garde plus rien.");
     assert_eq!(bench.folder.kept(), (0, 0));
@@ -288,7 +293,7 @@ fn l_ancienne_place_efface_ses_versions_restees() {
         seek_moved(&mut bench, by_home, false);
         let copy = bench.folder.at("Copie.kyftopo");
         let (content, before) = (read(&copy), bench.folder.kept().1);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.until("ses lignes", |window| {
             window.state().is_home() && names(window) == ["Copie", "Plan"]
         });
@@ -299,6 +304,7 @@ fn l_ancienne_place_efface_ses_versions_restees() {
             bench.question(),
             "Effacer ce que ce poste garde de «\u{a0}Plan\u{a0}»\u{a0}?"
         );
+        bench.reads();
         bench.window.get_by_label(EMPTY).click();
         let cleared = "«\u{a0}Plan\u{a0}»\u{a0}: ce poste n'en garde plus rien.".to_owned();
         let said = std::cell::RefCell::new(Vec::new());
@@ -348,8 +354,7 @@ fn un_effacement_interrompu_se_dit_et_se_finit() {
         assert!(spoken(&bench.window, name).contains("Fichier introuvable"));
         bench.choose(name, CLEAR);
         bench.question();
-        // La question d'avant avait le même bouton au même endroit : celle-ci attend d'avoir pu se lire.
-        wait(&mut bench.window, 0.6);
+        bench.reads();
         bench.window.get_by_label(EMPTY).click();
         bench.says(&format!(
             "«\u{a0}{name}\u{a0}»\u{a0}: ce poste n'en garde plus rien."
@@ -374,7 +379,7 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     bench.until("ce qui a été interrompu", |window| {
         message(window).contains("l'effacement a été interrompu") && shown(window) == "Trois"
     });
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     // Le pointeur dessus : elle attend, et tout se fait au clavier.
     let place = area(&bench.window, "Message");
@@ -389,6 +394,7 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     };
     bench.choose(first, CLEAR);
     bench.question();
+    bench.reads();
     bench.window.get_by_label(EMPTY).click();
     bench.window.hover_at(pos2(1.0, 1.0));
     // L'autre se dit dès le clic : si le disque est lent, avant que l'effacement soit fini.
@@ -456,7 +462,7 @@ const SCENES: [Scene; 11] = [
     ("corbeille", |bench| {
         let (mut bench, paths) = listed_in(bench, &["Un", LONG]);
         bench.open(&[&paths[1]]);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         bench.choose(LONG, TRASH);
         bench.says("Son onglet est fermé.");
@@ -473,7 +479,7 @@ const SCENES: [Scene; 11] = [
         let other = bench.folder.at("Autre nom.kyftopo");
         once_free(|| std::fs::hard_link(&paths[0], &other));
         bench.open(&[&other]);
-        bench.window.get_by_label("Accueil").click();
+        bench.go_home();
         bench.window.run();
         bench.choose("Un", DESTROY);
         bench.says("Un onglet l'a ouvert par un autre chemin.");
@@ -509,7 +515,7 @@ fn unsaved(bench: Bench) -> Bench {
     bench.open(&[&paths[1]]);
     bench.stuck.store(true, Ordering::Relaxed);
     bench.change();
-    bench.window.get_by_label("Accueil").click();
+    bench.go_home();
     bench.window.run();
     bench
 }

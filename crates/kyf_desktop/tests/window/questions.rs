@@ -376,6 +376,7 @@ fn entree_valide_apres_un_clic_dans_la_question() {
     bench.stopped(&paths);
     bench.asks("Continuer");
     let choice = bench.window.get_by_label("Voir les deux, B").rect().center();
+    bench.reads();
     click(&mut bench.window, choice, Modifiers::NONE);
     bench.window.run_steps(2);
     assert_eq!(focused(&bench.window).as_deref(), Some("Continuer"));

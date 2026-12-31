@@ -184,6 +184,14 @@ impl Exporting {
         self.number
     }
 
+    /// Vrai si l'étape à l'écran demande de remplacer un fichier, ou d'écrire sans protection.
+    pub fn discards(&self) -> bool {
+        matches!(
+            self.step,
+            Some(Step::Refused(_, Unwritten::Exists | Unwritten::Unprotected))
+        )
+    }
+
     fn put(&mut self, step: Step) {
         (self.step, self.has_list) = (Some(step), false);
         self.number += 1;
