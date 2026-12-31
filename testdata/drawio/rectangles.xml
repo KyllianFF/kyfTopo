@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="2" value="Routeur" style="rounded=0;whiteSpace=wrap;" vertex="1" parent="1">
+      <mxGeometry x="0" y="0" width="120" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="3" value="Machine bleue" style="rounded=0;whiteSpace=wrap;" vertex="1" parent="1">
+      <mxGeometry x="0" y="200" width="120" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="4" value="Titre" style="rounded=0;whiteSpace=wrap;" vertex="1" parent="1">
+      <mxGeometry x="300" y="0" width="120" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="5" style="endArrow=none;" edge="1" parent="1">
+      <mxGeometry relative="1" as="geometry">
+        <mxPoint x="60" y="60" as="sourcePoint"/>
+        <mxPoint x="60" y="198" as="targetPoint"/>
+      </mxGeometry>
+    </mxCell>
+  </root>
+</mxGraphModel>

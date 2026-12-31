@@ -1,0 +1,48 @@
+# 10. Lire un dessin draw.io : reprendre ce qui est sûr, dire le reste
+
+**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore.
+
+**Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait des schémas. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
+
+**Une page, un schéma.** Un document de kyfTopo n'a pas de pages, de zones ni de textes. Chaque page est rendue à part, avec des identifiants qui ne se répètent pas d'une page à l'autre : elles pourront se réunir. Zones et textes sont laissés et comptés, avec leur place. Quand le document saura les porter, il suffira de les lui donner.
+
+**Ce qui devient un équipement**
+
+- Une icône d'une bibliothèque connue (Cisco, réseau, baies, grands nuages, images de draw.io). Une icône de matériel inconnue donne le type générique ; elle est comptée, avec le type que son nom ou son étiquette propose, s'il y en a un.
+- Une forme simple où un câble est relié : au bout d'un câble, un rectangle est un équipement. Sans câble, c'est un dessin.
+- Un cadre qui ne contient que des ports.
+
+Une icône qui en contient d'autres, sans câble à elle, est un cadre : une baie, un site.
+
+**Ce qui se lit dans un texte.** Une ligne entière, ou rien : une adresse, un port (`Gi1/0/24`), des VLAN (« Trunk 10,20 natif 99 »), un support et un débit (« Fibre 10G »). « Bureau 12 » reste un texte. Un port ne se lit qu'au bout d'un câble, jamais au milieu : rien ne dirait à qui il est.
+
+**Choix faits au plus prudent**
+
+| Cas | Choix |
+|---|---|
+| Bout de câble posé sans être collé | Relié si une seule forme est dessous ou à moins de 5 unités. Dit « approché » |
+| Câble collé à un groupe | Relié à son équipement, s'il n'y en a qu'un. Dit « approché » |
+| Formes et calques cachés | Laissés et comptés |
+| Groupes repliés | Leur contenu est repris, déplié |
+| « Fibre » sans dire laquelle | Multimode, comme kyfRev. Dit « approché » |
+| VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout |
+| Deux câbles au même port | Un seul port, partagé |
+| Une page abîmée | Tout le fichier est refusé, et la page est nommée |
+| Schéma que kyfRev joint à son export draw.io | Laissé et compté : c'est le dessin qui se lit, peut-être retouché depuis |
+| Couleurs, polices, épaisseurs des formes | Jamais reprises. C'est vrai de tout fichier : ce n'est pas compté forme par forme |
+
+**Un fichier dont on se méfie**
+
+- Rien ne s'ouvre : ni image, ni lien, ni fichier. Une définition de document (DTD) fait refuser le fichier, donc aucune entité ne se développe.
+- Les bornes sont celles du dossier de sécurité : 32 Mo, 200 pages, 20 000 équipements et 20 000 câbles dans tout le fichier, 400 000 éléments, 128 niveaux, 128 Mo décompressés, et cent octets pour un au plus.
+- Un premier passage compte les éléments, les niveaux et les attributs avant le vrai lecteur, `roxmltree`, qui compare chaque attribut d'un élément à tous les autres.
+- Les parents d'une forme se suivent sans récursion, et une boucle se voit. Les comparaisons entre formes sont comptées : au-delà d'un milliard, le fichier est refusé.
+- Les données ajoutées à une forme peuvent être des secrets. Le compte rendu cite leur nom, jamais leur valeur ; ni l'adresse d'un lien, ni celle d'une image.
+
+Vingt mille éléments se lisent en un dixième de seconde.
+
+**La bibliothèque.** `roxmltree` 0.21 (MIT ou Apache-2.0), avec `flate2` et `base64`. Les trois étaient déjà dans le programme : aucun paquet de plus.
+
+**Écarté.** Un serveur ou draw.io lui-même pour convertir ; deviner un câble d'après deux formes proches ; lire un port au milieu d'un câble ; garder la page lisible quand sa voisine est abîmée.
+
+**Ce qu'on y perd.** Un dessin très libre donne un schéma maigre et un long compte rendu. C'est voulu : un faux câble se voit moins qu'un câble absent.

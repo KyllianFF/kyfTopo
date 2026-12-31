@@ -12,7 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
+flate2.workspace = true
 kyf_catalog.workspace = true
 kyf_model.workspace = true
+roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
