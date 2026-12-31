@@ -127,7 +127,7 @@ fn ouvrir_modifier_enregistrer_sur_le_vrai_disque() {
     live(&mut tabs, &disks, &woken, start, |tabs| {
         tabs.is_ready_to_quit(start.elapsed())
     });
-    assert!(disks.finish(LONG));
+    assert!(disks.finish(LONG, |_| Vec::new()));
     // Plus aucune copie de reprise, ni son dossier.
     let left = std::fs::read_dir(folder.folders().recovery).map_or(0, Iterator::count);
     assert_eq!(left, 0);
@@ -166,7 +166,7 @@ fn un_partage_muet_ne_bloque_pas_la_reprise() {
     assert!(matches!(reply, Reply::Recovery(work, RecoveryReply::Written(_, Ok(()))) if work == near));
     assert!(disks.receive().is_none());
     let start = Instant::now();
-    assert!(!disks.finish(Duration::from_millis(200)));
+    assert!(!disks.finish(Duration::from_millis(200), |_| Vec::new()));
     assert!(start.elapsed() < Duration::from_secs(10));
     drop(gate);
     // Le fil se finit seul une fois le partage revenu ; le dossier peut alors partir.
@@ -205,7 +205,7 @@ fn une_faute_ne_tue_pas_le_fil() {
     }
     assert!(matches!(replies[0], Reply::File(_, FileReply::NotOpened(_))));
     assert!(matches!(replies[1], Reply::File(_, FileReply::Opened(_))));
-    assert!(disks.finish(LONG));
+    assert!(disks.finish(LONG, |_| Vec::new()));
 }
 
 /// Une faute sur le fil des reprises se rattrape et se dit : pour une copie à écrire, à retirer, et pour la recherche du lancement.
@@ -251,7 +251,7 @@ fn une_faute_ne_tue_pas_le_fil_des_reprises() {
         next(),
         Reply::Recovery(_, RecoveryReply::Written(_, Ok(())))
     ));
-    assert!(disks.finish(LONG));
+    assert!(disks.finish(LONG, |_| Vec::new()));
 }
 
 /// Deux emplacements, dont un muet : l'autre enregistre pendant ce temps, et la fermeture n'attend que le temps dit.
@@ -261,7 +261,11 @@ fn un_partage_muet_ne_retarde_pas_un_disque_sain() {
     let near = folder.at("a.kyftopo");
     std::fs::write(&near, bytes(small(1))).unwrap();
     // Un partage qui n'existe pas : le détour le retient avant que le vrai disque n'en sache rien.
-    let far = PathBuf::from(r"\\partage.invalid\plans\a.kyftopo");
+    let far = PathBuf::from(if cfg!(windows) {
+        r"\\partage.invalid\plans\a.kyftopo"
+    } else {
+        "//partage.invalid/plans/a.kyftopo"
+    });
     let (gate, mute) = channel::<()>();
     let (mute, held) = (Arc::new(Mutex::new(mute)), far.clone());
     let disk = Detour {
@@ -288,7 +292,7 @@ fn un_partage_muet_ne_retarde_pas_un_disque_sain() {
     };
     assert_eq!(errand.work(), work);
     let start = Instant::now();
-    assert!(!disks.finish(Duration::from_millis(200)));
+    assert!(!disks.finish(Duration::from_millis(200), |_| Vec::new()));
     assert!(start.elapsed() < Duration::from_secs(10));
     drop(gate);
     std::thread::sleep(Duration::from_millis(200));

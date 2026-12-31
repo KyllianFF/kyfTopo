@@ -374,6 +374,8 @@ pub enum RecoveryJob {
     Retire(Saved),
     /// La retirer sans preuve : ce qu'elle porte a été défait, ou remplacé à la demande de l'utilisateur.
     Discard,
+    /// L'utilisateur accepte de perdre ce travail, qui vient de ce fichier : sa copie, plus ancienne, va dans les versions.
+    GiveUp(Option<PathBuf>),
     /// Chercher ce qu'un autre lancement a laissé.
     Leftovers,
     /// « Reprendre » : ce reste devient la copie de ce travail.
@@ -394,7 +396,7 @@ pub struct Leftover {
     pub note: Note,
     /// Le schéma, prêt à se montrer.
     pub session: Session,
-    /// S'il est chiffré par le système.
+    /// S'il doit rester chiffré par le système.
     pub secrecy: Secrecy,
 }
 

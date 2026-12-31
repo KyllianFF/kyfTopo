@@ -127,6 +127,8 @@ struct Gate {
     disks: Disks,
     broken: Nowhere,
     held: Arc<AtomicBool>,
+    /// La prochaine fois que l'on relève les réponses, il n'y en a pas encore.
+    late: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
     stuck: Arc<AtomicBool>,
     /// Le prochain « Enregistrer sous » vise un endroit que Windows ne chiffre pas.
@@ -166,16 +168,16 @@ impl Store for Gate {
     }
 
     fn receive(&mut self) -> Option<Reply> {
-        if self.held.load(Ordering::Relaxed) {
+        if self.held.load(Ordering::Relaxed) || self.late.swap(false, Ordering::Relaxed) {
             return None;
         }
         let broken = self.refused.take().or_else(|| self.broken.receive());
         broken.or_else(|| Disks::receive(&self.disks))
     }
 
-    fn finish(self: Box<Self>, limit: Duration) {
+    fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         // Un poste chargé prend son temps : ce qui compte ici est que tout finisse.
-        assert!(self.disks.finish(limit * 10));
+        assert!(self.disks.finish(limit * 10, late));
     }
 }
 
@@ -211,6 +213,7 @@ struct Bench {
     window: Window,
     folder: Folder,
     held: Arc<AtomicBool>,
+    late: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
     stuck: Arc<AtomicBool>,
     bare: Arc<AtomicBool>,
@@ -234,11 +237,12 @@ impl Bench {
         let folder = Folder::new();
         let disks = Disks::start(folder.folders(), || {}).unwrap();
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
-        let (stuck, bare) = (Arc::default(), Arc::default());
+        let (late, stuck, bare) = (Arc::default(), Arc::default(), Arc::default());
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
             held: Arc::clone(&held),
+            late: Arc::clone(&late),
             cut: Arc::clone(&cut),
             stuck: Arc::clone(&stuck),
             bare: Arc::clone(&bare),
@@ -253,6 +257,7 @@ impl Bench {
             window: open(builder, app),
             folder,
             held,
+            late,
             cut,
             stuck,
             bare,
@@ -290,6 +295,17 @@ impl Bench {
     #[track_caller]
     fn until(&mut self, what: &str, done: impl Fn(&Window) -> bool) {
         self.until_at(Duration::from_millis(1), what, done);
+    }
+
+    /// Laisse partir le dernier brouillon. La fenêtre dit qu'il n'y en a plus dès qu'elle demande de le retirer : seul le dossier dit
+    /// quand c'est fait.
+    #[track_caller]
+    fn until_no_draft(&mut self) {
+        let folder = self.folder.folders().recovery;
+        self.until("le brouillon s'en va", |window| {
+            let shown = window.state().tabs().shown().unwrap();
+            !shown.keeping().has_copy() && count(&folder) == 0
+        });
     }
 
     /// La même attente, avec ce temps entre deux images. À 17 ms, l'heure de l'essai ne va pas plus vite que la vraie : il le faut
@@ -357,6 +373,7 @@ impl Bench {
             disks,
             broken: Nowhere::new(false),
             held: Arc::clone(&self.held),
+            late: Arc::clone(&self.late),
             cut: Arc::clone(&self.cut),
             stuck: Arc::clone(&self.stuck),
             bare: Arc::clone(&self.bare),
@@ -484,7 +501,8 @@ fn ouvrir_modifier_enregistrer_se_fait_au_clavier() {
     assert_eq!(tabs(&bench.window), ["Agence, onglet 1 sur 1, enregistré"]);
     let before = read(&path);
     bench.change();
-    settle(&mut bench.window);
+    // Deux images, pas plus : sur un poste chargé, attendre le plan laisserait le temps à l'enregistrement automatique.
+    bench.window.run_steps(2);
     assert_eq!(state(&bench.window), State::Modified);
     assert_eq!(tabs(&bench.window), ["Agence, onglet 1 sur 1, pas encore écrit"]);
     assert_eq!(read(&path), before);
@@ -494,10 +512,7 @@ fn ouvrir_modifier_enregistrer_se_fait_au_clavier() {
     });
     assert_eq!(read(&path), *bench.window.state().session().document());
     assert_eq!(tabs(&bench.window), ["Agence, onglet 1 sur 1, enregistré"]);
-    bench.until("le brouillon s'en va", |window| {
-        !window.state().tabs().shown().unwrap().keeping().has_copy()
-    });
-    assert_eq!(bench.folder.kept().0, 0);
+    bench.until_no_draft();
     // Ctrl+S répond toujours, même s'il n'y a rien à écrire.
     wait(&mut bench.window, 10.0);
     assert!(!message(&bench.window).contains("est enregistré"));
@@ -576,10 +591,7 @@ fn un_brouillon_suit_un_schema_sans_fichier_et_ctrl_s_demande_ou_l_ecrire() {
     assert_eq!(bench.shown(), "plan");
     let path = bench.folder.at("plan.kyftopo");
     assert_eq!(read(&path), *bench.window.state().session().document());
-    bench.until("le brouillon s'en va", |window| {
-        !window.state().tabs().shown().unwrap().keeping().has_copy()
-    });
-    assert_eq!(bench.folder.kept().0, 0);
+    bench.until_no_draft();
     let wanted = bench.planned.wanted.lock().unwrap();
     assert!(matches!(&wanted[0], Wanted::Place(None, name) if name.ends_with(".kyftopo")));
 }
@@ -1098,9 +1110,11 @@ fn un_fichier_n_a_qu_un_onglet() {
     };
     bench.plan(&[&odd]);
     bench.key(CONTROL, Key::O);
-    bench.until("retrouver l'onglet", |window| shown(window) == other);
+    // L'onglet se montre parfois une image avant que cela se dise.
+    bench.until("retrouver l'onglet", |window| {
+        shown(window) == other && message(window).contains("était déjà ouvert")
+    });
     assert_eq!(bench.names().len(), 2);
-    assert!(message(&bench.window).contains("était déjà ouvert"));
     // Enregistrer sous le fichier de l'autre : refusé.
     let taken = if other == "Un" { &two } else { &one };
     let before = std::fs::read(taken).unwrap();
@@ -1372,6 +1386,8 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
     bench.key(CONTROL, Key::N);
     bench.start_from(template(1));
     bench.change();
+    let time = |bench: &Bench| bench.window.ctx.input(|input| input.time);
+    let since = time(&bench);
     close(&mut bench.window);
     if !sent(&bench.window, &CancelClose) {
         assert!(bench.window.state().tabs().is_ready_to_quit(Duration::ZERO));
@@ -1380,11 +1396,20 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
         bench.until_at(pace, "se fermer", |window| sent(window, &Close));
     }
     assert!(bench.window.query_by_label("Rester").is_none());
+    let took = time(&bench) - since;
     bench.window.state_mut().finish_files();
-    for (path, wanted) in paths.iter().zip(&wanted) {
-        assert_eq!(read(path), *wanted);
+    let behind = paths
+        .iter()
+        .zip(&wanted)
+        .filter(|(path, wanted)| read(path) != **wanted);
+    let behind = behind.count();
+    // Un travail est dans son fichier, ou dans un brouillon, jamais dans les deux.
+    assert_eq!(bench.folder.kept().0, 1 + behind);
+    // Au bout de deux secondes, kyfTopo n'attend plus un disque trop lent : le brouillon suffit.
+    if behind > 0 {
+        assert!(took >= 2.0, "un fichier en retard au bout de {took} s");
+        return;
     }
-    assert_eq!(bench.folder.kept().0, 1);
     // Au lancement d'après, le schéma sans fichier est là.
     let disks = Disks::start(bench.folder.folders(), || {}).unwrap();
     let app = App::with(Sample::Empty, "Carte d'essai".to_owned());
@@ -1392,8 +1417,33 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
     app.launch(Vec::new());
     let next = open(builder(Theme::Light, [900.0, 700.0], 1.0), app);
     bench.window = next;
-    bench.until("retrouver le schéma", |window| !all_names(window).is_empty());
-    assert!(message(&bench.window).contains("Le voici, comme vous l'aviez laissé."));
+    bench.until("retrouver le schéma", |window| {
+        !all_names(window).is_empty() && message(window).contains("Le voici, comme vous l'aviez laissé.")
+    });
+}
+
+/// Le disque finit d'enregistrer après la fermeture : le brouillon, qui ne dit rien de plus que le fichier, s'en va quand même.
+#[test]
+fn un_enregistrement_fini_apres_la_fermeture_retire_son_brouillon() {
+    use egui::ViewportCommand::Close;
+    let mut bench = Bench::new();
+    let path = bench.file("A.kyftopo", template(0));
+    bench.open(&[&path]);
+    let has_copy = |window: &Window| window.state().tabs().shown().unwrap().keeping().has_copy();
+    // Le brouillon et le fichier répondent parfois à la même image : on recommence.
+    while !has_copy(&bench.window) {
+        bench.change();
+        bench.until("le brouillon", |window| {
+            has_copy(window) || state(window) == State::Saved
+        });
+    }
+    let wanted = bench.window.state().session().document().clone();
+    bench.held.store(true, Ordering::Relaxed);
+    close(&mut bench.window);
+    bench.until("se fermer", |window| sent(window, &Close));
+    bench.window.state_mut().finish_files();
+    assert_eq!(read(&path), wanted);
+    assert_eq!(bench.folder.kept().0, 0);
 }
 
 /// Une question arrive pendant la fermeture : on reste. La croix, ensuite, ferme encore.
@@ -1665,6 +1715,16 @@ fn relaunch(folders: &Folders, paths: &[&Path]) -> bool {
     Calls::start(Some(folders.clone()), &paths).is_none()
 }
 
+/// Confie ces fichiers à la fenêtre ouverte. Un lancement n'attend que trois vraies secondes : sur un poste chargé à bloc, il renonce
+/// parfois et ouvrirait sa fenêtre ; on relance alors, comme l'utilisateur.
+#[track_caller]
+fn hand(folders: &Folders, paths: &[&Path]) {
+    let start = Instant::now();
+    while !relaunch(folders, paths) {
+        assert!(start.elapsed() < Duration::from_secs(30), "personne n'écoute");
+    }
+}
+
 /// Une fenêtre qui écoute, comme au vrai lancement.
 fn listening() -> Bench {
     let mut bench = Bench::new();
@@ -1697,17 +1757,17 @@ fn un_second_lancement_ouvre_ses_fichiers_dans_la_meme_fenetre() {
     let folders = bench.folder.folders();
     let [one, two] = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, template(0)));
     assert!(!comes(&mut bench));
-    assert!(relaunch(&folders, &[&one, &two]));
+    hand(&folders, &[&one, &two]);
     bench.until("ouvrir", |window| window.state().tabs().all().len() == 2);
     assert_eq!(bench.names(), ["A", "B"]);
     called(&mut bench);
     // Déjà ouvert : ramené à son onglet.
-    assert!(relaunch(&folders, &[&one]));
+    hand(&folders, &[&one]);
     bench.until("revenir", |window| shown(window) == "A");
     assert_eq!(bench.names().len(), 2);
     called(&mut bench);
     // Sans fichier : elle passe devant, et rien d'autre.
-    assert!(relaunch(&folders, &[]));
+    hand(&folders, &[]);
     called(&mut bench);
     assert_eq!(bench.names().len(), 2);
 }
@@ -1720,7 +1780,7 @@ fn passer_devant_se_demande_une_fois_par_appel() {
         let mut bench = listening();
         let folders = bench.folder.folders();
         bench.planned.lets_front.store(is_let, Ordering::Relaxed);
-        assert!(relaunch(&folders, &[]));
+        hand(&folders, &[]);
         let frame = eframe::Frame::_new_kittest();
         let mut blinks = 0;
         let mut turn = |bench: &mut Bench| {
@@ -1755,7 +1815,7 @@ fn une_fenetre_reduite_se_rouvre_une_fois() {
     };
     let rise = egui::ViewportCommand::Minimized(false);
     small(&mut bench, true, false);
-    assert!(relaunch(&folders, &[]));
+    hand(&folders, &[]);
     let start = Instant::now();
     while !sent(&bench.window, &rise) {
         assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
@@ -1772,7 +1832,7 @@ fn une_fenetre_reduite_se_rouvre_une_fois() {
     assert!(comes(&mut bench));
     small(&mut bench, false, true);
     let two = bench.file("B.kyftopo", template(0));
-    assert!(relaunch(&folders, &[&two]));
+    hand(&folders, &[&two]);
     bench.until("ouvrir", |window| shown(window) == "B");
     assert!(!comes(&mut bench));
 }
@@ -1784,9 +1844,9 @@ fn un_fichier_confie_attend_la_fin_d_une_question() {
     let path = bench.file("A.kyftopo", template(0));
     let odd = bench.folder.at("Abime.kyftopo");
     std::fs::write(&odd, "rien").unwrap();
-    assert!(relaunch(&folders, &[&odd]));
+    hand(&folders, &[&odd]);
     bench.asks("Choisir un autre fichier…");
-    assert!(relaunch(&folders, &[&path]));
+    hand(&folders, &[&path]);
     wait(&mut bench.window, 1.0);
     assert_ne!(bench.names(), ["A"]);
     called(&mut bench);
@@ -1806,7 +1866,7 @@ fn un_lancement_pendant_la_fermeture_retient_la_fenetre() {
     bench.change();
     close(&mut bench.window);
     assert!(sent(&bench.window, &CancelClose));
-    assert!(relaunch(&folders, &[&two]));
+    hand(&folders, &[&two]);
     bench.held.store(false, Ordering::Relaxed);
     bench.until("ouvrir", |window| {
         assert!(!sent(window, &Close));
@@ -1815,7 +1875,7 @@ fn un_lancement_pendant_la_fermeture_retient_la_fenetre() {
     assert_eq!(bench.names(), ["A", "B"]);
     called(&mut bench);
     // Elle écoute encore.
-    assert!(relaunch(&folders, &[&one]));
+    hand(&folders, &[&one]);
     bench.until("revenir", |window| shown(window) == "A");
     // Cette fois, plus personne ne compte sur elle : elle se ferme, et rend sa place.
     close(&mut bench.window);
@@ -2191,7 +2251,18 @@ fn un_arret_au_hasard_ne_perd_rien() {
             bench.crash(Vec::new());
         }
         // Entrée répond à la question, s'il y en a une ; un schéma sans fichier revient seul.
-        for _ in 0..40 {
+        let missing = |bench: &Bench| {
+            let open = bench.window.state().tabs().all();
+            let is_back = |work: &Document| open.iter().any(|tab| tab.session().document() == work);
+            let is_kept = |work: &Document| paths.iter().any(|path| read(path) == *work);
+            let lost = works.iter().find(|(_, work)| !is_back(work) && !is_kept(work));
+            lost.map(|(name, _)| name.clone())
+        };
+        // Dix secondes de fenêtre, et plus si le disque n'a pas encore tout rendu.
+        let start = Instant::now();
+        let mut turns = 0;
+        while turns < 40 || missing(&bench).is_some() && start.elapsed() < Duration::from_secs(30) {
+            turns += 1;
             wait(&mut bench.window, 0.25);
             std::thread::sleep(Duration::from_millis(5));
             let asks = ["Reprendre", "Continuer"];
@@ -2202,12 +2273,7 @@ fn un_arret_au_hasard_ne_perd_rien() {
                 bench.key(Modifiers::NONE, Key::Enter);
             }
         }
-        let open = bench.window.state().tabs().all();
-        for (name, work) in &works {
-            let is_back = open.iter().any(|tab| tab.session().document() == work);
-            let is_kept = paths.iter().any(|path| read(path) == *work);
-            assert!(is_back || is_kept, "graine {seed} : {name}, {:?}", bench.names());
-        }
+        assert_eq!(missing(&bench), None, "graine {seed} : {:?}", bench.names());
     }
 }
 

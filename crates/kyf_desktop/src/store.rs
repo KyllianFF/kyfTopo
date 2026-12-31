@@ -12,8 +12,8 @@ pub trait Store {
     fn send(&mut self, demand: Demand);
     /// La réponse suivante, s'il y en a une.
     fn receive(&mut self) -> Option<Reply>;
-    /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus.
-    fn finish(self: Box<Self>, limit: Duration);
+    /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus. `late` : voir [`Disks::finish`].
+    fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>);
 }
 
 impl Store for Disks {
@@ -25,9 +25,9 @@ impl Store for Disks {
         Disks::receive(self)
     }
 
-    fn finish(self: Box<Self>, limit: Duration) {
+    fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         // Ce qui n'a pas fini est entier sur le disque, et sa copie de reprise est écrite.
-        let _ = Disks::finish(*self, limit);
+        let _ = Disks::finish(*self, limit, late);
     }
 }
 
@@ -66,7 +66,9 @@ impl Store for Nowhere {
                 work,
                 match job {
                     RecoveryJob::Write(saving, ..) => RecoveryReply::Written(saving.version(), done()),
-                    RecoveryJob::Retire(_) | RecoveryJob::Discard => RecoveryReply::Retired(true),
+                    RecoveryJob::Retire(_) | RecoveryJob::Discard | RecoveryJob::GiveUp(_) => {
+                        RecoveryReply::Retired(true)
+                    }
                     RecoveryJob::Leftovers => RecoveryReply::Leftovers(Vec::new(), 0),
                     RecoveryJob::Take(..) => RecoveryReply::Taken(done()),
                     RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, done()),
@@ -80,5 +82,5 @@ impl Store for Nowhere {
         self.replies.pop_front()
     }
 
-    fn finish(self: Box<Self>, _: Duration) {}
+    fn finish(self: Box<Self>, _: Duration, _: &mut dyn FnMut(Reply) -> Vec<Demand>) {}
 }

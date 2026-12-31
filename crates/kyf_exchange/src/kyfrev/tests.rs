@@ -810,6 +810,34 @@ fn ce_qui_n_est_pas_un_schema_est_refuse() {
 }
 
 #[test]
+fn une_erreur_ne_cite_jamais_le_fichier() {
+    for (text, sort) in [
+        (r#"{ "format": "Secret42" }"#, "Data"),
+        (r#"{ "format": 2, "equipements": "Secret42" }"#, "Data"),
+        (
+            r#"{ "format": 2, "equipements": [{ "id": "a", "position": "Secret42" }] }"#,
+            "Data",
+        ),
+        (r#"{ "format": 2, "format": 2, "Secret42" }"#, "Data"),
+        (r#"{ "format": 2, Secret42 }"#, "Syntax"),
+        (r#"{ "format": 2, "titre": "Secret42"#, "Eof"),
+    ] {
+        let error = read(text.as_bytes()).unwrap_err();
+        let said = format!("{error} {error:?}");
+        assert!(!said.contains("Secret42"), "{said}");
+        let ImportError::Unreadable {
+            line: 1,
+            column,
+            detail,
+        } = error
+        else {
+            panic!("{text} : {error:?}");
+        };
+        assert!(column > 0 && detail == sort, "{text} : {column}, {detail}");
+    }
+}
+
+#[test]
 fn un_schema_incoherent_est_refuse() {
     let twice = r#"{ "format": 2, "equipements": [{ "id": "a" }, { "id": "a" }] }"#;
     assert_eq!(code(twice), "MDL-001");

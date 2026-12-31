@@ -895,6 +895,16 @@ impl Keeping {
         }
     }
 
+    /// L'utilisateur accepte de perdre ce travail : sa copie de reprise, s'il en reste une, va dans les versions.
+    pub(crate) fn set_draft_aside(&mut self) {
+        if self.copy.exists && self.copy.retired_at != Some(self.copy.sent) {
+            self.copy.retired_at = Some(self.copy.sent);
+            self.copy.works = false;
+            let origin = self.path().map(Path::to_owned);
+            self.out.push(Effect::Recovery(RecoveryJob::GiveUp(origin)));
+        }
+    }
+
     /// L'heure où il faudra repasser, sans autre événement. `None` : rien ne presse.
     pub fn wake(&self, now: Duration) -> Option<Duration> {
         let closing = self.closing.map(|since| {
@@ -1113,6 +1123,7 @@ impl Keeping {
             fingerprint: self.known.clone(),
             written: 0,
             closed: self.is_left,
+            protected: Some(self.secrecy == Secrecy::Encrypted),
         };
         self.draft.start(self.current.clone(), now);
         self.copy.exists = true;
