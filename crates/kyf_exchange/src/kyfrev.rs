@@ -127,7 +127,7 @@ pub enum ImportError {
         line: usize,
         /// Colonne, à partir de 1.
         column: usize,
-        /// Le détail, en anglais, pour un journal.
+        /// La sorte d'erreur, en anglais, pour un journal : `Syntax`, `Data` ou `Eof`. Jamais un mot du fichier.
         detail: String,
     },
     /// Du JSON, mais pas un schéma de kyfRev.
@@ -191,8 +191,8 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     let mut raw: Raw = serde_json::from_slice(bytes).map_err(|error| ImportError::Unreadable {
         line: error.line(),
         column: error.column(),
-        // Le message peut citer le fichier, donc être aussi long que lui.
-        detail: error.to_string().chars().take(200).collect(),
+        // Le message, lui, peut citer le fichier, donc un secret qui y est écrit.
+        detail: format!("{:?}", error.classify()),
     })?;
     let first_format = match (raw.format, raw.version) {
         (None, Some(1)) => true,
