@@ -19,6 +19,7 @@ export = ["dep:kyf_render"]
 kyf_model.workspace = true
 kyf_scene.workspace = true
 kyf_catalog.workspace = true
+kyf_edit.workspace = true
 kyf_exchange.workspace = true
 kyf_layout.workspace = true
 kyf_render = { workspace = true, optional = true }

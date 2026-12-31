@@ -4,8 +4,10 @@
 
 use eframe::egui::{Vec2, vec2};
 use kyf_app::focus::{Focus, Mark, Target};
+use kyf_app::plan::Plan;
 use kyf_scene::Token;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Arc;
 
 /// Durée d'un changement, en secondes.
@@ -117,9 +119,17 @@ pub struct Raised {
     pub settled: bool,
 }
 
+/// Les mêmes valeurs, rangées sous leur nouvelle clé. Ce qui n'en a plus est oublié.
+fn moved<K: Eq + Hash, T>(all: &mut HashMap<K, T>, to: impl Fn(K) -> Option<K>) -> HashMap<K, T> {
+    let all = all.drain();
+    all.filter_map(|(key, value)| Some((to(key)?, value))).collect()
+}
+
 /// L'état du relief d'une image à l'autre.
 #[derive(Default)]
 pub struct Relief {
+    /// Le plan de la dernière image : tous les rangs sont les siens.
+    plan: Option<Arc<Plan>>,
     focus: Arc<Focus>,
     now: f64,
     devices: HashMap<usize, [Fade; 3]>,
@@ -135,8 +145,32 @@ pub struct Relief {
 }
 
 impl Relief {
-    /// Suit ce qui ressort. `still` : tout d'un coup, l'utilisateur ne veut pas d'animations.
-    pub fn update(&mut self, focus: &Arc<Focus>, now: f64, still: bool) {
+    /// Un autre plan est à l'écran : ce qui y est encore continue son changement, le reste est oublié.
+    fn follow(&mut self, plan: &Arc<Plan>) {
+        let before = self.plan.replace(Arc::clone(plan));
+        let Some(before) = before.filter(|before| !Arc::ptr_eq(before, plan)) else {
+            return;
+        };
+        let since = plan.since(&before);
+        let device = |rank| match since(Target::Device(rank))? {
+            Target::Device(rank) => Some(rank),
+            Target::Cable(_) | Target::Cables(_) => None,
+        };
+        let cable = |rank| match since(Target::Cable(rank))? {
+            Target::Cable(rank) => Some(rank),
+            Target::Device(_) | Target::Cables(_) => None,
+        };
+        self.devices = moved(&mut self.devices, device);
+        self.cables = moved(&mut self.cables, cable);
+        self.own = moved(&mut self.own, &since);
+        self.revealed = moved(&mut self.revealed, &since);
+        let bubble = self.bubble.take();
+        self.bubble = bubble.and_then(|(target, fade)| Some((since(target)?, fade)));
+    }
+
+    /// Suit ce qui ressort de ce plan. `still` : tout d'un coup, l'utilisateur ne veut pas d'animations.
+    pub fn update(&mut self, plan: &Arc<Plan>, focus: &Arc<Focus>, now: f64, still: bool) {
+        self.follow(plan);
         self.now = now;
         if Arc::ptr_eq(&self.focus, focus) {
             return;
@@ -333,7 +367,7 @@ mod tests {
             session.select(None);
             session.hover_at(Some(kyf_scene::Point::new(450.0, 350.0)));
             now += 1.0;
-            relief.update(session.focus(), now, false);
+            relief.update(session.plan(), session.focus(), now, false);
             assert!(relief.next().is_some());
             let focus = session.focus();
             let own = [
@@ -348,12 +382,51 @@ mod tests {
             last = own;
         }
         session.hover_at(None);
-        relief.update(session.focus(), now + 1.0, false);
+        relief.update(session.plan(), session.focus(), now + 1.0, false);
         relief.now += 1.0;
         assert_eq!(relief.next(), None);
         assert_eq!(relief.paleness(None), 0.0);
         // Le changement suivant oublie tout.
-        relief.update(&Arc::new(Focus::default()), now + 3.0, false);
+        relief.update(session.plan(), &Arc::new(Focus::default()), now + 3.0, false);
         assert!(relief.devices.is_empty() && relief.cables.is_empty() && relief.own.is_empty());
+    }
+
+    /// Supprimer un équipement décale tous les rangs : le relief reste sur les mêmes objets, là où il en était.
+    #[test]
+    fn un_changement_se_poursuit_sur_le_plan_d_apres() {
+        let mut session = kyf_app::session::Session::new(kyf_app::samples::siege().unwrap());
+        session.resize(900.0, 700.0);
+        let devices = session.document().devices();
+        let first = devices[0].id.clone();
+        let chosen = devices.last().unwrap().id.clone();
+        session.reveal(&chosen);
+        let mut relief = Relief::default();
+        relief.update(session.plan(), session.focus(), 1.0, false);
+        relief.update(session.plan(), session.focus(), 1.03, false);
+        let by_id = |relief: &Relief, session: &kyf_app::session::Session| {
+            let document = Arc::clone(session.plan().document());
+            let name = |rank: &usize| document.devices()[*rank].id.clone();
+            let devices = relief.devices.iter();
+            let devices: HashMap<_, _> = devices.map(|(rank, fades)| (name(rank), *fades)).collect();
+            let name = |rank: &usize| document.links()[*rank].id.clone();
+            let cables = relief.cables.iter();
+            let cables: HashMap<_, _> = cables.map(|(rank, fade)| (name(rank), *fade)).collect();
+            (devices, cables)
+        };
+        let before = by_id(&relief, &session);
+        assert!(before.0.contains_key(&chosen) && !before.1.is_empty());
+        let rank = |session: &kyf_app::session::Session| session.plan().document().rank(&chosen).unwrap();
+        let old = rank(&session);
+
+        let command = kyf_app::Command::Delete { objects: vec![first] };
+        session.play(&command).unwrap().unwrap();
+        let plan = session.draft().unwrap().compute();
+        assert!(session.receive(plan));
+        assert_eq!(rank(&session), old - 1);
+        relief.update(session.plan(), session.focus(), 1.03, false);
+        assert_eq!(by_id(&relief, &session), before);
+        let raised = relief.raised(Some(Target::Device(old - 1))).unwrap();
+        assert!(!raised.settled && raised.shares[2] > 0.0 && raised.shares[2] < 1.0);
+        assert_eq!(relief.raised(Some(Target::Device(old))), None);
     }
 }

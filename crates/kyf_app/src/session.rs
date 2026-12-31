@@ -1,13 +1,21 @@
 //! Le schéma ouvert et sa vue.
+//!
+//! Le document change tout de suite, le plan un peu plus tard : entre les deux, ce qui est à l'écran est encore l'ancien. Tous les
+//! rangs employés ici sont ceux du plan ; ce qui sort de la session vient du document, retrouvé par son identifiant.
 
-use crate::focus::{Focus, Target, Ties};
-use kyf_layout::{Labels, STRAND_STEP, Shortcuts, Texts, Wanted};
+mod change;
+
+pub use change::{Live, Refused};
+
+use crate::focus::{Focus, Target};
+use crate::plan::{Plan, Version, fold};
+use change::{Drag, Routes};
+use kyf_edit::{History, Ids};
+use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
 use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::label::{Label, Owner, Side};
-use kyf_scene::path::{Leg, Path};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 /// Zooms où s'arrêtent les boutons et les touches.
@@ -63,20 +71,25 @@ struct Revealed {
     cut: Vec<Label>,
 }
 
-/// Un schéma ouvert : le document, sa scène, la vue, ce qui est survolé et l'équipement choisi.
+/// Un schéma ouvert : le document, son plan, ses annulations, la vue, ce qui est survolé et l'équipement choisi.
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
-    document: Document,
-    scene: Scene,
-    shortcuts: Shortcuts,
-    index: SpatialIndex,
-    ties: Ties,
-    /// Toutes les étiquettes, avec celles qui attendent.
-    labels: Labels,
+    document: Arc<Document>,
+    /// L'état du document. Le plan le montre si le sien est le même.
+    version: Version,
+    plan: Arc<Plan>,
+    /// Ce que le dessin de ce document doit garder. Vaut celui du plan, une fois qu'il le montre.
+    memory: Arc<Hints>,
+    history: History<Routes>,
+    ids: Ids,
+    /// Le déplacement en cours.
+    drag: Option<Drag>,
+    /// Ce qu'a laissé le dernier déplacement, en attendant le plan qui le montre.
+    dropped: Option<Live>,
+    /// Ce qui n'est plus là où le plan le montre : parti, ou dessiné par-dessus lui. Ne se vise pas.
+    aside: HashSet<Target>,
     revealed: Revealed,
-    /// Noms sans casse ni accents, dans l'ordre des équipements.
-    names: Vec<String>,
     view: View,
     size: Point,
     hovered: Option<Target>,
@@ -91,27 +104,23 @@ impl Session {
         Self::with_texts(document, &texts)
     }
 
-    /// Comme [`Session::new`], avec des textes que le document ne donne pas tels quels.
+    /// Comme [`Session::new`], avec des textes que le document ne donne pas tels quels. Ils ne valent que pour ce
+    /// premier plan.
     pub fn with_texts(document: Document, texts: &Texts) -> Self {
-        let layout = kyf_layout::layout(&document);
-        let bundles = Ties::bundles(&document, &layout);
-        let drawing = layout.write(&document, texts);
-        let ties = Ties::new(&document, &drawing, &bundles);
-        let index = SpatialIndex::new(&drawing.scene);
-        let names = document
-            .devices()
-            .iter()
-            .map(|device| fold(&device.name))
-            .collect();
+        let document = Arc::new(document);
+        let version = Version::next();
+        let plan = Plan::new(version, Arc::clone(&document), texts, None);
         Self {
             document,
-            scene: drawing.scene,
-            shortcuts: drawing.shortcuts,
-            index,
-            ties,
-            labels: drawing.labels,
+            version,
+            memory: Arc::clone(&plan.memory),
+            plan: Arc::new(plan),
+            history: History::default(),
+            ids: Ids::random(),
+            drag: None,
+            dropped: None,
+            aside: HashSet::new(),
             revealed: Revealed::default(),
-            names,
             view: View::default(),
             size: Point::new(1.0, 1.0),
             hovered: None,
@@ -122,17 +131,27 @@ impl Session {
 
     /// Ce que le tracé a dû simplifier : rien, pour un vrai schéma.
     pub fn shortcuts(&self) -> Shortcuts {
-        self.shortcuts
+        self.plan.shortcuts()
     }
 
-    /// Le document ouvert.
+    /// Le document ouvert, avec tout ce qui vient d'y changer.
     pub fn document(&self) -> &Document {
         &self.document
     }
 
-    /// Sa scène.
+    /// L'état de ce document : un autre à chaque changement, annulations comprises.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].
+    pub fn plan(&self) -> &Arc<Plan> {
+        &self.plan
+    }
+
+    /// La scène du plan.
     pub fn scene(&self) -> &Scene {
-        &self.scene
+        self.plan.scene()
     }
 
     /// La vue.
@@ -210,7 +229,7 @@ impl Session {
                 zoom,
                 origin: Point::default(),
             };
-            let place = self.scene.on_screen(&view)?;
+            let place = self.scene().on_screen(&view)?;
             Some((width / place.width()).min(height / place.height()))
         };
         // Les textes ont une taille minimale, et certains apparaissent en s'approchant : on recule jusqu'à ce que tout
@@ -238,7 +257,7 @@ impl Session {
             }
         }
         self.change_zoom(fits);
-        if let Some(place) = self.scene.on_screen(&self.view) {
+        if let Some(place) = self.scene().on_screen(&self.view) {
             self.look_at(
                 self.view.to_plan(place.center()),
                 Point::new(self.size.x / 2.0, insets.top + height / 2.0),
@@ -264,12 +283,13 @@ impl Session {
         let screen = Rect::from_points(Point::default(), self.size);
         let (near, far) = (screen.expand(margin), screen.expand(reach));
         let area = Rect::from_points(view.to_plan(far.min), view.to_plan(far.max));
-        self.index
+        let plan = &self.plan;
+        plan.index
             .candidates(&area.expand(MIN_STROKE / view.zoom))
             .filter_map(|rank| {
                 Some(Shown {
-                    item: self.scene.items.get(rank)?,
-                    target: self.ties.owner(rank),
+                    item: plan.scene().items.get(rank)?,
+                    target: plan.ties.owner(rank),
                     covered: self.revealed.covered.contains(&rank),
                 })
             })
@@ -296,6 +316,12 @@ impl Session {
         cut.clone().find(under).or_else(|| cut.next())
     }
 
+    /// Ce que représente un élément du plan, s'il est encore là où on le voit.
+    fn owner(&self, item: usize) -> Option<Target> {
+        let owner = self.plan.ties.owner(item);
+        owner.filter(|target| !self.aside.contains(target))
+    }
+
     /// L'étiquette sous un point de l'écran : ce dont elle parle.
     ///
     /// La réponse ne dépend pas de ce que le survol vient de changer, sinon un pointeur immobile passerait sans fin
@@ -312,15 +338,16 @@ impl Session {
         let revealed = |wanted: Option<Target>| {
             wanted.filter(|wanted| {
                 let mut own = self.revealed().filter(|(_, target)| target == wanted);
-                own.any(|(item, _)| holds(item))
+                !self.aside.contains(wanted) && own.any(|(item, _)| holds(item))
             })
         };
-        let plan = self.view.to_plan(point);
+        let place = self.view.to_plan(point);
         let mut written = self
+            .plan
             .index
-            .candidates(&Rect::from_points(plan, plan))
-            .filter(|rank| self.scene.items.get(*rank).is_some_and(holds))
-            .filter_map(|rank| self.ties.owner(rank));
+            .candidates(&Rect::from_points(place, place))
+            .filter(|rank| self.scene().items.get(*rank).is_some_and(holds))
+            .filter_map(|rank| self.owner(rank));
         revealed(self.hovered)
             .or_else(|| revealed(self.selected_rank().map(Target::Device)))
             .or_else(|| written.next())
@@ -333,7 +360,8 @@ impl Session {
             Some(Target::Device(rank)) => rank,
             _ => return None,
         };
-        self.document.devices().get(rank)
+        self.document
+            .device(&self.plan.document().devices().get(rank)?.id)
     }
 
     /// L'équipement sous un point, ou l'étiquette d'un câble : ce qui passe avant un trait.
@@ -343,13 +371,34 @@ impl Session {
     }
 
     fn device_rank_at(&self, point: Point) -> Option<usize> {
-        let area = Rect::square(self.view.to_plan(point), MIN_TARGET / self.view.zoom);
+        // Ce qui vient d'être déplacé est par-dessus.
+        let live = self.live().and_then(|live| {
+            let moving = live.moving().items.iter();
+            let id = self.icon_at(point, moving.map(|item| (&item.object, item)))?;
+            let id = ObjectId::new(&**id);
+            self.document.device(&id).and(self.plan.document().rank(&id))
+        });
+        live.or_else(|| {
+            let area = Rect::square(self.view.to_plan(point), MIN_TARGET / self.view.zoom);
+            let near = self.plan.index.candidates(&area).filter_map(|rank| {
+                let item = self.scene().items.get(rank)?;
+                match item.shape {
+                    Shape::Icon { .. } => Some((self.owner(rank)?, item)),
+                    _ => None,
+                }
+            });
+            match self.icon_at(point, near)? {
+                Target::Device(rank) => Some(rank),
+                Target::Cable(_) | Target::Cables(_) => None,
+            }
+        })
+    }
+
+    /// L'équipement dont le dessin contient ce point, le dernier d'abord, sinon celui dont le centre est le plus proche.
+    fn icon_at<'a, T: Copy>(&self, point: Point, items: impl Iterator<Item = (T, &'a Item)>) -> Option<T> {
         let mut inside = None;
-        let mut nearest: Option<(f64, usize)> = None;
-        for rank in self.index.candidates(&area) {
-            let Some(item) = self.scene.items.get(rank) else {
-                continue;
-            };
+        let mut nearest: Option<(f64, T)> = None;
+        for (rank, item) in items {
             let Some(place) = item.on_screen(&self.view) else {
                 continue;
             };
@@ -366,12 +415,7 @@ impl Session {
                 Shape::Icon { .. } | Shape::Label { .. } => {}
             }
         }
-        inside
-            .or(nearest.map(|(_, rank)| rank))
-            .and_then(|item| match self.ties.owner(item) {
-                Some(Target::Device(rank)) => Some(rank),
-                _ => None,
-            })
+        inside.or(nearest.map(|(_, rank)| rank))
     }
 
     /// Le câble placé sous un point de l'écran : le plus proche, à six pixels au plus d'un bord de son trait. Un
@@ -385,8 +429,8 @@ impl Session {
         let mut nearest: Option<(f64, Target)> = None;
         // Le dernier trait proche mais hors de prise de chaque câble.
         let mut around: HashMap<Target, f64> = HashMap::new();
-        for rank in self.index.candidates(&area) {
-            let (Some(item), Some(target)) = (self.scene.items.get(rank), self.ties.owner(rank)) else {
+        for rank in self.plan.index.candidates(&area) {
+            let (Some(item), Some(target)) = (self.scene().items.get(rank), self.owner(rank)) else {
                 continue;
             };
             let place = item.on_screen(view).map(|place| place.expand(reach));
@@ -451,12 +495,13 @@ impl Session {
 
     fn refocus(&mut self) {
         let selected = self.selected_rank();
-        self.focus = Arc::new(self.ties.focus(self.hovered, selected));
+        self.focus = Arc::new(self.plan.ties.focus(self.hovered, selected));
         self.reveal_labels();
     }
 
     /// Révèle les étiquettes qui attendent, pour ce survol, ce choix et ce zoom.
     fn reveal_labels(&mut self) {
+        let plan = Arc::clone(&self.plan);
         let before = std::mem::take(&mut self.revealed);
         let selected = self.selected_rank();
         if self.hovered.is_none() && selected.is_none() {
@@ -464,8 +509,11 @@ impl Session {
         }
         let zoom = self.view.zoom;
         // Le nom de ce qui est choisi garde sa place d'un zoom à l'autre.
-        let held = selected.and_then(|rank| {
-            let own = |(_, target): &&(Item, Target)| *target == Target::Device(rank);
+        // Il garde aussi sa place d'un plan à l'autre : son rang change, pas son identifiant.
+        let held = self.selected.as_ref().and_then(|id| {
+            let own = |(item, target): &&(Item, Target)| {
+                matches!(target, Target::Device(_)) && *item.object == *id.as_str()
+            };
             match &before.items.iter().find(own)?.0.shape {
                 Shape::Label(label) => Some((label.side, label.shift)),
                 _ => None,
@@ -473,29 +521,32 @@ impl Session {
         });
         let wanted = Wanted {
             held,
-            ..self.ties.wanted(&self.focus, self.hovered, selected)
+            ..plan.ties.wanted(&self.focus, self.hovered, selected)
         };
-        let found = self.labels.reveal(&wanted, zoom);
+        let mut labels = plan.labels();
+        let mut found = labels.reveal(&wanted, zoom);
+        // Un équipement qui bouge n'est plus là où le plan écrirait son nom.
+        found.retain(|(_, speaker)| !self.aside.contains(&Target::from(*speaker)));
         for (label, speaker) in found {
             let zone = label.area(zoom);
-            for rank in self.index.candidates(&zone) {
-                if let Some(Shape::Label(other)) = self.scene.items.get(rank).map(|item| &item.shape)
+            for rank in plan.index.candidates(&zone) {
+                if let Some(Shape::Label(other)) = plan.scene().items.get(rank).map(|item| &item.shape)
                     && other.shows(zoom)
                     && other.area(zoom).intersects(&zone)
                 {
                     self.revealed.covered.insert(rank);
                 }
             }
-            if let Some(object) = self.labels.object(speaker, &self.document) {
+            if let Some(object) = labels.object(speaker, plan.document()) {
                 let item = Item::label(Arc::from(object), label);
                 self.revealed.items.push((item, speaker.into()));
             }
         }
         let Some(hovered) = self.hovered else { return };
-        let written = self.scene.items.iter().enumerate().rev();
+        let written = plan.scene().items.iter().enumerate().rev();
         let written = written
             .take_while(|(_, item)| matches!(item.shape, Shape::Label(_)))
-            .filter(|(rank, _)| self.ties.owner(*rank) == Some(hovered))
+            .filter(|(rank, _)| plan.ties.owner(*rank) == Some(hovered))
             .filter(|(rank, _)| !self.revealed.covered.contains(rank))
             .map(|(_, item)| item);
         let revealed = self.revealed.items.iter();
@@ -509,8 +560,10 @@ impl Session {
         self.revealed.cut = cut.collect();
     }
 
+    /// Le rang de l'équipement choisi, dans le plan. `None` tant que celui-ci ne le montre pas.
     fn selected_rank(&self) -> Option<usize> {
-        self.selected.as_ref().and_then(|id| self.document.rank(id))
+        let id = self.selected.as_ref()?;
+        self.plan.document().rank(id)
     }
 
     /// L'équipement choisi.
@@ -521,6 +574,10 @@ impl Session {
     /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il s'écrit à ce zoom.
     pub fn name_place(&self) -> Option<(Side, Rect)> {
         let id = self.selected.as_ref()?;
+        let rank = self.plan.document().rank(id)?;
+        if self.aside.contains(&Target::Device(rank)) {
+            return None;
+        }
         let revealed = self
             .revealed
             .items
@@ -566,12 +623,15 @@ impl Session {
 
     /// Les étiquettes d'un équipement, à tous les zooms.
     fn labels_of(&self, id: &ObjectId) -> impl Iterator<Item = &Label> {
-        self.scene.items.iter().filter_map(move |item| match &item.shape {
-            Shape::Label(label) if label.owner == Owner::Device && *item.object == *id.as_str() => {
-                Some(label)
-            }
-            _ => None,
-        })
+        self.scene()
+            .items
+            .iter()
+            .filter_map(move |item| match &item.shape {
+                Shape::Label(label) if label.owner == Owner::Device && *item.object == *id.as_str() => {
+                    Some(label)
+                }
+                _ => None,
+            })
     }
 
     /// Cherche des équipements par leur nom ou par l'une de leurs adresses, sans tenir compte de la casse ni des accents.
@@ -581,11 +641,13 @@ impl Session {
         if wanted.is_empty() {
             return Vec::new();
         }
+        let all = || {
+            let shown = self.plan.names.iter().zip(self.plan.document().devices());
+            shown.filter_map(|(name, device)| Some((name, self.document.device(&device.id)?)))
+        };
         let named = |start: bool| {
             let wanted = &wanted;
-            self.names
-                .iter()
-                .zip(self.document.devices())
+            all()
                 .filter(move |(name, _)| {
                     name.starts_with(wanted.as_str()) == start && name.contains(wanted.as_str())
                 })
@@ -594,10 +656,7 @@ impl Session {
                     address: None,
                 })
         };
-        let mut addressed: Vec<(bool, Found)> = self
-            .names
-            .iter()
-            .zip(self.document.devices())
+        let mut addressed: Vec<(bool, Found)> = all()
             .filter(|(name, _)| !name.contains(wanted.as_str()))
             .filter_map(|(_, device)| {
                 let ports = device
@@ -650,230 +709,11 @@ fn clamp_zoom(zoom: f64) -> f64 {
     }
 }
 
-/// Met un texte en minuscules, sans accents. Couvre les lettres latines d'Europe de l'Ouest.
-fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for letter in text.chars().flat_map(char::to_lowercase) {
-        match letter {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
-            'ç' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
-            'ñ' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
-            'œ' => out.push_str("oe"),
-            'æ' => out.push_str("ae"),
-            // Les accents écrits à part, comme les rendent certains systèmes.
-            '\u{300}'..='\u{36f}' => {}
-            _ => out.push(letter),
-        }
-    }
-    out
-}
-
-/// Une grille posée sur le plan : chaque case connaît les éléments qui la touchent.
-struct SpatialIndex {
-    origin: Point,
-    cell: f64,
-    columns: usize,
-    rows: usize,
-    /// Dans chaque case, les rangs de ses éléments.
-    cells: Vec<Vec<u32>>,
-    len: usize,
-    /// Cases encore permises à la construction.
-    left: usize,
-}
-
-impl SpatialIndex {
-    /// Plus petit côté d'une case, dans l'unité du plan.
-    const CELL: f64 = 256.0;
-    /// Au plus tant de cases dans un sens.
-    const MOST: u32 = 128;
-    /// Places à remplir, au plus. Un réseau inventé de 2 000 équipements en demande environ quatre cents fois moins.
-    const MAX_WORK: usize = 16_000_000;
-
-    fn new(scene: &Scene) -> Self {
-        Self::with_work(scene, Self::MAX_WORK)
-    }
-
-    /// `work` : places à remplir, au plus. S'il en faut davantage, les cases sont plus grandes, jusqu'à une seule :
-    /// l'index reste juste, il écarte seulement moins d'éléments.
-    fn with_work(scene: &Scene, work: usize) -> Self {
-        let bounds = scene
-            .bounds()
-            .unwrap_or(Rect::from_points(Point::default(), Point::default()));
-        let mut most = Self::MOST;
-        while most > 1 {
-            if let Some(index) = Self::build(scene, &bounds, most, work) {
-                return index;
-            }
-            most /= 4;
-        }
-        // Une seule case, qui a tout.
-        Self {
-            origin: bounds.min,
-            cell: f64::MAX,
-            columns: 1,
-            rows: 1,
-            cells: vec![(0..scene.items.len()).map(|rank| rank as u32).collect()],
-            len: scene.items.len(),
-            left: 0,
-        }
-    }
-
-    /// `None` si `work` ne suffit pas.
-    fn build(scene: &Scene, bounds: &Rect, most: u32, work: usize) -> Option<Self> {
-        let cell = Self::CELL.max(bounds.width().max(bounds.height()) / f64::from(most));
-        let count = |length: f64| (length / cell) as usize + 1;
-        let (columns, rows) = (count(bounds.width()), count(bounds.height()));
-        let mut index = Self {
-            origin: bounds.min,
-            cell,
-            columns,
-            rows,
-            cells: vec![Vec::new(); columns * rows],
-            len: scene.items.len(),
-            left: work,
-        };
-        for (rank, item) in scene.items.iter().enumerate() {
-            let rank = rank as u32;
-            match &item.shape {
-                Shape::Path { path, stroke } => index.insert_path(rank, path, stroke.width),
-                Shape::Ring { .. } | Shape::Icon { .. } | Shape::Label { .. } => {
-                    index.insert_rect(rank, &item.reach());
-                }
-            }
-            if index.left == 0 {
-                return None;
-            }
-        }
-        Some(index)
-    }
-
-    /// Un long câble en biais a un grand rectangle presque vide : on suit le câble, étape après étape. Une courbe ne
-    /// sort jamais du rectangle de ses deux bouts et des points qui la tirent.
-    fn insert_path(&mut self, rank: u32, path: &Path, margin: f64) {
-        let mut before = path.start();
-        self.insert_line(rank, before, before, margin);
-        for leg in path.legs() {
-            let (place, end) = match *leg {
-                Leg::Line(end) => {
-                    self.insert_line(rank, before, end, margin);
-                    before = end;
-                    continue;
-                }
-                Leg::Corner { start, corner, end } => {
-                    self.insert_line(rank, before, start, margin);
-                    (
-                        Rect::from_points(start, end).union(&Rect::from_points(corner, corner)),
-                        end,
-                    )
-                }
-                Leg::Bridge { center, radius } => (Rect::square(center, 2.0 * radius), before),
-                Leg::Curve { from, to, end } => (
-                    Rect::from_points(before, end).union(&Rect::from_points(from, to)),
-                    end,
-                ),
-            };
-            self.insert_rect(rank, &place.expand(margin));
-            before = end;
-            if self.left == 0 {
-                return;
-            }
-        }
-    }
-
-    fn insert_rect(&mut self, rank: u32, place: &Rect) {
-        for slot in self.slots(place) {
-            self.insert(rank, slot);
-        }
-    }
-
-    fn insert(&mut self, rank: u32, slot: usize) {
-        self.left = self.left.saturating_sub(1);
-        if let Some(cell) = self.cells.get_mut(slot)
-            && cell.last() != Some(&rank)
-        {
-            cell.push(rank);
-        }
-    }
-
-    /// Range un trait dans les seules cases qu'il traverse : dans chaque rangée, elles se suivent.
-    fn insert_line(&mut self, rank: u32, a: Point, b: Point, margin: f64) {
-        let along = Point::new(b.x - a.x, b.y - a.y);
-        for row in self.rows(a.y.min(b.y) - margin, a.y.max(b.y) + margin) {
-            let top = self.origin.y + row as f64 * self.cell;
-            // La part du trait qui passe dans la rangée, marge comprise.
-            let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
-            if along.y != 0.0 {
-                let (t1, t2) = (
-                    (top - margin - a.y) / along.y,
-                    (top + self.cell + margin - a.y) / along.y,
-                );
-                enter = enter.max(t1.min(t2));
-                leave = leave.min(t1.max(t2));
-            }
-            if enter > leave {
-                continue;
-            }
-            let (x1, x2) = (a.x + along.x * enter, a.x + along.x * leave);
-            for column in self.columns(x1.min(x2) - margin, x1.max(x2) + margin) {
-                self.insert(rank, row * self.columns + column);
-            }
-        }
-    }
-
-    /// Les colonnes entre deux abscisses. Ce qui dépasse du plan compte dans celle du bord.
-    fn columns(&self, low: f64, high: f64) -> RangeInclusive<usize> {
-        self.range(low - self.origin.x, high - self.origin.x, self.columns)
-    }
-
-    /// Les rangées entre deux hauteurs.
-    fn rows(&self, low: f64, high: f64) -> RangeInclusive<usize> {
-        self.range(low - self.origin.y, high - self.origin.y, self.rows)
-    }
-
-    fn range(&self, low: f64, high: f64, count: usize) -> RangeInclusive<usize> {
-        let place = |value: f64| ((value / self.cell).max(0.0) as usize).min(count - 1);
-        place(low)..=place(high)
-    }
-
-    /// Les cases qui touchent une zone.
-    fn slots(&self, area: &Rect) -> impl Iterator<Item = usize> + use<> {
-        let across = self.columns(area.min.x, area.max.x);
-        let columns = self.columns;
-        self.rows(area.min.y, area.max.y)
-            .flat_map(move |row| across.clone().map(move |column| row * columns + column))
-    }
-
-    /// Les rangs des éléments des cases touchées, sans doublon et dans l'ordre du dessin.
-    fn candidates(&self, area: &Rect) -> impl Iterator<Item = usize> + use<> {
-        // Un bit par élément : l'ordre et l'unicité viennent sans tri.
-        let mut marks = vec![0_u64; self.len.div_ceil(64)];
-        for rank in self.slots(area).filter_map(|slot| self.cells.get(slot)).flatten() {
-            let rank = *rank as usize;
-            if let Some(word) = marks.get_mut(rank / 64) {
-                *word |= 1 << (rank % 64);
-            }
-        }
-        marks.into_iter().enumerate().flat_map(|(place, mut word)| {
-            std::iter::from_fn(move || {
-                (word != 0).then(|| {
-                    let bit = word.trailing_zeros() as usize;
-                    word &= word - 1;
-                    place * 64 + bit
-                })
-            })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use kyf_model::{Link, Medium, Position};
+    use kyf_scene::path::{Leg, Path};
 
     fn device(id: &str, name: &str, x: f64, y: f64) -> Device {
         Device::new(ObjectId::new(id), "switch", name, Position { x, y })
@@ -1088,25 +928,6 @@ mod tests {
             from = end;
         }
         points
-    }
-
-    #[test]
-    fn un_index_trop_lourd_prend_de_plus_grandes_cases_et_reste_juste() {
-        let session = Session::new(crate::samples::generated(500).unwrap());
-        let scene = session.scene();
-        let fine = SpatialIndex::new(scene);
-        let place = session.document().devices()[100].position;
-        let area = Rect::square(Point::new(place.x, place.y), 300.0);
-        let expected: Vec<usize> = fine.candidates(&area).collect();
-        assert!(!expected.is_empty());
-        for work in [2_000, 1_000, 1] {
-            let index = SpatialIndex::with_work(scene, work);
-            let stored: usize = index.cells.iter().map(Vec::len).sum();
-            assert!(index.cells.len() < fine.cells.len());
-            assert!(stored <= work.max(scene.items.len()), "{work} : {stored}");
-            let found: Vec<usize> = index.candidates(&area).collect();
-            assert!(expected.iter().all(|rank| found.contains(rank)), "{work}");
-        }
     }
 
     #[test]

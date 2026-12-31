@@ -1577,6 +1577,7 @@ name = "kyf_app"
 version = "0.1.0"
 dependencies = [
  "kyf_catalog",
+ "kyf_edit",
  "kyf_exchange",
  "kyf_layout",
  "kyf_model",
@@ -1608,6 +1609,13 @@ dependencies = [
  "resvg",
  "skrifa 0.50.0",
  "wgpu",
+]
+
+[[package]]
+name = "kyf_edit"
+version = "0.1.0"
+dependencies = [
+ "kyf_model",
 ]
 
 [[package]]

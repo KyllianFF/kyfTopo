@@ -12,7 +12,9 @@ mod corners;
 mod fan;
 mod grid;
 mod groups;
+mod hints;
 mod labels;
+mod live;
 mod number;
 mod placement;
 mod routes;
@@ -26,13 +28,15 @@ pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
+pub use hints::{Hints, Lost};
 pub use labels::{
     BOTH_ENDS, CableLabels, DeviceLabel, PortLabel, VlanLabel, cable_labels, device_label, tint,
 };
+pub use live::{Frame, Gesture};
 pub use placement::{Labels, Speaker, Texts, Wanted};
 pub use trace::{Route, RouteShape};
 
-use kyf_model::Document;
+use kyf_model::{Device, Document, ObjectId};
 use kyf_scene::{Item, Point, Rect, Scene, Shape, Stroke};
 use std::sync::Arc;
 
@@ -52,7 +56,13 @@ pub struct Layout {
 
 /// Trace tous les câbles d'un document. Le temps et la mémoire sont bornés, quel que soit le document.
 pub fn layout(document: &Document) -> Layout {
-    cables::trace(document)
+    cables::trace(document, None)
+}
+
+/// Trace un document modifié, en changeant le moins possible le dessin retenu par `hints` : ce que rien n'a touché garde
+/// sa route. Sans modification, le résultat est celui d'avant.
+pub fn layout_after(document: &Document, hints: &Hints) -> Layout {
+    cables::trace(document, Some(hints))
 }
 
 /// Construit la scène d'un document. Raccourci de [`layout`] puis [`Layout::into_scene`].
@@ -85,7 +95,8 @@ impl Layout {
             labels: labels.is_partial(),
             ..self.shortcuts
         };
-        let mut scene = scene(self.cables, document);
+        let link = |rank: usize| Some(&document.links().get(rank)?.id);
+        let mut scene = scene(self.cables, link, document.devices().iter());
         let mut speakers = Vec::new();
         for (speaker, label) in labels.placed() {
             // Une étiquette et ce qu'elle nomme ont le même identifiant.
@@ -104,15 +115,19 @@ impl Layout {
     }
 }
 
-fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
-    let links = document.links();
-    let mut items = Vec::with_capacity(cables.len() + 4 * document.devices().len());
+/// Des câbles et des équipements, sans étiquette. `link` donne l'identifiant d'un lien par son rang.
+fn scene<'a>(
+    cables: Vec<Cable>,
+    link: impl Fn(usize) -> Option<&'a ObjectId>,
+    devices: impl Iterator<Item = &'a Device>,
+) -> Scene {
+    let mut items = Vec::with_capacity(cables.len() + 4 * devices.size_hint().0);
     let mut rings = Vec::new();
     for cable in cables {
-        let Some(link) = links.get(cable.link) else {
+        let Some(link) = link(cable.link) else {
             continue;
         };
-        let object: Arc<str> = Arc::from(link.id.as_str());
+        let object: Arc<str> = Arc::from(link.as_str());
         for path in cable.paths {
             items.push(Item::path(Arc::clone(&object), path, cable.stroke));
         }
@@ -127,7 +142,7 @@ fn scene(cables: Vec<Cable>, document: &Document) -> Scene {
     }
     // Une ellipse entoure ses traits : aucun câble tracé après elle ne la coupe.
     items.append(&mut rings);
-    for device in document.devices() {
+    for device in devices {
         let center = Point::new(device.position.x, device.position.y);
         let rect = Rect::square(center, side(device.size));
         items.push(Item {

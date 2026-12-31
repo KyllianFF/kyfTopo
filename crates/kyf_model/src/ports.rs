@@ -82,6 +82,11 @@ impl VlanList {
         }
         (!ranges.is_empty()).then(|| Self(ranges.into()))
     }
+
+    /// Ce que la liste occupe, en octets.
+    pub(crate) fn size(&self) -> usize {
+        size_of_val(&*self.0)
+    }
 }
 
 impl fmt::Display for VlanList {

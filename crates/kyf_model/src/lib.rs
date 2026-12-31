@@ -2,8 +2,10 @@
 //!
 //! Ce crate ne connaît ni fichier, ni dessin, ni interface.
 
+mod patch;
 mod ports;
 
+pub use patch::{Change, Patch};
 pub use ports::{
     Color, Interface, LabelSettings, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLAN_RANGES,
     MAX_VLANS, PortMode, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList,
@@ -68,6 +70,9 @@ pub enum DeviceSize {
     Large,
 }
 
+/// Caractères du nom d'un équipement, au plus. C'est la seule limite : lecture, collage et saisie s'y tiennent.
+pub const MAX_NAME: usize = 120;
+
 /// Un équipement. Sa position est celle de son centre.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -75,7 +80,7 @@ pub struct Device {
     pub id: ObjectId,
     /// Clé du type dans le catalogue, par exemple `switch`. Elle peut être inconnue.
     pub kind: Arc<str>,
-    /// Nom affiché.
+    /// Nom affiché, [`MAX_NAME`] caractères au plus.
     pub name: String,
     /// Centre de l'équipement.
     pub position: Position,
@@ -326,6 +331,10 @@ pub enum ModelError {
     InvalidInterfaces(ObjectId),
     /// Trop de VLAN, ou un nom trop long.
     InvalidVlans,
+    /// Une différence n'est pas faite pour ce document : cet objet n'y est pas, à ce rang et tel quel.
+    PatchMismatch(ObjectId),
+    /// Le nom de cet équipement dépasse [`MAX_NAME`].
+    InvalidName(ObjectId),
 }
 
 impl ModelError {
@@ -339,6 +348,8 @@ impl ModelError {
             Self::InvalidAggregate(_) => "MDL-005",
             Self::InvalidInterfaces(_) => "MDL-006",
             Self::InvalidVlans => "MDL-007",
+            Self::PatchMismatch(_) => "MDL-008",
+            Self::InvalidName(_) => "MDL-009",
         }
     }
 }
@@ -363,11 +374,24 @@ impl fmt::Display for ModelError {
                 self.code()
             ),
             Self::InvalidVlans => write!(f, "{} : VLAN trop nombreux ou trop longs", self.code()),
+            Self::PatchMismatch(id) => write!(f, "{} : {id} n'est pas celui de la différence", self.code()),
+            Self::InvalidName(id) => write!(f, "{} : nom trop long pour {id}", self.code()),
         }
     }
 }
 
 impl std::error::Error for ModelError {}
+
+/// Une interface citée mais absente. Un vieux fichier peut en avoir : il s'ouvre, et le texte manque au bout du câble.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Dangling {
+    /// Le câble ou l'agrégat qui la cite.
+    pub from: ObjectId,
+    /// L'équipement où elle devrait être.
+    pub device: ObjectId,
+    /// L'interface absente.
+    pub interface: ObjectId,
+}
 
 /// Un schéma entier. Il ne se construit que par [`Document::new`], donc il est toujours cohérent.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -386,13 +410,17 @@ impl Document {
     /// Vérifie les objets, puis crée le document : câbles droits, aucun agrégat.
     ///
     /// # Errors
-    /// Un identifiant en double, un câble sans équipement, une position, un tracé ou des interfaces hors des bornes.
+    /// Un identifiant en double, un câble sans équipement ; un nom, une position, un tracé ou des interfaces hors des
+    /// bornes.
     pub fn new(title: impl Into<String>, devices: Vec<Device>, links: Vec<Link>) -> Result<Self, ModelError> {
         let mut index = HashMap::with_capacity(devices.len());
         let mut interfaces = 0;
         for (rank, device) in devices.iter().enumerate() {
             if !device.position.is_valid() {
                 return Err(ModelError::InvalidPosition(device.id.clone()));
+            }
+            if device.name.chars().nth(MAX_NAME).is_some() {
+                return Err(ModelError::InvalidName(device.id.clone()));
             }
             interfaces += device.interfaces.len();
             if interfaces > MAX_ALL_INTERFACES || !device.has_valid_interfaces() {
@@ -522,6 +550,31 @@ impl Document {
     pub fn rank(&self, id: &ObjectId) -> Option<usize> {
         self.index.get(id).copied()
     }
+
+    /// Les interfaces que des câbles ou des agrégats citent, et que leur équipement n'a pas. Une commande n'en ajoute jamais.
+    pub fn dangling(&self) -> Vec<Dangling> {
+        let known: HashSet<(&ObjectId, &ObjectId)> = self
+            .devices
+            .iter()
+            .flat_map(|device| device.interfaces.iter().map(|port| (&device.id, &port.id)))
+            .collect();
+        let ends = self.links.iter().flat_map(|link| {
+            let ends = [&link.a, &link.b].into_iter();
+            ends.filter_map(|end| Some((&link.id, &end.device, end.interface.as_ref()?)))
+        });
+        let members = self.aggregates.iter().flat_map(|aggregate| {
+            let members = aggregate.members.iter();
+            members.map(|member| (&aggregate.id, &aggregate.device, member))
+        });
+        ends.chain(members)
+            .filter(|(_, device, interface)| !known.contains(&(*device, *interface)))
+            .map(|(from, device, interface)| Dangling {
+                from: from.clone(),
+                device: device.clone(),
+                interface: interface.clone(),
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -620,6 +673,42 @@ mod tests {
         let mut long = aggregate("p", "a", 1);
         long.name = "x".repeat(MAX_SHORT_TEXT + 1);
         assert_eq!(code(vec![long]), "MDL-005");
+    }
+
+    #[test]
+    fn un_nom_trop_long_est_refuse() {
+        let named = |count: usize| {
+            let mut device = device("a");
+            device.name = "é".repeat(count);
+            Document::new("Essai", vec![device], vec![])
+        };
+        assert!(named(MAX_NAME).is_ok());
+        assert_eq!(named(MAX_NAME + 1).unwrap_err().code(), "MDL-009");
+    }
+
+    #[test]
+    fn les_interfaces_absentes_sont_dites() {
+        let mut a = device("a");
+        a.interfaces = vec![Interface::new(ObjectId::new("i1"), "1")];
+        let mut cable = link("l", "a", "b");
+        cable.a.interface = Some(ObjectId::new("i1"));
+        // Du même nom, mais sur l'autre équipement.
+        cable.b.interface = Some(ObjectId::new("i1"));
+        let members = ["i1", "i2"].map(ObjectId::new).to_vec();
+        let aggregate = Aggregate::new(ObjectId::new("p"), ObjectId::new("a"), "Po1", members);
+        let document = Document::new("Essai", vec![a, device("b")], vec![cable, link("m", "a", "b")])
+            .unwrap()
+            .with_aggregates(vec![aggregate])
+            .unwrap();
+        let missing = |from: &str, device: &str, interface: &str| Dangling {
+            from: ObjectId::new(from),
+            device: ObjectId::new(device),
+            interface: ObjectId::new(interface),
+        };
+        assert_eq!(
+            document.dangling(),
+            [missing("l", "b", "i1"), missing("p", "a", "i2")]
+        );
     }
 
     #[test]

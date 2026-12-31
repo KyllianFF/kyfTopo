@@ -1,12 +1,16 @@
-//! La session : le schéma ouvert, la vue et la recherche. Aucune bibliothèque d'interface ici.
+//! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
 pub mod focus;
+mod index;
+pub mod plan;
 pub mod samples;
 pub mod session;
 pub mod trial;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;
+/// Ce qui se demande à un schéma, et ce que l'action en rend.
+pub use kyf_edit::{Command, Refusal, Report};
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
 /// Les textes à écrire sur le plan en plus des noms.
