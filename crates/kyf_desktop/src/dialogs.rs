@@ -1,0 +1,117 @@
+//! Les fenêtres de Windows : choisir des fichiers à ouvrir, dire où enregistrer, montrer un dossier.
+
+use eframe::Frame;
+use std::path::{Path, PathBuf};
+
+/// Ce qu'on demande de choisir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wanted {
+    /// Des fichiers à ouvrir.
+    Files,
+    /// Un seul fichier, celui d'un schéma qui a perdu le sien : son dossier d'avant.
+    One(Option<PathBuf>),
+    /// Où enregistrer : le dossier d'avant, et le nom à proposer.
+    Place(Option<PathBuf>, String),
+}
+
+/// Reçoit ce que l'utilisateur a choisi, depuis n'importe quel fil. Rien : il a renoncé.
+pub type Answer = Box<dyn FnOnce(Vec<PathBuf>) + Send>;
+
+/// Ce que Windows fait pour la fenêtre. Les essais ont le leur : aucun n'ouvre une vraie fenêtre.
+pub trait Dialogs {
+    /// Fait choisir. Rend la main tout de suite.
+    fn choose(&mut self, wanted: Wanted, answer: Answer);
+    /// Ouvre le dossier d'un fichier, où il est marqué. Le fichier n'est pas ouvert.
+    fn reveal(&mut self, path: &Path);
+    /// La fenêtre qui attend la réponse, à chaque image.
+    fn stand_over(&mut self, _: &Frame) {}
+}
+
+/// Pour un système dont on n'a pas les fenêtres, et pour les essais qui n'en parlent pas : on renonce toujours.
+#[derive(Default)]
+pub struct Without;
+
+impl Dialogs for Without {
+    fn choose(&mut self, _: Wanted, answer: Answer) {
+        answer(Vec::new());
+    }
+
+    fn reveal(&mut self, _: &Path) {}
+}
+
+#[cfg(windows)]
+pub use system::System;
+
+#[cfg(windows)]
+mod system {
+    use super::{Answer, Dialogs, Frame, Path, PathBuf, Wanted};
+    use kyf_app::files::EXTENSION;
+    use rfd::FileDialog;
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    /// Le dossier proposé la première fois, dans « Documents », s'il existe.
+    const FOLDER: &str = "Schémas";
+
+    /// Les vraies fenêtres de Windows. Chacune vit sur son fil : la nôtre continue de se dessiner et d'enregistrer.
+    #[derive(Default)]
+    pub struct System {
+        blank: FileDialog,
+        is_owned: bool,
+    }
+
+    impl Dialogs for System {
+        fn choose(&mut self, wanted: Wanted, answer: Answer) {
+            let dialog = self.blank.clone();
+            // Sans fil, la demande et sa réponse sont abandonnées ensemble : c'est comme renoncer.
+            let _ = std::thread::Builder::new()
+                .name("choisir".to_owned())
+                .spawn(move || answer(ask(dialog, wanted)));
+        }
+
+        fn reveal(&mut self, path: &Path) {
+            // Par son chemin entier : un « explorer.exe » posé à côté du programme ne doit pas prendre sa place.
+            let Some(system) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
+                return;
+            };
+            if !system.is_absolute() {
+                return;
+            }
+            // Un nom de Windows ne contient jamais de guillemet : il ne peut pas sortir des siens.
+            let name = path.as_os_str();
+            if name.to_string_lossy().contains('"') {
+                return;
+            }
+            let mut mark = std::ffi::OsString::from("/select,\"");
+            mark.push(name);
+            mark.push("\"");
+            let _ = Command::new(system.join("explorer.exe")).raw_arg(mark).spawn();
+        }
+
+        fn stand_over(&mut self, frame: &Frame) {
+            if !std::mem::replace(&mut self.is_owned, true) {
+                self.blank = FileDialog::new().set_parent(frame);
+            }
+        }
+    }
+
+    /// Ouvre la fenêtre, et attend. Le disque se regarde ici, jamais sur le fil de la fenêtre.
+    fn ask(dialog: FileDialog, wanted: Wanted) -> Vec<PathBuf> {
+        let dialog = dialog.add_filter("Schémas kyfTopo", &[EXTENSION]);
+        let start = |dialog: FileDialog, folder: Option<PathBuf>| {
+            let usual = || kyf_windows::documents().map(|documents| documents.join(FOLDER));
+            match folder.or_else(usual).filter(|folder| folder.is_dir()) {
+                Some(folder) => dialog.set_directory(folder),
+                None => dialog,
+            }
+        };
+        match wanted {
+            Wanted::Files => start(dialog, None).pick_files().unwrap_or_default(),
+            Wanted::One(folder) => start(dialog, folder).pick_file().into_iter().collect(),
+            Wanted::Place(folder, name) => {
+                let dialog = start(dialog, folder).set_file_name(name);
+                dialog.save_file().into_iter().collect()
+            }
+        }
+    }
+}

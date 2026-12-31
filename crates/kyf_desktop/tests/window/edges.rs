@@ -192,8 +192,8 @@ fn chaque_ligne_se_lit_au_survol_et_au_clavier_dans_les_quatre_themes() {
         (Role::MenuItem, |window| {
             window.get_by_label("Autres commandes").click();
         }),
-        (Role::MenuItemRadio, |window| {
-            window.get_by_label("Schéma ouvert : Réseau du siège").click();
+        (Role::MenuItem, |window| {
+            window.get_by_role_and_label(Role::Button, "Modèles").click();
         }),
         (Role::ListBoxOption, |window| {
             window.get_by_label("Chercher un équipement").focus();
@@ -364,7 +364,7 @@ fn rien_ne_passe_par_dessus_la_question_de_fermeture() {
 }
 
 #[test]
-fn la_question_se_ferme_si_plus_rien_ne_serait_perdu() {
+fn la_question_se_ferme_des_que_le_travail_est_garde() {
     let mut window = window(Sample::Siege);
     select(&mut window, "PC-101");
     window.key_press(Key::Delete);
@@ -372,8 +372,10 @@ fn la_question_se_ferme_si_plus_rien_ne_serait_perdu() {
     ask_to_close(&mut window);
     window.run();
     assert!(window.query_by_label("Rester").is_some());
-    assert!(window.state_mut().session_mut().undo().unwrap());
-    window.run();
+    // Le disque répond de nouveau : le travail est gardé.
+    let disk = kyf_desktop::store::Nowhere::new(true);
+    window.state_mut().set_store(Box::new(disk));
+    window.run_steps(200);
     assert!(window.query_by_label("Rester").is_none());
 }
 
@@ -400,7 +402,7 @@ fn fermer_pendant_un_deplacement_pose_la_question() {
         assert!(sent(&window, &CancelClose), "clavier : {keyboard}");
         window.run();
         assert!(window.query_by_label("Rester").is_some());
-        assert!(shows(&window, "Le schéma « Réseau du siège » a changé"));
+        assert!(shows(&window, "n'est pas enregistré"));
         // On reste : l'équipement est où on l'avait mené, et cela s'annule.
         window.key_press(Key::Escape);
         window.run();
@@ -427,23 +429,17 @@ fn fermer_pendant_un_deplacement_pose_la_question() {
 fn changer_de_schema_pendant_l_essai_rend_d_abord_la_vue() {
     let mut window = window(Sample::Siege);
     let view = window.state().session().view();
-    let office = Sample::Template(kyf_app::samples::Template::SmallOffice);
-    let go = |window: &mut Window, from: Sample, to: Sample| {
-        let button = format!("Schéma ouvert : {}", from.name());
-        window.get_by_label(&button).click();
-        window.run_steps(4);
-        window
-            .get_by_role_and_label(Role::MenuItemRadio, to.name())
-            .click();
-        window.run_steps(4);
-    };
     window.key_press(Key::F12);
     window.run();
     window.get_by_label("Lancer l'essai").click();
     window.run_steps(120);
     assert_ne!(window.state().session().view(), view);
-    go(&mut window, Sample::Siege, office);
-    go(&mut window, office, Sample::Siege);
+    window.get_by_label("Nouveau schéma").click();
+    window.run_steps(4);
+    window
+        .get_by_label("Nouveau schéma, onglet 1 sur 2, sans fichier")
+        .click();
+    window.run_steps(4);
     assert_eq!(window.state().session().view(), view);
 }
 
@@ -453,7 +449,7 @@ fn le_bouton_du_message_s_atteint_par_tab_et_rend_le_clavier_au_plan() {
     let mut window = window(Sample::Siege);
     let before = window.state().session().document().clone();
     let mut count = 0;
-    while focused(&window).as_deref() != Some("Accueil") {
+    while focused(&window).as_deref() != Some("Nouveau schéma, onglet 1 sur 1, sans fichier") {
         window.key_press(Key::Tab);
         window.run();
         count += 1;

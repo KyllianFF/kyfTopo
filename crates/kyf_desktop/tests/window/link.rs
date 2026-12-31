@@ -442,7 +442,8 @@ fn changer_de_schema_repose_le_cable() {
     click(&mut window, core, Modifiers::NONE);
     window.run();
     assert!(asked(&window).is_some());
-    press(&mut window, "Schéma ouvert : Réseau du siège");
+    window.get_by_role_and_label(Role::Button, "Modèles").click();
+    window.run();
     press(&mut window, "Lab TP");
     settle(&mut window);
     assert!(window.state().tools().cable().is_none() && asked(&window).is_none());

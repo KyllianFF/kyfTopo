@@ -162,7 +162,8 @@ fn chaque_element_se_trouve_a_sa_place() {
 fn chaque_panneau_a_une_place() {
     let window = window(Sample::Siege);
     let root = window.root().accesskit_node();
-    for name in ISLANDS {
+    // Les onglets couvrent toute leur rangée : on y trouve un onglet.
+    for name in ISLANDS.into_iter().skip(1) {
         let place = area(&window, name);
         let edge = place.left_center() + vec2(2.0, 0.0);
         let found = found_at(&root, Spot::new(edge.x.into(), edge.y.into())).unwrap();

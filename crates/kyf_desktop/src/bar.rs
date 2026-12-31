@@ -1,15 +1,17 @@
 //! Les barres de la planche 1A, posées sur le plan : le fichier en haut à gauche, les commandes en haut à droite, les outils en
 //! bas. Ce qui n'existe pas encore est à sa place, inactif.
 //!
-//! La liste des schémas et la recherche n'y sont pas : provisoires, elles se glissent entre les deux îlots du haut, ou dessous
+//! Les modèles et la recherche n'y sont pas : provisoires, ils se glissent entre les deux îlots du haut, ou dessous
 //! quand la place manque.
 
 use crate::app::Sample;
 use crate::cables;
 use crate::search::Search;
+use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::{
-    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, panel_frame, rule, strip, strip_width,
+    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_title, panel_frame, rule, strip,
+    strip_width,
 };
 use eframe::egui::{self, Align2, Popup, Response, Stroke, Theme, Ui, accesskit::Role, vec2};
 use kyf_app::model::{Medium, ObjectId};
@@ -29,8 +31,8 @@ const LARGE: f32 = 980.0;
 const MEDIUM: f32 = 620.0;
 /// Largeur du champ de recherche : au moins, au plus.
 const FIELD: (f32, f32) = (150.0, 260.0);
-/// Largeur du bouton de la liste des schémas.
-const SAMPLES: f32 = 172.0;
+/// Largeur du bouton des modèles, puis de leur liste.
+const SAMPLES: (f32, f32) = (104.0, 190.0);
 /// Largeur d'un menu.
 const MENU: f32 = 230.0;
 
@@ -50,7 +52,7 @@ enum Tier {
 pub enum Ask {
     /// Faire une action de la table des raccourcis.
     Do(Action),
-    /// Passer à un autre schéma.
+    /// Ouvrir ce modèle ou cet exemple dans un onglet.
     Open(Sample),
     /// Changer de thème.
     Dress(Theme),
@@ -80,8 +82,12 @@ type Slot<'a> = Option<(Button<'a>, Does)>;
 pub struct State<'a> {
     /// Le schéma ouvert.
     pub session: &'a Session,
-    /// Dans le menu, s'il y est.
-    pub sample: Option<Sample>,
+    /// L'état de son fichier, en toutes lettres.
+    pub file: &'a str,
+    /// Il a un fichier.
+    pub has_file: bool,
+    /// On le regarde seulement.
+    pub is_locked: bool,
     /// L'outil en main.
     pub tool: Tool,
     /// Le catalogue est ouvert, ou une tuile est en main.
@@ -95,8 +101,10 @@ pub struct State<'a> {
 pub struct Bars {
     top: Tier,
     bottom: Tier,
-    /// La liste des schémas et la recherche sont sur une seconde rangée.
+    /// Les modèles et la recherche sont sur une seconde rangée.
     two_rows: bool,
+    /// Hauteur du bandeau, s'il y en a un.
+    banner: Option<f32>,
     /// Largeur de l'îlot du fichier, puis de celui des commandes.
     sides: [f32; 2],
     /// Largeur du champ de recherche.
@@ -263,7 +271,7 @@ impl Bars {
             all.into_iter().filter(move |tier| *tier <= widest)
         };
         let left = width(ui, &file(true, true));
-        let samples = SAMPLES + 2.0 * ISLAND_PAD;
+        let samples = SAMPLES.0 + 2.0 * ISLAND_PAD;
         // Ce qui reste au champ de recherche sur la première rangée.
         let free = |tier: Tier| {
             let right = width(ui, &commands(tier));
@@ -283,15 +291,33 @@ impl Bars {
             top,
             bottom: tiers().find(fits).unwrap_or(Tier::Narrow),
             two_rows: one.is_none(),
+            banner: None,
             sides: [left, width(ui, &commands(top))],
             field: field.clamp(FIELD.0, FIELD.1),
         }
     }
 
-    /// Où commence le plan sous les barres du haut.
+    /// Laisse la place d'un bandeau de cette hauteur sous les barres du haut.
+    pub fn with_banner(mut self, height: Option<f32>) -> Self {
+        self.banner = height;
+        self
+    }
+
+    /// Où commence le plan sous les onglets, les barres du haut et le bandeau.
     pub fn top(&self) -> f32 {
+        let banner = self.banner.map_or(0.0, |height| height + BETWEEN);
+        self.under() + banner + EDGE
+    }
+
+    /// Où se pose le bandeau.
+    pub fn banner_top(&self) -> f32 {
+        self.under() + BETWEEN
+    }
+
+    /// Le bas des barres du haut.
+    fn under(&self) -> f32 {
         let second = if self.two_rows { ISLAND + BETWEEN } else { 0.0 };
-        EDGE + ISLAND + second + EDGE
+        TABS + EDGE + ISLAND + second
     }
 
     /// Ce que prend la barre du bas, avec ses marges.
@@ -313,17 +339,18 @@ impl Bars {
         let mut asks = Vec::new();
         let session = state.session;
         let left = file(session.can_undo(), session.can_redo());
-        self.island(ui, palette, "Fichier", Align2::LEFT_TOP, EDGE, left, &mut asks);
+        let anchor = Align2::LEFT_TOP;
+        self.island(ui, palette, "Fichier", anchor, EDGE, left, (state, &mut asks));
 
         let [left, right] = self.sides;
         let (x, y) = if self.two_rows {
-            (EDGE, EDGE + ISLAND + BETWEEN)
+            (EDGE, TABS + EDGE + ISLAND + BETWEEN)
         } else {
-            (EDGE + left + BETWEEN, EDGE)
+            (EDGE + left + BETWEEN, TABS + EDGE)
         };
         let anchor = Align2::LEFT_TOP;
-        island(ui, palette, "Schéma", anchor, vec2(x, y), |ui| {
-            samples(ui, palette, state.sample, &mut asks);
+        island(ui, palette, "Modèles", anchor, vec2(x, y), |ui| {
+            samples(ui, palette, &mut asks);
         });
         let x = if self.two_rows {
             EDGE
@@ -344,7 +371,7 @@ impl Bars {
             Align2::RIGHT_TOP,
             -EDGE,
             right,
-            &mut asks,
+            (state, &mut asks),
         );
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
@@ -354,7 +381,7 @@ impl Bars {
             (&name, &percent),
         );
         let anchor = Align2::CENTER_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, 0.0, bottom, &mut asks);
+        self.island(ui, palette, "Outils", anchor, 0.0, bottom, (state, &mut asks));
         asks
     }
 
@@ -367,12 +394,12 @@ impl Bars {
         anchor: Align2,
         x: f32,
         slots: Vec<Slot<'_>>,
-        asks: &mut Vec<Ask>,
+        (state, asks): (&State<'_>, &mut Vec<Ask>),
     ) {
         let y = if anchor == Align2::CENTER_BOTTOM {
             -EDGE
         } else {
-            EDGE
+            TABS + EDGE
         };
         island(ui, palette, name, anchor, vec2(x, y), |ui| {
             strip(ui, |ui| {
@@ -391,7 +418,7 @@ impl Bars {
                         }
                         Does::Cables => asks.extend(cables::menu(&response, palette).map(Ask::Cable)),
                         Does::TopMenu => {
-                            let menu = |ui: &mut Ui| self.top_menu(ui, palette, asks);
+                            let menu = |ui: &mut Ui| self.top_menu(ui, palette, state, asks);
                             drop_down(&response, palette, "Autres commandes", menu);
                         }
                         Does::BottomMenu => {
@@ -404,7 +431,9 @@ impl Bars {
         });
     }
 
-    fn top_menu(&self, ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
+    fn top_menu(&self, ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>) {
+        files(ui, palette, state, asks);
+        menu_rule(ui, palette, MENU);
         let mut away = Vec::new();
         if self.top == Tier::Narrow {
             away.extend(["Vue physique", "Revue"]);
@@ -431,6 +460,34 @@ impl Bars {
         }
         entry(ui, palette, Action::Measures, asks);
     }
+}
+
+/// Le groupe « Fichier » (planche 1F) : où en est le fichier, puis ce qu'on peut en faire.
+fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>) {
+    menu_title(ui, palette, state.file, MENU);
+    entry(ui, palette, Action::Open, asks);
+    let mut line = |ui: &mut Ui, action, name: &str, enabled: bool| {
+        let key = key(action);
+        let line = Line::new(Role::MenuItem, name, MENU).key(&key).enabled(enabled);
+        if line.show(ui, palette).clicked() && enabled {
+            asks.push(Ask::Do(action));
+        }
+    };
+    // Les points disent qu'une question suit.
+    let save = if state.has_file {
+        "Enregistrer"
+    } else {
+        "Enregistrer…"
+    };
+    line(ui, Action::Save, save, !state.is_locked);
+    let elsewhere = if state.is_locked {
+        "Enregistrer une copie…"
+    } else {
+        "Enregistrer sous…"
+    };
+    line(ui, Action::SaveAs, elsewhere, true);
+    let versions = Line::new(Role::MenuItem, "Versions précédentes…", MENU);
+    versions.soon().show(ui, palette);
 }
 
 /// Une ligne qui fait une action de la table, avec sa touche.
@@ -473,16 +530,15 @@ pub fn menu_frame(palette: &Palette) -> egui::Frame {
         .shadow(crate::theme::shadow(palette))
 }
 
-fn samples(ui: &mut Ui, palette: &Palette, sample: Option<Sample>, asks: &mut Vec<Ask>) {
-    let shown = sample.map_or("Autre schéma", Sample::name);
-    let name = format!("Schéma ouvert : {shown}");
-    let button = Button::text(&name, Look::Bare).shows(shown);
-    let button = button.opens_list().width(SAMPLES).show(ui, palette);
-    drop_down(&button, palette, "Choisir un schéma", |ui| {
-        for other in Sample::ALL {
-            let line = Line::new(Role::MenuItemRadio, other.name(), SAMPLES);
-            if line.on(sample == Some(other)).show(ui, palette).clicked() {
-                asks.push(Ask::Open(other));
+fn samples(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
+    let button =
+        Button::text("Modèles", Look::Bare).tip("Partir d'un modèle ou d'un exemple, dans un nouvel onglet");
+    let button = button.opens_list().width(SAMPLES.0).show(ui, palette);
+    drop_down(&button, palette, "Partir d'un modèle", |ui| {
+        for sample in Sample::ALL {
+            let line = Line::new(Role::MenuItem, sample.name(), SAMPLES.1);
+            if line.show(ui, palette).clicked() {
+                asks.push(Ask::Open(sample));
             }
         }
     });

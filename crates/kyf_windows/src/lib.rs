@@ -11,6 +11,8 @@ mod contrast;
 #[cfg(windows)]
 mod files;
 #[cfg(windows)]
+mod folders;
+#[cfg(windows)]
 mod motion;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
@@ -23,5 +25,7 @@ pub use clock::local_time;
 pub use contrast::high_contrast;
 #[cfg(windows)]
 pub use files::{Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file};
+#[cfg(windows)]
+pub use folders::documents;
 #[cfg(windows)]
 pub use motion::animations;

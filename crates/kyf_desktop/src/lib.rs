@@ -1,11 +1,13 @@
 //! La fenêtre de l'application. Seul crate à connaître la bibliothèque d'interface.
 
 pub mod app;
+mod asking;
+mod banner;
 mod bar;
 mod cables;
 pub mod canvas;
 mod catalog;
-mod closing;
+pub mod dialogs;
 pub mod drawings;
 mod input;
 mod insert;
@@ -14,11 +16,14 @@ pub mod meter;
 #[cfg(windows)]
 pub mod native;
 mod notice;
+mod open;
 mod ports;
 pub mod relief;
 mod rename;
 mod search;
 mod still;
+pub mod store;
+mod strip;
 pub mod theme;
 pub mod widgets;
 mod worker;

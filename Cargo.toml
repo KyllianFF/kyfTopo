@@ -45,6 +45,8 @@ egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
 pollster = "1.0.3"
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 resvg = { version = "0.51", default-features = false }
+# Les fenêtres « Ouvrir » et « Enregistrer sous » de Windows. Sans ses fonctions, toutes pour Linux.
+rfd = { version = "0.18.0", default-features = false }
 
 # Windows. Les deux sont déjà amenés par eframe, aux mêmes versions.
 raw-window-handle = { version = "0.6.2", default-features = false }
