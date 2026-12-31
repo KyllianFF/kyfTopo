@@ -146,7 +146,10 @@ fn supprimer_pour_de_bon_se_choisit() {
         assert_eq!(focused(&bench.window).as_deref(), Some("Annuler"));
         match key {
             Some(key) => bench.key(Modifiers::NONE, key),
-            None => bench.click(pos2(4.0, 400.0)),
+            None => {
+                bench.reads();
+                bench.click(pos2(4.0, 400.0));
+            }
         }
         bench.rest();
         assert_eq!(asked_title(&bench.window), None, "{key:?}");
@@ -203,6 +206,7 @@ fn sans_corbeille_le_bouton_n_efface_que_le_fichier() {
     bench.choose("Un", TRASH);
     bench.question();
     let kept = bench.folder.kept().1;
+    bench.reads();
     bench.window.get_by_label("Effacer le fichier").click();
     bench.says("est effacé.");
     assert!(!paths[0].exists() && kept > 0);
@@ -229,6 +233,7 @@ fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
     assert!(bench.folder.kept().1 > 0);
     bench.choose("Un", CLEAR);
     bench.question();
+    bench.reads();
     bench.window.get_by_label(EMPTY).click();
     bench.says("ce poste n'en garde plus rien.");
     assert_eq!(bench.folder.kept(), (0, 0));
@@ -299,6 +304,7 @@ fn l_ancienne_place_efface_ses_versions_restees() {
             bench.question(),
             "Effacer ce que ce poste garde de «\u{a0}Plan\u{a0}»\u{a0}?"
         );
+        bench.reads();
         bench.window.get_by_label(EMPTY).click();
         let cleared = "«\u{a0}Plan\u{a0}»\u{a0}: ce poste n'en garde plus rien.".to_owned();
         let said = std::cell::RefCell::new(Vec::new());
@@ -348,8 +354,7 @@ fn un_effacement_interrompu_se_dit_et_se_finit() {
         assert!(spoken(&bench.window, name).contains("Fichier introuvable"));
         bench.choose(name, CLEAR);
         bench.question();
-        // La question d'avant avait le même bouton au même endroit : celle-ci attend d'avoir pu se lire.
-        wait(&mut bench.window, 0.6);
+        bench.reads();
         bench.window.get_by_label(EMPTY).click();
         bench.says(&format!(
             "«\u{a0}{name}\u{a0}»\u{a0}: ce poste n'en garde plus rien."
@@ -389,6 +394,7 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     };
     bench.choose(first, CLEAR);
     bench.question();
+    bench.reads();
     bench.window.get_by_label(EMPTY).click();
     bench.window.hover_at(pos2(1.0, 1.0));
     // L'autre se dit dès le clic : si le disque est lent, avant que l'effacement soit fini.

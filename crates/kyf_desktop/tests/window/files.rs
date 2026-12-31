@@ -504,6 +504,11 @@ impl Bench {
         self.window.step();
     }
 
+    /// Laisse le temps de lire la question : avant, si elle peut faire perdre ou exposer quelque chose, aucun clic n'y répond.
+    fn reads(&mut self) {
+        wait(&mut self.window, 0.6);
+    }
+
     fn asks(&mut self, what: &'static str) {
         self.until(what, |window| window.query_by_label(what).is_some());
         self.window.run();
@@ -712,6 +717,7 @@ fn remplacer_un_fichier_se_demande_et_garde_l_ancien() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(state(&bench.window), State::NoFile);
     ask(&mut bench);
+    bench.reads();
     bench.window.get_by_label("Remplacer").click();
     bench.until("remplacer", |window| state(window) == State::Saved);
     assert_eq!(read(&path), *bench.window.state().session().document());
@@ -781,6 +787,7 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     let old = read(&path);
     let works = bench.stopped(std::slice::from_ref(&path));
     bench.asks("Voir les deux");
+    bench.reads();
     bench.window.get_by_label("Voir les deux").click();
     bench.until("les deux", |window| window.state().tabs().all().len() == 2);
     let names = bench.names();
@@ -794,6 +801,7 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     let path = bench.file("Siege.kyftopo", template(0));
     bench.stopped(std::slice::from_ref(&path));
     bench.asks("Écarter");
+    bench.reads();
     let (drafts, versions) = bench.folder.kept();
     bench.window.get_by_label("Écarter").click();
     let folder = bench.folder.folders();
@@ -991,6 +999,7 @@ fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
             bench.asks(own);
             continue;
         }
+        bench.reads();
         bench.window.get_by_label(choice).click();
         bench.until("le choix", |window| state(window) == State::Saved);
         let now = bench.window.state().session().document().clone();
@@ -1629,6 +1638,7 @@ fn une_copie_non_protegee_se_demande() {
     bench.until("ailleurs", |window| shown(window) == "Ailleurs");
     assert!(!copy.exists());
     ask(&mut bench);
+    bench.reads();
     bench.window.get_by_label("Enregistrer sans protection").click();
     bench.until("en clair", |window| shown(window) == "Copie");
     assert_eq!(read(&copy), template(0));
@@ -1654,7 +1664,7 @@ fn si_rien_ne_se_garde_la_fermeture_le_demande_une_fois() {
     assert_eq!(bench.names(), ["A"]);
     close(&mut bench.window);
     bench.until("la question", |window| window.query_by_label("Rester").is_some());
-    bench.window.run_steps(3);
+    bench.reads();
     bench.window.get_by_label("Fermer sans garder").click();
     bench.until("se fermer", |window| sent(window, &Close));
 }
@@ -2303,6 +2313,7 @@ fn au_hasard_rien_ne_se_perd() {
                 state(window) == State::Saved || asks(window)
             });
             if asks(&bench.window) {
+                bench.reads();
                 bench.window.get_by_label(MINE).click();
                 bench.until("garder la mienne", |window| state(window) == State::Saved);
             }
@@ -2537,6 +2548,7 @@ mod images {
                 let paths = several(bench);
                 bench.stopped(&paths);
                 bench.asks("Continuer");
+                bench.reads();
                 bench.window.get_by_label("Voir les deux, Salle serveurs").click();
             }),
             ("17-reprendre-deja-ouvert", |bench| {

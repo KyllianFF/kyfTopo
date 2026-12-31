@@ -700,6 +700,7 @@ fn un_double_clic_ne_traverse_pas() {
         });
         bench.window.run();
         let to = bench.window.get_by_label("Supprimer pour de bon").rect().center();
+        bench.reads();
         bench.window.event(Event::PointerMoved(to));
         bench.window.step();
         for _ in 0..2 {
@@ -946,6 +947,19 @@ impl Trap {
         true
     }
 
+    /// Demande d'effacer, puis va là sur la liste. La question ne vient qu'après une seconde et demie.
+    fn asks_late(&mut self, at: egui::Pos2) {
+        let bench = &mut self.bench;
+        bench.held.store(true, Ordering::Relaxed);
+        bench.choose("A15", &format!("{FOR_GOOD}…"));
+        wait(&mut bench.window, 1.5);
+        bench.window.event(Event::PointerMoved(at));
+        bench.window.step();
+        assert!(!asks(&bench.window));
+        bench.held.store(false, Ordering::Relaxed);
+        bench.until("la question", asks);
+    }
+
     /// La question est toujours là, et tous les fichiers. Puis on y renonce.
     #[track_caller]
     fn holds(&mut self, what: &str) {
@@ -1050,6 +1064,101 @@ fn une_question_tardive_ne_prend_pas_le_second_clic() {
         trap.bench.press_after(0.55, at);
         let paths = &trap.paths;
         trap.bench.until("le oui", |window| has_answered(window, paths));
+    }
+}
+
+/// Un clic fait ailleurs, sur la liste, quand le oui vient se poser dessous : personne n'a pu lire la question, il n'y répond pas. Un clic
+/// voulu, si.
+#[test]
+fn un_clic_fait_ailleurs_ne_repond_pas_a_une_question() {
+    for size in &SIZES[..2] {
+        let mut trap = Trap::new(*size);
+        let yes = trap.yes.center();
+        for images in [0, 1, 6, 12, 24] {
+            wait(&mut trap.bench.window, 0.7);
+            // Par le menu, au clavier : aucun appui près du oui.
+            trap.asks_late(yes);
+            for _ in 0..images {
+                trap.bench.window.step();
+            }
+            trap.bench.press_at(yes);
+            trap.holds(&format!("{size:?} {images}"));
+        }
+        trap.asks_late(yes);
+        trap.bench.window.step();
+        trap.bench.press_after(0.6, yes);
+        let paths = &trap.paths;
+        trap.bench.until("le oui", |window| has_answered(window, paths));
+    }
+}
+
+/// Chaque question dont une réponse fait perdre quelque chose, ou l'expose : un clic sur ce bouton, dès qu'elle arrive, ne fait rien.
+/// Une fois lue, il répond.
+#[test]
+fn une_question_qui_fait_perdre_ne_repond_pas_trop_tot() {
+    for (size, button) in [SIZES[0], SIZES[1]].into_iter().flat_map(|size| {
+        [
+            "Fermer sans garder",
+            "Remplacer",
+            "Garder la mienne. Elle remplace celle du disque",
+            "Prendre celle du disque. Elle remplace la vôtre dans cette fenêtre",
+            "Effacer le fichier",
+            "Écarter",
+            "Enregistrer sans protection",
+        ]
+        .map(|button| (size, button))
+    }) {
+        let what = format!("{size:?} {button}");
+        let build = move || builder(Theme::Light, size, 1.0);
+        let mut bench = Bench::with(build(), Sample::Empty);
+        bench.remake = Box::new(build);
+        let path = bench.file("Un.kyftopo", template(0));
+        match button {
+            "Fermer sans garder" => {
+                bench.open(&[&path]);
+                bench.cut.store(true, Ordering::Relaxed);
+                bench.change();
+                close(&mut bench.window);
+            }
+            "Remplacer" => {
+                bench.start_from(template(1));
+                bench.plan(&[&bench.folder.at("Un")]);
+                bench.key(SHIFTED, Key::S);
+            }
+            "Effacer le fichier" => {
+                bench = removing::listed_in(bench, &["Un"]).0;
+                bench.lacks_bin.store(true, Ordering::Relaxed);
+                bench.choose("Un", "Mettre à la Corbeille");
+            }
+            "Enregistrer sans protection" => {
+                bench.open(&[&path]);
+                bench.bare.store(true, Ordering::Relaxed);
+                bench.plan(&[&bench.folder.at("Copie.kyftopo")]);
+                bench.key(SHIFTED, Key::S);
+            }
+            "Écarter" => {
+                bench.stopped(std::slice::from_ref(&path));
+            }
+            _ => {
+                let other = bench.file("Autre.kyftopo", template(1));
+                bench.open(&[&path]);
+                once_free(|| std::fs::copy(&other, &path));
+                bench.change();
+                bench.key(CONTROL, Key::S);
+            }
+        }
+        bench.until(button, |window| window.query_by_label(button).is_some());
+        // egui la place à sa deuxième image.
+        bench.window.step();
+        let at = bench.window.get_by_label(button).rect().center();
+        bench.press_at(at);
+        bench.window.run_steps(10);
+        assert!(asks(&bench.window), "{what}");
+        bench.reads();
+        let at = bench.window.get_by_label(button).rect().center();
+        bench.press_at(at);
+        bench.window.run_steps(10);
+        assert!(!asks(&bench.window), "{what}");
     }
 }
 
