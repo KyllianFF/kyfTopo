@@ -906,6 +906,32 @@ impl Tabs {
         self.show(work, now);
     }
 
+    /// Les schémas sans fichier que l'on a fermés depuis le lancement, le dernier d'abord. L'accueil les montre avec ceux des lancements
+    /// d'avant : voir [`Tabs::leftovers`].
+    pub fn closed_drafts(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_none())
+    }
+
+    /// En rouvre un.
+    pub fn reopen_draft(&mut self, work: Work, now: Duration) {
+        if let Some(rank) = self.closed.iter().position(|(_, tab)| tab.work() == work) {
+            self.reopen_at(rank, now);
+        }
+    }
+
+    /// « Écarter » l'un d'eux : sa copie va dans les versions.
+    pub fn set_draft_aside(&mut self, work: Work, now: Duration) {
+        let is_own = |(_, tab): &(usize, Tab)| tab.work() == work && tab.keeping.path().is_none();
+        let Some(rank) = self.closed.iter().position(is_own) else {
+            return;
+        };
+        self.closed[rank].1.keeping.set_draft_aside();
+        self.follow(work, now);
+        let (_, tab) = self.closed.remove(rank);
+        self.forget(&tab);
+    }
+
     /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
     pub fn seek_leftovers(&mut self) {
         self.out

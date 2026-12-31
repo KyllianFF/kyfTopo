@@ -96,6 +96,13 @@ pub struct Drawing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct VersionId(Fingerprint);
 
+impl VersionId {
+    /// Celle qui a ce contenu.
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Fingerprint::of(bytes))
+    }
+}
+
 /// Une version d'un schéma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Past {

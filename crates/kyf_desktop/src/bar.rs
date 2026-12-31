@@ -553,7 +553,7 @@ fn samples(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     let button = Button::text("Modèles", Look::Bare).tip("Partir d'un modèle, dans un nouvel onglet");
     let button = button.opens_list().width(SAMPLES.0).show(ui, palette);
     drop_down(&button, palette, "Partir d'un modèle", |ui| {
-        for sample in crate::start::MODELS {
+        for sample in Sample::MODELS {
             let line = Line::new(Role::MenuItem, sample.name(), SAMPLES.1);
             if line.show(ui, palette).clicked() {
                 asks.push(Ask::Open(sample));

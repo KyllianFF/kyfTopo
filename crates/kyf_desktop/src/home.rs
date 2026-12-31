@@ -3,7 +3,6 @@
 //! Rien n'est lu au survol, ni le fichier ni le réseau : l'aperçu montre le dernier dessin gardé sur ce poste.
 
 mod peek;
-pub mod shelf;
 
 use crate::app::Sample;
 use crate::bar::{drop_down, key, menu_frame};
@@ -24,14 +23,14 @@ use eframe::egui::{
     vec2,
 };
 use kyf_app::file_texts::{self, Clock};
-use kyf_app::files::{Work, shown_path};
+use kyf_app::files::{LeftoverId, Recent, RecentId, Work};
 use kyf_app::home_texts::{self as texts, menu};
 use kyf_app::model::fold;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
-use kyf_app::tabs::{Tab, Tabs};
+use kyf_app::tabs::{Preview, Tab, Tabs};
 use peek::Peek;
-use shelf::{Key, Recent, Shelf, Whereabouts};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -70,6 +69,17 @@ const DRAFTS: usize = 3;
 /// Taille d'un grand titre.
 const TITLE: f32 = 22.0;
 
+/// Désigne une ligne, d'une image à l'autre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Key {
+    /// Un fichier.
+    File(RecentId),
+    /// Un schéma sans fichier, resté d'un lancement d'avant.
+    Draft(LeftoverId),
+    /// Un schéma sans fichier, fermé depuis ce lancement.
+    Closed(Work),
+}
+
 /// Ce que l'accueil demande.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
@@ -81,6 +91,8 @@ pub enum Ask {
     Import,
     /// Partir de ce modèle.
     Model(Sample),
+    /// Lire l'aperçu gardé sur ce poste.
+    Peek(RecentId),
     /// Faire cela d'une ligne.
     Do(Act, Key),
 }
@@ -102,13 +114,15 @@ pub enum Act {
     Reveal,
     /// La retirer de la liste, ou l'écarter si elle n'a pas de fichier.
     Forget,
+    /// Mettre son fichier à la Corbeille.
+    Recycle,
+    /// Demander à l'effacer.
+    Erase,
 }
 
 /// Ce que l'accueil regarde.
 pub struct See<'a> {
-    /// Les récents.
-    pub shelf: &'a Shelf,
-    /// Les onglets, et les travaux restés sans fichier.
+    /// Les récents, les onglets, et les travaux restés sans fichier.
     pub tabs: &'a Tabs,
     /// Les modèles.
     pub models: &'a mut Models,
@@ -148,6 +162,10 @@ pub struct Home {
     pictures: Miniatures,
     /// Les lignes de la dernière image, dans l'ordre.
     keys: Vec<Key>,
+    /// Quand chaque schéma sans fichier de ce lancement s'est fermé.
+    closed: HashMap<Work, Duration>,
+    /// L'aperçu déjà demandé.
+    sought: Option<RecentId>,
     /// Les boutons sous l'aperçu.
     foot: Vec<Id>,
 }
@@ -155,92 +173,118 @@ pub struct Home {
 /// Une ligne.
 struct Row<'a> {
     key: Key,
-    name: &'a str,
+    name: String,
     /// Sous le nom.
-    under: &'a str,
+    under: String,
     glyph: Glyph,
-    is_alert: bool,
     is_pinned: bool,
+    is_far: bool,
+    is_missing: bool,
     devices: Option<usize>,
-    time: Duration,
-    /// Son dernier dessin connu, et sa date.
-    picture: Option<(&'a Session, Duration)>,
+    time: Option<Duration>,
+    picture: Picture<'a>,
     path: Option<&'a Path>,
-    whereabouts: Whereabouts,
     /// L'onglet où elle est déjà.
     tab: Option<Work>,
 }
 
+/// Son dernier dessin connu.
+#[derive(Clone, Copy)]
+enum Picture<'a> {
+    /// Le voici, et sa date.
+    Known(&'a Session, Duration),
+    /// Il se lit.
+    Waiting,
+    /// Il n'y en a pas.
+    Absent,
+}
+
 impl<'a> Row<'a> {
-    fn file(recent: &'a Recent, tabs: &Tabs) -> Self {
-        let (glyph, under) = match recent.whereabouts {
-            Whereabouts::Here => (Glyph::Diagram, &*recent.folder),
-            Whereabouts::Shared => (Glyph::Network, texts::SHARED),
-            Whereabouts::Online => (Glyph::Network, texts::ONLINE),
-            Whereabouts::Missing(_) => (Glyph::Warning, texts::MISSING),
-            Whereabouts::Silent => (Glyph::Warning, texts::SILENT),
+    fn file(recent: &'a Recent, tabs: &'a Tabs) -> Self {
+        let is_far = recent.is_far();
+        let (glyph, under) = if recent.is_missing {
+            (Glyph::Warning, texts::MISSING.to_owned())
+        } else if is_far {
+            (Glyph::Network, texts::SHARED.to_owned())
+        } else {
+            (Glyph::Diagram, texts::folder(&recent.folder()))
         };
         let is_own = |tab: &&Tab| {
             let path = tab.keeping().path();
-            path.is_some_and(|path| shown_path(path) == shown_path(&recent.path))
+            path.is_some_and(|path| RecentId::of(path) == recent.id())
         };
         Self {
-            key: Key::File(recent.id),
-            name: &recent.name,
+            key: Key::File(recent.id()),
+            name: recent.name(),
             under,
             glyph,
-            is_alert: glyph == Glyph::Warning,
             is_pinned: recent.is_pinned,
+            is_far,
+            is_missing: recent.is_missing,
             devices: recent.devices,
-            time: recent.time,
-            picture: recent.picture.as_ref().map(|(session, time)| (session, *time)),
+            time: recent.modified,
+            picture: match tabs.recents().preview(recent.id()) {
+                Preview::Known(drawing) => Picture::Known(&drawing.session, drawing.taken),
+                Preview::Waiting => Picture::Waiting,
+                Preview::Absent => Picture::Absent,
+            },
             path: Some(&recent.path),
-            whereabouts: recent.whereabouts,
             tab: tabs.all().iter().find(is_own).map(Tab::work),
         }
     }
 
-    fn drafts(tabs: &'a Tabs) -> impl Iterator<Item = Self> {
+    /// Les schémas sans fichier, le plus récent d'abord.
+    fn drafts(tabs: &'a Tabs, closed: &HashMap<Work, Duration>) -> Vec<Self> {
+        let draft = |key, name: String, session: &'a Session, time: Duration| Self {
+            key,
+            name,
+            under: texts::NO_FILE.to_owned(),
+            glyph: Glyph::File,
+            is_pinned: false,
+            is_far: false,
+            is_missing: false,
+            devices: Some(session.document().devices().len()),
+            time: Some(time),
+            picture: Picture::Known(session, time),
+            path: None,
+            tab: None,
+        };
+        let own = tabs.closed_drafts().map(|tab| {
+            let time = closed.get(&tab.work()).copied().unwrap_or_default();
+            draft(Key::Closed(tab.work()), tab.name(), tab.session(), time)
+        });
         // Un travail qui a un fichier se reprend par une question, pas ici.
         let left = tabs.leftovers().iter();
         let left = left.filter(|left| left.note.closed && left.note.path.is_none());
-        left.map(|left| Self {
-            key: Key::Draft(left.id),
-            name: &left.note.name,
-            under: texts::NO_FILE,
-            glyph: Glyph::File,
-            is_alert: false,
-            is_pinned: false,
-            devices: Some(left.session.document().devices().len()),
-            time: Duration::from_secs(left.note.written),
-            picture: Some((&left.session, Duration::from_secs(left.note.written))),
-            path: None,
-            whereabouts: Whereabouts::Here,
-            tab: None,
-        })
-    }
-
-    fn is_missing(&self) -> bool {
-        matches!(self.whereabouts, Whereabouts::Missing(_))
+        let left = left.map(|left| {
+            let time = Duration::from_secs(left.note.written);
+            draft(Key::Draft(left.id), left.note.name.clone(), &left.session, time)
+        });
+        let mut all: Vec<Self> = own.chain(left).collect();
+        all.sort_by_key(|row| std::cmp::Reverse(row.time));
+        all
     }
 
     /// Ce que fait un clic, ou Entrée.
     fn act(&self) -> Act {
         match self.tab {
             Some(work) => Act::Show(work),
-            None if self.is_missing() => Act::Find,
+            None if self.is_missing => Act::Find,
             None => Act::Open,
         }
     }
 
     /// La seconde ligne de l'aperçu.
     fn counts(&self, clock: Clock<'_>) -> String {
-        match (self.key, self.whereabouts) {
-            (Key::Draft(_), _) => texts::draft(self.devices.unwrap_or_default(), self.time, clock),
-            (_, Whereabouts::Missing(_)) => texts::seen(self.devices, self.time, clock),
-            (_, Whereabouts::Shared | Whereabouts::Silent) => texts::shared(self.devices),
-            (_, Whereabouts::Online) => texts::ONLINE.to_owned(),
-            (_, Whereabouts::Here) => texts::changed(self.devices, self.time, clock),
+        match self.key {
+            Key::Draft(_) | Key::Closed(_) => texts::draft(
+                self.devices.unwrap_or_default(),
+                self.time.unwrap_or_default(),
+                clock,
+            ),
+            Key::File(_) if self.is_missing => texts::seen(self.devices, self.time, clock),
+            Key::File(_) if self.is_far => texts::shared(self.devices),
+            Key::File(_) => texts::changed(self.devices, self.time, clock),
         }
     }
 
@@ -257,8 +301,7 @@ impl<'a> Row<'a> {
     }
 
     fn matches(&self, wanted: &str) -> bool {
-        let folder = if self.path.is_some() { self.under } else { "" };
-        fold(self.name).contains(wanted) || fold(folder).contains(wanted)
+        fold(&self.name).contains(wanted) || self.path.is_some() && fold(&self.under).contains(wanted)
     }
 }
 
@@ -274,6 +317,10 @@ struct Rows<'a> {
 /// Le nom d'une ligne pour egui.
 fn id(key: Key) -> Id {
     Id::unique(("Récent", key))
+}
+
+fn dots_id(key: Key) -> Id {
+    Id::unique(("Autres actions", key))
 }
 
 fn search_id() -> Id {
@@ -309,20 +356,45 @@ impl Home {
         self.peek.reset();
     }
 
-    /// Cette ligne va partir : le clavier passe à la suivante, ou à la précédente si c'était la dernière.
-    pub fn step_over(&mut self, key: Key) {
-        let Some(rank) = self.keys.iter().position(|one| *one == key) else {
-            return;
-        };
-        let next = self.keys.get(rank + 1);
-        let next = next.or_else(|| rank.checked_sub(1).and_then(|rank| self.keys.get(rank)));
-        self.current = next.copied();
-        self.arrives = Some(if next.is_some() {
-            Arrival::Row
-        } else {
-            Arrival::Start
-        });
-        self.peek.reset();
+    /// Une ligne partie laisse sa place à la suivante, ou à la précédente si c'était la dernière. Le clavier y va s'il était sur elle.
+    fn keep_place(&mut self, ctx: &Context, keys: Vec<Key>) {
+        let gone = self.current.filter(|current| !keys.contains(current));
+        if let Some(gone) = gone {
+            let rank = self.keys.iter().position(|key| *key == gone).unwrap_or_default();
+            let (before, after) = self.keys.split_at(rank.min(self.keys.len()));
+            let is_left = |key: &&Key| keys.contains(key);
+            let next = after.iter().find(is_left);
+            self.current = next.or_else(|| before.iter().rev().find(is_left)).copied();
+            let focused = ctx.memory(|memory| memory.focused());
+            let had = focused.is_some_and(|focused| {
+                focused == id(gone) || focused == dots_id(gone) || self.foot.contains(&focused)
+            });
+            if had || self.menu.is_some_and(|(key, _)| key == gone) {
+                self.arrives = Some(Arrival::Row);
+            }
+        }
+        if self.current.is_none() {
+            self.current = keys.first().copied();
+        }
+        if self.current.is_none() && self.arrives == Some(Arrival::Row) {
+            self.arrives = Some(Arrival::Start);
+        }
+        self.keys = keys;
+    }
+
+    /// Retient la ligne du schéma que l'on regarde : c'est là que l'accueil rendra le clavier.
+    pub fn come_from(&mut self, tab: &Tab) {
+        let key = |path: &Path| Key::File(RecentId::of(path));
+        self.current = Some(tab.keeping().path().map_or(Key::Closed(tab.work()), key));
+    }
+
+    /// Retient quand chaque schéma sans fichier s'est fermé. À appeler même quand l'accueil ne se voit pas.
+    pub fn date_drafts(&mut self, tabs: &Tabs, now: impl Fn() -> Duration) {
+        self.closed
+            .retain(|work, _| tabs.closed_drafts().any(|tab| tab.work() == *work));
+        for tab in tabs.closed_drafts() {
+            self.closed.entry(tab.work()).or_insert_with(&now);
+        }
     }
 
     /// Met le clavier sur cette ligne : elle vient de revenir.
@@ -333,8 +405,8 @@ impl Home {
 
     fn rows<'a>(&self, see: &See<'a>) -> Rows<'a> {
         let tabs = see.tabs;
-        let drafts: Vec<Row<'a>> = Row::drafts(tabs).collect();
-        let files = see.shelf.all().iter().map(|recent| Row::file(recent, tabs));
+        let drafts = Row::drafts(tabs, &self.closed);
+        let files = tabs.recents().all().iter().map(|recent| Row::file(recent, tabs));
         let wanted = fold(self.text.trim());
         let is_seen = |row: &Row<'_>| see.hidden != Some(row.key) && row.matches(&wanted);
         let mut all: Vec<Row<'a>> = drafts.into_iter().filter(is_seen).collect();
@@ -344,7 +416,8 @@ impl Home {
             all.truncate(DRAFTS);
         }
         let files: Vec<Row<'a>> = files.collect();
-        let is_empty = all.is_empty() && wanted.is_empty() && !files.iter().any(is_seen);
+        let is_empty =
+            tabs.recents().is_known() && all.is_empty() && wanted.is_empty() && !files.iter().any(is_seen);
         all.extend(files.into_iter().filter(is_seen));
         Rows { all, more, is_empty }
     }
@@ -353,11 +426,7 @@ impl Home {
     pub fn show(&mut self, ui: &mut Ui, palette: &Palette, see: &mut See<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
         let rows = self.rows(see);
-        self.keys = rows.all.iter().map(|row| row.key).collect();
-        // Une ligne partie laisse sa place à la première.
-        if !self.current.is_some_and(|current| self.keys.contains(&current)) {
-            self.current = self.keys.first().copied();
-        }
+        self.keep_place(ui.ctx(), rows.all.iter().map(|row| row.key).collect());
         let is_blocked = see.is_asking || Popup::is_any_open(ui.ctx());
         let mut is_keyed = false;
         if !is_blocked {
@@ -402,7 +471,8 @@ impl Home {
             over: over.filter(|_| !on_it),
             is_on_it: on_it,
             focused: on.copied().or(list.dots),
-            is_in_it: focused.is_some_and(|focused| self.foot.contains(&focused)),
+            // Pendant que Tab passe de l'un à l'autre, personne n'a le clavier : l'aperçu attend de savoir qui le prend.
+            is_in_it: focused.map_or(is_keyed, |focused| self.foot.contains(&focused)),
             is_keyed,
             is_blocked: is_blocked || self.menu.is_some(),
         };
@@ -414,6 +484,15 @@ impl Home {
         }
         let shown = self.peek.shown();
         if let Some(row) = shown.and_then(|key| rows.all.iter().find(|row| row.key == key)) {
+            // Une seule demande par arrivée : il est lu sur ce poste, jamais dans le fichier.
+            match (row.key, row.picture) {
+                (Key::File(id), Picture::Waiting) if self.sought != Some(id) => {
+                    self.sought = Some(id);
+                    asks.push(Ask::Peek(id));
+                }
+                (_, Picture::Waiting) => {}
+                _ => self.sought = None,
+            }
             let place = list.rows.iter().find(|(key, _)| *key == row.key);
             let spot = Spot::of(all, pane, &list, place.map(|(_, place)| *place));
             if let Some(act) = self.picture(ui, palette, row, &spot, see.clock) {
@@ -421,7 +500,11 @@ impl Home {
             }
         }
         self.show_menu(ui, palette, &rows, &mut asks);
-        let said = if rows.all.is_empty() { texts::NOTHING } else { "" };
+        let said = if rows.all.is_empty() && !self.text.is_empty() {
+            texts::NOTHING
+        } else {
+            ""
+        };
         announce(ui, "schémas trouvés", all.min, said);
         asks
     }
@@ -657,7 +740,7 @@ impl Home {
                 ui.add_space(12.0);
                 say(ui, texts::MODELS, strong(14.0), palette.ink, Role::Heading);
                 let card = ((width - (columns - 1) as f32 * GAP) / columns as f32).floor();
-                for (rank, line) in start::MODELS.chunks(columns).enumerate() {
+                for (rank, line) in Sample::MODELS.chunks(columns).enumerate() {
                     let height = PICTURE + start::NAME;
                     let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::empty());
                     for (at, sample) in line.iter().enumerate() {
@@ -825,6 +908,10 @@ impl Home {
             is_wide: false,
             edge: area.right(),
         };
+        if rows.all.is_empty() && self.text.is_empty() {
+            // La liste se lit.
+            return list;
+        }
         if rows.all.is_empty() {
             self.nothing(ui, palette, area);
             return list;
@@ -937,8 +1024,8 @@ impl Home {
         into_view(&response);
         let place =
             Rect::from_center_size(pos2(rect.right() - DOTS / 2.0, rect.center().y), vec2(28.0, 28.0));
-        let dots = ui.interact(place, response.id.with("autres"), Sense::CLICK | stop);
-        let name = texts::actions(row.name);
+        let dots = ui.interact(place, dots_id(row.key), Sense::CLICK | stop);
+        let name = texts::actions(&row.name);
         dots.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
         clip_node(ui, &dots);
         if dots.has_focus() {
@@ -982,16 +1069,16 @@ impl Home {
         let is_contrast = palette.scene == kyf_scene::theme::Theme::Contrast;
         let amber = if lit && is_contrast { ink } else { palette.warning };
         let middle = rect.center().y;
-        let tint = if row.is_alert { amber } else { ink };
+        let tint = if row.is_missing { amber } else { ink };
         row.glyph
             .paint_in(&painter, pos2(rect.left() + 21.0, middle), 17.0, tint);
         let mut right = rect.right() - DOTS;
-        let day = clock.day(row.time);
+        let day = row.time.map_or_else(|| "–".to_owned(), |time| clock.day(time));
         let at = pos2(right - DATE + 12.0, middle);
         painter.text(at, Align2::LEFT_CENTER, &day, regular(TEXT), ink);
         right -= DATE;
         if has_columns {
-            let count = row.devices.filter(|_| !row.is_missing());
+            let count = row.devices.filter(|_| !row.is_missing);
             let count = count.map_or_else(|| "–".to_owned(), |count| count.to_string());
             painter.text(
                 pos2(right, middle),
@@ -1005,9 +1092,9 @@ impl Home {
         let left = rect.left() + ICON;
         let room = right - left - 8.0;
         let pin = if row.is_pinned { 18.0 } else { 0.0 };
-        let name = cut(ui, row.name, strong(TEXT), ink, room - pin);
-        let tint = if row.is_alert { amber } else { second };
-        let under = cut(ui, row.under, regular(12.0), tint, room);
+        let name = cut(ui, &row.name, strong(TEXT), ink, room - pin);
+        let tint = if row.is_missing { amber } else { second };
+        let under = cut(ui, &row.under, regular(12.0), tint, room);
         let top = middle - (name.size().y + under.size().y + 1.0) / 2.0;
         let (width, below) = (name.size().x, name.size().y + 1.0);
         painter.galley(pos2(left, top), name, ink);
@@ -1103,7 +1190,7 @@ impl Home {
         let popup = Popup::new(menu_id(), ui.ctx().clone(), at, ui.layer_id())
             .kind(PopupKind::Menu)
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
-            .accessible_name(texts::actions(row.name))
+            .accessible_name(texts::actions(&row.name))
             .gap(0.0)
             .frame(menu_frame(palette));
         let shown = popup.show(|ui| {
@@ -1139,15 +1226,15 @@ impl Home {
         const SIDE: f32 = 14.0;
         let width = spot.room.width();
         let inside = width - 2.0 * SIDE;
-        let title = cut(ui, row.name, strong(15.0), palette.ink, inside);
+        let title = cut(ui, &row.name, strong(15.0), palette.ink, inside);
         let counts = row.counts(clock);
         let sub = lay(ui, &counts, regular(13.0), palette.second, inside, Align::LEFT);
-        let note = match (row.whereabouts, row.picture) {
-            (Whereabouts::Missing(_), Some(_)) => {
+        let note = match row.picture {
+            Picture::Known(..) if row.is_missing => {
                 Some((Glyph::Warning, palette.warning, texts::LAST_KNOWN.to_owned()))
             }
-            (Whereabouts::Shared | Whereabouts::Silent, Some((_, time))) => {
-                Some((Glyph::Drive, palette.second, texts::aged(time, clock)))
+            Picture::Known(_, taken) if row.is_far => {
+                Some((Glyph::Drive, palette.second, texts::aged(taken, clock)))
             }
             _ => None,
         };
@@ -1157,17 +1244,13 @@ impl Home {
         });
         let mut head = 10.0 + title.size().y + 3.0 + sub.size().y + 9.0;
         head += note.as_ref().map_or(0.0, |(.., galley)| galley.size().y + 8.0);
-        let foot = if row.is_missing() {
-            SMALL_HEIGHT + 18.0
-        } else {
-            0.0
-        };
+        let foot = if row.is_missing { SMALL_HEIGHT + 18.0 } else { 0.0 };
         let (place, image) = spot.fit(head.round(), foot);
         let is_wide = spot.is_wide;
         let (mut asked, mut ids) = (None, Vec::new());
         // Sous un menu ou une question, au-dessus du reste.
         let area = egui::Area::new(peek_id())
-            .accessible_name(texts::picture(row.name))
+            .accessible_name(texts::picture(&row.name))
             .role(Role::Group)
             .order(Order::Middle)
             .fixed_pos(place.min)
@@ -1197,11 +1280,13 @@ impl Home {
                 let image = image.shrink2(vec2(1.0, 0.0));
                 painter.hline(image.x_range(), image.top(), Stroke::new(1.0, palette.rule));
                 let image = image.with_min_y(image.top() + 1.0);
-                if let Some((session, _)) = row.picture {
-                    self.pictures.paint_named(&painter, image, session);
-                } else {
-                    spoken = format!("{spoken}. {}. {}", texts::NO_PICTURE[0], texts::NO_PICTURE[1]);
-                    blank(ui, palette, image);
+                match row.picture {
+                    Picture::Known(session, _) => self.pictures.paint_named(&painter, image, session),
+                    Picture::Waiting => _ = painter.rect_filled(image, 0, palette.field),
+                    Picture::Absent => {
+                        spoken = format!("{spoken}. {}. {}", texts::NO_PICTURE[0], texts::NO_PICTURE[1]);
+                        blank(ui, palette, image);
+                    }
                 }
                 whole.widget_info(|| WidgetInfo::labeled(Role::Image, true, &spoken));
                 let line = Stroke::new(1.0, if is_wide { palette.outline } else { palette.border });
@@ -1305,9 +1390,12 @@ impl Spot {
             pos2(all.left() + TIGHT.x, all.top() + TIGHT.x),
             pos2(all.right() - TIGHT.x, all.bottom() - TIGHT.x),
         );
-        // En bas, sous la ligne ; au-dessus d'elle si elle est trop bas.
+        // En bas, sous la ligne ; au-dessus d'elle si elle est trop bas. La recherche ne se couvre jamais.
+        const ENOUGH: f32 = 220.0;
         let row = row.unwrap_or(area);
-        let is_low = room.bottom() - row.bottom() >= row.top() - room.top();
+        room.min.y = area.top();
+        let below = room.bottom() - row.bottom();
+        let is_low = below >= ENOUGH.min(row.top() - room.top());
         if is_low {
             room.min.y = row.bottom() + 4.0;
         } else {
@@ -1367,27 +1455,20 @@ fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>) -> Option<Act> {
     line(ui, item(pin), Act::Pin(!row.is_pinned));
     menu_rule(ui, palette, MENU);
     line(ui, item(file_texts::COPY_PATH), Act::CopyPath);
-    let reveal = item(file_texts::REVEAL);
-    let reveal = if row.whereabouts == Whereabouts::Missing(true) {
-        reveal.because(menu::NO_FOLDER)
-    } else {
-        reveal
-    };
-    line(ui, reveal, Act::Reveal);
+    line(ui, item(file_texts::REVEAL), Act::Reveal);
     menu_rule(ui, palette, MENU);
     line(ui, item(menu::FORGET).key("Suppr"), Act::Forget);
-    if !row.is_missing() {
-        // La Corbeille vient avec la logique des récents.
-        item(menu::TRASH).soon().show(ui, palette);
+    if !row.is_missing {
+        line(ui, item(menu::TRASH), Act::Recycle);
         menu_rule(ui, palette, MENU);
-        item(menu::DESTROY).soon().show(ui, palette);
+        line(ui, item(menu::DESTROY).alert(), Act::Erase);
     }
     asked
 }
 
 /// Les six modèles, dans un menu.
 fn models_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
-    for sample in start::MODELS {
+    for sample in Sample::MODELS {
         let line = Line::new(Role::MenuItem, sample.name(), MENU);
         if line.show(ui, palette).clicked() {
             asks.push(Ask::Model(sample));
@@ -1439,13 +1520,13 @@ fn whole(button: Button<'_>, ui: &mut Ui, palette: &Palette) -> Response {
 }
 
 /// Au clavier, ce qui a défilé revient à l'écran.
-fn into_view(response: &Response) {
+pub(crate) fn into_view(response: &Response) {
     if response.gained_focus() {
         response.scroll_to_me(None);
     }
 }
 
-fn say(ui: &mut Ui, text: &str, font: FontId, color: Color32, role: Role) {
+pub(crate) fn say(ui: &mut Ui, text: &str, font: FontId, color: Color32, role: Role) {
     let galley = lay(ui, text, font, color, ui.available_width(), Align::LEFT);
     let (rect, node) = ui.allocate_exact_size(galley.size(), Sense::hover());
     node.widget_info(|| WidgetInfo::labeled(role, true, text));
@@ -1453,7 +1534,7 @@ fn say(ui: &mut Ui, text: &str, font: FontId, color: Color32, role: Role) {
     ui.painter().galley(rect.min, galley, color);
 }
 
-fn lay(
+pub(crate) fn lay(
     ui: &Ui,
     text: &str,
     font: FontId,
@@ -1467,7 +1548,13 @@ fn lay(
 }
 
 /// Sur une ligne, coupé par des points s'il est trop long.
-fn cut(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn cut(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
     job.wrap = TextWrapping::truncate_at_width(width.max(0.0));
     ui.painter().layout_job(job)

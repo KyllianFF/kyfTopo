@@ -11,7 +11,6 @@ use eframe::egui::{
     scroll_area::ScrollSource, vec2,
 };
 use kyf_app::home_texts;
-use kyf_app::samples::Template;
 use kyf_app::session::Session;
 
 /// Ce qui viendra : décrire un réseau.
@@ -20,15 +19,6 @@ const DESCRIBE: &str = "Décrire le réseau en une phrase…";
 const TITLE: &str = "Ou partez d'un modèle";
 /// Choisir un fichier à ouvrir.
 const OPEN: &str = "Ouvrir…";
-/// Les modèles, dans l'ordre des planches.
-pub const MODELS: [Sample; 6] = [
-    Sample::Template(Template::SmallOffice),
-    Sample::Template(Template::Floor),
-    Sample::Template(Template::RemoteSite),
-    Sample::Template(Template::Lab),
-    Sample::Template(Template::DataCenter),
-    Sample::Siege,
-];
 /// Largeur d'un modèle, au moins et au plus.
 const CARD: (f32, f32) = (122.0, 176.0);
 /// Entre deux modèles.
@@ -58,7 +48,7 @@ pub struct Models {
 impl Models {
     /// À appeler avant les vignettes de chaque image de la fenêtre. Un modèle par image : la fenêtre s'ouvre sans les attendre.
     pub fn begin(&mut self, ctx: &egui::Context) {
-        if let Some(next) = MODELS.get(self.all.len()) {
+        if let Some(next) = Sample::MODELS.get(self.all.len()) {
             self.all.push(Session::new(next.document()));
             ctx.request_repaint();
         }
@@ -72,7 +62,7 @@ impl Models {
 
     /// La vignette du modèle de ce rang, puis son nom.
     pub fn card(&mut self, ui: &Ui, palette: &Palette, rank: usize, rect: Rect) -> Response {
-        let sample = MODELS.get(rank).copied().unwrap_or(Sample::Empty);
+        let sample = Sample::MODELS.get(rank).copied().unwrap_or(Sample::Empty);
         let id = ui.scope_id().with(sample.name());
         let response = ui.interact(rect, id, Sense::click());
         let spoken = format!("Partir du modèle « {} »", sample.name());
@@ -159,7 +149,7 @@ impl Start {
         ui.add_space(8.0);
         self.models.begin(ui.ctx());
         let picture = (card * if is_small { 0.36 } else { 0.62 }).round();
-        for (rank, line) in MODELS.chunks(columns).enumerate() {
+        for (rank, line) in Sample::MODELS.chunks(columns).enumerate() {
             if rank > 0 {
                 ui.add_space(GAP);
             }

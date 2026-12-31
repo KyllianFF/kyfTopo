@@ -46,12 +46,8 @@ pub const BACK: &str = "Accueil. Le schéma reste ouvert";
 pub const NO_FILE: &str = "Pas encore de fichier";
 /// Sous le nom d'un schéma d'un dossier partagé.
 pub const SHARED: &str = "Dossier partagé, lu seulement au clic";
-/// Sous le nom d'un schéma d'un dossier en ligne.
-pub const ONLINE: &str = "Dossier en ligne";
 /// Sous le nom d'un fichier parti.
 pub const MISSING: &str = "Fichier introuvable";
-/// Sous le nom d'un fichier dont le partage ne répond pas.
-pub const SILENT: &str = "Ne répond pas";
 
 /// Dans l'aperçu d'un fichier parti.
 pub const LAST_KNOWN: &str = "Fichier introuvable. Voici son dernier dessin connu.";
@@ -81,8 +77,6 @@ pub mod menu {
     pub const DESTROY: &str = "Supprimer pour de bon…";
     /// Laisser un travail sans fichier.
     pub const SET_ASIDE: &str = "Écarter";
-    /// Pourquoi « Ouvrir son dossier » est grisé.
-    pub const NO_FOLDER: &str = "Ce dossier n'est plus là";
 }
 
 /// Combien d'équipements, en toutes lettres.
@@ -91,18 +85,18 @@ pub fn devices(count: usize) -> String {
 }
 
 /// « 21 équipements · modifié hier à 17 h 05 ».
-pub fn changed(count: Option<usize>, time: Duration, clock: Clock<'_>) -> String {
-    joined(count, &format!("modifié {}", clock.at(time)))
+pub fn changed(count: Option<usize>, time: Option<Duration>, clock: Clock<'_>) -> String {
+    joined(count, time.map(|time| format!("modifié {}", clock.at(time))))
 }
 
 /// « 8 équipements · vu le 3 déc. », pour un fichier parti.
-pub fn seen(count: Option<usize>, time: Duration, clock: Clock<'_>) -> String {
-    joined(count, &format!("vu {}", dated(time, clock)))
+pub fn seen(count: Option<usize>, time: Option<Duration>, clock: Clock<'_>) -> String {
+    joined(count, time.map(|time| format!("vu {}", dated(time, clock))))
 }
 
 /// « 8 équipements · dossier partagé ».
 pub fn shared(count: Option<usize>) -> String {
-    joined(count, "dossier partagé")
+    joined(count, Some("dossier partagé".to_owned()))
 }
 
 /// « 6 équipements · brouillon d'hier à 17 h 05 ».
@@ -113,7 +107,7 @@ pub fn draft(count: usize, time: Duration, clock: Clock<'_>) -> String {
         1 => format!("d'{when}"),
         _ => format!("du {}", when.trim_start_matches("le ")),
     };
-    joined(Some(count), &format!("brouillon {when}"))
+    joined(Some(count), Some(format!("brouillon {when}")))
 }
 
 /// « Aperçu du 15 déc. Le fichier a pu changer. »
@@ -139,15 +133,31 @@ fn dated(time: Duration, clock: Clock<'_>) -> String {
     }
 }
 
-fn joined(count: Option<usize>, rest: &str) -> String {
-    match count {
-        Some(count) => format!("{} · {rest}", devices(count)),
-        None => {
+fn joined(count: Option<usize>, rest: Option<String>) -> String {
+    match (count.map(devices), rest) {
+        (Some(count), Some(rest)) => format!("{count} · {rest}"),
+        (Some(count), None) => count,
+        (None, Some(rest)) => {
             let mut letters = rest.chars();
             let first: String = letters.next().into_iter().flat_map(char::to_uppercase).collect();
             format!("{first}{}", letters.as_str())
         }
+        (None, None) => String::new(),
     }
+}
+
+/// Un dossier sans ce que tout le monde sait déjà : « Documents\Schémas », et non « C:\Users\…\Documents\Schémas ».
+pub fn folder(path: &str) -> String {
+    let mut parts = path.splitn(4, '\\');
+    let own = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(disk), Some(users), Some(_), Some(rest))
+            if disk.len() == 2 && users.eq_ignore_ascii_case("Users") =>
+        {
+            rest
+        }
+        _ => path,
+    };
+    own.to_owned()
 }
 
 /// La ligne qui montre tous les schémas sans fichier.
@@ -187,14 +197,10 @@ pub const TODAY: &str = "Aujourd'hui";
 pub const EARLIER: &str = "Plus tôt";
 /// L'état du schéma ouvert.
 pub const NOW: &str = "Maintenant";
-/// Combien il en reste.
-pub const KEPT: &str = "Gardées sur ce poste : les 50 dernières, puis une par jour pendant 30 jours.";
-/// Sous la date de celle que l'on regarde.
-pub const LOOKING: &str = "Vous regardez, rien n'est changé.";
-/// L'ouvrir sans fichier, dans un autre onglet.
-pub const BESIDE: &str = "Ouvrir à côté";
-/// La reprendre.
-pub const BRING_BACK: &str = "Revenir à cette version";
+/// Il n'y en a pas d'autre.
+pub const NO_VERSION: &str = "Pas encore d'autre version.";
+/// Ferme le panneau.
+pub const CLOSE: &str = "Fermer les versions";
 
 /// Les mois, en entier.
 const MONTHS: [&str; 12] = [
@@ -236,16 +242,6 @@ pub fn is_today(time: Duration, clock: Clock<'_>) -> bool {
     clock.age(time).0 == 0
 }
 
-/// « Version de 11 h 05 », « Version d'hier, 17 h 40 », « Version du 24 décembre ».
-pub fn version_of(time: Duration, clock: Clock<'_>) -> String {
-    let when = version(time, clock);
-    match clock.age(time).0 {
-        0 => format!("Version de {when}"),
-        1 => format!("Version d'{}", when.to_lowercase()),
-        _ => format!("Version du {when}"),
-    }
-}
-
 /// Le nom des versions d'un schéma, pour un lecteur d'écran.
 pub fn versions_of(name: &str) -> String {
     format!("Versions précédentes de «\u{a0}{name}\u{a0}»")
@@ -255,6 +251,16 @@ pub fn versions_of(name: &str) -> String {
 mod tests {
     use super::*;
     use crate::file_texts::Moment;
+
+    #[test]
+    fn un_dossier_se_lit_sans_le_nom_de_la_personne() {
+        assert_eq!(
+            folder(r"C:\Users\camille\Documents\Schémas"),
+            r"Documents\Schémas"
+        );
+        assert_eq!(folder(r"C:\Users\camille"), r"C:\Users\camille");
+        assert_eq!(folder(r"D:\Plans\Users\nord"), r"D:\Plans\Users\nord");
+    }
 
     #[test]
     fn les_dates_s_ecrivent_comme_sur_les_planches() {
@@ -277,14 +283,14 @@ mod tests {
         assert_eq!(drafts[1], "6 équipements · brouillon d'hier à 17 h 05");
         assert_eq!(drafts[2], "6 équipements · brouillon du 24 déc. à 9 h 00");
         assert_eq!(
-            plain(changed(Some(1), times[1], clock)),
+            plain(changed(Some(1), Some(times[1]), clock)),
             "1 équipement · modifié hier à 17 h 05"
         );
         assert_eq!(
-            plain(seen(Some(8), times[2], clock)),
+            plain(seen(Some(8), Some(times[2]), clock)),
             "8 équipements · vu le 24 déc."
         );
-        assert_eq!(plain(seen(None, times[1], clock)), "Vu hier");
+        assert_eq!(plain(seen(None, Some(times[1]), clock)), "Vu hier");
         assert_eq!(
             plain(aged(times[2], clock)),
             "Aperçu du 24 déc. Le fichier a pu changer."
@@ -293,10 +299,8 @@ mod tests {
             plain(aged(times[1], clock)),
             "Aperçu d'hier. Le fichier a pu changer."
         );
-        let versions = times.map(|time| plain(version_of(time, clock)));
-        assert_eq!(versions[0], "Version de 11 h 05");
-        assert_eq!(versions[1], "Version d'hier, 17 h 05");
-        assert_eq!(versions[2], "Version du 24 décembre");
-        assert_eq!(versions[3], "Version du 26 novembre 2025");
+        let versions = times.map(|time| plain(version(time, clock)));
+        let wanted = ["11 h 05", "Hier, 17 h 05", "24 décembre", "26 novembre 2025"];
+        assert_eq!(versions, wanted);
     }
 }

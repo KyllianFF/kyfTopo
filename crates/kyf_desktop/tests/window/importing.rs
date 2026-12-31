@@ -5,7 +5,7 @@ use kyf_app::import::Source;
 use std::fmt::Write as _;
 use std::sync::Condvar;
 
-const IMPORT: &str = "Importer…";
+const IMPORT: &str = "Importer draw.io…";
 const CHOOSE: &str = "Choisir le fichier…";
 const KEEP: &str = "Garder";
 const GIVE_UP: &str = "Annuler l'import";
@@ -184,9 +184,7 @@ fn un_import_s_annule_en_fermant_l_onglet() {
     assert!(message(&bench.window).contains("Agence\u{a0}» est importé."));
     assert!(has(&bench.window, "Enregistrer…"));
     bench.key(CONTROL, Key::W);
-    bench.until("fermer", |window| {
-        window.state().tabs().shown().unwrap().is_blank()
-    });
+    bench.until("fermer", |window| window.state().is_home());
     assert!(path.exists());
 }
 
@@ -205,7 +203,7 @@ fn importer_du_menu_autres_commandes() {
     bench.plan(&[&path]);
     bench.window.get_by_label("Autres commandes").click();
     bench.window.run();
-    bench.window.get_by_label("Importer…").click();
+    bench.window.get_by_label("Importer draw.io…").click();
     comes(&mut bench, CHOOSE);
     bench.window.get_by_label(CHOOSE).click();
     comes(&mut bench, KEEP);

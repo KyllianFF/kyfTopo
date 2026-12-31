@@ -20,7 +20,7 @@ use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
-    Foreign, FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path,
+    Foreign, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
@@ -52,6 +52,8 @@ enum Purpose {
     Import,
     SaveAs(Work),
     Find(Work),
+    /// Le fichier d'une ligne des récents, qui n'est plus à sa place.
+    FindRecent(RecentId),
 }
 
 /// Ce que l'utilisateur vient de faire, pour ne pas poser une question au milieu.
@@ -241,9 +243,14 @@ impl App {
         }
         let wanted = ctx.input(|input| input.viewport().close_requested());
         if wanted && !self.files.is_done {
+            self.let_gone_go(ctx);
             self.begin_leaving(ctx, now);
         }
         self.exchange(ctx, now);
+        self.home.date_drafts(&self.open.tabs, || self.open.date());
+        if let Some(tab) = self.open.tabs.shown().filter(|_| !self.home.is_open()) {
+            self.home.come_from(tab);
+        }
         // Une question ou un enregistrement ailleurs a arrêté la fermeture : la croix la redemandera.
         let all = self.open.tabs.all();
         if !all.is_empty() && !all.iter().any(|tab| tab.keeping().is_closing()) {
@@ -526,13 +533,14 @@ impl App {
         self.tools.disarm(self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
+        self.hide_history(ctx);
     }
 
     /// Si un autre schéma se voit depuis la dernière image, tout ce qui était à l'ancien repart de zéro. Vrai alors.
     fn settle(&mut self) -> bool {
         // Le dernier onglet fermé mène à l'accueil.
         if self.open.tabs.all().is_empty() && !self.files.is_leaving && !self.files.is_done {
-            self.home.open(true);
+            self.arrive_home(true);
         }
         let events: Vec<Told> = self.open.tabs.events().collect();
         for event in events {
@@ -791,6 +799,10 @@ impl App {
             Purpose::Open => Wanted::Files,
             Purpose::Import => Wanted::Drawings,
             Purpose::Find(work) => Wanted::One(folder(work).0),
+            Purpose::FindRecent(id) => {
+                let recent = self.open.tabs.recents().get(id);
+                Wanted::One(recent.and_then(|recent| Some(shown_path(&recent.path).parent()?.to_owned())))
+            }
             Purpose::SaveAs(work) => {
                 let (folder, name) = folder(work);
                 Wanted::Place(folder, name)
@@ -807,6 +819,16 @@ impl App {
                 ctx.request_repaint();
             }),
         );
+    }
+
+    /// Fait chercher le fichier de cette ligne.
+    pub(super) fn find_recent(&mut self, id: RecentId, ctx: &Context) {
+        self.ask_windows(Purpose::FindRecent(id), ctx);
+    }
+
+    /// Ce que l'on vient de demander aura sa réponse tout de suite, question comprise.
+    pub(super) fn expect_answer(&mut self) {
+        self.files.hands.demands = true;
     }
 
     /// Fait ce que dit la réponse d'une fenêtre de Windows, si elle est arrivée.
@@ -841,6 +863,12 @@ impl App {
                     self.open.tabs.find(work, path);
                 }
             }
+            Purpose::FindRecent(id) => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.files.hands.demands = true;
+                    self.open.tabs.find_recent(id, path);
+                }
+            }
         }
     }
 
@@ -860,6 +888,13 @@ impl App {
             Button::Find => self.ask_windows(Purpose::Find(work), ctx),
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
+            Button::Restore => self.open.tabs.restore(now),
+            Button::GoBack => self.open.tabs.go_back(now),
+            Button::OpenBeside => {
+                // Avant de fermer l'écran : c'est la version que l'on regarde.
+                self.open.tabs.open_beside(now);
+                self.open.tabs.hide_history(now);
+            }
             // Les autres répondent à une question : voir [`App::reply`].
             _ => {}
         }

@@ -1,6 +1,6 @@
 //! Quand l'aperçu s'ouvre, passe d'une ligne à l'autre et se ferme (planche 3A).
 
-use super::shelf::Key;
+use super::Key;
 use eframe::egui::{Pos2, Rect};
 
 /// Le temps à rester sur une ligne avant qu'il s'ouvre, en secondes.
@@ -60,9 +60,13 @@ impl Peek {
 
     /// Échap. Faux s'il n'y avait rien à fermer.
     pub fn dismiss(&mut self) -> bool {
-        self.closed = self.open.take();
+        let Some(open) = self.open.take() else {
+            // Un second Échap ne le fait pas revenir.
+            return false;
+        };
+        self.closed = Some(open);
         (self.rests, self.leaves, self.place) = (None, None, None);
-        self.closed.is_some()
+        true
     }
 
     /// Oublie tout : on quitte l'accueil, ou la liste change.
@@ -176,9 +180,12 @@ impl Peek {
 mod tests {
     use super::*;
     use eframe::egui::pos2;
+    use kyf_app::files::RecentId;
+    use std::path::Path;
 
-    const A: Key = Key::File(1);
-    const B: Key = Key::File(2);
+    fn row(name: &str) -> Key {
+        Key::File(RecentId::of(Path::new(name)))
+    }
 
     fn at(time: f64, over: Option<Key>, x: f32, y: f32) -> Now {
         Now {
@@ -191,9 +198,9 @@ mod tests {
 
     fn open() -> Peek {
         let mut peek = Peek::default();
-        assert_eq!(peek.turn(&at(0.0, Some(A), 600.0, 100.0)), Some(WAIT));
-        assert_eq!(peek.turn(&at(0.5, Some(A), 600.0, 100.0)), None);
-        assert_eq!(peek.shown(), Some(A));
+        assert_eq!(peek.turn(&at(0.0, Some(row("A")), 600.0, 100.0)), Some(WAIT));
+        assert_eq!(peek.turn(&at(0.5, Some(row("A")), 600.0, 100.0)), None);
+        assert_eq!(peek.shown(), Some(row("A")));
         peek.place = Some((Rect::from_min_max(pos2(8.0, 200.0), pos2(392.0, 500.0)), true));
         peek
     }
@@ -201,37 +208,39 @@ mod tests {
     #[test]
     fn il_attend_une_demi_seconde_sans_bouger() {
         let mut peek = Peek::default();
-        peek.turn(&at(0.0, Some(A), 600.0, 100.0));
+        peek.turn(&at(0.0, Some(row("A")), 600.0, 100.0));
         assert_eq!(
-            peek.turn(&at(0.4, Some(A), 620.0, 100.0)),
+            peek.turn(&at(0.4, Some(row("A")), 620.0, 100.0)),
             Some(WAIT),
             "on a bougé"
         );
-        let left = peek.turn(&at(0.8, Some(A), 621.0, 101.0)).unwrap_or_default();
+        let left = peek
+            .turn(&at(0.8, Some(row("A")), 621.0, 101.0))
+            .unwrap_or_default();
         assert!((left - 0.1).abs() < 1e-9, "la main tremble");
-        peek.turn(&at(0.9, Some(A), 621.0, 101.0));
-        assert_eq!(peek.shown(), Some(A));
+        peek.turn(&at(0.9, Some(row("A")), 621.0, 101.0));
+        assert_eq!(peek.shown(), Some(row("A")));
     }
 
     #[test]
     fn ensuite_il_suit_d_une_ligne_a_l_autre_sans_attendre() {
         let mut peek = open();
-        peek.turn(&at(0.6, Some(B), 600.0, 150.0));
-        assert_eq!(peek.shown(), Some(B));
+        peek.turn(&at(0.6, Some(row("B")), 600.0, 150.0));
+        assert_eq!(peek.shown(), Some(row("B")));
     }
 
     #[test]
     fn aller_vers_lui_ne_change_pas_de_ligne() {
         let mut peek = open();
-        // En biais, on coupe la ligne B.
-        assert!(peek.turn(&at(0.6, Some(B), 540.0, 150.0)).is_some());
-        assert_eq!(peek.shown(), Some(A));
+        // En biais, on coupe la ligne row("B").
+        assert!(peek.turn(&at(0.6, Some(row("B")), 540.0, 150.0)).is_some());
+        assert_eq!(peek.shown(), Some(row("A")));
         // Entre la liste et lui, puis dessus : il reste.
         peek.turn(&at(0.65, None, 396.0, 260.0));
         let mut on_it = at(0.7, None, 390.0, 262.0);
         on_it.is_on_it = true;
         assert_eq!(peek.turn(&on_it), None);
-        assert_eq!(peek.shown(), Some(A));
+        assert_eq!(peek.shown(), Some(row("A")));
         // On en sort : il se ferme, après un instant.
         assert!(peek.turn(&at(0.8, None, 396.0, 262.0)).is_some());
         peek.turn(&at(1.1, None, 396.0, 262.0));
@@ -241,22 +250,22 @@ mod tests {
     #[test]
     fn s_arreter_en_chemin_montre_la_ligne_ou_l_on_est() {
         let mut peek = open();
-        assert!(peek.turn(&at(0.6, Some(B), 540.0, 150.0)).is_some());
-        let left = peek.turn(&at(0.7, Some(B), 540.0, 150.0));
+        assert!(peek.turn(&at(0.6, Some(row("B")), 540.0, 150.0)).is_some());
+        let left = peek.turn(&at(0.7, Some(row("B")), 540.0, 150.0));
         assert!(left.is_some_and(|left| left < CROSS));
-        peek.turn(&at(0.95, Some(B), 540.0, 150.0));
-        assert_eq!(peek.shown(), Some(B));
+        peek.turn(&at(0.95, Some(row("B")), 540.0, 150.0));
+        assert_eq!(peek.shown(), Some(row("B")));
     }
 
     #[test]
     fn echap_le_ferme_tant_qu_on_reste_sur_la_ligne() {
         let mut peek = open();
         assert!(peek.dismiss());
-        assert!(!peek.dismiss() || peek.shown().is_none());
-        assert_eq!(peek.turn(&at(9.0, Some(A), 600.0, 100.0)), None);
+        assert!(!peek.dismiss(), "un second Échap ne fait rien");
+        assert_eq!(peek.turn(&at(9.0, Some(row("A")), 600.0, 100.0)), None);
         assert_eq!(peek.shown(), None);
         // Ailleurs, il revient, après une demi-seconde.
-        assert_eq!(peek.turn(&at(9.1, Some(B), 600.0, 150.0)), Some(WAIT));
+        assert_eq!(peek.turn(&at(9.1, Some(row("B")), 600.0, 150.0)), Some(WAIT));
     }
 
     #[test]
@@ -265,12 +274,12 @@ mod tests {
         let key = |time, focused, is_keyed| Now {
             focused,
             is_keyed,
-            ..at(time, Some(A), 600.0, 100.0)
+            ..at(time, Some(row("A")), 600.0, 100.0)
         };
-        peek.turn(&key(0.6, Some(B), true));
-        assert_eq!(peek.shown(), Some(B));
-        peek.turn(&key(0.7, Some(B), false));
-        assert_eq!(peek.shown(), Some(B), "la souris n'a pas bougé");
+        peek.turn(&key(0.6, Some(row("B")), true));
+        assert_eq!(peek.shown(), Some(row("B")));
+        peek.turn(&key(0.7, Some(row("B")), false));
+        assert_eq!(peek.shown(), Some(row("B")), "la souris n'a pas bougé");
         peek.turn(&key(0.8, None, false));
         assert_eq!(peek.shown(), None, "le clavier est sorti de la liste");
     }
@@ -278,7 +287,7 @@ mod tests {
     #[test]
     fn un_menu_ou_une_question_le_ferme() {
         let mut peek = open();
-        let mut blocked = at(0.6, Some(A), 600.0, 100.0);
+        let mut blocked = at(0.6, Some(row("A")), 600.0, 100.0);
         blocked.is_blocked = true;
         assert_eq!(peek.turn(&blocked), None);
         assert_eq!(peek.shown(), None);

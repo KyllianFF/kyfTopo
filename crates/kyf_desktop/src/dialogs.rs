@@ -53,8 +53,6 @@ mod system {
     use super::{Answer, Dialogs, Frame, Path, PathBuf, Wanted};
     use kyf_app::files::EXTENSION;
     use rfd::FileDialog;
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
 
     /// Le dossier proposé la première fois, dans « Documents », s'il existe.
     const FOLDER: &str = "Schémas";
@@ -76,22 +74,8 @@ mod system {
         }
 
         fn reveal(&mut self, path: &Path) {
-            // Par son chemin entier : un « explorer.exe » posé à côté du programme ne doit pas prendre sa place.
-            let Some(system) = std::env::var_os("SystemRoot").map(PathBuf::from) else {
-                return;
-            };
-            if !system.is_absolute() {
-                return;
-            }
-            // Un nom de Windows ne contient jamais de guillemet : il ne peut pas sortir des siens.
-            let name = path.as_os_str();
-            if name.to_string_lossy().contains('"') {
-                return;
-            }
-            let mut mark = std::ffi::OsString::from("/select,\"");
-            mark.push(name);
-            mark.push("\"");
-            let _ = Command::new(system.join("explorer.exe")).raw_arg(mark).spawn();
+            // Le dossier d'un fichier parti ne s'ouvre pas : il n'y a rien d'autre à en dire.
+            let _ = kyf_windows::show_in_folder(path);
         }
 
         fn come_front(&mut self, frame: &Frame) -> bool {

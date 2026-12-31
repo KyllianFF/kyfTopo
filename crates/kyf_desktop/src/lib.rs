@@ -31,6 +31,7 @@ mod still;
 pub mod store;
 mod strip;
 pub mod theme;
+mod versions;
 pub mod widgets;
 mod worker;
 
