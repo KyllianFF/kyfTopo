@@ -776,6 +776,7 @@ fn tirer_et_rebrancher_ouvrent_le_menu_de_la_meme_facon() {
     clear(&window, ["SW-Core", "SW-Etage1"]);
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::path::PathBuf;
