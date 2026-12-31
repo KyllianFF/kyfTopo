@@ -13,6 +13,10 @@ function Find-Equipement($Noeuds, [string]$Nom) {
     Find-Equipements $Noeuds | Where-Object { $_.Nom.StartsWith("$Nom, ", [StringComparison]::Ordinal) } | Select-Object -First 1
 }
 
+# « Annuler », dans la barre du haut : le message du bas a un bouton de même nom. Et la recherche du haut, pas celle du catalogue.
+function Find-Annuler($Noeuds) { Find-Noeud $Noeuds 'Annuler' 'Button' | Sort-Object Y | Select-Object -First 1 }
+function Find-Recherche($Noeuds) { Find-Noeud $Noeuds 'Chercher un équipement' 'Edit' | Sort-Object Y | Select-Object -First 1 }
+
 function Test-Choisi($Noeud) { $null -ne $Noeud -and $Noeud.Nom.EndsWith(', choisi', [StringComparison]::Ordinal) }
 
 # Le nom du schéma et ses nombres. Rien si le plan n'est pas dans l'arbre.
@@ -48,6 +52,36 @@ function Test-Renomme($Noeuds) {
     [bool](Find-Noeud $Noeuds 'Renommer' 'Group') -and $clavier -and $clavier.Nom -ceq "Nom de l'équipement"
 }
 
+# Vrai si rien n'est ouvert, ni choisi, ni en main. Au-dessus du plan, la barre de titre a ses propres menus : ils ne comptent pas.
+function Test-Repos($Noeuds) {
+    $plan = Read-Plan $Noeuds
+    if (-not $plan -or (Read-Choix $Noeuds) -cne 'Aucun équipement choisi') { return $false }
+    # Une tuile ou un câble en main dit ce qu'il attend.
+    if ((Read-Message $Noeuds) -cmatch '(cliquez|choisissez) ') { return $false }
+    $ouverts = $Noeuds | Where-Object {
+        $_.Y -ge $plan.Noeud.Y -and (
+            $_.Genre -cin 'MenuItem', 'RadioButton', 'ListItem', 'Window' -or
+            ($_.Genre -ceq 'Group' -and $_.Nom -cin 'Renommer', 'Insérer', 'Ajouter un équipement') -or
+            ($_.Genre -ceq 'Edit' -and $_.Nom -ceq 'Chercher un équipement' -and $_.Valeur)
+        )
+    }
+    -not $ouverts
+}
+
+# Les ports de cet équipement sont montrés, et le clavier est sur un port libre, ou sur le bouton qui en ajoute un.
+function Test-Ports($Noeuds, [string]$Nom) {
+    $clavier = Read-Clavier $Noeuds
+    [bool](Find-Noeud $Noeuds "Brancher sur $Nom" 'Window') -and $clavier -and
+        $clavier.Nom -cmatch '^Port .+, libre|^Aucun port libre|^Ajouter un port'
+}
+
+# Des points sur le tour d'une place, à cette distance, de proche en proche.
+function Get-Pourtour($Noeud, [int]$Loin, [int]$Pas) {
+    $gauche, $haut, $droite, $bas = Get-Tour @($Noeud) $Loin
+    for ($x = $gauche; $x -le $droite; $x += $Pas) { [pscustomobject]@{ X = $x; Y = $haut }; [pscustomobject]@{ X = $x; Y = $bas } }
+    for ($y = $haut; $y -le $bas; $y += $Pas) { [pscustomobject]@{ X = $gauche; Y = $y }; [pscustomobject]@{ X = $droite; Y = $y } }
+}
+
 # Le milieu d'un nœud, en pixels entiers.
 function Get-Milieu($Noeud) { [int][math]::Floor($Noeud.X + $Noeud.L / 2), [int][math]::Floor($Noeud.Y + $Noeud.H / 2) }
 
@@ -60,11 +94,12 @@ function Get-Tour($Noeuds, [int]$Marge) {
     [int]($gauche - $Marge), [int]($haut - $Marge), [int]($droite + $Marge), [int]($bas + $Marge)
 }
 
-# Ce qui couvre le plan en ce point : un bouton, un champ, un panneau. Rien si le plan est nu, ou s'il n'y a que cet équipement.
+# Ce qui couvre le plan en ce point : un équipement, un champ, un panneau. Rien si le plan est nu, ou s'il n'y a que cet équipement.
+# Un câble ne couvre rien : la place qu'il annonce est bien plus large que son trait.
 function Find-Dessus($Noeuds, [int]$X, [int]$Y, [string]$Sauf) {
     $plan = Read-Plan $Noeuds
     $Noeuds | Where-Object {
-        ($_.Genre -cin 'Button', 'Edit' -or $_.Genre -ceq 'Group' -and $_.Nom) -and $_.Nom -cne $Sauf -and
+        ($_.Genre -cin 'Button', 'Edit', 'Window', 'MenuItem', 'RadioButton', 'ListItem' -or $_.Genre -ceq 'Group' -and $_.Nom) -and $_.Nom -cne $Sauf -and $_.Nom -cnotmatch '^Câble entre ' -and
         $X -ge $_.X -and $X -lt $_.X + $_.L -and $Y -ge $_.Y -and $Y -lt $_.Y + $_.H -and
         # Un groupe grand comme le plan n'est pas un panneau posé dessus.
         ($_.L * $_.H -lt $plan.Noeud.L * $plan.Noeud.H / 2)
@@ -83,6 +118,12 @@ function Get-Ecart($Noeuds, [string]$Nom, [string]$Repere) {
 function Get-Empreinte($Noeuds) {
     $lignes = $Noeuds | ForEach-Object { '{0}|{1}|{2}|{3:0}|{4:0}|{5:0}|{6:0}' -f $_.Genre, $_.Nom, $_.Valeur, $_.X, $_.Y, $_.L, $_.H }
     @($lignes) -join "`n"
+}
+
+# Le nombre de nœuds et les dix premiers noms, tels quels : de quoi juger la lecture elle-même.
+function Format-Releve($Noeuds) {
+    $noms = @($Noeuds | Where-Object { $_.Nom } | Select-Object -First 10 | ForEach-Object { "$($_.Genre) « $($_.Nom) »" })
+    "$(@($Noeuds).Count) nœuds : $($noms -join ', ')"
 }
 
 # L'état de la fenêtre en peu de mots, pour une étape échouée.

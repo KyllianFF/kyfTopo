@@ -51,11 +51,33 @@ Test-Egal 'plan nu' (Find-Dessus $vue 700 600) ''
 Test-Egal 'équipement dessus' (Find-Dessus $vue 510 310).Nom 'SW-Core-2, Switch administrable'
 Test-Egal 'équipement découvert' (Find-Dessus $vue 510 310 'SW-Core-2, Switch administrable') ''
 Test-Egal 'équipement sous une barre' (Find-Dessus ($vue + (New-Noeud 'Group' 'Équipement choisi' 480 290 200 50)) 510 310 'SW-Core-2, Switch administrable').Nom 'Équipement choisi'
+Test-Egal 'un câble ne couvre rien' (Find-Dessus $vue 430 150) ''
 Test-Egal 'un groupe de toute la fenêtre ne compte pas' (Find-Dessus ($vue + (New-Noeud 'Group' 'Tout' 0 0 1100 800)) 700 600) ''
+$repos = @(
+    New-Noeud 'MenuItem' 'Système' 0 0 30 30
+    New-Noeud 'Image' 'Plan : Schéma vide, 0 équipements, 0 câbles' 8 31 1000 690
+    New-Noeud 'StatusBar' 'Aucun équipement choisi' 8 31
+    New-Noeud 'Edit' 'Chercher un équipement' 300 40 200 36
+)
+Test-Egal 'au repos, malgré le menu de la barre de titre' (Test-Repos $repos) $true
+Test-Egal 'un équipement choisi' (Test-Repos $vue) $false
+foreach ($ouvert in @(
+        (New-Noeud 'MenuItem' 'Copier' 400 300), (New-Noeud 'Window' 'Brancher sur SW-Core' 400 300), (New-Noeud 'Group' 'Renommer' 400 300),
+        (New-Noeud 'Edit' 'Chercher un équipement' 300 600 200 36 'imp'),
+        (New-Noeud 'StatusBar' 'Câble automatique en main : cliquez le premier équipement.' 8 31))) {
+    Test-Egal "pas au repos : $($ouvert.Nom)" (Test-Repos ($repos + $ouvert)) $false
+}
+$ports = @((New-Noeud 'Window' 'Brancher sur SW-Core' 400 300 332 300), (New-Noeud 'Button' 'Port 1/6, libre, fibre' 410 400 90 40 '' $true))
+Test-Egal 'ports montrés' (Test-Ports $ports 'SW-Core') $true
+Test-Egal 'ports d''un autre' (Test-Ports $ports 'SW-Etage2') $false
+Test-Egal 'pourtour' @(Get-Pourtour $vue[4] 9 10).Count 28
+Test-Egal 'pourtour hors de l''icône' @(Get-Pourtour $vue[4] 9 10 | Where-Object { Find-Dessus @($vue[0], $vue[4]) $_.X $_.Y }).Count 0
 Test-Egal 'tour' ((Get-Tour @($vue[4], $vue[5]) 10) -join ',') '390,190,550,350'
 $ecart = Get-Ecart $vue 'SW-Core' 'SW-Core-2'
 Test-Egal 'écart' "$($ecart.X),$($ecart.Y)" '-100,-100'
 Test-Egal 'rien ne bouge' ((Get-Empreinte $vue) -ceq (Get-Empreinte $vue)) $true
+Test-Egal 'relevé' (Format-Releve $vue[1..3]) '3 nœuds : StatusBar « Équipement choisi : SW-Core », StatusBar « Renommé : SW-Core. »'
+Test-Egal 'relevé vide' (Format-Releve @()) '0 nœuds : '
 Test-Egal 'une vue vide se dit' (Format-Vue $null) 'arbre vide'
 Test-Egal 'une vue se dit' ((Format-Vue $vue).Contains('clavier : Edit « Nom de l''équipement »')) $true
 

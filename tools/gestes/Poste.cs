@@ -39,11 +39,14 @@ namespace KyfTopo.Gestes
             demande = Demander();
         }
 
-        static uint programme;
+        static uint programme, voisin;
         static readonly List<Entree> tenus = new();
 
         /// <summary>Le seul programme qui peut recevoir un clic ou une touche.</summary>
-        public static void Viser(int pid) => programme = (uint)pid;
+        public static void Viser(int pid) => (programme, voisin) = ((uint)pid, 0);
+
+        /// <summary>Notre seconde fenêtre, pour Alt+Tab : le clavier peut aussi y aller, pas la souris.</summary>
+        public static void AccepterVoisin(int pid) => voisin = (uint)pid;
 
         // --- L'écran et la fenêtre ---
 
@@ -63,13 +66,13 @@ namespace KyfTopo.Gestes
 
         public static int[] Ecran() => new[] { GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79) };
 
-        /// <summary>La fenêtre visible du programme, ou zéro.</summary>
-        public static IntPtr Fenetre(string titre)
+        /// <summary>La fenêtre visible de ce programme, d'après le début de son titre, ou zéro.</summary>
+        public static IntPtr Fenetre(int pid, string titre)
         {
             var trouvee = IntPtr.Zero;
             EnumWindows((fenetre, _) =>
             {
-                if (Proprietaire(fenetre) != programme || !IsWindowVisible(fenetre) || Titre(fenetre) != titre) return true;
+                if (Proprietaire(fenetre) != (uint)pid || !IsWindowVisible(fenetre) || !Titre(fenetre).StartsWith(titre, StringComparison.Ordinal)) return true;
                 trouvee = fenetre;
                 return false;
             }, IntPtr.Zero);
@@ -149,8 +152,8 @@ namespace KyfTopo.Gestes
         /// <summary>SendInput compte la largeur de l'écran en 65 536 parts, et arrondit vers le bas.</summary>
         static int Sur65536(int place, int taille) => (int)((place * 65536L + taille - 1) / taille);
 
-        /// <summary>Le bouton gauche. Il ne s'enfonce que sur notre programme.</summary>
-        public static void Bouton(bool enfonce)
+        /// <summary>Le bouton gauche, ou le droit. Il ne s'enfonce que sur notre programme.</summary>
+        public static void Bouton(bool enfonce, bool droit = false)
         {
             if (enfonce)
             {
@@ -160,8 +163,17 @@ namespace KyfTopo.Gestes
                     throw new InvalidOperationException($"Sous le pointeur, il y a {Decrire(dessous)}, pas kyfTopo.");
             }
             var clic = new Entree { Type = 0 };
-            clic.Quoi.Souris.Drapeaux = enfonce ? 0x2u : 0x4u;
-            Tenir(clic, enfonce, tenu => tenu.Type == 0);
+            uint bas = droit ? 0x8u : 0x2u;
+            clic.Quoi.Souris.Drapeaux = enfonce ? bas : bas * 2;
+            Tenir(clic, enfonce, tenu => tenu.Type == 0 && tenu.Quoi.Souris.Drapeaux == bas);
+        }
+
+        /// <summary>Vrai si le pointeur a la forme d'une croix : kyfTopo la montre là où un câble se prend.</summary>
+        public static bool PointeurEnCroix()
+        {
+            var pointeur = new Pointeur { Taille = (uint)Marshal.SizeOf<Pointeur>() };
+            Exiger(GetCursorInfo(ref pointeur), "GetCursorInfo");
+            return pointeur.Forme == LoadCursorW(IntPtr.Zero, new IntPtr(32515));
         }
 
         // --- Le clavier ---
@@ -169,7 +181,8 @@ namespace KyfTopo.Gestes
         /// <summary>Une touche, par sa place sur le clavier : le signe qu'elle donne dépend de la disposition.</summary>
         public static void Touche(int place, bool etendue, bool enfoncee)
         {
-            if (enfoncee && Proprietaire(GetForegroundWindow()) != programme)
+            var devant = Proprietaire(GetForegroundWindow());
+            if (enfoncee && devant != programme && (voisin == 0 || devant != voisin))
                 throw new InvalidOperationException($"Le clavier irait à {Devant()}, pas à kyfTopo.");
             var touche = new Entree { Type = 1 };
             touche.Quoi.Clavier.Place = (ushort)place;
@@ -190,7 +203,7 @@ namespace KyfTopo.Gestes
         {
             foreach (var tenu in tenus.ToArray())
             {
-                if (tenu.Type == 0) Bouton(false);
+                if (tenu.Type == 0) Bouton(false, tenu.Quoi.Souris.Drapeaux == 0x8);
                 else Touche(tenu.Quoi.Clavier.Place, (tenu.Quoi.Clavier.Drapeaux & 1) != 0, false);
             }
         }
@@ -217,8 +230,76 @@ namespace KyfTopo.Gestes
             return new[] { (int)MapVirtualKeyExW((uint)(touche & 0xFF), 0, disposition), tenues };
         }
 
+        // --- Le presse-papiers ---
+
+        /// <summary>Remplace tout le presse-papiers : « texte », « image » ou « vide ». Rend le nombre de formats qu'il a ensuite.</summary>
+        public static int Copier(string quoi)
+        {
+            // Windows veut une fenêtre à nous pour y écrire. Elle disparaît aussitôt : personne n'attend de réponse d'elle.
+            var fenetre = CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            Exiger(fenetre != IntPtr.Zero, "CreateWindowEx");
+            try
+            {
+                Ouvrir(fenetre);
+                try
+                {
+                    Exiger(EmptyClipboard(), "EmptyClipboard");
+                    if (quoi == "texte") Deposer(13, Encoding.Unicode.GetBytes("un texte venu d'ailleurs\0"));
+                    if (quoi == "image") Deposer(8, Image());
+                }
+                finally { CloseClipboard(); }
+            }
+            finally { DestroyWindow(fenetre); }
+            return CountClipboardFormats();
+        }
+
+        /// <summary>Le texte du presse-papiers, ou rien.</summary>
+        public static string TexteCopie()
+        {
+            Ouvrir(IntPtr.Zero);
+            try
+            {
+                var bloc = GetClipboardData(13);
+                if (bloc == IntPtr.Zero) return "";
+                var texte = GlobalLock(bloc);
+                try { return Marshal.PtrToStringUni(texte) ?? ""; }
+                finally { GlobalUnlock(bloc); }
+            }
+            finally { CloseClipboard(); }
+        }
+
+        /// <summary>Un autre programme peut le tenir un instant.</summary>
+        static void Ouvrir(IntPtr fenetre)
+        {
+            for (var essai = 0; !OpenClipboard(fenetre); essai++)
+            {
+                if (essai == 20) throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenClipboard");
+                Thread.Sleep(50);
+            }
+        }
+
+        static void Deposer(uint format, byte[] contenu)
+        {
+            var bloc = GlobalAlloc(2, new UIntPtr((uint)contenu.Length));
+            Exiger(bloc != IntPtr.Zero, "GlobalAlloc");
+            Marshal.Copy(contenu, 0, GlobalLock(bloc), contenu.Length);
+            GlobalUnlock(bloc);
+            // Une fois accepté, le bloc est à Windows.
+            Exiger(SetClipboardData(format, bloc) != IntPtr.Zero, "SetClipboardData");
+        }
+
+        /// <summary>Une image grise de 4 sur 4, en 32 bits, comme la copie un logiciel de dessin.</summary>
+        static byte[] Image()
+        {
+            var image = new byte[40 + 64];
+            Array.Fill(image, (byte)0x80, 40, 64);
+            foreach (var (place, valeur) in new[] { (0, 40), (4, 4), (8, 4), (12, 1), (14, 32), (20, 64) }) image[place] = (byte)valeur;
+            return image;
+        }
+
         // --- L'arbre d'accessibilité ---
 
+        // Les nœuds lus ainsi n'ont pas de poignée vers la fenêtre : on n'en lit que `Cached`. Tout autre appel sur eux échoue.
         static readonly CacheRequest demande;
 
         static CacheRequest Demander()
@@ -236,12 +317,18 @@ namespace KyfTopo.Gestes
         /// <summary>Tous les nœuds de la fenêtre, lus d'un seul coup.</summary>
         public static Noeud[] Arbre(IntPtr fenetre)
         {
+            // Hors de la demande : c'est de la fenêtre que part la recherche, il lui faut sa poignée.
+            var racine = AutomationElement.FromHandle(fenetre) ?? throw new InvalidOperationException("La fenêtre n'a pas d'arbre.");
             using (demande.Activate())
             {
-                var tous = AutomationElement.FromHandle(fenetre).FindAll(TreeScope.Descendants, Condition.TrueCondition);
-                var noeuds = new Noeud[tous.Count];
-                for (var rang = 0; rang < noeuds.Length; rang++) noeuds[rang] = Lire(tous[rang]);
-                return noeuds;
+                var noeuds = new List<Noeud>();
+                foreach (AutomationElement element in racine.FindAll(TreeScope.Descendants, Condition.TrueCondition))
+                {
+                    try { noeuds.Add(Lire(element)); }
+                    // Disparu pendant la lecture.
+                    catch (ElementNotAvailableException) { }
+                }
+                return noeuds.ToArray();
             }
         }
 
@@ -249,7 +336,8 @@ namespace KyfTopo.Gestes
         public static Noeud AuPoint(double x, double y)
         {
             using (demande.Activate())
-                return Lire(AutomationElement.FromPoint(new System.Windows.Point(x, y)));
+                return Lire(AutomationElement.FromPoint(new System.Windows.Point(x, y))
+                    ?? throw new InvalidOperationException($"Windows ne trouve rien en {x}, {y}."));
         }
 
         static Noeud Lire(AutomationElement element)
@@ -260,7 +348,7 @@ namespace KyfTopo.Gestes
             return new Noeud
             {
                 Nom = lu.Name ?? "",
-                Genre = lu.ControlType.ProgrammaticName.Replace("ControlType.", ""),
+                Genre = (lu.ControlType?.ProgrammaticName ?? "inconnu").Replace("ControlType.", ""),
                 Valeur = element.GetCachedPropertyValue(ValuePattern.ValueProperty) as string ?? "",
                 X = vide ? 0 : place.X,
                 Y = vide ? 0 : place.Y,
@@ -290,7 +378,7 @@ namespace KyfTopo.Gestes
             return pid;
         }
 
-        static string Titre(IntPtr fenetre)
+        public static string Titre(IntPtr fenetre)
         {
             var texte = new StringBuilder(256);
             GetWindowTextW(fenetre, texte, texte.Capacity);
@@ -312,6 +400,7 @@ namespace KyfTopo.Gestes
 
         [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
         [StructLayout(LayoutKind.Sequential)] struct Rectangle { public int Gauche, Haut, Droite, Bas; }
+        [StructLayout(LayoutKind.Sequential)] struct Pointeur { public uint Taille, Drapeaux; public IntPtr Forme; public Point Place; }
         [StructLayout(LayoutKind.Sequential)] struct Entree { public uint Type; public Union Quoi; }
         [StructLayout(LayoutKind.Explicit)]
         struct Union
@@ -327,6 +416,21 @@ namespace KyfTopo.Gestes
         [DllImport("user32", SetLastError = true)] static extern uint SendInput(uint nombre, Entree[] entrees, int taille);
         [DllImport("user32", SetLastError = true)] static extern bool GetCursorPos(out Point point);
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);
+        [DllImport("user32", SetLastError = true)] static extern bool GetCursorInfo(ref Pointeur pointeur);
+        [DllImport("user32")] static extern IntPtr LoadCursorW(IntPtr module, IntPtr nom);
+        [DllImport("user32", SetLastError = true)] static extern bool OpenClipboard(IntPtr fenetre);
+        [DllImport("user32")] static extern bool CloseClipboard();
+        [DllImport("user32", SetLastError = true)] static extern bool EmptyClipboard();
+        [DllImport("user32")] static extern int CountClipboardFormats();
+        [DllImport("user32")] static extern IntPtr GetClipboardData(uint format);
+        [DllImport("user32", SetLastError = true)] static extern IntPtr SetClipboardData(uint format, IntPtr bloc);
+        [DllImport("kernel32", SetLastError = true)] static extern IntPtr GlobalAlloc(uint drapeaux, UIntPtr taille);
+        [DllImport("kernel32")] static extern IntPtr GlobalLock(IntPtr bloc);
+        [DllImport("kernel32")] static extern bool GlobalUnlock(IntPtr bloc);
+        [DllImport("user32")] static extern bool DestroyWindow(IntPtr fenetre);
+        [DllImport("user32", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateWindowExW(uint plus, string classe, string titre, uint style, int x, int y, int largeur, int hauteur,
+            IntPtr parent, IntPtr menu, IntPtr module, IntPtr rien);
         [DllImport("user32", SetLastError = true)] static extern bool SetProcessDpiAwarenessContext(IntPtr contexte);
         [DllImport("user32")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr contexte);
         [DllImport("user32")] static extern IntPtr GetThreadDpiAwarenessContext();
