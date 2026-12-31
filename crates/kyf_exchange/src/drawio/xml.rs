@@ -47,6 +47,23 @@ impl Default for Budget {
 }
 
 impl Budget {
+    /// Lit un fichier d'une archive. Ses espaces de noms ne se recopient qu'en lui.
+    pub fn parse_part<'a>(
+        &mut self,
+        text: &'a str,
+        page: Option<usize>,
+    ) -> Result<roxmltree::Document<'a>, ImportError> {
+        self.namespaces = MAX_NAMESPACES;
+        self.parse(text, page)
+    }
+
+    /// Compte des octets sortis d'une archive sans y être compressés.
+    pub fn take(&mut self, count: usize) -> Result<(), ImportError> {
+        let left = self.unpacked.checked_sub(count).filter(|_| count <= MAX_PAGE);
+        self.unpacked = left.ok_or(ImportError::TooMuchUnpacked)?;
+        Ok(())
+    }
+
     /// Lit un texte XML. `page` : la page du fichier, à partir de 1, s'il en vient.
     pub fn parse<'a>(
         &mut self,
@@ -166,7 +183,7 @@ impl Budget {
     }
 
     /// Compte ce qui sort vraiment, et s'arrête à la première borne.
-    fn inflate(&mut self, packed: &[u8], page: usize) -> Result<Vec<u8>, ImportError> {
+    pub fn inflate(&mut self, packed: &[u8], page: usize) -> Result<Vec<u8>, ImportError> {
         let broken = || ImportError::BrokenPage(page);
         let mut inflate = Decompress::new(false);
         let mut out = Vec::new();

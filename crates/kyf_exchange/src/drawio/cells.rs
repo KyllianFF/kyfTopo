@@ -1,5 +1,6 @@
 //! Les cellules d'une page : ce que le fichier dit de chaque forme et de chaque trait, et où elles sont vraiment.
 
+use super::shapes::Look;
 use kyf_model::Position;
 use roxmltree::Node;
 use std::collections::HashMap;
@@ -9,7 +10,7 @@ const FAR: f64 = 10_000_000.0;
 
 /// Un style draw.io : `shape=image;html=1;`. Le dernier écrit l'emporte.
 #[derive(Clone, Debug, Default)]
-pub struct Style<'a>(&'a str);
+pub struct Style<'a>(pub &'a str);
 
 impl<'a> Style<'a> {
     /// La valeur d'une clé.
@@ -82,6 +83,16 @@ pub enum Sort {
     Layer,
 }
 
+/// Ce qu'est une forme, quand un autre lecteur l'a déjà décidé.
+#[derive(Clone, Debug)]
+pub struct Given<'a> {
+    pub look: Look,
+    /// Le nom de la forme, pour le compte rendu.
+    pub name: &'a str,
+    /// Les noms des données à citer. Aucune n'a de sens pour ce lecteur, même si elle s'appelle « type ».
+    pub data: &'a [String],
+}
+
 /// Une cellule, telle qu'elle est écrite.
 #[derive(Clone, Debug)]
 pub struct Cell<'a> {
@@ -102,7 +113,7 @@ pub struct Cell<'a> {
     /// Sa place est une part de son parent.
     pub is_relative: bool,
     offset: Position,
-    is_visible: bool,
+    pub is_visible: bool,
     pub is_collapsed: bool,
     /// Les données ajoutées par l'auteur, et le lien.
     pub data: Vec<(&'a str, &'a str)>,
@@ -110,6 +121,8 @@ pub struct Cell<'a> {
     pub has_placeholders: bool,
     /// Un de ses nombres ne se lit pas, ou est démesuré.
     pub is_wrong: bool,
+    /// `None` pour draw.io. Sinon, sa place et ses points sont déjà ceux du plan, quel que soit son parent.
+    pub given: Option<Given<'a>>,
 }
 
 /// Un nombre du fichier. Absent, il vaut zéro.
@@ -182,7 +195,34 @@ impl<'a> Cell<'a> {
             has_placeholders: wrap.and_then(|node| node.attribute("placeholders")) == Some("1"),
             data: data.filter(|(name, _)| !own.contains(name)).collect(),
             is_wrong,
+            given: None,
         })
+    }
+
+    /// Une forme ou un trait d'un autre logiciel, à sa place sur le plan.
+    pub fn given(id: &'a str, parent: &'a str, sort: Sort, area: Area, given: Given<'a>) -> Self {
+        Self {
+            id,
+            parent,
+            sort,
+            label: "",
+            style: Style::default(),
+            ends: [None; 2],
+            points: [None; 2],
+            waypoints: Vec::new(),
+            x: area.corner.x,
+            y: area.corner.y,
+            width: area.width,
+            height: area.height,
+            is_relative: false,
+            offset: Position::default(),
+            is_visible: true,
+            is_collapsed: false,
+            data: Vec::new(),
+            has_placeholders: false,
+            is_wrong: false,
+            given: Some(given),
+        }
     }
 
     /// La valeur d'une donnée.
@@ -228,6 +268,11 @@ impl<'a> Cells<'a> {
                 None => strangers += 1,
             }
         }
+        Self::new(all, strangers)
+    }
+
+    /// Range des cellules. `strangers` : ce qui n'en est pas.
+    pub fn new(all: Vec<Cell<'a>>, strangers: usize) -> Self {
         let mut index = HashMap::with_capacity(all.len());
         for (rank, cell) in all.iter().enumerate() {
             // Un identifiant en double désigne la première. Les autres restent sur le plan. Une cellule sans identifiant n'est le parent
@@ -297,8 +342,10 @@ impl<'a> Cells<'a> {
             if cell.sort == Sort::Edge {
                 corner = Position::default();
             }
-            corner.x += placed.area.corner.x;
-            corner.y += placed.area.corner.y;
+            if cell.given.is_none() {
+                corner.x += placed.area.corner.x;
+                corner.y += placed.area.corner.y;
+            }
         } else if cell.sort == Sort::Edge {
             corner = Position::default();
         }

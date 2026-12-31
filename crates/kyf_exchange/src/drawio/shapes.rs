@@ -25,6 +25,8 @@ pub enum Look {
     Line,
     /// Un cadre qui range d'autres formes. Vrai s'il ne se voit pas : un simple groupe.
     Frame(bool),
+    /// Un document d'un autre logiciel, posé dans le dessin.
+    Object,
 }
 
 /// Les formes connues par leur nom exact, vers la clé du catalogue.
@@ -347,7 +349,7 @@ fn written<'a>(cell: &Cell<'a>) -> &'a str {
 }
 
 /// Le dernier morceau du nom d'une forme, en minuscules, ses mots séparés par `_`.
-fn leaf(written: &str) -> String {
+pub fn leaf(written: &str) -> String {
     let name = written.split(['?', '#']).next().unwrap_or_default();
     let file = name.rsplit('/').next().unwrap_or_default();
     let is_file = name.contains('/');
@@ -386,6 +388,9 @@ fn is_embedded(written: &str) -> bool {
 
 /// Le nom d'une forme, pour la montrer dans le compte rendu : « router », « rectangle », « image ».
 pub fn name(cell: &Cell) -> String {
+    if let Some(given) = &cell.given {
+        return shorten(given.name, MAX_SHAPE_NAME).0;
+    }
     let written = written(cell);
     if is_embedded(written) {
         return "image".to_owned();
@@ -405,6 +410,9 @@ pub fn given_kind(cell: &Cell) -> Option<&'static str> {
 
 /// Ce qu'est cette forme, d'après son style. `label` : son texte.
 pub fn look(cell: &Cell, label: &str) -> Look {
+    if let Some(given) = &cell.given {
+        return given.look;
+    }
     let style = &cell.style;
     if let Some(kind) = given_kind(cell) {
         return Look::Device(Some(kind), false);
@@ -422,9 +430,7 @@ pub fn look(cell: &Cell, label: &str) -> Look {
         return Look::Frame(style.has("group") && label.is_empty());
     }
     if leaf == "cloud" || leaf == "cloud2" {
-        let kind = label_kind(label);
-        let kind = kind.filter(|kind| ["internet", "reseau-operateur"].contains(kind));
-        return Look::Device(Some(kind.unwrap_or("cloud")), false);
+        return cloud(label);
     }
     let is_container = style.is_on("container") || style.has("swimlane") || leaf == "swimlane";
     let is_image = written.contains('/');
@@ -439,16 +445,11 @@ pub fn look(cell: &Cell, label: &str) -> Look {
         _ => style.get("prIcon").is_some() || style.get("resIcon").is_some(),
     };
     if !is_scenery && (is_hardware || is_mixed) {
-        if let Some((_, kind)) = EXACT
-            .iter()
-            .find(|(name, _)| *name == leaf)
-            .filter(|_| is_hardware)
-        {
-            return Look::Device(Some(*kind), false);
+        if let Some(kind) = exact_kind(&leaf).filter(|_| is_hardware) {
+            return Look::Device(Some(kind), false);
         }
-        let bounded = format!("_{leaf}_");
-        if let Some((_, kind)) = WORDS.iter().find(|(word, _)| bounded.contains(word)) {
-            return Look::Device(Some(*kind), true);
+        if let Some(kind) = kind_by_word(&leaf) {
+            return Look::Device(Some(kind), true);
         }
         if is_hardware && !is_container {
             return Look::Device(None, false);
@@ -469,6 +470,26 @@ pub fn look(cell: &Cell, label: &str) -> Look {
         return Look::Text;
     }
     Look::Drawing
+}
+
+/// Un nuage : Internet ou un opérateur si son étiquette le dit.
+pub fn cloud(label: &str) -> Look {
+    let kind = label_kind(label);
+    let kind = kind.filter(|kind| ["internet", "reseau-operateur"].contains(kind));
+    Look::Device(Some(kind.unwrap_or("cloud")), false)
+}
+
+/// Le type d'une forme connue par son nom exact, ses mots séparés par `_`.
+pub fn exact_kind(leaf: &str) -> Option<&'static str> {
+    let known = EXACT.iter().find(|(name, _)| *name == leaf);
+    known.map(|(_, kind)| *kind)
+}
+
+/// Le type que propose un mot de son nom.
+pub fn kind_by_word(leaf: &str) -> Option<&'static str> {
+    let bounded = format!("_{leaf}_");
+    let known = WORDS.iter().find(|(word, _)| bounded.contains(word));
+    known.map(|(_, kind)| *kind)
 }
 
 /// Le type que dit une étiquette, s'il y en a un : « SW-1 », « Pare-feu Nord ».

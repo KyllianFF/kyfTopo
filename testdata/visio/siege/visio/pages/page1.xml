@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
+  <Shapes>
+    <Shape ID="1" NameU="Router" Name="Routeur" Type="Group" Master="2">
+      <Cell N="PinX" V="3"/><Cell N="PinY" V="7"/><Cell N="LayerMember" V="0"/>
+      <Text><cp IX="0"/>RTR-1
+10.0.0.1/24
+</Text>
+      <Shapes><Shape ID="2" Type="Shape" MasterShape="6"/></Shapes>
+    </Shape>
+    <Shape ID="5" NameU="Workgroup switch" Name="Commutateur" Type="Group" Master="3">
+      <Cell N="PinX" V="3"/><Cell N="PinY" V="4"/>
+      <Section N="Property">
+        <Row N="IPAddress"><Cell N="Value" V="192.0.2.10" U="STR"/></Row>
+        <Row N="SubnetMask"><Cell N="Value" V="255.255.255.0" U="STR"/></Row>
+        <Row N="NetworkName"><Cell N="Value" V="SW-1" U="STR"/></Row>
+        <Row N="SerialNumber"><Cell N="Value" V="TEMOIN-1" U="STR"/></Row>
+      </Section>
+      <Shapes><Shape ID="6" Type="Shape" MasterShape="6"/></Shapes>
+    </Shape>
+    <Shape ID="8" NameU="Server" Name="Serveur" Type="Group" Master="4">
+      <Cell N="PinX" V="7"/><Cell N="PinY" V="5"/>
+      <Text>SRV-1</Text>
+      <Shapes><Shape ID="9" Type="Shape" MasterShape="6"/></Shapes>
+    </Shape>
+    <Shape ID="12" NameU="Rectangle" Name="Rectangle" Type="Shape" Master="9">
+      <Cell N="PinX" V="9"/><Cell N="PinY" V="2"/><Cell N="Width" V="1.5"/><Cell N="LocPinX" V="0.75"/>
+      <Text>Automate</Text>
+    </Shape>
+    <Shape ID="14" NameU="Rectangle.14" Name="Rectangle.14" Type="Shape" Master="9">
+      <Cell N="PinX" V="5"/><Cell N="PinY" V="5"/><Cell N="Width" V="6"/><Cell N="Height" V="5"/><Cell N="LocPinX" V="3"/><Cell N="LocPinY" V="2.5"/>
+      <Text>Local technique</Text>
+    </Shape>
+    <Shape ID="15" NameU="Sheet.15" Name="Feuille.15" Type="Shape" LineStyle="1" FillStyle="1" TextStyle="1">
+      <Cell N="PinX" V="9"/><Cell N="PinY" V="8"/><Cell N="Width" V="2"/><Cell N="Height" V="0.3"/>
+      <Section N="Geometry" IX="0"><Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="2"/><Cell N="Y" V="0"/></Row></Section>
+      <Text>VLAN 10 : Voix</Text>
+    </Shape>
+    <Shape ID="16" NameU="Rectangle.16" Name="Rectangle.16" Type="Shape" Master="9"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Cell N="LayerMember" V="1"/><Text>Essai</Text></Shape>
+    <Shape ID="20" NameU="Dynamic connector" Name="Connecteur dynamique" Type="Shape" Master="8">
+      <Cell N="PinX" V="3"/><Cell N="PinY" V="5.475"/><Cell N="Width" V="0.25"/><Cell N="Height" V="-2.55"/><Cell N="LocPinX" V="0.125"/><Cell N="LocPinY" V="-1.275"/>
+      <Cell N="BeginX" V="3" F="PAR(PNT(Router!Connections.X1,Router!Connections.Y1))"/><Cell N="BeginY" V="6.75"/><Cell N="EndX" V="3"/><Cell N="EndY" V="4.2"/>
+      <Section N="Geometry" IX="0"><Row T="MoveTo" IX="1"><Cell N="X" V="0.125"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="0.125"/><Cell N="Y" V="-2.55"/></Row></Section>
+      <Text>Trunk 10,20
+</Text>
+    </Shape>
+    <Shape ID="21" NameU="Dynamic connector.21" Name="Connecteur dynamique.21" Type="Shape" Master="8">
+      <Cell N="PinX" V="5.125"/><Cell N="PinY" V="4.5"/><Cell N="Width" V="3.25"/><Cell N="Height" V="1"/><Cell N="LocPinX" V="1.625"/><Cell N="LocPinY" V="0.5"/>
+      <Cell N="BeginX" V="3.5"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="6.75"/><Cell N="EndY" V="5"/><Cell N="LinePattern" V="2"/>
+      <Section N="Geometry" IX="0"><Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="1.5"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="3"><Cell N="X" V="1.5"/><Cell N="Y" V="1"/></Row><Row T="LineTo" IX="4"><Cell N="X" V="3.25"/><Cell N="Y" V="1"/></Row></Section>
+      <Text>Fibre OM4 10G</Text>
+    </Shape>
+    <Shape ID="22" NameU="Dynamic connector.22" Name="Connecteur dynamique.22" Type="Shape" Master="8">
+      <Cell N="PinX" V="5.875"/><Cell N="PinY" V="2.9"/><Cell N="Width" V="4.75"/><Cell N="Height" V="-1.8"/><Cell N="LocPinX" V="2.375"/><Cell N="LocPinY" V="-0.9"/>
+      <Cell N="BeginX" V="3.5"/><Cell N="BeginY" V="3.8"/><Cell N="EndX" V="8.25"/><Cell N="EndY" V="2"/><Cell N="EndArrow" V="4"/>
+      <Section N="Geometry" IX="0"><Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="4.75"/><Cell N="Y" V="-1.8"/></Row></Section>
+    </Shape>
+    <Shape ID="23" NameU="Dynamic connector.23" Name="Connecteur dynamique.23" Type="Shape" Master="8">
+      <Cell N="PinX" V="2"/><Cell N="PinY" V="2.9"/><Cell N="Width" V="-1.5"/><Cell N="Height" V="-1.8"/><Cell N="LocPinX" V="-0.75"/><Cell N="LocPinY" V="-0.9"/>
+      <Cell N="BeginX" V="2.75"/><Cell N="BeginY" V="3.8"/><Cell N="EndX" V="1.25"/><Cell N="EndY" V="2"/>
+      <Text>vers l'extérieur</Text>
+    </Shape>
+  </Shapes>
+  <Connects>
+    <Connect FromSheet="20" FromCell="BeginX" FromPart="9" ToSheet="1" ToCell="Connections.X1" ToPart="100"/>
+    <Connect FromSheet="20" FromCell="EndX" FromPart="12" ToSheet="5" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="21" FromCell="BeginX" FromPart="9" ToSheet="5" ToCell="Connections.X2" ToPart="101"/>
+    <Connect FromSheet="21" FromCell="EndX" FromPart="12" ToSheet="9" ToCell="Connections.X1" ToPart="100"/>
+    <Connect FromSheet="22" FromCell="BeginX" FromPart="9" ToSheet="5" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="22" FromCell="EndX" FromPart="12" ToSheet="12" ToCell="PinX" ToPart="3"/>
+    <Connect FromSheet="23" FromCell="BeginX" FromPart="9" ToSheet="5" ToCell="PinX" ToPart="3"/>
+  </Connects>
+</PageContents>

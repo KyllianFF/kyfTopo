@@ -186,6 +186,68 @@ fn des_entrees_qui_se_partagent_des_octets_sont_refusees() {
     assert_eq!(build(&[body, b"rien"].concat(), &offsets[..4], &parts), "FMT-008");
 }
 
+/// Les mêmes pièges que pour `.vsdx`.
+#[test]
+fn chaque_archive_piegee_de_la_liste_est_refusee() {
+    let faults = include_str!("../../../../testdata/archives/pieges.txt").lines();
+    let mut count = 0;
+    for fault in faults.filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        let (kind, value) = fault.split_once(' ').unwrap_or((fault, ""));
+        let number = || value.parse::<i64>().unwrap();
+        let mut parts = parts();
+        if kind == "cachee" {
+            let hidden = Part::stored("b", b"b");
+            let carrier = Part::stored("a", &hidden.local());
+            let (first, second) = (carrier.central(0), hidden.central(30 + 1));
+            let (mut body, mut directory) = (carrier.local(), [first, second].concat());
+            for part in &parts {
+                directory.extend(part.central(body.len()));
+                body.extend(part.local());
+            }
+            let end = end(parts.len() + 2, directory.len(), body.len());
+            assert_eq!(
+                code(kyf_format::read(&[body, directory, end].concat())),
+                "FMT-008"
+            );
+            count += 1;
+            continue;
+        }
+        let own = &mut parts[3];
+        let named = |name: &str| Some(Part::stored(name, b"x"));
+        let more = match kind {
+            "nom" => named(value),
+            "long" => named(&"x".repeat(number() as usize)),
+            "signe" => named(&format!("a{}b", char::from(number() as u8))),
+            "double" => named("NOTES.TXT"),
+            "marque" => {
+                own.flags = number() as u16;
+                None
+            }
+            "methode" => {
+                own.method = number() as u16;
+                None
+            }
+            "controle" => {
+                own.crc ^= 1;
+                None
+            }
+            "taille" => {
+                own.size = own.size.checked_add_signed(number() as i32).unwrap();
+                None
+            }
+            "zip64" => {
+                own.size = u32::MAX;
+                None
+            }
+            other => panic!("piège inconnu : {other}"),
+        };
+        parts.extend(more);
+        assert_ne!(code(kyf_format::read(&pack(&parts))), "", "{fault}");
+        count += 1;
+    }
+    assert!(count > 20);
+}
+
 #[test]
 fn une_bombe_s_arrete_a_ce_qu_elle_annonce() {
     let bomb = Part::deflated("bombe", &vec![0; 200 * 1024 * 1024]);
