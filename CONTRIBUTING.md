@@ -19,6 +19,6 @@
 
 Avant une PR : `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo xtask architecture`.
 
-L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste.
+L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste. `tools/gestes/gestes.ps1` non plus : il prend la souris et le clavier, et ne tourne que par le workflow « Gestes réels », à la demande : `gh workflow run gestes.yml --ref BRANCHE`. À lancer avant de fusionner ce qui change la souris, le clavier, le presse-papiers ou l'arbre d'accessibilité.
 
 Les essais de `kyf_storage` et `kyf_windows` écrivent sur le vrai disque, dans un dossier qu'ils créent et retirent. Ils refusent un dossier synchronisé. `KYFTOPO_ESSAI_DISQUE` en désigne un autre que le dossier temporaire du système.

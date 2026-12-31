@@ -40,3 +40,5 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
+- Un geste rapide n'est plus perdu quand l'image est lente à venir : un double clic pour renommer, une tuile tirée du catalogue.
+- Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.

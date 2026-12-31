@@ -1,6 +1,6 @@
 //! Les événements d'egui, traduits pour les outils. Aucune règle ici : elles sont dans [`kyf_app::tools`].
 
-use eframe::egui::{self, PointerButton};
+use eframe::egui::{self, Event, Modifiers, PointerButton};
 use kyf_app::shortcuts::{Arrow, Chord, Key, Mods};
 use kyf_app::tools::{Button, Buttons};
 
@@ -76,10 +76,115 @@ pub fn typed(text: &str) -> impl Iterator<Item = Chord> {
     signs.map(|sign| Chord::key(Key::Char(sign)))
 }
 
+/// Ctrl relâché juste avant V demande encore un collage pendant ce temps, en secondes.
+const JUST_LEFT: f64 = 0.5;
+
+/// Où en est Ctrl, pour [`Pasting`].
+#[derive(Clone, Copy, Debug, Default)]
+enum Ctrl {
+    /// Rien ne dit qu'un Ctrl+V soit pour le plan.
+    #[default]
+    Away,
+    /// Enfoncé seul, ici, le clavier étant au plan.
+    Held,
+    /// Relâché à cet instant, et aucune touche depuis.
+    Left(f64),
+}
+
+/// Retrouve les Ctrl+V que rien n'annonce. Quand Windows n'a ni texte ni image à donner, un fichier copié par exemple, egui avale
+/// l'appui : V se relâche sans s'être enfoncée. Mais Win+V, ou V tenue depuis une autre fenêtre, font de même : au moindre doute,
+/// rien ne se colle.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pasting {
+    held: Modifiers,
+    ctrl: Ctrl,
+    /// La touche Windows est tenue.
+    has_win: bool,
+    /// L'appui en cours sur V est arrivé, en lettre ou en collage.
+    has_v: bool,
+    /// Le clavier était au plan à la dernière image.
+    was_plan: bool,
+}
+
+impl Pasting {
+    /// Les événements d'une image, un collage à la place de chaque V relâchée qui en cache un. `is_plan` : le clavier est au plan.
+    /// À appeler à chaque image.
+    pub fn complete(&mut self, events: Vec<Event>, now: f64, is_plan: bool) -> Vec<Event> {
+        // Un champ qui vient de se fermer a pu recevoir l'appui.
+        let is_plan = std::mem::replace(&mut self.was_plan, is_plan) && is_plan;
+        if !is_plan {
+            self.ctrl = Ctrl::Away;
+        }
+        let events = events.into_iter().map(|event| {
+            let hides_paste = self.see(&event, now);
+            if hides_paste && is_plan {
+                Event::Paste(String::new())
+            } else {
+                event
+            }
+        });
+        let events = events.collect();
+        if !is_plan {
+            self.ctrl = Ctrl::Away;
+        }
+        events
+    }
+
+    /// Vrai si cet événement est le seul signe d'un Ctrl+V.
+    fn see(&mut self, event: &Event, now: f64) -> bool {
+        match event {
+            Event::WindowFocused(_) => {
+                *self = Self {
+                    was_plan: self.was_plan,
+                    ..Self::default()
+                };
+            }
+            Event::ModifiersChanged(held) => {
+                let before = std::mem::replace(&mut self.held, *held);
+                self.ctrl = match self.ctrl {
+                    _ if held.command_only() && !before.command && !self.has_win => Ctrl::Held,
+                    Ctrl::Held if held.is_none() => Ctrl::Left(now),
+                    _ => Ctrl::Away,
+                };
+            }
+            // Maj+Inser colle aussi, sans V.
+            Event::Paste(_) | Event::PasteImage(_) => self.has_v = self.held.command,
+            Event::Key {
+                key: egui::Key::V,
+                pressed: false,
+                ..
+            } => {
+                let is_asked = match self.ctrl {
+                    Ctrl::Away => false,
+                    Ctrl::Held => true,
+                    Ctrl::Left(at) => now - at < JUST_LEFT,
+                };
+                if matches!(self.ctrl, Ctrl::Left(_)) {
+                    self.ctrl = Ctrl::Away;
+                }
+                return !std::mem::take(&mut self.has_v) && is_asked;
+            }
+            Event::Key { key, pressed, .. } => {
+                let is_win = matches!(key, egui::Key::SuperLeft | egui::Key::SuperRight);
+                if is_win {
+                    self.has_win = *pressed;
+                }
+                if *pressed {
+                    self.has_v |= *key == egui::Key::V;
+                    if is_win || matches!(self.ctrl, Ctrl::Left(_)) {
+                        self.ctrl = Ctrl::Away;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::Modifiers;
     use kyf_app::shortcuts::{Action, find};
 
     #[test]
