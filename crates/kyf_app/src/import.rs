@@ -42,14 +42,11 @@ pub enum Program {
     Visio,
 }
 
-/// Le début d'une archive, et celui d'un ancien fichier d'Office, qui sert aussi aux fichiers protégés.
-const ARCHIVE: &[u8] = b"PK";
-const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
-
 impl Program {
-    /// D'après le contenu : le nom peut mentir. Ce qui n'est à personne se lit comme un dessin de draw.io, qui dit pourquoi il refuse.
-    fn of(bytes: &[u8]) -> Self {
-        if bytes.starts_with(ARCHIVE) || Foreign::of(bytes) == Some(Foreign::Visio) {
+    /// D'après ce qui a été reconnu dans le contenu : le nom peut mentir. Ce qui n'est à personne se lit comme un dessin de draw.io, qui dit
+    /// pourquoi il refuse.
+    fn of(bytes: &[u8], foreign: Option<Foreign>) -> Self {
+        if Foreign::is_archive(bytes) || foreign == Some(Foreign::Visio) {
             Self::Visio
         } else {
             Self::DrawIo
@@ -59,7 +56,8 @@ impl Program {
     /// D'après le nom, quand le fichier ne se lit pas du tout.
     fn named(path: &Path) -> Self {
         let end = path.extension().unwrap_or_default();
-        if end.eq_ignore_ascii_case("vsdx") {
+        let visio = ["vsdx", "vsdm", "vsd", "vdx"];
+        if visio.iter().any(|own| end.eq_ignore_ascii_case(own)) {
             Self::Visio
         } else {
             Self::DrawIo
@@ -161,10 +159,11 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         last = Some(now.clone());
         goes_on(now)
     };
-    if is_locked(&bytes) {
+    let foreign = Foreign::of(&bytes);
+    if foreign == Some(Foreign::Locked) {
         return Err(Refused::Locked);
     }
-    let program = Program::of(&bytes);
+    let program = Program::of(&bytes, foreign);
     let import = match program {
         Program::DrawIo => drawio::read_with(&bytes, watch).map_err(|error| match error {
             ImportError::NotADrawing if is_picture(&bytes) => Refused::Picture,
@@ -206,6 +205,7 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         program,
         secrecy,
         pages,
+        apart: import.apart,
         chosen: HashMap::new(),
         shapes: Vec::new(),
         told: Told::default(),
@@ -236,15 +236,6 @@ fn stem(path: &Path) -> String {
         }
     }
     name.to_owned()
-}
-
-/// Un fichier d'Office protégé : ses anciens dehors, autour de l'archive chiffrée.
-fn is_locked(bytes: &[u8]) -> bool {
-    let name: Vec<u8> = "EncryptedPackage"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    bytes.starts_with(OLE) && bytes.windows(name.len()).any(|part| part == name)
 }
 
 /// Un PNG, un JPEG ou un SVG.
@@ -324,6 +315,8 @@ pub struct Draft {
     program: Program,
     secrecy: Secrecy,
     pages: Vec<Page>,
+    /// Ce qui n'est d'aucune page, et se dit quelles que soient celles qui sont cochées.
+    apart: Report,
     chosen: HashMap<(String, &'static str), &'static str>,
     shapes: Vec<Shape>,
     told: Told,
@@ -551,9 +544,10 @@ impl Draft {
     fn tally(&self, reason: Reason) -> (usize, Vec<&str>) {
         // Sans page cochée, c'est un dessin sans équipement : son compte rendu parle de tout.
         let is_told = |page: &&Page| page.is_kept || !self.pages.iter().any(Page::has_devices);
-        let pages = self.pages.iter().filter(is_told);
+        let pages = self.pages.iter().filter(is_told).map(|page| &page.report);
+        let reports = pages.chain([&self.apart]);
         let (mut count, mut texts) = (0, Vec::new());
-        for note in pages.filter_map(|page| page.report.note(reason)) {
+        for note in reports.filter_map(|report| report.note(reason)) {
             count += note.count;
             for item in &note.items {
                 // Les noms des données d'une forme sont réunis par la lecture.

@@ -231,7 +231,7 @@ fn chaque_refus_dit_pourquoi() {
 
 /// Un fichier d'Office d'avant 2007, ou protégé, avec ce mot dedans.
 fn ole(word: &str) -> Vec<u8> {
-    let mut bytes = OLE.to_vec();
+    let mut bytes = visio::OLD.to_vec();
     bytes.extend(word.encode_utf16().flat_map(u16::to_le_bytes));
     bytes
 }
@@ -260,11 +260,133 @@ fn le_compte_rendu_d_un_dessin_visio_dit_tout() {
         .chain(draft.left())
         .map(|line| line.reason)
         .collect();
-    for note in draft.pages().iter().flat_map(|page| page.report.notes()) {
+    let pages = draft.pages().iter().map(|page| &page.report);
+    for note in pages.chain([&draft.apart]).flat_map(Report::notes) {
         assert!(said.contains(&note.reason), "{:?}", note.reason);
     }
     let line = texts::line(Reason::BackgroundPage, 1, &["Cartouche"]);
     assert_eq!(line, "1 page d'arrière-plan\u{a0}: «\u{a0}Cartouche\u{a0}»");
+}
+
+/// Un dessin Visio de ces pages : leur nom, leurs attributs, leurs formes. `more` : d'autres parties.
+fn visio_pages(pages: &[(&str, &str, &str)], more: &[(&str, &str)]) -> Vec<u8> {
+    let space = "xmlns=\"http://schemas.microsoft.com/office/visio/2012/main\"";
+    let own = visio_file::SIEGE.iter();
+    let own =
+        own.filter(|(name, _)| !name.starts_with("visio/pages/") && more.iter().all(|(own, _)| own != name));
+    let mut parts: Vec<(String, Vec<u8>)> = own
+        .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+        .collect();
+    let (mut list, mut links) = (String::new(), String::new());
+    for (rank, (name, attributes, shapes)) in pages.iter().enumerate() {
+        write!(
+            list,
+            "<Page ID=\"{rank}\" Name=\"{name}\" {attributes}><PageSheet/><Rel r:id=\"r{rank}\"/></Page>"
+        )
+        .unwrap();
+        write!(
+            links,
+            "<Relationship Id=\"r{rank}\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/page\" \
+             Target=\"p{rank}.xml\"/>"
+        )
+        .unwrap();
+        let page = format!("<PageContents {space}><Shapes>{shapes}</Shapes></PageContents>");
+        parts.push((format!("visio/pages/p{rank}.xml"), page.into_bytes()));
+    }
+    let list = format!("<Pages {space} xmlns:r=\"http://r\">{list}</Pages>");
+    let relations = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"";
+    let links = format!("<Relationships {relations}>{links}</Relationships>");
+    parts.push(("visio/pages/pages.xml".to_owned(), list.into_bytes()));
+    parts.push(("visio/pages/_rels/pages.xml.rels".to_owned(), links.into_bytes()));
+    parts.extend(
+        more.iter()
+            .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())),
+    );
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(name, bytes)| (&**name, &**bytes)).collect();
+    visio_file::pack(&parts)
+}
+
+/// Un switch, et une page qui n'a qu'un texte.
+const SWITCH: &str = "<Shape ID=\"1\" Type=\"Group\" Master=\"3\"><Cell N=\"PinX\" V=\"2\"/><Cell N=\"PinY\" V=\"5\"/>\
+                      <Text>SW</Text></Shape>";
+const SUMMARY: &str = "<Shape ID=\"1\" Type=\"Shape\"><Cell N=\"PinX\" V=\"2\"/><Cell N=\"PinY\" V=\"5\"/>\
+                       <Text>Sommaire</Text></Shape>";
+
+fn left_out(draft: &Draft) -> Vec<&str> {
+    draft.left().iter().map(|line| &*line.text).collect()
+}
+
+/// Ce qui vaut pour tout le fichier se dit, quelles que soient les pages cochées.
+#[test]
+fn ce_qui_n_est_d_aucune_page_se_dit_toujours() {
+    let comments = String::from_utf8(visio_file::SIEGE[3].1.to_vec()).unwrap().replace(
+        "</Relationships>",
+        "<Relationship Id=\"rId99\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/comments\" \
+         Target=\"comments.xml\"/></Relationships>",
+    );
+    let more = [
+        ("visio/_rels/document.xml.rels", &*comments),
+        ("visio/data/connections.xml", "Password=TEMOIN"),
+        ("visio/comments.xml", "<Comments/>"),
+    ];
+    let pages = [
+        ("Sommaire", "", SUMMARY),
+        ("Plan", "", SWITCH),
+        ("Rez", "", SWITCH),
+        ("Fond perdu", "Background=\"1\"", SUMMARY),
+    ];
+    let mut draft = lire("Plan.vsdx", visio_pages(&pages, &more)).unwrap();
+    let all = [
+        "1 page d'arrière-plan\u{a0}: «\u{a0}Fond perdu\u{a0}»",
+        "1 connexion à des données, jamais ouverte",
+        "1 objet que kyfTopo ne connaît pas",
+    ];
+    assert!(!draft.pages()[0].is_kept());
+    assert_eq!(left_out(&draft), all);
+    draft.keep(1, false);
+    assert_eq!(left_out(&draft), all);
+    draft.keep(2, false);
+    assert_eq!(left_out(&draft), all);
+}
+
+/// Un arrière-plan partagé par trois pages compte pour un.
+#[test]
+fn un_arriere_plan_partage_compte_pour_un() {
+    let shared = "BackPage=\"3\"";
+    let pages = [
+        ("A", shared, SWITCH),
+        ("B", shared, SWITCH),
+        ("C", shared, SWITCH),
+        ("Cartouche", "Background=\"1\"", SUMMARY),
+    ];
+    let draft = lire("Plan.vsdx", visio_pages(&pages, &[])).unwrap();
+    assert_eq!(
+        left_out(&draft),
+        ["1 page d'arrière-plan\u{a0}: «\u{a0}Cartouche\u{a0}»"]
+    );
+}
+
+/// Un fichier trop gros pour être lu nomme le bon programme, d'après son nom.
+#[test]
+fn un_fichier_trop_gros_nomme_son_programme() {
+    for (name, program) in [
+        ("Plan.vsdx", "Visio"),
+        ("Plan.VSDM", "Visio"),
+        ("Plan.vsd", "Visio"),
+        ("Plan.drawio", "draw.io"),
+        ("Plan.xml", "draw.io"),
+    ] {
+        let error = StorageError {
+            cause: Cause::TooLarge,
+            step: Step::Read,
+            system: None,
+        };
+        let text = refusal(name, &Refused::Storage(error)).text.concat();
+        assert!(
+            text.contains(&format!("pour un dessin {program}.")),
+            "{name} : {text}"
+        );
+    }
 }
 
 /// Un fichier à macros ou trop ancien dit comment en faire un fichier qui se lit.

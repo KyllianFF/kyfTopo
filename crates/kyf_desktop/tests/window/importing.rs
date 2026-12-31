@@ -8,7 +8,7 @@ use std::sync::Condvar;
 #[path = "../../../../testdata/visio/pack.rs"]
 mod visio_file;
 
-const IMPORT: &str = "Importer…";
+const IMPORT: &str = "Importer draw.io ou Visio…";
 const CHOOSE: &str = "Choisir le fichier…";
 const KEEP: &str = "Garder";
 const GIVE_UP: &str = "Annuler l'import";
@@ -85,7 +85,7 @@ fn put(bench: &Bench, name: &str, pages: &[(&str, usize, usize)]) -> PathBuf {
     path
 }
 
-/// Presse « Importer… » du schéma vide.
+/// Presse « Importer draw.io ou Visio… » du schéma vide.
 fn begin(bench: &mut Bench) {
     bench.window.run();
     bench.window.get_by_label(IMPORT).click();
@@ -193,7 +193,7 @@ fn un_import_s_annule_en_fermant_l_onglet() {
     assert!(path.exists());
 }
 
-/// « Importer… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
+/// « Importer draw.io ou Visio… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
 #[test]
 fn importer_du_menu_autres_commandes() {
     let mut bench = Bench::new();
@@ -208,7 +208,7 @@ fn importer_du_menu_autres_commandes() {
     bench.plan(&[&path]);
     bench.window.get_by_label("Autres commandes").click();
     bench.window.run();
-    bench.window.get_by_label("Importer…").click();
+    bench.window.get_by_label(IMPORT).click();
     comes(&mut bench, CHOOSE);
     bench.window.get_by_label(CHOOSE).click();
     comes(&mut bench, KEEP);
@@ -754,7 +754,7 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     assert!(has(&bench.window, "1 zone\u{a0}: «\u{a0}Baie A\u{a0}»"));
 }
 
-/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer… », ou déposé.
+/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer draw.io ou Visio… », ou déposé.
 #[test]
 fn un_dessin_visio_mene_au_meme_compte_rendu() {
     for way in 0..3 {
@@ -800,6 +800,42 @@ fn un_fichier_visio_a_macros_dit_quoi_faire() {
     comes(&mut bench, "Ce fichier contient des macros");
     assert!(has(&bench.window, "3. Importez le nouveau fichier."));
     assert_eq!(bench.names(), ["Nouveau schéma"]);
+}
+
+/// Un fichier protégé dit la même chose par Ctrl+O, par « Importer draw.io ou Visio… » ou déposé, même avec un schéma qui s'ouvre.
+#[test]
+fn un_fichier_protege_dit_la_meme_chose_partout() {
+    for way in 0..4 {
+        let mut bench = Bench::new();
+        let path = bench.folder.at("Baie nord.vsdx");
+        let mut bytes = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1".to_vec();
+        bytes.extend("EncryptedPackage".encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, bytes).unwrap();
+        match way {
+            0 => {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            1 => {
+                begin(&mut bench);
+                bench.plan(&[&path]);
+                enter(&mut bench);
+            }
+            2 => {
+                let dropped = std::sync::Arc::new(Dropped(path.clone()));
+                bench.window.input_mut().dropped_files.push(dropped);
+                bench.window.step();
+            }
+            _ => {
+                let plan = bench.file("Siege.kyftopo", template(1));
+                bench.plan(&[&plan, &path]);
+                bench.key(CONTROL, Key::O);
+            }
+        }
+        comes(&mut bench, "Ce fichier est protégé");
+        let said = "S'il vient de Visio, enregistrez-en là-bas une copie sans protection, puis importez-la.";
+        assert!(has(&bench.window, said), "{way}");
+    }
 }
 
 /// À toute taille, le titre et les boutons se voient, et rien ne dépasse.
