@@ -20,7 +20,7 @@ pub use removal::Which;
 use crate::clipboard::Clipboard;
 use crate::files::{
     self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
-    NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfReply, Spare, State, Work,
+    NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfJob, ShelfReply, Spare, State, Work,
 };
 use crate::files::{Effect, Said};
 use crate::import::Kept;
@@ -139,6 +139,8 @@ struct Opening {
     errand: Errand,
     path: PathBuf,
     group: u64,
+    /// La ligne des récents d'où vient la demande.
+    from: Option<home::From>,
 }
 
 /// Des fichiers demandés d'un coup : leurs refus se disent ensemble.
@@ -472,6 +474,10 @@ impl Tabs {
 
     /// Ouvre des fichiers, chacun dans son onglet. Un fichier déjà ouvert ramène au sien.
     pub fn open(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.open_from(paths, None);
+    }
+
+    fn open_from(&mut self, paths: impl IntoIterator<Item = PathBuf>, from: Option<home::From>) {
         self.counter += 1;
         let group = self.counter;
         let before = self.opening.len();
@@ -479,7 +485,12 @@ impl Tabs {
             let errand = Errand::new(Work::start(), &path);
             self.out
                 .push(Demand::File(errand.clone(), FileJob::Open(path.clone())));
-            self.opening.push(Opening { errand, path, group });
+            self.opening.push(Opening {
+                errand,
+                path,
+                group,
+                from,
+            });
         }
         let asked = self.opening.len() - before;
         if asked > 0 {
@@ -1062,8 +1073,8 @@ impl Tabs {
 
     fn shelved(&mut self, reply: ShelfReply) {
         match reply {
-            ShelfReply::Recents(lines) => (self.recents.lines, self.recents.is_known) = (lines, true),
-            ShelfReply::Preview(id, drawing) => drop(self.recents.drawings.insert(id, drawing)),
+            ShelfReply::Recents(lines) => self.recents.arrived(lines),
+            ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),
             ShelfReply::Versions(work, lines) => {
                 if let Some(history) = self.history.as_mut().filter(|history| history.work == work) {
                     (history.lines, history.is_known) = (lines, true);
@@ -1095,7 +1106,12 @@ impl Tabs {
     }
 
     fn opened(&mut self, opening: Opening, reply: FileReply, now: Duration) {
-        let Opening { errand, path, group } = opening;
+        let Opening {
+            errand,
+            path,
+            group,
+            from,
+        } = opening;
         let work = errand.work();
         let Some(rank) = self.groups.iter().position(|one| one.id == group) else {
             return;
@@ -1106,10 +1122,16 @@ impl Tabs {
             FileReply::Opened(opened) => {
                 let mut session = opened.session;
                 session.freeze(opened.lock.is_some());
-                let keeping = Keeping::opened(errand, &session, opened.place, opened.lock);
+                let mut keeping = Keeping::opened(errand, &session, opened.place, opened.lock);
+                keeping.show_file(session.saving());
                 let place = keeping.path().map(Path::to_owned);
                 self.add_tab(Tab::new(session, keeping));
                 self.announce(work, place.as_deref());
+                // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
+                self.follow(work, now);
+                if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
+                    self.follow_recent(id, place);
+                }
                 found = Some(work);
             }
             FileReply::TakenBy(other) => {
@@ -1120,7 +1142,11 @@ impl Tabs {
                 }
                 if let Some(tab) = self.get(other) {
                     let name = tab.name();
+                    let place = tab.keeping().path().map(Path::to_owned);
                     self.say(other, Notice::AlreadyOpen(name));
+                    if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
+                        self.follow_recent(id, place);
+                    }
                     found = Some(other);
                 } else {
                     // Oublié ici, mais pas encore par un fil retenu ailleurs.
@@ -1129,7 +1155,18 @@ impl Tabs {
                     self.groups[rank].refused.push((path, NotOpened { why, spare }));
                 }
             }
-            FileReply::NotOpened(refused) => self.groups[rank].refused.push((path, *refused)),
+            FileReply::NotOpened(refused) => {
+                // La ligne le dit elle-même.
+                let is_told = match (from, &refused.why) {
+                    (Some(home::From::Line(id)), files::Unopened::Storage(error)) => {
+                        self.recents.mark(id, error)
+                    }
+                    _ => false,
+                };
+                if !is_told {
+                    self.groups[rank].refused.push((path, *refused));
+                }
+            }
             // Le fil a échoué sans pouvoir lire.
             _ => self.groups[rank].refused.push((
                 path,
@@ -1193,6 +1230,7 @@ impl Tabs {
         self.close_ready(now);
         if self.is_ready_to_quit(now) {
             self.set_drafts_aside(now);
+            self.forget_hidden(None);
         }
         let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
         for work in closed {
@@ -1263,6 +1301,10 @@ impl Tabs {
                     let name = tab.name();
                     self.say(other, Notice::AlreadyOpen(name));
                 }
+            }
+            Effect::Seen(seen) => {
+                self.recents.saw(&seen);
+                self.out.push(Demand::Shelf(ShelfJob::Seen(seen)));
             }
             Effect::Say(said) => self.hear(work, name, said),
         }

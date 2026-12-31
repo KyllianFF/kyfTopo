@@ -1,6 +1,8 @@
 //! Le vrai disque.
 
-use crate::{Binned, Cause, Disk, Entry, Fault, Fingerprint, Identity, Kind, Look, MAX_FILE, Secrecy};
+use crate::{
+    Binned, Cause, Disk, Entry, Fault, Fingerprint, Identity, Kind, Look, MAX_FILE, Secrecy, Whereabouts,
+};
 use std::fs::{self, File, FileType, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -177,8 +179,8 @@ impl Disk for SystemDisk {
         Ok(own::is_private(folder)?)
     }
 
-    fn is_at_hand(&self, path: &Path) -> bool {
-        own::is_at_hand(path)
+    fn whereabouts(&self, path: &Path) -> Whereabouts {
+        own::whereabouts(path)
     }
 
     fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
@@ -254,14 +256,14 @@ fn kind(found: FileType) -> Kind {
 
 #[cfg(windows)]
 mod windows {
-    use crate::{Cause, Fault, Secrecy};
+    use crate::{Cause, Fault, Secrecy, Whereabouts};
     use std::fs::{Metadata, OpenOptions};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, computer, erase_file, file_identity, give_front, is_at_hand, is_private, open_file_identity,
-        place_file, recycle, replace_closed_file, replace_file, restore, session,
+        Dress, computer, erase_file, file_identity, give_front, is_private, open_file_identity, place_file,
+        recycle, replace_closed_file, replace_file, restore, session,
     };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
@@ -269,6 +271,17 @@ mod windows {
     const DELETE: u32 = 4;
     /// `FILE_ATTRIBUTE_ENCRYPTED`.
     const ENCRYPTED: u32 = 0x4000;
+
+    pub fn whereabouts(path: &Path) -> Whereabouts {
+        use kyf_windows::Whereabouts as Found;
+        match kyf_windows::whereabouts(path) {
+            Found::Here => Whereabouts::Here,
+            Found::Online => Whereabouts::Online,
+            Found::Missing(folder) => Whereabouts::Missing(folder),
+            Found::Far => Whereabouts::Far,
+            Found::Unsure => Whereabouts::Unsure,
+        }
+    }
 
     /// Personne d'autre n'ouvre ce fichier tant que nous l'écrivons.
     pub fn alone(options: &mut OpenOptions, secrecy: Secrecy) {
@@ -297,7 +310,7 @@ mod windows {
 /// Le projet ne se livre que pour Windows. Ceci fait tourner les essais ailleurs.
 #[cfg(not(windows))]
 mod other {
-    use crate::Secrecy;
+    use crate::{Secrecy, Whereabouts};
     use std::fs::{self, File, Metadata, OpenOptions, Permissions};
     use std::io;
     use std::os::unix::fs::MetadataExt;
@@ -345,8 +358,14 @@ mod other {
         Ok(found.is_dir() && found.mode() & 0o022 == 0)
     }
 
-    pub fn is_at_hand(path: &Path) -> bool {
-        path.is_absolute() && path.ancestors().all(|place| !place.is_symlink())
+    pub fn whereabouts(path: &Path) -> Whereabouts {
+        if !path.is_absolute() || path.ancestors().any(Path::is_symlink) {
+            Whereabouts::Unsure
+        } else if path.is_file() {
+            Whereabouts::Here
+        } else {
+            Whereabouts::Missing(!path.parent().is_some_and(Path::is_dir))
+        }
     }
 
     pub fn give_front(_process: u32) -> bool {

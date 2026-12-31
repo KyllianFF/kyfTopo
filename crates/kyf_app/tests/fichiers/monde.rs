@@ -385,9 +385,10 @@ impl World {
         self.tabs.shown().unwrap().session().document().clone()
     }
 
-    /// Ce travail est quelque part sur le disque : fichier, copie de reprise ou version.
+    /// Ce travail est quelque part sur le disque : fichier, copie de reprise ou version. Un aperçu ne compte pas : personne ne le rouvre.
     pub fn is_kept(&self, document: &Document) -> bool {
-        let mut all = self.under("/").into_iter();
+        let all = self.under("/").into_iter();
+        let mut all = all.filter(|path| !path.starts_with("/local/recents"));
         all.any(|path| {
             let content = self.disk.content(&path);
             content

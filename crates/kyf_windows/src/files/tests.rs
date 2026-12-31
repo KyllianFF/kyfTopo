@@ -416,15 +416,19 @@ fn la_seance_et_le_poste_se_lisent() {
 #[test]
 fn un_partage_ou_un_absent_n_est_pas_sous_la_main() {
     let own = std::env::current_exe().unwrap().canonicalize().unwrap();
-    assert!(super::is_at_hand(&own));
-    assert!(!super::is_at_hand(&own.with_extension("absent")));
-    for away in [
-        r"\\serveur\plans\a.kyftopo",
-        r"\\?\UNC\serveur\plans\a",
-        "a.kyftopo",
-        r"C:a",
-        "",
+    let at = |path: &Path| super::whereabouts(path);
+    assert_eq!(at(&own), Whereabouts::Here);
+    assert_eq!(at(&own.with_extension("absent")), Whereabouts::Missing(false));
+    assert_eq!(at(&own.join("sous").join("a")), Whereabouts::Missing(true));
+    // Un dossier n'est pas un fichier.
+    assert_eq!(at(own.parent().unwrap()), Whereabouts::Missing(false));
+    for (away, found) in [
+        (r"\\serveur\plans\a.kyftopo", Whereabouts::Far),
+        (r"\\?\UNC\serveur\plans\a", Whereabouts::Far),
+        ("a.kyftopo", Whereabouts::Unsure),
+        (r"C:a", Whereabouts::Unsure),
+        ("", Whereabouts::Unsure),
     ] {
-        assert!(!super::is_at_hand(Path::new(away)), "{away}");
+        assert_eq!(at(Path::new(away)), found, "{away}");
     }
 }

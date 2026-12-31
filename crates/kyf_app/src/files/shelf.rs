@@ -1,10 +1,12 @@
 //! Ce que ce poste garde des schémas, en plus de leurs fichiers : la liste des récents, leur dernier dessin, leurs versions.
 
 use super::jobs::Hidden;
+use super::recents::Recents;
 use super::{Failure, Saving, Work, shown_name, shown_path};
 use crate::session::Session;
-use kyf_storage::{Disk, Fingerprint, Reason, Secrecy, Versions};
+use kyf_storage::{Cause, Disk, Fingerprint, Reason, Secrecy, StorageError, Versions};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
@@ -23,6 +25,51 @@ impl RecentId {
     }
 }
 
+/// Pour un nom de fichier : 32 chiffres suffisent.
+impl fmt::Display for RecentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:.32}", self.0.to_string())
+    }
+}
+
+/// Ce que l'on sait de la place d'un fichier récent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// Rien à dire : il est sur ce poste, ou sur un lecteur amovible que l'on n'a pas regardé.
+    Here,
+    /// Dans un dossier partagé : lu seulement au clic.
+    Shared,
+    /// Dans un dossier en ligne, sans copie sur ce poste.
+    Online,
+    /// Il n'est plus à sa place. Vrai si son dossier manque aussi.
+    Missing(bool),
+    /// Sa place n'a pas répondu au dernier clic : on n'en sait rien.
+    Silent,
+}
+
+impl Whereabouts {
+    pub(super) fn of(found: kyf_storage::Whereabouts) -> Self {
+        use kyf_storage::Whereabouts as Found;
+        match found {
+            Found::Here | Found::Unsure => Self::Here,
+            Found::Online => Self::Online,
+            Found::Missing(folder) => Self::Missing(folder),
+            Found::Far => Self::Shared,
+        }
+    }
+
+    /// Ce que dit un clic resté sans fichier. `None` : autre chose l'empêche de s'ouvrir.
+    pub(crate) fn after(error: &StorageError) -> Option<Self> {
+        match (error.cause, error.system) {
+            (Cause::Missing, _) => Some(Self::Missing(false)),
+            // Windows distingue le dossier absent du partage muet.
+            (Cause::Unreachable, Some(3)) => Some(Self::Missing(true)),
+            (Cause::Unreachable, _) => Some(Self::Silent),
+            _ => None,
+        }
+    }
+}
+
 /// Un schéma ouvert ou enregistré il y a peu, comme on l'a vu la dernière fois.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Recent {
@@ -32,12 +79,14 @@ pub struct Recent {
     pub devices: Option<usize>,
     /// La date de son fichier, depuis le 1er janvier 1970.
     pub modified: Option<Duration>,
+    /// La dernière fois qu'on l'a ouvert ou enregistré ici : la liste est dans cet ordre.
+    pub seen: Duration,
     /// Il reste en tête, et ne quitte pas la liste seul.
     pub is_pinned: bool,
     /// Windows le réserve à certaines personnes : pas d'aperçu.
     pub is_protected: bool,
-    /// Il n'est plus à sa place. Ne se sait, pour un partage, qu'après un clic.
-    pub is_missing: bool,
+    /// Où il est. Rien n'est lu sur un partage pour le dire : voir [`crate::tabs::Tabs::open_recent`].
+    pub whereabouts: Whereabouts,
 }
 
 /// Sans chemin entier : il porte le nom de l'utilisateur.
@@ -49,7 +98,8 @@ impl fmt::Debug for Recent {
             .field("modified", &self.modified)
             .field("is_pinned", &self.is_pinned)
             .field("is_protected", &self.is_protected)
-            .field("is_missing", &self.is_missing)
+            .field("seen", &self.seen)
+            .field("whereabouts", &self.whereabouts)
             .finish()
     }
 }
@@ -72,9 +122,9 @@ impl Recent {
             .map_or_else(String::new, |folder| folder.to_string_lossy().into_owned())
     }
 
-    /// Vrai s'il est sur un partage : « Dossier partagé, lu seulement au clic ». Un lecteur réseau a lui aussi un vrai chemin de partage.
-    pub fn is_far(&self) -> bool {
-        is_far(&self.path)
+    /// Vrai s'il n'est plus à sa place. Pour un partage, ne se sait qu'après un clic.
+    pub fn is_missing(&self) -> bool {
+        matches!(self.whereabouts, Whereabouts::Missing(_))
     }
 }
 
@@ -138,6 +188,8 @@ pub enum ShelfJob {
     Pin(RecentId, bool),
     /// Le retirer de la liste, avec son aperçu. Son fichier et ses versions restent.
     Forget(RecentId),
+    /// « Chercher le fichier… » : la première ligne suit maintenant le fichier de la seconde, et lui laisse son épingle.
+    Follow(RecentId, RecentId),
     /// Donner son dernier dessin.
     Preview(RecentId),
     /// Donner la liste des versions du fichier de ce travail, puis leurs équipements.
@@ -151,16 +203,31 @@ pub enum ShelfJob {
 }
 
 impl ShelfJob {
+    /// Le fichier dont elle parle. `None` : la liste.
+    pub(crate) fn file(&self) -> Option<RecentId> {
+        match self {
+            Self::Recents => None,
+            Self::Seen(seen) => Some(RecentId::of(&seen.path)),
+            Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
+            Self::Versions(_, path)
+            | Self::Look(_, path, _)
+            | Self::Keep(_, path, ..)
+            | Self::Erase(_, path) => Some(RecentId::of(path)),
+        }
+    }
+
     /// Ce que répond un poste où rien n'est gardé, et où rien ne s'efface.
-    pub fn nowhere(self) -> Option<ShelfReply> {
+    pub fn nowhere(&self) -> Option<ShelfReply> {
         Some(match self {
-            Self::Recents => ShelfReply::Recents(Vec::new()),
-            Self::Seen(_) | Self::Pin(..) | Self::Forget(_) => return None,
-            Self::Preview(id) => ShelfReply::Preview(id, None),
-            Self::Versions(work, _) => ShelfReply::Versions(work, Vec::new()),
-            Self::Look(work, _, id) => ShelfReply::Looked(work, id, Err(Failure::Crash)),
-            Self::Keep(work, ..) => ShelfReply::Kept(work, Err(Failure::Crash)),
-            Self::Erase(work, _) => ShelfReply::Erased(work, 0),
+            Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
+                ShelfReply::Recents(Vec::new())
+            }
+            Self::Seen(_) => return None,
+            Self::Preview(id) => ShelfReply::Preview(*id, None),
+            Self::Versions(work, _) => ShelfReply::Versions(*work, Vec::new()),
+            Self::Look(work, _, id) => ShelfReply::Looked(*work, *id, Err(Failure::Crash)),
+            Self::Keep(work, ..) => ShelfReply::Kept(*work, Err(Failure::Crash)),
+            Self::Erase(work, _) => ShelfReply::Erased(*work, 0),
         })
     }
 }
@@ -184,8 +251,7 @@ pub enum ShelfReply {
 /// Le guichet des récents et des versions.
 pub struct ShelfDesk<D: Disk> {
     disk: D,
-    /// La liste et les aperçus.
-    recents: PathBuf,
+    recents: Recents,
     versions: Versions,
 }
 
@@ -194,15 +260,41 @@ impl<D: Disk> ShelfDesk<D> {
     pub fn new(disk: D, recents: PathBuf, versions: PathBuf) -> Self {
         Self {
             disk,
-            recents,
+            recents: Recents::new(recents),
             versions: Versions::new(versions),
         }
     }
 
     /// Fait une demande. `None` pour celles qui n'ont pas de réponse.
     pub fn run(&mut self, job: ShelfJob) -> Option<ShelfReply> {
-        // En attendant le corps : rien n'est écrit, et rien n'est effacé.
-        let _ = (&self.disk, &self.recents, &self.versions);
-        job.nowhere()
+        // Après une faute du programme, mieux vaut la liste d'avant qu'une liste vide.
+        let lost = job
+            .nowhere()
+            .filter(|reply| !matches!(reply, ShelfReply::Recents(_)));
+        catch_unwind(AssertUnwindSafe(|| self.answer(job))).unwrap_or(lost)
+    }
+
+    fn answer(&mut self, job: ShelfJob) -> Option<ShelfReply> {
+        let (disk, recents) = (&self.disk, &self.recents);
+        // Un changement qui échoue se voit : la liste rendue est celle du disque, telle qu'elle est.
+        let _ = match job {
+            ShelfJob::Recents => Ok(()),
+            ShelfJob::Seen(seen) => {
+                let _ = recents.saw(disk, &seen);
+                return None;
+            }
+            ShelfJob::Pin(id, is_pinned) => recents.pin(disk, id, is_pinned),
+            ShelfJob::Forget(id) => recents.forget(disk, id),
+            ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
+            ShelfJob::Preview(id) => {
+                return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));
+            }
+            // En attendant le corps : rien n'est écrit, et rien n'est effacé.
+            job => {
+                let _ = &self.versions;
+                return job.nowhere();
+            }
+        };
+        Some(ShelfReply::Recents(recents.list(disk)))
     }
 }

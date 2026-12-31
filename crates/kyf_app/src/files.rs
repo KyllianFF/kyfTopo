@@ -13,6 +13,7 @@ mod jobs;
 mod keeping;
 mod line;
 mod note;
+mod recents;
 mod registry;
 mod removal;
 mod shelf;
@@ -107,6 +108,14 @@ impl Saving {
         match &self.original {
             Some(original) if self.is_locked() => Ok(original.to_vec()),
             _ => self.checked(),
+        }
+    }
+
+    /// De quoi le dessiner plus tard : une copie, sans la relire.
+    pub(crate) fn picture(&self) -> Result<Vec<u8>, FormatError> {
+        match &self.original {
+            Some(original) if self.is_locked() => Ok(original.to_vec()),
+            _ => self.bytes(None),
         }
     }
 

@@ -155,9 +155,14 @@ pub trait Disk {
     /// Il est absent, ou ne se laisse pas lire.
     fn is_private(&self, folder: &Path) -> Result<bool, Fault>;
 
-    /// Vrai si lire ce fichier n'attend personne : il est sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu est
-    /// là. Faux au moindre doute.
-    fn is_at_hand(&self, path: &Path) -> bool;
+    /// Ce que l'on sait de la place d'un fichier sans rien attendre. Ni un partage, ni un lecteur amovible, ni le but d'un lien n'est
+    /// touché pour le dire.
+    fn whereabouts(&self, path: &Path) -> Whereabouts;
+
+    /// Vrai si lire ce fichier n'attend personne : voir [`Whereabouts::Here`]. Faux au moindre doute.
+    fn is_at_hand(&self, path: &Path) -> bool {
+        self.whereabouts(path) == Whereabouts::Here
+    }
 
     /// Prend un verrou, posé sur un fichier vide ; `make` le crée s'il manque. `None` : un autre l'a.
     ///
@@ -170,6 +175,21 @@ pub trait Disk {
 
     /// L'heure, depuis le 1er janvier 1970.
     fn now(&self) -> Duration;
+}
+
+/// La place d'un fichier, vue sans rien attendre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// Il est là, sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu aussi.
+    Here,
+    /// Pareil, mais son contenu est en ligne : le lire le ferait venir.
+    Online,
+    /// Ce disque fixe est là, pas lui. Vrai si son dossier manque aussi.
+    Missing(bool),
+    /// Il est sur un partage.
+    Far,
+    /// On ne sait pas : un lecteur amovible, un lien, un refus.
+    Unsure,
 }
 
 /// Ce qu'on voit d'un fichier sans l'ouvrir.

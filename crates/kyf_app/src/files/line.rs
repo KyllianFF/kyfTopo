@@ -5,7 +5,8 @@
 
 use super::jobs::{Handle, Hidden, Spot};
 use super::{
-    Demand, Errand, FileDesk, FileJob, RecoveryDesk, RecoveryJob, Registry, Reply, ShelfDesk, ShelfJob,
+    Demand, Errand, FileDesk, FileJob, RecentId, RecoveryDesk, RecoveryJob, Registry, Reply, ShelfDesk,
+    ShelfJob,
 };
 use kyf_storage::{Disk, SystemDisk, Work, session};
 use std::cell::RefCell;
@@ -150,9 +151,10 @@ impl Replaceable for RecoveryJob {
     }
 }
 
+/// Un schéma enregistré deux fois ne garde qu'un aperçu.
 impl Replaceable for ShelfJob {
     fn is_replaceable(&self) -> bool {
-        false
+        matches!(self, Self::Seen(_))
     }
 }
 
@@ -169,10 +171,12 @@ impl Key for Work {
     }
 }
 
-/// Un seul ordre pour toutes les demandes.
-impl Key for () {
-    type Same = ();
-    fn same(&self) {}
+/// Le fichier d'une demande sur les récents ou les versions. `None` : la liste entière.
+impl Key for Option<RecentId> {
+    type Same = Self;
+    fn same(&self) -> Self {
+        *self
+    }
 }
 
 impl Key for Errand {
@@ -308,7 +312,7 @@ impl Files {
 pub struct Disks {
     files: RefCell<Files>,
     recovery: Line<Work, RecoveryJob>,
-    shelf: Line<(), ShelfJob>,
+    shelf: Line<Option<RecentId>, ShelfJob>,
     replies: Receiver<Reply>,
 }
 
@@ -359,7 +363,7 @@ impl Disks {
         let (recents, versions) = (folders.recents, folders.versions.clone());
         let shelf = Line::start("recents", move |next| {
             let mut desk = ShelfDesk::new(own_disk, recents, versions);
-            while let Some(((), job)) = next() {
+            while let Some((_, job)) = next() {
                 if let Some(reply) = desk.run(job) {
                     answer(&own, Reply::Shelf(reply), &*own_wake);
                 }
@@ -392,7 +396,7 @@ impl Disks {
         match demand {
             Demand::File(errand, job) => self.files.borrow_mut().send(errand, job),
             Demand::Recovery(work, job) => self.recovery.send(work, job),
-            Demand::Shelf(job) => self.shelf.send((), job),
+            Demand::Shelf(job) => self.shelf.send(job.file(), job),
         }
     }
 
@@ -405,7 +409,7 @@ impl Disks {
     /// bien plus longtemps : il s'arrête avec le programme, et le fichier reste entier.
     ///
     /// `late` reçoit les réponses que personne n'a lues, et rend ce qu'il faut encore demander : un enregistrement fini à ce moment-là
-    /// doit retirer sa copie de reprise, sinon le lancement suivant la retrouverait. Seules les copies y ont encore droit.
+    /// doit retirer sa copie de reprise, sinon le lancement suivant la retrouverait. Plus rien ne part vers un fichier.
     pub fn finish(self, limit: Duration, mut late: impl FnMut(Reply) -> Vec<Demand>) -> bool {
         let start = Instant::now();
         let files = self.files.into_inner().lines;
@@ -416,8 +420,10 @@ impl Disks {
         }
         for reply in self.replies.try_iter() {
             for demand in late(reply) {
-                if let Demand::Recovery(work, job) = demand {
-                    self.recovery.send(work, job);
+                match demand {
+                    Demand::Recovery(work, job) => self.recovery.send(work, job),
+                    Demand::Shelf(job) => self.shelf.send(job.file(), job),
+                    Demand::File(..) => {}
                 }
             }
         }
