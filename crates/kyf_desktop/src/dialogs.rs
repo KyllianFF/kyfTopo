@@ -109,15 +109,19 @@ mod system {
         }
     }
 
+    /// Les dessins des autres programmes. Un fichier Visio à macros ou trop ancien ne se lit pas, mais il se choisit : l'import dit quoi en
+    /// faire.
+    const DRAWINGS: [&str; 5] = ["drawio", "xml", "vsdx", "vsdm", "vsd"];
+
     /// Ouvre la fenêtre, et attend. Le disque se regarde ici, jamais sur le fil de la fenêtre.
     fn ask(dialog: FileDialog, wanted: Wanted) -> Vec<PathBuf> {
         let dialog = match wanted {
             // Un dessin de draw.io ou de Visio mène au compte rendu de son import.
             Wanted::Files => dialog.add_filter(
                 "Schémas kyfTopo, draw.io et Visio",
-                &[EXTENSION, "drawio", "xml", "vsdx"],
+                &[&[EXTENSION], &DRAWINGS[..]].concat(),
             ),
-            Wanted::Drawings => dialog.add_filter("Dessins draw.io et Visio", &["drawio", "xml", "vsdx"]),
+            Wanted::Drawings => dialog.add_filter("Dessins draw.io et Visio", &DRAWINGS),
             Wanted::One(_) | Wanted::Place(..) => dialog.add_filter("Schémas kyfTopo", &[EXTENSION]),
             Wanted::Export(_, _, format) => {
                 let name = match format {
@@ -148,6 +152,13 @@ mod system {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn un_fichier_visio_qui_ne_se_lit_pas_se_choisit() {
+            for end in ["drawio", "xml", "vsdx", "vsdm", "vsd"] {
+                assert!(DRAWINGS.contains(&end), "{end}");
+            }
+        }
 
         #[test]
         fn sans_fenetre_rien_ne_passe_devant() {

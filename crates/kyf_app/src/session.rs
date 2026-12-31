@@ -143,6 +143,8 @@ struct Frame {
     size: Point,
     /// Le document que « Tout voir » a cadré, si cette vue est la sienne.
     whole: Option<Version>,
+    /// La place laissée en bas par ce cadrage, en plus des barres : celle du message de l'ouverture.
+    spare: f64,
     /// La vue à la taille de maintenant, sans bandeau.
     base: View,
     /// De combien un bandeau fait descendre le plan, en pixels d'écran. `None` : il n'a rien fait depuis cette vue.
@@ -352,7 +354,7 @@ impl Session {
         if is_held {
             frame.base = centered(frame.base, before, self.size);
         } else if frame.whole == Some(self.version) {
-            self.fit(insets);
+            self.fit_above(insets, frame.spare);
             return;
         } else {
             frame.base = centered(frame.view, frame.size, self.size);
@@ -387,6 +389,7 @@ impl Session {
             view: self.view,
             size,
             whole: None,
+            spare: 0.0,
             base: self.view,
             lowered: None,
         })
@@ -453,11 +456,18 @@ impl Session {
     /// « Tout voir » : montre tout le plan entre les barres, étiquettes comprises, sans dépasser 200 %. Tant que ni la vue ni le document
     /// ne changent, [`Session::reframe`] le recadre avec la fenêtre.
     pub fn fit(&mut self, insets: Insets) {
+        self.fit_above(insets, 0.0);
+    }
+
+    /// [`Session::fit`], en laissant `spare` pixels de plus en bas. La fenêtre peut changer de taille : cette place reste.
+    pub fn fit_above(&mut self, mut insets: Insets, spare: f64) {
+        insets.bottom += spare;
         if self.show_all(insets) {
             self.frame = Some(Frame {
                 view: self.view,
                 size: self.size,
                 whole: Some(self.version),
+                spare,
                 base: self.view,
                 lowered: None,
             });

@@ -1,6 +1,6 @@
 # 12. Lire un dessin draw.io : reprendre ce qui est sûr, dire le reste
 
-**Statut :** accepté, 31 décembre 2026. « Importer… » s'en sert.
+**Statut :** accepté, 31 décembre 2026. « Importer draw.io ou Visio… » s'en sert.
 
 **Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait des schémas. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
 

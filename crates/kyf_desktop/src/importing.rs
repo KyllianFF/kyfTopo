@@ -118,7 +118,7 @@ impl Importing {
         self.source = source;
     }
 
-    /// « Importer… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
+    /// « Importer draw.io ou Visio… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
     pub fn begin(&mut self) {
         if self.step.is_none() {
             self.put(Step::Choosing);

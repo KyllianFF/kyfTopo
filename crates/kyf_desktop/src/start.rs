@@ -22,7 +22,7 @@ const TITLE: &str = "Ou partez d'un modèle";
 /// Choisir un fichier à ouvrir.
 const OPEN: &str = "Ouvrir…";
 /// Lire un fichier d'un autre programme.
-pub const IMPORT: &str = "Importer…";
+pub const IMPORT: &str = "Importer draw.io ou Visio…";
 /// Les modèles, dans l'ordre des planches.
 const MODELS: [Sample; 6] = [
     Sample::Template(Template::SmallOffice),

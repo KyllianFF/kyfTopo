@@ -1,8 +1,9 @@
 //! Reconnaître un schéma d'un autre programme, pour le nommer au lieu de dire « ce n'est pas un schéma ».
 
 use kyf_exchange::kyfrev::{self, ImportError};
+use kyf_exchange::visio::{ARCHIVE, OLD};
 
-/// Un schéma d'un autre programme. Ceux de draw.io et de Visio s'importent.
+/// Un schéma d'un autre programme. L'import lit ceux de draw.io et de Visio, et dit que faire d'un fichier protégé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foreign {
     /// De kyfRev. kyfTopo n'en lit pas les zones, les notes ni les autres pages.
@@ -11,12 +12,12 @@ pub enum Foreign {
     DrawIo,
     /// De Visio.
     Visio,
+    /// Protégé par Office, qui en a chiffré le contenu : peut-être un dessin de Visio.
+    Locked,
 }
 
 /// Où chercher la marque de draw.io : un en-tête XML et un commentaire peuvent la précéder.
 const HEAD: usize = 4096;
-/// Le début d'un ancien fichier d'Office, et le nom de la partie qui en fait un dessin Visio.
-const OLE: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
 
 impl Foreign {
     /// Ce que contiennent ces octets. Le nom du fichier ne compte pas : il peut mentir.
@@ -41,13 +42,30 @@ impl Foreign {
             let is_drawing = holds(head, b"<mxfile") || holds(head, b"<mxGraphModel");
             return is_drawing.then_some(Self::DrawIo);
         }
-        let wide: Vec<u8> = "VisioDocument"
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let is_visio = (bytes.starts_with(b"PK") && holds(bytes, b"visio/document.xml"))
-            || (bytes.starts_with(OLE) && holds(bytes, &wide));
+        if bytes.starts_with(&OLD) {
+            // Un ancien fichier d'Office, ou le dehors d'un fichier protégé : le nom de ses parties le dit.
+            let has_part = |name: &str| {
+                let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+                holds(bytes, &name)
+            };
+            return if has_part("EncryptedPackage") {
+                Some(Self::Locked)
+            } else {
+                has_part("VisioDocument").then_some(Self::Visio)
+            };
+        }
+        let is_visio = Self::is_archive(bytes) && holds(bytes, b"visio/document.xml");
         is_visio.then_some(Self::Visio)
+    }
+
+    /// Vrai pour une archive, comme un dessin Visio, même abîmée au point de ne plus dire ce qu'elle contient.
+    pub(crate) fn is_archive(bytes: &[u8]) -> bool {
+        bytes.starts_with(&ARCHIVE)
+    }
+
+    /// Vrai si l'import s'en charge : il le lit, ou dit quoi en faire.
+    pub fn is_imported(self) -> bool {
+        matches!(self, Self::DrawIo | Self::Visio | Self::Locked)
     }
 }
 
@@ -73,9 +91,19 @@ mod tests {
         );
         let older = br#"<?xml version="1.0"?><VisioDocument/>"#;
         assert_eq!(Foreign::of(older), Some(Foreign::Visio));
-        let mut old = OLE.to_vec();
+        let mut old = OLD.to_vec();
         old.extend("VisioDocument".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(Foreign::of(&old), Some(Foreign::Visio));
+    }
+
+    /// Office chiffre le contenu d'un fichier protégé : rien ne dit de quel programme il vient.
+    #[test]
+    fn un_fichier_protege_est_reconnu() {
+        let mut bytes = OLD.to_vec();
+        for word in ["EncryptedPackage", "VisioDocument"] {
+            bytes.extend(word.encode_utf16().flat_map(u16::to_le_bytes));
+            assert_eq!(Foreign::of(&bytes), Some(Foreign::Locked));
+        }
     }
 
     #[test]
@@ -87,7 +115,7 @@ mod tests {
             br#"{"nom":"un reglage"}"#,
             b"<html><body/></html>",
             b"PK\x03\x04word/document.xml",
-            OLE,
+            &OLD,
             b"du texte",
         ] {
             assert_eq!(Foreign::of(bytes), None);
