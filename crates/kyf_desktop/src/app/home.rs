@@ -8,10 +8,10 @@ use crate::notice::Pressed;
 use crate::strip;
 use crate::theme::Palette;
 use eframe::egui::{Context, Ui};
-use kyf_app::files::{Leftover, RecentId, shown_path};
+use kyf_app::files::{RecentId, shown_path};
 use kyf_app::home_texts;
 use kyf_app::shortcuts::Action;
-use kyf_app::tabs::Which;
+use kyf_app::tabs::{KeptWork, Tab, Which};
 use kyf_app::texts::Notice;
 
 impl App {
@@ -44,7 +44,8 @@ impl App {
         let is_asking = self.asks();
         let version = self.session().version();
         let (open, home) = (&self.open, &mut self.home);
-        let (models, gone) = (&mut self.start.models, &self.gone);
+        let models = &mut self.start.models;
+        let gone: Vec<Key> = self.gone.iter().map(|(key, _)| *key).collect();
         let message = match (self.notices.is_shown(), self.notices.place()) {
             (true, Some(place)) => Message::At(place),
             (true, None) => Message::Coming,
@@ -55,7 +56,7 @@ impl App {
                 tabs: &open.tabs,
                 models,
                 clock,
-                hidden: gone,
+                hidden: &gone,
                 is_asking,
                 message,
             };
@@ -64,7 +65,9 @@ impl App {
         if is_asking {
             self.notices.wait(ui);
         } else {
-            let (pressed, _) = self.notices.show(ui, palette, version, None, EDGE);
+            let room = ui.max_rect();
+            let room = room.with_max_y(room.bottom() - EDGE);
+            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_tabs(ui, palette);
@@ -93,49 +96,41 @@ impl App {
             Ask::Peek(id) => self.open.tabs.seek_preview(id),
             Ask::Do(Act::Show(work), _) => self.act_on_tabs(vec![strip::Ask::Show(work)], ctx),
             Ask::Do(Act::Resume(key), _) => self.act_at_home(Ask::Do(Act::Open, key), ctx),
-            Ask::Do(act, Key::Draft(id)) => match act {
-                Act::Open => {
-                    let now = self.open.now(ctx);
-                    self.leave_plan(ctx);
-                    let tabs = &mut self.open.tabs;
-                    let left = tabs.leftovers().iter().find(|left| left.id == id);
-                    let path = left.and_then(|left| left.note.path.as_ref());
-                    // Son fichier a déjà un onglet : le travail va à côté.
-                    let is_beside = path.is_some_and(|path| {
-                        let own = RecentId::of(path);
-                        let mut all = tabs.all().iter().filter_map(|tab| tab.keeping().path());
-                        all.any(|path| RecentId::of(path) == own)
-                    });
-                    let _ = tabs.take(id, is_beside, now);
-                }
-                Act::Forget => {
-                    let is_own = |left: &&Leftover| left.id == id;
-                    let left = self.open.tabs.leftovers().iter().find(is_own);
-                    let Some(name) = left.map(|left| left.note.name.clone()) else {
-                        return;
-                    };
-                    self.remove(Key::Draft(id), &name, home_texts::PUT_ASIDE, ctx);
-                }
-                _ => {}
-            },
-            Ask::Do(act, Key::Closed(work)) => match act {
-                Act::Open => {
-                    let now = self.open.now(ctx);
-                    self.leave_plan(ctx);
-                    self.open.tabs.reopen_draft(work, now);
-                    self.home.close();
-                }
-                Act::Forget => {
-                    let own = self.open.tabs.closed_drafts();
-                    let own = own.chain(self.open.tabs.closed_unsaved());
-                    let own = own.into_iter().find(|tab| tab.work() == work);
-                    if let Some(name) = own.map(kyf_app::tabs::Tab::name) {
-                        self.remove(Key::Closed(work), &name, home_texts::PUT_ASIDE, ctx);
-                    }
-                }
-                _ => {}
-            },
+            Ask::Do(act, key @ Key::Draft(id)) => self.act_on_kept(act, key, KeptWork::Left(id), ctx),
+            Ask::Do(act, key @ Key::Closed(work)) => self.act_on_kept(act, key, KeptWork::Closed(work), ctx),
             Ask::Do(act, Key::File(id)) => self.act_on_recent(act, id, ctx),
+        }
+    }
+
+    fn act_on_kept(&mut self, act: Act, key: Key, kept: KeptWork, ctx: &Context) {
+        match act {
+            Act::Open => {
+                let now = self.open.now(ctx);
+                self.leave_plan(ctx);
+                self.open.tabs.reopen_kept(kept, now);
+                self.home.close();
+            }
+            Act::Forget => {
+                if let Some(name) = self.kept_name(kept) {
+                    self.remove(key, name);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Le nom de sa ligne.
+    fn kept_name(&self, kept: KeptWork) -> Option<String> {
+        let tabs = &self.open.tabs;
+        if let Some(own) = tabs.unsaved().into_iter().find(|own| own.kept == kept) {
+            return Some(own.name);
+        }
+        match kept {
+            KeptWork::Closed(work) => tabs.closed_drafts().find(|tab| tab.work() == work).map(Tab::name),
+            KeptWork::Left(id) => {
+                let left = tabs.leftovers().iter().find(|left| left.id == id);
+                left.map(|left| left.note.name.clone())
+            }
         }
     }
 
@@ -154,7 +149,7 @@ impl App {
             Act::Reveal => self.files.dialogs.reveal(&shown_path(&path)),
             Act::Forget => {
                 let name = recent.name();
-                self.remove(Key::File(id), &name, home_texts::FORGOTTEN, ctx);
+                self.remove(Key::File(id), name);
             }
             Act::Recycle => self.open.tabs.recycle(Which::Recent(id), now),
             Act::Erase => self.open.tabs.ask_erase(Which::Recent(id), now),
@@ -163,31 +158,47 @@ impl App {
     }
 
     /// Retire une ligne, sans rien effacer encore : « Annuler » la rend, avec toutes celles retirées depuis que son message est là.
-    fn remove(&mut self, key: Key, name: &str, text: &str, ctx: &Context) {
+    fn remove(&mut self, key: Key, name: String) {
         if !self.notices.puts_back() {
-            self.let_gone_go(ctx);
+            self.let_gone_go();
         }
-        if self.gone.contains(&key) {
+        if self.gone.iter().any(|(gone, _)| *gone == key) {
             return;
         }
         if let Key::File(id) = key {
             self.open.tabs.hide_recent(id);
         }
-        self.gone.push(key);
-        let has_draft = self.gone.iter().any(|key| !matches!(key, Key::File(_)));
-        let count = self.gone.len();
-        let (name, text) = if count == 1 {
-            (Some(home_texts::quoted(name)), text.to_owned())
-        } else {
-            (None, home_texts::many_removed(count, !has_draft))
+        self.gone.push((key, name));
+        if let Some(notice) = self.gone_notice() {
+            // Un travail écarté n'a pas d'autre endroit où se revoir.
+            let has_draft = self.gone.iter().any(|(key, _)| !matches!(key, Key::File(_)));
+            self.notices.removed(notice, has_draft);
+        }
+    }
+
+    /// Ce qui se dit des lignes retirées. `None` : il n'y en a pas.
+    fn gone_notice(&self) -> Option<Notice> {
+        let is_file = |key: &Key| matches!(key, Key::File(_));
+        let (name, text) = match self.gone.as_slice() {
+            [] => return None,
+            [(key, name)] => {
+                let text = if is_file(key) {
+                    home_texts::FORGOTTEN
+                } else {
+                    home_texts::PUT_ASIDE
+                };
+                (Some(home_texts::quoted(name)), text.to_owned())
+            }
+            all => {
+                let are_files = all.iter().all(|(key, _)| is_file(key));
+                (None, home_texts::many_removed(all.len(), are_files))
+            }
         };
-        let notice = Notice {
+        Some(Notice {
             name,
             text,
             undoes: None,
-        };
-        // Un travail écarté n'a pas d'autre endroit où se revoir.
-        self.notices.removed(notice, has_draft);
+        })
     }
 
     /// Fait ce que demande le bouton du message, où que l'on soit. Le message parti, ce qui était retiré l'est pour de bon.
@@ -198,13 +209,13 @@ impl App {
             Some(Pressed::Undo) | None => {}
         }
         if !self.notices.puts_back() {
-            self.let_gone_go(ctx);
+            self.let_gone_go();
         }
     }
 
     /// Rend toutes les lignes retirées. Le clavier va à la dernière.
     fn put_back(&mut self, ctx: &Context) {
-        for key in std::mem::take(&mut self.gone) {
+        for (key, _) in std::mem::take(&mut self.gone) {
             if let Key::File(id) = key {
                 self.open.tabs.unhide_recent(id);
             }
@@ -213,11 +224,12 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Une ligne retirée a pu revenir par un autre chemin, rouverte par Ctrl+Maj+T par exemple : elle n'est plus à écarter.
+    /// Une ligne retirée a pu revenir par un autre chemin, rouverte par Ctrl+Maj+T par exemple : elle n'est plus à écarter, et le
+    /// message ne parle que des autres.
     pub(super) fn keep_returned(&mut self) {
         let tabs = &self.open.tabs;
-        let had = !self.gone.is_empty();
-        self.gone.retain(|key| match *key {
+        let before = self.gone.len();
+        self.gone.retain(|(key, _)| match *key {
             Key::File(id) => tabs.recents().is_hidden(id),
             Key::Draft(id) => tabs.leftovers().iter().any(|left| left.id == id),
             Key::Closed(work) => {
@@ -225,22 +237,23 @@ impl App {
                 closed.any(|tab| tab.work() == work)
             }
         });
-        if had && self.gone.is_empty() {
-            self.notices.no_longer_puts_back();
+        if self.gone.len() == before {
+            return;
+        }
+        match self.gone_notice() {
+            Some(notice) => self.notices.reword(notice),
+            None => self.notices.no_longer_puts_back(),
         }
     }
 
     /// Ce qui était retiré l'est pour de bon.
-    pub(super) fn let_gone_go(&mut self, ctx: &Context) {
+    pub(super) fn let_gone_go(&mut self) {
         self.keep_returned();
-        for key in std::mem::take(&mut self.gone) {
+        for (key, _) in std::mem::take(&mut self.gone) {
             match key {
                 Key::File(id) => self.open.tabs.forget_recent(id),
                 Key::Draft(id) => self.open.tabs.set_aside(id),
-                Key::Closed(work) => {
-                    let now = self.open.now(ctx);
-                    self.open.tabs.set_draft_aside(work, now);
-                }
+                Key::Closed(work) => self.open.tabs.set_draft_aside(work),
             }
         }
     }

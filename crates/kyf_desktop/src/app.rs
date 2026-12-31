@@ -158,10 +158,8 @@ pub struct App {
     start: Start,
     home: Home,
     versions: Versions,
-    /// L'écran des versions se montre. En attendant que `kyf_app` lise les versions : sans elles, il dirait qu'il n'y en a pas.
-    has_versions: bool,
     /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
-    gone: Vec<RowKey>,
+    gone: Vec<(RowKey, String)>,
     notices: Notices,
     meter: Meter,
     measures: bool,
@@ -230,11 +228,6 @@ impl App {
         Self::start(graphics)
     }
 
-    /// Rend « Versions précédentes… » active. À retirer quand `kyf_app` les lira.
-    pub fn see_versions(&mut self) {
-        self.has_versions = true;
-    }
-
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
     pub fn open(document: Document, graphics: String) -> Self {
         let mut app = Self::start(graphics);
@@ -267,7 +260,6 @@ impl App {
             start: Start::default(),
             home: Home::default(),
             versions: Versions::default(),
-            has_versions: false,
             gone: Vec::new(),
             notices: Notices::default(),
             meter: Meter::default(),
@@ -497,7 +489,9 @@ impl App {
             let hint = armed.map(|kind| texts::armed(kind.name));
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
-            let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
+            let room = ui.max_rect();
+            let room = room.with_max_y(room.bottom() - bottom);
+            let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
             self.answer_message(pressed, ui.ctx());
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
@@ -525,7 +519,7 @@ impl App {
             saves: tab.map_or(["", ""], |tab| {
                 [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
             }),
-            has_versions: self.has_versions && tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
+            has_versions: tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
             is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),

@@ -528,13 +528,13 @@ fn les_reprises_et_les_deux_versions_d_un_fichier_chiffre_le_sont() {
     let secrecy = copy.look.secrecy;
     assert_eq!(secrecy, Secrecy::Encrypted);
     let clear = versions()
-        .keep(&disk, None, Reason::SetAside, NEW, Secrecy::Ordinary)
+        .keep(&disk, copy.owner(None), Reason::SetAside, NEW, Secrecy::Ordinary)
         .unwrap();
     let (copy, error) = copy.forget(&disk, &clear).unwrap_err();
     assert_eq!((error.cause, error.step), (Cause::RightsLost, Step::Remove));
     disk.tick(Duration::from_secs(1));
     let safe = versions()
-        .keep(&disk, None, Reason::SetAside, NEW, secrecy)
+        .keep(&disk, copy.owner(None), Reason::SetAside, NEW, secrecy)
         .unwrap();
     assert_ne!(safe.path(), clear.path());
     copy.forget(&disk, &safe).unwrap();

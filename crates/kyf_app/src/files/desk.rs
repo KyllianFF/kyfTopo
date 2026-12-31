@@ -4,15 +4,15 @@
 //! Un guichet répond toujours, même si un schéma le fait échouer : sans réponse, son onglet attendrait sans fin.
 
 use super::jobs::{
-    EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
-    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
+    Attached, EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock,
+    NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Removed, Saving, open};
 use crate::session::Session;
 use kyf_storage::{
-    Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
-    Step, StorageError, Versions, Work, leftovers, openable,
+    Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Owner, Reason, Recovery, Saved,
+    Secrecy, Step, StorageError, Versions, Work, leftovers, openable,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -438,8 +438,13 @@ impl<D: Disk> FileDesk<D> {
         let (target, secrecy) = (file.target().to_owned(), file.secrecy());
         if let Some(mine) = mine {
             let bytes = mine.saving.checked()?;
-            self.versions
-                .keep(&self.disk, Some(&target), Reason::SetAside, &bytes, secrecy)?;
+            self.versions.keep(
+                &self.disk,
+                Owner::File(&target),
+                Reason::SetAside,
+                &bytes,
+                secrecy,
+            )?;
         }
         match self.read(&target, errand.work()) {
             Ok((file, found)) => {
@@ -475,10 +480,18 @@ impl<D: Disk> FileDesk<D> {
         let found = file.fingerprint();
         let is_known = known.is_some_and(|known| found.to_string() == known);
         let place = self.hold(errand, file);
+        // Avant toute écriture : elle garderait déjà une version.
+        let versions = self.versions.list(&self.disk, &place.path);
+        let bare_since = versions.is_ok_and(|all| all.is_empty()).then(|| self.disk.now());
         if !is_known {
             self.of(errand)?.file.disown();
         }
-        Ok(FileReply::Attached(place, lock, (!is_known).then_some(found)))
+        Ok(FileReply::Attached(Box::new(Attached {
+            place,
+            lock,
+            stranger: (!is_known).then_some(found),
+            bare_since,
+        })))
     }
 
     fn check(&mut self, errand: &Errand) -> Answer {
@@ -569,9 +582,15 @@ impl<D: Disk> RecoveryDesk<D> {
             RecoveryJob::GiveUp(origin) => {
                 let versions = self.versions.clone();
                 RecoveryReply::Retired(self.withdraw(work, |disk, draft| {
-                    draft.set_aside(disk, &versions, origin.as_deref())
+                    draft.set_aside(disk, &versions, origin.as_deref()).is_ok()
                 }))
             }
+            RecoveryJob::PutAside(origin) => RecoveryReply::PutAside(guarded(|| {
+                let draft = self.drafts.get_mut(&work);
+                draft.map_or(Ok(()), |draft| {
+                    Ok(draft.set_aside(&self.disk, &self.versions, origin.as_deref())?)
+                })
+            })),
             RecoveryJob::Leftovers => {
                 let mut found = Vec::new();
                 let looked = catch_unwind(AssertUnwindSafe(|| self.look(&mut found)));
@@ -718,7 +737,7 @@ impl<D: Disk> RecoveryDesk<D> {
             let secrecy = left.look.secrecy;
             Ok(desk
                 .versions
-                .keep(&desk.disk, origin, Reason::SetAside, &bytes, secrecy)?)
+                .keep(&desk.disk, left.owner(origin), Reason::SetAside, &bytes, secrecy)?)
         })
     }
 

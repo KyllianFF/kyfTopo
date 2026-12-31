@@ -5,6 +5,8 @@ use crate::monde::{A, World, bytes, ms, s, small};
 use kyf_app::files::{State, Trouble};
 use kyf_app::model::Document;
 use kyf_app::tabs::{Notice, Question};
+use kyf_storage::{Reason, Versions};
+use std::path::Path;
 
 /// Un travail sur « a », arrêté net alors que seule sa copie de reprise avait pu s'écrire. Rend le nouveau lancement.
 fn stopped() -> (World, Document) {
@@ -71,6 +73,43 @@ fn reprendre_sans_le_fichier_attend_son_retour() {
     assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, work));
 }
 
+/// Trois travaux pour un même fichier, de trois lancements : seul le plus récent peut y aller, dans quelque ordre qu'on les rouvre.
+#[test]
+fn seul_le_travail_le_plus_recent_va_dans_son_fichier() {
+    for order in [[2, 1, 0], [1, 0, 2], [0, 1, 2]] {
+        let mut world = World::new();
+        world.disk.put(A, &bytes(small(1)));
+        for rank in 0..3 {
+            world.open(A);
+            world.weather.borrow_mut().files = Some(112);
+            world.edit(20.0 * f64::from(rank + 1));
+            world.pass(s(3));
+            world.disk.tick(s(60));
+            world = restarted(world);
+        }
+        let kept: Vec<_> = world
+            .tabs
+            .unsaved()
+            .iter()
+            .map(|one| (one.kept, one.session.document().clone()))
+            .collect();
+        let beside: Vec<bool> = world.tabs.unsaved().iter().map(|one| one.goes_beside).collect();
+        assert_eq!(beside, [false, true, true]);
+        for rank in order {
+            world.tabs.reopen_kept(kept[rank].0, world.now);
+            world.pass(s(5));
+            assert_eq!(world.document(), kept[rank].1);
+        }
+        assert_eq!(world.read(A).unwrap(), kept[0].1, "{order:?}");
+        let files = world
+            .tabs
+            .all()
+            .iter()
+            .filter(|tab| tab.keeping().path().is_some());
+        assert_eq!(files.count(), 1);
+    }
+}
+
 #[test]
 fn ecarter_met_le_travail_dans_les_versions() {
     let (mut world, work) = stopped();
@@ -83,6 +122,55 @@ fn ecarter_met_le_travail_dans_les_versions() {
     let versions = world.local("versions");
     assert_eq!(versions.len(), before + 1);
     assert!(versions.iter().any(|path| world.read(path).unwrap() == work));
+}
+
+/// Deux schémas sans fichier, fermés puis écartés : chacun a ses versions, dans un dossier à lui.
+#[test]
+fn deux_schemas_sans_fichier_ecartes_ne_se_melangent_pas() {
+    let mut world = World::new();
+    for number in 1..=2 {
+        let work = world.tabs.add_from(small(number), world.now);
+        world.edit(20.0);
+        world.pass(s(3));
+        world.tabs.close(work, world.now);
+        world.pass(s(1));
+    }
+    let mut world = restarted(world);
+    let ids: Vec<_> = world.tabs.leftovers().iter().map(|left| left.id).collect();
+    for id in ids {
+        world.tabs.set_aside(id);
+    }
+    world.pass(ms(100));
+    assert_eq!(world.local("reprise").len(), 0);
+    let versions = world.local("versions");
+    let folder = |path: &str| path.rsplit_once('/').unwrap().0.to_owned();
+    assert_eq!(versions.len(), 2);
+    assert_ne!(folder(&versions[0]), folder(&versions[1]));
+}
+
+/// Avant son premier enregistrement, un schéma n'a que sa copie de reprise : il n'y a aucune version à faire suivre. Celles d'après sont
+/// au fichier.
+#[test]
+fn un_schema_enregistre_n_a_de_versions_que_celles_de_son_fichier() {
+    let mut world = World::new();
+    let work = world.tabs.add_from(small(3), world.now);
+    for _ in 0..15 {
+        world.edit(20.0);
+        world.pass(s(60));
+    }
+    assert_eq!(
+        (world.local("reprise").len(), world.local("versions").len()),
+        (1, 0)
+    );
+    world.tabs.save_as(work, Path::new(A), world.now);
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.local("reprise").len(), 0);
+    let path = world.tabs.shown().unwrap().keeping().path().unwrap();
+    let versions = Versions::new("/local/versions".into());
+    let of_file = versions.list(&world.disk, path).unwrap();
+    assert_eq!((of_file.len(), world.local("versions").len()), (1, 1));
+    assert_eq!(of_file[0].reason, Some(Reason::Working));
 }
 
 #[test]

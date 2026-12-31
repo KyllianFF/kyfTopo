@@ -4,6 +4,7 @@ use crate::ailleurs::secret;
 use crate::faux_disque::{Breakdown, FakeDisk};
 use crate::fils::Folder;
 use crate::monde::{A, B, FOLDER, SHARE, World, bytes, ms, s, small};
+use kyf_app::file_texts::Moment;
 use kyf_app::files::{Demand, Disks, RecentId, Seen, ShelfDesk, ShelfJob, ShelfReply, Whereabouts};
 use kyf_app::model::Document;
 use kyf_app::session::Session;
@@ -34,6 +35,29 @@ fn paths(world: &World) -> Vec<&str> {
 
 fn place(world: &World, path: &str) -> Whereabouts {
     world.tabs.recents().get(id(path)).unwrap().whereabouts
+}
+
+/// 22 h 30 et 23 h 30 à Greenwich, il y a dix jours : deux jours à Paris, donc deux versions à garder.
+#[test]
+fn les_jours_des_versions_sont_ceux_du_poste() {
+    let paris = |time: Duration| Moment::utc(time + s(3_600));
+    for (local, expected) in [(None, 51), (Some(paris as fn(Duration) -> Moment), 52)] {
+        let mut world = World::new();
+        world.disk.tick(Duration::from_secs(20_000 * 86_400));
+        let now = world.disk.now().as_secs();
+        let old = (now / 86_400 - 10) * 86_400 + 22 * 3_600 + 1_800;
+        let folder = "/local/versions/0123456789abcdef";
+        world.disk.make_folder(Path::new(folder)).unwrap();
+        for taken in [old, old + 3_600].into_iter().chain(now - 50..now) {
+            let name = format!("{folder}/{taken:012}-working-0123456789abcdef.kyftopo");
+            world.disk.put(&name, b"une version");
+        }
+        if let Some(local) = local {
+            world.tabs.set_local(local);
+        }
+        home(&mut world);
+        assert_eq!(world.local("versions").len(), expected);
+    }
 }
 
 /// Le dernier dessin, demandé au survol.
