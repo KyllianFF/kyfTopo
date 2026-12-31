@@ -1,0 +1,215 @@
+//! Ce qui n'est pas montré n'est pas dans le fichier : un mot témoin est mis partout, puis cherché.
+
+use super::*;
+
+/// Chaque texte d'un schéma porte son propre témoin : `Temoin-nom-0`, `Temoin-ip-0`...
+fn marked(labels: LabelSettings) -> Document {
+    let devices = (0..3).map(|rank| {
+        let place = Position {
+            x: f64::from(rank) * 300.0,
+            y: 0.0,
+        };
+        let mut device = Device::new(
+            id(&format!("Temoin-id-{rank}")),
+            "switch",
+            format!("Temoin-nom-{rank}"),
+            place,
+        );
+        // Le dernier n'a pas d'adresse à lui : celle de son port se montre à la place.
+        device.address = (rank < 2).then(|| format!("Temoin-ip-{rank}"));
+        device.interfaces = (0..2)
+            .map(|port| {
+                let mut one = Interface::new(
+                    id(&format!("Temoin-id-port-{port}")),
+                    format!("Temoin-port-{port}"),
+                );
+                one.address = Some(format!("Temoin-ip-port-{port}"));
+                one.vlans = Some(PortVlans {
+                    untagged: VlanId::new(3_777),
+                    ..PortVlans::default()
+                });
+                one
+            })
+            .collect();
+        device
+    });
+    let end = |device: usize, port: usize| End {
+        device: id(&format!("Temoin-id-{device}")),
+        interface: Some(id(&format!("Temoin-id-port-{port}"))),
+    };
+    let links = [(0, 1), (1, 2)].map(|(a, b)| {
+        Link::new(
+            id(&format!("Temoin-id-cable-{a}")),
+            end(a, 1),
+            end(b, 0),
+            Medium::Copper,
+        )
+    });
+    let group = Aggregate {
+        vlans: Some(PortVlans {
+            untagged: VlanId::new(3_778),
+            ..PortVlans::default()
+        }),
+        ..Aggregate::new(
+            id("Temoin-id-groupe"),
+            id("Temoin-id-0"),
+            "Temoin-groupe",
+            vec![id("Temoin-id-port-1")],
+        )
+    };
+    let vlan = Vlan {
+        id: id("Temoin-id-vlan"),
+        number: VlanId::MIN,
+        name: "Temoin-vlan".to_owned(),
+        color: None,
+    };
+    Document::new("Temoin-titre", devices.collect(), links.to_vec())
+        .unwrap()
+        .with_aggregates(vec![group])
+        .unwrap()
+        .with_vlans(vec![vlan])
+        .unwrap()
+        .with_labels(labels)
+}
+
+const NOTHING: LabelSettings = LabelSettings {
+    ports: false,
+    vlans: VlanLabels::Hidden,
+    addresses: false,
+    bundle_speeds: false,
+    compact: false,
+};
+
+/// Les témoins qui sont dans un fichier, sans leurs numéros. Les images et les textes codés deux fois sont dépliés.
+fn found(text: &str) -> Vec<String> {
+    use base64::Engine as _;
+    let mut all = text.to_owned();
+    for image in text.split("data:image/svg+xml,").skip(1) {
+        let code = image.split(';').next().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(code).unwrap();
+        all.push_str(&String::from_utf8(bytes).unwrap());
+    }
+    let mut found: Vec<String> = all
+        .split("Temoin-")
+        .skip(1)
+        .map(|rest| {
+            rest.chars()
+                .take_while(|one| one.is_ascii_lowercase() || *one == '-')
+                .collect::<String>()
+        })
+        .map(|name| name.trim_end_matches('-').to_owned())
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn le_fichier_ne_dit_que_ce_que_le_plan_montre() {
+    let text = |labels, options: &Options| export(&marked(labels), options).text;
+    let plain = Options::default();
+    // Aucun identifiant du schéma, jamais : il peut venir d'un nom.
+    assert_eq!(
+        found(&text(all_labels(), &plain)),
+        ["ip", "ip-port", "nom", "port", "titre", "vlan"]
+    );
+    let bare = text(NOTHING, &plain);
+    assert_eq!(found(&bare), ["nom", "titre"]);
+    assert!(!bare.contains("377"));
+    let compact = LabelSettings {
+        compact: true,
+        ..all_labels()
+    };
+    assert!(!found(&text(compact, &plain)).contains(&"port".to_owned()));
+}
+
+#[test]
+fn une_valeur_masquee_n_est_nulle_part() {
+    let options = |hide_names, hide_addresses| Options {
+        hide_names,
+        hide_addresses,
+        ..Options::default()
+    };
+    let text = |options: &Options| export(&marked(all_labels()), options).text;
+    assert_eq!(
+        found(&text(&options(true, false))),
+        ["ip", "ip-port", "port", "titre", "vlan"]
+    );
+    assert_eq!(
+        found(&text(&options(false, true))),
+        ["nom", "port", "titre", "vlan"]
+    );
+    let both = export(&marked(all_labels()), &options(true, true));
+    assert_eq!(found(&both.text), ["port", "titre", "vlan"]);
+    // On peut dire à l'avance combien de valeurs le fichier montrerait.
+    assert_eq!((both.report.shown.devices, both.report.shown.addresses), (3, 3));
+    let page = read_back(&both.text);
+    for device in page.document.devices() {
+        assert_eq!((&*device.name, device.address.as_deref()), (MASK, Some(MASK)));
+    }
+}
+
+/// Ni la longueur d'une valeur masquée, ni la place de son étiquette ne la trahissent.
+#[test]
+fn deux_schemas_masques_sont_le_meme_fichier() {
+    let hidden = Options {
+        hide_names: true,
+        hide_addresses: true,
+        ..Options::default()
+    };
+    let mut devices = marked(all_labels()).devices().to_vec();
+    let links = marked(all_labels()).links().to_vec();
+    let write = |devices: Vec<Device>| {
+        let document = Document::new("T", devices, links.clone()).unwrap();
+        export(&document, &hidden).text
+    };
+    let first = write(devices.clone());
+    for device in &mut devices {
+        device.name = "W".repeat(90);
+        device.address = Some("1".into());
+    }
+    assert_eq!(first, write(devices));
+}
+
+#[test]
+fn le_fichier_ne_dit_ni_qui_ni_quand_ni_ou() {
+    let document = sample(0);
+    let text = export(&document, &Options::default()).text;
+    let xml = roxmltree::Document::parse(&text).unwrap();
+    let attributes: Vec<&str> = xml.root_element().attributes().map(|one| one.name()).collect();
+    assert_eq!(attributes, ["host"]);
+    for word in ["modified", "agent", "etag", "kyfrev", "C:", "file:"] {
+        assert!(!text.contains(word), "{word}");
+    }
+    // Deux fois le même schéma, deux fois le même fichier.
+    assert_eq!(text, export(&document, &Options::default()).text);
+    // Et ce qui écrit ne sait ouvrir ni fichier, ni réseau, ni horloge.
+    for source in [
+        include_str!("../../to_drawio.rs"),
+        include_str!("../cells.rs"),
+        include_str!("../xml.rs"),
+    ] {
+        for word in ["std::net", "std::fs", "std::process", "std::env", "std::time"] {
+            assert!(!source.contains(word), "{word}");
+        }
+    }
+}
+
+#[test]
+fn un_titre_piege_reste_un_texte() {
+    let evil = "</svg><script>alert(1)</script>\"&;";
+    let mut device = Device::new(id("a"), "switch", evil, at(0.0));
+    device.address = Some(evil.to_owned());
+    let document = Document::new(evil, vec![device], Vec::new()).unwrap();
+    let export = check("piège", &document, &Options::default());
+    let xml = roxmltree::Document::parse(&export.text).unwrap();
+    assert!(!xml.descendants().any(|node| node.has_tag_name("script")));
+    assert!(!export.text.contains("<script"));
+    // L'étiquette est du HTML : le texte y est codé une deuxième fois.
+    let labels = xml.descendants().filter_map(|node| node.attribute("label"));
+    assert!(labels.into_iter().all(|label| !label.contains("<script")));
+    assert_eq!(
+        read_back(&export.text).name,
+        evil.chars().take(80).collect::<String>()
+    );
+}

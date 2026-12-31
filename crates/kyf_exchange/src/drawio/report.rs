@@ -78,7 +78,7 @@ pub enum Reason {
     Unknown,
     /// Port de trop pour un équipement.
     ExtraPort,
-    /// Étiquettes et renvois que kyfRev ajoute à son export, et le schéma qu'il y joint.
+    /// Étiquettes et renvois que kyfRev et kyfTopo ajoutent à leur export, et le schéma que kyfRev y joint.
     KyfrevExtra,
 }
 
