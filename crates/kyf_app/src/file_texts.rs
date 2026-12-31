@@ -270,6 +270,7 @@ pub enum Button {
 }
 
 const ELSEWHERE: Button = Button::SaveAs("Enregistrer ailleurs…");
+const SAVE_AS: Button = Button::SaveAs("Enregistrer sous…");
 const COPY: Button = Button::SaveAs("Enregistrer une copie…");
 const SAVE: Button = Button::SaveAs("Enregistrer…");
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
@@ -387,7 +388,7 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             Tone::Warning,
             "Le fichier n'est plus à sa place.",
             "Votre schéma est toujours là, entier.".to_owned(),
-            &[Button::Find, Button::SaveAs("Enregistrer sous…")],
+            &[Button::Find, SAVE_AS],
         ),
         State::Trouble(Trouble::Changed(_)) => {
             let text = if is_kept {
@@ -564,6 +565,30 @@ pub fn notice(notice: &Notice) -> Phrase {
             " est ouvert dans un autre onglet. Choisissez un autre nom.",
             None,
         ),
+        Notice::LostFile {
+            name,
+            away,
+            is_open,
+            is_kept,
+        } => {
+            let was = if *is_open { "est déjà" } else { "était" };
+            let next = if *is_kept {
+                "son brouillon est gardé"
+            } else {
+                "enregistrez-le sous un autre nom"
+            };
+            let was = format!("{was} ouvert dans un autre onglet");
+            match away {
+                None => {
+                    let text = format!(" {was}. Ce travail-ci n'a plus de fichier : {next}.");
+                    bold(name, &text, Some(SAVE_AS))
+                }
+                Some(own) => {
+                    let text = format!(" n'a plus de fichier : {next}. «\u{a0}{name}\u{a0}» {was}.");
+                    bold(own, &text, Some(SAVE_AS))
+                }
+            }
+        }
         Notice::ClosedWithoutFile(name) => {
             bold(name, " fermé. Son brouillon est gardé.", Some(Button::Reopen))
         }
@@ -1657,10 +1682,17 @@ mod tests {
     fn un_nom_se_dit_en_gras_et_en_tete() {
         let name = || "Lab".to_owned();
         let file = crate::files::RecentId::of(Path::new("Lab"));
+        let lost = |away: Option<&str>, is_open, is_kept| Notice::LostFile {
+            name: name(),
+            away: away.map(str::to_owned),
+            is_open,
+            is_kept,
+        };
         for one in [
             Notice::Saved(name()),
             Notice::Reloaded(name()),
             Notice::TakenBy(name()),
+            lost(None, true, true),
             Notice::AlreadyOpen(name()),
             Notice::VersionsStayed(name(), false, file),
             Notice::VersionsStayed(name(), true, file),
@@ -1682,6 +1714,18 @@ mod tests {
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
             assert!(said.text.starts_with(char::is_whitespace), "{}", said.text);
         }
+        let away = notice(&lost(Some("Lab (reprise)"), true, true));
+        assert_eq!(away.name.as_deref(), Some("«\u{a0}Lab (reprise)\u{a0}»"));
+        let lost = |is_open, is_kept| notice(&lost(None, is_open, is_kept)).text;
+        assert_eq!(
+            [away.text, lost(true, true), lost(true, false), lost(false, true)],
+            [
+                " n'a plus de fichier\u{a0}: son brouillon est gardé. «\u{a0}Lab\u{a0}» est déjà ouvert dans un autre onglet.",
+                " est déjà ouvert dans un autre onglet. Ce travail-ci n'a plus de fichier\u{a0}: son brouillon est gardé.",
+                " est déjà ouvert dans un autre onglet. Ce travail-ci n'a plus de fichier\u{a0}: enregistrez-le sous un autre nom.",
+                " était ouvert dans un autre onglet. Ce travail-ci n'a plus de fichier\u{a0}: son brouillon est gardé.",
+            ]
+        );
         let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open, file)).text;
         assert_eq!(
             [stayed(false), stayed(true)],

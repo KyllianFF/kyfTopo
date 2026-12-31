@@ -2,8 +2,9 @@
 
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, FOLDER, World, bytes, ms, s, small};
-use kyf_app::files::{Leaving, Lock, State, Trouble, Unopened};
-use kyf_app::model::Position;
+use crate::reprise::restarted;
+use kyf_app::files::{Leaving, Lock, State, Trouble, Unopened, Work};
+use kyf_app::model::{Document, Position};
 use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
 use kyf_app::{Command, file_texts, samples};
 use std::path::{Path, PathBuf};
@@ -265,36 +266,58 @@ fn rouvrir_un_fichier_deja_revenu_montre_son_onglet() {
     assert_eq!(world.said(), [Notice::AlreadyOpen("a".into())]);
 }
 
+/// Fermé avec un travail que son fichier n'a pas, puis rouvert alors que ce fichier a déjà un autre onglet. Le disque met une seconde à
+/// le dire. Rend l'onglet rouvert, l'autre, et ce travail.
+fn taken_meanwhile() -> (World, Work, Work, Document) {
+    let mut world = opened();
+    let first = world.shown();
+    world.weather.borrow_mut().files = Some(112);
+    world.edit(20.0);
+    let mine = world.document();
+    world.pass(s(3));
+    world.tabs.close(first, world.now);
+    world.pass(s(5));
+    world.weather.borrow_mut().files = None;
+    let second = world.open(A);
+    assert_eq!(world.document(), small(1));
+    world.pass(s(1));
+    world.said();
+    world.slow(s(1), ms(5));
+    world.tabs.reopen(world.now);
+    world.pass(ms(100));
+    assert_eq!((world.shown(), world.document()), (first, mine.clone()));
+    (world, first, second, mine)
+}
+
+/// L'onglet a laissé « a » à un autre.
+fn lost(is_open: bool, is_kept: bool) -> Notice {
+    Notice::LostFile {
+        name: "a".into(),
+        away: None,
+        is_open,
+        is_kept,
+    }
+}
+
 /// Fermé avec un travail que son fichier n'a pas, puis rouvert alors que ce fichier a déjà un autre onglet. Ctrl+S, avant même que le
 /// disque réponde, n'écrit rien dans ce fichier : l'onglet rouvert le perd, le dit, et garde son travail dans son brouillon.
 #[test]
 fn rouvrir_un_travail_dont_le_fichier_est_repris_le_laisse_sans_fichier() {
     for saves in [false, true] {
-        let mut world = opened();
+        let (mut world, first, second, mine) = taken_meanwhile();
         let before = world.disk.content(A);
-        let first = world.shown();
-        world.weather.borrow_mut().files = Some(112);
-        world.edit(20.0);
-        let mine = world.document();
-        world.pass(s(3));
-        world.tabs.close(first, world.now);
-        world.pass(s(5));
-        world.weather.borrow_mut().files = None;
-        let second = world.open(A);
-        assert_eq!(world.document(), small(1));
-        world.pass(s(1));
-        world.said();
-        world.slow(s(1), ms(5));
-        world.tabs.reopen(world.now);
-        world.pass(ms(100));
         // Le disque n'a pas répondu : les deux onglets montrent encore ce fichier.
         let path = |world: &World, work| world.tabs.get(work).unwrap().keeping().path().map(Path::to_owned);
-        assert_eq!((world.shown(), path(&world, first)), (first, Some(A.into())));
+        assert_eq!(path(&world, first), Some(A.into()));
+        assert_eq!(world.tabs.get(first).unwrap().name(), "a");
         if saves {
             assert_eq!(world.tabs.save(first, world.now), Save::Underway);
         }
         world.pass(s(60));
-        assert_eq!(world.said(), [Notice::TakenBy("a".into())], "{saves}");
+        assert_eq!(world.said(), [lost(true, true)], "{saves}");
+        assert_eq!(world.tabs.get(first).unwrap().name(), "a (reprise)");
+        assert_eq!(world.tabs.get(second).unwrap().name(), "a");
+        assert_eq!(world.tabs.suggested(first), (None, "a (reprise).kyftopo".into()));
         assert_eq!((world.shown(), world.state()), (first, State::NoFile));
         assert_eq!((world.document(), world.tabs.all().len()), (mine.clone(), 2));
         let drafts = world.local("reprise");
@@ -316,6 +339,111 @@ fn rouvrir_un_travail_dont_le_fichier_est_repris_le_laisse_sans_fichier() {
         world.pass(s(5));
         assert_eq!((world.state(), world.read(B)), (State::Saved, Some(mine)));
     }
+}
+
+/// « Son brouillon est gardé » ne se dit que s'il a tout ce travail : ni quand le disque de ce poste est plein, ni avant qu'il s'écrive.
+#[test]
+fn un_onglet_qui_perd_son_fichier_ne_promet_son_brouillon_que_s_il_est_ecrit() {
+    for full in [None, Some(112)] {
+        let (mut world, first, _, mine) = taken_meanwhile();
+        world.weather.borrow_mut().local = full;
+        world.edit(20.0);
+        world.tabs.activate(false, world.now);
+        world.pass(ms(950));
+        let is_kept = full.is_none();
+        assert_eq!(world.said(), [lost(true, is_kept)], "{full:?}");
+        assert_ne!(world.document(), mine);
+        assert_eq!(world.state() == State::Unkept, !is_kept);
+        world.weather.borrow_mut().local = None;
+        world.pass(s(60));
+        assert_eq!((world.shown(), world.state()), (first, State::NoFile));
+    }
+    // Une modification attend encore, son brouillon est en route, ou elle est annulée et le brouillon a l'état d'avant.
+    let acts: [fn(&mut World); 3] = [
+        |world| world.edit(20.0),
+        |world| {
+            world.slow(s(1), s(5));
+            world.edit(20.0);
+            world.tabs.activate(false, world.now);
+        },
+        World::undo,
+    ];
+    for (rank, act) in acts.into_iter().enumerate() {
+        let (mut world, ..) = taken_meanwhile();
+        world.pass(ms(800));
+        act(&mut world);
+        world.pass(ms(150));
+        assert_eq!(world.said(), [lost(true, false)], "{rank}");
+        let now = world.document();
+        world.pass(s(20));
+        let drafts = world.local("reprise");
+        assert!(
+            drafts.iter().any(|path| world.read(path).as_ref() == Some(&now)),
+            "{rank}"
+        );
+    }
+}
+
+/// « A (reprise) » peut être pris : le suivant a un numéro. Le brouillon et le lancement suivant gardent ce nom.
+#[test]
+fn un_onglet_qui_perd_son_fichier_garde_son_nouveau_nom_apres_un_arret() {
+    for is_taken in [false, true] {
+        let (mut world, first, _, mine) = taken_meanwhile();
+        let mut wanted = "a (reprise)";
+        if is_taken {
+            let other = "/partage/a (reprise).kyftopo";
+            world.disk.put(other, &bytes(small(2)));
+            world.mute(A, true);
+            world.open(other);
+            world.pass(s(2));
+            world.tabs.show(first, world.now);
+            world.mute(A, false);
+            wanted = "a (reprise) 2";
+        }
+        world.pass(s(2));
+        assert_eq!(world.tabs.get(first).unwrap().name(), wanted);
+        let world = restarted(world);
+        let all: Vec<_> = world.tabs.all().iter().map(kyf_app::tabs::Tab::name).collect();
+        assert_eq!((all, world.document()), (vec![wanted.to_owned()], mine));
+        assert_eq!(world.state(), State::NoFile);
+    }
+}
+
+/// Pendant l'attente, l'un des deux se ferme, ou l'on regarde l'autre : la phrase reste vraie, ou ne se dit pas.
+#[test]
+fn un_onglet_qui_perd_son_fichier_le_dit_selon_ce_que_l_on_regarde() {
+    // « Ce travail-ci » parlerait de l'autre.
+    let (mut world, first, second, _) = taken_meanwhile();
+    world.tabs.show(second, world.now);
+    world.pass(s(3));
+    let away = Notice::LostFile {
+        name: "a".into(),
+        away: Some("a (reprise)".into()),
+        is_open: true,
+        is_kept: true,
+    };
+    assert_eq!((world.said(), world.shown()), (vec![away], second));
+    assert_eq!(world.tabs.get(first).unwrap().name(), "a (reprise)");
+    // L'autre s'est fermé.
+    let (mut world, first, second, _) = taken_meanwhile();
+    world.tabs.close(second, world.now);
+    world.pass(s(3));
+    assert_eq!((world.said(), world.shown()), (vec![lost(false, true)], first));
+    // Lui-même s'est fermé sans attendre le disque plus longtemps : « Rouvrir » reste à l'écran.
+    let (mut world, first, _, mine) = taken_meanwhile();
+    world.mute(A, true);
+    world.tabs.close(first, world.now);
+    world.pass(s(10));
+    world.mute(A, false);
+    world.pass(s(3));
+    assert!(world.tabs.get(first).is_none());
+    let said = world.said();
+    let lost = |one: &Notice| matches!(one, Notice::LostFile { .. });
+    assert!(!said.iter().any(lost), "{said:?}");
+    world.tabs.reopen(world.now);
+    world.pass(s(5));
+    assert_eq!((world.shown(), world.document()), (first, mine));
+    assert_eq!(world.tabs.get(first).unwrap().name(), "a (reprise)");
 }
 
 #[test]

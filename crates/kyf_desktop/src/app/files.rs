@@ -951,6 +951,8 @@ impl App {
         self.files.hands.demands = true;
         ctx.request_repaint();
         match button {
+            // Fermé depuis : le message est resté, mais il n'y a plus rien à enregistrer.
+            Button::SaveAs(_) if self.open.tabs.get(work).is_none() => {}
             Button::SaveAs(_) => {
                 // C'est le schéma qui s'enregistre : la version que l'on regarde lui rend sa place.
                 self.hide_history(ctx);
@@ -1328,4 +1330,21 @@ fn shield(ctx: &Context) {
             _ => true,
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le bouton d'un message dure plus que son onglet : fermé, il n'a plus rien à enregistrer.
+    #[test]
+    fn enregistrer_sous_ne_fait_rien_pour_un_onglet_ferme() {
+        let ctx = Context::default();
+        let mut app = App::with(Sample::Siege, String::new());
+        let own = app.open.shown().unwrap();
+        for (work, asks) in [(Work::start(), false), (own, true)] {
+            app.press(Button::SaveAs("Enregistrer sous…"), work, &ctx);
+            assert_eq!(app.files.asked.is_some(), asks);
+        }
+    }
 }

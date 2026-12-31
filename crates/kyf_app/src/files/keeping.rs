@@ -136,6 +136,8 @@ pub(crate) enum Said {
     Unprotected(PathBuf),
     /// Un autre onglet a ce fichier.
     TakenBy(Work),
+    /// Ce travail avait un fichier, et le laisse à cet onglet. Vrai si la copie de reprise l'a en entier.
+    LostFile(Work, bool),
     /// La version du disque ne se lit pas.
     NotOpened(Box<NotOpened>),
     /// La copie devait être chiffrée par Windows, et ne l'est pas : il ne l'a dit qu'après.
@@ -847,7 +849,7 @@ impl Keeping {
     /// Fermé, il perd son fichier, et prend ce nom : un travail plus récent y a droit.
     pub(crate) fn leave_file(&mut self, title: String, now: Duration) {
         self.detach(now);
-        self.title = title;
+        self.rename(title);
     }
 
     /// Si l'onglet peut se fermer. D'abord le fichier ; après deux secondes, la copie de reprise suffit ; si aucun des deux n'a le
@@ -1221,9 +1223,7 @@ impl Keeping {
                 if self.is_clean() && !self.copy.exists {
                     return self.out.push(Effect::GiveWay(other));
                 }
-                // Deux onglets n'écrivent pas au même endroit : ce travail-ci n'a plus de fichier.
-                self.detach(now);
-                self.out.push(Effect::Say(Said::TakenBy(other)));
+                self.lose_file(other, now);
             }
             FileReply::Unprotected(_) => self.exposed(now),
             FileReply::Theirs(found) => self.theirs(*found, is_dragging, now),
@@ -1370,7 +1370,7 @@ impl Keeping {
             }
             FileReply::TakenBy(other) => {
                 if is_search && self.sought.is_some() {
-                    self.detach(now);
+                    return self.lose_file(other, now);
                 }
                 Said::TakenBy(other)
             }
@@ -1434,6 +1434,21 @@ impl Keeping {
         if let (Some((old, since, _)), Some(place)) = (old, &self.place) {
             self.out.push(Effect::Moved(old, place.path.clone(), since));
         }
+    }
+
+    /// Deux onglets n'écrivent pas au même endroit : ce travail-ci n'a plus de fichier.
+    fn lose_file(&mut self, other: Work, now: Duration) {
+        let has_all = self.copy.holds == self.current.version().number() && self.draft.behind.is_none();
+        let is_kept = self.copy.works && has_all;
+        self.detach(now);
+        // La copie dit encore que ce fichier est à lui, et n'a pas son nouveau nom.
+        self.draft.hurry();
+        self.out.push(Effect::Say(Said::LostFile(other, is_kept)));
+    }
+
+    /// Le nom de l'onglet, tant qu'il n'a pas de fichier.
+    pub(crate) fn rename(&mut self, title: String) {
+        self.title = title;
     }
 
     fn detach(&mut self, now: Duration) {
