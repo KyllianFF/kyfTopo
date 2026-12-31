@@ -88,7 +88,7 @@ impl Versions {
         let mut patience = Patience::without_absence();
         patience.insist(disk, Step::Create, || disk.make_folder(&folder))?;
         let fingerprint = Fingerprint::of(bytes);
-        let end = format!("-{}-{}.kyftopo", reason.word(), fingerprint.day());
+        let end = format!("-{}-{}.kyftopo", reason.word(), fingerprint.short());
         let entries = patience.insist(disk, Step::List, || disk.list(&folder))?;
         for entry in entries {
             // Une copie en clair ne vaut pas pour un fichier chiffré.
@@ -126,7 +126,7 @@ impl Versions {
         let folder = self.folder(origin);
         // Il existe peut-être : c'est le déplacement qui compte.
         let _ = disk.make_folder(&folder);
-        let end = format!("-{}-{}.kyftopo", reason.word(), Fingerprint::of(&bytes).day());
+        let end = format!("-{}-{}.kyftopo", reason.word(), Fingerprint::of(&bytes).short());
         let to = folder.join(format!("{:012}{end}", disk.now().as_secs()));
         let mut patience = Patience::without_absence();
         let moved = patience.insist(disk, Step::Replace, || disk.place(path, &to));
@@ -211,7 +211,7 @@ impl Versions {
     fn folder(&self, origin: Option<&Path>) -> PathBuf {
         self.root.join(origin.map_or_else(
             || "unnamed".to_owned(),
-            |path| Fingerprint::of(path.to_string_lossy().to_lowercase().as_bytes()).day(),
+            |path| Fingerprint::of(path.to_string_lossy().to_lowercase().as_bytes()).short(),
         ))
     }
 }
