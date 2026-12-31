@@ -4,6 +4,7 @@
 
 mod patch;
 mod ports;
+mod size;
 mod text;
 
 pub use patch::{Change, Patch};
@@ -32,6 +33,11 @@ impl ObjectId {
     /// Le texte de l'identifiant.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Vrai pour un texte de 1 à [`MAX_ID`] octets, sans caractère de contrôle. Un document n'en accepte pas d'autre.
+    pub fn is_valid(&self) -> bool {
+        (1..=MAX_ID).contains(&self.0.len()) && !self.0.chars().any(char::is_control)
     }
 }
 
@@ -83,6 +89,15 @@ pub enum DeviceSize {
 /// Caractères du nom d'un équipement, au plus. C'est la seule limite : lecture, collage et saisie s'y tiennent.
 pub const MAX_NAME: usize = 120;
 
+/// Octets d'un identifiant, au plus.
+pub const MAX_ID: usize = 64;
+/// Caractères de la clé d'un type d'équipement, au plus.
+pub const MAX_KIND: usize = 64;
+/// Caractères du titre, au plus.
+pub const MAX_TITLE: usize = 200;
+/// Octets d'un document écrit, au plus : voir [`Document::size`].
+pub const MAX_SIZE: usize = 64 * 1024 * 1024;
+
 /// Un équipement. Sa position est celle de son centre.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
@@ -125,7 +140,7 @@ impl Device {
         own.or_else(|| self.interfaces.iter().find_map(|port| port.address.as_deref()))
     }
 
-    /// Une interface sans identifiant à elle, trop d'interfaces ou un texte trop long.
+    /// Faux pour une interface sans identifiant à elle, trop d'interfaces ou un texte trop long.
     fn has_valid_interfaces(&self) -> bool {
         let mut seen = HashSet::with_capacity(self.interfaces.len().min(MAX_INTERFACES));
         self.interfaces.len() <= MAX_INTERFACES
@@ -133,7 +148,7 @@ impl Device {
             && self
                 .interfaces
                 .iter()
-                .all(|port| port.is_valid() && seen.insert(&port.id))
+                .all(|port| port.is_valid() && port.id.is_valid() && seen.insert(&port.id))
     }
 }
 
@@ -327,6 +342,51 @@ pub struct Cabling {
     pub combed: bool,
 }
 
+/// Ce qui se compte dans un document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Counted {
+    /// Des équipements.
+    Devices,
+    /// Des câbles.
+    Links,
+    /// Des agrégats.
+    Aggregates,
+    /// Des interfaces : tous équipements réunis, ou dans un seul si la borne est la sienne.
+    Interfaces,
+    /// Des points de passage, tous câbles réunis.
+    Waypoints,
+}
+
+impl Counted {
+    /// Combien un document peut en avoir.
+    pub const fn most(self) -> usize {
+        match self {
+            Self::Devices | Self::Links | Self::Aggregates => MAX_OBJECTS,
+            Self::Interfaces => MAX_ALL_INTERFACES,
+            Self::Waypoints => MAX_ALL_WAYPOINTS,
+        }
+    }
+
+    fn allows(self, count: usize) -> Result<(), ModelError> {
+        if count > self.most() {
+            return Err(ModelError::TooMany(self));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Counted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Devices => "équipements",
+            Self::Links => "câbles",
+            Self::Aggregates => "agrégats",
+            Self::Interfaces => "interfaces",
+            Self::Waypoints => "points de passage",
+        })
+    }
+}
+
 /// Pourquoi un document est refusé.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModelError {
@@ -353,6 +413,16 @@ pub enum ModelError {
     PatchMismatch(ObjectId),
     /// Le nom de cet équipement dépasse [`MAX_NAME`].
     InvalidName(ObjectId),
+    /// Trop d'objets de cette sorte.
+    TooMany(Counted),
+    /// Un identifiant vide, de plus de [`MAX_ID`] octets, ou avec un caractère de contrôle.
+    InvalidId(ObjectId),
+    /// Le type de cet équipement dépasse [`MAX_KIND`].
+    InvalidKind(ObjectId),
+    /// Le titre dépasse [`MAX_TITLE`].
+    InvalidTitle,
+    /// Une fois écrit, le document dépasserait [`MAX_SIZE`].
+    TooLarge,
 }
 
 impl ModelError {
@@ -368,6 +438,11 @@ impl ModelError {
             Self::InvalidVlans => "MDL-007",
             Self::PatchMismatch(_) => "MDL-008",
             Self::InvalidName(_) => "MDL-009",
+            Self::TooMany(_) => "MDL-010",
+            Self::InvalidId(_) => "MDL-011",
+            Self::InvalidKind(_) => "MDL-012",
+            Self::InvalidTitle => "MDL-013",
+            Self::TooLarge => "MDL-014",
         }
     }
 }
@@ -394,6 +469,21 @@ impl fmt::Display for ModelError {
             Self::InvalidVlans => write!(f, "{} : VLAN trop nombreux ou trop longs", self.code()),
             Self::PatchMismatch(id) => write!(f, "{} : {id} n'est pas celui de la différence", self.code()),
             Self::InvalidName(id) => write!(f, "{} : nom trop long pour {id}", self.code()),
+            Self::TooMany(counted) => write!(f, "{} : plus de {} {counted}", self.code(), counted.most()),
+            Self::InvalidId(id) => write!(
+                f,
+                "{} : identifiant vide, trop long ou illisible, « {} »",
+                self.code(),
+                shorten(id.as_str(), MAX_ID).0
+            ),
+            Self::InvalidKind(id) => write!(f, "{} : type trop long pour {id}", self.code()),
+            Self::InvalidTitle => write!(f, "{} : titre trop long", self.code()),
+            Self::TooLarge => write!(
+                f,
+                "{} : plus de {} Mo une fois enregistré",
+                self.code(),
+                MAX_SIZE / 1024 / 1024
+            ),
         }
     }
 }
@@ -422,34 +512,73 @@ pub struct Document {
     vlans: Vec<Vlan>,
     labels: LabelSettings,
     index: HashMap<ObjectId, usize>,
+    sizes: Sizes,
+}
+
+/// Ce que prend chaque partie d'un document une fois écrite. Compté à la construction, avec les autres contrôles.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Sizes {
+    /// Le titre, les équipements et les câbles.
+    objects: usize,
+    aggregates: usize,
+    vlans: usize,
+}
+
+/// Vrai pour un texte de `max` caractères au plus.
+fn is_within(text: &str, max: usize) -> bool {
+    text.len() <= max || text.chars().nth(max).is_none()
+}
+
+fn has_valid_id(id: &ObjectId) -> Result<(), ModelError> {
+    if id.is_valid() {
+        Ok(())
+    } else {
+        Err(ModelError::InvalidId(id.clone()))
+    }
 }
 
 impl Document {
     /// Vérifie les objets, puis crée le document : câbles droits, aucun agrégat.
     ///
     /// # Errors
-    /// Un identifiant en double, un câble sans équipement ; un nom, une position, un tracé ou des interfaces hors des
-    /// bornes.
+    /// Un identifiant en double, un câble sans équipement ; un nombre, un texte, une position, un tracé, des interfaces ou la
+    /// taille du tout hors des bornes.
     pub fn new(title: impl Into<String>, devices: Vec<Device>, links: Vec<Link>) -> Result<Self, ModelError> {
+        let title = title.into();
+        if !is_within(&title, MAX_TITLE) {
+            return Err(ModelError::InvalidTitle);
+        }
+        Counted::Devices.allows(devices.len())?;
+        Counted::Links.allows(links.len())?;
+        Counted::Interfaces.allows(devices.iter().map(|device| device.interfaces.len()).sum())?;
+        Counted::Waypoints.allows(links.iter().map(|link| link.waypoints.len()).sum())?;
+        let mut size = size::text(&title);
         let mut index = HashMap::with_capacity(devices.len());
-        let mut interfaces = 0;
         for (rank, device) in devices.iter().enumerate() {
+            has_valid_id(&device.id)?;
             if !device.position.is_valid() {
                 return Err(ModelError::InvalidPosition(device.id.clone()));
             }
-            if device.name.chars().nth(MAX_NAME).is_some() {
+            if !is_within(&device.name, MAX_NAME) {
                 return Err(ModelError::InvalidName(device.id.clone()));
             }
-            interfaces += device.interfaces.len();
-            if interfaces > MAX_ALL_INTERFACES || !device.has_valid_interfaces() {
+            if !is_within(&device.kind, MAX_KIND) {
+                return Err(ModelError::InvalidKind(device.id.clone()));
+            }
+            if !device.has_valid_interfaces() {
                 return Err(ModelError::InvalidInterfaces(device.id.clone()));
             }
             if index.insert(device.id.clone(), rank).is_some() {
                 return Err(ModelError::DuplicateId(device.id.clone()));
             }
+            size += size::device(device);
         }
         let mut seen = HashSet::with_capacity(links.len());
         for link in &links {
+            let ends = [&link.a.interface, &link.b.interface];
+            for id in ends.into_iter().flatten().chain([&link.id]) {
+                has_valid_id(id)?;
+            }
             if index.contains_key(&link.id) || !seen.insert(link.id.clone()) {
                 return Err(ModelError::DuplicateId(link.id.clone()));
             }
@@ -464,9 +593,10 @@ impl Document {
                     });
                 }
             }
+            size += size::link(link);
         }
-        Ok(Self {
-            title: title.into(),
+        let document = Self {
+            title,
             devices,
             links,
             aggregates: Vec::new(),
@@ -474,28 +604,72 @@ impl Document {
             vlans: Vec::new(),
             labels: LabelSettings::default(),
             index,
-        })
+            sizes: Sizes {
+                objects: size,
+                ..Sizes::default()
+            },
+        };
+        document.within_size()
+    }
+
+    /// Le même, s'il n'est pas trop gros.
+    fn within_size(self) -> Result<Self, ModelError> {
+        if self.size() > MAX_SIZE {
+            return Err(ModelError::TooLarge);
+        }
+        Ok(self)
+    }
+
+    /// Ce que le document prend une fois écrit dans un fichier, en octets : jamais moins que la réalité, un peu plus en général.
+    /// Au-delà de [`MAX_SIZE`], il ne peut pas exister : tout schéma ouvert s'enregistre et se rouvre donc.
+    pub fn size(&self) -> usize {
+        size::FRAME + self.sizes.objects + self.sizes.aggregates + self.sizes.vlans
+    }
+
+    /// Refuse un identifiant déjà porté par un équipement, un câble, ou l'un de ces `others`.
+    fn has_new_ids<'a>(
+        &'a self,
+        new: impl Iterator<Item = &'a ObjectId>,
+        others: impl Iterator<Item = &'a ObjectId>,
+    ) -> Result<(), ModelError> {
+        let mut seen: HashSet<&ObjectId> = HashSet::new();
+        for id in new {
+            has_valid_id(id)?;
+            if self.index.contains_key(id) || !seen.insert(id) {
+                return Err(ModelError::DuplicateId(id.clone()));
+            }
+        }
+        if seen.is_empty() {
+            return Ok(());
+        }
+        let links = self.links.iter().map(|link| &link.id);
+        match others.chain(links).find(|id| seen.contains(*id)) {
+            Some(id) => Err(ModelError::DuplicateId(id.clone())),
+            None => Ok(()),
+        }
     }
 
     /// Le même document, avec ces agrégats.
     ///
     /// # Errors
-    /// Un identifiant en double, un équipement absent, un nom trop long, aucune interface ou plus de [`MAX_MEMBERS`].
+    /// Trop d'agrégats, un identifiant en double, un équipement absent, un nom trop long, aucune interface ou plus de
+    /// [`MAX_MEMBERS`] ; ou un document trop gros.
     pub fn with_aggregates(mut self, aggregates: Vec<Aggregate>) -> Result<Self, ModelError> {
-        let mut seen: HashSet<&ObjectId> = self.links.iter().map(|link| &link.id).collect();
+        Counted::Aggregates.allows(aggregates.len())?;
+        let vlans = self.vlans.iter().map(|vlan| &vlan.id);
+        self.has_new_ids(aggregates.iter().map(|aggregate| &aggregate.id), vlans)?;
         for aggregate in &aggregates {
-            if self.index.contains_key(&aggregate.id) || !seen.insert(&aggregate.id) {
-                return Err(ModelError::DuplicateId(aggregate.id.clone()));
-            }
             if !self.index.contains_key(&aggregate.device)
                 || !(1..=MAX_MEMBERS).contains(&aggregate.members.len())
                 || !is_short(&aggregate.name)
             {
                 return Err(ModelError::InvalidAggregate(aggregate.id.clone()));
             }
+            aggregate.members.iter().try_for_each(has_valid_id)?;
         }
+        self.sizes.aggregates = aggregates.iter().map(size::aggregate).sum();
         self.aggregates = aggregates;
-        Ok(self)
+        self.within_size()
     }
 
     /// Le même document, avec ce réglage des câbles.
@@ -508,13 +682,16 @@ impl Document {
     /// Le même document, avec ces VLAN.
     ///
     /// # Errors
-    /// Plus de [`MAX_VLANS`], ou un nom de plus de [`MAX_SHORT_TEXT`] caractères.
+    /// Plus de [`MAX_VLANS`], un identifiant en double, un nom de plus de [`MAX_SHORT_TEXT`] caractères ; ou un document trop gros.
     pub fn with_vlans(mut self, vlans: Vec<Vlan>) -> Result<Self, ModelError> {
         if vlans.len() > MAX_VLANS || !vlans.iter().all(|vlan| is_short(&vlan.name)) {
             return Err(ModelError::InvalidVlans);
         }
+        let aggregates = self.aggregates.iter().map(|aggregate| &aggregate.id);
+        self.has_new_ids(vlans.iter().map(|vlan| &vlan.id), aggregates)?;
+        self.sizes.vlans = vlans.iter().map(size::vlan).sum();
         self.vlans = vlans;
-        Ok(self)
+        self.within_size()
     }
 
     /// Le même document, avec ce choix de ce qui s'écrit sur le plan.
@@ -757,29 +934,159 @@ mod tests {
             ..device(&format!("d{rank}"))
         });
         let error = Document::new("Essai", devices.collect(), vec![]).unwrap_err();
-        assert_eq!(error.code(), "MDL-006");
+        assert_eq!(error, ModelError::TooMany(Counted::Interfaces));
     }
 
     #[test]
     fn les_vlan_sont_bornes() {
         let document = Document::new("Essai", vec![], vec![]).unwrap();
-        let vlan = |name: &str| Vlan {
+        let vlan = |id: usize, name: &str| Vlan {
+            id: ObjectId::new(format!("v{id}")),
             number: VlanId::new(10).unwrap(),
             name: name.to_owned(),
             color: None,
         };
         let with = |vlans| document.clone().with_vlans(vlans);
-        assert_eq!(with(vec![vlan("Voix"); 2]).unwrap().vlans().len(), 2);
+        let many = |count: usize| with((0..count).map(|id| vlan(id, "Voix")).collect());
+        assert_eq!(many(MAX_VLANS).unwrap().vlans().len(), MAX_VLANS);
+        assert_eq!(many(MAX_VLANS + 1).unwrap_err().code(), "MDL-007");
         assert_eq!(
-            with(vec![vlan("Voix"); MAX_VLANS + 1]).unwrap_err().code(),
-            "MDL-007"
-        );
-        assert_eq!(
-            with(vec![vlan(&"x".repeat(MAX_SHORT_TEXT + 1))])
+            with(vec![vlan(0, &"x".repeat(MAX_SHORT_TEXT + 1))])
                 .unwrap_err()
                 .code(),
             "MDL-007"
         );
+    }
+
+    #[test]
+    fn un_vlan_a_son_propre_identifiant() {
+        let vlan = |id: &str| Vlan {
+            id: ObjectId::new(id),
+            number: VlanId::MIN,
+            name: String::new(),
+            color: None,
+        };
+        let members = vec![ObjectId::new("i")];
+        let aggregate = |id: &str| Aggregate::new(ObjectId::new(id), ObjectId::new("a"), "", members.clone());
+        let document =
+            Document::new("Essai", vec![device("a"), device("b")], vec![link("l", "a", "b")]).unwrap();
+        let document = document.with_aggregates(vec![aggregate("p")]).unwrap();
+        for id in ["a", "l", "p", "v"] {
+            let error = document
+                .clone()
+                .with_vlans(vec![vlan("v"), vlan(id)])
+                .unwrap_err();
+            assert_eq!(error, ModelError::DuplicateId(ObjectId::new(id)));
+        }
+        // Dans l'autre ordre aussi.
+        let document = document.with_vlans(vec![vlan("v")]).unwrap();
+        let error = document.with_aggregates(vec![aggregate("v")]).unwrap_err();
+        assert_eq!(error.code(), "MDL-001");
+    }
+
+    #[test]
+    fn un_identifiant_vide_trop_long_ou_illisible_est_refuse() {
+        let long = "x".repeat(MAX_ID + 1);
+        assert!(Document::new("", vec![device(&long[1..])], vec![]).is_ok());
+        for wrong in ["", &long, "a\nb"] {
+            let refused = |devices, links| {
+                let error = Document::new("Essai", devices, links).unwrap_err();
+                assert_eq!(error.code(), "MDL-011", "{wrong:?}");
+            };
+            refused(vec![device(wrong)], vec![]);
+            refused(vec![device("a")], vec![link(wrong, "a", "a")]);
+            let mut cable = link("l", "a", "a");
+            cable.b.interface = Some(ObjectId::new(wrong));
+            refused(vec![device("a")], vec![cable]);
+            let mut holder = device("a");
+            holder.interfaces = vec![Interface::new(ObjectId::new(wrong), "")];
+            let error = Document::new("Essai", vec![holder], vec![]).unwrap_err();
+            assert_eq!(error.code(), "MDL-006");
+        }
+    }
+
+    #[test]
+    fn le_document_porte_ses_nombres_et_ses_longueurs() {
+        let devices = |count: usize| {
+            (0..count)
+                .map(|rank| device(&format!("d{rank}")))
+                .collect::<Vec<_>>()
+        };
+        let links = |count: usize, points: usize| {
+            let link = |rank| Link {
+                waypoints: vec![Position::default(); points],
+                ..link(&format!("l{rank}"), "d0", "d0")
+            };
+            (0..count).map(link).collect::<Vec<_>>()
+        };
+        let code = |title: &str, devices, links| match Document::new(title, devices, links) {
+            Ok(_) => "",
+            Err(error) => error.code(),
+        };
+        assert_eq!(code("", devices(MAX_OBJECTS), links(MAX_OBJECTS, 1)), "");
+        assert_eq!(code("", devices(MAX_OBJECTS + 1), vec![]), "MDL-010");
+        assert_eq!(code("", devices(1), links(MAX_OBJECTS + 1, 0)), "MDL-010");
+        let full = MAX_ALL_WAYPOINTS / MAX_WAYPOINTS;
+        assert_eq!(code("", devices(1), links(full, MAX_WAYPOINTS)), "");
+        assert_eq!(code("", devices(1), links(full + 1, MAX_WAYPOINTS)), "MDL-010");
+        assert_eq!(code(&"é".repeat(MAX_TITLE), vec![], vec![]), "");
+        assert_eq!(code(&"é".repeat(MAX_TITLE + 1), vec![], vec![]), "MDL-013");
+        let of_kind = |count: usize| Device {
+            kind: "é".repeat(count).into(),
+            ..device("a")
+        };
+        assert_eq!(code("", vec![of_kind(MAX_KIND)], vec![]), "");
+        assert_eq!(code("", vec![of_kind(MAX_KIND + 1)], vec![]), "MDL-012");
+
+        let document = Document::new("", devices(1), vec![]).unwrap();
+        let aggregate = |rank| {
+            let members = vec![ObjectId::new("i")];
+            Aggregate::new(
+                ObjectId::new(format!("p{rank}")),
+                ObjectId::new("d0"),
+                "",
+                members,
+            )
+        };
+        let error = document
+            .with_aggregates((0..=MAX_OBJECTS).map(aggregate).collect())
+            .unwrap_err();
+        assert_eq!(error, ModelError::TooMany(Counted::Aggregates));
+    }
+
+    #[test]
+    fn un_document_trop_gros_ne_peut_pas_exister() {
+        // Des noms aussi longs que possible à écrire.
+        let name = "\u{1}".repeat(MAX_SHORT_TEXT);
+        let port = |id: usize| Interface::new(ObjectId::new(format!("i{id}")), name.clone());
+        let ports: Vec<Interface> = (0..MAX_INTERFACES).map(port).collect();
+        let with = |count: usize| {
+            let device = |rank: usize| Device {
+                interfaces: ports.clone(),
+                ..device(&format!("d{rank}"))
+            };
+            Document::new("Essai", (0..count).map(device).collect(), vec![])
+        };
+        let one = with(1).unwrap().size();
+        let most = MAX_SIZE / one;
+        let full = with(most).unwrap();
+        assert!(full.size() <= MAX_SIZE);
+        assert_eq!(with(most + 1).unwrap_err(), ModelError::TooLarge);
+        // Les agrégats comptent aussi.
+        let aggregate = |rank: usize| {
+            let members = vec![ObjectId::new("i")];
+            Aggregate::new(
+                ObjectId::new(format!("p{rank}")),
+                ObjectId::new("d0"),
+                name.clone(),
+                members,
+            )
+        };
+        let count = (MAX_SIZE - full.size()) / 480 + 1;
+        let error = full
+            .with_aggregates((0..count).map(aggregate).collect())
+            .unwrap_err();
+        assert_eq!(error.code(), "MDL-014");
     }
 
     #[test]
