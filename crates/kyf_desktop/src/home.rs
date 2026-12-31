@@ -556,7 +556,12 @@ impl Home {
         let tabs = see.tabs;
         let recents = tabs.recents().all();
         let (mut works, mut lone) = (HashMap::new(), Vec::new());
-        let known: HashSet<RecentId> = recents.iter().map(Recent::id).collect();
+        // Une empreinte par onglet et par image, et non par ligne.
+        let own = |tab: &Tab| Some((RecentId::of(tab.keeping().path()?), tab.work()));
+        let open: HashMap<RecentId, Work> = tabs.all().iter().filter_map(own).collect();
+        // La ligne d'un fichier ouvert mène à son onglet : un travail gardé, que cet onglet n'a pas, a la sienne.
+        let known = recents.iter().map(Recent::id).filter(|id| !open.contains_key(id));
+        let known: HashSet<RecentId> = known.collect();
         for (id, draft) in unsaved(tabs, &self.closed) {
             if known.contains(&id) && !works.contains_key(&id) {
                 works.insert(id, draft);
@@ -564,9 +569,6 @@ impl Home {
                 lone.push(draft);
             }
         }
-        // Une empreinte par onglet et par image, et non par ligne.
-        let own = |tab: &Tab| Some((RecentId::of(tab.keeping().path()?), tab.work()));
-        let open: HashMap<RecentId, Work> = tabs.all().iter().filter_map(own).collect();
         let drafts = Row::drafts(tabs, &self.closed, lone);
         let files = recents.iter().map(|recent| {
             let id = recent.id();

@@ -236,6 +236,7 @@ impl App {
             self.open.tabs.activate(is_active, now);
         }
         self.answered(ctx, now);
+        self.keep_returned();
         // En pleine fermeture, un appel attend : il la retiendra au dernier moment, ou sera servi si elle s'arrête.
         if !self.files.is_leaving && !self.files.is_done && self.calls.receive() {
             self.files.comes = Some(false);

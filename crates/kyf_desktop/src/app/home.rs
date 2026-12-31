@@ -97,7 +97,16 @@ impl App {
                 Act::Open => {
                     let now = self.open.now(ctx);
                     self.leave_plan(ctx);
-                    let _ = self.open.tabs.take(id, false, now);
+                    let tabs = &mut self.open.tabs;
+                    let left = tabs.leftovers().iter().find(|left| left.id == id);
+                    let path = left.and_then(|left| left.note.path.as_ref());
+                    // Son fichier a déjà un onglet : le travail va à côté.
+                    let is_beside = path.is_some_and(|path| {
+                        let own = RecentId::of(path);
+                        let mut all = tabs.all().iter().filter_map(|tab| tab.keeping().path());
+                        all.any(|path| RecentId::of(path) == own)
+                    });
+                    let _ = tabs.take(id, is_beside, now);
                 }
                 Act::Forget => {
                     let is_own = |left: &&Leftover| left.id == id;
@@ -204,8 +213,26 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// Une ligne retirée a pu revenir par un autre chemin, rouverte par Ctrl+Maj+T par exemple : elle n'est plus à écarter.
+    pub(super) fn keep_returned(&mut self) {
+        let tabs = &self.open.tabs;
+        let had = !self.gone.is_empty();
+        self.gone.retain(|key| match *key {
+            Key::File(id) => tabs.recents().is_hidden(id),
+            Key::Draft(id) => tabs.leftovers().iter().any(|left| left.id == id),
+            Key::Closed(work) => {
+                let mut closed = tabs.closed_drafts().chain(tabs.closed_unsaved());
+                closed.any(|tab| tab.work() == work)
+            }
+        });
+        if had && self.gone.is_empty() {
+            self.notices.no_longer_puts_back();
+        }
+    }
+
     /// Ce qui était retiré l'est pour de bon.
     pub(super) fn let_gone_go(&mut self, ctx: &Context) {
+        self.keep_returned();
         for key in std::mem::take(&mut self.gone) {
             match key {
                 Key::File(id) => self.open.tabs.forget_recent(id),

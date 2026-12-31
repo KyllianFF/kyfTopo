@@ -468,6 +468,24 @@ fn une_liste_abimee_se_garde_de_cote() {
     assert_eq!(copies(&world).len(), 1);
 }
 
+/// Les listes abîmées contiennent des chemins : seules les trois dernières se gardent.
+#[test]
+fn les_listes_abimees_ne_s_accumulent_pas() {
+    let mut world = after(&[A]);
+    for turn in 0..6_u8 {
+        world.disk.put(LIST, &[b'{', turn]);
+        let path = B.replace(".kyftopo", &format!("{turn}.kyftopo"));
+        world.disk.put(&path, &bytes(small(2)));
+        world.open(&path);
+        world.pass(s(2));
+    }
+    let names = world.disk.names();
+    let names = names.iter().filter(|path| path.contains("recents-abime-"));
+    let mut left: Vec<u8> = names.map(|path| world.disk.content(path).unwrap()[1]).collect();
+    left.sort_unstable();
+    assert_eq!(left, [3, 4, 5]);
+}
+
 /// Une version plus récente en dit plus : ses mots restent, et ses lignes que l'on ne comprend pas aussi.
 #[test]
 fn une_liste_plus_recente_garde_ses_mots() {
