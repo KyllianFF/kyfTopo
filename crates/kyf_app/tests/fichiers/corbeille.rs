@@ -1714,7 +1714,10 @@ fn des_versions_restees_gardent_leur_ligne() {
         world.tabs.find_recent(id(T), NEW.into());
         world.pass(s(3));
         world.weather.borrow_mut().local = None;
-        assert_eq!(world.said(), [Notice::VersionsStayed("plan".into(), false)]);
+        assert_eq!(
+            world.said(),
+            [Notice::VersionsStayed("plan".into(), false, id(T))]
+        );
         for is_relaunched in [false, true] {
             if is_relaunched {
                 world = relaunched(world.disk.clone());

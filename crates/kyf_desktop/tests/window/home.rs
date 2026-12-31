@@ -199,10 +199,10 @@ fn answer(lines: &mut [Line]) -> Reply {
 }
 
 /// La fenêtre, et ce que l'accueil a demandé.
-struct Hall {
-    bench: Bench,
-    lines: Arc<Mutex<Vec<Line>>>,
-    counts_late: Arc<AtomicBool>,
+pub(super) struct Hall {
+    pub(super) bench: Bench,
+    pub(super) lines: Arc<Mutex<Vec<Line>>>,
+    pub(super) counts_late: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -255,7 +255,7 @@ impl Bench {
     }
 
     /// Va sur cette ligne au clavier.
-    fn go_to(&mut self, name: &str) {
+    pub(super) fn go_to(&mut self, name: &str) {
         self.key(CONTROL, Key::F);
         self.key(Modifiers::NONE, Key::ArrowDown);
         for _ in 0..names(&self.window).len() {
@@ -306,7 +306,7 @@ fn asked(bench: &Bench) -> Vec<&'static str> {
 }
 
 /// Où sont les noms des lignes, dans l'ordre.
-fn names(window: &Window) -> Vec<String> {
+pub(super) fn names(window: &Window) -> Vec<String> {
     let nodes = window.root().children_recursive();
     let rows = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
     let labels = rows.filter_map(|node| node.accesskit_node().label());
@@ -315,7 +315,7 @@ fn names(window: &Window) -> Vec<String> {
         .collect()
 }
 
-fn hall() -> Hall {
+pub(super) fn hall() -> Hall {
     Hall::new([960.0, 640.0], lines())
 }
 
@@ -583,10 +583,10 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         }
     }
     let [copy, lost] = &paths;
-    std::fs::copy(lost, copy).unwrap();
+    once_free(|| std::fs::copy(lost, copy));
     if by_home {
         // Relancé : la liste se lit une fois le fichier parti.
-        std::fs::remove_file(lost).unwrap();
+        once_free(|| std::fs::remove_file(lost));
         bench.crash(Vec::new());
         if is_open {
             bench.open(&[copy]);
@@ -602,7 +602,7 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         let at = row(&bench.window, "Plan").center();
         bench.click(at);
     } else {
-        std::fs::remove_file(lost).unwrap();
+        once_free(|| std::fs::remove_file(lost));
         bench.change();
         bench.key(CONTROL, Key::S);
         bench.until("introuvable", |window| {
@@ -625,6 +625,12 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));
     bench.window.run();
+}
+
+/// Vrai une fois la liste des récents lue. Les brouillons peuvent arriver avant elle, qui change leurs lignes de place : un clic tomberait
+/// sur une autre.
+fn is_listed(window: &Window) -> bool {
+    window.state().tabs().recents().is_known()
 }
 
 /// Ses versions n'ont pas suivi : une seule phrase dit qu'il est retrouvé et où elles sont. Elle tient dans la fenêtre, en entier.
@@ -685,7 +691,7 @@ fn les_recents_du_vrai_disque() {
     bench.until("l'aperçu", |window| shows(window, "10 équipements · modifié"));
     assert!(!shows(&bench.window, "Pas d'aperçu sur ce poste"));
     // Parti sans que l'on sache où : la ligne le dit, et garde son dernier dessin.
-    std::fs::remove_file(&path).unwrap();
+    once_free(|| std::fs::remove_file(&path));
     bench.crash(Vec::new());
     bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
     bench.window.run();
@@ -1160,7 +1166,7 @@ fn le_survol_d_une_version_n_est_pas_son_choix() {
 }
 
 /// Une touche tenue : la première, puis ses répétitions.
-fn hold(bench: &mut Bench, key: Key, repeats: usize) {
+pub(super) fn hold(bench: &mut Bench, key: Key, repeats: usize) {
     for rank in 0..=repeats {
         bench.window.event(Event::Key {
             key,
@@ -1182,7 +1188,7 @@ fn hold(bench: &mut Bench, key: Key, repeats: usize) {
 }
 
 /// Tant de schémas sans fichier, fermés l'un après l'autre.
-fn drafts(bench: &mut Bench, count: usize) {
+pub(super) fn drafts(bench: &mut Bench, count: usize) {
     for rank in 0..count {
         bench.key(CONTROL, Key::N);
         bench.start_from(template(rank));
@@ -1274,7 +1280,7 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
             spoken(window, "Cle USB").contains("Changements non enregistrés")
         });
         if is_gone {
-            std::fs::remove_file(&path).unwrap();
+            once_free(|| std::fs::remove_file(&path));
         }
         bench.stuck.store(false, Ordering::Relaxed);
         bench.crash(Vec::new());
@@ -1283,12 +1289,14 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
         } else {
             "Changements non enregistrés"
         };
-        bench.until("sa ligne", |window| spoken(window, "Cle USB").contains(wanted));
+        bench.until("sa ligne", |window| {
+            is_listed(window) && spoken(window, "Cle USB").contains(wanted)
+        });
         bench.window.run();
         assert_eq!(names(&bench.window), ["Cle USB"], "une ligne, pas deux");
         assert!(!shows(&bench.window, "Reprendre"));
         bench.rest_on("Cle USB", 0.7);
-        assert!(shows(&bench.window, "Voici le brouillon gardé"));
+        bench.until("l'aperçu", |window| shows(window, "Voici le brouillon gardé"));
         assert_eq!(shows(&bench.window, "Fichier introuvable. Voici"), is_gone);
         let asked = bench.planned.wanted.lock().unwrap().len();
         let at = row(&bench.window, "Cle USB").center();
@@ -1323,7 +1331,7 @@ fn un_travail_rouvert_n_est_plus_a_ecarter() {
         assert_eq!(names(&bench.window).len(), 1);
     }
     bench.crash(Vec::new());
-    bench.until("sa ligne", |window| names(window).len() == 1);
+    bench.until("sa ligne", |window| is_listed(window) && names(window).len() == 1);
     let at = row(&bench.window, &name).center();
     bench.click(at);
     bench.until("ouvrir", |window| !window.state().is_home());
@@ -1390,7 +1398,9 @@ fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
             if is_new_launch {
                 bench.crash(Vec::new());
             }
-            bench.until("ses lignes", |window| names(window).len() == rank + 1);
+            bench.until("ses lignes", |window| {
+                is_listed(window) && names(window).len() == rank + 1
+            });
             bench.window.run();
         }
         bench.stuck.store(false, Ordering::Relaxed);
@@ -1425,7 +1435,7 @@ fn un_travail_ecarte_ne_reparait_que_si_le_disque_refuse() {
         if is_new_launch {
             bench.crash(Vec::new());
         }
-        bench.until("sa ligne", |window| names(window).len() == 1);
+        bench.until("sa ligne", |window| is_listed(window) && names(window).len() == 1);
         bench.window.run();
         let name = names(&bench.window)[0].clone();
         let versions = bench.folder.kept().1;
@@ -1480,7 +1490,7 @@ fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
         if is_new_launch {
             bench.crash(Vec::new());
             bench.until("sa ligne", |window| {
-                spoken(window, "Cle USB").contains("non enregistrés")
+                is_listed(window) && spoken(window, "Cle USB").contains("non enregistrés")
             });
         }
         bench.open(&[&path]);
@@ -1529,7 +1539,7 @@ fn un_brouillon_sans_ligne_de_fichier_a_la_sienne() {
     wait(&mut bench.window, 12.0);
     bench.key(CONTROL, Key::W);
     bench.until("fermer", |window| window.state().is_home());
-    std::fs::remove_file(&path).unwrap();
+    once_free(|| std::fs::remove_file(&path));
     bench.crash(Vec::new());
     bench.until("sa ligne", |window| {
         spoken(window, "Cle USB").contains("introuvable")

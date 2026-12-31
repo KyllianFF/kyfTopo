@@ -279,6 +279,12 @@ pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
     leaks::leaks(document, layout, options)
 }
 
+/// Les textes libres que le fichier montrera, et où ; les mêmes dans un dessin Visio. `layout` est le tracé de l'écran, comme pour
+/// [`write`].
+pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> Vec<(Place, &'a str)> {
+    leaks::texts(document, layout, options)
+}
+
 /// Écrit un schéma. `layout` est son tracé, celui de l'écran.
 ///
 /// # Errors

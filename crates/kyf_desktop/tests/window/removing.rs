@@ -7,6 +7,8 @@ const TRASH: &str = "Mettre à la Corbeille";
 const DESTROY: &str = "Supprimer pour de bon…";
 const CLEAR: &str = "Effacer ce que ce poste garde…";
 const ERASE: &str = "Supprimer pour de bon";
+/// Le bouton de la question d'un fichier déjà parti.
+const EMPTY: &str = "Effacer";
 
 /// Ces fichiers ont été ouverts, puis fermés. L'accueil les liste, le dernier en tête.
 fn listed(all: &[&str]) -> (Bench, Vec<PathBuf>) {
@@ -160,6 +162,16 @@ fn supprimer_pour_de_bon_se_choisit() {
     bench.question();
     bench.key(Modifiers::NONE, Key::Tab);
     assert_eq!(focused(&bench.window).as_deref(), Some(ERASE));
+}
+
+/// Le bouton, choisi au clavier : le fichier part, et l'on reste sur l'accueil. Ailleurs que sous Windows, kyfTopo n'efface rien.
+#[cfg(windows)]
+#[test]
+fn supprimer_pour_de_bon_efface() {
+    let (mut bench, paths) = listed(&["Un", "Deux"]);
+    bench.choose("Un", DESTROY);
+    bench.question();
+    bench.key(Modifiers::NONE, Key::Tab);
     bench.key(Modifiers::NONE, Key::Enter);
     bench.says("est effacé.");
     assert!(!paths[0].exists() && paths[1].exists());
@@ -180,6 +192,14 @@ fn sans_corbeille_entree_garde_le_fichier() {
         bench.rest();
         assert!(paths[0].exists() && asked_title(&bench.window).is_none());
     }
+}
+
+/// Le bouton n'efface que le fichier : ses versions restent. Ailleurs que sous Windows, kyfTopo n'efface rien.
+#[cfg(windows)]
+#[test]
+fn sans_corbeille_le_bouton_n_efface_que_le_fichier() {
+    let (mut bench, paths) = listed(&["Un"]);
+    bench.lacks_bin.store(true, Ordering::Relaxed);
     bench.choose("Un", TRASH);
     bench.question();
     let kept = bench.folder.kept().1;
@@ -194,7 +214,7 @@ fn sans_corbeille_entree_garde_le_fichier() {
 fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
     let (mut bench, paths) = listed(&["Un"]);
     assert!(bench.folder.kept().1 > 0);
-    std::fs::remove_file(&paths[0]).unwrap();
+    once_free(|| std::fs::remove_file(&paths[0]));
     bench.crash(Vec::new());
     bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
     bench.window.run();
@@ -209,7 +229,7 @@ fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
     assert!(bench.folder.kept().1 > 0);
     bench.choose("Un", CLEAR);
     bench.question();
-    bench.window.get_by_label(ERASE).click();
+    bench.window.get_by_label(EMPTY).click();
     bench.says("ce poste n'en garde plus rien.");
     assert_eq!(bench.folder.kept(), (0, 0));
     assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
@@ -218,7 +238,11 @@ fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
 /// Un clic n'a rien trouvé, mais ce disque ne dit pas pourquoi : la clé est peut-être débranchée. Rien ne propose d'effacer.
 #[test]
 fn une_absence_douteuse_ne_propose_pas_d_effacer() {
-    let Hall { mut bench, .. } = hall();
+    // Un vrai dossier, sans ce fichier : « C: » ne commence pas un chemin entier ailleurs que sous Windows.
+    let place = Folder::new();
+    let mut line = recent(place.0.to_str().unwrap(), "Plan salle B", ago(1, 17, 5), None);
+    line.0.whereabouts = Whereabouts::Here;
+    let Hall { mut bench, .. } = Hall::new([960.0, 640.0], vec![line]);
     bench.go_to("Plan salle B");
     bench.key(Modifiers::NONE, Key::Enter);
     bench.until("introuvable", |window| {
@@ -232,6 +256,48 @@ fn une_absence_douteuse_ne_propose_pas_d_effacer() {
     assert_eq!(lines.last().map(String::as_str), Some("Retirer de la liste"));
 }
 
+/// Un fichier retrouvé n'a pas pris ses versions : son ancienne ligne est toujours là, introuvable, et c'est elle qui les efface. La
+/// phrase qui les disait restées ne revient pas après.
+#[test]
+fn l_ancienne_place_efface_ses_versions_restees() {
+    // Retrouvé depuis l'accueil, puis depuis son onglet.
+    for by_home in [true, false] {
+        let mut bench = Bench::new();
+        seek_moved(&mut bench, by_home, false);
+        let copy = bench.folder.at("Copie.kyftopo");
+        let (content, before) = (read(&copy), bench.folder.kept().1);
+        bench.window.get_by_label("Accueil").click();
+        bench.until("ses lignes", |window| {
+            window.state().is_home() && names(window) == ["Copie", "Plan"]
+        });
+        bench.window.run();
+        assert!(spoken(&bench.window, "Plan").contains("Fichier introuvable"));
+        bench.choose("Plan", CLEAR);
+        assert_eq!(
+            bench.question(),
+            "Effacer ce que ce poste garde de «\u{a0}Plan\u{a0}»\u{a0}?"
+        );
+        bench.window.get_by_label(EMPTY).click();
+        let cleared = "«\u{a0}Plan\u{a0}»\u{a0}: ce poste n'en garde plus rien.".to_owned();
+        let said = std::cell::RefCell::new(Vec::new());
+        bench.until("la fin des messages", |window| {
+            let now = message(window);
+            let is_over = now.is_empty() && said.borrow().contains(&cleared);
+            said.borrow_mut().push(now);
+            is_over
+        });
+        let said = said.into_inner();
+        let first = said.iter().position(|said| *said == cleared).unwrap();
+        let is_stale = |said: &String| said.contains("ancienne place");
+        assert!(!said[first..].iter().any(is_stale), "{said:?}");
+        assert_eq!(names(&bench.window), ["Copie"]);
+        // Celles de la nouvelle place restent, et son fichier n'a pas bougé.
+        let after = bench.folder.kept().1;
+        assert!(0 < after && after < before, "{before} {after}");
+        assert_eq!(read(&copy), content);
+    }
+}
+
 /// Un arrêt a coupé « Supprimer pour de bon » avant que kyfTopo note que ce fichier est parti. Au lancement, cela se dit, et sa ligne mène à
 /// ce qui reste à effacer.
 #[test]
@@ -239,7 +305,7 @@ fn un_effacement_interrompu_se_dit_et_se_finit() {
     let (mut bench, paths) = listed(&["Un", "Deux"]);
     interrupt(&bench);
     for path in &paths {
-        std::fs::remove_file(path).unwrap();
+        once_free(|| std::fs::remove_file(path));
     }
     let kept = bench.folder.kept().1 - 2;
     bench.crash(Vec::new());
@@ -260,7 +326,7 @@ fn un_effacement_interrompu_se_dit_et_se_finit() {
         assert!(spoken(&bench.window, name).contains("Fichier introuvable"));
         bench.choose(name, CLEAR);
         bench.question();
-        bench.window.get_by_label(ERASE).click();
+        bench.window.get_by_label(EMPTY).click();
         bench.says(&format!(
             "«\u{a0}{name}\u{a0}»\u{a0}: ce poste n'en garde plus rien."
         ));
@@ -278,7 +344,7 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     let (mut bench, paths) = listed(&["Un", "Deux", "Trois"]);
     interrupt(&bench);
     for path in &paths[..2] {
-        std::fs::remove_file(path).unwrap();
+        once_free(|| std::fs::remove_file(path));
     }
     bench.crash(vec![paths[2].clone()]);
     bench.until("ce qui a été interrompu", |window| {
@@ -299,15 +365,14 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     };
     bench.choose(first, CLEAR);
     bench.question();
-    bench.window.get_by_label(ERASE).click();
-    bench.says(&format!(
-        "«\u{a0}{first}\u{a0}»\u{a0}: ce poste n'en garde plus rien."
-    ));
+    bench.window.get_by_label(EMPTY).click();
     bench.window.hover_at(pos2(1.0, 1.0));
+    // L'autre se dit dès le clic : si le disque est lent, avant que l'effacement soit fini.
+    let cleared = format!("«\u{a0}{first}\u{a0}»\u{a0}: ce poste n'en garde plus rien.");
     let said = std::cell::RefCell::new(Vec::new());
     bench.until("la fin des messages", |window| {
         let now = message(window);
-        let is_over = now.is_empty();
+        let is_over = now.is_empty() && said.borrow().contains(&cleared);
         said.borrow_mut().push(now);
         is_over
     });
@@ -340,7 +405,7 @@ const SCENES: [Scene; 11] = [
     }),
     ("supprimer", |bench| {
         let mut bench = unsaved(bench);
-        std::fs::hard_link(bench.folder.at("Deux.kyftopo"), bench.folder.at("second.kyftopo")).unwrap();
+        once_free(|| std::fs::hard_link(bench.folder.at("Deux.kyftopo"), bench.folder.at("second.kyftopo")));
         bench.choose("Deux", DESTROY);
         bench.question();
         bench
@@ -382,7 +447,7 @@ const SCENES: [Scene; 11] = [
     ("autre-chemin", |bench| {
         let (mut bench, paths) = listed_in(bench, &["Un"]);
         let other = bench.folder.at("Autre nom.kyftopo");
-        std::fs::hard_link(&paths[0], &other).unwrap();
+        once_free(|| std::fs::hard_link(&paths[0], &other));
         bench.open(&[&other]);
         bench.window.get_by_label("Accueil").click();
         bench.window.run();
@@ -393,7 +458,7 @@ const SCENES: [Scene; 11] = [
     ("interrompu", |bench| {
         let (mut bench, paths) = listed_in(bench, &["Un"]);
         interrupt(&bench);
-        std::fs::remove_file(&paths[0]).unwrap();
+        once_free(|| std::fs::remove_file(&paths[0]));
         bench.crash(Vec::new());
         bench.says("l'effacement a été interrompu.");
         bench
@@ -407,7 +472,7 @@ const SCENES: [Scene; 11] = [
 /// Le fichier de cette ligne n'est plus là.
 fn gone(bench: Bench) -> Bench {
     let (mut bench, paths) = listed_in(bench, &["Deux", "Un"]);
-    std::fs::remove_file(&paths[1]).unwrap();
+    once_free(|| std::fs::remove_file(&paths[1]));
     bench.crash(Vec::new());
     bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
     bench.window.run();
@@ -474,10 +539,10 @@ fn tout_tient_etroit_ou_tres_large() {
                     "Annuler"
                 };
                 assert_eq!(focused(&window).as_deref(), Some(safe), "{what}");
-                let danger = if name == "sans-corbeille" {
-                    "Effacer le fichier"
-                } else {
-                    ERASE
+                let danger = match name {
+                    "sans-corbeille" => "Effacer le fichier",
+                    "effacer-parti" => EMPTY,
+                    _ => ERASE,
                 };
                 for button in [safe, danger] {
                     let rect = window.get_by_label(button).rect();

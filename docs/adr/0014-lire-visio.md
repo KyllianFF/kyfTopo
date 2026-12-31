@@ -1,6 +1,6 @@
 # 14. Lire un dessin Visio : les mêmes règles que pour draw.io
 
-**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore. **Aucun vrai fichier de Visio n'a encore été lu.**
+**Statut :** accepté, 31 décembre 2026. « Importer draw.io ou Visio… » s'en sert. **Aucun vrai fichier de Visio n'a encore été lu.**
 
 **Décision.** `kyf_exchange::visio` lit un fichier `.vsdx` en mémoire et en fait des schémas, une page à la fois. Il ne fait que mettre à plat ce que Visio range à sa façon : archive, maîtres, groupes, unités. Tout le reste est le lecteur de draw.io (décision 12) : ce qui devient un équipement, les câbles, les textes, les bornes, le budget de travail et le compte rendu. Une règle changée d'un côté l'est de l'autre, et les essais de draw.io n'ont pas bougé.
 

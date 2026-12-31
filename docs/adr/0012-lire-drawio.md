@@ -1,6 +1,6 @@
 # 12. Lire un dessin draw.io : reprendre ce qui est sûr, dire le reste
 
-**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore.
+**Statut :** accepté, 31 décembre 2026. « Importer draw.io ou Visio… » s'en sert.
 
 **Décision.** `kyf_exchange::drawio` lit un fichier `.drawio` ou `.xml` en mémoire et en fait des schémas. Un dessin ne dit pas ce qu'est un réseau ; il le montre. Le lecteur ne reprend donc que ce qui ne laisse pas de doute, et range tout le reste dans un compte rendu : **repris, approché, laissé**, avec la raison et les objets concernés. Un câble n'est jamais complété.
 
@@ -25,7 +25,7 @@ Une icône qui en contient d'autres, sans câble à elle, est un cadre : une bai
 | Formes et calques cachés | Laissés et comptés |
 | Groupes repliés | Leur contenu est repris, déplié |
 | « Fibre » sans dire laquelle | Multimode, comme kyfRev. Dit « approché » |
-| VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout |
+| VLAN écrit sur un câble sans nom de port | Un port sans nom le porte, à chaque bout. Le plan ne l'écrit pas : un « ? » n'y reste que pour porter un débit, ou pour garder son rang dans une pile dont un autre port a un nom |
 | Deux câbles au même port | Un seul port, partagé |
 | Une page abîmée | Tout le fichier est refusé, et la page est nommée |
 | Schéma que kyfRev joint à son export draw.io | Laissé et compté : c'est le dessin qui se lit, peut-être retouché depuis |

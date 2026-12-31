@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "bin.rs"]
 mod bin;
+#[path = "exporting.rs"]
+mod exporting;
 #[path = "home.rs"]
 mod home;
 #[path = "importing.rs"]
@@ -105,6 +107,22 @@ impl Folder {
         let mut rights = std::fs::metadata(&path).unwrap().permissions();
         rights.set_readonly(locked);
         std::fs::set_permissions(&path, rights).unwrap();
+    }
+}
+
+/// Touche à un fichier que kyfTopo lit peut-être encore : Windows refuse tant qu'il est tenu. Attend qu'il se libère.
+#[track_caller]
+fn once_free<T>(act: impl Fn() -> std::io::Result<T>) -> T {
+    let start = Instant::now();
+    loop {
+        match act() {
+            Ok(done) => return done,
+            Err(error) => assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "toujours tenu : {error}"
+            ),
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -763,7 +781,7 @@ fn reprendre_un_fichier_change_depuis_mene_au_conflit() {
     let path = bench.file("Siege.kyftopo", template(0));
     let works = bench.stopped(std::slice::from_ref(&path));
     let other = bench.file("autre.kyftopo", template(1));
-    std::fs::copy(other, &path).unwrap();
+    once_free(|| std::fs::copy(&other, &path));
     bench.asks("Reprendre");
     bench.key(Modifiers::NONE, Key::Enter);
     let beside = "Enregistrer la mienne à côté. Les deux fichiers restent";
@@ -917,7 +935,7 @@ fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
         let path = bench.file("Siege.kyftopo", template(0));
         let other = bench.file("autre.kyftopo", template(1));
         bench.open(&[&path]);
-        std::fs::copy(&other, &path).unwrap();
+        once_free(|| std::fs::copy(&other, &path));
         bench.change();
         let work = bench.window.state().session().document().clone();
         bench.key(CONTROL, Key::S);
@@ -1399,9 +1417,11 @@ fn un_onglet_ferme_se_rouvre_avec_son_rang_et_ses_annulations() {
     bench.change();
     let changed = bench.window.state().session().document().clone();
     bench.key(CONTROL, Key::W);
-    bench.until("fermer", |window| window.state().tabs().all().len() == 2);
+    // kyfTopo n'attend le disque qu'un moment : l'heure de l'essai ne doit pas aller plus vite que lui.
+    let pace = Duration::from_millis(17);
+    bench.until_at(pace, "fermer", |window| window.state().tabs().all().len() == 2);
     // L'onglet peut partir dès que la copie est gardée : le fichier suit.
-    bench.until("écrire", |_| {
+    bench.until_at(pace, "écrire", |_| {
         let bytes = std::fs::read(&paths[1]).unwrap_or_default();
         kyf_app::files::open(&bytes).is_ok_and(|one| *one.session.document() == changed)
     });
@@ -2384,7 +2404,7 @@ mod images {
         three(bench);
         let path = bench.folder.at("Reseau du siege.kyftopo");
         let other = bench.file("autre.kyftopo", template(1));
-        std::fs::copy(other, path).unwrap();
+        once_free(|| std::fs::copy(&other, &path));
         bench.change();
         bench.key(CONTROL, Key::S);
         bench.until("le conflit", |window| window.query_by_label(MINE).is_some());

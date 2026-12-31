@@ -1155,7 +1155,11 @@ fn des_versions_restees_se_disent_depuis_l_onglet() {
                 world.pass(s(20));
                 let is_settled = matches!(choice, None | Some(Choice::Mine | Choice::Theirs));
                 let expected = if is_taken && has_own && is_settled {
-                    vec![Notice::VersionsStayed("b".to_owned(), false)]
+                    vec![Notice::VersionsStayed(
+                        "b".to_owned(),
+                        false,
+                        RecentId::of(Path::new(A)),
+                    )]
                 } else {
                     Vec::new()
                 };
@@ -1205,7 +1209,11 @@ fn des_versions_restees_se_disent_depuis_l_accueil() {
             world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
             world.pass(s(5));
             let expected = if has_own && (is_taken || is_other || fails) {
-                vec![Notice::VersionsStayed("b".to_owned(), was_open)]
+                vec![Notice::VersionsStayed(
+                    "b".to_owned(),
+                    was_open,
+                    RecentId::of(Path::new(A)),
+                )]
             } else {
                 Vec::new()
             };

@@ -255,6 +255,8 @@ pub enum Button {
     Restore,
     /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::Erase`].
     Erase,
+    /// Pareil, quand le fichier est déjà parti : il ne reste que ce que ce poste garde.
+    EraseKept,
     /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::NoBin`].
     EraseFile,
     /// [`crate::tabs::Tabs::spare`].
@@ -301,6 +303,7 @@ impl Button {
             Self::Continue => "Continuer",
             Self::Restore => "Annuler",
             Self::Erase => "Supprimer pour de bon",
+            Self::EraseKept => "Effacer",
             Self::EraseFile => "Effacer le fichier",
             Self::KeepFile => "Garder le fichier",
             Self::OpenBeside => "Ouvrir à côté",
@@ -323,7 +326,7 @@ impl Button {
     pub fn is_dangerous(self) -> bool {
         matches!(
             self,
-            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseFile
+            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseKept | Self::EraseFile
         )
     }
 }
@@ -548,7 +551,7 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
         Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
         Notice::AlreadyOpen(name) => bold(name, ALREADY_OPEN, None),
-        Notice::VersionsStayed(name, was_open) => {
+        Notice::VersionsStayed(name, was_open, _) => {
             let found = if *was_open {
                 ALREADY_OPEN
             } else {
@@ -642,7 +645,7 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::PartlyCleared(name, left, will_finish) => {
             bold(name, &format!(" : {}", left_here(*left, *will_finish)), None)
         }
-        Notice::EraseCut(name) => bold(
+        Notice::EraseCut(name, _) => bold(
             name,
             " : l'effacement a été interrompu. Ce que ce poste en garde est toujours là.",
             None,
@@ -917,7 +920,7 @@ fn clear(doomed: &Doomed) -> Asked {
             &format!(
                 "Le fichier n'est plus à sa place. {what}{unsaved}{rest}{dearest} Ce geste ne s'annule pas."
             ),
-            &[Button::Erase, Button::Cancel],
+            &[Button::EraseKept, Button::Cancel],
             Button::Cancel,
         )
     }
@@ -1653,13 +1656,14 @@ mod tests {
     #[test]
     fn un_nom_se_dit_en_gras_et_en_tete() {
         let name = || "Lab".to_owned();
+        let file = crate::files::RecentId::of(Path::new("Lab"));
         for one in [
             Notice::Saved(name()),
             Notice::Reloaded(name()),
             Notice::TakenBy(name()),
             Notice::AlreadyOpen(name()),
-            Notice::VersionsStayed(name(), false),
-            Notice::VersionsStayed(name(), true),
+            Notice::VersionsStayed(name(), false, file),
+            Notice::VersionsStayed(name(), true, file),
             Notice::Blocked(name()),
             Notice::InClear(name()),
             Notice::Failed(name(), Failure::Crash),
@@ -1669,7 +1673,7 @@ mod tests {
             Notice::NotRecycled(name(), true),
             Notice::OpenElsewhere(name()),
             Notice::NotRemoved(name(), Failure::Unsure),
-            Notice::EraseCut(name()),
+            Notice::EraseCut(name(), file),
             Notice::Cleared(name()),
             Notice::PartlyErased(name(), 2, true),
             Notice::PartlyCleared(name(), 1, false),
@@ -1678,7 +1682,7 @@ mod tests {
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
             assert!(said.text.starts_with(char::is_whitespace), "{}", said.text);
         }
-        let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open)).text;
+        let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open, file)).text;
         assert_eq!(
             [stayed(false), stayed(true)],
             [

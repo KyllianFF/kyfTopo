@@ -157,7 +157,10 @@ impl Tabs {
             && let Some(tab) = self.get(moved.work)
         {
             let name = tab.name();
-            self.say(moved.work, Notice::VersionsStayed(name, moved.was_open));
+            self.say(
+                moved.work,
+                Notice::VersionsStayed(name, moved.was_open, moved.old),
+            );
         }
     }
 

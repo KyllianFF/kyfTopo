@@ -184,8 +184,8 @@ pub enum Notice {
     /// Il était déjà ouvert.
     AlreadyOpen(String),
     /// « Chercher le fichier… » l'a trouvé, mais ses versions sont restées à l'ancienne place. Vrai s'il était déjà ouvert : cette phrase
-    /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place.
-    VersionsStayed(String, bool),
+    /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place. Le dernier champ : l'ancienne place.
+    VersionsStayed(String, bool, RecentId),
     /// « Enregistrer sous » vise le fichier d'un autre onglet.
     TakenBy(String),
     /// Fermé, sans fichier. Son travail est gardé.
@@ -232,7 +232,8 @@ pub enum Notice {
     /// Pareil, pour un fichier déjà parti.
     PartlyCleared(String, usize, bool),
     /// Au lancement : un arrêt a coupé son effacement, et l'on ne sait pas si le fichier est parti par là. Rien d'autre ne s'est effacé.
-    EraseCut(String),
+    /// Deux fichiers peuvent avoir ce nom : le second champ dit lequel.
+    EraseCut(String, RecentId),
     /// Une version ne s'ouvre pas. Rien n'a changé.
     VersionLost(String),
     /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.
@@ -1004,6 +1005,11 @@ impl Tabs {
         closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
     }
 
+    /// Les fichiers des schémas fermés que l'on peut rouvrir.
+    pub fn closed_files(&self) -> impl Iterator<Item = &Path> {
+        self.closed.iter().filter_map(|(_, tab)| tab.keeping.path())
+    }
+
     /// Tous les travaux gardés dont le fichier n'a pas tout, fermés depuis le lancement ou laissés par un autre : le plus récent d'abord.
     pub fn unsaved(&self) -> Vec<Unsaved<'_>> {
         let closed = self.closed_unsaved().filter_map(|tab| {
@@ -1257,7 +1263,10 @@ impl Tabs {
             ShelfReply::Finished(lines, cut) => {
                 self.recents.arrived(lines);
                 for path in cut {
-                    self.say(Work::start(), Notice::EraseCut(shown_name(&path)));
+                    self.say(
+                        Work::start(),
+                        Notice::EraseCut(shown_name(&path), RecentId::of(&path)),
+                    );
                 }
             }
             ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),

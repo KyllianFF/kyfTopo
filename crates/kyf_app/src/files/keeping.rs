@@ -471,6 +471,11 @@ impl Keeping {
         self.path().map_or_else(|| self.title.clone(), super::shown_name)
     }
 
+    /// Si le système chiffre ce travail, ou l'a chiffré un jour.
+    pub fn secrecy(&self) -> Secrecy {
+        self.secrecy
+    }
+
     /// Le chemin de son fichier, retrouvé ou non.
     pub fn path(&self) -> Option<&Path> {
         let place = self.place.as_ref().map(|place| &place.path);
@@ -1478,11 +1483,6 @@ impl Keeping {
         if !self.changed {
             self.answer();
         }
-    }
-
-    /// S'il doit rester chiffré par le système.
-    pub(crate) fn secrecy(&self) -> Secrecy {
-        self.secrecy
     }
 
     /// Ce travail vient de recevoir un contenu protégé : il ne s'écrit plus en clair sans un oui.

@@ -12,7 +12,8 @@ use std::time::Duration;
 
 /// Le vrai disque, sans sa Corbeille. Rien n'est retiré hors du dossier de l'essai.
 pub struct Binned {
-    disks: Disks,
+    /// `None` : fini.
+    disks: Option<Disks>,
     folder: PathBuf,
     /// Pas de Corbeille à cet endroit.
     lacks: Arc<AtomicBool>,
@@ -24,12 +25,16 @@ pub struct Binned {
 impl Binned {
     pub fn start(folder: &Path, folders: Folders, lacks: Arc<AtomicBool>) -> Self {
         Self {
-            disks: Disks::start(folders, || {}).unwrap(),
+            disks: Some(Disks::start(folders, || {}).unwrap()),
             folder: folder.to_owned(),
             lacks,
             weighed: Vec::new(),
             replies: VecDeque::new(),
         }
+    }
+
+    fn pass(&self, demand: Demand) {
+        Disks::send(self.disks.as_ref().unwrap(), demand);
     }
 
     /// Ce fichier est à l'essai.
@@ -55,10 +60,7 @@ impl Binned {
             Removal::Recycle(path) if self.lacks.load(Ordering::Relaxed) => {
                 self.check(&path);
                 self.weighed.push(errand.clone());
-                return Disks::send(
-                    &self.disks,
-                    Demand::File(errand, FileJob::Remove(Removal::Weigh(path))),
-                );
+                return self.pass(Demand::File(errand, FileJob::Remove(Removal::Weigh(path))));
             }
             Removal::Recycle(path) => {
                 self.check(&path);
@@ -72,11 +74,11 @@ impl Binned {
             }
             Removal::Weigh(ref path) => {
                 self.check(path);
-                return Disks::send(&self.disks, Demand::File(errand, FileJob::Remove(removal)));
+                return self.pass(Demand::File(errand, FileJob::Remove(removal)));
             }
             Removal::Erase(ref doomed, _) => {
                 self.check(doomed.path());
-                return Disks::send(&self.disks, Demand::File(errand, FileJob::Remove(removal)));
+                return self.pass(Demand::File(errand, FileJob::Remove(removal)));
             }
         };
         self.replies
@@ -88,12 +90,15 @@ impl Store for Binned {
     fn send(&mut self, demand: Demand) {
         match demand {
             Demand::File(errand, FileJob::Remove(removal)) => self.remove(errand, removal),
-            demand => Disks::send(&self.disks, demand),
+            demand => self.pass(demand),
         }
     }
 
     fn receive(&mut self) -> Option<Reply> {
-        let reply = self.replies.pop_front().or_else(|| Disks::receive(&self.disks))?;
+        let reply = self
+            .replies
+            .pop_front()
+            .or_else(|| Disks::receive(self.disks.as_ref()?))?;
         Some(match reply {
             Reply::File(errand, FileReply::Removed(Removed::Weighed(doomed)))
                 if self.weighed.contains(&errand) =>
@@ -104,8 +109,17 @@ impl Store for Binned {
         })
     }
 
-    fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
+    fn finish(mut self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         // Un poste chargé prend son temps : ce qui compte ici est que tout finisse.
-        assert!(self.disks.finish(limit * 10, late));
+        assert!(self.disks.take().unwrap().finish(limit * 10, late));
+    }
+}
+
+/// Fermée ou non, la fenêtre s'en va : ses fils finissent avant que l'essai retire son dossier. Sinon, ils le recréeraient.
+impl Drop for Binned {
+    fn drop(&mut self) {
+        if let Some(disks) = self.disks.take() {
+            disks.finish(Duration::from_secs(20), |_| Vec::new());
+        }
     }
 }

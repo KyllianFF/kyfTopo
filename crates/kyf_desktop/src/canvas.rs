@@ -120,6 +120,8 @@ pub struct Around {
     pub ports: bool,
     /// Le clavier est dans un champ où rien n'est tapé, et Ctrl+Z est pour le plan.
     pub undoes: bool,
+    /// Une question ou une fenêtre est devant tout le reste.
+    pub veiled: bool,
 }
 
 impl Canvas {
@@ -146,6 +148,14 @@ impl Canvas {
                     document.links().len()
                 ),
             )
+        });
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            // Une « image » de toute la place qui se clique prendrait les clics demandés à ce qui est posé dessus. Les équipements, eux,
+            // ont chacun leur bouton.
+            node.remove_action(accesskit::Action::Click);
+            if around.veiled {
+                node.set_hidden();
+            }
         });
         self.keep_keyboard(ui, session, around);
         let before = session.current().cloned();
@@ -456,6 +466,9 @@ impl Canvas {
             ui.ctx().accesskit_node_builder(id, |node| {
                 node.add_action(accesskit::Action::Click);
                 node.add_action(accesskit::Action::Focus);
+                if around.veiled {
+                    node.set_hidden();
+                }
             });
             let asks = |action| ui.input(|input| input.has_accesskit_action_request(id, action));
             let is_asked = asks(accesskit::Action::Click);

@@ -503,6 +503,40 @@ fn les_exemples_et_les_modeles_se_relisent() {
     }
 }
 
+/// Ce que le plan écrit, texte par texte.
+pub(crate) fn written_texts(document: &Document) -> Vec<String> {
+    let layout = kyf_layout::layout(document);
+    let labels = kyf_layout::cable_labels(document, &layout);
+    let ports = labels.iter().flat_map(|labels| labels.ports.iter().flatten());
+    let lines = ports.flat_map(|label| label.lines.iter().cloned());
+    let vlans = labels.iter().filter_map(|labels| labels.vlan.as_ref());
+    lines.chain(vlans.map(|vlan| vlan.line(false))).collect()
+}
+
+/// Le siège cache ses ports : relu, il ne les invente pas, et le réécrire n'en ajoute pas.
+#[test]
+fn le_siege_relu_n_a_pas_de_ports_sans_nom_sur_le_plan() {
+    let said = |document: &Document| written_texts(document).into_iter().collect::<HashSet<_>>();
+    let siege = sample(0);
+    let export = export(&siege, &Options::default());
+    let document = read_back(&export.text).document;
+    let ports = document.devices().iter().flat_map(|device| &device.interfaces);
+    assert!(ports.filter(|port| port.name.is_empty()).count() > 10);
+    let texts = said(&document);
+    assert!(
+        !texts.is_empty() && !texts.iter().any(|text| text.contains('?')),
+        "{texts:?}"
+    );
+
+    let again = super::write(&document, &kyf_layout::layout(&document), &Options::default()).unwrap();
+    let body = again
+        .text
+        .split_once("?>")
+        .map_or(again.text.as_str(), |(_, body)| body);
+    assert!(!body.contains('?'), "{body}");
+    assert_eq!(said(&read_back(&again.text).document), texts);
+}
+
 #[test]
 fn un_dessin_draw_io_repris_se_reecrit() {
     for source in [
