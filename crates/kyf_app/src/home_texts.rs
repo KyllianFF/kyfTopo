@@ -66,6 +66,8 @@ pub const LAST_KNOWN: &str = "Fichier introuvable. Voici son dernier dessin conn
 /// Dans l'aperçu d'un brouillon qui a un fichier.
 pub const DRAFT_KEPT: &str =
     "Voici le brouillon gardé sur ce poste. Son fichier n'a pas tous ces changements.";
+/// Le même, quand ce fichier n'est plus là.
+pub const DRAFT_ALONE: &str = "Fichier introuvable. Voici le brouillon gardé sur ce poste.";
 /// À la place du dessin, quand il n'y en a pas : le titre, puis la phrase.
 pub const NO_PICTURE: [&str; 2] = [
     "Pas d'aperçu sur ce poste",

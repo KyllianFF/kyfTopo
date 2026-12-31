@@ -873,6 +873,23 @@ fn l_apercu_ne_coupe_aucun_nom() {
     }
 }
 
+/// Les deux boutons sous l'aperçu d'un fichier parti restent dans son cadre, sans se toucher.
+#[test]
+fn les_boutons_de_l_apercu_restent_dedans() {
+    for width in [470.0, 760.0, 830.0, 960.0, 1440.0] {
+        let Hall { mut bench, .. } = Hall::new([width, 900.0], lines());
+        bench.go_to("Ancien réseau");
+        wait(&mut bench.window, 0.7);
+        let place = bench.window.get_by_label_contains("Aperçu de «").rect();
+        let place = place.expand(0.5);
+        let one = |name| bench.window.get_by_label(name).rect();
+        let [find, forget] = [one("Chercher le fichier…"), one("Retirer de la liste")];
+        assert!(place.contains_rect(find), "{width} {find:?} {place:?}");
+        assert!(place.contains_rect(forget), "{width} {forget:?} {place:?}");
+        assert!(!find.intersects(forget), "{width}");
+    }
+}
+
 /// Le bord droit du menu et celui de son bouton s'alignent, et tout le menu tient dans la fenêtre.
 #[test]
 fn le_menu_s_aligne_sur_son_bouton() {
@@ -1127,6 +1144,7 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
         assert!(!shows(&bench.window, "Reprendre"));
         bench.rest_on("Cle USB", 0.7);
         assert!(shows(&bench.window, "Voici le brouillon gardé"));
+        assert_eq!(shows(&bench.window, "Fichier introuvable. Voici"), is_gone);
         let asked = bench.planned.wanted.lock().unwrap().len();
         let at = row(&bench.window, "Cle USB").center();
         bench.click(at);
