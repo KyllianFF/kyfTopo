@@ -1,0 +1,43 @@
+# Archives piégées : les deux lecteurs de ZIP, celui de `.kyftopo` et celui de `.vsdx`, les refusent toutes.
+# Une par ligne : ce qui est faussé, puis la valeur. Chaque série d'essais l'applique à une archive juste à elle.
+# Une sorte inconnue fait échouer les deux séries : une ligne de plus s'essaie donc des deux côtés.
+
+# Une entrée de plus, sous ce nom.
+nom ../x
+nom ..
+nom a/../../x
+nom ./x
+nom /x
+nom //serveur/x
+nom C:/x
+nom C:x
+nom \\serveur\x
+nom ..\x
+# Une entrée de plus, au nom long de tant d'octets.
+long 201
+long 60000
+# Un nom avec ce signe, donné par son code.
+signe 0
+signe 10
+signe 127
+# Un nom déjà pris, écrit en capitales.
+double
+# Les marques d'une entrée : chiffrée, chiffrée autrement.
+marque 1
+marque 64
+# Une autre compression que les deux permises.
+methode 1
+methode 9
+methode 12
+methode 14
+methode 93
+methode 99
+# Le contrôle ne tombe pas juste.
+controle
+# La taille annoncée ment, de tant d'octets.
+taille 1
+taille -1
+# La taille d'une archive ZIP64.
+zip64
+# Une entrée cachée dans une autre.
+cachee

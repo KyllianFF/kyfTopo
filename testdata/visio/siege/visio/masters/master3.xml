@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
+  <Shapes>
+    <Shape ID="5" Type="Group" LineStyle="0" FillStyle="0" TextStyle="0">
+      <Cell N="PinX" V="0.5"/><Cell N="PinY" V="0.5"/><Cell N="Width" V="0.5"/><Cell N="Height" V="0.9"/><Cell N="LocPinX" V="0.25" F="Width*0.5"/><Cell N="LocPinY" V="0.45" F="Height*0.5"/><Cell N="Angle" V="0"/>
+      <Section N="Property">
+        <Row N="IPAddress"><Cell N="Label" V="IP Address"/><Cell N="Value" V=""/></Row>
+        <Row N="SubnetMask"><Cell N="Label" V="Subnet Mask"/><Cell N="Value" V=""/></Row>
+        <Row N="NetworkName"><Cell N="Label" V="Network Name"/><Cell N="Value" V=""/></Row>
+        <Row N="SerialNumber"><Cell N="Label" V="Serial Number"/><Cell N="Value" V=""/></Row>
+        <Row N="ShapeClass"><Cell N="Label" V="ShapeClass"/><Cell N="Value" V="Equipment"/></Row>
+      </Section>
+      <Shapes>
+        <Shape ID="6" Type="Shape" LineStyle="0" FillStyle="0" TextStyle="0"><Cell N="PinX" V="0.25"/><Cell N="PinY" V="0.45"/><Cell N="Width" V="0.5"/><Cell N="Height" V="0.9"/><Section N="Geometry" IX="0"><Row T="RelMoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="RelLineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row></Section></Shape>
+      </Shapes>
+    </Shape>
+  </Shapes>
+</MasterContents>

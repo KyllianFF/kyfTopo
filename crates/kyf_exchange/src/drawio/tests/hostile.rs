@@ -499,6 +499,29 @@ fn un_calcul_qui_deborde_s_arrete_aussi_en_livraison() {
     assert!(settings.contains("[profile.release.package.kyf_exchange]\noverflow-checks = true\n"));
 }
 
+/// Une ligne coûte bien plus que son texte.
+#[test]
+fn des_etiquettes_aux_lignes_sans_nombre_sont_refusees() {
+    let page = |shapes: usize, label: &str| -> String {
+        let shapes = (0..shapes).map(|rank| shape(&format!("s{rank}"), label, "rounded=0;", 0, 0));
+        model(&shapes.collect::<String>())
+    };
+    let lines = "a\n".repeat(170_000);
+    assert_eq!(read(page(1, &lines).as_bytes()).map(|_| ()), Ok(()));
+    assert_eq!(code(&page(7, &lines)), "XCH-008");
+    // De page en page aussi, et une ligne vide compte autant.
+    let empty = page(1, &"\n".repeat(200_000));
+    assert_eq!(code(&file(&vec![empty; 6])), "XCH-008");
+    // L'arrêt s'entend pendant la lecture des étiquettes.
+    let mut calls = 0;
+    let long = page(6, &"a ".repeat(500_000));
+    let stopped = read_with(long.as_bytes(), |_| {
+        calls += 1;
+        calls < 4
+    });
+    assert_eq!(stopped.unwrap_err(), ImportError::Stopped);
+}
+
 #[test]
 fn les_longues_comparaisons_d_une_page_s_arretent() {
     let shapes: String = (0..3_000)

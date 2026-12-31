@@ -1,0 +1,528 @@
+use super::*;
+use kyf_model::{CableShape, DeviceSize, Document, LineStyle, Medium, PortMode, Position, Speed};
+use std::fmt::Write as _;
+use std::io::Write as _;
+
+mod hostile;
+
+macro_rules! sample {
+    ($($name:literal),* $(,)?) => {
+        [$(($name, include_str!(concat!("../../../../testdata/visio/siege/", $name)))),*]
+    };
+}
+
+/// L'exemple écrit à la main, fichier par fichier.
+const SIEGE: [(&str, &str); 15] = sample![
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "visio/document.xml",
+    "visio/_rels/document.xml.rels",
+    "visio/masters/masters.xml",
+    "visio/masters/_rels/masters.xml.rels",
+    "visio/masters/master1.xml",
+    "visio/masters/master2.xml",
+    "visio/masters/master3.xml",
+    "visio/masters/master4.xml",
+    "visio/masters/master5.xml",
+    "visio/pages/pages.xml",
+    "visio/pages/_rels/pages.xml.rels",
+    "visio/pages/page1.xml",
+    "visio/pages/page2.xml",
+];
+const TYPES: &str = "[Content_Types].xml";
+const PAGE: &str = "visio/pages/page1.xml";
+
+/// Une entrée d'archive, dont chaque champ peut mentir.
+#[derive(Clone)]
+struct Part {
+    name: Vec<u8>,
+    local_name: Vec<u8>,
+    data: Vec<u8>,
+    method: u16,
+    flags: u16,
+    crc: u32,
+    size: u32,
+    /// Où le sommaire dit qu'elle commence, si ce n'est pas vrai.
+    start: Option<u32>,
+}
+
+impl Part {
+    fn new(name: &str, text: &[u8], is_packed: bool) -> Self {
+        let data = if is_packed {
+            let mut packer = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+            packer.write_all(text).unwrap();
+            packer.finish().unwrap()
+        } else {
+            text.to_vec()
+        };
+        Self {
+            name: name.into(),
+            local_name: name.into(),
+            data,
+            method: if is_packed { 8 } else { 0 },
+            flags: 0,
+            crc: crc32fast::hash(text),
+            size: text.len() as u32,
+            start: None,
+        }
+    }
+}
+
+fn zip(parts: &[Part]) -> Vec<u8> {
+    let (mut out, mut list) = (Vec::new(), Vec::new());
+    for part in parts {
+        let start = part.start.unwrap_or(out.len() as u32);
+        let common = |out: &mut Vec<u8>, name: &[u8]| {
+            for half in [20, part.flags, part.method, 0, 0] {
+                out.extend(half.to_le_bytes());
+            }
+            for word in [part.crc, part.data.len() as u32, part.size] {
+                out.extend(word.to_le_bytes());
+            }
+            out.extend((name.len() as u16).to_le_bytes());
+        };
+        out.extend(b"PK\x03\x04");
+        common(&mut out, &part.local_name);
+        out.extend([0; 2]);
+        out.extend(&part.local_name);
+        out.extend(&part.data);
+        list.extend(b"PK\x01\x02\x14\x00");
+        common(&mut list, &part.name);
+        list.extend([0; 12]);
+        list.extend(start.to_le_bytes());
+        list.extend(&part.name);
+    }
+    let start = out.len() as u32;
+    out.extend(&list);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    for _ in 0..2 {
+        out.extend((parts.len() as u16).to_le_bytes());
+    }
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend([0; 2]);
+    out
+}
+
+fn packed(files: &[(&str, &str)]) -> Vec<Part> {
+    let parts = files.iter();
+    parts
+        .map(|(name, text)| Part::new(name, text.as_bytes(), true))
+        .collect()
+}
+
+/// L'exemple, où des fichiers sont changés ou ajoutés.
+fn with(changes: &[(&str, &str)]) -> Vec<u8> {
+    let is_same = |(name, _): &&(&str, &str)| changes.iter().all(|(own, _)| own != name);
+    let kept = SIEGE.iter().filter(is_same).chain(changes);
+    zip(&packed(&kept.copied().collect::<Vec<_>>()))
+}
+
+/// Un dessin d'une page, avec les maîtres de l'exemple. `settings` : les réglages de sa feuille.
+fn drawing(settings: &str, page: &str) -> Vec<u8> {
+    let space = "xmlns=\"http://schemas.microsoft.com/office/visio/2012/main\"";
+    let page = format!("<PageContents {space}>{page}</PageContents>");
+    let pages = format!(
+        "<Pages {space} xmlns:r=\"http://r\"><Page ID=\"0\" Name=\"P\"><PageSheet><Cell N=\"PageHeight\" V=\"10\"/>\
+         {settings}</PageSheet><Rel r:id=\"rId1\"/></Page></Pages>"
+    );
+    with(&[(PAGE, &page), ("visio/pages/pages.xml", &pages)])
+}
+
+fn cells(values: &[(&str, f64)]) -> String {
+    values.iter().fold(String::new(), |mut text, (name, value)| {
+        let _ = write!(text, "<Cell N=\"{name}\" V=\"{value}\"/>");
+        text
+    })
+}
+
+/// Une forme de ce maître, à cette place, avec ce texte et ce qu'on y ajoute.
+fn shape(id: usize, master: usize, x: f64, y: f64, text: &str, more: &str) -> String {
+    let place = cells(&[("PinX", x), ("PinY", y)]);
+    format!("<Shape ID=\"{id}\" Type=\"Group\" Master=\"{master}\">{place}{more}<Text>{text}</Text></Shape>")
+}
+
+const SWITCH: usize = 3;
+const RECTANGLE: usize = 9;
+
+/// Un câble droit d'un point à un autre.
+fn cable(id: usize, [x1, y1]: [f64; 2], [x2, y2]: [f64; 2], more: &str) -> String {
+    let place = cells(&[
+        ("PinX", f64::midpoint(x1, x2)),
+        ("PinY", f64::midpoint(y1, y2)),
+        ("Width", x2 - x1),
+        ("Height", y2 - y1),
+        ("LocPinX", (x2 - x1) / 2.0),
+        ("LocPinY", (y2 - y1) / 2.0),
+        ("BeginX", x1),
+        ("BeginY", y1),
+        ("EndX", x2),
+        ("EndY", y2),
+    ]);
+    format!("<Shape ID=\"{id}\" Type=\"Shape\" Master=\"8\">{place}{more}</Shape>")
+}
+
+fn trace(steps: &[(&str, f64, f64)]) -> String {
+    let rows = steps.iter().enumerate().map(|(rank, (kind, x, y))| {
+        let place = cells(&[("X", *x), ("Y", *y)]);
+        format!("<Row T=\"{kind}\" IX=\"{}\">{place}</Row>", rank + 1)
+    });
+    let rows: String = rows.collect();
+    format!("<Section N=\"Geometry\" IX=\"0\">{rows}</Section>")
+}
+
+fn glue(cable: usize, from: usize, to: usize) -> String {
+    let one = |cell: &str, to: usize| {
+        format!("<Connect FromSheet=\"{cable}\" FromCell=\"{cell}\" ToSheet=\"{to}\" ToCell=\"PinX\"/>")
+    };
+    one("BeginX", from) + &one("EndX", to)
+}
+
+fn page(shapes: &[String], glues: &[String]) -> String {
+    let (shapes, glues) = (shapes.concat(), glues.concat());
+    format!("<Shapes>{shapes}</Shapes><Connects>{glues}</Connects>")
+}
+
+fn one(bytes: &[u8]) -> Page {
+    let import = read(bytes).unwrap_or_else(|error| panic!("{error}"));
+    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    page
+}
+
+fn read_page(shapes: &[String], glues: &[String]) -> Page {
+    one(&drawing("", &page(shapes, glues)))
+}
+
+fn code(bytes: &[u8]) -> &'static str {
+    read(bytes).map(|_| ()).unwrap_err().code()
+}
+
+fn counts(report: &Report) -> Vec<(Reason, usize)> {
+    report
+        .notes()
+        .iter()
+        .map(|note| (note.reason, note.count))
+        .collect()
+}
+
+fn names(document: &Document) -> Vec<(&str, &str)> {
+    let devices = document.devices().iter();
+    devices.map(|device| (&*device.name, &*device.kind)).collect()
+}
+
+fn at(x: f64, y: f64) -> Position {
+    Position { x, y }
+}
+
+#[test]
+fn le_siege_se_lit() {
+    let page = one(&with(&[]));
+    assert_eq!(page.name, "Siège");
+    let devices = page.document.devices();
+    let said: Vec<_> = devices
+        .iter()
+        .map(|one| (&*one.name, &*one.kind, one.address.as_deref(), one.position))
+        .collect();
+    // L'axe vertical de Visio monte : ce qui est à 7 pouces sur 8,5 est à 144 unités du haut.
+    assert_eq!(
+        said,
+        [
+            ("RTR-1", "routeur", Some("10.0.0.1/24"), at(288.0, 144.0)),
+            ("SW-1", "switch", Some("192.0.2.10/24"), at(288.0, 432.0)),
+            ("SRV-1", "serveur", None, at(672.0, 336.0)),
+            ("Automate", "generique", None, at(864.0, 624.0)),
+        ]
+    );
+    let links = page.document.links();
+    let rank = |end: &kyf_model::End| page.document.rank(&end.device).unwrap();
+    let ends: Vec<_> = links.iter().map(|link| [rank(&link.a), rank(&link.b)]).collect();
+    // Le second câble est collé à un morceau de l'icône du serveur.
+    assert_eq!(ends, [[0, 1], [1, 2], [1, 3]]);
+    assert_eq!(links[0].medium, Medium::Copper);
+    let port = &devices[0].interfaces[0];
+    assert_eq!(port.vlans.as_ref().unwrap().mode, PortMode::Trunk);
+    assert_eq!(links[1].medium, Medium::MultiModeFiber);
+    assert_eq!(links[1].speed, Speed::from_mbits(10_000));
+    assert_eq!(links[1].shape, Some(CableShape::Angled));
+    assert_eq!(links[1].style, Some(LineStyle::Dashed));
+    assert_eq!(links[1].waypoints, [at(480.0, 432.0), at(480.0, 336.0)]);
+    assert_eq!(page.document.vlans()[0].name, "Voix");
+
+    let mut counts = counts(&page.report);
+    counts.sort_by_key(|(reason, _)| format!("{reason:?}"));
+    assert_eq!(
+        counts,
+        [
+            (Reason::Arrow, 1),
+            (Reason::BackgroundPage, 1),
+            (Reason::FreeText, 1),
+            (Reason::Hidden, 1),
+            (Reason::LooseCable, 1),
+            (Reason::Properties, 1),
+            (Reason::Zone, 1),
+        ]
+    );
+    // Le nom d'une donnée est cité, jamais sa valeur.
+    let data = page.report.note(Reason::Properties).unwrap();
+    assert_eq!(data.items[0].text, "Serial Number");
+    assert!(!format!("{:?}", page.report).contains("TEMOIN"));
+    let [unsure] = page.report.unsure() else { panic!() };
+    assert_eq!((&*unsure.name, unsure.kind), ("rectangle", "generique"));
+}
+
+#[test]
+fn un_maitre_inconnu_au_bout_d_un_cable_est_generique_et_compte() {
+    let masters = SIEGE[4]
+        .1
+        .replace("\"Router\"", "\"Boîte bleue\"")
+        .replace("\"Routeur\"", "\"Boîte bleue\"");
+    let drawing = |name: &str| {
+        let shapes = SIEGE[13].1.replace("RTR-1", name);
+        one(&with(&[(SIEGE[4].0, &masters), (PAGE, &shapes)]))
+    };
+    let page = drawing("Accueil");
+    assert!(names(&page.document).contains(&("Accueil", "generique")));
+    let doubts = |page: &Page| -> Vec<(String, &str)> {
+        let unsure = page.report.unsure().iter();
+        unsure.map(|one| (one.name.clone(), one.kind)).collect()
+    };
+    assert!(doubts(&page).contains(&("boite bleue".to_owned(), "generique")));
+    // Son nom peut proposer un type, comme pour draw.io : il reste à confirmer.
+    let page = drawing("RTR-1");
+    assert!(names(&page.document).contains(&("RTR-1", "routeur")));
+    assert!(doubts(&page).contains(&("boite bleue".to_owned(), "routeur")));
+}
+
+/// Un morceau de groupe prend la place que son groupe lui donne, tourné et retourné avec lui.
+#[test]
+fn un_groupe_tourne_emporte_ce_qu_il_contient() {
+    let inner = shape(2, SWITCH, 1.0, 2.0, "A", "");
+    let group = |more: &[(&str, f64)]| {
+        let place = [("PinX", 5.0), ("PinY", 5.0), ("Width", 4.0), ("Height", 4.0)];
+        let place = cells(&place) + &cells(more);
+        let shapes = format!("<Shape ID=\"1\" Type=\"Group\">{place}<Shapes>{inner}</Shapes></Shape>");
+        read_page(&[shapes], &[]).document.devices()[0].position
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    // Dans le groupe, A est à un pouce à gauche du centre. La page fait dix pouces de haut.
+    assert_eq!(group(&[]), at(384.0, 480.0));
+    assert_eq!(group(&[("FlipX", 1.0)]), at(576.0, 480.0));
+    assert_eq!(group(&[("FlipY", 1.0)]), at(384.0, 480.0));
+    // Un quart de tour vers la gauche le met dessous.
+    assert_eq!(group(&[("Angle", quarter)]), at(480.0, 576.0));
+    assert_eq!(group(&[("Angle", quarter), ("FlipX", 1.0)]), at(480.0, 384.0));
+}
+
+#[test]
+fn un_plan_a_l_echelle_garde_la_taille_du_papier() {
+    let side = cells(&[
+        ("Width", 50.0),
+        ("Height", 50.0),
+        ("LocPinX", 25.0),
+        ("LocPinY", 25.0),
+    ]);
+    let shapes = [
+        shape(1, SWITCH, 100.0, 400.0, "A", &side),
+        shape(2, SWITCH, 200.0, 400.0, "B", &side),
+    ];
+    let settings = cells(&[("PageHeight", 500.0), ("PageScale", 1.0), ("DrawingScale", 50.0)]);
+    let page = one(&drawing(&settings, &page(&shapes, &[])));
+    let places: Vec<_> = page.document.devices().iter().map(|one| one.position).collect();
+    assert_eq!(places, [at(192.0, 192.0), at(384.0, 192.0)]);
+}
+
+#[test]
+fn un_cable_pose_sans_etre_colle_trouve_ce_qu_il_touche() {
+    let shapes = [
+        shape(1, SWITCH, 2.0, 5.0, "A", ""),
+        shape(2, SWITCH, 6.0, 5.0, "B", ""),
+        cable(3, [2.5, 5.0], [5.48, 5.0], ""),
+        cable(4, [2.5, 5.0], [4.0, 5.0], ""),
+    ];
+    let page = read_page(&shapes, &[]);
+    assert_eq!(page.document.links().len(), 1);
+    assert_eq!(page.report.count(Reason::TouchingCable), 1);
+    assert_eq!(page.report.count(Reason::LooseCable), 1);
+}
+
+#[test]
+fn un_trace_garde_ses_coudes_et_perd_ses_ponts() {
+    let route = |steps: &[(&str, f64, f64)], more: &str| {
+        let shapes = [
+            shape(1, SWITCH, 1.0, 5.0, "A", ""),
+            shape(2, SWITCH, 9.0, 2.0, "B", ""),
+            cable(3, [1.5, 5.0], [8.5, 2.0], &(trace(steps) + more)),
+        ];
+        let page = read_page(&shapes, &[glue(3, 1, 2)]);
+        let link = &page.document.links()[0];
+        let shape = link.shape.unwrap_or(page.document.cabling().shape);
+        (shape, link.waypoints.clone())
+    };
+    let corners = [
+        ("MoveTo", 0.0, 0.0),
+        ("LineTo", 3.0, 0.0),
+        ("LineTo", 3.0, -3.0),
+        ("LineTo", 7.0, -3.0),
+    ];
+    let bends = vec![at(432.0, 480.0), at(432.0, 768.0)];
+    assert_eq!(route(&corners, ""), (CableShape::Angled, bends.clone()));
+    // Un pont au-dessus d'un autre câble.
+    let mut bridge = corners.to_vec();
+    bridge.splice(1..1, [("LineTo", 1.0, 0.0), ("ArcTo", 1.1, 0.0)]);
+    assert_eq!(route(&bridge, ""), (CableShape::Angled, bends));
+    let share = [
+        ("RelMoveTo", 0.0, 0.0),
+        ("RelLineTo", 0.5, 0.5),
+        ("RelLineTo", 1.0, 0.0),
+        ("RelLineTo", 1.0, 1.0),
+    ];
+    let bends = vec![at(480.0, 624.0), at(816.0, 480.0)];
+    assert_eq!(route(&share, ""), (CableShape::Straight, bends));
+    let curve = [("MoveTo", 0.0, 0.0), ("NURBSTo", 7.0, -3.0)];
+    assert_eq!(route(&curve, ""), (CableShape::Curved, Vec::new()));
+    let straight = [("MoveTo", 0.0, 0.0), ("LineTo", 7.0, -3.0)];
+    assert_eq!(route(&straight, ""), (CableShape::Straight, Vec::new()));
+    let is_curved = cells(&[("ConLineRouteExt", 2.0)]);
+    assert_eq!(route(&straight, &is_curved).0, CableShape::Curved);
+}
+
+/// Un texte nettement près d'un bout parle de ce bout ; au milieu, il parle du câble.
+#[test]
+fn l_etiquette_d_un_cable_dit_son_bout_ou_son_milieu() {
+    let page = |x: f64| {
+        let more = cells(&[("TxtPinX", x), ("TxtPinY", 0.0)]) + "<Text>Gi1/0/1</Text>";
+        let shapes = [
+            shape(1, SWITCH, 1.0, 5.0, "A", ""),
+            shape(2, SWITCH, 9.0, 5.0, "B", ""),
+            cable(3, [1.5, 5.0], [8.5, 5.0], &more),
+        ];
+        read_page(&shapes, &[glue(3, 1, 2)])
+    };
+    let ports = |page: &Page| -> Vec<usize> {
+        let devices = page.document.devices().iter();
+        devices
+            .map(|one| {
+                one.interfaces
+                    .iter()
+                    .filter(|port| port.name == "Gi1/0/1")
+                    .count()
+            })
+            .collect()
+    };
+    assert_eq!(ports(&page(0.5)), [1, 0]);
+    assert_eq!(ports(&page(6.5)), [0, 1]);
+    let middle = page(3.0);
+    assert_eq!(ports(&middle), [0, 0]);
+    assert_eq!(middle.report.count(Reason::CableText), 1);
+}
+
+#[test]
+fn un_groupe_fait_a_la_main_au_bout_d_un_cable_est_un_equipement() {
+    let place = cells(&[("PinX", 7.0), ("PinY", 5.0), ("Width", 2.0), ("Height", 2.0)]);
+    let part = shape(5, RECTANGLE, 1.0, 1.0, "", "");
+    let text = shape(6, RECTANGLE, 1.0, 0.2, "Badgeuse", "");
+    let shapes = [
+        shape(1, SWITCH, 2.0, 5.0, "A", ""),
+        format!("<Shape ID=\"4\" Type=\"Group\">{place}<Shapes>{part}{text}</Shapes></Shape>"),
+        cable(3, [2.5, 5.0], [6.0, 5.0], ""),
+    ];
+    let page = read_page(&shapes, &[glue(3, 1, 4)]);
+    assert_eq!(
+        names(&page.document),
+        [("A", "switch"), ("Badgeuse", "generique")]
+    );
+    assert_eq!(page.document.links().len(), 1);
+    assert_eq!(page.report.unsure()[0].name, "groupe");
+}
+
+/// Une formule n'est jamais regardée : seule compte la valeur que Visio a gardée.
+#[test]
+fn une_formule_ne_s_execute_pas() {
+    let evil = "<Cell N=\"PinX\" V=\"2\" F=\"RUNADDON(&quot;calc.exe&quot;)\"/><Cell N=\"PinY\" V=\"3\" F=\"1+1\"/>\
+                <Section N=\"Property\"><Row N=\"IPAddress\"><Cell N=\"Value\" V=\"10.0.0.9\" \
+                F=\"CALLTHIS(&quot;x&quot;)\"/></Row></Section>";
+    let shapes = format!("<Shapes><Shape ID=\"1\" Type=\"Shape\" Master=\"3\">{evil}</Shape></Shapes>");
+    let page = one(&drawing("", &shapes));
+    let device = &page.document.devices()[0];
+    assert_eq!(device.position, at(192.0, 672.0));
+    assert_eq!(device.address.as_deref(), Some("10.0.0.9"));
+    let all = format!("{:?} {:?}", page.document, page.report);
+    assert!(!all.contains("RUNADDON") && !all.contains("CALLTHIS") && !all.contains("calc"));
+    let sources = [
+        include_str!("../visio.rs"),
+        include_str!("archive.rs"),
+        include_str!("names.rs"),
+        include_str!("package.rs"),
+        include_str!("page.rs"),
+        include_str!("shape.rs"),
+    ];
+    for source in sources {
+        for word in [
+            "\"F\"",
+            "std::fs",
+            "std::net::Tcp",
+            "std::net::Udp",
+            "std::process",
+            "std::env",
+        ] {
+            assert!(!source.contains(word), "{word}");
+        }
+    }
+}
+
+#[test]
+fn ce_qui_vient_d_ailleurs_est_compte_sans_s_ouvrir() {
+    let place = cells(&[("PinX", 7.0), ("PinY", 5.0), ("Width", 2.0), ("Height", 2.0)]);
+    let foreign = |id: usize, kind: &str| {
+        let data = format!(
+            "<ForeignData ForeignType=\"{kind}\"><Rel xmlns:r=\"http://r\" r:id=\"rId9\"/></ForeignData>"
+        );
+        format!("<Shape ID=\"{id}\" Type=\"Foreign\">{place}{data}</Shape>")
+    };
+    let link = "<Section N=\"Hyperlink\"><Row N=\"a\"><Cell N=\"Address\" V=\"http://127.0.0.1/temoin\"/></Row></Section>";
+    let shapes = [
+        shape(1, SWITCH, 2.0, 5.0, "A", link),
+        foreign(2, "Object"),
+        foreign(3, "EnhMetaFile"),
+        cable(4, [2.5, 5.0], [6.0, 5.0], ""),
+    ];
+    // Un câble vers un document posé, et la poignée d'un réseau dessiné en barre.
+    let handle = "<Connect FromSheet=\"1\" FromCell=\"Controls.X1\" ToSheet=\"3\"/>".to_owned();
+    let page = read_page(&shapes, &[glue(4, 1, 2), handle]);
+    for (reason, count) in [
+        (Reason::CableToDrawing, 2),
+        (Reason::Hyperlink, 1),
+        (Reason::EmbeddedObject, 1),
+        (Reason::Picture, 1),
+    ] {
+        assert_eq!(page.report.count(reason), count, "{reason:?}");
+    }
+    assert!(!format!("{:?}", page.report).contains("temoin"));
+
+    let secret = "Password=TEMOIN; pas même du XML";
+    let page = one(&with(&[("visio/data/connections.xml", secret)]));
+    assert_eq!(page.report.count(Reason::DataConnection), 1);
+    assert!(!format!("{page:?}").contains("Password"));
+}
+
+#[test]
+fn les_tailles_se_comparent_entre_elles() {
+    let sized = |id: usize, side: f64| {
+        let size = cells(&[("Width", side), ("Height", side)]);
+        shape(id, SWITCH, id as f64 * 2.0, 5.0, "A", &size)
+    };
+    let page = read_page(&[sized(1, 1.0), sized(2, 1.0), sized(3, 0.5), sized(4, 2.0)], &[]);
+    let sizes: Vec<_> = page.document.devices().iter().map(|one| one.size).collect();
+    let normal = DeviceSize::Normal;
+    assert_eq!(sizes, [normal, normal, DeviceSize::Small, DeviceSize::Large]);
+}
+
+#[test]
+fn un_dessin_repris_s_ecrit_pour_draw_io() {
+    let page = one(&with(&[]));
+    let layout = kyf_layout::layout(&page.document);
+    let options = crate::to_drawio::Options::default();
+    let export = crate::to_drawio::write(&page.document, &layout, &options).unwrap();
+    let again = drawio::read(export.text.as_bytes()).unwrap();
+    assert_eq!(names(&again.pages[0].document), names(&page.document));
+}

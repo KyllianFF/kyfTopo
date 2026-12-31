@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VisioDocument xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
+  <StyleSheets>
+    <StyleSheet ID="0" NameU="No Style" Name="No Style"><Cell N="LinePattern" V="1"/><Cell N="FillPattern" V="1"/><Cell N="EndArrow" V="0"/><Cell N="BeginArrow" V="0"/></StyleSheet>
+    <StyleSheet ID="1" NameU="Text Only" Name="Text Only" LineStyle="0" FillStyle="0" TextStyle="0"><Cell N="LinePattern" V="0"/><Cell N="FillPattern" V="0"/></StyleSheet>
+    <StyleSheet ID="2" NameU="Connector" Name="Connector" LineStyle="0" FillStyle="0" TextStyle="0"/>
+  </StyleSheets>
+</VisioDocument>

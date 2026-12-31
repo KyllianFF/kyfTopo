@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+crc32fast.workspace = true
 flate2.workspace = true
 kyf_catalog.workspace = true
 kyf_layout.workspace = true
