@@ -211,6 +211,47 @@ fn rien_ne_se_remplace_sans_question() {
     assert_eq!(read(&there), *bench.window.state().session().document());
 }
 
+/// Remplacer un fichier, puis l'écrire sans protection : un clic sur ces boutons, dès que leur question arrive, ne fait rien. Une fois lue,
+/// elle répond.
+#[test]
+fn une_question_de_l_export_ne_repond_pas_trop_tot() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        let count = Arc::new(Mutex::new(0));
+        let seen = Arc::clone(&count);
+        let refusing: Writer = Arc::new(move |order| {
+            *seen.lock().unwrap() += 1;
+            match (order.replaces, order.in_clear) {
+                (false, _) => Err(Unwritten::Exists),
+                (true, false) => Err(Unwritten::Unprotected),
+                (true, true) => Ok(()),
+            }
+        });
+        bench.window.state_mut().set_exports(refusing);
+        begin(&mut bench);
+        bench.plan(&[&bench.folder.at("Autre")]);
+        press(&mut bench, CHOOSE);
+        for (rank, button) in ["Remplacer", "Enregistrer sans protection"].iter().enumerate() {
+            let what = format!("{size:?} {button}");
+            bench.until(button, |window| has(window, button));
+            // egui la place à sa deuxième image.
+            bench.window.step();
+            let at = bench.window.get_by_label(button).rect().center();
+            click(&mut bench.window, at, Modifiers::NONE);
+            bench.window.run_steps(10);
+            assert!(has(&bench.window, button), "{what}");
+            assert_eq!(*count.lock().unwrap(), rank + 1, "{what}");
+            bench.reads();
+            let at = bench.window.get_by_label(button).rect().center();
+            click(&mut bench.window, at, Modifiers::NONE);
+            bench.window.run_steps(2);
+            assert!(!has(&bench.window, button), "{what}");
+        }
+        done(&mut bench, "exporté");
+        assert_eq!(*count.lock().unwrap(), 3, "{size:?}");
+    }
+}
+
 #[test]
 fn le_dessin_importe_ne_se_remplace_pas() {
     let mut bench = bench();
