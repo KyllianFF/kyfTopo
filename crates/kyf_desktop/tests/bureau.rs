@@ -1,5 +1,6 @@
 //! Ouvre la vraie fenêtre, l'agrandit par à-coups, et lit à l'écran la partie découverte pendant que l'image
 //! suivante est retenue. Puis recommence sans la barre de titre de Windows, avec notre écouteur, et agrandit la fenêtre à tout l'écran.
+//! Le contour de notre fenêtre doit être celui de la première, devant le même fond uni.
 //! Là, il demande aussi à la fenêtre ce que Windows lui demande sous la souris, clique sur Agrandir sans souris, et contrôle la sortie.
 //!
 //! Il prend l'écran : il ne tourne qu'avec `--ignored` et `KYFTOPO_BUREAU=1`, sur la machine Windows de la CI
@@ -35,7 +36,7 @@ mod windows {
     use eframe::egui::{Context, Theme, Ui, Vec2, ViewportCommand, WindowLevel, vec2};
     use kyf_desktop::app::{App, Sample};
     use kyf_desktop::theme;
-    use kyf_windows::screen::{Place, Probe, pixel};
+    use kyf_windows::screen::{Backdrop, Place, Probe, pixel, rim};
     use kyf_windows::{Area, TitleBar, Zones};
     use std::process::ExitCode;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -51,6 +52,8 @@ mod windows {
     ];
     /// Une couleur absente du plan.
     const WITNESS: [u8; 3] = [200, 0, 200];
+    /// Le fond derrière les fenêtres. Leur contour le laisse voir : une ligne pleine, claire ou sombre, ne peut pas lui ressembler.
+    const BEHIND: [u8; 3] = [0, 140, 60];
     /// Le temps que Windows montre la fenêtre agrandie, l'image étant retenue.
     const HELD: Duration = Duration::from_millis(300);
     /// Le même, quand elle prend tout l'écran : Windows l'anime.
@@ -96,6 +99,8 @@ mod windows {
         done: usize,
         /// Fenêtres dont la sortie est passée par `on_exit`.
         left: usize,
+        /// Le contour en haut de la fenêtre de Windows, pour chaque série et chaque largeur.
+        rims: Vec<(usize, i32, [[u8; 3]; 3])>,
     }
 
     enum Stage {
@@ -121,6 +126,8 @@ mod windows {
         app: App,
         /// Notre écouteur, sur la fenêtre sans décorations.
         bar: Option<TitleBar>,
+        /// Ce que l'on voit à travers le contour.
+        _behind: Backdrop,
         /// Lui parle comme Windows.
         probe: Option<Probe>,
         stage: Stage,
@@ -137,6 +144,7 @@ mod windows {
             let size = (ctx.content_rect().size() * density).round();
             let grown = size != self.shown;
             let resize = |to: Vec2| ctx.send_viewport_cmd(ViewportCommand::InnerSize(to / density));
+            let is_active = ctx.input(|input| input.viewport().focused == Some(true));
             let stage = std::mem::replace(&mut self.stage, Stage::Close);
             self.stage = match stage {
                 Stage::Settle { series, since } => {
@@ -152,6 +160,10 @@ mod windows {
                         }
                         return;
                     };
+                    // Le contour n'est pas le même quand une autre fenêtre a le clavier.
+                    if !is_active {
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
                     match since {
                         None => {
                             ctx.set_theme(theme);
@@ -174,6 +186,7 @@ mod windows {
                 }
                 Stage::Grow { series, next } if grown => {
                     self.look(frame, series, size, HELD);
+                    self.check(is_active, &format!("fenêtre au premier plan, série {series}"));
                     self.line(frame, series, size);
                     match SIZES.get(next + 1) {
                         Some(to) => {
@@ -241,31 +254,58 @@ mod windows {
             }
         }
 
-        /// Sans décorations, Windows ne doit rien dessiner à lui en haut : ni ses boutons dans le coin découvert, ni une ligne qui tranche.
+        /// Windows met un contour translucide autour de toute fenêtre. Le nôtre doit être le même que celui d'une fenêtre ordinaire, et
+        /// notre contenu commencer juste dessous : ni boutons de Windows dans le coin découvert, ni seconde ligne.
         fn line(&self, frame: &eframe::Frame, series: usize, size: Vec2) {
+            let width = size.x as i32;
+            let [Some(a), Some(b), Some(c)] =
+                [0.25, 0.5, 0.75].map(|share| rim(frame, (size.x * share) as i32))
+            else {
+                return self.check(false, &format!("contour illisible, série {series}"));
+            };
+            let ours = [a, b, c];
             if self.bar.is_none() {
-                return;
+                self.say(format!(
+                    "        contour de Windows, série {series}, {width} : {ours:?}"
+                ));
+                let mut report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+                return report.rims.push((series, width, ours));
             }
+            let theirs = self.rim_of_windows(series, width);
+            let is_same = |theirs: [[u8; 3]; 3]| ours.iter().zip(theirs).all(|(a, b)| close(*a, b));
+            self.check(
+                theirs.is_some_and(is_same),
+                &format!("contour en haut, série {series}, {width} : {ours:?} pour {theirs:?}"),
+            );
             let wanted = wanted(series);
             // Le coin lui-même peut être arrondi.
-            let (right, left) = (size.x as i32 - 12, self.shown.x as i32 + 2);
+            let (right, left) = (width - 12, self.shown.x as i32 + 2);
             let wrong = (left.max(right - 150)..right)
                 .step_by(6)
-                .flat_map(|x| [3, 10, 20, 30].map(|y| (x, y)))
+                .flat_map(|x| [0, 1, 2, 3, 10, 20, 30].map(|y| (x, y)))
                 .map(|(x, y)| (x, y, pixel(frame, x, y)))
                 .find(|(.., seen)| !seen.is_some_and(|seen| close(seen, wanted)));
             self.check(
                 wrong.is_none(),
                 &format!("coin en haut à droite, série {series} : {wrong:?} pour {wanted:?}"),
             );
-            // Avec son ombre, Windows garde une ligne au-dessus du contenu. Un gris passe ; pas du noir sur le clair, ni du blanc sur le sombre.
-            let (ground, above) = (ground(SERIES[series].0), pixel(frame, size.x as i32 / 2, -1));
-            let is_quiet =
-                above.is_some_and(|above| above.iter().zip(ground).all(|(a, b)| a.abs_diff(b) <= 128));
+            // Sur notre image, rien ne tranche entre ses deux premières lignes : le trait de l'onglet en couvre deux.
+            let strange = [0.25, 0.5, 0.75]
+                .map(|share| (self.shown.x * share) as i32)
+                .map(|x| (x, pixel(frame, x, 0), pixel(frame, x, 1)))
+                .into_iter()
+                .find(|(_, first, second)| !first.zip(*second).is_some_and(|(a, b)| close(a, b)));
             self.check(
-                is_quiet,
-                &format!("ligne du haut, série {series} : {above:?} sur {ground:?}"),
+                strange.is_none(),
+                &format!("première ligne du contenu, série {series} : {strange:?}"),
             );
+        }
+
+        fn rim_of_windows(&self, series: usize, width: i32) -> Option<[[u8; 3]; 3]> {
+            let report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut rims = report.rims.iter();
+            rims.find(|rim| (rim.0, rim.1) == (series, width))
+                .map(|rim| rim.2)
         }
 
         /// Agrandie, elle tient dans l'écran : ses quatre coins s'y voient.
@@ -397,6 +437,8 @@ mod windows {
         options.viewport = options
             .viewport
             .with_inner_size(SIZES[0])
+            // Les tailles sont en pixels : au-dessus de 103 %, le minimum de l'application dépasserait la première.
+            .with_min_inner_size([200.0, 200.0])
             .with_position([20.0, 20.0])
             .with_window_level(WindowLevel::AlwaysOnTop)
             .with_decorations(!is_ours);
@@ -406,11 +448,14 @@ mod windows {
             options,
             Box::new(move |context| {
                 theme::install(&context.egui_ctx);
+                // Pas avant : winit doit d'abord régler l'échelle du programme.
+                let behind = Backdrop::new(BEHIND).ok_or("pas de fond uni")?;
                 // Ici, AccessKit est déjà posé.
                 let bar = is_ours.then(|| TitleBar::install(context)).flatten();
                 let held = Held {
                     app: App::with(Sample::Siege, String::new()),
                     bar,
+                    _behind: behind,
                     probe: Probe::new(context),
                     stage: Stage::Settle {
                         series: 0,

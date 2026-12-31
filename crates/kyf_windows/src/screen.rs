@@ -1,13 +1,19 @@
 //! Lire l'écran tel qu'on le voit, et demander à une fenêtre ce que Windows lui demande. Pour les essais seulement.
 
-use crate::background::handle;
+use crate::background::{colorref, handle};
 use raw_window_handle::HasWindowHandle;
-use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT};
-use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, ClientToScreen, GetDC, GetPixel, ReleaseDC};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HTBOTTOM, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, SendMessageW,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    CLR_INVALID, ClientToScreen, CreateSolidBrush, GetDC, GetPixel, ReleaseDC, UpdateWindow,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTCAPTION,
+    HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
+    SW_SHOWNOACTIVATE, SendMessageW, ShowWindow, UnregisterClassW, WM_NCHITTEST, WM_NCLBUTTONDOWN,
+    WM_NCLBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+use windows_sys::core::PCWSTR;
+use windows_sys::w;
 
 /// La couleur montrée à l'écran en un point de la fenêtre, en pixels depuis le coin de son contenu.
 /// `None` si le point est hors de l'écran.
@@ -18,6 +24,24 @@ pub fn pixel(window: &impl HasWindowHandle, x: i32, y: i32) -> Option<[u8; 3]> {
     if unsafe { ClientToScreen(window, &mut point) } == 0 {
         return None;
     }
+    color_at(point)
+}
+
+/// La couleur de la toute première ligne de la fenêtre, son contour compris, à cette distance de son bord gauche.
+/// `None` si le point est hors de l'écran.
+pub fn rim(window: &impl HasWindowHandle, x: i32) -> Option<[u8; 3]> {
+    let window = handle(window)?;
+    let mut whole = RECT::default();
+    // SAFETY: la fenêtre est vivante, et `whole` est à nous pendant l'appel.
+    if unsafe { GetWindowRect(window, &mut whole) } == 0 {
+        return None;
+    }
+    let x = whole.left.checked_add(x)?;
+    color_at(POINT { x, y: whole.top })
+}
+
+/// La couleur d'un point de l'écran.
+fn color_at(point: POINT) -> Option<[u8; 3]> {
     // SAFETY: sans fenêtre, Windows rend le contexte de tout l'écran, ou un pointeur nul.
     let screen = unsafe { GetDC(std::ptr::null_mut()) };
     if screen.is_null() {
@@ -29,6 +53,69 @@ pub fn pixel(window: &impl HasWindowHandle, x: i32, y: i32) -> Option<[u8; 3]> {
     unsafe { ReleaseDC(std::ptr::null_mut(), screen) };
     let [red, green, blue, _] = color.to_le_bytes();
     (color != CLR_INVALID).then_some([red, green, blue])
+}
+
+const BACKDROP: PCWSTR = w!("kyfTopo.fond");
+
+/// Une fenêtre unie, grande comme l'écran, à laisser derrière celle que l'on regarde : le contour d'une fenêtre est translucide.
+pub struct Backdrop(HWND);
+
+impl Backdrop {
+    /// De cette couleur, sans prendre le clavier. Une à la fois, à garder sur le fil qui l'a faite. `None` si Windows refuse.
+    pub fn new(rgb: [u8; 3]) -> Option<Self> {
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            lpszClassName: BACKDROP,
+            // SAFETY: l'appel ne prend qu'une couleur. La brosse est à la classe, et part avec elle.
+            hbrBackground: unsafe { CreateSolidBrush(colorref(rgb)) },
+            ..WNDCLASSW::default()
+        };
+        // SAFETY: la structure vit pendant l'appel.
+        if unsafe { RegisterClassW(&class) } == 0 {
+            return None;
+        }
+        // SAFETY: l'appel ne prend qu'un numéro.
+        let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        // SAFETY: l'appel ne prend qu'un numéro.
+        let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        let none = std::ptr::null_mut;
+        let (kind, style) = (WS_EX_TOOLWINDOW, WS_POPUP);
+        // SAFETY: la classe existe ; les pointeurs nuls veulent dire « rien ».
+        let window = unsafe {
+            CreateWindowExW(
+                kind,
+                BACKDROP,
+                BACKDROP,
+                style,
+                0,
+                0,
+                width,
+                height,
+                none(),
+                none(),
+                none(),
+                none(),
+            )
+        };
+        if window.is_null() {
+            return None;
+        }
+        let own = Self(window);
+        // SAFETY: la fenêtre est à nous.
+        unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+        // SAFETY: même fenêtre. Windows y pose la couleur avant de rendre la main.
+        unsafe { UpdateWindow(window) };
+        Some(own)
+    }
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        // SAFETY: elle est à ce fil ; Windows refuse si elle n'existe plus.
+        unsafe { DestroyWindow(self.0) };
+        // SAFETY: plus aucune fenêtre n'a cette classe ; la prochaine aura sa propre couleur.
+        unsafe { UnregisterClassW(BACKDROP, std::ptr::null_mut()) };
+    }
 }
 
 /// Ce qu'une fenêtre répond quand Windows demande ce qui est sous la souris.

@@ -19,6 +19,6 @@
 
 **Ce qu'on y perd.**
 
-- winit laisse à Windows une ligne d'un pixel en haut, pour garder l'ombre. L'essai `bureau` lit sa couleur sur la machine de la CI ; un autre Windows peut la montrer autrement.
+- Windows garde la première ligne de la fenêtre pour son contour, translucide, et notre contenu commence juste dessous. Mesuré sur Windows Server 2022 et 2025 : c'est la même ligne, de la même couleur, que sur une fenêtre ordinaire qui a le clavier ; agrandie, il n'y en a plus. On n'y touche pas : l'enlever ou la teinter nous éloignerait des autres fenêtres. Sur 2022, sans le clavier, notre fenêtre n'a plus de contour, alors qu'une fenêtre ordinaire en garde un. L'essai `bureau` compare les deux fenêtres devant le même fond uni, et refuse une seconde ligne.
 - Windows ne dit plus que la souris est sur Agrandir : la barre le demande à l'écouteur. Un lecteur d'écran, lui, passe par le bouton d'egui, comme pour les autres.
 - Du code `unsafe` de plus, tenu dans un seul fichier.
