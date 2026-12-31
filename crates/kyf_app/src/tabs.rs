@@ -326,22 +326,31 @@ impl Tabs {
         let title = self.unique(UNTITLED);
         // Un titre si court est toujours accepté.
         let document = Document::new(UNTITLED, Vec::new(), Vec::new()).unwrap_or_default();
-        self.start(document, title, true, now)
+        self.start(document, title, true, self.all.len(), now)
     }
 
-    /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais.
+    /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
+    /// l'on regarde, lui laisse sa place et son nom.
     pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        let rank = self.make_room();
         let title = self.unique(UNTITLED);
-        self.start(document, title, false, now)
+        self.start(document, title, false, rank, now)
     }
 
-    fn start(&mut self, document: Document, title: String, is_blank: bool, now: Duration) -> Work {
+    fn start(
+        &mut self,
+        document: Document,
+        title: String,
+        is_blank: bool,
+        rank: usize,
+        now: Duration,
+    ) -> Work {
         let session = Session::new(document);
         let work = Work::start();
         let keeping = Keeping::blank(work, title, &session);
         let mut tab = Tab::new(session, keeping);
         tab.blank = is_blank.then(|| tab.session.version());
-        self.insert(self.all.len(), tab);
+        self.insert(rank, tab);
         self.show(work, now);
         work
     }
@@ -762,6 +771,7 @@ impl Tabs {
             note.path = None;
             note.fingerprint = None;
         }
+        let rank = self.make_room();
         if note.path.is_none() {
             note.name = self.unique(&note.name);
         }
@@ -771,13 +781,13 @@ impl Tabs {
         let saving = session.saving();
         self.out
             .push(Demand::Recovery(work, RecoveryJob::Take(id, saving)));
-        self.add_tab(Tab::new(session, keeping));
+        self.insert(rank, Tab::new(session, keeping));
         self.show(work, now);
         Some(work)
     }
 
-    /// Ajoute un onglet. Un schéma vide intact, si c'est lui que l'on regarde, lui laisse sa place.
-    fn add_tab(&mut self, tab: Tab) {
+    /// Le rang d'un onglet de plus. Un schéma vide intact, si c'est lui que l'on regarde, s'en va et lui laisse sa place.
+    fn make_room(&mut self) -> usize {
         let blank = self.all.iter().position(|other| {
             other.is_blank() && self.shown == Some(other.work()) && !other.keeping.is_closing()
         });
@@ -785,7 +795,13 @@ impl Tabs {
             self.shown = None;
             self.all.remove(rank);
         }
-        self.insert(blank.unwrap_or(self.all.len()), tab);
+        blank.unwrap_or(self.all.len())
+    }
+
+    /// Ajoute un onglet, à la place du schéma vide que l'on regarde s'il y en a un.
+    fn add_tab(&mut self, tab: Tab) {
+        let rank = self.make_room();
+        self.insert(rank, tab);
     }
 
     /// « Écarter » : ce travail va dans les versions précédentes.

@@ -11,6 +11,8 @@ use std::time::Duration;
 
 /// Le verrou, dans le dossier. Le système le rend si la fenêtre meurt.
 const LOCK: &str = "lock";
+/// Le numéro du programme qui a la place, pour que les suivants lui cèdent le premier plan. Absent ou faux, on s'en passe.
+const HOLDER: &str = "processus";
 const MESSAGE: [&str; 2] = ["message-", ".json"];
 const TAKEN: &str = ".pris";
 const DRAWN: usize = 13;
@@ -42,12 +44,36 @@ pub enum Entry<D: Disk> {
 }
 
 impl<D: Disk> Post<D> {
-    /// Prend la place si elle est libre ; sinon, laisse ce message à celle qui l'a, et attend `limit` au plus qu'elle le prenne.
-    pub fn enter(disk: &D, folder: &Path, message: &[u8], limit: Duration) -> Entry<D> {
-        Self::try_enter(disk, folder, message, limit).unwrap_or_else(|error| Entry::Alone(Some(error)))
+    /// Prend la place si elle est libre ; sinon, laisse ce message à celle qui l'a, et attend `limit` au plus qu'elle le prenne. Juste
+    /// avant de le laisser, donne à `meet` le numéro du programme qui a la place, s'il est connu. Rien ne prouve ce numéro : à `meet` de
+    /// le vérifier.
+    pub fn enter(
+        disk: &D,
+        folder: &Path,
+        message: &[u8],
+        limit: Duration,
+        meet: impl FnOnce(u32),
+    ) -> Entry<D> {
+        let entry = Self::try_enter(disk, folder, message, limit, meet);
+        let entry = entry.unwrap_or_else(|error| Entry::Alone(Some(error)));
+        if let Entry::First(post) = &entry {
+            let path = post.folder.join(HOLDER);
+            let number = std::process::id().to_string();
+            if put(disk, &path, number.as_bytes(), Secrecy::Ordinary).is_err() {
+                // Pas celui d'avant à la place du nôtre.
+                clear(disk, &path);
+            }
+        }
+        entry
     }
 
-    fn try_enter(disk: &D, folder: &Path, message: &[u8], limit: Duration) -> Result<Entry<D>, StorageError> {
+    fn try_enter(
+        disk: &D,
+        folder: &Path,
+        message: &[u8],
+        limit: Duration,
+        meet: impl FnOnce(u32),
+    ) -> Result<Entry<D>, StorageError> {
         disk.make_folder(folder).map_err(|fault| fault.at(Step::Create))?;
         // Un autre compte pourrait lire nos chemins, ou en envoyer : ni l'un ni l'autre.
         for folder in folder.ancestors().take(2) {
@@ -73,6 +99,11 @@ impl<D: Disk> Post<D> {
         let waiting = disk.list(folder).map_err(|fault| fault.at(Step::List))?;
         if waiting.iter().filter(|entry| is_message(&entry.name)).count() >= MAX_MESSAGES {
             return Err(Fault::new(Cause::Full).at(Step::Write));
+        }
+        if let Ok((number, _guard)) = disk.read(&folder.join(HOLDER))
+            && let Some(number) = str::from_utf8(&number).ok().and_then(|it| it.parse().ok())
+        {
+            meet(number);
         }
         let [start, end] = MESSAGE;
         let path = folder.join(format!("{start}{}{end}", names::drawn(DRAWN)));

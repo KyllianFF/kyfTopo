@@ -282,6 +282,25 @@ fn ouvrir_prend_la_place_d_un_schema_vide_intact() {
     assert_eq!(names, ["a", "Nouveau schéma", "b"]);
 }
 
+/// Un modèle choisi depuis un schéma vide en prend la place, et le nom.
+#[test]
+fn un_modele_prend_la_place_et_le_nom_du_schema_vide() {
+    let mut world = World::new();
+    let blank = world.tabs.add(world.now);
+    let work = world.tabs.add_from(small(3), world.now);
+    world.pass(s(1));
+    let names = |world: &World| -> Vec<String> {
+        let names = world.tabs.all().iter().map(kyf_app::tabs::Tab::name);
+        names.collect()
+    };
+    assert_eq!(names(&world), ["Nouveau schéma"]);
+    assert_eq!((world.shown(), world.document()), (work, small(3)));
+    assert!(world.tabs.get(blank).is_none());
+    // Celui-ci n'est pas vide : le suivant s'ajoute.
+    world.tabs.add_from(small(1), world.now);
+    assert_eq!(names(&world), ["Nouveau schéma", "Nouveau schéma 2"]);
+}
+
 #[test]
 fn les_refus_d_un_meme_geste_se_disent_ensemble() {
     let mut world = World::new();

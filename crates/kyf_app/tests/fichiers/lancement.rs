@@ -175,7 +175,31 @@ fn un_appel_pris_a_la_fermeture_est_rendu() {
     assert_eq!(left, [Call { paths }]);
 }
 
+/// Tant qu'une fenêtre écoute, aucun lancement n'ouvre la sienne, même sur un poste chargé : l'attente permise ne compte pas ici.
+#[test]
+fn les_lancements_confient_leurs_fichiers_a_la_fenetre_ouverte() {
+    const RUNS: usize = 6;
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let door = first(&folders, || {});
+    let paths: Vec<_> = (0..RUNS)
+        .map(|run| folder.at(&format!("s{run}.kyftopo")))
+        .collect();
+    let runs: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let (folders, own) = (folders.clone(), vec![path.clone()]);
+            thread::spawn(move || matches!(launch(&folders, &own, Duration::MAX), Launch::Handed))
+        })
+        .collect();
+    assert!(runs.into_iter().all(|run| run.join().unwrap()));
+    let mut found: Vec<_> = door.close().into_iter().flat_map(|call| call.paths).collect();
+    found.sort();
+    assert_eq!(found, paths);
+}
+
 /// Des lancements en même temps, des fenêtres qui s'ouvrent et se ferment : chaque fichier s'ouvre une fois, jamais deux, jamais zéro.
+/// Combien se confient dépend du poste.
 #[test]
 fn chaque_fichier_s_ouvre_une_seule_fois() {
     const RUNS: usize = 24;
@@ -190,7 +214,7 @@ fn chaque_fichier_s_ouvre_une_seule_fois() {
                 thread::sleep(Duration::from_millis(run as u64 * 53 % 900));
                 let own = std::slice::from_ref(&path);
                 let place = match launch(&folders, own, Duration::from_millis(900)) {
-                    Launch::Handed => return 0,
+                    Launch::Handed => return,
                     Launch::First(place) => Some(place),
                     Launch::Alone => None,
                 };
@@ -202,12 +226,11 @@ fn chaque_fichier_s_ouvre_une_seule_fois() {
                         call.paths.into_iter().for_each(|path| opened.send(path).unwrap());
                     }
                 }
-                1
             })
         })
         .collect();
     drop(opened);
-    let windows: usize = runs.into_iter().map(|run| run.join().unwrap()).sum();
+    runs.into_iter().for_each(|run| run.join().unwrap());
     let paths: Vec<_> = found.iter().collect();
     let all = (0..RUNS).map(|run| format!("s{run}.kyftopo"));
     let count = |name: &String| paths.iter().filter(|path| path.ends_with(name)).count();
@@ -217,7 +240,6 @@ fn chaque_fichier_s_ouvre_une_seule_fois() {
         missing.is_empty() && twice.is_empty(),
         "jamais ouverts : {missing:?} ; ouverts plusieurs fois : {twice:?}"
     );
-    assert!(windows < RUNS, "personne n'a rien confié à personne");
 }
 
 /// Sans dossier d'appels, ou avec trop de fichiers : sa propre fenêtre, et rien d'écrit.

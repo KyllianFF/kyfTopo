@@ -4,7 +4,7 @@
 //! ouvert à d'autres. Au moindre doute, une nouvelle fenêtre s'ouvre : rien de ce qui a été demandé ne se perd.
 
 use crate::files::Folders;
-use kyf_storage::{Disk, Post, PostEntry, SystemDisk};
+use kyf_storage::{Disk, Post, PostEntry, SystemDisk, give_front};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::fmt;
@@ -76,19 +76,30 @@ impl<D: Disk> fmt::Debug for Launch<D> {
 
 impl Launch {
     /// Au démarrage, avant toute fenêtre, avec les fichiers donnés au programme. Attend trois secondes au plus, et seulement si une
-    /// autre fenêtre est ouverte.
+    /// autre fenêtre est ouverte. Lui cède avant cela le droit de passer devant, que Windows ne donne qu'au programme qui vient d'être
+    /// lancé.
     pub fn start(folders: &Folders, paths: &[PathBuf]) -> Self {
-        Self::with(SystemDisk, folders, paths, ANSWER)
+        Self::meet(SystemDisk, folders, paths, ANSWER, give_front)
     }
 }
 
 impl<D: Disk> Launch<D> {
-    /// Avec un autre disque et une autre attente, pour les essais.
+    /// Avec un autre disque et une autre attente, pour les essais. Ne touche pas au premier plan.
     pub fn with(disk: D, folders: &Folders, paths: &[PathBuf], limit: Duration) -> Self {
+        Self::meet(disk, folders, paths, limit, |_| {})
+    }
+
+    fn meet(
+        disk: D,
+        folders: &Folders,
+        paths: &[PathBuf],
+        limit: Duration,
+        give_front: impl FnOnce(u32),
+    ) -> Self {
         let (Some(folder), Some(message)) = (&folders.calls, written(paths)) else {
             return Self::Alone;
         };
-        match Post::enter(&disk, folder, &message, limit) {
+        match Post::enter(&disk, folder, &message, limit, give_front) {
             PostEntry::First(post) => Self::First(Place { disk, post }),
             PostEntry::Delivered => Self::Handed,
             PostEntry::Alone(_) => Self::Alone,

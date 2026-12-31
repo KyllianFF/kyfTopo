@@ -662,6 +662,11 @@ impl Disk for FakeDisk {
         })
     }
 
+    /// Un partage : tout ce qui est sous `/partage`.
+    fn is_at_hand(&self, path: &Path) -> bool {
+        !path.starts_with("/partage")
+    }
+
     fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
         self.act("is_private", folder, |state| {
             if state.folders.contains(folder) {

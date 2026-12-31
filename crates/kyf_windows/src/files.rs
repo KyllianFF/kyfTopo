@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
@@ -17,10 +17,11 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, ENCRYPTION_CERTIFICATE_HASH_LIST, FILE_APPEND_DATA, FILE_ATTRIBUTE_ARCHIVE,
     FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
     FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_WRITE_DATA,
-    FileBasicInfo, FileIdInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList,
+    FileBasicInfo, FileIdInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList, GetDriveTypeW,
     GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, QueryUsersOnEncryptedFile, READ_CONTROL, SYNCHRONIZE,
     SetFileInformationByHandle, WRITE_DAC,
@@ -44,6 +45,38 @@ const REPLACE_IF_EXISTS: u32 = 1;
 const POSIX_SEMANTICS: u32 = 2;
 /// Ce que dit un disque qui sait remplacer un fichier ouvert (`FILE_SUPPORTS_POSIX_UNLINK_RENAME`).
 const SUPPORTS_POSIX_RENAME: u32 = 0x400;
+
+/// Ce que rend `GetDriveTypeW` pour un disque fixe (`DRIVE_FIXED`).
+const FIXED: u32 = 3;
+/// Le contenu de ce fichier est ailleurs : le lire le ferait venir.
+const AWAY: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+
+/// Vrai si lire ce fichier n'attend personne : il est sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu est là.
+/// Ni un partage, ni un lecteur amovible, ni le but d'un lien n'est touché pour le dire.
+pub fn is_at_hand(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` finit par un zéro et vit pendant l'appel, qui ne fait que le lire.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != FIXED {
+        return false;
+    }
+    let mut place = PathBuf::from(prefix.as_os_str());
+    parts.all(|part| {
+        place.push(part);
+        let found = place.symlink_metadata();
+        found.is_ok_and(|found| !found.is_symlink() && found.file_attributes() & AWAY == 0)
+    })
+}
 
 /// Ce qu'un fichier porte en plus de son contenu, et que son remplaçant doit reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]

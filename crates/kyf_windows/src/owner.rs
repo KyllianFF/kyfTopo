@@ -5,7 +5,7 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation, OWNER_SECURITY_INFORMATION,
     TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull, TokenUser,
@@ -16,7 +16,10 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 
 /// Un compte, tel que Windows l'écrit : version, nombre de parties, autorité sur six octets, puis les parties.
 type Account = Vec<u8>;
@@ -46,17 +49,47 @@ pub fn is_private(folder: &Path) -> io::Result<bool> {
 /// # Errors
 /// Windows ne le dit pas.
 pub fn session() -> io::Result<Option<u32>> {
-    let kind = token(TokenElevationType)?;
+    // SAFETY: cette poignée est une constante, toujours valable, et ne se rend pas.
+    let us = unsafe { GetCurrentProcess() };
+    let kind = token(us, TokenElevationType)?;
     if kind.first_chunk() == Some(&TokenElevationTypeFull.to_ne_bytes()) {
         return Ok(None);
     }
+    session_of(std::process::id()).map(Some)
+}
+
+fn session_of(process: u32) -> io::Result<u32> {
     let mut session = 0;
     // SAFETY: Windows écrit un entier à nous.
-    let done = unsafe { ProcessIdToSessionId(std::process::id(), &raw mut session) };
+    let done = unsafe { ProcessIdToSessionId(process, &raw mut session) };
     if done == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Some(session))
+    Ok(session)
+}
+
+/// Vrai si ce numéro est celui d'un programme vivant, de la même séance et du même compte que nous. Faux au moindre doute.
+pub(crate) fn is_companion(process: u32) -> bool {
+    let look = || {
+        // SAFETY: l'appel ne prend que des nombres, et rend une poignée à nous ou un pointeur nul.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                process,
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: l'appel a réussi : cette poignée est ouverte, et à nous seuls.
+        let other = unsafe { OwnedHandle::from_raw_handle(handle) };
+        // SAFETY: la poignée est ouverte. Une attente nulle dit seulement si le programme s'est arrêté.
+        let is_alive = unsafe { WaitForSingleObject(other.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+        let is_here = session()? == Some(session_of(process)?);
+        Ok(is_alive && is_here && user_of(other.as_raw_handle())? == user()?)
+    };
+    look().unwrap_or(false)
 }
 
 /// Le nom de ce poste. Un dossier du compte peut être partagé entre deux postes.
@@ -78,18 +111,22 @@ pub fn computer() -> io::Result<String> {
 
 /// Notre compte.
 fn user() -> io::Result<Account> {
+    // SAFETY: cette poignée est une constante, toujours valable, et ne se rend pas.
+    user_of(unsafe { GetCurrentProcess() })
+}
+
+/// Le compte d'un programme, par une poignée ouverte.
+fn user_of(process: HANDLE) -> io::Result<Account> {
     // Une adresse, des marques, puis le compte lui-même, dans le même tampon. Le compte finit le tampon.
-    let bytes = token(TokenUser)?;
+    let bytes = token(process, TokenUser)?;
     let start = size_of::<usize>() * 2;
     account(&bytes, start).ok_or_else(|| io::Error::other("un compte illisible"))
 }
 
-/// Une réponse de Windows sur ce programme.
-fn token(what: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u8>> {
+/// Une réponse de Windows sur un programme, par une poignée ouverte.
+fn token(process: HANDLE, what: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u8>> {
     let mut handle = std::ptr::null_mut();
-    // SAFETY: cette poignée est une constante, toujours valable, et ne se rend pas.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: le programme est le nôtre ; Windows écrit une poignée à nous.
+    // SAFETY: Windows refuse une poignée qui n'est pas celle d'un programme ; il écrit une poignée à nous.
     let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut handle) };
     if opened == 0 {
         return Err(io::Error::last_os_error());
@@ -169,4 +206,29 @@ fn is_only_ours(bytes: &[u8], us: &[u8]) -> Option<bool> {
         entry += short(entry + 2)?;
     }
     Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn un_programme_mort_ou_d_un_autre_compte_n_est_pas_des_notres() {
+        const NO_WINDOW: u32 = 0x0800_0000;
+        // Lancé en tant qu'administrateur, on ne reconnaît personne.
+        assert_eq!(is_companion(std::process::id()), session().unwrap().is_some());
+        // Personne, le système, et un numéro que Windows ne donne pas.
+        assert!([0, 4, u32::MAX].into_iter().all(|process| !is_companion(process)));
+        // Cet essai, relancé pour dire sa liste. Sa poignée, gardée, empêche un autre de reprendre son numéro.
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .creation_flags(NO_WINDOW)
+            .spawn()
+            .unwrap();
+        other.wait().unwrap();
+        assert!(!is_companion(other.id()));
+    }
 }
