@@ -3,11 +3,14 @@
 use super::{Brush, Mesh, Screen};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
-use crate::theme::Palette;
-use eframe::egui::{self, Rect, pos2};
+use crate::theme::{Palette, strong};
+use eframe::egui::{self, Align2, Galley, Rect, Vec2, pos2, vec2};
+use kyf_app::device_side;
 use kyf_app::focus::Focus;
+use kyf_app::model::DeviceSize;
 use kyf_app::session::Session;
 use kyf_scene::{Point, Shape, View};
+use std::sync::Arc;
 
 /// Côté d'un dessin, du plus petit au plus grand, en pixels.
 const SIDES: [f32; 3] = [8.0, 11.0, 16.0];
@@ -17,6 +20,12 @@ const DRAWN: usize = 60;
 const LEAST: f64 = 0.04;
 /// Marge autour du schéma.
 const PAD: f32 = 7.0;
+/// Côté d'un dessin dans un aperçu, du plus petit au plus grand.
+const LARGE: [f32; 3] = [20.0, 28.0, 40.0];
+/// Taille des noms d'un aperçu.
+const NAME: f32 = 12.0;
+/// Sous un dessin, avant son nom.
+const UNDER: f32 = 1.0;
 
 /// De quoi peindre des petites images, toutes les mêmes d'une image de la fenêtre à l'autre.
 #[derive(Default)]
@@ -29,9 +38,13 @@ pub struct Miniatures {
 impl Miniatures {
     /// À appeler avant les petites images de chaque image de la fenêtre.
     pub fn begin(&mut self, ctx: &egui::Context) {
+        self.begin_at(ctx, SIDES);
+    }
+
+    fn begin_at(&mut self, ctx: &egui::Context, sides: [f32; 3]) {
         let density = f64::from(ctx.pixels_per_point());
         self.drawings
-            .begin(SIDES.map(|side| f64::from(side) * density), false);
+            .begin(sides.map(|side| f64::from(side) * density), false);
     }
 
     /// Peint ce schéma dans ce cadre, sur la couleur du plan. Ne l'agrandit jamais.
@@ -65,23 +78,7 @@ impl Miniatures {
         let devices = session.document().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let is_drawn = devices.len() <= DRAWN && zoom >= LEAST;
-        let screen = Screen::new(&view, rect, f64::from(ctx.pixels_per_point()));
-        let mut brush = Brush {
-            ctx: &ctx,
-            rect,
-            view,
-            screen,
-            colors,
-            focus: &self.focus,
-            relief: &self.relief,
-            drawings: &mut self.drawings,
-            moving: false,
-            still: true,
-            shapes: Vec::new(),
-            quads: Mesh::default(),
-            points: Vec::new(),
-            steps: Vec::new(),
-        };
+        let mut brush = self.brush(&ctx, rect, view);
         let is_cable = |item: &&kyf_scene::Item| !matches!(item.shape, Shape::Icon { .. });
         brush.layer(items().filter(is_cable).map(|item| (item, None, 1.0)));
         for item in items() {
@@ -106,4 +103,151 @@ impl Miniatures {
             ctx.request_repaint();
         }
     }
+
+    fn brush<'a>(&'a mut self, ctx: &'a egui::Context, rect: Rect, view: View) -> Brush<'a> {
+        Brush {
+            ctx,
+            rect,
+            view,
+            screen: Screen::new(&view, rect, f64::from(ctx.pixels_per_point())),
+            colors: Palette::now(ctx).scene,
+            focus: &self.focus,
+            relief: &self.relief,
+            drawings: &mut self.drawings,
+            moving: false,
+            still: true,
+            shapes: Vec::new(),
+            quads: Mesh::default(),
+            points: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    /// Le même, plus grand et avec les noms : les dessins et les noms gardent une taille qui se lit, et le schéma se resserre autour
+    /// d'eux. Un nom qui en couvrirait un autre va à côté de son dessin, ou ne s'écrit pas.
+    pub fn paint_named(&mut self, painter: &egui::Painter, rect: Rect, session: &Session) {
+        let ctx = painter.ctx().clone();
+        let devices = session.document().devices();
+        if devices.len() > DRAWN {
+            self.begin(&ctx);
+            self.paint(painter, rect, session);
+            return;
+        }
+        let palette = Palette::now(&ctx);
+        let ground = crate::theme::color(palette.scene, kyf_scene::Token::Plan);
+        let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+        painter.rect_filled(rect, 0, ground);
+        if devices.is_empty() {
+            return;
+        }
+        let lay = |name: &str| painter.layout_no_wrap(name.to_owned(), strong(NAME), palette.ink);
+        let all: Vec<Placed> = devices
+            .iter()
+            .map(|device| Placed {
+                kind: &device.kind,
+                center: Point::new(device.position.x, device.position.y),
+                name: lay(&device.name),
+            })
+            .collect();
+        let room = rect.shrink(PAD + 2.0).size();
+        let zoom = fit(&all, room);
+        let side = side(zoom);
+        let place = bounds(&all, zoom);
+        let middle = place.center();
+        let view = View {
+            zoom,
+            origin: Point::new(
+                f64::from(middle.x - rect.width() / 2.0) / zoom,
+                f64::from(middle.y - rect.height() / 2.0) / zoom,
+            ),
+        };
+        self.begin_at(&ctx, LARGE);
+        self.drawings.learn(all.iter().map(|one| one.kind));
+        let mut brush = self.brush(&ctx, rect, view);
+        let is_cable =
+            |item: &&kyf_scene::Item| matches!(item.shape, Shape::Path { .. } | Shape::Ring { .. });
+        let items = session.scene().items.iter();
+        brush.layer(items.filter(is_cable).map(|item| (item, None, 1.0)));
+        brush.flush();
+        painter.extend(std::mem::take(&mut brush.shapes));
+        let at = |point: Point| {
+            let at = view.to_screen(point);
+            rect.min + vec2(at.x as f32, at.y as f32)
+        };
+        let icon = |one: &Placed<'_>| Rect::from_center_size(at(one.center), Vec2::splat(side));
+        let icons: Vec<Rect> = all.iter().map(icon).collect();
+        let mut names: Vec<Rect> = Vec::new();
+        for (rank, one) in all.iter().enumerate() {
+            let (icon, size) = (icons[rank], one.name.size());
+            let ways = [
+                Align2::CENTER_TOP.anchor_size(icon.center_bottom() + vec2(0.0, UNDER), size),
+                Align2::LEFT_CENTER.anchor_size(icon.right_center() + vec2(3.0, 0.0), size),
+                Align2::RIGHT_CENTER.anchor_size(icon.left_center() - vec2(3.0, 0.0), size),
+                Align2::CENTER_BOTTOM.anchor_size(icon.center_top() - vec2(0.0, UNDER), size),
+            ];
+            let is_free = |place: &Rect| {
+                let own = place.shrink(0.5);
+                let others = icons.iter().enumerate().filter(|(other, _)| *other != rank);
+                rect.contains_rect(own)
+                    && !names.iter().any(|name| name.intersects(own))
+                    && !others
+                        .map(|(_, icon)| icon)
+                        .any(|icon| icon.shrink(3.0).intersects(own))
+            };
+            let Some(way) = ways.into_iter().find(is_free) else {
+                continue;
+            };
+            names.push(way);
+            // Un câble passe derrière un nom, jamais à travers.
+            painter.rect_filled(way.expand2(vec2(2.0, 0.0)), 0, ground);
+            painter.galley(way.min, Arc::clone(&one.name), palette.ink);
+        }
+        for (one, icon) in all.iter().zip(&icons) {
+            brush.drawings.paint(&painter, one.kind, icon.center(), side);
+        }
+        if self.drawings.late() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Un équipement d'un aperçu.
+struct Placed<'a> {
+    kind: &'a str,
+    center: Point,
+    name: Arc<Galley>,
+}
+
+/// Le côté des dessins à ce zoom : un peu plus grands que sur le plan.
+fn side(zoom: f64) -> f32 {
+    let wanted = (device_side(DeviceSize::Normal) * zoom * 1.3) as f32;
+    let fits = LARGE.into_iter().rev().find(|side| *side <= wanted);
+    fits.unwrap_or(LARGE[0])
+}
+
+/// La place de tous les dessins et de leurs noms à ce zoom.
+fn bounds(all: &[Placed<'_>], zoom: f64) -> Rect {
+    let half = side(zoom) / 2.0;
+    let place = |one: &Placed<'_>| {
+        let at = pos2((one.center.x * zoom) as f32, (one.center.y * zoom) as f32);
+        let wide = half.max(one.name.size().x / 2.0);
+        let low = half + UNDER + one.name.size().y;
+        Rect::from_min_max(at - vec2(wide, half), at + vec2(wide, low))
+    };
+    all.iter().map(place).fold(Rect::NOTHING, Rect::union)
+}
+
+/// Le plus grand zoom où tout tient dans cette place, sans dépasser la taille du plan.
+fn fit(all: &[Placed<'_>], room: Vec2) -> f64 {
+    let (mut low, mut high) = (0.01, 1.0);
+    for _ in 0..18 {
+        let middle = f64::midpoint(low, high);
+        let needs = bounds(all, middle).size();
+        if needs.x <= room.x && needs.y <= room.y {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low
 }

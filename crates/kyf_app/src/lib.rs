@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod file_texts;
 pub mod files;
 pub mod focus;
+pub mod home_texts;
 pub mod import;
 mod index;
 pub mod launch;

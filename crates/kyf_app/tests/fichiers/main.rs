@@ -17,5 +17,6 @@ mod lancement;
 mod monde;
 mod onglets;
 mod protege;
+mod recents;
 mod relecture;
 mod reprise;

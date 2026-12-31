@@ -9,10 +9,18 @@
 //!
 //! L'heure est un temps écoulé depuis un moment quelconque, toujours le même.
 
+mod home;
+mod past;
+mod removal;
+
+pub use home::{Preview, Recents};
+pub use past::History;
+pub use removal::Which;
+
 use crate::clipboard::Clipboard;
 use crate::files::{
-    self, Demand, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId, NotOpened,
-    Overwrite, RecoveryJob, RecoveryReply, Reply, Spare, State, Work,
+    self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
+    NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfJob, ShelfReply, Spare, State, Work,
 };
 use crate::files::{Effect, Said};
 use crate::import::Kept;
@@ -34,6 +42,8 @@ const UNTITLED: &str = "Nouveau schéma";
 /// Un schéma ouvert.
 pub struct Tab {
     session: Session,
+    /// La version que l'on regarde à sa place. Rien d'elle ne s'enregistre.
+    viewed: Option<Box<Session>>,
     keeping: Keeping,
     /// L'état du document la dernière fois qu'on l'a dit à `keeping`.
     told: Version,
@@ -52,6 +62,7 @@ impl Tab {
         Self {
             told: session.version(),
             session,
+            viewed: None,
             keeping,
             blank: None,
             seen: 0,
@@ -65,9 +76,14 @@ impl Tab {
         self.keeping.work()
     }
 
-    /// Le schéma.
+    /// Le schéma, ou la version que l'on regarde à sa place : voir [`Tab::is_past`].
     pub fn session(&self) -> &Session {
-        &self.session
+        self.viewed.as_deref().unwrap_or(&self.session)
+    }
+
+    /// Vrai si l'on regarde une version : rien ne se modifie, et [`Tabs::save`] répond [`Save::Past`].
+    pub fn is_past(&self) -> bool {
+        self.viewed.is_some()
     }
 
     /// Son enregistrement.
@@ -123,6 +139,8 @@ struct Opening {
     errand: Errand,
     path: PathBuf,
     group: u64,
+    /// La ligne des récents d'où vient la demande.
+    from: Option<home::From>,
 }
 
 /// Des fichiers demandés d'un coup : leurs refus se disent ensemble.
@@ -179,6 +197,22 @@ pub enum Notice {
     InClear(String),
     /// Un reste n'a pas pu être écarté : il est toujours là.
     NotSetAside(String, Failure),
+    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet.
+    Recycled(String),
+    /// Il est revenu à sa place.
+    Restored(String),
+    /// Il est toujours à la Corbeille.
+    NotRestored(String, Failure),
+    /// Ni à la Corbeille, ni effacé : le fichier n'a pas bougé.
+    NotRemoved(String, Failure),
+    /// Le fichier est effacé. Ses versions, selon la question.
+    Erased(String),
+    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous.
+    PartlyErased(String, usize),
+    /// Une version ne s'ouvre pas. Rien n'a changé.
+    VersionLost(String),
+    /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.
+    NotGoneBack(String, Failure),
 }
 
 /// Une question qui attend une réponse.
@@ -193,6 +227,23 @@ pub enum Question {
     Replace(Work, PathBuf),
     /// Le fichier a changé ailleurs : [`Tabs::choose`].
     Conflict(Work),
+    /// Pas de Corbeille où est ce fichier, et rien n'est effacé : [`Tabs::erase`] ou [`Tabs::spare`].
+    NoBin(Doomed),
+    /// « Supprimer pour de bon ? » : [`Tabs::erase`] ou [`Tabs::spare`].
+    Erase(Doomed),
+}
+
+impl Question {
+    /// Le travail qu'elle concerne. Celui d'un fichier qui n'est pas ouvert n'a pas d'onglet.
+    pub fn work(&self) -> Work {
+        match self {
+            Self::Leave(work)
+            | Self::Unprotected(work, _)
+            | Self::Replace(work, _)
+            | Self::Conflict(work) => *work,
+            Self::NoBin(doomed) | Self::Erase(doomed) => doomed.work(),
+        }
+    }
 }
 
 /// Sans chemin entier : voir [`files::Place`].
@@ -203,6 +254,8 @@ impl fmt::Debug for Question {
             Self::Unprotected(work, path) => ("Unprotected", work, Some(path)),
             Self::Replace(work, path) => ("Replace", work, Some(path)),
             Self::Conflict(work) => ("Conflict", work, None),
+            Self::NoBin(doomed) => ("NoBin", &doomed.work, Some(&doomed.path)),
+            Self::Erase(doomed) => ("Erase", &doomed.work, Some(&doomed.path)),
         };
         let mut shown = f.debug_tuple(name);
         shown.field(work);
@@ -237,6 +290,8 @@ pub enum Save {
     Where,
     /// On regarde seulement : proposer d'enregistrer une copie.
     ReadOnly,
+    /// On regarde une version : il n'y a rien à enregistrer.
+    Past,
 }
 
 /// Un nom déjà pris, en attendant oui ou non.
@@ -263,6 +318,9 @@ pub struct Tabs {
     replacing: Option<Replacing>,
     /// La copie qui ne serait pas chiffrée.
     unprotected: Option<(Work, PathBuf)>,
+    recents: Recents,
+    history: Option<History>,
+    removing: removal::Removing,
     clipboard: Clipboard,
     out: Vec<Demand>,
     events: VecDeque<Event>,
@@ -306,7 +364,11 @@ impl Tabs {
     pub fn desk(&mut self) -> Option<(&mut Session, &mut Clipboard)> {
         let shown = self.shown?;
         let tab = self.all.iter_mut().find(|tab| tab.work() == shown)?;
-        Some((&mut tab.session, &mut self.clipboard))
+        let session = match &mut tab.viewed {
+            Some(viewed) => viewed,
+            None => &mut tab.session,
+        };
+        Some((session, &mut self.clipboard))
     }
 
     /// Ce qui est arrivé depuis le dernier appel.
@@ -327,6 +389,12 @@ impl Tabs {
         let mut leaving = self.all.iter().filter(is_asked);
         if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
             return Some(Question::Leave(tab.work()));
+        }
+        if let Some(doomed) = &self.removing.for_good {
+            return Some(Question::Erase(doomed.clone()));
+        }
+        if let Some(doomed) = &self.removing.no_bin {
+            return Some(Question::NoBin(doomed.clone()));
         }
         let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
         let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
@@ -360,8 +428,13 @@ impl Tabs {
     /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
     /// l'on regarde, lui laisse sa place et son nom.
     pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        self.add_named(document, UNTITLED, now)
+    }
+
+    /// Le même, qui porte ce nom : celui de son modèle, puis « Étage 2 » s'il est pris.
+    pub fn add_named(&mut self, document: Document, name: &str, now: Duration) -> Work {
         let rank = self.make_room();
-        let title = self.unique(UNTITLED);
+        let title = self.unique(name);
         self.start(document, title, false, rank, now)
     }
 
@@ -406,6 +479,10 @@ impl Tabs {
 
     /// Ouvre des fichiers, chacun dans son onglet. Un fichier déjà ouvert ramène au sien.
     pub fn open(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.open_from(paths, None);
+    }
+
+    fn open_from(&mut self, paths: impl IntoIterator<Item = PathBuf>, from: Option<home::From>) {
         self.counter += 1;
         let group = self.counter;
         let before = self.opening.len();
@@ -413,7 +490,12 @@ impl Tabs {
             let errand = Errand::new(Work::start(), &path);
             self.out
                 .push(Demand::File(errand.clone(), FileJob::Open(path.clone())));
-            self.opening.push(Opening { errand, path, group });
+            self.opening.push(Opening {
+                errand,
+                path,
+                group,
+                from,
+            });
         }
         let asked = self.opening.len() - before;
         if asked > 0 {
@@ -541,6 +623,9 @@ impl Tabs {
         let Some(tab) = self.tab(Some(work)) else {
             return Save::Underway;
         };
+        if tab.is_past() {
+            return Save::Past;
+        }
         if tab.keeping.path().is_none() {
             return Save::Where;
         }
@@ -837,6 +922,41 @@ impl Tabs {
         self.show(work, now);
     }
 
+    /// Les schémas sans fichier que l'on a fermés depuis le lancement, le dernier d'abord. L'accueil les montre avec ceux des lancements
+    /// d'avant : voir [`Tabs::leftovers`].
+    pub fn closed_drafts(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_none())
+    }
+
+    /// Les schémas fermés depuis le lancement dont le fichier n'a pas tout le travail, le dernier d'abord. [`Tabs::reopen_draft`] en
+    /// rouvre un.
+    pub fn closed_unsaved(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
+    }
+
+    /// En rouvre un.
+    pub fn reopen_draft(&mut self, work: Work, now: Duration) {
+        if let Some(rank) = self.closed.iter().position(|(_, tab)| tab.work() == work) {
+            self.reopen_at(rank, now);
+        }
+    }
+
+    /// « Écarter » l'un d'eux : sa copie va dans les versions. Rien si tout est dans son fichier.
+    pub fn set_draft_aside(&mut self, work: Work, now: Duration) {
+        let is_own = |(_, tab): &(usize, Tab)| {
+            tab.work() == work && (tab.keeping.path().is_none() || tab.keeping.has_unsaved())
+        };
+        let Some(rank) = self.closed.iter().position(is_own) else {
+            return;
+        };
+        self.closed[rank].1.keeping.set_draft_aside();
+        self.follow(work, now);
+        let (_, tab) = self.closed.remove(rank);
+        self.forget(&tab);
+    }
+
     /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
     pub fn seek_leftovers(&mut self) {
         self.out
@@ -925,6 +1045,8 @@ impl Tabs {
     /// déjà remplacé.
     pub fn receive(&mut self, reply: Reply, now: Duration) {
         match reply {
+            // En attendant le corps : personne ne le demande encore.
+            Reply::File(_, FileReply::Removed(_)) => {}
             Reply::File(errand, reply) => {
                 if let Some(rank) = self.opening.iter().position(|one| one.errand == errand) {
                     let opening = self.opening.remove(rank);
@@ -959,6 +1081,21 @@ impl Tabs {
                     self.follow(work, now);
                 }
             }
+            Reply::Shelf(reply) => self.shelved(reply),
+        }
+    }
+
+    fn shelved(&mut self, reply: ShelfReply) {
+        match reply {
+            ShelfReply::Recents(lines) => self.recents.arrived(lines),
+            ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),
+            ShelfReply::Versions(work, lines) => {
+                if let Some(history) = self.history.as_mut().filter(|history| history.work == work) {
+                    (history.lines, history.is_known) = (lines, true);
+                }
+            }
+            // En attendant le corps : personne ne le demande encore.
+            ShelfReply::Looked(..) | ShelfReply::Kept(..) | ShelfReply::Erased(..) => {}
         }
     }
 
@@ -983,7 +1120,12 @@ impl Tabs {
     }
 
     fn opened(&mut self, opening: Opening, reply: FileReply, now: Duration) {
-        let Opening { errand, path, group } = opening;
+        let Opening {
+            errand,
+            path,
+            group,
+            from,
+        } = opening;
         let work = errand.work();
         let Some(rank) = self.groups.iter().position(|one| one.id == group) else {
             return;
@@ -994,10 +1136,16 @@ impl Tabs {
             FileReply::Opened(opened) => {
                 let mut session = opened.session;
                 session.freeze(opened.lock.is_some());
-                let keeping = Keeping::opened(errand, &session, opened.place, opened.lock);
+                let mut keeping = Keeping::opened(errand, &session, opened.place, opened.lock);
+                keeping.show_file(session.saving());
                 let place = keeping.path().map(Path::to_owned);
                 self.add_tab(Tab::new(session, keeping));
                 self.announce(work, place.as_deref());
+                // D'abord dans la liste : c'est là que l'autre ligne lui laisse son épingle.
+                self.follow(work, now);
+                if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
+                    self.follow_recent(id, place);
+                }
                 found = Some(work);
             }
             FileReply::TakenBy(other) => {
@@ -1008,7 +1156,11 @@ impl Tabs {
                 }
                 if let Some(tab) = self.get(other) {
                     let name = tab.name();
+                    let place = tab.keeping().path().map(Path::to_owned);
                     self.say(other, Notice::AlreadyOpen(name));
+                    if let (Some(home::From::Sought(id)), Some(place)) = (from, &place) {
+                        self.follow_recent(id, place);
+                    }
                     found = Some(other);
                 } else {
                     // Oublié ici, mais pas encore par un fil retenu ailleurs.
@@ -1017,7 +1169,18 @@ impl Tabs {
                     self.groups[rank].refused.push((path, NotOpened { why, spare }));
                 }
             }
-            FileReply::NotOpened(refused) => self.groups[rank].refused.push((path, *refused)),
+            FileReply::NotOpened(refused) => {
+                // La ligne le dit elle-même.
+                let is_told = match (from, &refused.why) {
+                    (Some(home::From::Line(id)), files::Unopened::Storage(error)) => {
+                        self.recents.mark(id, error)
+                    }
+                    _ => false,
+                };
+                if !is_told {
+                    self.groups[rank].refused.push((path, *refused));
+                }
+            }
             // Le fil a échoué sans pouvoir lire.
             _ => self.groups[rank].refused.push((
                 path,
@@ -1081,6 +1244,7 @@ impl Tabs {
         self.close_ready(now);
         if self.is_ready_to_quit(now) {
             self.set_drafts_aside(now);
+            self.forget_hidden();
         }
         let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
         for work in closed {
@@ -1151,6 +1315,10 @@ impl Tabs {
                     let name = tab.name();
                     self.say(other, Notice::AlreadyOpen(name));
                 }
+            }
+            Effect::Seen(seen) => {
+                self.recents.saw(&seen);
+                self.out.push(Demand::Shelf(ShelfJob::Seen(seen)));
             }
             Effect::Say(said) => self.hear(work, name, said),
         }

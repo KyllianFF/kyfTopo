@@ -1,6 +1,8 @@
 //! Les couleurs de l'interface, les polices et les réglages d'egui.
 
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, Theme};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Painter, Rect, Stroke, StrokeKind, Theme,
+};
 use kyf_scene::font::Face;
 use kyf_scene::theme::Theme as Scene;
 use std::sync::Arc;
@@ -27,6 +29,8 @@ pub struct Palette {
     pub active: Color32,
     /// Texte posé sur ce fond.
     pub on_active: Color32,
+    /// Une ligne sous la souris, plus légère que celle qui est retenue. En contraste élevé, son contour la montre : voir [`Palette::hover`].
+    pub soft: Color32,
     /// Texte, et bouton principal.
     pub ink: Color32,
     /// Texte second.
@@ -57,6 +61,7 @@ const LIGHT: Palette = Palette {
     surface: Color32::from_gray(0xf0),
     active: Color32::from_gray(0xd9),
     on_active: Color32::from_gray(0x1a),
+    soft: Color32::from_gray(0xe6),
     ink: Color32::from_gray(0x1a),
     second: Color32::from_gray(0x49),
     on_ink: Color32::from_gray(0xff),
@@ -76,6 +81,7 @@ const DARK: Palette = Palette {
     surface: Color32::from_gray(0x30),
     active: Color32::from_gray(0x45),
     on_active: Color32::from_gray(0xf0),
+    soft: Color32::from_gray(0x3a),
     ink: Color32::from_gray(0xf0),
     second: Color32::from_gray(0xc6),
     on_ink: Color32::from_gray(0x1a),
@@ -96,6 +102,7 @@ const CONTRAST: Palette = Palette {
     surface: Color32::BLACK,
     active: Color32::WHITE,
     on_active: Color32::BLACK,
+    soft: Color32::BLACK,
     ink: Color32::WHITE,
     second: Color32::WHITE,
     on_ink: Color32::BLACK,
@@ -110,6 +117,15 @@ const CONTRAST: Palette = Palette {
 };
 
 impl Palette {
+    /// Le fond d'une ligne sous la souris qui n'est pas celle que l'on a choisie.
+    pub fn hover(&self, painter: &Painter, rect: Rect) {
+        painter.rect_filled(rect, 0, self.soft);
+        if self.scene == Scene::Contrast {
+            let line = Stroke::new(1.0, self.ink);
+            painter.rect_stroke(rect.shrink(2.0), 0, line, StrokeKind::Inside);
+        }
+    }
+
     /// La palette d'un thème.
     pub const fn of(theme: Theme) -> Self {
         match theme {

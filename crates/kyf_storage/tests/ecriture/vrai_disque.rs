@@ -282,7 +282,7 @@ fn un_lien_reste_un_lien() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use kyf_storage::{Entry, Fault, Identity, Look, Reason, Secrecy};
+    use kyf_storage::{Binned, Entry, Fault, Identity, Look, Reason, Secrecy, Whereabouts};
     use std::cell::Cell;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::process::CommandExt;
@@ -580,6 +580,15 @@ mod windows {
         fn remove(&self, path: &Path) -> Result<(), Fault> {
             DISK.remove(path)
         }
+        fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
+            DISK.recycle(path, known)
+        }
+        fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
+            DISK.restore(binned, path)
+        }
+        fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+            DISK.erase(path, known)
+        }
         fn is_held(&self, path: &Path) -> bool {
             DISK.is_held(path)
         }
@@ -601,8 +610,8 @@ mod windows {
         fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
             DISK.is_private(folder)
         }
-        fn is_at_hand(&self, path: &Path) -> bool {
-            DISK.is_at_hand(path)
+        fn whereabouts(&self, path: &Path) -> Whereabouts {
+            DISK.whereabouts(path)
         }
         fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
             DISK.lock(path, make)

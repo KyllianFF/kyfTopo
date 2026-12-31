@@ -8,7 +8,7 @@ use super::jobs::{
     Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
-use super::{Foreign, Note, Saving, open};
+use super::{Foreign, Note, Removed, Saving, open};
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
@@ -168,6 +168,8 @@ impl<D: Disk> FileDesk<D> {
                     Ok(()) => self.check(errand),
                 })
             }
+            // En attendant le corps : rien ne bouge.
+            FileJob::Remove(_) => Ok(FileReply::Removed(Removed::Failed(Failure::Crash))),
             FileJob::Forget => {
                 self.held.remove(&errand.handle());
                 return None;
