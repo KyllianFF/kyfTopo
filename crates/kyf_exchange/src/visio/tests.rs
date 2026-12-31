@@ -1,5 +1,7 @@
 use super::*;
-use kyf_model::{CableShape, DeviceSize, Document, LineStyle, Medium, PortMode, Position, Speed};
+use crate::drawio::Level;
+use crate::drawio::cells::Area;
+use kyf_model::{CableShape, Device, DeviceSize, Document, LineStyle, Medium, PortMode, Position, Speed};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -526,6 +528,211 @@ fn ce_qu_un_groupe_devenu_equipement_contient_est_compte() {
     );
     let said = format!("{:?}", page.report);
     assert!(said.contains("Numéro") && !said.contains("TEMOIN") && !said.contains("temoin"));
+}
+
+/// Une icône dessinée à la main avec des connecteurs reste un équipement : ses morceaux n'ont pas de nom.
+#[test]
+fn une_icone_maison_reste_un_equipement() {
+    let box_of = |id: usize, x: f64, text: &str| shape(id, RECTANGLE, x, 1.0, text, "");
+    let name = shape(8, RECTANGLE, 1.0, 0.2, "Pare-feu maison", "");
+    let straight = cable(7, [0.8, 1.0], [2.8, 1.0], "");
+    // Avec un coude, un câble qui revient à son équipement se dessinerait.
+    let bends = trace(&[("MoveTo", 0.0, 0.0), ("LineTo", 1.0, 0.5), ("LineTo", 2.0, 0.0)]);
+    let bent = cable(7, [0.8, 1.0], [2.8, 1.0], &bends);
+    let place = cells(&[("PinX", 1.0), ("PinY", 1.0), ("Width", 1.0), ("Height", 1.0)]);
+    let nested = |id: usize, inside: &str| {
+        format!("<Shape ID=\"{id}\" Type=\"Group\">{place}<Shapes>{inside}</Shapes></Shape>")
+    };
+    let switch = shape(1, SWITCH, 2.0, 5.0, "A", "");
+    let out = cable(3, [2.5, 5.0], [5.0, 5.0], "");
+    let glues = [glue(3, 1, 4), glue(7, 5, 6)];
+    let mute = box_of(5, 0.5, "") + &box_of(6, 3.0, "");
+    // Le connecteur peut être resté sur la page, et une seule des deux formes porter un texte.
+    let half = box_of(5, 0.5, "Pare-feu maison") + &box_of(6, 3.0, "");
+    for (inside, outside, drawings) in [
+        (format!("{mute}{straight}{name}"), "", 3),
+        (format!("{mute}{bent}{name}"), "", 3),
+        (format!("{mute}{name}"), &*bent, 3),
+        (format!("{half}{bent}"), "", 2),
+    ] {
+        let shapes = [switch.clone(), group(4, &inside), out.clone(), outside.to_owned()];
+        let page = read_page(&shapes, &glues);
+        assert_eq!(
+            names(&page.document),
+            [("A", "switch"), ("Pare-feu maison", "generique")]
+        );
+        assert_eq!(page.document.links().len(), 1);
+        assert_eq!(counts(&page.report), [(Reason::Drawing, drawings)]);
+    }
+    // Deux équipements reliés, connus par leur nom ou par leur forme : le groupe reste une zone.
+    for inside in [
+        box_of(5, 0.5, "Baie nord") + &box_of(6, 3.0, "Baie sud"),
+        nested(5, &box_of(9, 0.5, "Baie nord")) + &nested(6, &box_of(10, 0.5, "Baie sud")),
+        shape(5, SWITCH, 0.5, 1.0, "", "") + &box_of(6, 3.0, "Baie sud"),
+    ] {
+        let page = read_page(
+            &[switch.clone(), group(4, &(inside + &straight)), out.clone()],
+            &glues,
+        );
+        assert_eq!(page.document.devices().len(), 3);
+        assert_eq!(page.document.links().len(), 1);
+        assert_eq!(page.report.count(Reason::CableToDrawing), 1);
+    }
+}
+
+/// Une forme dont le texte nomme l'équipement d'à côté est dite par ce nom.
+#[test]
+fn une_forme_qui_donne_son_nom_ne_compte_qu_une_fois() {
+    let inside = shape(5, SWITCH, 1.0, 1.0, "", "") + &shape(6, RECTANGLE, 1.0, 0.2, "Accueil", "");
+    let page = read_page(&[group(4, &inside)], &[]);
+    assert_eq!(names(&page.document), [("Accueil", "switch")]);
+    assert_eq!(counts(&page.report), [(Reason::Grouping, 1)]);
+}
+
+/// Ce que l'essai au hasard pose sur une page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sketch {
+    Group,
+    /// Un rectangle, avec ou sans texte.
+    Box(bool),
+    /// Un switch, avec ou sans texte.
+    Switch(bool),
+    /// Une image ou un document posé, avec ou sans texte.
+    Foreign(&'static str, bool),
+    Line,
+}
+
+/// Une forme de l'essai au hasard : sa sorte, le rang de son groupe, et sa place dans lui.
+#[derive(Debug)]
+struct Placed {
+    sort: Sketch,
+    parent: Option<usize>,
+    pin: [f64; 2],
+}
+
+fn draw(all: &[Placed], of: Option<usize>) -> String {
+    let own = all.iter().enumerate().filter(|(_, one)| one.parent == of);
+    let own = own.map(|(rank, one)| {
+        let (id, [x, y]) = (rank + 1, one.pin);
+        let text = |has_text: bool| if has_text { format!("Forme {id}") } else { String::new() };
+        let place = |side: f64| cells(&[("PinX", x), ("PinY", y), ("Width", side), ("Height", side)]);
+        match one.sort {
+            Sketch::Group => format!(
+                "<Shape ID=\"{id}\" Type=\"Group\">{}<Shapes>{}</Shapes></Shape>",
+                place(2.0),
+                draw(all, Some(rank))
+            ),
+            Sketch::Box(has_text) => shape(id, RECTANGLE, x, y, &text(has_text), ""),
+            Sketch::Switch(has_text) => shape(id, SWITCH, x, y, &text(has_text), ""),
+            Sketch::Foreign(kind, has_text) => format!(
+                "<Shape ID=\"{id}\" Type=\"Foreign\">{}<ForeignData ForeignType=\"{kind}\"/><Text>{}</Text></Shape>",
+                place(0.2),
+                text(has_text)
+            ),
+            // Loin de tout : seule sa colle dit où il mène.
+            Sketch::Line => cable(id, [x, 300.0 + y], [x + 0.7, 310.0 + y], &format!("<Text>fil {id}.</Text>")),
+        }
+    });
+    own.collect()
+}
+
+/// Au hasard : chaque forme, chaque objet et chaque trait est repris ou compté, et une seule fois.
+#[test]
+fn rien_ne_manque_et_rien_ne_compte_deux_fois() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut pick = |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % most as u64) as usize
+    };
+    for turn in 0..1_500 {
+        let mut all: Vec<Placed> = Vec::new();
+        for rank in 0..2 + pick(8) {
+            let is_group = |rank: &usize| all[*rank].sort == Sketch::Group;
+            let groups: Vec<usize> = (0..rank).filter(is_group).collect();
+            let parent = (!groups.is_empty() && pick(4) > 0).then(|| groups[pick(groups.len())]);
+            let has_text = pick(3) > 0;
+            let sort = match pick(12) {
+                0..3 => Sketch::Group,
+                3..6 => Sketch::Box(has_text),
+                6 => Sketch::Switch(has_text),
+                7 => Sketch::Foreign("Object", has_text),
+                8 => Sketch::Foreign("Bitmap", has_text),
+                _ => Sketch::Line,
+            };
+            // Chaque forme a son centre à elle, même au fond de plusieurs groupes.
+            let own = rank as f64;
+            let pin = if parent.is_some() {
+                [0.2 + own * 0.17, 0.3 + own * own * 0.019]
+            } else {
+                [3.0 + own * 3.0, 5.0]
+            };
+            all.push(Placed { sort, parent, pin });
+        }
+        let is_line = |rank: &usize| all[*rank].sort == Sketch::Line;
+        let (lines, others): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(is_line);
+        let mut glues = Vec::new();
+        for line in lines.iter().filter(|_| !others.is_empty()) {
+            let [from, to] = [0, 1].map(|_| others[pick(others.len())] + 1);
+            match pick(6) {
+                0 => {}
+                1 => glues.push(format!(
+                    "<Connect FromSheet=\"{}\" FromCell=\"BeginX\" ToSheet=\"{from}\"/>",
+                    line + 1
+                )),
+                _ => glues.push(glue(line + 1, from, to)),
+            }
+        }
+        let page = read_page(&[draw(&all, None)], &glues);
+        let told = || {
+            format!(
+                "dessin {turn}\n{all:#?}\n{glues:#?}\n{:?}\n{:?}",
+                page.document, page.report
+            )
+        };
+
+        // Le centre d'une forme sur le plan : un groupe de deux pouces commence un pouce avant le sien.
+        let center = |rank: usize| {
+            let ([mut x, mut y], mut next) = (all[rank].pin, all[rank].parent);
+            while let Some(parent) = next {
+                (x, y) = (x + all[parent].pin[0] - 1.0, y + all[parent].pin[1] - 1.0);
+                next = all[parent].parent;
+            }
+            at(x * 96.0, (10.0 - y) * 96.0)
+        };
+        let is_near = |a: Position, b: Position| (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0;
+        let notes = page.report.notes().iter();
+        let notes =
+            notes.filter(|note| note.reason.level() == Level::Left && note.reason != Reason::CableText);
+        let items: Vec<_> = notes.flat_map(|note| &note.items).collect();
+        let devices = page.document.devices();
+        for &rank in &others {
+            let (place, text) = (center(rank), format!("Forme {}", rank + 1));
+            let is_here = |device: &&Device| is_near(device.position, place);
+            let as_device = devices.iter().filter(is_here).count();
+            let is_left = |area: Area| {
+                let half = at(area.width / 2.0, area.height / 2.0);
+                is_near(at(area.corner.x + half.x, area.corner.y + half.y), place)
+            };
+            let as_left = items.iter().filter(|item| item.area.is_some_and(is_left)).count();
+            // Le texte d'une image ou d'un objet peut nommer un équipement : l'image, elle, reste laissée.
+            let is_foreign = matches!(all[rank].sort, Sketch::Foreign(..));
+            let is_name = |device: &&Device| !is_here(device) && *device.name == *text && !is_foreign;
+            let as_name = devices.iter().filter(is_name).count();
+            assert_eq!(as_device + as_left + as_name, 1, "forme {}, {}", rank + 1, told());
+        }
+        let mut left = 0;
+        for line in &lines {
+            let text = format!("fil {}.", line + 1);
+            let count = items.iter().filter(|item| item.text == text).count();
+            assert!(count <= 1, "{text} {}", told());
+            left += count;
+        }
+        assert_eq!(left + page.document.links().len(), lines.len(), "{}", told());
+        let is_loop = |link: &kyf_model::Link| link.a.device == link.b.device;
+        assert!(!page.document.links().iter().any(is_loop), "{}", told());
+    }
 }
 
 /// Une formule n'est jamais regardée : seule compte la valeur que Visio a gardée.

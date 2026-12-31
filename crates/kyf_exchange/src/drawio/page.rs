@@ -423,7 +423,8 @@ impl<'a, 'w> Reader<'a, 'w> {
                 continue;
             };
             let is_port = self.port_text(rank).is_some();
-            self.has_shapes[parent] |= !is_port && self.looks[rank] != Some(Look::Text);
+            self.has_shapes[parent] |=
+                !is_port && !self.is_label(rank) && self.looks[rank] != Some(Look::Text);
             if is_port && self.owners[parent].is_none() && self.inside[parent].0 == 0 {
                 self.kinds[parent] = Some(self.kind_by_label(parent));
                 self.owners[parent] = Some(parent);
@@ -460,7 +461,13 @@ impl<'a, 'w> Reader<'a, 'w> {
         self.is_shape(rank)
             && looks.contains(&self.looks[rank])
             && !self.has_shapes[rank]
+            && !self.is_label(rank)
             && self.port_text(rank).is_none()
+    }
+
+    /// Vrai pour une image ou un objet dont seul le texte sert : il peut nommer l'équipement où elle est.
+    fn is_label(&self, rank: usize) -> bool {
+        self.cell(rank).given.as_ref().is_some_and(|given| given.is_label)
     }
 
     fn kind_by_label(&self, rank: usize) -> Kind {
@@ -584,7 +591,8 @@ impl<'a, 'w> Reader<'a, 'w> {
         // Les textes rangés avec un équipement, ou dans le même groupe s'il y est seul.
         let mut captions: HashMap<usize, Vec<usize>> = HashMap::new();
         for rank in self.all().filter(|rank| self.is_shape(*rank)) {
-            let is_caption = matches!(self.looks[rank], Some(Look::Text | Look::Drawing));
+            let is_caption =
+                matches!(self.looks[rank], Some(Look::Text | Look::Drawing)) || self.is_label(rank);
             if self.kinds[rank].is_some() || !is_caption || self.lines[rank].is_empty() {
                 continue;
             }
@@ -688,8 +696,8 @@ impl<'a, 'w> Reader<'a, 'w> {
                     interfaces.push(Interface::new(id, port));
                 }
             } else if lines.is_empty() {
-                // Un dessin reste laissé : seul son texte sert.
-                self.used[*caption] = self.looks[*caption] == Some(Look::Text);
+                // Ce nom dit la forme qui le porte, mais pas ce qu'une image ou un objet montre.
+                self.used[*caption] = !self.is_label(*caption);
                 lines.clone_from(&self.lines[*caption]);
             }
         }
