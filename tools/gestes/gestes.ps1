@@ -28,6 +28,7 @@ $touches = @{
     Echap = 0x01; Tab = 0x0F; Entree = 0x1C; Ctrl = 0x1D; Maj = 0x2A; F2 = 0x3C
     Alt = 0x38; F10 = 0x44; Menu = 0x15D
     Haut = 0x148; Gauche = 0x14B; Droite = 0x14D; Bas = 0x150; Suppr = 0x153
+    Debut = 0x147; Fin = 0x14F
 }
 $journal = [Collections.Generic.List[object]]::new()
 $debut = [Diagnostics.Stopwatch]::StartNew()
@@ -155,9 +156,9 @@ function Send-Raccourci([char]$Signe, [switch]$Seul) {
     Send-Touche $place $(if ($Seul) { '' } else { 'Ctrl' })
 }
 
-function Write-Texte([string]$Texte) {
+function Write-Texte([string]$Texte, [IntPtr]$Ou = $fenetre) {
     foreach ($signe in $Texte.ToCharArray()) {
-        $place, $maj = [KyfTopo.Gestes.Poste]::Signe($fenetre, $signe)
+        $place, $maj = [KyfTopo.Gestes.Poste]::Signe($Ou, $signe)
         Send-Touche $place $(if ($maj) { 'Maj' } else { '' })
     }
 }
@@ -316,9 +317,13 @@ function Switch-Fenetre {
 
 # --- Les étapes ---
 
-function Start-Kyftopo {
+# Avec des fichiers à ouvrir et un dossier de données locales à lui, s'ils sont donnés.
+function Start-Kyftopo([string[]]$Fichiers, [string]$Donnees) {
+    $lancement = @{ FilePath = Resolve-Path $Programme }
+    if ($Fichiers) { $lancement.ArgumentList = $Fichiers | ForEach-Object { "`"$_`"" } }
+    if ($Donnees) { $lancement.Environment = @{ LOCALAPPDATA = $Donnees } }
     $script:fenetre = [IntPtr]::Zero
-    $script:application = Start-Process -FilePath (Resolve-Path $Programme) -PassThru
+    $script:application = Start-Process @lancement -PassThru
     [KyfTopo.Gestes.Poste]::Viser($application.Id)
     $attente = [Diagnostics.Stopwatch]::StartNew()
     while ($fenetre -eq [IntPtr]::Zero) {
@@ -420,7 +425,8 @@ function Write-Echec($Erreur, [switch]$Court) {
 }
 
 # Chaque étape part du même état, quoi qu'aient fait les autres. S'il ne revient pas, kyfTopo est relancé.
-function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $siege, [switch]$Premiere) {
+# Une étape « seule » lance kyfTopo elle-même.
+function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $siege, [switch]$Premiere, [switch]$Seule) {
     $rang = $journal.Count + 1
     $note = [pscustomobject]@{ Nom = $Nom; Reussie = $false }
     $journal.Add($note)
@@ -430,7 +436,7 @@ function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $sieg
     }
     $chrono = [Diagnostics.Stopwatch]::StartNew()
     try {
-        if (-not $Premiere) {
+        if (-not $Premiere -and -not $Seule) {
             try { Reset-Etat $Schema }
             catch {
                 Write-Host "    avant l'étape $rang, l'état de départ ne revient pas ; kyfTopo est relancé."
@@ -853,10 +859,15 @@ try {
             param($v) (Find-Recherche $v).Valeur -ceq '' -and (Find-Noeud $v 'Brancher sur SW-Core' 'Window')
         }
         Send-Touche 'Echap'
-        $null = Wait-Vue 'le câble reposé, SW-Core toujours choisi' {
-            param($v) -not (Find-Noeud $v 'Brancher sur SW-Core' 'Window') -and (Read-Message $v) -cnotmatch '(cliquez|choisissez) ' -and
-                (Read-Choix $v) -ceq 'Équipement choisi : SW-Core'
+        # Prendre un câble a retiré le choix. Le clavier, lui, revient sur l'équipement : Entrée le choisit.
+        $null = Wait-Vue 'le câble reposé, le clavier de retour sur SW-Core, rien de choisi' {
+            param($v)
+            $c = Read-Clavier $v
+            -not (Find-Noeud $v 'Brancher sur SW-Core' 'Window') -and (Read-Message $v) -cnotmatch '(cliquez|choisissez) ' -and
+                $c -and $c.Nom.StartsWith('SW-Core, ') -and (Read-Choix $v) -ceq 'Aucun équipement choisi'
         }
+        Send-Touche 'Entree'
+        $null = Wait-Vue 'SW-Core choisi, après Entrée' { param($v) (Read-Choix $v) -ceq 'Équipement choisi : SW-Core' }
         Send-Touche 'Echap'
         $null = Wait-Vue 'plus rien de choisi, 14 câbles' { param($v) (Read-Choix $v) -ceq 'Aucun équipement choisi' -and (Read-Plan $v).Cables -eq 14 }
     }

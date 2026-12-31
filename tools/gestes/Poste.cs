@@ -66,13 +66,19 @@ namespace KyfTopo.Gestes
 
         public static int[] Ecran() => new[] { GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79) };
 
-        /// <summary>La fenêtre visible de ce programme, d'après le début de son titre, ou zéro.</summary>
-        public static IntPtr Fenetre(int pid, string titre)
+        /// <summary>La fenêtre visible de ce programme dont le titre contient ce mot, ou zéro.</summary>
+        public static IntPtr Fenetre(int pid, string titre) =>
+            Chercher(pid, fenetre => Titre(fenetre).Contains(titre, StringComparison.Ordinal));
+
+        /// <summary>La boîte de Windows que ce programme a ouverte, « Ouvrir » ou « Enregistrer sous », ou zéro. Son titre suit la langue de Windows.</summary>
+        public static IntPtr Boite(int pid) => Chercher(pid, fenetre => Classe(fenetre) == "#32770");
+
+        static IntPtr Chercher(int pid, Predicate<IntPtr> voulue)
         {
             var trouvee = IntPtr.Zero;
             EnumWindows((fenetre, _) =>
             {
-                if (Proprietaire(fenetre) != (uint)pid || !IsWindowVisible(fenetre) || !Titre(fenetre).StartsWith(titre, StringComparison.Ordinal)) return true;
+                if (Proprietaire(fenetre) != (uint)pid || !IsWindowVisible(fenetre) || !voulue(fenetre)) return true;
                 trouvee = fenetre;
                 return false;
             }, IntPtr.Zero);
@@ -385,15 +391,20 @@ namespace KyfTopo.Gestes
             return texte.ToString();
         }
 
+        static string Classe(IntPtr fenetre)
+        {
+            var texte = new StringBuilder(256);
+            GetClassNameW(fenetre, texte, texte.Capacity);
+            return texte.ToString();
+        }
+
         static string Decrire(IntPtr fenetre)
         {
             if (fenetre == IntPtr.Zero) return "aucune fenêtre";
-            var classe = new StringBuilder(256);
-            GetClassNameW(fenetre, classe, classe.Capacity);
             string nom;
             try { nom = Process.GetProcessById((int)Proprietaire(fenetre)).ProcessName; }
             catch (ArgumentException) { nom = "programme fini"; }
-            return $"{nom} (classe « {classe} », titre « {Titre(fenetre)} »)";
+            return $"{nom} (classe « {Classe(fenetre)} », titre « {Titre(fenetre)} »)";
         }
 
         delegate bool Visite(IntPtr fenetre, IntPtr rien);

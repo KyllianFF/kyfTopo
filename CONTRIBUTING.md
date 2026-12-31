@@ -19,4 +19,4 @@
 
 Avant une PR : `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, `cargo xtask architecture`.
 
-L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste. `tools/gestes/gestes.ps1` non plus : il prend la souris et le clavier, et ne tourne que par le workflow « Gestes réels », à la demande.
+L'essai `bureau` ouvre la vraie fenêtre et lit l'écran : il ne tourne que dans la CI, jamais sur un poste. `tools/gestes/gestes.ps1` non plus : il prend la souris et le clavier, et ne tourne que par le workflow « Gestes réels », à la demande : `gh workflow run gestes.yml --ref BRANCHE`. À lancer avant de fusionner ce qui change la souris, le clavier, le presse-papiers ou l'arbre d'accessibilité.

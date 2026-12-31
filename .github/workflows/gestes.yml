@@ -3,9 +3,6 @@ name: Gestes réels
 # Une vraie souris et un vrai clavier dans la vraie fenêtre. Seulement à la demande.
 on:
   workflow_dispatch:
-  # Le temps de le régler, sur sa branche seulement.
-  push:
-    branches: [essais/gestes-reels]
 
 permissions:
   contents: read
