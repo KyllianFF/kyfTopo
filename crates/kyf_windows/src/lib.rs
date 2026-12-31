@@ -21,6 +21,8 @@ mod owner;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
 #[cfg(windows)]
+mod taskbar;
+#[cfg(windows)]
 mod title_bar;
 #[cfg(windows)]
 mod trash;

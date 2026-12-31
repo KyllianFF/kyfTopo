@@ -7,6 +7,7 @@
 //! elle le relève à l'image suivante, qu'il demande à Windows.
 
 use crate::background::handle;
+use crate::taskbar::{self, Edges};
 use raw_window_handle::HasWindowHandle;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -21,12 +22,14 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SUBCL
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnableMenuItem, GWL_STYLE, GetSystemMenu, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
     HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, IsZoomed, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, PostMessageW,
+    HTTOPLEFT, HTTOPRIGHT, IsZoomed, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED, NCCALCSIZE_PARAMS, PostMessageW,
     RegisterWindowMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
-    SetMenuDefaultItem, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CANCELMODE, WM_CAPTURECHANGED,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SYSCOMMAND, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_THICKFRAME,
+    SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SetMenuDefaultItem, SetWindowPos, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOMMAND, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_THICKFRAME,
 };
 use windows_sys::w;
 
@@ -96,9 +99,13 @@ impl TitleBar {
         }
         // SAFETY: le texte est constant et se finit par un zéro.
         let menu = unsafe { RegisterWindowMessageW(w!("kyfTopo.TitleBar.Menu")) };
+        // SAFETY: même chose.
+        let frame = unsafe { RegisterWindowMessageW(w!("kyfTopo.TitleBar.Frame")) };
         let state = Rc::new(State {
             window,
             menu,
+            frame,
+            bars: Cell::new(taskbar::hidden),
             part: Cell::new(std::ptr::null()),
             is_heard: Cell::new(true),
             zones: RefCell::default(),
@@ -143,24 +150,16 @@ impl TitleBar {
     /// Ouvre le menu de la fenêtre (Restaurer, Déplacer, Fermer…) en ce point de son contenu. Il vient après l'image en cours : tant
     /// qu'il est ouvert, la fenêtre continue de se dessiner. Rend faux si Windows refuse.
     pub fn show_menu(&self, (x, y): (i32, i32)) -> bool {
-        let State { window, menu, .. } = *self.state;
-        if menu == 0 || !self.state.is_heard.get() {
+        if !self.state.is_heard.get() {
             return false;
         }
         let mut at = POINT { x, y };
         // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. `at` est à nous pendant
         // l'appel.
-        if unsafe { ClientToScreen(window, &mut at) } == 0 {
+        if unsafe { ClientToScreen(self.state.window, &mut at) } == 0 {
             return false;
         }
-        self.state.menu_at.set(Some((at.x, at.y)));
-        // SAFETY: même fenêtre ; le message ne porte aucun pointeur.
-        let is_sent = unsafe { PostMessageW(window, menu, 0, 0) } != 0;
-        if !is_sent {
-            // Sans ce message, le menu ne doit pas s'ouvrir plus tard, sur un autre.
-            self.state.menu_at.set(None);
-        }
-        is_sent
+        self.state.asks_menu((at.x, at.y))
     }
 }
 
@@ -175,6 +174,10 @@ struct State {
     window: HWND,
     /// Le message qui ouvre le menu, ou 0.
     menu: u32,
+    /// Le message qui fait recompter la place du contenu, ou 0.
+    frame: u32,
+    /// Où les barres des tâches se cachent sur un écran. Les essais mettent les leurs.
+    bars: Cell<fn(Area) -> Edges>,
     /// La part de Windows, telle que `Rc::into_raw` l'a donnée. Elle ne se rend que par ce pointeur : une adresse prise sur `&self` ne vaut
     /// que pour l'état, pas pour le compte rangé à côté.
     part: Cell<*const State>,
@@ -222,7 +225,18 @@ unsafe extern "system" fn listen(
         return answer;
     }
     // SAFETY: le message tel que Windows vient de nous le donner, sur le fil de sa fenêtre.
-    unsafe { DefSubclassProc(window, message, wparam, lparam) }
+    let answer = unsafe { DefSubclassProc(window, message, wparam, lparam) };
+    if message == WM_NCCALCSIZE && wparam != 0 {
+        // SAFETY: avec un `wparam` non nul, Windows donne cette structure, à nous pendant le message. La fenêtre vient d'y répondre et ne
+        // s'en sert plus.
+        let sizes = unsafe { &mut *(lparam as *mut NCCALCSIZE_PARAMS) };
+        // Une panique laisse la place telle que la fenêtre l'a donnée.
+        let spared = catch_unwind(AssertUnwindSafe(|| state.spares(Area::of(sizes.rgrc[0]))));
+        if let Ok(Some(content)) = spared {
+            sizes.rgrc[0] = content.rect();
+        }
+    }
+    answer
 }
 
 impl State {
@@ -231,7 +245,7 @@ impl State {
         if !self.is_heard.get() {
             return None;
         }
-        let is_on_maximize = wparam == HTMAXBUTTON as usize;
+        let (is_on_maximize, is_on_bar) = (wparam == HTMAXBUTTON as usize, wparam == HTCAPTION as usize);
         match message {
             WM_NCHITTEST => return self.hits(point(lparam)).map(|place| place as LRESULT),
             WM_NCMOUSEMOVE if is_on_maximize => {
@@ -257,6 +271,26 @@ impl State {
             // La souris est ailleurs : un appui commencé sur Agrandir ne compte plus.
             WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP | WM_NCMOUSELEAVE
             | WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => self.moves(Hover::Away),
+            // Windows n'ouvre pas de lui-même le menu d'une barre qui n'est pas la sienne. Il ne reçoit pas l'appui non plus : aucune
+            // version ne doit pouvoir garder le relâchement pour elle.
+            WM_NCRBUTTONDOWN | WM_NCRBUTTONDBLCLK if is_on_bar || is_on_maximize => return Some(0),
+            WM_NCRBUTTONUP if is_on_bar || is_on_maximize => {
+                if is_on_bar {
+                    self.asks_menu(point(lparam));
+                }
+                return Some(0);
+            }
+            // La barre des tâches vient de se cacher, ou de revenir. Après ce message : le bureau, qui l'envoie, doit pouvoir répondre.
+            WM_SETTINGCHANGE
+                if wparam == SPI_SETWORKAREA as usize && self.is_maximized() && self.frame != 0 =>
+            {
+                // SAFETY: la fenêtre reçoit ce message, donc elle vit ; celui-ci ne porte aucun pointeur.
+                unsafe { PostMessageW(self.window, self.frame, 0, 0) };
+            }
+            message if message == self.frame && message != 0 => {
+                self.recounts();
+                return Some(0);
+            }
             message if message == self.menu => {
                 let at = self.menu_at.take()?;
                 self.opens_menu(at);
@@ -282,6 +316,40 @@ impl State {
                 )
             };
         }
+    }
+
+    /// Demande le menu en ce point de l'écran. Rend faux si Windows refuse.
+    fn asks_menu(&self, at: (i32, i32)) -> bool {
+        if self.menu == 0 {
+            return false;
+        }
+        self.menu_at.set(Some(at));
+        // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. Le message ne porte aucun
+        // pointeur.
+        let is_sent = unsafe { PostMessageW(self.window, self.menu, 0, 0) } != 0;
+        if !is_sent {
+            // Sans ce message, le menu ne doit pas s'ouvrir plus tard, sur un autre.
+            self.menu_at.set(None);
+        }
+        is_sent
+    }
+
+    /// La place du contenu d'une fenêtre agrandie, si une barre des tâches se cache sur un de ses bords.
+    fn spares(&self, content: Area) -> Option<Area> {
+        if !self.is_heard.get() || !self.is_maximized() {
+            return None;
+        }
+        let screen = taskbar::screen_of(content)?;
+        let kept = taskbar::spare(content, screen, self.bars.get()(screen));
+        (kept != content).then_some(kept)
+    }
+
+    /// Fait redemander à la fenêtre la place de son contenu, sans la bouger.
+    fn recounts(&self) {
+        let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. Le pointeur nul ne sert pas,
+        // l'ordre des fenêtres ne change pas.
+        unsafe { SetWindowPos(self.window, std::ptr::null_mut(), 0, 0, 0, 0, flags) };
     }
 
     /// Un appui dont le relâchement est allé ailleurs, dans un menu ou une autre fenêtre, ne compte plus.
@@ -318,12 +386,7 @@ impl State {
         if unsafe { ClientToScreen(window, &mut corner) } == 0 {
             return None;
         }
-        let whole = Area {
-            left: whole.left,
-            top: whole.top,
-            right: whole.right,
-            bottom: whole.bottom,
-        };
+        let whole = Area::of(whole);
         let can_resize = self.has_style(WS_THICKFRAME) && !self.is_maximized();
         let zones = self.zones.try_borrow().ok()?;
         whole
@@ -405,7 +468,11 @@ impl Zones {
         if can_resize && let Some(edge) = self.edge_at(whole, at) {
             return edge;
         }
-        let inside = (at.0.saturating_sub(corner.0), at.1.saturating_sub(corner.1));
+        let mut inside = (at.0.saturating_sub(corner.0), at.1.saturating_sub(corner.1));
+        if !can_resize {
+            // Une barre des tâches cachée en haut ou à gauche a pris deux pixels : la nôtre répond encore dans ce bord.
+            inside = (inside.0.max(0), inside.1.max(0));
+        }
         if self.maximize.is_some_and(|button| button.has(inside)) {
             HTMAXBUTTON
         } else if self.drag.iter().any(|zone| zone.has(inside)) {

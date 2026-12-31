@@ -1,6 +1,8 @@
 //! Ouvre la vraie fenêtre, l'agrandit par à-coups, et lit à l'écran la partie découverte pendant que l'image
 //! suivante est retenue. Puis recommence sans la barre de titre de Windows, avec notre écouteur, et agrandit la fenêtre à tout l'écran.
 //! Le contour de notre fenêtre doit être celui de la première, devant le même fond uni.
+//! Dans les deux, un vrai clic droit sur la barre doit ouvrir le menu de Windows. Agrandie, notre fenêtre doit laisser son bord à une barre des
+//! tâches cachée : l'essai la cache, puis lui rend son réglage.
 //! Là, il demande aussi à la fenêtre ce que Windows lui demande sous la souris, clique sur Agrandir sans souris, et contrôle la sortie.
 //!
 //! Il prend l'écran : il ne tourne qu'avec `--ignored` et `KYFTOPO_BUREAU=1`, sur la machine Windows de la CI
@@ -36,11 +38,12 @@ mod windows {
     use eframe::egui::{Context, Theme, Ui, Vec2, ViewportCommand, WindowLevel, vec2};
     use kyf_desktop::app::{App, Sample};
     use kyf_desktop::theme;
-    use kyf_windows::screen::{Backdrop, Place, Probe, above, pixel, rim};
+    use kyf_windows::screen::{Backdrop, Place, Probe, Taskbar, above, call_taskbar, pixel, rim, spared};
     use kyf_windows::{Area, TitleBar, Zones};
     use std::process::ExitCode;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::sync::{Arc, Mutex, PoisonError};
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     /// Petites : l'écran de la CI fait 1 024 sur 768.
@@ -62,10 +65,17 @@ mod windows {
     const HELD_WHOLE: Duration = Duration::from_millis(700);
     /// Le temps que la fenêtre se pose.
     const SETTLED: Duration = Duration::from_millis(800);
+    /// Le temps que Windows cache la barre des tâches, la montre ou la remette.
+    const TASKBAR: Duration = Duration::from_secs(5);
+    /// Le temps qu'elle remonte sous la souris.
+    const RISES: Duration = Duration::from_millis(1500);
     /// Au-delà, quelque chose n'arrive pas.
     const LIMIT: Duration = Duration::from_secs(60);
     /// Les deux fenêtres ont eu tout leur temps : la fermeture de l'une d'elles est bloquée.
     const BLOCKED: Duration = Duration::from_secs(150);
+
+    /// Un menu a une marge invisible autour de lui.
+    const NEAR: i32 = 24;
 
     /// Notre barre, en pixels du contenu.
     const BAR: Area = Area {
@@ -82,6 +92,11 @@ mod windows {
     };
     /// Un point d'Agrandir.
     const ON_MAXIMIZE: (i32, i32) = (MAXIMIZE.left + 20, 20);
+
+    /// Où cliquer du bouton droit, et si un menu doit s'ouvrir là. La barre de Windows est au-dessus du contenu.
+    const CLICKS_WINDOWS: [((i32, i32), bool); 1] = [((200, -12), true)];
+    /// La nôtre, puis à côté d'elle, comme sur un onglet, puis encore la nôtre.
+    const CLICKS_OURS: [((i32, i32), bool); 3] = [((100, 20), true), ((350, 20), false), ((200, 30), true)];
 
     /// Ce que montre une série : le thème, et la couleur posée à la place de celle de l'application.
     ///
@@ -115,6 +130,31 @@ mod windows {
         Grow {
             series: usize,
             next: usize,
+        },
+        /// Un clic droit est en cours. Le fil rend la place du menu ouvert.
+        Click {
+            turn: usize,
+            running: Option<JoinHandle<Option<Area>>>,
+        },
+        /// Agrandie, la barre des tâches se cache.
+        Hide {
+            back: Vec2,
+            old: Option<Area>,
+            taskbar: Option<Taskbar>,
+            since: Instant,
+        },
+        /// La souris est au bord où elle se cache.
+        Rise {
+            back: Vec2,
+            old: Option<Area>,
+            taskbar: Option<Taskbar>,
+            since: Instant,
+        },
+        /// Elle a retrouvé son réglage.
+        Show {
+            back: Vec2,
+            old: Option<Area>,
+            since: Instant,
         },
         /// Tout l'écran est demandé, puis rendu. `back` : la taille d'avant, une fois l'image agrandie passée.
         Whole {
@@ -151,15 +191,10 @@ mod windows {
             self.stage = match stage {
                 Stage::Settle { series, since } => {
                     let Some((theme, witness)) = SERIES.get(series).copied() else {
-                        if self.bar.is_some() {
-                            self.places(size, false);
-                            self.click();
-                            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
-                            self.stage = Stage::Whole {
-                                back: None,
-                                since: Instant::now(),
-                            };
-                        }
+                        self.stage = Stage::Click {
+                            turn: 0,
+                            running: None,
+                        };
                         return;
                     };
                     // Le contour n'est pas le même quand une autre fenêtre a le clavier.
@@ -204,6 +239,121 @@ mod windows {
                         },
                     }
                 }
+                Stage::Click { turn, running } => {
+                    let clicks = if self.bar.is_some() {
+                        &CLICKS_OURS[..]
+                    } else {
+                        &CLICKS_WINDOWS[..]
+                    };
+                    match (clicks.get(turn), running) {
+                        (Some(((x, y), _)), None) => {
+                            let running = self.probe.as_ref().and_then(|probe| probe.right_click(*x, *y));
+                            self.check(running.is_some(), "de quoi faire un clic droit");
+                            // Sans lui, le tour suivant.
+                            let turn = turn + usize::from(running.is_none());
+                            Stage::Click { turn, running }
+                        }
+                        (Some((at, opens)), Some(running)) if running.is_finished() => {
+                            self.menu(*at, *opens, running.join().ok().flatten());
+                            Stage::Click {
+                                turn: turn + 1,
+                                running: None,
+                            }
+                        }
+                        (Some(_), running) => Stage::Click { turn, running },
+                        (None, _) if self.bar.is_some() => {
+                            self.places(size, false);
+                            self.click();
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+                            Stage::Whole {
+                                back: None,
+                                since: Instant::now(),
+                            }
+                        }
+                        (None, _) => Stage::Close,
+                    }
+                }
+                Stage::Hide {
+                    back,
+                    old,
+                    taskbar,
+                    since,
+                } => {
+                    let now = self.content();
+                    let wanted = now.and_then(spared);
+                    if wanted.is_some() && now == wanted {
+                        self.check(
+                            true,
+                            &format!("bord laissé à la barre cachée : {old:?}, puis {now:?}"),
+                        );
+                        now.map(call_taskbar);
+                        Stage::Rise {
+                            back,
+                            old,
+                            taskbar,
+                            since: Instant::now(),
+                        }
+                    } else if since.elapsed() < TASKBAR {
+                        Stage::Hide {
+                            back,
+                            old,
+                            taskbar,
+                            since,
+                        }
+                    } else {
+                        // Sans barre à cacher, il n'y a rien à contrôler : on le dit.
+                        if taskbar.is_none() || wanted.is_none() {
+                            self.say(
+                                "        barre des tâches cachée : pas essayé, ce poste n'en cache pas"
+                                    .to_owned(),
+                            );
+                        } else {
+                            self.check(
+                                false,
+                                &format!("bord laissé à la barre cachée : {now:?} pour {wanted:?}"),
+                            );
+                        }
+                        drop(taskbar);
+                        Stage::Show {
+                            back,
+                            old,
+                            since: Instant::now(),
+                        }
+                    }
+                }
+                Stage::Rise {
+                    back,
+                    old,
+                    taskbar,
+                    since,
+                } if since.elapsed() >= RISES => {
+                    // Seulement dit : une machine sans personne ne la montre peut-être jamais.
+                    let place = taskbar.as_ref().and_then(Taskbar::place);
+                    self.say(format!("        barre des tâches, la souris au bord : {place:?}"));
+                    drop(taskbar);
+                    Stage::Show {
+                        back,
+                        old,
+                        since: Instant::now(),
+                    }
+                }
+                Stage::Show { back, old, since } => {
+                    let now = self.content();
+                    let is_back = now == old;
+                    if is_back || since.elapsed() >= TASKBAR {
+                        self.check(
+                            is_back,
+                            &format!("barre des tâches revenue : {now:?} pour {old:?}"),
+                        );
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                        Stage::Whole {
+                            back: Some(back),
+                            since: Instant::now(),
+                        }
+                    } else {
+                        Stage::Show { back, old, since }
+                    }
+                }
                 Stage::Whole { back: None, .. } if grown => {
                     self.look(frame, SERIES.len() - 1, size, HELD_WHOLE);
                     Stage::Whole {
@@ -219,9 +369,10 @@ mod windows {
                     if is_whole {
                         self.whole(frame, size);
                         self.places(size, true);
-                        ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
-                        Stage::Whole {
-                            back: Some(back),
+                        Stage::Hide {
+                            back,
+                            old: self.content(),
+                            taskbar: Taskbar::hide(),
                             since: Instant::now(),
                         }
                     } else {
@@ -359,6 +510,22 @@ mod windows {
                     &format!("agrandie {is_whole}, sous {x} {y} : {seen:?} pour {wanted:?}"),
                 );
             }
+        }
+
+        fn content(&self) -> Option<Area> {
+            self.probe.as_ref().and_then(Probe::content)
+        }
+
+        /// Le menu de Windows s'ouvre sous la souris, ou nulle part.
+        fn menu(&self, (x, y): (i32, i32), opens: bool, menu: Option<Area>) {
+            let at = self.content().map(|content| (content.left + x, content.top + y));
+            let is_near = |menu: Area| {
+                at.is_some_and(|at| (menu.left - at.0).abs() <= NEAR && (menu.top - at.1).abs() <= NEAR)
+            };
+            self.check(
+                menu.map(is_near) == opens.then_some(true),
+                &format!("clic droit en {at:?}, menu attendu {opens} : {menu:?}"),
+            );
         }
 
         /// Un clic sur Agrandir, sans souris : l'application le relève, une seule fois.

@@ -1,16 +1,26 @@
 //! Lire l'écran tel qu'on le voit, et demander à une fenêtre ce que Windows lui demande. Pour les essais seulement.
 
 use crate::background::{colorref, handle};
+use crate::{Area, taskbar};
 use raw_window_handle::HasWindowHandle;
+use std::ptr::null_mut;
+use std::thread::{JoinHandle, sleep};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     CLR_INVALID, ClientToScreen, CreateSolidBrush, GetDC, GetPixel, ReleaseDC, UpdateWindow,
 };
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
+};
+use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, GetWindowRect, HTBOTTOM, HTCAPTION,
-    HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN,
-    SW_SHOWNOACTIVATE, SendMessageW, ShowWindow, UnregisterClassW, WM_NCHITTEST, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, FindWindowW, GetClientRect, GetCursorPos,
+    GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, HTBOTTOM, HTCAPTION, HTCLIENT, HTLEFT,
+    HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, IsWindowVisible, PostMessageW, RegisterClassW, SM_CXSCREEN,
+    SM_CYSCREEN, SW_SHOWNOACTIVATE, SendMessageW, SetCursorPos, ShowWindow, UnregisterClassW, WM_CANCELMODE,
+    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows_sys::core::PCWSTR;
 use windows_sys::w;
@@ -192,6 +202,63 @@ impl Probe {
         true
     }
 
+    /// Un vrai clic droit en ce point, avec la souris du poste, puis la place à l'écran du menu de Windows qu'il ouvre, s'il en ouvre un. Le
+    /// menu est refermé, et la souris revient où elle était. Sur un autre fil : tant que le menu est ouvert, celui de la fenêtre est à lui.
+    pub fn right_click(&self, x: i32, y: i32) -> Option<JoinHandle<Option<Area>>> {
+        let mut at = POINT { x, y };
+        // SAFETY: `at` est à nous pendant l'appel ; Windows refuse une fenêtre qui n'existe plus.
+        if unsafe { ClientToScreen(self.0, &mut at) } == 0 {
+            return None;
+        }
+        // Une fenêtre ne passe pas d'un fil à l'autre comme pointeur, mais son numéro vaut partout.
+        let window = self.0 as usize;
+        Some(std::thread::spawn(move || {
+            let mut before = POINT::default();
+            // SAFETY: `before` est à nous pendant l'appel.
+            unsafe { GetCursorPos(&mut before) };
+            // SAFETY: l'appel ne prend que deux nombres.
+            unsafe { SetCursorPos(at.x, at.y) };
+            sleep(PRESS);
+            for press in [MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP] {
+                push(press);
+                sleep(PRESS);
+            }
+            let start = Instant::now();
+            let mut menu = None;
+            while menu.is_none() && start.elapsed() < MENU {
+                sleep(PRESS / 4);
+                menu = open_menu();
+            }
+            let place = menu.and_then(|menu| {
+                // Le temps que le menu prenne sa taille.
+                sleep(PRESS);
+                whole(menu)
+            });
+            if menu.is_some() {
+                // SAFETY: le message ne porte aucun pointeur ; Windows refuse une fenêtre partie.
+                unsafe { PostMessageW(window as HWND, WM_CANCELMODE, 0, 0) };
+            }
+            // SAFETY: l'appel ne prend que deux nombres.
+            unsafe { SetCursorPos(before.x, before.y) };
+            place
+        }))
+    }
+
+    /// Son contenu, à l'écran.
+    pub fn content(&self) -> Option<Area> {
+        let (mut corner, mut size) = (POINT::default(), RECT::default());
+        // SAFETY: `corner` est à nous pendant l'appel ; Windows refuse une fenêtre qui n'existe plus.
+        let is_known = unsafe { ClientToScreen(self.0, &mut corner) } != 0;
+        // SAFETY: même chose pour `size`.
+        let is_known = is_known && unsafe { GetClientRect(self.0, &mut size) } != 0;
+        is_known.then(|| Area {
+            left: corner.x,
+            top: corner.y,
+            right: corner.x.saturating_add(size.right),
+            bottom: corner.y.saturating_add(size.bottom),
+        })
+    }
+
     /// Ce point à l'écran, comme Windows le range dans un message.
     fn at(&self, x: i32, y: i32) -> Option<isize> {
         let mut point = POINT { x, y };
@@ -208,4 +275,126 @@ impl Probe {
         // SAFETY: les trois messages envoyés plus haut ne portent que des nombres ; Windows refuse une fenêtre qui n'existe plus.
         unsafe { SendMessageW(self.0, message, wparam, lparam) }
     }
+}
+
+/// Entre deux gestes de la souris.
+const PRESS: Duration = Duration::from_millis(80);
+/// Un menu qui n'est pas là après ce temps ne viendra pas.
+const MENU: Duration = Duration::from_millis(1500);
+
+/// Enfonce ou relâche un bouton, où est la souris.
+fn push(press: u32) {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: press,
+                ..MOUSEINPUT::default()
+            },
+        },
+    };
+    // SAFETY: un seul geste, à nous pendant l'appel, avec sa taille.
+    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+}
+
+/// Le menu de Windows que ce programme montre, s'il y en a un.
+fn open_menu() -> Option<HWND> {
+    // SAFETY: l'appel ne prend rien et ne fait que lire.
+    let ours = unsafe { GetCurrentProcessId() };
+    let mut menu = null_mut();
+    loop {
+        // La classe des menus, toujours la même.
+        // SAFETY: le texte est constant ; les pointeurs nuls veulent dire « toutes les fenêtres » et « quel que soit son nom ».
+        menu = unsafe { FindWindowExW(null_mut(), menu, w!("#32768"), std::ptr::null()) };
+        if menu.is_null() {
+            return None;
+        }
+        let mut owner = 0;
+        // SAFETY: `owner` est à nous pendant l'appel ; Windows rend zéro si la fenêtre n'existe plus.
+        unsafe { GetWindowThreadProcessId(menu, &mut owner) };
+        // SAFETY: l'appel ne fait que lire.
+        if owner == ours && unsafe { IsWindowVisible(menu) } != 0 {
+            return Some(menu);
+        }
+    }
+}
+
+/// Toute cette fenêtre, à l'écran.
+fn whole(window: HWND) -> Option<Area> {
+    let mut whole = RECT::default();
+    // SAFETY: `whole` est à nous pendant l'appel ; Windows refuse une fenêtre qui n'existe plus.
+    let is_known = unsafe { GetWindowRect(window, &mut whole) } != 0;
+    is_known.then(|| Area::of(whole))
+}
+
+/// Pose la souris au milieu du bord de l'écran où la barre des tâches se cache. Faux si elle ne se cache pas.
+pub fn call_taskbar(content: Area) -> bool {
+    let Some(screen) = taskbar::screen_of(content) else {
+        return false;
+    };
+    let (x, y) = (
+        i32::midpoint(screen.left, screen.right),
+        i32::midpoint(screen.top, screen.bottom),
+    );
+    let at = match taskbar::hidden(screen) {
+        [true, ..] => (screen.left, y),
+        [_, true, ..] => (x, screen.top),
+        [_, _, true, _] => (screen.right.saturating_sub(1), y),
+        [.., true] => (x, screen.bottom.saturating_sub(1)),
+        _ => return false,
+    };
+    // SAFETY: l'appel ne prend que deux nombres.
+    unsafe { SetCursorPos(at.0, at.1) != 0 }
+}
+
+/// Ce que doit être le contenu d'une fenêtre agrandie sur cet écran. Rien si aucune barre des tâches ne s'y cache.
+pub fn spared(content: Area) -> Option<Area> {
+    let screen = taskbar::screen_of(content)?;
+    let kept = taskbar::spare(screen, screen, taskbar::hidden(screen));
+    (kept != screen).then_some(kept)
+}
+
+/// La barre des tâches, que l'essai fait se cacher. La laisser tomber lui rend son réglage.
+pub struct Taskbar {
+    window: HWND,
+    state: isize,
+}
+
+impl Taskbar {
+    /// La fait se cacher quand la souris n'y est pas. `None` si ce poste n'a pas de barre.
+    pub fn hide() -> Option<Self> {
+        // SAFETY: le texte est constant ; le pointeur nul veut dire « quel que soit son nom ».
+        let window = unsafe { FindWindowW(w!("Shell_TrayWnd"), std::ptr::null()) };
+        if window.is_null() {
+            return None;
+        }
+        let own = Self {
+            window,
+            state: tell(window, ABM_GETSTATE, 0) as isize,
+        };
+        tell(window, ABM_SETSTATE, ABS_AUTOHIDE as isize);
+        Some(own)
+    }
+
+    /// Ce qui s'en voit à l'écran, même un simple trait.
+    pub fn place(&self) -> Option<Area> {
+        whole(self.window)
+    }
+}
+
+impl Drop for Taskbar {
+    fn drop(&mut self) {
+        tell(self.window, ABM_SETSTATE, self.state);
+    }
+}
+
+fn tell(window: HWND, message: u32, state: isize) -> usize {
+    let mut said = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: window,
+        lParam: state,
+        ..APPBARDATA::default()
+    };
+    // SAFETY: `said` est à nous pendant l'appel, avec sa taille.
+    unsafe { SHAppBarMessage(message, &mut said) }
 }

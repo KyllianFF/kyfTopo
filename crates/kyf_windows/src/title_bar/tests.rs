@@ -6,10 +6,9 @@ use std::num::NonZeroIsize;
 use std::rc::Weak;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetMenuState, IsWindow,
-    IsWindowVisible, MSG, NCCALCSIZE_PARAMS, PM_NOREMOVE, PM_REMOVE, PeekMessageW, RegisterClassW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
-    SetWindowPos, WM_APP, WM_LBUTTONDOWN, WM_NCCALCSIZE, WNDCLASSW, WNDPROC, WS_MAXIMIZE,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetClientRect,
+    GetMenuState, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, RegisterClassW,
+    SendMessageW, SetWindowLongPtrW, WM_APP, WM_LBUTTONDOWN, WNDCLASSW, WNDPROC, WS_MAXIMIZE,
     WS_OVERLAPPEDWINDOW,
 };
 
@@ -31,7 +30,7 @@ thread_local! {
     static BEFORE: Cell<WNDPROC> = const { Cell::new(None) };
 }
 
-/// La fenêtre, comme winit la fait sans décorations : tout est contenu, sauf une ligne en haut. Rien de la souris ne va à Windows : il
+/// La fenêtre, comme winit la fait sans décorations : tout est contenu, sauf une ligne en haut ; agrandie, elle prend tout l'écran. Rien de la souris ne va à Windows : il
 /// attendrait la vraie.
 unsafe extern "system" fn base(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     HEARD.with_borrow_mut(|heard| heard.push(message));
@@ -39,8 +38,13 @@ unsafe extern "system" fn base(window: HWND, message: u32, wparam: WPARAM, lpara
         WM_NCCALCSIZE if wparam != 0 => {
             // SAFETY: avec un `wparam` non nul, Windows donne cette structure, à nous pendant le message.
             let sizes = unsafe { &mut *(lparam as *mut NCCALCSIZE_PARAMS) };
-            sizes.rgrc[0].top += 1;
-            sizes.rgrc[0].bottom += 1;
+            // SAFETY: la fenêtre reçoit ce message ; l'appel ne fait que lire.
+            if unsafe { IsZoomed(window) } == 0 {
+                sizes.rgrc[0].top += 1;
+                sizes.rgrc[0].bottom += 1;
+            } else if let Some(screen) = taskbar::screen_of(Area::of(sizes.rgrc[0])) {
+                sizes.rgrc[0] = screen.rect();
+            }
             0
         }
         WM_NCHITTEST => BELOW,
@@ -104,12 +108,37 @@ impl Hidden {
             )
         };
         assert!(!window.is_null());
+        let own = Self(window);
+        own.recounts();
+        own
+    }
+
+    /// Lui fait recompter la place de son contenu, sans se montrer.
+    fn recounts(&self) {
         let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
-        // SAFETY: la fenêtre est à nous. Elle recompte son contenu, sans se montrer.
-        assert_ne!(unsafe { SetWindowPos(window, null(), 0, 0, 0, 0, flags) }, 0);
+        // SAFETY: la fenêtre est à nous ; le pointeur nul ne sert pas.
+        let is_done = unsafe { SetWindowPos(self.0, std::ptr::null_mut(), 0, 0, 0, 0, flags) };
+        assert_ne!(is_done, 0);
         // SAFETY: même fenêtre ; l'appel ne fait que lire.
-        assert_eq!(unsafe { IsWindowVisible(window) }, 0);
-        Self(window)
+        assert_eq!(unsafe { IsWindowVisible(self.0) }, 0);
+    }
+
+    /// Son contenu, à l'écran.
+    fn content(&self) -> Area {
+        let (mut corner, mut size) = (POINT::default(), RECT::default());
+        // SAFETY: la fenêtre est à nous, et `corner` aussi pendant l'appel.
+        assert_ne!(unsafe { ClientToScreen(self.0, &mut corner) }, 0);
+        // SAFETY: même fenêtre, et `size` est à nous pendant l'appel.
+        assert_ne!(unsafe { GetClientRect(self.0, &mut size) }, 0);
+        area(corner.x, corner.y, corner.x + size.right, corner.y + size.bottom)
+    }
+
+    /// Le message de ce numéro qui attend dans la file, retiré.
+    fn waiting(&self, message: u32) -> Option<MSG> {
+        let mut found = MSG::default();
+        // SAFETY: la fenêtre est à ce fil, et `found` est à nous pendant l'appel.
+        let is_found = unsafe { PeekMessageW(&mut found, self.0, message, message, PM_REMOVE) } != 0;
+        is_found.then_some(found)
     }
 
     fn destroy(&self) {
@@ -590,6 +619,128 @@ fn un_menu_refuse_ne_s_ouvre_pas_plus_tard() {
     // SAFETY: la fenêtre est à ce fil, et `waiting` est à nous pendant l'appel.
     while unsafe { PeekMessageW(&mut waiting, window.0, WM_APP, WM_APP, PM_REMOVE) } != 0 {}
     assert!(bar.show_menu((10, 20)));
+}
+
+/// Un clic droit dans le vide demande le menu où est la souris, même sur un écran à gauche. Le menu lui-même n'est jamais ouvert ici.
+#[test]
+fn un_clic_droit_dans_le_vide_demande_le_menu() {
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    bar.set(zones());
+    let own = bar.state.menu;
+    let elsewhere = [HTCLIENT, HTTOP, HTRIGHT];
+    for (x, y) in [(110, 100), (-1800, -650)] {
+        let press = |message: u32, place: u32| window.send(message, place as usize, packed(x, y));
+        HEARD.take();
+        for down in [WM_NCRBUTTONDOWN, WM_NCRBUTTONDBLCLK] {
+            assert_eq!(press(down, HTCAPTION), 0);
+            // Pas à l'appui.
+            assert_eq!(bar.state.menu_at.get(), None);
+            assert_eq!(press(WM_NCRBUTTONUP, HTCAPTION), 0);
+            assert_eq!(bar.state.menu_at.take(), Some((x, y)));
+            assert!(window.waiting(own).is_some());
+            assert!(window.waiting(own).is_none());
+        }
+        assert_eq!(HEARD.take(), [0; 0]);
+        // Agrandir garde ce clic, et n'en fait rien.
+        for message in [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP] {
+            assert_eq!(press(message, HTMAXBUTTON), 0);
+        }
+        assert_eq!(HEARD.take(), [0; 0]);
+        // Un onglet ou un bouton est du contenu. Les bords n'ont pas de menu.
+        for place in elsewhere {
+            press(WM_NCRBUTTONDOWN, place);
+            press(WM_NCRBUTTONUP, place);
+            assert_eq!(bar.state.menu_at.get(), None, "{place}");
+        }
+        assert!(window.waiting(own).is_none());
+        assert_eq!(
+            HEARD.take(),
+            [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP].repeat(elsewhere.len())
+        );
+    }
+}
+
+#[test]
+fn agrandie_elle_laisse_son_bord_a_une_barre_cachee() {
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    bar.set(zones());
+    let before = window.content();
+    let screen = taskbar::screen_of(before).unwrap();
+    let hides: [fn(Area) -> Edges; 5] = [
+        |_| [false; 4],
+        |_| [true, false, false, false],
+        |_| [false, true, false, false],
+        |_| [false, false, true, false],
+        |_| [false, false, false, true],
+    ];
+    for bars in hides {
+        let edges = bars(screen);
+        bar.state.bars.set(bars);
+        window.recounts();
+        // Pas agrandie : rien ne change.
+        assert_eq!(window.content(), before, "{edges:?}");
+        window.styles(WS_MAXIMIZE, true);
+        window.recounts();
+        assert_eq!(
+            window.content(),
+            taskbar::spare(screen, screen, edges),
+            "{edges:?}"
+        );
+        window.styles(WS_MAXIMIZE, false);
+        window.recounts();
+        assert_eq!(window.content(), before, "{edges:?}");
+    }
+}
+
+/// Le réglage de Windows change pendant qu'elle est agrandie : elle recompte, une fois ce message rendu.
+#[test]
+fn elle_suit_la_barre_qui_se_cache_puis_revient() {
+    const HIDDEN: [bool; 4] = [false, false, false, true];
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    let screen = taskbar::screen_of(window.content()).unwrap();
+    let frame = bar.state.frame;
+    let changes = |what: u32| window.send(WM_SETTINGCHANGE, what as usize, 0);
+    bar.state.bars.set(|_| [false; 4]);
+    changes(SPI_SETWORKAREA);
+    assert!(window.waiting(frame).is_none());
+    window.styles(WS_MAXIMIZE, true);
+    window.recounts();
+    assert_eq!(window.content(), screen);
+    let turns: [fn(Area) -> Edges; 2] = [|_| HIDDEN, |_| [false; 4]];
+    for bars in turns {
+        let wanted = taskbar::spare(screen, screen, bars(screen));
+        bar.state.bars.set(bars);
+        let old = window.content();
+        // Un autre réglage ne la concerne pas.
+        changes(0);
+        assert!(window.waiting(frame).is_none());
+        changes(SPI_SETWORKAREA);
+        assert_eq!(window.content(), old);
+        assert!(window.waiting(frame).is_some());
+        window.send(frame, 0, 0);
+        assert_eq!(window.content(), wanted);
+    }
+}
+
+/// Une barre cachée en haut ou à gauche prend deux pixels : la nôtre y répond encore, et le coin reste à qui il était.
+#[test]
+fn le_bord_laisse_repond_comme_le_contenu() {
+    let whole = area(-8, -8, 2568, 1448);
+    for (x, y) in [(0, 0), (2, 0), (0, 2)] {
+        for (at, wanted) in [
+            ((0, 0), HTCAPTION),
+            ((50, 0), HTCAPTION),
+            ((0, 20), HTCAPTION),
+            ((720, 0), HTMAXBUTTON),
+            ((780, 0), HTCLIENT),
+            ((0, 300), HTCLIENT),
+        ] {
+            assert_eq!(zones().place(whole, (x, y), false, at), wanted, "{x} {y} {at:?}");
+        }
+    }
 }
 
 #[test]

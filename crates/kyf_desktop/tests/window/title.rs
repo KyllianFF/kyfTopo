@@ -160,8 +160,8 @@ fn la_recherche_se_ferme_d_un_clic_dans_le_vide() {
     assert!(is_for_windows(&mut window, empty));
 }
 
-/// Échap ferme la recherche du premier coup, où que soit le clavier dans son panneau, et rien d'autre : le câble reste en main, puis part
-/// au suivant.
+/// Échap ferme la recherche du premier coup, où que soit le clavier dans son panneau, et rien d'autre : le câble reste en main, et le menu
+/// des ports ouvert.
 #[test]
 fn echap_sur_un_resultat_ferme_la_recherche() {
     let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
@@ -172,21 +172,28 @@ fn echap_sur_un_resultat_ferme_la_recherche() {
     // Dans le champ, un lecteur d'écran entend la première ligne : la suivante n'a le clavier que par Tab.
     let clear = "Effacer la recherche";
     let (first, next) = ("SW-Core, 10.0.99.1/24", "SW-Serveurs, 10.0.99.11/24");
-    for (tabs, on, cable) in [
-        (1, clear, false),
-        (3, next, false),
-        (0, first, true),
-        (3, next, true),
+    for (tabs, on, cable, ports) in [
+        (1, clear, false, false),
+        (3, next, false, false),
+        (0, first, false, true),
+        (1, clear, false, true),
+        (3, next, false, true),
+        (0, first, true, false),
+        (3, next, true, false),
     ] {
-        if cable && !has_cable(&window) {
+        if ports && !is_shown(&window, "Ports") {
             typed(&window, "c");
             window.run();
             click(&mut window, core, Modifiers::NONE);
             window.run();
+        }
+        if cable && !has_cable(&window) {
+            // Le port proposé, dans le menu resté ouvert.
             window.key_press(Key::Enter);
             window.run();
-            assert!(has_cable(&window));
         }
+        let shown = |window: &Window| (has_cable(window), is_shown(window, "Ports"));
+        assert_eq!(shown(&window), (cable, ports), "{tabs}");
         seek(&mut window);
         typed(&window, "sw");
         window.run();
@@ -195,12 +202,38 @@ fn echap_sur_un_resultat_ferme_la_recherche() {
             window.run();
         }
         let keyboard = focused(&window);
-        assert_eq!(keyboard.as_deref(), Some(on), "{cable}");
+        assert_eq!(keyboard.as_deref(), Some(on), "{cable} {ports}");
         window.key_press(Key::Escape);
         window.run();
-        assert!(!is_shown(&window, "Recherche"), "{tabs} {cable}");
-        assert_eq!(has_cable(&window), cable, "{tabs}");
-        assert!(cable || is_chosen(&window), "{tabs}");
+        assert!(!is_shown(&window, "Recherche"), "{tabs} {cable} {ports}");
+        assert_eq!(shown(&window), (cable, ports), "{tabs}");
+        assert!(cable || ports || is_chosen(&window), "{tabs}");
+    }
+}
+
+/// Une barre des tâches cachée en haut ou à droite prend deux pixels à la fenêtre agrandie : poussée dans le coin de l'écran, la souris est
+/// alors juste hors du contenu, et la croix répond encore.
+#[test]
+fn la_croix_repond_juste_hors_du_contenu() {
+    for density in [1.0, 1.5, 2.0] {
+        for (right, up) in [(1.0, 2.0), (-2.0, 1.0)] {
+            let mut app = App::with(Sample::Siege, "Carte d'essai".to_owned());
+            app.draw_window(true);
+            let mut window = crate::open(builder(Theme::Light, [900.0, 700.0], density), app);
+            let corner = place(&window, "Fermer").right_top();
+            let at = corner + egui::vec2(-right, -up) / density;
+            // Comme winit : elle quitte le contenu, puis bouge encore.
+            window.event(Event::PointerMoved(corner + egui::vec2(-9.0, 9.0)));
+            window.step();
+            window.event(Event::PointerGone);
+            window.event(Event::PointerMoved(at));
+            window.step();
+            window.event(button(PointerButton::Primary, at, true));
+            window.step();
+            window.event(button(PointerButton::Primary, at, false));
+            window.step();
+            assert!(sent(&window, &ViewportCommand::Close), "{density} {at:?}");
+        }
     }
 }
 

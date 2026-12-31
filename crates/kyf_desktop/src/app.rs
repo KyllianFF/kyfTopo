@@ -434,7 +434,9 @@ impl App {
             self.listen(ui.ctx());
         }
         let shows_ports = self.asked().is_some();
-        if shows_ports && !asks {
+        // Tab reste dans la recherche tant qu'elle a le clavier. Il passerait sinon au menu des ports, où Échap repose le câble.
+        let searches = self.keyboard.is_some_and(|(id, _)| self.search.holds(id));
+        if shows_ports && !asks && !searches {
             self.ports.turn(ui.ctx());
         }
         let is_writing =
