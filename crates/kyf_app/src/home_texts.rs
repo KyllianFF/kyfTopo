@@ -13,7 +13,7 @@ pub const NEW_SHORT: &str = "Nouveau";
 /// Choisir un fichier.
 pub const OPEN: &str = "Ouvrir un fichier…";
 /// Lire le dessin d'un autre programme. Le même texte partout.
-pub const IMPORT: &str = "Importer draw.io ou Visio…";
+pub const IMPORT: &str = "Importer un schéma…";
 /// Au-dessus des modèles.
 pub const MODELS: &str = "Depuis un modèle";
 /// Le bouton qui les montre, au premier lancement.

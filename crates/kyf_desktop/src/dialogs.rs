@@ -111,17 +111,17 @@ mod system {
 
     /// Les dessins des autres programmes. Un fichier Visio à macros ou trop ancien ne se lit pas, mais il se choisit : l'import dit quoi en
     /// faire.
-    const DRAWINGS: [&str; 5] = ["drawio", "xml", "vsdx", "vsdm", "vsd"];
+    const DRAWINGS: [&str; 6] = ["json", "drawio", "xml", "vsdx", "vsdm", "vsd"];
 
     /// Ouvre la fenêtre, et attend. Le disque se regarde ici, jamais sur le fil de la fenêtre.
     fn ask(dialog: FileDialog, wanted: Wanted) -> Vec<PathBuf> {
         let dialog = match wanted {
-            // Un dessin de draw.io ou de Visio mène au compte rendu de son import.
+            // Un schéma de kyfRev, de draw.io ou de Visio mène au compte rendu de son import.
             Wanted::Files => dialog.add_filter(
-                "Schémas kyfTopo, draw.io et Visio",
+                "Schémas kyfTopo, kyfRev, draw.io et Visio",
                 &[&[EXTENSION], &DRAWINGS[..]].concat(),
             ),
-            Wanted::Drawings => dialog.add_filter("Dessins draw.io et Visio", &DRAWINGS),
+            Wanted::Drawings => dialog.add_filter("Schémas kyfRev, draw.io et Visio", &DRAWINGS),
             Wanted::One(_) | Wanted::Place(..) => dialog.add_filter("Schémas kyfTopo", &[EXTENSION]),
             Wanted::Export(_, _, format) => {
                 let name = match format {
@@ -155,7 +155,7 @@ mod system {
 
         #[test]
         fn un_fichier_visio_qui_ne_se_lit_pas_se_choisit() {
-            for end in ["drawio", "xml", "vsdx", "vsdm", "vsd"] {
+            for end in ["json", "drawio", "xml", "vsdx", "vsdm", "vsd"] {
                 assert!(DRAWINGS.contains(&end), "{end}");
             }
         }

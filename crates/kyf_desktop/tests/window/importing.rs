@@ -1,4 +1,4 @@
-//! Importer un dessin de draw.io ou de Visio : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
+//! Importer un schéma de kyfRev, de draw.io ou de Visio : le choisir, le lire, voir le compte rendu, puis garder. Le fichier d'origine ne change jamais.
 
 use super::*;
 use kyf_app::import::Source;
@@ -8,7 +8,7 @@ use std::sync::Condvar;
 #[path = "../../../../testdata/visio/pack.rs"]
 mod visio_file;
 
-const IMPORT: &str = "Importer draw.io ou Visio…";
+const IMPORT: &str = "Importer un schéma…";
 const CHOOSE: &str = "Choisir le fichier…";
 const KEEP: &str = "Garder";
 const GIVE_UP: &str = "Annuler l'import";
@@ -85,7 +85,7 @@ fn put(bench: &Bench, name: &str, pages: &[(&str, usize, usize)]) -> PathBuf {
     path
 }
 
-/// Presse « Importer draw.io ou Visio… » du schéma vide.
+/// Presse « Importer un schéma… » du schéma vide.
 fn begin(bench: &mut Bench) {
     bench.window.run();
     bench.window.get_by_label(IMPORT).click();
@@ -191,7 +191,7 @@ fn un_import_s_annule_en_fermant_l_onglet() {
     assert!(path.exists());
 }
 
-/// « Importer draw.io ou Visio… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
+/// « Importer un schéma… » du menu « ⋯ » mène au même endroit, même sur un schéma déjà dessiné, qui ne change pas.
 #[test]
 fn importer_du_menu_autres_commandes() {
     let mut bench = Bench::new();
@@ -495,8 +495,8 @@ fn en_fenetre_etroite_un_lien_mene_a_ce_qui_manque() {
 fn arreter_dit_ce_qui_n_a_pas_ete_lu() {
     for (all, said) in [
         (1, ""),
-        (2, "1 autre dessin n'a pas été lu."),
-        (3, "2 autres dessins n'ont pas été lus."),
+        (2, "1 autre fichier n'a pas été lu."),
+        (3, "2 autres fichiers n'ont pas été lus."),
     ] {
         let mut bench = Bench::new();
         let paths: Vec<_> = (0..all)
@@ -508,7 +508,7 @@ fn arreter_dit_ce_qui_n_a_pas_ete_lu() {
         comes(&mut bench, STOP);
         bench.key(Modifiers::NONE, Key::Escape);
         bench.window.run();
-        assert_eq!(message(&bench.window).contains("dessin"), all > 1);
+        assert_eq!(message(&bench.window).contains("autre"), all > 1);
         assert!(
             message(&bench.window).contains(said),
             "{}",
@@ -743,7 +743,7 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     comes(&mut bench, "«\u{a0}Plan.xml\u{a0}» ne s'ouvre pas");
     assert!(has(
         &bench.window,
-        "Ce n'est pas un dessin de draw.io ni de Visio."
+        "Ce n'est ni un schéma de kyfRev, ni un dessin de draw.io ou de Visio."
     ));
     assert_eq!(
         focused(&bench.window).as_deref(),
@@ -762,7 +762,7 @@ fn un_refus_fait_choisir_un_autre_fichier() {
     assert!(has(&bench.window, "1 zone\u{a0}: «\u{a0}Baie A\u{a0}»"));
 }
 
-/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer draw.io ou Visio… », ou déposé.
+/// Un dessin Visio s'ouvre comme un dessin de draw.io : par la fenêtre de Windows, par « Importer un schéma… », ou déposé.
 #[test]
 fn un_dessin_visio_mene_au_meme_compte_rendu() {
     for way in 0..3 {
@@ -795,6 +795,56 @@ fn un_dessin_visio_mene_au_meme_compte_rendu() {
     }
 }
 
+const AGENCE: &[u8] = include_bytes!("../../../../testdata/kyfrev/agence.json");
+
+/// Un schéma de kyfRev s'ouvre comme un dessin de draw.io, de toutes les façons. Son fichier ne change pas.
+#[test]
+fn un_schema_de_kyfrev_mene_au_meme_compte_rendu() {
+    for way in 0..4 {
+        let mut bench = Bench::new();
+        let path = bench.folder.at("Agence.json");
+        std::fs::write(&path, AGENCE).unwrap();
+        match way {
+            0 => {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            1 => {
+                begin(&mut bench);
+                assert!(has(&bench.window, "kyfRev\u{a0}: .json"));
+                bench.plan(&[&path]);
+                enter(&mut bench);
+            }
+            2 => {
+                let dropped = std::sync::Arc::new(Dropped(path.clone()));
+                bench.window.input_mut().dropped_files.push(dropped);
+                bench.window.step();
+            }
+            _ => bench.window.state_mut().launch(vec![path.clone()]),
+        }
+        comes(&mut bench, KEEP);
+        assert!(has(&bench.window, "1 câble d'une page à une autre"), "{way}");
+        assert_eq!(bench.names(), ["Nouveau schéma"]);
+        enter(&mut bench);
+        assert_eq!(
+            bench.names(),
+            ["Agence nord, Rez", "Agence nord, Étage 1"],
+            "{way}"
+        );
+        // Des brouillons : rien ne les relie au fichier de kyfRev.
+        assert!(
+            bench
+                .window
+                .state()
+                .tabs()
+                .all()
+                .iter()
+                .all(|tab| tab.keeping().path().is_none())
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), AGENCE);
+    }
+}
+
 /// Un fichier à macros ne s'ouvre pas, et dit comment en faire un fichier qui se lit.
 #[test]
 fn un_fichier_visio_a_macros_dit_quoi_faire() {
@@ -810,7 +860,7 @@ fn un_fichier_visio_a_macros_dit_quoi_faire() {
     assert_eq!(bench.names(), ["Nouveau schéma"]);
 }
 
-/// Un fichier protégé dit la même chose par Ctrl+O, par « Importer draw.io ou Visio… » ou déposé, même avec un schéma qui s'ouvre.
+/// Un fichier protégé dit la même chose par Ctrl+O, par « Importer un schéma… » ou déposé, même avec un schéma qui s'ouvre.
 #[test]
 fn un_fichier_protege_dit_la_meme_chose_partout() {
     for way in 0..4 {
@@ -1023,6 +1073,14 @@ mod images {
         bench.key(CONTROL, Key::O);
     }
 
+    fn kyfrev(bench: &mut Bench) {
+        let path = bench.folder.at("Agence nord.json");
+        std::fs::write(&path, AGENCE).unwrap();
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+        comes(bench, KEEP);
+    }
+
     /// Le milieu du compte rendu, une fois défilé jusque-là.
     fn below(bench: &mut Bench) {
         let at = bench.window.get_by_label(KEEP).rect().center() - egui::vec2(200.0, 200.0);
@@ -1046,7 +1104,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 16] = [
+        let scenes: [(&str, Act); 18] = [
             ("i1-choisir", begin),
             ("i2-lire", |bench| {
                 // La première page est longue à lire : elle se voit pendant ce temps.
@@ -1111,6 +1169,11 @@ mod images {
             ("v1-compte-rendu-visio", |bench| {
                 visio(bench, &visio_file::SIEGE);
                 comes(bench, KEEP);
+                below(bench);
+            }),
+            ("k1-compte-rendu-kyfrev", |bench| kyfrev(bench)),
+            ("k2-compte-rendu-kyfrev-bas", |bench| {
+                kyfrev(bench);
                 below(bench);
             }),
             ("v2-macros", |bench| {

@@ -370,9 +370,6 @@ fn refusal_window(
         for text in &refusal.text {
             write(ui, text, palette.ink);
         }
-        if let Some(note) = &refusal.note {
-            framed(ui, palette, note);
-        }
         if let Some([title, date, after]) = &refusal.spare {
             kept(ui, palette, title, &format!("{date}\n{after}"), picture);
         }
@@ -573,22 +570,6 @@ pub fn write(ui: &mut Ui, text: &str, color: Color32) {
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     clip_node(ui, &label);
     ui.painter().galley(rect.min, galley, color);
-}
-
-/// Une information, dans son cadre.
-fn framed(ui: &mut Ui, palette: &Palette, text: &str) {
-    let pad = vec2(12.0, 10.0);
-    let whole = ui.available_width();
-    let room = whole - 2.0 * pad.x;
-    let galley = ui
-        .painter()
-        .layout(text.to_owned(), regular(SMALL), palette.ink, room);
-    let (rect, label) = ui.allocate_exact_size(vec2(whole, galley.size().y + 2.0 * pad.y), Sense::hover());
-    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    let line = Stroke::new(1.0, palette.border);
-    ui.painter()
-        .rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
-    ui.painter().galley(rect.min + pad, galley, palette.ink);
 }
 
 /// La version gardée sur ce poste, avec son image.

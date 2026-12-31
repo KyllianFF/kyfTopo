@@ -1,12 +1,11 @@
 //! Reconnaître un schéma d'un autre programme, pour le nommer au lieu de dire « ce n'est pas un schéma ».
 
-use kyf_exchange::kyfrev::{self, ImportError};
 use kyf_exchange::visio::{ARCHIVE, OLD};
 
-/// Un schéma d'un autre programme. L'import lit ceux de draw.io et de Visio, et dit que faire d'un fichier protégé.
+/// Un schéma d'un autre programme. L'import lit ceux de kyfRev, de draw.io et de Visio, et dit que faire d'un fichier protégé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Foreign {
-    /// De kyfRev. kyfTopo n'en lit pas les zones, les notes ni les autres pages.
+    /// De kyfRev.
     KyfRev,
     /// De draw.io.
     DrawIo,
@@ -23,16 +22,12 @@ impl Foreign {
     /// Ce que contiennent ces octets. Le nom du fichier ne compte pas : il peut mentir.
     pub(crate) fn of(bytes: &[u8]) -> Option<Self> {
         let holds = |bytes: &[u8], mark: &[u8]| bytes.windows(mark.len()).any(|part| part == mark);
-        let text = bytes
-            .strip_prefix(b"\xef\xbb\xbf")
-            .unwrap_or(bytes)
-            .trim_ascii_start();
-        if text.starts_with(b"{") {
-            let is_known = !matches!(
-                kyfrev::read(bytes),
-                Err(ImportError::Unreadable { .. } | ImportError::NotASchema | ImportError::TooLarge)
-            );
-            return (is_known && holds(bytes, b"\"equipements\"")).then_some(Self::KyfRev);
+        let text = Self::text(bytes);
+        if Self::is_json(bytes) {
+            // Même abîmé ou trop récent : l'import dira pourquoi il ne se lit pas.
+            let is_known = holds(bytes, b"\"equipements\"")
+                && (holds(bytes, b"\"format\"") || holds(bytes, b"\"version\""));
+            return is_known.then_some(Self::KyfRev);
         }
         if text.starts_with(b"<") {
             let head = &text[..text.len().min(HEAD)];
@@ -58,14 +53,20 @@ impl Foreign {
         is_visio.then_some(Self::Visio)
     }
 
+    /// Sans ce qui peut précéder un texte.
+    fn text(bytes: &[u8]) -> &[u8] {
+        let text = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        text.trim_ascii_start()
+    }
+
+    /// Vrai pour un objet JSON, comme un schéma de kyfRev.
+    pub(crate) fn is_json(bytes: &[u8]) -> bool {
+        Self::text(bytes).starts_with(b"{")
+    }
+
     /// Vrai pour une archive, comme un dessin Visio, même abîmée au point de ne plus dire ce qu'elle contient.
     pub(crate) fn is_archive(bytes: &[u8]) -> bool {
         bytes.starts_with(&ARCHIVE)
-    }
-
-    /// Vrai si l'import s'en charge : il le lit, ou dit quoi en faire.
-    pub fn is_imported(self) -> bool {
-        matches!(self, Self::DrawIo | Self::Visio | Self::Locked)
     }
 }
 
@@ -79,6 +80,8 @@ mod tests {
         assert_eq!(Foreign::of(siege), Some(Foreign::KyfRev));
         let recent = br#"{"format":9,"equipements":[]}"#;
         assert_eq!(Foreign::of(recent), Some(Foreign::KyfRev));
+        // Coupé en route.
+        assert_eq!(Foreign::of(&siege[..siege.len() / 2]), Some(Foreign::KyfRev));
         for drawing in [
             &b"<mxfile host=\"app\"><diagram/></mxfile>"[..],
             b"\xef\xbb\xbf<?xml version=\"1.0\"?>\n<mxGraphModel/>",

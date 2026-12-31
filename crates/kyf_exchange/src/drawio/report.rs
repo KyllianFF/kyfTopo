@@ -1,7 +1,7 @@
 //! Le compte rendu d'une page : ce qui est repris, ce qui l'est à peu près, ce qui reste dans le fichier.
 
 use super::cells::{Area, Cell};
-use kyf_model::{ObjectId, shorten};
+use kyf_model::{Device, ObjectId, shorten};
 use std::collections::HashMap;
 
 /// Objets montrés pour une même raison, au plus. Le compte, lui, est toujours entier.
@@ -76,7 +76,7 @@ pub enum Reason {
     LostShape,
     /// Ce que cette version ne connaît pas.
     Unknown,
-    /// Port de trop pour un équipement.
+    /// Port de trop pour un équipement ; dans kyfRev, aussi un port en double ou illisible.
     ExtraPort,
     /// Étiquettes et renvois que kyfRev et kyfTopo ajoutent à leur export, et le schéma que kyfRev y joint.
     KyfrevExtra,
@@ -86,6 +86,56 @@ pub enum Reason {
     EmbeddedObject,
     /// Connexion d'un dessin de Visio à des données. Elle n'est jamais ouverte, ni lue : elle peut porter un mot de passe.
     DataConnection,
+
+    /// Étiquette de câble placée à la main dans kyfRev : le plan lui trouve une place.
+    PlacedLabel,
+    /// Nom d'équipement placé à la main dans kyfRev : il reste sous son équipement.
+    PlacedName,
+    /// Agrégat de trop de ports : seuls les premiers sont repris.
+    ShortenedAggregate,
+    /// Câble de kyfRev d'un support inconnu, repris en cuivre.
+    UnknownMedium,
+    /// Objet d'une page que le schéma de kyfRev n'a pas, posé sur la première.
+    StrayObject,
+    /// Page de kyfRev au même identifiant qu'une autre : ce qu'elle porte est avec le contenu de l'autre.
+    MergedPage,
+    /// Câble de kyfRev entre deux équipements qui n'ont pas de page en commun.
+    CableToOtherPage,
+    /// Nom donné à un câble.
+    CableName,
+    /// Agrégat sans équipement, ou dont aucun port n'existe.
+    EmptyAggregate,
+    /// Port d'un agrégat repris, en double ou que son équipement n'a pas.
+    LostMember,
+    /// Place d'un équipement ou tracé d'un câble de kyfRev, sans page connue ou en double.
+    StrayPlace,
+    /// VLAN de trop, ou qui ne se lit pas en entier.
+    UnreadVlan,
+    /// Objet dont une valeur ne se lit pas : une adresse, un débit, un VLAN.
+    UnreadValue,
+    /// Modèle de matériel de kyfRev.
+    HardwareModel,
+    /// Objets repris de kyfRev, avec des informations qui n'ont pas de place ici. Leurs noms sont cités, jamais leurs valeurs.
+    Details(Detailed),
+}
+
+/// Ce qui porte des informations non reprises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Detailed {
+    /// Des équipements.
+    Devices,
+    /// Leurs ports.
+    Ports,
+    /// Des câbles.
+    Links,
+    /// Des VLAN.
+    Vlans,
+    /// Des agrégats.
+    Aggregates,
+    /// Des pages.
+    Pages,
+    /// Le schéma lui-même.
+    Schema,
 }
 
 impl Reason {
@@ -102,7 +152,13 @@ impl Reason {
             | Self::UnnamedDevice
             | Self::ShortenedText
             | Self::MovedObject
-            | Self::FoldedGroup => Level::Approximate,
+            | Self::FoldedGroup
+            | Self::PlacedLabel
+            | Self::PlacedName
+            | Self::ShortenedAggregate
+            | Self::UnknownMedium
+            | Self::StrayObject
+            | Self::MergedPage => Level::Approximate,
             Self::LooseCable
             | Self::CableToDrawing
             | Self::LoopCable
@@ -123,7 +179,16 @@ impl Reason {
             | Self::KyfrevExtra
             | Self::BackgroundPage
             | Self::EmbeddedObject
-            | Self::DataConnection => Level::Left,
+            | Self::DataConnection
+            | Self::CableToOtherPage
+            | Self::CableName
+            | Self::EmptyAggregate
+            | Self::LostMember
+            | Self::StrayPlace
+            | Self::UnreadVlan
+            | Self::UnreadValue
+            | Self::HardwareModel
+            | Self::Details(_) => Level::Left,
         }
     }
 }
@@ -178,6 +243,20 @@ pub struct Taken {
     pub vlans: usize,
 }
 
+impl Taken {
+    /// Compte les ports, leurs VLAN, et toutes les adresses.
+    pub(crate) fn add_ports(&mut self, devices: &[Device]) {
+        for device in devices {
+            self.addresses += usize::from(device.address.is_some());
+            for port in &device.interfaces {
+                self.ports += usize::from(!port.name.is_empty());
+                self.addresses += usize::from(port.address.is_some());
+                self.port_vlans += usize::from(port.vlans.is_some());
+            }
+        }
+    }
+}
+
 /// Le compte rendu d'une page. Ne sont jamais repris, et n'y figurent pas : les couleurs, les polices, les épaisseurs et l'ordre des
 /// formes, ni le quadrillage et la taille de la page.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -211,7 +290,7 @@ impl Report {
         self.notes.iter().find(|note| note.reason == reason)
     }
 
-    pub(super) fn add_unsure(&mut self, name: String, kind: &'static str, device: ObjectId) {
+    pub(crate) fn add_unsure(&mut self, name: String, kind: &'static str, device: ObjectId) {
         let unsure = &mut self.unsure;
         let rank = *self.ranks.entry((name.clone(), kind)).or_insert_with(|| {
             unsure.push(UnsureShape {
@@ -229,6 +308,18 @@ impl Report {
     pub(crate) fn add_count(&mut self, reason: Reason, count: usize) {
         if count > 0 {
             self.entry(reason).count += count;
+        }
+    }
+
+    /// Des objets comptés ensemble, et ce qu'ils ont en commun.
+    pub(crate) fn add_named(&mut self, reason: Reason, count: usize, names: &[&str]) {
+        if count > 0 {
+            let note = self.entry(reason);
+            note.count += count;
+            note.items.push(Item {
+                text: names.join(", "),
+                ..Item::default()
+            });
         }
     }
 

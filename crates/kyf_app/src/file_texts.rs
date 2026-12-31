@@ -1210,8 +1210,6 @@ pub struct Refusal {
     pub title: String,
     /// Pourquoi, et ce qu'on peut faire : un ou deux paragraphes.
     pub text: Vec<String>,
-    /// Une information, dans son cadre.
-    pub note: Option<String>,
     /// La carte de la version gardée sur ce poste : son titre, sa date et sa taille, et ce qui se passera.
     pub spare: Option<[String; 3]>,
     /// Ses boutons, de gauche à droite. Le dernier est plein et a le clavier.
@@ -1221,19 +1219,10 @@ pub struct Refusal {
 /// Le refus d'un fichier. Il n'a pas été changé.
 pub fn refusal(path: &Path, refused: &NotOpened, clock: Clock<'_>) -> Refusal {
     let name = shown_name(path);
-    let mut title = format!("« {name} » ne s'ouvre pas");
+    let title = format!("« {name} » ne s'ouvre pas");
     let mut button = Some(Button::Open);
-    let (mut spare, mut note, mut second) = (None, None, None);
+    let (mut spare, mut second) = (None, None);
     let text = match &refused.why {
-        Unopened::Foreign(Foreign::KyfRev) => {
-            title = format!("« {name} » vient de kyfRev");
-            button = None;
-            note = Some(
-                "Il s'ouvrira quand rien ne se perdra. D'ici là, continuez-le dans kyfRev : le fichier n'a pas été changé.",
-            );
-            "kyfTopo ne le lit pas encore en entier : ses zones, ses notes et ses autres pages manqueraient."
-                .to_owned()
-        }
         Unopened::Foreign(foreign) => format!("{} Le fichier n'a pas été changé.", drawing(*foreign)),
         Unopened::Format(FormatError::NotKyftopo) if refused.spare.is_none() => {
             "Ce n'est pas un schéma de kyfTopo.".to_owned()
@@ -1294,7 +1283,6 @@ pub fn refusal(path: &Path, refused: &NotOpened, clock: Clock<'_>) -> Refusal {
     Refusal {
         title: spaced(&title),
         text: text.collect(),
-        note: note.map(spaced),
         spare,
         buttons: [Some(Button::Close), button].into_iter().flatten().collect(),
     }
@@ -1304,9 +1292,9 @@ const TOO_LARGE: &str = "Il dépasse ce que kyfTopo accepte : 136 Mo au plus.";
 
 fn drawing(foreign: Foreign) -> &'static str {
     match foreign {
-        Foreign::KyfRev => "Un schéma de kyfRev : kyfTopo ne le lit pas encore en entier.",
-        Foreign::DrawIo => "Un dessin de draw.io. Il s'importe avec « Importer draw.io ou Visio… ».",
-        Foreign::Visio => "Un dessin Visio. Il s'importe avec « Importer draw.io ou Visio… ».",
+        Foreign::KyfRev => "Un schéma de kyfRev. Il s'importe avec « Importer un schéma… ».",
+        Foreign::DrawIo => "Un dessin de draw.io. Il s'importe avec « Importer un schéma… ».",
+        Foreign::Visio => "Un dessin Visio. Il s'importe avec « Importer un schéma… ».",
         Foreign::Locked => "Un fichier protégé : Office a chiffré son contenu.",
     }
 }
@@ -1580,14 +1568,6 @@ mod tests {
             "Elle s'ouvre à côté, sans fichier. L'original reste où il est."
         );
         assert_eq!(kept.buttons, [Button::Close, Button::OpenSpare]);
-        let foreign = refusal(
-            Path::new("/schemas/Agence nord.json"),
-            &refused(Unopened::Foreign(Foreign::KyfRev)),
-            clock(),
-        );
-        assert_eq!(foreign.title, "«\u{a0}Agence nord.json\u{a0}» vient de kyfRev");
-        assert!(foreign.note.unwrap().contains("continuez-le dans kyfRev"));
-        assert_eq!(foreign.buttons, [Button::Close]);
     }
 
     fn spare() -> crate::files::Spare {
@@ -1753,7 +1733,7 @@ mod tests {
         assert_eq!(said.text, "Les 3 autres sont dans leurs onglets.");
         assert_eq!(
             said.lines[0].text,
-            "Un dessin Visio. Il s'importe avec «\u{a0}Importer draw.io ou Visio…\u{a0}»."
+            "Un dessin Visio. Il s'importe avec «\u{a0}Importer un schéma…\u{a0}»."
         );
         assert_eq!(
             said.lines[1].text,

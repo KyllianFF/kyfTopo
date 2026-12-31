@@ -604,8 +604,9 @@ impl App {
                     self.notices.tell(&notice, work);
                 }
                 Told::NotOpened(all, asked) => {
-                    // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
-                    let is_drawing = |(_, refused): &(PathBuf, NotOpened)| matches!(refused.why, Unopened::Foreign(foreign) if foreign.is_imported());
+                    // Un schéma de kyfRev, de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
+                    let is_drawing =
+                        |(_, refused): &(PathBuf, NotOpened)| matches!(refused.why, Unopened::Foreign(_));
                     let (drawings, all): (Vec<_>, Vec<_>) = all.into_iter().partition(is_drawing);
                     let asked = asked.saturating_sub(drawings.len());
                     self.asking
@@ -801,7 +802,7 @@ impl App {
         }
     }
 
-    /// « Importer draw.io ou Visio… » : la fenêtre qui fait choisir un dessin.
+    /// « Importer un schéma… » : la fenêtre qui fait choisir un fichier.
     pub(super) fn import(&mut self, ctx: &Context) {
         self.make_way(ctx);
         self.files.hands.demands = true;

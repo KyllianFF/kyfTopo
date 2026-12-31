@@ -118,8 +118,11 @@ fn le_format_1_se_convertit() {
         [
             (Omission::Zones, 1),
             (Omission::Annotations, 1),
+            // « television », que ce format n'a pas.
+            (Omission::LabelDetails, 1),
             (Omission::Relations, 1),
-            (Omission::BrokenLinks, 2),
+            (Omission::BrokenLinks, 1),
+            (Omission::LoopLinks, 1),
         ]
     );
     // Aux ports du type s'ajoute celui que nomme le câble, ou « port 1 » s'il n'en nomme aucun.
@@ -180,7 +183,7 @@ fn un_cable_vers_son_propre_equipement_est_compte() {
     )
     .unwrap();
     assert!(import.document.links().is_empty());
-    assert_eq!(import.report.count(Omission::BrokenLinks), 1);
+    assert_eq!(import.report.count(Omission::LoopLinks), 1);
 }
 
 /// Deux équipements et un câble, qui porte ces champs.
@@ -480,8 +483,7 @@ fn les_interfaces_et_leurs_vlan_sont_repris() {
     assert!(aggregate.vlans.is_some());
 }
 
-/// Le genre, la nature, le rôle et l'état. Un mot inconnu vaut un mot absent, comme dans kyfRev ; seule une valeur qui n'est pas un
-/// mot est comptée.
+/// Le genre, la nature, le rôle et l'état. Un mot inconnu vaut un mot absent, comme dans kyfRev, mais il est compté.
 #[test]
 fn ce_qui_se_branche_sur_une_interface_est_repris() {
     let port = |fields: &str| {
@@ -493,13 +495,21 @@ fn ce_qui_se_branche_sur_une_interface_est_repris() {
     for fields in [
         "",
         r#", "genre": "cuivre", "nature": "physique", "admin": "actif", "multiConnexion": false"#,
-        r#", "genre": "Fibre", "nature": "?", "role": "roi", "admin": "off""#,
+        r#", "genre": "", "nature": " ", "role": "", "admin": """#,
         r#", "genre": null, "nature": null, "role": null, "admin": null, "multiConnexion": null"#,
     ] {
         assert_eq!(port(fields), (plain.clone(), 0), "{fields}");
     }
     let odd = r#", "genre": 3, "nature": {}, "role": [], "admin": true, "multiConnexion": "true""#;
     assert_eq!(port(odd), (plain.clone(), 1));
+    for odd in [
+        r#", "genre": "Fibre""#,
+        r#", "nature": "?""#,
+        r#", "role": "roi""#,
+        r#", "admin": "off""#,
+    ] {
+        assert_eq!(port(odd), (plain.clone(), 1), "{odd}");
+    }
     for (word, kind) in [
         ("fibre", PortKind::Fiber),
         ("radio", PortKind::Radio),
@@ -799,12 +809,33 @@ fn le_coude_du_format_1_devient_un_point_de_passage() {
 #[test]
 fn ce_qui_n_est_pas_un_schema_est_refuse() {
     assert_eq!(code(""), "XCH-002");
-    assert_eq!(code("[]"), "XCH-002");
+    assert_eq!(code("[]"), "XCH-003");
     assert_eq!(code("{ \"format\": 2, "), "XCH-002");
     assert_eq!(code("{ \"format\": 2, \"equipements\": 3 }"), "XCH-002");
     assert_eq!(code("{}"), "XCH-003");
     assert_eq!(code("{ \"format\": 1 }"), "XCH-003");
     assert_eq!(code("{ \"format\": 5 }"), "XCH-004");
+    // Du JSON d'ailleurs, même avec un mot d'un schéma.
+    for json in [
+        r#"{ "name": "x", "version": "1.0.0" }"#,
+        r#"{ "name": "x", "version": 1 }"#,
+        r#"{ "format": "A4" }"#,
+        r#"{ "format": 3, "pages": 3 }"#,
+        r#"{ "format": "A4", "equipements": [] }"#,
+        r#"{ "version": 2, "equipements": 3 }"#,
+        r#"{ "pages": 3 }"#,
+        "[1, 2]",
+        "42",
+    ] {
+        assert_eq!(code(json), "XCH-003", "{json}");
+    }
+    // Un vrai schéma dont une valeur est abîmée, et un format à venir dont la forme a changé.
+    assert_eq!(
+        code(r#"{ "format": 4, "equipements": [], "pages": 3 }"#),
+        "XCH-002"
+    );
+    assert_eq!(code(r#"{ "version": 1, "equipements": 3 }"#), "XCH-002");
+    assert_eq!(code(r#"{ "format": 5, "equipements": {} }"#), "XCH-004");
     assert_eq!(read(&[0xff, 0xfe, 0x00]).unwrap_err().code(), "XCH-002");
     assert!(read_text("\u{feff}{ \"format\": 2 }").is_ok());
 }
@@ -812,7 +843,6 @@ fn ce_qui_n_est_pas_un_schema_est_refuse() {
 #[test]
 fn une_erreur_ne_cite_jamais_le_fichier() {
     for (text, sort) in [
-        (r#"{ "format": "Secret42" }"#, "Data"),
         (r#"{ "format": 2, "equipements": "Secret42" }"#, "Data"),
         (
             r#"{ "format": 2, "equipements": [{ "id": "a", "position": "Secret42" }] }"#,
@@ -837,22 +867,87 @@ fn une_erreur_ne_cite_jamais_le_fichier() {
     }
 }
 
+/// Le contenu incohérent, lui aussi, se dit sans citer l'identifiant d'un objet.
+#[test]
+fn un_identifiant_du_fichier_ne_se_dit_pas() {
+    let twice = r#"{ "format": 2, "equipements": [{ "id": "Secret42" }, { "id": "Secret42" }] }"#;
+    let error = read(twice.as_bytes()).unwrap_err();
+    let said = format!("{error} {error:?} {error:#?}");
+    assert!(said.contains("MDL-001") && !said.contains("Secret42"), "{said}");
+}
+
 #[test]
 fn un_schema_incoherent_est_refuse() {
     let twice = r#"{ "format": 2, "equipements": [{ "id": "a" }, { "id": "a" }] }"#;
     assert_eq!(code(twice), "MDL-001");
-    let lost = r#"{ "format": 2, "equipements": [{ "id": "a" }],
-        "liens": [{ "id": "l", "a": { "equipement": "a" }, "b": { "equipement": "z" } }] }"#;
-    assert_eq!(code(lost), "MDL-002");
-    let halved = r#"{ "format": 2, "equipements": [{ "id": "a" }],
-        "liens": [{ "id": "l", "a": { "equipement": "a" } }] }"#;
-    assert_eq!(code(halved), "XCH-006");
     assert_eq!(code(r#"{ "format": 2, "equipements": [{}] }"#), "XCH-006");
     let long = format!(
         r#"{{ "format": 2, "equipements": [{{ "id": "{}" }}] }}"#,
         "a".repeat(65)
     );
     assert_eq!(code(&long), "XCH-006");
+}
+
+/// Comme au format 1, un câble sans ses deux équipements est laissé, et le reste du schéma se lit.
+#[test]
+fn un_cable_vers_un_absent_est_laisse() {
+    for end in [
+        "",
+        r#", "b": null"#,
+        r#", "b": {}"#,
+        r#", "b": { "equipement": "z", "interface": "1" }"#,
+        r#", "b": { "equipement": "" }"#,
+    ] {
+        let import = read_text(&format!(
+            r#"{{ "format": 2, "equipements": [{{ "id": "a", "interfaces": [{{ "id": "1" }}] }}, {{ "id": "b" }}],
+                "liens": [{{ "id": "l", "a": {{ "equipement": "a", "interface": "1" }}{end} }},
+                    {{ "id": "m", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }} }}] }}"#
+        ))
+        .unwrap();
+        assert_eq!(import.document.links().len(), 1, "{end}");
+        assert_eq!(import.report.entries(), [(Omission::BrokenLinks, 1)], "{end}");
+        assert!(!import.document.devices()[0].interfaces[0].wired_elsewhere);
+    }
+}
+
+/// Un mot que kyfRev n'écrit pas : le plan prend ce qu'il prend d'habitude, et le dit.
+#[test]
+fn un_mot_inconnu_se_dit() {
+    for (fields, omission) in [
+        (r#""support": "laser""#, Omission::UnknownMedia),
+        (r#""trait": "ondule""#, Omission::LabelDetails),
+        (r#""forme": "spirale""#, Omission::LabelDetails),
+        (r#""libelles": "partout""#, Omission::LabelDetails),
+    ] {
+        let import = with_link(fields);
+        let link = &import.document.links()[0];
+        assert_eq!(
+            (link.medium, link.style, link.shape),
+            (Medium::Copper, None, None)
+        );
+        assert_eq!(import.report.entries(), [(omission, 1)], "{fields}");
+    }
+    for usual in [
+        r#""support": "cuivre", "trait": "plein""#,
+        r#""support": "", "trait": "", "forme": "", "libelles": """#,
+        r#""couleur": """#,
+        r#""couleur": null"#,
+    ] {
+        assert_eq!(with_link(usual).report.entries(), [], "{usual}");
+    }
+    for fields in [
+        r#""affichage": { "densite": "dense" }, "equipements": []"#,
+        r#""vue": "orbitale", "equipements": []"#,
+        r#""equipements": [{ "id": "a", "taille": "géant" }]"#,
+        r#""equipements": [{ "id": "a", "interfaces": [{ "id": "1", "vlan": { "mode": "access" } }] }]"#,
+    ] {
+        let import = read_text(&format!(r#"{{ "format": 2, {fields} }}"#)).unwrap();
+        assert_eq!(import.report.entries(), [(Omission::LabelDetails, 1)], "{fields}");
+    }
+    let import = read_text(
+        r#"{ "version": 1, "equipements": [{ "id": "a" }, { "id": "b" }], "liens": [{ "de": "a", "vers": "b", "style": "laser" }] }"#,
+    );
+    assert_eq!(import.unwrap().report.entries(), [(Omission::UnknownMedia, 1)]);
 }
 
 #[test]
@@ -878,7 +973,7 @@ fn une_imbrication_sans_fin_ne_fait_pas_deborder_la_pile() {
     let depth = 5_000_000;
     let nested = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
     // Là où une valeur est attendue, puis dans un champ inconnu, une liste comptée et une fin manquante.
-    assert_eq!(code(&nested), "XCH-002");
+    assert_eq!(code(&nested), "XCH-003");
     for field in ["inconnu", "vlans"] {
         let _ = read_text(&format!("{{ \"format\": 2, \"{field}\": {nested} }}"));
         assert_eq!(
@@ -1173,6 +1268,9 @@ fn les_ports_du_format_1_ont_un_total() {
         .iter()
         .map(|device| device.interfaces.len());
     assert_eq!(ports.sum::<usize>(), MAX_ALL_INTERFACES);
+    // La place des ports de trop est rendue.
+    let mut empty = import.document.devices().iter().map(|device| &device.interfaces);
+    assert!(empty.all(|ports| !ports.is_empty() || ports.capacity() == 0));
     let lost = 28 * MAX_OBJECTS - MAX_ALL_INTERFACES + 1;
     assert_eq!(import.report.entries(), [(Omission::Ports, lost)]);
 }

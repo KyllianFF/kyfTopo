@@ -7,7 +7,7 @@ use super::report::{Reason, Report};
 use super::shapes::{self, Look};
 use super::text::{self, CableText};
 use super::{ImportError, Page};
-use crate::kyfrev::{medium, round};
+use crate::kyfrev::{known_medium, round};
 use crate::to_drawio::{dash_pattern, legend_text};
 use kyf_model::{
     CableShape, Cabling, Color, Counted, Device, DeviceSize, Document, End, Interface, LineStyle, Link,
@@ -177,7 +177,7 @@ pub fn read_cells(
     let mut devices = reader.build_devices(left)?;
     let links = reader.build_links(&cables, &mut devices);
     reader.count_the_rest();
-    reader.count_ports(&devices);
+    reader.report.taken.add_ports(&devices);
     if reader.work.is_stopped.get() {
         return Err(ImportError::Stopped);
     }
@@ -1160,18 +1160,6 @@ impl<'a, 'w> Reader<'a, 'w> {
             self.note(reason, rank);
         }
     }
-
-    fn count_ports(&mut self, devices: &[Device]) {
-        let taken = &mut self.report.taken;
-        for device in devices {
-            taken.addresses += usize::from(device.address.is_some());
-            for port in &device.interfaces {
-                taken.ports += usize::from(!port.name.is_empty());
-                taken.addresses += usize::from(port.address.is_some());
-                taken.port_vlans += usize::from(port.vlans.is_some());
-            }
-        }
-    }
 }
 
 /// Les ports déjà nommés d'une page.
@@ -1200,10 +1188,8 @@ impl Ports {
 
 /// Le support que kyfRev écrit dans les données d'un câble.
 fn given_medium(cell: &Cell) -> Option<Medium> {
-    let support = cell.data("support")?;
-    let read = medium(Some(support));
-    // Un mot inconnu y vaut « cuivre » : ici, il reste une donnée.
-    (read != Medium::Copper || support == "cuivre").then_some(read)
+    // Un mot inconnu reste une donnée.
+    known_medium(cell.data("support")?)
 }
 
 /// Le débit que kyfTopo écrit dans les données d'un câble.

@@ -183,7 +183,11 @@ fn chaque_raison_a_sa_phrase() {
             assert_eq!(reason.level(), level);
             assert!(!list[..rank].contains(reason));
             let [one, two] = [1, 2].map(|number| texts::line(*reason, number, &[]));
-            assert_eq!(one != two, *reason != Reason::KyfrevExtra, "{one}");
+            let is_one = matches!(
+                reason,
+                Reason::KyfrevExtra | Reason::Details(drawio::Detailed::Schema)
+            );
+            assert_eq!(one == two, is_one, "{one}");
         }
     }
     let line = texts::line(Reason::Zone, 9, &["A", "B", "C", "D", "E"]);
@@ -212,7 +216,10 @@ fn chaque_refus_dit_pourquoi() {
     assert!(!one(&storage(Cause::Missing)).retries);
     for (bytes, said) in [
         (&b"\x89PNG\r\n"[..], "enregistrez le dessin en .drawio"),
-        (b"du texte", "Ce n'est pas un dessin de draw.io ni de Visio."),
+        (
+            b"du texte",
+            "Ce n'est ni un schéma de kyfRev, ni un dessin de draw.io ou de Visio.",
+        ),
         (b"<mxlibrary>[]</mxlibrary>", "bibliothèque"),
         (b"<mxfile><diagram>%%%</diagram></mxfile>", "La page 1"),
         (b"<mxfile><diagram", "abîmé ou incomplet"),
@@ -366,6 +373,210 @@ fn un_arriere_plan_partage_compte_pour_un() {
     );
 }
 
+const AGENCE: &[u8] = include_bytes!("../../../../testdata/kyfrev/agence.json");
+
+/// Un schéma de kyfRev prend le même chemin : ses pages, son titre, et tout ce qui n'est pas repris.
+#[test]
+fn un_schema_de_kyfrev_a_son_compte_rendu() {
+    let mut draft = lire("9f2c.json", AGENCE).unwrap();
+    assert_eq!(draft.program(), Program::KyfRev);
+    assert_eq!(draft.count(), 2);
+    assert_eq!(texts::origin(&draft), "«\u{a0}9f2c.json\u{a0}» · 3 pages");
+    let held: Vec<_> = draft.pages().iter().map(texts::holds).collect();
+    assert_eq!(
+        held,
+        [
+            "4 équipements, 2 câbles",
+            "3 équipements, 3 câbles",
+            "Aucun équipement\u{a0}: 1 texte et 1 dessin laissés"
+        ]
+    );
+    assert_eq!(
+        texts::taken(&draft),
+        "7 équipements, 5 câbles, 3 adresses, 17 noms de ports, 2 VLAN."
+    );
+    let say = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        say(draft.approximate()),
+        ["1 câble de couleur, repris avec la couleur de son support"]
+    );
+    assert_eq!(
+        say(draft.left()),
+        [
+            "1 câble d'une page à une autre",
+            "1 relation de kyfRev, qui n'est pas un câble",
+            "1 nom de câble",
+            "Informations sur 4 équipements\u{a0}: nom d'hôte, fabricant, référence, numéro de série, site, salle et 6 autres",
+            "Informations sur 5 ports\u{a0}: description, adresses MAC, autres adresses et VLAN de voix ou PVID",
+            "Informations sur 1 câble\u{a0}: longueur",
+            "Informations sur 1 VLAN\u{a0}: usage",
+            "Informations sur 1 agrégat\u{a0}: LACP",
+            "Informations sur le schéma\u{a0}: description",
+            "1 zone\u{a0}: «\u{a0}Local technique\u{a0}»",
+            "1 texte libre",
+        ]
+    );
+    let [shape] = draft.shapes() else {
+        panic!("{:?}", draft.shapes());
+    };
+    assert_eq!((&*shape.name, shape.count), ("sonde-lunaire", 1));
+    assert_eq!(texts::columns(draft.program())[0], "Type dans kyfRev");
+    // Une valeur du fichier ne se voit nulle part.
+    let all = format!("{:?}{:?}", draft.left(), draft.approximate());
+    assert!(!all.contains("S-0001") && !all.contains("coffre"), "{all}");
+    // Le switch de deux pages perd les siennes sur chacune : une seule page gardée le dit encore.
+    draft.keep(0, false);
+    let told = say(draft.left());
+    let device = "Informations sur 1 équipement\u{a0}: fabricant, baie et étiquettes".to_owned();
+    assert!(told.contains(&device), "{told:?}");
+    draft.keep(0, true);
+    draft.keep(1, false);
+    assert!(texts::taken(&draft).ends_with("2 VLAN."));
+    let titles: Vec<_> = draft
+        .finish()
+        .schemas
+        .into_iter()
+        .map(|(title, _)| title)
+        .collect();
+    assert_eq!(titles, ["Agence nord, Rez"]);
+}
+
+/// Lire, garder, enregistrer, rouvrir : le même schéma.
+#[test]
+fn un_schema_de_kyfrev_fait_l_aller_entier() {
+    let samples = [
+        AGENCE,
+        include_bytes!("../../../../assets/samples/siege.json"),
+        include_bytes!("../../../../assets/samples/datacenter.json"),
+        include_bytes!("../../../../assets/samples/etage-type.json"),
+        include_bytes!("../../../../assets/samples/lab-tp.json"),
+        include_bytes!("../../../../assets/samples/petit-bureau.json"),
+        include_bytes!("../../../../assets/samples/site-distant.json"),
+    ];
+    for bytes in samples {
+        let kept = lire("Plan.json", bytes).unwrap().finish();
+        assert!(!kept.schemas.is_empty());
+        for (title, session) in kept.schemas {
+            let document = session.document();
+            assert_eq!(document.title(), title);
+            let written = kyf_format::write(
+                document,
+                &kyf_format::Kept::default(),
+                &kyf_format::Routes::default(),
+                None,
+            );
+            let opened = kyf_format::read(&written.unwrap()).unwrap();
+            assert_eq!(opened.document, *document, "{title}");
+        }
+    }
+}
+
+/// Un titre vide, ou celui que kyfRev donne d'office : le nom du fichier en dit plus.
+#[test]
+fn un_schema_de_kyfrev_sans_titre_prend_le_nom_du_fichier() {
+    for title in ["", "Schéma réseau"] {
+        let json = format!(
+            r#"{{ "format": 4, "titre": "{title}", "equipements": [{{ "id": "a", "type": "switch" }}] }}"#
+        );
+        let kept = lire("Baie nord.json", json).unwrap().finish();
+        assert_eq!(kept.schemas[0].0, "Baie nord");
+    }
+}
+
+#[test]
+fn chaque_refus_d_un_schema_de_kyfrev_dit_pourquoi() {
+    let double = r#"{ "format": 4, "equipements": [{ "id": "a" }, { "id": "a" }] }"#;
+    let pages: Vec<_> = (0..201).map(|rank| format!(r#"{{ "id": "p{rank}" }}"#)).collect();
+    let pages = format!(
+        r#"{{ "format": 4, "equipements": [], "pages": [{}] }}"#,
+        pages.join(",")
+    );
+    let devices: Vec<_> = (0..20_001)
+        .map(|rank| format!(r#"{{ "id": "e{rank}" }}"#))
+        .collect();
+    let devices = format!(r#"{{ "format": 4, "equipements": [{}] }}"#, devices.join(","));
+    let half = std::str::from_utf8(&AGENCE[..AGENCE.len() / 2]).unwrap_or(r#"{ "format": 4, "#);
+    for (json, said) in [
+        (
+            r#"{ "format": 9, "equipements": [] }"#,
+            "plus récente de kyfRev. Mettez kyfTopo à jour",
+        ),
+        (
+            r#"{ "nom": "un réglage" }"#,
+            "Ce n'est ni un schéma de kyfRev, ni un dessin",
+        ),
+        (
+            r#"{ "name": "x", "version": "1.0.0" }"#,
+            "Ce n'est ni un schéma de kyfRev, ni un dessin",
+        ),
+        (
+            r#"{ "format": "A4", "marges": 2 }"#,
+            "Ce n'est ni un schéma de kyfRev, ni un dessin",
+        ),
+        (
+            r#"{ "titre": "Rapport", "pages": 3 }"#,
+            "Ce n'est ni un schéma de kyfRev, ni un dessin",
+        ),
+        (half, "Le fichier est abîmé ou incomplet."),
+        (double, "Le fichier est abîmé ou incomplet."),
+        (&pages, "200 pages au plus"),
+        (&devices, "20\u{202f}000 équipements et autant de câbles au plus"),
+    ] {
+        let refused = lire("Plan.json", json).unwrap_err();
+        let text = refusal("Plan.json", &refused).text.concat();
+        assert!(text.contains(said), "{said} : {text}");
+    }
+    let empty = lire(
+        "Plan.json",
+        r#"{ "format": 4, "equipements": [], "annotations": [{}] }"#,
+    )
+    .unwrap_err();
+    let empty = refusal("Plan.json", &empty);
+    assert_eq!(empty.title, "Aucun équipement dans «\u{a0}Plan.json\u{a0}»");
+    assert_eq!(empty.left, ["1 texte libre"]);
+}
+
+/// Un refus peut finir dans un journal : il ne porte rien du fichier.
+#[test]
+fn un_refus_ne_cite_pas_le_fichier() {
+    let json = r#"{ "format": 4, "equipements": [{ "id": "srv-paie" }, { "id": "srv-paie" }] }"#;
+    let refused = lire("Plan.json", json).unwrap_err();
+    let said = format!("{refused:?}");
+    assert!(said.contains("MDL-001") && !said.contains("srv-paie"), "{said}");
+}
+
+/// Ce qu'un schéma de kyfRev perd ou change dans ses pages, ses agrégats et ses câbles.
+#[test]
+fn un_schema_de_kyfrev_abime_dit_ce_qui_change() {
+    let json = r#"{ "format": 4, "pages": [{ "id": "p1", "nom": "Rez" }, { "id": "p1", "nom": "Étage" }],
+        "equipements": [
+            { "id": "a", "page": "p1", "ailleurs": [{ "page": "p8" }, { "page": "p9" }],
+              "interfaces": [{ "id": "1" }, { "id": "1" }, {}] },
+            { "id": "b", "page": "p9" }],
+        "liens": [{ "id": "l", "a": { "equipement": "a" }, "b": { "equipement": "b" }, "support": "laser" },
+            { "id": "m", "a": { "equipement": "a" }, "b": { "equipement": "parti" } }],
+        "agregats": [{ "id": "g", "equipement": "a", "membres": ["1", "7"] }] }"#;
+    let draft = lire("Plan.json", json).unwrap();
+    let say = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        say(draft.approximate()),
+        [
+            "1 câble d'un support inconnu, repris en cuivre",
+            "1 objet d'une page inconnue, posé sur la première",
+            "1 page au même identifiant qu'une autre, réunie à elle\u{a0}: «\u{a0}Étage\u{a0}»",
+        ]
+    );
+    assert_eq!(
+        say(draft.left()),
+        [
+            "1 câble dont un bout n'est relié à rien",
+            "2 ports en double, illisibles ou de trop",
+            "1 port d'agrégat inconnu ou en double",
+            "2 places ou tracés sans page connue, ou en double",
+        ]
+    );
+}
+
 /// Un fichier trop gros pour être lu nomme le bon programme, d'après son nom.
 #[test]
 fn un_fichier_trop_gros_nomme_son_programme() {
@@ -375,6 +586,7 @@ fn un_fichier_trop_gros_nomme_son_programme() {
         ("Plan.vsd", "Visio"),
         ("Plan.drawio", "draw.io"),
         ("Plan.xml", "draw.io"),
+        ("Plan.json", "kyfRev"),
     ] {
         let error = StorageError {
             cause: Cause::TooLarge,
@@ -383,7 +595,7 @@ fn un_fichier_trop_gros_nomme_son_programme() {
         };
         let text = refusal(name, &Refused::Storage(error)).text.concat();
         assert!(
-            text.contains(&format!("pour un dessin {program}.")),
+            text.contains("pour un ") && text.contains(&format!(" {program}. Dans {program},")),
             "{name} : {text}"
         );
     }
@@ -420,11 +632,15 @@ fn chaque_refus_d_un_fichier_visio_dit_quoi_faire() {
             "Ce fichier est protégé",
             "une copie sans protection",
         ),
-        (ole("WordDocument"), "ne s'ouvre pas", "ni de Visio"),
+        (
+            ole("WordDocument"),
+            "ne s'ouvre pas",
+            "ni un dessin de draw.io ou de Visio",
+        ),
         (
             visio_file::pack(&[("word/a.xml", b"<a/>")]),
             "ne s'ouvre pas",
-            "ni de Visio",
+            "ni un dessin de draw.io ou de Visio",
         ),
         (
             visio_file::pack(&template),
