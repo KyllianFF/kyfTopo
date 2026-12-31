@@ -2,12 +2,12 @@
 //!
 //! Chaque couche dit ce qu'elle montre par [`shows`]. Les gestes se trient ici, avant qu'egui ne les donne à personne.
 
-use eframe::egui::{Context, Event, Id, LayerId, Plugin, PointerButton, Pos2, RawInput, vec2};
+use eframe::egui::{Context, Event, Id, LayerId, Plugin, PointerButton, Pos2, RawInput, Rect, Vec2, vec2};
 
 /// Le temps et la distance où un second clic est encore le même geste.
 const DOUBLE: f64 = 0.5;
 const NEAR: f32 = 8.0;
-/// La même distance, pour une question : deux touches du doigt s'écartent plus.
+/// La même distance, pour une question ou pour la barre de titre : deux touches du doigt s'écartent plus.
 const WIDE: f32 = 20.0;
 
 /// Ce qu'un geste mal placé peut coûter.
@@ -160,6 +160,15 @@ impl Echo {
         });
         lost.is_none()
     }
+}
+
+/// Ce que laisse le dernier appui : tant qu'un second clic en serait la suite, ses alentours, et combien de secondes encore. Un
+/// second clic y ferait un double clic pour Windows aussi, même si ce qui est dessous a changé.
+pub fn around(ctx: &Context) -> Option<(Rect, f64)> {
+    let last = ctx.with_plugin(|echo: &mut Echo| echo.press.as_ref().map(|press| (press.at, press.time)));
+    let (at, time) = last.flatten()?;
+    let left = time + DOUBLE - ctx.input(|input| input.time);
+    (left > 0.0).then(|| (Rect::from_center_size(at, Vec2::splat(2.0 * WIDE)), left))
 }
 
 impl Plugin for Echo {

@@ -301,7 +301,7 @@ fn une_tuile_se_glisse_jusqu_au_plan() {
 }
 
 /// Tout ce qui arrive pendant une image lente, d'un coup. Ailleurs, l'essai donne une image à chaque événement.
-fn at_once(window: &mut Window, events: Vec<Event>) {
+pub(crate) fn at_once(window: &mut Window, events: Vec<Event>) {
     let mut events = events;
     loop {
         window.state_mut().pace(&mut events);
@@ -331,7 +331,8 @@ fn une_image_lente_ne_perd_ni_la_tuile_qui_glisse_ni_la_lettre_apres_un_clic() {
     // Le catalogue et le menu des ports prennent ce qui se tape, sauf dans la recherche du haut.
     for opener in ["a", "c"] {
         let mut window = build(builder(Theme::Light, [900.0, 700.0], 1.0), Sample::Siege);
-        let field = window.get_by_label("Chercher un équipement").rect().center();
+        // La loupe : le champ qu'elle ouvre prend les lettres de la même image.
+        let field = window.get_by_label(SEARCH).rect().center();
         let place = at(&window, "SW-Core");
         click(&mut window, place, Modifiers::NONE);
         letters(&mut window, opener);
@@ -447,6 +448,29 @@ fn le_catalogue_cherche_range_et_se_parcourt_au_clavier() {
     assert!(!window.state().session().can_undo());
 }
 
+/// Une fenêtre presque refermée ne laisse aucune largeur : rien ne s'arrête, et le catalogue revient ensuite.
+#[test]
+fn une_fenetre_presque_refermee_n_arrete_rien() {
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "a");
+    window.run();
+    let before = area(&window, "Catalogue");
+    let whole = window.ctx.content_rect().size();
+    for (width, height) in [
+        (60.0, 60.0),
+        (30.0, 700.0),
+        (29.0, 30.0),
+        (10.0, 10.0),
+        (1.0, 1.0),
+    ] {
+        window.set_size(vec2(width, height));
+        window.run();
+    }
+    window.set_size(whole);
+    window.run();
+    assert_eq!(area(&window, "Catalogue"), before);
+}
+
 #[test]
 fn le_catalogue_tient_a_toutes_les_tailles() {
     for size in [[470.0, 540.0], [619.0, 540.0], [1440.0, 900.0], [3440.0, 1440.0]] {
@@ -519,35 +543,45 @@ fn echap_ferme_un_champ_a_la_fois() {
         window.key_press(Key::Escape);
         window.run();
     };
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
-    letters(&mut window, "sw");
-    window.run();
+    let shows_search = |window: &Window| window.state().searched() == "sw" && is_shown(window, "Recherche");
+    let search = |window: &mut Window| {
+        seek(window);
+        letters(window, "sw");
+        window.run();
+        assert!(shows_search(window));
+    };
+    search(&mut window);
+    // Un clic sur le plan ferme la recherche, et choisit.
     click(&mut window, core, Modifiers::NONE);
     window.run();
     let chosen = |window: &Window| names_chosen(window) == ["SW-Core"];
-    // Le nom, puis le texte cherché, puis le choix.
+    assert!(window.state().searched().is_empty() && chosen(&window));
+    // Le nom, puis le choix.
     window.key_press(Key::F2);
     window.run();
     escape(&mut window);
     assert!(window.query_by_label("Renommer").is_none());
-    assert!(chosen(&window) && window.state().searched() == "sw");
+    assert!(chosen(&window));
     // La ligne « / », rien d'autre.
     letters(&mut window, "/");
     window.run();
     escape(&mut window);
     assert!(window.query_by_label("Insérer un équipement").is_none());
-    assert!(chosen(&window) && window.state().searched() == "sw");
-    // Le texte du catalogue, le catalogue, ce qui était cherché, le choix.
+    assert!(chosen(&window));
+    // La recherche ouverte par-dessus le catalogue, le texte du catalogue, le catalogue, le choix.
     letters(&mut window, "anas");
     window.run();
     assert!(window.query_by_label("Ajouter : Switch administrable").is_none());
+    search(&mut window);
+    escape(&mut window);
+    assert!(chosen(&window) && window.state().searched().is_empty());
+    assert!(window.query_by_label("Ajouter : Switch administrable").is_none());
+    window.get_by_role_and_label(Role::TextInput, SEARCH).focus();
+    window.run();
     escape(&mut window);
     assert!(window.query_by_label("Ajouter : Switch administrable").is_some());
     escape(&mut window);
-    assert!(!catalog_is_open(&window) && chosen(&window) && window.state().searched() == "sw");
-    escape(&mut window);
-    assert!(chosen(&window) && window.state().searched().is_empty());
+    assert!(!catalog_is_open(&window) && chosen(&window));
     escape(&mut window);
     assert!(names_chosen(&window).is_empty());
     // Un bouton hors du catalogue rend d'abord le clavier.
@@ -711,8 +745,7 @@ fn copier_donne_les_noms_a_windows_et_coller_ne_lit_que_la_copie_interne() {
     settle(&mut window);
     assert_eq!(devices(&window).len(), 4);
     // Dans un champ, copier et coller sont pour le champ.
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     window.event(Event::Paste("pc".to_owned()));
     window.run();
     assert_eq!(window.state().searched(), "pc");
@@ -970,8 +1003,7 @@ fn coller_sans_texte_ni_image_dans_windows_colle_la_copie_interne() {
             window.event(Event::Copy);
             window.step();
             if is_field {
-                window.get_by_label("Chercher un équipement").focus();
-                window.run();
+                seek(&mut window);
             }
             for event in events.clone() {
                 window.event(event);
@@ -1157,7 +1189,7 @@ fn la_petite_barre_cache_le_moins_possible() {
             let own = hidden(bar);
             // Les trois autres côtés, à la même distance : aucun ne ferait mieux.
             let free = egui::Rect::from_min_max(
-                pos2(12.0, area(&window, "Recherche").bottom() + 12.0),
+                pos2(12.0, area(&window, STEPS).bottom() + 12.0),
                 pos2(size[0] - 12.0, area(&window, "Outils").top() - 12.0),
             );
             let device = window.state().session().selected().unwrap().id.clone();

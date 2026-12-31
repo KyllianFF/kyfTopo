@@ -231,8 +231,7 @@ fn echap_quitte_le_champ_avant_de_reposer_le_cable() {
     let holds = |window: &Window| window.state().tools().cable().is_some();
     // La recherche du haut.
     let mut window = held();
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     letters(&mut window, "pc");
     key(&mut window, Key::Escape);
     assert!(holds(&window) && window.state().searched().is_empty());
@@ -240,7 +239,7 @@ fn echap_quitte_le_champ_avant_de_reposer_le_cable() {
     assert!(!holds(&window));
     // La même chose, menu des ports ouvert : il garde le câble, et reprend le clavier.
     let mut window = held();
-    let place = window.get_by_label("Chercher un équipement").rect().center();
+    let place = window.get_by_label(SEARCH).rect().center();
     click(&mut window, place, Modifiers::NONE);
     window.run();
     letters(&mut window, "nas");
@@ -442,9 +441,7 @@ fn changer_de_schema_repose_le_cable() {
     click(&mut window, core, Modifiers::NONE);
     window.run();
     assert!(asked(&window).is_some());
-    window.get_by_role_and_label(Role::Button, "Modèles").click();
-    window.run();
-    press(&mut window, "Lab de TP");
+    start_model(&mut window, Sample::Template(Template::Lab));
     settle(&mut window);
     assert!(window.state().tools().cable().is_none() && asked(&window).is_none());
 }
@@ -486,10 +483,7 @@ fn les_menus_tiennent_a_toutes_les_tailles() {
             // Dans une fenêtre étroite, il se pose en bas, par-dessus les outils et à la place de la consigne.
             let is_low = size[0] < 620.0;
             let below = if is_low { &[][..] } else { &["Outils", "Message"] };
-            for other in ["Fichier", "Schéma", "Recherche", "Commandes"]
-                .iter()
-                .chain(below)
-            {
+            for other in [TITLE_BAR, STEPS, "Commandes"].iter().chain(below) {
                 let other = area(&window, other);
                 assert!(!panel.intersects(other), "{size:?} {name} {panel:?} {other:?}");
             }
@@ -1049,7 +1043,7 @@ impl Hidden {
 fn free(window: &Window) -> egui::Rect {
     let screen = window.ctx.content_rect();
     egui::Rect::from_min_max(
-        pos2(12.0, area(window, "Recherche").bottom() + 8.0),
+        pos2(12.0, area(window, STEPS).bottom() + 8.0),
         pos2(screen.right() - 12.0, area(window, "Outils").top() - 8.0),
     )
 }

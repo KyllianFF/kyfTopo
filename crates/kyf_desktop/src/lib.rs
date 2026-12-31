@@ -34,6 +34,7 @@ mod still;
 pub mod store;
 mod strip;
 pub mod theme;
+pub mod title;
 mod versions;
 pub mod widgets;
 mod worker;
@@ -48,7 +49,9 @@ pub fn options() -> eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("kyfTopo")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([470.0, 540.0]),
+            .with_min_inner_size([470.0, 540.0])
+            // Sous Windows, la barre de titre est la nôtre : voir `title` et `native`.
+            .with_decorations(!cfg!(windows)),
         // Aucun dégradé dans l’interface : rien à lisser.
         dithering: false,
         // Une seule image d'avance : le plan suit la main de plus près.

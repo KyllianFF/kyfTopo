@@ -27,7 +27,7 @@ const SHOWN_AFTER: Duration = Duration::from_millis(500);
 /// Largeur, au plus : le choix du fichier et la lecture, puis le compte rendu.
 const WIDTH: (f32, f32) = (456.0, 644.0);
 /// Ce que le compte rendu laisse au-dessus et en dessous de lui.
-const AROUND: f32 = 40.0;
+const AROUND: f32 = 22.0;
 /// Sous cette largeur de fenêtre, le compte rendu prend toute la place.
 const NARROW: f32 = 560.0;
 /// L'aperçu d'une page parmi d'autres.
@@ -444,7 +444,7 @@ fn refuse(ui: &Ui, palette: &Palette, refusal: &texts::Refusal, is_new: bool) ->
             write(ui, text, palette.ink);
         }
         if !refusal.left.is_empty() {
-            let room = (ui.ctx().content_rect().height() - 220.0).max(100.0);
+            let room = (asking::room(ui.ctx()).height() - 220.0).max(100.0);
             ui.scope(|ui| {
                 scroll_style(ui, palette, 6.0);
                 let shown = ScrollArea::vertical().max_height(room).show(ui, |ui| {
@@ -619,7 +619,7 @@ impl Watch {
         });
         self.at = (self.at + after + count - before % count) % count;
         let name = draft.pages().get(page).map_or("", |page| &page.name).to_owned();
-        let height = ui.ctx().content_rect().height();
+        let height = asking::room(ui.ctx()).height();
         let size = asking::Size {
             width: 0.0,
             is_whole: true,
@@ -747,7 +747,7 @@ impl Report<'_> {
     /// Rend vrai pour « Garder », faux pour « Annuler l'import ».
     fn show(&mut self, ui: &Ui, draft: &mut Draft, is_new: bool) -> Option<bool> {
         let palette = self.palette;
-        let screen = ui.ctx().content_rect();
+        let screen = asking::room(ui.ctx());
         let is_narrow = screen.width() < NARROW;
         self.pictures.begin(ui.ctx());
         let density = f64::from(ui.ctx().pixels_per_point());
@@ -933,7 +933,7 @@ impl Report<'_> {
     fn pages(&mut self, ui: &mut Ui, draft: &mut Draft, is_narrow: bool, is_new: bool) {
         let palette = self.palette;
         if let [page] = draft.pages() {
-            let is_low = is_narrow || ui.ctx().content_rect().height() < 700.0;
+            let is_low = is_narrow || asking::room(ui.ctx()).height() < 700.0;
             let height = if is_low { PREVIEW.0 } else { PREVIEW.1 };
             let (rect, node) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             let spoken = format!("Aperçu. {}", texts::holds(page));

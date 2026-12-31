@@ -1,9 +1,11 @@
-//! La rangée des onglets, en haut de la fenêtre (planches 1B et 1G).
+//! Les onglets, dans la barre de titre (planches 1B, 1G et 1H).
 
 use crate::banner::color;
 use crate::bar::{drop_down, key, menu_frame};
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{Button, Glyph, Line, Look, bound, focus_ring, menu_rule, menu_title, scroll_style};
+use crate::widgets::{
+    Button, Glyph, Line, Look, SMALL_HEIGHT, focus_ring, menu_rule, menu_title, scroll_style,
+};
 use eframe::egui::{
     self, Align2, Color32, Context, Event, EventFilter, FocusDirection, Galley, Id, Popup, PopupKind, Pos2,
     Rect, Response, RichText, ScrollArea, Sense, SetOpenCommand, Ui, WidgetInfo, accesskit::Role, pos2,
@@ -16,12 +18,10 @@ use kyf_app::tabs::{Tab, Tabs};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Hauteur de la rangée.
-pub const HEIGHT: f32 = 34.0;
-/// En dessous de cette largeur, l'onglet que l'on regarde reste seul ; les autres sont dans la liste.
-const ALONE: f32 = 620.0;
+/// Hauteur de la barre de titre. Un onglet s'arrête un pixel plus haut, sauf celui que l'on regarde : il s'ouvre sur le plan.
+pub const HEIGHT: f32 = 36.0;
 /// Largeur d'un onglet : au moins, au plus.
-const WIDTH: (f32, f32) = (112.0, 260.0);
+const WIDTH: (f32, f32) = (112.0, 220.0);
 /// Un nom d'une lettre garde de quoi cliquer à côté de la croix.
 const CLICKS: f32 = 84.0;
 /// Marge à gauche du nom, puis place de la croix.
@@ -32,13 +32,12 @@ const ICON: f32 = 14.0;
 const GAP: f32 = 6.0;
 /// Ce que garde un nom à côté du mot de l'état. En dessous, le mot s'en va : le dessin reste.
 const NAME_LEAST: f32 = 64.0;
-/// Place du bouton « + », puis de la liste des autres.
-const PLUS: f32 = 36.0;
-const OTHERS: f32 = 84.0;
+/// Marge du bouton de la liste des autres, de chaque côté.
+const AROUND: f32 = 3.0;
 /// Largeur d'un menu.
 const MENU: f32 = 260.0;
 /// Le trait de l'onglet que l'on regarde.
-const MARK: f32 = 2.0;
+pub const MARK: f32 = 2.0;
 /// Le nom de la liste.
 const OTHERS_NAME: &str = file_texts::OTHERS;
 
@@ -65,6 +64,18 @@ pub enum Ask {
     Press(file_texts::Button, Work),
 }
 
+/// Ce que montrent les onglets.
+pub struct See<'a> {
+    pub palette: &'a Palette,
+    /// Ceux qui sont ouverts.
+    pub tabs: &'a Tabs,
+    pub now: Duration,
+    /// Écrit le texte de la bulle d'un onglet.
+    pub bubble: &'a dyn Fn(&Tab) -> Bubble,
+    /// Aucune autre fenêtre n'est devant.
+    pub is_active: bool,
+}
+
 /// Ce que la rangée retient d'une image à l'autre.
 #[derive(Default)]
 pub struct Strip {
@@ -88,13 +99,13 @@ fn menu_id() -> Id {
 }
 
 /// Ceux qui se voient, par leur rang, et leur largeur. `natural` : la place que chacun voudrait. Celui que l'on regarde en est
-/// toujours. Les autres rétrécissent d'abord ; ensuite les derniers s'en vont.
-fn arrange(natural: &[f32], shown: usize, room: f32, alone: bool) -> Vec<(usize, f32)> {
+/// toujours. Les autres rétrécissent d'abord ; ensuite les derniers s'en vont, dans une liste dont le bouton prend `others`.
+pub fn arrange(natural: &[f32], shown: usize, room: f32, others: f32, alone: bool) -> Vec<(usize, f32)> {
     let least: f32 = natural.iter().map(|width| width.min(WIDTH.0)).sum();
-    if natural.len() == 1 || least <= room && !alone {
+    if natural.len() < 2 || least <= room && !alone {
         return fit((0..natural.len()).collect(), natural, room);
     }
-    let room = room - OTHERS;
+    let room = room - others;
     let count = if alone { 1 } else { (room / WIDTH.0) as usize };
     let mut ranks: Vec<usize> = (0..natural.len()).take(count.max(1)).collect();
     if !ranks.contains(&shown)
@@ -145,18 +156,20 @@ impl Mark {
 }
 
 /// Un onglet, mis en page.
-struct Drawn {
+pub struct Drawn {
     work: Work,
     name: String,
     mark: Mark,
-    natural: f32,
+    /// La largeur qu'il voudrait.
+    pub natural: f32,
     /// Largeur de son nom entier.
     text: f32,
     word: Option<Arc<Galley>>,
 }
 
 impl Drawn {
-    fn new(ui: &Ui, tab: &Tab, is_shown: bool, now: Duration) -> Self {
+    /// Met cet onglet en page.
+    pub fn new(ui: &Ui, tab: &Tab, is_shown: bool, now: Duration) -> Self {
         let name = tab.name();
         let mark = Mark::of(tab.state(now));
         let font = if is_shown { strong(TEXT) } else { regular(TEXT) };
@@ -244,113 +257,48 @@ impl Strip {
         self.opens = true;
     }
 
-    /// Pose la rangée. `bubble` : écrit le texte de la bulle d'un onglet.
+    /// Pose les onglets, chacun à sa place : `laid` les donne par leur rang.
     pub fn show(
         &mut self,
-        ui: &Ui,
-        palette: &Palette,
-        tabs: &Tabs,
-        now: Duration,
-        bubble: &dyn Fn(&Tab) -> Bubble,
-    ) -> Vec<Ask> {
-        let mut asks = Vec::new();
-        let all = ui.max_rect();
-        egui::Area::new(Id::unique("Onglets"))
-            .accessible_name("Schémas ouverts")
-            .role(Role::TabList)
-            .fixed_pos(all.min)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                let (row, _) = ui.allocate_exact_size(vec2(all.width(), HEIGHT), Sense::CLICK);
-                ui.painter().rect_filled(row, 0, palette.surface);
-                let line = Rect::from_min_max(row.left_bottom() - vec2(0.0, 1.0), row.max);
-                ui.painter().rect_filled(line, 0, palette.outline);
-                self.row(ui, palette, tabs, now, row, bubble, &mut asks);
-                bound(ui);
-            });
-        self.show_menu(ui, palette, tabs, &mut asks);
-        asks
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn row(
-        &mut self,
         ui: &mut Ui,
-        palette: &Palette,
-        tabs: &Tabs,
-        now: Duration,
-        row: Rect,
-        bubble: &dyn Fn(&Tab) -> Bubble,
+        see: &See<'_>,
+        drawn: &[Drawn],
+        laid: &[(usize, Rect)],
         asks: &mut Vec<Ask>,
     ) {
-        let shown = tabs.shown().and_then(|tab| tabs.rank(tab.work()));
-        let ranked = tabs.all().iter().enumerate();
-        let drawn: Vec<Drawn> = ranked
-            .map(|(rank, tab)| Drawn::new(ui, tab, Some(rank) == shown && !self.is_home, now))
-            .collect();
-        let natural: Vec<f32> = drawn.iter().map(|tab| tab.natural).collect();
-        let shown = shown.unwrap_or(0);
-        let laid = arrange(&natural, shown, row.width() - PLUS, row.width() < ALONE);
+        let tabs = see.tabs;
+        let shown = tabs.shown().and_then(|tab| tabs.rank(tab.work())).unwrap_or(0);
         let focused = ui.memory(|memory| memory.focused());
         // Un seul arrêt de Tab pour toute la rangée : l'onglet qui a le clavier, ou celui que l'on regarde.
         let has_focus = |rank: usize| drawn.get(rank).is_some_and(|tab| Some(id(tab.work)) == focused);
         let stop = laid.iter().map(|(rank, _)| *rank).find(|rank| has_focus(*rank));
         let stop = stop.unwrap_or(shown);
-        let mut left = row.left();
         self.places.clear();
-        for (rank, width) in &laid {
+        for (rank, place) in laid {
             let Some((one, tab)) = drawn.get(*rank).zip(tabs.all().get(*rank)) else {
                 continue;
             };
-            let place = Rect::from_min_size(pos2(left, row.top()), vec2(*width, HEIGHT));
-            left += width;
-            self.places.push((one.work, place));
-            let spoken = file_texts::spoken(tab, *rank, tabs.all().len(), now);
+            self.places.push((one.work, *place));
+            let spoken = file_texts::spoken(tab, *rank, tabs.all().len(), see.now);
             let marks = (*rank == shown && !self.is_home, *rank == stop);
-            let texts = (&*spoken, &*file_texts::close_tab(tab), &bubble(tab));
-            self.tab(ui, palette, one, place, marks, texts, asks);
+            let texts = (&*spoken, &*file_texts::close_tab(tab), &(see.bubble)(tab));
+            self.tab(ui, see, one, *place, marks, texts, asks);
         }
-        self.dragging(ui, palette, tabs, &laid, asks);
-
-        let hidden: Vec<&Drawn> = drawn
-            .iter()
-            .enumerate()
-            .filter(|(rank, _)| !laid.iter().any(|(laid, _)| laid == rank))
-            .map(|(_, tab)| tab)
-            .collect();
-        let button = |ui: &mut Ui, left: f32, width: f32, button: Button<'_>| {
-            let place = Rect::from_min_max(
-                pos2(left + 3.0, row.top() + 3.0),
-                pos2(left + width - 3.0, row.bottom() - 3.0),
-            );
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
-            button.width(place.width()).small().show(&mut child, palette)
-        };
-        if !hidden.is_empty() {
-            others(ui, palette, tabs, now, &hidden, asks, |ui, one| {
-                button(ui, left, OTHERS, one)
-            });
-            left += OTHERS;
-        }
-        let line = shortcuts::of(Action::New);
-        let (name, tip) = line.map_or(("", ""), |line| (line.name, line.tip));
-        if button(ui, left, PLUS, Button::glyph(name, Glyph::Plus).tip(tip)).clicked() {
-            asks.push(Ask::New);
-        }
+        self.dragging(ui, see.palette, tabs, laid, asks);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn tab(
         &mut self,
         ui: &mut Ui,
-        palette: &Palette,
+        see: &See<'_>,
         one: &Drawn,
         place: Rect,
         (is_shown, is_stop): (bool, bool),
         (spoken, closes, bubble): (&str, &str, &Bubble),
         asks: &mut Vec<Ask>,
     ) {
-        let work = one.work;
+        let (work, palette) = (one.work, see.palette);
         let focusable = if is_stop { Sense::FOCUSABLE } else { Sense::empty() };
         let response = ui.interact(place, id(work), Sense::CLICK | Sense::DRAG | focusable);
         response.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_shown, spoken));
@@ -382,19 +330,15 @@ impl Strip {
         } else {
             (Color32::TRANSPARENT, palette.second)
         };
-        painter.rect_filled(place, 0, fill);
-        if is_shown {
+        let ground = place.with_max_y(place.bottom() - if is_shown { 0.0 } else { 1.0 });
+        painter.rect_filled(ground, 0, fill);
+        if is_shown && see.is_active {
             let mark = Rect::from_min_size(place.min, vec2(place.width(), MARK));
             painter.rect_filled(mark, 0, palette.ink);
         }
-        for x in [place.left(), place.right() - 1.0] {
-            // Un filet autour de celui que l'on regarde, et entre deux autres.
-            if is_shown || x > place.left() {
-                let edge = Rect::from_min_size(pos2(x, place.top()), vec2(1.0, HEIGHT - 1.0));
-                let tint = if is_shown { palette.outline } else { palette.rule };
-                painter.rect_filled(edge, 0, tint);
-            }
-        }
+        // Le filet de gauche est à celui d'avant, ou au signe de l'accueil.
+        let edge = Rect::from_min_size(pos2(place.right() - 1.0, place.top()), vec2(1.0, HEIGHT - 1.0));
+        painter.rect_filled(edge, 0, palette.outline);
 
         let mut left = place.left() + PAD;
         let mut right = place.right() - CROSS;
@@ -415,7 +359,11 @@ impl Strip {
                 right -= GAP;
             }
         }
-        let font = if is_shown { strong(TEXT) } else { regular(TEXT) };
+        let font = if is_shown && see.is_active {
+            strong(TEXT)
+        } else {
+            regular(TEXT)
+        };
         let mut job = LayoutJob::simple_singleline(one.name.clone(), font, ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(0.0));
         let name = painter.layout_job(job);
@@ -468,7 +416,7 @@ impl Strip {
         ui: &Ui,
         palette: &Palette,
         tabs: &Tabs,
-        laid: &[(usize, f32)],
+        laid: &[(usize, Rect)],
         asks: &mut Vec<Ask>,
     ) {
         let Some(work) = self.drag else {
@@ -508,7 +456,7 @@ impl Strip {
     }
 
     /// Le menu d'un onglet, s'il est ouvert.
-    fn show_menu(&mut self, ui: &Ui, palette: &Palette, tabs: &Tabs, asks: &mut Vec<Ask>) {
+    pub fn show_menu(&mut self, ui: &Ui, palette: &Palette, tabs: &Tabs, asks: &mut Vec<Ask>) {
         let Some((work, at)) = self.menu else {
             return;
         };
@@ -559,41 +507,81 @@ impl Strip {
     }
 }
 
-/// La liste de ceux qui n'ont pas de place : ceux qui ont un ennui d'abord.
-fn others(
-    ui: &mut Ui,
-    palette: &Palette,
-    tabs: &Tabs,
-    now: Duration,
-    hidden: &[&Drawn],
-    asks: &mut Vec<Ask>,
-    pose: impl FnOnce(&mut Ui, Button<'_>) -> Response,
-) {
-    let tone = |tab: &Drawn| match tab.mark {
+/// Le bouton de la liste de ceux qui n'ont pas de place. `is_new` : la liste propose aussi un schéma de plus.
+pub struct Others<'a> {
+    tabs: Vec<&'a Drawn>,
+    name: String,
+    text: String,
+    is_alert: bool,
+    is_new: bool,
+}
+
+impl<'a> Others<'a> {
+    /// Pour ces onglets.
+    pub fn new(tabs: Vec<&'a Drawn>, is_new: bool) -> Self {
+        let is_alert = tabs.iter().any(|tab| tone(tab).is_some());
+        Self {
+            name: file_texts::others(tabs.len(), is_alert),
+            text: format!("+\u{202f}{}", tabs.len()),
+            tabs,
+            is_alert,
+            is_new,
+        }
+    }
+
+    fn button(&self) -> Button<'_> {
+        let button = Button::text(&self.name, Look::Bare)
+            .shows(&self.text)
+            .tight(true)
+            .small()
+            .opens_list()
+            .tip(OTHERS_NAME);
+        if self.is_alert {
+            button.with(Glyph::Warning)
+        } else {
+            button
+        }
+    }
+
+    /// La place qu'il prend, marges comprises.
+    pub fn width(&self, ui: &Ui) -> f32 {
+        self.button().needs(ui) + 2.0 * AROUND
+    }
+
+    /// Le pose à cette place, et la liste dessous : ceux qui ont un ennui d'abord.
+    pub fn show(self, ui: &mut Ui, see: &See<'_>, place: Rect, asks: &mut Vec<Ask>) {
+        let response = cell(ui, place, self.button(), see.palette);
+        list(&response, see, self.tabs, self.is_new, asks);
+    }
+}
+
+/// Un bouton de la barre, au milieu de sa place.
+pub fn cell(ui: &mut Ui, place: Rect, button: Button<'_>, palette: &Palette) -> Response {
+    let place = place.shrink2(vec2(AROUND, 0.0));
+    let top = place.center().y - SMALL_HEIGHT / 2.0;
+    let place = Rect::from_min_size(pos2(place.left(), top), vec2(place.width(), SMALL_HEIGHT));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    button.width(place.width()).small().show(&mut child, palette)
+}
+
+fn tone(tab: &Drawn) -> Option<Tone> {
+    match tab.mark {
         Mark::Word(Glyph::Warning, _, tone) => Some(tone),
         _ => None,
-    };
-    let is_alert = hidden.iter().any(|tab| tone(tab).is_some());
-    let count = hidden.len();
-    let text = format!("+{count}");
-    let name = file_texts::others(count, is_alert);
-    let mut button = Button::text(&name, Look::Bare)
-        .shows(&text)
-        .tight(true)
-        .opens_list();
-    if is_alert {
-        button = button.with(Glyph::Warning);
     }
-    let response = pose(ui, button.tip(OTHERS_NAME));
-    drop_down(&response, palette, OTHERS_NAME, |ui| {
+}
+
+fn list(response: &Response, see: &See<'_>, hidden: Vec<&Drawn>, is_new: bool, asks: &mut Vec<Ask>) {
+    let (palette, tabs, now) = (see.palette, see.tabs, see.now);
+    drop_down(response, palette, OTHERS_NAME, |ui| {
         menu_title(ui, palette, OTHERS_NAME, MENU);
-        let mut sorted = hidden.to_vec();
+        let mut sorted = hidden;
         sorted.sort_by_key(|tab| match tone(tab) {
             Some(Tone::Alert) => 0,
             Some(_) => 1,
             None => 2,
         });
-        let room = (ui.ctx().content_rect().height() - HEIGHT - 60.0).max(90.0);
+        let room = (ui.ctx().content_rect().height() - HEIGHT - 100.0).max(90.0);
         scroll_style(ui, palette, 6.0);
         ScrollArea::vertical().max_height(room).show(ui, |ui| {
             for one in sorted {
@@ -605,6 +593,16 @@ fn others(
                 }
             }
         });
+        if is_new {
+            menu_rule(ui, palette, MENU);
+            let name = shortcuts::of(Action::New).map_or("", |line| line.name);
+            let keys = key(Action::New);
+            // Un fichier au-dessus peut porter ce nom : le dessin dit que cette ligne en crée un.
+            let line = Line::new(Role::MenuItem, name, MENU).with(Glyph::Plus).key(&keys);
+            if line.show(ui, palette).clicked() {
+                asks.push(Ask::New);
+            }
+        }
     });
 }
 
@@ -697,14 +695,14 @@ mod tests {
         for count in [1, 2, 9, 30] {
             for width in [80.0, 150.0, WIDTH.1] {
                 let natural = vec![width; count];
-                for room in [470.0, 620.0, 980.0, 1440.0, 3440.0].map(|room| room - PLUS) {
+                for room in [173.0, 300.0, 980.0, 1440.0, 3440.0] {
                     for shown in 0..count {
-                        let laid = arrange(&natural, shown, room, room + PLUS < ALONE);
+                        let laid = arrange(&natural, shown, room, 60.0, room < 200.0);
                         assert!(laid.iter().any(|(rank, _)| *rank == shown));
                         assert!(laid.windows(2).all(|pair| pair[0].0 < pair[1].0));
                         let mut used: f32 = laid.iter().map(|(_, width)| width).sum();
                         if laid.len() < count {
-                            used += OTHERS;
+                            used += 60.0;
                         }
                         assert!(used <= room, "{count} de {width} dans {room} : {used}");
                         assert!(laid.iter().all(|(_, own)| *own >= width.min(WIDTH.0)));
@@ -712,6 +710,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(arrange(&[100.0, 260.0, 260.0], 0, 500.0, false)[1].1, 200.0);
+        assert_eq!(arrange(&[100.0, 260.0, 260.0], 0, 500.0, 60.0, false)[1].1, 200.0);
     }
 }

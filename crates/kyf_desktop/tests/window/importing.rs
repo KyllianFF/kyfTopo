@@ -896,6 +896,17 @@ fn un_fichier_protege_dit_la_meme_chose_partout() {
     }
 }
 
+/// Une question tient sous la barre de titre, qui reste entière.
+#[track_caller]
+pub(super) fn under_the_bar(window: &Window, what: &str) {
+    let place = area(window, "Question");
+    let bottom = window.ctx.content_rect().bottom();
+    assert!(
+        place.top() > 35.4 && place.bottom() < bottom + 0.6,
+        "{what} : {place:?}"
+    );
+}
+
 /// À toute taille, le titre et les boutons se voient, et rien ne dépasse.
 #[test]
 fn le_compte_rendu_tient_dans_la_fenetre() {
@@ -919,6 +930,7 @@ fn le_compte_rendu_tient_dans_la_fenetre() {
             let window = egui::Id::unique("Question");
             let window = bench.window.ctx.memory(|memory| memory.area_rect(window));
             let width = window.unwrap().width();
+            under_the_bar(&bench.window, &format!("{size:?}"));
             if size[0] >= 1280.0 {
                 assert!((width - 680.0).abs() < 3.0, "{width}");
             } else if size[0] < 560.0 {

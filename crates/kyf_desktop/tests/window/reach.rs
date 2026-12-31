@@ -81,7 +81,7 @@ fn check(window: &Window, scene: &str) -> Vec<String> {
 fn chaque_element_se_trouve_a_sa_place() {
     type Act = fn(&mut Window);
     let scenes: [(&str, &[&str], Act); 7] = [
-        ("repos", &["Ajouter", "Chercher un équipement", "Annuler"], |_| {}),
+        ("repos", &["Ajouter", SEARCH, "Annuler", "Accueil"], |_| {}),
         (
             "catalogue",
             &["Ajouter : Switch administrable", "Famille : Tous"],
@@ -125,9 +125,8 @@ fn chaque_element_se_trouve_a_sa_place() {
                 window.step();
             }
         }),
-        ("recherche", &["SW-Core"], |window| {
-            window.get_by_label("Chercher un équipement").focus();
-            window.run();
+        ("recherche", &["SW-Core, 10.0.99.1/24"], |window| {
+            seek(window);
             letters(window, "sw");
         }),
     ];

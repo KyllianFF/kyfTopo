@@ -4,7 +4,6 @@ use super::*;
 
 const NAME: &str = "Nom de l'équipement";
 const LINE: &str = "Insérer un équipement";
-const SEARCH: &str = "Chercher un équipement";
 
 /// Tous ces événements dans une seule image, comme les envoie une dictée ou un poste chargé. Tout se relâche à la suivante.
 fn at_once(window: &mut Window, events: Vec<Event>) {
@@ -384,8 +383,7 @@ fn echap_quitte_le_champ_avant_de_reposer_la_tuile() {
     last(window, "catalogue");
     // La recherche du haut.
     let mut window = armed();
-    window.get_by_label(SEARCH).focus();
-    window.run();
+    seek(&mut window);
     letters(&mut window, "pc");
     escape(&mut window);
     assert!(window.state().searched().is_empty());

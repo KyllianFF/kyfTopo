@@ -5,7 +5,7 @@ mod home;
 mod past;
 
 use crate::asking::Asking;
-use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
+use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
 use crate::cables::{CableBar, Change};
 use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
@@ -46,7 +46,7 @@ use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Cable, Effect, Input, Tools};
-use kyf_app::{file_texts, samples, trial};
+use kyf_app::{samples, trial};
 use kyf_scene::Point;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -198,6 +198,11 @@ impl App {
         #[cfg(not(windows))]
         let dialogs: Box<dyn Dialogs> = Box::new(Without);
         let mut app = Self::start(graphics).with_outside(store, dialogs);
+        #[cfg(windows)]
+        {
+            let is_ours = app.native.listen(context);
+            app.draw_window(is_ours);
+        }
         app.set_exports(kyf_app::exporting::writer(Folders::local()));
         app.open.start = Some(Instant::now());
         app.launch(paths);
@@ -363,12 +368,13 @@ impl App {
         let (width, height) = (f64::from(size.x), f64::from(size.y));
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
+        self.files.title_bar.listen(ui.ctx());
         self.file_keys(ui);
         if !self.asks() {
-            let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
+            let asks = self.files.title_bar.strip.listen(ui.ctx(), &self.open.tabs);
             self.act_on_tabs(asks, ui.ctx());
         }
-        self.files.strip.is_home = self.home.is_open();
+        self.files.title_bar.strip.is_home = self.home.is_open();
         let page = ui.layer_id().id;
         echo::shows(ui.ctx(), page, self.home.is_open().then(|| page.with("Accueil")));
         if self.home.is_open() {
@@ -428,7 +434,9 @@ impl App {
             self.listen(ui.ctx());
         }
         let shows_ports = self.asked().is_some();
-        if shows_ports && !asks {
+        // Tab reste dans la recherche tant qu'elle a le clavier. Il passerait sinon au menu des ports, où Échap repose le câble.
+        let searches = self.keyboard.is_some_and(|(id, _)| self.search.holds(id));
+        if shows_ports && !asks && !searches {
             self.ports.turn(ui.ctx());
         }
         let is_writing =
@@ -443,7 +451,7 @@ impl App {
                 || self.catalog.is_open()
                 || self
                     .keyboard
-                    .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id)),
+                    .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: !asks && self.ports.is_blank(ui.ctx()),
@@ -520,49 +528,41 @@ impl App {
                 }
             }
         }
-        self.show_tabs(ui, &palette);
+        let (file, mut asks) = (self.file_state(ui.ctx()), Vec::new());
+        let is_tight = bars.is_tight();
+        let mut menu = |ui: &mut Ui| bar::top_menu(ui, &palette, &file, is_tight, &mut asks);
+        self.show_title(ui, &palette, true, Some(&mut menu));
         if let Some(banner) = banner
             && let Some(button) = banner.show(ui, &palette, bars.banner_top(), self.files.stands_out(ui))
             && let Some(work) = self.open.shown()
         {
             self.press(button, work, ui.ctx());
         }
-        let now = self.open.now(ui.ctx());
-        let tab = self.open.tabs.shown();
-        let file = tab.map(|tab| self.open.dated(|clock| file_texts::line(tab, now, clock)));
-        let file = file.unwrap_or_default();
         let state = State {
             session: self.open.session(),
-            file: &file,
-            saves: tab.map_or(["", ""], |tab| {
-                [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
-            }),
-            has_versions: tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
-            is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
         };
-        let asks = bars.show(ui, &palette, &state, &mut self.search);
+        asks.extend(bars.show(ui, &palette, &state));
+        let loupe = self.files.title_bar.loupe();
+        if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {
+            // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
+            self.tools.close_ports();
+            self.ports.stay();
+            self.session_mut().reveal(&id);
+            self.search.close();
+            // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
+            self.give_keyboard(ui, &id, &bars);
+            ui.ctx().request_repaint();
+        }
         for ask in asks {
             match ask {
                 Ask::Do(action) => self.act(action, &bars, ui),
-                Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Import => self.import(ui.ctx()),
                 Ask::Export => self.export(ui.ctx()),
-                Ask::Home => self.go_home(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
-                Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
-                Ask::Reveal(id) => {
-                    // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
-                    self.tools.close_ports();
-                    self.ports.stay();
-                    self.session_mut().reveal(&id);
-                    self.search.close();
-                    // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
-                    self.give_keyboard(ui, &id, &bars);
-                }
             }
             ui.ctx().request_repaint();
         }
@@ -775,6 +775,7 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
+            Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}
@@ -788,9 +789,9 @@ impl App {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
-                } else if let Some((_, is_field)) = elsewhere {
-                    // egui vient de reprendre le clavier. Quitter le champ ferme aussi ce qu'il a trouvé.
-                    if is_field {
+                } else if let Some((id, is_field)) = elsewhere {
+                    // egui vient de reprendre le clavier. Quitter un champ, ou un résultat, ferme aussi la recherche.
+                    if is_field || self.search.holds(id) {
                         self.search.close();
                     }
                 } else if !self.catalog.escape()
@@ -1333,11 +1334,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         #[cfg(windows)]
         self.native.update(ui.ctx(), frame);
+        #[cfg(windows)]
+        self.native.hears(ui.ctx(), &mut self.files.title_bar);
         self.stand_over(frame);
         self.show(ui, frame.info().cpu_usage);
+        #[cfg(windows)]
+        self.native.answers(ui.ctx(), &mut self.files.title_bar);
     }
 
     fn on_exit(&mut self) {
+        #[cfg(windows)]
+        self.native.leave();
         self.finish_files();
     }
 }
