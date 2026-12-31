@@ -1,0 +1,24 @@
+# 17. Une barre de titre à nous
+
+**Statut :** proposé, 31 décembre 2026. Remplace le point de la décision 11 qui l'écartait. L'écouteur est écrit ; l'application ne s'en sert pas encore, sa barre attend une maquette validée.
+
+**Décision.** Sous Windows, la fenêtre s'ouvre sans décorations, et kyfTopo dessine sa barre. Un écouteur, dans `kyf_windows`, répond à Windows quand il demande ce qui est sous la souris : un bord, la barre, Agrandir, ou le contenu. Windows redimensionne, déplace, range contre un bord et propose ses dispositions lui-même.
+
+- **L'écouteur ne rappelle jamais l'application.** Elle pose ses zones, il les lit. Il note ce qui arrive à Agrandir, demande une image, et elle le relève.
+- **Les bords passent avant les onglets et les boutons.** Agrandie, la fenêtre n'en a plus.
+- **Agrandir est à Windows, son clic à nous.** Windows y montre ses dispositions, mais ne reçoit ni l'appui ni le relâchement : il dessinerait son propre bouton. Relâché ailleurs, l'appui ne fait rien.
+- **Il vient après AccessKit, et part avant lui**, dans `on_exit`. Dans l'autre ordre, rien ne casse, mais il n'entend plus. Si la fenêtre part la première, il se retire à son dernier message.
+- **Tout autre message passe à la suite**, et une panique ne remonte pas dans Windows.
+- **Si Windows refuse l'écouteur**, l'application devra garder la barre de Windows : sans lui, une fenêtre sans décorations ne se déplace plus.
+
+**Écarté.**
+
+- Le déplacement et le redimensionnement demandés par egui : ni les dispositions de Windows, ni le double clic, ni le clic droit de la barre.
+- Étendre le cadre de Windows dans le contenu, ou une fenêtre transparente : Windows peut alors dessiner ses boutons dans le contenu, et l'image traîne derrière la fenêtre pendant un redimensionnement (note de winit).
+- Recalculer nous-mêmes la place du contenu : winit le fait déjà.
+
+**Ce qu'on y perd.**
+
+- Windows garde la première ligne de la fenêtre pour son contour, translucide, et notre contenu commence juste dessous. Mesuré sur Windows Server 2022 et 2025 : c'est la même ligne, de la même couleur, que sur une fenêtre ordinaire qui a le clavier ; agrandie, il n'y en a plus. On n'y touche pas : l'enlever ou la teinter nous éloignerait des autres fenêtres. Sur 2022, sans le clavier, notre fenêtre n'a plus de contour, alors qu'une fenêtre ordinaire en garde un. L'essai `bureau` compare les deux fenêtres devant le même fond uni, et refuse une seconde ligne.
+- Windows ne dit plus que la souris est sur Agrandir : la barre le demande à l'écouteur. Un lecteur d'écran, lui, passe par le bouton d'egui, comme pour les autres.
+- Du code `unsafe` de plus, tenu dans un seul fichier.

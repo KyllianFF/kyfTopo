@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Lire l'écran, pour l'essai qui ouvre la vraie fenêtre. Jamais dans l'application.
+# Lire l'écran et interroger la fenêtre, pour l'essai qui ouvre la vraie. Jamais dans l'application.
 screen = []
 
 # Le seul crate où `unsafe` est permis, donc sans les règles communes : les mêmes, plus une raison écrite à chaque bloc.
@@ -40,6 +40,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

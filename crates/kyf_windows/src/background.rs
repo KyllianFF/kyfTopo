@@ -44,7 +44,7 @@ pub(crate) fn handle(window: &impl HasWindowHandle) -> Option<HWND> {
 }
 
 /// Windows range les couleurs dans l'autre sens : le rouge dans l'octet le plus bas.
-const fn colorref([red, green, blue]: [u8; 3]) -> COLORREF {
+pub(crate) const fn colorref([red, green, blue]: [u8; 3]) -> COLORREF {
     u32::from_le_bytes([red, green, blue, 0])
 }
 

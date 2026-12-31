@@ -21,6 +21,8 @@ mod owner;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
 #[cfg(windows)]
+mod title_bar;
+#[cfg(windows)]
 mod trash;
 
 #[cfg(windows)]
@@ -42,5 +44,7 @@ pub use front::{come_front, give_front};
 pub use motion::animations;
 #[cfg(windows)]
 pub use owner::{computer, is_private, session};
+#[cfg(windows)]
+pub use title_bar::{Area, Hover, TitleBar, Zones};
 #[cfg(windows)]
 pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder};
