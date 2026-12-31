@@ -34,6 +34,9 @@ base64 = "0.23.0"
 # Vérifier que chaque dessin du catalogue se lit (essais seulement). Déjà amené par resvg.
 roxmltree = "0.21.3"
 
+# L'empreinte d'un fichier : reconnaître qu'un autre programme l'a changé.
+sha2 = { version = "0.11.3", default-features = false }
+
 # La fenêtre
 eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "clipboard", "wgpu_no_default_features"] }
 egui-wgpu = { version = "=0.38.1", default-features = false }

@@ -1,0 +1,18 @@
+[package]
+name = "kyf_storage"
+description = "Écrire un fichier sans jamais rien perdre : remplacement sûr, copies de reprise, versions."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+kyf_windows.workspace = true
