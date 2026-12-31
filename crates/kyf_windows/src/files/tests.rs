@@ -411,3 +411,20 @@ fn la_seance_et_le_poste_se_lisent() {
     let name = crate::computer().unwrap();
     assert!(!name.is_empty() && !name.contains('\0'));
 }
+
+/// Seuls des noms, sauf ce programme d'essai, qui est là.
+#[test]
+fn un_partage_ou_un_absent_n_est_pas_sous_la_main() {
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert!(super::is_at_hand(&own));
+    assert!(!super::is_at_hand(&own.with_extension("absent")));
+    for away in [
+        r"\\serveur\plans\a.kyftopo",
+        r"\\?\UNC\serveur\plans\a",
+        "a.kyftopo",
+        r"C:a",
+        "",
+    ] {
+        assert!(!super::is_at_hand(Path::new(away)), "{away}");
+    }
+}

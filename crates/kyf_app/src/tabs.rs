@@ -40,6 +40,10 @@ pub struct Tab {
     blank: Option<Version>,
     /// Plus grand : regardé plus récemment.
     seen: u64,
+    /// L'utilisateur accepte de perdre ce qu'il a d'autre que son fichier, si toute la fermeture se fait. D'ici là, rien n'est jeté.
+    is_given_up: bool,
+    /// On a dit qu'il est fermé sans être dans son fichier.
+    is_told: bool,
 }
 
 impl Tab {
@@ -50,6 +54,8 @@ impl Tab {
             keeping,
             blank: None,
             seen: 0,
+            is_given_up: false,
+            is_told: false,
         }
     }
 
@@ -88,8 +94,15 @@ impl Tab {
     fn tell(&mut self, now: Duration) {
         if self.session.version() != self.told {
             self.told = self.session.version();
+            // Il a accepté de perdre un autre travail que celui-ci.
+            self.is_given_up = false;
             self.keeping.edited(self.session.saving(), now);
         }
+    }
+
+    /// Vrai si rien ne le retient : son travail est gardé, ou l'utilisateur accepte de le perdre.
+    fn may_leave(&self, now: Duration) -> bool {
+        self.is_given_up || self.keeping.leaving(now) == Leaving::Ready
     }
 
     fn leave(&mut self) {
@@ -140,6 +153,9 @@ pub enum Notice {
     TakenBy(String),
     /// Fermé, sans fichier. Son travail est gardé.
     ClosedWithoutFile(String),
+    /// Fermé, alors que son fichier attend un choix ou n'a pas pu s'écrire. Son travail n'est que dans la copie de reprise :
+    /// [`Tabs::reopen`] le rend.
+    ClosedUnsaved(String, Failure),
     /// Le fichier s'ouvre, mais un onglet fermé garde un travail qui n'y est pas : [`Tabs::reopen`] le rend.
     Waiting(String),
     /// Revenu, sans fichier.
@@ -296,7 +312,8 @@ impl Tabs {
         if let Some(one) = self.replacing.as_ref().filter(|one| is_there(one.work)) {
             return Some(Question::Replace(one.work, one.path.clone()));
         }
-        let mut leaving = self.all.iter().filter(|tab| tab.keeping.is_closing());
+        let is_asked = |tab: &&Tab| tab.keeping.is_closing() && !tab.is_given_up;
+        let mut leaving = self.all.iter().filter(is_asked);
         if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
             return Some(Question::Leave(tab.work()));
         }
@@ -326,22 +343,31 @@ impl Tabs {
         let title = self.unique(UNTITLED);
         // Un titre si court est toujours accepté.
         let document = Document::new(UNTITLED, Vec::new(), Vec::new()).unwrap_or_default();
-        self.start(document, title, true, now)
+        self.start(document, title, true, self.all.len(), now)
     }
 
-    /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais.
+    /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
+    /// l'on regarde, lui laisse sa place et son nom.
     pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        let rank = self.make_room();
         let title = self.unique(UNTITLED);
-        self.start(document, title, false, now)
+        self.start(document, title, false, rank, now)
     }
 
-    fn start(&mut self, document: Document, title: String, is_blank: bool, now: Duration) -> Work {
+    fn start(
+        &mut self,
+        document: Document,
+        title: String,
+        is_blank: bool,
+        rank: usize,
+        now: Duration,
+    ) -> Work {
         let session = Session::new(document);
         let work = Work::start();
         let keeping = Keeping::blank(work, title, &session);
         let mut tab = Tab::new(session, keeping);
         tab.blank = is_blank.then(|| tab.session.version());
-        self.insert(self.all.len(), tab);
+        self.insert(rank, tab);
         self.show(work, now);
         work
     }
@@ -626,28 +652,42 @@ impl Tabs {
 
     /// Vrai si tout est gardé. Finir par [`Tabs::tick`], envoyer ses demandes, puis [`crate::files::Disks::finish`].
     pub fn is_ready_to_quit(&self, now: Duration) -> bool {
-        let is_ready = |tab: &Tab| tab.keeping.leaving(now) == Leaving::Ready;
         let lingers = self.closed.iter().any(|(_, tab)| tab.keeping.lingers(now));
-        self.is_leaving && !lingers && self.all.iter().all(is_ready)
+        self.is_leaving && !lingers && self.all.iter().all(|tab| tab.may_leave(now))
     }
 
-    /// « Rester » : plus rien ne se ferme.
+    /// « Rester » : plus rien ne se ferme, et ce qu'on allait fermer sans garder redevient comme avant.
     pub fn stay(&mut self, now: Duration) {
         self.is_leaving = false;
         for tab in &mut self.all {
             tab.keeping.stay(now);
+            tab.is_given_up = false;
         }
         for (_, tab) in &mut self.closed {
             tab.keeping.stop_lingering();
         }
     }
 
-    /// « Fermer sans garder ». Ses derniers changements sont perdus. Rend vrai si kyfTopo se ferme, et que plus rien ne le retient.
+    /// « Fermer sans garder ». Ses derniers changements seront perdus quand tout ce qui se ferme avec lui pourra le faire : d'ici là,
+    /// [`Tabs::stay`] le rend. Rend vrai si kyfTopo se ferme, et que plus rien ne le retient.
     pub fn close_anyway(&mut self, work: Work, now: Duration) -> bool {
-        if let Some(rank) = self.rank(work) {
+        if let Some(tab) = self.all.iter_mut().find(|tab| tab.work() == work) {
+            tab.is_given_up = true;
+        }
+        self.drop_given_up(now);
+        self.is_ready_to_quit(now)
+    }
+
+    /// Retire les onglets que l'on accepte de perdre, si plus aucun autre ne retient la fermeture. Quand kyfTopo se ferme, ils partent
+    /// avec lui.
+    fn drop_given_up(&mut self, now: Duration) {
+        let is_held = |tab: &Tab| tab.keeping.is_closing() && !tab.may_leave(now);
+        if self.is_leaving || self.all.iter().any(is_held) {
+            return;
+        }
+        while let Some(rank) = self.all.iter().position(|tab| tab.is_given_up) {
             self.drop_tab(rank, now);
         }
-        self.is_ready_to_quit(now)
     }
 
     /// Retire un onglet pour de bon.
@@ -679,7 +719,7 @@ impl Tabs {
         while !self.is_leaving {
             let is_ready = |tab: &Tab| tab.keeping.is_closing() && tab.keeping.leaving(now) == Leaving::Ready;
             let Some(rank) = self.all.iter().position(is_ready) else {
-                return;
+                return self.drop_given_up(now);
             };
             let mut tab = self.all.remove(rank);
             let work = tab.work();
@@ -692,6 +732,24 @@ impl Tabs {
                 self.closed.push((rank, tab));
             }
             self.show_neighbour(rank, work, now);
+        }
+    }
+
+    /// Un onglet fermé dont le fichier n'a pas le travail, parce qu'il attend un choix ou ne s'écrit pas : le dit une fois, et le met en
+    /// tête de « Rouvrir ». La réponse du disque peut venir après la fermeture.
+    fn tell_unsaved(&mut self) {
+        let is_owed = |tab: &Tab| {
+            let is_only_copied = tab.keeping.has_unsaved() && tab.keeping.has_copy();
+            is_only_copied && !tab.is_told && tab.keeping.path().is_some() && tab.keeping.failure().is_some()
+        };
+        while let Some(rank) = self.closed.iter().position(|(_, tab)| is_owed(tab)) {
+            let (place, mut tab) = self.closed.remove(rank);
+            tab.is_told = true;
+            let (work, name, failure) = (tab.work(), tab.name(), tab.keeping.failure().cloned());
+            self.closed.push((place, tab));
+            if let Some(failure) = failure {
+                self.say(work, Notice::ClosedUnsaved(name, failure));
+            }
         }
     }
 
@@ -722,6 +780,7 @@ impl Tabs {
     fn reopen_at(&mut self, which: usize, now: Duration) {
         let (rank, mut tab) = self.closed.remove(which);
         tab.keeping.reopened(now);
+        tab.is_told = false;
         let work = tab.work();
         self.all.insert(rank.min(self.all.len()), tab);
         self.show(work, now);
@@ -762,6 +821,7 @@ impl Tabs {
             note.path = None;
             note.fingerprint = None;
         }
+        let rank = self.make_room();
         if note.path.is_none() {
             note.name = self.unique(&note.name);
         }
@@ -771,13 +831,13 @@ impl Tabs {
         let saving = session.saving();
         self.out
             .push(Demand::Recovery(work, RecoveryJob::Take(id, saving)));
-        self.add_tab(Tab::new(session, keeping));
+        self.insert(rank, Tab::new(session, keeping));
         self.show(work, now);
         Some(work)
     }
 
-    /// Ajoute un onglet. Un schéma vide intact, si c'est lui que l'on regarde, lui laisse sa place.
-    fn add_tab(&mut self, tab: Tab) {
+    /// Le rang d'un onglet de plus. Un schéma vide intact, si c'est lui que l'on regarde, s'en va et lui laisse sa place.
+    fn make_room(&mut self) -> usize {
         let blank = self.all.iter().position(|other| {
             other.is_blank() && self.shown == Some(other.work()) && !other.keeping.is_closing()
         });
@@ -785,7 +845,13 @@ impl Tabs {
             self.shown = None;
             self.all.remove(rank);
         }
-        self.insert(blank.unwrap_or(self.all.len()), tab);
+        blank.unwrap_or(self.all.len())
+    }
+
+    /// Ajoute un onglet, à la place du schéma vide que l'on regarde s'il y en a un.
+    fn add_tab(&mut self, tab: Tab) {
+        let rank = self.make_room();
+        self.insert(rank, tab);
     }
 
     /// « Écarter » : ce travail va dans les versions précédentes.
@@ -957,6 +1023,7 @@ impl Tabs {
         for work in closed {
             self.advance(work, now);
         }
+        self.tell_unsaved();
         self.forget_closed();
         self.shed_history();
         std::mem::take(&mut self.out)

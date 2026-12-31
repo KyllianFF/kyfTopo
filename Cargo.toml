@@ -25,14 +25,14 @@ kyf_windows = { path = "crates/kyf_windows" }
 # Lire du JSON (schémas de kyfRev, catalogue, cargo metadata), avec une profondeur bornée.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-# Compresser et contrôler un fichier .kyftopo. Déjà amenés par png.
+# Compresser et contrôler un fichier .kyftopo, décompresser une page draw.io. Déjà amenés par png.
 flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
 crc32fast = "1.5.6"
 # Mesurer un texte. Déjà amené par resvg, à la même version.
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
-# Joindre la police au SVG. Déjà amené par resvg.
+# Joindre la police au SVG, lire une page draw.io compressée. Déjà amené par resvg.
 base64 = "0.23.0"
-# Vérifier que chaque dessin du catalogue se lit (essais seulement). Déjà amené par resvg.
+# Lire le XML d'un fichier draw.io, et vérifier les dessins du catalogue. Il refuse les DTD. Déjà amené par resvg.
 roxmltree = "0.21.3"
 
 # L'empreinte d'un fichier : reconnaître qu'un autre programme l'a changé.
@@ -71,4 +71,7 @@ strip = "symbols"
 
 # Lire un fichier venu d'ailleurs : un calcul de taille qui déborde s'arrête, au lieu de donner un petit nombre.
 [profile.release.package.kyf_format]
+overflow-checks = true
+
+[profile.release.package.kyf_exchange]
 overflow-checks = true

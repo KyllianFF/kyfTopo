@@ -601,6 +601,9 @@ mod windows {
         fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
             DISK.is_private(folder)
         }
+        fn is_at_hand(&self, path: &Path) -> bool {
+            DISK.is_at_hand(path)
+        }
         fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
             DISK.lock(path, make)
         }

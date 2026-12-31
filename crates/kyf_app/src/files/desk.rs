@@ -9,6 +9,7 @@ use super::jobs::{
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Saving, open};
+use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
     Step, StorageError, Versions, Work, leftovers, openable,
@@ -33,6 +34,8 @@ const TRIES: u32 = 3;
 const AGAIN: Duration = Duration::from_millis(100);
 /// Au-delà, ce n'est plus un raté.
 const PROMPT: Duration = Duration::from_secs(1);
+/// Une copie et son fichier partent ensemble, vers deux disques : leurs dates peuvent différer de cela.
+const TOGETHER: Duration = Duration::from_secs(2);
 
 /// Un guichet des fichiers.
 pub struct FileDesk<D: Disk> {
@@ -522,7 +525,7 @@ fn read_schema(bytes: &[u8]) -> Result<crate::session::Session, Unopened> {
     }
 }
 
-/// Le guichet des copies de reprise. Il ne touche que les données de ce poste.
+/// Le guichet des copies de reprise. Il ne touche que les données de ce poste, et n'attend jamais un partage.
 pub struct RecoveryDesk<D: Disk> {
     disk: D,
     root: PathBuf,
@@ -606,6 +609,35 @@ impl<D: Disk> RecoveryDesk<D> {
         Ok(draft.write(&self.disk, bytes, saving.version().number(), content, secrecy)?)
     }
 
+    /// Retire un reste dont le fichier dit déjà tout : kyfTopo s'est arrêté entre l'enregistrement et le retrait de la copie. Le rend s'il
+    /// est encore utile, et au moindre doute. Une copie plus récente que le fichier l'est : l'utilisateur voulait encore autre chose,
+    /// comme un « Enregistrer sous » resté sans réponse.
+    fn drop_saved(
+        &self,
+        left: kyf_storage::Leftover<D>,
+        note: &Note,
+        session: &Session,
+    ) -> Option<kyf_storage::Leftover<D>> {
+        // Un partage ou un lecteur amovible ne se touche pas sans un geste, et pourrait retenir ce fil.
+        let Some(path) = note.path.as_deref().filter(|path| self.disk.is_at_hand(path)) else {
+            return Some(left);
+        };
+        let whole = |session: &Session| session.saving().bytes(None).ok();
+        let look = || {
+            let (bytes, read) = self.disk.read(path).ok()?;
+            let theirs = whole(&open(&bytes).ok()?.session)?;
+            let found = self.disk.look(path).ok()?;
+            let is_later = left.look.modified > found.modified + TOGETHER;
+            (!is_later && whole(session)? == theirs).then_some((found.secrecy, read))
+        };
+        let Ok(Some((secrecy, read))) = catch_unwind(AssertUnwindSafe(look)) else {
+            return Some(left);
+        };
+        left.forget_saved(&self.disk, secrecy, &read)
+            .err()
+            .map(|(left, _)| left)
+    }
+
     /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
     fn look(&mut self, found: &mut Vec<Leftover>) -> usize {
         let Ok(all) = leftovers(&self.disk, &self.root) else {
@@ -621,6 +653,9 @@ impl<D: Disk> RecoveryDesk<D> {
             let read = catch_unwind(AssertUnwindSafe(read));
             let Ok(Some((session, note))) = read else {
                 unreadable += 1;
+                continue;
+            };
+            let Some(left) = self.drop_saved(left, &note, &session) else {
                 continue;
             };
             let id = LeftoverId(self.next);

@@ -282,6 +282,25 @@ fn ouvrir_prend_la_place_d_un_schema_vide_intact() {
     assert_eq!(names, ["a", "Nouveau schéma", "b"]);
 }
 
+/// Un modèle choisi depuis un schéma vide en prend la place, et le nom.
+#[test]
+fn un_modele_prend_la_place_et_le_nom_du_schema_vide() {
+    let mut world = World::new();
+    let blank = world.tabs.add(world.now);
+    let work = world.tabs.add_from(small(3), world.now);
+    world.pass(s(1));
+    let names = |world: &World| -> Vec<String> {
+        let names = world.tabs.all().iter().map(kyf_app::tabs::Tab::name);
+        names.collect()
+    };
+    assert_eq!(names(&world), ["Nouveau schéma"]);
+    assert_eq!((world.shown(), world.document()), (work, small(3)));
+    assert!(world.tabs.get(blank).is_none());
+    // Celui-ci n'est pas vide : le suivant s'ajoute.
+    world.tabs.add_from(small(1), world.now);
+    assert_eq!(names(&world), ["Nouveau schéma", "Nouveau schéma 2"]);
+}
+
 #[test]
 fn les_refus_d_un_meme_geste_se_disent_ensemble() {
     let mut world = World::new();
@@ -536,6 +555,102 @@ fn ni_fichier_ni_copie_se_dit_et_retient_la_fermeture() {
     *world.weather.borrow_mut() = crate::monde::Weather::default();
     world.pass(s(40));
     assert_eq!(world.state(), State::Saved);
+}
+
+/// Fermer un onglet ne pose pas de question si son travail est dans un brouillon ; mais il dit que le fichier ne l'a pas, et pourquoi.
+#[test]
+fn fermer_un_travail_que_le_fichier_n_a_pas_le_dit() {
+    let conflict = "« a » n'est pas enregistré. Le fichier a changé ailleurs. Son brouillon est gardé.";
+    let full = "« a » n'est pas enregistré. Le disque est plein. Son brouillon est gardé.";
+    for (case, text) in [("conflit", conflict), ("plein", full), ("plein ensuite", full)] {
+        let mut world = opened();
+        let work = world.shown();
+        if case == "conflit" {
+            world.disk.put(A, &bytes(small(7)));
+        } else {
+            world.weather.borrow_mut().files = Some(112);
+        }
+        world.edit(20.0);
+        let mine = world.document();
+        if case == "plein ensuite" {
+            // Le disque répond quand l'onglet est déjà fermé.
+            world.slow(s(4), ms(20));
+        }
+        world.pass(s(3));
+        if case == "conflit" {
+            assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+            world.tabs.choose(work, Choice::Later, world.now);
+        }
+        world.said();
+        world.tabs.close(work, world.now);
+        world.pass(s(20));
+        assert!(world.tabs.all().is_empty(), "{case}");
+        let said = world.said();
+        assert_eq!(said.len(), 1, "{case} : {said:?}");
+        let phrase = file_texts::notice(&said[0]);
+        let shown = phrase.name.unwrap() + &phrase.text;
+        assert_eq!(shown.replace('\u{a0}', " "), text, "{case}");
+        assert_eq!(phrase.button, Some(file_texts::Button::Reopen));
+        // Le bouton rend ce travail, et le refermer le redit.
+        world.tabs.reopen(world.now);
+        world.pass(s(1));
+        assert_eq!((world.shown(), world.document()), (work, mine));
+        world.tabs.close(work, world.now);
+        world.pass(s(20));
+        assert_eq!(world.said().len(), 1, "{case}");
+    }
+}
+
+/// « Fermer sans garder » ne jette rien tant que toute la fermeture n'est pas acceptée : « Rester », ensuite, rend tout.
+#[test]
+fn rester_rend_ce_qu_on_allait_fermer_sans_garder() {
+    for quit in [true, false] {
+        let mut world = opened();
+        world.disk.put(B, &bytes(small(2)));
+        world.edit(20.0);
+        let mut works = vec![(world.shown(), world.document())];
+        // Rien ne s'écrit plus, ni là ni sur ce poste.
+        (world.weather.borrow_mut().files, world.weather.borrow_mut().local) = (Some(112), Some(112));
+        world.open(B);
+        world.edit(20.0);
+        works.push((world.shown(), world.document()));
+        world.pass(s(5));
+        let leave = |world: &mut World| {
+            if quit {
+                world.tabs.quit(world.now);
+            } else {
+                for (work, _) in &works {
+                    world.tabs.close(*work, world.now);
+                }
+            }
+            world.pass(s(5));
+        };
+        let ask = |rank: usize| Some(Question::Leave(works[rank].0));
+        leave(&mut world);
+        assert_eq!(world.tabs.question(world.now), ask(0));
+        assert!(!world.tabs.close_anyway(works[0].0, world.now));
+        world.pass(s(1));
+        assert_eq!(world.tabs.question(world.now), ask(1));
+        world.tabs.stay(world.now);
+        world.pass(s(1));
+        assert_eq!(world.tabs.question(world.now), None);
+        for (work, mine) in &works {
+            let tab = world.tabs.get(*work).expect("ce travail est perdu");
+            assert_eq!(tab.session().document(), mine);
+            assert!(tab.session().is_changed() && tab.session().can_undo());
+            assert_eq!(tab.state(world.now), State::Unkept);
+        }
+        // La question revient pour les deux. Tout accepter ferme tout.
+        leave(&mut world);
+        assert_eq!(world.tabs.question(world.now), ask(0));
+        world.tabs.close_anyway(works[0].0, world.now);
+        assert_eq!(world.tabs.question(world.now), ask(1));
+        assert_eq!(world.tabs.close_anyway(works[1].0, world.now), quit);
+        assert_eq!(world.tabs.question(world.now), None);
+        world.pass(s(1));
+        assert_eq!(world.tabs.is_ready_to_quit(world.now), quit);
+        assert!(quit || (world.tabs.all().is_empty() && !world.tabs.can_reopen()));
+    }
 }
 
 #[test]

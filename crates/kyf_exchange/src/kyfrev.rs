@@ -502,7 +502,7 @@ fn is_named(name: &Loose<Box<str>>) -> bool {
 }
 
 /// Les supports de kyfRev. Comme chez lui, un support absent ou inconnu est du cuivre.
-fn medium(support: Option<&str>) -> Medium {
+pub(crate) fn medium(support: Option<&str>) -> Medium {
     match support.unwrap_or_default() {
         "fibre-monomode" => Medium::SingleModeFiber,
         "fibre-multimode" => Medium::MultiModeFiber,
@@ -801,7 +801,7 @@ fn position_of(point: &RawPoint, per_unit: f64, report: &mut Report) -> Position
 }
 
 /// Arrondit à `1 / per_unit` près, les demis vers le haut, même négatifs.
-fn round(value: f64, per_unit: f64) -> f64 {
+pub(crate) fn round(value: f64, per_unit: f64) -> f64 {
     let scaled = value * per_unit;
     let floor = scaled.floor();
     let rounded = if scaled - floor >= 0.5 { floor + 1.0 } else { floor };

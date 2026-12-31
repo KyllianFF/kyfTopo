@@ -505,6 +505,10 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::ClosedWithoutFile(name) => {
             bold(name, " fermé. Son brouillon est gardé.", Some(Button::Reopen))
         }
+        Notice::ClosedUnsaved(name, failure) => {
+            let text = format!(" n'est pas enregistré. {} Son brouillon est gardé.", why(failure));
+            bold(name, &text, Some(Button::Reopen))
+        }
         Notice::Waiting(name) => bold(
             name,
             " a aussi un travail que vous avez fermé, et qui n'est pas dans le fichier.",
@@ -1307,6 +1311,7 @@ mod tests {
             Notice::Blocked(name()),
             Notice::InClear(name()),
             Notice::Failed(name(), Failure::Crash),
+            Notice::ClosedUnsaved(name(), Failure::Crash),
             Notice::NotSetAside(name(), Failure::Crash),
         ] {
             let said = notice(&one);

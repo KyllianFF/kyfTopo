@@ -122,6 +122,9 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
             .owns()
             .map_or_else(|| self.disk.is_private(folder), Ok)
     }
+    fn is_at_hand(&self, path: &Path) -> bool {
+        self.disk.is_at_hand(path)
+    }
     fn lock(&self, path: &Path, make: bool) -> Result<Option<D::Lock>, Fault> {
         self.before.ask(path, Act::Read)?;
         self.disk.lock(path, make)
