@@ -105,9 +105,6 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
         self.before.ask(path, Act::Write)?;
         self.disk.erase(path, known, seen)
     }
-    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
-        self.disk.is_alive(place, known)
-    }
     fn is_held(&self, path: &Path) -> bool {
         self.disk.is_held(path)
     }

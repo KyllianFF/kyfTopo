@@ -1,7 +1,7 @@
 //! La Corbeille et « Supprimer pour de bon », sur un disque simulé : la vraie n'est jamais touchée.
 
 use crate::ailleurs::KEY;
-use crate::faux_disque::{Breakdown, FakeDisk, When};
+use crate::faux_disque::{Breakdown, FakeDisk, FakeDress, When};
 use crate::monde::{B, World, bytes, ms, s, small};
 use crate::reprise::restarted;
 use kyf_app::file_texts;
@@ -856,11 +856,34 @@ fn relaunched(disk: FakeDisk) -> World {
     world
 }
 
-/// Le courant se coupe à chaque opération de l'effacement. Au lancement suivant : ou bien le fichier est là, avec tout ce qui est à lui,
-/// ou bien plus rien n'en parle.
+const CUT: &str = "« temoin-7f3 » : l'effacement a été interrompu. Ce que ce poste en garde est toujours là.";
+
+/// L'effacement a été interrompu avant que l'on sache si le fichier était parti : rien n'est perdu, on le dit une seule fois, et la question
+/// du fichier parti permet de finir.
+fn is_kept_and_said(mut world: World, context: &str) {
+    assert_eq!(told(&mut world), [CUT], "{context}");
+    assert!(!world.local("versions").is_empty(), "{context}");
+    assert_eq!(world.tabs.leftovers().len(), 1, "{context}");
+    assert!(is_listed(&world, T), "{context}");
+    assert!(world.disk.content(&mark_of(T)).is_none(), "{context}");
+    let disk = world.disk.clone();
+    drop(world);
+    let mut world = relaunched(disk);
+    assert_eq!(told(&mut world), [""; 0], "{context}");
+    assert!(!world.local("versions").is_empty(), "{context}");
+    ask(&mut world, line(T));
+    let said = asked(&world);
+    assert!(said.starts_with("Le fichier n'est plus à sa place."), "{said}");
+    erase(&mut world);
+    assert_eq!(world.said(), [Notice::Cleared("temoin-7f3".into())], "{context}");
+    assert_eq!(traces(&world), [""; 0], "{context}");
+}
+
+/// Le courant se coupe à chaque opération de l'effacement. Au lancement suivant : ou bien le fichier est là, avec tout ce qui est à lui ;
+/// ou bien plus rien n'en parle ; ou bien il est parti sans que kyfTopo ait eu le temps de l'écrire, et tout le reste est gardé.
 #[test]
 fn un_arret_au_milieu_se_finit_au_lancement_suivant() {
-    let (mut kept, mut finished) = (0, 0);
+    let (mut kept, mut finished, mut unsure) = (0, 0, 0);
     for rank in 0.. {
         let mut world = about_to_erase(T);
         world.disk.crash(When::Before(rank));
@@ -873,8 +896,16 @@ fn un_arret_au_milieu_se_finit_au_lancement_suivant() {
         for (which, disk) in world.disk.after_reboot().into_iter().enumerate() {
             let context = format!("coupure {rank}, disque {which}");
             let is_there = disk.content(T).is_some();
-            let world = relaunched(disk.clone());
+            let mark = disk.content(&mark_of(T)).unwrap_or_default();
+            let is_numbered = !mark.is_empty() && !mark.ends_with(b"null}");
+            let mut world = relaunched(disk.clone());
             assert_eq!(world.disk.content(T).is_some(), is_there, "{context}");
+            if is_numbered && !is_there {
+                unsure += 1;
+                is_kept_and_said(world, &context);
+                continue;
+            }
+            assert_eq!(told(&mut world), [""; 0], "{context}");
             if is_there {
                 kept += 1;
                 assert!(!world.local("versions").is_empty(), "{context}");
@@ -892,7 +923,10 @@ fn un_arret_au_milieu_se_finit_au_lancement_suivant() {
             }
         }
     }
-    assert!(kept > 5 && finished > 5, "{kept} et {finished}");
+    assert!(
+        kept > 5 && finished > 5 && unsure > 0,
+        "{kept}, {finished} et {unsure}"
+    );
 }
 
 /// Un fichier est revenu à cette place avant le lancement suivant, ou pendant que kyfTopo tourne : ses versions ne s'effacent pas.
@@ -1093,11 +1127,13 @@ fn un_fichier_ecrit_pendant_que_l_on_insiste_reste() {
     assert_eq!(tries, 2, "changé : on ne réessaie pas");
 }
 
-/// Coupé après la marque, avant que le fichier parte. Puis l'utilisateur le range ailleurs, ou le met lui-même à la Corbeille : c'est
-/// toujours lui, et rien de ce qui est à lui ne s'efface.
+/// Coupé après la marque, avant que le fichier parte. Puis l'utilisateur le range ailleurs, sur ce disque ou sur un autre, ou le met
+/// lui-même à la Corbeille : rien de ce qui est à lui ne s'efface.
 #[test]
 fn un_fichier_range_ailleurs_apres_un_arret_garde_ses_versions() {
-    for place in ["/schemas/range/plan.kyftopo", "/corbeille/$R7.kyftopo"] {
+    // Sur un autre disque, c'est une copie, avec un autre numéro.
+    let other = "/autre/plan.kyftopo";
+    for place in ["/schemas/range/plan.kyftopo", "/corbeille/$R7.kyftopo", other] {
         let mut seen = 0;
         for rank in 0.. {
             let mut world = about_to_erase(T);
@@ -1113,22 +1149,24 @@ fn un_fichier_range_ailleurs_apres_un_arret_garde_ses_versions() {
                     continue;
                 }
                 seen += 1;
-                disk.other_moves(T, place);
-                let world = relaunched(disk);
-                let context = format!("{place}, coupure {rank}");
-                assert!(!world.local("versions").is_empty(), "{context}");
-                assert_eq!(world.tabs.leftovers().len(), 1, "{context}");
-                assert!(is_listed(&world, T), "{context}");
-                assert!(world.disk.content(&mark_of(T)).is_none(), "{context}");
+                if place == other {
+                    let content = disk.content(T).unwrap();
+                    disk.other_removes(T);
+                    disk.put(place, &content);
+                } else {
+                    disk.other_moves(T, place);
+                }
+                is_kept_and_said(relaunched(disk.clone()), &format!("{place}, coupure {rank}"));
+                assert!(disk.content(place).is_some());
             }
         }
         assert!(seen > 0, "{place}");
     }
 }
 
-/// L'effacement échoue, et sa marque ne part pas : on le dit, et le fichier rangé ailleurs garde ses versions.
+/// L'effacement échoue, et sa marque ne part pas. Elle ne permet rien : le fichier passé sur un autre disque garde ses versions.
 #[test]
-fn une_marque_qui_ne_part_pas_se_dit() {
+fn une_marque_qui_ne_part_pas_n_efface_rien() {
     let mut world = with_a_version(T);
     let versions = world.local("versions");
     ask(&mut world, line(T));
@@ -1142,16 +1180,64 @@ fn une_marque_qui_ne_part_pas_se_dit() {
     world.pass(s(5));
     assert_eq!(
         told(&mut world),
-        [
-            "« temoin-7f3 » n'a pas été supprimé. Un autre programme tient ce fichier. Rouvrez-le ici avant de le déplacer : sinon, ses \
-             versions pourraient s'effacer."
-        ]
+        ["« temoin-7f3 » n'a pas été supprimé. Un autre programme tient ce fichier."]
     );
     world.disk.hold(T, false);
     world.disk.hold(&mark_of(T), false);
-    world.disk.other_moves(T, "/schemas/range/plan.kyftopo");
-    let world = relaunched(world.disk.clone());
+    world.disk.other_removes(T);
+    let mut world = relaunched(world.disk.clone());
+    assert_eq!(told(&mut world), [CUT]);
     assert_eq!(world.local("versions"), versions);
+}
+
+/// Une version résiste, et une panne tombe à chaque opération : ce qui est promis pour le prochain lancement se fait. Quand la marque n'a
+/// pas pu dire que le fichier est parti, rien n'est promis, rien ne s'efface, et le lancement suivant le dit.
+#[test]
+fn une_panne_de_plus_ne_fait_rien_promettre_a_tort() {
+    let (mut promised, mut silent) = (0, 0);
+    for lasts in [false, true] {
+        for rank in 0.. {
+            let mut world = with_a_version(T);
+            let version = world.local("versions")[0].clone();
+            world.disk.hold(&version, true);
+            ask(&mut world, line(T));
+            world.said();
+            world.disk.restart();
+            world.disk.break_down(Some(Breakdown {
+                at: rank,
+                code: 5,
+                lasts,
+                done_anyway: false,
+            }));
+            erase(&mut world);
+            world.pass(s(30));
+            let is_over = world.disk.operations() <= rank;
+            world.disk.break_down(None);
+            world.disk.hold(&version, false);
+            let context = format!("rang {rank}, durable : {lasts}");
+            let said = world.said();
+            if let [Notice::PartlyErased(_, _, will_finish)] = said[..] {
+                let is_numbered = world.disk.content(&mark_of(T)).unwrap().ends_with(b"]]}");
+                let mut world = relaunched(world.disk.clone());
+                assert!(!will_finish || !is_numbered, "{context}");
+                assert_eq!(world.local("versions").is_empty(), !is_numbered, "{context}");
+                let told = told(&mut world);
+                assert_eq!(told, vec![CUT; usize::from(is_numbered)], "{context}");
+                promised += usize::from(will_finish);
+                silent += usize::from(is_numbered);
+            } else {
+                assert!(
+                    matches!(said[..], [Notice::NotRemoved(..)]),
+                    "{context} : {said:?}"
+                );
+                assert_eq!(world.local("versions"), [version.as_str()], "{context}");
+            }
+            if is_over {
+                break;
+            }
+        }
+    }
+    assert!(promised > 0 && silent > 0, "{promised} et {silent}");
 }
 
 /// Une version résiste : la marque reste, celle que kyfTopo écrit vraiment.
@@ -1167,18 +1253,22 @@ fn with_a_mark(path: &str) -> (World, String) {
     (world, String::from_utf8(mark).unwrap())
 }
 
-/// Le disque ne dit pas si le fichier existe encore : rien ne s'efface, et la marque attend.
+/// Sur un partage ou une clé, on ne sait pas si le fichier est là : rien ne s'efface, rien n'est dit, et la marque attend.
 #[test]
 fn dans_le_doute_la_marque_attend() {
-    let (world, _) = with_a_mark(T);
-    let versions = world.local("versions");
-    let blind = world.disk.after_reboot().remove(0);
-    blind.never_numbers();
-    let world = relaunched(blind);
-    assert_eq!(world.local("versions"), versions);
-    assert!(world.disk.content(&mark_of(T)).is_some());
-    let world = relaunched(world.disk.after_reboot().remove(0));
-    assert_eq!(traces(&world), [""; 0]);
+    for path in [FAR, KEY] {
+        let (world, mark) = with_a_mark(path);
+        assert!(mark.ends_with(r#""file":null}"#), "{mark}");
+        let versions = world.local("versions");
+        let numbered = mark.replace("null}", &format!("[1,{:?}]}}", [7; 16]));
+        for mark in [mark, numbered] {
+            world.disk.put(&mark_of(path), mark.as_bytes());
+            let mut world = relaunched(world.disk.clone());
+            assert_eq!(told(&mut world), [""; 0]);
+            assert_eq!(world.local("versions"), versions);
+            assert_eq!(world.disk.content(&mark_of(path)), Some(mark.into_bytes()));
+        }
+    }
 }
 
 /// Une version plus récente de kyfTopo a pu vouloir dire autre chose : sa marque n'est ni suivie, ni retirée.
@@ -1191,6 +1281,8 @@ fn une_marque_d_un_autre_format_attend() {
         mark.replace(r#""format":1"#, r#""format":2"#),
         mark.replacen('{', r#"{"only":"preview","#, 1),
         mark.replace(r#""format":1,"#, ""),
+        // Sans dire si le fichier est parti.
+        mark.replace(r#","file":null"#, ""),
     ] {
         assert_ne!(other, mark);
         world.disk.put(&mark_of(T), other.as_bytes());
@@ -1247,6 +1339,41 @@ fn un_fichier_deja_parti_s_efface_d_ici() {
                 assert_eq!(traces(&world), [""; 0]);
             }
         }
+    }
+}
+
+/// Windows protège ce schéma : ce poste n'en garde que la ligne, qui n'est la copie de rien. Son onglet, lui, en est une.
+#[test]
+fn la_ligne_seule_n_est_pas_une_copie() {
+    for is_open in [false, true] {
+        let world = World::new();
+        world.disk.put(T, &bytes(witness()));
+        let dress = FakeDress {
+            encrypted: true,
+            ..FakeDress::default()
+        };
+        world.disk.set_dress(T, dress);
+        let mut world = World::on(world.disk.clone());
+        world.open(T);
+        world.pass(s(5));
+        if !is_open {
+            world = World::on(world.disk.clone());
+        }
+        world.disk.other_removes(T);
+        home(&mut world);
+        ask(&mut world, line(T));
+        let middle = if is_open {
+            " Son onglet sera fermé. Ce sont peut-être les dernières copies de ce schéma."
+        } else {
+            ""
+        };
+        assert_eq!(
+            asked(&world),
+            format!(
+                "Le fichier n'est plus à sa place. Sa ligne quittera la liste des schémas récents.{middle} Ce geste ne s'annule pas. \
+                 S'il est à la Corbeille ou dans un autre dossier, le fichier y reste."
+            )
+        );
     }
 }
 
@@ -1350,7 +1477,7 @@ fn ce_qui_reste_ne_promet_que_ce_qui_se_fera() {
         world.said();
         erase(&mut world);
         let start = format!("« {name} » est effacé, mais une copie gardée par kyfTopo reste sur ce poste.");
-        let is_retried = path == T && !has_other;
+        let is_retried = path == T;
         let end = if is_retried {
             " Elle partira au prochain lancement."
         } else {

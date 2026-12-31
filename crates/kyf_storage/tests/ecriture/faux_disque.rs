@@ -688,15 +688,6 @@ impl Disk for FakeDisk {
         })
     }
 
-    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
-        self.act("is_alive", place, |state| {
-            if state.never_numbers || place.starts_with("/partage") || place.starts_with("/usb") {
-                return Err(Fault::windows(50));
-            }
-            Ok(state.names.values().any(|file| number(file) == known))
-        })
-    }
-
     fn is_held(&self, path: &Path) -> bool {
         self.state()
             .names

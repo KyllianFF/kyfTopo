@@ -536,15 +536,14 @@ impl<D: Disk> FileDesk<D> {
                         Err(fault) => Some(fault.at(Step::Remove).into()),
                     };
                     if let Some(failure) = failure {
-                        let is_clean = !is_whole || self.unfinished.unmark(&self.disk, &now.path);
-                        return Ok(if is_clean {
-                            Removed::Failed(failure)
-                        } else {
-                            Removed::Marked(failure)
-                        });
+                        // Si elle résiste, elle porte encore son numéro : elle ne permet de rien effacer.
+                        if is_whole {
+                            self.unfinished.unmark(&self.disk, &now.path);
+                        }
+                        return Ok(Removed::Failed(failure));
                     }
                 }
-                let will_finish = is_whole && Unfinished::will_finish(&self.disk, &now.path, identity);
+                let will_finish = is_whole && self.unfinished.erased(&self.disk, &now.path);
                 Ok(Removed::Erased(now.path, will_finish))
             }
         }
@@ -815,7 +814,8 @@ impl<D: Disk> RecoveryDesk<D> {
             return 1;
         };
         let mut unreadable = all.unreadable;
-        let gone = self.unfinished.all(&self.disk);
+        // Les effacements interrompus, l'autre fil les dit.
+        let gone = self.unfinished.all(&self.disk).gone;
         let gone: HashSet<RecentId> = gone.iter().map(|path| RecentId::of(path)).collect();
         for left in all.found {
             let read = || {

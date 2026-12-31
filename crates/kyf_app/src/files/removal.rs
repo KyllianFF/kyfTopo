@@ -178,6 +178,4 @@ pub enum Removed {
     Erased(PathBuf, bool),
     /// Rien n'a bougé.
     Failed(Failure),
-    /// Pareil, mais la marque de l'effacement est restée. Tant que le fichier n'est pas rouvert ici, elle peut faire effacer ses versions.
-    Marked(Failure),
 }

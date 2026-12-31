@@ -86,8 +86,8 @@ impl Drawer {
             .collect()
     }
 
-    /// Retire tous nos temporaires, même récents. À ne faire qu'en tenant le verrou : une autre fenêtre est sinon peut-être en train d'en
-    /// écrire un.
+    /// Retire tous nos temporaires, même récents. Une autre fenêtre est peut-être en train d'en écrire un : tenir le verrou, sauf si elle
+    /// peut échouer sans rien perdre.
     pub fn sweep<D: Disk>(&self, disk: &D) {
         let _ = crate::tidy::sweep(disk, &self.root, Duration::ZERO);
     }

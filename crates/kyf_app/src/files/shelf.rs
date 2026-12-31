@@ -218,7 +218,8 @@ pub enum ShelfJob {
     Erase(Work, PathBuf),
     /// Plus rien ne parle de lui : retirer la marque qui dit de finir.
     Finished(Work, PathBuf),
-    /// Au lancement, après les copies de reprise : finir ce qu'un arrêt a coupé. Un fichier revenu à sa place n'est pas concerné.
+    /// Au lancement, après les copies de reprise : finir ce qu'un arrêt a coupé, si le fichier était déjà effacé. Sinon, tout garder, et le
+    /// dire. Un fichier revenu à sa place n'est pas concerné.
     Finish,
 }
 
@@ -261,6 +262,9 @@ impl ShelfJob {
 pub enum ShelfReply {
     /// La liste, les épinglés d'abord, puis le plus récent.
     Recents(Vec<Recent>),
+    /// Pareil, après avoir fini les effacements coupés par un arrêt. Puis les fichiers dont l'effacement a été interrompu avant : rien à eux
+    /// n'est parti.
+    Finished(Vec<Recent>, Vec<PathBuf>),
     /// Le dernier dessin. `None` : il n'y en a pas sur ce poste.
     Preview(RecentId, Option<Box<Drawing>>),
     /// Les versions, la plus récente d'abord, sans leurs équipements.
@@ -347,16 +351,20 @@ impl<D: Disk> ShelfDesk<D> {
                 return Some(ShelfReply::Erased(work, left));
             }
             ShelfJob::Finish => {
-                let all = self.unfinished.all(disk);
-                if all.is_empty() {
+                let left = self.unfinished.all(disk);
+                if left.gone.is_empty() && left.cut.is_empty() {
                     return None;
                 }
-                for path in all {
+                for path in left.gone {
                     if self.erase(&path) == 0 {
                         self.unfinished.unmark(disk, &path);
                     }
                 }
-                Ok(())
+                // Dit une seule fois.
+                for path in &left.cut {
+                    self.unfinished.unmark(disk, path);
+                }
+                return Some(ShelfReply::Finished(recents.list(disk), left.cut));
             }
         };
         Some(ShelfReply::Recents(recents.list(disk)))

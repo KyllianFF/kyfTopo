@@ -142,10 +142,6 @@ impl Disk for SystemDisk {
         Ok(own::erase_file(path, (known.volume, known.file), is_expected)?)
     }
 
-    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
-        Ok(own::is_alive(place, (known.volume, known.file))?)
-    }
-
     fn is_held(&self, path: &Path) -> bool {
         own::is_held(path)
     }
@@ -273,7 +269,7 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, computer, erase_file, file_identity, give_front, has_other_name, is_alive, is_private,
+        Dress, computer, erase_file, file_identity, give_front, has_other_name, is_private,
         open_file_identity, place_file, recycle, replace_closed_file, replace_file, restore, session,
     };
 
@@ -420,10 +416,6 @@ mod other {
         _identity: (u64, [u8; 16]),
         _is_expected: impl FnOnce(&Metadata) -> bool,
     ) -> io::Result<bool> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn is_alive(_place: &Path, _identity: (u64, [u8; 16])) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

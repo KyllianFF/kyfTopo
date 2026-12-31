@@ -54,59 +54,6 @@ fn un_fichier_ou_l_on_ecrit_ne_s_efface_pas() {
     assert!(!path.exists());
 }
 
-/// Déplacé, renommé, à la Corbeille ou sous un second nom, un fichier vit encore. Effacé, ou remplacé, non.
-#[test]
-fn un_fichier_range_ailleurs_vit_encore() {
-    let folder = Folder::new();
-    let path = folder.file("a.kyftopo", "a");
-    let identity = file_identity(&path).unwrap();
-    assert!(is_alive(&path, identity).unwrap());
-    let bin = folder.at(BIN);
-    fs::create_dir(&bin).unwrap();
-    for place in [folder.at("ailleurs.kyftopo"), bin.join("$RAB12.kyftopo")] {
-        fs::rename(&path, &place).unwrap();
-        assert!(is_alive(&path, identity).unwrap());
-        // Un autre a pris son nom : cela n'y change rien.
-        folder.file("a.kyftopo", "un autre");
-        assert!(is_alive(&path, identity).unwrap());
-        fs::remove_file(&path).unwrap();
-        // Même tenu par un programme qui ne partage rien.
-        let held = OpenOptions::new().read(true).share_mode(0).open(&place).unwrap();
-        assert!(is_alive(&path, identity).unwrap());
-        drop(held);
-        fs::rename(&place, &path).unwrap();
-    }
-    let second = folder.at("b.kyftopo");
-    fs::hard_link(&path, &second).unwrap();
-    fs::remove_file(&path).unwrap();
-    assert!(is_alive(&path, identity).unwrap());
-    fs::remove_file(&second).unwrap();
-    assert!(!is_alive(&path, identity).unwrap());
-    folder.file("a.kyftopo", "un autre");
-    assert!(!is_alive(&path, identity).unwrap());
-}
-
-/// Dans le doute, on ne dit pas qu'il n'existe plus.
-#[test]
-fn un_disque_que_l_on_ne_connait_pas_ne_dit_rien() {
-    let folder = Folder::new();
-    let path = folder.file("a.kyftopo", "a");
-    let (volume, number) = file_identity(&path).unwrap();
-    assert!(is_alive(&path, (volume ^ 1, number)).is_err());
-    // Un autre disque a pris cette lettre : qu'il n'ait pas ce numéro ne dit rien du fichier.
-    fs::remove_file(&path).unwrap();
-    assert!(!is_alive(&path, (volume, number)).unwrap());
-    assert!(is_alive(&path, (volume ^ 1, number)).is_err());
-    for far in [
-        r"\\serveur\plans\a.kyftopo",
-        r"\\?\UNC\serveur\plans\a.kyftopo",
-        "a.kyftopo",
-        "",
-    ] {
-        assert!(is_alive(Path::new(far), (volume, number)).is_err(), "{far}");
-    }
-}
-
 /// Un fichier déplacé par un autre pendant que l'on tient le bon : c'est le bon qui change de nom.
 #[test]
 fn c_est_le_fichier_ouvert_qui_revient() {

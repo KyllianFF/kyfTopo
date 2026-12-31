@@ -614,13 +614,6 @@ pub fn notice(notice: &Notice) -> Phrase {
             " n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.",
             None,
         ),
-        Notice::StillMarked(name, failure) => {
-            let text = format!(
-                " n'a pas été supprimé. {} Rouvrez-le ici avant de le déplacer : sinon, ses versions pourraient s'effacer.",
-                why(failure)
-            );
-            bold(name, &text, None)
-        }
         Notice::Erased(name) => bold(name, " est effacé.", None),
         Notice::Cleared(name) => bold(name, " : ce poste n'en garde plus rien.", None),
         Notice::PartlyErased(name, left, will_finish) => {
@@ -630,6 +623,11 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::PartlyCleared(name, left, will_finish) => {
             bold(name, &format!(" : {}", left_here(*left, *will_finish)), None)
         }
+        Notice::EraseCut(name) => bold(
+            name,
+            " : l'effacement a été interrompu. Ce que ce poste en garde est toujours là.",
+            None,
+        ),
         Notice::VersionLost(name) => bold(name, " : cette version ne s'ouvre pas. Rien n'a changé.", None),
         Notice::NotGoneBack(name, failure) => {
             let text = format!(
@@ -641,8 +639,8 @@ pub fn notice(notice: &Notice) -> Phrase {
     }
 }
 
-/// Les copies qui ont résisté à l'effacement. Sur un partage ou un lecteur amovible, ou si le fichier vit encore sous un autre nom, rien ne
-/// se finit seul : on ne le promet pas.
+/// Les copies qui ont résisté à l'effacement. Sur un partage ou un lecteur amovible, ou si la marque n'a pas pu dire que le fichier est
+/// parti, rien ne se finit seul : on ne le promet pas.
 fn left_here(left: usize, will_finish: bool) -> String {
     let (what, next) = match left {
         1 => ("une copie gardée par kyfTopo reste".to_owned(), "Elle partira"),
@@ -855,6 +853,12 @@ pub fn erase(doomed: &Doomed) -> Asked {
 /// Le fichier n'est plus à sa place : il ne reste à effacer que ce que ce poste en garde.
 fn clear(doomed: &Doomed) -> Asked {
     let mut parts = copies(doomed);
+    // Sa ligne n'est la copie de rien. Un onglet, si.
+    let dearest = if parts.is_empty() && !doomed.is_open() {
+        ""
+    } else {
+        " Ce sont peut-être les dernières copies de ce schéma."
+    };
     let last = parts.pop();
     let what = match last {
         None => "Sa ligne quittera la liste des schémas récents.".to_owned(),
@@ -886,8 +890,7 @@ fn clear(doomed: &Doomed) -> Asked {
         ..asked(
             &format!("Effacer ce que ce poste garde de « {} » ?", doomed.name()),
             &format!(
-                "Le fichier n'est plus à sa place. {what}{unsaved}{rest} Ce sont peut-être les dernières copies de ce schéma. Ce geste \
-                 ne s'annule pas."
+                "Le fichier n'est plus à sa place. {what}{unsaved}{rest}{dearest} Ce geste ne s'annule pas."
             ),
             &[Button::Erase, Button::Cancel],
             Button::Cancel,
@@ -981,8 +984,8 @@ pub fn version_line(version: &Past) -> String {
 }
 
 /// Au pied du panneau des versions.
-pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. 500\u{a0}Mo au plus, tous \
-     schémas réunis.";
+pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. Environ \
+     500\u{a0}Mo au plus, tous schémas réunis.";
 
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1637,7 +1640,7 @@ mod tests {
             Notice::Recycled(name(), true),
             Notice::NotRecycled(name()),
             Notice::NotRemoved(name(), Failure::Unsure),
-            Notice::StillMarked(name(), Failure::Unsure),
+            Notice::EraseCut(name()),
             Notice::Cleared(name()),
             Notice::PartlyErased(name(), 2, true),
             Notice::PartlyCleared(name(), 1, false),

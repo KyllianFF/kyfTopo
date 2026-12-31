@@ -395,10 +395,6 @@ impl Tabs {
                 self.give_back(away, now);
                 self.say(work, Notice::NotRemoved(name, failure));
             }
-            (Removed::Marked(failure), _) => {
-                self.give_back(away, now);
-                self.say(work, Notice::StillMarked(name, failure));
-            }
         }
     }
 

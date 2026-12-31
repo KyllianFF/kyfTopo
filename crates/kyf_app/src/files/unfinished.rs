@@ -1,7 +1,9 @@
 //! Les « Supprimer pour de bon » qu'un arrêt a coupés en deux : le fichier n'est plus là, mais ce poste en garde encore des copies.
 //!
-//! Une marque s'écrit avant que le fichier parte, et s'en va quand plus rien n'en parle. Elle dit son chemin et son numéro, rien d'autre.
-//! Au lancement suivant, elle ne vaut que si ce fichier n'existe sûrement plus : revenu, ou rangé ailleurs, ses versions sont les siennes.
+//! Une marque s'écrit avant que le fichier parte, avec son numéro. Dès qu'il est parti, elle se réécrit sans numéro. Elle s'en va quand plus
+//! rien ne parle de lui.
+//! Au lancement suivant, seule une marque sans numéro permet de finir. Avec un numéro, le fichier manque peut-être parce que l'utilisateur
+//! l'a rangé ailleurs, même sur un autre disque : ses versions sont encore les siennes. On garde tout, et on le dit.
 
 use super::{Failure, RecentId};
 use kyf_storage::{Disk, Drawer, Identity, Whereabouts};
@@ -19,19 +21,32 @@ const FORMAT: u32 = 1;
 struct Mark {
     format: u32,
     path: PathBuf,
-    /// Le volume du fichier et son numéro. `None` : il était déjà parti quand l'utilisateur l'a demandé.
+    /// Le volume du fichier et son numéro, tant qu'il n'est pas effacé. `None` : il est parti. Le champ est toujours là : sans lui, une
+    /// marque ne dirait pas que le fichier est parti.
+    #[serde(deserialize_with = "Option::deserialize")]
     file: Option<(u64, [u8; 16])>,
 }
 
 /// Ce qu'une marque permet.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verdict {
-    /// Le fichier n'existe plus : finir d'effacer ce qui en reste.
+    /// Le fichier est effacé : finir d'effacer ce qui en reste.
     Finish,
+    /// Il n'est plus là, mais peut-être pas par nous : tout garder, et le dire.
+    Keep,
     /// Il existe : la marque s'en va seule.
     Drop,
     /// On ne sait pas : ne toucher à rien.
     Wait,
+}
+
+/// Ce que les marques laissées par un arrêt disent des fichiers qui ne sont plus là.
+#[derive(Default)]
+pub(super) struct Left {
+    /// Ceux que kyfTopo a effacés : leurs copies restent à effacer.
+    pub gone: Vec<PathBuf>,
+    /// Ceux dont on ne sait pas qui les a retirés. Rien à eux ne s'efface. Leurs marques sont encore là : à qui le dit de les retirer.
+    pub cut: Vec<PathBuf>,
 }
 
 /// Les marques, à côté des dossiers de versions.
@@ -43,10 +58,10 @@ impl Unfinished {
         Self(Drawer::new(versions))
     }
 
-    /// Ce fichier va être effacé, et tout ce que ce poste en garde. `file` : ce qu'il est, ou `None` s'il est déjà parti.
+    /// Ce fichier va être effacé, et tout ce que ce poste en garde. `file` : ce qu'il est, ou `None` dès qu'il est parti.
     ///
     /// # Errors
-    /// La marque n'est pas écrite : ne pas l'effacer, un arrêt laisserait des copies sans le dire.
+    /// La marque n'a pas changé. Avant d'effacer : ne pas le faire, un arrêt laisserait des copies sans le dire.
     pub fn mark<D: Disk>(&self, disk: &D, path: &Path, file: Option<Identity>) -> Result<(), Failure> {
         let mark = Mark {
             format: FORMAT,
@@ -62,25 +77,35 @@ impl Unfinished {
         self.0.remove(disk, &name_of(path))
     }
 
-    /// Vrai si le lancement suivant finira d'effacer ce qui reste de ce fichier, d'après ce que l'on voit maintenant.
-    pub fn will_finish<D: Disk>(disk: &D, path: &Path, file: Option<Identity>) -> bool {
-        verdict(disk, path, file) == Verdict::Finish
+    /// Il est parti : le dit à sa marque. Vrai si le lancement suivant finira d'effacer ce qui reste de lui, d'après ce que l'on voit
+    /// maintenant.
+    pub fn erased<D: Disk>(&self, disk: &D, path: &Path) -> bool {
+        self.mark(disk, path, None).is_ok() && verdict(disk, path, true) == Verdict::Finish
     }
 
-    /// Les fichiers dont les copies restent à effacer. La marque d'un fichier qui existe encore s'en va ; dans le doute, elle attend.
-    pub fn all<D: Disk>(&self, disk: &D) -> Vec<PathBuf> {
-        let names = self.0.names(disk).into_iter();
-        let names = names.filter(|name| name.starts_with(START) && name.ends_with(END));
-        let gone = names.filter_map(|name| {
-            let bytes = self.0.read(disk, &name).ok()??;
+    /// Ce qu'un arrêt a laissé. La marque d'un fichier qui est à sa place s'en va ; dans le doute, elle attend.
+    pub fn all<D: Disk>(&self, disk: &D) -> Left {
+        let mut left = Left::default();
+        // Une marque à moitié écrite dit un chemin elle aussi. Si c'est celle d'une autre fenêtre, qui l'écrit en ce moment, son effacement
+        // échoue ou ne se finit pas : rien n'est perdu.
+        self.0.sweep(disk);
+        for name in self.0.names(disk) {
+            if !name.starts_with(START) || !name.ends_with(END) {
+                continue;
+            }
+            let Ok(Some(bytes)) = self.0.read(disk, &name) else {
+                continue;
+            };
             let verdict = match serde_json::from_slice::<Mark>(&bytes) {
                 Ok(mark) if mark.format != FORMAT => Verdict::Wait,
                 Ok(mark) if name_of(&mark.path) == name => {
-                    let file = mark.file.map(|(volume, file)| Identity { volume, file });
-                    match verdict(disk, &mark.path, file) {
-                        Verdict::Finish => return Some(mark.path),
-                        verdict => verdict,
+                    let verdict = verdict(disk, &mark.path, mark.file.is_none());
+                    match verdict {
+                        Verdict::Finish => left.gone.push(mark.path),
+                        Verdict::Keep => left.cut.push(mark.path),
+                        Verdict::Drop | Verdict::Wait => {}
                     }
+                    verdict
                 }
                 // Entière, mais d'une autre version de kyfTopo.
                 Err(error) if error.classify() == Category::Data => Verdict::Wait,
@@ -90,22 +115,18 @@ impl Unfinished {
             if verdict == Verdict::Drop {
                 self.0.remove(disk, &name);
             }
-            None
-        });
-        gone.collect()
+        }
+        left
     }
 }
 
-/// Sur un partage ou un lecteur amovible, on ne regarde pas.
-fn verdict<D: Disk>(disk: &D, path: &Path, file: Option<Identity>) -> Verdict {
+/// Sur un partage ou un lecteur amovible, on ne regarde pas. `is_erased` : sa marque dit que kyfTopo l'a effacé.
+fn verdict<D: Disk>(disk: &D, path: &Path, is_erased: bool) -> Verdict {
     match disk.whereabouts(path) {
         Whereabouts::Here | Whereabouts::Online => Verdict::Drop,
         Whereabouts::Far | Whereabouts::Unsure => Verdict::Wait,
-        Whereabouts::Missing(_) => match file.map(|file| disk.is_alive(path, file)) {
-            None | Some(Ok(false)) => Verdict::Finish,
-            Some(Ok(true)) => Verdict::Drop,
-            Some(Err(_)) => Verdict::Wait,
-        },
+        Whereabouts::Missing(_) if is_erased => Verdict::Finish,
+        Whereabouts::Missing(_) => Verdict::Keep,
     }
 }
 

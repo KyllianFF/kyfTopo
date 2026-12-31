@@ -22,6 +22,7 @@ use crate::file_texts::Moment;
 use crate::files::{
     self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
     NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfJob, ShelfReply, Spare, State, Work,
+    shown_name,
 };
 use crate::files::{Effect, Said};
 use crate::import::Kept;
@@ -212,8 +213,6 @@ pub enum Notice {
     NotRestored(String, Failure),
     /// Ni à la Corbeille, ni effacé : le fichier n'a pas bougé.
     NotRemoved(String, Failure),
-    /// Pareil, mais la marque de l'effacement n'a pas pu partir : la prochaine ouverture du fichier la retire.
-    StillMarked(String, Failure),
     /// Le fichier est effacé. Ses versions, selon la question.
     Erased(String),
     /// Le fichier était déjà parti : ce poste n'en garde plus rien.
@@ -223,6 +222,8 @@ pub enum Notice {
     PartlyErased(String, usize, bool),
     /// Pareil, pour un fichier déjà parti.
     PartlyCleared(String, usize, bool),
+    /// Au lancement : un arrêt a coupé son effacement, et l'on ne sait pas si le fichier est parti par là. Rien d'autre ne s'est effacé.
+    EraseCut(String),
     /// Une version ne s'ouvre pas. Rien n'a changé.
     VersionLost(String),
     /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.
@@ -1115,6 +1116,12 @@ impl Tabs {
     fn shelved(&mut self, reply: ShelfReply, now: Duration) {
         match reply {
             ShelfReply::Recents(lines) => self.recents.arrived(lines),
+            ShelfReply::Finished(lines, cut) => {
+                self.recents.arrived(lines);
+                for path in cut {
+                    self.say(Work::start(), Notice::EraseCut(shown_name(&path)));
+                }
+            }
             ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),
             ShelfReply::Versions(work, lines) => self.listed(work, lines),
             ShelfReply::Counted(work, counts) => self.counted(work, &counts),

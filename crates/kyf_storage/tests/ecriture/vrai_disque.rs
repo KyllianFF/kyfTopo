@@ -586,9 +586,6 @@ mod windows {
         fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
             DISK.restore(binned, path)
         }
-        fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
-            DISK.is_alive(place, known)
-        }
         fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
             DISK.erase(path, known, seen)
         }
@@ -704,9 +701,7 @@ fn effacer_ne_touche_que_le_fichier_montre() {
     let (known, seen) = (DISK.identity(&real).unwrap(), DISK.look(&real).unwrap());
     let refused = |path: &Path| DISK.erase(path, known, seen).unwrap_err().cause;
     assert_eq!(refused(&other), Cause::Missing);
-    assert!(DISK.is_alive(&real, known).unwrap());
     fs::remove_file(&path).unwrap();
-    assert!(!DISK.is_alive(&real, known).unwrap());
     assert_eq!(refused(&real), Cause::Missing);
     let path = folder.file("a.kyftopo", OLD);
     assert_eq!(refused(&path), Cause::Missing);
