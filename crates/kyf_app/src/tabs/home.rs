@@ -38,9 +38,18 @@ pub struct Recents {
     /// Les aperçus demandés, qui n'ont pas répondu.
     sought: HashSet<RecentId>,
     /// Ce qu'un clic a appris. Vaut jusqu'à la lecture suivante de la liste.
-    marks: HashMap<RecentId, Whereabouts>,
+    marks: HashMap<RecentId, Mark>,
     /// Les lignes que l'on vient de retirer, tant que « Annuler » les rend.
     hidden: Vec<Recent>,
+    /// Les fichiers mis à la Corbeille depuis le lancement : leur ligne ne se montre pas, même si la liste se relit.
+    binned: HashSet<RecentId>,
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+    whereabouts: Whereabouts,
+    /// La liste le disait sur un partage.
+    is_shared: bool,
 }
 
 impl Recents {
@@ -57,6 +66,16 @@ impl Recents {
     /// Une ligne.
     pub fn get(&self, id: RecentId) -> Option<&Recent> {
         self.lines.iter().find(|line| line.id() == id)
+    }
+
+    /// Vrai si ce fichier n'existe sûrement plus à sa place : un disque fixe de ce poste le dit, ou son partage a répondu, sans lui. Une
+    /// clé débranchée, ou une autre branchée à sa place, ne prouve rien.
+    pub fn is_surely_missing(&self, id: RecentId) -> bool {
+        let Some(line) = self.get(id).filter(|line| line.is_missing()) else {
+            return false;
+        };
+        let answered = line.whereabouts == Whereabouts::Missing(false);
+        self.marks.get(&id).is_none_or(|mark| mark.is_shared && answered)
     }
 
     /// Celles dont le nom ou le dossier contient ce texte, dans le même ordre. Toutes, s'il est vide.
@@ -85,16 +104,22 @@ impl Recents {
 
     pub(super) fn arrived(&mut self, lines: Vec<Recent>) {
         (self.lines, self.is_known) = (lines, true);
+        let is_hidden = |line: &Recent, all: &[Recent]| all.iter().any(|gone| gone.id() == line.id());
         let hidden = &self.hidden;
-        self.lines
-            .retain(|line| !hidden.iter().any(|gone| gone.id() == line.id()));
+        self.lines.retain(|line| !is_hidden(line, hidden));
+        // Une ligne arrivée après son fichier à la Corbeille : « Annuler » la rendra comme les autres.
+        let binned = &self.binned;
+        let late = self.lines.extract_if(.., |line| binned.contains(&line.id()));
+        self.hidden.extend(late);
         for line in &mut self.lines {
             let mark = self.marks.get(&line.id());
             // Ce que le disque de ce poste vient de dire l'emporte.
             if let Some(mark) = mark
                 && matches!(line.whereabouts, Whereabouts::Here | Whereabouts::Shared)
             {
-                line.whereabouts = *mark;
+                line.whereabouts = mark.whereabouts;
+            } else {
+                self.marks.remove(&line.id());
             }
         }
     }
@@ -117,6 +142,7 @@ impl Recents {
         self.marks.remove(&id);
         // Sa ligne revient : l'oublier maintenant retirerait le fichier que l'on regarde.
         self.hidden.retain(|line| line.id() != id);
+        self.binned.remove(&id);
         if let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) {
             line.is_protected = seen.secrecy == Secrecy::Encrypted;
             line.devices = (!line.is_protected).then(|| seen.saving.document().devices().len());
@@ -135,14 +161,35 @@ impl Recents {
         let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) else {
             return false;
         };
+        let mark = self.marks.get(&id).copied();
+        let is_shared = line.whereabouts == Whereabouts::Shared || mark.is_some_and(|mark| mark.is_shared);
         line.whereabouts = found;
-        self.marks.insert(id, found);
+        let mark = Mark {
+            whereabouts: found,
+            is_shared,
+        };
+        self.marks.insert(id, mark);
         true
     }
 
-    fn drop_drawing(&mut self, id: RecentId) {
+    pub(super) fn drop_drawing(&mut self, id: RecentId) {
         self.drawings.retain(|(one, _)| *one != id);
         self.sought.remove(&id);
+    }
+
+    /// Vrai si ce poste a sans doute un dessin de lui.
+    pub(super) fn has_drawing(&self, id: RecentId) -> bool {
+        let mut all = self.lines.iter().chain(&self.hidden);
+        all.any(|line| line.id() == id && !line.is_protected)
+    }
+
+    /// Il est effacé : plus rien ici n'en parle.
+    pub(super) fn erased(&mut self, id: RecentId) {
+        self.drop_drawing(id);
+        self.lines.retain(|line| line.id() != id);
+        self.hidden.retain(|line| line.id() != id);
+        self.marks.remove(&id);
+        self.binned.remove(&id);
     }
 
     /// Remet une ligne à sa place dans l'ordre.
@@ -192,8 +239,8 @@ impl Tabs {
         self.open_from([path], Some(From::Sought(id)));
     }
 
-    /// `print` : l'empreinte de ce fichier. Les versions ne suivent que s'il a le contenu que l'on connaissait. `was_open` : ce travail
-    /// l'avait déjà.
+    /// `print` : l'empreinte de ce fichier. Les versions ne suivent que s'il a le contenu que l'on connaissait. La ligne part quand elles
+    /// ont suivi. `was_open` : ce travail l'avait déjà.
     pub(super) fn follow_recent(
         &mut self,
         id: RecentId,
@@ -202,21 +249,17 @@ impl Tabs {
         print: Option<String>,
         was_open: bool,
     ) {
-        let now = RecentId::of(place);
-        if now != id {
-            if let (Some(line), Some(print)) = (self.recents.get(id), print) {
-                let job = ShelfJob::Move {
-                    work,
-                    old: line.path.clone(),
-                    new: place.to_owned(),
-                    proof: Proof::Content(print),
-                    was_open,
-                };
-                self.out.push(Demand::Shelf(job));
-            }
-            self.recents.lines.retain(|line| line.id() != id);
-            self.recents.drop_drawing(id);
-            self.out.push(Demand::Shelf(ShelfJob::Follow(id, now)));
+        let mut all = self.recents.lines.iter().chain(&self.recents.hidden);
+        let line = all.find(|line| line.id() == id);
+        if let Some(line) = line.filter(|_| RecentId::of(place) != id) {
+            self.lead(ShelfJob::Move {
+                work,
+                old: line.path.clone(),
+                new: place.to_owned(),
+                // Sans empreinte, rien ne prouve que c'est le même.
+                proof: Proof::Content(print.unwrap_or_default()),
+                was_open,
+            });
         }
     }
 
@@ -246,6 +289,19 @@ impl Tabs {
         }
     }
 
+    /// Son fichier est à la Corbeille : la ligne se cache, avec son épingle et son aperçu, jusqu'à [`Tabs::unbin_recent`] ou la fermeture
+    /// de kyfTopo.
+    pub(super) fn bin_recent(&mut self, id: RecentId) {
+        self.recents.binned.insert(id);
+        self.hide_recent(id);
+    }
+
+    /// Son fichier est revenu.
+    pub(super) fn unbin_recent(&mut self, id: RecentId) {
+        self.recents.binned.remove(&id);
+        self.unhide_recent(id);
+    }
+
     /// Retire la ligne pour de bon, avec son aperçu. Le fichier reste, et ses versions aussi. Sans effet si elle est revenue.
     pub fn forget_recent(&mut self, id: RecentId) {
         if let Some(rank) = self.recents.hidden.iter().position(|line| line.id() == id) {
@@ -260,6 +316,11 @@ impl Tabs {
         let gone: Vec<RecentId> = self.recents.hidden.iter().map(Recent::id).collect();
         for id in gone {
             self.forget_recent(id);
+            self.recents.binned.remove(&id);
+        }
+        // Celles que la liste n'avait pas encore données.
+        for id in std::mem::take(&mut self.recents.binned) {
+            self.out.push(Demand::Shelf(ShelfJob::Forget(id)));
         }
     }
 

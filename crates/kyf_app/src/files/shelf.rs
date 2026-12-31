@@ -2,12 +2,14 @@
 
 use super::jobs::Hidden;
 use super::recents::Recents;
+use super::unfinished::Unfinished;
 use super::{Failure, Saving, Work, open, shown_name, shown_path};
 use crate::file_texts::Moment;
 use crate::plan::Version as Revision;
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
+    Whereabouts as Found,
 };
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -53,7 +55,6 @@ pub enum Whereabouts {
 
 impl Whereabouts {
     pub(super) fn of(found: kyf_storage::Whereabouts) -> Self {
-        use kyf_storage::Whereabouts as Found;
         match found {
             Found::Here | Found::Unsure => Self::Here,
             Found::Online => Self::Online,
@@ -207,9 +208,9 @@ pub enum ShelfJob {
     Pin(RecentId, bool),
     /// Le retirer de la liste, avec son aperçu. Son fichier et ses versions restent.
     Forget(RecentId),
-    /// « Chercher le fichier… » : la première ligne suit maintenant le fichier de la seconde, et lui laisse son épingle.
-    Follow(RecentId, RecentId),
-    /// Ce fichier était au premier chemin, il est au second : ses versions le suivent, si elles le peuvent.
+    /// « Chercher le fichier… » : il était au premier chemin, il est au second. Ses versions le suivent, si elles le peuvent, et sa ligne
+    /// de l'accueil avec elles. S'il en reste à l'ancienne place, une ligne y reste : c'est elle qui permet de les effacer. Répond
+    /// toujours : un effacement attend de savoir où elles sont.
     Move {
         /// Celui qui a maintenant ce fichier.
         work: Work,
@@ -234,34 +235,53 @@ pub enum ShelfJob {
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
     /// Retirer les versions de trop, pour tous les fichiers. Un jour se compte à cette heure-là.
     Trim(fn(Duration) -> Moment),
-    /// « Supprimer pour de bon » : effacer la ligne, l'aperçu, les versions et les brouillons de ce fichier, qui n'est plus là.
+    /// « Supprimer pour de bon » : effacer la ligne, l'aperçu et les versions de ce fichier, qui n'est plus là. Les listes abîmées gardées
+    /// de côté aussi : elles disent des chemins.
     Erase(Work, PathBuf),
+    /// Plus rien ne parle de lui : retirer la marque qui dit de finir.
+    Finished(Work, PathBuf),
+    /// Au lancement, après les copies de reprise : finir ce qu'un arrêt a coupé, si le fichier était déjà effacé. Sinon, tout garder, et le
+    /// dire. Un fichier revenu à sa place n'est pas concerné.
+    Finish,
 }
 
 impl ShelfJob {
     /// Le fichier dont elle parle. `None` : la liste.
     pub(crate) fn file(&self) -> Option<RecentId> {
         match self {
-            Self::Recents | Self::Trim(_) => None,
+            Self::Recents | Self::Trim(_) | Self::Finish => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
-            Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
+            Self::Pin(id, _) | Self::Forget(id) | Self::Preview(id) => Some(*id),
             // Sa nouvelle place : la liste demandée ensuite doit la suivre.
             Self::Move { new: path, .. }
             | Self::Versions(_, path)
             | Self::Count(_, path, _)
             | Self::Look(_, path, _)
             | Self::Keep(_, path, ..)
-            | Self::Erase(_, path) => Some(RecentId::of(path)),
+            | Self::Erase(_, path)
+            | Self::Finished(_, path) => Some(RecentId::of(path)),
         }
     }
 
     /// Ce que répond un poste où rien n'est gardé, et où rien ne s'efface.
     pub fn nowhere(&self) -> Option<ShelfReply> {
         Some(match self {
-            Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
-                ShelfReply::Recents(Vec::new())
-            }
-            Self::Seen(_) | Self::Move { .. } | Self::Trim(_) => return None,
+            Self::Recents | Self::Pin(..) | Self::Forget(_) => ShelfReply::Recents(Vec::new()),
+            Self::Move {
+                work,
+                old,
+                new,
+                was_open,
+                ..
+            } => ShelfReply::Moved(Moved {
+                work: *work,
+                old: RecentId::of(old),
+                new: RecentId::of(new),
+                has_stayed: false,
+                was_open: *was_open,
+                lines: None,
+            }),
+            Self::Seen(_) | Self::Trim(_) | Self::Finish => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Err(Failure::Crash)),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
@@ -269,7 +289,7 @@ impl ShelfJob {
             Self::Keep(work, _, reason, saving, _) => {
                 ShelfReply::Kept(*work, *reason, saving.version(), Err(Failure::Crash))
             }
-            Self::Erase(work, _) => ShelfReply::Erased(*work, 0),
+            Self::Erase(work, _) | Self::Finished(work, _) => ShelfReply::Erased(*work, 0),
         })
     }
 }
@@ -278,6 +298,9 @@ impl ShelfJob {
 pub enum ShelfReply {
     /// La liste, les épinglés d'abord, puis le plus récent.
     Recents(Vec<Recent>),
+    /// Pareil, après avoir fini les effacements coupés par un arrêt. Puis les fichiers dont l'effacement a été interrompu avant : rien à eux
+    /// n'est parti.
+    Finished(Vec<Recent>, Vec<PathBuf>),
     /// Le dernier dessin. `None` : il n'y en a pas sur ce poste.
     Preview(RecentId, Option<Box<Drawing>>),
     /// Les versions, la plus récente d'abord, sans leurs équipements. Un dossier illisible n'est pas une liste vide.
@@ -288,10 +311,26 @@ pub enum ShelfReply {
     Looked(Work, VersionId, Result<Box<(Session, Secrecy)>, Failure>),
     /// Cet état du schéma est gardé pour cette raison, ou ne l'est pas : il ne faut alors pas le remplacer.
     Kept(Work, Reason, Revision, Result<(), Failure>),
-    /// Il est retrouvé, mais ses versions, ou une partie, sont encore à l'ancienne place. Vrai s'il était déjà ouvert.
-    Stayed(Work, bool),
+    /// Les versions d'un fichier retrouvé l'ont suivi, ou non.
+    Moved(Moved),
     /// Combien de nos fichiers n'ont pas pu être effacés.
     Erased(Work, usize),
+}
+
+/// Ce que devient ce que l'on gardait d'un fichier retrouvé ailleurs.
+pub struct Moved {
+    /// Celui qui l'a.
+    pub work: Work,
+    /// L'ancienne place.
+    pub old: RecentId,
+    /// La nouvelle.
+    pub new: RecentId,
+    /// Vrai si ses versions, ou une partie, sont encore à l'ancienne place.
+    pub has_stayed: bool,
+    /// Vrai si le fichier était déjà ouvert.
+    pub was_open: bool,
+    /// La liste, si une ligne devait le suivre.
+    pub lines: Option<Vec<Recent>>,
 }
 
 /// Le guichet des récents et des versions.
@@ -299,6 +338,7 @@ pub struct ShelfDesk<D: Disk> {
     disk: D,
     recents: Recents,
     versions: Versions,
+    unfinished: Unfinished,
 }
 
 impl<D: Disk> ShelfDesk<D> {
@@ -307,6 +347,7 @@ impl<D: Disk> ShelfDesk<D> {
         Self {
             disk,
             recents: Recents::new(recents),
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
         }
     }
@@ -326,12 +367,16 @@ impl<D: Disk> ShelfDesk<D> {
         let _ = match job {
             ShelfJob::Recents => Ok(()),
             ShelfJob::Seen(seen) => {
+                // Un fichier est revenu là : ses versions sont de nouveau les siennes. Sauf si cette demande a attendu, et qu'il est
+                // reparti.
+                if !matches!(disk.whereabouts(&seen.path), Found::Missing(_)) {
+                    self.unfinished.unmark(disk, &seen.path);
+                }
                 let _ = recents.saw(disk, &seen);
                 return None;
             }
             ShelfJob::Pin(id, is_pinned) => recents.pin(disk, id, is_pinned),
             ShelfJob::Forget(id) => recents.forget(disk, id),
-            ShelfJob::Follow(id, now) => recents.follow(disk, id, now),
             ShelfJob::Move {
                 work,
                 old,
@@ -339,6 +384,7 @@ impl<D: Disk> ShelfDesk<D> {
                 proof,
                 was_open,
             } => {
+                let (from, to) = (RecentId::of(&old), RecentId::of(&new));
                 let (is_proven, since) = match proof {
                     Proof::Given(since) => (true, since),
                     Proof::Content(print) => (self.is_same(&old, &new, &print), None),
@@ -347,10 +393,23 @@ impl<D: Disk> ShelfDesk<D> {
                     let _ = self.versions.follow(disk, &old, &new, since);
                 }
                 // Qu'elles n'aient pas dû suivre, ou pas pu, c'est l'ancienne place qui le dit. La même, par un autre chemin : rien à dire.
-                let left = self.versions.list(disk, &old);
-                let is_done =
-                    RecentId::of(&old) == RecentId::of(&new) || left.map_or(true, |all| all.is_empty());
-                return (!is_done).then_some(ShelfReply::Stayed(work, was_open));
+                let left = self
+                    .versions
+                    .list(disk, &old)
+                    .map(|all| from != to && !all.is_empty());
+                let lines = (from != to).then(|| {
+                    // Un dossier qui ne se lit pas en a peut-être.
+                    let _ = recents.follow(disk, &old, &new, left != Ok(false));
+                    recents.list(disk)
+                });
+                return Some(ShelfReply::Moved(Moved {
+                    work,
+                    old: from,
+                    new: to,
+                    has_stayed: left == Ok(true),
+                    was_open,
+                    lines,
+                }));
             }
             ShelfJob::Preview(id) => {
                 return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));
@@ -371,10 +430,36 @@ impl<D: Disk> ShelfDesk<D> {
                     .trim(disk, VERSIONS_ROOM, &|time| local(time).days());
                 return None;
             }
-            // En attendant le corps : rien n'est effacé.
-            job @ ShelfJob::Erase(..) => return job.nowhere(),
+            ShelfJob::Erase(work, path) => {
+                return Some(ShelfReply::Erased(work, self.erase(&path)));
+            }
+            ShelfJob::Finished(work, path) => {
+                let left = usize::from(!self.unfinished.unmark(disk, &path));
+                return Some(ShelfReply::Erased(work, left));
+            }
+            ShelfJob::Finish => {
+                let left = self.unfinished.all(disk);
+                if left.gone.is_empty() && left.cut.is_empty() {
+                    return None;
+                }
+                for path in left.gone {
+                    if self.erase(&path) == 0 {
+                        self.unfinished.unmark(disk, &path);
+                    }
+                }
+                // Dit une seule fois.
+                for path in &left.cut {
+                    self.unfinished.unmark(disk, path);
+                }
+                return Some(ShelfReply::Finished(recents.list(disk), left.cut));
+            }
         };
         Some(ShelfReply::Recents(recents.list(disk)))
+    }
+
+    /// Efface ce que l'on garde de ce fichier. Rend combien résistent.
+    fn erase(&self, path: &Path) -> usize {
+        self.versions.erase(&self.disk, path).left + self.recents.erase(&self.disk, path)
     }
 
     /// Vrai si le nouveau fichier, qui a cette empreinte, contient ce que ce poste a vu en dernier dans l'ancien. Son aperçu seul le

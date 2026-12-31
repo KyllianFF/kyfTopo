@@ -5,7 +5,7 @@
 
 use super::{Notice, Tab, Tabs, busy};
 use crate::file_texts::Moment;
-use crate::files::{Demand, Failure, Past, Proof, Seen, ShelfJob, VersionId, Work};
+use crate::files::{Demand, Failure, Moved, Past, Proof, RecentId, Seen, ShelfJob, VersionId, Work};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_storage::{Reason, Secrecy};
@@ -120,16 +120,53 @@ impl Tabs {
         let history = self.history.as_mut();
         let history = history.filter(|history| since.is_some() && history.path == old);
         let is_shown = history.map(|history| history.path.clone_from(&new)).is_some();
-        self.out.push(Demand::Shelf(ShelfJob::Move {
+        self.lead(ShelfJob::Move {
             work,
             old,
             new,
             proof: Proof::Given(since),
             was_open: false,
-        }));
+        });
         if is_shown {
             self.seek_versions();
         }
+    }
+
+    /// Envoie un [`ShelfJob::Move`]. Aucun de ses deux fichiers ne s'efface avant la réponse.
+    pub(super) fn lead(&mut self, job: ShelfJob) {
+        if let ShelfJob::Move { old, new, .. } = &job {
+            self.moving.push((RecentId::of(old), RecentId::of(new)));
+        }
+        self.out.push(Demand::Shelf(job));
+    }
+
+    /// Les versions ont suivi, ou non.
+    pub(super) fn moved(&mut self, moved: Moved) {
+        let way = (moved.old, moved.new);
+        if let Some(rank) = self.moving.iter().position(|one| *one == way) {
+            self.moving.remove(rank);
+        }
+        if let Some(lines) = moved.lines {
+            self.recents.arrived(lines);
+            if !moved.has_stayed {
+                self.recents.drop_drawing(moved.old);
+            }
+        }
+        // Son message est là où il s'est ouvert ; fermé depuis, il n'y a plus rien à dire.
+        if moved.has_stayed
+            && let Some(tab) = self.get(moved.work)
+        {
+            let name = tab.name();
+            self.say(
+                moved.work,
+                Notice::VersionsStayed(name, moved.was_open, moved.old),
+            );
+        }
+    }
+
+    /// Vrai si des versions arrivent à cette place, ou la quittent.
+    pub(super) fn is_moving(&self, id: RecentId) -> bool {
+        self.moving.iter().any(|(old, new)| *old == id || *new == id)
     }
 
     fn seek_versions(&mut self) {
@@ -220,7 +257,8 @@ impl Tabs {
         let counts: HashMap<VersionId, Option<usize>> =
             history.lines.iter().map(|line| (line.id, line.devices)).collect();
         for line in &mut lines {
-            line.devices = counts.get(&line.id).copied().flatten();
+            let known = counts.get(&line.id).copied().flatten();
+            line.devices = line.devices.or(known);
         }
         let uncounted = lines.iter().filter(|line| line.devices.is_none());
         history.uncounted = uncounted.map(|line| line.id).collect();

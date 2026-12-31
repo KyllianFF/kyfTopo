@@ -9,11 +9,12 @@ use eframe::egui::{
 };
 use kyf_app::exporting;
 use kyf_app::file_texts::{self, Phrase};
-use kyf_app::files::Work;
+use kyf_app::files::{RecentId, Work};
 use kyf_app::plan::Version;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tabs;
 use kyf_app::texts::Notice;
+use std::collections::VecDeque;
 
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
 pub const STAYS: f64 = 5.0;
@@ -54,7 +55,7 @@ impl Turn {
         match notice {
             tabs::Notice::Saved(_) => Self::Polite,
             tabs::Notice::AlreadyOpen(_) => Self::Repeated,
-            tabs::Notice::VersionsStayed(..) => Self::Last,
+            tabs::Notice::VersionsStayed(..) | tabs::Notice::EraseCut(..) => Self::Last,
             _ => Self::Now,
         }
     }
@@ -67,6 +68,8 @@ struct Shown {
     /// Le temps passé, il attend encore le prochain geste.
     lingers: bool,
     turn: Turn,
+    /// Le fichier dont elle parle, si elle peut cesser d'être vraie.
+    about: Option<RecentId>,
     /// Elle est déjà revenue une fois.
     came_back: bool,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
@@ -92,8 +95,8 @@ pub struct Notices {
     behind: Option<Shown>,
     /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore, ou « est enregistré » : il attend son tour.
     next: Option<Shown>,
-    /// La phrase qui passe après toutes les autres.
-    last: Option<Shown>,
+    /// Les phrases qui passent après toutes les autres, chacune à son tour.
+    last: VecDeque<Shown>,
     /// Où il était à la dernière image.
     place: Option<Rect>,
 }
@@ -101,22 +104,31 @@ pub struct Notices {
 impl Notices {
     /// Montre un message, à la place de l'autre ; sans bouton, il laisse passer celui qui peut rendre une ligne. `version` : l'état du document.
     pub fn say(&mut self, notice: Notice, version: Version) {
-        self.put(notice, None, Some(version), Turn::Now);
+        self.put(notice, None, Some(version), Turn::Now, None);
     }
 
     /// Montre une phrase sur le fichier de cet onglet, à son tour.
-    pub fn tell(&mut self, phrase: Phrase, work: Work, turn: Turn) {
+    pub fn tell(&mut self, notice: &tabs::Notice, work: Work) {
+        let about = match notice {
+            tabs::Notice::EraseCut(_, file) | tabs::Notice::VersionsStayed(_, _, file) => Some(*file),
+            _ => None,
+        };
+        self.phrase(file_texts::notice(notice), work, Turn::of(notice), about);
+    }
+
+    /// Montre une phrase qui n'est pas la réponse du disque.
+    pub fn remind(&mut self, phrase: Phrase, work: Work) {
+        self.phrase(phrase, work, Turn::Now, None);
+    }
+
+    fn phrase(&mut self, phrase: Phrase, work: Work, turn: Turn, about: Option<RecentId>) {
         let notice = Notice {
             name: phrase.name,
             text: phrase.text,
             undoes: None,
         };
-        self.put(
-            notice,
-            phrase.button.map(|button| Pressed::File(button, work)),
-            None,
-            turn,
-        );
+        let button = phrase.button.map(|button| Pressed::File(button, work));
+        self.put(notice, button, None, turn, about);
     }
 
     /// Dit qu'un export est fait.
@@ -126,7 +138,7 @@ impl Notices {
             text: phrase.text,
             undoes: None,
         };
-        self.put(notice, Some(Pressed::Reveal), None, Turn::Now);
+        self.put(notice, Some(Pressed::Reveal), None, Turn::Now, None);
     }
 
     /// Dit qu'une ligne est partie de l'accueil. `lingers` : il dure deux fois plus, puis attend encore le prochain geste.
@@ -134,7 +146,7 @@ impl Notices {
     pub fn removed(&mut self, notice: Notice, lingers: bool) {
         self.behind = None;
         self.shown.take_if(|shown| shown.puts_back());
-        self.put(notice, Some(Pressed::PutBack), None, Turn::Now);
+        self.put(notice, Some(Pressed::PutBack), None, Turn::Now, None);
         if let Some(shown) = self.shown.as_mut().filter(|_| lingers) {
             (shown.left, shown.lingers) = (2.0 * STAYS, true);
         }
@@ -161,16 +173,24 @@ impl Notices {
 
     /// Dit ce qui est arrivé à un fichier, sans bouton. Le dessin peut changer entre-temps : la phrase reste vraie, et se dit même tard.
     pub fn warn(&mut self, notice: Notice) {
-        self.put(notice, None, None, Turn::Now);
+        self.put(notice, None, None, Turn::Now, None);
     }
 
-    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>, turn: Turn) {
+    fn put(
+        &mut self,
+        notice: Notice,
+        button: Option<Pressed>,
+        version: Option<Version>,
+        turn: Turn,
+        about: Option<RecentId>,
+    ) {
         let acts = button.is_some() || notice.undoes.is_some();
         let shown = Shown {
             notice,
             button,
             lingers: false,
             turn,
+            about,
             came_back: false,
             version,
             left: STAYS,
@@ -181,7 +201,7 @@ impl Notices {
             for own in [&mut self.shown, &mut self.next] {
                 own.take_if(|own| own.turn == Turn::Repeated);
             }
-            self.last = Some(shown);
+            self.last.push_back(shown);
             return;
         }
         match self.shown.take() {
@@ -200,7 +220,10 @@ impl Notices {
                     was_held: false,
                     ..own
                 });
-                (self.shown, self.next, self.last) = (Some(shown), None, again);
+                (self.shown, self.next) = (Some(shown), None);
+                if let Some(again) = again {
+                    self.last.push_front(again);
+                }
             }
             _ => self.shown = Some(shown),
         }
@@ -208,7 +231,7 @@ impl Notices {
 
     /// Vrai si un message est à l'écran, ou attend d'y être.
     pub fn is_shown(&self) -> bool {
-        self.shown.is_some() || self.last.is_some()
+        self.shown.is_some() || !self.last.is_empty()
     }
 
     /// Où il est, s'il a déjà été dessiné.
@@ -216,17 +239,24 @@ impl Notices {
         self.place.filter(|_| self.is_shown())
     }
 
-    /// Efface le message, sauf s'il peut encore rendre une ligne.
+    /// Efface le message, sauf s'il peut encore rendre une ligne, ou si rien d'autre ne le redira.
     pub fn clear(&mut self) {
-        self.shown.take_if(|shown| !shown.puts_back());
+        self.shown
+            .take_if(|shown| !shown.puts_back() && shown.turn != Turn::Last);
         self.next.take_if(|next| next.version.is_some());
+    }
+
+    /// L'utilisateur efface ce fichier : ce qui en a été interrompu, ou y est resté, n'est plus vrai. Un autre du même nom garde sa phrase.
+    pub fn withdraw(&mut self, file: RecentId) {
+        self.shown.take_if(|shown| shown.about == Some(file));
+        self.last.retain(|shown| shown.about != Some(file));
     }
 
     /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
     pub fn wait(&mut self, ui: &Ui) {
         announce(ui, "message", ui.max_rect().min, "");
-        let all = [&mut self.shown, &mut self.behind, &mut self.next, &mut self.last];
-        for shown in all.into_iter().flatten() {
+        let all = [&mut self.shown, &mut self.behind, &mut self.next];
+        for shown in all.into_iter().flatten().chain(&mut self.last) {
             (shown.before, shown.was_held) = (None, false);
         }
     }
@@ -250,7 +280,7 @@ impl Notices {
         }
         if self.shown.is_none() {
             let next = self.behind.take().or_else(|| self.next.take());
-            self.shown = next.or_else(|| self.last.take());
+            self.shown = next.or_else(|| self.last.pop_front());
         }
     }
 
@@ -409,12 +439,22 @@ mod tests {
         File(Said),
         Plan,
         Removed,
+        /// Un autre onglet se montre.
+        Clear,
+        /// Ce fichier s'efface.
+        Erase(RecentId),
         Nothing,
     }
 
     /// Dit tout cela, à une demi-seconde d'écart, puis laisse passer le temps. Rend ce qui s'est vu, dans l'ordre, et combien de
     /// demi-secondes.
     fn seen(all: Vec<Come>) -> Vec<(String, usize)> {
+        let halves = |(text, images): (String, usize)| (text, images.div_ceil(5).min(10));
+        counted(all).into_iter().map(halves).collect()
+    }
+
+    /// Pareil, en images.
+    fn counted(all: Vec<Come>) -> Vec<(String, usize)> {
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         let palette = Palette::of(egui::Theme::Light);
@@ -430,10 +470,12 @@ mod tests {
                 };
                 match all.next() {
                     Some(Come::File(said)) => {
-                        notices.tell(file_texts::notice(&said), Work::start(), Turn::of(&said));
+                        notices.tell(&said, Work::start());
                     }
                     Some(Come::Plan) => notices.say(plain("geste"), version),
                     Some(Come::Removed) => notices.removed(plain("retiré"), false),
+                    Some(Come::Clear) => notices.clear(),
+                    Some(Come::Erase(file)) => notices.withdraw(file),
                     Some(Come::Nothing) | None => {}
                 }
             }
@@ -453,12 +495,15 @@ mod tests {
                 (None, _) => {}
             }
         }
-        let halves = |(text, images): (String, usize)| (text, images.div_ceil(5).min(10));
-        seen.into_iter().map(halves).collect()
+        seen
     }
 
     fn stayed() -> Said {
-        Said::VersionsStayed("Copie".to_owned(), false)
+        Said::VersionsStayed("Copie".to_owned(), false, file("Plan"))
+    }
+
+    fn file(name: &str) -> RecentId {
+        RecentId::of(std::path::Path::new(name))
     }
 
     fn failed() -> Said {
@@ -550,5 +595,49 @@ mod tests {
             Come::File(failed()),
         ]);
         assert_eq!(told, [stay(2), (text(&failed()), 10), stay(10)]);
+    }
+
+    /// Deux phrases que rien d'autre ne redira : chacune a son tour, et un autre onglet qui se montre n'en efface aucune.
+    #[test]
+    fn deux_phrases_qui_attendent_se_disent_toutes() {
+        let cut = |name: &str| Said::EraseCut(name.to_owned(), file(name));
+        let whole = |said: &Said| (text(said), 10);
+        let all = [stayed(), cut("Un"), cut("Deux")];
+        for turn in 0..3 {
+            let mut all = all.clone();
+            all.rotate_left(turn);
+            let told = seen(all.iter().cloned().map(Come::File).collect());
+            assert_eq!(told, all.each_ref().map(whole));
+            let mut comes: Vec<Come> = all.iter().cloned().map(Come::File).collect();
+            comes.push(Come::Clear);
+            assert_eq!(seen(comes), all.each_ref().map(whole));
+            // Un échec passe devant, et la première revient avant les autres.
+            let mut comes: Vec<Come> = all.iter().cloned().map(Come::File).collect();
+            comes.push(Come::File(failed()));
+            let mut expected = vec![(text(&all[0]), 3), whole(&failed())];
+            expected.extend(all.each_ref().map(whole));
+            assert_eq!(seen(comes), expected);
+        }
+    }
+
+    /// Deux fichiers du même nom, dans deux dossiers : effacer l'un ne retire pas la phrase de l'autre, à l'écran ou en attente.
+    #[test]
+    fn un_effacement_fini_ne_retire_que_sa_phrase() {
+        let cut = |folder: &str| Said::EraseCut("Lab".to_owned(), file(folder));
+        let whole = (text(&cut("a")), 10);
+        // Celle qui se voit laisse sa place à l'autre, qui dit la même chose.
+        let both = || vec![Come::File(cut("a")), Come::File(cut("b"))];
+        for (gone, halves) in [("a", 12), ("b", 10), ("c", 20)] {
+            let mut comes = both();
+            comes.push(Come::Erase(file(gone)));
+            let phrase = text(&cut("a"));
+            let mut images = 0;
+            for (said, one) in counted(comes) {
+                assert_eq!(said, phrase);
+                images += one;
+            }
+            assert_eq!(images / 5, halves, "{gone}");
+        }
+        assert_eq!(seen(vec![Come::File(cut("a"))]), [whole]);
     }
 }

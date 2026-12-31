@@ -6,6 +6,8 @@ use kyf_app::samples::Template;
 
 #[path = "past.rs"]
 mod past;
+#[path = "removing.rs"]
+mod removing;
 
 const DAY: u64 = 86_400;
 
@@ -86,7 +88,7 @@ fn lines() -> Vec<Line> {
 
 /// Le vrai disque, avec des récents inventés.
 struct Shelved {
-    disks: Disks,
+    disks: Binned,
     lines: Arc<Mutex<Vec<Line>>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     replies: VecDeque<Reply>,
@@ -101,11 +103,11 @@ impl Store for Shelved {
             if let Demand::File(_, FileJob::Open(_)) = &demand {
                 asked.push("ouvrir");
             }
-            Disks::send(&self.disks, demand);
+            self.disks.send(demand);
             return;
         };
         let mut lines = self.lines.lock().unwrap();
-        let is_changed = matches!(job, ShelfJob::Pin(..));
+        let mut is_changed = matches!(job, ShelfJob::Pin(..));
         match job {
             ShelfJob::Pin(id, is_pinned) => {
                 asked.push("épingler");
@@ -117,9 +119,11 @@ impl Store for Shelved {
                 asked.push("retirer");
                 lines.retain(|(line, _)| line.id() != id);
             }
-            ShelfJob::Follow(id, _) => {
+            ShelfJob::Move { ref old, .. } => {
                 asked.push("suivre");
-                lines.retain(|(line, _)| line.id() != id);
+                lines.retain(|(line, _)| line.id() != RecentId::of(old));
+                self.replies.extend(job.nowhere().map(Reply::Shelf));
+                is_changed = true;
             }
             ShelfJob::Preview(id) => {
                 asked.push("aperçu");
@@ -137,8 +141,10 @@ impl Store for Shelved {
             }
             ShelfJob::Versions(work, _) => {
                 asked.push("versions");
+                let mut all = versions();
+                all.iter_mut().for_each(|line| line.devices = None);
                 self.replies
-                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(versions()))));
+                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(all))));
             }
             // Comme pour de vrai, les équipements arrivent après la liste.
             ShelfJob::Count(work, _, ids) => {
@@ -164,11 +170,11 @@ impl Store for Shelved {
         let is_there = |reply: &Reply| !is_late || !matches!(reply, Reply::Shelf(ShelfReply::Counted(..)));
         let rank = self.replies.iter().position(is_there);
         let reply = rank.and_then(|rank| self.replies.remove(rank));
-        reply.or_else(|| Disks::receive(&self.disks))
+        reply.or_else(|| self.disks.receive())
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
-        assert!(self.disks.finish(limit * 10, late));
+        Box::new(self.disks).finish(limit, late);
     }
 }
 
@@ -211,7 +217,7 @@ impl Hall {
         let lines = Arc::new(Mutex::new(lines));
         bench.asked = Arc::default();
         let store = Shelved {
-            disks: Disks::start(folder.folders(), || {}).unwrap(),
+            disks: folder.disks(&bench.lacks_bin),
             lines: Arc::clone(&lines),
             asked: Arc::clone(&bench.asked),
             replies: VecDeque::new(),
@@ -453,15 +459,17 @@ fn une_recherche_vide_se_dit() {
     }
 }
 
+/// Les lignes du menu ouvert.
+fn menu(bench: &Bench) -> Vec<String> {
+    let nodes = bench.window.root().children_recursive();
+    let lines = nodes.filter(|node| node.accesskit_node().role() == Role::MenuItem);
+    lines.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
 /// Le menu d'une ligne : le bouton, le clic droit et Maj+F10 donnent le même. Il ferme l'aperçu.
 #[test]
 fn le_menu_d_une_ligne() {
     let Hall { mut bench, .. } = hall();
-    let menu = |bench: &Bench| -> Vec<String> {
-        let nodes = bench.window.root().children_recursive();
-        let lines = nodes.filter(|node| node.accesskit_node().role() == Role::MenuItem);
-        lines.filter_map(|node| node.accesskit_node().label()).collect()
-    };
     let wanted = [
         "Ouvrir",
         "Ne plus épingler",
@@ -503,6 +511,7 @@ fn le_menu_d_une_ligne() {
         "Copier le chemin",
         "Ouvrir son dossier",
         "Retirer de la liste",
+        "Effacer ce que ce poste garde…",
     ];
     assert_eq!(menu(&bench), gone);
     bench.window.get_by_label("Épingler en haut").click();
@@ -574,10 +583,10 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         }
     }
     let [copy, lost] = &paths;
-    std::fs::copy(lost, copy).unwrap();
+    once_free(|| std::fs::copy(lost, copy));
     if by_home {
         // Relancé : la liste se lit une fois le fichier parti.
-        std::fs::remove_file(lost).unwrap();
+        once_free(|| std::fs::remove_file(lost));
         bench.crash(Vec::new());
         if is_open {
             bench.open(&[copy]);
@@ -593,7 +602,7 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         let at = row(&bench.window, "Plan").center();
         bench.click(at);
     } else {
-        std::fs::remove_file(lost).unwrap();
+        once_free(|| std::fs::remove_file(lost));
         bench.change();
         bench.key(CONTROL, Key::S);
         bench.until("introuvable", |window| {
@@ -616,6 +625,12 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));
     bench.window.run();
+}
+
+/// Vrai une fois la liste des récents lue. Les brouillons peuvent arriver avant elle, qui change leurs lignes de place : un clic tomberait
+/// sur une autre.
+fn is_listed(window: &Window) -> bool {
+    window.state().tabs().recents().is_known()
 }
 
 /// Ses versions n'ont pas suivi : une seule phrase dit qu'il est retrouvé et où elles sont. Elle tient dans la fenêtre, en entier.
@@ -1274,12 +1289,14 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
         } else {
             "Changements non enregistrés"
         };
-        bench.until("sa ligne", |window| spoken(window, "Cle USB").contains(wanted));
+        bench.until("sa ligne", |window| {
+            is_listed(window) && spoken(window, "Cle USB").contains(wanted)
+        });
         bench.window.run();
         assert_eq!(names(&bench.window), ["Cle USB"], "une ligne, pas deux");
         assert!(!shows(&bench.window, "Reprendre"));
         bench.rest_on("Cle USB", 0.7);
-        assert!(shows(&bench.window, "Voici le brouillon gardé"));
+        bench.until("l'aperçu", |window| shows(window, "Voici le brouillon gardé"));
         assert_eq!(shows(&bench.window, "Fichier introuvable. Voici"), is_gone);
         let asked = bench.planned.wanted.lock().unwrap().len();
         let at = row(&bench.window, "Cle USB").center();
@@ -1314,7 +1331,7 @@ fn un_travail_rouvert_n_est_plus_a_ecarter() {
         assert_eq!(names(&bench.window).len(), 1);
     }
     bench.crash(Vec::new());
-    bench.until("sa ligne", |window| names(window).len() == 1);
+    bench.until("sa ligne", |window| is_listed(window) && names(window).len() == 1);
     let at = row(&bench.window, &name).center();
     bench.click(at);
     bench.until("ouvrir", |window| !window.state().is_home());
@@ -1381,7 +1398,9 @@ fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
             if is_new_launch {
                 bench.crash(Vec::new());
             }
-            bench.until("ses lignes", |window| names(window).len() == rank + 1);
+            bench.until("ses lignes", |window| {
+                is_listed(window) && names(window).len() == rank + 1
+            });
             bench.window.run();
         }
         bench.stuck.store(false, Ordering::Relaxed);
@@ -1416,7 +1435,7 @@ fn un_travail_ecarte_ne_reparait_que_si_le_disque_refuse() {
         if is_new_launch {
             bench.crash(Vec::new());
         }
-        bench.until("sa ligne", |window| names(window).len() == 1);
+        bench.until("sa ligne", |window| is_listed(window) && names(window).len() == 1);
         bench.window.run();
         let name = names(&bench.window)[0].clone();
         let versions = bench.folder.kept().1;
@@ -1471,7 +1490,7 @@ fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
         if is_new_launch {
             bench.crash(Vec::new());
             bench.until("sa ligne", |window| {
-                spoken(window, "Cle USB").contains("non enregistrés")
+                is_listed(window) && spoken(window, "Cle USB").contains("non enregistrés")
             });
         }
         bench.open(&[&path]);

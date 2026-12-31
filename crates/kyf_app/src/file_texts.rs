@@ -221,6 +221,8 @@ pub enum Button {
     Choose,
     /// Choisir un fichier, puis [`crate::tabs::Tabs::find`].
     Find,
+    /// [`crate::tabs::Tabs::show`].
+    Show,
     /// [`crate::tabs::Tabs::reopen`].
     Reopen,
     /// Choisir un fichier à ouvrir.
@@ -253,6 +255,8 @@ pub enum Button {
     Restore,
     /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::Erase`].
     Erase,
+    /// Pareil, quand le fichier est déjà parti : il ne reste que ce que ce poste garde.
+    EraseKept,
     /// [`crate::tabs::Tabs::erase`], à [`crate::tabs::Question::NoBin`].
     EraseFile,
     /// [`crate::tabs::Tabs::spare`].
@@ -279,6 +283,7 @@ impl Button {
             Self::Retry => "Réessayer",
             Self::Choose | Self::Pick(Choice::Again) => "Choisir…",
             Self::Find => "Chercher le fichier…",
+            Self::Show => "Voir l'onglet",
             Self::Reopen => "Rouvrir",
             Self::Open => "Choisir un autre fichier…",
             Self::Close => "Fermer",
@@ -298,6 +303,7 @@ impl Button {
             Self::Continue => "Continuer",
             Self::Restore => "Annuler",
             Self::Erase => "Supprimer pour de bon",
+            Self::EraseKept => "Effacer",
             Self::EraseFile => "Effacer le fichier",
             Self::KeepFile => "Garder le fichier",
             Self::OpenBeside => "Ouvrir à côté",
@@ -320,7 +326,7 @@ impl Button {
     pub fn is_dangerous(self) -> bool {
         matches!(
             self,
-            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseFile
+            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseKept | Self::EraseFile
         )
     }
 }
@@ -486,7 +492,7 @@ fn is_too_large(failure: &Failure) -> bool {
             error,
             FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge)
         ),
-        Failure::Crash => false,
+        Failure::Unsure | Failure::Taken(_) | Failure::Moving | Failure::Crash => false,
     }
 }
 
@@ -545,7 +551,7 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
         Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
         Notice::AlreadyOpen(name) => bold(name, ALREADY_OPEN, None),
-        Notice::VersionsStayed(name, was_open) => {
+        Notice::VersionsStayed(name, was_open, _) => {
             let found = if *was_open {
                 ALREADY_OPEN
             } else {
@@ -598,8 +604,20 @@ pub fn notice(notice: &Notice) -> Phrase {
             let text = format!(" n'a pas pu être écarté : il est toujours là. {}", why(failure));
             bold(name, &text, None)
         }
-        Notice::Recycled(name) => bold(name, " mis à la Corbeille de Windows.", Some(Button::Restore)),
+        Notice::Recycled(name, was_open) => {
+            let text = if *was_open {
+                " mis à la Corbeille de Windows. Son onglet est fermé."
+            } else {
+                " mis à la Corbeille de Windows."
+            };
+            bold(name, text, Some(Button::Restore))
+        }
         Notice::Restored(name) => bold(name, " est revenu à sa place.", None),
+        Notice::NotRestored(name, failure) if failure.cause() == Some(Cause::Missing) => bold(
+            name,
+            " n'est plus dans la Corbeille de Windows : il n'est pas revenu.",
+            None,
+        ),
         Notice::NotRestored(name, failure) => {
             let text = format!(" est toujours dans la Corbeille de Windows. {}", why(failure));
             bold(name, &text, None)
@@ -608,14 +626,30 @@ pub fn notice(notice: &Notice) -> Phrase {
             let text = format!(" n'a pas été supprimé. {}", why(failure));
             bold(name, &text, None)
         }
+        Notice::NotRecycled(name, is_open) => bold(
+            name,
+            " n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.",
+            is_open.then_some(Button::Show),
+        ),
+        Notice::OpenElsewhere(name) => bold(
+            name,
+            " n'a pas été supprimé. Un onglet l'a ouvert par un autre chemin.",
+            Some(Button::Show),
+        ),
         Notice::Erased(name) => bold(name, " est effacé.", None),
-        Notice::PartlyErased(name, left) => {
-            let left = match left {
-                1 => "une copie gardée par kyfTopo reste sur ce poste".to_owned(),
-                many => format!("{} copies gardées par kyfTopo restent sur ce poste", count(*many)),
-            };
-            bold(name, &format!(" est effacé, mais {left}."), None)
+        Notice::Cleared(name) => bold(name, " : ce poste n'en garde plus rien.", None),
+        Notice::PartlyErased(name, left, will_finish) => {
+            let text = format!(" est effacé, mais {}", left_here(*left, *will_finish));
+            bold(name, &text, None)
         }
+        Notice::PartlyCleared(name, left, will_finish) => {
+            bold(name, &format!(" : {}", left_here(*left, *will_finish)), None)
+        }
+        Notice::EraseCut(name, _) => bold(
+            name,
+            " : l'effacement a été interrompu. Ce que ce poste en garde est toujours là.",
+            None,
+        ),
         Notice::VersionLost(name) => bold(name, " : cette version ne s'ouvre pas. Rien n'a changé.", None),
         Notice::NotGoneBack(name, failure) => {
             let text = format!(
@@ -625,6 +659,24 @@ pub fn notice(notice: &Notice) -> Phrase {
             bold(name, &text, None)
         }
     }
+}
+
+/// Les copies qui ont résisté à l'effacement. Sur un partage ou un lecteur amovible, ou si la marque n'a pas pu dire que le fichier est
+/// parti, rien ne se finit seul : on ne le promet pas.
+fn left_here(left: usize, will_finish: bool) -> String {
+    let (what, next) = match left {
+        1 => ("une copie gardée par kyfTopo reste".to_owned(), "Elle partira"),
+        many => (
+            format!("{} copies gardées par kyfTopo restent", count(many)),
+            "Elles partiront",
+        ),
+    };
+    let next = if will_finish {
+        format!(" {next} au prochain lancement.")
+    } else {
+        String::new()
+    };
+    format!("{what} sur ce poste.{next}")
 }
 
 fn phrase(name: Option<&str>, text: &str, button: Option<Button>) -> Phrase {
@@ -637,6 +689,16 @@ fn phrase(name: Option<&str>, text: &str, button: Option<Button>) -> Phrase {
 
 /// Pourquoi une demande a échoué, en une phrase.
 pub fn why(failure: &Failure) -> String {
+    if *failure == Failure::Unsure {
+        return "Windows ne donne pas ici de quoi le reconnaître à coup sûr : passez par l'Explorateur."
+            .to_owned();
+    }
+    if matches!(failure, Failure::Taken(_)) {
+        return "Un onglet l'a déjà ouvert.".to_owned();
+    }
+    if *failure == Failure::Moving {
+        return spaced("Ses versions changent encore de place : réessayez dans un instant.");
+    }
     if is_too_large(failure) {
         return spaced("Ce schéma dépasse 136 Mo.");
     }
@@ -783,7 +845,90 @@ pub enum Origin {
 
 /// « Supprimer « X » pour de bon ? » : ce qui partirait, et rien d'autre.
 pub fn erase(doomed: &Doomed) -> Asked {
+    if doomed.is_gone() {
+        return clear(doomed);
+    }
     let mut parts = vec!["Le fichier".to_owned()];
+    parts.extend(copies(doomed));
+    let last = parts.pop().unwrap_or_default();
+    let what = if parts.is_empty() {
+        format!("{last} sera effacé.")
+    } else {
+        format!("{} et {last} seront effacés de ce poste.", parts.join(", "))
+    };
+    let unsaved = match (doomed.has_unsaved(), doomed.has_leftover()) {
+        (true, false) => " Votre dernier travail n'est pas dans le fichier : il sera perdu aussi.",
+        (false, true) => " Un travail à reprendre n'est pas dans le fichier : il sera perdu aussi.",
+        (true, true) => {
+            " Votre dernier travail et un travail à reprendre ne sont pas dans le fichier : ils seront perdus aussi."
+        }
+        (false, false) => "",
+    };
+    let (other, rest) = (other_name(doomed), staying(doomed));
+    Asked {
+        help: Some(spaced(
+            "Un nuage, une sauvegarde ou un disque SSD peuvent en garder une trace : l'application n'y peut rien.",
+        )),
+        ..asked(
+            &format!("Supprimer « {} » pour de bon ?", doomed.name()),
+            &format!("{what}{unsaved}{other}{rest} Ce geste ne s'annule pas."),
+            &[Button::Erase, Button::Cancel],
+            Button::Cancel,
+        )
+    }
+}
+
+/// Le fichier n'est plus à sa place : il ne reste à effacer que ce que ce poste en garde.
+fn clear(doomed: &Doomed) -> Asked {
+    let mut parts = copies(doomed);
+    // Sa ligne n'est la copie de rien. Un onglet, si.
+    let dearest = if parts.is_empty() && !doomed.is_open() {
+        ""
+    } else {
+        " Ce sont peut-être les dernières copies de ce schéma."
+    };
+    let last = parts.pop();
+    let what = match last {
+        None => "Sa ligne quittera la liste des schémas récents.".to_owned(),
+        Some(last) => {
+            let is_male = doomed.has_draft();
+            let verb = match (parts.is_empty() && doomed.versions() < 2, is_male) {
+                (true, true) => "sera effacé",
+                (true, false) => "sera effacée",
+                (false, true) => "seront effacés",
+                (false, false) => "seront effacées",
+            };
+            let all = if parts.is_empty() {
+                last
+            } else {
+                format!("{} et {last}", parts.join(", "))
+            };
+            format!("{} {verb} de ce poste.", capital(&all))
+        }
+    };
+    let unsaved = match (doomed.has_unsaved(), doomed.has_leftover()) {
+        (true, false) => " Votre dernier travail sera perdu aussi.",
+        (false, true) => " Un travail à reprendre sera perdu aussi.",
+        (true, true) => " Votre dernier travail et un travail à reprendre seront perdus aussi.",
+        (false, false) => "",
+    };
+    let rest = staying(doomed);
+    Asked {
+        help: Some("S'il est à la Corbeille ou dans un autre dossier, le fichier y reste.".to_owned()),
+        ..asked(
+            &format!("Effacer ce que ce poste garde de « {} » ?", doomed.name()),
+            &format!(
+                "Le fichier n'est plus à sa place. {what}{unsaved}{rest}{dearest} Ce geste ne s'annule pas."
+            ),
+            &[Button::EraseKept, Button::Cancel],
+            Button::Cancel,
+        )
+    }
+}
+
+/// Ce que ce poste garde d'un schéma, en plus de son fichier.
+fn copies(doomed: &Doomed) -> Vec<String> {
+    let mut parts = Vec::new();
     match doomed.versions() {
         0 => {}
         1 => parts.push("sa version".to_owned()),
@@ -791,22 +936,29 @@ pub fn erase(doomed: &Doomed) -> Asked {
     }
     parts.extend(doomed.has_draft().then(|| "son brouillon".to_owned()));
     parts.extend(doomed.has_preview().then(|| "sa vignette".to_owned()));
-    let last = parts.pop().unwrap_or_default();
-    let what = if parts.is_empty() {
-        format!("{last} sera effacé.")
-    } else {
-        format!("{} et {last} seront effacés de ce poste.", parts.join(", "))
+    parts
+}
+
+/// Les copies qui restent, et l'onglet qui se ferme.
+fn staying(doomed: &Doomed) -> String {
+    let unreadable = match doomed.unreadable() {
+        0 => String::new(),
+        1 => " Une copie illisible reste sur ce poste.".to_owned(),
+        many => format!(" {} copies illisibles restent sur ce poste.", count(many)),
     };
-    Asked {
-        help: Some(spaced(
-            "Un nuage, une sauvegarde ou un disque SSD peuvent en garder une trace : l'application n'y peut rien.",
-        )),
-        ..asked(
-            &format!("Supprimer « {} » pour de bon ?", doomed.name()),
-            &format!("{what} Ce geste ne s'annule pas."),
-            &[Button::Erase, Button::Cancel],
-            Button::Cancel,
-        )
+    let tab = if doomed.is_open() {
+        " Son onglet sera fermé."
+    } else {
+        ""
+    };
+    format!("{unreadable}{tab}")
+}
+
+fn other_name(doomed: &Doomed) -> &'static str {
+    if doomed.has_other_name() {
+        " Ce fichier existe aussi sous un autre nom : son contenu restera."
+    } else {
+        ""
     }
 }
 
@@ -817,13 +969,19 @@ pub fn no_bin(doomed: &Doomed) -> Asked {
     } else {
         "à un endroit sans Corbeille"
     };
+    let kept = if doomed.has_leftover() {
+        "ses versions et son brouillon restent"
+    } else {
+        "ses versions restent"
+    };
     Asked {
-        help: Some("Si vous l'effacez, ses versions restent 30 jours sur ce poste.".to_owned()),
+        help: Some(format!("Si vous l'effacez, {kept} sur ce poste.")),
         ..asked(
             "Pas de Corbeille à cet endroit",
             &format!(
-                "« {} » est {place} : Windows l'effacerait tout de suite. Rien n'a été supprimé.",
-                doomed.name()
+                "« {} » est {place} : Windows l'effacerait tout de suite. Rien n'a été supprimé.{}",
+                doomed.name(),
+                other_name(doomed)
             ),
             &[Button::EraseFile, Button::KeepFile],
             Button::KeepFile,
@@ -854,8 +1012,8 @@ pub fn version_line(version: &Past) -> String {
 }
 
 /// Au pied du panneau des versions.
-pub const KEPT_VERSIONS: &str =
-    "Gardées sur ce poste : les 50 dernières, puis une par jour pendant 30 jours.";
+pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. Environ \
+     500\u{a0}Mo au plus, tous schémas réunis.";
 
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1498,24 +1656,33 @@ mod tests {
     #[test]
     fn un_nom_se_dit_en_gras_et_en_tete() {
         let name = || "Lab".to_owned();
+        let file = crate::files::RecentId::of(Path::new("Lab"));
         for one in [
             Notice::Saved(name()),
             Notice::Reloaded(name()),
             Notice::TakenBy(name()),
             Notice::AlreadyOpen(name()),
-            Notice::VersionsStayed(name(), false),
-            Notice::VersionsStayed(name(), true),
+            Notice::VersionsStayed(name(), false, file),
+            Notice::VersionsStayed(name(), true, file),
             Notice::Blocked(name()),
             Notice::InClear(name()),
             Notice::Failed(name(), Failure::Crash),
             Notice::ClosedUnsaved(name(), Failure::Crash),
             Notice::NotSetAside(name(), Failure::Crash),
+            Notice::Recycled(name(), true),
+            Notice::NotRecycled(name(), true),
+            Notice::OpenElsewhere(name()),
+            Notice::NotRemoved(name(), Failure::Unsure),
+            Notice::EraseCut(name(), file),
+            Notice::Cleared(name()),
+            Notice::PartlyErased(name(), 2, true),
+            Notice::PartlyCleared(name(), 1, false),
         ] {
             let said = notice(&one);
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
-            assert!(said.text.starts_with(' '), "{}", said.text);
+            assert!(said.text.starts_with(char::is_whitespace), "{}", said.text);
         }
-        let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open)).text;
+        let stayed = |was_open| notice(&Notice::VersionsStayed(name(), was_open, file)).text;
         assert_eq!(
             [stayed(false), stayed(true)],
             [

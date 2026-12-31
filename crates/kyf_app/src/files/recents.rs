@@ -4,7 +4,7 @@
 //! thème de la fenêtre. Un schéma que Windows protège n'a ni aperçu, ni nombre d'équipements. Aucun fichier de l'utilisateur n'est lu.
 
 use super::shelf::{Drawing, MAX_RECENTS, Recent, RecentId, Seen, Whereabouts};
-use super::{Failure, open};
+use super::{Failure, open, shown_path};
 use kyf_storage::{Disk, Drawer, Secrecy, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -154,14 +154,61 @@ impl Recents {
         if is_gone { Ok(()) } else { Err(Failure::Crash) }
     }
 
-    /// Cette ligne suit maintenant un autre fichier, déjà dans la liste : elle s'en va, et lui laisse son épingle.
-    pub fn follow<D: Disk>(&self, disk: &D, id: RecentId, now: RecentId) -> Result<(), Failure> {
-        let mut pinned = false;
-        self.change(disk, id, |line| {
-            pinned = line.pinned;
-            None
-        })?;
-        if pinned { self.pin(disk, now, true) } else { Ok(()) }
+    /// « Supprimer pour de bon » : retire tout ce qui parle de ce fichier. Rend combien de nos fichiers en parlent encore, peut-être.
+    ///
+    /// Une liste abîmée, ou gardée de côté, ne se lit pas : elle s'en va tout entière. Une ligne que l'on ne comprend pas s'en va si elle
+    /// porte ce chemin.
+    pub fn erase<D: Disk>(&self, disk: &D, path: &Path) -> usize {
+        let id = RecentId::of(path);
+        let lock = self.0.hold(disk);
+        let mut left = usize::from(!self.0.remove(disk, &drawing_of(id)));
+        let cleaned = self.read(disk).map_err(Failure::from).and_then(|mut list| {
+            list.broken = None;
+            list.lines.retain(|line| line.id() != id);
+            let text = shown_path(path).to_string_lossy().to_lowercase();
+            list.odd.retain(|value| !says(value, &text));
+            list.rest.retain(|_, value| !says(value, &text));
+            for line in &mut list.lines {
+                line.rest.retain(|_, value| !says(value, &text));
+            }
+            self.write(disk, list)
+        });
+        left += usize::from(cleaned.is_err());
+        let names = self.0.names(disk).into_iter();
+        let resists = |name: &String| name.starts_with(BROKEN) && !self.0.remove(disk, name);
+        left += names.filter(resists).count();
+        // Un arrêt brutal a pu laisser une liste ou un dessin à moitié écrit. Sans le verrou, ce serait peut-être celui d'une autre fenêtre.
+        if lock.is_some() {
+            self.0.sweep(disk);
+        }
+        left
+    }
+
+    /// Cette ligne suit maintenant un autre fichier : elle devient la sienne, ou lui laisse son épingle s'il en a déjà une. `has_more` : ce
+    /// poste garde encore autre chose à l'ancienne place, et une ligne y reste.
+    pub fn follow<D: Disk>(&self, disk: &D, old: &Path, new: &Path, has_more: bool) -> Result<(), Failure> {
+        let _lock = self.0.hold(disk);
+        let mut list = self.read(disk)?;
+        let (from, to) = (RecentId::of(old), RecentId::of(new));
+        let Some(rank) = list.lines.iter().position(|line| line.id() == from) else {
+            return Ok(());
+        };
+        let line = list.lines.remove(rank);
+        if has_more {
+            list.lines.push(Line {
+                pinned: false,
+                ..line.clone()
+            });
+        }
+        if let Some(other) = list.lines.iter_mut().find(|other| other.id() == to) {
+            other.pinned |= line.pinned;
+        } else {
+            list.lines.push(Line {
+                path: new.to_owned(),
+                ..line
+            });
+        }
+        self.write(disk, list)
     }
 
     /// Ce que contenait ce fichier la dernière fois qu'on l'a vu, tel qu'il s'enregistre : c'est de cela que se fait son dessin. `None`
@@ -256,6 +303,18 @@ impl Recents {
             }
         }
         Ok(())
+    }
+}
+
+/// Vrai si ce texte, en minuscules, est quelque part dans cette valeur.
+fn says(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(found) => found.to_lowercase().contains(text),
+        Value::Array(all) => all.iter().any(|one| says(one, text)),
+        Value::Object(all) => all
+            .iter()
+            .any(|(key, one)| key.to_lowercase().contains(text) || says(one, text)),
+        _ => false,
     }
 }
 

@@ -1155,7 +1155,11 @@ fn des_versions_restees_se_disent_depuis_l_onglet() {
                 world.pass(s(20));
                 let is_settled = matches!(choice, None | Some(Choice::Mine | Choice::Theirs));
                 let expected = if is_taken && has_own && is_settled {
-                    vec![Notice::VersionsStayed("b".to_owned(), false)]
+                    vec![Notice::VersionsStayed(
+                        "b".to_owned(),
+                        false,
+                        RecentId::of(Path::new(A)),
+                    )]
                 } else {
                     Vec::new()
                 };
@@ -1205,7 +1209,11 @@ fn des_versions_restees_se_disent_depuis_l_accueil() {
             world.tabs.find_recent(RecentId::of(Path::new(A)), B.into());
             world.pass(s(5));
             let expected = if has_own && (is_taken || is_other || fails) {
-                vec![Notice::VersionsStayed("b".to_owned(), was_open)]
+                vec![Notice::VersionsStayed(
+                    "b".to_owned(),
+                    was_open,
+                    RecentId::of(Path::new(A)),
+                )]
             } else {
                 Vec::new()
             };
@@ -1226,6 +1234,7 @@ fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
         let work = world.open(A);
         world.edit(20.0);
         world.pass(s(10));
+        world.tabs.pin_recent(RecentId::of(Path::new(A)), true);
         let content = world.disk.content(A).unwrap();
         world.disk.other_removes(A);
         world.pass(s(20));
@@ -1240,5 +1249,9 @@ fn a_sa_place_par_un_autre_chemin_ses_versions_ne_sont_pas_restees() {
         }
         assert!(count(&world, A) > 0, "{is_other}");
         assert_eq!(stayed(&mut world), [], "{is_other}");
+        world.tabs.seek_recents();
+        world.pass(s(1));
+        let own = world.tabs.recents().get(RecentId::of(Path::new(A)));
+        assert!(own.is_some_and(|line| line.is_pinned), "{is_other}");
     }
 }

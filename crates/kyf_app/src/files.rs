@@ -17,6 +17,7 @@ mod recents;
 mod registry;
 mod removal;
 mod shelf;
+mod unfinished;
 
 pub use desk::{FileDesk, RecoveryDesk};
 pub use foreign::Foreign;

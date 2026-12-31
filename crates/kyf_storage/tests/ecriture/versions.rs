@@ -593,3 +593,57 @@ fn un_dossier_de_versions_illisible_se_dit() {
         assert!(versions().list(&disk, Path::new(FILE)).is_err(), "{code}");
     }
 }
+
+/// « Supprimer pour de bon » : ses versions, nos temporaires et son dossier. Ni celles d'un autre schéma, ni un fichier qui n'est pas à nous.
+#[test]
+fn effacer_les_versions_d_un_seul_schema() {
+    let disk = FakeDisk::default();
+    keep(&disk, FILE);
+    disk.tick(Duration::from_secs(60));
+    keep(&disk, FILE);
+    keep(&disk, OTHER);
+    let folder = |disk: &FakeDisk, path: &str| {
+        let name = list(disk, path)[0].name.clone();
+        let mut names = disk.names().into_iter();
+        let place = names.find(|one| one.ends_with(&name)).unwrap();
+        Path::new(&place).parent().unwrap().to_owned()
+    };
+    let own = folder(&disk, FILE);
+    let at = |name: &str| format!("{}/{name}", own.to_str().unwrap().replace('\\', "/"));
+    disk.put(&at(".ecriture-aaaaaa.tmp"), b"");
+    let erased = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((erased.gone, erased.left), (3, 0));
+    assert!(list(&disk, FILE).is_empty());
+    assert!(disk.list(&own).is_err(), "son dossier vide s'en va");
+    assert_eq!(list(&disk, OTHER).len(), 1);
+    // Rien à effacer n'est pas un échec.
+    let again = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((again.gone, again.left), (0, 0));
+
+    keep(&disk, FILE);
+    disk.put(&at("notes.txt"), b"a quelqu'un");
+    let last = at(&list(&disk, FILE)[0].name);
+    disk.hold(&last, true);
+    let erased = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((erased.gone, erased.left), (0, 1));
+    disk.hold(&last, false);
+    assert_eq!(versions().erase(&disk, Path::new(FILE)).gone, 1);
+    assert!(disk.content(&at("notes.txt")).is_some());
+}
+
+/// L'autre fil, ou une autre fenêtre, efface les mêmes au même moment, et retire leur dossier : rien ne reste, et rien ne se dit resté.
+#[test]
+fn effacer_a_deux_ne_compte_rien_de_reste() {
+    for rank in 0..12 {
+        let disk = FakeDisk::default();
+        keep(&disk, FILE);
+        disk.tick(Duration::from_secs(60));
+        keep(&disk, FILE);
+        disk.event(When::Before(disk.operations() + rank), |disk| {
+            assert_eq!(versions().erase(disk, Path::new(FILE)).left, 0);
+        });
+        let erased = versions().erase(&disk, Path::new(FILE));
+        assert_eq!(erased.left, 0, "{rank}");
+        assert!(list(&disk, FILE).is_empty(), "{rank}");
+    }
+}

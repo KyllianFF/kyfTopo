@@ -8,13 +8,14 @@ use super::jobs::{
     NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
-use super::{Foreign, Note, Removed, Saving, open};
+use super::unfinished::Unfinished;
+use super::{Doomed, Foreign, Note, RecentId, Recycled, Removal, Removed, Saving, open};
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Owner, Reason, Recovery, Saved,
-    Secrecy, Step, StorageError, Versions, Work, leftovers, openable,
+    Secrecy, Step, StorageError, Versions, Whereabouts, Work, leftovers, openable,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,6 +42,7 @@ const TOGETHER: Duration = Duration::from_secs(2);
 pub struct FileDesk<D: Disk> {
     disk: D,
     versions: Versions,
+    unfinished: Unfinished,
     held: HashMap<Handle, Held>,
     registry: Registry,
 }
@@ -62,6 +64,7 @@ impl<D: Disk> FileDesk<D> {
     pub fn new(disk: D, versions: PathBuf, registry: Registry) -> Self {
         Self {
             disk,
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
             held: HashMap::new(),
             registry,
@@ -168,8 +171,10 @@ impl<D: Disk> FileDesk<D> {
                     Ok(()) => self.check(errand),
                 })
             }
-            // En attendant le corps : rien ne bouge.
-            FileJob::Remove(_) => Ok(FileReply::Removed(Removed::Failed(Failure::Crash))),
+            FileJob::Remove(removal) => {
+                let removed = self.remove(errand, removal);
+                Ok(FileReply::Removed(removed.unwrap_or_else(Removed::Failed)))
+            }
             FileJob::Forget => {
                 self.held.remove(&errand.handle());
                 return None;
@@ -494,6 +499,169 @@ impl<D: Disk> FileDesk<D> {
         })))
     }
 
+    fn remove(&self, errand: &Errand, removal: Removal) -> Result<Removed, Failure> {
+        match removal {
+            Removal::Recycle(path) => self.recycle(errand, &path),
+            Removal::Restore(recycled) => {
+                let back = self.insist(|| self.disk.restore(&recycled.binned, &recycled.path));
+                back.map_err(|fault| fault.at(Step::Replace))?;
+                Ok(Removed::Restored(recycled.path))
+            }
+            Removal::Weigh(path) => Ok(Removed::Weighed(self.weigh(errand, &path)?)),
+            Removal::Erase(doomed, is_whole) => {
+                let now = if doomed.is_gone() {
+                    self.weigh(errand, &doomed.path)?
+                } else {
+                    self.aim(errand, &doomed.path)?
+                };
+                if !doomed.is_gone() && now.found != doomed.found {
+                    // Ce n'est plus celui que la question a montré.
+                    return Err(self.changed(&now.path));
+                }
+                let now = Doomed {
+                    found: now.found,
+                    versions: now.versions,
+                    has_other_name: now.has_other_name,
+                    ..doomed.clone()
+                };
+                if !now.asks_like(&doomed, is_whole) {
+                    // Le oui ne valait que pour ce que la question disait.
+                    return Ok(if is_whole {
+                        Removed::Weighed(now)
+                    } else {
+                        Removed::NoBin(now)
+                    });
+                }
+                let identity = now.found.map(|(identity, _)| identity);
+                if is_whole {
+                    self.unfinished.mark(&self.disk, &now.path, identity)?;
+                }
+                if let Some((identity, look)) = now.found {
+                    let failure = match self.insist(|| self.disk.erase(&now.path, identity, look)) {
+                        Ok(true) => None,
+                        // Un autre programme y a écrit à l'instant : personne n'a dit oui pour cela.
+                        Ok(false) => Some(self.changed(&now.path)),
+                        Err(fault) => Some(fault.at(Step::Remove).into()),
+                    };
+                    if let Some(failure) = failure {
+                        // Si elle résiste, elle porte encore son numéro : elle ne permet de rien effacer.
+                        if is_whole {
+                            self.unfinished.unmark(&self.disk, &now.path);
+                        }
+                        return Ok(Removed::Failed(failure));
+                    }
+                }
+                let will_finish = is_whole && self.unfinished.erased(&self.disk, &now.path);
+                Ok(Removed::Erased(now.path, will_finish))
+            }
+        }
+    }
+
+    /// Ce fichier n'est plus celui que l'on a montré.
+    fn changed(&self, path: &Path) -> Failure {
+        match self.disk.read(path) {
+            Ok((bytes, _guard)) => refused(Cause::Changed(Fingerprint::of(&bytes)), Step::Compare),
+            Err(fault) => fault.at(Step::Compare).into(),
+        }
+    }
+
+    /// Ce que « Supprimer pour de bon » effacerait. Un fichier déjà parti laisse encore des copies sur ce poste.
+    fn weigh(&self, errand: &Errand, path: &Path) -> Result<Doomed, Failure> {
+        if !self.is_gone(path)? {
+            return self.aim(errand, path);
+        }
+        // Un autre onglet n'a pas à être cherché : sans fichier, il aurait ce même chemin, et les onglets le savent.
+        Ok(Doomed::new(
+            errand.work(),
+            path.to_owned(),
+            None,
+            self.count(path)?,
+        ))
+    }
+
+    /// Vrai si ce fichier n'est sûrement plus là : son disque fixe le dit, ou le dossier de son partage répond, sans lui. Un partage coupé
+    /// ne dit rien. Un lecteur amovible non plus, même s'il répond : c'en est peut-être un autre, à la même lettre. La même règle que
+    /// [`crate::tabs::Recents::is_surely_missing`].
+    ///
+    /// Là où le disque ne prouve rien, une marque sans numéro suffit : kyfTopo a effacé ce fichier, et un arrêt l'a empêché de finir. Un
+    /// fichier à cette place passe avant elle.
+    fn is_gone(&self, path: &Path) -> Result<bool, Failure> {
+        let is_far = match self.disk.whereabouts(path) {
+            Whereabouts::Missing(_) => return Ok(true),
+            Whereabouts::Here | Whereabouts::Online => return Ok(false),
+            Whereabouts::Far => true,
+            Whereabouts::Unsure => false,
+        };
+        let was_erased = self.unfinished.was_erased(&self.disk, path);
+        if !is_far && !was_erased {
+            return Ok(false);
+        }
+        match self.seek(path) {
+            Ok(sight) => {
+                let is_there = sight.target == path || RecentId::of(&sight.target) == RecentId::of(path);
+                Ok(sight.is_absent && (is_there || was_erased))
+            }
+            // Ni lui, ni son dossier : la clé est débranchée, ou le partage coupé.
+            Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) && was_erased => {
+                Ok(true)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn recycle(&self, errand: &Errand, path: &Path) -> Result<Removed, Failure> {
+        let doomed = self.aim(errand, path)?;
+        let (identity, look) = doomed
+            .found
+            .ok_or_else(|| refused(Cause::Missing, Step::Locate))?;
+        let read = self.insist(|| self.disk.read(&doomed.path));
+        let (bytes, guard) = read.map_err(|fault| fault.at(Step::Read))?;
+        let (owner, secrecy) = (Owner::File(&doomed.path), look.secrecy);
+        // D'abord une version : la Corbeille peut se vider, et celle d'un disque peut tout effacer sans le dire.
+        self.versions
+            .keep(&self.disk, owner, Reason::Removing, &bytes, secrecy)?;
+        drop(guard);
+        // Une vieille marque ferait effacer ces versions au lancement suivant.
+        if !self.unfinished.unmark(&self.disk, &doomed.path) {
+            return Err(refused(Cause::Refused, Step::Remove));
+        }
+        let binned = self.insist(|| self.disk.recycle(&doomed.path, identity));
+        Ok(match binned.map_err(|fault| fault.at(Step::Remove))? {
+            Some(binned) => Removed::Recycled(Recycled {
+                path: doomed.path,
+                binned,
+            }),
+            None => Removed::NoBin(Doomed {
+                versions: self.count(&doomed.path)?,
+                ..doomed
+            }),
+        })
+    }
+
+    /// Le fichier de ce chemin, s'il peut se retirer sans se tromper : c'est bien lui, à sa place, et aucun autre onglet ne s'en sert.
+    fn aim(&self, errand: &Errand, path: &Path) -> Result<Doomed, Failure> {
+        let sight = self.seek(path)?;
+        // Un lien ou un dossier déplacé mène maintenant ailleurs : ce n'est pas le fichier que l'on montre.
+        if sight.is_absent || RecentId::of(&sight.target) != RecentId::of(path) {
+            return Err(refused(Cause::Missing, Step::Locate));
+        }
+        if let Some(other) = self.registry.other(errand.work(), &sight) {
+            return Err(Failure::Taken(other));
+        }
+        let look = self.insist(|| self.disk.look(&sight.target));
+        let look = look.map_err(|fault| fault.at(Step::Locate))?;
+        let found = Some((sight.identity.ok_or(Failure::Unsure)?, look));
+        let versions = self.count(&sight.target)?;
+        Ok(Doomed {
+            has_other_name: self.disk.has_other_name(&sight.target),
+            ..Doomed::new(errand.work(), sight.target, found, versions)
+        })
+    }
+
+    fn count(&self, path: &Path) -> Result<usize, Failure> {
+        Ok(self.versions.list(&self.disk, path)?.len())
+    }
+
     fn check(&mut self, errand: &Errand) -> Answer {
         let held = held(&mut self.held, errand)?;
         Ok(FileReply::Outside(held.file.check(&self.disk)?))
@@ -545,6 +713,7 @@ pub struct RecoveryDesk<D: Disk> {
     disk: D,
     root: PathBuf,
     versions: Versions,
+    unfinished: Unfinished,
     /// Le dossier de cette fenêtre. Créé avec la première copie : sans travail à garder, rien ne s'écrit.
     folder: Option<Recovery<D>>,
     drafts: HashMap<Work, Draft>,
@@ -558,6 +727,7 @@ impl<D: Disk> RecoveryDesk<D> {
         Self {
             disk,
             root: recovery,
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
             folder: None,
             drafts: HashMap::new(),
@@ -598,6 +768,10 @@ impl<D: Disk> RecoveryDesk<D> {
             }
             RecoveryJob::Take(id, saving) => RecoveryReply::Taken(guarded(|| self.take(work, id, &saving))),
             RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, guarded(|| self.set_aside(id))),
+            RecoveryJob::Erase(path, works) => {
+                let erased = catch_unwind(AssertUnwindSafe(|| self.erase(&path, &works)));
+                RecoveryReply::Erased(erased.unwrap_or(1))
+            }
         }
     }
 
@@ -664,12 +838,16 @@ impl<D: Disk> RecoveryDesk<D> {
         left.forget_saved(&self.disk, &read).err().map(|(left, _)| left)
     }
 
-    /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
+    /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas. Une copie d'un schéma que
+    /// l'utilisateur effaçait quand kyfTopo s'est arrêté s'en va aussi.
     fn look(&mut self, found: &mut Vec<Leftover>) -> usize {
         let Ok(all) = leftovers(&self.disk, &self.root) else {
             return 1;
         };
         let mut unreadable = all.unreadable;
+        // Les effacements interrompus, l'autre fil les dit.
+        let gone = self.unfinished.all(&self.disk).gone;
+        let gone: HashSet<RecentId> = gone.iter().map(|path| RecentId::of(path)).collect();
         for left in all.found {
             let read = || {
                 let opened = open(&left.read(&self.disk).ok()?).ok()?;
@@ -681,9 +859,17 @@ impl<D: Disk> RecoveryDesk<D> {
                 unreadable += 1;
                 continue;
             };
-            let Some(left) = self.drop_saved(left, &note, &session) else {
-                continue;
+            let is_gone = note
+                .path
+                .as_deref()
+                .is_some_and(|path| gone.contains(&RecentId::of(path)));
+            let left = if is_gone {
+                // Elle résiste : elle se propose, comme une autre.
+                left.erase(&self.disk).err().map(|(left, _)| left)
+            } else {
+                self.drop_saved(left, &note, &session)
             };
+            let Some(left) = left else { continue };
             let id = LeftoverId(self.next);
             self.next += 1;
             let secrecy = note.secrecy(left.look.secrecy);
@@ -739,6 +925,25 @@ impl<D: Disk> RecoveryDesk<D> {
                 .versions
                 .keep(&desk.disk, left.owner(origin), Reason::SetAside, &bytes, secrecy)?)
         })
+    }
+
+    /// Efface les copies de ces travaux, et les restes de ce fichier. Rend combien résistent.
+    fn erase(&mut self, path: &Path, works: &[Work]) -> usize {
+        let resists = |work: &&Work| !self.withdraw(**work, |disk, draft| draft.discard(disk));
+        let mut left = works.iter().filter(resists).count();
+        let wanted = RecentId::of(path);
+        let is_own =
+            |origin: &Option<PathBuf>| origin.as_deref().is_some_and(|one| RecentId::of(one) == wanted);
+        let own = self.leftovers.extract_if(|_, (_, origin)| is_own(origin));
+        for (id, (one, origin)) in own.collect::<Vec<_>>() {
+            if let Err((one, _)) = one.erase(&self.disk) {
+                self.leftovers.insert(id, (one, origin));
+                left += 1;
+            }
+        }
+        // Ce fil vient peut-être d'en mettre une parmi les versions, après le passage de l'autre fil, qui les compte.
+        self.versions.erase(&self.disk, path);
+        left
     }
 
     /// kyfTopo se ferme. Ce qui reste sera retrouvé au prochain lancement ; un dossier vide s'en va.

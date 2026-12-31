@@ -128,15 +128,18 @@ impl Disk for SystemDisk {
     }
 
     fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
-        Ok(own::recycle(path, (known.volume, known.file))?.map(Binned::new))
+        let place = own::recycle(path, (known.volume, known.file))?;
+        Ok(place.map(|place| Binned::new(place, known)))
     }
 
     fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
-        Ok(own::restore(binned.place(), path)?)
+        let Identity { volume, file } = binned.identity();
+        Ok(own::restore(binned.place(), (volume, file), path)?)
     }
 
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
-        Ok(own::erase_file(path, (known.volume, known.file))?)
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
+        let is_expected = |now: &Metadata| look(now) == seen;
+        Ok(own::erase_file(path, (known.volume, known.file), is_expected)?)
     }
 
     fn is_held(&self, path: &Path) -> bool {
@@ -150,6 +153,10 @@ impl Disk for SystemDisk {
     fn identity(&self, path: &Path) -> Result<Identity, Fault> {
         let (volume, file) = own::file_identity(path)?;
         Ok(Identity { volume, file })
+    }
+
+    fn has_other_name(&self, path: &Path) -> bool {
+        own::has_other_name(path).unwrap_or(false)
     }
 
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
@@ -262,8 +269,8 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, computer, erase_file, file_identity, give_front, is_private, open_file_identity, place_file,
-        recycle, replace_closed_file, replace_file, restore, session,
+        Dress, computer, erase_file, file_identity, give_front, has_other_name, is_private,
+        open_file_identity, place_file, recycle, replace_closed_file, replace_file, restore, session,
     };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
@@ -389,6 +396,10 @@ mod other {
         Ok((found.dev(), u128::from(found.ino()).to_le_bytes()))
     }
 
+    pub fn has_other_name(path: &Path) -> io::Result<bool> {
+        Ok(fs::symlink_metadata(path)?.nlink() > 1)
+    }
+
     pub fn without_writers(_options: &mut OpenOptions) {}
 
     /// La Corbeille de Windows, et elle seule.
@@ -396,11 +407,15 @@ mod other {
         Ok(None)
     }
 
-    pub fn restore(_binned: &Path, _path: &Path) -> io::Result<()> {
+    pub fn restore(_binned: &Path, _identity: (u64, [u8; 16]), _path: &Path) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub fn erase_file(_path: &Path, _identity: (u64, [u8; 16])) -> io::Result<()> {
+    pub fn erase_file(
+        _path: &Path,
+        _identity: (u64, [u8; 16]),
+        _is_expected: impl FnOnce(&Metadata) -> bool,
+    ) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

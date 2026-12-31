@@ -586,8 +586,8 @@ mod windows {
         fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
             DISK.restore(binned, path)
         }
-        fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
-            DISK.erase(path, known)
+        fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
+            DISK.erase(path, known, seen)
         }
         fn is_held(&self, path: &Path) -> bool {
             DISK.is_held(path)
@@ -597,6 +597,9 @@ mod windows {
         }
         fn identity(&self, path: &Path) -> Result<Identity, Fault> {
             DISK.identity(path)
+        }
+        fn has_other_name(&self, path: &Path) -> bool {
+            DISK.has_other_name(path)
         }
         fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
             DISK.list(folder)
@@ -686,4 +689,29 @@ mod windows {
         file.save(&DISK, &folder.versions(), NEW, 2).unwrap();
         assert_eq!(fs::read(&path).unwrap(), NEW);
     }
+}
+
+/// Seulement l'effacement et ses refus : la vraie Corbeille n'est jamais demandée ici.
+#[cfg(windows)]
+#[test]
+fn effacer_ne_touche_que_le_fichier_montre() {
+    let folder = Folder::new();
+    let (path, other) = (folder.file("a.kyftopo", OLD), folder.file("b.kyftopo", NEW));
+    let real = DISK.resolve(&path).unwrap();
+    let (known, seen) = (DISK.identity(&real).unwrap(), DISK.look(&real).unwrap());
+    let refused = |path: &Path| DISK.erase(path, known, seen).unwrap_err().cause;
+    assert_eq!(refused(&other), Cause::Missing);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(refused(&real), Cause::Missing);
+    let path = folder.file("a.kyftopo", OLD);
+    assert_eq!(refused(&path), Cause::Missing);
+    assert!(path.exists() && other.exists());
+    // Un autre programme y écrit après que l'utilisateur l'a vu.
+    let (known, seen) = (DISK.identity(&real).unwrap(), DISK.look(&real).unwrap());
+    fs::write(&path, NEW).unwrap();
+    assert_eq!(DISK.identity(&real).unwrap(), known);
+    assert!(!DISK.erase(&real, known, seen).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), NEW);
+    assert!(DISK.erase(&real, known, DISK.look(&real).unwrap()).unwrap());
+    assert!(!path.exists() && other.exists());
 }

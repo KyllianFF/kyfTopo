@@ -81,6 +81,7 @@ impl Store for Nowhere {
                     RecoveryJob::Take(..) => RecoveryReply::Taken(done()),
                     RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, done()),
                     RecoveryJob::PutAside(_) => RecoveryReply::PutAside(done()),
+                    RecoveryJob::Erase(..) => RecoveryReply::Erased(0),
                 },
             ),
         };

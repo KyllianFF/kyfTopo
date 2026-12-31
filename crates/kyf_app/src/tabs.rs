@@ -22,7 +22,7 @@ use crate::file_texts::Moment;
 use crate::files::{
     self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
     NotOpened, Overwrite, RecentId, RecoveryJob, RecoveryReply, Reply, ShelfJob, ShelfReply, Spare, State,
-    Work,
+    Work, shown_name,
 };
 use crate::files::{Effect, Said};
 use crate::import::Kept;
@@ -184,8 +184,8 @@ pub enum Notice {
     /// Il était déjà ouvert.
     AlreadyOpen(String),
     /// « Chercher le fichier… » l'a trouvé, mais ses versions sont restées à l'ancienne place. Vrai s'il était déjà ouvert : cette phrase
-    /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place.
-    VersionsStayed(String, bool),
+    /// dit aussi ce que disait [`Notice::AlreadyOpen`], et prend sa place. Le dernier champ : l'ancienne place.
+    VersionsStayed(String, bool, RecentId),
     /// « Enregistrer sous » vise le fichier d'un autre onglet.
     TakenBy(String),
     /// Fermé, sans fichier. Son travail est gardé.
@@ -209,8 +209,13 @@ pub enum Notice {
     InClear(String),
     /// Un reste n'a pas pu être écarté : il est toujours là.
     NotSetAside(String, Failure),
-    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet.
-    Recycled(String),
+    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet. Vrai si son onglet s'est fermé.
+    Recycled(String, bool),
+    /// Il n'est pas à la Corbeille : son dernier travail n'a pas pu s'enregistrer d'abord. Rien n'a bougé. Vrai s'il a un onglet : celui
+    /// où cela se dit.
+    NotRecycled(String, bool),
+    /// Rien n'a bougé : l'onglet où cela se dit a ouvert ce fichier par un autre chemin.
+    OpenElsewhere(String),
     /// Il est revenu à sa place.
     Restored(String),
     /// Il est toujours à la Corbeille.
@@ -219,8 +224,16 @@ pub enum Notice {
     NotRemoved(String, Failure),
     /// Le fichier est effacé. Ses versions, selon la question.
     Erased(String),
-    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous.
-    PartlyErased(String, usize),
+    /// Le fichier était déjà parti : ce poste n'en garde plus rien.
+    Cleared(String),
+    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous. Vrai s'ils partiront au prochain
+    /// lancement.
+    PartlyErased(String, usize, bool),
+    /// Pareil, pour un fichier déjà parti.
+    PartlyCleared(String, usize, bool),
+    /// Au lancement : un arrêt a coupé son effacement, et l'on ne sait pas si le fichier est parti par là. Rien d'autre ne s'est effacé.
+    /// Deux fichiers peuvent avoir ce nom : le second champ dit lequel.
+    EraseCut(String, RecentId),
     /// Une version ne s'ouvre pas. Rien n'a changé.
     VersionLost(String),
     /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.
@@ -361,6 +374,8 @@ pub struct Tabs {
     unprotected: Option<(Work, PathBuf)>,
     recents: Recents,
     history: Option<History>,
+    /// Les fichiers retrouvés dont les versions sont en route, de cette place à cette autre.
+    moving: Vec<(RecentId, RecentId)>,
     removing: removal::Removing,
     clipboard: Clipboard,
     out: Vec<Demand>,
@@ -438,11 +453,8 @@ impl Tabs {
         if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
             return Some(Question::Leave(tab.work()));
         }
-        if let Some(doomed) = &self.removing.for_good {
-            return Some(Question::Erase(doomed.clone()));
-        }
-        if let Some(doomed) = &self.removing.no_bin {
-            return Some(Question::NoBin(doomed.clone()));
+        if let Some(question) = self.removing.question() {
+            return Some(question.clone());
         }
         let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
         let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
@@ -1188,7 +1200,8 @@ impl Tabs {
     fn tab(&mut self, work: Option<Work>) -> Option<&mut Tab> {
         let closed = self.closed.iter_mut().map(|(_, tab)| tab);
         let aside = self.going_aside.iter_mut().map(|(_, tab)| tab);
-        let mut all = self.all.iter_mut().chain(closed).chain(aside);
+        let removing = self.removing.tabs();
+        let mut all = self.all.iter_mut().chain(closed).chain(aside).chain(removing);
         all.find(|tab| Some(tab.work()) == work)
     }
 
@@ -1200,8 +1213,9 @@ impl Tabs {
     /// déjà remplacé.
     pub fn receive(&mut self, reply: Reply, now: Duration) {
         match reply {
-            // En attendant le corps : personne ne le demande encore.
-            Reply::File(_, FileReply::Removed(_)) => {}
+            Reply::File(errand, reply) if self.removing.waits_for(&errand) => {
+                self.removed(&errand, reply, now);
+            }
             Reply::File(errand, reply) => {
                 if let Some(rank) = self.opening.iter().position(|one| one.errand == errand) {
                     let opening = self.opening.remove(rank);
@@ -1217,6 +1231,7 @@ impl Tabs {
                 self.unreadable = unreadable;
                 self.leftovers.extend(found);
                 self.bring_back(now);
+                self.out.push(Demand::Shelf(ShelfJob::Finish));
             }
             Reply::Recovery(work, RecoveryReply::SetAside(id, done)) => {
                 let rank = self.leaving.iter().position(|left| left.id == id);
@@ -1230,6 +1245,7 @@ impl Tabs {
                 }
             }
             Reply::Recovery(work, RecoveryReply::PutAside(done)) => self.put_aside(work, done),
+            Reply::Recovery(work, RecoveryReply::Erased(left)) => self.cleared(work, left),
             Reply::Recovery(work, reply) => {
                 if let Some(tab) = self.tab(Some(work)) {
                     tab.tell(now);
@@ -1244,20 +1260,22 @@ impl Tabs {
     fn shelved(&mut self, reply: ShelfReply, now: Duration) {
         match reply {
             ShelfReply::Recents(lines) => self.recents.arrived(lines),
+            ShelfReply::Finished(lines, cut) => {
+                self.recents.arrived(lines);
+                for path in cut {
+                    self.say(
+                        Work::start(),
+                        Notice::EraseCut(shown_name(&path), RecentId::of(&path)),
+                    );
+                }
+            }
             ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),
             ShelfReply::Versions(work, lines) => self.listed(work, lines),
             ShelfReply::Counted(work, counts) => self.counted(work, &counts),
             ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
-            // Son message est là où il s'est ouvert ; fermé depuis, il n'y a plus rien à dire.
-            ShelfReply::Stayed(work, was_open) => {
-                if let Some(tab) = self.get(work) {
-                    let name = tab.name();
-                    self.say(work, Notice::VersionsStayed(name, was_open));
-                }
-            }
-            // En attendant le corps : personne ne le demande encore.
-            ShelfReply::Erased(..) => {}
+            ShelfReply::Moved(moved) => self.moved(moved),
+            ShelfReply::Erased(work, left) => self.cleared(work, left),
         }
     }
 
@@ -1405,6 +1423,7 @@ impl Tabs {
         for work in works.into_iter().chain(closed.collect::<Vec<_>>()) {
             self.advance(work, now);
         }
+        self.tend_removals(now);
         self.close_ready(now);
         self.tend_history();
         if self.is_ready_to_quit(now) {
@@ -1555,7 +1574,8 @@ impl Tabs {
         }
         let closed = self.closed.iter().map(|(_, tab)| tab);
         let all = self.all.iter().chain(closed);
-        all.filter_map(|tab| tab.keeping.wake(now)).min()
+        let tabs = all.filter_map(|tab| tab.keeping.wake(now));
+        tabs.chain(self.removing.wake()).min()
     }
 }
 

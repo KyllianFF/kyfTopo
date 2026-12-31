@@ -1725,7 +1725,10 @@ impl Keeping {
                     self.copy.retired_at = None;
                 }
             }
-            RecoveryReply::Leftovers(..) | RecoveryReply::SetAside(..) | RecoveryReply::PutAside(_) => {}
+            RecoveryReply::Leftovers(..)
+            | RecoveryReply::SetAside(..)
+            | RecoveryReply::PutAside(_)
+            | RecoveryReply::Erased(_) => {}
         }
     }
 }

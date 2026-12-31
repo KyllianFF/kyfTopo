@@ -1,6 +1,6 @@
 //! La liste des récents et ses aperçus : ce qui s'y range, ce qui s'en va, et ce qui n'est jamais lu.
 
-use crate::ailleurs::secret;
+use crate::ailleurs::{KEY, secret};
 use crate::faux_disque::{Breakdown, FakeDisk};
 use crate::fils::Folder;
 use crate::monde::{A, B, FOLDER, SHARE, World, bytes, ms, s, small};
@@ -290,20 +290,26 @@ fn un_clic_sans_fichier_se_dit_sur_sa_ligne() {
         place(world, path)
     };
     world.weather.borrow_mut().away = true;
+    let is_sure = |world: &World, path: &str| world.tabs.recents().is_surely_missing(id(path));
     assert_eq!(click(&mut world, A), Whereabouts::Silent);
+    assert!(!is_sure(&world, A) && !is_sure(&world, FAR));
     world.weather.borrow_mut().away = false;
     world.disk.other_removes(FAR);
     assert_eq!(click(&mut world, FAR), Whereabouts::Missing(false));
+    assert!(is_sure(&world, FAR), "le partage a répondu, sans lui");
     // Une autre lecture, sans quitter l'accueil : la ligne le dit encore.
     world.tabs.pin_recent(id(A), true);
     world.pass(s(1));
     assert_eq!(place(&world, FAR), Whereabouts::Missing(false));
+    assert!(is_sure(&world, FAR));
     home(&mut world);
     assert_eq!(place(&world, FAR), Whereabouts::Shared);
+    assert!(!is_sure(&world, FAR));
     // Sur un disque de ce poste, cela se voit sans clic, et l'aperçu reste.
     world.disk.other_removes(A);
     home(&mut world);
     assert_eq!(place(&world, A), Whereabouts::Missing(false));
+    assert!(is_sure(&world, A));
     assert_eq!(drawing(&mut world, A), Some(small(1)));
     // Un fichier abîmé, lui, se dit comme partout.
     world.disk.put(A, b"rien");
@@ -563,4 +569,30 @@ fn plusieurs_lignes_retirees_se_rendent() {
     world.pass(s(1));
     home(&mut world);
     assert_eq!(paths(&world), [FAR, B]);
+}
+
+/// Une clé débranchée, ou une autre branchée à sa place : la ligne le dit, mais rien ne prouve que le fichier n'existe plus.
+#[test]
+fn sur_une_cle_l_absence_n_est_jamais_sure() {
+    for folder_is_there in [true, false] {
+        let mut world = after(&[KEY]);
+        home(&mut world);
+        world.disk.other_removes(KEY);
+        if !folder_is_there {
+            world.disk.break_down(Some(Breakdown {
+                at: world.disk.operations(),
+                code: 3,
+                lasts: true,
+                done_anyway: false,
+            }));
+        }
+        world.tabs.open_recent(id(KEY));
+        world.pass(s(5));
+        world.disk.break_down(None);
+        assert_eq!(place(&world, KEY), Whereabouts::Missing(!folder_is_there));
+        assert!(!world.tabs.recents().is_surely_missing(id(KEY)));
+        world.tabs.pin_recent(id(KEY), true);
+        world.pass(s(1));
+        assert!(!world.tabs.recents().is_surely_missing(id(KEY)));
+    }
 }

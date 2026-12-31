@@ -11,7 +11,6 @@ use crate::exporting;
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
-use crate::notice::Turn;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
@@ -602,8 +601,7 @@ impl App {
             match event {
                 Told::Arrived(_) => {}
                 Told::Said(work, notice) => {
-                    self.notices
-                        .tell(file_texts::notice(&notice), work, Turn::of(&notice));
+                    self.notices.tell(&notice, work);
                 }
                 Told::NotOpened(all, asked) => {
                     // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
@@ -966,6 +964,10 @@ impl App {
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
             Button::Restore => self.open.tabs.restore(now),
+            // Fermé depuis : il n'y a plus rien à voir.
+            Button::Show if self.open.tabs.get(work).is_some() => {
+                self.act_on_tabs(vec![strip::Ask::Show(work)], ctx);
+            }
             Button::GoBack => {
                 self.open.tabs.go_back(now);
                 self.versions.note(self.open.tabs.history());
@@ -1046,7 +1048,7 @@ impl App {
             self.files.recalled = Some((work, None));
         } else {
             // Un autre ennui a pris la place du bandeau.
-            self.notices.tell(file_texts::read_only(), work, Turn::Now);
+            self.notices.remind(file_texts::read_only(), work);
         }
     }
 
@@ -1198,7 +1200,12 @@ impl App {
                 tabs.stay(now);
                 self.files.is_leaving = false;
             }
-            Button::Erase | Button::EraseFile => tabs.erase(now),
+            Button::Erase | Button::EraseKept | Button::EraseFile => {
+                if let Question::Erase(doomed) = question {
+                    self.notices.withdraw(RecentId::of(doomed.path()));
+                }
+                tabs.erase(now);
+            }
             Button::KeepFile => tabs.spare(),
             Button::Cancel if matches!(question, Question::Erase(_) | Question::NoBin(_)) => tabs.spare(),
             // C'est le schéma qui s'écrit : la version que l'on regarde lui rend sa place, et sa vue.
