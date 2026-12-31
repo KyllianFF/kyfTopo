@@ -28,7 +28,7 @@ $touches = @{
     Echap = 0x01; Tab = 0x0F; Entree = 0x1C; Ctrl = 0x1D; Maj = 0x2A; F2 = 0x3C
     Alt = 0x38; F10 = 0x44; Menu = 0x15D
     Haut = 0x148; Gauche = 0x14B; Droite = 0x14D; Bas = 0x150; Suppr = 0x153
-    Debut = 0x147; Fin = 0x14F
+    Debut = 0x147; Fin = 0x14F; Win = 0x15B
 }
 $journal = [Collections.Generic.List[object]]::new()
 $debut = [Diagnostics.Stopwatch]::StartNew()
@@ -967,6 +967,24 @@ try {
         $null = Wait-Vue 'la question partie, et le nom gardé' {
             param($v) -not (Find-Noeud $v 'Rester' 'Button') -and (Find-Equipement $v 'Poste 9')
         }
+    }
+
+    # La dernière : le panneau de Windows ne peut gêner aucune autre étape.
+    Invoke-Etape 'Win+V, puis Échap : rien ne se colle' {
+        Select-Equipement 'PC-101'
+        Send-Raccourci 'c'
+        # Windows garde l'appui de V pour lui ; kyfTopo n'en voit que le relâchement.
+        $place, $null = [KyfTopo.Gestes.Poste]::Signe($fenetre, 'v')
+        Send-Touche $place 'Win'
+        Start-Sleep -Milliseconds 800
+        $devant = [KyfTopo.Gestes.Poste]::Devant()
+        # Le panneau se ferme par Échap s'il laisse le clavier à kyfTopo, et dès que kyfTopo repasse devant sinon.
+        if ([KyfTopo.Gestes.Poste]::EstDevant($fenetre)) { Send-Touche 'Echap' } else { [KyfTopo.Gestes.Poste]::MettreDevant($fenetre) }
+        Wait-Devant $fenetre 'kyfTopo'
+        $null = Wait-Vue '13 équipements, et rien à annuler' {
+            param($v) (Read-Plan $v).Equipements -eq 13 -and -not (Find-Annuler $v).Actif
+        }
+        "devant après Win+V : $devant"
     }
 }
 finally {

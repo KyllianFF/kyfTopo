@@ -91,8 +91,7 @@ pub struct Canvas {
     was_held: bool,
     /// Où est le pointeur, s'il survole quelque chose.
     pointer: Option<Point>,
-    /// L'appui en cours sur V est arrivé, en lettre ou en collage.
-    has_v: bool,
+    pasting: input::Pasting,
     /// Un bouton de la souris vient d'être enfoncé sur le plan.
     pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
@@ -233,9 +232,10 @@ impl Canvas {
     ) -> Vec<Effect> {
         self.pressed = false;
         let ctx = ui.ctx();
-        let (events, held, seconds, buttons, latest, twice) = ctx.input(|input| {
+        let (events, now, held, seconds, buttons, latest, twice) = ctx.input(|input| {
             (
                 input.events.clone(),
+                input.time,
                 input.modifiers,
                 f64::from(input.stable_dt),
                 input::buttons(&input.pointer),
@@ -254,6 +254,9 @@ impl Canvas {
             [Some(Input::Move { at }), leaves].into_iter().flatten()
         };
         let is_typing = ctx.text_edit_focused();
+        let pastes = !is_typing && !around.held && !around.locked;
+        // Avant la boucle, qui peut s'arrêter en chemin.
+        let events = self.pasting.complete(events, now, pastes);
         // Sur un bouton, Entrée, Espace et les flèches sont à lui.
         let mut is_elsewhere = ui.memory(|memory| memory.focused().is_some()) && !self.has_keyboard(ui);
         let mut effects = Vec::new();
@@ -263,7 +266,6 @@ impl Canvas {
         let had_ports = shows_ports(tools);
         for (rank, event) in events.into_iter().enumerate() {
             let mut second = None;
-            let event = self.pasted(event);
             let input = match event {
                 Event::PointerMoved(pos) => {
                     moved = Some(pos);
@@ -317,9 +319,7 @@ impl Canvas {
                 }
                 // Windows garde les noms copiés, pour un autre logiciel. Ce qu'il rend ici n'est jamais lu : c'est la copie de
                 // l'application qui se colle.
-                Event::Copy | Event::Paste(_) | Event::PasteImage(_)
-                    if !is_typing && !around.held && !around.locked =>
-                {
+                Event::Copy | Event::Paste(_) | Event::PasteImage(_) if pastes => {
                     let sign = if matches!(event, Event::Copy) { 'c' } else { 'v' };
                     let chord = Chord::new(Mods::CTRL, Key::Char(sign));
                     Input::KeyDown { chord, repeat: false }
@@ -398,23 +398,12 @@ impl Canvas {
         effects
     }
 
-    /// Quand Windows n'a ni texte ni image à donner, un fichier copié par exemple, egui avale l'appui de Ctrl+V. V se relâche
-    /// alors sans s'être enfoncée : c'est là que l'on colle.
-    fn pasted(&mut self, event: Event) -> Event {
-        match event {
-            Event::Paste(_) | Event::PasteImage(_) => self.has_v = true,
-            Event::Key {
-                key: egui::Key::V,
-                pressed,
-                ..
-            } => {
-                if !std::mem::replace(&mut self.has_v, pressed) && !pressed {
-                    return Event::Paste(String::new());
-                }
-            }
-            _ => {}
-        }
-        event
+    /// Repart de rien, pour un autre schéma. Les touches tenues le sont encore.
+    pub fn reset(&mut self) {
+        *self = Self {
+            pasting: self.pasting,
+            ..Self::default()
+        };
     }
 
     /// Déclare à egui l'objet qui a le clavier et ses deux voisins : Tab passe de l'un à l'autre, puis sort du plan. Un lecteur
