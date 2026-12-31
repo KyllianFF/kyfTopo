@@ -7,7 +7,7 @@ use eframe::egui::{
     SurrenderFocusOn, Ui, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
-    text::{CCursor, CCursorRange, LayoutJob, TextFormat},
+    text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
     text_edit::TextEditState,
     vec2,
 };
@@ -21,7 +21,7 @@ pub const SMALL_HEIGHT: f32 = 28.0;
 /// Marge et tour d'un îlot, de chaque côté.
 pub const ISLAND_PAD: f32 = 5.0;
 /// Entre deux boutons d'un îlot.
-const GAP: f32 = 1.0;
+pub const GAP: f32 = 1.0;
 /// Côté d'un petit dessin, et du chevron d'une liste.
 const GLYPH: f32 = 16.0;
 const CHEVRON: f32 = 14.0;
@@ -115,6 +115,8 @@ pub enum Glyph {
     EyeOff,
     /// Des modèles côte à côte.
     Grid,
+    /// D'un bout à l'autre.
+    Both,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -361,6 +363,11 @@ impl Glyph {
                     painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
                 }
             }
+            Self::Both => {
+                line(&[(3.0, 12.0), (21.0, 12.0)]);
+                line(&[(8.0, 7.0), (3.0, 12.0), (8.0, 17.0)]);
+                line(&[(16.0, 7.0), (21.0, 12.0), (16.0, 17.0)]);
+            }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
@@ -415,6 +422,8 @@ pub struct Button<'a> {
     enabled: bool,
     rests: bool,
     rings: bool,
+    strong: bool,
+    is_open: bool,
 }
 
 impl<'a> Button<'a> {
@@ -434,6 +443,8 @@ impl<'a> Button<'a> {
             enabled: true,
             rests: false,
             rings: true,
+            strong: false,
+            is_open: false,
         }
     }
 
@@ -524,6 +535,18 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Écrit son texte en gras.
+    pub fn strong(mut self) -> Self {
+        self.strong = true;
+        self
+    }
+
+    /// Ce qu'il ouvre est ouvert : son tour est épais.
+    pub fn open(mut self, is_open: bool) -> Self {
+        self.is_open = is_open;
+        self
+    }
+
     /// Un bouton d'un lot à venir : à sa place, mais inactif.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
@@ -536,7 +559,7 @@ impl<'a> Button<'a> {
     }
 
     fn lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
-        let font = if self.look == Look::Primary && self.enabled {
+        let font = if self.strong || self.look == Look::Primary && self.enabled {
             strong(TEXT)
         } else {
             regular(TEXT)
@@ -613,7 +636,12 @@ impl<'a> Button<'a> {
             Look::Bare | Look::Primary => None,
         };
         if let Some(edge) = edge {
-            let width = if is_ringed { 3.0 } else { 1.0 };
+            let edge = if self.is_open { palette.ink } else { edge };
+            let width = match (is_ringed, self.is_open) {
+                (true, _) => 3.0,
+                (false, true) => 2.0,
+                (false, false) => 1.0,
+            };
             painter.rect_stroke(rect, corner, Stroke::new(width, edge), StrokeKind::Inside);
         } else if is_contrast && self.look == Look::Primary && !self.enabled {
             // Grisé, il n'a plus son fond : des pointillés gardent sa place.
@@ -1055,11 +1083,21 @@ pub fn menu_title(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let mut job = LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), palette.second);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width - 20.0);
+    job.wrap = TextWrapping::truncate_at_width(width - 20.0);
     let galley = ui.painter().layout_job(job);
     let top = rect.center().y - galley.size().y / 2.0;
     ui.painter()
         .galley(pos2(rect.left() + 10.0, top), galley, palette.second);
+}
+
+/// Un texte d'une ligne, au milieu de sa hauteur. Trop long, il finit par des points.
+pub fn written(ui: &Ui, text: &str, font: FontId, color: Color32, at: Pos2, room: Vec2) {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(room.x);
+    job.halign = Align::Min;
+    let galley = ui.painter().layout_job(job);
+    let top = at.y + (room.y - galley.size().y) / 2.0;
+    ui.painter().galley(pos2(at.x, top), galley, color);
 }
 
 /// Un filet entre deux groupes de lignes.
@@ -1084,7 +1122,7 @@ pub fn rule(ui: &mut Ui, palette: &Palette) {
 }
 
 /// La place que prend un filet entre deux boutons.
-const RULE: f32 = 9.0;
+pub const RULE: f32 = 9.0;
 
 /// La largeur d'un îlot qui contient ces boutons, et un filet à la place de chaque `None`.
 pub fn strip_width<'a>(ui: &Ui, buttons: impl Iterator<Item = Option<&'a Button<'a>>>) -> f32 {

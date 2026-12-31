@@ -1,4 +1,4 @@
-//! Le menu des ports d'un équipement, pour le câble en main (planches 2B et 2E).
+//! Le menu des ports d'un équipement, pour le câble en main (planches 2B et 2E), ou pour changer le port d'un câble branché (2F).
 
 mod glide;
 mod spot;
@@ -9,13 +9,14 @@ use crate::catalog::is_repeated;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{
     Button, Field, Glyph, HEIGHT, Look, announce, bound, clip_node, enter_field, focus_ring, panel_frame,
+    written,
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
-    PointerButton, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    self, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
+    PointerButton, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
     accesskit::Role,
     pos2,
-    text::{LayoutJob, TextWrapping},
+    text::{LayoutJob, TextFormat, TextWrapping},
     vec2,
 };
 use glide::Glide;
@@ -48,6 +49,8 @@ const BAR: f32 = 6.0;
 const ARROW: f32 = 11.0;
 /// Côté de la case à cocher.
 const BOX: f32 = 16.0;
+/// Largeur de la phrase d'un port pris, au plus.
+const TAKEN: f32 = 270.0;
 const FILTER: &str = "Filtrer (1/5, eth0…)";
 const FREE_ONLY: &str = "Libres seulement";
 const ADD: &str = "Ajouter un port et y brancher";
@@ -60,7 +63,7 @@ const CLOSE: &str = "Fermer le menu des ports";
 #[derive(Clone, Debug)]
 pub enum Pick {
     Plug(PlugPort),
-    /// La croix : le câble reste en main.
+    /// La croix : rien ne change, et un câble en main le reste.
     Close,
 }
 
@@ -72,6 +75,8 @@ pub struct Near {
     pub text: Option<Rect>,
     /// L'autre bout du câble : son icône, puis tout ce qu'il occupe.
     pub other: Option<(Rect, Rect)>,
+    /// La barre du câble dont on change le port.
+    pub bar: Option<Rect>,
     /// Ce que les barres laissent du plan.
     pub free: Rect,
     /// La fenêtre entière, et la hauteur du message qui s'y montre.
@@ -296,12 +301,12 @@ impl Ports {
         };
     }
 
-    /// Pose le menu près de l'équipement, ou en bas d'une fenêtre étroite. Rend ce qui est demandé, et vrai si c'est à la souris.
+    /// Pose le menu près de l'équipement, ou en bas d'une fenêtre étroite. `title` : ce que l'on y fait. Rend ce qui est demandé, et vrai si c'est à la souris.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
-        device: &Device,
+        (device, title): (&Device, &str),
         menu: &PortMenu,
         near: &Near,
     ) -> Option<(Pick, bool)> {
@@ -341,6 +346,7 @@ impl Ports {
             other: near
                 .other
                 .map(|(icon, all)| (icon.translate(from), all.translate(from))),
+            bar: near.bar.map(|bar| bar.translate(from)),
             free: near.free,
             width: WIDTH.min(near.free.width()),
             heights: (height(ROWS.1), height(ROWS.0)),
@@ -365,9 +371,8 @@ impl Ports {
             .stroke(Stroke::new(1.0, palette.border))
             .shadow(shadow(palette))
             .inner_margin(PAD);
-        let title = format!("Brancher sur {}", texts::named(&device.name));
         egui::Area::new(Id::unique("Ports"))
-            .accessible_name(&title)
+            .accessible_name(title)
             .role(Role::Dialog)
             .order(egui::Order::Foreground)
             .fixed_pos(at)
@@ -377,7 +382,7 @@ impl Ports {
                     // Réduite, une fenêtre n'a plus de largeur.
                     ui.set_width((width - 2.0 * PAD - 2.0).max(0.0));
                     ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
-                    self.content(ui, palette, &title, menu, grid)
+                    self.content(ui, palette, title, menu, grid)
                 });
                 bound(ui);
                 inner.inner
@@ -731,16 +736,6 @@ fn moves_keyboard(event: &Event) -> bool {
     )
 }
 
-/// Un texte d'une ligne, au milieu de sa hauteur. Trop long, il finit par des points.
-fn written(ui: &Ui, text: &str, font: egui::FontId, color: Color32, at: Pos2, room: egui::Vec2) {
-    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = TextWrapping::truncate_at_width(room.x);
-    job.halign = Align::Min;
-    let galley = ui.painter().layout_job(job);
-    let top = at.y + (room.y - galley.size().y) / 2.0;
-    ui.painter().galley(pos2(at.x, top), galley, color);
-}
-
 /// Pose un port. `is_active` : le clavier s'y arrête, et sur lui seul. `is_next` : c'est le port proposé. `rings` : le cadre du clavier se voit.
 fn port_at(
     ui: &Ui,
@@ -827,6 +822,16 @@ fn port_at(
     if is_free {
         response
     } else {
-        response.on_hover_text(name)
+        let Some((start, end)) = texts::port_taken(port) else {
+            return response.on_hover_text(name);
+        };
+        response.on_hover_ui(|ui| {
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = TAKEN;
+            for (text, font) in [(start, strong(TEXT)), (end, regular(TEXT))] {
+                job.append(&text, 0.0, TextFormat::simple(font, palette.ink));
+            }
+            ui.label(job);
+        })
     }
 }

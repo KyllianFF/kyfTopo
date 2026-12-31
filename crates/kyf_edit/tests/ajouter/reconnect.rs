@@ -7,7 +7,7 @@ use kyf_edit::{
 };
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, Document, End, Interface, Landing, Link, MAX_INTERFACES, Medium,
-    PortKind, Speed,
+    PortKind, PortMode, PortVlans, Speed,
 };
 
 /// Trois switchs de quatre ports. « ab » est réglé à la main et tient un agrégat de A ; « bc » occupe un port de B et un de C.
@@ -288,4 +288,86 @@ fn le_support_et_le_coude_se_reglent_seuls() {
     let (objects, setting) = (ids("ab z"), LinkSetting::Medium(Medium::Usb));
     let unknown = refused(&start, &Command::SetLink { objects, setting });
     assert_eq!(unknown, Refusal::UnknownObject(id("z")));
+}
+
+/// Le menu dit quel port ce bout occupe déjà. Il se choisit toujours : c'est ne rien changer.
+#[test]
+fn le_menu_montre_le_port_en_place() {
+    let start = net();
+    let own = |document: &Document, device: &str, side: Side| {
+        let menu = reconnect_ports(document, &id(device), &id("ab"), side).unwrap();
+        let own = menu.ports.iter().filter(|port| port.is_own);
+        let own: Vec<_> = own.map(|port| (port.id.clone(), port.block.clone())).collect();
+        (own, menu.free)
+    };
+    assert_eq!(own(&start, "A", Side::Source), (vec![(id("i1"), None)], 4));
+    assert_eq!(own(&start, "B", Side::Destination), (vec![(id("i1"), None)], 3));
+    // Un autre équipement n'en a pas, ni l'autre bout, ni un câble en main.
+    assert!(own(&start, "C", Side::Source).0.is_empty());
+    let menu = ports(&start, &id("A"), None, None).unwrap();
+    assert!(!menu.ports.iter().any(|port| port.is_own));
+    // Même si un autre câble y est aussi, comme un vieux fichier le permet.
+    let mut links = start.links().to_vec();
+    let mut twin = links[0].clone();
+    twin.id = id("twin");
+    links.push(twin);
+    let start = Document::new("", start.devices().to_vec(), links).unwrap();
+    assert_eq!(own(&start, "A", Side::Source).0, [(id("i1"), None)]);
+    let same = elsewhere("ab", Side::Source, on("A", "i1"));
+    let nothing = plan(&start, &same, &mut Ids::seeded(1)).unwrap();
+    assert_eq!(nothing, Transaction::default());
+}
+
+/// Les VLAN d'un câble sont écrits sur ses ports. Sur le même équipement, un port sans réglage prend ceux du port quitté ; un port
+/// réglé garde les siens. Un autre équipement ne reçoit rien.
+#[test]
+fn les_vlan_suivent_le_cable_sur_le_meme_equipement() {
+    let start = net();
+    let vlans = |mode| PortVlans {
+        mode,
+        untagged: None,
+        tagged: None,
+    };
+    let (trunk, access) = (vlans(PortMode::Trunk), vlans(PortMode::Access));
+    let mut devices = start.devices().to_vec();
+    devices[0].interfaces[0].vlans = Some(trunk.clone());
+    devices[0].interfaces[1].vlans = Some(access.clone());
+    let start = Document::new("", devices, start.links().to_vec()).unwrap();
+    let added = Plug {
+        device: id("A"),
+        port: PlugPort::New(PortKind::Fiber),
+    };
+    let unnamed = Plug {
+        device: id("A"),
+        port: PlugPort::Unnamed,
+    };
+    for (to, expected) in [
+        (on("A", "i3"), Some(&trunk)),
+        (added, Some(&trunk)),
+        (on("A", "i2"), Some(&access)),
+        (on("C", "i1"), None),
+        (unnamed, None),
+    ] {
+        let (next, _) = done(
+            &start,
+            &elsewhere("ab", Side::Source, to.clone()),
+            &mut Ids::seeded(1),
+        );
+        let end = &next.links()[0].a;
+        let device = next.device(&end.device).unwrap();
+        let mut ports = device.interfaces.iter();
+        let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+        let port = port.and_then(|port| port.vlans.as_ref());
+        assert_eq!(port, expected, "{to:?}");
+        // Le port quitté garde les siens, et rien d'autre ne change.
+        let left = &next.device(&id("A")).unwrap().interfaces;
+        assert_eq!(
+            (&left[0], &left[1]),
+            (
+                &start.devices()[0].interfaces[0],
+                &start.devices()[0].interfaces[1]
+            )
+        );
+        assert_eq!(next.devices()[1], start.devices()[1]);
+    }
 }

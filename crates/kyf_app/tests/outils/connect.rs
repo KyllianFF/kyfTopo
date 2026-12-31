@@ -892,3 +892,106 @@ fn rebrancher_va_d_un_equipement_a_l_autre() {
     assert_eq!(bench.asks(), Some("pc"));
     assert_eq!(bench.links(), before);
 }
+
+/// Changer un port depuis la barre : le câble n'est jamais en main, il reste branché et choisi tant qu'aucun port n'est pris.
+#[test]
+fn chaque_bout_change_de_port_sans_quitter_la_main() {
+    let (mut bench, link) = wired(1.0);
+    bench.session.select_only([link.clone()]);
+    let start = bench.session.document().clone();
+    let own = |bench: &Bench| {
+        let (_, menu) = bench.tools.asks().unwrap();
+        let own = menu.ports.iter().find(|port| port.is_own).unwrap();
+        assert_eq!(menu.proposed.as_ref(), Some(&own.id));
+        own.id.clone()
+    };
+    for (side, device, other) in [(Side::Source, "sw", "pc"), (Side::Destination, "pc", "sw")] {
+        assert_eq!(
+            bench.tools.swap_port(&link, side, &mut bench.session),
+            Effect::None
+        );
+        assert_eq!(bench.tools.asks().unwrap().0.as_str(), device);
+        assert_eq!(bench.tools.facing(&bench.session).unwrap().as_str(), other);
+        assert_eq!(bench.tools.swaps(), Some((&link, side)));
+        assert!(bench.tools.cable().is_none() && bench.tools.grips().iter().next().is_none());
+        // Le même bouton le ferme.
+        assert_eq!(
+            bench.tools.swap_port(&link, side, &mut bench.session),
+            Effect::None
+        );
+        assert!(bench.tools.asks().is_none());
+        // Le même port ne fait aucun pas, et ne dit rien.
+        bench.tools.swap_port(&link, side, &mut bench.session);
+        let same = PlugPort::Existing(own(&bench));
+        assert_eq!(bench.tools.plug(same, &mut bench.session), Effect::None);
+        assert!(bench.tools.asks().is_none());
+        assert_eq!(*bench.session.document(), start);
+        // Un port ajouté : un seul pas.
+        bench.tools.swap_port(&link, side, &mut bench.session);
+        let before = bench.tools.asks().unwrap().1.clone();
+        let effect = bench
+            .tools
+            .plug(PlugPort::New(before.new_kind), &mut bench.session);
+        let Effect::Say(notice) = effect else {
+            panic!("{effect:?}")
+        };
+        assert!(notice.text.starts_with(" : port ") && notice.text.contains(" au lieu de "));
+        assert_eq!(notice.name.as_deref(), Some(&*device.to_uppercase()));
+        assert_eq!(notice.undoes, Some(bench.session.version()));
+        assert!(!notice.removes);
+        assert_eq!(bench.chosen(), [link.as_str()]);
+        bench.act(Action::Undo);
+        assert_eq!(*bench.session.document(), start);
+    }
+}
+
+/// Un port pris se refuse et laisse le menu ouvert ; un autre geste le ferme, sauf déplacer le plan.
+#[test]
+fn le_menu_d_un_bout_se_ferme_avec_le_geste_suivant() {
+    let (mut bench, link) = wired(1.0);
+    bench.key(Mods::NONE, Key::Char('c'));
+    bench.click(0.0, 0.0);
+    bench.accept();
+    bench.click(210.0, 400.0);
+    bench.accept();
+    bench.settle();
+    bench.session.select_only([link.clone()]);
+    let start = bench.session.document().clone();
+    let opened = |bench: &mut Bench| {
+        bench.tools.swap_port(&link, Side::Source, &mut bench.session);
+        assert!(bench.tools.asks().is_some());
+    };
+    opened(&mut bench);
+    let (_, menu) = bench.tools.asks().unwrap();
+    let taken = menu
+        .ports
+        .iter()
+        .find(|port| port.block.is_some())
+        .unwrap()
+        .id
+        .clone();
+    let effect = bench.tools.plug(PlugPort::Existing(taken), &mut bench.session);
+    assert!(said(effect).contains("déjà occupé"));
+    assert!(bench.tools.asks().is_some());
+    // Le plan se déplace sous le menu.
+    let middle = bench.screen(200.0, 200.0);
+    bench.press_at(middle, Button::Middle);
+    bench.release_at(middle, Button::Middle);
+    assert!(bench.tools.asks().is_some());
+    // Copier aussi le laisse.
+    bench.act(Action::Copy);
+    assert!(bench.tools.asks().is_some());
+    // Un clic sur un autre équipement ne fait que le fermer.
+    bench.click(210.0, 400.0);
+    assert!(bench.tools.asks().is_none());
+    assert_eq!(bench.chosen(), [link.as_str()]);
+    opened(&mut bench);
+    bench.act(Action::Cancel);
+    assert!(bench.tools.asks().is_none());
+    assert_eq!(bench.chosen(), [link.as_str()]);
+    opened(&mut bench);
+    bench.act(Action::Connect);
+    assert!(bench.tools.swaps().is_none());
+    bench.act(Action::Cancel);
+    assert_eq!(*bench.session.document(), start);
+}

@@ -10,6 +10,7 @@ mod hand;
 mod magnet;
 mod place;
 mod select;
+mod swap;
 
 pub use connect::{Cable, Grip, Tip};
 pub use magnet::{GRID, MAGNET};
@@ -22,11 +23,12 @@ use crate::texts::{self, Notice};
 use connect::Grips;
 use hand::Pan;
 use kyf_catalog::DeviceKind;
-use kyf_edit::{Command, PlugPort};
+use kyf_edit::{Command, PlugPort, PortMenu, Side};
 use kyf_model::{MAX_COORDINATE, Medium, ObjectId};
 use kyf_scene::{Point, Rect};
 use place::Placing;
 use select::Hold;
+use swap::Swap;
 
 /// Distance au bord où le plan défile pendant un geste, en pixels d'écran.
 const EDGE: f64 = 40.0;
@@ -236,6 +238,8 @@ pub struct Tools {
     placing: Option<Placing>,
     /// Le câble en main. Il le reste d'un clic à l'autre, jusqu'à ce que ses deux bouts soient branchés.
     cable: Option<Cable>,
+    /// Le bout de câble dont un équipement montre les ports. Le câble, lui, n'est pas en main.
+    swap: Option<Swap>,
     grips: Grips,
     /// Vrai si le dernier clic a posé une tuile, puis celui d'avant : un clic de trop n'en ouvre pas le nom.
     has_placed: [bool; 2],
@@ -305,16 +309,52 @@ impl Tools {
         Some((id, texts::starts_at(port.as_deref())))
     }
 
-    /// L'autre bout du câble en main, quand un équipement montre ses ports.
+    /// L'autre bout du câble, quand un équipement montre ses ports.
     pub fn facing<'a>(&'a self, session: &'a Session) -> Option<&'a ObjectId> {
-        self.cable.as_ref()?.facing(session)
+        match &self.swap {
+            Some(swap) => swap.facing(session),
+            None => self.cable.as_ref()?.facing(session),
+        }
     }
 
-    /// Fait ressortir les équipements où va le câble en main. À appeler à la fin de chaque image. Vrai si cela change.
+    /// L'équipement qui montre ses ports, et ce que montre son menu : pour le câble en main, ou pour un bout qui en change.
+    pub fn asks(&self) -> Option<(&ObjectId, &PortMenu)> {
+        let swap = self.swap.as_ref().map(Swap::asks);
+        swap.or_else(|| self.cable.as_ref()?.asks())
+    }
+
+    /// Le câble dont un bout change de port, et ce bout, tant que le menu est ouvert.
+    pub fn swaps(&self) -> Option<(&ObjectId, Side)> {
+        self.swap.as_ref().map(Swap::end)
+    }
+
+    /// Montre les ports de ce bout d'un câble, pour en changer. Déjà montrés, les cache.
+    pub fn swap_port(&mut self, link: &ObjectId, side: Side, session: &mut Session) -> Effect {
+        let is_shown = self.swaps() == Some((link, side));
+        self.cancel(session);
+        self.disarm(session);
+        if is_shown {
+            return Effect::None;
+        }
+        if let Err(refused) = session.can_change() {
+            return Effect::Failed(refused);
+        }
+        match Swap::new(link, side, session) {
+            Ok(swap) => {
+                self.swap = Some(swap);
+                self.grips.hide();
+                Effect::None
+            }
+            Err(refused) => Effect::Failed(refused),
+        }
+    }
+
+    /// Fait ressortir les équipements où va le câble en main, ou celui qui montre ses ports. À appeler à la fin de chaque image. Vrai si cela change.
     pub fn mark(&self, session: &mut Session) -> bool {
         let at = self.is_over.then_some(self.at);
         let ends = self.cable.as_ref().map(|cable| cable.ends(at, session));
-        session.set_plugged(ends)
+        let swap = self.swap.as_ref().map(|swap| vec![swap.asks().0.clone()]);
+        session.set_plugged(ends.or(swap))
     }
 
     /// Prend un câble en main, à la place de ce qui y était. Sans support, il se fera d'après les ports. Plus rien n'est choisi.
@@ -336,8 +376,17 @@ impl Tools {
         self.grips.hide();
     }
 
-    /// Branche le câble en main sur ce port de l'équipement dont le menu est ouvert. Un refus le laisse en main.
+    /// Branche le câble sur ce port de l'équipement dont le menu est ouvert. Un refus laisse tout comme avant, menu ouvert.
     pub fn plug(&mut self, port: PlugPort, session: &mut Session) -> Effect {
+        if let Some(swap) = &self.swap {
+            return match swap.plug(port, session) {
+                Ok(notice) => {
+                    self.swap = None;
+                    notice.map_or(Effect::None, Effect::Say)
+                }
+                Err(refused) => Effect::Say(texts::refused(&refused)),
+            };
+        }
         let Some(cable) = &mut self.cable else {
             return Effect::None;
         };
@@ -353,8 +402,9 @@ impl Tools {
         }
     }
 
-    /// Ferme le menu des ports. Le câble reste en main.
+    /// Ferme le menu des ports. Un câble en main le reste ; un câble branché n'a pas changé.
     pub fn close_ports(&mut self) {
+        self.swap = None;
         if let Some(cable) = &mut self.cable {
             cable.close();
         }
@@ -390,7 +440,8 @@ impl Tools {
 
     /// Remet les poignées d'accord avec ce qui est survolé et choisi. À appeler à la fin de chaque image.
     pub fn look(&mut self, session: &Session) {
-        let is_free = self.hand.is_none() && self.placing.is_none() && self.cable.is_none();
+        let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some();
+        let is_free = self.hand.is_none() && !has_hands;
         if is_free && !self.is_hand() && self.run.is_none() {
             self.grips.look(self.is_over.then_some(self.at), session);
         } else {
@@ -415,12 +466,12 @@ impl Tools {
         self.is_over = false;
     }
 
-    /// Repose la tuile ou le câble en main. Faux s'il n'y avait rien.
+    /// Repose la tuile ou le câble en main, ou ferme le menu qui change un port. Faux s'il n'y avait rien.
     pub fn disarm(&mut self, session: &mut Session) -> bool {
         if matches!(self.hand, Some((_, Hand::Place | Hand::Pull(..)))) {
             self.hand = None;
         }
-        let had_cable = self.drop_cable(session);
+        let had_cable = self.drop_cable(session) || self.swap.take().is_some();
         self.placing.take().is_some() || had_cable
     }
 
@@ -572,6 +623,8 @@ impl Tools {
                 self.space = self.space.map(|_| true);
                 Hand::Pan(Pan::new(at))
             }
+            // Un clic ailleurs ferme le menu, et rien d'autre : le plan revient sous le pointeur, qui viserait un autre objet.
+            _ if self.swap.take().is_some() => Hand::Nothing,
             Button::Primary if self.placing.is_some() => Hand::Place,
             Button::Primary if self.cable.is_some() => {
                 // Ailleurs, le menu ouvert ne sert plus. Sur un équipement, celui du départ dira d'où part le câble.
@@ -868,7 +921,7 @@ impl Tools {
             Action::Cancel => {
                 let is_taken = self.cancel(session) == Effect::Taken;
                 // Un appui, un effet : le geste abandonné, le câble est encore en main.
-                let holds_cable = is_taken && self.cable.is_some();
+                let holds_cable = is_taken && (self.cable.is_some() || self.swap.is_some());
                 return Ok(if holds_cable || self.disarm(session) || is_taken {
                     Effect::Taken
                 } else {
@@ -896,6 +949,9 @@ impl Tools {
         session: &mut Session,
         clipboard: &mut Clipboard,
     ) -> Result<Effect, Refused> {
+        if action != Action::Copy {
+            self.swap = None;
+        }
         match action {
             Action::Connect | Action::Choose | Action::Copy => {}
             // Le câble est d'abord reposé : il ne partira jamais d'un équipement disparu.

@@ -38,7 +38,28 @@ struct Ready {
     change: Option<Change<Device>>,
 }
 
-/// Branche un bout d'un câble ailleurs. L'autre bout, le support, le débit et le tracé restent, comme dans kyfRev.
+impl Ready {
+    /// Le câble change de port sur le même équipement. Ses VLAN sont écrits sur ses ports : un port qui n'en dit rien prend ceux du port
+    /// `left`, qui les garde aussi. Un port qui a les siens ne change pas.
+    fn keep_vlans(&mut self, (rank, device): (usize, &Device), left: Option<&ObjectId>) {
+        let mut ports = device.interfaces.iter();
+        let left = ports.find(|port| Some(&port.id) == left);
+        let Some(vlans) = left.and_then(|port| port.vlans.clone()) else {
+            return;
+        };
+        let added = self.change.as_ref().and_then(|change| change.after.as_ref());
+        let mut after = added.map_or_else(|| device.clone(), |(_, after)| after.clone());
+        let mut ports = after.interfaces.iter_mut();
+        let own = ports.find(|port| Some(&port.id) == self.end.interface.as_ref());
+        if let Some(own) = own.filter(|port| port.vlans.is_none()) {
+            own.vlans = Some(vlans);
+            self.change = Some(Change::replaced(rank, device.clone(), after));
+        }
+    }
+}
+
+/// Branche un bout d'un câble ailleurs. L'autre bout, le support, le débit et le tracé restent, comme dans kyfRev. Sur le même
+/// équipement, les VLAN aussi : voir [`Ready::keep_vlans`].
 pub fn move_end(
     document: &Document,
     id: &ObjectId,
@@ -66,7 +87,10 @@ pub fn move_end(
     }
     let mut taken = Ids::taken(document);
     taken.extend(target.1.interfaces.iter().map(|port| port.id.clone()));
-    let new = ready(document, target, &to.port, side, Some(id), ids, &mut taken)?;
+    let mut new = ready(document, target, &to.port, side, Some(id), ids, &mut taken)?;
+    if old.device == to.device {
+        new.keep_vlans(target, old.interface.as_ref());
+    }
     room(document, &[(Counted::Interfaces, usize::from(is_new))])?;
 
     let (_, facing) = device(document, &other.device)?;

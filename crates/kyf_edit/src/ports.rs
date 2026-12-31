@@ -1,7 +1,7 @@
 //! Les ports d'un équipement, vus par un câble en main : lesquels sont libres, et lequel proposer.
 
 use crate::{Refusal, Side, connect, device};
-use kyf_model::{Device, Document, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed};
+use kyf_model::{Device, Document, End, Interface, Medium, ObjectId, PortKind, PortNature, PortRole, Speed};
 use std::collections::{HashMap, HashSet};
 
 /// Pourquoi un port ne prend pas de câble de plus.
@@ -36,6 +36,8 @@ pub struct PortChoice {
     pub towards: Vec<String>,
     /// Pourquoi il ne se choisit pas ; `None` s'il est libre.
     pub block: Option<PortBlock>,
+    /// Vrai si le bout de câble à rebrancher y est déjà. Il se choisit toujours : c'est ne rien changer.
+    pub is_own: bool,
 }
 
 /// Le menu des ports d'un équipement.
@@ -65,8 +67,8 @@ pub fn ports(
     menu(document, id, medium, other, None)
 }
 
-/// Le menu des ports d'un équipement pour le bout `side` de `link`, détaché : les ports de ce câble y sont libres. Son support et le
-/// port de l'autre bout choisissent celui à proposer.
+/// Le menu des ports d'un équipement pour le bout `side` de `link`, détaché : les ports de ce câble y sont libres, et le menu dit lequel
+/// il quitte. Son support et le port de l'autre bout choisissent celui à proposer.
 ///
 /// # Errors
 /// Un équipement ou un câble inconnu.
@@ -77,9 +79,9 @@ pub fn reconnect_ports(
     side: Side,
 ) -> Result<PortMenu, Refusal> {
     let (_, held) = connect::link(document, link)?;
-    let other = match side {
-        Side::Source => &held.b,
-        Side::Destination => &held.a,
+    let (own, other) = match side {
+        Side::Source => (&held.a, &held.b),
+        Side::Destination => (&held.b, &held.a),
     };
     let ports = document.device(&other.device).map(|device| &device.interfaces);
     let port = ports
@@ -91,7 +93,7 @@ pub fn reconnect_ports(
         id,
         Some(held.medium),
         port.map(|port| port.kind),
-        Some(link),
+        Some((link, own)),
     )
 }
 
@@ -100,11 +102,14 @@ fn menu(
     id: &ObjectId,
     medium: Option<Medium>,
     other: Option<PortKind>,
-    held: Option<&ObjectId>,
+    held: Option<(&ObjectId, &End)>,
 ) -> Result<PortMenu, Refusal> {
     let (_, device) = device(document, id)?;
-    let state = Usage::new(document, device, held);
-    let blocks: Vec<Option<PortBlock>> = device.interfaces.iter().map(|port| state.block(port)).collect();
+    let state = Usage::new(document, device, held.map(|(link, _)| link));
+    let own = held.map(|(_, end)| end).filter(|end| end.device == *id);
+    let own = own.and_then(|end| end.interface.as_ref());
+    let block = |port: &Interface| state.block(port).filter(|_| own != Some(&port.id));
+    let blocks: Vec<Option<PortBlock>> = device.interfaces.iter().map(block).collect();
     let mut candidates: Vec<&Interface> = device
         .interfaces
         .iter()
@@ -145,6 +150,7 @@ fn menu(
                 })
                 .collect(),
             block: blocks[rank].clone(),
+            is_own: own == Some(&port.id),
         }
     };
     Ok(PortMenu {

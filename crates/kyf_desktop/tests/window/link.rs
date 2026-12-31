@@ -1023,10 +1023,11 @@ impl Hidden {
         }
     }
 
-    fn ends(&self, bar: egui::Rect) -> usize {
+    /// Les bouts à moins de `around` pixels de la barre.
+    fn ends(&self, bar: egui::Rect, around: f32) -> usize {
         self.ends
             .iter()
-            .filter(|end| bar.expand(6.0).contains(**end))
+            .filter(|end| bar.expand(around).contains(**end))
             .count()
     }
 
@@ -1043,8 +1044,8 @@ impl Hidden {
 fn free(window: &Window) -> egui::Rect {
     let screen = window.ctx.content_rect();
     egui::Rect::from_min_max(
-        pos2(12.0, area(window, STEPS).bottom() + 8.0),
-        pos2(screen.right() - 12.0, area(window, "Outils").top() - 8.0),
+        pos2(12.0, area(window, STEPS).bottom() + 12.0),
+        pos2(screen.right() - 12.0, area(window, "Outils").top() - 12.0),
     )
 }
 
@@ -1127,7 +1128,7 @@ fn la_barre_du_cable_ne_cache_pas_ses_bouts() {
                 let hidden = Hidden::new(&window);
                 // À peu près : le milieu du câble est entre ses bouts.
                 let middle = hidden.ends[0] + (hidden.ends[1] - hidden.ends[0]) / 2.0;
-                let own = (hidden.ends(bar), hidden.area(bar));
+                let own = (hidden.ends(bar, 6.0), hidden.area(bar));
                 if own.0 > 0 || own.1 > 0.0 {
                     // Rien de mieux ailleurs, à quatre pixels près.
                     let free = free(&window);
@@ -1137,9 +1138,10 @@ fn la_barre_du_cable_ne_cache_pas_ses_bouts() {
                         for right in 0..=(wide / 4.0) as u32 {
                             let from = free.min + vec2(right as f32, down as f32) * 4.0;
                             let there = egui::Rect::from_min_size(from, bar.size());
-                            least.0 = least.0.min(hidden.ends(there));
+                            least.0 = least.0.min(hidden.ends(there, 6.0));
                             let gap = there.distance_to_pos(middle);
-                            if gap <= 160.0 && hidden.ends(there) == 0 {
+                            // Une place neuve laisse douze pixels à une poignée.
+                            if gap <= 160.0 && hidden.ends(there, 12.0) == 0 {
                                 least.1 = least.1.min(hidden.area(there));
                             }
                         }

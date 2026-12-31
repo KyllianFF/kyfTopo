@@ -16,6 +16,8 @@ pub struct Notice {
     /// Le bouton « Annuler » défait ce que dit le message, tant que l'état du document est celui-ci. Un autre état : le message
     /// n'a plus lieu d'être. `None` : rien à annuler.
     pub undoes: Option<Version>,
+    /// Il dit que quelque chose est retiré : son dessin est une corbeille.
+    pub removes: bool,
 }
 
 impl fmt::Display for Notice {
@@ -69,7 +71,13 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
         }
         text += &locked;
     }
-    (!text.is_empty()).then_some(Notice { name, text, undoes })
+    let removes = undoes.is_some();
+    (!text.is_empty()).then_some(Notice {
+        name,
+        text,
+        undoes,
+        removes,
+    })
 }
 
 /// Un équipement posé sans pointeur : on dit où. `kind` : le nom de son type.
@@ -125,6 +133,45 @@ pub fn connected() -> Notice {
 /// Un bout de câble a changé de port.
 pub fn reconnected() -> Notice {
     plain("Câble rebranché.".to_owned())
+}
+
+/// Un bout d'un câble a changé de port sur son équipement, à `now`, l'état du document qui en vient. `port` : le nouveau ; `before` :
+/// l'ancien, s'il en avait un.
+pub fn port_changed(device: &str, port: Option<&str>, before: Option<&str>, now: Version) -> Notice {
+    let port = port_name(port);
+    let before = before.map_or_else(String::new, |before| {
+        format!(" au lieu de {}", port_name(Some(before)))
+    });
+    Notice {
+        name: Some(named(device).to_owned()),
+        text: format!(" : port {port}{before}."),
+        undoes: Some(now),
+        removes: false,
+    }
+}
+
+/// Le port d'un bout de câble, dans la barre de ce câble.
+pub fn port_name(port: Option<&str>) -> &str {
+    match port {
+        None => "Sans port",
+        Some(name) if name.trim().is_empty() => "Sans nom",
+        Some(name) => name,
+    }
+}
+
+/// Le bouton de ce port, tel que le dit le lecteur d'écran : « Port de SW-Core : 1/5 ».
+pub fn port_of(device: &str, port: Option<&str>) -> String {
+    format!("Port de {} : {}", named(device), port_name(port))
+}
+
+/// Le titre du menu des ports, pour un câble en main.
+pub fn plug_on(device: &str) -> String {
+    format!("Brancher sur {}", named(device))
+}
+
+/// Le titre du même menu, pour changer le port d'un câble branché.
+pub fn change_port(device: &str) -> String {
+    format!("{} : changer de port", named(device))
 }
 
 /// Un câble est en main. `start` : l'équipement où il est déjà branché. `is_moved` : c'est le bout d'un câble du schéma. `asked` :
@@ -212,6 +259,7 @@ pub fn port_state(port: &PortChoice) -> &str {
     match (port_towards(port), &port.block) {
         (Some(other), _) => other,
         (None, Some(_)) => "indisponible",
+        (None, None) if port.is_own => "ce câble",
         (None, None) if port.kind == PortKind::Fiber => "fibre",
         (None, None) => "libre",
     }
@@ -221,6 +269,7 @@ pub fn port_state(port: &PortChoice) -> &str {
 pub fn spoken_port(port: &PortChoice) -> String {
     let name = &port.name;
     match &port.block {
+        None if port.is_own => format!("Port {name}, ce câble"),
         None if port.kind == PortKind::Fiber => format!("Port {name}, libre, fibre"),
         None => format!("Port {name}, libre"),
         Some(block) => {
@@ -232,6 +281,20 @@ pub fn spoken_port(port: &PortChoice) -> String {
             }
         }
     }
+}
+
+/// Pourquoi un port pris ne se choisit pas, et quoi faire : le début est en gras. `None` s'il n'y a pas de câble à déplacer dans ce
+/// schéma.
+pub fn port_taken(port: &PortChoice) -> Option<(String, String)> {
+    let towards = port_towards(port)?;
+    let name = match port.name.trim() {
+        "" => "Ce port",
+        name => name,
+    };
+    Some((
+        format!("{name} est pris"),
+        format!(" par le câble vers {towards}. Déplacez d'abord ce câble."),
+    ))
 }
 
 /// Combien de ports sont libres : « 26 interfaces libres sur 28 ».
@@ -296,6 +359,7 @@ fn plain(text: String) -> Notice {
         name: None,
         text,
         undoes: None,
+        removes: false,
     }
 }
 

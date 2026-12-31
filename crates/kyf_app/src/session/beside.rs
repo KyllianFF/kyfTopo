@@ -20,10 +20,11 @@ const MOST: f64 = 2000.0;
 const GRIP: (f64, f64) = (12.0, 7.0);
 /// Autour du câble, puis des équipements et des noms.
 const MARGIN: (f64, f64) = (10.0, 3.0);
-/// Ce que la barre peut cacher de plus, en pixels carrés, avant d'aller ailleurs.
-const SLACK: f64 = 400.0;
+/// Ce que la barre peut cacher de plus, en pixels carrés, avant d'aller ailleurs : quand la vue glisse, un équipement et son nom ; puis
+/// quand le plan ou le zoom change.
+const SLACK: (f64, f64) = (2000.0, 400.0);
 /// Ce qu'elle peut perdre à rester, en pixels de distance : quand la vue glisse, puis quand le plan ou le zoom change.
-const STAY: (f64, f64) = (FAR, 48.0);
+const STAY: (f64, f64) = (2.0 * FAR, 48.0);
 /// Le poids d'une étiquette de câble : en cacher une entière coûte plus que d'aller au plus loin.
 const LABEL: f64 = 0.1;
 
@@ -165,10 +166,14 @@ impl Beside {
         });
         let stays = before.filter(|kept| {
             let own = around.cost(&at(follow(kept), size), GRIP.1);
-            let most = if slides { STAY.0 } else { STAY.1 };
+            let (most, slack) = if slides {
+                (STAY.0, SLACK.0)
+            } else {
+                (STAY.1, SLACK.1)
+            };
             own.ends <= best.1.ends
                 && own.is_far <= best.1.is_far
-                && own.hidden <= best.1.hidden + SLACK
+                && own.hidden <= best.1.hidden + slack
                 && own.rest <= best.1.rest + most
         });
         let mut kept = stays.unwrap_or_else(|| Kept {
@@ -194,6 +199,17 @@ fn best(around: &Around, size: Point, room: &Rect) -> Option<(Point, Cost)> {
         across
             .iter()
             .map(move |aside| Point::new(first.x + aside, first.y + up))
+    });
+    // À moins d'un pas du bord, le bord : une barre haute n'a parfois que cette place-là entre deux noms.
+    let edge = |value: f64, min: f64, max: f64| {
+        let held = value.clamp(min, max);
+        if (value - held).abs() < STEP { held } else { value }
+    };
+    let near = near.map(|corner| {
+        Point::new(
+            edge(corner.x, room.min.x, room.max.x),
+            edge(corner.y, room.min.y, room.max.y),
+        )
     });
     let mut best = least(around, size, room, None, near);
     if best.is_none_or(|(_, cost)| cost.ends > 0) {
