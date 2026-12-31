@@ -3,7 +3,7 @@
 use super::*;
 
 /// Chaque texte d'un schéma porte son propre témoin : `Temoin-nom-0`, `Temoin-ip-0`...
-fn marked(labels: LabelSettings) -> Document {
+pub(crate) fn marked(labels: LabelSettings) -> Document {
     let devices = (0..3).map(|rank| {
         let place = Position {
             x: f64::from(rank) * 300.0,
@@ -72,7 +72,7 @@ fn marked(labels: LabelSettings) -> Document {
         .with_labels(labels)
 }
 
-const NOTHING: LabelSettings = LabelSettings {
+pub(crate) const NOTHING: LabelSettings = LabelSettings {
     ports: false,
     vlans: VlanLabels::Hidden,
     addresses: false,
