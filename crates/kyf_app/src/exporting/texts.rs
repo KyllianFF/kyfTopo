@@ -206,10 +206,9 @@ fn quoted(text: &str) -> String {
     format!("{}…", start.trim_end())
 }
 
-/// Ce qui ressemble encore à une valeur masquée, dont `cited` en toutes lettres.
+/// Les `cited` premières choses qui ressemblent encore à une valeur masquée, une par ligne.
 pub fn left(all: &[Left], cited: usize) -> Vec<String> {
-    let mut lines: Vec<String> = all
-        .iter()
+    all.iter()
         .take(cited)
         .map(|left| {
             format!(
@@ -219,12 +218,16 @@ pub fn left(all: &[Left], cited: usize) -> Vec<String> {
                 quoted(&left.example)
             )
         })
-        .collect();
-    if all.len() > cited {
-        lines.push(format!("et {}", many(all.len() - cited, "autre", "autres")));
-    }
-    lines
+        .collect()
 }
+
+/// Le bouton qui montre celles que l'on ne cite pas : « et 4 autres ».
+pub fn others(number: usize) -> String {
+    format!("et {}", many(number, "autre", "autres"))
+}
+
+/// Celui qui les cache de nouveau.
+pub const FEWER: &str = "Voir moins";
 
 /// Au-dessus de ces lignes.
 pub const LEFT: &str = "À vérifier\u{a0}: ceci ressemble encore à ce que vous masquez.";
@@ -234,7 +237,11 @@ pub fn left_aloud(all: &[Left]) -> String {
     if all.is_empty() {
         return String::new();
     }
-    format!("{LEFT} {}", left(all, CITED).join(". "))
+    let mut lines = left(all, CITED);
+    if all.len() > CITED {
+        lines.push(others(all.len() - CITED));
+    }
+    format!("{LEFT} {}", lines.join(". "))
 }
 
 /// Pourquoi rien n'est prêt.
@@ -304,7 +311,7 @@ pub fn unwritten(path: &Path, why: &Unwritten) -> Asked {
         Unwritten::Open => ask(
             not_written(),
             format!(
-                "C'est le fichier d'un schéma ouvert, «\u{a0}{}\u{a0}». L'export ne prend jamais sa place\u{a0}: choisissez un autre nom.",
+                "C'est le fichier de «\u{a0}{}\u{a0}», un schéma ouvert ou fermé depuis peu. L'export ne prend jamais sa place\u{a0}: choisissez un autre nom.",
                 shown_name(path)
             ),
             &other,

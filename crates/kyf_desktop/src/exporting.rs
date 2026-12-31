@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Color32, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Theme, Ui,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::exporting::mask::Hidden;
+use kyf_app::exporting::mask::{Hidden, Left};
 use kyf_app::exporting::{
     self, Format, Made, Making, Order, Secrecy, Subject, Unmade, Unwritten, Wish, Writer,
 };
@@ -39,6 +39,10 @@ const PREVIEW: f32 = 188.0;
 /// Retrait d'un avis après son triangle, puis d'une ligne après son point.
 const WARNED: f32 = 26.0;
 const DOTTED: f32 = 14.0;
+/// La marge d'un petit bouton sans tour : son texte s'aligne sur les lignes.
+const BUTTON: f32 = 10.0;
+/// La part de la hauteur que prend l'avis, sa liste ouverte.
+const UNFOLDED: f32 = 0.65;
 /// Une ligne à masquer.
 const ROW: f32 = 32.0;
 /// En dessous de ce zoom, les noms de l'aperçu se lisent mal : une partie du plan se montre alors.
@@ -86,6 +90,14 @@ struct Place {
     ticked: Option<usize>,
     /// Cette case doit rester à cette hauteur.
     held: Option<(usize, f32)>,
+    /// L'avis montre toute sa liste.
+    is_unfolded: bool,
+    /// De combien cette liste est descendue.
+    listed: f32,
+    /// Jusqu'où elle peut descendre.
+    lowest: f32,
+    /// La liste vient de s'ouvrir : le clavier y va. Ou de se refermer : il revient au bouton.
+    calls: bool,
 }
 
 /// L'export en cours.
@@ -228,6 +240,7 @@ impl Exporting {
             if is_same {
                 let ticked = self.place.ticked.take();
                 self.place.held = ticked.map(|rank| (rank, self.place.rows[rank]));
+                self.place.is_unfolded = false;
             } else {
                 // Un autre format se lit du début.
                 self.place = Place {
@@ -405,26 +418,12 @@ impl Exporting {
         place: Rect,
         before: impl FnOnce(&mut Self, &mut Ui),
     ) {
-        let left = match &self.made {
-            Some(Ok(made)) if !made.left.is_empty() => {
-                let own = |cited| texts::left(&made.left, cited);
-                // Dans une petite fenêtre, moins de noms sont cités : la case doit rester visible dessous.
-                let fits =
-                    |lines: &Vec<String>| tall(ui, place.width(), texts::LEFT, lines) <= place.height() / 2.0;
-                Some(
-                    (2..=texts::CITED)
-                        .rev()
-                        .map(own)
-                        .find(fits)
-                        .unwrap_or_else(|| own(1)),
-                )
-            }
-            _ => None,
-        };
         let mut notice = 0.0;
-        if let Some(lines) = left {
+        if let Some(Ok(made)) = &self.made
+            && !made.left.is_empty()
+        {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(place));
-            framed(&mut top, palette, texts::LEFT, &lines, true);
+            warned(&mut top, palette, &made.left, place.height(), &mut self.place);
             notice = top.min_rect().height() + 10.0;
         }
         let start = notice + self.place.blank;
@@ -694,6 +693,111 @@ fn column(
     shown.state.clamped_offset().y
 }
 
+/// L'avis sur ce qui ressemble encore à une valeur masquée : quelques lignes, et un bouton pour les voir toutes. `height` : la hauteur de
+/// la partie droite. L'avis en laisse assez pour que les cases à cocher restent visibles.
+fn warned(ui: &mut Ui, palette: &Palette, left: &[Left], height: f32, place: &mut Place) {
+    let foot = |cited| {
+        if left.len() > cited {
+            SMALL_HEIGHT + 3.0
+        } else {
+            0.0
+        }
+    };
+    let width = ui.available_width();
+    let fits = |cited: &usize| {
+        let lines = texts::left(left, *cited);
+        tall(ui, width, texts::LEFT, &lines) + foot(*cited) <= height / 2.0
+    };
+    let cited = (2..=texts::CITED).rev().find(fits).unwrap_or(1);
+    let is_unfolded = place.is_unfolded && left.len() > cited;
+    let room = height * UNFOLDED - tall(ui, width, texts::LEFT, &[]) - foot(0);
+    framed_with(ui, palette, texts::LEFT, true, |ui| {
+        if is_unfolded {
+            let lines = texts::left(left, left.len());
+            let whole = tall(ui, width, "", &lines) - tall(ui, width, "", &[]);
+            list(ui, palette, &lines, whole.min(room), place);
+        } else {
+            dotted(ui, palette, &texts::left(left, cited), WARNED);
+        }
+        if left.len() <= cited {
+            return;
+        }
+        let text = if is_unfolded {
+            texts::FEWER.to_owned()
+        } else {
+            texts::others(left.len() - cited)
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(WARNED + DOTTED - BUTTON);
+            let button = Button::text(&text, Look::Bare).small();
+            // La flèche dit qu'il y a une suite.
+            let button = if is_unfolded { button } else { button.opens_list() };
+            let button = button.show(ui, palette);
+            if !is_unfolded && std::mem::take(&mut place.calls) {
+                button.request_focus();
+            }
+            if button.clicked() {
+                (place.is_unfolded, place.listed, place.calls) = (!is_unfolded, 0.0, true);
+                ui.ctx().request_repaint();
+            }
+        });
+    });
+}
+
+/// Toutes ces lignes, dans une place qui défile. Elle prend le clavier : les flèches, une page, le début et la fin.
+fn list(ui: &mut Ui, palette: &Palette, lines: &[String], room: f32, place: &mut Place) {
+    let from = ui.next_widget_position() + vec2(WARNED, 0.0);
+    let whole = Rect::from_min_size(from, vec2(ui.available_width() - WARNED, room.max(ROW)));
+    let id = ui.scope_id().with("liste des avis");
+    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+    let mut to = place.listed;
+    if own.memory(|memory| memory.has_focus(id)) {
+        let filter = egui::EventFilter {
+            vertical_arrows: true,
+            ..egui::EventFilter::default()
+        };
+        own.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        let page = whole.height() - ROW;
+        for (key, by) in [
+            (egui::Key::ArrowDown, ROW),
+            (egui::Key::ArrowUp, -ROW),
+            (egui::Key::PageDown, page),
+            (egui::Key::PageUp, -page),
+            (egui::Key::End, f32::INFINITY),
+            (egui::Key::Home, f32::NEG_INFINITY),
+        ] {
+            let count = own.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+            if count > 0 {
+                to = (to + by * count as f32).clamp(0.0, place.lowest);
+            }
+        }
+    }
+    let mut area = ScrollArea::vertical()
+        .id_salt("toute la liste")
+        .max_height(whole.height())
+        .auto_shrink([false, true]);
+    if to != place.listed {
+        area = area.vertical_scroll_offset(to);
+    }
+    scroll_style(&mut own, palette, 6.0);
+    let shown = area.show(&mut own, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        dotted(ui, palette, lines, 0.0);
+    });
+    place.listed = shown.state.clamped_offset().y;
+    place.lowest = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+    scroll_edge(&own, palette, &shown);
+    let inner = shown.inner_rect;
+    ui.allocate_rect(inner, Sense::hover());
+    let all = ui.interact(inner, id, Sense::focusable_noninteractive());
+    all.widget_info(|| WidgetInfo::labeled(Role::List, true, texts::LEFT));
+    if std::mem::take(&mut place.calls) {
+        all.request_focus();
+    }
+    focus_ring(ui, &all, inner.expand2(vec2(5.0, 1.0)), palette);
+}
+
 /// La hauteur que prendra un avis de cette largeur.
 fn tall(ui: &Ui, width: f32, heading: &str, lines: &[String]) -> f32 {
     let room = width - 24.0 - WARNED;
@@ -796,6 +900,23 @@ fn card(ui: &mut Ui, palette: &Palette, (name, help): (&str, &str), is_on: bool,
 
 /// Ce qu'il faut savoir, dans son cadre. `warns` : avec le triangle, sur un fond orangé.
 fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns: bool) {
+    let indent = if warns { WARNED } else { 0.0 };
+    framed_with(ui, palette, heading, warns, |ui| {
+        dotted(ui, palette, lines, indent)
+    });
+}
+
+/// Des lignes, chacune après son point.
+fn dotted(ui: &mut Ui, palette: &Palette, lines: &[String], indent: f32) {
+    for line in lines {
+        let own = paragraph(ui, line, regular(TEXT), palette.ink, indent + DOTTED);
+        let dot = pos2(own.left() + indent + 5.0, own.top() + 9.0);
+        ui.painter().circle_filled(dot, 2.0, palette.ink);
+    }
+}
+
+/// Un cadre, son titre, et ce qui vient dessous.
+fn framed_with(ui: &mut Ui, palette: &Palette, heading: &str, warns: bool, content: impl FnOnce(&mut Ui)) {
     let is_contrast = palette.scene == kyf_scene::theme::Theme::Contrast;
     let (fill, edge) = match (warns, is_contrast) {
         (true, false) => (
@@ -814,11 +935,7 @@ fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
     child.spacing_mut().item_spacing.y = 3.0;
     let first = paragraph(&mut child, heading, strong(TEXT), palette.ink, indent);
-    for line in lines {
-        let own = paragraph(&mut child, line, regular(TEXT), palette.ink, indent + DOTTED);
-        let dot = pos2(own.left() + indent + 5.0, own.top() + 9.0);
-        child.painter().circle_filled(dot, 2.0, palette.ink);
-    }
+    content(&mut child);
     let size = vec2(whole, child.min_rect().height() + 18.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     if warns {
@@ -869,4 +986,68 @@ fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response 
     }
     focus_ring(ui, &response, rect.shrink(1.0), palette);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_app::exporting::Unwritten;
+    use kyf_app::samples::siege;
+    use kyf_app::session::Session;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Avance jusqu'à ce que ce soit vrai.
+    fn until(own: &mut Exporting, ctx: &Context, is_so: impl Fn(&Exporting) -> bool) -> Option<Told> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            let told = own.tick(ctx);
+            if told.is_some() || is_so(own) {
+                return told;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("rien n'arrive");
+    }
+
+    /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.
+    #[test]
+    fn le_oui_recompte_les_schemas_ouverts() {
+        let ctx = Context::default();
+        let orders = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&orders);
+        let mut own = Exporting::default();
+        own.set_writer(Arc::new(move |order| {
+            seen.lock().unwrap().push(order.clone());
+            if order.replaces {
+                Ok(())
+            } else {
+                Err(Unwritten::Exists)
+            }
+        }));
+        let subject = Subject {
+            saving: Session::new(siege().unwrap()).saving(),
+            name: "Plan".to_owned(),
+        };
+        own.begin(subject, Secrecy::Ordinary);
+        until(&mut own, &ctx, |own| own.ready().is_some());
+        let before = PathBuf::from("avant.kyftopo");
+        own.place(&ctx, Path::new("Copie"), vec![before.clone()]);
+        until(&mut own, &ctx, |own| matches!(own.step, Some(Step::Refused(..))));
+        let Some(Step::Refused(order, Unwritten::Exists)) = &own.step else {
+            panic!("la question ne se pose pas");
+        };
+        let mut order = (**order).clone();
+        order.replaces = true;
+        let (since, drawing) = (PathBuf::from("Copie.kyftopo"), PathBuf::from("plan.vsdx"));
+        own.spare(drawing.clone());
+        own.again(&ctx, order, vec![before.clone(), since.clone()]);
+        let told = until(&mut own, &ctx, |_| false);
+        assert!(matches!(told, Some(Told::Written(..))));
+        let orders = orders.lock().unwrap();
+        assert_eq!(orders[0].open, orders[1].open[..1]);
+        assert_eq!(orders[1].open, [before, since]);
+        assert_eq!(orders[1].imported, [drawing]);
+    }
 }

@@ -25,7 +25,25 @@ Une étiquette qui n'a pas trouvé sa place sur le plan n'est pas écrite, mais 
 
 **Dans la fenêtre d'export**, le masque de l'écriture ne sert pas : il laisserait en clair les textes qui répètent une valeur. `kyf_app::exporting::mask` remplace d'abord chaque nom et chaque adresse dans tous les textes d'une copie du schéma, et tout le reste part de cette copie, y compris un fichier `.kyftopo`, dont les identifiants sont refaits. La même valeur a toujours le même remplaçant, « Équipement 3 » ou « Adresse 2 ». Un nom se reconnaît entier, sans majuscules ni accents, quoi qui sépare ses mots ; une adresse, dans toutes ses écritures. Un nom de moins de trois signes, un nombre ou un mot de tous les réseaux n'est remplacé que sur son équipement.
 
-La règle : une valeur masquée n'est plus dans le fichier, ou la fenêtre le dit. Après avoir masqué, les textes que ce format écrit sont donc relus : une partie de nom, un nom collé à un mot, un domaine ou un début d'adresse s'annoncent. Un avis de trop vaut mieux qu'un silence. Trois limites : une adresse écrite en un seul nombre, décimal ou hexadécimal, ne se reconnaît pas ; une adresse MAC reste ; trois nombres comme « 1.2.3 » passent pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma.
+La règle : une valeur masquée n'est plus dans le fichier, ou la fenêtre le dit. Après avoir masqué, les textes que ce format écrit sont donc relus. S'annoncent, sans être remplacés :
+
+- une partie de nom, un nom collé à un mot, un domaine ; un mot de cinq lettres ou plus pris dans un nom, même au milieu d'un autre (« SwitchLyrane ») ;
+- un nom fait de chiffres, quel que soit ce qui les sépare (« 4501 22 » pour « 4501-22 ») ;
+- un nom écrit dans un champ d'adresse, traité comme celui d'un équipement ;
+- un début d'adresse ; trois ou quatre nombres joints par un tiret, un souligné, une virgule ou une espace, s'ils commencent comme une adresse du schéma (« srv10-0-99-7 ») ; le début d'une IPv6 du schéma (« 2001:db8 »).
+
+Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres » ouvre toute la liste. Un avis de trop vaut mieux qu'un silence, mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue (« Internet », « NAS ») et « Web » ne s'annoncent pas.
+
+Ce qui reste en clair sans être annoncé :
+
+- une adresse écrite en un seul nombre, décimal ou hexadécimal ; une adresse MAC ;
+- trois nombres comme « 1.2.3 » ou « 8.8.8 », pris pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma ;
+- des écritures rares : « 10·0·99·1 », « 10/0/99/7 », ou des lettres d'un autre alphabet qui imitent les nôtres ;
+- un mot de lieu seul (« étage », « accueil »), et une partie d'un nom fait de chiffres (« 4501 » pour « 4501-22 »).
+
+À l'inverse, « VLAN 10 20 30 40 » devient une adresse si le schéma contient 10.20.30.40. « C::D » reste tel quel : une IPv6 courte ne se reconnaît qu'avec un groupe de trois signes ou plus, ou « :: » au début ou à la fin, sauf si le schéma la contient.
+
+**Ne rien remplacer par erreur.** Ni le fichier d'un schéma ouvert, ni celui d'un onglet fermé que l'on peut rouvrir, ni un dessin importé ne se remplacent. Le compte se refait au moment du oui.
 
 **Écrire puis relire** rend les mêmes équipements, câbles, ports et VLAN montrés. Un mode tu se relit au plus simple : un VLAN seul est un accès, une liste un trunk. Un compte rendu dit ce qui ne passe pas : agrégats, rôles et adresses des ports, ports sans câble, verrous, étiquettes sans place, câbles dont les coudes, calculés jusque-là, sont maintenant posés.
 

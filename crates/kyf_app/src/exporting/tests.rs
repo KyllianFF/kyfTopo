@@ -368,6 +368,27 @@ fn ce_qui_reste_se_dit() {
     }
 }
 
+/// L'adresse qui reste vient avant tous les noms, puis le nom le plus rare : c'est le plus fréquent qui se compte sans se lire.
+#[test]
+fn l_adresse_qui_reste_vient_en_premier() {
+    let names = ["B1", "C2", "D3", "E4"];
+    let devices = names.iter().enumerate().map(|(rank, name)| {
+        let mut device = Device::new(id(&format!("d{rank}")), "switch", *name, Position::default());
+        device.address = Some("10.0.99.1".to_owned());
+        // « E4 » reste dans un texte, « B1 » dans quatre.
+        let ports = names[..names.len() - rank].iter().enumerate();
+        let ports = ports.map(|(at, name)| Interface::new(id(&format!("p{at}")), format!("vers {name}")));
+        device.interfaces = ports.collect();
+        device
+    });
+    let mut devices: Vec<Device> = devices.collect();
+    devices[0].interfaces[0].name = "vers B1, reste de 10.0.99".to_owned();
+    let document = Document::new("Plan", devices, Vec::new()).unwrap();
+    let made = made(document, Format::Kyftopo, BOTH);
+    let left: Vec<_> = made.left.iter().map(|one| (&*one.text, one.count)).collect();
+    assert_eq!(left, [("10.0.99", 1), ("E4", 1), ("D3", 2), ("C2", 3), ("B1", 4)]);
+}
+
 /// Aucun exemple ne fait échouer l'export, quel que soit le format.
 #[test]
 fn chaque_exemple_s_exporte() {
@@ -377,6 +398,8 @@ fn chaque_exemple_s_exporte() {
         for format in Format::ALL {
             let made = made(document.clone(), format, BOTH);
             assert_eq!(made.names, document.devices().len());
+            // Un avis sur un plan ordinaire ferait ignorer les autres.
+            assert!(made.left.is_empty(), "{format:?} : {:?}", made.left);
             for device in document
                 .devices()
                 .iter()
@@ -389,15 +412,7 @@ fn chaque_exemple_s_exporte() {
                 if kinds.any(|kind| kind.contains(&own)) {
                     continue;
                 }
-                let is_told = made
-                    .left
-                    .iter()
-                    .any(|left| left.text.to_lowercase() == device.name.to_lowercase());
-                assert!(
-                    is_told || !holds(&made.bytes, &device.name),
-                    "{format:?} : {}",
-                    device.name
-                );
+                assert!(!holds(&made.bytes, &device.name), "{format:?} : {}", device.name);
             }
         }
     }

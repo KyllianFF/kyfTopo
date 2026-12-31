@@ -813,11 +813,11 @@ impl App {
         ctx.request_repaint();
     }
 
-    /// Les fichiers des schémas ouverts, maintenant.
+    /// Les fichiers des schémas ouverts, maintenant, et ceux des schémas fermés que l'on peut rouvrir.
     fn open_files(&self) -> Vec<PathBuf> {
-        let tabs = self.open.tabs.all().iter();
-        let open = tabs.filter_map(|tab| tab.keeping().path());
-        open.map(PathBuf::from).collect()
+        let tabs = &self.open.tabs;
+        let open = tabs.all().iter().filter_map(|tab| tab.keeping().path());
+        open.chain(tabs.closed_files()).map(PathBuf::from).collect()
     }
 
     /// Montre le dernier fichier exporté dans son dossier.

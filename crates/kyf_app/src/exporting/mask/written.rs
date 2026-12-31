@@ -4,6 +4,7 @@
 //! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : elle reste.
 
 use kyf_model::fold;
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::Range;
 
@@ -94,7 +95,7 @@ pub(super) struct Found {
     pub(super) address: IpAddr,
     /// Où elle finit, préfixe et plage compris.
     pub(super) end: usize,
-    /// Faux si elle peut être autre chose, comme « 1-0-1-24 » : à ne remplacer que si le schéma la connaît.
+    /// Faux si elle peut être autre chose, comme « 1-0-1-24 » ou « C::D » : à ne remplacer que si le schéma la connaît.
     pub(super) is_sure: bool,
 }
 
@@ -102,10 +103,13 @@ pub(super) struct Found {
 pub(super) fn address_at(text: &[char], at: usize) -> Option<Found> {
     let before = at.checked_sub(1).and_then(|at| text.get(at)).copied();
     if let Some((address, end)) = six_at(text, at, before) {
+        // « C::D » peut être un espace de noms, et « 50:06:01:60:3b:a0:12:34 » une carte.
+        let own = &text[at..end];
+        let is_long = own.split(|sign| *sign == ':').any(|group| group.len() >= 3);
         return Some(Found {
             address,
             end: prefix_end(text, end),
-            is_sure: true,
+            is_sure: is_long || own.starts_with(&[':', ':']) || own.ends_with(&[':', ':']),
         });
     }
     if before.is_some_and(|sign| sign.is_ascii_digit()) {
@@ -256,14 +260,80 @@ fn is_private(parts: [u8; 4]) -> bool {
     address.is_private() || address.is_link_local()
 }
 
-/// Ce qui ressemble encore à une adresse dans cette partie d'un texte. Dans le doute, oui. « 1.2.3 » est une version, sauf si `is_known`
-/// dit que le schéma a des adresses qui commencent ainsi.
-pub(super) fn like_addresses(text: &[char], is_known: impl Fn([u8; 3]) -> bool) -> Vec<Range<usize>> {
+/// Comment commencent les adresses du schéma.
+#[derive(Default)]
+pub(super) struct Starts {
+    four: HashSet<[u8; 3]>,
+    six: HashSet<[u16; 2]>,
+}
+
+impl Starts {
+    pub(super) fn add(&mut self, address: &IpAddr) {
+        match address {
+            IpAddr::V4(address) => {
+                let [a, b, c, _] = address.octets();
+                self.four.insert([a, b, c]);
+            }
+            IpAddr::V6(address) => {
+                let [a, b, ..] = address.segments();
+                self.six.insert([a, b]);
+            }
+        }
+    }
+
+    /// Trois ou quatre nombres qui commencent comme l'une d'elles, joints par autre chose que des points : « srv10-0-99-7 », « 10 0 99 ».
+    fn four_end(&self, text: &[char], start: usize) -> Option<usize> {
+        let (mut parts, mut at) = ([0_u8; 3], start);
+        let next = |at: usize| {
+            let is_joint = matches!(text.get(at)?, '-' | '_' | ',' | ' ' | '.');
+            is_joint.then(|| byte_at(text, at + 1)).flatten()
+        };
+        for (rank, part) in parts.iter_mut().enumerate() {
+            (*part, at) = if rank == 0 { byte_at(text, at)? } else { next(at)? };
+        }
+        let last = next(at).map_or(at, |(_, last)| last);
+        self.four.contains(&parts).then_some(last)
+    }
+
+    /// Des groupes hexadécimaux qui commencent comme l'une d'elles : « 2001:db8 », « 2001-db8-77 ».
+    fn six_end(&self, text: &[char], start: usize) -> Option<usize> {
+        let group = |at: usize| {
+            let own = text.get(at..)?.iter();
+            let own: String = own.take(5).take_while(|sign| sign.is_ascii_hexdigit()).collect();
+            let value = (own.len() < 5)
+                .then(|| u16::from_str_radix(&own, 16).ok())
+                .flatten()?;
+            Some((value, at + own.len()))
+        };
+        let next = |at: usize| {
+            let is_joint = matches!(text.get(at)?, ':' | '-' | '_' | ' ');
+            is_joint.then(|| group(at + 1)).flatten()
+        };
+        let (first, at) = group(start)?;
+        let (second, mut end) = next(at)?;
+        // Un premier groupe court se lit dans trop de textes : « 1-0 ».
+        if at - start < 4 || !self.six.contains(&[first, second]) {
+            return None;
+        }
+        while let Some((_, last)) = next(end) {
+            end = last;
+        }
+        Some(end)
+    }
+}
+
+/// Ce qui ressemble encore à une adresse dans cette partie d'un texte. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
+/// des adresses qui commencent ainsi.
+pub(super) fn like_addresses(text: &[char], starts: &Starts) -> Vec<Range<usize>> {
     let mut all: Vec<Range<usize>> = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let before = at.checked_sub(1).and_then(|at| text.get(at)).copied();
-        let found = like_six(text, at, before).or_else(|| like_four(text, at, before, &is_known));
+        let is_inside = before.is_some_and(|sign| sign.is_ascii_digit());
+        let known = || starts.six_end(text, at).or_else(|| starts.four_end(text, at));
+        let found = like_six(text, at, before)
+            .or_else(|| like_four(text, at, before, |start| starts.four.contains(&start)))
+            .max((!is_inside).then(known).flatten());
         match found {
             Some(end) => {
                 all.push(at..end);
@@ -332,9 +402,10 @@ fn like_six(text: &[char], start: usize, before: Option<char>) -> Option<usize> 
         let fits = groups.iter().all(|group| group.len() <= 4);
         let is_long = groups.iter().any(|group| group.len() >= 3);
         let is_double = run.contains(double);
+        let is_edge = run.starts_with(double) || run.ends_with(double);
         // Une adresse MAC et une heure n'ont que des groupes de deux signes.
         fits && (groups.len() >= 3 && (is_double || sign == ':' && is_long)
-            || sign == ':' && is_double && !is_glued && !groups.is_empty())
+            || sign == ':' && is_double && !is_glued && !groups.is_empty() && (is_long || is_edge))
     };
     (is_named || like(':', "::") || like('-', "--")).then_some(end)
 }

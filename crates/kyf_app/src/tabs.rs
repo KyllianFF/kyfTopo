@@ -936,6 +936,11 @@ impl Tabs {
         closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
     }
 
+    /// Les fichiers des schémas fermés que l'on peut rouvrir.
+    pub fn closed_files(&self) -> impl Iterator<Item = &Path> {
+        self.closed.iter().filter_map(|(_, tab)| tab.keeping.path())
+    }
+
     /// En rouvre un.
     pub fn reopen_draft(&mut self, work: Work, now: Duration) {
         if let Some(rank) = self.closed.iter().position(|(_, tab)| tab.work() == work) {

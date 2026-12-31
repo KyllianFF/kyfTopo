@@ -448,6 +448,7 @@ impl App {
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: !asks && self.ports.is_blank(ui.ctx()),
+            veiled: is_asking,
         };
         let asked = self.asked().cloned();
         self.learn();

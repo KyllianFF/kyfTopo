@@ -213,7 +213,8 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();
-    left.sort_by_key(|one| std::cmp::Reverse(one.count));
+    // Seuls les premiers se lisent sans rien ouvrir : les adresses, puis les noms les plus rares. Un nom fréquent se remarque déjà.
+    left.sort_by_key(|one| (!one.is_address, one.count));
     let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
     Ok(Made {
         wish,
@@ -256,7 +257,7 @@ pub struct Order {
     pub bytes: Arc<[u8]>,
     /// Le schéma qu'il raconte.
     pub version: Version,
-    /// Les fichiers des schémas ouverts.
+    /// Les fichiers des schémas ouverts, et de ceux que l'on peut rouvrir.
     pub open: Vec<PathBuf>,
     /// Les dessins d'où viennent des schémas.
     pub imported: Vec<PathBuf>,
@@ -271,7 +272,7 @@ pub struct Order {
 /// Pourquoi rien n'est écrit.
 #[derive(Clone, Debug)]
 pub enum Unwritten {
-    /// C'est le fichier d'un schéma ouvert.
+    /// C'est le fichier d'un schéma ouvert, ou que l'on peut rouvrir.
     Open,
     /// C'est le dessin d'où vient un schéma.
     Imported,

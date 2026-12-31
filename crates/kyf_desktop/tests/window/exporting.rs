@@ -68,15 +68,18 @@ fn press(bench: &mut Bench, label: &str) {
     bench.window.run();
 }
 
-/// La case dont le nom commence par « Masquer » et finit ainsi.
+/// Le nom entier de la case qui commence par « Masquer » et finit ainsi.
+fn to_hide(window: &Window, end: &str) -> String {
+    let nodes = window.root().children_recursive();
+    let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
+    labels
+        .find(|label| label.starts_with("Masquer\u{a0}: ") && label.ends_with(end))
+        .unwrap()
+}
+
+/// Coche ou décoche cette case.
 fn hide(bench: &mut Bench, end: &str) {
-    let label = {
-        let nodes = bench.window.root().children_recursive();
-        let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
-        labels
-            .find(|label| label.starts_with("Masquer\u{a0}: ") && label.ends_with(end))
-            .unwrap()
-    };
+    let label = to_hide(&bench.window, end);
     press(bench, &label);
     ready(bench);
 }
@@ -417,6 +420,247 @@ fn failing_late(bench: &mut Bench) -> Gate {
     Gate(gate)
 }
 
+/// Les fichiers comptés au moment du oui, celui d'un onglet fermé compris : Ctrl+Maj+T le rouvrirait.
+#[test]
+fn le_fichier_d_un_onglet_ferme_ne_se_remplace_pas() {
+    let mut bench = bench();
+    let own = bench.file("Ferme.kyftopo", template(0));
+    let mine = std::fs::read(&own).unwrap();
+    bench.open(&[&own]);
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| {
+        window.state().tabs().closed_files().next().is_some()
+    });
+    bench.window.run();
+    if bench.window.state().is_home() {
+        bench.key(CONTROL, Key::N);
+        bench.window.run();
+    }
+    begin(&mut bench);
+    bench.plan(&[&own]);
+    press(&mut bench, CHOOSE);
+    bench.until("le refus", |window| {
+        has(window, "«\u{a0}Ferme.kyftopo\u{a0}» n'est pas écrit")
+    });
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert_eq!(std::fs::read(&own).unwrap(), mine);
+    // « Remplacer » recompte les fichiers : ils ont pu changer depuis la question.
+    let orders = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&orders);
+    let refusing: Writer = Arc::new(move |order| {
+        seen.lock().unwrap().push(order.open.clone());
+        if order.replaces {
+            Ok(())
+        } else {
+            Err(Unwritten::Exists)
+        }
+    });
+    bench.window.state_mut().set_exports(refusing);
+    bench.plan(&[&bench.folder.at("Autre")]);
+    press(&mut bench, CHOOSE);
+    bench.until("la question", |window| has(window, "Remplacer"));
+    press(&mut bench, "Remplacer");
+    done(&mut bench, "exporté");
+    let orders = orders.lock().unwrap();
+    assert_eq!(orders.len(), 2);
+    let own = kyf_app::files::shown_path(&own);
+    for open in &*orders {
+        assert!(
+            open.iter().any(|path| kyf_app::files::shown_path(path) == own),
+            "{open:?}"
+        );
+    }
+}
+
+/// L'avis se déplie pour montrer toute la liste, à la souris comme au clavier, et la case reste visible.
+#[test]
+fn tout_l_avis_se_lit() {
+    for size in [[470.0, 540.0], [713.0, 640.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        many_ambiguous(&mut bench);
+        begin(&mut bench);
+        hide(&mut bench, "noms d'équipements");
+        let more = |window: &Window| {
+            let nodes = window.root().children_recursive();
+            let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
+            labels.find(|label| label.starts_with("et ") && label.ends_with(" autres"))
+        };
+        let button = more(&bench.window).unwrap();
+        assert!(!has(
+            &bench.window,
+            "«\u{a0}N8\u{a0}» reste dans 1 texte, comme «\u{a0}N8 et rien\u{a0}»"
+        ));
+        bench.window.get_by_label(&button).focus();
+        bench.window.run();
+        bench.key(Modifiers::NONE, Key::Enter);
+        bench.window.run();
+        // Toute la liste est là, et le clavier y est.
+        assert_eq!(focused(&bench.window).as_deref(), Some(texts::LEFT));
+        let line = |rank: usize| {
+            format!("«\u{a0}N{rank}\u{a0}» reste dans 1 texte, comme «\u{a0}N{rank} et rien\u{a0}»")
+        };
+        for rank in 0..9 {
+            assert!(has(&bench.window, &line(rank)), "{size:?} {rank}");
+        }
+        let list = |window: &Window| {
+            let mut all = window.query_all_by_label(texts::LEFT);
+            all.find(|node| node.accesskit_node().role() == Role::List)
+                .unwrap()
+                .rect()
+        };
+        let place = list(&bench.window);
+        let last_line = |window: &Window| last(window, &line(8)).rect();
+        bench.key(Modifiers::NONE, Key::End);
+        bench.window.run();
+        let end = last_line(&bench.window);
+        assert!(
+            end.min.y >= place.min.y && end.max.y <= place.max.y + 1.0,
+            "{size:?} {end:?} {place:?}"
+        );
+        assert!(last(&bench.window, texts::FEWER).rect().max.y < last(&bench.window, CHOOSE).rect().min.y);
+        bench.key(Modifiers::NONE, Key::Home);
+        bench.window.run();
+        let first = last(&bench.window, &line(0)).rect();
+        assert!(
+            first.min.y >= place.min.y - 1.0 && first.max.y <= place.max.y,
+            "{size:?} {first:?}"
+        );
+        // Tab mène à « Voir moins », qui la referme et garde le clavier.
+        bench.key(Modifiers::NONE, Key::Tab);
+        bench.window.run();
+        assert_eq!(focused(&bench.window).as_deref(), Some(texts::FEWER));
+        bench.key(Modifiers::NONE, Key::Enter);
+        bench.window.run();
+        assert_eq!(focused(&bench.window), Some(button));
+        assert!(!has(&bench.window, texts::FEWER));
+    }
+}
+
+/// Ce que trouve Windows à ce point : le dernier nœud posé qui le contient, comme le font une loupe ou un lecteur d'écran à la souris.
+/// Même règle qu'AccessKit : les enfants avant leur parent, du dernier au premier, sans ce qui n'est qu'un contenant.
+fn under(window: &Window, at: egui::Pos2) -> Option<(Role, String)> {
+    fn seek(node: egui_kittest::kittest::AccessKitNode<'_>, at: egui::Pos2) -> Option<(Role, String)> {
+        if node.is_hidden() {
+            return None;
+        }
+        let children: Vec<_> = node.children().collect();
+        if let Some(found) = children.into_iter().rev().find_map(|child| seek(child, at)) {
+            return Some(found);
+        }
+        let place = node.bounding_box()?;
+        let holds = place.x0 <= at.x.into()
+            && place.x1 > at.x.into()
+            && place.y0 <= at.y.into()
+            && place.y1 > at.y.into();
+        let counts = node.is_focused() || !matches!(node.role(), Role::GenericContainer | Role::TextRun);
+        (holds && counts).then(|| (node.role(), node.label().unwrap_or_default()))
+    }
+    seek(window.root().accesskit_node(), at)
+}
+
+/// Tout le parcours jusqu'au fichier écrit, dans chaque format, avec et sans masque, à la souris puis par ce que Windows trouve sous un
+/// point, comme une loupe ou un lecteur d'écran.
+#[test]
+fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
+    for (card, name) in [
+        (KYFTOPO, "Plan.kyftopo"),
+        (DRAWIO, "Plan.drawio"),
+        (VISIO, "Plan.vsdx"),
+    ] {
+        for is_masked in [false, true] {
+            for by_mouse in [true, false] {
+                let what = format!("{name} {is_masked} {by_mouse}");
+                let mut bench = bench();
+                let document = bench.window.state().session().document().clone();
+                begin(&mut bench);
+                let reach = |bench: &mut Bench, label: &str, role: Role| {
+                    let at = last(&bench.window, label).rect().center();
+                    assert_eq!(under(&bench.window, at), Some((role, label.to_owned())), "{what}");
+                    if by_mouse {
+                        click(&mut bench.window, at, Modifiers::NONE);
+                        bench.window.run();
+                    } else {
+                        press(bench, label);
+                    }
+                };
+                reach(&mut bench, card, Role::RadioButton);
+                ready(&mut bench);
+                if is_masked {
+                    for end in ["adresses IP", "noms d'équipements"] {
+                        let label = to_hide(&bench.window, end);
+                        last(&bench.window, &label).focus();
+                        bench.window.run();
+                        reach(&mut bench, &label, Role::CheckBox);
+                        ready(&mut bench);
+                    }
+                }
+                let to = bench.folder.at(name);
+                bench.plan(&[&to]);
+                reach(&mut bench, CHOOSE, Role::Button);
+                done(&mut bench, "exporté");
+                let bytes = std::fs::read(&to).unwrap();
+                let masked = message(&bench.window).contains("adresses IP et noms masqués");
+                assert_eq!(masked, is_masked, "{what}");
+                match card {
+                    KYFTOPO if is_masked => {
+                        let out = read(&to);
+                        assert_eq!(out.devices().len(), document.devices().len());
+                        assert!(
+                            out.devices()
+                                .iter()
+                                .all(|one| one.name.starts_with("Équipement "))
+                        );
+                    }
+                    KYFTOPO => assert_eq!(read(&to), document),
+                    DRAWIO => {
+                        let text = String::from_utf8(bytes).unwrap();
+                        assert_eq!(text.contains("SW-Core"), !is_masked, "{what}");
+                        assert_eq!(text.contains("10.0.99.1"), !is_masked, "{what}");
+                    }
+                    // Son contenu est dans une archive : les essais de kyf_app la relisent.
+                    _ => assert!(bytes.starts_with(b"PK") && bytes.len() > 5000, "{what}"),
+                }
+                assert_eq!(*bench.window.state().session().document(), document);
+            }
+        }
+    }
+}
+
+/// Derrière une fenêtre, le plan et ses équipements n'existent plus pour l'accessibilité. Avant, le plan, une « image » qui se cliquait et
+/// tenait toute la place, prenait les clics demandés à la case posée dessus.
+#[test]
+fn le_plan_derriere_ne_prend_aucun_clic() {
+    let mut bench = bench();
+    let plans = |window: &Window| {
+        fn count(node: egui_kittest::kittest::AccessKitNode<'_>) -> usize {
+            let own = node.role() == Role::Canvas
+                || node.label().is_some_and(|label| label.contains("Pare-feu, 10."));
+            usize::from(own && !node.is_hidden()) + node.children().map(count).sum::<usize>()
+        }
+        count(window.root().accesskit_node())
+    };
+    assert_eq!(plans(&bench.window), 3);
+    begin(&mut bench);
+    assert_eq!(plans(&bench.window), 0);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert_eq!(plans(&bench.window), 3);
+}
+
+/// Neuf noms trop courts, chacun dans le nom d'un port.
+fn many_ambiguous(bench: &mut Bench) {
+    // Ceux du siège, sans leurs câbles.
+    let mut devices = bench.window.state().session().document().devices().to_vec();
+    devices.truncate(9);
+    for (rank, device) in devices.iter_mut().enumerate() {
+        device.name = format!("N{rank}");
+        device.interfaces.truncate(1);
+        device.interfaces[0].name = format!("N{rank} et rien");
+    }
+    bench.start_from(Document::new("Plan", devices, Vec::new()).unwrap());
+}
+
 /// Fermer pendant l'écriture ne l'arrête pas, et un échec se dit quand même.
 #[test]
 fn une_ecriture_lente_n_enferme_personne() {
@@ -588,7 +832,23 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 8] = [
+        let scenes: [(&str, Act); 10] = [
+            ("e10-avis-replie", |bench| {
+                many_ambiguous(bench);
+                begin(bench);
+                hide(bench, "noms d'équipements");
+            }),
+            ("e9-toute-la-liste", |bench| {
+                many_ambiguous(bench);
+                begin(bench);
+                hide(bench, "noms d'équipements");
+                let label = {
+                    let nodes = bench.window.root().children_recursive();
+                    let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
+                    labels.find(|label| label.starts_with("et ") && label.ends_with(" autres"))
+                };
+                press(bench, &label.unwrap());
+            }),
             ("e8-ambigu-fait", |bench| {
                 ambiguous(bench);
                 begin(bench);

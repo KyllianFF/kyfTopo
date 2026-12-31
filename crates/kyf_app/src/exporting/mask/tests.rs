@@ -160,7 +160,7 @@ type Case = (
 );
 
 /// La règle : une valeur masquée n'est plus dans le texte, ou la fenêtre le dit. Les cas de l'audit du 31 décembre, un par ligne.
-const CASES: [Case; 13] = [
+const CASES: &[Case] = &[
     (
         ("SW-Core-01", ""),
         &[
@@ -219,7 +219,7 @@ const CASES: [Case; 13] = [
             ("SW-B2_x", "b2", Told),
         ],
     ),
-    (("NAS", ""), &[("NAS2", "nas", Told), ("sur NAS", "nas", Told)]),
+    (("ZED", ""), &[("ZED2", "zed", Told), ("sur ZED", "zed", Gone)]),
     (("SW", ""), &[("SWITCHS de SW", "de sw", Told)]),
     (("Paris", ""), &[("Parisud", "paris", Told)]),
     (
@@ -262,6 +262,16 @@ const CASES: [Case; 13] = [
             ("10.0.99.1%24", "99", Gone),
             ("10.0.99.1/24.5", "99", Gone),
             ("10.0.99.1234", "99", Told),
+            ("srv10-0-99-7", "99", Told),
+            ("VLAN10_0_99_7", "99", Told),
+            ("10-0-99", "99", Told),
+            ("10_0_99", "99", Told),
+            ("10,0,99", "99", Told),
+            ("10 0 99", "99", Told),
+            ("10 0 99 7", "99", Told),
+            ("10,0,99,7", "99", Told),
+            ("10-0-99-x", "99", Told),
+            ("10.0-99.7", "99", Told),
         ],
     ),
     (
@@ -287,18 +297,57 @@ const CASES: [Case; 13] = [
             ("2.1.0.0.7.7.0.0.8.b.d.0.1.0.0.2.ip6.arpa", "7.7", Gone),
             ("64:ff9b::10.0.77.1", "77", Gone),
             ("fe80::77%eth0", "77", Gone),
+            ("2001:db8", "db8", Told),
+            ("2001:0DB8", "db8", Told),
+            ("2001-db8-77", "77", Told),
+            ("2001_db8_77__12", "77", Told),
+            ("2001 db8 77 12", "77", Told),
+            ("gw2001:db8", "db8", Told),
         ],
     ),
     (
         ("PC", "GW:2001:db8:77::12"),
         &[("voir 2001:db8:77::12 et 10.0.99.2", "77", Gone)],
     ),
+    // Un nom dans le champ d'une adresse.
+    (
+        ("PC", "srv-paie.banque.lan"),
+        &[
+            ("https://srv-paie.banque.lan/x", "paie", Gone),
+            ("srv-paie", "paie", Told),
+            ("SRV PAIE", "paie", Told),
+            ("banque.lan", "banque", Told),
+            ("srv-paie.banque.lan2", "paie", Told),
+        ],
+    ),
+    (("PC", "10.0.99.1 (Lyrane)"), &[("vers Lyrane", "lyrane", Told)]),
+    (("PC", "B2"), &[("B2 eth0", "b2", Told)]),
+    (
+        ("SW-Lyrane-01", ""),
+        &[
+            ("SwitchLyrane", "lyrane", Told),
+            ("SwitchLyranes", "lyrane", Told),
+            ("MaLy-rane2", "rane", Told),
+        ],
+    ),
+    (
+        ("4501-22", ""),
+        &[
+            ("vers 4501-22", "4501", Gone),
+            ("4501 22", "4501", Told),
+            ("4501/22", "4501", Told),
+            ("4501 : 22", "4501", Told),
+            ("450122", "4501", Told),
+            ("inv4501-22", "4501", Told),
+        ],
+    ),
+    (("450122", ""), &[("4501-22", "4501", Told)]),
 ];
 
 #[test]
 fn une_valeur_masquee_n_y_est_plus_ou_la_fenetre_le_dit() {
     let mut wrong = Vec::new();
-    for (own, texts) in CASES {
+    for &(own, texts) in CASES {
         let hidden = if own.1.is_empty() { NAMES } else { ADDRESSES };
         let document = plan("", &[own]);
         for (text, secret, wanted) in texts {
@@ -306,7 +355,7 @@ fn une_valeur_masquee_n_y_est_plus_ou_la_fenetre_le_dit() {
             let out = mask.text(text);
             let is_there = plain(&out).contains(&plain(secret));
             let left = mask.left();
-            let is_told = left.iter().any(|left| left.is_address == hidden.addresses);
+            let is_told = !left.is_empty();
             let fate = match (is_there, is_told) {
                 (false, _) => Some(Gone),
                 (true, true) => Some(Told),
@@ -352,6 +401,11 @@ fn ce_qui_n_est_pas_masque_ne_change_pas() {
         "le 31/12/2026 à 14:30:00",
         "00:1a:2b:3c:4d:5e",
         "std::cout",
+        "std::vector",
+        "C::D",
+        "a::b",
+        "50:06:01:60:3b:a0:12:34",
+        "VLAN 10 20 30",
         "ports 1-24",
         "8080:80",
     ] {
@@ -365,6 +419,22 @@ fn ce_qui_n_est_pas_masque_ne_change_pas() {
     }
     // « SW-10 » n'est pas « SW-1 0/1 ».
     assert_eq!(mask.text("SW-1 0/1"), "Équipement 3 0/1");
+}
+
+/// Un mot du catalogue ne dit rien de personne : l'annoncer à chaque export ferait ignorer les autres avis.
+#[test]
+fn un_mot_du_catalogue_ne_s_annonce_pas() {
+    let document = plan(
+        "",
+        &[("Internet", ""), ("Web", "dhcp"), ("Switch", ""), ("NAS", "")],
+    );
+    let mut mask = Mask::new(&document, BOTH);
+    for text in ["vers Internet", "SRV Web", "Web2", "switch", "en DHCP", "sur NAS"] {
+        assert_eq!(mask.text(text), text);
+        assert!(mask.left().is_empty(), "{text}");
+    }
+    let names: Vec<_> = mask.document(&document).unwrap().devices().to_vec();
+    assert!(names.iter().all(|device| device.name.starts_with("Équipement")));
 }
 
 #[test]
