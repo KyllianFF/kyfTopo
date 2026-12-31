@@ -10,7 +10,6 @@ use crate::dialogs::{Dialogs, Wanted};
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
-use crate::notice::Notices;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
@@ -575,7 +574,7 @@ impl App {
         (self.drawings, self.drawn) = (drawings(self.session().document()), None);
         self.canvas.reset();
         self.search = Search::default();
-        self.notices = Notices::default();
+        self.notices.clear();
         self.meter = Meter::default();
         true
     }
@@ -772,7 +771,7 @@ impl App {
         let blank = self.open.tabs.shown().filter(|tab| tab.is_blank());
         let blank = blank.map(Tab::work);
         let tabs = &mut self.open.tabs;
-        let work = tabs.add_from(sample.document(), now);
+        let work = tabs.add_named(sample.document(), sample.name(), now);
         if let Some(blank) = blank {
             if let Some(rank) = tabs.rank(blank) {
                 tabs.place(work, rank);

@@ -5,7 +5,7 @@ use kyf_app::import::Source;
 use std::fmt::Write as _;
 use std::sync::Condvar;
 
-const IMPORT: &str = "Importer draw.io…";
+const IMPORT: &str = "Importer draw.io ou Visio…";
 const CHOOSE: &str = "Choisir le fichier…";
 const KEEP: &str = "Garder";
 const GIVE_UP: &str = "Annuler l'import";
@@ -203,7 +203,7 @@ fn importer_du_menu_autres_commandes() {
     bench.plan(&[&path]);
     bench.window.get_by_label("Autres commandes").click();
     bench.window.run();
-    bench.window.get_by_label("Importer draw.io…").click();
+    bench.window.get_by_label("Importer draw.io ou Visio…").click();
     comes(&mut bench, CHOOSE);
     bench.window.get_by_label(CHOOSE).click();
     comes(&mut bench, KEEP);

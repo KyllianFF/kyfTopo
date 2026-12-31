@@ -65,8 +65,8 @@ pub struct See<'a> {
 /// L'écran, d'une image à l'autre.
 #[derive(Default)]
 pub struct Versions {
-    /// Le schéma, et sa vue avant : elle lui est rendue.
-    before: Option<(Work, View)>,
+    /// Le schéma, sa vue et la taille de sa zone avant : elles lui sont rendues.
+    before: Option<(Work, View, Point)>,
     /// La vue commune à toutes les versions : on compare le même endroit.
     view: Option<View>,
     /// La place pour laquelle elle a été choisie, tant que l'on n'y a pas touché.
@@ -123,18 +123,21 @@ fn row_id(version: Option<VersionId>) -> Id {
 
 impl Versions {
     /// L'écran s'ouvre : le clavier va sur « Maintenant ».
-    pub fn open(&mut self, work: Work, view: View) {
+    pub fn open(&mut self, work: Work, session: &Session) {
         *self = Self {
-            before: Some((work, view)),
+            before: Some((work, session.view(), session.size())),
             arrives: true,
             ..Self::default()
         };
     }
 
-    /// La vue qu'avait ce schéma avant. Se rend une fois.
-    pub fn give_back(&mut self, work: Work) -> Option<View> {
-        let (_, view) = self.before.take_if(|(own, _)| *own == work)?;
-        Some(view)
+    /// Rend à ce schéma la vue et la taille qu'il avait avant, une fois. La taille d'abord : la fenêtre recentre le plan d'après la
+    /// dernière qu'elle lui connaît.
+    pub fn give_back(&mut self, work: Work, session: &mut Session) {
+        if let Some((_, view, size)) = self.before.take_if(|(own, ..)| *own == work) {
+            session.resize(size.x, size.y);
+            session.set_view(view);
+        }
     }
 
     /// Le plan : on le déplace et on le grossit, sans rien y choisir.
@@ -385,11 +388,13 @@ impl Versions {
         }
         into_view(&response);
         let painter = ui.painter();
-        let is_lit = is_chosen || response.hovered();
-        let (ink, second) = if is_lit {
+        let (ink, second) = if is_chosen {
             painter.rect_filled(rect, 0, palette.active);
             (palette.on_active, palette.on_active)
         } else {
+            if response.hovered() {
+                palette.hover(painter, rect);
+            }
             (palette.ink, palette.second)
         };
         painter.hline(
@@ -561,4 +566,33 @@ fn banner(
             }
             bound(ui);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Sample;
+
+    /// L'écran prête la session à une autre zone : elle revient avec sa vue et sa taille, une seule fois, et au bon schéma.
+    #[test]
+    fn la_vue_et_la_taille_reviennent_ensemble() {
+        let mut session = Session::new(Sample::Siege.document());
+        session.resize(900.0, 700.0);
+        session.pan_by(40.0, 25.0);
+        let (view, size) = (session.view(), session.size());
+        let (work, other) = (Work::start(), Work::start());
+        let mut versions = Versions::default();
+        versions.open(work, &session);
+        session.resize(470.0, 320.0);
+        session.pan_by(-300.0, 80.0);
+        let lent = session.view();
+        versions.give_back(other, &mut session);
+        assert_eq!(session.view(), lent);
+        versions.give_back(work, &mut session);
+        assert_eq!((session.view(), session.size()), (view, size));
+        session.pan_by(5.0, 5.0);
+        let moved = session.view();
+        versions.give_back(work, &mut session);
+        assert_eq!(session.view(), moved);
+    }
 }

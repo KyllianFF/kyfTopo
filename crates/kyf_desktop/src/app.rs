@@ -161,7 +161,7 @@ pub struct App {
     /// L'écran des versions se montre. En attendant que `kyf_app` lise les versions : sans elles, il dirait qu'il n'y en a pas.
     has_versions: bool,
     /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
-    gone: Option<RowKey>,
+    gone: Vec<RowKey>,
     notices: Notices,
     meter: Meter,
     measures: bool,
@@ -268,7 +268,7 @@ impl App {
             home: Home::default(),
             versions: Versions::default(),
             has_versions: false,
-            gone: None,
+            gone: Vec::new(),
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
@@ -382,7 +382,6 @@ impl App {
             self.show_versions(ui, &palette);
             return;
         }
-        self.let_gone_go(ui.ctx());
         self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
@@ -500,9 +499,7 @@ impl App {
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
-            if let Some(Pressed::File(button, work)) = pressed {
-                self.press(button, work, ui.ctx());
-            }
+            self.answer_message(pressed, ui.ctx());
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
                 if has_keyboard

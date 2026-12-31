@@ -46,14 +46,26 @@ struct Shown {
     was_held: bool,
 }
 
+impl Shown {
+    fn puts_back(&self) -> bool {
+        self.button == Some(Pressed::PutBack)
+    }
+}
+
 /// Le message à l'écran, s'il y en a un.
 #[derive(Default)]
 pub struct Notices {
     shown: Option<Shown>,
+    /// « Annuler » d'une ligne retirée, quand un autre bouton est passé devant. Il revient ensuite, s'il lui reste du temps.
+    behind: Option<Shown>,
+    /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore : il attend son tour.
+    next: Option<Shown>,
+    /// Où il était à la dernière image.
+    place: Option<Rect>,
 }
 
 impl Notices {
-    /// Montre un message, à la place de l'autre. `version` : l'état du document.
+    /// Montre un message, à la place de l'autre ; sans bouton, il laisse passer celui qui peut rendre une ligne. `version` : l'état du document.
     pub fn say(&mut self, notice: Notice, version: Version) {
         self.put(notice, None, Some(version));
     }
@@ -73,21 +85,24 @@ impl Notices {
     }
 
     /// Dit qu'une ligne est partie de l'accueil. `lingers` : il dure deux fois plus, puis attend encore le prochain geste.
+    /// Il remplace celui de la ligne d'avant : il les rend toutes.
     pub fn removed(&mut self, notice: Notice, lingers: bool) {
+        self.behind = None;
+        self.shown.take_if(|shown| shown.puts_back());
         self.put(notice, Some(Pressed::PutBack), None);
         if let Some(shown) = self.shown.as_mut().filter(|_| lingers) {
             (shown.left, shown.lingers) = (2.0 * STAYS, true);
         }
     }
 
-    /// Vrai si le message à l'écran peut encore rendre une ligne.
+    /// Vrai si une ligne retirée peut encore se rendre, même si un autre message est devant.
     pub fn puts_back(&self) -> bool {
-        let button = self.shown.as_ref().and_then(|shown| shown.button);
-        button == Some(Pressed::PutBack)
+        self.behind.is_some() || self.shown.as_ref().is_some_and(Shown::puts_back)
     }
 
     fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>) {
-        self.shown = Some(Shown {
+        let acts = button.is_some() || notice.undoes.is_some();
+        let shown = Shown {
             notice,
             button,
             lingers: false,
@@ -95,7 +110,14 @@ impl Notices {
             left: STAYS,
             before: None,
             was_held: false,
-        });
+        };
+        if !self.shown.as_ref().is_some_and(Shown::puts_back) {
+            self.shown = Some(shown);
+        } else if acts {
+            self.behind = self.shown.replace(shown);
+        } else {
+            self.next = Some(shown);
+        }
     }
 
     /// Vrai si un message est à l'écran, ou attend d'y être.
@@ -103,16 +125,47 @@ impl Notices {
         self.shown.is_some()
     }
 
-    /// Efface le message.
+    /// Où il est, s'il a déjà été dessiné.
+    pub fn place(&self) -> Option<Rect> {
+        self.place.filter(|_| self.is_shown())
+    }
+
+    /// Efface le message, sauf s'il peut encore rendre une ligne.
     pub fn clear(&mut self) {
-        self.shown = None;
+        self.shown.take_if(|shown| !shown.puts_back());
+        self.next.take_if(|next| next.version.is_some());
     }
 
     /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
     pub fn wait(&mut self, ui: &Ui) {
         announce(ui, "message", ui.max_rect().min, "");
-        if let Some(shown) = &mut self.shown {
+        for shown in [&mut self.shown, &mut self.behind, &mut self.next]
+            .into_iter()
+            .flatten()
+        {
             (shown.before, shown.was_held) = (None, false);
+        }
+    }
+
+    /// Le temps passe aussi pour ceux qui attendent. À la fin de celui qui se voyait, l'un d'eux prend sa place.
+    fn turn(&mut self, ui: &Ui, now: f64) {
+        for waiting in [&mut self.behind, &mut self.next] {
+            // Une phrase sur un fichier se dit toujours, même tard. Celle d'un geste n'a plus de sens après.
+            let Some(one) = waiting
+                .as_mut()
+                .filter(|one| one.button.is_some() || one.version.is_some())
+            else {
+                continue;
+            };
+            one.left -= now - one.before.replace(now).unwrap_or(now);
+            if one.left > 0.0 {
+                ui.ctx().request_repaint_after_secs(one.left as f32);
+            } else {
+                *waiting = None;
+            }
+        }
+        if self.shown.is_none() {
+            self.shown = self.behind.take().or_else(|| self.next.take());
         }
     }
 
@@ -134,6 +187,7 @@ impl Notices {
         let is_over = |shown: &Shown| shown.left <= 0.0 && !(shown.lingers && (is_quiet || shown.was_held));
         self.shown
             .take_if(|shown| shown.version.is_some_and(|own| own != version) || is_over(shown));
+        self.turn(ui, now);
         let button = self.shown.as_ref().and_then(|shown| shown.button);
         // Le nœud existe toujours : seul son changement est annoncé.
         let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
@@ -149,6 +203,7 @@ impl Notices {
         });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
         let Some(notice) = notice else {
+            self.place = None;
             return (None, false);
         };
         let undoes = notice.undoes == Some(version);
@@ -177,6 +232,10 @@ impl Notices {
                 bound(ui);
                 inner
             });
+        if self.place.replace(area.response.rect) != Some(area.response.rect) {
+            // Ce qui se pose au-dessus de lui en a besoin.
+            ui.ctx().request_repaint();
+        }
         let (clicked, has_focus) = area.inner;
         let Some(shown) = &mut self.shown else {
             return (None, false);

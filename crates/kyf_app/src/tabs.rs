@@ -428,8 +428,13 @@ impl Tabs {
     /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
     /// l'on regarde, lui laisse sa place et son nom.
     pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        self.add_named(document, UNTITLED, now)
+    }
+
+    /// Le même, qui porte ce nom : celui de son modèle, puis « Étage 2 » s'il est pris.
+    pub fn add_named(&mut self, document: Document, name: &str, now: Duration) -> Work {
         let rank = self.make_room();
-        let title = self.unique(UNTITLED);
+        let title = self.unique(name);
         self.start(document, title, false, rank, now)
     }
 
@@ -924,6 +929,13 @@ impl Tabs {
         closed.filter(|tab| tab.keeping.path().is_none())
     }
 
+    /// Les schémas fermés depuis le lancement dont le fichier n'a pas tout le travail, le dernier d'abord. [`Tabs::reopen_draft`] en
+    /// rouvre un.
+    pub fn closed_unsaved(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
+    }
+
     /// En rouvre un.
     pub fn reopen_draft(&mut self, work: Work, now: Duration) {
         if let Some(rank) = self.closed.iter().position(|(_, tab)| tab.work() == work) {
@@ -931,9 +943,11 @@ impl Tabs {
         }
     }
 
-    /// « Écarter » l'un d'eux : sa copie va dans les versions.
+    /// « Écarter » l'un d'eux : sa copie va dans les versions. Rien si tout est dans son fichier.
     pub fn set_draft_aside(&mut self, work: Work, now: Duration) {
-        let is_own = |(_, tab): &(usize, Tab)| tab.work() == work && tab.keeping.path().is_none();
+        let is_own = |(_, tab): &(usize, Tab)| {
+            tab.work() == work && (tab.keeping.path().is_none() || tab.keeping.has_unsaved())
+        };
         let Some(rank) = self.closed.iter().position(is_own) else {
             return;
         };
@@ -1230,7 +1244,7 @@ impl Tabs {
         self.close_ready(now);
         if self.is_ready_to_quit(now) {
             self.set_drafts_aside(now);
-            self.forget_hidden(None);
+            self.forget_hidden();
         }
         let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
         for work in closed {

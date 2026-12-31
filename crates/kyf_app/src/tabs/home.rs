@@ -39,8 +39,8 @@ pub struct Recents {
     sought: HashSet<RecentId>,
     /// Ce qu'un clic a appris. Vaut jusqu'à la lecture suivante de la liste.
     marks: HashMap<RecentId, Whereabouts>,
-    /// La ligne que l'on vient de retirer, tant que « Annuler » la rend.
-    hidden: Option<Recent>,
+    /// Les lignes que l'on vient de retirer, tant que « Annuler » les rend.
+    hidden: Vec<Recent>,
 }
 
 impl Recents {
@@ -80,8 +80,9 @@ impl Recents {
 
     pub(super) fn arrived(&mut self, lines: Vec<Recent>) {
         (self.lines, self.is_known) = (lines, true);
-        let hidden = self.hidden.as_ref().map(Recent::id);
-        self.lines.retain(|line| Some(line.id()) != hidden);
+        let hidden = &self.hidden;
+        self.lines
+            .retain(|line| !hidden.iter().any(|gone| gone.id() == line.id()));
         for line in &mut self.lines {
             let mark = self.marks.get(&line.id());
             // Ce que le disque de ce poste vient de dire l'emporte.
@@ -110,7 +111,7 @@ impl Recents {
         self.drop_drawing(id);
         self.marks.remove(&id);
         // Sa ligne revient : l'oublier maintenant retirerait le fichier que l'on regarde.
-        self.hidden.take_if(|line| line.id() == id);
+        self.hidden.retain(|line| line.id() != id);
         if let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) {
             line.is_protected = seen.secrecy == Secrecy::Encrypted;
             line.devices = (!line.is_protected).then(|| seen.saving.document().devices().len());
@@ -170,6 +171,9 @@ impl Tabs {
     /// Un clic sur une ligne. C'est le premier accès au fichier d'un partage. S'il n'est plus là, ou si sa place ne répond pas, la ligne
     /// le dit : [`Recent::whereabouts`]. Tout autre refus est un [`super::Event::NotOpened`].
     pub fn open_recent(&mut self, id: RecentId) {
+        if self.is_opening_recent(id) {
+            return;
+        }
         let path = self.recents.get(id).map(|line| line.path.clone());
         self.open_from(path, Some(From::Line(id)));
     }
@@ -198,34 +202,42 @@ impl Tabs {
     }
 
     /// « Retirer de la liste ». La ligne s'en va tout de suite, mais rien n'est encore effacé : [`Tabs::unhide_recent`] la rend. Quand
-    /// son message part, appeler [`Tabs::forget_recent`] ; la fermeture de kyfTopo et le retrait d'une autre ligne le font aussi.
+    /// son message part, appeler [`Tabs::forget_recent`] ; la fermeture de kyfTopo le fait aussi.
     pub fn hide_recent(&mut self, id: RecentId) {
-        self.forget_hidden(Some(id));
         if let Some(rank) = self.recents.lines.iter().position(|line| line.id() == id) {
-            self.recents.hidden = Some(self.recents.lines.remove(rank));
+            let line = self.recents.lines.remove(rank);
+            self.recents.hidden.push(line);
         }
     }
 
     /// « Annuler », sur le retrait d'une ligne.
     pub fn unhide_recent(&mut self, id: RecentId) {
-        if let Some(line) = self.recents.hidden.take_if(|line| line.id() == id) {
+        if let Some(rank) = self.recents.hidden.iter().position(|line| line.id() == id) {
+            let line = self.recents.hidden.remove(rank);
             self.recents.insert(line);
         }
     }
 
     /// Retire la ligne pour de bon, avec son aperçu. Le fichier reste, et ses versions aussi. Sans effet si elle est revenue.
     pub fn forget_recent(&mut self, id: RecentId) {
-        if self.recents.hidden.as_ref().is_some_and(|line| line.id() == id) {
-            self.forget_hidden(None);
+        if let Some(rank) = self.recents.hidden.iter().position(|line| line.id() == id) {
+            self.recents.hidden.remove(rank);
+            self.recents.drop_drawing(id);
+            self.out.push(Demand::Shelf(ShelfJob::Forget(id)));
         }
     }
 
-    /// Oublie la ligne retirée, sauf si c'est celle-ci.
-    pub(super) fn forget_hidden(&mut self, except: Option<RecentId>) {
-        let hidden = self.recents.hidden.take_if(|line| Some(line.id()) != except);
-        if let Some(line) = hidden {
-            self.recents.drop_drawing(line.id());
-            self.out.push(Demand::Shelf(ShelfJob::Forget(line.id())));
+    /// Oublie toutes les lignes retirées : kyfTopo se ferme.
+    pub(super) fn forget_hidden(&mut self) {
+        let gone: Vec<RecentId> = self.recents.hidden.iter().map(Recent::id).collect();
+        for id in gone {
+            self.forget_recent(id);
         }
+    }
+
+    /// Vrai si cette ligne s'ouvre : un second clic n'y change rien.
+    pub fn is_opening_recent(&self, id: RecentId) -> bool {
+        let from = Some(From::Line(id));
+        self.opening.iter().any(|one| one.from == from)
     }
 }

@@ -73,6 +73,8 @@ impl Whereabouts {
 /// Un schéma ouvert ou enregistré il y a peu, comme on l'a vu la dernière fois.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Recent {
+    /// Ce qui le désigne. Le calculer coûte : il se garde.
+    pub id: RecentId,
     /// Son vrai chemin. À montrer par [`Recent::folder`], à copier par [`shown_path`].
     pub path: PathBuf,
     /// Ses équipements. `None` si on ne le sait pas, ou s'il est protégé : le nombre ne s'écrit alors nulle part.
@@ -107,7 +109,7 @@ impl fmt::Debug for Recent {
 impl Recent {
     /// Ce qui le désigne.
     pub fn id(&self) -> RecentId {
-        RecentId::of(&self.path)
+        self.id
     }
 
     /// Son nom, sans l'extension.

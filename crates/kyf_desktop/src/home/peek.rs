@@ -48,6 +48,8 @@ pub struct Peek {
     is_keyed: bool,
     /// La souris à l'image d'avant.
     before: Option<Pos2>,
+    /// On vient d'arriver : il ne s'ouvre pas tant que rien n'a bougé. La souris à la première image.
+    arrives: Option<Option<Option<Pos2>>>,
     /// Sa place à l'écran, et s'il est à côté de la liste : on y va alors en coupant d'autres lignes.
     pub place: Option<(Rect, bool)>,
 }
@@ -69,6 +71,12 @@ impl Peek {
         true
     }
 
+    /// On arrive à l'accueil : une souris ou un clavier déjà sur une ligne ne l'ouvre pas.
+    pub fn arrive(&mut self) {
+        *self = Self::default();
+        self.arrives = Some(None);
+    }
+
     /// Oublie tout : on quitte l'accueil, ou la liste change.
     pub fn reset(&mut self) {
         *self = Self::default();
@@ -81,6 +89,13 @@ impl Peek {
         if now.is_blocked {
             (self.open, self.rests, self.leaves, self.place) = (None, None, None, None);
             return None;
+        }
+        if let Some(first) = &mut self.arrives {
+            let first = *first.get_or_insert(now.pointer);
+            if !now.is_keyed && (now.pointer.is_none() || now.pointer == first) {
+                return None;
+            }
+            self.arrives = None;
         }
         // Le dernier dont on s'est servi mène : une souris posée sur la liste ne gêne pas les flèches.
         if now.is_keyed {
@@ -203,6 +218,25 @@ mod tests {
         assert_eq!(peek.shown(), Some(row("A")));
         peek.place = Some((Rect::from_min_max(pos2(8.0, 200.0), pos2(392.0, 500.0)), true));
         peek
+    }
+
+    /// Au retour, la souris est déjà sur une ligne, et le clavier sur une autre.
+    #[test]
+    fn il_ne_s_ouvre_pas_seul_a_l_arrivee() {
+        let mut peek = Peek::default();
+        peek.arrive();
+        let mut now = at(0.0, Some(row("A")), 600.0, 100.0);
+        now.focused = Some(row("B"));
+        for time in [0.0, 1.0, 9.0] {
+            now.time = time;
+            assert_eq!(peek.turn(&now), None);
+            assert_eq!(peek.shown(), None);
+        }
+        now.pointer = Some(pos2(601.0, 100.0));
+        assert_eq!(peek.turn(&now), Some(WAIT));
+        now.time += WAIT;
+        peek.turn(&now);
+        assert_eq!(peek.shown(), Some(row("A")));
     }
 
     #[test]

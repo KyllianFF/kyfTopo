@@ -3,7 +3,6 @@
 use super::App;
 use crate::banner;
 use crate::bar::EDGE;
-use crate::notice::Pressed;
 use crate::theme::Palette;
 use crate::versions::{Ask, See};
 use eframe::egui::{Context, Popup, Ui};
@@ -17,7 +16,7 @@ impl App {
         self.leave_plan(ctx);
         Popup::close_all(ctx);
         let now = self.open.now(ctx);
-        self.versions.open(work, self.session().view());
+        self.versions.open(work, self.open.session());
         self.open.tabs.show_history(work, now);
         ctx.request_repaint();
     }
@@ -32,11 +31,10 @@ impl App {
         self.give_view_back();
     }
 
-    /// Rend sa vue au schéma, une fois l'écran fermé. Il peut s'être fermé seul : on est revenu à une version.
+    /// Rend au schéma sa vue et sa taille, une fois l'écran fermé. Il peut s'être fermé seul : on est revenu à une version.
     pub(super) fn give_view_back(&mut self) {
-        let shown = self.open.shown();
-        if let Some(view) = shown.and_then(|work| self.versions.give_back(work)) {
-            self.session_mut().set_view(view);
+        if let Some(work) = self.open.shown() {
+            self.versions.give_back(work, self.open.session_mut());
         }
     }
 
@@ -68,10 +66,9 @@ impl App {
         });
         if is_asking {
             self.notices.wait(ui);
-        } else if let (Some(Pressed::File(button, work)), _) =
-            self.notices.show(ui, palette, version, None, EDGE)
-        {
-            self.press(button, work, ui.ctx());
+        } else {
+            let (pressed, _) = self.notices.show(ui, palette, version, None, EDGE);
+            self.answer_message(pressed, ui.ctx());
         }
         self.show_tabs(ui, palette);
         for ask in asks.into_iter().flatten() {

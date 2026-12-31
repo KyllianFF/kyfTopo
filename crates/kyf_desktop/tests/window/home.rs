@@ -1,7 +1,7 @@
 //! L'accueil : commencer, retrouver un schéma récent, et le voir sans l'ouvrir. Tous les fichiers sont inventés.
 
 use super::*;
-use kyf_app::files::{Drawing, Past, Recent, ShelfJob, ShelfReply, VersionId, Whereabouts};
+use kyf_app::files::{Drawing, Past, Recent, RecentId, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
 
 const DAY: u64 = 86_400;
@@ -18,6 +18,7 @@ type Line = (Recent, Option<Sample>);
 fn recent(folder: &str, name: &str, time: Duration, sample: Option<Sample>) -> Line {
     let path = PathBuf::from(format!(r"{folder}\{name}.kyftopo"));
     let recent = Recent {
+        id: RecentId::of(&path),
         path,
         devices: sample.map(|sample| sample.document().devices().len()),
         modified: Some(time),
@@ -296,7 +297,11 @@ fn le_tour_au_clavier() {
         seen.extend(focused(&bench.window));
         bench.key(Modifiers::NONE, Key::Tab);
     }
-    let start = ["Nouveau schéma", "Ouvrir un fichier…", "Importer draw.io…"];
+    let start = [
+        "Nouveau schéma",
+        "Ouvrir un fichier…",
+        "Importer draw.io ou Visio…",
+    ];
     assert_eq!(seen[..3], start);
     assert_eq!(
         seen[3],
@@ -615,7 +620,7 @@ fn le_premier_lancement() {
     for name in [
         "Nouveau schéma",
         "Depuis un modèle…",
-        "Importer draw.io…",
+        "Importer draw.io ou Visio…",
         "Ouvrir un fichier…",
     ] {
         let place = bench.window.get_by_role_and_label(Role::Button, name).rect();
@@ -684,6 +689,615 @@ fn l_apercu_ne_couvre_rien_d_utile() {
             assert!(!place.intersects(new), "{size:?} {name}");
         }
     }
+}
+
+/// Le fond de cette ligne, et son contour s'il y en a un.
+fn ground(window: &Window, name: &str) -> (Option<egui::Color32>, bool) {
+    let place = row(window, name);
+    let (mut fill, mut has_line) = (None, false);
+    for clipped in &window.output().shapes {
+        let egui::Shape::Rect(shape) = &clipped.shape else {
+            continue;
+        };
+        if shape.rect.height() > place.height() + 1.0 || !shape.rect.contains_rect(place.shrink(3.0)) {
+            continue;
+        }
+        if shape.fill.is_opaque() {
+            fill = Some(shape.fill);
+        }
+        has_line |= shape.stroke.width > 0.0 && shape.stroke.color.is_opaque();
+    }
+    (fill, has_line)
+}
+
+/// Assez large, l'aperçu montre d'avance la première ligne, puis reste sur la dernière montrée. Le clavier ne bouge pas.
+#[test]
+fn l_apercu_a_cote_ne_reste_pas_vide() {
+    let hall = Hall::new([1363.0, 700.0], lines());
+    assert_eq!(peeked(&hall.bench.window), None);
+    assert_eq!(asked(&hall.bench), ["récents"]);
+    let Hall { mut bench, .. } = Hall::new([1364.0, 700.0], lines());
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Réseau du siège"));
+    assert_eq!(focused(&bench.window).as_deref(), Some("Nouveau schéma"));
+    // L'image gardée, et rien d'autre.
+    assert_eq!(asked(&bench), ["récents", "aperçu"]);
+    let marked = ground(&bench.window, "Réseau du siège").0;
+    assert!(marked.is_some());
+    assert_eq!(ground(&bench.window, "Atelier").0, None);
+    bench.rest_on("Plan salle B", 0.2);
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Réseau du siège"));
+    let soft = ground(&bench.window, "Plan salle B").0;
+    assert!(soft.is_some() && soft != marked, "une seule ligne est marquée");
+    wait(&mut bench.window, 0.5);
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Plan salle B"));
+    bench.window.event(Event::PointerMoved(pos2(200.0, 690.0)));
+    wait(&mut bench.window, 2.0);
+    bench.window.run();
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Plan salle B"));
+    assert_eq!(ground(&bench.window, "Plan salle B").0, marked);
+    assert_eq!(ground(&bench.window, "Réseau du siège").0, None);
+    // Il ne couvre rien : Échap vide tout de suite la recherche.
+    bench.key(CONTROL, Key::F);
+    letters(&mut bench.window, "atelier");
+    bench.window.run();
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Atelier"));
+    bench.key(Modifiers::NONE, Key::ArrowDown);
+    wait(&mut bench.window, 0.7);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert_eq!(names(&bench.window).len(), 9);
+    assert_eq!(peeked(&bench.window).as_deref(), Some("Atelier"));
+}
+
+/// Au retour, la souris est déjà sur une ligne et le clavier sur une autre : l'aperçu attend un geste.
+#[test]
+fn l_apercu_ne_s_ouvre_pas_seul_au_retour() {
+    for size in [[470.0, 640.0], [960.0, 640.0]] {
+        let Hall { mut bench, .. } = Hall::new(size, lines());
+        bench.go_to("Plan salle B");
+        let at = row(&bench.window, "Atelier").center();
+        bench.key(CONTROL, Key::N);
+        assert!(!bench.window.state().is_home());
+        bench.window.event(Event::PointerMoved(at));
+        bench.window.run();
+        bench.key(CONTROL, Key::W);
+        bench.until("l'accueil", |window| window.state().is_home());
+        wait(&mut bench.window, 2.0);
+        assert_eq!(peeked(&bench.window), None, "{size:?}");
+        bench.window.event(Event::PointerMoved(at + egui::vec2(6.0, 0.0)));
+        wait(&mut bench.window, 0.7);
+        assert!(peeked(&bench.window).is_some(), "{size:?}");
+    }
+}
+
+/// Ouvert pendant un message, il se pose huit pixels au-dessus, et ne bouge plus quand le message part.
+#[test]
+fn l_apercu_se_pose_au_dessus_du_message() {
+    for size in [[470.0, 640.0], [960.0, 640.0]] {
+        let Hall { mut bench, .. } = Hall::new(size, lines());
+        bench.go_to("Atelier");
+        bench.key(Modifiers::NONE, Key::Delete);
+        bench.window.run();
+        let place = |bench: &Bench, name: &str| bench.window.get_by_label_contains(name).rect();
+        bench.rest_on("Plan salle B", 0.8);
+        let notice = bench.window.get_by_role_and_label(Role::Group, "Message").rect();
+        let before = place(&bench, "Aperçu de «");
+        assert!(before.bottom() <= notice.top() - 8.0, "{before:?} {notice:?}");
+        if size[0] < 620.0 {
+            assert!(
+                (before.bottom() - notice.top() + 8.0).abs() < 1.0,
+                "{before:?} {notice:?}"
+            );
+        }
+        wait(&mut bench.window, 8.0);
+        bench.window.run();
+        assert!(
+            bench
+                .window
+                .query_by_role_and_label(Role::Group, "Message")
+                .is_none()
+        );
+        assert_eq!(place(&bench, "Aperçu de «"), before, "{size:?}");
+        // Le suivant a toute la place.
+        bench.rest_on("Étage type", 0.8);
+        if size[0] < 620.0 {
+            assert!(place(&bench, "Aperçu de «").bottom() > notice.top());
+        }
+    }
+}
+
+/// Un schéma parti d'un modèle porte son nom : dans son onglet, dans la liste, et au moment d'enregistrer.
+#[test]
+fn un_modele_donne_son_nom() {
+    let Hall { mut bench, .. } = hall();
+    for _ in 0..2 {
+        bench.window.get_by_label("Partir du modèle « Étage »").click();
+        bench.window.run();
+        bench.window.get_by_label("Accueil").click();
+        bench.window.run();
+    }
+    bench.key(CONTROL, Key::N);
+    assert_eq!(bench.names(), ["Étage", "Étage 2", "Nouveau schéma"]);
+    let tabs = bench.window.state().tabs();
+    let work = tabs.all()[1].work();
+    assert_eq!(tabs.suggested(work).1, "Étage 2.kyftopo");
+    // Fermé sans fichier, il garde ce nom dans la liste.
+    bench.key(CONTROL, Key::W);
+    bench.window.run();
+    bench.key(CONTROL, Key::W);
+    bench.window.run();
+    if !bench.window.state().is_home() {
+        bench.window.get_by_label("Accueil").click();
+    }
+    bench.window.run();
+    assert!(
+        names(&bench.window)[0].starts_with("Étage"),
+        "{:?}",
+        names(&bench.window)
+    );
+}
+
+/// L'aperçu posé sur la liste, ou sur les modèles, s'arrête entre deux noms.
+#[test]
+fn l_apercu_ne_coupe_aucun_nom() {
+    for size in [
+        [470.0, 540.0],
+        [470.0, 640.0],
+        [700.0, 640.0],
+        [960.0, 640.0],
+        [1200.0, 720.0],
+    ] {
+        let Hall { mut bench, .. } = Hall::new(size, lines());
+        for name in names(&bench.window) {
+            bench.go_to(&name);
+            wait(&mut bench.window, 0.7);
+            let place = bench.window.get_by_label_contains("Aperçu de «").rect();
+            let edge = if size[0] < 620.0 {
+                place.top()
+            } else {
+                place.bottom()
+            };
+            let rows = names(&bench.window);
+            let rows = rows.iter().map(|name| row(&bench.window, name));
+            let nodes = bench.window.root().children_recursive();
+            let cards = nodes.filter(|node| {
+                let label = node.accesskit_node().label();
+                label.is_some_and(|label| label.starts_with("Partir du modèle"))
+            });
+            let mut all = rows.chain(cards.map(|node| node.rect()));
+            let is_cut = |own: egui::Rect| {
+                own.intersects(place) && own.top() + 1.0 < edge && edge < own.bottom() - 1.0
+            };
+            assert!(!all.any(is_cut), "{size:?} {name} {place:?}");
+        }
+    }
+}
+
+/// Le bord droit du menu et celui de son bouton s'alignent, et tout le menu tient dans la fenêtre.
+#[test]
+fn le_menu_s_aligne_sur_son_bouton() {
+    for size in [[470.0, 540.0], [960.0, 640.0], [1440.0, 900.0]] {
+        let Hall { mut bench, .. } = Hall::new(size, lines());
+        let screen = bench.window.ctx.content_rect();
+        for name in ["Réseau du siège", "Wi-Fi du bâtiment B"] {
+            let label = format!("Autres actions sur «\u{a0}{name}\u{a0}»");
+            let button = bench.window.get_by_role_and_label(Role::Button, &label);
+            let place = button.rect();
+            button.click();
+            bench.window.run();
+            let line = bench
+                .window
+                .query_all_by_role(Role::MenuItem)
+                .next()
+                .unwrap()
+                .rect();
+            // Son cadre est peint derrière ses lignes.
+            let shapes = bench.window.output().shapes.iter();
+            let shapes = shapes.flat_map(|clipped| match &clipped.shape {
+                egui::Shape::Vec(inner) => inner.as_slice(),
+                shape => std::slice::from_ref(shape),
+            });
+            let frames = shapes.filter_map(|shape| match shape {
+                egui::Shape::Rect(own) if own.stroke.width > 0.0 => Some(own.rect),
+                _ => None,
+            });
+            let mut frames = frames.filter(|own| own.contains_rect(line) && own.width() < 300.0);
+            let menu = frames.next().unwrap();
+            assert!(
+                (menu.right() - place.right()).abs() < 1.5,
+                "{size:?} {menu:?} {place:?}"
+            );
+            assert!(screen.contains_rect(menu), "{size:?} {menu:?}");
+            assert!(!menu.shrink(0.5).intersects(place), "{size:?} {menu:?} {place:?}");
+            bench.key(Modifiers::NONE, Key::Escape);
+            bench.window.run();
+        }
+    }
+}
+
+/// Un message ne cache pas la dernière ligne : elle monte au-dessus, à la molette comme au clavier.
+#[test]
+fn la_derniere_ligne_passe_au_dessus_du_message() {
+    for size in [[470.0, 540.0], [470.0, 640.0], [960.0, 540.0]] {
+        let Hall { mut bench, .. } = Hall::new(size, lines());
+        bench.go_to("Agence sud");
+        bench.key(Modifiers::NONE, Key::Delete);
+        bench.window.run();
+        // Le clavier y est déjà quand le message arrive.
+        assert!(focused(&bench.window).unwrap().starts_with("Ancien réseau"));
+        let notice = bench.window.get_by_role_and_label(Role::Group, "Message").rect();
+        let last = row(&bench.window, "Ancien réseau");
+        assert!(
+            last.bottom() <= notice.top() - 7.0,
+            "{size:?} {last:?} {notice:?}"
+        );
+        bench.key(Modifiers::NONE, Key::Home);
+        bench.window.run();
+        bench.key(Modifiers::NONE, Key::End);
+        bench.window.run();
+        assert_eq!(row(&bench.window, "Ancien réseau"), last, "{size:?}");
+    }
+}
+
+/// Sans aperçu, l'en-tête dit pourquoi.
+#[test]
+fn sans_apercu_l_en_tete_dit_pourquoi() {
+    let mut lines = lines();
+    lines[2].0.whereabouts = Whereabouts::Silent;
+    lines[2].1 = None;
+    let Hall { mut bench, .. } = Hall::new([960.0, 640.0], lines);
+    bench.rest_on("Agence sud", 0.8);
+    assert!(shows(&bench.window, "Dossier en ligne · modifié le "));
+    assert!(shows(&bench.window, "Pas d'aperçu sur ce poste"));
+    bench.rest_on("Étage type", 0.8);
+    assert!(shows(&bench.window, "Ne répond pas · modifié le "));
+}
+
+/// Un schéma sans fichier est ouvert : ce n'est plus un premier lancement.
+#[test]
+fn sans_recent_mais_avec_un_onglet() {
+    for size in [[470.0, 540.0], [960.0, 640.0], [1440.0, 900.0]] {
+        let Hall { mut bench, .. } = Hall::new(size, Vec::new());
+        assert!(shows(&bench.window, "Aucun schéma pour l'instant"));
+        bench.key(CONTROL, Key::N);
+        bench.window.get_by_label("Accueil").click();
+        bench.window.run();
+        assert!(!shows(&bench.window, "Aucun schéma pour l'instant"));
+        assert!(shows(&bench.window, "Aucun fichier récent."));
+        assert!(bench.window.query_by_label("Effacer la recherche").is_none());
+        assert_eq!(focused(&bench.window).as_deref(), Some("Nouveau schéma"));
+    }
+}
+
+/// Personne n'a le clavier : la flèche bas le donne à la première ligne.
+#[test]
+fn la_fleche_bas_va_a_la_premiere_ligne() {
+    let Hall { mut bench, .. } = hall();
+    bench.go_to("Atelier");
+    bench.click(pos2(600.0, 625.0));
+    assert_eq!(focused(&bench.window), None);
+    bench.key(Modifiers::NONE, Key::ArrowDown);
+    assert!(focused(&bench.window).unwrap().starts_with("Réseau du siège"));
+}
+
+/// Dans les versions, la souris ne se confond pas avec le choix : son fond est plus léger, un simple contour en contraste élevé.
+#[test]
+fn le_survol_d_une_version_n_est_pas_son_choix() {
+    for (theme, high) in [(Theme::Light, false), (Theme::Dark, false), (Theme::Dark, true)] {
+        let Hall { mut bench, .. } = Hall::with(builder(theme, [1280.0, 800.0], 1.0), lines());
+        theme::set_contrast(&bench.window.ctx, high);
+        bench.history();
+        let all = names(&bench.window);
+        bench.window.event(Event::PointerMoved(pos2(5.0, 200.0)));
+        bench.window.run();
+        let chosen = ground(&bench.window, &all[0]);
+        assert!(chosen.0.is_some());
+        assert_eq!(ground(&bench.window, &all[2]), (None, false));
+        bench.rest_on(&all[2], 0.1);
+        let under = ground(&bench.window, &all[2]);
+        assert!(under.0.is_some() && under.0 != chosen.0, "{under:?} {chosen:?}");
+        assert_eq!(under.1, high);
+        assert_eq!(ground(&bench.window, &all[0]), chosen);
+    }
+}
+
+/// Une touche tenue : la première, puis ses répétitions.
+fn hold(bench: &mut Bench, key: Key, repeats: usize) {
+    for rank in 0..=repeats {
+        bench.window.event(Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: rank > 0,
+            modifiers: Modifiers::NONE,
+        });
+        bench.window.step();
+    }
+    bench.window.event(Event::Key {
+        key,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    bench.window.run();
+}
+
+/// Tant de schémas sans fichier, fermés l'un après l'autre.
+fn drafts(bench: &mut Bench, count: usize) {
+    for rank in 0..count {
+        bench.key(CONTROL, Key::N);
+        bench.start_from(template(rank));
+        bench.change();
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| {
+            window.state().tabs().closed_drafts().count() == rank + 1
+        });
+        bench.window.run();
+        if !bench.window.state().is_home() {
+            bench.window.get_by_label("Accueil").click();
+            bench.window.run();
+        }
+    }
+}
+
+/// Ce que dit la ligne de ce nom.
+fn spoken(window: &Window, name: &str) -> String {
+    let nodes = window.root().children_recursive();
+    let rows = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
+    let mut labels = rows.filter_map(|node| node.accesskit_node().label());
+    labels.find(|label| label.starts_with(name)).unwrap_or_default()
+}
+
+/// Suppr tenue ne retire qu'une ligne. Retirées une à une, « Annuler » les rend toutes, à leur place.
+#[test]
+fn annuler_rend_toutes_les_lignes_retirees() {
+    let Hall { mut bench, lines } = hall();
+    drafts(&mut bench, 5);
+    let before = names(&bench.window);
+    hold(&mut bench, Key::Delete, 12);
+    assert_eq!(bench.window.state().tabs().closed_drafts().count(), 5);
+    assert!(message(&bench.window).contains("écarté"));
+    bench.window.get_by_label("Annuler").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), before);
+    // Deux brouillons, puis deux fichiers, dont un épinglé.
+    for _ in 0..2 {
+        hold(&mut bench, Key::Delete, 3);
+    }
+    for name in ["Réseau du siège", "Atelier"] {
+        bench.go_to(name);
+        hold(&mut bench, Key::Delete, 3);
+    }
+    assert!(
+        message(&bench.window).contains("4 schémas retirés"),
+        "{}",
+        message(&bench.window)
+    );
+    assert!(!asked(&bench).contains(&"retirer"));
+    bench.window.get_by_label("Annuler").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), before);
+    assert_eq!(lines.lock().unwrap().len(), 9);
+    // Sans « Annuler », tout part, et rien d'autre.
+    for name in ["Réseau du siège", "Atelier"] {
+        bench.go_to(name);
+        hold(&mut bench, Key::Delete, 0);
+    }
+    bench.window.event(Event::PointerMoved(pos2(20.0, 620.0)));
+    wait(&mut bench.window, 12.0);
+    bench.window.run();
+    assert_eq!(lines.lock().unwrap().len(), 7);
+    assert_eq!(bench.window.state().tabs().closed_drafts().count(), 5);
+}
+
+/// Fermé sans avoir pu s'enregistrer, son fichier parti ou non : la ligne dit qu'un brouillon est gardé, et c'est lui qui s'ouvre.
+#[test]
+fn un_brouillon_absent_de_son_fichier_se_voit() {
+    for is_gone in [true, false] {
+        let mut bench = Bench::new();
+        let path = bench.file("Cle USB.kyftopo", template(0));
+        bench.open(&[&path]);
+        bench.window.run();
+        bench.stuck.store(true, Ordering::Relaxed);
+        bench.change();
+        let work = bench.window.state().session().document().clone();
+        bench.until("le brouillon", |window| {
+            window.state().tabs().shown().unwrap().keeping().has_copy()
+        });
+        wait(&mut bench.window, 12.0);
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+        bench.until("sa ligne", |window| {
+            spoken(window, "Cle USB").contains("Changements non enregistrés")
+        });
+        if is_gone {
+            std::fs::remove_file(&path).unwrap();
+        }
+        bench.stuck.store(false, Ordering::Relaxed);
+        bench.crash(Vec::new());
+        let wanted = if is_gone {
+            "Fichier introuvable · un brouillon est gardé"
+        } else {
+            "Changements non enregistrés"
+        };
+        bench.until("sa ligne", |window| spoken(window, "Cle USB").contains(wanted));
+        bench.window.run();
+        assert_eq!(names(&bench.window), ["Cle USB"], "une ligne, pas deux");
+        assert!(!shows(&bench.window, "Reprendre"));
+        bench.rest_on("Cle USB", 0.7);
+        assert!(shows(&bench.window, "Voici le brouillon gardé"));
+        let asked = bench.planned.wanted.lock().unwrap().len();
+        let at = row(&bench.window, "Cle USB").center();
+        bench.click(at);
+        bench.until("ouvrir", |window| !window.state().is_home());
+        assert_eq!(*bench.window.state().session().document(), work);
+        assert_eq!(bench.planned.wanted.lock().unwrap().len(), asked);
+    }
+}
+
+/// Un travail gardé dont le fichier n'est plus dans la liste a sa propre ligne : la retirer ne le perd pas.
+#[test]
+fn un_brouillon_sans_ligne_de_fichier_a_la_sienne() {
+    let mut bench = Bench::new();
+    let path = bench.file("Cle USB.kyftopo", template(0));
+    bench.open(&[&path]);
+    bench.stuck.store(true, Ordering::Relaxed);
+    bench.change();
+    bench.until("le brouillon", |window| {
+        window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    wait(&mut bench.window, 12.0);
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| window.state().is_home());
+    std::fs::remove_file(&path).unwrap();
+    bench.crash(Vec::new());
+    bench.until("sa ligne", |window| {
+        spoken(window, "Cle USB").contains("introuvable")
+    });
+    bench.window.run();
+    bench.go_to("Cle USB");
+    hold(&mut bench, Key::Delete, 0);
+    bench.window.event(Event::PointerMoved(pos2(20.0, 620.0)));
+    wait(&mut bench.window, 12.0);
+    bench.window.run();
+    assert_eq!(names(&bench.window), ["Cle USB"]);
+    assert!(spoken(&bench.window, "Cle USB").contains("Changements non enregistrés"));
+    bench.crash(Vec::new());
+    bench.until("sa ligne", |window| names(window) == ["Cle USB"]);
+}
+
+/// « Annuler » rend les lignes même sur le plan, et le dit.
+#[test]
+fn annuler_vaut_aussi_sur_le_plan() {
+    let Hall { mut bench, lines } = hall();
+    bench.key(CONTROL, Key::N);
+    bench.start_from(template(0));
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    drafts(&mut bench, 1);
+    let before = names(&bench.window);
+    let draft = before[0].clone();
+    for name in [&*draft, "Atelier"] {
+        bench.go_to(name);
+        hold(&mut bench, Key::Delete, 0);
+    }
+    bench.key(CONTROL, Key::Tab);
+    bench.window.run();
+    assert!(!bench.window.state().is_home());
+    assert_eq!(bench.window.state().tabs().closed_drafts().count(), 1);
+    let document = bench.window.state().session().document().clone();
+    let undo = bench.window.query_all_by_label("Annuler").map(|node| node.rect());
+    let undo = undo
+        .max_by(|one, other| one.top().total_cmp(&other.top()))
+        .unwrap();
+    bench.click(undo.center());
+    bench.window.run();
+    assert_eq!(*bench.window.state().session().document(), document);
+    assert!(!message(&bench.window).contains("retirés"));
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), before);
+    // Sur le plan, le délai court aussi.
+    bench.go_to("Atelier");
+    hold(&mut bench, Key::Delete, 0);
+    bench.key(CONTROL, Key::Tab);
+    assert_eq!(lines.lock().unwrap().len(), 9);
+    wait(&mut bench.window, 12.0);
+    bench.window.run();
+    assert_eq!(lines.lock().unwrap().len(), 8);
+}
+
+/// Un message sans bouton ne chasse pas « Annuler », et un autre bouton ne le fait taire qu'un moment : le délai reste le même.
+#[test]
+fn un_autre_message_n_abrege_pas_le_delai() {
+    let Hall { mut bench, .. } = hall();
+    drafts(&mut bench, 1);
+    hold(&mut bench, Key::Delete, 0);
+    let left = |bench: &Bench| bench.window.state().tabs().closed_drafts().count();
+    bench.go_to("Plan salle B");
+    bench.key(Modifiers::SHIFT, Key::F10);
+    bench.window.run();
+    bench.window.get_by_label("Copier le chemin").click();
+    bench.window.run();
+    assert!(message(&bench.window).contains("écarté"));
+    assert_eq!(left(&bench), 1);
+    wait(&mut bench.window, 8.0);
+    assert_eq!(left(&bench), 1);
+    bench.window.get_by_label("Annuler").click();
+    bench.window.run();
+    assert!(names(&bench.window)[0].starts_with("Nouveau schéma"));
+    // Sur le plan, un geste qui s'annule passe devant ; le message revient ensuite.
+    bench.go_to("Nouveau schéma");
+    hold(&mut bench, Key::Delete, 0);
+    bench.key(CONTROL, Key::N);
+    bench.start_from(template(1));
+    bench.key(CONTROL, Key::A);
+    bench.key(Modifiers::NONE, Key::Delete);
+    bench.window.run();
+    assert!(
+        !message(&bench.window).contains("écarté"),
+        "{}",
+        message(&bench.window)
+    );
+    assert_eq!(left(&bench), 1);
+    wait(&mut bench.window, 6.0);
+    assert!(
+        message(&bench.window).contains("écarté"),
+        "{}",
+        message(&bench.window)
+    );
+    assert_eq!(left(&bench), 1);
+    wait(&mut bench.window, 6.0);
+    bench.key(Modifiers::NONE, Key::Escape);
+    wait(&mut bench.window, 0.5);
+    assert_eq!(left(&bench), 0);
+}
+
+/// La recherche regarde le dossier, même quand la ligne dit autre chose ; jamais le nom de la personne.
+#[test]
+fn chercher_par_le_dossier() {
+    for (text, wanted) in [
+        ("serveur", &["Wi-Fi du bâtiment B"][..]),
+        ("agences", &["Atelier", "Site distant", "Agence sud"]),
+        ("camille", &[]),
+    ] {
+        let Hall { mut bench, .. } = hall();
+        bench.key(CONTROL, Key::F);
+        letters(&mut bench.window, text);
+        bench.window.run();
+        assert_eq!(names(&bench.window), wanted, "{text}");
+    }
+}
+
+/// Un double clic n'ouvre qu'une fois. Un fichier lent le dit sur sa ligne, au bout d'une demi-seconde.
+#[test]
+fn un_double_clic_n_ouvre_qu_une_fois() {
+    let mut bench = Bench::new();
+    let path = bench.file("Deux.kyftopo", template(0));
+    bench.open(&[&path]);
+    bench.window.run();
+    bench.crash(Vec::new());
+    bench.until("la ligne", |window| names(window).len() == 1);
+    asked(&bench);
+    let at = row(&bench.window, "Deux").center();
+    bench.held.store(true, Ordering::Relaxed);
+    bench.click(at);
+    bench.click(at);
+    assert!(!spoken(&bench.window, "Deux").contains("Ouverture…"));
+    wait(&mut bench.window, 0.7);
+    assert!(spoken(&bench.window, "Deux").contains("Ouverture…"));
+    bench.held.store(false, Ordering::Relaxed);
+    bench.until("ouvrir", |window| !window.state().is_home());
+    wait(&mut bench.window, 1.0);
+    let opened = asked(&bench).iter().filter(|name| **name == "ouvrir").count();
+    assert_eq!(opened, 1);
+    assert_eq!(bench.names(), ["Deux"]);
+    assert!(
+        !message(&bench.window).contains("Deux"),
+        "{}",
+        message(&bench.window)
+    );
 }
 
 /// Les versions de la planche 3D.
@@ -808,6 +1422,44 @@ fn quitter_les_versions_autrement() {
 mod images {
     use super::*;
     use std::sync::PoisonError;
+
+    /// Le temps par image, avec beaucoup de lignes et d'onglets.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour lire les temps"]
+    fn mesurer_l_accueil() {
+        for (count, tabs) in [(30_usize, 0_usize), (200, 0), (200, 20)] {
+            let line = |rank: usize| {
+                let folder = format!(r"C:\Users\camille\Documents\Schémas\Dossier {rank}");
+                let time = ago(1 + rank as u64 / 10, 9, 0);
+                let sample = Some(Sample::Template(Template::SmallOffice));
+                let mut line = recent(&folder, &format!("Schéma {rank}"), time, sample);
+                line.0.is_pinned = true;
+                line
+            };
+            let Hall { mut bench, .. } = Hall::new([1440.0, 900.0], (0..count).map(line).collect());
+            for rank in 0..tabs {
+                let path = bench.file(&format!("Ouvert {rank}.kyftopo"), template(0));
+                bench.open(&[&path]);
+            }
+            if tabs > 0 {
+                bench.window.get_by_label("Accueil").click();
+                bench.window.run();
+            }
+            let mut times = Vec::new();
+            for rank in 0..90_u8 {
+                let at = pos2(700.0 + f32::from(rank), 300.0 + f32::from(rank % 7) * 40.0);
+                bench.window.event(Event::PointerMoved(at));
+                let start = Instant::now();
+                bench.window.step();
+                times.push(start.elapsed());
+            }
+            times.sort();
+            println!(
+                "{count} lignes, {tabs} onglets : {:?}, au plus {:?}",
+                times[45], times[89]
+            );
+        }
+    }
 
     #[test]
     #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]

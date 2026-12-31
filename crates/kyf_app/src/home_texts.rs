@@ -13,7 +13,7 @@ pub const NEW_SHORT: &str = "Nouveau";
 /// Choisir un fichier.
 pub const OPEN: &str = "Ouvrir un fichier…";
 /// Lire le dessin d'un autre programme. Le même texte partout.
-pub const IMPORT: &str = "Importer draw.io…";
+pub const IMPORT: &str = "Importer draw.io ou Visio…";
 /// Au-dessus des modèles.
 pub const MODELS: &str = "Depuis un modèle";
 /// Le bouton qui les montre, au premier lancement.
@@ -32,6 +32,8 @@ pub const COLUMNS: [&str; 3] = ["Schéma", "Équip.", "Modifié"];
 pub const NOTHING: &str = "Aucun schéma trouvé.";
 /// De quoi en sortir.
 pub const CLEAR: &str = "Effacer la recherche";
+/// Plus un récent, mais des schémas ouverts : ce n'est pas le premier lancement.
+pub const NONE_RECENT: &str = "Aucun fichier récent. Les schémas ouverts sont dans les onglets.";
 /// Le premier lancement.
 pub const NONE_YET: &str = "Aucun schéma pour l'instant";
 /// Ce qu'il dit.
@@ -50,11 +52,20 @@ pub const SHARED: &str = "Dossier partagé, lu seulement au clic";
 pub const ONLINE: &str = "Dossier en ligne";
 /// Sous le nom d'un fichier parti.
 pub const MISSING: &str = "Fichier introuvable";
+/// Le même, quand un travail qui n'y est pas est gardé sur ce poste.
+pub const MISSING_DRAFT: &str = "Fichier introuvable · un brouillon est gardé";
+/// Sous le nom d'un fichier qui est là, mais qui n'a pas tout le travail.
+pub const UNSAVED: &str = "Changements non enregistrés";
+/// Sous le nom d'un fichier qui tarde à s'ouvrir.
+pub const OPENING: &str = "Ouverture…";
 /// Sous le nom d'un fichier dont le partage ne répond pas.
 pub const SILENT: &str = "Ne répond pas";
 
 /// Dans l'aperçu d'un fichier parti.
 pub const LAST_KNOWN: &str = "Fichier introuvable. Voici son dernier dessin connu.";
+/// Dans l'aperçu d'un brouillon qui a un fichier.
+pub const DRAFT_KEPT: &str =
+    "Voici le brouillon gardé sur ce poste. Son fichier n'a pas tous ces changements.";
 /// À la place du dessin, quand il n'y en a pas : le titre, puis la phrase.
 pub const NO_PICTURE: [&str; 2] = [
     "Pas d'aperçu sur ce poste",
@@ -65,6 +76,8 @@ pub const NO_PICTURE: [&str; 2] = [
 pub mod menu {
     /// L'ouvrir.
     pub const OPEN: &str = "Ouvrir";
+    /// Reprendre le travail que son fichier n'a pas.
+    pub const DRAFT: &str = "Rouvrir le brouillon";
     /// S'il a déjà son onglet.
     pub const SHOW: &str = "Aller à son onglet";
     /// Si son fichier est parti.
@@ -103,6 +116,14 @@ pub fn seen(count: Option<usize>, time: Option<Duration>, clock: Clock<'_>) -> S
 /// « 8 équipements · dossier partagé ».
 pub fn shared(count: Option<usize>) -> String {
     joined(count, Some("dossier partagé".to_owned()))
+}
+
+/// « Dossier en ligne · modifié le 30 nov. » : pourquoi il n'y a pas d'aperçu.
+pub fn unseen(place: &str, time: Option<Duration>, clock: Clock<'_>) -> String {
+    match time {
+        Some(time) => format!("{place} · modifié {}", dated(time, clock)),
+        None => place.to_owned(),
+    }
 }
 
 /// « 6 équipements · brouillon d'hier à 17 h 05 ».
@@ -194,6 +215,15 @@ pub fn quoted(name: &str) -> String {
 pub const FORGOTTEN: &str = " retiré de la liste. Le fichier n'a pas changé.";
 /// Après « Écarter ».
 pub const PUT_ASIDE: &str = " écarté.";
+
+/// Plusieurs lignes retirées d'affilée : « Annuler » les rend toutes. `files` : ce sont tous des fichiers.
+pub fn many_removed(count: usize, files: bool) -> String {
+    if files {
+        format!("{count} schémas retirés de la liste. Les fichiers n'ont pas changé.")
+    } else {
+        format!("{count} schémas retirés de la liste.")
+    }
+}
 
 /// L'écran des versions.
 pub const VERSIONS: &str = "Versions précédentes";
@@ -296,6 +326,11 @@ mod tests {
             plain(seen(Some(8), Some(times[2]), clock)),
             "8 équipements · vu le 24 déc."
         );
+        assert_eq!(
+            plain(unseen(ONLINE, Some(times[2]), clock)),
+            "Dossier en ligne · modifié le 24 déc."
+        );
+        assert_eq!(unseen(ONLINE, None, clock), "Dossier en ligne");
         assert_eq!(plain(seen(None, Some(times[1]), clock)), "Vu hier");
         assert_eq!(
             plain(aged(times[2], clock)),
