@@ -134,6 +134,22 @@ pub fn read(
     watch: &mut dyn FnMut() -> bool,
 ) -> Result<Page, ImportError> {
     let cells = super::cells(model).ok_or(ImportError::BrokenPage(number))?;
+    let background = model.attribute("backgroundImage");
+    let has_background = background.is_some_and(|image| !image.is_empty());
+    let count = |report: &mut Report| report.add_count(Reason::Picture, usize::from(has_background));
+    read_cells(cells, number, name, count, left, shapes, watch)
+}
+
+/// Traduit les cellules d'une page, de draw.io ou d'un autre logiciel. `count` ajoute au compte rendu ce qu'elles ne disent pas.
+pub fn read_cells(
+    cells: Cells,
+    number: usize,
+    name: String,
+    count: impl FnOnce(&mut Report),
+    left: &mut Left,
+    shapes: &mut usize,
+    watch: &mut dyn FnMut() -> bool,
+) -> Result<Page, ImportError> {
     *shapes += cells.all.iter().filter(|cell| cell.sort != Sort::Layer).count();
     let work = Work {
         left: Remaining::new(left.compared),
@@ -142,12 +158,7 @@ pub fn read(
         is_stopped: Remaining::new(false),
     };
     let mut reader = Reader::new(cells, number, work, &mut left.replaced)?;
-    if model
-        .attribute("backgroundImage")
-        .is_some_and(|image| !image.is_empty())
-    {
-        reader.report.add_count(Reason::Picture, 1);
-    }
+    count(&mut reader.report);
     reader.find_devices();
     let cables = reader.follow_cables(left)?;
     let mut devices = reader.build_devices(left)?;
@@ -1097,6 +1108,7 @@ impl<'a, 'w> Reader<'a, 'w> {
                 Look::Text if self.owners[rank].is_some() => Reason::DeviceText,
                 Look::Text => Reason::FreeText,
                 Look::Picture => Reason::Picture,
+                Look::Object => Reason::EmbeddedObject,
                 _ if self.has_shapes[rank] || areas.has_one_inside(area, &self.work) => Reason::Zone,
                 _ => Reason::Drawing,
             };

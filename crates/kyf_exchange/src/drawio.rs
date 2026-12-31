@@ -6,12 +6,13 @@
 //!
 //! Le fichier n'est pas fiable. Il se lit en mémoire, sans rien ouvrir d'autre : ni image, ni lien, ni entité, ni page voisine.
 
-mod cells;
-mod page;
+// Un dessin de Visio, une fois ses formes placées, se lit de la même façon.
+pub(crate) mod cells;
+pub(crate) mod page;
 mod report;
-mod shapes;
-mod text;
-mod xml;
+pub(crate) mod shapes;
+pub(crate) mod text;
+pub(crate) mod xml;
 
 pub use cells::Area;
 pub use report::{Item, Level, MAX_ITEMS, Note, Reason, Report, Taken, UnsureShape};
@@ -26,7 +27,7 @@ pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Pages d'un fichier, au plus.
 pub const MAX_PAGES: usize = 200;
 /// Caractères du nom d'une page, au plus.
-const MAX_PAGE_NAME: usize = 80;
+pub(crate) const MAX_PAGE_NAME: usize = 80;
 
 /// Un fichier lu.
 #[derive(Clone, Debug)]
