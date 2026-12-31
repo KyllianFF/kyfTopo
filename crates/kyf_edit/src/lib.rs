@@ -19,14 +19,15 @@ use std::fmt;
 /// Ce qui est voulu. Une sélection se donne telle quelle, câbles compris, dans n'importe quel ordre.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
-    /// Décale des équipements, avec le tracé des câbles dont les deux bouts bougent. Un câble choisi seul ne bouge pas.
+    /// Décale des équipements, avec le tracé des câbles dont les deux bouts bougent. Un câble choisi seul ne bouge pas, un
+    /// équipement verrouillé non plus.
     Move {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
         /// Le décalage voulu. Au bord du plan, le groupe s'arrête d'un bloc : voir [`reach`].
         by: Position,
     },
-    /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles.
+    /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
     Delete {
         /// Les objets choisis.
         objects: Vec<ObjectId>,
@@ -38,7 +39,7 @@ pub enum Command {
 pub struct Transaction {
     /// La différence. Elle est vide si la commande n'a aucun effet.
     pub patch: Patch,
-    /// Ce qui est parti.
+    /// Ce qui est parti, et ce qui n'a pas voulu.
     pub report: Report,
 }
 
@@ -51,6 +52,8 @@ pub struct Report {
     pub links: Vec<[String; 2]>,
     /// Les noms des agrégats.
     pub aggregates: Vec<String>,
+    /// Les noms des équipements choisis qui restent, parce qu'ils sont verrouillés.
+    pub locked: Vec<String>,
 }
 
 /// Pourquoi une commande est refusée. Le document ne change pas.

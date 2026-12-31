@@ -4,6 +4,7 @@
 //! [`Session::receive`] en prend le résultat. Entre les deux, une autre action rend ce résultat périmé.
 
 use super::Session;
+use super::selection::existing;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
@@ -89,12 +90,18 @@ pub struct Live {
     moving: Scene,
     by: Point,
     touched: HashSet<ObjectId>,
+    stamp: Version,
 }
 
 impl Live {
     /// Ce qui ne bouge pas. Ne change pas pendant le geste.
     pub fn still(&self) -> &Scene {
         &self.still
+    }
+
+    /// Un numéro qui change avec [`Live::still`] : la fenêtre peut garder son dessin tant qu'il reste le même.
+    pub fn stamp(&self) -> Version {
+        self.stamp
     }
 
     /// Par-dessus : les équipements déplacés et tous leurs câbles.
@@ -127,51 +134,37 @@ impl Session {
     /// # Errors
     /// Une commande impossible : rien ne change.
     pub fn play(&mut self, command: &Command) -> Result<Option<Report>, Refused> {
-        self.run(command, None)
+        let (changed, report) = self.run(command)?;
+        Ok(changed.then_some(report))
     }
 
-    /// Comme [`Session::play`], mais les commandes d'un même geste ne font qu'un pas : une flèche tenue, par exemple. `gesture` le
-    /// désigne ; [`Session::close`] le termine.
+    /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé.
     ///
     /// # Errors
-    /// Une commande impossible : rien ne change.
-    pub fn play_joined(&mut self, gesture: u64, command: &Command) -> Result<Option<Report>, Refused> {
-        self.run(command, Some(gesture))
+    /// Un défaut du programme : rien ne change.
+    pub fn delete_selection(&mut self) -> Result<Report, Refused> {
+        let objects = self.selection.clone();
+        Ok(self.run(&Command::Delete { objects })?.1)
     }
 
-    /// Termine le geste en cours de [`Session::play_joined`].
-    pub fn close(&mut self) {
-        self.history.close();
-    }
-
-    fn run(&mut self, command: &Command, gesture: Option<u64>) -> Result<Option<Report>, Refused> {
+    /// Vrai si quelque chose a changé.
+    fn run(&mut self, command: &Command) -> Result<(bool, Report), Refused> {
         if self.drag.is_some() {
-            return Ok(None);
+            return Ok((false, Report::default()));
         }
         let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
         if patch.is_empty() {
-            return Ok(None);
+            return Ok((false, report));
         }
         let next = self.document.apply(&patch)?;
-        let before: Vec<ObjectId> = self.selected.iter().cloned().collect();
-        let mut after = before.clone();
-        after.retain(|id| next.rank(id).is_some());
         // Un nouveau pas commence sans routes perdues : le document d'après a la même mémoire que celui d'avant.
-        let undone = match gesture {
-            Some(gesture) => self.history.push_joined(gesture, patch, before, after.clone()),
-            None => {
-                self.history.push(patch, before, after.clone());
-                None
-            }
-        };
-        if let Some(Routes { back, .. }) = undone {
-            self.memory = Arc::new((*self.memory).clone().with(&back));
-        } else if let Some(memory) = self.memory.unseen() {
+        self.history.push(patch);
+        if let Some(memory) = self.memory.unseen() {
             // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
             self.remember(Arc::new(memory));
         }
-        self.change(next, &after);
-        Ok(Some(report))
+        self.change(next);
+        Ok((true, report))
     }
 
     /// Vrai s'il y a un pas à annuler.
@@ -184,7 +177,8 @@ impl Session {
         self.history.can_redo()
     }
 
-    /// Annule le dernier pas, et rend la sélection de ce moment-là. Faux s'il n'y en a pas, ou pendant un déplacement.
+    /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. Faux s'il n'y en a pas, ou pendant un
+    /// déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -198,7 +192,7 @@ impl Session {
         Ok(self.restore(restored, memory))
     }
 
-    /// Refait le premier pas annulé. Faux s'il n'y en a pas, ou pendant un déplacement.
+    /// Refait le premier pas annulé. Le choix suit la même règle. Faux s'il n'y en a pas, ou pendant un déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -217,18 +211,16 @@ impl Session {
         if let Some(memory) = memory {
             self.memory = Arc::new(memory);
         }
-        self.change(restored.document, &restored.selection);
+        self.change(restored.document);
         true
     }
 
     /// Le document a changé. Le plan est encore l'ancien.
-    fn change(&mut self, document: Document, selection: &[ObjectId]) {
+    fn change(&mut self, document: Document) {
         self.document = Arc::new(document);
         self.version = Version::next();
-        self.selected = selection
-            .iter()
-            .find(|id| self.document.rank(id).is_some())
-            .cloned();
+        self.selection = existing(&self.document, self.selection.iter().cloned());
+        self.keep_current();
         self.trim_dropped();
         self.look_again();
     }
@@ -247,11 +239,12 @@ impl Session {
         for scene in [&mut live.still, &mut live.moving] {
             scene.items.retain(|item| own.contains(&*item.object));
         }
+        live.stamp = Version::next();
     }
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
     fn look_again(&mut self) {
-        self.aside = self.set_aside();
+        self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
     }
@@ -327,16 +320,16 @@ impl Session {
         });
     }
 
-    /// Commence à déplacer des équipements. Une sélection se donne telle quelle, câbles compris. Faux s'il n'y a rien à
-    /// déplacer, ou si un déplacement est déjà en cours.
+    /// Commence à déplacer des équipements. Une sélection se donne telle quelle, câbles et équipements verrouillés
+    /// compris : ils restent. Faux s'il n'y a rien à déplacer, ou si un déplacement est déjà en cours.
     ///
     /// # Errors
     /// Un objet inconnu : rien ne commence.
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
         kyf_edit::reach(&self.document, &objects, Position::default())?;
-        let mut touched = HashSet::new();
-        let devices = objects.iter().filter(|id| self.document.rank(id).is_some());
-        touched.extend(devices.cloned());
+        let can_move = |id: &ObjectId| self.document.device(id).is_some_and(|device| !device.locked);
+        let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();
+        let mut touched: HashSet<ObjectId> = objects.iter().cloned().collect();
         if touched.is_empty() || self.drag.is_some() {
             return Ok(false);
         }
@@ -352,6 +345,7 @@ impl Session {
             moving: gesture.scene(frame, by),
             by,
             touched,
+            stamp: Version::next(),
         };
         self.drag = Some(Drag {
             objects,
@@ -400,8 +394,8 @@ impl Session {
             x: live.by.x,
             y: live.by.y,
         };
-        let played = self.run(&Command::Move { objects, by }, None);
-        let moved = matches!(played, Ok(Some(_)));
+        let played = self.run(&Command::Move { objects, by });
+        let moved = matches!(played, Ok((true, _)));
         if moved {
             // Les câbles touchés garderont la route de la dernière image, sauf s'ils étaient trop nombreux pour en chercher une.
             self.remember(Arc::new(gesture.finish(&self.memory)));
@@ -418,6 +412,17 @@ impl Session {
             self.look_again();
         }
         found
+    }
+
+    /// Ce qui n'est plus là où le plan le montre : parti, ou dessiné par [`Session::live`]. La même valeur partagée tant que rien
+    /// ne change.
+    pub fn aside(&self) -> &Arc<HashSet<Target>> {
+        &self.aside
+    }
+
+    /// Le décalage du déplacement en cours. `None` s'il n'y en a pas : [`Session::live`] montre aussi le dernier.
+    pub fn dragged(&self) -> Option<Point> {
+        self.drag.as_ref().map(|drag| drag.live.by)
     }
 
     /// Ce qui se dessine à la place du plan : le déplacement en cours, ou le dernier tant que le plan ne le montre pas.

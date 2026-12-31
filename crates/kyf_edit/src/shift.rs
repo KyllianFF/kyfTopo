@@ -16,14 +16,16 @@ struct Carried<'a> {
 impl<'a> Carried<'a> {
     fn new(document: &'a Document, chosen: &HashSet<&ObjectId>) -> Self {
         let devices = document.devices().iter().enumerate();
+        let devices: Vec<_> = devices
+            .filter(|(_, device)| !device.locked && chosen.contains(&device.id))
+            .collect();
+        let moves: HashSet<&ObjectId> = devices.iter().map(|(_, device)| &device.id).collect();
         let links = document.links().iter().enumerate();
         Self {
-            devices: devices
-                .filter(|(_, device)| chosen.contains(&device.id))
-                .collect(),
+            devices,
             links: links
                 .filter(|(_, link)| !link.waypoints.is_empty() || link.landing.is_some())
-                .filter(|(_, link)| chosen.contains(&link.a.device) && chosen.contains(&link.b.device))
+                .filter(|(_, link)| moves.contains(&link.a.device) && moves.contains(&link.b.device))
                 .collect(),
         }
     }

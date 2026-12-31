@@ -461,36 +461,6 @@ fn un_geste_abandonne_ne_laisse_rien() {
     assert!(!session.start_drag(vec![link]).unwrap());
 }
 
-/// Une flèche tenue ne fait qu'un pas, et revient au même dessin.
-#[test]
-fn une_fleche_tenue_s_annule_d_un_coup() {
-    let mut session = open(samples::siege().unwrap());
-    let before = picture(&session);
-    let id = session.document().devices()[1].id.clone();
-    let push = |session: &mut Session, x: f64| {
-        let objects = vec![id.clone()];
-        let by = Position { x, y: 0.0 };
-        session.play_joined(1, &Command::Move { objects, by }).unwrap();
-    };
-    for step in 0..9 {
-        push(&mut session, 20.0);
-        if step % 3 == 0 {
-            settle(&mut session);
-        }
-    }
-    session.close();
-    assert!(session.undo().unwrap() && !session.can_undo());
-    settle(&mut session);
-    assert!(picture(&session) == before);
-    // Aller et revenir dans le même geste ne laisse aucun pas, ni rien à rétablir.
-    push(&mut session, 20.0);
-    settle(&mut session);
-    push(&mut session, -20.0);
-    assert!(!session.can_undo());
-    settle(&mut session);
-    assert!(picture(&session) == before);
-}
-
 /// Les temps d'un geste et de ses suites, à 500 et 2 000 équipements. Ils sont écrits, et bornés très largement.
 #[test]
 fn les_temps_d_une_action() {

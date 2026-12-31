@@ -152,7 +152,7 @@ mod windows {
         fn look(&self, frame: &eframe::Frame, series: usize, size: Vec2) {
             std::thread::sleep(HELD);
             let (theme, witness) = SERIES[series];
-            let ground = theme::background(theme);
+            let ground = theme::color(theme::Palette::of(theme).scene, kyf_scene::Token::Plan);
             let wanted = witness.unwrap_or([ground.r(), ground.g(), ground.b()]);
             let old = self.shown;
             for share in [0.2, 0.5, 0.8] {

@@ -81,6 +81,9 @@ pub struct RawDevice {
     /// Son nom, placé ou tourné à la main.
     #[serde(default)]
     pub pose: Loose<RawPose>,
+    /// Ne se déplace ni ne se retire.
+    #[serde(default)]
+    pub verrou: Loose<bool>,
     /// Format 4 : les autres pages où l'équipement est dessiné.
     #[serde(default)]
     pub ailleurs: List<RawPresence, MAX_PAGES>,

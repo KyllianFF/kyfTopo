@@ -1,0 +1,219 @@
+//! Le clavier sur le plan : d'un objet à l'autre, dans l'ordre où l'on lit.
+//!
+//! La fenêtre n'a jamais plus de trois zones à déclarer : l'objet qui a le clavier, le précédent et le suivant. Après le dernier,
+//! il n'y a plus de suivant : Tab sort du plan.
+
+use super::{Insets, MIN_TARGET, Session};
+use crate::focus::Target;
+use crate::texts;
+use kyf_model::ObjectId;
+use kyf_scene::{Item, Point, Rect, Shape};
+
+/// Un objet que le clavier atteint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    /// L'objet. Pour un agrégat, son premier câble.
+    pub id: ObjectId,
+    /// Le même dans le plan.
+    pub target: Target,
+    /// Ce que dit le lecteur d'écran : « SW-Core, Switch de cœur (core), 10.0.99.1, choisi ».
+    pub name: String,
+    /// Vrai s'il est choisi.
+    pub chosen: bool,
+    /// Sa place, en pixels d'écran. Elle peut être hors de l'écran.
+    pub place: Rect,
+}
+
+/// Les zones à déclarer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spots {
+    /// Où mène Maj+Tab.
+    pub previous: Option<Spot>,
+    /// L'objet qui a le clavier. Tant que le plan ne l'a pas, celui par où l'on y entre, et il est alors le seul.
+    pub current: Option<Spot>,
+    /// Où mène Tab.
+    pub next: Option<Spot>,
+}
+
+impl Session {
+    /// L'objet qui a le clavier.
+    pub fn current(&self) -> Option<&ObjectId> {
+        self.current.as_ref()
+    }
+
+    /// L'objet courant et ses deux voisins. On entre dans le plan par ce qui est choisi, sinon par le premier équipement à
+    /// l'écran, sinon par le tout premier objet.
+    pub fn spots(&self) -> Spots {
+        let order = &self.plan.order;
+        let Some(place) = self.current.as_ref().and_then(|id| self.place_in_order(id)) else {
+            let screen = Rect::from_points(Point::default(), self.size);
+            let entry = self.selection.first().and_then(|id| self.place_in_order(id));
+            let entry = entry.or_else(|| {
+                order.iter().position(|target| match target {
+                    Target::Device(_) => self
+                        .place_of(*target)
+                        .is_some_and(|place| screen.intersects(&place)),
+                    Target::Cable(_) | Target::Cables(_) => false,
+                })
+            });
+            let first = order[entry.unwrap_or(0).min(order.len())..].iter();
+            return Spots {
+                current: first.filter_map(|target| self.spot(*target)).next(),
+                ..Spots::default()
+            };
+        };
+        Spots {
+            previous: order[..place].iter().rev().find_map(|target| self.spot(*target)),
+            current: self.spot(order[place]),
+            next: order[place + 1..].iter().find_map(|target| self.spot(*target)),
+        }
+    }
+
+    /// Donne le clavier à un objet, ou à aucun. La vue glisse juste assez pour le montrer entre les barres.
+    pub fn go_to(&mut self, id: Option<&ObjectId>, insets: Insets) {
+        self.current = id.cloned();
+        if let Some(id) = id {
+            self.show(id, insets);
+        }
+    }
+
+    /// Fait glisser la vue juste assez pour montrer un objet.
+    pub(crate) fn show(&mut self, id: &ObjectId, insets: Insets) {
+        let target = self.target_of(id);
+        let Some((target, place)) = target.and_then(|target| Some((target, self.place_of(target)?))) else {
+            return;
+        };
+        let area = Rect {
+            min: Point::new(insets.side, insets.top),
+            max: Point::new(self.size.x - insets.side, self.size.y - insets.bottom),
+        };
+        if matches!(target, Target::Device(_)) {
+            let x = slide((place.min.x, place.max.x), (area.min.x, area.max.x));
+            let y = slide((place.min.y, place.max.y), (area.min.y, area.max.y));
+            self.pan_by(x, y);
+        } else if !area.intersects(&place) {
+            // Un câble peut être plus long que l'écran : en voir une partie suffit.
+            let (from, to) = (place.center(), area.center());
+            self.pan_by(to.x - from.x, to.y - from.y);
+        }
+    }
+
+    /// Le pointeur vient de choisir un objet : si le plan a le clavier, Tab repart de là.
+    pub(crate) fn move_keyboard(&mut self, id: &ObjectId) {
+        if self.current.is_some() {
+            self.current = Some(id.clone());
+        }
+    }
+
+    /// Choisit un objet seul : un câble d'un agrégat vient avec les autres.
+    pub(crate) fn choose(&mut self, id: &ObjectId) {
+        if let Some(target) = self.target_of(id) {
+            self.select_only(self.objects(target));
+        }
+    }
+
+    /// La place d'un objet, en pixels d'écran. `None` si le plan ne le montre pas encore.
+    pub fn place(&self, id: &ObjectId) -> Option<Rect> {
+        self.place_of(self.target_of(id)?)
+    }
+
+    /// Le nom d'un objet, tel que le dit le lecteur d'écran.
+    pub fn name(&self, id: &ObjectId) -> Option<String> {
+        self.spoken(id, self.is_selected(id))
+    }
+
+    fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
+        if let Some(device) = self.document.device(id) {
+            return Some(texts::spoken_device(device, chosen));
+        }
+        let link = self.document.links().iter().find(|link| link.id == *id)?;
+        Some(texts::spoken_link(&self.document, link, chosen))
+    }
+
+    /// Entrée, ou Espace : choisit l'objet qui a le clavier. `also` : l'ajoute, ou le retire s'il était choisi.
+    pub fn choose_current(&mut self, also: bool) {
+        let Some(target) = self.current.as_ref().and_then(|id| self.target_of(id)) else {
+            return;
+        };
+        let objects = self.objects(target);
+        if also {
+            self.toggle(&objects);
+        } else {
+            self.select_only(objects);
+        }
+    }
+
+    /// Le document vient de changer, et pas encore le plan. Si l'objet qui avait le clavier est parti, le suivant le prend, sinon
+    /// le précédent : Tab repart de là.
+    pub(super) fn keep_current(&mut self) {
+        let Some(place) = self.current.as_ref().and_then(|id| self.place_in_order(id)) else {
+            return;
+        };
+        let order = &self.plan.order;
+        let mut near = order[place..].iter().chain(order[..place].iter().rev());
+        self.current = near.find_map(|target| self.objects(*target).into_iter().next());
+    }
+
+    fn place_in_order(&self, id: &ObjectId) -> Option<usize> {
+        let target = self.target_of(id)?;
+        self.plan.order.iter().position(|other| *other == target)
+    }
+
+    /// Ce que désigne un identifiant dans le plan.
+    fn target_of(&self, id: &ObjectId) -> Option<Target> {
+        self.plan.target(id.as_str())
+    }
+
+    /// `None` si l'objet n'est plus dans le document.
+    fn spot(&self, target: Target) -> Option<Spot> {
+        let id = self.objects(target).into_iter().next()?;
+        let chosen = self.is_selected(&id);
+        let name = self.spoken(&id, chosen)?;
+        Some(Spot {
+            target,
+            name,
+            chosen,
+            place: self.place_of(target)?,
+            id,
+        })
+    }
+
+    /// La place d'un objet à l'écran, là où il se voit : un déplacement en cours compte.
+    fn place_of(&self, target: Target) -> Option<Rect> {
+        let shown = self.plan.document();
+        match target {
+            Target::Device(rank) => {
+                let device = self.document.device(&shown.devices().get(rank)?.id)?;
+                let mut center = Point::new(device.position.x, device.position.y);
+                let moves = self.live().is_some_and(|live| live.touches(&device.id));
+                if let Some(by) = self.dragged().filter(|_| moves) {
+                    center = Point::new(center.x + by.x, center.y + by.y);
+                }
+                let side = kyf_layout::side(device.size).max(MIN_TARGET / self.view.zoom);
+                Some(self.view.rect_to_screen(&Rect::square(center, side)))
+            }
+            Target::Cable(rank) => {
+                let link = shown.links().get(rank)?;
+                let all = self.scene().items.iter().enumerate();
+                let own = all.filter(|(item, _)| self.plan.ties.owner(*item) == Some(target));
+                let own = own.map(|(_, item)| item);
+                let live = self.live().filter(|live| live.touches(&link.id));
+                let moving = live.into_iter().flat_map(|live| &live.moving().items);
+                let moving = moving.filter(|item| *item.object == *link.id.as_str());
+                let is_line = |shape: &Shape| matches!(shape, Shape::Path { .. } | Shape::Ring { .. });
+                let place = |items: &mut dyn Iterator<Item = &Item>| {
+                    let lines = items.filter(|item| is_line(&item.shape));
+                    let places = lines.filter_map(|item| item.on_screen(&self.view));
+                    places.reduce(|all, one| all.union(&one))
+                };
+                place(&mut moving.into_iter()).or_else(|| place(&mut own.into_iter()))
+            }
+            Target::Cables(_) => None,
+        }
+    }
+}
+
+/// Le plus petit décalage qui fait tenir une place dans une zone. Trop grande, c'est son début qui se voit.
+fn slide((low, high): (f64, f64), (start, end): (f64, f64)) -> f64 {
+    (end - high).min(0.0).max(start - low)
+}

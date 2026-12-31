@@ -1,6 +1,6 @@
 # Déplacer un équipement, lot 3
 
-Relevé du 30 décembre 2026, version de livraison, sans ouvrir de fenêtre. Seul le calcul est mesuré : le dessin à l'écran s'y ajoute.
+Relevé du 30 décembre 2026, version de livraison, sans ouvrir de fenêtre. D'abord le calcul seul ; le dessin à l'écran est dans la dernière partie.
 
 Ce jour-là, le poste est presque deux fois plus lent que lors du relevé des tracés : le code d'avant ce lot prend 30 ms pour tracer 2 000 équipements, au lieu de 19. Il en faut autant avec le nouveau, sans mémoire : l'ouverture n'a pas ralenti.
 
@@ -76,3 +76,21 @@ Une action entière, par la session, sur l'équipement le plus relié. Essai `le
 Recevoir un plan, c'est surtout libérer l'ancien : 4,2 ms sur 4,7 à 2 000. Le reste refait la mémoire des deux pas voisins et le relief.
 
 **L'ouverture** prend 1 ms de plus à 2 000 équipements, soit 1 % : c'est retenir les routes. Cent ouvertures de chaque version, en alternance : 100,9 ms avant, 102,1 après. Le parcours, le déplacement et le survol n'ont pas changé.
+
+## À l'écran, dessin compris
+
+Relevé du 30 décembre 2026 : `mesurer --rapide --geste`, image de 2 560 × 1 440 rendue dans une texture, RTX 4080 SUPER. Le geste passe par les mêmes événements que la souris. Une image entière, en millisecondes : médiane, puis 95 %, puis la pire. L'objectif est 16,7.
+
+| Équipements déplacés | 500 à 35 % | 500 à 100 % | 2 000 à 35 % | 2 000 à 100 % |
+|---|---|---|---|---|
+| Le plus relié | 0,6 – 0,8 – 1,1 | 0,7 – 0,9 – 1,5 | 0,9 – 1,4 – 2,4 | 1,1 – 2,1 – 2,9 |
+| Un sur cinq | 2,2 – 2,8 – 3,7 | 0,6 – 3,1 – 4,4 | 6,0 – 7,7 – 10,8 | 1,2 – 8,3 – 10,8 |
+| Un sur deux | 3,3 – 4,3 – 5,0 | 0,7 – 4,3 – 5,6 | 3,5 – 5,0 – 6,8 | 1,6 – 4,6 – 7,1 |
+| Première image du geste | 3 à 7 | 3 à 9 | 9 à 16 | 11 à 19 |
+| Pire image, du lâcher au nouveau plan | 1,1 à 1,5 | 1,1 à 2,0 | 3,5 à 4,7 | 3,5 à 5,4 |
+
+Le nouveau plan arrive 12 à 14 ms après le lâcher à 500 équipements, 50 à 71 à 2 000. D'ici là, l'écran garde la dernière image du geste.
+
+La première image prépare le geste et le dessin de ce qui ne bouge pas : à 2 000 équipements, elle peut dépasser une image. L'ancien plan se libère sur un autre fil.
+
+Pas mesuré : le rendu logiciel, et le défilement au bord de la fenêtre, où ce dessin se refait à chaque image.

@@ -2,7 +2,8 @@
 //!
 //! Le parcours est celui du bouton « Lancer l'essai », puis un déplacement à 35 %, le zoom le plus chargé : tous
 //! les noms y sont, et un pointeur qui y passe d'équipement en équipement. L'image est rendue dans une texture, et la
-//! mesure attend la fin du dessin. Options : `--rapide` (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en peigne).
+//! mesure attend la fin du dessin. Options : `--rapide` (carte graphique seule), `--logiciel` (rendu logiciel seul), `--echelle 1.5`, `--peigne` (câbles rangés en
+//! peigne), `--geste` (seulement des équipements que l'on déplace, à la souris).
 
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
@@ -80,6 +81,8 @@ struct Bench<'a> {
     frame: usize,
     /// Où est le pointeur, en pixels logiques.
     pointer: Option<Pos2>,
+    /// Le bouton gauche qui change à la prochaine image : enfoncé ou relâché.
+    button: Option<bool>,
     /// Durée de l'ouverture : tracés, scène, index et dessins à préparer. En millisecondes.
     opening: f64,
     /// Durée du schéma seul, avec une adresse par équipement. En millisecondes.
@@ -129,6 +132,7 @@ impl<'a> Bench<'a> {
             scale,
             frame: 0,
             pointer: None,
+            button: None,
             opening,
             addressed,
         }
@@ -151,6 +155,14 @@ impl<'a> Bench<'a> {
             viewport.native_pixels_per_point = Some(self.scale);
         }
         input.events.extend(self.pointer.map(egui::Event::PointerMoved));
+        if let (Some(pos), Some(pressed)) = (self.pointer, self.button.take()) {
+            input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
         self.frame += 1;
         let start = Instant::now();
         let mut output = self.context.run_ui(input, |ui| self.app.show(ui, None));
@@ -243,6 +255,82 @@ impl<'a> Bench<'a> {
     }
 }
 
+impl Bench<'_> {
+    /// Déplace des équipements à la souris, au milieu de la fenêtre, puis les lâche. Le premier est celui que l'on tient.
+    fn gesture(&mut self, name: &str, zoom: f64, objects: &[ObjectId]) -> Result<(), Box<dyn Error>> {
+        let (width, height) = self.size();
+        let session = self.app.session_mut();
+        session.reveal(&objects[0]);
+        session.zoom_to(zoom, Point::new(width / 2.0, height / 2.0));
+        session.select_only(objects.iter().cloned());
+        let middle = Pos2::new(width as f32 / 2.0, height as f32 / 2.0);
+        self.pointer = Some(middle);
+        // Le temps des dessins exacts et du relief.
+        for _ in 0..40 {
+            self.draw()?;
+        }
+        self.button = Some(true);
+        let first = self.draw()?.full;
+        let mut times = Vec::new();
+        for rank in 0..self.target.frames / 2 {
+            // Un aller et retour, trois pixels par image.
+            let along = (rank as f32 * 3.0 + 20.0) % 400.0;
+            let along = along.min(400.0 - along);
+            self.pointer = Some(middle + vec2(along, along / 2.0));
+            times.push(self.draw()?);
+        }
+        assert!(self.app.session().dragged().is_some(), "rien ne se déplace");
+        // La première image du geste prépare la couche qui ne bouge pas.
+        let begin = times.remove(0).full;
+        for (label, read) in [
+            ("construire", (|times| times.build) as fn(&Times) -> f64),
+            ("complet", |times| times.full),
+        ] {
+            if let Some(summary) = Summary::new(times.iter().map(read)) {
+                println!(
+                    "  {name:<22} {label:<12} {:>7.2} {:>7.2} {:>7.2} {:>7.2}",
+                    summary.median, summary.p95, summary.p99, summary.worst
+                );
+            }
+        }
+        self.button = Some(false);
+        let mut worst = self.draw()?.build;
+        let (start, mut frames) = (Instant::now(), 0);
+        while !self.app.is_settled() {
+            worst = worst.max(self.draw()?.build);
+            frames += 1;
+        }
+        let waited = start.elapsed().as_secs_f64() * 1000.0;
+        worst = worst.max(self.draw()?.build);
+        println!(
+            "  {name:<22} appui {first:.2}, départ {begin:.2}, au lâcher {worst:.2} au pire ; plan {waited:.0} ms après, en {frames} images"
+        );
+        Ok(())
+    }
+}
+
+/// Le plus relié, un sur cinq, et la moitié.
+fn chosen(document: &Document) -> Vec<(&'static str, Vec<ObjectId>)> {
+    let links = |id: &ObjectId| {
+        let links = document.links().iter();
+        links
+            .filter(|link| link.a.device == *id || link.b.device == *id)
+            .count()
+    };
+    let ids: Vec<ObjectId> = document
+        .devices()
+        .iter()
+        .map(|device| device.id.clone())
+        .collect();
+    let most = ids.iter().max_by_key(|id| links(id)).cloned();
+    let every = |step| -> Vec<ObjectId> { ids.iter().step_by(step).cloned().collect() };
+    vec![
+        ("le plus relié", most.into_iter().collect()),
+        ("un sur cinq", every(5)),
+        ("un sur deux", every(2)),
+    ]
+}
+
 /// Un grand réseau, complété jusqu'à `links` câbles.
 fn dense(devices: usize, links: usize) -> Result<Document, Box<dyn Error>> {
     let base = samples::generated(devices)?;
@@ -285,6 +373,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let options: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| options.iter().any(|option| option == name);
     let (quick, software_only, combed) = (has("--rapide"), has("--logiciel"), has("--peigne"));
+    let gesture = has("--geste");
     let scale = options
         .iter()
         .position(|option| option == "--echelle")
@@ -337,6 +426,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (width, height) = bench.size();
             println!("  ouverture              {:>7.2}", bench.opening);
             println!("  schéma et adresses     {:>7.2}", bench.addressed);
+            if gesture {
+                bench.draw()?;
+                for zoom in [0.35, 1.0] {
+                    for (name, objects) in chosen(&bench.app.session().document().clone()) {
+                        let name = format!("{name}, {:.0} %", zoom * 100.0);
+                        bench.gesture(&name, zoom, &objects)?;
+                    }
+                }
+                continue;
+            }
             // La première image cadre tout le plan.
             println!("  première image         {:>7.2}", bench.draw()?.full);
             let whole = bench.app.session().view();

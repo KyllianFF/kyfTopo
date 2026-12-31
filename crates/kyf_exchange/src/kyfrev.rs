@@ -372,6 +372,7 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
         devices.push(Device {
             address,
             interfaces,
+            locked: matches!(device.verrou, Loose::Read(true)),
             ..new_device(id, kind, device, position, report)
         });
     }

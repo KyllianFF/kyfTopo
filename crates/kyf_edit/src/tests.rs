@@ -134,9 +134,56 @@ fn un_equipement_part_avec_ses_cables_et_ses_agregats() {
         devices: vec!["B".to_owned()],
         links: vec![pair("A", "B"), pair("B", "C")],
         aggregates: vec!["Po1".to_owned()],
+        ..Report::default()
     };
     assert_eq!(transaction.report, expected);
     assert_eq!(next.apply(&transaction.patch.reversed()).unwrap(), start);
+}
+
+/// Le même document, avec ces équipements verrouillés.
+fn locked(names: &str) -> Document {
+    let start = document();
+    let names = ids(names);
+    let devices = start.devices().iter().cloned().map(|device| Device {
+        locked: names.contains(&device.id),
+        ..device
+    });
+    Document::new("Essai", devices.collect(), start.links().to_vec())
+        .unwrap()
+        .with_aggregates(start.aggregates().to_vec())
+        .unwrap()
+}
+
+#[test]
+fn un_equipement_verrouille_ne_bouge_pas() {
+    let start = locked("b");
+    let next = done(&start, &shift("a b c", 20.0, 0.0));
+    let places: Vec<f64> = next.devices().iter().map(|device| device.position.x).collect();
+    assert_eq!(places, [20.0, 100.0, 220.0]);
+    // Un seul bout a bougé : les tracés restent.
+    assert_eq!(next.links(), start.links());
+    assert!(planned(&start, &shift("b", 20.0, 0.0)).patch.is_empty());
+    // Sa place ne retient pas non plus les autres au bord du plan.
+    let left = reach(&start, &ids("a b"), at(1e9, 0.0));
+    assert_eq!(left, Ok(at(MAX_COORDINATE, 0.0)));
+}
+
+#[test]
+fn un_equipement_verrouille_ne_part_pas() {
+    let start = locked("a");
+    let alone = planned(&start, &delete("a"));
+    assert!(alone.patch.is_empty());
+    assert_eq!(alone.report.locked, ["A"]);
+    // Il garde ses câbles, sauf ceux de ce qui part.
+    let transaction = planned(&start, &delete("c a"));
+    let next = start.apply(&transaction.patch).unwrap();
+    assert_eq!(next.devices(), &start.devices()[..2]);
+    assert_eq!(next.links(), &start.links()[..1]);
+    assert_eq!(transaction.report.devices, ["C"]);
+    assert_eq!(transaction.report.locked, ["A"]);
+    assert_eq!(next.aggregates(), start.aggregates());
+    // Ses câbles choisis partent.
+    assert_eq!(done(&start, &delete("a ab")).links(), &start.links()[1..]);
 }
 
 #[test]
@@ -180,11 +227,10 @@ fn les_identifiants_tires_sont_libres() {
     assert_ne!(one(Ids::random()), one(Ids::random()));
 }
 
-/// Un document, son historique et sa sélection, comme les tiendra une session.
+/// Un document et son historique, comme les tient une session.
 struct Desk {
     document: Document,
     history: History,
-    selection: Vec<ObjectId>,
 }
 
 impl Desk {
@@ -192,21 +238,14 @@ impl Desk {
         Self {
             document: document(),
             history,
-            selection: ids("a"),
         }
     }
 
-    /// Décale `a` vers la droite ; dans un geste, s'il est donné.
-    fn push(&mut self, by: f64, gesture: Option<u64>) {
+    /// Décale `a` vers la droite.
+    fn push(&mut self, by: f64) {
         let patch = planned(&self.document, &shift("a", by, 0.0)).patch;
         self.document = self.document.apply(&patch).unwrap();
-        let (before, after) = (self.selection.clone(), self.selection.clone());
-        match gesture {
-            Some(gesture) => {
-                self.history.push_joined(gesture, patch, before, after);
-            }
-            None => self.history.push(patch, before, after),
-        }
+        self.history.push(patch);
     }
 
     fn undo(&mut self) -> bool {
@@ -223,7 +262,6 @@ impl Desk {
         let found = restored.is_some();
         if let Some(restored) = restored {
             self.document = restored.document;
-            self.selection = restored.selection;
         }
         found
     }
@@ -237,7 +275,7 @@ impl Desk {
 fn deux_cents_pas_s_annulent_puis_se_retablissent() {
     let mut desk = Desk::new(History::default());
     for _ in 0..=MAX_STEPS {
-        desk.push(20.0, None);
+        desk.push(20.0);
     }
     let last = desk.document.clone();
     assert_eq!((0..=MAX_STEPS).filter(|_| desk.undo()).count(), MAX_STEPS);
@@ -250,75 +288,28 @@ fn deux_cents_pas_s_annulent_puis_se_retablissent() {
 #[test]
 fn une_nouvelle_action_oublie_ce_qui_etait_annule() {
     let mut desk = Desk::new(History::default());
-    desk.push(20.0, None);
+    desk.push(20.0);
     desk.undo();
     // Sans effet : « Rétablir » reste.
-    desk.push(0.0, None);
-    desk.push(0.0, Some(1));
+    desk.push(0.0);
     assert!(desk.history.can_redo() && !desk.history.can_undo());
-    desk.push(40.0, None);
+    desk.push(40.0);
     assert!(!desk.history.can_redo());
     desk.undo();
     assert_eq!(desk.place(), 0.0);
 }
 
 #[test]
-fn une_fleche_tenue_fait_un_seul_pas() {
-    let mut desk = Desk::new(History::default());
-    for _ in 0..10 {
-        desk.push(20.0, Some(1));
-    }
-    desk.history.close();
-    desk.push(20.0, Some(1));
-    assert_eq!(desk.place(), 220.0);
-    assert!(desk.undo());
-    assert_eq!(desk.place(), 200.0);
-    // Annuler termine le geste : la répétition suivante n'agrandit pas un pas plus ancien.
-    desk.push(1.0, Some(1));
-    assert!(desk.undo() && desk.undo());
-    assert_eq!(desk.place(), 0.0);
-    assert!(!desk.undo());
-}
-
-#[test]
-fn un_autre_geste_ou_une_autre_selection_fait_un_autre_pas() {
-    let mut desk = Desk::new(History::default());
-    desk.push(20.0, Some(1));
-    desk.push(20.0, Some(2));
-    desk.selection = ids("b a");
-    desk.push(20.0, Some(2));
-    assert!(desk.undo());
-    assert_eq!(desk.selection, ids("b a"));
-    assert!(desk.undo());
-    assert_eq!(desk.selection, ids("a"));
-    assert!(desk.undo() && !desk.undo());
-}
-
-#[test]
-fn un_geste_revenu_au_depart_ne_laisse_aucun_pas() {
-    let mut desk = Desk::new(History::default());
-    desk.push(20.0, None);
-    desk.push(20.0, Some(1));
-    desk.push(-20.0, Some(1));
-    // Le même geste repart : il ne doit pas grossir le pas d'avant, qui n'est pas à lui.
-    desk.push(5.0, Some(1));
-    assert!(desk.undo());
-    assert_eq!(desk.place(), 20.0);
-    assert!(desk.undo() && !desk.undo());
-    assert_eq!(desk.place(), 0.0);
-}
-
-#[test]
 fn les_pas_les_plus_lourds_chassent_les_plus_anciens() {
     let mut alone = Desk::new(History::default());
-    alone.push(20.0, None);
+    alone.push(20.0);
     let one = alone.history.weight();
     assert!(one > 0);
     // Un pas trop lourd à lui seul reste ; avec de la place pour trois et demi, il en reste trois.
     for (room, expected) in [(1, 1), (one * 7 / 2, 3)] {
         let mut desk = Desk::new(History::with_limits(MAX_STEPS, room));
         for _ in 0..9 {
-            desk.push(20.0, None);
+            desk.push(20.0);
         }
         assert!(desk.history.weight() <= room.max(one));
         assert_eq!((0..9).filter(|_| desk.undo()).count(), expected);
@@ -328,7 +319,7 @@ fn les_pas_les_plus_lourds_chassent_les_plus_anciens() {
 #[test]
 fn un_historique_sur_le_mauvais_document_ne_change_rien() {
     let mut desk = Desk::new(History::default());
-    desk.push(20.0, None);
+    desk.push(20.0);
     let good = std::mem::replace(&mut desk.document, document());
     assert_eq!(desk.history.undo(&desk.document).unwrap_err().code(), "MDL-008");
     assert!(desk.history.can_undo() && !desk.history.can_redo());
@@ -351,33 +342,31 @@ impl Extra for Word {
 fn chaque_pas_garde_ce_qu_on_lui_confie() {
     let mut document = document();
     let mut history: History<Word> = History::default();
-    let mut push = |history: &mut History<Word>, by: f64, gesture: u64| {
-        let patch = planned(&document, &shift("a", by, 0.0)).patch;
+    let mut push = |history: &mut History<Word>| {
+        let patch = planned(&document, &shift("a", 20.0, 0.0)).patch;
         document = document.apply(&patch).unwrap();
-        history.push_joined(gesture, patch, Vec::new(), Vec::new())
+        history.push(patch);
+        document.clone()
     };
     let write = |history: &mut History<Word>, word| {
         history.revise(|last, _| last.unwrap().0 = word);
     };
     history.revise(|last, next| assert!(last.is_none() && next.is_none()));
-    push(&mut history, 20.0, 1);
+    push(&mut history);
     let bare = history.weight();
     write(&mut history, "un");
     assert_eq!(history.weight(), bare + 2);
-    // Le même geste garde son mot ; un autre a le sien.
-    push(&mut history, 20.0, 1);
-    push(&mut history, 20.0, 2);
+    // Un autre pas a le sien.
+    let last = push(&mut history);
     assert_eq!(history.around(), (Some(&Word("")), None));
     write(&mut history, "deux");
-    // Le geste revenu à son départ rend le sien.
-    assert_eq!(push(&mut history, -20.0, 2), Some(Word("deux")));
-    assert_eq!(history.around(), (Some(&Word("un")), None));
-    assert_eq!(history.weight(), bare + 2);
-    history.undo(&document).unwrap().unwrap();
+    let first = history.undo(&last).unwrap().unwrap().document;
+    assert_eq!(history.around(), (Some(&Word("un")), Some(&Word("deux"))));
+    history.undo(&first).unwrap().unwrap();
     assert_eq!(history.around(), (None, Some(&Word("un"))));
     history.revise(|last, next| {
         assert!(last.is_none());
         next.unwrap().0 = "";
     });
-    assert_eq!(history.weight(), bare);
+    assert_eq!(history.weight(), 2 * bare + 4);
 }

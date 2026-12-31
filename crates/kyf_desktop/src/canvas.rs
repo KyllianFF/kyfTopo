@@ -1,22 +1,28 @@
-//! Le plan : ce qu'on y voit et les gestes qu'on y fait.
+//! Le plan : ce qu'on y voit. Les gestes et le clavier passent par [`kyf_app::tools`].
 //!
 //! La scène est peinte telle quelle à chaque image, à la taille finale en pixels physiques : le texte est mis en
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
 use crate::drawings::{Drawings, WHITE, push_quad};
+use crate::input;
+use crate::menu;
 use crate::relief::{self, FRAME, Raised, Relief, kept};
+use crate::still::{self, Still};
 use crate::theme::{self, Palette};
 use eframe::egui::{
-    self, Color32, CursorIcon, Key, PointerButton, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
-    TextureId, Ui, Vec2, WidgetInfo, accesskit, epaint::Mesh, pos2, text::LayoutJob, vec2,
+    self, Color32, CursorIcon, Event, EventFilter, Id, Pos2, Rect, Response, Sense, Shape, Stroke,
+    StrokeKind, TextureId, Ui, Vec2, WidgetInfo, accesskit, epaint::Mesh, pos2, text::LayoutJob, vec2,
 };
 use kyf_app::device_side;
-use kyf_app::focus::{Mark, Target};
-use kyf_app::model::DeviceSize;
-use kyf_app::session::{Session, Shown};
+use kyf_app::focus::{Focus, Mark, Target};
+use kyf_app::model::{DeviceSize, ObjectId};
+use kyf_app::session::{Insets, Session, Shown};
+use kyf_app::shortcuts::{Chord, Key};
+use kyf_app::texts;
+use kyf_app::tools::{Cursor, Effect, Input, Tools};
 use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, Side, TEXT_SIZE};
 use kyf_scene::path::{Ellipse, Pen, Step};
-use kyf_scene::{Point, SIMPLE_BELOW, Token, View};
+use kyf_scene::{Item, Point, SIMPLE_BELOW, Token, View};
 
 /// Ce qui touche presque l'écran est peint aussi : les places sont arrondies au pixel, et un carré simplifié peut
 /// dépasser d'un pixel de son dessin. En pixels logiques.
@@ -37,6 +43,14 @@ const SHARP: f32 = 0.7;
 const FRAME_AWAY: f32 = 6.0;
 /// Épaisseur de ce cadre au-dehors.
 const FRAME_LINE: f32 = 2.0;
+/// Le double contour d'un câble choisi : ce que chaque passage ajoute à son trait, en pixels.
+const CABLE_OUTLINE: [(f32, Token); 2] = [(8.0, Token::Selection), (4.0, Token::Plan)];
+/// Entre un objet et le cadre du clavier, puis l'épaisseur de celui-ci.
+const KEYBOARD: (f32, f32) = (2.0, 2.0);
+/// Part de la couleur du choix dans le fond du cadre de sélection.
+const FRAME_FILL: f32 = 0.1;
+/// Les tirets d'un alignement : trait, vide, et écart avec les deux dessins.
+const GUIDE: (f32, f32, f32) = (6.0, 4.0, 4.0);
 /// Largeur et hauteur d'une bulle, au plus : signes par ligne en pixels, puis lignes.
 const BUBBLE: (f32, usize) = (360.0, 14);
 /// Marges dans une bulle, puis entre elle et son étiquette.
@@ -52,22 +66,39 @@ pub struct Canvas {
     /// Heure du dernier défilement d'un pavé tactile, tant que son geste dure.
     touchpad: Option<f64>,
     relief: Relief,
+    still: Still,
+    /// Les objets que le clavier peut atteindre à la prochaine touche, tels qu'egui les connaît.
+    zones: Vec<(Id, ObjectId)>,
+    /// Un menu ou une question avait le clavier à la dernière image.
+    was_held: bool,
     /// Où est le pointeur, s'il survole quelque chose.
     pointer: Option<Point>,
     /// Nombre d'éléments peints à la dernière image.
     pub painted: usize,
 }
 
+/// Ce que la fenêtre dit au plan.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Around {
+    /// La place des barres.
+    pub insets: Insets,
+    /// Les gestes sont ignorés : un essai est en cours.
+    pub locked: bool,
+    /// Un menu ou une question a le clavier.
+    pub held: bool,
+}
+
 impl Canvas {
-    /// Pose le plan sur toute la place. `locked` : les gestes sont ignorés, un essai est en cours.
+    /// Pose le plan sur toute la place, et rend ce que les outils demandent à la fenêtre.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         session: &mut Session,
         drawings: &mut Drawings,
-        locked: bool,
-    ) -> Response {
-        // Pas d'arrêt du clavier ici : la recherche mène aux équipements.
+        tools: &mut Tools,
+        around: Around,
+    ) -> Vec<Effect> {
+        // Pas d'arrêt du clavier ici : il va aux objets, voir `keyboard`.
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| {
             let document = session.document();
@@ -82,37 +113,255 @@ impl Canvas {
                 ),
             )
         });
-        if !locked {
-            self.gestures(ui, &response, rect, session);
+        self.keep_keyboard(ui, session, around);
+        let before = session.current().cloned();
+        let effects = self.events(ui, rect, session, tools, around);
+        if before.is_some()
+            && session.current() != before.as_ref()
+            && let Some(id) = session.current()
+        {
+            // L'objet qui avait le clavier vient de partir, ou la souris en a choisi un autre : le clavier suit.
+            let zone = zone(ui, id);
+            ui.memory_mut(|memory| memory.request_focus(zone));
         }
+        if !around.locked {
+            self.scrolling(ui, &response, rect, session);
+            if tools.is_busy() || response.hovered() {
+                ui.ctx().set_cursor_icon(match tools.cursor() {
+                    Cursor::Arrow => CursorIcon::Default,
+                    Cursor::Open => CursorIcon::Grab,
+                    Cursor::Closed => CursorIcon::Grabbing,
+                    Cursor::Move => CursorIcon::Move,
+                });
+            }
+            if tools.scrolls() {
+                ui.ctx().request_repaint();
+            }
+        }
+        let current = self.keyboard(ui, rect, session, around);
         let moving = self.zooming(ui, session.view().zoom);
-        self.hover(&response, rect, session, moving || locked);
+        let busy = moving || around.locked || tools.is_busy();
+        self.hover(&response, rect, session, busy);
         self.paint(ui, rect, session, drawings, moving);
-        response
+        marks(ui, rect, session, tools, current);
+        effects
     }
 
-    fn gestures(&mut self, ui: &Ui, response: &Response, rect: Rect, session: &mut Session) {
+    /// Vrai si l'objet courant du plan a le clavier.
+    pub fn has_keyboard(&self, ui: &Ui) -> bool {
+        let focused = ui.memory(|memory| memory.focused());
+        focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
+    }
+
+    /// Donne le clavier à un objet, comme si Tab y était arrivé.
+    pub fn give_keyboard(&mut self, ui: &Ui, session: &mut Session, id: &ObjectId, insets: Insets) {
+        session.go_to(Some(id), insets);
+        let zone = zone(ui, id);
+        ui.memory_mut(|memory| memory.request_focus(zone));
+        self.zones.push((zone, id.clone()));
+        ui.ctx().request_repaint();
+    }
+
+    /// Avant les événements : le clavier a pu quitter le plan, ou y revenir d'un menu qui s'est fermé.
+    fn keep_keyboard(&mut self, ui: &Ui, session: &mut Session, around: Around) {
+        let was_held = std::mem::replace(&mut self.was_held, around.held);
+        if around.held || session.current().is_none() || self.has_keyboard(ui) {
+            return;
+        }
+        let is_free = ui.memory(|memory| memory.focused().is_none());
+        if was_held && is_free {
+            if let Some(id) = session.current() {
+                let zone = zone(ui, id);
+                ui.memory_mut(|memory| memory.request_focus(zone));
+            }
+        } else {
+            session.go_to(None, around.insets);
+        }
+    }
+
+    /// Donne aux outils les événements de cette image, dans leur ordre, puis la fin de celle-ci.
+    fn events(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        session: &mut Session,
+        tools: &mut Tools,
+        around: Around,
+    ) -> Vec<Effect> {
+        let ctx = ui.ctx();
+        let (events, held, seconds, buttons) = ctx.input(|input| {
+            (
+                input.events.clone(),
+                input.modifiers,
+                f64::from(input.stable_dt),
+                input::buttons(&input.pointer),
+            )
+        });
+        let is_typing = ctx.text_edit_focused();
+        // Sur un bouton, Entrée, Espace et les flèches sont à lui.
+        let mut is_elsewhere = ui.memory(|memory| memory.focused().is_some()) && !self.has_keyboard(ui);
+        let mut effects = Vec::new();
+        // Une souris rapide envoie dix places par image : seule la dernière compte.
+        let mut moved = None;
+        for event in events {
+            let input = match event {
+                Event::PointerMoved(pos) => {
+                    moved = Some(pos);
+                    continue;
+                }
+                Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    let Some(button) = input::button(button) else {
+                        continue;
+                    };
+                    let (at, mods) = (local(rect, pos), input::mods(modifiers));
+                    if !pressed {
+                        Input::Release { at, button, mods }
+                    } else if rect.contains(pos)
+                        && ctx.layer_id_at(pos).is_none_or(|layer| layer == ui.layer_id())
+                    {
+                        menu::close(ctx);
+                        if is_elsewhere {
+                            ui.memory_mut(|memory| {
+                                if let Some(focused) = memory.focused() {
+                                    memory.surrender_focus(focused);
+                                }
+                            });
+                            is_elsewhere = false;
+                        }
+                        Input::Press { at, button, mods }
+                    } else {
+                        continue;
+                    }
+                }
+                Event::Text(text) if !is_typing && !around.held && !around.locked => {
+                    for chord in input::typed(&text) {
+                        let input = Input::KeyDown { chord, repeat: false };
+                        push(&mut effects, tools.handle(input, session));
+                    }
+                    continue;
+                }
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed,
+                    repeat,
+                    modifiers,
+                } => {
+                    let Some(key) = input::key(key, physical_key, modifiers) else {
+                        continue;
+                    };
+                    let is_for_all = matches!(key, Key::Escape | Key::F12);
+                    let is_for_focus = matches!(key, Key::Arrow(_) | Key::Enter | Key::Space | Key::Menu);
+                    if !pressed {
+                        Input::KeyUp(key)
+                    } else if is_for_all
+                        || !(is_typing || around.held || around.locked || is_for_focus && is_elsewhere)
+                    {
+                        let chord = Chord::new(input::mods(modifiers), key);
+                        Input::KeyDown { chord, repeat }
+                    } else {
+                        continue;
+                    }
+                }
+                Event::WindowFocused(false) => Input::FocusLost,
+                _ => continue,
+            };
+            if around.locked && !matches!(input, Input::KeyDown { .. }) {
+                continue;
+            }
+            if let Some(pos) = moved.take() {
+                let at = local(rect, pos);
+                push(&mut effects, tools.handle(Input::Move { at }, session));
+            }
+            push(&mut effects, tools.handle(input, session));
+        }
+        if !around.locked {
+            if let Some(pos) = moved {
+                let at = local(rect, pos);
+                push(&mut effects, tools.handle(Input::Move { at }, session));
+            }
+            let mods = input::mods(held);
+            let tick = Input::Tick {
+                seconds,
+                mods,
+                buttons,
+            };
+            push(&mut effects, tools.handle(tick, session));
+        }
+        effects
+    }
+
+    /// Déclare à egui l'objet qui a le clavier et ses deux voisins : Tab passe de l'un à l'autre, puis sort du plan. Rend la
+    /// place de celui qui l'a.
+    fn keyboard(&mut self, ui: &Ui, rect: Rect, session: &mut Session, around: Around) -> Option<Rect> {
+        let spots = session.spots();
+        self.zones.clear();
+        let mut clicked = None;
+        for spot in [spots.previous, spots.current, spots.next].into_iter().flatten() {
+            let id = zone(ui, &spot.id);
+            let place = on_window(rect, &spot.place);
+            let place = place.intersect(rect);
+            let place = if place.is_positive() {
+                place
+            } else {
+                Rect::from_min_size(rect.min, vec2(1.0, 1.0))
+            };
+            let node = ui.interact(place, id, Sense::focusable_noninteractive());
+            node.widget_info(|| WidgetInfo::labeled(accesskit::Role::Button, true, &spot.name));
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.add_action(accesskit::Action::Click);
+            });
+            if ui.input(|input| input.has_accesskit_action_request(id, accesskit::Action::Click)) {
+                clicked = Some(spot.id.clone());
+            }
+            self.zones.push((id, spot.id));
+        }
+        if around.held {
+            return None;
+        }
+        if let Some(id) = clicked {
+            // Le lecteur d'écran clique : comme Entrée sur cet objet.
+            let zone = zone(ui, &id);
+            ui.memory_mut(|memory| memory.request_focus(zone));
+            session.go_to(Some(&id), around.insets);
+            session.choose_current(false);
+            ui.ctx().request_repaint();
+        }
+        let focused = ui.memory(|memory| memory.focused());
+        let reached = self.zones.iter().find(|(id, _)| Some(*id) == focused);
+        let (id, object) = reached.cloned()?;
+        let filter = EventFilter {
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+            ..EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        if session.current() != Some(&object) {
+            session.go_to(Some(&object), around.insets);
+            // Ses voisins ne sont pas les mêmes.
+            ui.ctx().request_repaint();
+        }
+        session.place(&object).map(|place| on_window(rect, &place))
+    }
+
+    /// La molette et le pavé tactile.
+    fn scrolling(&mut self, ui: &Ui, response: &Response, rect: Rect, session: &mut Session) {
         let local = |pos| local(rect, pos);
-        let hand = !ui.ctx().egui_wants_keyboard_input() && ui.input(|input| input.key_down(Key::Space));
-
-        if response.dragged_by(PointerButton::Primary) || response.dragged_by(PointerButton::Middle) {
-            let delta = response.drag_delta();
-            session.pan_by(f64::from(delta.x), f64::from(delta.y));
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        } else if hand && response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        }
-        if response.clicked()
-            && !hand
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            session.select_at(local(pos));
-        }
-
         let Some(pointer) = response.hover_pos() else {
             return;
         };
         self.wheel(ui);
+        // Les événements, pas le défilement : adouci, il dure encore après l'ouverture du menu.
+        let has_turned = |event: &Event| matches!(event, Event::MouseWheel { .. } | Event::Zoom(_));
+        if ui.input(|input| input.events.iter().any(has_turned)) {
+            menu::close(ui.ctx());
+        }
         let (scroll, pinch) = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta()));
         // Pincer, ou Ctrl et la molette. egui met alors le défilement à zéro.
         if pinch != 1.0 {
@@ -178,7 +427,7 @@ impl Canvas {
         if gesture > 0.0 {
             response.ctx.request_repaint_after_secs(gesture as f32);
         }
-        let still = !busy && !response.dragged() && gesture <= 0.0;
+        let still = !busy && gesture <= 0.0;
         let pointer = response.hover_pos().filter(|_| still);
         self.pointer = pointer.map(|pos| local(rect, pos));
         session.hover_at(self.pointer);
@@ -195,6 +444,7 @@ impl Canvas {
             ui.input(|input| input.time),
             still,
         );
+        self.relief.hide(session.aside(), still);
         let entire = session.entire(self.pointer);
         let bubble = session.hovered().filter(|_| entire.is_some());
         self.relief
@@ -208,7 +458,8 @@ impl Canvas {
             rect,
             view,
             screen,
-            colors: theme::plan(ctx.theme()),
+            colors: Palette::now(ctx).scene,
+            focus: session.focus(),
             relief: &self.relief,
             drawings,
             moving,
@@ -220,41 +471,68 @@ impl Canvas {
         };
         let painter = ui.painter_at(rect);
         painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
-        let mut painted = 0;
-        // Les câbles qui ressortent passent devant les autres : aucun câble pâli ne les coupe.
-        let mut raised = Vec::new();
         let relief = &self.relief;
+        let plan = session.plan();
+        let mut painted = 0;
+        let uncovered = relief.uncovered();
         let shown = session.shown(MARGIN, f64::from(RELIEF), |target| {
             relief.raised(target).is_some()
         });
-        let uncovered = relief.uncovered();
-        for shown in shown {
+        let shown = shown.filter(|shown| !shown.covered || uncovered > 0.0);
+        let shown = shown.map(|shown| {
             let Shown {
                 item,
                 target,
                 covered,
             } = shown;
-            if covered && uncovered <= 0.0 {
-                continue;
-            }
-            painted += 1;
-            let cable = matches!(
-                item.shape,
-                kyf_scene::Shape::Path { .. } | kyf_scene::Shape::Ring { .. }
-            );
-            if cable && self.relief.extra(target) > 0.0 {
-                raised.push((item, target));
-                continue;
-            }
-            if !cable {
-                for (item, target) in raised.drain(..) {
-                    brush.item(item, target, 1.0);
+            let share = if covered { uncovered } else { 1.0 };
+            (item, target, share * relief.written(target))
+        });
+        if let Some(live) = session.live() {
+            // Rien ne vient du plan que ses étiquettes : le reste est dans la couche vivante, sans elles.
+            let area = kyf_scene::Rect::from_points(Point::default(), session.size());
+            let is_near = |item: &&Item| {
+                let place = item.on_screen(&view);
+                place.is_some_and(|place| place.intersects(&area.expand(f64::from(RELIEF))))
+            };
+            let of = |item: &Item| plan.target(&item.object);
+            let key = still::Key {
+                stamp: live.stamp(),
+                view,
+                rect,
+                density: ctx.pixels_per_point(),
+                theme: brush.colors,
+                focus: std::sync::Arc::clone(session.focus()),
+            };
+            if let Some((count, shapes)) = self.still.get(&key) {
+                painted += count;
+                brush.shapes.extend(shapes);
+            } else {
+                let items = live.still().items.iter().filter(is_near);
+                let count = brush.layer(items.map(|item| (item, of(item), 1.0)));
+                brush.flush();
+                painted += count;
+                if moving || brush.drawings.late() || relief.next().is_some() {
+                    self.still.forget();
+                } else {
+                    let shapes = std::mem::take(&mut brush.shapes);
+                    let shapes = self.still.keep(ctx, key, count, shapes);
+                    brush.shapes.extend(shapes);
                 }
             }
-            brush.item(item, target, if covered { uncovered } else { 1.0 });
-        }
-        for (item, target) in raised {
-            brush.item(item, target, 1.0);
+            let items = live.moving().items.iter().filter(is_near);
+            painted += brush.layer(items.map(|item| (item, of(item), 1.0)));
+            let labels = shown.filter(|(item, ..)| matches!(item.shape, kyf_scene::Shape::Label(_)));
+            painted += brush.layer(labels);
+            for (item, target, by) in session.carried() {
+                if let kyf_scene::Shape::Label(label) = &item.shape {
+                    painted += 1;
+                    brush.label(label, Some(target), 1.0, by);
+                }
+            }
+        } else {
+            self.still.forget();
+            painted += brush.layer(shown);
         }
         // Par-dessus tout : ce que le survol révèle.
         for (item, target) in session.revealed() {
@@ -263,11 +541,7 @@ impl Canvas {
         }
         brush.flush();
         painter.extend(brush.shapes);
-        let (screen, selection_color, plan) = (
-            brush.screen,
-            color(brush.colors, Token::Selection),
-            color(brush.colors, Token::Plan),
-        );
+        let (screen, colors) = (brush.screen, brush.colors);
         if let Some((place, text)) = entire {
             let place = screen.place(&view, &place);
             bubble_over(&painter, rect, place, text, self.relief.bubble());
@@ -281,16 +555,29 @@ impl Canvas {
             Some(_) => ctx.request_repaint(),
             None => {}
         }
-        selection(ui, rect, session, drawings, &screen, selection_color, plan);
+        selection(ui, rect, session, drawings, &screen, colors);
     }
-}
-
-fn color(colors: kyf_scene::theme::Theme, token: Token) -> Color32 {
-    rgb(colors.color(token))
 }
 
 fn rgb([red, green, blue]: kyf_scene::theme::Rgb) -> Color32 {
     Color32::from_rgb(red, green, blue)
+}
+
+fn push(effects: &mut Vec<Effect>, effect: Effect) {
+    if effect != Effect::None {
+        effects.push(effect);
+    }
+}
+
+/// Le nom d'un objet pour egui.
+fn zone(ui: &Ui, id: &ObjectId) -> Id {
+    ui.scope_id().with(("objet", id.as_str()))
+}
+
+/// Une place donnée depuis le coin du plan, dans la fenêtre.
+fn on_window(rect: Rect, place: &kyf_scene::Rect) -> Rect {
+    let pos = |point: Point| rect.min + vec2(point.x as f32, point.y as f32);
+    Rect::from_min_max(pos(place.min), pos(place.max))
 }
 
 /// Une position de la fenêtre, depuis le coin du plan.
@@ -305,6 +592,7 @@ struct Brush<'a> {
     view: View,
     screen: Screen,
     colors: kyf_scene::theme::Theme,
+    focus: &'a Focus,
     relief: &'a Relief,
     drawings: &'a mut Drawings,
     /// Un zoom est en cours.
@@ -320,7 +608,70 @@ struct Brush<'a> {
 
 impl Brush<'_> {
     fn color(&self, token: Token) -> Color32 {
-        color(self.colors, token)
+        theme::color(self.colors, token)
+    }
+
+    /// Peint des éléments, du fond vers l'avant, avec la part visible de chaque étiquette. Les câbles qui ressortent passent
+    /// devant les autres : aucun câble pâli ne les coupe. Rend leur nombre.
+    fn layer<'i>(&mut self, items: impl Iterator<Item = (&'i Item, Option<Target>, f32)>) -> usize {
+        let mut count = 0;
+        let mut raised = Vec::new();
+        for (item, target, share) in items {
+            count += 1;
+            let is_cable = matches!(
+                item.shape,
+                kyf_scene::Shape::Path { .. } | kyf_scene::Shape::Ring { .. }
+            );
+            if is_cable && self.relief.extra(target) > 0.0 {
+                raised.push((item, target));
+                continue;
+            }
+            if !is_cable {
+                self.raised(&mut raised);
+            }
+            self.item(item, target, share);
+        }
+        self.raised(&mut raised);
+        count
+    }
+
+    /// Les câbles qui ressortent, et le double contour de ceux qui sont choisis : tous les contours d'abord, pour que ceux d'un
+    /// agrégat n'en fassent qu'un.
+    fn raised(&mut self, cables: &mut Vec<(&Item, Option<Target>)>) {
+        for (more, token) in CABLE_OUTLINE {
+            for (item, target) in &*cables {
+                if matches!(target, Some(Target::Cable(rank)) if self.focus.is_chosen_cable(*rank)) {
+                    self.outline(item, *target, more, token);
+                }
+            }
+        }
+        for (item, target) in cables.drain(..) {
+            self.item(item, target, 1.0);
+        }
+    }
+
+    /// Le trait d'un câble, plein et plus large de `more`.
+    fn outline(&mut self, item: &Item, target: Option<Target>, more: f32, token: Token) {
+        let color = self.color(token);
+        let extra = self.relief.extra(target);
+        match &item.shape {
+            kyf_scene::Shape::Path { path, stroke } => {
+                let pen = self.screen.pen(&self.view, stroke.width, extra);
+                let line = Stroke::new(self.screen.width(&pen) + more, color);
+                self.steps.clear();
+                let steps = &mut self.steps;
+                let start = path.draw(&pen, |step| steps.push(step));
+                self.screen.flatten(start, &self.steps, &mut self.points);
+                trace(&mut self.shapes, &mut self.points, line, Tips::Flat, true, 0.0);
+            }
+            kyf_scene::Shape::Ring { ellipse, stroke } => {
+                let pen = self.screen.pen(&self.view, stroke.width, extra);
+                let line = Stroke::new(self.screen.width(&pen) + more, color);
+                let outline = self.screen.outline(ellipse, &pen);
+                self.shapes.push(Shape::closed_line(outline, line));
+            }
+            kyf_scene::Shape::Icon { .. } | kyf_scene::Shape::Label { .. } => {}
+        }
     }
 
     /// Une couleur pâlie : mêlée à celle du plan, donc opaque. `kept` : ce qu'elle garde d'elle-même au plus pâle.
@@ -360,7 +711,7 @@ impl Brush<'_> {
                 self.shapes.push(Shape::closed_line(outline, line));
             }
             kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
-            kyf_scene::Shape::Label(label) => self.label(label, target, share),
+            kyf_scene::Shape::Label(label) => self.label(label, target, share, Point::default()),
         }
     }
 
@@ -489,16 +840,20 @@ impl Brush<'_> {
         place
     }
 
-    fn label(&mut self, label: &Label, target: Option<Target>, share: f32) {
+    /// `by` : le décalage de son équipement, dans l'unité du plan.
+    fn label(&mut self, label: &Label, target: Option<Target>, share: f32, by: Point) {
         let Some(placed) = self.view.label(label) else {
             return;
         };
         self.flush();
-        let back = self.screen.place(&self.view, &placed.place);
+        let zoom = self.view.zoom;
+        let moved = vec2((by.x * zoom) as f32, (by.y * zoom) as f32);
+        let back = self.screen.place(&self.view, &placed.place).translate(moved);
         let shift = back.min.to_vec2() - vec2(placed.place.min.x as f32, placed.place.min.y as f32);
         let plan = self.color(Token::Plan).gamma_multiply(share);
         if let Some(stack) = &placed.stack {
-            let stack = self.screen.snap(self.screen.place(&self.view, stack));
+            let stack = self.screen.place(&self.view, stack).translate(moved);
+            let stack = self.screen.snap(stack);
             self.shapes.push(Shape::rect_filled(stack, 0, plan));
         }
         let back = self.screen.snap(back);
@@ -667,7 +1022,7 @@ fn bubble_over(painter: &egui::Painter, rect: Rect, label: Rect, text: &str, sha
     if share <= 0.0 {
         return;
     }
-    let palette = Palette::of(painter.ctx().theme());
+    let palette = Palette::now(painter.ctx());
     let (pad, gap) = BUBBLE_PAD;
     let font = theme::regular(TEXT_SIZE as f32);
     let width = BUBBLE.0.min(rect.width() - 2.0 * (pad.x + gap)).max(1.0);
@@ -794,62 +1149,128 @@ fn trace(shapes: &mut Vec<Shape>, points: &mut [Pos2], line: Stroke, tips: Tips,
     shapes.push(Shape::line(points[start..].to_vec(), line));
 }
 
-/// Ce que dit le lecteur d'écran de l'équipement choisi, et son cadre quand il est trop petit pour avoir un relief.
+/// Le cadre des équipements choisis trop petits pour avoir un relief, et ce que dit le lecteur d'écran de ce qui est choisi.
 fn selection(
     ui: &Ui,
     rect: Rect,
     session: &Session,
     drawings: &Drawings,
     screen: &Screen,
-    color: Color32,
-    plan: Color32,
+    colors: kyf_scene::theme::Theme,
 ) {
-    let selected = session.selected();
     let painter = ui.painter_at(rect);
-    let mut place = Rect::from_min_size(rect.min, vec2(1.0, 1.0));
-    if let Some(device) = selected {
-        let center = Point::new(device.position.x, device.position.y);
-        let side = device_side(device.size).max(SIMPLE_BELOW / session.view().zoom);
-        let mut frame = screen.drawing(&kyf_scene::Rect::square(center, side), true);
-        let bare = frame;
-        frame = frame.expand(FRAME_AWAY);
+    let view = session.view();
+    let is_alone = session.selection().len() == 1;
+    // En contraste élevé, le relief ne suffit pas : le cadre est toujours là.
+    let always = colors == kyf_scene::theme::Theme::Contrast;
+    let [ink, plan] = [Token::Selection, Token::Plan].map(|token| theme::color(colors, token));
+    for id in session.selection() {
+        let Some(device) = session.document().device(id) else {
+            continue;
+        };
+        let is_small = view.square_side(device_side(device.size)).is_some();
+        if !(always || is_small || !drawings.draws(&device.kind)) {
+            continue;
+        }
+        let Some(place) = session.place(id) else {
+            continue;
+        };
+        let place = kyf_scene::Rect::square(place.center(), place.width().max(SIMPLE_BELOW));
+        let place = screen.snap(on_window(rect, &place));
+        if !place.expand(2.0 * FRAME_AWAY).intersects(rect) {
+            continue;
+        }
+        if !is_alone && is_small {
+            // Serrés les uns contre les autres : un seul trait, au plus près.
+            painter.rect_stroke(place.expand(1.0), 0, Stroke::new(1.0, plan), StrokeKind::Inside);
+            painter.rect_stroke(
+                place.expand(1.0),
+                0,
+                Stroke::new(FRAME_LINE, ink),
+                StrokeKind::Outside,
+            );
+            continue;
+        }
+        let mut frame = place.expand(FRAME_AWAY);
         // Le cadre ne déborde pas du côté où est le nom.
         if let Some((side, back)) = session.name_place() {
-            let back = screen.place(&session.view(), &back).expand(FRAME_LINE);
+            let back = screen.place(&view, &back).expand(FRAME_LINE);
             match side {
-                Side::Right => frame.max.x = frame.max.x.min(back.min.x.max(bare.max.x - 1.0)),
-                Side::Left => frame.min.x = frame.min.x.max(back.max.x.min(bare.min.x + 1.0)),
-                Side::Below => frame.max.y = frame.max.y.min(back.min.y.max(bare.max.y - 1.0)),
-                Side::Above => frame.min.y = frame.min.y.max(back.max.y.min(bare.min.y + 1.0)),
+                Side::Right => frame.max.x = frame.max.x.min(back.min.x.max(place.max.x - 1.0)),
+                Side::Left => frame.min.x = frame.min.x.max(back.max.x.min(place.min.x + 1.0)),
+                Side::Below => frame.max.y = frame.max.y.min(back.min.y.max(place.max.y - 1.0)),
+                Side::Above => frame.min.y = frame.min.y.max(back.max.y.min(place.min.y + 1.0)),
                 Side::Center => {}
             }
         }
-        let square = session.view().square_side(device_side(device.size)).is_some();
-        if square || !drawings.draws(&device.kind) {
-            // Un double contour et des coins pleins : la sélection se voit aussi sans la couleur.
-            painter.rect_stroke(frame, 0, Stroke::new(FRAME_LINE, color), StrokeKind::Outside);
-            painter.rect_stroke(frame, 0, Stroke::new(2.0, plan), StrokeKind::Inside);
-            painter.rect_stroke(frame.shrink(2.0), 0, Stroke::new(1.0, color), StrokeKind::Inside);
-            for corner in [
-                frame.left_top(),
-                frame.right_top(),
-                frame.left_bottom(),
-                frame.right_bottom(),
-            ] {
-                painter.rect_filled(Rect::from_center_size(corner, vec2(7.0, 7.0)), 0, color);
-            }
+        // Un double contour et des coins pleins : le choix se voit aussi sans la couleur.
+        painter.rect_stroke(frame, 0, Stroke::new(FRAME_LINE, ink), StrokeKind::Outside);
+        painter.rect_stroke(frame, 0, Stroke::new(2.0, plan), StrokeKind::Inside);
+        painter.rect_stroke(frame.shrink(2.0), 0, Stroke::new(1.0, ink), StrokeKind::Inside);
+        for corner in [
+            frame.left_top(),
+            frame.right_top(),
+            frame.left_bottom(),
+            frame.right_bottom(),
+        ] {
+            painter.rect_filled(Rect::from_center_size(corner, vec2(7.0, 7.0)), 0, ink);
         }
-        place = frame.intersect(rect);
     }
-    // Un seul nœud pour l'équipement choisi, pas un par équipement. Il existe toujours, pour que son
-    // changement soit annoncé.
+
+    // Un seul nœud pour ce qui est choisi, pas un par objet. Il existe toujours, pour que son changement soit annoncé.
+    let alone = session.selection().first().filter(|_| is_alone);
+    let place = alone.and_then(|id| session.place(id));
+    let place = place.map(|place| on_window(rect, &place).intersect(rect));
+    let place = place.filter(|place| place.is_positive());
+    let place = place.unwrap_or(Rect::from_min_size(rect.min, vec2(1.0, 1.0)));
     let node = ui.interact(place, ui.scope_id().with("selection"), Sense::hover());
-    let label = selected.map_or_else(
-        || "Aucun équipement choisi".to_owned(),
-        |device| format!("Équipement choisi : {}", device.name),
-    );
+    let label = match (session.selected(), session.selection()) {
+        (_, []) => "Aucun équipement choisi".to_owned(),
+        (Some(device), _) => format!("Équipement choisi : {}", device.name),
+        (None, [cable]) => session.name(cable).unwrap_or_default(),
+        (None, all) => format!("{} choisis", texts::elements(all.len())),
+    };
     node.widget_info(|| WidgetInfo::labeled(accesskit::Role::Status, true, &label));
     ui.ctx().accesskit_node_builder(node.id, |node| {
         node.set_live(accesskit::Live::Polite);
     });
+}
+
+/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, et le cadre du clavier.
+fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<Rect>) {
+    let colors = Palette::now(ui.ctx()).scene;
+    let painter = ui.painter_at(rect);
+    let view = session.view();
+    let on_window = |point: Point| {
+        let point = view.to_screen(point);
+        rect.min + vec2(point.x as f32, point.y as f32)
+    };
+    let (dash, hole, away) = GUIDE;
+    let away = away + (device_side(DeviceSize::Normal) * view.zoom / 2.0) as f32;
+    for (from, to) in tools.guides() {
+        let (from, to) = (on_window(from), on_window(to));
+        // Entre les deux dessins, sans passer dessus.
+        let along = (to - from).normalized() * away;
+        if (to - from).length() > 2.0 * away {
+            let line = Stroke::new(1.0, theme::color(colors, Token::Text));
+            let ends = [from + along, to - along];
+            painter.extend(Shape::dashed_line(&ends, line, dash, hole));
+        }
+    }
+    if let Some(frame) = tools.frame() {
+        let color = theme::color(colors, Token::Selection);
+        let frame = Rect::from_two_pos(on_window(frame.min), on_window(frame.max));
+        painter.rect(
+            frame,
+            0,
+            color.gamma_multiply(FRAME_FILL),
+            Stroke::new(1.0, color),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(place) = current {
+        let (away, line) = KEYBOARD;
+        let line = Stroke::new(line, theme::color(colors, Token::Selection));
+        painter.rect_stroke(place.expand(away), theme::RADIUS_PANEL, line, StrokeKind::Outside);
+    }
 }
