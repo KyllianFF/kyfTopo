@@ -45,14 +45,18 @@ fn read_back(bytes: &[u8]) -> visio::Page {
 fn check(name: &str, document: &Document, options: &Options) -> Export {
     let export = export(document, options);
     check_syntax(name, &export.bytes);
-    check_read(
-        name,
-        document,
-        options,
-        &export.report,
-        &read_back(&export.bytes),
-        true,
-    );
+    let page = read_back(&export.bytes);
+    check_read(name, document, options, &export.report, &page, true);
+    // Rien de ce que nous écrivons n'est pris pour un ajout.
+    assert!(page.report.unsure().is_empty(), "{name}");
+    for reason in [
+        Reason::Hyperlink,
+        Reason::Properties,
+        Reason::CableColor,
+        Reason::Arrow,
+    ] {
+        assert_eq!(page.report.count(reason), 0, "{name} : {reason:?}");
+    }
     export
 }
 
@@ -405,6 +409,166 @@ fn un_nom_corrige_dans_visio_se_relit() {
         ("Après".to_owned(), address("10.0.0.1"))
     );
     assert_eq!(changed("V=\"10.0.0.1\"", "V=\"10.0.0.2\"").1, address("10.0.0.2"));
+}
+
+/// Deux switchs reliés, et la page de Visio où ils sont, changée par `change`.
+fn changed(change: impl Fn(&str) -> String) -> visio::Page {
+    let devices = ["a", "b"].map(|name| {
+        Device::new(
+            id(name),
+            "switch",
+            name.to_uppercase(),
+            at(f64::from(name == "b") * 500.0),
+        )
+    });
+    let links = vec![Link::new(id("l"), id("a"), id("b"), Medium::Copper)];
+    let document = Document::new("T", devices.to_vec(), links).unwrap();
+    let files = files(&export(&document, &Options::default()).bytes);
+    let mut files: Vec<(String, String)> = files.into_iter().collect();
+    let page = files
+        .iter_mut()
+        .find(|(name, _)| name.ends_with("page1.xml"))
+        .unwrap();
+    let after = change(&page.1);
+    assert_ne!(page.1, after);
+    page.1 = after;
+    read_back(&zip::pack(&files).unwrap())
+}
+
+const MARK: &str = "<Row N=\"kyfTopo\"><Cell N=\"Value\" V=\"1\"";
+
+/// Remplace la première fois que `from` se lit après `start`.
+fn after(text: &str, start: &str, from: &str, to: &str) -> String {
+    let (before, rest) = text.split_at(text.find(start).unwrap());
+    assert!(rest.contains(from), "{from}");
+    before.to_owned() + &rest.replacen(from, to, 1)
+}
+
+/// Ce que quelqu'un ajoute dans Visio à une de nos formes n'est pas repris, mais il est dit.
+#[test]
+fn ce_qui_est_ajoute_a_une_forme_marquee_est_dit() {
+    const LINK: &str = "<Section N=\"Hyperlink\"><Row N=\"h\"><Cell N=\"Address\" V=\"http://exemple.test\"/></Row></Section>";
+    let datum = |name: &str| {
+        format!("<Row N=\"{name}\"><Cell N=\"Label\" V=\"Contrat\"/><Cell N=\"Value\" V=\"C1\"/></Row>")
+    };
+    // Un équipement, un câble, puis le fond, qui n'a pas de données.
+    for (start, section) in [
+        (" Master=", true),
+        ("N=\"BeginX\"", true),
+        ("<Shape ID=\"1\"", false),
+    ] {
+        let page = changed(|text| {
+            if section {
+                after(
+                    text,
+                    start,
+                    "<Section N=\"Property\">",
+                    &format!("{LINK}<Section N=\"Property\">{}", datum("Serie")),
+                )
+            } else {
+                let added = format!(
+                    "{LINK}<Section N=\"Property\">{}</Section><Section N=\"User\">",
+                    datum("Serie")
+                );
+                after(text, start, "<Section N=\"User\">", &added)
+            }
+        });
+        assert_eq!(page.report.count(Reason::Hyperlink), 1, "{start}");
+        let note = page
+            .report
+            .note(Reason::Properties)
+            .unwrap_or_else(|| panic!("{start}"));
+        assert_eq!(
+            (note.count, note.items[0].text.as_str()),
+            (1, "Contrat"),
+            "{start}"
+        );
+        assert_eq!(
+            (page.document.devices().len(), page.document.links().len()),
+            (2, 1)
+        );
+    }
+    // Une seconde ligne du même nom que l'une des nôtres, et une couleur changée.
+    let page = changed(|text| {
+        after(
+            text,
+            " Master=",
+            "</Row></Section><Section N=\"Connection\"",
+            &format!("</Row>{}</Section><Section N=\"Connection\"", datum("nom")),
+        )
+    });
+    assert_eq!(page.report.count(Reason::Properties), 1);
+    let page = changed(|text| {
+        let at = text.find("N=\"BeginX\"").unwrap();
+        let color = at + text[at..].find("N=\"LineColor\" V=\"").unwrap() + 17;
+        format!("{}#ff00ff{}", &text[..color], &text[color + 7..])
+    });
+    assert_eq!(page.report.count(Reason::CableColor), 1);
+}
+
+/// Un décor ne se lit pas : la marque d'un décor ne fait donc taire ni un équipement, ni son câble.
+#[test]
+fn un_equipement_marque_comme_un_decor_reste_un_equipement() {
+    for decor in ["fond", "etiquette", "cercle", "brin", "autre"] {
+        let word = MARK.replace("\"1\"", &format!("\"{decor}\""));
+        for start in [" Master=", "N=\"BeginX\""] {
+            let page = changed(|text| after(text, start, MARK, &word));
+            assert_eq!(page.document.links().len(), 1, "{decor}, {start}");
+            let kinds: Vec<&str> = page
+                .document
+                .devices()
+                .iter()
+                .map(|device| &*device.kind)
+                .collect();
+            assert_eq!(kinds, ["switch", "switch"], "{decor}, {start}");
+        }
+        // Sans maître ni type, un câble collé suffit.
+        let page = changed(|text| {
+            let text = after(text, " Master=", MARK, &word);
+            let text = after(&text, " Master=", "<Row N=\"type\">", "<Row N=\"sorte\">");
+            text.replacen(" Master=\"1\"", "", 1)
+        });
+        assert_eq!(
+            (page.document.devices().len(), page.document.links().len()),
+            (2, 1),
+            "{decor}"
+        );
+    }
+}
+
+/// Un type changé dans les données, sous l'icône d'un autre : les deux ne peuvent pas être vrais.
+#[test]
+fn un_type_que_contredit_son_maitre_est_a_confirmer() {
+    let page = changed(|text| after(text, " Master=", "V=\"switch\"", "V=\"pare-feu\""));
+    let [unsure] = page.report.unsure() else {
+        panic!("{:?}", page.report)
+    };
+    assert_eq!((unsure.kind, unsure.devices.len()), ("pare-feu", 1));
+    // Un type inconnu ne cache pas ce que dit le maître.
+    let page = changed(|text| after(text, " Master=", "V=\"switch\"", "V=\"zzz\""));
+    assert_eq!(&*page.document.devices()[0].kind, "switch");
+    assert_eq!(page.report.count(Reason::Properties), 1);
+}
+
+/// Chaque type du catalogue se relit sans doute, à ses trois tailles : le nom de son maître est le sien.
+#[test]
+fn chaque_type_se_relit_sans_doute() {
+    use kyf_model::DeviceSize::{Large, Normal, Small};
+    let kinds = kyf_catalog::all()
+        .iter()
+        .flat_map(|kind| [Small, Normal, Large].map(|size| (kind.key, size)));
+    let devices = kinds.enumerate().map(|(rank, (kind, size))| {
+        let mut device = Device::new(
+            id(&format!("d{rank}")),
+            kind,
+            format!("N{rank}"),
+            at(rank as f64 * 300.0),
+        );
+        device.size = size;
+        device
+    });
+    let document = Document::new("T", devices.collect(), Vec::new()).unwrap();
+    check("catalogue", &document, &Options::default());
 }
 
 #[test]

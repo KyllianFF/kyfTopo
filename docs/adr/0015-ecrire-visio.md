@@ -17,6 +17,8 @@
 
 **Relire.** Notre lecture rend les mêmes équipements, câbles, ports et VLAN montrés, à un décalage de page près. Une ligne `kyfTopo` marque nos formes : elle dit que leurs données parlent pour elles, ou quel décor elles sont. Une forme sans cette marque se lit comme avant. Un nom corrigé dans Visio se relit dans le texte de la forme. Pour une adresse, un port ou un VLAN, c'est la donnée de forme qui compte, comme dans draw.io : corriger la seule étiquette ne suffit pas.
 
+La marque ne fait rien taire. Une donnée ou un lien ajouté à l'une de nos formes est cité comme ailleurs, et une couleur de câble changée est comptée. Un décor ne se lit pas : la marque n'en fait un que pour les quatre sortes que nous écrivons, et jamais d'une forme qui a un maître, un type ou un câble collé. Un type que contredit le maître est à confirmer.
+
 **Ce que Visio ne porte pas**, et que le compte rendu dit en plus de ce qui manque déjà à draw.io
 
 - Une étiquette ne suit pas son câble : un connecteur n'a qu'un texte, et un câble a souvent plusieurs étiquettes.
