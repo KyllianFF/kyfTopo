@@ -617,8 +617,16 @@ fn un_schema_chiffre_ne_part_pas_en_clair_sans_un_oui() {
     assert!(matches!(folder.write(&order), Err(Unwritten::Unprotected)));
     assert_eq!(std::fs::read(&order.path).unwrap(), b"ancien");
     order.in_clear = true;
-    folder.write(&order).unwrap();
-    assert_eq!(std::fs::read(&order.path).unwrap(), b"nouveau");
+    let written = folder.write(&order);
+    let left = std::fs::read(&order.path).unwrap();
+    if cfg!(windows) {
+        written.unwrap();
+        assert_eq!(left, b"nouveau");
+    } else {
+        // Ce qui est remplacé va dans les versions, chiffré. Là où le système ne chiffre pas, rien ne se remplace.
+        assert!(matches!(written, Err(Unwritten::Storage(error)) if error.cause == Cause::RightsLost));
+        assert_eq!(left, b"ancien");
+    }
 }
 
 #[test]
