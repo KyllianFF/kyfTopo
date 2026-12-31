@@ -17,6 +17,8 @@ const AROUND: f32 = 4.0;
 /// L'épaisseur du cadre de l'objet dont on parle, puis des autres.
 const NOW: f32 = 3.0;
 const OTHER: f32 = 1.5;
+/// La bande sous le câble dont on parle, puis sous les autres : ce qu'elle ajoute à son trait.
+const BAND: (f32, f32) = (14.0, 5.0);
 
 /// De quoi peindre un plan entier, sans survol ni choix.
 #[derive(Default)]
@@ -27,8 +29,8 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    /// Peint ce que montre la vue du schéma dans ce cadre, et entoure ces objets : un équipement avec son nom, un câble le long de son
-    /// tracé. `now` : celui dont on parle, au trait plus épais.
+    /// Peint ce que montre la vue du schéma dans ce cadre, et entoure ces objets : un équipement avec son nom, un câble par une bande sous
+    /// son tracé. `now` : celui dont on parle, au trait plus épais.
     pub fn paint(
         &mut self,
         ui: &Ui,
@@ -85,11 +87,11 @@ impl Viewer {
         }
         // Celui dont on parle passe par-dessus les autres.
         cables.sort_by_key(|(_, is_now)| *is_now);
+        // Éclaircie vers le plan : le trait du câble tranche encore sur elle.
+        let band = palette.warning.lerp_to_gamma(brush.color(Token::Plan), 0.35);
         for (one, is_now) in cables {
-            let line = if is_now { NOW } else { OTHER };
-            brush.outline(one.item, one.target, 2.0 * (AROUND + line), palette.warning);
-            let plan = brush.color(Token::Plan);
-            brush.outline(one.item, one.target, 2.0 * AROUND, plan);
+            let more = if is_now { BAND.0 } else { BAND.1 };
+            brush.outline(one.item, one.target, more, band);
         }
         brush.layer(shown.iter().map(|one| (one.item, one.target, 1.0)));
         brush.flush();

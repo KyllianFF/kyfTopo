@@ -282,6 +282,8 @@ pub struct Line {
     pub reason: Reason,
     /// Ses mots.
     pub text: String,
+    /// Combien d'objets elle compte.
+    pub number: usize,
     /// Vrai si ses objets se voient sur le plan.
     pub is_shown: bool,
 }

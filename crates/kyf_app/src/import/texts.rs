@@ -115,11 +115,55 @@ pub fn origin(draft: &Draft) -> String {
     format!("«\u{a0}{}\u{a0}» · {pages}", file_name(&draft.path))
 }
 
+/// Ce que contient une page sans équipement : « : 2 textes et 1 zone laissés ». Rien si elle est vide.
+fn left_there(page: &Page) -> String {
+    let number = |reason| page.report.note(reason).map_or(0, |note| note.count);
+    let (zones, all) = (
+        number(Reason::Zone),
+        [Reason::FreeText, Reason::Drawing, Reason::Picture],
+    );
+    let [texts, drawings, pictures] = all.map(number);
+    let parts = [
+        (texts, "texte", "textes"),
+        (drawings, "dessin", "dessins"),
+        (pictures, "image", "images"),
+        (zones, "zone", "zones"),
+    ];
+    let parts = parts.into_iter().filter(|(number, ..)| *number > 0);
+    let mut parts: Vec<_> = parts
+        .map(|(number, one, several)| many(number, one, several))
+        .collect();
+    let Some(last) = parts.pop() else {
+        return String::new();
+    };
+    let list = if parts.is_empty() {
+        last
+    } else {
+        format!("{} et {last}", parts.join(", "))
+    };
+    let left = match (texts + drawings, pictures + zones) {
+        (0, 1) => "laissée",
+        (0, _) => "laissées",
+        (1, 0) => "laissé",
+        _ => "laissés",
+    };
+    format!("\u{a0}: {list} {left}")
+}
+
+/// Des dessins demandés avec celui que l'on vient d'arrêter.
+pub fn unread(number: usize) -> String {
+    if number == 1 {
+        "1 autre dessin n'a pas été lu.".to_owned()
+    } else {
+        format!("{} autres dessins n'ont pas été lus.", count(number))
+    }
+}
+
 /// Les comptes d'une page.
 pub fn holds(page: &Page) -> String {
     let taken = page.report.taken;
     if taken.devices == 0 {
-        return "Aucun équipement".to_owned();
+        return format!("Aucun équipement{}", left_there(page));
     }
     let devices = many(taken.devices, "équipement", "équipements");
     let links = many(taken.links, "câble", "câbles");
@@ -231,12 +275,27 @@ pub(super) fn left(draft: &Draft) -> Vec<Line> {
     told(draft, &LEFT_OUT)
 }
 
+/// « 5 approchés, 4 laissés ». `None` : tout est repris.
+pub fn apart(draft: &Draft) -> Option<String> {
+    let sum = |lines: &[Line]| lines.iter().map(|line| line.number).sum::<usize>();
+    let parts = [
+        (sum(draft.approximate()), "approché", "approchés"),
+        (sum(draft.left()), "laissé", "laissés"),
+    ];
+    let parts = parts.into_iter().filter(|(number, ..)| *number > 0);
+    let parts: Vec<_> = parts
+        .map(|(number, one, several)| many(number, one, several))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 fn told(draft: &Draft, reasons: &[Reason]) -> Vec<Line> {
     let told = reasons.iter().map(|reason| (*reason, draft.tally(*reason)));
     let told = told.filter(|(_, (number, _))| *number > 0);
     let told = told.map(|(reason, (number, texts))| Line {
         reason,
         text: line(reason, number, &texts),
+        number,
         is_shown: !draft.stops(Seen::Reason(reason)).is_empty(),
     });
     told.collect()
@@ -360,6 +419,7 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
     const NOT_ONE: &str = "Ce n'est pas un dessin de draw.io.";
     const TOO_BUSY: &str =
         "Ce dessin est trop chargé pour être lu ici. Dans draw.io, séparez-le en plusieurs fichiers.";
+    const UNREADABLE: &str = "kyfTopo n'a pas pu lire ce fichier. Il n'a pas été changé.";
     const BROKEN: &str = "Le fichier est abîmé ou incomplet. Il n'a pas été changé.";
     let name = file_name(path);
     let mut title = format!("«\u{a0}{name}\u{a0}» ne s'ouvre pas");
@@ -378,7 +438,7 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
         Refused::Picture => vec![format!(
             "{NOT_ONE} Dans draw.io, enregistrez le dessin en .drawio."
         )],
-        Refused::Crash => vec![BROKEN.to_owned()],
+        Refused::Crash => vec![UNREADABLE.to_owned()],
         Refused::Empty(draft) => {
             title = format!("Aucun équipement dans «\u{a0}{name}\u{a0}»");
             left = draft.left().iter().map(|line| line.text.clone()).collect();

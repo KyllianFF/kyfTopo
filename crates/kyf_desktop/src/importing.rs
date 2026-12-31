@@ -8,7 +8,7 @@ use crate::canvas::viewer::{Viewer, place};
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
-    Button, Glyph, Line, Look, SMALL_HEIGHT, announce, clip_node, focus_ring, scroll_style,
+    Button, Glyph, Line, Look, SMALL_HEIGHT, announce, clip_node, focus_ring, scroll_edge, scroll_style,
 };
 use eframe::egui::{
     self, Align2, Color32, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui,
@@ -17,8 +17,9 @@ use eframe::egui::{
 use kyf_app::catalog::{self, GENERIC};
 use kyf_app::file_texts::Clock;
 use kyf_app::import::{self, Draft, Kept, Reading, Refused, Seen, Source, Stop, texts};
+use kyf_app::session::Insets;
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Une lecture plus courte ne se montre pas.
@@ -37,6 +38,8 @@ const PREVIEW: (f32, f32) = (110.0, 170.0);
 const PAD: egui::Vec2 = vec2(12.0, 8.0);
 /// Côté du dessin d'un type.
 const ICON: f32 = 24.0;
+/// En dessous de ce zoom, les noms d'une page montrée en entier se lisent mal.
+const READABLE: f64 = 0.6;
 /// Largeur du bouton d'un type.
 const KINDS: f32 = 200.0;
 /// Retrait des phrases, sous le dessin de leur titre.
@@ -47,7 +50,7 @@ enum Step {
     /// Choisir ou déposer un fichier.
     Choosing,
     /// La lecture dure.
-    Reading,
+    Reading(PathBuf),
     /// Le compte rendu.
     Report(Box<Draft>),
     /// Ce dessin ne s'importe pas.
@@ -60,6 +63,8 @@ pub enum Answer {
     Choose,
     /// Poser ces schémas.
     Keep(Kept),
+    /// La lecture est arrêtée, et ce nombre d'autres dessins avec elle.
+    Stopped(usize),
 }
 
 /// L'import en cours.
@@ -75,11 +80,13 @@ pub struct Importing {
     /// Une étape de plus à chaque fois : le clavier y va alors.
     number: u64,
     /// La liste des types ouverte à la dernière image, par le rang de sa forme.
-    list: Option<usize>,
+    list: Option<(usize, u32)>,
     /// Ce que l'on regarde sur le plan, depuis le compte rendu.
     look: Option<Watch>,
     /// La ligne d'où l'on regardait : le clavier y revient.
     back: Option<Seen>,
+    /// Le compte rendu défile jusqu'à ce qui n'est pas repris tel quel.
+    goes: bool,
     viewer: Viewer,
     pictures: Miniatures,
     drawings: Drawings,
@@ -97,6 +104,7 @@ impl Default for Importing {
             list: None,
             look: None,
             back: None,
+            goes: false,
             viewer: Viewer::default(),
             pictures: Miniatures::default(),
             drawings: Drawings::default(),
@@ -159,10 +167,10 @@ impl Importing {
                     Err(refused) => Step::Refused(path, Box::new(refused)),
                 });
                 ctx.request_repaint();
-            } else if !matches!(self.step, Some(Step::Reading)) && self.next.is_none() {
+            } else if !matches!(self.step, Some(Step::Reading(_))) && self.next.is_none() {
                 let until = *since + SHOWN_AFTER;
                 if now >= until {
-                    self.next = Some(Step::Reading);
+                    self.next = Some(Step::Reading(reading.path().to_owned()));
                 } else {
                     ctx.request_repaint_after(until - now);
                 }
@@ -196,6 +204,13 @@ impl Importing {
         (self.reading, self.next, self.step) = (None, None, None);
     }
 
+    /// Renonce à tout ce qui était demandé.
+    fn stop(&mut self) -> Option<Answer> {
+        let others = std::mem::take(&mut self.waiting).len();
+        self.drop_one();
+        (others > 0).then_some(Answer::Stopped(others))
+    }
+
     /// Montre l'étape.
     pub fn show(&mut self, ui: &Ui, palette: &Palette, clock: Clock<'_>, is_new: bool) -> Option<Answer> {
         match self.step.as_mut()? {
@@ -203,18 +218,16 @@ impl Importing {
                 let is_busy = self.reading.is_some() || !self.waiting.is_empty() || self.next.is_some();
                 let (pressed, gives_up) = choose(ui, palette, is_busy, is_new);
                 if gives_up {
-                    self.waiting.clear();
-                    self.drop_one();
+                    return self.stop();
                 }
                 pressed.then_some(Answer::Choose)
             }
-            Step::Reading => {
+            Step::Reading(path) => {
                 let reading = self.reading.as_ref().map(|(reading, _)| reading);
-                if read(ui, palette, reading, is_new) {
-                    self.waiting.clear();
-                    self.drop_one();
+                if !read(ui, palette, path, reading, is_new) {
+                    return None;
                 }
-                None
+                self.stop()
             }
             Step::Report(draft) => {
                 if let Some(look) = &mut self.look {
@@ -231,6 +244,7 @@ impl Importing {
                     pictures: &mut self.pictures,
                     drawings: &mut self.drawings,
                     back: self.back.take(),
+                    goes: &mut self.goes,
                     sees: None,
                 };
                 let keeps = report.show(ui, draft, is_new);
@@ -367,8 +381,8 @@ fn chip(ui: &mut Ui, palette: &Palette, text: &str) {
 }
 
 /// La lecture. Vrai si on l'arrête.
-fn read(ui: &Ui, palette: &Palette, reading: Option<&Reading>, is_new: bool) -> bool {
-    let title = reading.map_or_else(String::new, |reading| texts::reading(reading.path()));
+fn read(ui: &Ui, palette: &Palette, path: &Path, reading: Option<&Reading>, is_new: bool) -> bool {
+    let title = texts::reading(path);
     let progress = reading.and_then(Reading::progress);
     let progress = progress.as_ref();
     let size = asking::Size {
@@ -419,7 +433,7 @@ enum Pressed {
 
 fn refuse(ui: &Ui, palette: &Palette, refusal: &texts::Refusal, is_new: bool) -> Option<Pressed> {
     let (pressed, escaped) = asking::window(ui, palette, &refusal.title, WIDTH.0, |ui| {
-        heading(ui, palette, &refusal.title, Some(palette.alert));
+        heading(ui, palette, &refusal.title, Some(palette.warning));
         for text in &refusal.text {
             write(ui, text, palette.ink);
         }
@@ -427,13 +441,14 @@ fn refuse(ui: &Ui, palette: &Palette, refusal: &texts::Refusal, is_new: bool) ->
             let room = (ui.ctx().content_rect().height() - 220.0).max(100.0);
             ui.scope(|ui| {
                 scroll_style(ui, palette, 6.0);
-                ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                let shown = ScrollArea::vertical().max_height(room).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
                     part(ui, palette, Glyph::Minus, palette.ink, texts::LEFT);
                     for line in &refusal.left {
                         sentence(ui, palette, line, 0.0);
                     }
                 });
+                scroll_edge(ui, palette, &shown);
             });
         }
         ui.add_space(4.0);
@@ -521,6 +536,8 @@ struct Watch {
     shown: Option<(usize, String)>,
     /// Les objets entourés de sa page.
     marks: HashSet<String>,
+    /// Vrai si toute la page se voit.
+    is_whole: bool,
     is_new: bool,
 }
 
@@ -533,11 +550,12 @@ impl Watch {
             at: 0,
             shown: None,
             marks: HashSet::new(),
+            is_whole: false,
             is_new: true,
         }
     }
 
-    /// Amène l'objet au centre, sans dépasser 100 %.
+    /// Montre toute la page de l'objet, ou l'amène au centre à 100 %.
     fn reach(&mut self, draft: &mut Draft, size: egui::Vec2) {
         let Some(stop) = self.stops.get(self.at) else {
             return;
@@ -549,12 +567,23 @@ impl Watch {
             return;
         };
         session.resize(f64::from(size.x), f64::from(size.y));
+        // Toute la page, si elle reste lisible ainsi : rien ne bouge alors d'un objet à l'autre.
         if !is_same {
-            session.zoom_reset();
+            session.fit(Insets {
+                side: 16.0,
+                top: 16.0,
+                bottom: 16.0,
+            });
+            self.is_whole = session.view().zoom >= READABLE;
+            if !self.is_whole {
+                session.zoom_reset();
+            }
             let here = self.stops.iter().filter(|one| one.page == stop.page);
             self.marks = here.map(|one| one.id.as_str().to_owned()).collect();
         }
-        if let Some(mark) = place(session, &stop.id) {
+        if !self.is_whole
+            && let Some(mark) = place(session, &stop.id)
+        {
             let at = session.view().to_screen(mark.center());
             let center = size / 2.0;
             session.pan_by(f64::from(center.x) - at.x, f64::from(center.y) - at.y);
@@ -696,11 +725,13 @@ fn painter_frame(ui: &Ui, palette: &Palette, rect: Rect) {
 /// De quoi peindre le compte rendu.
 struct Report<'a> {
     palette: &'a Palette,
-    list: &'a mut Option<usize>,
+    list: &'a mut Option<(usize, u32)>,
     pictures: &'a mut Miniatures,
     drawings: &'a mut Drawings,
     /// La ligne qui reprend le clavier.
     back: Option<Seen>,
+    /// Vrai si l'on vient de demander ce qui n'est pas repris tel quel : le compte rendu y défile.
+    goes: &'a mut bool,
     /// Ce que l'on vient de demander à voir, et la phrase dont il s'agit.
     sees: Option<(Seen, Option<String>)>,
 }
@@ -729,19 +760,21 @@ impl Report<'_> {
             heading(ui, palette, texts::REPORT, None);
             ui.add_space(-6.0);
             say(ui, &texts::origin(draft), regular(SMALL), palette.second);
+            let could_keep = draft.count() > 0;
             let title = ui.next_widget_position().y - top;
             let foot = SMALL_HEIGHT + 14.0;
             let room = (height - 2.0 * asking::MARGIN - 2.0 - title - foot).max(80.0);
             ui.scope(|ui| {
                 scroll_style(ui, palette, 6.0);
-                ScrollArea::vertical()
+                let shown = ScrollArea::vertical()
                     .max_height(room)
                     .min_scrolled_height(room.min(80.0))
                     .auto_shrink([false, !is_narrow])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
-                        self.content(ui, draft, is_narrow);
+                        self.content(ui, draft, is_narrow, is_new);
                     });
+                scroll_edge(ui, palette, &shown);
             });
             ui.add_space(4.0);
             let can_keep = draft.count() > 0;
@@ -765,14 +798,51 @@ impl Report<'_> {
                     ui.painter().galley(at, text, palette.second);
                 }
             }
+            if is_narrow
+                && can_keep
+                && let Some(apart) = texts::apart(draft)
+            {
+                let row = Rect::from_min_size(
+                    ui.next_widget_position(),
+                    vec2(ui.available_width(), SMALL_HEIGHT),
+                );
+                let text = ui
+                    .painter()
+                    .layout_no_wrap(apart.clone(), regular(TEXT), palette.ink);
+                // Trop de choses : les boutons passent avant.
+                if text.size().x + 210.0 < row.width()
+                    && link(
+                        ui,
+                        palette,
+                        row.with_max_x(row.left() + text.size().x),
+                        &apart,
+                        &apart,
+                    )
+                    .clicked()
+                {
+                    *self.goes = true;
+                    ui.ctx().request_repaint();
+                }
+            }
             let mut keep = Button::text(texts::KEEP, Look::Primary).small().enabled(can_keep);
             if !can_keep {
                 keep = keep.tip(texts::NO_PAGE);
             }
             let give_up = Button::text(texts::GIVE_UP, Look::Framed).small();
             let all = at_right(ui, palette, vec![give_up, keep]);
-            if is_new && let Some(main) = all.last() {
+            // Le clavier ne va pas de lui-même sur un bouton grisé : « Tout cocher » le prend, voir [`Self::pages`].
+            if is_new
+                && can_keep
+                && let Some(main) = all.last()
+            {
                 main.request_focus();
+            }
+            // Il vient d'être grisé sous le clavier : la question le reprend, et le donne à « Tout cocher ».
+            if could_keep
+                && !can_keep
+                && let Some(main) = all.last()
+            {
+                main.surrender_focus();
             }
             match all.iter().position(Response::clicked) {
                 Some(0) => Some(false),
@@ -786,9 +856,9 @@ impl Report<'_> {
         pressed.or(escaped.then_some(false))
     }
 
-    fn content(&mut self, ui: &mut Ui, draft: &mut Draft, is_narrow: bool) {
+    fn content(&mut self, ui: &mut Ui, draft: &mut Draft, is_narrow: bool, is_new: bool) {
         let palette = self.palette;
-        self.pages(ui, draft, is_narrow);
+        self.pages(ui, draft, is_narrow, is_new);
         ui.add_space(6.0);
         part(ui, palette, Glyph::Check, palette.ink, texts::TAKEN);
         sentence(ui, palette, &texts::taken(draft), 0.0);
@@ -811,6 +881,7 @@ impl Report<'_> {
             self.see(ui, row, texts::SEE_ALL, Seen::Shapes, None);
             self.shapes(ui, draft, is_narrow);
         }
+        let mut goes = std::mem::take(self.goes);
         for (all, glyph, tint, title) in [
             (
                 draft.approximate(),
@@ -824,7 +895,10 @@ impl Report<'_> {
                 continue;
             }
             ui.add_space(6.0);
-            part(ui, palette, glyph, tint, title);
+            let row = part(ui, palette, glyph, tint, title);
+            if std::mem::take(&mut goes) {
+                ui.scroll_to_rect(row, Some(egui::Align::TOP));
+            }
             for line in all {
                 let beside = if line.is_shown { 50.0 } else { 0.0 };
                 let row = sentence(ui, palette, &line.text, beside);
@@ -849,7 +923,7 @@ impl Report<'_> {
     }
 
     /// Les pages, à cocher s'il y en a plusieurs.
-    fn pages(&mut self, ui: &mut Ui, draft: &mut Draft, is_narrow: bool) {
+    fn pages(&mut self, ui: &mut Ui, draft: &mut Draft, is_narrow: bool, is_new: bool) {
         let palette = self.palette;
         if let [page] = draft.pages() {
             let is_low = is_narrow || ui.ctx().content_rect().height() < 700.0;
@@ -870,6 +944,9 @@ impl Report<'_> {
             let all = Button::text(texts::KEEP_ALL, Look::Framed).small();
             let all = all.show(ui, palette);
             into_view(&all);
+            if is_new && draft.count() == 0 {
+                all.request_focus();
+            }
             if all.clicked() {
                 draft.keep_all();
             }
@@ -894,15 +971,17 @@ impl Report<'_> {
         let is_on = page.has_devices();
         let picture = if is_narrow { PICTURE * 0.75 } else { PICTURE };
         let size = vec2(ui.available_width(), picture.y + 2.0 * PAD.y);
-        let sense = if is_on {
-            Sense::click()
-        } else {
-            Sense::focusable_noninteractive()
-        };
+        let sense = if is_on { Sense::click() } else { Sense::hover() };
         let (rect, response) = ui.allocate_exact_size(size, sense);
         let holds = texts::holds(page);
         let spoken = format!("{}, {holds}", page.name);
-        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, is_on, page.is_kept(), &spoken));
+        response.widget_info(|| {
+            if is_on {
+                WidgetInfo::selected(Role::CheckBox, true, page.is_kept(), &spoken)
+            } else {
+                WidgetInfo::labeled(Role::Label, true, &spoken)
+            }
+        });
         clip_node(ui, &response);
         into_view(&response);
         if !ui.is_rect_visible(rect) {
@@ -924,14 +1003,16 @@ impl Report<'_> {
         };
         let middle = rect.center().y;
         let square = Rect::from_center_size(pos2(rect.left() + PAD.x + 9.0, middle), vec2(18.0, 18.0));
-        let is_lit = response.hovered() && is_on;
-        let edge = Stroke::new(if is_lit { 2.0 } else { 1.0 }, ink);
-        let fill = if page.is_kept() {
-            palette.ink
-        } else {
-            palette.field
-        };
-        painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
+        // Une page sans équipement ne se garde pas : elle n'a pas de case.
+        if is_on {
+            let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, ink);
+            let fill = if page.is_kept() {
+                palette.ink
+            } else {
+                palette.field
+            };
+            painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
+        }
         if page.is_kept() {
             Glyph::Check.paint_in(&painter, square.center(), 16.0, palette.on_ink);
         }
@@ -1039,11 +1120,15 @@ impl Report<'_> {
         let response = button.width(places.button.width()).show(&mut child, palette);
         clip_node(ui, &response);
         into_view(&response);
-        let picked = kinds(&response, palette, shape.kind, places.button.width());
+        let since = self
+            .list
+            .filter(|(open, _)| *open == rank)
+            .map_or(0, |(_, since)| since);
+        let picked = kinds(&response, palette, shape.kind, places.button.width(), since);
         let is_open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&response));
         if is_open {
-            *self.list = Some(rank);
-        } else if *self.list == Some(rank) {
+            *self.list = Some((rank, since.saturating_add(1)));
+        } else if self.list.is_some_and(|(open, _)| open == rank) {
             // Choisie ou refermée au clavier, la liste le rend à son bouton.
             *self.list = None;
             response.request_focus();
@@ -1115,8 +1200,8 @@ fn columns(ui: &mut Ui, palette: &Palette) {
     }
 }
 
-/// La liste des types. Rend celui que l'on prend.
-fn kinds(button: &Response, palette: &Palette, now: &str, width: f32) -> Option<&'static str> {
+/// La liste des types, sur celui d'à présent. `since` : le nombre d'images depuis qu'elle est ouverte. Rend celui que l'on prend.
+fn kinds(button: &Response, palette: &Palette, now: &str, width: f32, since: u32) -> Option<&'static str> {
     let mut picked = None;
     // Le plus long nom tient en entier.
     let names = catalog::all().iter().map(|kind| {
@@ -1135,18 +1220,50 @@ fn kinds(button: &Response, palette: &Palette, now: &str, width: f32) -> Option<
         .show(|ui| {
             scroll_style(ui, palette, 6.0);
             ui.spacing_mut().item_spacing.y = 0.0;
-            ScrollArea::vertical().max_height(room).show(ui, |ui| {
+            let shown = ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                // Haut et bas, Début et Fin : la liste les prend elle-même, une ligne hors de vue comprise.
+                let count =
+                    |key| ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+                let [up, down, first, last] = [
+                    egui::Key::ArrowUp,
+                    egui::Key::ArrowDown,
+                    egui::Key::Home,
+                    egui::Key::End,
+                ]
+                .map(count);
+                let mut lines = Vec::with_capacity(catalog::all().len());
                 for kind in catalog::all() {
                     let is_on = kind.key == now;
                     let line = Line::new(Role::MenuItemRadio, kind.name, width);
                     let line = line.on(is_on).show(ui, palette);
                     clip_node(ui, &line);
                     into_view(&line);
+                    // Sa première image sert à egui pour la mesurer, et ne défile pas.
+                    if is_on && since < 3 {
+                        line.request_focus();
+                        line.scroll_to_me(Some(egui::Align::Center));
+                    }
                     if line.clicked() {
                         picked = Some(kind.key);
                     }
+                    lines.push(line);
+                }
+                let arrows = egui::EventFilter {
+                    vertical_arrows: true,
+                    ..egui::EventFilter::default()
+                };
+                if let Some(at) = lines.iter().position(Response::has_focus) {
+                    ui.memory_mut(|memory| memory.set_focus_lock_filter(lines[at].id, arrows));
+                    let end = lines.len() - 1;
+                    let to = (at + down).min(end).saturating_sub(up);
+                    let to = if first > 0 { 0 } else { to };
+                    let to = if last > 0 { end } else { to };
+                    if to != at {
+                        lines[to].request_focus();
+                    }
                 }
             });
+            scroll_edge(ui, palette, &shown);
         });
     if let Some(shown) = shown {
         own_list(&button.ctx, shown.response.layer_id);

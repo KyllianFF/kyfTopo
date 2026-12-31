@@ -110,6 +110,10 @@ pub(super) struct Files {
     pub(super) strip: Strip,
     /// Les onglets dont la vue reste à cadrer.
     fresh: Vec<Work>,
+    /// Ce qui avait le clavier avant l'import que l'on voit.
+    before_import: Option<Option<egui::Id>>,
+    /// Ce qui le reprend à l'image suivante.
+    keyboard_back: Option<egui::Id>,
     /// Celui qui se voit à la dernière image.
     shown: Option<Work>,
     /// kyfTopo a le clavier.
@@ -146,6 +150,8 @@ impl Files {
             asked: None,
             strip: Strip::default(),
             fresh: Vec::new(),
+            before_import: None,
+            keyboard_back: None,
             shown: None,
             is_active: true,
             is_leaving: false,
@@ -627,6 +633,12 @@ impl App {
             ctx.request_repaint();
             return;
         }
+        // Pendant une lecture ou sur un compte rendu, il attend son tour, comme celui d'un second lancement.
+        if !dropped.is_empty() && self.asking.shows_import() {
+            self.open_paths(dropped);
+            ctx.request_repaint();
+            return;
+        }
         if self.asks() || self.tools.is_busy() || self.meter.running() {
             return;
         }
@@ -920,7 +932,25 @@ impl App {
             Some((question, asked))
         });
         let (open, asking) = (&self.open, &mut self.asking);
+        // Le clavier revient d'où il venait, si l'import n'a mené à rien : à l'image d'après, car egui le refuse encore à ce qui était
+        // derrière la fenêtre.
+        if let Some(before) = self.files.keyboard_back.take()
+            && !asking.is_open()
+        {
+            ctx.memory_mut(|memory| memory.request_focus(before));
+        }
+        if asking.import.is_open() && self.files.before_import.is_none() {
+            self.files.before_import = Some(ctx.memory(|memory| memory.focused()));
+        }
         let answer = open.dated(|clock| asking.show(ui, palette, asked, &open.tabs, clock));
+        if !asking.import.is_open()
+            && let Some(Some(before)) = self.files.before_import.take()
+            && !matches!(answer, Some(Answer::Import(importing::Answer::Keep(_))))
+            && ctx.read_response(before).is_some()
+        {
+            self.files.keyboard_back = Some(before);
+            ctx.request_repaint();
+        }
         let Some(answer) = answer else { return };
         ctx.request_repaint();
         match answer {
@@ -934,6 +964,15 @@ impl App {
                 self.files.hands.demands = true;
                 self.leave_plan(ctx);
                 self.open.tabs.import(kept, now);
+            }
+            Answer::Import(importing::Answer::Stopped(others)) => {
+                let notice = Notice {
+                    name: None,
+                    text: kyf_app::import::texts::unread(others),
+                    undoes: None,
+                };
+                let version = self.session().version();
+                self.notices.say(notice, version);
             }
             Answer::Spare(rank) => {
                 let refused = self.asking.refusal();

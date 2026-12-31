@@ -128,6 +128,11 @@ impl Asking {
         self.posed.is_some() || self.refuses || self.recovery.is_open() || self.import.is_open()
     }
 
+    /// Vrai si l'import est à l'écran, et rien par-dessus.
+    pub fn shows_import(&self) -> bool {
+        self.import.is_open() && self.posed.is_none() && !self.refuses && !self.recovery.is_open()
+    }
+
     /// Le refus que l'on lit, pour en prendre une version.
     pub fn refusal(&mut self) -> Option<&mut Refused> {
         self.refused.front_mut()
@@ -476,6 +481,13 @@ pub fn window_of<R>(
         ui.spacing_mut().item_spacing.y = 10.0;
         content(ui)
     });
+    // egui centre la fenêtre d'après sa taille à l'image d'avant : si elle vient de changer, une image de plus la remet en place.
+    let (now, known) = (response.response.rect.size(), id.with("taille"));
+    let before = ctx.data(|data| data.get_temp::<egui::Vec2>(known));
+    if before != Some(now) {
+        ctx.data_mut(|data| data.insert_temp(known, now));
+        ctx.request_repaint();
+    }
     let is_beside = size.stays && response.backdrop_response.clicked();
     let escaped = response.should_close() && !is_beside;
     (response.inner, escaped)

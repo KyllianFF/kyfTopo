@@ -75,6 +75,11 @@ impl Notices {
         });
     }
 
+    /// Vrai si un message est à l'écran, ou attend d'y être.
+    pub fn is_shown(&self) -> bool {
+        self.shown.is_some()
+    }
+
     /// Efface le message.
     pub fn clear(&mut self) {
         self.shown = None;

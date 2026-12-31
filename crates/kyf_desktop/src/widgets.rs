@@ -488,7 +488,11 @@ impl<'a> Button<'a> {
             });
         }
 
+        let is_contrast = palette.scene == Scene::Contrast;
         let lit = self.enabled && (response.hovered() || self.held == Some(true));
+        // En contraste élevé, le survol est plein et blanc comme le bouton principal : celui d'un bouton cerné épaissit son tour.
+        let is_ringed = is_contrast && lit && self.look == Look::Framed && self.held.is_none();
+        let lit = lit && !is_ringed;
         let (fill, ink) = match self.look {
             Look::Primary if self.enabled => (palette.ink, palette.on_ink),
             _ if lit => (palette.active, palette.on_active),
@@ -511,7 +515,19 @@ impl<'a> Button<'a> {
             Look::Bare | Look::Primary => None,
         };
         if let Some(edge) = edge {
-            painter.rect_stroke(rect, corner, Stroke::new(1.0, edge), StrokeKind::Inside);
+            let width = if is_ringed { 3.0 } else { 1.0 };
+            painter.rect_stroke(rect, corner, Stroke::new(width, edge), StrokeKind::Inside);
+        } else if is_contrast && self.look == Look::Primary && !self.enabled {
+            // Grisé, il n'a plus son fond : des pointillés gardent sa place.
+            let edge = rect.shrink(0.5);
+            let corners = [
+                edge.left_top(),
+                edge.right_top(),
+                edge.right_bottom(),
+                edge.left_bottom(),
+                edge.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, drawn), 3.0, 3.0));
         }
         if self.held == Some(true) {
             let mark = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
@@ -997,7 +1013,12 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
     *scroll = egui::style::ScrollStyle::solid();
     (scroll.bar_width, scroll.bar_inner_margin, scroll.bar_outer_margin) = (width, gap, 0.0);
     scroll.fade.strength = 0.0;
-    ui.visuals_mut().extreme_bg_color = palette.rule;
+    // En contraste élevé, le trait et la bordure sont blancs tous les deux : le fond de la barre reste noir.
+    ui.visuals_mut().extreme_bg_color = if palette.scene == Scene::Contrast {
+        palette.surface
+    } else {
+        palette.rule
+    };
     let visuals = &mut ui.visuals_mut().widgets;
     visuals.inactive.bg_fill = palette.border;
     for own in [&mut visuals.hovered, &mut visuals.active] {
@@ -1005,6 +1026,20 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
         own.fg_stroke.color = palette.ink;
     }
     visuals.inactive.fg_stroke.color = palette.border;
+}
+
+/// En contraste élevé, cerne la barre de ce panneau : son fond a la couleur de celui du panneau. À poser après lui.
+pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let inner = shown.inner_rect;
+    if palette.scene != Scene::Contrast || shown.content_size.y <= inner.height() + 0.5 {
+        return;
+    }
+    let scroll = &ui.spacing().scroll;
+    let left = inner.right() + scroll.bar_inner_margin;
+    let bar = Rect::from_x_y_ranges(left..=left + scroll.bar_width, inner.y_range());
+    let line = Stroke::new(1.0, palette.border);
+    ui.painter()
+        .rect_stroke(bar.expand(1.0), RADIUS_TOUCH, line, StrokeKind::Outside);
 }
 
 /// Ce qui a défilé hors de son panneau n'a pas de place pour le lecteur d'écran, et ce qui en dépasse n'a que la partie qui se voit :

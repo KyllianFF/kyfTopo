@@ -402,6 +402,197 @@ fn choisir_le_type_d_une_forme() {
     assert_ne!(&*of("SW-1").kind, "pare-feu");
 }
 
+/// La liste des types s'ouvre sur celui d'à présent, le clavier dessus ; les flèches vont d'une ligne à l'autre, même hors de vue.
+#[test]
+fn la_liste_des_types_s_ouvre_sur_celui_d_a_present() {
+    let mut bench = Bench::new();
+    let path = put(&bench, "Agence.drawio", &[("Rez", 1, 3)]);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    let button = "laptop devient\u{a0}: Ordinateur portable";
+    bench.window.get_by_label(button).focus();
+    bench.window.step();
+    bench.key(Modifiers::NONE, Key::Space);
+    bench.window.run();
+    let names: Vec<_> = kyf_app::catalog::all().iter().map(|kind| kind.name).collect();
+    let at = names
+        .iter()
+        .position(|name| *name == "Ordinateur portable")
+        .unwrap();
+    assert_eq!(focused(&bench.window).as_deref(), Some(names[at]));
+    let line = bench.window.get_by_role_and_label(Role::MenuItemRadio, names[at]);
+    assert!(line.accesskit_node().raw_bounds().is_some());
+    for (key, to) in [
+        (Key::ArrowDown, at + 1),
+        (Key::ArrowUp, at),
+        (Key::ArrowUp, at - 1),
+        (Key::Home, 0),
+        (Key::ArrowUp, 0),
+        (Key::End, names.len() - 1),
+        (Key::ArrowDown, names.len() - 1),
+    ] {
+        bench.key(Modifiers::NONE, key);
+        bench.window.run();
+        assert_eq!(focused(&bench.window).as_deref(), Some(names[to]));
+    }
+    enter(&mut bench);
+    bench.window.run();
+    let last = format!("laptop devient\u{a0}: {}", names[names.len() - 1]);
+    assert_eq!(focused(&bench.window), Some(last));
+}
+
+/// Sans aucune page, le clavier n'est pas sur « Garder », grisé, mais sur « Tout cocher ».
+#[test]
+fn sans_page_le_clavier_est_sur_tout_cocher() {
+    let mut bench = Bench::new();
+    let path = put(&bench, "Agence.drawio", &THREE);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    // La fenêtre se centre à l'image qui suit.
+    bench.window.run();
+    for page in ["Rez, 6 équipements, 5 câbles", "Étage 1, 4 équipements, 3 câbles"] {
+        let at = bench.window.get_by_label(page).rect().center();
+        click(&mut bench.window, at, Modifiers::NONE);
+        bench.window.run();
+    }
+    assert_eq!(focused(&bench.window).as_deref(), Some("Tout cocher"));
+    // Une page sans équipement n'a pas de case.
+    let empty = "Légende, Aucun équipement\u{a0}: 1 texte et 1 zone laissés";
+    let empty = bench.window.get_by_label(empty);
+    assert_eq!(empty.accesskit_node().role(), Role::Label);
+    enter(&mut bench);
+    bench.window.run();
+    assert!(!has(&bench.window, "Tout cocher"));
+    // Le clavier revient à « Garder », qui répond de nouveau.
+    assert_eq!(focused(&bench.window).as_deref(), Some(KEEP));
+}
+
+/// En fenêtre étroite, ce qui n'est pas repris tel quel se dit à côté des boutons, et y mène.
+#[test]
+fn en_fenetre_etroite_un_lien_mene_a_ce_qui_manque() {
+    let mut bench = Bench::with(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Empty);
+    let path = put(&bench, "Agence.drawio", &THREE);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, KEEP);
+    bench.window.run();
+    let see = "Voir\u{a0}: 5 câbles à flèche, repris sans la flèche";
+    let is_seen = |window: &Window| {
+        let node = window.get_by_label(see);
+        node.accesskit_node().raw_bounds().is_some()
+    };
+    assert!(!is_seen(&bench.window));
+    bench.window.get_by_label("5 approchés, 4 laissés").click();
+    bench.window.run();
+    assert!(is_seen(&bench.window));
+}
+
+/// Arrêter une lecture abandonne aussi les dessins qui attendaient, et le dit. Un seul, ou plusieurs.
+#[test]
+fn arreter_dit_ce_qui_n_a_pas_ete_lu() {
+    for (all, said) in [
+        (1, ""),
+        (2, "1 autre dessin n'a pas été lu."),
+        (3, "2 autres dessins n'ont pas été lus."),
+    ] {
+        let mut bench = Bench::new();
+        let paths: Vec<_> = (0..all)
+            .map(|rank| put(&bench, &format!("Plan {rank}.drawio"), &[("A", 1, 1)]))
+            .collect();
+        let gate = held_back(&mut bench);
+        bench.plan(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+        bench.key(CONTROL, Key::O);
+        comes(&mut bench, STOP);
+        bench.key(Modifiers::NONE, Key::Escape);
+        bench.window.run();
+        assert_eq!(message(&bench.window).contains("dessin"), all > 1);
+        assert!(
+            message(&bench.window).contains(said),
+            "{}",
+            message(&bench.window)
+        );
+        let_through(&gate);
+        wait(&mut bench.window, 1.0);
+        assert!(!has(&bench.window, KEEP) && !has(&bench.window, STOP));
+    }
+}
+
+/// Un dessin déposé pendant une lecture ou sur un compte rendu attend son tour.
+#[test]
+fn deposer_pendant_un_import() {
+    for is_read in [false, true] {
+        let mut bench = Bench::new();
+        let paths = ["Un.drawio", "Deux.drawio"].map(|name| put(&bench, name, &[("A", 1, 1)]));
+        let gate = held_back(&mut bench);
+        if is_read {
+            let_through(&gate);
+        }
+        bench.plan(&[&paths[0]]);
+        bench.key(CONTROL, Key::O);
+        comes(&mut bench, if is_read { KEEP } else { STOP });
+        let dropped = std::sync::Arc::new(Dropped(paths[1].clone()));
+        bench.window.input_mut().dropped_files.push(dropped);
+        bench.window.step();
+        let_through(&gate);
+        comes(&mut bench, "«\u{a0}Un.drawio\u{a0}» · 1 page");
+        bench.window.run();
+        enter(&mut bench);
+        comes(&mut bench, "«\u{a0}Deux.drawio\u{a0}» · 1 page");
+        bench.window.run();
+        enter(&mut bench);
+        bench.window.run();
+        assert_eq!(bench.names(), ["Un", "Deux"]);
+    }
+}
+
+/// Renoncer rend le clavier au bouton d'où l'on venait.
+#[test]
+fn renoncer_rend_le_clavier() {
+    let mut bench = Bench::new();
+    bench.window.get_by_label(IMPORT).focus();
+    bench.window.step();
+    enter(&mut bench);
+    comes(&mut bench, CHOOSE);
+    bench.window.run();
+    assert_eq!(focused(&bench.window).as_deref(), Some(CHOOSE));
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert_eq!(focused(&bench.window).as_deref(), Some(IMPORT));
+}
+
+/// Une question de fermeture passe devant la lecture. Revenir retrouve son titre, même si le dessin est lu entre-temps.
+#[test]
+fn rester_retrouve_le_titre_de_la_lecture() {
+    let mut bench = Bench::new();
+    let plan = bench.file("Siege.kyftopo", template(0));
+    bench.open(&[&plan]);
+    let path = put(&bench, "Agence.drawio", &THREE);
+    let gate = held_back(&mut bench);
+    bench.plan(&[&path]);
+    bench.key(CONTROL, Key::O);
+    comes(&mut bench, STOP);
+    bench.cut.store(true, Ordering::Relaxed);
+    bench
+        .window
+        .state_mut()
+        .session_mut()
+        .set_view(kyf_scene::View::default());
+    let title = "Lecture de «\u{a0}Agence.drawio\u{a0}»";
+    let_through(&gate);
+    let mut seen = 0;
+    for _ in 0..400 {
+        bench.window.step();
+        std::thread::sleep(Duration::from_millis(1));
+        if has(&bench.window, STOP) {
+            seen += 1;
+            assert!(has(&bench.window, title));
+        }
+    }
+    assert!(seen > 0);
+}
+
 /// « Voir » montre l'objet au milieu du plan, sans rien pouvoir y changer. Les flèches vont au suivant ; Échap revient à la même ligne.
 #[test]
 fn voir_sur_le_plan_avant_de_garder() {
@@ -732,13 +923,14 @@ mod images {
         let scenes: [(&str, Act); 13] = [
             ("i1-choisir", begin),
             ("i2-lire", |bench| {
-                let path = put(bench, "Agence nord.drawio", &THREE);
-                // Le fil reste retenu : il finit avec le programme.
-                let _ = held_back(bench);
+                // La première page est longue à lire : elle se voit pendant ce temps.
+                let pages = [("Rez", 600, 2400), ("Étage 1", 1, 2), ("Légende", 0, 0)];
+                let path = put(bench, "Agence nord.drawio", &pages);
                 begin(bench);
                 bench.plan(&[&path]);
                 enter(bench);
                 wait(&mut bench.window, 0.8);
+                comes(bench, "Page 1 sur 3\u{a0}: Rez");
             }),
             ("i3-compte-rendu", |bench| report(bench, &THREE)),
             ("i4-compte-rendu-bas", |bench| {
