@@ -3,7 +3,7 @@
 use crate::bar::EDGE;
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
-use crate::widgets::{Field, Glyph, HEIGHT, Keyed, announce, enter_field, panel_frame};
+use crate::widgets::{Field, Glyph, HEIGHT, Keyed, announce, bound, enter_field, panel_frame};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Event, Id, Key, Modifiers, Pos2, RichText, Sense, Stroke, Ui,
     WidgetInfo, accesskit::Role, pos2, vec2,
@@ -98,7 +98,9 @@ impl Insert {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     open.content(ui, palette, drawings)
                 };
-                frame.show(ui, content).inner
+                let inner = frame.show(ui, content).inner;
+                bound(ui);
+                inner
             });
         let (wanted, has_keyboard) = area.inner;
         let at = open.here.map(|here| here.plan);

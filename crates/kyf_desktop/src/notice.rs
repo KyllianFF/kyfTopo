@@ -2,7 +2,7 @@
 
 use crate::bar::EDGE;
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
-use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, announce, panel_frame};
+use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, announce, bound, panel_frame};
 use eframe::egui::{
     self, Align2, Color32, Margin, Rect, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2,
     text::LayoutJob, vec2,
@@ -102,7 +102,9 @@ impl Notices {
                         top: 5,
                         bottom: 5,
                     });
-                frame.show(ui, |ui| content(ui, palette, &notice, undoes)).inner
+                let inner = frame.show(ui, |ui| content(ui, palette, &notice, undoes)).inner;
+                bound(ui);
+                inner
             });
         let (clicked, has_focus) = area.inner;
         let Some(shown) = &mut self.shown else {

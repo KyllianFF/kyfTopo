@@ -1,7 +1,7 @@
 //! Changer le nom d'un équipement : sur place (F2, double clic), ou dans la petite barre près de lui (planche 2C).
 
 use crate::theme::{Palette, SMALL, TEXT, background, regular, shadow, strong};
-use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, enter_field, panel_frame, strip};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, bound, enter_field, panel_frame, strip};
 use eframe::egui::{
     self, Color32, Context, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextBuffer, Ui,
     accesskit::Role,
@@ -24,12 +24,14 @@ const FIELD: (f32, f32) = (96.0, 260.0);
 const FIELD_PAD: (f32, f32) = (4.0, 5.0);
 /// Largeur du nom dans la petite barre.
 const BAR_FIELD: f32 = 116.0;
-/// Entre un équipement et la petite barre : son relief et son cadre.
-const AWAY: f32 = 20.0;
+/// Entre un équipement et la petite barre : son relief et son cadre, puis sa poignée quand elle est de côté.
+const AWAY: (f32, f32) = (20.0, 28.0);
 /// Entre le champ et la phrase du refus.
 const REFUSAL: f32 = 5.0;
 /// Ce que dit le champ au lecteur d'écran.
 const NAME: &str = "Nom de l'équipement";
+/// La bulle de « Connecter ».
+const CONNECT: &str = "Connecter : tirer un câble de cet équipement (C)";
 
 /// Où l'on écrit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -393,7 +395,7 @@ impl Rename {
     }
 
     /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
-    /// garder.
+    /// garder, et vrai si « Connecter » est cliqué.
     pub fn bar(
         &mut self,
         ui: &Ui,
@@ -401,10 +403,12 @@ impl Rename {
         session: &Session,
         corner: Pos2,
         free: Rect,
-    ) -> Option<Named> {
+    ) -> Option<(Option<Named>, bool)> {
         let device = session.selected()?;
         let place = place_on(corner, &session.place(&device.id)?);
-        let connect = Button::text("Connecter", Look::Bare).with(Glyph::Cable).soon();
+        let connect = Button::text("Connecter", Look::Bare)
+            .with(Glyph::Cable)
+            .tip(CONNECT);
         let size = vec2(BAR_FIELD + 9.0 + connect.needs(ui), HEIGHT) + egui::Vec2::splat(10.0);
         let is_writing = self
             .editing
@@ -422,6 +426,7 @@ impl Rename {
             },
             ..named
         });
+        let mut connects = false;
         egui::Area::new(Id::unique("Équipement choisi"))
             .accessible_name("Équipement choisi")
             .role(Role::Group)
@@ -449,16 +454,17 @@ impl Rename {
                             }
                         }
                         ui.add_space(8.0);
-                        connect.show(ui, palette);
+                        connects = connect.show(ui, palette).clicked();
                     });
                 });
+                bound(ui);
             });
-        named
+        Some((named, connects))
     }
 }
 
 /// Une place de l'écran, dans la fenêtre.
-fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
+pub fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
     let pos = |point: Point| corner + vec2(point.x as f32, point.y as f32);
     Rect::from_min_max(pos(place.min), pos(place.max))
 }
@@ -469,10 +475,10 @@ fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
     // Au-dessus ou au-dessous, elle peut glisser de côté.
     let across = middle.x.min(free.right() - size.x).max(free.left());
     let all = [
-        pos2(across, device.top() - AWAY - size.y),
-        pos2(across, device.bottom() + AWAY),
-        pos2(device.right() + AWAY, middle.y),
-        pos2(device.left() - AWAY - size.x, middle.y),
+        pos2(across, device.top() - AWAY.0 - size.y),
+        pos2(across, device.bottom() + AWAY.0),
+        pos2(device.right() + AWAY.1, middle.y),
+        pos2(device.left() - AWAY.1 - size.x, middle.y),
     ];
     all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))))
 }

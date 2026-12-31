@@ -4,8 +4,8 @@ use crate::bar::{BETWEEN, EDGE, drop_down};
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, shadow, strong};
 use crate::widgets::{
-    Button, Field, Glyph, HEIGHT, Keyed, Line, Look, announce, enter_field, focus_ring, menu_title,
-    panel_frame,
+    Button, Field, Glyph, HEIGHT, Keyed, Line, Look, announce, bound, clip_node, enter_field, focus_ring,
+    menu_title, panel_frame, scroll_style,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, Id, Key, Modifiers, PointerButton, Rect,
@@ -177,13 +177,13 @@ impl Catalog {
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -bottom))
             .fade_in(false)
             .show(ui.ctx(), |ui| {
-                frame
-                    .show(ui, |ui| {
-                        ui.set_width(width - 2.0 * PAD - 2.0);
-                        ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
-                        self.content(ui, palette, (is_narrow, shape), armed, drawings)
-                    })
-                    .inner
+                let inner = frame.show(ui, |ui| {
+                    ui.set_width(width - 2.0 * PAD - 2.0);
+                    ui.spacing_mut().item_spacing = vec2(BETWEEN, BETWEEN);
+                    self.content(ui, palette, (is_narrow, shape), armed, drawings)
+                });
+                bound(ui);
+                inner.inner
             });
         self.height = area.response.rect.height();
         area.inner
@@ -312,18 +312,7 @@ impl Catalog {
         let tall = rows * height + (rows - 1.0) * gap;
         self.active = self.active.min(found.len().saturating_sub(1));
         let moved = self.keys(ui, found, columns);
-        let scroll = &mut ui.spacing_mut().scroll;
-        *scroll = egui::style::ScrollStyle::solid();
-        (scroll.bar_width, scroll.bar_inner_margin, scroll.bar_outer_margin) = (BAR, gap, 0.0);
-        scroll.fade.strength = 0.0;
-        ui.visuals_mut().extreme_bg_color = palette.rule;
-        let visuals = &mut ui.visuals_mut().widgets;
-        visuals.inactive.bg_fill = palette.border;
-        for own in [&mut visuals.hovered, &mut visuals.active] {
-            own.bg_fill = palette.ink;
-            own.fg_stroke.color = palette.ink;
-        }
-        visuals.inactive.fg_stroke.color = palette.border;
+        scroll_style(ui, palette, BAR);
         let mut area = ScrollArea::vertical()
             .id_salt("tuiles")
             .max_height(tall)
@@ -448,8 +437,8 @@ fn tile(kind: &DeviceKind) -> Id {
     Id::unique("Catalogue").with(kind.key)
 }
 
-/// Une touche tenue ne pose pas dix équipements.
-fn is_repeated(ui: &Ui) -> bool {
+/// Une touche tenue ne pose pas dix équipements, et ne branche pas deux ports.
+pub fn is_repeated(ui: &Ui) -> bool {
     ui.input(|input| {
         let mut events = input.events.iter();
         events.any(|event| {
@@ -491,6 +480,7 @@ fn tile_at(
         };
         ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
     }
+    clip_node(ui, &response);
     if !ui.is_rect_visible(rect) {
         return response;
     }
