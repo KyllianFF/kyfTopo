@@ -12,7 +12,7 @@
 - **Français** pour ce qui se lit : interface, documentation, commits. **Anglais** pour ce qui ne change plus : noms du code, crates, clés du format.
 - **Rien de visible sans maquette validée.**
 - **Données inventées seulement.** Adresses : privées et inventées (`10.0.10.0/24`), ou réservées aux exemples (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32`). Jamais une vraie adresse publique.
-- **Un exécutable se donne depuis la CI**, pas depuis un poste : une compilation locale contient les chemins de son auteur.
+- **Un exécutable ne se partage pas depuis un poste** : une compilation locale contient les chemins de son auteur. Les premiers programmes à télécharger viendront des contrôles, avec toutes leurs licences (lot 7).
 - **Une dépendance de plus se justifie** dans la PR : rôle, licence, entretien.
 - Pas de `unsafe` dans le cœur. Un seul crate en contient, `kyf_windows`, réservé à Windows, chaque bloc expliqué.
 - Une décision qui engage la suite s'écrit en une page dans `docs/adr/`.
