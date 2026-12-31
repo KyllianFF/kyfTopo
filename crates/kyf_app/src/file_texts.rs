@@ -377,6 +377,12 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
                         None,
                         &[Button::Retry, ELSEWHERE],
                     ),
+                    Some(Cause::Exposed) => (
+                        "Non enregistré : Windows ne protège pas ce fichier.",
+                        "",
+                        None,
+                        &[Button::Retry, ELSEWHERE],
+                    ),
                     // Réessayer donnerait la même réponse.
                     Some(Cause::RightsLost) => (
                         "Non enregistré : écrire ici changerait qui peut ouvrir ce fichier.",
@@ -553,6 +559,7 @@ pub fn why(failure: &Failure) -> String {
         Some(Cause::Exists) => "Ce nom est déjà pris.",
         Some(Cause::ReadOnly) => "Ce fichier est en lecture seule.",
         Some(Cause::RightsLost) => "Écrire ici changerait qui peut ouvrir ce fichier.",
+        Some(Cause::Exposed) => "Windows ne protège pas ce fichier, alors qu'il protège ce schéma.",
         Some(Cause::Name) => "Windows n'accepte pas ce nom. Choisissez-en un autre.",
         Some(Cause::Other | Cause::TooLarge) | None => {
             return format!("Cette action a échoué ({}).", failure.code());
@@ -628,8 +635,17 @@ pub fn replace(path: &Path) -> Asked {
     )
 }
 
-/// La copie d'un schéma chiffré par Windows ne le serait pas. Rien n'est encore écrit.
+/// La copie d'un schéma chiffré par Windows ne le serait pas, ou son fichier ne l'est pas. Rien n'est encore écrit.
 pub fn unprotected(tab: &Tab) -> Asked {
+    let buttons = [Button::InClear, Button::Cancel, OTHER_FOLDER];
+    if !tab.keeping().asks_for_copy() {
+        let text = format!(
+            "Windows réserve ce schéma à certaines personnes, mais ne protège pas le fichier « {} ». D'autres personnes pourraient \
+             y lire la suite de votre travail.",
+            tab.name()
+        );
+        return asked("Ce fichier n'est pas protégé", &text, &buttons, OTHER_FOLDER);
+    }
     asked(
         "La copie ne sera pas protégée",
         &format!(
@@ -637,7 +653,7 @@ pub fn unprotected(tab: &Tab) -> Asked {
              pourraient la lire.",
             tab.name()
         ),
-        &[Button::InClear, Button::Cancel, OTHER_FOLDER],
+        &buttons,
         OTHER_FOLDER,
     )
 }

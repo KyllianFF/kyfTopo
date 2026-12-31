@@ -159,7 +159,7 @@ pub enum Notice {
 pub enum Question {
     /// Fermer perdrait du travail : [`Tabs::stay`], [`Tabs::close_anyway`], ou enregistrer ailleurs.
     Leave(Work),
-    /// La copie d'un schéma chiffré par Windows ne le serait pas à cet endroit : [`Tabs::accept_in_clear`], [`Tabs::refuse_in_clear`],
+    /// La copie d'un schéma chiffré par Windows ne le serait pas à cet endroit, ou son fichier ne l'est plus : [`Tabs::accept_in_clear`], [`Tabs::refuse_in_clear`],
     /// ou enregistrer ailleurs. Rien n'est encore écrit.
     Unprotected(Work, PathBuf),
     /// Un fichier porte déjà ce nom : [`Tabs::replace`] ou [`Tabs::keep_other`].
@@ -290,8 +290,8 @@ impl Tabs {
     /// La question à poser, s'il y en a une. La même tant qu'elle n'a pas de réponse.
     pub fn question(&self, now: Duration) -> Option<Question> {
         let is_there = |work: Work| self.get(work).is_some();
-        if let Some((work, path)) = self.unprotected.as_ref().filter(|(work, _)| is_there(*work)) {
-            return Some(Question::Unprotected(*work, path.clone()));
+        if let Some((work, path)) = self.unprotected() {
+            return Some(Question::Unprotected(work, path.to_owned()));
         }
         if let Some(one) = self.replacing.as_ref().filter(|one| is_there(one.work)) {
             return Some(Question::Replace(one.work, one.path.clone()));
@@ -303,6 +303,18 @@ impl Tabs {
         let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
         let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
         shown.filter(is_still).map(|tab| Question::Conflict(tab.work()))
+    }
+
+    /// Ce qui s'écrirait en clair : une copie demandée, ou le fichier du schéma que l'on regarde.
+    fn unprotected(&self) -> Option<(Work, &Path)> {
+        let copy = self.unprotected.as_ref();
+        if let Some((work, path)) = copy.filter(|(work, _)| self.get(*work).is_some()) {
+            return Some((*work, path));
+        }
+        let shown = self.shown()?;
+        let is_busy = shown.session.dragged().is_some() || shown.keeping.is_closing();
+        let path = shown.keeping.asks_protection().filter(|_| !is_busy)?;
+        Some((shown.work(), path))
     }
 
     /// « + » et Ctrl+N : un schéma vide. S'il y en a déjà un auquel personne n'a touché, y ramène.
@@ -520,22 +532,34 @@ impl Tabs {
 
     /// « Enregistrer sans protection », à [`Question::Unprotected`]. Si le nom est pris aussi, l'autre question vient ensuite.
     pub fn accept_in_clear(&mut self, now: Duration) {
-        if let Some((work, _)) = self.unprotected.take() {
-            self.is_leaving = false;
-            if let Some(tab) = self.tab(Some(work)) {
-                tab.tell(now);
+        let Some((work, _)) = self.unprotected() else {
+            return;
+        };
+        let is_copy = self.unprotected.take_if(|(one, _)| *one == work).is_some();
+        self.is_leaving = false;
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.tell(now);
+            if is_copy {
                 tab.keeping.accept_in_clear();
+            } else {
+                tab.keeping.accept_exposed(now);
             }
-            self.stay(now);
         }
+        self.stay(now);
     }
 
     /// « Annuler » : rien n'est écrit, et le schéma garde son fichier.
     pub fn refuse_in_clear(&mut self) {
-        if let Some((work, _)) = self.unprotected.take()
-            && let Some(tab) = self.tab(Some(work))
-        {
-            tab.keeping.refuse_in_clear();
+        let Some((work, _)) = self.unprotected() else {
+            return;
+        };
+        let is_copy = self.unprotected.take_if(|(one, _)| *one == work).is_some();
+        if let Some(tab) = self.tab(Some(work)) {
+            if is_copy {
+                tab.keeping.refuse_in_clear();
+            } else {
+                tab.keeping.refuse_exposed();
+            }
         }
     }
 
@@ -585,7 +609,12 @@ impl Tabs {
     /// kyfTopo se ferme : les onglets restent là jusqu'à ce que [`Tabs::is_ready_to_quit`] le permette.
     pub fn quit(&mut self, now: Duration) {
         self.is_leaving = true;
-        for tab in &mut self.all {
+        self.leave_with(now, |_| true);
+    }
+
+    /// Demande à ces onglets de se fermer avec kyfTopo. Le délai de ceux qui se ferment déjà continue.
+    fn leave_with(&mut self, now: Duration, is_going: impl Fn(&Tab) -> bool) {
+        for tab in self.all.iter_mut().filter(|tab| is_going(tab)) {
             tab.leave();
             tab.tell(now);
             tab.keeping.close(true, now);
@@ -914,6 +943,10 @@ impl Tabs {
 
     /// Fait avancer tous les schémas, et rend ce qu'il faut envoyer au disque.
     pub fn tick(&mut self, now: Duration) -> Vec<Demand> {
+        if self.is_leaving {
+            // Un onglet ouvert ou rouvert depuis se ferme aussi : sans délai, il retiendrait kyfTopo sans fin.
+            self.leave_with(now, |tab| !tab.keeping.is_closing());
+        }
         let works: Vec<Work> = self.all.iter().map(Tab::work).collect();
         let closed = self.closed.iter().map(|(_, tab)| tab.work());
         for work in works.into_iter().chain(closed.collect::<Vec<_>>()) {

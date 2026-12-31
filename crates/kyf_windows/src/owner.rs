@@ -15,6 +15,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Un compte, tel que Windows l'écrit : version, nombre de parties, autorité sur six octets, puis les parties.
@@ -56,6 +57,23 @@ pub fn session() -> io::Result<Option<u32>> {
         return Err(io::Error::last_os_error());
     }
     Ok(Some(session))
+}
+
+/// Le nom de ce poste. Un dossier du compte peut être partagé entre deux postes.
+///
+/// # Errors
+/// Windows ne le dit pas.
+pub fn computer() -> io::Result<String> {
+    let mut name = [0u16; 256];
+    let mut size = 256;
+    // SAFETY: Windows écrit au plus `size` caractères dans un tampon à nous qui en a autant, puis leur nombre dans un entier à nous.
+    let done =
+        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, name.as_mut_ptr(), &raw mut size) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let name = name.get(..size as usize).unwrap_or_default();
+    Ok(String::from_utf16_lossy(name))
 }
 
 /// Notre compte.

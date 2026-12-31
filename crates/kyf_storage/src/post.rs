@@ -127,8 +127,13 @@ impl<D: Disk> Post<D> {
     }
 
     /// Prend les messages arrivés, dans l'ordre. `read` les comprend ; ceux qu'elle ne comprend pas restent à qui les a envoyés, qui
-    /// ouvrira sa propre fenêtre.
-    pub fn take<T>(&self, disk: &D, read: impl Fn(&[u8]) -> Option<T>) -> Vec<T> {
+    /// ouvrira sa propre fenêtre. S'arrête au premier que `fits` refuse : il attend le relevé suivant, avec ceux d'après.
+    pub fn take<T>(
+        &self,
+        disk: &D,
+        read: impl Fn(&[u8]) -> Option<T>,
+        mut fits: impl FnMut(&T) -> bool,
+    ) -> Vec<T> {
         let Ok(mut entries) = disk.list(&self.folder) else {
             return Vec::new();
         };
@@ -136,6 +141,7 @@ impl<D: Disk> Post<D> {
         entries.sort_by(|a, b| (a.look.modified, &a.name).cmp(&(b.look.modified, &b.name)));
         let now = disk.now();
         let mut found = Vec::new();
+        let mut is_full = false;
         for entry in entries {
             let path = self.folder.join(&entry.name);
             let is_old = now.saturating_sub(entry.look.modified) > FORGOTTEN;
@@ -143,8 +149,7 @@ impl<D: Disk> Post<D> {
                 clear(disk, &path);
                 continue;
             }
-            if !is_message(&entry.name) || entry.look.size > MAX_MESSAGE as u64 || found.len() == MAX_MESSAGES
-            {
+            if is_full || !is_message(&entry.name) || entry.look.size > MAX_MESSAGE as u64 {
                 continue;
             }
             let taken = path.with_extension(&TAKEN[1..]);
@@ -152,10 +157,11 @@ impl<D: Disk> Post<D> {
                 continue;
             }
             let read = disk.read(&path).ok().and_then(|(bytes, _guard)| read(&bytes));
-            if let Some(message) = read
-                && take_mark(disk, &taken)
-            {
-                found.push(message);
+            if let Some(message) = read {
+                is_full = !fits(&message);
+                if !is_full && take_mark(disk, &taken) {
+                    found.push(message);
+                }
             }
         }
         // Un temporaire laissé par une fenêtre morte.

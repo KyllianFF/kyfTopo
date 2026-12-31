@@ -28,4 +28,4 @@ pub use files::{Dress, file_identity, open_file_identity, place_file, replace_cl
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]
-pub use owner::{is_private, session};
+pub use owner::{computer, is_private, session};

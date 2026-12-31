@@ -5,7 +5,7 @@
 
 use super::jobs::{
     EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
-    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened,
+    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Saving, open};
@@ -109,23 +109,31 @@ impl<D: Disk> FileDesk<D> {
     fn answer(&mut self, errand: &Errand, job: FileJob) -> Option<Answer> {
         Some(match job {
             FileJob::Open(path) => self.open(errand, &path),
-            FileJob::Save(saving) => self.save(errand, &saving),
+            FileJob::Save(written) => self.save(errand, &written),
             FileJob::SaveAs {
                 path,
                 saving,
                 overwrite,
                 secrecy,
+                in_clear,
                 own,
-            } => self.save_as(errand, &path, &saving, overwrite, secrecy, own.as_ref()),
+            } => self.save_as(
+                errand,
+                &path,
+                &saving,
+                overwrite,
+                (secrecy, in_clear),
+                own.as_ref(),
+            ),
             FileJob::SaveBeside {
                 path,
                 saving,
                 secrecy,
             } => self.save_beside(errand, &path, &saving, secrecy),
-            FileJob::KeepMine(found, saving) => {
+            FileJob::KeepMine(found, written) => {
                 let held = self.of(errand);
                 held.map(|held| held.file.overrule(found))
-                    .and_then(|()| self.save(errand, &saving))
+                    .and_then(|()| self.save(errand, &written))
             }
             FileJob::ReadTheirs(mine) => self.read_theirs(errand, mine.as_ref()),
             FileJob::Adopt(found) => {
@@ -304,13 +312,18 @@ impl<D: Disk> FileDesk<D> {
         NotOpened { why, spare }
     }
 
-    fn save(&mut self, errand: &Errand, saving: &Saving) -> Answer {
-        let bytes = saving.checked()?;
-        let held = held(&mut self.held, errand)?;
-        let saved = held
-            .file
-            .save(&self.disk, &self.versions, &bytes, saving.version().number())?;
-        Ok(FileReply::Saved(saved, Place::of(&held.file)))
+    fn save(&mut self, errand: &Errand, written: &Written) -> Answer {
+        let bytes = written.saving.checked()?;
+        let file = &mut held(&mut self.held, errand)?.file;
+        file.protect(written.secrecy, written.in_clear);
+        let revision = written.saving.version().number();
+        match file.save(&self.disk, &self.versions, &bytes, revision) {
+            Ok(saved) => Ok(FileReply::Saved(saved, Place::of(file))),
+            Err(error) if error.cause == Cause::Exposed => {
+                Ok(FileReply::Unprotected(file.target().to_owned()))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn save_as(
@@ -319,7 +332,7 @@ impl<D: Disk> FileDesk<D> {
         path: &Path,
         saving: &Saving,
         overwrite: Overwrite,
-        secrecy: Secrecy,
+        (secrecy, in_clear): (Secrecy, bool),
         own: Option<&Errand>,
     ) -> Answer {
         let sight = self.seek(path)?;
@@ -339,9 +352,10 @@ impl<D: Disk> FileDesk<D> {
         };
         let (file, saved) = match there {
             Some(mut file) => {
-                if secrecy > file.secrecy() {
+                if secrecy > file.secrecy() && !in_clear {
                     return Ok(FileReply::Unprotected(path.to_owned()));
                 }
+                file.protect(secrecy, in_clear);
                 let found = file.fingerprint();
                 if !(overwrite == Overwrite::Confirmed || overwrite == Overwrite::Only(found)) {
                     return Ok(FileReply::Exists(path.to_owned(), found));
@@ -349,10 +363,16 @@ impl<D: Disk> FileDesk<D> {
                 if let Err(other) = self.claim(errand, file.target().to_owned()) {
                     return Ok(FileReply::TakenBy(other));
                 }
-                let saved = file.save(&self.disk, &self.versions, &bytes, revision)?;
-                (file, saved)
+                match file.save(&self.disk, &self.versions, &bytes, revision) {
+                    Ok(saved) => (file, saved),
+                    // Il a perdu son chiffrement à l'instant.
+                    Err(error) if error.cause == Cause::Exposed => {
+                        return Ok(FileReply::Unprotected(path.to_owned()));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
-            None => match self.create(errand, path, &bytes, revision, secrecy)? {
+            None => match self.create(errand, path, &bytes, revision, asked(secrecy, in_clear))? {
                 Made::Done(file, saved) => (*file, saved),
                 // Apparu à l'instant : personne n'a dit oui pour celui-là.
                 Made::Taken => {
@@ -405,11 +425,14 @@ impl<D: Disk> FileDesk<D> {
         Err(refused(Cause::Exists, Step::Create))
     }
 
-    fn read_theirs(&mut self, errand: &Errand, mine: Option<&Saving>) -> Answer {
-        let file = &self.of(errand)?.file;
+    fn read_theirs(&mut self, errand: &Errand, mine: Option<&Written>) -> Answer {
+        let file = &mut self.of(errand)?.file;
+        if let Some(mine) = mine {
+            file.protect(mine.secrecy, mine.in_clear);
+        }
         let (target, secrecy) = (file.target().to_owned(), file.secrecy());
         if let Some(mine) = mine {
-            let bytes = mine.checked()?;
+            let bytes = mine.saving.checked()?;
             self.versions
                 .keep(&self.disk, Some(&target), Reason::SetAside, &bytes, secrecy)?;
         }
@@ -470,6 +493,11 @@ fn refused(cause: Cause, step: Step) -> Failure {
         step,
         system: None,
     })
+}
+
+/// Ce qu'une copie neuve doit être.
+fn asked(secrecy: Secrecy, in_clear: bool) -> Secrecy {
+    if in_clear { Secrecy::Ordinary } else { secrecy }
 }
 
 /// Un nom sans son « (2) ».

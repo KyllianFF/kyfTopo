@@ -16,5 +16,6 @@ mod hasard;
 mod lancement;
 mod monde;
 mod onglets;
+mod protege;
 mod relecture;
 mod reprise;
