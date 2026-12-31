@@ -23,6 +23,7 @@ $vue = @(
 )
 Test-Egal 'onglets' @(Read-Onglets $vue).Count 2
 Test-Egal 'rang et nombre' ((Read-Onglets $vue)[1] | ForEach-Object { "$($_.Rang)/$($_.Nombre)" }) '2/2'
+Test-Egal 'nœud de l''onglet' (Read-Onglets $vue)[1].Noeud.Nom 'Agence, onglet 2 sur 2, changé ailleurs'
 Test-Egal 'état' (Read-Etat $vue 'Agence') 'changé ailleurs'
 Test-Egal 'un nom avec une virgule' (Read-Etat $vue 'Agence, onglet 2') 'enregistré'
 Test-Egal 'onglet absent' (Read-Etat $vue 'Agenc') ''
@@ -43,6 +44,11 @@ try {
     Test-Egal 'remplacé' ((Read-Schema $chemin).Equipements -join ', ') 'SW-2'
     Test-Egal 'une autre empreinte' ((Read-Schema $chemin).Empreinte -cne $lu.Empreinte) $true
     Test-Egal 'rien à côté' @(Get-ChildItem $dossier).Count 1
+
+    $taille = (Get-Item $chemin).Length
+    foreach ($rang in 'local/autre', 'local/kyfTopo/reprise') { $null = New-Item -ItemType File -Force (Join-Path $dossier "$rang/a.bin") }
+    Test-Egal 'dossier' (Format-Dossier $dossier) "2 fichier(s) : essai.kyftopo ($taille), local/kyfTopo/reprise/a.bin (0)"
+    Test-Egal 'dossier, un seul nommé' (Format-Dossier $dossier 1) "2 fichier(s) : essai.kyftopo ($taille)"
 
     # Les témoins du format, s'ils sont là : des fichiers que ce script n'a pas écrits.
     $temoins = Join-Path $PSScriptRoot '../../testdata/format'

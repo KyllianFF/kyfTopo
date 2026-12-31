@@ -3,6 +3,9 @@ name: Gestes réels
 # Une vraie souris et un vrai clavier dans la vraie fenêtre. Seulement à la demande.
 on:
   workflow_dispatch:
+  # Le temps de le régler, sur sa branche seulement.
+  push:
+    branches: [essais/gestes-fichiers]
 
 permissions:
   contents: read
@@ -20,7 +23,7 @@ jobs:
   gestes:
     name: Souris et clavier
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +41,9 @@ jobs:
       - name: Lecture de l'arbre, sur un exemple
         shell: pwsh
         run: ./tools/gestes/essais.ps1
+      - name: Lecture des fichiers, sur des exemples
+        shell: pwsh
+        run: ./tools/gestes/essais-fichiers.ps1
       - name: Rust, à la version de rust-toolchain.toml
         run: rustup toolchain install
       - name: Exécutable
@@ -47,5 +53,5 @@ jobs:
         shell: pwsh
         env:
           KYFTOPO_GESTES: "1"
-        timeout-minutes: 13
+        timeout-minutes: 20
         run: ./tools/gestes/gestes.ps1 -Programme target/release/kyftopo.exe

@@ -99,7 +99,7 @@ function Get-Tour($Noeuds, [int]$Marge) {
 function Find-Dessus($Noeuds, [int]$X, [int]$Y, [string]$Sauf) {
     $plan = Read-Plan $Noeuds
     $Noeuds | Where-Object {
-        ($_.Genre -cin 'Button', 'Edit', 'Window', 'MenuItem', 'RadioButton', 'ListItem' -or $_.Genre -ceq 'Group' -and $_.Nom) -and $_.Nom -cne $Sauf -and $_.Nom -cnotmatch '^Câble entre ' -and
+        ($_.Genre -cin 'Button', 'Edit', 'Window', 'MenuItem', 'RadioButton', 'ListItem', 'Tab' -or $_.Genre -ceq 'Group' -and $_.Nom) -and $_.Nom -cne $Sauf -and $_.Nom -cnotmatch '^Câble entre ' -and
         $X -ge $_.X -and $X -lt $_.X + $_.L -and $Y -ge $_.Y -and $Y -lt $_.Y + $_.H -and
         # Un groupe grand comme le plan n'est pas un panneau posé dessus.
         ($_.L * $_.H -lt $plan.Noeud.L * $plan.Noeud.H / 2)
@@ -120,9 +120,9 @@ function Get-Empreinte($Noeuds) {
     @($lignes) -join "`n"
 }
 
-# Le nombre de nœuds et les dix premiers noms, tels quels : de quoi juger la lecture elle-même.
-function Format-Releve($Noeuds) {
-    $noms = @($Noeuds | Where-Object { $_.Nom } | Select-Object -First 10 | ForEach-Object { "$($_.Genre) « $($_.Nom) »" })
+# Le nombre de nœuds et les premiers noms, tels quels : de quoi juger la lecture elle-même.
+function Format-Releve($Noeuds, [int]$Nombre = 10) {
+    $noms = @($Noeuds | Where-Object { $_.Nom } | Select-Object -First $Nombre | ForEach-Object { "$($_.Genre) « $($_.Nom) »" })
     "$(@($Noeuds).Count) nœuds : $($noms -join ', ')"
 }
 

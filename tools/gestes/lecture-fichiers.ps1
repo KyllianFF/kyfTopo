@@ -8,7 +8,7 @@ function ConvertTo-Simple([string]$Texte) { $Texte -creplace '[\u00A0\u202F]', '
 function Read-Onglets($Noeuds) {
     foreach ($noeud in $Noeuds) {
         if ($noeud.Genre -ceq 'TabItem' -and $noeud.Nom -cmatch '^(.*), onglet (\d+) sur (\d+), (.+)$') {
-            [pscustomobject]@{ Nom = $Matches[1]; Rang = [int]$Matches[2]; Nombre = [int]$Matches[3]; Etat = $Matches[4] }
+            [pscustomobject]@{ Nom = $Matches[1]; Rang = [int]$Matches[2]; Nombre = [int]$Matches[3]; Etat = $Matches[4]; Noeud = $noeud }
         }
     }
 }
@@ -26,6 +26,15 @@ function Find-Question($Noeuds, [string]$Titre) {
 # Vrai si un nœud dit ces mots.
 function Test-Dit($Noeuds, [string]$Mots) {
     [bool]($Noeuds | Where-Object { (ConvertTo-Simple $_.Nom).Contains($Mots) } | Select-Object -First 1)
+}
+
+# Les fichiers d'un dossier d'essai, et leur taille. Dans les données locales, ceux de kyfTopo seulement.
+function Format-Dossier([string]$Chemin, [int]$Nombre = 40) {
+    $fichiers = @(Get-ChildItem -LiteralPath $Chemin -Recurse -File -Force | ForEach-Object {
+            $court = [IO.Path]::GetRelativePath($Chemin, $_.FullName).Replace('\', '/')
+            if ($court -cnotmatch '^local/(?!kyfTopo/)') { "$court ($($_.Length))" }
+        } | Sort-Object)
+    "$($fichiers.Count) fichier(s) : $(@($fichiers | Select-Object -First $Nombre) -join ', ')"
 }
 
 # Un schéma, lu dans le fichier. Il est tenu le moins longtemps possible : kyfTopo peut vouloir le remplacer.

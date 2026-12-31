@@ -14,13 +14,14 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
 . "$PSScriptRoot/lecture.ps1"
+. "$PSScriptRoot/fichiers.ps1"
 # Tout ce que PowerShell sait référencer, puis UI Automation. Son WindowsBase à lui n'est qu'un renvoi : il faut le vrai.
 $references = @((Get-ChildItem "$PSHOME/ref/*.dll" -Exclude 'WindowsBase.dll').FullName)
 $references += 'UIAutomationClient', 'UIAutomationTypes', 'WindowsBase' | ForEach-Object { Join-Path $PSHOME "$_.dll" }
 Add-Type -Path "$PSScriptRoot/Poste.cs" -ReferencedAssemblies $references
 
 $siege = 'Réseau du siège'
-$vide = 'Schéma vide'
+$vide = 'Nouveau schéma'
 $americain = @('00000409', '0x04090409')
 $francais = @('0000040C', '0x040C040C')
 # La place des touches sur un clavier de PC. 0x100 en plus : une touche étendue.
@@ -186,12 +187,21 @@ function Select-Equipement([string]$Nom) {
     $null = Wait-Vue "Équipement choisi : $Nom, après un clic" { param($v) (Read-Choix $v) -ceq "Équipement choisi : $Nom" }
 }
 
+# Montre ce schéma : celui qui se voit déjà, puis un autre onglet, sinon un nouveau. Un onglet sans fichier ne porte pas le nom de
+# son schéma : c'est le plan qui le dit.
 function Open-Schema([string]$Nom) {
     $vue = Read-Vue
     if ((Read-Plan $vue).Titre -ceq $Nom) { return }
-    Invoke-ClicNoeud ($vue | Where-Object { $_.Genre -ceq 'Button' -and $_.Nom.StartsWith('Schéma ouvert : ') })
-    $vue = Wait-Vue "la liste des schémas, avec « $Nom »" { param($v) Find-Noeud $v $Nom 'RadioButton' }
-    Invoke-ClicNoeud (Find-Noeud $vue $Nom 'RadioButton')
+    foreach ($onglet in @(Read-Onglets $vue)) {
+        Invoke-ClicNoeud (Read-Onglets (Read-Vue) | Where-Object Rang -EQ $onglet.Rang).Noeud
+        if ((Read-Plan (Wait-Calme)).Titre -ceq $Nom) { return }
+    }
+    if ($Nom -ceq $siege) {
+        Invoke-ClicNoeud (Find-Noeud (Read-Vue) 'Modèles' 'Button')
+        $vue = Wait-Vue 'la liste des modèles, avec « Siège »' { param($v) Find-Noeud $v 'Siège' 'MenuItem' }
+        Invoke-ClicNoeud (Find-Noeud $vue 'Siège' 'MenuItem')
+    }
+    else { Send-Raccourci 'n' }
     $null = Wait-Vue "le schéma « $Nom »" { param($v) $plan = Read-Plan $v; $plan -and $plan.Titre -ceq $Nom }
     $null = Wait-Calme
 }
@@ -317,11 +327,10 @@ function Switch-Fenetre {
 
 # --- Les étapes ---
 
-# Avec des fichiers à ouvrir et un dossier de données locales à lui, s'ils sont donnés.
-function Start-Kyftopo([string[]]$Fichiers, [string]$Donnees) {
-    $lancement = @{ FilePath = Resolve-Path $Programme }
+# Avec des fichiers à ouvrir, s'il y en a. Sans dossier de données locales donné, il en a un neuf : aucun brouillon d'avant ne revient.
+function Start-Kyftopo([string[]]$Fichiers, [string]$Donnees = (New-Dossier).Locales) {
+    $lancement = @{ FilePath = Resolve-Path $Programme; Environment = @{ LOCALAPPDATA = $Donnees } }
     if ($Fichiers) { $lancement.ArgumentList = $Fichiers | ForEach-Object { "`"$_`"" } }
-    if ($Donnees) { $lancement.Environment = @{ LOCALAPPDATA = $Donnees } }
     $script:fenetre = [IntPtr]::Zero
     $script:application = Start-Process @lancement -PassThru
     [KyfTopo.Gestes.Poste]::Viser($application.Id)
@@ -355,12 +364,15 @@ function Write-Sondes {
         'presse-papiers, texte'    = { "$([KyfTopo.Gestes.Poste]::Copier('texte')) format(s), « $([KyfTopo.Gestes.Poste]::TexteCopie()) »" }
         'presse-papiers, vide'     = { "$([KyfTopo.Gestes.Poste]::Copier('vide')) format(s)" }
     }
-    foreach ($sonde in $sondes.GetEnumerator()) {
-        try { Write-Host "    sonde, $($sonde.Key) : $(@(& $sonde.Value) -join ', ')" }
-        catch {
-            Write-Host "    sonde, $($sonde.Key) : ERREUR"
-            Write-Echec $_ -Court
-        }
+    foreach ($sonde in $sondes.GetEnumerator()) { Write-Sonde $sonde.Key $sonde.Value }
+}
+
+# Ne fait jamais échouer une étape.
+function Write-Sonde([string]$Quoi, [scriptblock]$Mesure) {
+    try { Write-Host "    sonde, $Quoi : $(@(& $Mesure) -join ', ')" }
+    catch {
+        Write-Host "    sonde, $Quoi : ERREUR"
+        Write-Echec $_ -Court
     }
 }
 
@@ -430,8 +442,8 @@ function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $sieg
     $rang = $journal.Count + 1
     $note = [pscustomobject]@{ Nom = $Nom; Reussie = $false }
     $journal.Add($note)
-    if ($debut.Elapsed.TotalMinutes -gt 10) {
-        Write-Host "[$rang] NON FAITE : $Nom (plus de dix minutes)"
+    if ($debut.Elapsed.TotalMinutes -gt 16) {
+        Write-Host "[$rang] NON FAITE : $Nom (plus de seize minutes)"
         return
     }
     $chrono = [Diagnostics.Stopwatch]::StartNew()
@@ -469,16 +481,19 @@ function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $sieg
 try {
     Write-Host "DPI : $([KyfTopo.Gestes.Poste]::DeclarerDpi()) ; écran : $([KyfTopo.Gestes.Poste]::Ecran() -join ', ')"
 
+    Invoke-EtapesFichiers
+
     Invoke-Etape 'La fenêtre s''ouvre et se laisse lire' -Premiere {
+        Stop-Programme $application
         $place = Start-Kyftopo
         Reset-Etat $siege
         "fenêtre $($place -join ', ') ; $([KyfTopo.Gestes.Poste]::Dpi($fenetre)) points par pouce ; $((Read-Vue).Count) nœuds"
     }
-    if (-not $journal[0].Reussie) { throw 'Sans fenêtre lisible, rien d''autre ne peut être essayé.' }
+    if (-not $journal[$journal.Count - 1].Reussie) { throw 'Sans fenêtre lisible, rien d''autre ne peut être essayé.' }
 
     Invoke-Etape 'ElementFromPoint trouve cinq boutons en leur milieu' {
         $vue = Wait-Calme
-        $fautes = foreach ($nom in "Schéma ouvert : $siege", 'Autres commandes', 'Ajouter', 'Connecter', 'Tout voir') {
+        $fautes = foreach ($nom in 'Modèles', 'Autres commandes', 'Ajouter', 'Connecter', 'Tout voir') {
             $bouton = Find-Noeud $vue $nom 'Button' | Select-Object -First 1
             if (-not $bouton) { "« $nom » absent de l'arbre"; continue }
             $x, $y = Get-Milieu $bouton
@@ -591,7 +606,7 @@ try {
         [KyfTopo.Gestes.Poste]::Disposition($fenetre)
     }
 
-    Invoke-Etape 'Clavier français : é, ê, ë, puis Ctrl+W et Ctrl+Z' {
+    Invoke-Etape 'Clavier français : é, ê, ë, puis Ctrl+W, Ctrl+Maj+T et Ctrl+Z' {
         Set-Disposition $francais
         Select-Equipement 'PC-101'
         Send-Touche 'F2'
@@ -605,10 +620,15 @@ try {
         Wait-Ecrit 'éêë'
         Send-Touche 'Entree'
         $null = Wait-Vue '« éêë » sur le plan' { param($v) (Find-Equipement $v 'éêë') -and -not (Test-Renomme $v) }
-        # Le W français est à la place du Z américain : Ctrl et cette touche n'annulent pas.
+        # Le W français est à la place du Z américain : Ctrl et cette touche ferment l'onglet, et n'annulent pas.
         Send-Touche 0x2C 'Ctrl'
-        Start-Sleep -Milliseconds 500
-        if (-not (Find-Equipement (Read-Vue) 'éêë')) { throw 'attendu : rien, après Ctrl+W ; lu : le nom est annulé' }
+        $null = Wait-Vue 'l''onglet fermé, après Ctrl+W' { param($v) (Read-Plan $v).Titre -ceq $vide } 8000
+        Set-Touche $touches.Ctrl $true
+        Send-Touche 0x14 'Maj'
+        Set-Touche $touches.Ctrl $false
+        $null = Wait-Vue 'l''onglet rouvert, avec « éêë », après Ctrl+Maj+T' {
+            param($v) (Read-Plan $v).Titre -ceq $siege -and (Find-Equipement $v 'éêë')
+        }
         Send-Touche 0x11 'Ctrl'
         $null = Wait-Vue 'PC-101 revenu, après Ctrl+Z' { param($v) Find-Equipement $v 'PC-101' }
     }
@@ -953,20 +973,19 @@ try {
         Wait-Branche 'SW-Core' 'SW-Etage2'
     }
 
-    Invoke-Etape 'Fermer par la croix pendant un renommage, puis « Rester »' {
+    Invoke-Etape 'Fermer par la croix pendant un renommage : sans question, et le nom revient au lancement suivant' -Seule {
+        $dossier = New-Dossier
+        Start-Fichiers $dossier
+        Reset-Etat $siege
         Invoke-ClicEquipement 'PC-201' -Double
         Wait-Champ
         Write-Texte 'Poste 9'
         Wait-Ecrit 'Poste 9'
-        $x, $y = [KyfTopo.Gestes.Poste]::Croix($fenetre)
-        Invoke-Clic $x $y
-        $null = Wait-Vue 'la question, avec « Rester » et « Fermer sans garder »' {
-            param($v) (Find-Noeud $v 'Rester' 'Button') -and (Find-Noeud $v 'Fermer sans garder' 'Button')
-        }
-        Invoke-ClicNoeud (Find-Noeud (Wait-Calme) 'Rester' 'Button')
-        $null = Wait-Vue 'la question partie, et le nom gardé' {
-            param($v) -not (Find-Noeud $v 'Rester' 'Button') -and (Find-Equipement $v 'Poste 9')
-        }
+        Close-Kyftopo
+        Start-Fichiers $dossier
+        $null = Wait-Vue "« $siege » revenu, avec « Poste 9 »" {
+            param($v) $plan = Read-Plan $v; $plan.Titre -ceq $siege -and $plan.Equipements -eq 13 -and (Find-Equipement $v 'Poste 9')
+        } 15000
     }
 
     # La dernière : le panneau de Windows ne peut gêner aucune autre étape.

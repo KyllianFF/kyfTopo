@@ -73,16 +73,34 @@ namespace KyfTopo.Gestes
         /// <summary>La boîte de Windows que ce programme a ouverte, « Ouvrir » ou « Enregistrer sous », ou zéro. Son titre suit la langue de Windows.</summary>
         public static IntPtr Boite(int pid) => Chercher(pid, fenetre => Classe(fenetre) == "#32770");
 
-        static IntPtr Chercher(int pid, Predicate<IntPtr> voulue)
+        /// <summary>Tout ce que ce programme montre : chaque fenêtre, sa classe et son titre.</summary>
+        public static string[] Fenetres(int pid) => Visibles(fenetre => Proprietaire(fenetre) == (uint)pid).ConvertAll(Decrire).ToArray();
+
+        /// <summary>Les fenêtres de l'explorateur de fichiers dont le titre contient ce mot.</summary>
+        public static IntPtr[] Explorateurs(string titre) =>
+            Visibles(fenetre => Classe(fenetre) == "CabinetWClass" && Titre(fenetre).Contains(titre, StringComparison.Ordinal)).ToArray();
+
+        /// <summary>Demande à cette fenêtre de l'explorateur de se fermer. Aucune autre : le mot est celui d'un dossier à nous.</summary>
+        public static void FermerExplorateur(IntPtr fenetre, string titre)
         {
-            var trouvee = IntPtr.Zero;
+            if (titre.Length == 0 || Array.IndexOf(Explorateurs(titre), fenetre) < 0)
+                throw new InvalidOperationException($"{Decrire(fenetre)} n'est pas une fenêtre à fermer.");
+            Exiger(PostMessageW(fenetre, 0x10, IntPtr.Zero, IntPtr.Zero), "WM_CLOSE");
+        }
+
+        static IntPtr Chercher(int pid, Predicate<IntPtr> voulue) =>
+            Visibles(fenetre => Proprietaire(fenetre) == (uint)pid && voulue(fenetre)).Find(_ => true);
+
+        /// <summary>De la fenêtre de devant à celle du fond.</summary>
+        static List<IntPtr> Visibles(Predicate<IntPtr> voulue)
+        {
+            var trouvees = new List<IntPtr>();
             EnumWindows((fenetre, _) =>
             {
-                if (Proprietaire(fenetre) != (uint)pid || !IsWindowVisible(fenetre) || !voulue(fenetre)) return true;
-                trouvee = fenetre;
-                return false;
+                if (IsWindowVisible(fenetre) && voulue(fenetre)) trouvees.Add(fenetre);
+                return true;
             }, IntPtr.Zero);
-            return trouvee;
+            return trouvees;
         }
 
         /// <summary>Met la fenêtre dans la place libre de l'écran. Rend sa place : gauche, haut, largeur, hauteur.</summary>
@@ -398,7 +416,8 @@ namespace KyfTopo.Gestes
             return texte.ToString();
         }
 
-        static string Decrire(IntPtr fenetre)
+        /// <summary>Le programme de cette fenêtre, sa classe et son titre.</summary>
+        public static string Decrire(IntPtr fenetre)
         {
             if (fenetre == IntPtr.Zero) return "aucune fenêtre";
             string nom;

@@ -1,9 +1,5 @@
-# Les étapes des fichiers, pour le lot 4 : enregistrer, ouvrir, fermer, reprendre après un arrêt forcé, changé ailleurs.
-#
-# gestes.ps1 les chargera quand la fenêtre saura enregistrer. Trois lignes à ajouter :
-#   . "$PSScriptRoot/fichiers.ps1"        dans gestes.ps1, juste avant son `try {`
-#   Invoke-EtapesFichiers                 dans gestes.ps1, après sa dernière étape
-#   ./tools/gestes/essais-fichiers.ps1    dans gestes.yml, avec les autres essais
+# Les étapes des fichiers : enregistrer, ouvrir, fermer, reprendre après un arrêt forcé, changé ailleurs. gestes.ps1 les charge et les
+# fait en premier.
 #
 # Chaque étape lance kyfTopo avec un dossier neuf et des données locales à elle : rien ne passe de l'une à l'autre.
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:KYFTOPO_GESTES -cne '1') {
@@ -70,12 +66,21 @@ function Wait-Equipement([string]$Voulu, [int]$Patience = 15000) {
     } $Patience
 }
 
+# Tout ce que kyfTopo montre, et ce qu'il y a dans la boîte de Windows.
+function Write-Boite {
+    Write-Sonde 'fenêtres de kyfTopo' { [KyfTopo.Gestes.Poste]::Fenetres($application.Id) }
+    $ouverte = [KyfTopo.Gestes.Poste]::Boite($application.Id)
+    if ($ouverte -eq [IntPtr]::Zero) { return }
+    Write-Sonde 'boîte de Windows' { Format-Releve ([KyfTopo.Gestes.Poste]::Arbre($ouverte)) 80 }
+}
+
 # Tape un chemin entier dans la boîte de Windows, puis Entrée. Rend le nom qu'elle proposait.
 function Send-Chemin([string]$Chemin) {
     $montre = [Diagnostics.Stopwatch]::StartNew()
     $champ = $null
     while (-not ($champ -and $champ.Genre -ceq 'Edit')) {
         if ($montre.Elapsed.TotalSeconds -gt 20) {
+            Write-Boite
             throw "attendu : la boîte de Windows, le clavier dans le nom ; devant : $([KyfTopo.Gestes.Poste]::Devant()) ; clavier : $(if ($champ) { "$($champ.Genre) « $($champ.Nom) »" })"
         }
         Start-Sleep -Milliseconds 200
@@ -86,6 +91,8 @@ function Send-Chemin([string]$Chemin) {
         }
     }
     $propose = $champ.Valeur
+    Write-Boite
+    Write-Sonde 'clavier dans la boîte' { "$($champ.Genre) « $($champ.Nom) » = « $propose »" }
     Send-Touche 'Debut'
     Send-Touche 'Fin' 'Maj'
     Write-Texte $Chemin $boite
@@ -100,7 +107,10 @@ function Send-Chemin([string]$Chemin) {
     $montre.Restart()
     $relance = $false
     while (($reste = [KyfTopo.Gestes.Poste]::Boite($application.Id)) -ne [IntPtr]::Zero) {
-        if ($montre.Elapsed.TotalSeconds -gt 10) { throw "attendu : la boîte fermée ; devant : $([KyfTopo.Gestes.Poste]::Devant())" }
+        if ($montre.Elapsed.TotalSeconds -gt 10) {
+            Write-Boite
+            throw "attendu : la boîte fermée ; devant : $([KyfTopo.Gestes.Poste]::Devant())"
+        }
         # La liste des suggestions peut prendre la première Entrée pour elle.
         if (-not $relance -and $montre.Elapsed.TotalSeconds -gt 3 -and $reste -eq $boite -and [KyfTopo.Gestes.Poste]::EstDevant($boite)) {
             $relance = $true
@@ -125,6 +135,8 @@ function Rename-Seul([string]$Ancien, [string]$Nouveau) {
 
 # Pose une imprimante au clavier, sur le schéma vide du lancement, et la nomme.
 function Add-Imprimante([string]$Nouveau) {
+    # Le clavier quitte la recherche, s'il y est : « a » s'y écrirait.
+    Invoke-ClicNoeud (Find-Noeud (Wait-Calme) 'Tout voir' 'Button')
     Open-Catalogue 'imp'
     $tuile = 'Ajouter : Imprimante ou multifonction'
     Move-Clavier 'la tuile' { param($c) $c.Nom -ceq $tuile }
@@ -142,9 +154,35 @@ function Close-Kyftopo {
     throw 'attendu : kyfTopo fermé sans question, en 15 s'
 }
 
-function Invoke-EtapesFichiers {
-    Invoke-Etape 'Ctrl+S d''un schéma neuf : la boîte de Windows, le fichier, l''onglet' -Seule {
+# Une copie de reprise a cet équipement.
+function Wait-Reprise($Dossier, [string]$Equipement) {
+    $reprise = Join-Path $Dossier.Locales 'kyfTopo/reprise'
+    $null = Wait-Disque "une copie de reprise avec « $Equipement »" {
+        foreach ($copie in Get-ChildItem $reprise -Recurse -File) {
+            # Le verrou et les fichiers en cours d'écriture ne se lisent pas.
+            try { $relue = Read-Schema $copie.FullName } catch { continue }
+            if ($relue.Entrees -ccontains 'recovery.json' -and $relue.Equipements -ccontains $Equipement) { $copie.FullName; break }
+        }
+    }
+}
+
+# Une étape et son dossier neuf. Réussie ou non, elle finit par dire où en sont la fenêtre et le disque.
+function Invoke-EtapeFichiers([string]$Titre, [scriptblock]$Suite) {
+    Invoke-Etape $Titre -Seule {
         $dossier = New-Dossier
+        try { & $Suite }
+        finally {
+            if ($application -and -not $application.HasExited) {
+                Write-Sonde 'fenêtres de kyfTopo' { [KyfTopo.Gestes.Poste]::Fenetres($application.Id) }
+                Write-Sonde 'onglets' { (Read-Vue) | Where-Object Genre -CEQ 'TabItem' | ForEach-Object Nom }
+            }
+            Write-Sonde 'dossier' { Format-Dossier $dossier.Chemin }
+        }
+    }
+}
+
+function Invoke-EtapesFichiers {
+    Invoke-EtapeFichiers 'Ctrl+S d''un schéma neuf : la boîte de Windows, le fichier, l''onglet' {
         $fichier = Join-Path $dossier.Chemin 'neuf.kyftopo'
         Start-Fichiers $dossier
         Add-Imprimante 'Imprimante A'
@@ -161,8 +199,7 @@ function Invoke-EtapesFichiers {
         "nom proposé « $propose » ; $($ecrit.Taille) octets, début $($ecrit.Debut)"
     }
 
-    Invoke-Etape 'Ctrl+O : un fichier s''ouvre dans son onglet, sans être réécrit' -Seule {
-        $dossier = New-Dossier
+    Invoke-EtapeFichiers 'Ctrl+O : un fichier s''ouvre dans son onglet, sans être réécrit' {
         $fichier = Join-Path $dossier.Chemin 'agence.kyftopo'
         Write-Schema $fichier 'SW-Agence'
         $avant = (Read-Schema $fichier).Empreinte
@@ -176,8 +213,7 @@ function Invoke-EtapesFichiers {
         if ((Read-Schema $fichier).Empreinte -cne $avant) { throw 'attendu : le fichier inchangé après l''ouverture' }
     }
 
-    Invoke-Etape 'Changer, fermer aussitôt par la croix, rouvrir par le chemin en argument' -Seule {
-        $dossier = New-Dossier
+    Invoke-EtapeFichiers 'Changer, fermer aussitôt par la croix, rouvrir par le chemin en argument' {
         $fichier = Join-Path $dossier.Chemin 'agence.kyftopo'
         Write-Schema $fichier 'SW-Avant'
         Start-Fichiers $dossier $fichier
@@ -193,31 +229,52 @@ function Invoke-EtapesFichiers {
         if ((Read-Schema $fichier).Empreinte -cne $apres) { throw 'attendu : le fichier inchangé après la réouverture' }
     }
 
-    Invoke-Etape 'Arrêt forcé d''un schéma sans fichier, puis « Reprendre »' -Seule {
-        $dossier = New-Dossier
-        $reprise = Join-Path $dossier.Locales 'kyfTopo/reprise'
-        Start-Fichiers $dossier
-        Add-Imprimante 'Rescapee'
-        $null = Wait-Disque 'une copie de reprise avec « Rescapee »' {
-            foreach ($copie in Get-ChildItem $reprise -Recurse -File) {
-                # Le verrou et les fichiers en cours d'écriture ne se lisent pas.
-                try { $relue = Read-Schema $copie.FullName } catch { continue }
-                if ($relue.Entrees -ccontains 'recovery.json' -and $relue.Equipements -ccontains 'Rescapee') { $copie.FullName; break }
+    Invoke-EtapeFichiers 'Clic droit sur l''onglet, « Ouvrir son dossier » : l''explorateur de Windows' {
+        $fichier = Join-Path $dossier.Chemin 'agence.kyftopo'
+        Write-Schema $fichier 'SW-Agence'
+        Start-Fichiers $dossier $fichier
+        Wait-Onglet 'agence' 'enregistré'
+        $x, $y = Get-Milieu (Read-Onglets (Wait-Calme) | Where-Object Nom -CEQ 'agence').Noeud
+        Invoke-Clic $x $y -Droit
+        $ligne = 'Ouvrir son dossier'
+        $vue = Wait-Vue "la ligne « $ligne »" { param($v) Find-Noeud $v $ligne 'MenuItem' }
+        Invoke-ClicNoeud (Find-Noeud $vue $ligne 'MenuItem')
+        # Le nom du dossier est tiré au hasard : cette fenêtre ne peut être que la nôtre.
+        $mot = Split-Path -Leaf $dossier.Chemin
+        try {
+            $explorateur = Wait-Disque "une fenêtre de l'explorateur sur « $mot »" {
+                [KyfTopo.Gestes.Poste]::Explorateurs($mot) | Select-Object -First 1
+            } 20000
+            Start-Sleep -Seconds 1
+            Write-Sonde 'fichiers montrés' {
+                [KyfTopo.Gestes.Poste]::Arbre($explorateur) | Where-Object { $_.Genre -ceq 'ListItem' } |
+                    ForEach-Object { "« $($_.Nom) »$(if ($_.Clavier) { ' avec le clavier' })" }
             }
         }
-        Stop-Programme $application
-        Start-Fichiers $dossier
-        $titre = 'Reprendre votre travail ?'
-        $null = Wait-Vue "la question « $titre »" { param($v) (Find-Question $v $titre) -and (Find-Noeud $v 'Reprendre' 'Button') } 15000
-        Invoke-ClicNoeud (Find-Noeud (Wait-Calme) 'Reprendre' 'Button')
-        Wait-Equipement 'Rescapee'
-        $null = Wait-Vue 'la question partie, l''onglet « sans fichier »' {
-            param($v) -not (Find-Question $v $titre) -and @(Read-Onglets $v | ForEach-Object Etat) -ccontains 'sans fichier'
+        finally {
+            Write-Sonde 'devant' { [KyfTopo.Gestes.Poste]::Devant() }
+            Write-Sonde 'explorateurs ouverts' { [KyfTopo.Gestes.Poste]::Explorateurs('') | ForEach-Object { [KyfTopo.Gestes.Poste]::Decrire($_) } }
+            foreach ($ouvert in [KyfTopo.Gestes.Poste]::Explorateurs($mot)) { [KyfTopo.Gestes.Poste]::FermerExplorateur($ouvert, $mot) }
         }
+        $null = Wait-Disque 'l''explorateur fermé' { [KyfTopo.Gestes.Poste]::Explorateurs($mot).Count -eq 0 } 5000
+        Wait-Onglet 'agence' 'enregistré'
     }
 
-    Invoke-Etape 'Un autre programme écrit le fichier, rien n''a changé ici : la nouvelle version arrive' -Seule {
-        $dossier = New-Dossier
+    Invoke-EtapeFichiers 'Arrêt forcé d''un schéma sans fichier : il revient seul au lancement suivant' {
+        Start-Fichiers $dossier
+        Add-Imprimante 'Rescapee'
+        Wait-Reprise $dossier 'Rescapee'
+        Stop-Programme $application
+        Start-Fichiers $dossier
+        $vue = Wait-Vue '« Rescapee » seule sur le plan, l''onglet « sans fichier »' {
+            param($v) (Find-Equipement $v 'Rescapee') -and (Read-Plan $v).Equipements -eq 1 -and @(Read-Onglets $v | ForEach-Object Etat) -ccontains 'sans fichier'
+        } 15000
+        if (Find-Question $vue 'Reprendre votre travail ?') { throw 'attendu : aucune question pour un travail sans fichier' }
+        # Le message ne reste que cinq secondes : sur une machine lente, il a pu partir avant la première lecture.
+        "message « n'avait pas de fichier » $(if (Test-Dit $vue 'n''avait pas de fichier. Le voici, comme vous l''aviez laissé.') { 'lu' } else { 'PAS LU' })"
+    }
+
+    Invoke-EtapeFichiers 'Un autre programme écrit le fichier, rien n''a changé ici : la nouvelle version arrive' {
         $fichier = Join-Path $dossier.Chemin 'partage.kyftopo'
         Write-Schema $fichier 'SW-Ici'
         Start-Fichiers $dossier $fichier
@@ -231,8 +288,7 @@ function Invoke-EtapesFichiers {
         Wait-Onglet 'partage' 'enregistré'
     }
 
-    Invoke-Etape 'Changé ici et ailleurs : « Enregistrer la mienne à côté » garde les deux' -Seule {
-        $dossier = New-Dossier
+    Invoke-EtapeFichiers 'Changé ici et ailleurs : « Enregistrer la mienne à côté » garde les deux' {
         $fichier = Join-Path $dossier.Chemin 'partage.kyftopo'
         Write-Schema $fichier 'SW-Depart'
         Start-Fichiers $dossier $fichier
@@ -250,6 +306,28 @@ function Invoke-EtapesFichiers {
         Invoke-ClicNoeud (Find-Noeud (Wait-Calme) $choix 'Button')
         $null = Wait-Schema (Join-Path $dossier.Chemin 'partage (2).kyftopo') 'SW-Mienne'
         Wait-Onglet 'partage (2)' 'enregistré'
+        if ((Read-Schema $fichier).Empreinte -cne $autre) { throw 'attendu : le fichier de l''autre intact, octet pour octet' }
+    }
+
+    Invoke-EtapeFichiers 'Arrêt forcé avec un fichier changé ailleurs, puis « Reprendre »' {
+        $fichier = Join-Path $dossier.Chemin 'partage.kyftopo'
+        Write-Schema $fichier 'SW-Depart'
+        Start-Fichiers $dossier $fichier
+        Wait-Onglet 'partage' 'enregistré'
+        # Le conflit retient le travail hors du fichier : sa copie de reprise reste seule à l'avoir.
+        Rename-Seul 'SW-Depart' 'SW-Mienne'
+        Write-Schema $fichier 'SW-Autre'
+        $autre = (Read-Schema $fichier).Empreinte
+        Wait-Reprise $dossier 'SW-Mienne'
+        $null = Wait-Vue 'l''onglet « changé ailleurs »' { param($v) (Read-Etat $v 'partage') -ceq 'changé ailleurs' } 20000
+        Stop-Programme $application
+        Start-Fichiers $dossier
+        $titre = 'Reprendre votre travail ?'
+        $null = Wait-Vue "la question « $titre »" { param($v) (Find-Question $v $titre) -and (Find-Noeud $v 'Reprendre' 'Button') } 15000
+        Invoke-ClicNoeud (Find-Noeud (Wait-Calme) 'Reprendre' 'Button')
+        $null = Wait-Vue 'la question partie, « SW-Mienne » sur le plan' {
+            param($v) -not (Find-Question $v $titre) -and (Find-Equipement $v 'SW-Mienne')
+        } 15000
         if ((Read-Schema $fichier).Empreinte -cne $autre) { throw 'attendu : le fichier de l''autre intact, octet pour octet' }
     }
 }
