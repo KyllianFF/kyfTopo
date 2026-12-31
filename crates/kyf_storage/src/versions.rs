@@ -3,6 +3,7 @@
 use crate::write::{Kept, Patience, put};
 use crate::{Cause, Disk, Fingerprint, Kind, Secrecy, Step, StorageError};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Pourquoi un état est gardé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,28 @@ impl Versions {
             return Err(crate::Fault::new(Cause::Changed(found)).at(Step::Read));
         }
         Ok(bytes)
+    }
+
+    /// Les versions gardées de ce fichier, la plus récente d'abord, avec leur date depuis le 1er janvier 1970. Pour un fichier qui ne
+    /// s'ouvre plus. Une version illisible n'y est pas.
+    pub fn of<'a, D: Disk>(
+        &'a self,
+        disk: &'a D,
+        origin: &Path,
+    ) -> impl Iterator<Item = (Duration, Vec<u8>)> + 'a {
+        let folder = self.folder(Some(origin));
+        let mut entries: Vec<_> = disk
+            .list(&folder)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::File && entry.name.ends_with(".kyftopo"))
+            .filter_map(|entry| Some((entry.name.split('-').next()?.parse().ok()?, entry.name)))
+            .collect();
+        entries.sort_unstable_by(|a: &(u64, String), b| b.cmp(a));
+        entries.into_iter().filter_map(move |(taken, name)| {
+            let (bytes, _guard) = disk.read(&folder.join(name)).ok()?;
+            Some((Duration::from_secs(taken), bytes))
+        })
     }
 
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.

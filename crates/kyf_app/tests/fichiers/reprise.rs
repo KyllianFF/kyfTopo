@@ -1,0 +1,165 @@
+//! Ce qu'un arrêt brutal laisse, et ce qu'on en fait.
+
+use crate::monde::{A, World, bytes, ms, s, small};
+use kyf_app::files::{State, Trouble};
+use kyf_app::model::Document;
+use kyf_app::tabs::{Notice, Question};
+
+/// Un travail sur « a », arrêté net alors que seule sa copie de reprise avait pu s'écrire. Rend le nouveau lancement.
+fn stopped() -> (World, Document) {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    world.open(A);
+    world.weather.borrow_mut().files = Some(112);
+    world.edit(20.0);
+    world.pass(s(3));
+    let work = world.document();
+    (restarted(world), work)
+}
+
+/// Le programme s'arrête net : le disque rend ses verrous, et tout recommence.
+fn restarted(world: World) -> World {
+    let disk = world.disk.clone();
+    drop(world);
+    let mut next = World::on(disk);
+    next.tabs.seek_leftovers();
+    next.pass(ms(100));
+    next
+}
+
+#[test]
+fn reprendre_rend_le_travail_puis_l_enregistre() {
+    let (mut world, work) = stopped();
+    assert!(world.tabs.all().is_empty());
+    let left = &world.tabs.leftovers()[0];
+    assert_eq!((left.note.name.as_str(), left.session.document()), ("a", &work));
+    let id = left.id;
+    world.tabs.take(id, false, world.now);
+    assert_eq!(world.document(), work);
+    assert!(world.tabs.shown().unwrap().session().is_changed());
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.read(A).unwrap(), work);
+    assert_eq!(world.local("reprise").len(), 0);
+    assert!(world.tabs.leftovers().is_empty());
+}
+
+#[test]
+fn reprendre_un_fichier_change_depuis_est_un_conflit() {
+    let (mut world, work) = stopped();
+    assert!(world.disk.other_writes(A, &bytes(small(7))));
+    let id = world.tabs.leftovers()[0].id;
+    let tab = world.tabs.take(id, false, world.now).unwrap();
+    world.pass(s(5));
+    assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(tab)));
+    assert_eq!((world.document(), world.read(A).unwrap()), (work, small(7)));
+}
+
+/// Son fichier n'est plus là : le travail est repris quand même, et le fichier attendu.
+#[test]
+fn reprendre_sans_le_fichier_attend_son_retour() {
+    let (mut world, work) = stopped();
+    let content = world.disk.content(A).unwrap();
+    world.disk.other_removes(A);
+    let id = world.tabs.leftovers()[0].id;
+    world.tabs.take(id, false, world.now);
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Trouble(Trouble::Missing));
+    world.disk.put(A, &content);
+    world.pass(s(35));
+    assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, work));
+}
+
+#[test]
+fn ecarter_met_le_travail_dans_les_versions() {
+    let (mut world, work) = stopped();
+    let before = world.local("versions").len();
+    let id = world.tabs.leftovers()[0].id;
+    world.tabs.set_aside(id);
+    world.pass(ms(100));
+    assert!(world.tabs.leftovers().is_empty());
+    assert_eq!(world.local("reprise").len(), 0);
+    let versions = world.local("versions");
+    assert_eq!(versions.len(), before + 1);
+    assert!(versions.iter().any(|path| world.read(path).unwrap() == work));
+}
+
+#[test]
+fn ne_rien_decider_laisse_la_question_au_lancement_suivant() {
+    let (world, work) = stopped();
+    let world = restarted(world);
+    assert_eq!(world.tabs.leftovers()[0].session.document(), &work);
+}
+
+#[test]
+fn voir_les_deux_ouvre_le_travail_sans_fichier() {
+    let (mut world, work) = stopped();
+    let id = world.tabs.leftovers()[0].id;
+    world.tabs.take(id, true, world.now);
+    world.open(A);
+    world.pass(s(5));
+    let names: Vec<String> = world.tabs.all().iter().map(kyf_app::tabs::Tab::name).collect();
+    assert_eq!(names, ["a (reprise)", "a"]);
+    assert_eq!(world.tabs.all()[0].session().document(), &work);
+    assert_eq!(world.read(A).unwrap(), small(1));
+    // Sa copie dit maintenant qu'il n'a pas de fichier : au prochain lancement, il revient seul.
+    let mut world = restarted(world);
+    assert_eq!(world.said(), [Notice::Back("a (reprise)".into())]);
+}
+
+/// Fermer kyfTopo ne veut pas dire abandonner un dessin ; fermer son onglet, si.
+#[test]
+fn un_schema_sans_fichier_revient_seul_sauf_si_on_l_a_ferme() {
+    for is_tab_closed in [false, true] {
+        let mut world = World::new();
+        let work = world.tabs.add_from(small(3), world.now);
+        world.edit(20.0);
+        let drawn = world.document();
+        world.pass(s(3));
+        if is_tab_closed {
+            world.tabs.close(work, world.now);
+            world.pass(s(1));
+            assert_eq!(world.said(), [Notice::ClosedWithoutFile("Nouveau schéma".into())]);
+        }
+        world.tabs.quit(world.now);
+        world.pass(s(1));
+        assert!(world.tabs.is_ready_to_quit(world.now));
+        let mut world = restarted(world);
+        if is_tab_closed {
+            assert!(world.tabs.all().is_empty() && world.said().is_empty());
+            assert!(world.tabs.leftovers()[0].note.closed);
+        } else {
+            assert_eq!(world.document(), drawn);
+            assert_eq!(world.said(), [Notice::Back("Nouveau schéma".into())]);
+            assert_eq!(world.state(), State::NoFile);
+        }
+    }
+}
+
+/// Fermé puis rouvert : il n'est plus abandonné.
+#[test]
+fn rouvrir_un_schema_sans_fichier_le_fait_revenir_ensuite() {
+    let mut world = World::new();
+    let work = world.tabs.add_from(small(3), world.now);
+    world.edit(20.0);
+    world.pass(s(3));
+    world.tabs.close(work, world.now);
+    world.pass(s(1));
+    world.tabs.reopen(world.now);
+    world.pass(s(1));
+    let world = restarted(world);
+    assert_eq!(world.tabs.all().len(), 1);
+}
+
+/// Une copie abîmée ne s'efface pas, et se dit.
+#[test]
+fn une_copie_abimee_reste_et_se_compte() {
+    let (world, _) = stopped();
+    let path = world.local("reprise").remove(0);
+    let mut content = world.disk.content(&path).unwrap();
+    content.truncate(100);
+    world.disk.put(&path, &content);
+    let world = restarted(world);
+    assert_eq!((world.tabs.leftovers().len(), world.tabs.unreadable()), (0, 1));
+    assert_eq!(world.disk.content(&path).unwrap(), content);
+}

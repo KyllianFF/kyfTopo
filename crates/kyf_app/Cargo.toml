@@ -23,6 +23,11 @@ kyf_edit.workspace = true
 kyf_exchange.workspace = true
 kyf_format.workspace = true
 kyf_layout.workspace = true
+# Ses mots (causes, empreintes, rythme) pour décider, et ses écritures pour les deux fils.
+kyf_storage.workspace = true
+# La fiche d'une copie de reprise.
+serde.workspace = true
+serde_json.workspace = true
 kyf_render = { workspace = true, optional = true }
 
 [dev-dependencies]

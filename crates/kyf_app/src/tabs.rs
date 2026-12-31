@@ -1,0 +1,977 @@
+//! Les onglets : les schémas ouverts, et tout ce qu'on fait de leurs fichiers.
+//!
+//! Aucun disque ni horloge ici. La fenêtre :
+//!
+//! 1. dit ce que fait l'utilisateur ([`Tabs::open`], [`Tabs::save`], [`Tabs::close`]…) ;
+//! 2. donne chaque réponse du disque à [`Tabs::receive`] ;
+//! 3. appelle [`Tabs::tick`] ensuite, et à l'heure de [`Tabs::wake`] ; elle envoie les demandes qu'il rend ;
+//! 4. montre ce que disent [`Tabs::events`], [`Tabs::question`] et [`crate::file_texts`].
+//!
+//! L'heure est un temps écoulé depuis un moment quelconque, toujours le même.
+
+use crate::clipboard::Clipboard;
+use crate::files::{
+    self, Demand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId, NotOpened, Overwrite,
+    RecoveryJob, RecoveryReply, Reply, Spare, State, Work,
+};
+use crate::files::{Effect, Said};
+use crate::plan::Version;
+use crate::session::Session;
+use kyf_edit::MAX_WEIGHT;
+use kyf_model::Document;
+use kyf_storage::{Fingerprint, Secrecy, safe_stem};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Les onglets fermés dont le fichier est connu, gardés pour « Rouvrir », au plus. Ceux sans fichier le sont tous.
+const CLOSED: usize = 10;
+/// Le nom d'un schéma sans fichier.
+const UNTITLED: &str = "Nouveau schéma";
+
+/// Un schéma ouvert.
+pub struct Tab {
+    session: Session,
+    keeping: Keeping,
+    /// L'état du document la dernière fois qu'on l'a dit à `keeping`.
+    told: Version,
+    /// Celui d'un schéma neuf : tant qu'il n'en a pas changé, un autre peut prendre sa place.
+    blank: Option<Version>,
+    /// Plus grand : regardé plus récemment.
+    seen: u64,
+}
+
+impl Tab {
+    fn new(session: Session, keeping: Keeping) -> Self {
+        Self {
+            told: session.version(),
+            session,
+            keeping,
+            blank: None,
+            seen: 0,
+        }
+    }
+
+    /// Ce qui le désigne, du début à la fin.
+    pub fn work(&self) -> Work {
+        self.keeping.work()
+    }
+
+    /// Le schéma.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    /// Son enregistrement.
+    pub fn keeping(&self) -> &Keeping {
+        &self.keeping
+    }
+
+    /// Le nom à écrire dans l'onglet.
+    pub fn name(&self) -> String {
+        self.keeping.name()
+    }
+
+    /// Où il en est.
+    pub fn state(&self, now: Duration) -> State {
+        self.keeping.state(now)
+    }
+
+    /// Vrai pour un schéma neuf auquel personne n'a touché.
+    pub fn is_blank(&self) -> bool {
+        self.blank == Some(self.session.version()) && self.keeping.path().is_none()
+    }
+
+    /// Dit à l'automate ce qui a changé. Pendant un déplacement, rien : la session n'a pas de nouvel état.
+    fn tell(&mut self, now: Duration) {
+        if self.session.version() != self.told {
+            self.told = self.session.version();
+            self.keeping.edited(self.session.saving(), now);
+        }
+    }
+
+    fn leave(&mut self) {
+        self.session.cancel_drag();
+        self.session.hover_at(None);
+    }
+}
+
+/// Un fichier demandé, qui n'a pas encore répondu.
+struct Opening {
+    work: Work,
+    path: PathBuf,
+    group: u64,
+}
+
+/// Des fichiers demandés d'un coup : leurs refus se disent ensemble.
+struct Group {
+    id: u64,
+    asked: usize,
+    left: usize,
+    refused: Vec<(PathBuf, NotOpened)>,
+    /// Vrai une fois qu'un des siens se voit.
+    is_shown: bool,
+}
+
+/// Ce que l'utilisateur doit apprendre, une fois.
+pub enum Event {
+    /// Un schéma vient d'apparaître : sa vue reste à cadrer, la première fois qu'il se voit.
+    Arrived(Work),
+    /// Ces fichiers ne s'ouvrent pas, sur tant de demandés. Ils n'ont pas été changés.
+    NotOpened(Vec<(PathBuf, NotOpened)>, usize),
+    /// Une phrase, à montrer sur le plan.
+    Said(Work, Notice),
+    /// Ce fichier est changé ailleurs, mais ce qu'il contient ne se lit pas.
+    TheirsNotOpened(Work, Box<NotOpened>),
+}
+
+/// Une phrase. Son texte est dans [`crate::file_texts`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    /// Ctrl+S : c'est enregistré.
+    Saved(String),
+    /// Relu : il avait changé ailleurs.
+    Reloaded(String),
+    /// Il était déjà ouvert.
+    AlreadyOpen(String),
+    /// « Enregistrer sous » vise le fichier d'un autre onglet.
+    TakenBy(String),
+    /// Fermé, sans fichier. Son travail est gardé.
+    ClosedWithoutFile(String),
+    /// Revenu, sans fichier.
+    Back(String),
+    /// Une demande a échoué ; rien n'a changé.
+    Failed(String, Failure),
+    /// La copie n'est pas chiffrée, alors que l'original l'était.
+    InClear(String),
+    /// Un reste n'a pas pu être écarté : il est toujours là.
+    NotSetAside(String, Failure),
+}
+
+/// Une question qui attend une réponse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// Fermer perdrait du travail : [`Tabs::stay`], [`Tabs::close_anyway`], ou enregistrer ailleurs.
+    Leave(Work),
+    /// Un fichier porte déjà ce nom : [`Tabs::replace`] ou [`Tabs::keep_other`].
+    Replace(Work, PathBuf),
+    /// Le fichier a changé ailleurs : [`Tabs::choose`].
+    Conflict(Work),
+}
+
+/// La réponse à [`Question::Conflict`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// « Enregistrer la mienne à côté ».
+    Beside,
+    /// « Garder la mienne ».
+    Mine,
+    /// « Prendre celle du disque ».
+    Theirs,
+    /// Plus tard. Le fichier n'est plus écrit ; la copie de reprise suit.
+    Later,
+    /// « Choisir… » : reposer la question.
+    Again,
+}
+
+/// Ce que devient Ctrl+S.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Save {
+    /// C'est parti : la réponse sera [`Notice::Saved`], ou l'état de l'onglet dira pourquoi pas.
+    Underway,
+    /// Il faut d'abord demander où : [`Tabs::suggested`], puis [`Tabs::save_as`].
+    Where,
+    /// On regarde seulement : proposer d'enregistrer une copie.
+    ReadOnly,
+}
+
+/// Les onglets. Il peut n'y en avoir aucun.
+#[derive(Default)]
+pub struct Tabs {
+    /// Dans l'ordre affiché.
+    all: Vec<Tab>,
+    shown: Option<Work>,
+    /// Les fermés, avec leur rang, le dernier à la fin.
+    closed: Vec<(usize, Tab)>,
+    opening: Vec<Opening>,
+    groups: Vec<Group>,
+    leftovers: Vec<Leftover>,
+    unreadable: usize,
+    replacing: Option<(Work, PathBuf, Fingerprint)>,
+    clipboard: Clipboard,
+    out: Vec<Demand>,
+    events: VecDeque<Event>,
+    /// Vrai si kyfTopo a le clavier.
+    is_active: bool,
+    /// Vrai si kyfTopo se ferme.
+    is_leaving: bool,
+    counter: u64,
+}
+
+impl Tabs {
+    /// Aucun onglet.
+    pub fn new() -> Self {
+        Self {
+            is_active: true,
+            ..Self::default()
+        }
+    }
+
+    /// Les onglets, dans l'ordre affiché.
+    pub fn all(&self) -> &[Tab] {
+        &self.all
+    }
+
+    /// L'onglet que l'on regarde.
+    pub fn shown(&self) -> Option<&Tab> {
+        self.get(self.shown?)
+    }
+
+    /// Un onglet.
+    pub fn get(&self, work: Work) -> Option<&Tab> {
+        self.all.iter().find(|tab| tab.work() == work)
+    }
+
+    /// Le schéma que l'on regarde, pour le changer.
+    pub fn session_mut(&mut self) -> Option<&mut Session> {
+        self.desk().map(|(session, _)| session)
+    }
+
+    /// Le même, avec la copie : ce qu'il faut aux outils.
+    pub fn desk(&mut self) -> Option<(&mut Session, &mut Clipboard)> {
+        let shown = self.shown?;
+        let tab = self.all.iter_mut().find(|tab| tab.work() == shown)?;
+        Some((&mut tab.session, &mut self.clipboard))
+    }
+
+    /// Ce qui est arrivé depuis le dernier appel.
+    pub fn events(&mut self) -> impl Iterator<Item = Event> + '_ {
+        self.events.drain(..)
+    }
+
+    /// La question à poser, s'il y en a une. La même tant qu'elle n'a pas de réponse.
+    pub fn question(&self, now: Duration) -> Option<Question> {
+        if let Some((work, path, _)) = &self.replacing {
+            return Some(Question::Replace(*work, path.clone()));
+        }
+        let mut leaving = self.all.iter().filter(|tab| tab.keeping.is_closing());
+        if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
+            return Some(Question::Leave(tab.work()));
+        }
+        let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
+        let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
+        shown.filter(is_still).map(|tab| Question::Conflict(tab.work()))
+    }
+
+    /// « + » et Ctrl+N : un schéma vide. S'il y en a déjà un auquel personne n'a touché, y ramène.
+    pub fn add(&mut self, now: Duration) -> Work {
+        if let Some(blank) = self.all.iter().find(|tab| tab.is_blank()).map(Tab::work) {
+            self.show(blank, now);
+            return blank;
+        }
+        let title = self.unique(UNTITLED);
+        // Un titre si court est toujours accepté.
+        let document = Document::new(UNTITLED, Vec::new(), Vec::new()).unwrap_or_default();
+        self.start(document, title, true, now)
+    }
+
+    /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais.
+    pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        let title = self.unique(UNTITLED);
+        self.start(document, title, false, now)
+    }
+
+    fn start(&mut self, document: Document, title: String, is_blank: bool, now: Duration) -> Work {
+        let session = Session::new(document);
+        let work = Work::start();
+        let keeping = Keeping::blank(work, title, &session);
+        let mut tab = Tab::new(session, keeping);
+        tab.blank = is_blank.then(|| tab.session.version());
+        self.insert(self.all.len(), tab);
+        self.show(work, now);
+        work
+    }
+
+    /// Ce nom, ou le premier libre ensuite : « Nouveau schéma 2 ».
+    fn unique(&self, title: &str) -> String {
+        let is_taken = |name: &str| {
+            let closed = self.closed.iter().map(|(_, tab)| tab);
+            self.all.iter().chain(closed).any(|tab| tab.name() == name)
+        };
+        if !is_taken(title) {
+            return title.to_owned();
+        }
+        let mut names = (2_u64..).map(|number| format!("{title} {number}"));
+        names
+            .find(|name| !is_taken(name))
+            .unwrap_or_else(|| title.to_owned())
+    }
+
+    /// Met un onglet à ce rang, et le signale à la fenêtre.
+    fn insert(&mut self, rank: usize, tab: Tab) {
+        self.events.push_back(Event::Arrived(tab.work()));
+        self.all.insert(rank.min(self.all.len()), tab);
+    }
+
+    /// Ouvre des fichiers, chacun dans son onglet. Un fichier déjà ouvert ramène au sien.
+    pub fn open(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.counter += 1;
+        let group = self.counter;
+        let before = self.opening.len();
+        for path in paths {
+            let work = Work::start();
+            self.out.push(Demand::File(work, FileJob::Open(path.clone())));
+            self.opening.push(Opening { work, path, group });
+        }
+        let asked = self.opening.len() - before;
+        if asked > 0 {
+            self.groups.push(Group {
+                id: group,
+                asked,
+                left: asked,
+                refused: Vec::new(),
+                is_shown: false,
+            });
+        }
+    }
+
+    /// Combien de fichiers s'ouvrent encore.
+    pub fn is_opening(&self) -> usize {
+        self.opening.len()
+    }
+
+    /// « Ouvrir cette version » : à côté, sans fichier. L'original reste où il est.
+    pub fn open_spare(&mut self, path: &Path, spare: Spare, now: Duration) -> Work {
+        let title = self.unique(&files::shown_name(path));
+        self.add_work(spare.session, &title, Secrecy::Ordinary, now)
+    }
+
+    /// Un travail qui n'est dans aucun fichier : sa copie de reprise s'écrit tout de suite.
+    fn add_work(&mut self, mut session: Session, title: &str, secrecy: Secrecy, now: Duration) -> Work {
+        session.set_kept(None);
+        let work = Work::start();
+        let keeping = Keeping::loose(work, title.to_owned(), &session, secrecy, now);
+        self.insert(self.all.len(), Tab::new(session, keeping));
+        self.show(work, now);
+        work
+    }
+
+    /// Montre un onglet. Celui que l'on quitte s'enregistre tout de suite.
+    ///
+    /// Donner d'abord [`crate::tools::Input::FocusLost`] aux outils : leur geste appartient au schéma quitté.
+    pub fn show(&mut self, work: Work, now: Duration) {
+        if self.get(work).is_none() {
+            return;
+        }
+        if self.shown != Some(work)
+            && let Some(left) = self.tab(self.shown)
+        {
+            left.leave();
+            left.tell(now);
+            left.keeping.flush();
+            left.keeping.watch(false, now);
+        }
+        self.shown = Some(work);
+        self.counter += 1;
+        let (seen, is_active) = (self.counter, self.is_active);
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.seen = seen;
+            tab.keeping.watch(is_active, now);
+        }
+    }
+
+    /// L'onglet suivant, ou précédent, dans l'ordre affiché et en boucle.
+    pub fn show_next(&mut self, forward: bool, now: Duration) {
+        let Some(rank) = self.shown.and_then(|work| self.rank(work)) else {
+            return;
+        };
+        let count = self.all.len();
+        let next = if forward { rank + 1 } else { rank + count - 1 } % count;
+        self.show(self.all[next].work(), now);
+    }
+
+    /// Change le rang d'un onglet.
+    pub fn place(&mut self, work: Work, rank: usize) {
+        if let Some(from) = self.rank(work) {
+            let tab = self.all.remove(from);
+            self.all.insert(rank.min(self.all.len()), tab);
+        }
+    }
+
+    /// Son rang, à partir de 0.
+    pub fn rank(&self, work: Work) -> Option<usize> {
+        self.all.iter().position(|tab| tab.work() == work)
+    }
+
+    /// kyfTopo prend ou perd le clavier. En le perdant, ce qui attend s'écrit : l'utilisateur va peut-être ouvrir le fichier ailleurs.
+    pub fn activate(&mut self, active: bool, now: Duration) {
+        self.is_active = active;
+        if let Some(tab) = self.tab(self.shown) {
+            tab.keeping.watch(active, now);
+        }
+        if !active {
+            for tab in &mut self.all {
+                tab.tell(now);
+                tab.keeping.flush();
+            }
+        }
+    }
+
+    /// Ctrl+S.
+    pub fn save(&mut self, work: Work, now: Duration) -> Save {
+        let Some(tab) = self.tab(Some(work)) else {
+            return Save::Underway;
+        };
+        if tab.keeping.path().is_none() {
+            return Save::Where;
+        }
+        if tab.keeping.lock().is_some() {
+            return Save::ReadOnly;
+        }
+        tab.tell(now);
+        tab.keeping.save(now);
+        Save::Underway
+    }
+
+    /// « Réessayer ».
+    pub fn retry(&mut self, work: Work, now: Duration) {
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.tell(now);
+            tab.keeping.retry(now);
+        }
+    }
+
+    /// Le dossier et le nom à proposer pour « Enregistrer sous ». Sans dossier : celui de Windows.
+    pub fn suggested(&self, work: Work) -> (Option<PathBuf>, String) {
+        let Some(tab) = self.get(work) else {
+            return (None, String::new());
+        };
+        let folder = tab.keeping.path().and_then(Path::parent).map(files::shown_path);
+        let name = safe_stem(&tab.name());
+        (folder, format!("{name}.{}", files::EXTENSION))
+    }
+
+    /// « Enregistrer sous », vers un nom que la fenêtre de Windows vient de rendre. Elle a déjà demandé s'il fallait remplacer ; mais
+    /// si l'extension manquait, elle parlait d'un autre fichier : kyfTopo repose alors la question.
+    pub fn save_as(&mut self, work: Work, path: &Path, now: Duration) {
+        let (path, is_added) = files::with_extension(path);
+        let overwrite = if is_added {
+            Overwrite::Ask
+        } else {
+            Overwrite::Confirmed
+        };
+        self.write_to(work, path, overwrite, now);
+    }
+
+    fn write_to(&mut self, work: Work, path: PathBuf, overwrite: Overwrite, now: Duration) {
+        self.is_leaving = false;
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.tell(now);
+            tab.keeping.save_as(path, overwrite);
+        }
+        self.stay(now);
+    }
+
+    /// Oui à [`Question::Replace`]. S'il a encore changé, la question revient.
+    pub fn replace(&mut self, now: Duration) {
+        if let Some((work, path, found)) = self.replacing.take() {
+            self.write_to(work, path, Overwrite::Only(found), now);
+        }
+    }
+
+    /// Non : rien n'est écrit.
+    pub fn keep_other(&mut self) {
+        self.replacing = None;
+    }
+
+    /// « Chercher le fichier… ».
+    pub fn find(&mut self, work: Work, path: PathBuf) {
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.keeping.find(path);
+        }
+    }
+
+    /// La réponse à [`Question::Conflict`].
+    pub fn choose(&mut self, work: Work, choice: Choice, now: Duration) {
+        let Some(tab) = self.tab(Some(work)) else {
+            return;
+        };
+        tab.tell(now);
+        match choice {
+            Choice::Beside => tab.keeping.choose_beside(),
+            Choice::Mine => tab.keeping.choose_mine(),
+            Choice::Theirs => tab.keeping.choose_theirs(),
+            Choice::Later => tab.keeping.postpone(true),
+            Choice::Again => tab.keeping.postpone(false),
+        }
+    }
+
+    /// Ferme un onglet, dès que son travail est quelque part. Sinon, [`Question::Leave`].
+    pub fn close(&mut self, work: Work, now: Duration) {
+        if let Some(tab) = self.tab(Some(work)) {
+            tab.leave();
+            tab.tell(now);
+            tab.keeping.close(false, now);
+        }
+    }
+
+    /// kyfTopo se ferme : les onglets restent là jusqu'à ce que [`Tabs::is_ready_to_quit`] le permette.
+    pub fn quit(&mut self, now: Duration) {
+        self.is_leaving = true;
+        for tab in &mut self.all {
+            tab.leave();
+            tab.tell(now);
+            tab.keeping.close(true, now);
+        }
+    }
+
+    /// Vrai si tout est gardé. Finir par [`Tabs::tick`], envoyer ses demandes, puis [`crate::files::Disks::finish`].
+    pub fn is_ready_to_quit(&self, now: Duration) -> bool {
+        let is_ready = |tab: &Tab| tab.keeping.leaving(now) == Leaving::Ready;
+        self.is_leaving && self.all.iter().all(is_ready)
+    }
+
+    /// « Rester » : plus rien ne se ferme.
+    pub fn stay(&mut self, now: Duration) {
+        self.is_leaving = false;
+        for tab in &mut self.all {
+            tab.keeping.stay(now);
+        }
+    }
+
+    /// « Fermer sans garder ». Ses derniers changements sont perdus. Rend vrai si kyfTopo se ferme, et que plus rien ne le retient.
+    pub fn close_anyway(&mut self, work: Work, now: Duration) -> bool {
+        if let Some(rank) = self.rank(work) {
+            self.drop_tab(rank, now);
+        }
+        self.is_ready_to_quit(now)
+    }
+
+    /// Retire un onglet pour de bon.
+    fn drop_tab(&mut self, rank: usize, now: Duration) {
+        let tab = self.all.remove(rank);
+        self.out.push(Demand::File(tab.work(), FileJob::Forget));
+        self.show_neighbour(rank, tab.work(), now);
+    }
+
+    /// Un onglet vient de partir de ce rang : s'il se voyait, son voisin de droite prend sa place ; à défaut, celui de gauche.
+    fn show_neighbour(&mut self, rank: usize, gone: Work, now: Duration) {
+        if self.shown == Some(gone) {
+            self.shown = None;
+            let next = self.all.get(rank).or_else(|| self.all.last()).map(Tab::work);
+            if let Some(next) = next {
+                self.show(next, now);
+            }
+        }
+    }
+
+    /// Ferme ceux dont le travail est gardé.
+    fn close_ready(&mut self, now: Duration) {
+        while !self.is_leaving {
+            let is_ready = |tab: &Tab| tab.keeping.is_closing() && tab.keeping.leaving(now) == Leaving::Ready;
+            let Some(rank) = self.all.iter().position(is_ready) else {
+                return;
+            };
+            let mut tab = self.all.remove(rank);
+            let work = tab.work();
+            tab.keeping.closed();
+            if tab.keeping.path().is_none() && tab.keeping.has_copy() {
+                let notice = Notice::ClosedWithoutFile(tab.name());
+                self.events.push_back(Event::Said(work, notice));
+            }
+            if !tab.is_blank() {
+                self.closed.push((rank, tab));
+            }
+            self.show_neighbour(rank, work, now);
+        }
+    }
+
+    /// Oublie les plus anciens onglets fermés dont tout est dans le fichier.
+    fn forget_closed(&mut self) {
+        let is_plain = |tab: &Tab| tab.keeping.is_settled();
+        while self.closed.iter().filter(|(_, tab)| is_plain(tab)).count() > CLOSED {
+            let Some(rank) = self.closed.iter().position(|(_, tab)| is_plain(tab)) else {
+                return;
+            };
+            let (_, tab) = self.closed.remove(rank);
+            self.out.push(Demand::File(tab.work(), FileJob::Forget));
+        }
+    }
+
+    /// Vrai si « Rouvrir » a quelque chose à rendre.
+    pub fn can_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Rend le dernier onglet fermé : même schéma, même rang, mêmes annulations.
+    pub fn reopen(&mut self, now: Duration) {
+        let Some((rank, mut tab)) = self.closed.pop() else {
+            return;
+        };
+        tab.keeping.reopened(now);
+        let work = tab.work();
+        self.all.insert(rank.min(self.all.len()), tab);
+        self.show(work, now);
+    }
+
+    /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
+    pub fn seek_leftovers(&mut self) {
+        self.out
+            .push(Demand::Recovery(Work::start(), RecoveryJob::Leftovers));
+    }
+
+    /// Les travaux à proposer. Ceux dont `note.closed` est vrai ont été fermés par l'utilisateur : dans l'invite d'un schéma vide, sans
+    /// question. Les autres : « Reprendre votre travail ? ».
+    pub fn leftovers(&self) -> &[Leftover] {
+        &self.leftovers
+    }
+
+    /// Combien de copies n'ont pas pu être relues. Elles restent en place.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
+    /// « Reprendre ». Le fichier d'origine est cherché ; s'il a changé depuis, c'est un conflit. `beside` : « Voir les deux », dans un
+    /// onglet sans fichier ; ouvrir le fichier à part.
+    pub fn take(&mut self, id: LeftoverId, beside: bool, now: Duration) -> Option<Work> {
+        let rank = self.leftovers.iter().position(|left| left.id == id)?;
+        let Leftover {
+            mut note,
+            mut session,
+            secrecy,
+            ..
+        } = self.leftovers.remove(rank);
+        if note.name.is_empty() {
+            note.name = UNTITLED.to_owned();
+        }
+        if beside {
+            note.name = format!("{} (reprise)", note.name);
+            note.path = None;
+            note.fingerprint = None;
+        }
+        if note.path.is_none() {
+            note.name = self.unique(&note.name);
+        }
+        session.set_kept(None);
+        let work = Work::start();
+        let keeping = Keeping::resumed(work, &session, &note, secrecy, now);
+        let saving = session.saving();
+        self.out
+            .push(Demand::Recovery(work, RecoveryJob::Take(id, saving)));
+        self.add_tab(Tab::new(session, keeping));
+        self.show(work, now);
+        Some(work)
+    }
+
+    /// Ajoute un onglet. Un schéma vide intact, si c'est lui que l'on regarde, lui laisse sa place.
+    fn add_tab(&mut self, tab: Tab) {
+        let blank = self.all.iter().position(|other| {
+            other.is_blank() && self.shown == Some(other.work()) && !other.keeping.is_closing()
+        });
+        if let Some(rank) = blank {
+            self.shown = None;
+            self.all.remove(rank);
+        }
+        self.insert(blank.unwrap_or(self.all.len()), tab);
+    }
+
+    /// « Écarter » : ce travail va dans les versions précédentes.
+    pub fn set_aside(&mut self, id: LeftoverId) {
+        self.out
+            .push(Demand::Recovery(Work::start(), RecoveryJob::SetAside(id)));
+    }
+
+    fn tab(&mut self, work: Option<Work>) -> Option<&mut Tab> {
+        let closed = self.closed.iter_mut().map(|(_, tab)| tab);
+        let mut all = self.all.iter_mut().chain(closed);
+        all.find(|tab| Some(tab.work()) == work)
+    }
+
+    fn say(&mut self, work: Work, notice: Notice) {
+        self.events.push_back(Event::Said(work, notice));
+    }
+
+    /// Une réponse du disque.
+    pub fn receive(&mut self, reply: Reply, now: Duration) {
+        match reply {
+            Reply::File(work, reply) => {
+                if let Some(rank) = self.opening.iter().position(|one| one.work == work) {
+                    let opening = self.opening.remove(rank);
+                    self.opened(opening, reply, now);
+                } else if let Some(tab) = self.tab(Some(work)) {
+                    tab.tell(now);
+                    let is_dragging = tab.session.dragged().is_some();
+                    tab.keeping.file_reply(reply, is_dragging, now);
+                }
+            }
+            Reply::Recovery(_, RecoveryReply::Leftovers(found, unreadable)) => {
+                self.unreadable = unreadable;
+                self.leftovers.extend(found);
+                self.bring_back(now);
+            }
+            Reply::Recovery(work, RecoveryReply::SetAside(id, done)) => {
+                let rank = self.leftovers.iter().position(|left| left.id == id);
+                let Some(rank) = rank else { return };
+                match done {
+                    Ok(()) => drop(self.leftovers.remove(rank)),
+                    Err(failure) => {
+                        let name = self.leftovers[rank].note.name.clone();
+                        self.say(work, Notice::NotSetAside(name, failure));
+                    }
+                }
+            }
+            Reply::Recovery(work, reply) => {
+                if let Some(tab) = self.tab(Some(work)) {
+                    tab.tell(now);
+                    tab.keeping.recovery_reply(&reply, now);
+                }
+            }
+        }
+    }
+
+    /// Un travail sans fichier que l'utilisateur n'avait pas fermé revient seul : il ne peut rien remplacer.
+    fn bring_back(&mut self, now: Duration) {
+        let is_back = |left: &&Leftover| left.note.path.is_none() && !left.note.closed;
+        let ids: Vec<LeftoverId> = self
+            .leftovers
+            .iter()
+            .filter(is_back)
+            .map(|left| left.id)
+            .collect();
+        // Le plus récent d'abord dans la liste : il se voit à la fin.
+        for id in ids.into_iter().rev() {
+            if let Some(work) = self.take(id, false, now)
+                && let Some(tab) = self.get(work)
+            {
+                let name = tab.name();
+                self.say(work, Notice::Back(name));
+            }
+        }
+    }
+
+    fn opened(&mut self, opening: Opening, reply: FileReply, now: Duration) {
+        let Opening { work, path, group } = opening;
+        let Some(rank) = self.groups.iter().position(|one| one.id == group) else {
+            return;
+        };
+        self.groups[rank].left -= 1;
+        let mut found = None;
+        match reply {
+            FileReply::Opened(opened) => {
+                let mut session = opened.session;
+                session.freeze(opened.lock.is_some());
+                let keeping = Keeping::opened(work, &session, opened.place, opened.lock);
+                self.add_tab(Tab::new(session, keeping));
+                found = Some(work);
+            }
+            FileReply::TakenBy(other) => {
+                if let Some(tab) = self.get(other) {
+                    let name = tab.name();
+                    self.say(other, Notice::AlreadyOpen(name));
+                    found = Some(other);
+                }
+            }
+            FileReply::NotOpened(refused) => self.groups[rank].refused.push((path, *refused)),
+            // Le fil a échoué sans pouvoir lire.
+            _ => self.groups[rank].refused.push((
+                path,
+                NotOpened {
+                    why: files::Unopened::Crash,
+                    spare: None,
+                },
+            )),
+        }
+        // Le premier du groupe se voit ; les autres attendent dans leurs onglets.
+        if let Some(found) = found
+            && (!std::mem::replace(&mut self.groups[rank].is_shown, true) || self.shown.is_none())
+        {
+            self.show(found, now);
+        }
+        if self.groups[rank].left == 0 {
+            let group = self.groups.remove(rank);
+            if !group.refused.is_empty() {
+                self.events
+                    .push_back(Event::NotOpened(group.refused, group.asked));
+            }
+        }
+    }
+
+    /// Fait avancer tous les schémas, et rend ce qu'il faut envoyer au disque.
+    pub fn tick(&mut self, now: Duration) -> Vec<Demand> {
+        let works: Vec<Work> = self.all.iter().map(Tab::work).collect();
+        let closed = self.closed.iter().map(|(_, tab)| tab.work());
+        for work in works.into_iter().chain(closed.collect::<Vec<_>>()) {
+            self.advance(work, now);
+        }
+        self.close_ready(now);
+        let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
+        for work in closed {
+            self.advance(work, now);
+        }
+        self.forget_closed();
+        self.shed_history();
+        std::mem::take(&mut self.out)
+    }
+
+    fn advance(&mut self, work: Work, now: Duration) {
+        let Some(tab) = self.tab(Some(work)) else {
+            return;
+        };
+        tab.tell(now);
+        for effect in tab.keeping.act(now) {
+            self.apply(work, effect, now);
+        }
+    }
+
+    fn apply(&mut self, work: Work, effect: Effect, now: Duration) {
+        let Some(tab) = self.tab(Some(work)) else {
+            return;
+        };
+        let name = tab.name();
+        match effect {
+            Effect::Demand(job) => self.out.push(Demand::File(work, job)),
+            Effect::Recovery(job) => self.out.push(Demand::Recovery(work, job)),
+            Effect::Kept(document) => tab.session.set_kept(document),
+            Effect::Freeze(frozen) => {
+                if frozen {
+                    tab.session.cancel_drag();
+                }
+                tab.session.freeze(frozen);
+            }
+            Effect::Replace(mut session) => {
+                session.look_like(&tab.session);
+                tab.told = session.version();
+                tab.session = *session;
+            }
+            Effect::GiveWay(other) => {
+                if let Some(rank) = self.rank(work) {
+                    self.drop_tab(rank, now);
+                }
+                self.show(other, now);
+                if let Some(tab) = self.get(other) {
+                    let name = tab.name();
+                    self.say(other, Notice::AlreadyOpen(name));
+                }
+            }
+            Effect::Say(said) => self.hear(work, name, said),
+        }
+    }
+
+    fn hear(&mut self, work: Work, name: String, said: Said) {
+        let notice = match said {
+            Said::Saved => Notice::Saved(name),
+            Said::Reloaded => Notice::Reloaded(name),
+            Said::Failed(failure) => Notice::Failed(name, failure),
+            Said::InClear => Notice::InClear(name),
+            Said::Exists(path, found) => {
+                self.replacing = Some((work, path, found));
+                return;
+            }
+            Said::NotOpened(refused) => {
+                self.events.push_back(Event::TheirsNotOpened(work, refused));
+                return;
+            }
+            Said::TakenBy(other) => {
+                let Some(tab) = self.get(other) else { return };
+                Notice::TakenBy(tab.name())
+            }
+        };
+        self.say(work, notice);
+    }
+
+    /// Tous les schémas ouverts se partagent la mémoire des annulations. Les fermés cèdent d'abord, puis ceux regardés il y a le plus
+    /// longtemps ; chacun garde son dernier pas.
+    fn shed_history(&mut self) {
+        self.shed_beyond(MAX_WEIGHT);
+    }
+
+    fn shed_beyond(&mut self, most: usize) {
+        let closed = self.closed.iter_mut().map(|(_, tab)| (false, tab));
+        let mut all: Vec<(bool, &mut Tab)> =
+            closed.chain(self.all.iter_mut().map(|tab| (true, tab))).collect();
+        let total: usize = all.iter().map(|(_, tab)| tab.session.history_weight()).sum();
+        let mut excess = total.saturating_sub(most);
+        if excess == 0 {
+            return;
+        }
+        all.sort_by_key(|(is_open, tab)| (*is_open, tab.seen));
+        for (_, tab) in all {
+            excess = excess.saturating_sub(tab.session.shed_history(excess));
+            if excess == 0 {
+                return;
+            }
+        }
+    }
+
+    /// L'heure où rappeler [`Tabs::tick`], sans autre événement. Passée : tout de suite.
+    pub fn wake(&self, now: Duration) -> Option<Duration> {
+        if !self.out.is_empty() {
+            return Some(now);
+        }
+        let closed = self.closed.iter().map(|(_, tab)| tab);
+        let all = self.all.iter().chain(closed);
+        all.filter_map(|tab| tab.keeping.wake(now)).min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples;
+    use kyf_edit::Command;
+    use kyf_model::Position;
+
+    /// Tous les onglets ensemble ne dépassent pas la borne : les plus anciens cèdent d'abord, et chacun garde son dernier pas.
+    #[test]
+    fn les_onglets_les_plus_anciens_cedent_leurs_annulations() {
+        let mut tabs = Tabs::new();
+        let now = Duration::ZERO;
+        let works = [0, 1, 2].map(|_| tabs.add_from(samples::siege().unwrap(), now));
+        for work in works {
+            tabs.show(work, now);
+            let session = tabs.session_mut().unwrap();
+            let objects = vec![session.document().devices()[0].id.clone()];
+            for _ in 0..10 {
+                let by = Position { x: 20.0, y: 0.0 };
+                let objects = objects.clone();
+                session.play(&Command::Move { objects, by }).unwrap().unwrap();
+            }
+        }
+        // Le premier vient d'être regardé.
+        tabs.show(works[0], now);
+        let weights = |tabs: &Tabs| works.map(|work| tabs.get(work).unwrap().session.history_weight());
+        let before = weights(&tabs);
+        let total: usize = before.iter().sum();
+        tabs.shed_beyond(total);
+        assert_eq!(weights(&tabs), before);
+        tabs.shed_beyond(total - before[1] / 2);
+        let after = weights(&tabs);
+        assert!(after[1] < before[1] && after[1] > 0);
+        assert_eq!((after[0], after[2]), (before[0], before[2]));
+        tabs.shed_beyond(0);
+        for work in works {
+            let tab = tabs.tab(Some(work)).unwrap();
+            assert!(tab.session.undo().unwrap());
+            assert!(!tab.session.undo().unwrap());
+        }
+    }
+
+    #[test]
+    fn les_onglets_se_parcourent_en_boucle_et_se_deplacent() {
+        let mut tabs = Tabs::new();
+        let now = Duration::ZERO;
+        let [a, b, c] = [0, 1, 2].map(|_| tabs.add_from(samples::siege().unwrap(), now));
+        let names: Vec<String> = tabs.all().iter().map(Tab::name).collect();
+        assert_eq!(names, ["Nouveau schéma", "Nouveau schéma 2", "Nouveau schéma 3"]);
+        tabs.show_next(true, now);
+        assert_eq!(tabs.shown().unwrap().work(), a);
+        tabs.show_next(false, now);
+        assert_eq!(tabs.shown().unwrap().work(), c);
+        tabs.place(c, 0);
+        assert_eq!([a, b, c].map(|work| tabs.rank(work).unwrap()), [1, 2, 0]);
+        // Fermé, son voisin de droite prend sa place.
+        tabs.close(c, now);
+        let _ = tabs.tick(now);
+        assert_eq!(tabs.shown().unwrap().work(), a);
+    }
+}

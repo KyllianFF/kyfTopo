@@ -7,6 +7,7 @@ use crate::{
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Un travail ouvert, d'un bout à l'autre du programme : le même pour son fichier et pour sa copie de reprise. Sans lui, l'enregistrement
 /// d'un schéma ferait retirer la copie d'un autre.
@@ -390,6 +391,45 @@ impl OpenFile {
             Err(error) if error.cause == Cause::Missing => Ok(Outside::Missing),
             Err(error) => Err(error),
         }
+    }
+
+    /// Le travail est revenu à ce que contient le fichier : tout est annulé, il n'y a rien à écrire. Relit le fichier, et rend la
+    /// preuve qu'il a toujours ce contenu ; elle vaut un enregistrement pour [`crate::Draft::retire`].
+    ///
+    /// # Errors
+    /// [`Cause::Changed`] s'il a un autre contenu, ou s'il n'a pas pu être lu.
+    pub fn confirm<D: Disk>(&mut self, disk: &D, revision: u64) -> Result<Saved, StorageError> {
+        // Le relire vraiment : une date ne prouve rien.
+        self.seen = None;
+        let mut patience = Patience::new();
+        if let Some((seen, found)) = self.found(disk, &mut patience)? {
+            if found != self.known {
+                return Err(Fault::new(Cause::Changed(found)).at(Step::Compare));
+            }
+            self.seen = Some(seen);
+        }
+        Ok(Saved {
+            work: self.work,
+            revision,
+            fingerprint: self.known,
+        })
+    }
+
+    /// Ce qui interdit d'écrire dans ce fichier, à le voir maintenant : [`Cause::ReadOnly`], [`Cause::Refused`] ou
+    /// [`Cause::RightsLost`]. Tenu par un autre programme, il n'est pas interdit.
+    pub fn obstacle<D: Disk>(&self, disk: &D) -> Option<Cause> {
+        match disk.dress_of(&self.target) {
+            Ok(dress) => disk.obstacle(&dress),
+            Err(fault) if fault.cause == Cause::Refused && !disk.is_held(&self.target) => {
+                Some(Cause::Refused)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// La date du fichier, la dernière fois qu'on l'a vu avec le contenu connu : depuis le 1er janvier 1970.
+    pub fn modified(&self) -> Option<Duration> {
+        self.seen.map(|look| look.modified)
     }
 
     /// `None` si la taille et la date sont celles que l'on connaît.

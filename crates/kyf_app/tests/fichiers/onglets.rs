@@ -1,0 +1,667 @@
+//! Les onglets et l'enregistrement, geste par geste.
+
+use crate::faux_disque::FakeDress;
+use crate::monde::{A, B, FOLDER, World, bytes, ms, s, small};
+use kyf_app::files::{Leaving, Lock, State, Trouble, Unopened};
+use kyf_app::model::Position;
+use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
+use kyf_app::{Command, file_texts, samples};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Un fichier « a » ouvert.
+fn opened() -> World {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    world.open(A);
+    world
+}
+
+fn clock() -> file_texts::Clock<'static> {
+    file_texts::Clock {
+        now: file_texts::Moment::default(),
+        local: &|_| file_texts::Moment::default(),
+    }
+}
+
+#[test]
+fn un_schema_neuf_non_modifie_n_ecrit_rien() {
+    let mut world = World::new();
+    let first = world.tabs.add(world.now);
+    world.pass(s(60));
+    assert_eq!(world.state(), State::NoFile);
+    // « + » y ramène.
+    assert_eq!(world.tabs.add(world.now), first);
+    world.tabs.close(first, world.now);
+    world.pass(s(5));
+    assert!(world.tabs.all().is_empty() && !world.tabs.can_reopen());
+    assert!(world.sent.is_empty() && world.disk.names().is_empty());
+}
+
+#[test]
+fn regarder_n_ecrit_rien() {
+    let mut world = opened();
+    world.sent.clear();
+    let session = world.tabs.session_mut().unwrap();
+    session.pan_by(50.0, 20.0);
+    session.zoom_step(true);
+    session.select_all();
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Saved);
+    assert!(world.sent.iter().all(|(_, job)| *job == "check"));
+}
+
+#[test]
+fn une_modification_part_apres_deux_secondes_et_enregistre_se_dit_ensuite() {
+    let mut world = opened();
+    world.pass(s(1));
+    let start = world.now;
+    world.edit(20.0);
+    let edited = world.document();
+    world.pass(ms(1_999));
+    assert_eq!((world.state(), world.count("save")), (State::Modified, 0));
+    world.pass(ms(1));
+    assert_eq!((world.state(), world.count("save")), (State::Writing, 1));
+    world.pass(ms(100));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.read(A).unwrap(), edited);
+    assert!(!world.tabs.shown().unwrap().session().is_changed());
+    assert!(world.sent.contains(&(start + s(2), "draft")));
+    // La copie de reprise s'en va, et l'état d'ouverture est dans les versions.
+    assert_eq!(world.local("reprise").len(), 0);
+    assert_eq!(world.local("versions").len(), 1);
+}
+
+#[test]
+fn tout_annuler_avant_l_ecriture_n_ecrit_rien_et_apres_ecrit_une_fois() {
+    let mut world = opened();
+    let before = world.document();
+    world.edit(20.0);
+    world.pass(s(1));
+    world.undo();
+    world.pass(s(20));
+    assert_eq!((world.count("save"), world.count("draft")), (0, 0));
+    world.edit(20.0);
+    world.pass(s(5));
+    world.undo();
+    world.pass(s(20));
+    assert_eq!(world.count("save"), 2);
+    assert_eq!(world.read(A).unwrap(), before);
+    assert_eq!(world.state(), State::Saved);
+}
+
+/// Annulé après la copie de reprise seule : elle s'en va, contre une vraie relecture du fichier.
+#[test]
+fn tout_annuler_retire_la_copie_apres_relecture() {
+    let mut world = opened();
+    world.weather.borrow_mut().files = Some(112);
+    world.edit(20.0);
+    world.pass(s(3));
+    assert_eq!(world.state(), State::Trouble(Trouble::Full));
+    assert_eq!(world.local("reprise").len(), 1);
+    world.undo();
+    world.pass(s(40));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.count("confirm"), 1);
+    assert_eq!(world.local("reprise").len(), 0);
+}
+
+#[test]
+fn un_glissement_en_cours_n_est_jamais_ecrit() {
+    let mut world = opened();
+    let session = world.tabs.session_mut().unwrap();
+    let id = session.document().devices()[0].id.clone();
+    assert!(session.start_drag(vec![id]).unwrap());
+    session.drag_to(kyf_scene::Point::new(200.0, 0.0)).unwrap();
+    world.pass(s(30));
+    assert_eq!((world.count("save"), world.count("draft")), (0, 0));
+    world.tabs.session_mut().unwrap().end_drag().unwrap();
+    world.pass(s(3));
+    assert_eq!(world.count("save"), 1);
+    assert_eq!(world.read(A).unwrap(), world.document());
+}
+
+#[test]
+fn le_meme_fichier_par_deux_chemins_n_a_qu_un_onglet() {
+    let mut world = opened();
+    let first = world.shown();
+    world.disk.link("/lien", FOLDER);
+    world.disk.put(B, &bytes(small(2)));
+    world.open(B);
+    assert_eq!(world.open("/lien/a.kyftopo"), first);
+    assert_eq!(world.tabs.all().len(), 2);
+    assert_eq!(world.said(), [Notice::AlreadyOpen("a".into())]);
+}
+
+#[test]
+fn enregistrer_sous_ne_prend_pas_le_fichier_d_un_autre_onglet() {
+    let mut world = opened();
+    let before = world.disk.content(A);
+    world.disk.put(B, &bytes(small(2)));
+    let b = world.open(B);
+    world.edit(20.0);
+    world.tabs.save_as(b, Path::new(A), world.now);
+    world.pass(s(5));
+    assert_eq!(world.said(), [Notice::TakenBy("a".into())]);
+    assert_eq!(world.disk.content(A), before);
+    // Son propre fichier suit toujours.
+    assert_eq!(world.read(B).unwrap(), world.document());
+    assert_eq!(world.state(), State::Saved);
+}
+
+#[test]
+fn un_nom_sans_extension_la_recoit_et_la_question_est_posee() {
+    let mut world = World::new();
+    world.disk.put("/schemas/plan.kyftopo", b"autre chose");
+    let work = world.tabs.add_from(small(3), world.now);
+    world.edit(20.0);
+    assert_eq!(world.tabs.save(work, world.now), Save::Where);
+    assert_eq!(
+        world.tabs.suggested(work),
+        (None, "Nouveau schéma.kyftopo".into())
+    );
+    world.tabs.save_as(work, Path::new("/schemas/plan"), world.now);
+    world.pass(s(1));
+    let path = PathBuf::from("/schemas/plan.kyftopo");
+    assert_eq!(
+        world.tabs.question(world.now),
+        Some(Question::Replace(work, path))
+    );
+    assert_eq!(
+        world.disk.content("/schemas/plan.kyftopo").unwrap(),
+        b"autre chose"
+    );
+    world.tabs.replace(world.now);
+    world.pass(s(5));
+    assert_eq!(
+        (world.state(), world.tabs.question(world.now)),
+        (State::Saved, None)
+    );
+    assert_eq!(world.tabs.shown().unwrap().name(), "plan");
+    assert_eq!(world.read("/schemas/plan.kyftopo").unwrap(), world.document());
+    // L'ancien contenu est dans les versions.
+    let kept = world.local("versions");
+    assert!(
+        kept.iter()
+            .any(|path| world.disk.content(path).unwrap() == b"autre chose")
+    );
+}
+
+#[test]
+fn ctrl_s_repond_toujours() {
+    let mut world = opened();
+    let work = world.shown();
+    assert_eq!(world.tabs.save(work, world.now), Save::Underway);
+    world.pass(ms(100));
+    assert_eq!(world.said(), [Notice::Saved("a".into())]);
+    world.edit(20.0);
+    world.tabs.save(work, world.now);
+    world.pass(ms(100));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.said(), [Notice::Saved("a".into())]);
+}
+
+#[test]
+fn la_lecture_seule_ne_change_rien_et_sa_copie_se_modifie() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    let dress = FakeDress {
+        read_only: true,
+        ..FakeDress::default()
+    };
+    world.disk.set_dress(A, dress);
+    let work = world.open(A);
+    assert_eq!(world.state(), State::ReadOnly(Lock::Attribute));
+    let session = world.tabs.session_mut().unwrap();
+    let objects = vec![session.document().devices()[0].id.clone()];
+    let by = Position { x: 20.0, y: 0.0 };
+    assert!(session.play(&Command::Move { objects, by }).is_err());
+    assert_eq!(world.tabs.save(work, world.now), Save::ReadOnly);
+    world.tabs.save_as(work, Path::new(B), world.now);
+    world.pass(ms(200));
+    assert_eq!((world.state(), world.disk.dress(A)), (State::Saved, dress));
+    world.edit(20.0);
+    world.pass(s(3));
+    assert_eq!(world.read(B).unwrap(), world.document());
+    assert_eq!(world.read(A).unwrap(), small(1));
+}
+
+#[test]
+fn rouvrir_rend_le_meme_schema_au_meme_rang() {
+    let mut world = opened();
+    let a = world.shown();
+    world.edit(20.0);
+    let edited = world.document();
+    world.disk.put(B, &bytes(small(2)));
+    let b = world.open(B);
+    world.tabs.close(a, world.now);
+    world.pass(s(1));
+    assert_eq!(world.tabs.all().len(), 1);
+    assert_eq!(world.read(A).unwrap(), edited);
+    world.tabs.reopen(world.now);
+    world.pass(s(1));
+    assert_eq!(
+        (world.shown(), world.tabs.rank(a), world.tabs.rank(b)),
+        (a, Some(0), Some(1))
+    );
+    assert_eq!((world.document(), world.state()), (edited, State::Saved));
+    world.undo();
+    world.pass(s(3));
+    assert_eq!(world.read(A).unwrap(), small(1));
+}
+
+/// Fermé, un fichier peut se rouvrir autrement ; l'onglet fermé lui laisse alors la place.
+#[test]
+fn rouvrir_un_fichier_deja_revenu_montre_son_onglet() {
+    let mut world = opened();
+    let first = world.shown();
+    world.tabs.close(first, world.now);
+    world.pass(ms(100));
+    let second = world.open(A);
+    assert_ne!(first, second);
+    world.tabs.reopen(world.now);
+    world.pass(ms(100));
+    assert_eq!((world.shown(), world.tabs.all().len()), (second, 1));
+    assert_eq!(world.said(), [Notice::AlreadyOpen("a".into())]);
+}
+
+#[test]
+fn ouvrir_prend_la_place_d_un_schema_vide_intact() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    world.tabs.add(world.now);
+    world.open(A);
+    assert_eq!(world.tabs.all().len(), 1);
+    // Touché, il reste.
+    let blank = world.tabs.add_from(small(1), world.now);
+    world.edit(20.0);
+    world.disk.put(B, &bytes(small(2)));
+    world.open(B);
+    assert!(world.tabs.get(blank).is_some());
+    let names: Vec<String> = world.tabs.all().iter().map(kyf_app::tabs::Tab::name).collect();
+    assert_eq!(names, ["a", "Nouveau schéma", "b"]);
+}
+
+#[test]
+fn les_refus_d_un_meme_geste_se_disent_ensemble() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    world
+        .disk
+        .put("/schemas/b.vsdx", b"PK\x03\x04 visio/document.xml");
+    world.disk.put("/schemas/c.kyftopo", b"abc");
+    let paths = ["b.vsdx", "a.kyftopo", "c.kyftopo", "rien.kyftopo"];
+    world.tabs.open(paths.map(|name| Path::new(FOLDER).join(name)));
+    world.pass(s(5));
+    assert_eq!((world.tabs.all().len(), world.tabs.is_opening()), (1, 0));
+    let events = std::mem::take(&mut world.events);
+    let refused = events.into_iter().find_map(|event| match event {
+        Event::NotOpened(refused, 4) => Some(refused),
+        _ => None,
+    });
+    let why: Vec<Unopened> = refused.unwrap().into_iter().map(|(_, one)| one.why).collect();
+    assert!(matches!(
+        why[..],
+        [Unopened::Foreign(_), Unopened::Format(_), Unopened::Storage(_)]
+    ));
+}
+
+/// Un fichier abîmé rend la dernière version gardée ici.
+#[test]
+fn un_fichier_abime_propose_sa_version_gardee() {
+    let mut world = opened();
+    world.edit(20.0);
+    world.pass(s(3));
+    let work = world.shown();
+    world.tabs.close(work, world.now);
+    world.pass(ms(100));
+    let mut broken = world.disk.content(A).unwrap();
+    broken.truncate(broken.len() / 2);
+    world.disk.put(A, &broken);
+    world.tabs.open([PathBuf::from(A)]);
+    world.pass(ms(100));
+    let events = std::mem::take(&mut world.events);
+    let refused = events.into_iter().find_map(|event| match event {
+        Event::NotOpened(mut refused, 1) => refused.pop(),
+        _ => None,
+    });
+    let (path, refused) = refused.unwrap();
+    let said = file_texts::refusal(&path, &refused, clock());
+    assert!(said.spare.is_some());
+    let spare = refused.spare.unwrap();
+    assert_eq!(spare.session.document(), &small(1));
+    world.tabs.open_spare(&path, spare, world.now);
+    world.pass(ms(100));
+    assert_eq!(world.state(), State::NoFile);
+    assert_eq!(world.local("reprise").len(), 1);
+    assert_eq!(world.disk.content(A).unwrap(), broken);
+}
+
+#[test]
+fn change_ailleurs_sans_changement_ici_se_relit() {
+    let mut world = opened();
+    world.edit(20.0);
+    world.pass(s(3));
+    // Le même contenu, réécrit : rien à dire.
+    let same = world.disk.content(A).unwrap();
+    assert!(world.disk.other_writes(A, &same));
+    world.pass(s(11));
+    assert!(world.said().is_empty());
+    assert!(world.disk.other_writes(A, &bytes(small(7))));
+    world.pass(s(11));
+    assert_eq!(world.document(), small(7));
+    assert_eq!(world.said(), [Notice::Reloaded("a".into())]);
+    assert_eq!(
+        (world.state(), world.tabs.question(world.now)),
+        (State::Saved, None)
+    );
+    assert!(!world.tabs.shown().unwrap().session().can_undo());
+    // Et la suite s'enregistre par-dessus celle-là.
+    world.edit(20.0);
+    world.pass(s(3));
+    assert_eq!(world.read(A).unwrap(), world.document());
+}
+
+/// Un conflit : modifié des deux côtés.
+fn conflict() -> (World, Vec<u8>) {
+    let mut world = opened();
+    world.edit(20.0);
+    let theirs = bytes(small(7));
+    assert!(world.disk.other_writes(A, &theirs));
+    world.pass(s(3));
+    let question = Question::Conflict(world.shown());
+    assert_eq!(world.tabs.question(world.now), Some(question));
+    assert_eq!(world.state(), State::Trouble(Trouble::Changed(false)));
+    (world, theirs)
+}
+
+#[test]
+fn les_trois_choix_d_un_conflit_gardent_les_deux_contenus() {
+    for choice in [Choice::Beside, Choice::Mine, Choice::Theirs] {
+        let (mut world, theirs) = conflict();
+        let mine = world.document();
+        world.tabs.choose(world.shown(), choice, world.now);
+        world.pass(s(3));
+        assert_eq!(world.state(), State::Saved, "{choice:?}");
+        let everywhere: Vec<Vec<u8>> = world
+            .under("/")
+            .iter()
+            .map(|path| world.disk.content(path).unwrap())
+            .collect();
+        assert!(everywhere.contains(&theirs), "{choice:?}");
+        let is_mine = |bytes: &Vec<u8>| {
+            kyf_app::files::open(bytes).is_ok_and(|opened| *opened.session.document() == mine)
+        };
+        assert!(everywhere.iter().any(is_mine), "{choice:?}");
+        assert_eq!(world.local("reprise").len(), 0, "{choice:?}");
+        match choice {
+            Choice::Beside => {
+                assert_eq!(world.disk.content(A).unwrap(), theirs);
+                assert_eq!(world.tabs.shown().unwrap().name(), "a (2)");
+            }
+            Choice::Mine => assert_eq!(world.read(A).unwrap(), mine),
+            _ => assert_eq!(world.document(), small(7)),
+        }
+    }
+}
+
+#[test]
+fn a_cote_prend_le_premier_nom_libre() {
+    let (mut world, _) = conflict();
+    world.disk.put("/schemas/a (2).kyftopo", b"pris");
+    world.tabs.choose(world.shown(), Choice::Beside, world.now);
+    world.pass(s(1));
+    assert_eq!(world.tabs.shown().unwrap().name(), "a (3)");
+    assert_eq!(world.disk.content("/schemas/a (2).kyftopo").unwrap(), b"pris");
+}
+
+#[test]
+fn un_conflit_remis_n_ecrit_plus_le_fichier_mais_la_copie_suit() {
+    let (mut world, theirs) = conflict();
+    world.tabs.choose(world.shown(), Choice::Later, world.now);
+    world.sent.clear();
+    for _ in 0..5 {
+        world.edit(20.0);
+        world.pass(s(20));
+        assert_eq!(world.tabs.question(world.now), None);
+    }
+    assert_eq!((world.count("save"), world.count("draft")), (0, 5));
+    assert_eq!(world.disk.content(A).unwrap(), theirs);
+    let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock()).unwrap();
+    assert!(banner.text.ends_with("votre travail est dans un brouillon."));
+    world.tabs.choose(world.shown(), Choice::Again, world.now);
+    assert!(matches!(
+        world.tabs.question(world.now),
+        Some(Question::Conflict(_))
+    ));
+}
+
+/// Tout annuler pendant la question : il n'y a plus rien à garder ici, donc plus rien à choisir.
+#[test]
+fn tout_annuler_pendant_un_conflit_relit_le_fichier() {
+    let (mut world, _) = conflict();
+    world.undo();
+    world.pass(s(1));
+    assert_eq!((world.state(), world.document()), (State::Saved, small(7)));
+    assert_eq!(world.tabs.question(world.now), None);
+    assert_eq!(world.said(), [Notice::Reloaded("a".into())]);
+}
+
+/// La nouvelle version arrive pendant que l'on modifie : ni l'une ni l'autre ne se perd.
+#[test]
+fn modifier_pendant_la_relecture_fait_un_conflit() {
+    let mut world = opened();
+    world.slow(s(1), ms(20));
+    assert!(world.disk.other_writes(A, &bytes(small(7))));
+    while world.count("theirs") == 0 {
+        world.pass(ms(500));
+    }
+    world.edit(20.0);
+    let mine = world.document();
+    world.pass(s(5));
+    assert_eq!(world.document(), mine);
+    assert_eq!(world.state(), State::Trouble(Trouble::Changed(false)));
+    assert_eq!(world.read(A).unwrap(), small(7));
+}
+
+#[test]
+fn un_fichier_absent_un_instant_ne_dit_rien_et_absent_longtemps_n_est_pas_recree() {
+    let mut world = opened();
+    let content = world.disk.content(A).unwrap();
+    world.disk.other_removes(A);
+    world.pass(s(30));
+    assert_eq!(world.state(), State::Trouble(Trouble::Missing));
+    assert!(world.disk.content(A).is_none());
+    // Plus aucun fichier ne l'a : même sans changement, sa copie de reprise existe.
+    assert_eq!(world.local("reprise").len(), 1);
+    world.edit(20.0);
+    world.pass(s(30));
+    assert!(world.disk.content(A).is_none());
+    // Il revient : comparé, puis l'enregistrement reprend.
+    world.disk.put(A, &content);
+    world.pass(s(35));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.read(A).unwrap(), world.document());
+}
+
+#[test]
+fn un_fichier_tenu_ou_un_dossier_absent_s_ecrit_au_retour() {
+    let mut world = opened();
+    world.disk.hold(A, true);
+    world.edit(20.0);
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Trouble(Trouble::Held(false)));
+    world.pass(s(35));
+    assert_eq!(world.state(), State::Trouble(Trouble::Held(true)));
+    world.disk.hold(A, false);
+    world.pass(s(3));
+    assert_eq!(world.state(), State::Saved);
+
+    world.weather.borrow_mut().away = true;
+    world.edit(20.0);
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Trouble(Trouble::Unreachable));
+    let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock()).unwrap();
+    assert!(banner.text.contains("dans un brouillon"));
+    world.weather.borrow_mut().away = false;
+    world.pass(s(3));
+    assert_eq!(world.state(), State::Saved);
+    assert_eq!(world.read(A).unwrap(), world.document());
+}
+
+/// Rien ne s'écrit nulle part : c'est dit, et la fermeture demande.
+#[test]
+fn ni_fichier_ni_copie_se_dit_et_retient_la_fermeture() {
+    let mut world = opened();
+    *world.weather.borrow_mut() = crate::monde::Weather {
+        away: false,
+        files: Some(112),
+        local: Some(112),
+    };
+    world.edit(20.0);
+    world.pass(s(5));
+    assert_eq!(world.state(), State::Unkept);
+    let tab = world.tabs.shown().unwrap();
+    let banner = file_texts::banner(tab, world.now, clock()).unwrap();
+    assert_eq!(banner.title, "Votre travail n'est gardé nulle part.");
+    assert!(!banner.text.contains("brouillon"));
+    let work = world.shown();
+    world.tabs.quit(world.now);
+    world.pass(s(5));
+    assert_eq!(world.tabs.question(world.now), Some(Question::Leave(work)));
+    assert!(!world.tabs.is_ready_to_quit(world.now));
+    world.tabs.stay(world.now);
+    assert_eq!(world.tabs.question(world.now), None);
+    // La place revient : tout s'écrit.
+    *world.weather.borrow_mut() = crate::monde::Weather::default();
+    world.pass(s(40));
+    assert_eq!(world.state(), State::Saved);
+}
+
+#[test]
+fn quitter_avec_trois_schemas_modifies_ne_demande_rien() {
+    let mut world = opened();
+    world.edit(20.0);
+    let a = world.document();
+    world.disk.put(B, &bytes(small(2)));
+    world.open(B);
+    world.edit(20.0);
+    let b = world.document();
+    world.tabs.add_from(small(3), world.now);
+    world.edit(20.0);
+    let loose = world.document();
+    world.tabs.quit(world.now);
+    world.pass(s(1));
+    assert!(world.tabs.is_ready_to_quit(world.now));
+    assert_eq!(world.tabs.question(world.now), None);
+    assert_eq!((world.read(A).unwrap(), world.read(B).unwrap()), (a, b));
+    let left = world.local("reprise");
+    assert_eq!(left.len(), 1);
+    assert_eq!(world.read(&left[0]).unwrap(), loose);
+}
+
+/// Un disque très lent : après deux secondes, la copie de reprise suffit.
+#[test]
+fn un_fichier_lent_ne_retient_la_fermeture_que_deux_secondes() {
+    let mut world = opened();
+    world.slow(s(60), ms(20));
+    world.edit(20.0);
+    world.tabs.quit(world.now);
+    world.pass(ms(1_900));
+    let leaving = world.tabs.shown().unwrap().keeping().leaving(world.now);
+    assert_eq!(leaving, Leaving::Wait);
+    world.pass(ms(200));
+    assert!(world.tabs.is_ready_to_quit(world.now));
+}
+
+#[test]
+fn une_ecriture_lente_prend_ensuite_la_modification_faite_entre_temps() {
+    let mut world = opened();
+    world.slow(s(5), ms(20));
+    world.pass(s(6));
+    world.edit(20.0);
+    while world.state() != State::Writing || world.count("save") == 0 {
+        world.pass(ms(500));
+    }
+    world.edit(20.0);
+    world.pass(s(30));
+    assert_eq!((world.count("save"), world.state()), (2, State::Saved));
+    assert_eq!(world.read(A).unwrap(), world.document());
+}
+
+/// Soixante secondes de modifications sans arrêt : jamais plus de dix secondes sans copie.
+#[test]
+fn modifier_sans_arret_ne_laisse_jamais_plus_de_dix_secondes() {
+    let mut world = opened();
+    let mut edits: Vec<(Duration, f64)> = Vec::new();
+    let place = |document: &kyf_app::model::Document| document.devices()[0].position.x;
+    for _ in 0..120 {
+        world.edit(20.0);
+        edits.push((world.now, place(&world.document())));
+        world.pass(ms(500));
+        let kept = world.local("reprise").first().and_then(|path| world.read(path));
+        let kept = kept
+            .or_else(|| world.read(A))
+            .map(|document| place(&document))
+            .unwrap();
+        let file = place(&world.read(A).unwrap());
+        let kept = kept.max(file);
+        let waiting = edits.iter().find(|(_, at)| *at > kept);
+        assert!(waiting.is_none_or(|(time, _)| world.now - *time <= s(10)));
+    }
+}
+
+/// Le plan peut arriver après coup et choisir d'autres routes, sans que le document change : la version reste figée.
+#[test]
+fn un_meme_etat_part_toujours_avec_les_memes_octets() {
+    let mut session = kyf_app::session::Session::new(samples::siege().unwrap());
+    let objects = vec![session.document().devices()[0].id.clone()];
+    let by = Position { x: 400.0, y: 300.0 };
+    session.play(&Command::Move { objects, by }).unwrap().unwrap();
+    let before = session.saving();
+    let first = before.bytes(None).unwrap();
+    // Encore, et depuis un autre fil.
+    assert_eq!(before.bytes(None).unwrap(), first);
+    let other = before.clone();
+    let there = std::thread::spawn(move || other.bytes(None).unwrap());
+    assert_eq!(there.join().unwrap(), first);
+    // Le même fichier, ouvert deux fois.
+    let reopened = || {
+        kyf_app::files::open(&first)
+            .unwrap()
+            .session
+            .saving()
+            .bytes(None)
+            .unwrap()
+    };
+    assert_eq!(reopened(), reopened());
+    // Le plan de cet état arrive : la même version, mais ses routes à elle.
+    let plan = session.draft().unwrap().compute();
+    assert!(session.receive(plan));
+    let after = session.saving();
+    assert!(after.version() == before.version());
+    assert_eq!(before.bytes(None).unwrap(), first, "le figé ne bouge pas");
+}
+
+/// Un fichier que Windows chiffre : sa copie de reprise l'est aussi, et une copie en clair se dit.
+#[test]
+fn un_fichier_chiffre_a_une_reprise_chiffree() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    let dress = FakeDress {
+        encrypted: true,
+        ..FakeDress::default()
+    };
+    world.disk.set_dress(A, dress);
+    let work = world.open(A);
+    world.weather.borrow_mut().files = Some(112);
+    world.edit(20.0);
+    world.pass(s(3));
+    let copy = world.local("reprise").remove(0);
+    assert!(world.disk.dress(&copy).encrypted);
+    world.weather.borrow_mut().files = None;
+    world.tabs.save_as(work, Path::new(B), world.now);
+    world.pass(s(1));
+    assert_eq!(world.said(), [Notice::InClear("b".into())]);
+    assert_eq!(world.state(), State::Saved);
+}

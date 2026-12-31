@@ -5,6 +5,8 @@
 #[cfg(windows)]
 mod background;
 #[cfg(windows)]
+mod clock;
+#[cfg(windows)]
 mod contrast;
 #[cfg(windows)]
 mod files;
@@ -15,6 +17,8 @@ pub mod screen;
 
 #[cfg(windows)]
 pub use background::set_background;
+#[cfg(windows)]
+pub use clock::local_time;
 #[cfg(windows)]
 pub use contrast::high_contrast;
 #[cfg(windows)]

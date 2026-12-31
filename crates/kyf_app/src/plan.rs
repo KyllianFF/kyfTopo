@@ -22,6 +22,11 @@ impl Version {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
+
+    /// Ce numéro ne fait que croître, annulations comprises.
+    pub(crate) fn number(self) -> u64 {
+        self.0
+    }
 }
 
 /// Un document prêt à se montrer et à se parcourir.

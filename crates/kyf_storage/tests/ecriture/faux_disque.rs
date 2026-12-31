@@ -215,6 +215,17 @@ impl FakeDisk {
         true
     }
 
+    /// Le chemin de tous les fichiers, avec des « / » partout.
+    #[allow(dead_code, reason = "pour les essais de kyf_app")]
+    pub fn names(&self) -> Vec<String> {
+        let state = self.state();
+        state
+            .names
+            .keys()
+            .map(|path| path.to_str().unwrap().replace('\\', "/"))
+            .collect()
+    }
+
     /// Un autre programme retire le fichier.
     pub fn other_removes(&self, path: &str) {
         self.state().names.remove(Path::new(path));

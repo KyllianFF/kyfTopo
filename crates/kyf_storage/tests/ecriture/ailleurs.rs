@@ -1,11 +1,14 @@
 //! Le fichier change ailleurs pendant que nous l'écrivons (critères 11 et 12, invariant 10).
 
-use crate::faux_disque::{Breakdown, When};
-use crate::{FILE, FOLDER, NEW, OLD, VERSIONS, cause, disk, kept, temporaries, versions};
-use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Reason, Step, Work};
+use crate::faux_disque::{Breakdown, FakeDress, WRITE, When};
+use crate::{
+    DRAFTS, FILE, FOLDER, NEW, OLD, VERSIONS, cause, disk, kept, temporaries, versions, write_draft,
+};
+use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Reason, Recovery, Secrecy, Step, Work};
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 const THEIRS: &[u8] = b"le contenu d'un autre poste";
 
@@ -371,4 +374,85 @@ fn le_meme_fichier_se_reconnait() {
     file.save(&disk, &versions(), NEW, 1).unwrap();
     assert!(at(&file, FILE) && !at(&file, "/schemas/second.kyftopo"));
     assert_eq!(disk.content("/schemas/second.kyftopo").unwrap(), OLD);
+}
+
+/// Tout est annulé : le fichier est relu vraiment, et sa preuve retire la copie de reprise.
+#[test]
+fn confirmer_prouve_que_le_fichier_a_toujours_ce_contenu() {
+    let disk = disk();
+    let work = Work::start();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), work).unwrap();
+    let mut window = Recovery::open(&disk, Path::new(DRAFTS)).unwrap();
+    let mut draft = window.draft(work);
+    write_draft(&mut draft, &disk, NEW, 1).unwrap();
+    disk.restart();
+    let saved = file.confirm(&disk, 2).unwrap();
+    assert!(disk.trace().iter().any(|(act, _)| *act == "read"));
+    assert_eq!(saved.fingerprint(), Fingerprint::of(OLD));
+    assert!(draft.retire(&disk, &saved));
+
+    // Changé ailleurs : aucune preuve.
+    write_draft(&mut draft, &disk, NEW, 3).unwrap();
+    assert!(disk.other_writes(FILE, THEIRS));
+    assert_eq!(
+        cause(file.confirm(&disk, 4)),
+        Cause::Changed(Fingerprint::of(THEIRS))
+    );
+}
+
+#[test]
+fn ce_qui_interdit_d_ecrire_se_voit_des_l_ouverture() {
+    let disk = disk();
+    let (file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    assert_eq!(file.obstacle(&disk), None);
+    // Tenu n'est pas interdit.
+    disk.hold(FILE, true);
+    assert_eq!(file.obstacle(&disk), None);
+    disk.hold(FILE, false);
+    let ordinary = FakeDress::default();
+    for (dress, found) in [
+        (
+            FakeDress {
+                read_only: true,
+                ..ordinary
+            },
+            Cause::ReadOnly,
+        ),
+        (
+            FakeDress {
+                rights: 7 & !WRITE,
+                ..ordinary
+            },
+            Cause::Refused,
+        ),
+        (
+            FakeDress {
+                encrypted: true,
+                accounts: 2,
+                ..ordinary
+            },
+            Cause::RightsLost,
+        ),
+    ] {
+        disk.set_dress(FILE, dress);
+        assert_eq!(file.obstacle(&disk), Some(found));
+    }
+}
+
+#[test]
+fn les_versions_d_un_fichier_viennent_la_plus_recente_d_abord() {
+    let disk = disk();
+    let versions = versions();
+    for content in [OLD, NEW, THEIRS] {
+        disk.tick(Duration::from_secs(60));
+        let at = Some(Path::new(FILE));
+        versions
+            .keep(&disk, at, Reason::Opened, content, Secrecy::Ordinary)
+            .unwrap();
+    }
+    let found: Vec<(Duration, Vec<u8>)> = versions.of(&disk, Path::new(FILE)).collect();
+    let contents: Vec<&[u8]> = found.iter().map(|(_, bytes)| bytes.as_slice()).collect();
+    assert_eq!(contents, [THEIRS, NEW, OLD]);
+    assert!(found[0].0 > found[1].0);
+    assert_eq!(versions.of(&disk, Path::new("/schemas/autre.kyftopo")).count(), 0);
 }
