@@ -91,11 +91,12 @@ fn la_ligne_visee_ne_bouge_pas() {
         hall.bench.click(places[1].center());
         assert!(asked(&hall.bench).is_empty(), "{size:?}");
         hall.bench.click(aim);
-        let line = |window: &Window| spoken(window, "Étage type");
-        hall.bench.until("la bonne ligne", |window| {
-            line(window).contains("introuvable") || line(window).contains("Ne répond pas")
-        });
-        assert_eq!(hall.at("Étage type"), places[2], "{size:?}");
+        hall.bench
+            .until("la bonne ligne", |window| was_opened(window, "Étage type"));
+        // Sous un refus, on ne vise plus la liste : elle peut se ranger.
+        if refused(&hall.bench.window).is_none() {
+            assert_eq!(hall.at("Étage type"), places[2], "{size:?}");
+        }
         hall.point(AWAY);
         hall.bench.window.run();
         assert_eq!(names(&hall.bench.window)[..5], AFTER, "{size:?}");
@@ -420,6 +421,32 @@ fn under(window: &Window, at: egui::Pos2) -> Option<String> {
     Some(label.split(", ").next()?.to_owned())
 }
 
+/// Le schéma que kyfTopo dit ne pas pouvoir ouvrir. Un chemin de Windows y mène partout ailleurs : il n'a pas de racine.
+fn refused(window: &Window) -> Option<String> {
+    let mut nodes = window.root().children_recursive();
+    let panel = nodes.find(|node| node.accesskit_node().role() == Role::AlertDialog)?;
+    let title = panel.accesskit_node().label()?;
+    let name = title.strip_suffix("\u{a0}» ne s'ouvre pas")?;
+    Some(name.trim_start_matches("«\u{a0}").to_owned())
+}
+
+/// Vrai si un clic a ouvert cette ligne : son fichier inventé a été cherché en vain.
+fn was_opened(window: &Window, name: &str) -> bool {
+    let line = spoken(window, name);
+    line.contains("introuvable")
+        || line.contains("Ne répond pas")
+        || refused(window).is_some_and(|refused| refused == name)
+}
+
+/// Le oui de la question a répondu. Ailleurs que sous Windows, kyfTopo n'efface rien, et le dit.
+fn has_answered(window: &Window, paths: &[PathBuf]) -> bool {
+    if cfg!(windows) {
+        paths.iter().any(|path| !path.exists())
+    } else {
+        message(window).contains("n'a pas été supprimé")
+    }
+}
+
 /// Les lignes dont le fichier a été cherché en vain : le clic les a ouvertes.
 fn tried(bench: &mut Bench) -> Vec<String> {
     for _ in 0..40 {
@@ -431,6 +458,7 @@ fn tried(bench: &mut Bench) -> Vec<String> {
     let labels = rows.filter_map(|node| node.accesskit_node().label());
     let lost = labels.filter(|label| label.contains("introuvable"));
     lost.map(|label| label.split(", ").next().unwrap().to_owned())
+        .chain(refused(&bench.window))
         .collect()
 }
 
@@ -659,9 +687,8 @@ fn un_double_clic_ne_traverse_pas() {
             wait(&mut hall.bench.window, 0.6);
             let aim = under(&hall.bench.window, to).unwrap();
             hall.bench.press_at(to);
-            hall.bench.until("la ligne visée", |window| {
-                spoken(window, &aim).contains("introuvable")
-            });
+            hall.bench
+                .until("la ligne visée", |window| was_opened(window, &aim));
         }
         let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
         let all = ["A1", "A2", "A3", "A4", "A9"];
@@ -673,6 +700,7 @@ fn un_double_clic_ne_traverse_pas() {
         });
         bench.window.run();
         let to = bench.window.get_by_label("Supprimer pour de bon").rect().center();
+        bench.reads();
         bench.window.event(Event::PointerMoved(to));
         bench.window.step();
         for _ in 0..2 {
@@ -681,7 +709,7 @@ fn un_double_clic_ne_traverse_pas() {
                 bench.window.step();
             }
         }
-        bench.until("effacé", |_| !paths[4].exists());
+        bench.until("le oui", |window| has_answered(window, &paths[4..]));
         tried(&mut bench);
         assert!(bench.window.state().is_home(), "{size:?}");
     }
@@ -825,6 +853,13 @@ fn asks(window: &Window) -> bool {
 }
 
 impl Bench {
+    /// Un clic, à l'image qui vient tant de secondes après l'autre.
+    fn press_after(&mut self, seconds: f64, at: egui::Pos2) {
+        let now = self.window.ctx.input(|input| input.time);
+        self.window.input_mut().time = Some(now + seconds);
+        self.press_at(at);
+    }
+
     /// Un clic droit, puis le menu de la ligne qui est là.
     fn menu_at(&mut self, at: egui::Pos2) {
         self.window.event(Event::PointerMoved(at));
@@ -849,13 +884,18 @@ impl Bench {
 
 const FOR_GOOD: &str = "Supprimer pour de bon";
 
-/// Double clic sur « Supprimer pour de bon… » du menu, partout où le oui de la question se pose dessous : le second clic n'y répond pas. Une
-/// demi-seconde après, un clic répond.
-#[test]
-fn un_double_clic_du_menu_n_efface_rien() {
-    let item = format!("{FOR_GOOD}…");
-    let mut hits = 0;
-    for size in SIZES {
+/// Douze fichiers, et les places du clic droit dont le menu pose « Supprimer pour de bon… » sur le oui de la question.
+struct Trap {
+    bench: Bench,
+    paths: Vec<PathBuf>,
+    yes: egui::Rect,
+    /// D'où ouvrir le menu, et où cliquer.
+    places: Vec<(egui::Pos2, egui::Pos2)>,
+}
+
+impl Trap {
+    fn new(size: [f32; 2]) -> Self {
+        let item = format!("{FOR_GOOD}…");
         let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
         let all: Vec<String> = (10..22).map(|rank| format!("A{rank}")).collect();
         let all: Vec<&str> = all.iter().map(String::as_str).collect();
@@ -866,7 +906,6 @@ fn un_double_clic_du_menu_n_efface_rien() {
         let yes = bench.window.get_by_label(FOR_GOOD).rect();
         bench.key(Modifiers::NONE, Key::Escape);
         bench.window.run();
-        // Les places du clic droit qui posent cette ligne du menu sur le oui.
         let mut places = Vec::new();
         let left = row(&bench.window, &names(&bench.window)[0]).left() + 10.0;
         for step in 0..(size[1] / 8.0) as usize {
@@ -884,48 +923,243 @@ fn un_double_clic_du_menu_n_efface_rien() {
                 }
             }
         }
+        Self {
+            bench,
+            paths,
+            yes,
+            places,
+        }
+    }
 
-        let few = places.len().div_ceil(6).max(1);
-        let tried: Vec<_> = places.into_iter().step_by(few).collect();
+    /// Ouvre le menu de là, et vise sa ligne. Faux si la liste a défilé depuis : elle n'y est plus.
+    fn aims(&mut self, (from, at): (egui::Pos2, egui::Pos2)) -> bool {
+        let bench = &mut self.bench;
+        wait(&mut bench.window, 0.7);
+        bench.menu_at(from);
+        let item = format!("{FOR_GOOD}…");
+        let place = bench.window.query_by_label(&item).map(|node| node.rect());
+        if place.is_none_or(|place| !place.shrink(1.0).contains(at)) {
+            bench.close_menu();
+            return false;
+        }
+        bench.window.event(Event::PointerMoved(at));
+        bench.window.step();
+        true
+    }
+
+    /// Demande d'effacer, puis va là sur la liste. La question ne vient qu'après une seconde et demie.
+    fn asks_late(&mut self, at: egui::Pos2) {
+        let bench = &mut self.bench;
+        bench.held.store(true, Ordering::Relaxed);
+        bench.choose("A15", &format!("{FOR_GOOD}…"));
+        wait(&mut bench.window, 1.5);
+        bench.window.event(Event::PointerMoved(at));
+        bench.window.step();
+        assert!(!asks(&bench.window));
+        bench.held.store(false, Ordering::Relaxed);
+        bench.until("la question", asks);
+    }
+
+    /// La question est toujours là, et tous les fichiers. Puis on y renonce.
+    #[track_caller]
+    fn holds(&mut self, what: &str) {
+        self.bench.window.run();
+        assert!(asks(&self.bench.window), "{what}");
+        assert!(self.paths.iter().all(|path| path.exists()), "{what}");
+        self.bench.key(Modifiers::NONE, Key::Escape);
+        self.bench.window.run();
+        assert!(!asks(&self.bench.window), "{what}");
+    }
+}
+
+/// Double clic sur « Supprimer pour de bon… » du menu, partout où le oui de la question se pose dessous : le second clic n'y répond pas. Une
+/// demi-seconde après, un clic répond.
+#[test]
+fn un_double_clic_du_menu_n_efface_rien() {
+    let item = format!("{FOR_GOOD}…");
+    let mut hits = 0;
+    for size in SIZES {
+        let mut trap = Trap::new(size);
+        let few = trap.places.len().div_ceil(6).max(1);
+        let tried: Vec<_> = trap.places.iter().copied().step_by(few).collect();
         let mut last = None;
-        for (from, at) in &tried {
+        for (from, at) in tried {
             for wait_more in [1, 8] {
-                wait(&mut bench.window, 0.7);
-                bench.menu_at(*from);
-                // La liste a pu défiler vers la ligne d'avant.
-                let place = bench.window.query_by_label(&item).map(|node| node.rect());
-                if place.is_none_or(|place| !place.shrink(1.0).contains(*at)) {
-                    bench.close_menu();
+                if !trap.aims((from, at)) {
                     continue;
                 }
-                last = Some(*at);
-                bench.window.event(Event::PointerMoved(*at));
-                bench.window.step();
-                bench.press_at(*at);
+                last = Some(at);
+                let bench = &mut trap.bench;
+                bench.press_at(at);
                 bench.until("la question", asks);
                 for _ in 0..wait_more {
                     bench.window.step();
                 }
-                bench.press_at(*at);
-                bench.window.run();
-                assert!(asks(&bench.window), "{size:?} {from:?} {at:?}");
-                assert!(paths.iter().all(|path| path.exists()), "{size:?} {from:?}");
-                bench.key(Modifiers::NONE, Key::Escape);
-                bench.window.run();
-                assert!(!asks(&bench.window), "{size:?}");
+                bench.press_at(at);
+                trap.holds(&format!("{size:?} {from:?} {at:?}"));
             }
         }
         hits += usize::from(last.is_some());
         if let Some(at) = last {
             // Voulu, il répond.
+            let Trap { bench, paths, .. } = &mut trap;
             bench.choose("A15", &item);
             bench.until("la question", asks);
             wait(&mut bench.window, 0.6);
             bench.press_at(at);
-            bench.until("effacé", |_| paths.iter().any(|path| !path.exists()));
+            bench.until("le oui", |window| has_answered(window, paths));
         }
     }
     assert!(hits > 0, "aucune place essayée");
+}
+
+/// La question tarde, ou l'image d'après elle : le second clic, qui tombe quand personne n'a pu la lire, n'y répond pas. Un clic voulu répond
+/// du premier coup, même si aucune image ne s'est dessinée entre-temps.
+#[test]
+fn une_question_tardive_ne_prend_pas_le_second_clic() {
+    for size in &SIZES[..2] {
+        let mut trap = Trap::new(*size);
+        let places = trap.places.clone();
+        // Tant de secondes avant qu'elle arrive, tant d'images après elle, et l'écart entre les deux clics.
+        let late = [
+            (0.55, 2, 0.0),
+            (0.9, 6, 0.0),
+            (1.6, 12, 0.0),
+            (0.0, 2, 15.0),
+            (0.9, 6, 15.0),
+        ];
+        for (late, images, aside) in late {
+            let what = format!("{size:?} {late} {images} {aside}");
+            let found = places.iter().find(|place| trap.aims(**place));
+            let at = found.expect(&what).1;
+            let bench = &mut trap.bench;
+            bench.held.store(true, Ordering::Relaxed);
+            bench.press_at(at);
+            wait(&mut bench.window, late);
+            assert!(!asks(&bench.window), "{what}");
+            bench.held.store(false, Ordering::Relaxed);
+            bench.until("la question", asks);
+            for _ in 0..images {
+                bench.window.step();
+            }
+            let to = [aside, -aside].map(|aside| at + egui::vec2(aside, 0.0));
+            let to = to.into_iter().find(|to| trap.yes.contains(*to));
+            trap.bench.press_at(to.expect(&what));
+            trap.holds(&what);
+        }
+        // L'image d'après vient 0,8 s plus tard, avec le second clic.
+        let found = places.iter().find(|place| trap.aims(**place));
+        let at = found.unwrap().1;
+        trap.bench.press_at(at);
+        trap.bench.until("la question", asks);
+        trap.bench.press_after(0.8, at);
+        trap.holds(&format!("{size:?} image lente"));
+        // Voulu : elle a eu ses deux images, puis plus rien ne s'est dessiné.
+        let found = places.iter().find(|place| trap.aims(**place));
+        let at = found.unwrap().1;
+        trap.bench.press_at(at);
+        trap.bench.until("la question", asks);
+        assert!(trap.bench.window.ctx.has_requested_repaint(), "{size:?}");
+        trap.bench.window.step();
+        trap.bench.press_after(0.55, at);
+        let paths = &trap.paths;
+        trap.bench.until("le oui", |window| has_answered(window, paths));
+    }
+}
+
+/// Un clic fait ailleurs, sur la liste, quand le oui vient se poser dessous : personne n'a pu lire la question, il n'y répond pas. Un clic
+/// voulu, si.
+#[test]
+fn un_clic_fait_ailleurs_ne_repond_pas_a_une_question() {
+    for size in &SIZES[..2] {
+        let mut trap = Trap::new(*size);
+        let yes = trap.yes.center();
+        for images in [0, 1, 6, 12, 24] {
+            wait(&mut trap.bench.window, 0.7);
+            // Par le menu, au clavier : aucun appui près du oui.
+            trap.asks_late(yes);
+            for _ in 0..images {
+                trap.bench.window.step();
+            }
+            trap.bench.press_at(yes);
+            trap.holds(&format!("{size:?} {images}"));
+        }
+        trap.asks_late(yes);
+        trap.bench.window.step();
+        trap.bench.press_after(0.6, yes);
+        let paths = &trap.paths;
+        trap.bench.until("le oui", |window| has_answered(window, paths));
+    }
+}
+
+/// Chaque question dont une réponse fait perdre quelque chose, ou l'expose : un clic sur ce bouton, dès qu'elle arrive, ne fait rien.
+/// Une fois lue, il répond.
+#[test]
+fn une_question_qui_fait_perdre_ne_repond_pas_trop_tot() {
+    for (size, button) in [SIZES[0], SIZES[1]].into_iter().flat_map(|size| {
+        [
+            "Fermer sans garder",
+            "Remplacer",
+            "Garder la mienne. Elle remplace celle du disque",
+            "Prendre celle du disque. Elle remplace la vôtre dans cette fenêtre",
+            "Effacer le fichier",
+            "Écarter",
+            "Enregistrer sans protection",
+        ]
+        .map(|button| (size, button))
+    }) {
+        let what = format!("{size:?} {button}");
+        let build = move || builder(Theme::Light, size, 1.0);
+        let mut bench = Bench::with(build(), Sample::Empty);
+        bench.remake = Box::new(build);
+        let path = bench.file("Un.kyftopo", template(0));
+        match button {
+            "Fermer sans garder" => {
+                bench.open(&[&path]);
+                bench.cut.store(true, Ordering::Relaxed);
+                bench.change();
+                close(&mut bench.window);
+            }
+            "Remplacer" => {
+                bench.start_from(template(1));
+                bench.plan(&[&bench.folder.at("Un")]);
+                bench.key(SHIFTED, Key::S);
+            }
+            "Effacer le fichier" => {
+                bench = removing::listed_in(bench, &["Un"]).0;
+                bench.lacks_bin.store(true, Ordering::Relaxed);
+                bench.choose("Un", "Mettre à la Corbeille");
+            }
+            "Enregistrer sans protection" => {
+                bench.open(&[&path]);
+                bench.bare.store(true, Ordering::Relaxed);
+                bench.plan(&[&bench.folder.at("Copie.kyftopo")]);
+                bench.key(SHIFTED, Key::S);
+            }
+            "Écarter" => {
+                bench.stopped(std::slice::from_ref(&path));
+            }
+            _ => {
+                let other = bench.file("Autre.kyftopo", template(1));
+                bench.open(&[&path]);
+                once_free(|| std::fs::copy(&other, &path));
+                bench.change();
+                bench.key(CONTROL, Key::S);
+            }
+        }
+        bench.until(button, |window| window.query_by_label(button).is_some());
+        // egui la place à sa deuxième image.
+        bench.window.step();
+        let at = bench.window.get_by_label(button).rect().center();
+        bench.press_at(at);
+        bench.window.run_steps(10);
+        assert!(asks(&bench.window), "{what}");
+        bench.reads();
+        let at = bench.window.get_by_label(button).rect().center();
+        bench.press_at(at);
+        bench.window.run_steps(10);
+        assert!(!asks(&bench.window), "{what}");
+    }
 }
 
 /// Un refus en remplace un autre, avec le même bouton au même endroit : un double clic n'en lit qu'un.

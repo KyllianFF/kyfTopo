@@ -615,6 +615,8 @@ fn fermer_demande_seulement_si_quelque_chose_serait_perdu() {
         if answer == "Échap" {
             window.key_press(Key::Escape);
         } else {
+            // Le temps de lire : avant, aucun clic ne répond.
+            window.run_steps(36);
             window.get_by_label(answer).click();
         }
         let mut closes = false;

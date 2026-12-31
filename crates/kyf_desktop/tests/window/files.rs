@@ -518,6 +518,11 @@ impl Bench {
         self.window.step();
     }
 
+    /// Laisse le temps de lire la question : avant, si elle peut faire perdre ou exposer quelque chose, aucun clic n'y répond.
+    fn reads(&mut self) {
+        wait(&mut self.window, 0.6);
+    }
+
     fn asks(&mut self, what: &'static str) {
         self.until(what, |window| window.query_by_label(what).is_some());
         self.window.run();
@@ -731,6 +736,7 @@ fn remplacer_un_fichier_se_demande_et_garde_l_ancien() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(state(&bench.window), State::NoFile);
     ask(&mut bench);
+    bench.reads();
     bench.window.get_by_label("Remplacer").click();
     bench.until("remplacer", |window| state(window) == State::Saved);
     assert_eq!(read(&path), *bench.window.state().session().document());
@@ -800,6 +806,7 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     let old = read(&path);
     let works = bench.stopped(std::slice::from_ref(&path));
     bench.asks("Voir les deux");
+    bench.reads();
     bench.window.get_by_label("Voir les deux").click();
     bench.until("les deux", |window| window.state().tabs().all().len() == 2);
     let names = bench.names();
@@ -813,6 +820,7 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     let path = bench.file("Siege.kyftopo", template(0));
     bench.stopped(std::slice::from_ref(&path));
     bench.asks("Écarter");
+    bench.reads();
     let (drafts, versions) = bench.folder.kept();
     bench.window.get_by_label("Écarter").click();
     let folder = bench.folder.folders();
@@ -975,6 +983,65 @@ fn un_fichier_abime_propose_sa_version() {
     assert_eq!(std::fs::read(&path).unwrap(), broken);
 }
 
+/// Au retour à l'accueil, le clavier attend sa ligne. Si les récents ne répondent qu'une fois une question posée, il reste à la question :
+/// Entrée y répond, même à l'image où la liste arrive. La réponse donnée, il va à la ligne.
+#[test]
+fn des_recents_tardifs_ne_prennent_pas_le_clavier_de_la_question() {
+    const OPEN: &str = "Ouvrir cette version";
+    for (is_dropped, key, gap) in [
+        (false, Key::Enter, 0),
+        (false, Key::Enter, 1),
+        (false, Key::Enter, 2),
+        (true, Key::Enter, 0),
+        (true, Key::Enter, 1),
+        (false, Key::Escape, 1),
+    ] {
+        let what = format!("{is_dropped} {key:?} {gap}");
+        // Le vrai disque répond quand il veut : on lui laisse le temps, sans que l'heure de l'essai passe.
+        let mut patience = Duration::from_millis(100);
+        let mut bench = loop {
+            let mut bench = Bench::new();
+            *bench.lags.lock().unwrap() = Lag::Recents;
+            let path = damaged(&mut bench);
+            if is_dropped {
+                let dropped = Arc::new(importing::Dropped(path));
+                bench.window.input_mut().dropped_files.push(dropped);
+            } else {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            bench.asks(OPEN);
+            std::thread::sleep(patience);
+            bench.window.step();
+            assert_eq!(focused(&bench.window).as_deref(), Some(OPEN), "{what}");
+            assert!(!bench.window.state().tabs().recents().is_known(), "{what}");
+            *bench.lags.lock().unwrap() = Lag::None;
+            if gap == 0 {
+                bench.window.key_press(key);
+            }
+            bench.window.step();
+            if bench.window.state().tabs().recents().is_known() {
+                break bench;
+            }
+            patience *= 2;
+            assert!(patience < Duration::from_secs(20), "{what}");
+        };
+        if gap > 0 {
+            assert_eq!(focused(&bench.window).as_deref(), Some(OPEN), "{what}");
+            bench.window.run_steps(gap - 1);
+            bench.window.key_press(key);
+        }
+        bench.window.run_steps(3);
+        assert!(bench.window.query_by_label(OPEN).is_none(), "{what}");
+        if key == Key::Enter {
+            assert_eq!(*bench.window.state().session().document(), template(4), "{what}");
+        } else {
+            let on = focused(&bench.window).unwrap_or_default();
+            assert!(on.starts_with("Salle serveurs, "), "{what} {on}");
+        }
+    }
+}
+
 /// Critères 36 et 39 : chaque choix garde les deux contenus, et « plus tard » n'écrit rien dans le fichier.
 #[test]
 fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
@@ -1010,6 +1077,7 @@ fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
             bench.asks(own);
             continue;
         }
+        bench.reads();
         bench.window.get_by_label(choice).click();
         bench.until("le choix", |window| state(window) == State::Saved);
         let now = bench.window.state().session().document().clone();
@@ -1744,6 +1812,7 @@ fn une_copie_non_protegee_se_demande() {
     bench.until("ailleurs", |window| shown(window) == "Ailleurs");
     assert!(!copy.exists());
     ask(&mut bench);
+    bench.reads();
     bench.window.get_by_label("Enregistrer sans protection").click();
     bench.until("en clair", |window| shown(window) == "Copie");
     assert_eq!(read(&copy), template(0));
@@ -1769,7 +1838,7 @@ fn si_rien_ne_se_garde_la_fermeture_le_demande_une_fois() {
     assert_eq!(bench.names(), ["A"]);
     close(&mut bench.window);
     bench.until("la question", |window| window.query_by_label("Rester").is_some());
-    bench.window.run_steps(3);
+    bench.reads();
     bench.window.get_by_label("Fermer sans garder").click();
     bench.until("se fermer", |window| sent(window, &Close));
 }
@@ -2427,6 +2496,7 @@ fn au_hasard_rien_ne_se_perd() {
                 continue;
             }
             if asks(&bench.window) {
+                bench.reads();
                 bench.window.get_by_label(MINE).click();
                 bench.until("garder la mienne", |window| state(window) == State::Saved);
             }
@@ -2668,6 +2738,7 @@ mod images {
                 let paths = several(bench);
                 bench.stopped(&paths);
                 bench.asks("Continuer");
+                bench.reads();
                 bench.window.get_by_label("Voir les deux, Salle serveurs").click();
             }),
             ("17-reprendre-deja-ouvert", |bench| {

@@ -284,6 +284,7 @@ fn enregistrer_ailleurs_depuis_une_version() {
     close(&mut bench.window);
     let is_asked = |window: &Window| window.query_by_role(Role::AlertDialog).is_some();
     bench.until("la question", is_asked);
+    bench.reads();
     bench.cut.store(false, Ordering::Relaxed);
     let copy = bench.folder.at("Copie.kyftopo");
     bench.plan(&[&copy]);
@@ -368,6 +369,7 @@ fn remplacer_un_fichier_depuis_une_version() {
     bench.until("la question", |window| shows(window, "Remplacer"));
     bench.window.run();
     assert_ne!(document(&bench), last);
+    bench.reads();
     bench.window.get_by_label("Remplacer").click();
     // Le fichier est écrit avant que la fenêtre ne le sache.
     bench.until("remplacer", |window| {

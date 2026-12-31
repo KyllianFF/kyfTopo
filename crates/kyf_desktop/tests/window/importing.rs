@@ -332,7 +332,7 @@ fn le_compte_rendu_attend_la_fin_de_la_frappe() {
 
 /// Un fichier lâché sur la fenêtre.
 #[derive(Debug)]
-struct Dropped(PathBuf);
+pub(super) struct Dropped(pub(super) PathBuf);
 
 impl egui::DroppedFile for Dropped {
     fn path(&self) -> &Path {
