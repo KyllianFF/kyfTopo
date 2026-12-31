@@ -33,8 +33,6 @@ impl Disk for SystemDisk {
     fn obstacle(&self, dress: &own::Dress) -> Option<Cause> {
         if dress.read_only() {
             Some(Cause::ReadOnly)
-        } else if !dress.proven() {
-            Some(Cause::Held)
         } else {
             dress.shared().then_some(Cause::RightsLost)
         }
@@ -291,10 +289,6 @@ mod other {
 
         pub fn shared(&self) -> bool {
             false
-        }
-
-        pub fn proven(&self) -> bool {
-            true
         }
 
         pub fn put_on(&self, file: &File, _path: &Path) -> io::Result<bool> {

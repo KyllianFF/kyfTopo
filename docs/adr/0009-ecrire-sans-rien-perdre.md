@@ -16,7 +16,7 @@
 
 - **À tout moment, le fichier est l'ancien ou le nouveau, entier.** Son nom n'est jamais absent.
 - **Changé ailleurs** : rien n'est remplacé. Une date ou une taille ne suffit pas à le dire.
-- **Interdit d'écrire** : refusé, et rien n'est remplacé. Le remplacement ne dépend que des droits du dossier : sans cette question, il passerait outre. Il faut deux témoins : une ouverture en écriture, et la liste d'accès elle-même, lue pour notre compte sans ses privilèges (`AccessCheck`). « Tenu » (code 32) ne prouve rien : l'ordre des contrôles dépend du disque et des filtres posés dessus. Sur un partage, la liste ne se juge pas d'ici, car les groupes de l'autre poste ne sont pas les nôtres : il faut alors réussir l'ouverture. Sans preuve, le fichier est dit tenu, et rien n'est remplacé.
+- **Interdit d'écrire** : refusé, et rien n'est remplacé. Le remplacement ne dépend que des droits du dossier : sans cette question, il passerait outre. Sur NTFS, Windows regarde les droits (code 5) avant le partage (code 32), vu sous Windows 11 et Windows Server 2025 : « tenu » veut donc dire que le droit est là. Un autre disque ou un filtre pourrait répondre dans l'autre ordre ; rien ne le garantit.
 - **Droits changés en route** : le temporaire est refait avec les nouveaux.
 - **Tenu par un autre programme** : dix essais en un peu plus d'une seconde, comparaison comprise, car celui qui le tenait a pu le changer. Ensuite, c'est à l'appelant de revenir.
 - **Disparu** : attendu 2 s, jamais recréé.

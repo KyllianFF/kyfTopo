@@ -254,12 +254,10 @@ impl OpenFile {
         // Certains disques ne savent pas remplacer un fichier ouvert, même par nous.
         let mut knows_open = true;
         'dress: loop {
-            // Un obstacle peut passer tout seul : tenu par un autre, le fichier ne dit pas toujours si l'on a le droit d'y écrire.
-            let dress = patience.insist(disk, Step::Locate, || {
-                let dress = disk.dress_of(&target)?;
-                disk.obstacle(&dress)
-                    .map_or(Ok(dress), |cause| Err(Fault::new(cause)))
-            })?;
+            let dress = patience.insist(disk, Step::Locate, || disk.dress_of(&target))?;
+            if let Some(cause) = disk.obstacle(&dress) {
+                return Err(Fault::new(cause).at(Step::Locate));
+            }
             let secrecy = disk.secrecy(&dress);
             self.secrecy = self.secrecy.max(secrecy);
             let temporary = Temporary::write(disk, folder, bytes, Some(&dress), secrecy, &mut patience)?;

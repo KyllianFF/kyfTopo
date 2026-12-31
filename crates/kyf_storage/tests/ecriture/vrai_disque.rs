@@ -439,11 +439,6 @@ mod windows {
         let (mut far, _) = OpenFile::open(&DISK, &shared, Work::start()).unwrap();
         assert_ne!(far.target(), direct.target());
         assert!(far.is_at(&DISK, &path));
-        // Tenu contre l'écriture, sur un partage : rien ne prouve le droit d'écrire, donc rien n'est remplacé.
-        let reader = File::options().read(true).share_mode(5).open(&path).unwrap();
-        assert_eq!(cause(far.save(&DISK, &folder.versions(), NEW, 1)), Cause::Held);
-        drop(reader);
-        assert_eq!(fs::read(&path).unwrap(), OLD);
         // Un partage ne sait pas remplacer un fichier ouvert : c'est l'autre façon qui sert.
         far.save(&DISK, &folder.versions(), NEW, 1).unwrap();
         assert_eq!(fs::read(&path).unwrap(), NEW);
@@ -485,13 +480,14 @@ mod windows {
             let folder = Folder::new();
             let path = folder.file("bureau.kyftopo", OLD);
             let arguments: Vec<_> = arguments.iter().map(AsRef::as_ref).collect();
+            // Sur certains postes, un fichier naît avec des droits à lui, que ces deux formes laisseraient.
+            tool("icacls.exe", &[path.as_os_str(), "/reset".as_ref()]);
             tool("icacls.exe", &[&[path.as_os_str()], &arguments[..]].concat());
+            assert!(File::options().append(true).open(&path).is_err(), "l'essai n'interdit rien");
             let before = rights(&path);
             let result = open_and_save(&DISK, &path, &folder.versions());
-            // Laquelle des deux formes, et avec quels droits : sans cela, un échec ailleurs ne s'explique pas.
-            let what = format!("{arguments:?} : {result:?}, droits {before}");
-            assert_eq!(fs::read(&path).unwrap(), OLD, "{what}");
-            assert_eq!(cause(result), Cause::Refused, "{what}");
+            assert_eq!(fs::read(&path).unwrap(), OLD);
+            assert_eq!(cause(result), Cause::Refused);
             assert_eq!(rights(&path), before);
             assert!(!folder.at("versions").exists());
             assert!(temporaries(&DISK, folder.root()).is_empty());

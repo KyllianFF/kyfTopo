@@ -5,31 +5,26 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
-    ERROR_SHARING_VIOLATION,
+    ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION,
 };
 use windows_sys::Win32::Security::{
-    AccessCheck, DACL_SECURITY_INFORMATION, DuplicateToken, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
-    GetKernelObjectSecurity, OWNER_SECURITY_INFORMATION, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
-    SE_DACL_PRESENT, SE_DACL_PROTECTED, SecurityIdentification, SetKernelObjectSecurity, TOKEN_DUPLICATE,
-    TOKEN_QUERY,
+    DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERITED,
+    SE_DACL_PRESENT, SE_DACL_PROTECTED, SetKernelObjectSecurity,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, ENCRYPTION_CERTIFICATE_HASH_LIST, FILE_ALL_ACCESS, FILE_APPEND_DATA, FILE_ATTRIBUTE_ARCHIVE,
+    DELETE, ENCRYPTION_CERTIFICATE_HASH_LIST, FILE_APPEND_DATA, FILE_ATTRIBUTE_ARCHIVE,
     FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
-    FILE_FLAG_WRITE_THROUGH, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
-    FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_RENAME_INFO, FILE_WRITE_DATA, FileBasicInfo,
-    FileIdInfo, FileRemoteProtocolInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList,
+    FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_WRITE_DATA,
+    FileBasicInfo, FileIdInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList,
     GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, QueryUsersOnEncryptedFile, READ_CONTROL, SYNCHRONIZE,
     SetFileInformationByHandle, WRITE_DAC,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Les attributs qui suivent un fichier remplacé. « Temporaire » n'en est pas : Proton Drive et OneDrive n'envoient pas un
 /// fichier qui le porte. « Lecture seule » non plus : un tel fichier ne se remplace pas.
@@ -50,32 +45,15 @@ const POSIX_SEMANTICS: u32 = 2;
 /// Ce que dit un disque qui sait remplacer un fichier ouvert (`FILE_SUPPORTS_POSIX_UNLINK_RENAME`).
 const SUPPORTS_POSIX_RENAME: u32 = 0x400;
 
-/// Écrire dans un fichier, et à sa suite.
-const WRITE: u32 = FILE_WRITE_DATA | FILE_APPEND_DATA;
-
 /// Ce qu'un fichier porte en plus de son contenu, et que son remplaçant doit reprendre.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dress {
     rights: Rights,
     attributes: u32,
     zone: Option<Vec<u8>>,
     /// Combien de certificats ouvrent un fichier chiffré par Windows. `None` : il ne l'est pas, ou on ne sait pas.
     certificates: Option<u32>,
-    /// Faux si un autre programme a empêché de savoir si l'on a le droit d'écrire.
-    proven: bool,
 }
-
-/// Ce que porte le fichier, et non ce qu'on a pu en prouver : pendant que nous le tenons, la preuve manque, et rien n'a changé.
-impl PartialEq for Dress {
-    fn eq(&self, other: &Self) -> bool {
-        self.rights == other.rights
-            && self.attributes == other.attributes
-            && self.zone == other.zone
-            && self.certificates == other.certificates
-    }
-}
-
-impl Eq for Dress {}
 
 impl Dress {
     /// Lit ce que porte ce fichier.
@@ -91,21 +69,16 @@ impl Dress {
             .open(path)?;
         let attributes = file.metadata()?.file_attributes();
         // En lecture seule, Windows refuserait aussi, et l'on ne saurait plus pourquoi.
-        let proven = attributes & FILE_ATTRIBUTE_READONLY != 0 || may_write(&file, path)?;
+        if attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            may_write(path)?;
+        }
         let encrypted = attributes & FILE_ATTRIBUTE_ENCRYPTED != 0;
         Ok(Self {
             rights: Rights::of(&file)?,
             attributes,
             zone: read_zone(path),
             certificates: if encrypted { certificates(path).ok() } else { None },
-            proven,
         })
-    }
-
-    /// Faux si rien ne prouve encore que l'on a le droit d'écrire dans ce fichier : un autre programme le tient, et sa liste d'accès ne
-    /// se lit pas d'ici. Il faut alors réessayer, jamais remplacer.
-    pub fn proven(&self) -> bool {
-        self.proven
     }
 
     /// Vrai si le fichier est en lecture seule.
@@ -157,100 +130,16 @@ impl Dress {
     }
 }
 
-/// Échoue si les droits interdisent d'écrire dans ce fichier ; rend faux si rien ne le prouve. Rien n'est écrit, et la date ne change
-/// pas.
-fn may_write(file: &File, path: &Path) -> io::Result<bool> {
-    let asked = OpenOptions::new().access_mode(WRITE).open(path);
-    proof(asked.map(drop), allowed(file))
-}
-
-/// Deux témoins : l'ouverture, et la liste d'accès. « Tenu » (code 32) ne dit rien du droit : l'ordre des contrôles dépend du disque et
-/// des filtres posés dessus. Une ouverture réussie ne suffit pas non plus contre la liste : un privilège passe outre.
-fn proof(asked: io::Result<()>, listed: Option<bool>) -> io::Result<bool> {
-    match (asked, listed) {
-        (Err(error), _) if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32) => Err(error),
-        (_, Some(false)) => Err(io::Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32)),
-        (Ok(()), _) | (Err(_), Some(true)) => Ok(true),
-        (Err(_), None) => Ok(false),
+/// Échoue si les droits interdisent d'écrire dans ce fichier. Windows regarde les droits avant le partage : « tenu » (code 32) veut
+/// donc dire que le droit est là. Rien n'est écrit, et la date ne change pas.
+fn may_write(path: &Path) -> io::Result<()> {
+    let asked = OpenOptions::new()
+        .access_mode(FILE_WRITE_DATA | FILE_APPEND_DATA)
+        .open(path);
+    match asked {
+        Err(error) if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32) => Err(error),
+        _ => Ok(()),
     }
-}
-
-/// Ce que la liste d'accès de ce fichier donne à notre compte, sans aucun privilège. `None` : on ne sait pas. C'est toujours le cas sur
-/// un partage : les groupes de l'autre poste ne sont pas les nôtres.
-fn allowed(file: &File) -> Option<bool> {
-    if !is_local(file) {
-        return None;
-    }
-    // Windows veut aussi le propriétaire et le groupe.
-    let what = OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-    let mut descriptor = descriptor(file, what).ok()?;
-    let token = own_token().ok()?;
-    let mapping = GENERIC_MAPPING {
-        GenericRead: FILE_GENERIC_READ,
-        GenericWrite: FILE_GENERIC_WRITE,
-        GenericExecute: FILE_GENERIC_EXECUTE,
-        GenericAll: FILE_ALL_ACCESS,
-    };
-    // Les privilèges utilisés : au plus un ou deux, de douze octets chacun.
-    let mut privileges = [0u32; 64];
-    let mut size = size_of_val(&privileges) as u32;
-    let (mut granted, mut status) = (0, 0);
-    // SAFETY: le descripteur vient de Windows, entier et aligné ; le jeton est ouvert pendant l'appel ; Windows écrit au plus `size`
-    // octets dans un tampon à nous qui en a autant, et deux nombres à nous.
-    let checked = unsafe {
-        AccessCheck(
-            descriptor.as_mut_ptr().cast(),
-            token.as_raw_handle(),
-            WRITE,
-            &mapping,
-            privileges.as_mut_ptr().cast(),
-            &mut size,
-            &mut granted,
-            &mut status,
-        )
-    };
-    (checked != 0).then_some(status != 0 && granted & WRITE == WRITE)
-}
-
-/// Windows refuse cette réponse à une adresse qui n'est pas un multiple de huit (code 998), et `windows-sys` ne promet que quatre.
-#[repr(C, align(8))]
-#[derive(Default)]
-struct RemoteInfo(FILE_REMOTE_PROTOCOL_INFO);
-
-/// Vrai si ce fichier est sur un disque de ce poste. Dans le doute, faux.
-fn is_local(file: &File) -> bool {
-    let mut info = RemoteInfo::default();
-    // SAFETY: le fichier est ouvert pendant l'appel ; Windows écrit au plus la taille donnée, celle d'une valeur à nous.
-    let remote = unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileRemoteProtocolInfo,
-            (&raw mut info.0).cast(),
-            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
-        )
-    };
-    // Un disque de ce poste ne connaît pas la question.
-    remote == 0 && io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32)
-}
-
-/// Une copie du jeton de notre programme, qui ne sert qu'à poser des questions.
-fn own_token() -> io::Result<OwnedHandle> {
-    // SAFETY: cet appel ne demande rien, et rend une valeur fixe qui ne se ferme pas.
-    let process = unsafe { GetCurrentProcess() };
-    let mut raw = std::ptr::null_mut();
-    // SAFETY: Windows n'écrit que `raw`, à nous.
-    if unsafe { OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: l'appel a réussi : ce jeton est ouvert, et à nous seuls.
-    let token = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut raw = std::ptr::null_mut();
-    // SAFETY: le premier jeton est ouvert pendant l'appel ; Windows n'écrit que `raw`, à nous.
-    if unsafe { DuplicateToken(token.as_raw_handle(), SecurityIdentification, &mut raw) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: comme plus haut.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
 /// Combien de certificats ouvrent ce fichier chiffré. Ceux de la récupération, posés par l'entreprise, n'y sont pas.
@@ -317,35 +206,35 @@ struct Rights {
     descriptor: Vec<u32>,
 }
 
-/// Lit une partie du descripteur de sécurité d'un fichier : `what` dit laquelle.
-fn descriptor(file: &File, what: u32) -> io::Result<Vec<u32>> {
-    let handle = file.as_raw_handle();
-    // La plupart tiennent dans 1 Ko. Sinon Windows dit la taille, qui peut encore changer avant l'appel suivant.
-    let mut descriptor = vec![0u32; 256];
-    for _ in 0..8 {
-        let mut needed = 0;
-        let size = u32::try_from(descriptor.len() * 4).unwrap_or(u32::MAX);
-        // SAFETY: le fichier est ouvert pendant l'appel, et Windows écrit au plus `size` octets dans un tampon à nous qui en a
-        // autant.
-        let read = unsafe {
-            GetKernelObjectSecurity(handle, what, descriptor.as_mut_ptr().cast(), size, &mut needed)
-        };
-        if read != 0 {
-            return Ok(descriptor);
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
-            return Err(error);
-        }
-        descriptor = vec![0u32; (needed as usize).div_ceil(4)];
-    }
-    Err(io::Error::other("les droits changent sans arrêt"))
-}
-
 impl Rights {
     fn of(file: &File) -> io::Result<Self> {
-        let descriptor = descriptor(file, DACL_SECURITY_INFORMATION)?;
-        Ok(Self { descriptor })
+        let handle = file.as_raw_handle();
+        // La plupart tiennent dans 1 Ko. Sinon Windows dit la taille, qui peut encore changer avant l'appel suivant.
+        let mut descriptor = vec![0u32; 256];
+        for _ in 0..8 {
+            let mut needed = 0;
+            let size = u32::try_from(descriptor.len() * 4).unwrap_or(u32::MAX);
+            // SAFETY: le fichier est ouvert pendant l'appel, et Windows écrit au plus `size` octets dans un tampon à nous qui
+            // en a autant.
+            let read = unsafe {
+                GetKernelObjectSecurity(
+                    handle,
+                    DACL_SECURITY_INFORMATION,
+                    descriptor.as_mut_ptr().cast(),
+                    size,
+                    &mut needed,
+                )
+            };
+            if read != 0 {
+                return Ok(Self { descriptor });
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+                return Err(error);
+            }
+            descriptor = vec![0u32; (needed as usize).div_ceil(4)];
+        }
+        Err(io::Error::other("les droits changent sans arrêt"))
     }
 
     fn put_on(&self, file: &File) -> io::Result<()> {
