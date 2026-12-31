@@ -1060,10 +1060,14 @@ impl Home {
 
     /// Donne le clavier à ce bouton, si l'on arrive.
     fn welcome(&mut self, response: &Response, to: Arrival) {
-        if self.arrives == Some(to) {
-            self.arrives = None;
+        if self.arrives_at(to) {
             response.request_focus();
         }
+    }
+
+    /// Vrai, une fois, si le clavier arrive là. Sous une question, il attend qu'elle ait sa réponse : elle perdrait la touche Entrée.
+    fn arrives_at(&mut self, to: Arrival) -> bool {
+        !self.was_asking && self.arrives.take_if(|arrival| *arrival == to).is_some()
     }
 
     /// Le premier lancement.
@@ -1585,8 +1589,7 @@ impl Home {
     /// pour lui ; une touche, elle, la fait défiler.
     fn follow(&mut self, ui: &Ui, response: &Response, is_stop: bool, list: &List) {
         let mut comes = response.gained_focus();
-        if self.arrives == Some(Arrival::Row) && is_stop {
-            self.arrives = None;
+        if is_stop && self.arrives_at(Arrival::Row) {
             response.request_focus();
             comes = true;
         }

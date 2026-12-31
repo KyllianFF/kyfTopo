@@ -956,6 +956,65 @@ fn un_fichier_abime_propose_sa_version() {
     assert_eq!(std::fs::read(&path).unwrap(), broken);
 }
 
+/// Au retour à l'accueil, le clavier attend sa ligne. Si les récents ne répondent qu'une fois une question posée, il reste à la question :
+/// Entrée y répond, même à l'image où la liste arrive. La réponse donnée, il va à la ligne.
+#[test]
+fn des_recents_tardifs_ne_prennent_pas_le_clavier_de_la_question() {
+    const OPEN: &str = "Ouvrir cette version";
+    for (is_dropped, key, gap) in [
+        (false, Key::Enter, 0),
+        (false, Key::Enter, 1),
+        (false, Key::Enter, 2),
+        (true, Key::Enter, 0),
+        (true, Key::Enter, 1),
+        (false, Key::Escape, 1),
+    ] {
+        let what = format!("{is_dropped} {key:?} {gap}");
+        // Le vrai disque répond quand il veut : on lui laisse le temps, sans que l'heure de l'essai passe.
+        let mut patience = Duration::from_millis(100);
+        let mut bench = loop {
+            let mut bench = Bench::new();
+            *bench.lags.lock().unwrap() = Lag::Recents;
+            let path = damaged(&mut bench);
+            if is_dropped {
+                let dropped = Arc::new(importing::Dropped(path));
+                bench.window.input_mut().dropped_files.push(dropped);
+            } else {
+                bench.plan(&[&path]);
+                bench.key(CONTROL, Key::O);
+            }
+            bench.asks(OPEN);
+            std::thread::sleep(patience);
+            bench.window.step();
+            assert_eq!(focused(&bench.window).as_deref(), Some(OPEN), "{what}");
+            assert!(!bench.window.state().tabs().recents().is_known(), "{what}");
+            *bench.lags.lock().unwrap() = Lag::None;
+            if gap == 0 {
+                bench.window.key_press(key);
+            }
+            bench.window.step();
+            if bench.window.state().tabs().recents().is_known() {
+                break bench;
+            }
+            patience *= 2;
+            assert!(patience < Duration::from_secs(20), "{what}");
+        };
+        if gap > 0 {
+            assert_eq!(focused(&bench.window).as_deref(), Some(OPEN), "{what}");
+            bench.window.run_steps(gap - 1);
+            bench.window.key_press(key);
+        }
+        bench.window.run_steps(3);
+        assert!(bench.window.query_by_label(OPEN).is_none(), "{what}");
+        if key == Key::Enter {
+            assert_eq!(*bench.window.state().session().document(), template(4), "{what}");
+        } else {
+            let on = focused(&bench.window).unwrap_or_default();
+            assert!(on.starts_with("Salle serveurs, "), "{what} {on}");
+        }
+    }
+}
+
 /// Critères 36 et 39 : chaque choix garde les deux contenus, et « plus tard » n'écrit rien dans le fichier.
 #[test]
 fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
