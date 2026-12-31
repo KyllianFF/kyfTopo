@@ -3,7 +3,7 @@ use crate::drawio::Reason;
 use crate::to_drawio::tests::plan::check_plans;
 use crate::to_drawio::tests::random::Random;
 use crate::to_drawio::tests::secrets::{NOTHING, marked};
-use crate::to_drawio::tests::{all_labels, at, check_read, id, samples};
+use crate::to_drawio::tests::{all_labels, at, check_read, id, samples, written_texts};
 use crate::visio;
 use kyf_model::{CableShape, Device, Link, Medium};
 use kyf_scene::Point;
@@ -165,6 +165,29 @@ fn les_exemples_se_relisent() {
             ..Options::default()
         };
         check(&name, &document, &options);
+    }
+}
+
+/// Le siège cache ses ports : relu, il ne les invente pas, et le réécrire n'en ajoute pas.
+#[test]
+fn le_siege_relu_n_a_pas_de_ports_sans_nom_sur_le_plan() {
+    let (_, siege) = samples().next().unwrap();
+    let mut document = siege;
+    for turn in 0..2 {
+        let bytes = export(&document, &Options::default()).bytes;
+        let odd: Vec<_> = values(&bytes)
+            .into_iter()
+            .filter(|(_, text)| text.contains('?'))
+            .collect();
+        assert!(odd.is_empty(), "{turn} {odd:?}");
+        document = read_back(&bytes).document;
+        let ports = document.devices().iter().flat_map(|device| &device.interfaces);
+        assert!(ports.filter(|port| port.name.is_empty()).count() > 10);
+        let texts = written_texts(&document);
+        assert!(
+            !texts.is_empty() && !texts.iter().any(|text| text.contains('?')),
+            "{turn} {texts:?}"
+        );
     }
 }
 
