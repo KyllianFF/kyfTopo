@@ -325,6 +325,10 @@ impl<'a, 'w> Reader<'a, 'w> {
                 self.note(Reason::LostShape, rank);
             } else if is_extra(cell) || leads_to_extra() {
                 self.report.add_count(Reason::KyfrevExtra, 1);
+                if cell.given.is_some() {
+                    // Dans Visio, un décor peut porter un lien ou une donnée que quelqu'un y a mis.
+                    self.report.add_data(cell, &["decor"], None);
+                }
             } else if is_layer {
                 layers += 1;
                 self.report.add_data(cell, &[], None);
