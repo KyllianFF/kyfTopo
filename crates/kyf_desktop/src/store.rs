@@ -80,6 +80,7 @@ impl Store for Nowhere {
                     RecoveryJob::Leftovers => RecoveryReply::Leftovers(Vec::new(), 0),
                     RecoveryJob::Take(..) => RecoveryReply::Taken(done()),
                     RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, done()),
+                    RecoveryJob::PutAside(_) => RecoveryReply::PutAside(done()),
                 },
             ),
         };

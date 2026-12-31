@@ -47,6 +47,13 @@ pub struct Entry {
     data: Arc<[u8]>,
 }
 
+impl Entry {
+    /// Mémoire estimée, en octets.
+    pub fn weight(&self) -> usize {
+        size_of::<Self>() + self.name.len() + self.data.len()
+    }
+}
+
 /// Une archive ouverte.
 pub struct Archive<'a> {
     /// Ses entrées, sans les dossiers. Aucune n'est encore décompressée.

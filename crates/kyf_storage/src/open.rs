@@ -2,7 +2,8 @@
 
 use crate::write::{Patience, Temporary, arrived, verify};
 use crate::{
-    Cause, Disk, Fault, Fingerprint, Kept, Look, Reason, Secrecy, Step, StorageError, Versions, names, tidy,
+    Cause, Disk, Fault, Fingerprint, Kept, Look, Owner, Reason, Secrecy, Step, StorageError, Versions, names,
+    tidy,
 };
 use std::fmt;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -411,7 +412,7 @@ impl OpenFile {
     fn keep<D: Disk>(&mut self, disk: &D, versions: &Versions, before: &[u8]) -> Result<(), StorageError> {
         let (target, secrecy) = (&self.target, self.secrecy);
         let keep = |reason, bytes: &[u8]| {
-            let kept = versions.keep(disk, Some(target), reason, bytes, secrecy);
+            let kept = versions.keep(disk, Owner::File(target), reason, bytes, secrecy);
             kept.map_err(|error| StorageError {
                 step: Step::Keep,
                 ..error

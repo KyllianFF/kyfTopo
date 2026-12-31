@@ -4,6 +4,9 @@ use super::*;
 use kyf_app::files::{Drawing, Past, Recent, RecentId, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
 
+#[path = "past.rs"]
+mod past;
+
 const DAY: u64 = 86_400;
 
 /// Tant de jours avant aujourd'hui, à cette heure de Greenwich.
@@ -87,6 +90,8 @@ struct Shelved {
     lines: Arc<Mutex<Vec<Line>>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     replies: VecDeque<Reply>,
+    /// Les versions ne sont pas encore comptées.
+    counts_late: Arc<AtomicBool>,
 }
 
 impl Store for Shelved {
@@ -133,7 +138,19 @@ impl Store for Shelved {
             ShelfJob::Versions(work, _) => {
                 asked.push("versions");
                 self.replies
-                    .push_back(Reply::Shelf(ShelfReply::Versions(work, versions())));
+                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(versions()))));
+            }
+            // Comme pour de vrai, les équipements arrivent après la liste.
+            ShelfJob::Count(work, _, ids) => {
+                let counts = ids.iter().map(|id| (*id, past(*id).devices().len())).collect();
+                self.replies
+                    .push_back(Reply::Shelf(ShelfReply::Counted(work, counts)));
+            }
+            ShelfJob::Look(work, _, id) => {
+                asked.push("regarder");
+                let seen = Box::new((Session::new(past(id)), Default::default()));
+                self.replies
+                    .push_back(Reply::Shelf(ShelfReply::Looked(work, id, Ok(seen))));
             }
             job => self.replies.extend(job.nowhere().map(Reply::Shelf)),
         }
@@ -143,12 +160,28 @@ impl Store for Shelved {
     }
 
     fn receive(&mut self) -> Option<Reply> {
-        self.replies.pop_front().or_else(|| Disks::receive(&self.disks))
+        let is_late = self.counts_late.load(Ordering::Relaxed);
+        let is_there = |reply: &Reply| !is_late || !matches!(reply, Reply::Shelf(ShelfReply::Counted(..)));
+        let rank = self.replies.iter().position(is_there);
+        let reply = rank.and_then(|rank| self.replies.remove(rank));
+        reply.or_else(|| Disks::receive(&self.disks))
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         assert!(self.disks.finish(limit * 10, late));
     }
+}
+
+/// Ce que contient cette version.
+fn past(id: VersionId) -> Document {
+    let line = versions().into_iter().find(|line| line.id == id).unwrap();
+    let document = Sample::Siege.document();
+    let excess = document.devices().len() - line.devices.unwrap();
+    let objects = document.devices().iter().rev().take(excess);
+    let objects = objects.map(|device| device.id.clone()).collect();
+    let mut session = Session::new(document);
+    session.play(&Command::Delete { objects }).unwrap();
+    session.document().clone()
 }
 
 /// La liste, les épinglés d'abord.
@@ -163,6 +196,7 @@ fn answer(lines: &mut [Line]) -> Reply {
 pub(super) struct Hall {
     pub(super) bench: Bench,
     pub(super) lines: Arc<Mutex<Vec<Line>>>,
+    pub(super) counts_late: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -181,16 +215,21 @@ impl Hall {
             lines: Arc::clone(&lines),
             asked: Arc::clone(&bench.asked),
             replies: VecDeque::new(),
+            counts_late: Arc::default(),
         };
+        let counts_late = Arc::clone(&store.counts_late);
         let app = App::bare("Carte d'essai".to_owned());
         let mut app = app.with_outside(Box::new(store), Box::new(bench.planned.clone()));
         app.set_today(TODAY);
-        app.see_versions();
         app.launch(Vec::new());
         *bench.window.state_mut() = app;
         bench.folder = folder;
         bench.window.run();
-        Self { bench, lines }
+        Self {
+            bench,
+            lines,
+            counts_late,
+        }
     }
 }
 
@@ -474,7 +513,7 @@ fn le_menu_d_une_ligne() {
 /// Suppr retire la ligne, pas le fichier. Le clavier passe à la suivante, et « Annuler » la rend avec le clavier.
 #[test]
 fn retirer_de_la_liste() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     asked(&bench);
     bench.go_to("Plan salle B");
     bench.key(Modifiers::NONE, Key::Delete);
@@ -509,7 +548,7 @@ fn retirer_de_la_liste() {
 /// Un fichier parti se cherche : la fenêtre de Windows s'ouvre où il était, et la ligne suit celui que l'on montre.
 #[test]
 fn un_fichier_introuvable_se_cherche() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     let path = bench.file("Retrouve.kyftopo", template(1));
     bench.plan(&[&path]);
     let at = row(&bench.window, "Ancien réseau").center();
@@ -1058,6 +1097,10 @@ pub(super) fn drafts(bench: &mut Bench, count: usize) {
     }
 }
 
+fn document(bench: &Bench) -> Document {
+    bench.window.state().session().document().clone()
+}
+
 /// Ce que dit la ligne de ce nom.
 fn spoken(window: &Window, name: &str) -> String {
     let nodes = window.root().children_recursive();
@@ -1069,7 +1112,7 @@ fn spoken(window: &Window, name: &str) -> String {
 /// Suppr tenue ne retire qu'une ligne. Retirées une à une, « Annuler » les rend toutes, à leur place.
 #[test]
 fn annuler_rend_toutes_les_lignes_retirees() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     drafts(&mut bench, 5);
     let before = names(&bench.window);
     hold(&mut bench, Key::Delete, 12);
@@ -1185,6 +1228,135 @@ fn un_travail_rouvert_n_est_plus_a_ecarter() {
     assert_eq!(*bench.window.state().session().document(), work);
 }
 
+/// Trois schémas écartés, et deux rouverts pendant « Annuler » : le message compte ceux qui restent à rendre, puis nomme le dernier.
+#[test]
+fn le_compte_des_lignes_retirees_reste_juste() {
+    let mut bench = Bench::new();
+    drafts(&mut bench, 3);
+    let all = names(&bench.window);
+    for _ in 0..3 {
+        hold(&mut bench, Key::Delete, 0);
+    }
+    assert!(message(&bench.window).contains("3 schémas retirés"));
+    bench.key(SHIFTED, Key::T);
+    bench.until("rouvrir", |window| !window.state().is_home());
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(said.contains("2 schémas retirés"), "{said}");
+    bench.key(SHIFTED, Key::T);
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(
+        said.contains(&format!("«\u{a0}{}\u{a0}» écarté.", all[2])),
+        "{said}"
+    );
+    bench.window.get_by_label("Accueil").click();
+    bench.window.run();
+    assert!(names(&bench.window).is_empty());
+    bench.window.get_by_label("Annuler").click();
+    bench.window.run();
+    assert_eq!(names(&bench.window), [all[2].clone()]);
+}
+
+/// Deux travaux gardés pour un même fichier, de ce lancement ou d'avant : le plus récent est sur sa ligne, l'autre s'ouvre à côté, même
+/// en premier. Il ne va jamais dans le fichier.
+#[test]
+fn deux_travaux_pour_un_fichier_ne_se_melangent_pas() {
+    for crashes in [[false, false], [true, false], [true, true]] {
+        let mut bench = Bench::new();
+        let path = bench.file("Cle USB.kyftopo", template(0));
+        let old = template(0);
+        bench.stuck.store(true, Ordering::Relaxed);
+        let mut works = Vec::new();
+        for (rank, is_new_launch) in crashes.into_iter().enumerate() {
+            bench.open(&[&path]);
+            if rank > 0 && crashes[0] {
+                bench.until("la question", |window| shows(window, "Reprendre votre travail"));
+                bench.key(Modifiers::NONE, Key::Escape);
+                bench.window.run();
+            }
+            for _ in 0..=rank {
+                bench.change();
+            }
+            works.push(document(&bench));
+            bench.until("le brouillon", |window| {
+                window.state().tabs().shown().unwrap().keeping().has_copy()
+            });
+            wait(&mut bench.window, 12.0);
+            bench.key(CONTROL, Key::W);
+            bench.until("fermer", |window| window.state().is_home());
+            if is_new_launch {
+                bench.crash(Vec::new());
+            }
+            bench.until("ses lignes", |window| names(window).len() == rank + 1);
+            bench.window.run();
+        }
+        bench.stuck.store(false, Ordering::Relaxed);
+        let mut all = names(&bench.window);
+        all.sort();
+        assert_eq!(all, ["Cle USB", "Cle USB (reprise)"], "{crashes:?}");
+        for (name, work, kept) in [("Cle USB (reprise),", 0, &old), ("Cle USB,", 1, &works[1])] {
+            let at = row(&bench.window, name).center();
+            bench.click(at);
+            bench.until("ouvrir", |window| !window.state().is_home());
+            wait(&mut bench.window, 5.0);
+            bench.window.run();
+            assert_eq!(document(&bench), works[work], "{name} {crashes:?}");
+            assert_eq!(format!("{},", bench.shown()), name);
+            if work == 1 {
+                bench.until("enregistrer", |window| state(window) == State::Saved);
+            }
+            assert_eq!(read(&path), *kept, "{name} {crashes:?}");
+            bench.window.get_by_label("Accueil").click();
+            bench.window.run();
+        }
+    }
+}
+
+/// « Écarter » un travail, de ce lancement ou d'avant : sa ligne ne revient pas le temps que le disque réponde. S'il refuse, elle revient, et
+/// un message le dit.
+#[test]
+fn un_travail_ecarte_ne_reparait_que_si_le_disque_refuse() {
+    for (refuses, is_new_launch) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut bench = Bench::new();
+        drafts(&mut bench, 1);
+        if is_new_launch {
+            bench.crash(Vec::new());
+        }
+        bench.until("sa ligne", |window| names(window).len() == 1);
+        bench.window.run();
+        let name = names(&bench.window)[0].clone();
+        let versions = bench.folder.kept().1;
+        bench.go_to(&name);
+        hold(&mut bench, Key::Delete, 0);
+        wait(&mut bench.window, 12.0);
+        bench.held.store(true, Ordering::Relaxed);
+        bench.cut.store(refuses, Ordering::Relaxed);
+        asked(&bench);
+        // Le message attend un geste après son temps.
+        bench.key(Modifiers::NONE, Key::A);
+        bench.until("écarter", |window| !shows(window, "Annuler"));
+        for _ in 0..30 {
+            bench.window.step();
+            assert!(names(&bench.window).is_empty(), "elle est revenue");
+        }
+        assert!(asked(&bench).contains(&"écarter"));
+        bench.held.store(false, Ordering::Relaxed);
+        if refuses {
+            bench.until("son retour", |window| names(window) == [name.clone()]);
+            bench.window.run();
+            let said = message(&bench.window);
+            assert!(said.contains("n'a pas pu être écarté"), "{said}");
+            assert_eq!(bench.folder.kept().1, versions);
+        } else {
+            let folder = bench.folder.folders().versions;
+            bench.until("la version", |_| count(&folder) == versions + 1);
+            bench.window.run();
+            assert!(names(&bench.window).is_empty());
+        }
+    }
+}
+
 /// Le fichier est ouvert, et un travail qu'il n'a pas est gardé : deux lignes, et chacune mène à ce qu'elle montre.
 #[test]
 fn un_brouillon_dont_le_fichier_est_ouvert_a_sa_ligne() {
@@ -1275,7 +1447,7 @@ fn un_brouillon_sans_ligne_de_fichier_a_la_sienne() {
 /// « Annuler » rend les lignes même sur le plan, et le dit.
 #[test]
 fn annuler_vaut_aussi_sur_le_plan() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     bench.key(CONTROL, Key::N);
     bench.start_from(template(0));
     bench.window.get_by_label("Accueil").click();
@@ -1408,7 +1580,7 @@ fn un_double_clic_n_ouvre_qu_une_fois() {
 /// Les versions de la planche 3D.
 fn versions() -> Vec<Past> {
     let past = |rank: u8, taken: Duration, devices: usize| Past {
-        id: VersionId::of(&[rank]),
+        id: VersionId::named(&rank.to_string()),
         taken,
         reason: None,
         devices: Some(devices),
@@ -1425,7 +1597,7 @@ fn versions() -> Vec<Past> {
 impl Bench {
     /// Ouvre ce fichier, puis ses versions, par le menu.
     fn history(&mut self) {
-        let path = self.file("Siege.kyftopo", template(4));
+        let path = self.file("Siege.kyftopo", Sample::Siege.document());
         self.open(&[&path]);
         self.window.get_by_label("Autres commandes").click();
         self.window.run();
