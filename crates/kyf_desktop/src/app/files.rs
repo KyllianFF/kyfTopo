@@ -7,6 +7,7 @@ use crate::banner::{self, Banner};
 use crate::bar::{Bars, EDGE};
 use crate::calls::Calls;
 use crate::dialogs::{Dialogs, Wanted};
+use crate::importing;
 use crate::input;
 use crate::meter::Meter;
 use crate::notice::Notices;
@@ -18,7 +19,9 @@ use crate::theme::Palette;
 use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::file_texts::{self, Asked, Button};
-use kyf_app::files::{FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path};
+use kyf_app::files::{
+    Foreign, FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path,
+};
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
 use kyf_app::texts::Notice;
@@ -46,6 +49,7 @@ const TURNS: usize = 6;
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
     Open,
+    Import,
     SaveAs(Work),
     Find(Work),
 }
@@ -197,6 +201,11 @@ impl App {
         self.open.store = store;
     }
 
+    /// Lit les dessins à importer ailleurs que sur le disque, pour les essais.
+    pub fn set_drawings(&mut self, source: kyf_app::import::Source) {
+        self.asking.import.set_source(source);
+    }
+
     /// Fixe la date du jour, pour les essais : les heures s'écrivent alors à celle de Greenwich.
     pub fn set_today(&mut self, today: Duration) {
         self.open.today = Some(today);
@@ -238,6 +247,7 @@ impl App {
         }
         self.settle(now);
         self.hear();
+        self.asking.import.tick(ctx, now);
         self.seek(ctx);
         if self.carries && self.tools.placing().is_none() {
             self.carries = false;
@@ -249,7 +259,9 @@ impl App {
     pub(super) fn turn_again(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
         self.exchange(ctx, now);
-        let is_new = self.settle(now) | self.hear() | self.seek(ctx);
+        let is_new = self.settle(now) | self.hear();
+        self.asking.import.tick(ctx, now);
+        let is_new = is_new | self.seek(ctx);
         if is_new || self.looks(now) != self.files.looks {
             ctx.request_repaint();
         }
@@ -529,7 +541,20 @@ impl App {
             match event {
                 Told::Arrived(_) => {}
                 Told::Said(work, notice) => self.notices.tell(file_texts::notice(&notice), work),
-                Told::NotOpened(all, asked) => self.asking.refuse(Refused { all, asked }),
+                Told::NotOpened(all, asked) => {
+                    // Un dessin de draw.io se reconnaît à son contenu, et s'importe.
+                    let is_drawing = |(_, refused): &(PathBuf, NotOpened)| {
+                        matches!(refused.why, Unopened::Foreign(Foreign::DrawIo))
+                    };
+                    let (drawings, all): (Vec<_>, Vec<_>) = all.into_iter().partition(is_drawing);
+                    let asked = asked.saturating_sub(drawings.len());
+                    self.asking
+                        .import
+                        .read(drawings.into_iter().map(|(path, _)| path));
+                    if !all.is_empty() {
+                        self.asking.refuse(Refused { all, asked });
+                    }
+                }
                 Told::TheirsNotOpened(work, refused) => {
                     let path = self.open.tabs.get(work).and_then(|tab| tab.keeping().path());
                     if let Some(path) = path {
@@ -573,10 +598,16 @@ impl App {
         if self.asks() {
             shield(ctx);
         }
+        let dropped: Vec<PathBuf> = dropped.iter().map(|file| file.path().to_owned()).collect();
+        if !dropped.is_empty() && self.asking.import.is_choosing() {
+            self.files.hands.demands = true;
+            self.asking.import.read(plain(dropped).0);
+            ctx.request_repaint();
+            return;
+        }
         if self.asks() || self.tools.is_busy() || self.meter.running() {
             return;
         }
-        let dropped: Vec<PathBuf> = dropped.iter().map(|file| file.path().to_owned()).collect();
         if !dropped.is_empty() {
             self.open_paths(dropped);
             ctx.request_repaint();
@@ -591,12 +622,7 @@ impl App {
     pub(super) fn open_paths(&mut self, paths: Vec<PathBuf>) {
         self.files.hands.demands = true;
         let asked = paths.len();
-        // « nom:flux » désigne un contenu caché dans un fichier, jamais un schéma.
-        let is_plain = |path: &PathBuf| {
-            let name = path.file_name();
-            path.has_root() && name.is_some_and(|name| !name.to_string_lossy().contains(':'))
-        };
-        let (paths, odd): (Vec<_>, Vec<_>) = paths.into_iter().partition(is_plain);
+        let (paths, odd) = plain(paths);
         self.open.tabs.open(paths);
         if !odd.is_empty() {
             let refused = |path| {
@@ -674,6 +700,14 @@ impl App {
         }
     }
 
+    /// « Importer… » : la fenêtre qui fait choisir un dessin.
+    pub(super) fn import(&mut self, ctx: &Context) {
+        self.make_way(ctx);
+        self.files.hands.demands = true;
+        self.asking.import.begin();
+        ctx.request_repaint();
+    }
+
     /// Ouvre une fenêtre de Windows, si aucune ne l'est déjà.
     fn ask_windows(&mut self, purpose: Purpose, ctx: &Context) {
         if self.files.asked.is_some() {
@@ -682,6 +716,7 @@ impl App {
         let folder = |work| self.open.tabs.suggested(work);
         let wanted = match purpose {
             Purpose::Open => Wanted::Files,
+            Purpose::Import => Wanted::Drawings,
             Purpose::Find(work) => Wanted::One(folder(work).0),
             Purpose::SaveAs(work) => {
                 let (folder, name) = folder(work);
@@ -716,6 +751,10 @@ impl App {
         ctx.request_repaint();
         match purpose {
             Purpose::Open => self.open_paths(paths),
+            Purpose::Import => {
+                self.files.hands.demands = true;
+                self.asking.import.read(plain(paths).0);
+            }
             Purpose::SaveAs(work) => {
                 if let Some(path) = paths.first() {
                     self.files.hands.demands = true;
@@ -865,6 +904,15 @@ impl App {
         match answer {
             Answer::Question(question, button) => self.reply(&question, button, ctx),
             Answer::Recovery(decided) => self.recover(&decided, ctx),
+            Answer::Import(importing::Answer::Choose) => {
+                self.files.hands.demands = true;
+                self.ask_windows(Purpose::Import, ctx);
+            }
+            Answer::Import(importing::Answer::Keep(kept)) => {
+                self.files.hands.demands = true;
+                self.leave_plan(ctx);
+                self.open.tabs.import(kept, now);
+            }
             Answer::Spare(rank) => {
                 let refused = self.asking.refusal();
                 let one = refused.and_then(|refused| refused.all.get_mut(rank));
@@ -999,6 +1047,15 @@ impl App {
     pub(super) fn stand_over(&mut self, frame: &eframe::Frame) {
         self.files.dialogs.stand_over(frame);
     }
+}
+
+/// Les fichiers, puis ce qui n'en est pas : « nom:flux » désigne un contenu caché dans un fichier, jamais un schéma.
+fn plain(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let is_plain = |path: &PathBuf| {
+        let name = path.file_name();
+        path.has_root() && name.is_some_and(|name| !name.to_string_lossy().contains(':'))
+    };
+    paths.into_iter().partition(is_plain)
 }
 
 /// Le travail dont parle cette réponse.

@@ -2,6 +2,7 @@
 //! (planche 3E), et un fichier qui ne s'ouvre pas (planche 3F).
 
 use crate::canvas::miniature::Miniatures;
+use crate::importing::{self, Importing};
 use crate::recovery::Recovery;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{self, Glyph, Look, SMALL_HEIGHT, clip_node, focus_ring, panel_frame, scroll_style};
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 const WIDTH: (f32, f32) = (456.0, 560.0);
 /// Marge autour.
 const PAD: i8 = 18;
+/// La même, pour qui mesure une fenêtre.
+pub const MARGIN: f32 = PAD as f32;
 /// Hauteur d'un choix sur sa ligne.
 const CARD: f32 = 52.0;
 /// Entre deux boutons.
@@ -37,6 +40,8 @@ pub enum Answer {
     Read(Option<Button>),
     /// Ce qui est décidé pour chaque travail laissé par un arrêt. Aucun : plus tard.
     Recovery(Vec<(LeftoverId, Button)>),
+    /// Ce que l'import demande.
+    Import(importing::Answer),
 }
 
 /// Des fichiers qui ne s'ouvrent pas, sur tant de demandés.
@@ -53,6 +58,7 @@ enum Shown {
     Question(Question),
     Refusal(u64),
     Recovery,
+    Import(u64),
 }
 
 /// Les questions à poser.
@@ -72,6 +78,8 @@ pub struct Asking {
     lost: u8,
     /// Les travaux à reprendre après un arrêt.
     pub recovery: Recovery,
+    /// Un dessin d'un autre programme.
+    pub import: Importing,
     pictures: Miniatures,
 }
 
@@ -86,25 +94,28 @@ impl Asking {
         question.is_some_and(|question| !self.poses(question))
             || !self.refused.is_empty() && !self.refuses
             || self.recovery.waits(tabs) && !self.recovery.is_open()
+            || self.import.waits()
     }
 
     /// Pose ce qui attend. `asks` : c'est le moment pour une question ou un refus ; `resumes` : pour ce qu'un arrêt a laissé.
     /// Une seule chose à la fois, et ce qui est posé reste. Seule la question de la fermeture n'attend jamais. Vrai si
     /// quelque chose vient d'arriver.
     pub fn turn(&mut self, question: Option<Question>, tabs: &Tabs, asks: bool, resumes: bool) -> bool {
-        let is_clear = !self.refuses && !self.recovery.is_open();
+        let is_clear = !self.refuses && !self.recovery.is_open() && !self.import.is_open();
         let is_posed = |question: &Question| {
             matches!(question, Question::Leave(_)) || self.poses(question) || asks && is_clear
         };
         let posed = question.filter(is_posed);
         let is_new = posed.is_some() && posed != self.posed;
         self.posed = posed;
-        let is_clear = self.posed.is_none() && !self.recovery.is_open();
+        let is_clear = self.posed.is_none() && !self.recovery.is_open() && !self.import.is_open();
         let refused = !self.refused.is_empty() && (self.refuses || asks && is_clear);
         let is_new = is_new || refused && !self.refuses;
         self.refuses = refused;
         let is_clear = self.posed.is_none() && !self.refuses;
-        self.recovery.turn(tabs, resumes && is_clear) || is_new
+        let resumes = resumes && is_clear && !self.import.is_open();
+        let is_new = self.recovery.turn(tabs, resumes) || is_new;
+        self.import.turn(asks && is_clear && !self.recovery.is_open()) || is_new
     }
 
     /// Vrai si cette question est posée.
@@ -114,7 +125,7 @@ impl Asking {
 
     /// Vrai si quelque chose est posé.
     pub fn is_open(&self) -> bool {
-        self.posed.is_some() || self.refuses || self.recovery.is_open()
+        self.posed.is_some() || self.refuses || self.recovery.is_open() || self.import.is_open()
     }
 
     /// Le refus que l'on lit, pour en prendre une version.
@@ -142,7 +153,11 @@ impl Asking {
         let next = match (&question, self.refuses) {
             (Some((question, _)), _) => Some(Shown::Question(question.clone())),
             (None, true) => Some(Shown::Refusal(self.read)),
-            (None, false) => self.recovery.is_open().then_some(Shown::Recovery),
+            (None, false) if self.recovery.is_open() => Some(Shown::Recovery),
+            (None, false) => {
+                let is_open = self.import.is_open();
+                is_open.then(|| Shown::Import(self.import.number()))
+            }
         };
         let is_new = next != self.shown || self.lost > 1;
         self.shown = next;
@@ -174,6 +189,10 @@ impl Asking {
             let decided = self.recovery.show(ui, palette, tabs, clock, is_new);
             return decided.map(Answer::Recovery);
         }
+        if matches!(self.shown, Some(Shown::Import(_))) {
+            let answer = self.import.show(ui, palette, clock, is_new);
+            return answer.map(Answer::Import);
+        }
         let refused = self.refused.front().filter(|_| self.refuses)?;
         if let ([(path, why)], 1) = (&*refused.all, refused.asked) {
             let refusal = file_texts::refusal(path, why, clock);
@@ -201,10 +220,29 @@ fn layer() -> LayerId {
     LayerId::new(Order::Foreground, egui::Id::unique("Question"))
 }
 
+/// Où se retient la couche de la liste qu'une question a ouverte.
+fn list() -> egui::Id {
+    egui::Id::unique("Liste de la question")
+}
+
+/// Cette liste est à la question : elle se touche et se lit comme elle.
+pub fn own_list(ctx: &egui::Context, layer: LayerId) {
+    ctx.data_mut(|data| data.insert_temp(list(), layer));
+}
+
+/// Les couches de la question : la sienne, et celle de la liste ouverte.
+fn layers(ctx: &egui::Context) -> impl Iterator<Item = LayerId> {
+    let is_open = egui::Popup::is_any_open(ctx);
+    let list = ctx.data(|data| data.get_temp::<LayerId>(list()));
+    [Some(layer()), list.filter(|_| is_open)].into_iter().flatten()
+}
+
 /// Ce que contient la question, pour un lecteur d'écran. Vide à sa première image.
 pub fn nodes(ctx: &egui::Context) -> Vec<NodeId> {
+    let layers: Vec<LayerId> = layers(ctx).collect();
     ctx.viewport(|viewport| {
-        let all = viewport.prev_pass.widgets.get_layer(layer());
+        let widgets = &viewport.prev_pass.widgets;
+        let all = layers.iter().flat_map(|layer| widgets.get_layer(*layer));
         all.map(|one| one.id.accesskit_id()).collect()
     })
 }
@@ -213,7 +251,7 @@ pub fn nodes(ctx: &egui::Context) -> Vec<NodeId> {
 fn has_keyboard(ctx: &egui::Context) -> bool {
     let focused = ctx.memory(|memory| memory.focused());
     let focused = focused.and_then(|id| ctx.read_response(id));
-    focused.is_some_and(|one| one.layer_id == layer())
+    focused.is_some_and(|one| layers(ctx).any(|layer| layer == one.layer_id))
 }
 
 /// Une question. Rend le bouton pressé ; Échap en presse un aussi, qui ne perd rien.
@@ -384,26 +422,62 @@ pub fn window<R>(
     width: f32,
     content: impl FnOnce(&mut Ui) -> Option<R>,
 ) -> (Option<R>, bool) {
+    let size = Size {
+        width,
+        is_whole: false,
+        stays: false,
+    };
+    window_of(ui, palette, title, size, content)
+}
+
+/// La taille d'une fenêtre.
+#[derive(Clone, Copy)]
+pub struct Size {
+    /// Sa largeur, au plus.
+    pub width: f32,
+    /// Elle prend toute la place.
+    pub is_whole: bool,
+    /// Un clic à côté ne la ferme pas.
+    pub stays: bool,
+}
+
+/// La même, à cette taille.
+pub fn window_of<R>(
+    ui: &Ui,
+    palette: &Palette,
+    title: &str,
+    size: Size,
+    content: impl FnOnce(&mut Ui) -> Option<R>,
+) -> (Option<R>, bool) {
     let ctx = ui.ctx();
     let id = layer().id;
     let area = Modal::default_area(id)
         .accessible_name(title)
         .role(Role::AlertDialog);
-    let frame = panel_frame(palette)
+    let mut frame = panel_frame(palette)
         .stroke(Stroke::new(1.0, palette.border))
         .shadow(shadow(palette))
         .inner_margin(PAD);
+    if size.is_whole {
+        frame = frame.corner_radius(0).shadow(egui::Shadow::NONE);
+    }
     let modal = Modal::new(id)
         .area(area)
         .frame(frame)
         .backdrop_color(palette.veil);
-    let room = ctx.content_rect().width() - 2.0 * f32::from(PAD) - 26.0;
+    let all = ctx.content_rect().size() - 2.0 * vec2(MARGIN, MARGIN);
     let response = modal.show(ctx, |ui| {
-        ui.set_width(room.min(width));
+        if size.is_whole {
+            ui.set_width(all.x - 2.0);
+            ui.set_min_height(all.y - 2.0);
+        } else {
+            ui.set_width((all.x - 26.0).min(size.width));
+        }
         ui.spacing_mut().item_spacing.y = 10.0;
         content(ui)
     });
-    let escaped = response.should_close();
+    let is_beside = size.stays && response.backdrop_response.clicked();
+    let escaped = response.should_close() && !is_beside;
     (response.inner, escaped)
 }
 

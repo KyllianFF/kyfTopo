@@ -99,6 +99,8 @@ pub enum Glyph {
     Next,
     /// Un fichier.
     File,
+    /// Une question : à choisir.
+    Question,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -274,6 +276,12 @@ impl Glyph {
                 ]);
                 let front = [(6.5, 10.5), (22.0, 10.5), (18.5, 19.5), (3.0, 19.5)];
                 painter.add(Shape::closed_line(front.map(at).to_vec(), stroke));
+            }
+            Self::Question => {
+                ring(12.0, 12.0, 9.5);
+                let hook = arc(12.0, 9.8, 2.8, 180.0, 405.0);
+                trace(&mut hook.chain([(12.0, 13.6), (12.0, 14.2)]));
+                painter.circle_filled(at((12.0, 17.2)), 1.2 * scale, color);
             }
             Self::File => {
                 let edge = [(5.0, 2.5), (14.0, 2.5), (19.0, 7.5), (19.0, 21.5), (5.0, 21.5)];

@@ -519,6 +519,11 @@ pub fn notice(notice: &Notice) -> Phrase {
             " n'avait pas de fichier. Le voici, comme vous l'aviez laissé.",
             Some(SAVE),
         ),
+        Notice::Imported(name) => bold(name, " est importé.", Some(SAVE)),
+        Notice::AllImported(all) => {
+            let text = format!("{} schémas importés, un par onglet.", count(*all));
+            phrase(None, &text, None)
+        }
         Notice::Failed(name, failure) => {
             bold(name, &format!(" n'est pas enregistré. {}", why(failure)), None)
         }

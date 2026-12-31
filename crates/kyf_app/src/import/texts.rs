@@ -1,0 +1,435 @@
+//! Les phrases de l'import : la lecture, le compte rendu et les refus. Une raison qui n'a servi à rien ne se dit pas.
+
+use super::{CITED, Draft, Line, Page, Refused, Seen, Shape};
+use crate::file_texts::{self, Button, Clock};
+use crate::files::{NotOpened, Unopened};
+use crate::texts::{count, named};
+use kyf_exchange::drawio::{ImportError, MAX_BYTES, MAX_PAGES, Progress, Reason};
+use kyf_model::Counted;
+use kyf_storage::Cause;
+use std::path::Path;
+
+/// Le titre de la première étape.
+pub const TITLE: &str = "Importer un schéma";
+/// Dessous.
+pub const PROMISE: &str = "Il arrive dans un nouveau schéma. Votre fichier n'est pas modifié.";
+/// Dans le cadre.
+pub const DROP: &str = "Déposez un fichier ici";
+/// Entre le dépôt et le bouton.
+pub const OR: &str = "ou";
+/// Le bouton du cadre.
+pub const CHOOSE: &str = "Choisir le fichier…";
+/// Ce qui se lit.
+pub const FORMATS: &str = "draw.io\u{a0}: .drawio, .xml";
+/// Arrêter la lecture.
+pub const STOP: &str = "Arrêter";
+/// Le titre du compte rendu.
+pub const REPORT: &str = "Avant de garder";
+/// Au-dessus des pages.
+pub const PAGES: &str = "Chaque page devient un schéma, dans son onglet.";
+/// Regarder une ligne sur le plan.
+pub const SEE: &str = "Voir";
+/// Regarder les formes à confirmer.
+pub const SEE_ALL: &str = "Les voir sur le plan";
+/// Quitter le plan.
+pub const GO_BACK: &str = "Revenir au compte rendu";
+/// D'un objet à l'autre.
+pub const AROUND: [&str; 2] = ["Précédent", "Suivant"];
+/// Le bouton qui coche toutes les pages.
+pub const KEEP_ALL: &str = "Tout cocher";
+/// Ce qui est repris.
+pub const TAKEN: &str = "Repris";
+/// Ce qui l'est à peu près.
+pub const APPROXIMATE: &str = "Approché";
+/// Ce qui ne l'est pas.
+pub const LEFT: &str = "Laissé";
+/// Les colonnes des formes à confirmer.
+pub const COLUMNS: [&str; 3] = ["Forme dans draw.io", "Sur le plan", "Devient"];
+/// Un type que la lecture a deviné.
+pub const PROPOSED: &str = "proposé";
+/// Renoncer.
+pub const GIVE_UP: &str = "Annuler l'import";
+/// Garder.
+pub const KEEP: &str = "Garder";
+/// Pourquoi « Garder » est grisé.
+pub const NO_PAGE: &str = "Cochez au moins une page.";
+
+/// Le singulier pour un seul, sinon le pluriel, après leur nombre.
+fn many(number: usize, one: &str, several: &str) -> String {
+    let words = if number < 2 { one } else { several };
+    format!("{} {words}", count(number))
+}
+
+/// « Lecture de « Agence nord.drawio » ».
+pub fn reading(path: &Path) -> String {
+    format!("Lecture de «\u{a0}{}\u{a0}»", file_name(path))
+}
+
+/// « Page 2 sur 3 : Étage 1 ». Rien tant que le disque n'a pas répondu.
+pub fn page(progress: Option<&Progress>) -> String {
+    progress.map_or_else(String::new, |now| {
+        format!("Page {} sur {}\u{a0}: {}", now.page, now.pages, now.name)
+    })
+}
+
+/// Ce qui est entouré sur le plan d'une page. `line` : la phrase du compte rendu, s'il s'agit d'une raison.
+pub fn circled(number: usize, line: Option<&str>) -> String {
+    line.map_or_else(
+        || {
+            format!(
+                "{}, à confirmer ici",
+                many(number, "forme entourée", "formes entourées")
+            )
+        },
+        |line| format!("{line}. {}", many(number, "entouré ici", "entourés ici")),
+    )
+}
+
+/// « PC-1 : 2 sur 5 ».
+pub fn rank(name: &str, rank: usize, count_all: usize) -> String {
+    let place = format!("{} sur {}", count(rank + 1), count(count_all));
+    if name.is_empty() {
+        place
+    } else {
+        format!("{name}\u{a0}: {place}")
+    }
+}
+
+/// Ce qui est déjà lu.
+pub fn so_far(progress: Option<&Progress>) -> String {
+    const PROMISE: &str = "Rien n'est gardé avant que vous ayez vu le compte rendu.";
+    match progress.map_or(0, |now| now.shapes) {
+        0 => PROMISE.to_owned(),
+        shapes => format!("{}. {PROMISE}", many(shapes, "forme lue", "formes lues")),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
+/// Sous le titre du compte rendu.
+pub fn origin(draft: &Draft) -> String {
+    let pages = many(draft.pages.len(), "page", "pages");
+    format!("«\u{a0}{}\u{a0}» · {pages}", file_name(&draft.path))
+}
+
+/// Les comptes d'une page.
+pub fn holds(page: &Page) -> String {
+    let taken = page.report.taken;
+    if taken.devices == 0 {
+        return "Aucun équipement".to_owned();
+    }
+    let devices = many(taken.devices, "équipement", "équipements");
+    let links = many(taken.links, "câble", "câbles");
+    format!("{devices}, {links}")
+}
+
+/// « 24 équipements, 31 câbles, 18 adresses, 12 noms de ports, 4 VLAN. »
+pub fn taken(draft: &Draft) -> String {
+    let taken = draft.taken();
+    let all = [
+        (taken.devices, "équipement", "équipements"),
+        (taken.links, "câble", "câbles"),
+        (taken.addresses, "adresse", "adresses"),
+        (taken.ports, "nom de port", "noms de ports"),
+        (taken.vlans, "VLAN", "VLAN"),
+    ];
+    let all = all.iter().filter(|(number, ..)| *number > 0);
+    let all: Vec<String> = all
+        .map(|(number, one, several)| many(*number, one, several))
+        .collect();
+    if all.is_empty() {
+        return "Rien.".to_owned();
+    }
+    format!("{}.", all.join(", "))
+}
+
+/// « À choisir : 3 formes à confirmer, 9 sur le plan ».
+pub fn to_choose(shapes: &[Shape]) -> String {
+    let devices: usize = shapes.iter().map(|shape| shape.count).sum();
+    let forms = many(shapes.len(), "forme à confirmer", "formes à confirmer");
+    format!("À choisir\u{a0}: {forms}, {} sur le plan", count(devices))
+}
+
+/// « Borne-1, Borne-2 et 1 autre » : les équipements d'une forme.
+pub fn cited(shape: &Shape) -> String {
+    let names: Vec<&str> = shape.devices.iter().take(CITED).map(|name| named(name)).collect();
+    listed(&names, shape.count.saturating_sub(names.len()))
+}
+
+/// « A, B et C », ou « A, B et 4 autres ».
+fn listed(texts: &[&str], others: usize) -> String {
+    match (texts, others) {
+        ([], _) => String::new(),
+        ([one], 0) => (*one).to_owned(),
+        ([first @ .., last], 0) => format!("{} et {last}", first.join(", ")),
+        (all, others) => {
+            let word = if others == 1 { "autre" } else { "autres" };
+            format!("{} et {} {word}", all.join(", "), count(others))
+        }
+    }
+}
+
+/// « : « Étage 1 », « Baie » et 4 autres ».
+fn examples(texts: &[&str]) -> String {
+    if texts.is_empty() {
+        return String::new();
+    }
+    let quoted: Vec<String> = texts
+        .iter()
+        .take(3)
+        .map(|text| format!("«\u{a0}{text}\u{a0}»"))
+        .collect();
+    let quoted: Vec<&str> = quoted.iter().map(|text| &**text).collect();
+    format!("\u{a0}: {}", listed(&quoted, texts.len() - quoted.len()))
+}
+
+/// Les raisons, dans l'ordre où elles se lisent.
+pub(super) const APPROXIMATED: [Reason; 11] = [
+    Reason::TouchingCable,
+    Reason::GroupedCable,
+    Reason::Arrow,
+    Reason::CableColor,
+    Reason::ShortenedRoute,
+    Reason::GuessedFiber,
+    Reason::SharedPort,
+    Reason::UnnamedDevice,
+    Reason::ShortenedText,
+    Reason::MovedObject,
+    Reason::FoldedGroup,
+];
+pub(super) const LEFT_OUT: [Reason; 18] = [
+    Reason::LooseCable,
+    Reason::CableToDrawing,
+    Reason::LoopCable,
+    Reason::Relation,
+    Reason::CableText,
+    Reason::ExtraPort,
+    Reason::Zone,
+    Reason::FreeText,
+    Reason::DeviceText,
+    Reason::Drawing,
+    Reason::Picture,
+    Reason::Hidden,
+    Reason::Grouping,
+    Reason::Properties,
+    Reason::Hyperlink,
+    Reason::LostShape,
+    Reason::Unknown,
+    Reason::KyfrevExtra,
+];
+
+/// Ce qui est repris à peu près, une phrase par raison.
+pub(super) fn approximate(draft: &Draft) -> Vec<Line> {
+    told(draft, &APPROXIMATED)
+}
+
+/// Ce qui reste dans le fichier.
+pub(super) fn left(draft: &Draft) -> Vec<Line> {
+    told(draft, &LEFT_OUT)
+}
+
+fn told(draft: &Draft, reasons: &[Reason]) -> Vec<Line> {
+    let told = reasons.iter().map(|reason| (*reason, draft.tally(*reason)));
+    let told = told.filter(|(_, (number, _))| *number > 0);
+    let told = told.map(|(reason, (number, texts))| Line {
+        reason,
+        text: line(reason, number, &texts),
+        is_shown: !draft.stops(Seen::Reason(reason)).is_empty(),
+    });
+    told.collect()
+}
+
+pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
+    let (one, several) = match reason {
+        Reason::TouchingCable => (
+            "câble posé sans être collé, relié à l'équipement qu'il touche",
+            "câbles posés sans être collés, reliés à l'équipement qu'ils touchent",
+        ),
+        Reason::GroupedCable => (
+            "câble collé à un groupe, relié au seul équipement du groupe",
+            "câbles collés à un groupe, reliés au seul équipement du groupe",
+        ),
+        Reason::Arrow => (
+            "câble à flèche, repris sans la flèche",
+            "câbles à flèche, repris sans la flèche",
+        ),
+        Reason::CableColor => (
+            "câble de couleur, repris avec la couleur de son support",
+            "câbles de couleur, repris avec la couleur de leur support",
+        ),
+        Reason::ShortenedRoute => (
+            "câble trop sinueux, au tracé simplifié",
+            "câbles trop sinueux, au tracé simplifié",
+        ),
+        Reason::GuessedFiber => (
+            "fibre sans précision, prise pour de la multimode",
+            "fibres sans précision, prises pour de la multimode",
+        ),
+        Reason::SharedPort => (
+            "port écrit sur plusieurs câbles, partagé entre eux",
+            "ports écrits sur plusieurs câbles, partagés entre eux",
+        ),
+        Reason::UnnamedDevice => (
+            "équipement sans nom, nommé d'après son type",
+            "équipements sans nom, nommés d'après leur type",
+        ),
+        Reason::ShortenedText => ("texte trop long, raccourci", "textes trop longs, raccourcis"),
+        Reason::MovedObject => (
+            "objet hors du plan, ramené dedans",
+            "objets hors du plan, ramenés dedans",
+        ),
+        Reason::FoldedGroup => ("groupe replié, repris déplié", "groupes repliés, repris dépliés"),
+        Reason::LooseCable => (
+            "câble dont un bout n'est relié à rien",
+            "câbles dont un bout n'est relié à rien",
+        ),
+        Reason::CableToDrawing => (
+            "câble qui mène à une zone, à un texte ou à un trait",
+            "câbles qui mènent à une zone, à un texte ou à un trait",
+        ),
+        Reason::LoopCable => (
+            "câble qui part et revient au même équipement",
+            "câbles qui partent et reviennent au même équipement",
+        ),
+        Reason::Relation => (
+            "relation de kyfRev, qui n'est pas un câble",
+            "relations de kyfRev, qui ne sont pas des câbles",
+        ),
+        Reason::CableText => (
+            "texte de câble au sens incertain",
+            "textes de câble au sens incertain",
+        ),
+        Reason::ExtraPort => (
+            "port de trop sur un équipement",
+            "ports de trop sur un équipement",
+        ),
+        Reason::Zone => ("zone", "zones"),
+        Reason::FreeText => ("texte libre", "textes libres"),
+        Reason::DeviceText => (
+            "texte en plus sur un équipement",
+            "textes en plus sur un équipement",
+        ),
+        Reason::Drawing => ("dessin", "dessins"),
+        Reason::Picture => ("image, jamais ouverte", "images, jamais ouvertes"),
+        Reason::Hidden => ("objet caché dans le dessin", "objets cachés dans le dessin"),
+        Reason::Grouping => (
+            "calque ou groupe\u{a0}; son contenu est repris",
+            "calques ou groupes\u{a0}; leur contenu est repris",
+        ),
+        Reason::Hyperlink => ("lien, jamais suivi", "liens, jamais suivis"),
+        Reason::LostShape => (
+            "forme mal rangée dans le fichier",
+            "formes mal rangées dans le fichier",
+        ),
+        Reason::Unknown => (
+            "objet que kyfTopo ne connaît pas",
+            "objets que kyfTopo ne connaît pas",
+        ),
+        Reason::Properties => {
+            let shapes = many(number, "forme", "formes");
+            let names = examples(texts);
+            return format!("Données ajoutées à {shapes}{names}. Leurs valeurs ne sont pas montrées.");
+        }
+        Reason::KyfrevExtra => return "Des repères ajoutés par kyfRev ou kyfTopo".to_owned(),
+    };
+    let examples = match reason {
+        Reason::Zone | Reason::CableText => examples(texts),
+        _ => String::new(),
+    };
+    format!("{}{examples}", many(number, one, several))
+}
+
+/// Un dessin qui ne s'importe pas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// Le titre.
+    pub title: String,
+    /// Pourquoi, et ce qu'on peut faire.
+    pub text: Vec<String>,
+    /// Ce que contient un dessin sans équipement.
+    pub left: Vec<String>,
+    /// Vrai si réessayer le même fichier peut suffire.
+    pub retries: bool,
+}
+
+/// Le refus d'un dessin. `None` : l'utilisateur l'a arrêté lui-même.
+pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refusal> {
+    const NOT_ONE: &str = "Ce n'est pas un dessin de draw.io.";
+    const TOO_BUSY: &str =
+        "Ce dessin est trop chargé pour être lu ici. Dans draw.io, séparez-le en plusieurs fichiers.";
+    const BROKEN: &str = "Le fichier est abîmé ou incomplet. Il n'a pas été changé.";
+    let name = file_name(path);
+    let mut title = format!("«\u{a0}{name}\u{a0}» ne s'ouvre pas");
+    let mut left = Vec::new();
+    let mut retries = false;
+    let text = match refused {
+        Refused::Content(ImportError::Stopped) => return None,
+        Refused::Storage(error) if error.cause == Cause::TooLarge => vec![too_large()],
+        Refused::Storage(error) => {
+            // Les mêmes mots que pour un fichier de kyfTopo.
+            let why = Unopened::Storage(*error);
+            let own = file_texts::refusal(path, &NotOpened { why, spare: None }, clock);
+            retries = own.buttons.contains(&Button::Retry);
+            own.text
+        }
+        Refused::Picture => vec![format!(
+            "{NOT_ONE} Dans draw.io, enregistrez le dessin en .drawio."
+        )],
+        Refused::Crash => vec![BROKEN.to_owned()],
+        Refused::Empty(draft) => {
+            title = format!("Aucun équipement dans «\u{a0}{name}\u{a0}»");
+            left = draft.left().iter().map(|line| line.text.clone()).collect();
+            Vec::new()
+        }
+        Refused::Content(error) => vec![match error {
+            ImportError::TooLarge => too_large(),
+            ImportError::TooMany(counted) => {
+                let what = match counted {
+                    Counted::Devices => "équipements",
+                    Counted::Links => "câbles",
+                    Counted::Aggregates => "agrégats",
+                    Counted::Interfaces => "ports",
+                    Counted::Waypoints => "coudes de câbles",
+                };
+                let most = count(counted.most());
+                format!(
+                    "Il dépasse ce que kyfTopo accepte\u{a0}: {most} {what} au plus, toutes pages réunies."
+                )
+            }
+            ImportError::TooManyPages(_) => {
+                format!("Il dépasse ce que kyfTopo accepte\u{a0}: {MAX_PAGES} pages au plus.")
+            }
+            ImportError::TooComplex | ImportError::TooMuchUnpacked | ImportError::Model(_) => {
+                TOO_BUSY.to_owned()
+            }
+            ImportError::BrokenPage(page) | ImportError::Unreadable { page: Some(page), .. } => format!(
+                "La page {page} est abîmée. Dans draw.io, supprimez-la ou réparez-la, puis réessayez."
+            ),
+            ImportError::Unreadable { page: None, .. } | ImportError::Stopped => BROKEN.to_owned(),
+            ImportError::Doctype => {
+                "Ce fichier contient des instructions que kyfTopo ne lit pas, par sécurité. Dans \
+                                     draw.io, enregistrez-le de nouveau."
+                    .to_owned()
+            }
+            ImportError::Library => "C'est une bibliothèque de formes, pas un dessin.".to_owned(),
+            ImportError::NotADrawing => NOT_ONE.to_owned(),
+        }],
+    };
+    Some(Refusal {
+        title,
+        text,
+        left,
+        retries,
+    })
+}
+
+fn too_large() -> String {
+    let most = MAX_BYTES / 1024 / 1024;
+    format!(
+        "Il est trop gros\u{a0}: {most} Mo au plus pour un dessin draw.io. Dans draw.io, enlevez des images ou séparez \
+         les pages."
+    )
+}

@@ -55,6 +55,8 @@ pub enum Ask {
     Do(Action),
     /// Ouvrir ce modèle ou cet exemple dans un onglet.
     Open(Sample),
+    /// Importer un dessin d'un autre programme.
+    Import,
     /// Changer de thème.
     Dress(Theme),
     /// Prendre un câble en main ; sans support, les ports décideront.
@@ -467,6 +469,10 @@ impl Bars {
 fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>) {
     menu_title(ui, palette, state.file, MENU);
     entry(ui, palette, Action::Open, asks);
+    let import = Line::new(Role::MenuItem, crate::start::IMPORT, MENU);
+    if import.show(ui, palette).clicked() {
+        asks.push(Ask::Import);
+    }
     let mut line = |ui: &mut Ui, action, name: &str, enabled: bool| {
         let key = key(action);
         let line = Line::new(Role::MenuItem, name, MENU).key(&key).enabled(enabled);

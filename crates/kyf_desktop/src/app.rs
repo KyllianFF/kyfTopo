@@ -484,6 +484,7 @@ impl App {
             match ask {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.start_from(sample, ui.ctx()),
+                Ask::Import => self.import(ui.ctx()),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
@@ -967,6 +968,7 @@ impl App {
         match asked {
             start::Ask::Model(sample) => self.start_from(sample, ui.ctx()),
             start::Ask::Open => self.act_on_files(Action::Open, ui.ctx()),
+            start::Ask::Import => self.import(ui.ctx()),
             start::Ask::Take(id) => {
                 self.leave_plan(ui.ctx());
                 let _ = self.open.tabs.take(id, false, now);
