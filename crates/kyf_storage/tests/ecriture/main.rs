@@ -8,6 +8,7 @@ mod faux_disque;
 mod pannes;
 mod poste;
 mod reprise;
+mod versions;
 mod vrai_disque;
 
 use faux_disque::FakeDisk;

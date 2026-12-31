@@ -31,13 +31,9 @@ struct Step<T> {
 }
 
 impl<T: Extra> Step<T> {
-    fn new(patch: Patch) -> Self {
+    fn new(patch: Patch, extra: T) -> Self {
         let own = size_of::<Self>() + patch.weight();
-        Self {
-            patch,
-            extra: T::default(),
-            own,
-        }
+        Self { patch, extra, own }
     }
 
     fn weight(&self) -> usize {
@@ -87,13 +83,17 @@ impl<T: Extra> History<T> {
     ///
     /// Au-delà des bornes, les pas les plus anciens partent. Le dernier reste toujours, même trop lourd à lui seul.
     pub fn push(&mut self, patch: Patch) {
-        if patch.is_empty() {
-            return;
+        if !patch.is_empty() {
+            self.push_with(patch, T::default());
         }
+    }
+
+    /// Ajoute un pas qui change aussi ce que garde `extra`. Il compte, même si le document reste le même.
+    pub fn push_with(&mut self, patch: Patch, extra: T) {
         while self.steps.len() > self.done {
             self.steps.pop_back();
         }
-        self.steps.push_back(Step::new(patch));
+        self.steps.push_back(Step::new(patch, extra));
         // Tous les pas sont faits, et les bornes tiennent.
         self.weight = self.steps.iter().map(Step::weight).sum();
         while self.steps.len() > 1 && (self.steps.len() > self.max_steps || self.weight > self.max_weight) {

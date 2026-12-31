@@ -7,7 +7,7 @@ mod ports;
 mod size;
 mod text;
 
-pub use patch::{Change, Patch};
+pub use patch::{Change, Patch, Settings};
 pub use ports::{
     Color, Interface, LabelSettings, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLAN_RANGES,
     MAX_VLANS, PortKind, PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels,

@@ -447,7 +447,8 @@ impl Reply {
                 ShelfReply::Recents(_) | ShelfReply::Preview(..) => None,
                 ShelfReply::Versions(work, _)
                 | ShelfReply::Looked(work, ..)
-                | ShelfReply::Kept(work, _)
+                | ShelfReply::Counted(work, _)
+                | ShelfReply::Kept(work, ..)
                 | ShelfReply::Erased(work, _) => Some(*work),
             },
         }

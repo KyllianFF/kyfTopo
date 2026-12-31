@@ -55,6 +55,8 @@ pub struct Tab {
     is_given_up: bool,
     /// On a dit qu'il est fermé sans être dans son fichier.
     is_told: bool,
+    /// Sa première modification depuis la dernière version gardée en route.
+    worked_since: Option<Duration>,
 }
 
 impl Tab {
@@ -68,6 +70,7 @@ impl Tab {
             seen: 0,
             is_given_up: false,
             is_told: false,
+            worked_since: None,
         }
     }
 
@@ -113,6 +116,7 @@ impl Tab {
             self.told = self.session.version();
             // Il a accepté de perdre un autre travail que celui-ci.
             self.is_given_up = false;
+            self.worked_since.get_or_insert(now);
             self.keeping.edited(self.session.saving(), now);
         }
     }
@@ -651,7 +655,8 @@ impl Tabs {
     }
 
     /// « Enregistrer sous », vers un nom que la fenêtre de Windows vient de rendre. Elle a déjà demandé s'il fallait remplacer ; mais
-    /// si l'extension manquait, elle parlait d'un autre fichier : kyfTopo repose alors la question.
+    /// si l'extension manquait, elle parlait d'un autre fichier : kyfTopo repose alors la question. Sans effet pendant qu'on regarde une
+    /// version : voir [`Save::Past`].
     pub fn save_as(&mut self, work: Work, path: &Path, now: Duration) {
         let (path, is_added) = files::with_extension(path);
         let overwrite = if is_added {
@@ -663,6 +668,10 @@ impl Tabs {
     }
 
     fn write_to(&mut self, work: Work, path: PathBuf, overwrite: Overwrite, in_clear: bool, now: Duration) {
+        // Ce que l'on voit n'est pas ce qui s'écrirait.
+        if self.get(work).is_some_and(Tab::is_past) {
+            return;
+        }
         self.is_leaving = false;
         // Une nouvelle demande répond aux questions de la précédente.
         self.replacing.take_if(|one| one.work == work);
@@ -743,6 +752,7 @@ impl Tabs {
 
     /// Ferme un onglet, dès que son travail est quelque part. Sinon, [`Question::Leave`].
     pub fn close(&mut self, work: Work, now: Duration) {
+        self.end_history(work);
         if let Some(tab) = self.tab(Some(work)) {
             tab.leave();
             tab.tell(now);
@@ -1041,21 +1051,20 @@ impl Tabs {
                     self.follow(work, now);
                 }
             }
-            Reply::Shelf(reply) => self.shelved(reply),
+            Reply::Shelf(reply) => self.shelved(reply, now),
         }
     }
 
-    fn shelved(&mut self, reply: ShelfReply) {
+    fn shelved(&mut self, reply: ShelfReply, now: Duration) {
         match reply {
             ShelfReply::Recents(lines) => self.recents.arrived(lines),
             ShelfReply::Preview(id, drawing) => self.recents.drew(id, drawing),
-            ShelfReply::Versions(work, lines) => {
-                if let Some(history) = self.history.as_mut().filter(|history| history.work == work) {
-                    (history.lines, history.is_known) = (lines, true);
-                }
-            }
+            ShelfReply::Versions(work, lines) => self.listed(work, lines),
+            ShelfReply::Counted(work, counts) => self.counted(work, &counts),
+            ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
+            ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
             // En attendant le corps : personne ne le demande encore.
-            ShelfReply::Looked(..) | ShelfReply::Kept(..) | ShelfReply::Erased(..) => {}
+            ShelfReply::Erased(..) => {}
         }
     }
 
@@ -1202,6 +1211,7 @@ impl Tabs {
             self.advance(work, now);
         }
         self.close_ready(now);
+        self.tend_history();
         if self.is_ready_to_quit(now) {
             self.set_drafts_aside(now);
             self.forget_hidden(None);
@@ -1277,6 +1287,7 @@ impl Tabs {
                 }
             }
             Effect::Seen(seen) => {
+                self.keep_working(work, &seen, now);
                 self.recents.saw(&seen);
                 self.out.push(Demand::Shelf(ShelfJob::Seen(seen)));
             }

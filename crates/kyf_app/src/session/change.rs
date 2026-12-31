@@ -8,7 +8,7 @@ use super::selection::existing;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
-use kyf_format::{Access, Forgotten};
+use kyf_format::{Access, Forgotten, Kept};
 use kyf_layout::{Gesture, Hints, Lost};
 use kyf_model::{Device, Document, ModelError, ObjectId, Position};
 use kyf_scene::{Point, Scene};
@@ -75,6 +75,8 @@ pub(super) struct Aside {
     forth: Lost,
     /// Les mots inconnus du fichier que ce pas a remplacés.
     words: Forgotten,
+    /// Tout ce que le fichier dit et qui ne se connaît pas, avant et après : un retour à une version le change en entier.
+    kept: Option<(Arc<Kept>, Arc<Kept>)>,
 }
 
 impl Aside {
@@ -86,7 +88,9 @@ impl Aside {
 
 impl Extra for Aside {
     fn weight(&self) -> usize {
-        (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight()
+        let kept = self.kept.as_ref();
+        let kept = kept.map_or(0, |(before, after)| before.weight() + after.weight());
+        (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight() + kept
     }
 }
 
@@ -198,6 +202,43 @@ impl Session {
         Ok((true, report))
     }
 
+    /// Vrai si ce schéma peut devenir celui-là, une de ses versions : il se modifie, et nous savons la réécrire.
+    pub(crate) fn can_go_back_to(&self, past: &Self) -> bool {
+        self.can_change().is_ok() && past.access == Access::Write && !past.kept.is_locked()
+    }
+
+    /// Devient une de ses versions, avec son dessin et ce que son fichier disait d'inconnu : un seul pas à annuler, qui rend tout. Faux
+    /// si rien n'a changé.
+    ///
+    /// # Errors
+    /// Un schéma, ou une version, que l'on ne peut que regarder : rien ne change.
+    pub(crate) fn go_back_to(&mut self, past: &Self) -> Result<bool, Refused> {
+        if !self.can_go_back_to(past) {
+            return Err(Refused::ReadOnly);
+        }
+        self.cancel_drag();
+        let mut aside = Aside::default();
+        aside.set_routes(&self.memory, &past.memory);
+        if *self.kept != *past.kept {
+            aside.kept = Some((Arc::clone(&self.kept), Arc::clone(&past.kept)));
+        }
+        let patch = self.document.changes_to(&past.document);
+        if patch.is_empty() && aside.kept.is_none() && aside.back.is_empty() && aside.forth.is_empty() {
+            return Ok(false);
+        }
+        let next = self.document.apply(&patch)?;
+        self.history.push_with(patch, aside);
+        self.kept = Arc::clone(&past.kept);
+        self.memory = Arc::clone(&past.memory);
+        self.change(next);
+        // Son plan est déjà fait : il se montre tout de suite.
+        if past.plan.version() == past.version {
+            self.version = past.version;
+            self.take_plan(Arc::clone(&past.plan));
+        }
+        Ok(true)
+    }
+
     /// Vrai s'il y a un pas à annuler.
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
@@ -233,6 +274,12 @@ impl Session {
         if let Some(step) = undone.filter(|step| restored.is_some() && !step.words.is_empty()) {
             Arc::make_mut(&mut self.kept).give_back(&step.words);
         }
+        if let Some((before, _)) = undone
+            .filter(|_| restored.is_some())
+            .and_then(|step| step.kept.as_ref())
+        {
+            self.kept = Arc::clone(before);
+        }
         Ok(self.restore(restored, memory))
     }
 
@@ -249,6 +296,12 @@ impl Session {
         let memory = done.map(|step| (*self.memory).clone().with(&step.forth));
         if let Some(step) = done.filter(|step| restored.is_some() && !step.words.is_empty()) {
             Arc::make_mut(&mut self.kept).forget(&step.words);
+        }
+        if let Some((_, after)) = done
+            .filter(|_| restored.is_some())
+            .and_then(|step| step.kept.as_ref())
+        {
+            self.kept = Arc::clone(after);
         }
         Ok(self.restore(restored, memory))
     }
@@ -342,13 +395,17 @@ impl Session {
         if plan.version() != self.version || self.plan.version() == self.version {
             return false;
         }
-        let before = std::mem::replace(&mut self.plan, Arc::new(plan));
+        self.take_plan(Arc::new(plan));
+        true
+    }
+
+    fn take_plan(&mut self, plan: Arc<Plan>) {
+        let before = std::mem::replace(&mut self.plan, plan);
         self.remember(Arc::clone(&self.plan.memory));
         self.dropped = None;
         // Les rangs du nouveau plan sont ceux d'un autre document.
         self.hovered = self.hovered.and_then(|target| self.plan.since(&before)(target));
         self.look_again();
-        true
     }
 
     /// Le dessin de ce document est mieux connu : les deux pas voisins, qui en partent, sont refaits pour lui.

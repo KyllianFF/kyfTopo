@@ -1,0 +1,409 @@
+//! Les versions précédentes : les regarder, y revenir, en ouvrir une à côté.
+
+use crate::ailleurs::secret;
+use crate::monde::{A, B, World, bytes, ms, s, small};
+use kyf_app::Command;
+use kyf_app::files::{Failure, Reply, ShelfReply, State, VersionId, open};
+use kyf_app::model::Position;
+use kyf_app::session::Session;
+use kyf_app::tabs::{Event, Notice, Save};
+use kyf_storage::{Cause, Reason};
+use std::path::Path;
+use std::time::Duration;
+
+/// Un fichier avec des mots et des champs que cette version ne connaît pas.
+const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
+const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
+
+fn minutes(count: u64) -> Duration {
+    Duration::from_secs(count * 60)
+}
+
+/// Le fichier est ouvert, changé et enregistré ; son panneau est ouvert, avec l'état d'ouverture.
+fn start(content: &[u8]) -> World {
+    let mut world = World::new();
+    world.disk.put(A, content);
+    world.open(A);
+    world.edit(20.0);
+    world.pass(s(10));
+    world.tabs.show_history(world.shown(), world.now);
+    world.pass(ms(100));
+    world
+}
+
+fn lines(world: &World) -> Vec<(VersionId, Option<Reason>, Option<usize>)> {
+    let history = world.tabs.history().unwrap();
+    assert!(history.is_known());
+    history
+        .lines()
+        .iter()
+        .map(|line| (line.id, line.reason, line.devices))
+        .collect()
+}
+
+fn reasons(world: &World) -> Vec<Reason> {
+    lines(world)
+        .into_iter()
+        .map(|(_, reason, _)| reason.unwrap())
+        .collect()
+}
+
+/// Choisit cette ligne et attend.
+fn look(world: &mut World, rank: usize) {
+    let id = lines(world)[rank].0;
+    world.tabs.look_at(Some(id), world.now);
+    world.pass(ms(100));
+    assert!(!world.tabs.history().unwrap().is_opening());
+}
+
+fn session(world: &World) -> &Session {
+    world.tabs.shown().unwrap().session()
+}
+
+fn saved(world: &World) -> Vec<u8> {
+    session(world).saving().bytes(None).unwrap()
+}
+
+fn step(session: &Session) -> Command {
+    let objects = vec![session.document().devices()[0].id.clone()];
+    let by = Position { x: 20.0, y: 0.0 };
+    Command::Move { objects, by }
+}
+
+/// Critère 50, avec un fichier ordinaire, puis avec un titre et de l'inconnu que l'état présent n'a plus.
+#[test]
+fn revenir_puis_annuler_rend_l_etat_d_avant_a_l_octet() {
+    for content in [bytes(small(1)), WORDS.to_vec()] {
+        let mut world = start(&content);
+        // Un autre programme y met un tout autre schéma : autre titre, autres objets, autre inconnu.
+        let other = if content == WORDS {
+            bytes(small(3))
+        } else {
+            WORDS.to_vec()
+        };
+        assert!(world.disk.other_writes(A, &other));
+        world.tabs.activate(false, world.now);
+        world.tabs.activate(true, world.now);
+        world.pass(s(5));
+        world.edit(40.0);
+        world.pass(s(10));
+        let before = saved(&world);
+        let oldest = lines(&world).len() - 1;
+        look(&mut world, oldest);
+        let past = saved(&world);
+        assert_eq!(
+            world.document(),
+            open(&content).unwrap().session.document().clone()
+        );
+        assert!(world.tabs.can_go_back());
+        world.tabs.go_back(world.now);
+        world.pass(s(10));
+        assert!(world.tabs.history().is_none() && !world.tabs.shown().unwrap().is_past());
+        assert!(saved(&world) == past, "ce n'est pas la version");
+        // Il est dans le fichier, et l'état d'avant est dans les versions.
+        assert_eq!(world.state(), State::Saved);
+        assert_eq!(
+            world.read(A).unwrap(),
+            open(&content).unwrap().session.document().clone()
+        );
+        let all = world.local("versions");
+        assert!(
+            all.iter()
+                .any(|path| path.contains("going-back") && world.disk.content(path).unwrap() == before)
+        );
+        world.undo();
+        world.pass(s(10));
+        assert!(saved(&world) == before, "l'état d'avant n'est pas revenu");
+        assert!(world.disk.content(A).unwrap() == before);
+        assert!(world.tabs.session_mut().unwrap().redo().unwrap());
+        world.pass(s(10));
+        assert!(world.disk.content(A).unwrap() == past);
+        // Et les pas d'avant s'annulent toujours.
+        world.undo();
+        world.undo();
+    }
+}
+
+#[test]
+fn regarder_ne_change_et_n_enregistre_rien() {
+    let mut world = start(&bytes(small(1)));
+    let (work, before, file) = (world.shown(), world.document(), world.disk.content(A).unwrap());
+    let view = session(&world).view();
+    let count = session(&world).document().devices().len();
+    assert_eq!(
+        lines(&world)
+            .iter()
+            .map(|line| (line.1, line.2))
+            .collect::<Vec<_>>(),
+        [(Some(Reason::Opened), Some(count))]
+    );
+    look(&mut world, 0);
+    assert_eq!(world.document(), small(1));
+    assert!(world.tabs.shown().unwrap().is_past());
+    let refused = world.tabs.session_mut().unwrap();
+    let command = step(refused);
+    assert!(refused.play(&command).is_err() && !refused.undo().unwrap());
+    assert_eq!(world.tabs.save(work, world.now), Save::Past);
+    world.tabs.save_as(work, Path::new(B), world.now);
+    world.tabs.session_mut().unwrap().zoom_reset();
+    world.tabs.session_mut().unwrap().pan_by(300.0, 0.0);
+    let versions = world.local("versions");
+    world.pass(minutes(30));
+    assert_eq!(world.disk.content(A).unwrap(), file);
+    assert_eq!(world.disk.content(B), None);
+    assert_eq!(world.local("versions"), versions);
+    // « Maintenant » : comme on l'avait laissé, avec sa vue.
+    world.tabs.look_at(None, world.now);
+    assert_eq!((world.document(), session(&world).view()), (before.clone(), view));
+    world.edit(20.0);
+    // Un changement pas encore enregistré ne se perd pas en regardant ailleurs.
+    let edited = world.document();
+    look(&mut world, 0);
+    world.pass(s(10));
+    assert_eq!(world.read(A).unwrap(), edited);
+    world.tabs.hide_history(world.now);
+    assert_eq!(world.document(), edited);
+}
+
+/// L'état présent ne peut pas être gardé : on ne revient pas, et on le dit.
+#[test]
+fn sans_garder_l_etat_present_rien_ne_change() {
+    let mut world = start(&bytes(small(1)));
+    let before = world.document();
+    look(&mut world, 0);
+    world.said();
+    world.weather.borrow_mut().local = Some(112);
+    world.tabs.go_back(world.now);
+    world.pass(s(1));
+    let said = world.said();
+    assert!(
+        matches!(&said[..], [Notice::NotGoneBack(_, Failure::Storage(error))] if error.cause == Cause::Full)
+    );
+    assert!(world.tabs.shown().unwrap().is_past() && !world.tabs.history().unwrap().is_going_back());
+    world.tabs.look_at(None, world.now);
+    assert_eq!(world.document(), before);
+    // La place revient : cela marche.
+    world.weather.borrow_mut().local = None;
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    world.pass(s(10));
+    assert_eq!(world.read(A).unwrap(), small(1));
+}
+
+/// Le schéma est relu pendant que l'état d'avant se garde : c'est le nouveau qu'il faut garder.
+#[test]
+fn un_schema_relu_entre_temps_se_garde_aussi() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    let state = session(&world).version();
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    // La demande part, mais sa réponse tarde.
+    drop(world.tabs.tick(world.now));
+    assert!(world.tabs.history().unwrap().is_going_back());
+    let other = bytes(small(5));
+    assert!(world.disk.other_writes(A, &other));
+    world.tabs.activate(false, world.now);
+    world.tabs.activate(true, world.now);
+    world.pass(s(5));
+    let kept = Reply::Shelf(ShelfReply::Kept(work, Reason::GoingBack, state, Ok(())));
+    world.tabs.receive(kept, world.now);
+    assert!(world.tabs.shown().unwrap().is_past());
+    world.pass(s(10));
+    assert_eq!(world.document(), small(1));
+    let all = world.local("versions");
+    assert!(
+        all.iter()
+            .any(|path| path.contains("going-back") && world.disk.content(path).unwrap() == other)
+    );
+}
+
+/// Un retour abandonné, puis un changement et un autre retour : la réponse du premier ne vaut pas pour le second.
+#[test]
+fn la_reponse_d_un_retour_abandonne_ne_compte_pas() {
+    let mut world = start(&bytes(small(1)));
+    let (work, first) = (world.shown(), session(&world).version());
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    drop(world.tabs.tick(world.now));
+    world.tabs.hide_history(world.now);
+    world.edit(20.0);
+    world.tabs.show_history(work, world.now);
+    world.pass(s(1));
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    drop(world.tabs.tick(world.now));
+    let kept = Reply::Shelf(ShelfReply::Kept(work, Reason::GoingBack, first, Ok(())));
+    world.tabs.receive(kept, world.now);
+    assert!(world.tabs.history().unwrap().is_going_back() && world.tabs.shown().unwrap().is_past());
+}
+
+#[test]
+fn une_version_perdue_se_dit() {
+    let mut world = start(&bytes(small(1)));
+    let before = world.document();
+    let path = world.local("versions").remove(0);
+    world.disk.put(&path, b"rien");
+    world.said();
+    let id = lines(&world)[0].0;
+    world.tabs.look_at(Some(id), world.now);
+    assert!(world.tabs.history().unwrap().is_opening());
+    world.pass(ms(100));
+    assert!(matches!(&world.said()[..], [Notice::VersionLost(_)]));
+    assert!(world.tabs.history().unwrap().chosen().is_none() && !world.tabs.can_go_back());
+    assert_eq!(world.document(), before);
+}
+
+#[test]
+fn ouvrir_a_cote_laisse_le_schema_et_son_fichier() {
+    let mut world = start(&bytes(small(1)));
+    let (work, before, file) = (world.shown(), world.document(), world.disk.content(A).unwrap());
+    assert_eq!(world.tabs.open_beside(world.now), None);
+    look(&mut world, 0);
+    let beside = world.tabs.open_beside(world.now).unwrap();
+    world.pass(s(1));
+    assert_eq!((world.shown(), world.document()), (beside, small(1)));
+    assert!(world.tabs.shown().unwrap().keeping().path().is_none());
+    // Il se modifie, et sa copie de reprise le garde.
+    world.edit(60.0);
+    world.pass(s(10));
+    assert!(world.is_kept(&world.document()));
+    assert_eq!(world.disk.content(A).unwrap(), file);
+    world.tabs.show(work, world.now);
+    assert_eq!(world.document(), before);
+    assert!(world.tabs.history().unwrap().chosen().is_none());
+}
+
+/// Une version toutes les dix minutes de travail, aucune sans travail.
+#[test]
+fn dix_minutes_de_travail_font_une_version() {
+    let mut world = World::new();
+    world.disk.put(A, &bytes(small(1)));
+    let work = world.open(A);
+    world.tabs.show_history(work, world.now);
+    world.pass(minutes(60));
+    assert_eq!(lines(&world), []);
+    // 35 minutes de travail : l'état d'ouverture, puis trois.
+    for _ in 0..70 {
+        world.edit(20.0);
+        world.pass(s(30));
+    }
+    use Reason::{Opened, Working};
+    assert_eq!(reasons(&world), [Working, Working, Working, Opened]);
+    // Le panneau ouvert les a vues venir, avec leur nombre d'équipements.
+    assert!(lines(&world).iter().all(|line| line.2.is_some()));
+    world.pass(minutes(600));
+    assert_eq!(lines(&world).len(), 4);
+}
+
+/// Une version protégée ne finit pas en clair dans un fichier qui ne l'est plus.
+#[test]
+fn revenir_a_une_version_protegee_garde_la_protection() {
+    let mut world = secret("/usb");
+    world.edit(20.0);
+    world.pass(s(10));
+    // Le fichier perd sa protection, avec un autre contenu ; au lancement suivant, il s'ouvre comme un fichier ordinaire.
+    world.disk.put(A, &bytes(small(4)));
+    world.disk.set_dress(A, crate::faux_disque::FakeDress::default());
+    let mut world = World::on(world.disk.clone());
+    let work = world.open(A);
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    let last = lines(&world).len() - 1;
+    look(&mut world, last);
+    world.tabs.go_back(world.now);
+    world.pass(s(10));
+    assert_eq!(world.document(), small(1));
+    assert_eq!(world.read(A).unwrap(), small(4));
+    assert!(matches!(
+        world.tabs.question(world.now),
+        Some(kyf_app::tabs::Question::Unprotected(..))
+    ));
+}
+
+/// Des clics rapides, un onglet quitté, un onglet fermé : on ne reste jamais sur une version sans son panneau.
+#[test]
+fn seul_le_dernier_choix_se_montre() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    let now = world.document();
+    look(&mut world, 0);
+    world.tabs.go_back(world.now);
+    world.pass(s(10));
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    assert_eq!(lines(&world).len(), 2);
+    let ids: Vec<VersionId> = lines(&world).iter().map(|line| line.0).collect();
+    world.tabs.look_at(Some(ids[0]), world.now);
+    world.tabs.look_at(Some(ids[1]), world.now);
+    world.tabs.look_at(None, world.now);
+    world.pass(ms(100));
+    assert!(!world.tabs.shown().unwrap().is_past());
+    world.tabs.look_at(Some(ids[1]), world.now);
+    world.tabs.look_at(Some(ids[0]), world.now);
+    world.pass(ms(100));
+    assert_eq!(world.document(), now);
+    // Un autre onglet n'a pas de panneau ; le sien l'attend.
+    world.disk.put(B, &bytes(small(2)));
+    let other = world.open(B);
+    assert!(world.tabs.history().is_none() && !world.tabs.shown().unwrap().is_past());
+    world.tabs.show(work, world.now);
+    assert!(world.tabs.history().is_some() && world.tabs.shown().unwrap().is_past());
+    // Le panneau d'un autre ferme celui-ci.
+    world.tabs.show(other, world.now);
+    world.tabs.show_history(other, world.now);
+    assert!(!world.tabs.get(work).unwrap().is_past());
+    world.tabs.show(work, world.now);
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    look(&mut world, 0);
+    world.tabs.close(work, world.now);
+    world.pass(s(1));
+    assert!(world.tabs.get(work).is_none() && world.tabs.history().is_none());
+    world.tabs.reopen(world.now);
+    world.pass(s(1));
+    assert!(!world.tabs.get(work).unwrap().is_past());
+}
+
+/// « Enregistrer sous » change de fichier : le panneau montre les versions du nouveau.
+#[test]
+fn le_panneau_suit_le_fichier() {
+    let mut world = start(&bytes(small(1)));
+    let work = world.shown();
+    assert_eq!(lines(&world).len(), 1);
+    world.tabs.save_as(work, Path::new(B), world.now);
+    world.pass(s(5));
+    assert_eq!(lines(&world), []);
+    // Un schéma sans fichier n'a pas de panneau.
+    world.tabs.hide_history(world.now);
+    let blank = world.tabs.add(world.now);
+    assert!(!world.tabs.has_history(blank));
+    world.tabs.show_history(blank, world.now);
+    assert!(world.tabs.history().is_none());
+}
+
+/// Un fichier que l'on ne peut que regarder ne revient à rien, et une version plus récente que ce programme non plus.
+#[test]
+fn ce_qui_ne_se_modifie_pas_ne_revient_pas() {
+    let mut world = start(&bytes(small(1)));
+    let path = world.local("versions").remove(0);
+    // La même place, le contenu d'un programme plus récent : son nom doit le dire.
+    let print = kyf_storage::Fingerprint::of(NEWER).to_string();
+    let name = format!("{}{}.kyftopo", &path[..path.len() - 24], &print[..16]);
+    world.disk.put(&name, NEWER);
+    world.disk.other_removes(&path);
+    let work = world.shown();
+    world.tabs.show_history(work, world.now);
+    world.pass(ms(100));
+    look(&mut world, 0);
+    assert!(!world.tabs.can_go_back());
+    world.tabs.go_back(world.now);
+    world.pass(s(1));
+    assert!(world.tabs.shown().unwrap().is_past());
+    assert!(
+        !world
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::NotOpened(..)))
+    );
+}

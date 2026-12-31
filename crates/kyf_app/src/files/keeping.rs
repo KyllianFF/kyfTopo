@@ -1408,6 +1408,16 @@ impl Keeping {
         }
     }
 
+    /// S'il doit rester chiffré par le système.
+    pub(crate) fn secrecy(&self) -> Secrecy {
+        self.secrecy
+    }
+
+    /// Ce travail vient de recevoir un contenu protégé : il ne s'écrit plus en clair sans un oui.
+    pub(crate) fn protect(&mut self, secrecy: Secrecy) {
+        self.secrecy = self.secrecy.max(secrecy);
+    }
+
     /// Ce que contient maintenant son fichier : pour la liste des récents.
     pub(crate) fn show_file(&mut self, saving: Saving) {
         if let Some(place) = &self.place {

@@ -36,6 +36,15 @@ impl Kept {
         self.is_locked
     }
 
+    /// Mémoire estimée, en octets.
+    pub fn weight(&self) -> usize {
+        let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
+        let ports = self.ports.values().flat_map(HashMap::values);
+        let extras = whole.into_iter().chain(self.objects.values()).chain(ports);
+        let entries = self.entries.iter().map(Entry::weight);
+        size_of::<Self>() + extras.map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
+    }
+
     /// Les noms des entrées gardées, dans leur ordre.
     pub fn entries(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| &*entry.name)
@@ -60,6 +69,16 @@ pub struct Extra {
 impl Extra {
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.unknown.is_empty() && self.nested.is_empty()
+    }
+
+    fn weight(&self) -> usize {
+        let fields = self.fields.iter().map(|(key, value)| key.len() + value.len());
+        let unknown = self.unknown.iter().map(|(_, value)| value.len());
+        let nested = self.nested.iter().map(|(_, extra)| extra.weight());
+        let lines = self.fields.len() + self.unknown.len();
+        size_of::<Self>()
+            + lines * size_of::<(String, String)>()
+            + fields.chain(unknown).chain(nested).sum::<usize>()
     }
 
     pub fn nested(&self, key: &str) -> Option<&Self> {
