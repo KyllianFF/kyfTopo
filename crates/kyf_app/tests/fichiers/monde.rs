@@ -142,8 +142,10 @@ pub struct World {
     pub at_theirs: Option<f64>,
     /// Ce qui est arrivé.
     pub events: Vec<Event>,
-    /// Les demandes dont la réponse dit ce que le fichier contient : pour qui, et leurs opérations dans la trace du disque.
-    pub looked: Vec<(Work, Range<usize>)>,
+    /// Les demandes dont la réponse dit ce que le fichier contient : pour qui, et leurs opérations dans la trace du disque. Celles d'un
+    /// fichier que l'onglet a quitté ne lui apprennent rien.
+    pub looked: Vec<(Errand, Range<usize>)>,
+    pub left: Vec<Errand>,
     /// Le nom de chaque demande partie, et son heure.
     pub sent: Vec<(Duration, &'static str)>,
 }
@@ -183,6 +185,7 @@ impl World {
             at_theirs: None,
             events: Vec::new(),
             looked: Vec::new(),
+            left: Vec::new(),
             sent: Vec::new(),
         }
     }
@@ -260,9 +263,13 @@ impl World {
             for after in states(&self.tabs) {
                 assert!(before.contains(&after), "un passage a remplacé un schéma");
             }
+            let mut left = Vec::new();
             for demand in demands {
                 match demand {
                     Demand::File(errand, job) => {
+                        if matches!(job, FileJob::Forget) {
+                            left.push(errand.clone());
+                        }
                         self.sent.push((self.now, file_job(&job)));
                         let place = self.place(errand.spot());
                         place.line.waiting.push_back((errand, job));
@@ -273,6 +280,7 @@ impl World {
                     }
                 }
             }
+            self.left.append(&mut left);
             let mut replies = Vec::new();
             for Place { line, desk, .. } in &mut self.files {
                 line.start(&self.disk, self.now, |errand, job| {
@@ -289,7 +297,7 @@ impl World {
                             | FileReply::Attached(..)
                     );
                     if is_seen {
-                        self.looked.push((errand.work(), start..self.disk.operations()));
+                        self.looked.push((errand.clone(), start..self.disk.operations()));
                     }
                     Some(Reply::File(errand, reply))
                 });

@@ -20,6 +20,8 @@ pub const MAX_PATHS: usize = 256;
 const ANSWER: Duration = Duration::from_secs(3);
 /// Entre deux regards de la fenêtre ouverte sur ses messages.
 const GLANCE: Duration = Duration::from_millis(500);
+/// Ce qu'une fenêtre qui se ferme attend de messages en train d'être pris.
+const TAKING: Duration = Duration::from_secs(30);
 /// La forme du message. Une autre version de kyfTopo qui en a une autre ne le prend pas, et le lancement ouvre sa fenêtre.
 const FORM: u32 = 1;
 
@@ -141,17 +143,18 @@ impl<D: Disk<Lock: Send> + Send + 'static> Place<D> {
 
     fn serve(&self, state: &State, sender: &Sender<Call>, wake: &dyn Fn()) {
         while !state.wait(GLANCE, |stage| stage.is_closed) {
-            if !self.post.is_waiting(&self.disk) {
+            if !self.post.is_waiting(&self.disk) || !state.takes() {
                 continue;
             }
             let calls = self.post.take(&self.disk, read);
-            if calls.is_empty() {
-                continue;
-            }
+            let is_any = !calls.is_empty();
             for call in calls {
                 let _ = sender.send(call);
             }
-            wake();
+            state.change(|stage| stage.is_taking = false);
+            if is_any {
+                wake();
+            }
         }
     }
 }
@@ -159,6 +162,8 @@ impl<D: Disk<Lock: Send> + Send + 'static> Place<D> {
 #[derive(Default)]
 struct Stage {
     is_closed: bool,
+    /// Des messages sont peut-être pris, et pas encore rendus : leurs lancements comptent sur nous.
+    is_taking: bool,
     is_done: bool,
 }
 
@@ -172,6 +177,13 @@ impl State {
     fn change(&self, change: impl FnOnce(&mut Stage)) {
         change(&mut self.stage.lock().unwrap_or_else(PoisonError::into_inner));
         self.changed.notify_all();
+    }
+
+    /// Annonce que des messages vont être pris. Faux si la fenêtre se ferme : ils ne le seront pas.
+    fn takes(&self) -> bool {
+        let mut stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        stage.is_taking = !stage.is_closed;
+        stage.is_taking
     }
 
     /// Attend que ce soit vrai, `limit` au plus. Dit si ce l'est.
@@ -220,12 +232,15 @@ impl Door {
     /// La fenêtre va se fermer : rend la place, puis les appels arrivés juste avant. S'il y en a, leurs lancements se sont déjà arrêtés
     /// et comptent sur cette fenêtre : elle reste ouverte et les sert, après un nouveau [`Launch::start`] sans fichier.
     ///
-    /// À appeler quand [`crate::tabs::Tabs::is_ready_to_quit`] est vrai, avant [`crate::files::Disks::finish`]. Attend une seconde au
-    /// plus.
+    /// À appeler quand [`crate::tabs::Tabs::is_ready_to_quit`] est vrai, avant [`crate::files::Disks::finish`]. N'attend que si des
+    /// messages sont en train d'être pris, et trente secondes au plus si le disque de ce poste ne répond plus.
     #[must_use = "ces fichiers ont été demandés, et personne d'autre ne les ouvrira"]
     pub fn close(self) -> Vec<Call> {
         self.state.change(|stage| stage.is_closed = true);
-        self.state.wait(Duration::from_secs(1), |stage| stage.is_done);
+        // La place d'abord, pour la reprendre aussitôt s'il le faut.
+        if !self.state.wait(Duration::from_secs(1), |stage| stage.is_done) {
+            self.state.wait(TAKING, |stage| stage.is_done || !stage.is_taking);
+        }
         self.calls.try_iter().collect()
     }
 }

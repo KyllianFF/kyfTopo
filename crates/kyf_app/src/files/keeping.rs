@@ -1454,6 +1454,8 @@ impl Keeping {
                 self.outdated = false;
                 self.conflict(print, now);
             } else {
+                // Tout a été annulé entre-temps : le fichier a toujours l'autre contenu, à relire.
+                self.outdated = true;
                 self.broken = None;
                 self.look_at = Some(now + SOON);
             }

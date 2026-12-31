@@ -75,7 +75,10 @@ impl Witness {
         let is_read = |(act, at): &(&str, PathBuf)| *act == "read" && at == Path::new(path);
         let mut looked = world.looked.iter().rev();
         !looked.any(|(one, range)| {
-            *one == work && range.start >= *since && trace[range.clone()].iter().any(is_read)
+            one.work() == work
+                && !world.left.contains(one)
+                && range.start >= *since
+                && trace[range.clone()].iter().any(is_read)
         })
     }
 
@@ -102,8 +105,11 @@ impl Witness {
                         self.fail(world, "« enregistré » à tort");
                     }
                 }
-                twins |= paths.contains(&path);
-                paths.push(path);
+                // Celui d'un travail repris, pas encore retrouvé, n'est encore à personne.
+                if tab.keeping().place().is_some() {
+                    twins |= paths.contains(&path);
+                    paths.push(path);
+                }
             }
             let is_old = now - since > s(14) && tab.session().dragged().is_none() && tab.session().can_undo();
             let is_excused = state == State::Unkept || self.destroyed.contains(&shown);
