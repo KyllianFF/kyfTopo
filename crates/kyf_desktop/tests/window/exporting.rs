@@ -311,6 +311,8 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
         let mut bench = siege(builder(Theme::Light, size, 1.0));
         long_title(&mut bench);
         begin(&mut bench);
+        // Une case peut se poser près du clic qui a ouvert la fenêtre : elle attend que l'on ait pu lire.
+        wait(&mut bench.window, 0.6);
         let line = |window: &Window| {
             let nodes = window.root().children_recursive();
             let mut nodes = nodes.filter(|node| {

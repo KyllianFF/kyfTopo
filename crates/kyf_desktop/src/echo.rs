@@ -7,20 +7,69 @@ use eframe::egui::{Context, Event, Id, LayerId, Plugin, PointerButton, Pos2, Raw
 /// Le temps et la distance où un second clic est encore le même geste.
 const DOUBLE: f64 = 0.5;
 const NEAR: f32 = 8.0;
+/// La même distance, pour une question : deux touches du doigt s'écartent plus.
+const WIDE: f32 = 20.0;
+
+/// Ce que montre une couche.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    what: Option<Id>,
+    /// L'image où cela est arrivé.
+    came: u64,
+    /// L'heure de la suivante : personne ne l'a lu avant.
+    since: Option<f64>,
+    is_question: bool,
+}
+
+impl Shown {
+    /// Vrai à l'image où cela arrive.
+    fn just_came(&self) -> bool {
+        self.what.is_some() && self.since.is_none()
+    }
+
+    /// Vrai pour une question que personne n'a encore eu le temps de lire.
+    fn is_unread(&self, now: f64) -> bool {
+        self.is_question && self.what.is_some() && self.since.is_none_or(|since| now - since < DOUBLE)
+    }
+}
 
 /// Dit ce que montre cette couche. Autre chose qu'à l'image d'avant : un geste commencé avant ne s'y termine pas. Aucun : elle ne se
 /// protège pas.
 pub fn shows(ctx: &Context, layer: Id, what: Option<Id>) {
-    ctx.data_mut(|data| data.insert_temp(mark(layer), what));
+    set(ctx, layer, what, false);
+}
+
+/// De même pour la question. Elle peut tarder : un appui proche du dernier attend aussi qu'elle ait pu se lire.
+pub fn asks(ctx: &Context, layer: Id, what: Option<Id>) {
+    if set(ctx, layer, what, true).just_came() {
+        // Le temps de la lire se compte dès l'image suivante : elle vient tout de suite, même si rien ne bouge.
+        ctx.request_repaint();
+    }
+}
+
+fn set(ctx: &Context, layer: Id, what: Option<Id>, is_question: bool) -> Shown {
+    let (now, frame) = (ctx.input(|input| input.time), ctx.cumulative_frame_nr());
+    let mut shown = shown(ctx, layer);
+    if shown.what != what || shown.is_question != is_question {
+        shown = Shown {
+            what,
+            came: frame,
+            since: None,
+            is_question,
+        };
+    } else if shown.since.is_none() && frame > shown.came {
+        shown.since = Some(now);
+    }
+    ctx.data_mut(|data| data.insert_temp(mark(layer), shown));
+    shown
 }
 
 fn mark(layer: Id) -> Id {
     layer.with("ce qu'elle montre")
 }
 
-fn shown(ctx: &Context, layer: Id) -> Option<Id> {
-    ctx.data(|data| data.get_temp::<Option<Id>>(mark(layer)))
-        .flatten()
+fn shown(ctx: &Context, layer: Id) -> Shown {
+    ctx.data(|data| data.get_temp(mark(layer))).unwrap_or_default()
 }
 
 /// Ce que l'on voit à un endroit.
@@ -33,7 +82,7 @@ struct Seen {
 impl Seen {
     fn at(ctx: &Context, at: Pos2) -> Self {
         let layer = ctx.layer_id_at(at);
-        let what = layer.and_then(|layer| shown(ctx, layer.id));
+        let what = layer.and_then(|layer| shown(ctx, layer.id).what);
         Self { layer, what }
     }
 
@@ -62,7 +111,11 @@ impl Echo {
     /// Vrai si cet appui va à ce qui est dessous.
     fn presses(&mut self, ctx: &Context, at: Pos2, time: f64) -> bool {
         let now = Seen::at(ctx, at);
-        let is_second = |press: &&Press| time - press.time < DOUBLE && press.at.distance(at) <= NEAR;
+        let shown = now.layer.map(|layer| shown(ctx, layer.id)).unwrap_or_default();
+        let near = if shown.is_question { WIDE } else { NEAR };
+        let is_second = |press: &&Press| {
+            (time - press.time < DOUBLE || shown.is_unread(time)) && press.at.distance(at) <= near
+        };
         let before = self.press.as_ref().filter(is_second).map(|press| press.seen);
         let lost = before.filter(|before| before.is_replaced_by(now));
         self.press = Some(Press {
@@ -130,13 +183,15 @@ mod tests {
     struct Stage {
         ctx: Context,
         time: f64,
+        /// Elle montre une question, et non un message.
+        asks: bool,
     }
 
     impl Stage {
-        fn new() -> Self {
+        fn new(asks: bool) -> Self {
             let ctx = Context::default();
             ctx.add_plugin(Echo::default());
-            Self { ctx, time: 0.0 }
+            Self { ctx, time: 0.0, asks }
         }
 
         /// Une image, à tant de secondes de l'autre. `what` : ce qui se montre. Vrai si le bouton est cliqué.
@@ -150,7 +205,8 @@ mod tests {
             let mut is_clicked = false;
             let mut drawn = self.ctx.run_ui(input, |ui| {
                 let layer = Id::unique("Essai");
-                shows(ui.ctx(), layer, what.map(Id::unique));
+                let show = if self.asks { asks } else { shows };
+                show(ui.ctx(), layer, what.map(Id::unique));
                 if what.is_some() {
                     let area = Area::new(layer).order(Order::Foreground).fixed_pos(Pos2::ZERO);
                     area.show(ui.ctx(), |ui| {
@@ -179,31 +235,72 @@ mod tests {
         }
     }
 
-    /// Elle arrive sous un clic : rien n'y répond au même endroit avant une demi-seconde.
+    /// Elle arrive sous un clic : rien n'y répond au même endroit avant une demi-seconde. Pour une question, l'endroit est plus large.
     #[test]
     fn un_second_clic_ne_repond_pas() {
-        for (after, at, answers) in [
-            (0.1, HERE, false),
-            (0.4, HERE + vec2(5.0, 0.0), false),
-            (0.6, HERE, true),
-            (0.1, HERE + vec2(20.0, 0.0), true),
+        for (asks, after, aside, answers) in [
+            (false, 0.1, 0.0, false),
+            (false, 0.4, 5.0, false),
+            (false, 0.6, 0.0, true),
+            (false, 0.1, 15.0, true),
+            (true, 0.1, 0.0, false),
+            (true, 0.4, 15.0, false),
+            (true, 0.6, 0.0, true),
+            (true, 0.1, 25.0, true),
         ] {
-            let mut stage = Stage::new();
+            let at = HERE + vec2(aside, 0.0);
+            let mut stage = Stage::new(asks);
             stage.draws(1.0, None, vec![]);
             stage.clicks(0.1, None, HERE);
             for _ in 0..2 {
                 stage.draws(0.01, Some(1), vec![]);
             }
-            assert_eq!(stage.clicks(after, Some(1), at), answers, "{after} {at:?}");
+            assert_eq!(
+                stage.clicks(after, Some(1), at),
+                answers,
+                "{asks} {after} {aside}"
+            );
             // Un vrai double clic sur la même chose passe toujours.
-            assert_eq!(stage.clicks(0.1, Some(1), at), answers, "{after} {at:?}");
+            assert_eq!(stage.clicks(0.1, Some(1), at), answers, "{asks} {after} {aside}");
+        }
+    }
+
+    /// Elle arrive longtemps après le clic : une question attend d'avoir pu se lire, un message non.
+    #[test]
+    fn une_question_tardive_se_lit_d_abord() {
+        for asks in [false, true] {
+            // Combien de secondes de sa première image à la deuxième, puis au clic.
+            for (second, then, answers) in [
+                (0.01, 0.1, false),
+                (0.8, 0.0, false),
+                (0.8, 0.4, false),
+                (0.01, 0.6, true),
+            ] {
+                let mut stage = Stage::new(asks);
+                stage.draws(1.0, None, vec![]);
+                stage.clicks(0.1, None, HERE);
+                stage.draws(1.5, Some(1), vec![]);
+                if asks {
+                    assert!(stage.ctx.has_requested_repaint(), "{second} {then}");
+                }
+                if then > 0.0 {
+                    stage.draws(second, Some(1), vec![]);
+                }
+                let after = if then > 0.0 { then } else { second };
+                let what = format!("{asks} {second} {then}");
+                // Un message, à sa première image, ne fait que se mesurer.
+                let answers = answers || !asks && then > 0.0;
+                assert_eq!(stage.clicks(after, Some(1), HERE), answers, "{what}");
+                // Loin du premier, il répond tout de suite.
+                assert!(stage.clicks(0.0, Some(1), HERE + vec2(40.0, 0.0)), "{what}");
+            }
         }
     }
 
     /// Une question en remplace une autre, entre deux clics, ou entre l'appui et le relâcher.
     #[test]
     fn une_autre_question_ne_prend_pas_le_clic() {
-        let mut stage = Stage::new();
+        let mut stage = Stage::new(true);
         stage.draws(1.0, Some(1), vec![]);
         stage.draws(0.1, Some(1), vec![]);
         assert!(stage.clicks(0.6, Some(1), HERE));

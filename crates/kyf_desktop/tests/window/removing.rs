@@ -348,6 +348,8 @@ fn un_effacement_interrompu_se_dit_et_se_finit() {
         assert!(spoken(&bench.window, name).contains("Fichier introuvable"));
         bench.choose(name, CLEAR);
         bench.question();
+        // La question d'avant avait le même bouton au même endroit : celle-ci attend d'avoir pu se lire.
+        wait(&mut bench.window, 0.6);
         bench.window.get_by_label(EMPTY).click();
         bench.says(&format!(
             "«\u{a0}{name}\u{a0}»\u{a0}: ce poste n'en garde plus rien."

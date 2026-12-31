@@ -186,7 +186,7 @@ impl Asking {
         self.shown = next;
         self.number += u64::from(comes);
         let what = self.shown.is_some().then(|| layer().id.with(self.number));
-        echo::shows(ui.ctx(), layer().id, what);
+        echo::asks(ui.ctx(), layer().id, what);
         let answer = self.show_one(ui, palette, question, tabs, clock, is_new);
         // Un clic ou une touche de cette image répondait à la question d'avant : personne n'a encore lu celle-ci.
         let answer = answer.filter(|_| !comes);
