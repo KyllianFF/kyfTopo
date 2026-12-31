@@ -37,6 +37,25 @@ function Format-Dossier([string]$Chemin, [int]$Nombre = 40) {
     "$($fichiers.Count) fichier(s) : $(@($fichiers | Select-Object -First $Nombre) -join ', ')"
 }
 
+# Crée un dossier où seuls entrent ce compte, le système et les administrateurs, comme les vraies données locales. Ce qui s'y crée
+# ensuite en hérite. Sans cela, kyfTopo n'y laisse aucun message d'un lancement à l'autre.
+function New-Prive([string]$Chemin) {
+    $nous = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $droits = [Security.AccessControl.DirectorySecurity]::new()
+    $droits.SetAccessRuleProtection($true, $false)
+    $droits.SetOwner($nous)
+    foreach ($compte in $nous, 'S-1-5-18', 'S-1-5-32-544') {
+        $droits.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]"$compte",
+                'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+    }
+    $prive = [IO.DirectoryInfo]::new($Chemin)
+    [IO.FileSystemAclExtensions]::Create($prive, $droits)
+    $prive.FullName
+}
+
+# Le propriétaire et les droits, dans l'écriture de Windows : « P » dit sans héritage, « SY » le système, « BA » les administrateurs.
+function Format-Droits([string]$Chemin) { (Get-Acl -LiteralPath $Chemin).GetSecurityDescriptorSddlForm('Owner, Access') }
+
 # Un schéma, lu dans le fichier. Il est tenu le moins longtemps possible : kyfTopo peut vouloir le remplacer.
 function Read-Schema([string]$Chemin) {
     $partage = [IO.FileShare]'ReadWrite, Delete'

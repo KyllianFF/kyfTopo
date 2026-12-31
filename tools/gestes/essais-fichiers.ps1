@@ -50,6 +50,16 @@ try {
     Test-Egal 'dossier' (Format-Dossier $dossier) "2 fichier(s) : essai.kyftopo ($taille), local/kyfTopo/reprise/a.bin (0)"
     Test-Egal 'dossier, un seul nommé' (Format-Dossier $dossier 1) "2 fichier(s) : essai.kyftopo ($taille)"
 
+    # Un dossier à nous seuls, et ce qui s'y crée.
+    $prive = New-Prive (Join-Path $dossier 'prive')
+    $dedans = New-Item -ItemType Directory (Join-Path $prive 'kyfTopo/fenetre-1')
+    $permis = 'S-1-5-18', 'S-1-5-32-544', "$([Security.Principal.WindowsIdentity]::GetCurrent().User)" | Sort-Object -Unique
+    foreach ($un in $prive, $dedans.FullName) {
+        $regles = (Get-Acl -LiteralPath $un).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        Test-Egal "comptes permis, $(Split-Path -Leaf $un)" (@($regles | ForEach-Object { "$($_.IdentityReference)" } | Sort-Object -Unique) -join ', ') ($permis -join ', ')
+    }
+    Test-Egal 'droits sans héritage' (Format-Droits $prive).Contains('D:P') $true
+
     # Les témoins du format, s'ils sont là : des fichiers que ce script n'a pas écrits.
     $temoins = Join-Path $PSScriptRoot '../../testdata/format'
     $temoin = Read-Schema (Join-Path $temoins 'mots-inconnus.kyftopo')

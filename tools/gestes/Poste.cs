@@ -411,6 +411,21 @@ namespace KyfTopo.Gestes
             return pid;
         }
 
+        /// <summary>Le jeton de ce programme : kyfTopo « complet », lancé en tant qu'administrateur, n'écoute aucun autre lancement.</summary>
+        public static string Jeton(int pid)
+        {
+            using var lance = Process.GetProcessById(pid);
+            Exiger(OpenProcessToken(lance.Handle, 8, out var jeton), "OpenProcessToken");
+            try
+            {
+                Exiger(GetTokenInformation(jeton, 18, out var genre, 4, out _), "TokenElevationType");
+                Exiger(GetTokenInformation(jeton, 20, out var eleve, 4, out _), "TokenElevation");
+                var nom = genre switch { 1 => "ordinaire", 2 => "complet, en tant qu'administrateur", 3 => "limité", _ => "inconnu" };
+                return $"{genre} ({nom}), élevé : {eleve}, séance {lance.SessionId}";
+            }
+            finally { CloseHandle(jeton); }
+        }
+
         public static string Titre(IntPtr fenetre)
         {
             var texte = new StringBuilder(256);
@@ -452,6 +467,10 @@ namespace KyfTopo.Gestes
         [StructLayout(LayoutKind.Sequential)]
         struct Clavier { public ushort Touche, Place; public uint Drapeaux, Heure; public IntPtr Plus; }
 
+        [DllImport("advapi32", SetLastError = true)] static extern bool OpenProcessToken(IntPtr programme, uint droits, out IntPtr jeton);
+        [DllImport("advapi32", SetLastError = true)]
+        static extern bool GetTokenInformation(IntPtr jeton, int quoi, out uint valeur, uint taille, out uint rendue);
+        [DllImport("kernel32")] static extern bool CloseHandle(IntPtr poignee);
         [DllImport("user32", SetLastError = true)] static extern uint SendInput(uint nombre, Entree[] entrees, int taille);
         [DllImport("user32", SetLastError = true)] static extern bool GetCursorPos(out Point point);
         [DllImport("user32")] static extern IntPtr WindowFromPoint(Point point);

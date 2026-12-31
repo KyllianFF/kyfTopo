@@ -3,6 +3,11 @@ name: Gestes réels
 # Une vraie souris et un vrai clavier dans la vraie fenêtre. Seulement à la demande.
 on:
   workflow_dispatch:
+    inputs:
+      fichiers:
+        description: Seulement les étapes des fichiers
+        type: boolean
+        default: false
   # Le temps de le régler, sur sa branche seulement.
   push:
     branches: [essais/gestes-fichiers]
@@ -53,5 +58,7 @@ jobs:
         shell: pwsh
         env:
           KYFTOPO_GESTES: "1"
+          # Seulement les étapes des fichiers : la case cochée, ou « [fichiers] » dans le message du dernier commit poussé.
+          KYFTOPO_FICHIERS: ${{ inputs.fichiers || contains(github.event.head_commit.message, '[fichiers]') }}
         timeout-minutes: 20
         run: ./tools/gestes/gestes.ps1 -Programme target/release/kyftopo.exe

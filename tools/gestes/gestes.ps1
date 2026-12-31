@@ -478,10 +478,21 @@ function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $sieg
     }
 }
 
+# Le compte des étapes, et la fin du script.
+function Exit-Bilan {
+    $echecs = @($journal | Where-Object { -not $_.Reussie })
+    Write-Host ''
+    Write-Host "$($journal.Count - $echecs.Count) étape(s) réussie(s) sur $($journal.Count), en $([int]$debut.Elapsed.TotalSeconds) s."
+    foreach ($echec in $echecs) { Write-Host "  à revoir : $($echec.Nom)" }
+    exit [int]($echecs.Count -gt 0)
+}
+
 try {
     Write-Host "DPI : $([KyfTopo.Gestes.Poste]::DeclarerDpi()) ; écran : $([KyfTopo.Gestes.Poste]::Ecran() -join ', ')"
 
     Invoke-EtapesFichiers
+    # Pour les régler plus vite. Le `finally` ferme tout quand même.
+    if ($env:KYFTOPO_FICHIERS -ceq 'true') { Exit-Bilan }
 
     Invoke-Etape 'La fenêtre s''ouvre et se laisse lire' -Premiere {
         Stop-Programme $application
@@ -1012,8 +1023,4 @@ finally {
     Stop-Programme $application
 }
 
-$echecs = @($journal | Where-Object { -not $_.Reussie })
-Write-Host ''
-Write-Host "$($journal.Count - $echecs.Count) étape(s) réussie(s) sur $($journal.Count), en $([int]$debut.Elapsed.TotalSeconds) s."
-foreach ($echec in $echecs) { Write-Host "  à revoir : $($echec.Nom)" }
-exit [int]($echecs.Count -gt 0)
+Exit-Bilan

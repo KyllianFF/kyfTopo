@@ -12,7 +12,8 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:KYFTOPO_GESTES -cne '1') {
 function New-Dossier {
     if (-not $env:RUNNER_TEMP) { throw 'attendu : RUNNER_TEMP, le dossier temporaire de la machine de GitHub' }
     $racine = Join-Path $env:RUNNER_TEMP "kyftopo-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-    $locales = (New-Item -ItemType Directory (Join-Path $racine 'local')).FullName
+    $null = New-Item -ItemType Directory $racine
+    $locales = New-Prive (Join-Path $racine 'local')
     [pscustomobject]@{ Chemin = (Get-Item $racine).FullName; Locales = $locales }
 }
 
@@ -93,15 +94,21 @@ function Send-Chemin([string]$Chemin) {
     $propose = $champ.Valeur
     Write-Boite
     Write-Sonde 'clavier dans la boîte' { "$($champ.Genre) « $($champ.Nom) » = « $propose »" }
-    Send-Touche 'Debut'
-    Send-Touche 'Fin' 'Maj'
-    Write-Texte $Chemin $boite
-    $montre.Restart()
-    while ($true) {
-        try { $champ = Read-Clavier ([KyfTopo.Gestes.Poste]::Arbre($boite)) } catch { $champ = $null }
-        if ($champ -and $champ.Valeur -ceq $Chemin) { break }
-        if ($montre.Elapsed.TotalSeconds -gt 5) { throw "attendu : « $Chemin » dans la boîte ; lu : « $(if ($champ) { $champ.Valeur }) »" }
-        Start-Sleep -Milliseconds 100
+    # Pendant que ses suggestions se remplissent, la boîte peut perdre une lettre : on relit, on efface et on retape.
+    foreach ($essai in 1..3) {
+        Send-Touche 'Debut'
+        Send-Touche 'Fin' 'Maj'
+        Send-Touche 'Suppr'
+        Write-Texte $Chemin $boite
+        $montre.Restart()
+        do {
+            Start-Sleep -Milliseconds 100
+            try { $champ = Read-Clavier ([KyfTopo.Gestes.Poste]::Arbre($boite)) } catch { $champ = $null }
+            $ecrit = if ($champ) { $champ.Valeur } else { '' }
+        } until ($ecrit -ceq $Chemin -or $montre.Elapsed.TotalSeconds -gt 3)
+        if ($ecrit -ceq $Chemin) { break }
+        Write-Host "    sonde, chemin mal tapé, essai $essai : « $ecrit »"
+        if ($essai -eq 3) { throw "attendu : « $Chemin » dans la boîte, en trois essais ; lu : « $ecrit »" }
     }
     Send-Touche 'Entree'
     $montre.Restart()
@@ -163,6 +170,31 @@ function Wait-Reprise($Dossier, [string]$Equipement) {
             try { $relue = Read-Schema $copie.FullName } catch { continue }
             if ($relue.Entrees -ccontains 'recovery.json' -and $relue.Equipements -ccontains $Equipement) { $copie.FullName; break }
         }
+    }
+}
+
+# Le milieu du bouton « Réduire » : celui que dit la barre de titre, sinon celui que Windows confirme.
+function Get-Reduire {
+    $bouton = (Read-Vue) | Where-Object { $_.Genre -ceq 'Button' -and $_.Nom -cin 'Minimize', 'Réduire' -and $_.L -gt 0 } | Sort-Object Y | Select-Object -First 1
+    if ($bouton) { return Get-Milieu $bouton }
+    Write-Host '    sonde, bouton « Réduire » : absent de l''arbre ; sa place est calculée'
+    [KyfTopo.Gestes.Poste]::Reduction($fenetre)
+}
+
+# Ce qui décide si un second lancement confie son fichier au premier : les jetons, les droits, et le dossier où il laisse son message.
+function Write-Lancements($Dossier, $Second) {
+    $commun = Join-Path $Dossier.Locales 'kyfTopo'
+    Write-Sonde 'jeton du premier' { [KyfTopo.Gestes.Poste]::Jeton($application.Id) }
+    Write-Sonde 'jeton du second' { if ($Second.HasExited) { 'arrêté' } else { [KyfTopo.Gestes.Poste]::Jeton($Second.Id) } }
+    Write-Sonde 'droits' {
+        "local $(Format-Droits $Dossier.Locales)"
+        "kyfTopo $(Format-Droits $commun)"
+        Get-ChildItem $commun -Directory -Filter 'fenetre*' | ForEach-Object { "$($_.Name) $(Format-Droits $_.FullName)" }
+    }
+    Write-Sonde 'dossier des lancements' {
+        $places = @(Get-ChildItem $commun -Directory -Filter 'fenetre*')
+        if (-not $places) { "aucun « fenetre-* » ; dans kyfTopo : $(@(Get-ChildItem $commun | ForEach-Object Name) -join ', ')" }
+        foreach ($une in $places) { "$($une.Name) : $(@(Get-ChildItem $une -Force | ForEach-Object { "$($_.Name) ($($_.Length))" }) -join ', ')" }
     }
 }
 
@@ -418,7 +450,7 @@ function Invoke-EtapesFichiers {
             Start-Fichiers $dossier $premier
             Wait-Onglet 'premier' 'enregistré'
             if ($cas -ceq 'réduit') {
-                $x, $y = [KyfTopo.Gestes.Poste]::Reduction($fenetre)
+                $x, $y = Get-Reduire
                 Invoke-Clic $x $y
                 $null = Wait-Disque 'kyfTopo réduit' { [KyfTopo.Gestes.Poste]::Reduite($fenetre) } 5000
             }
@@ -432,7 +464,9 @@ function Invoke-EtapesFichiers {
             Write-Sonde 'devant, avant le second lancement' { [KyfTopo.Gestes.Poste]::Devant() }
             $lance = Start-Process -FilePath (Resolve-Path $Programme) -ArgumentList "`"$second`"" -Environment @{ LOCALAPPDATA = $dossier.Locales } -PassThru
             try {
-                if (-not $lance.WaitForExit(15000)) {
+                $estConfie = $lance.WaitForExit(15000)
+                Write-Lancements $dossier $lance
+                if (-not $estConfie) {
                     throw "attendu : le second lancement arrêté, son fichier confié ; ses fenêtres : $([KyfTopo.Gestes.Poste]::Fenetres($lance.Id) -join ', ')"
                 }
             }
