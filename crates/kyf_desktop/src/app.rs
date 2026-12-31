@@ -337,15 +337,13 @@ impl App {
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
-        // Un message annonce parfois ce schéma : il ne doit rien en cacher.
-        let mut insets = bars.insets();
-        if self.notices.is_shown() {
-            insets.bottom += f64::from(NOTICE + BETWEEN);
-        }
         let is_held = self.tools.is_busy() || self.meter.running();
-        self.session_mut().reframe(width, height, insets, is_held);
+        self.session_mut().reframe(width, height, bars.insets(), is_held);
         if !std::mem::replace(&mut self.fitted, true) {
-            self.session_mut().fit(insets);
+            // Un message annonce parfois ce schéma : il ne doit rien en cacher.
+            let room = f64::from(NOTICE + BETWEEN);
+            let spare = if self.notices.is_shown() { room } else { 0.0 };
+            self.session_mut().fit_above(bars.insets(), spare);
         }
         self.slide(ui, &bars, &bare);
         let now = ui.input(|input| input.time);

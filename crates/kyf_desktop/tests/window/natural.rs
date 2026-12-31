@@ -461,3 +461,26 @@ fn mesurer_l_etirement() {
         }
     }
 }
+
+/// Un message ne déplace pas le plan quand la fenêtre change : seul celui de l'ouverture a sa place, et il la garde.
+#[test]
+fn un_message_ne_fait_pas_sauter_le_plan() {
+    let mut window = build(builder(Theme::Light, [1440.0, 900.0], 1.0), Sample::Siege);
+    let first = window.state().session().view();
+    let place = at(&window, "SW-Core");
+    click(&mut window, place, Modifiers::NONE);
+    window.event(egui::Event::Copy);
+    window.run();
+    assert!(!message(&window).is_empty());
+    window.set_size(vec2(1438.0, 900.0));
+    window.step();
+    let zoom = window.state().session().view().zoom;
+    assert!(
+        (zoom / first.zoom - 1.0).abs() < 0.01,
+        "{} puis {zoom}",
+        first.zoom
+    );
+    window.set_size(vec2(1440.0, 900.0));
+    window.step();
+    assert_eq!(window.state().session().view(), first);
+}
