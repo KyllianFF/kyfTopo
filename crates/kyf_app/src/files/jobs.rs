@@ -6,11 +6,100 @@ use crate::session::Session;
 use kyf_format::{Access, FormatError};
 pub use kyf_storage::Work;
 use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Saved, Secrecy, Step, StorageError};
+use std::fmt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Où est le fichier d'un schéma, et ce qu'il contenait la dernière fois.
+/// L'emplacement d'un fichier : un lecteur, ou un partage. Lu dans son chemin seul, sans rien demander à un disque. Un lecteur réseau et
+/// son partage en font deux.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Spot(String);
+
+/// Un partage porte parfois le nom d'une personne.
+impl fmt::Debug for Spot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.starts_with('\\') {
+            "partage"
+        } else {
+            "lecteur"
+        })
+    }
+}
+
+impl Spot {
+    /// Celui de ce chemin.
+    pub fn of(path: &Path) -> Self {
+        let text = path.to_string_lossy().replace('/', r"\").to_lowercase();
+        let (rest, count) = if let Some(rest) = text.strip_prefix(r"\\?\unc\") {
+            (rest, 2)
+        } else if let Some(rest) = text.strip_prefix(r"\\?\").or(text.strip_prefix(r"\\.\")) {
+            (rest, 1)
+        } else if let Some(rest) = text.strip_prefix(r"\\") {
+            (rest, 2)
+        } else {
+            (&*text, 1)
+        };
+        let parts = rest.split('\\').filter(|part| !part.is_empty());
+        let mut name = if count == 2 {
+            r"\\".to_owned()
+        } else {
+            String::new()
+        };
+        for part in parts.take(count) {
+            name.push_str(part);
+            name.push('\\');
+        }
+        Self(name)
+    }
+}
+
+/// Désigne un fichier tenu pour un onglet. Un travail en a deux pendant qu'il s'enregistre ailleurs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Handle(u64);
+
+/// Pour qui est une demande, et vers quel emplacement.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Errand {
+    work: Work,
+    spot: Spot,
+    handle: Handle,
+}
+
+impl Errand {
+    /// Pour un fichier de plus, à ce chemin.
+    pub fn new(work: Work, path: &Path) -> Self {
+        Self::at(work, Spot::of(path))
+    }
+
+    fn at(work: Work, spot: Spot) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let handle = Handle(NEXT.fetch_add(1, Ordering::Relaxed));
+        Self { work, spot, handle }
+    }
+
+    /// Pour un fichier de plus, au même endroit que celui-ci.
+    pub(crate) fn beside(&self) -> Self {
+        Self::at(self.work, self.spot.clone())
+    }
+
+    /// Le travail.
+    pub fn work(&self) -> Work {
+        self.work
+    }
+
+    /// Où est le fichier.
+    pub fn spot(&self) -> &Spot {
+        &self.spot
+    }
+
+    pub(crate) fn handle(&self) -> Handle {
+        self.handle
+    }
+}
+
+/// Où est le fichier d'un schéma, et ce qu'il contenait la dernière fois.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Place {
     /// Son vrai chemin.
     pub path: PathBuf,
@@ -20,6 +109,27 @@ pub struct Place {
     pub secrecy: Secrecy,
     /// Sa date, depuis le 1er janvier 1970, si on la connaît.
     pub modified: Option<Duration>,
+}
+
+/// Un chemin peut porter le nom de l'utilisateur, ou celui d'un client. Aucune trace ne l'écrit en entier.
+impl fmt::Debug for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Place")
+            .field("path", &Hidden(&self.path))
+            .field("fingerprint", &self.fingerprint)
+            .field("secrecy", &self.secrecy)
+            .field("modified", &self.modified)
+            .finish()
+    }
+}
+
+/// Un chemin dans une trace : son dernier nom seulement.
+pub(crate) struct Hidden<'a>(pub &'a Path);
+
+impl fmt::Debug for Hidden<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "…/{}", self.0.file_name().unwrap_or_default().display())
+    }
 }
 
 impl Place {
@@ -123,7 +233,7 @@ pub enum Overwrite {
     Confirmed,
 }
 
-/// Une demande au fil des fichiers.
+/// Une demande à un fil des fichiers.
 pub enum FileJob {
     /// Ouvrir un fichier.
     Open(PathBuf),
@@ -137,9 +247,20 @@ pub enum FileJob {
         saving: Saving,
         /// Si ce nom est pris.
         overwrite: Overwrite,
+        /// Ce que la copie doit être.
+        secrecy: Secrecy,
+        /// Le fichier que ce travail a déjà : si c'est le même, la réponse est [`FileReply::Own`].
+        own: Option<Errand>,
     },
-    /// « Enregistrer la mienne à côté » : « X (2) », ou le premier nom libre ensuite.
-    SaveBeside(Saving),
+    /// « Enregistrer la mienne à côté » de ce fichier-là : « X (2) », ou le premier nom libre ensuite.
+    SaveBeside {
+        /// Le fichier d'à côté.
+        path: PathBuf,
+        /// Quoi.
+        saving: Saving,
+        /// Ce que la copie doit être.
+        secrecy: Secrecy,
+    },
     /// « Garder la mienne » : remplacer ce contenu venu d'ailleurs, qui va dans les versions.
     KeepMine(Fingerprint, Saving),
     /// Lire ce que le fichier contient maintenant. `Some` : la version de cette fenêtre va d'abord dans les versions. Rien ne change
@@ -161,7 +282,7 @@ pub enum FileJob {
     Forget,
 }
 
-/// Ce que répond le fil des fichiers.
+/// Ce que répond un fil des fichiers.
 pub enum FileReply {
     /// Le fichier est ouvert.
     Opened(Box<Found>),
@@ -171,6 +292,10 @@ pub enum FileReply {
     NotOpened(Box<NotOpened>),
     /// Écrit, vidé sur le disque et relu.
     Saved(Saved, Place),
+    /// Le nom choisi est celui de son propre fichier : rien n'est fait, il s'enregistre comme d'habitude.
+    Own,
+    /// Le système ne chiffrera pas une copie à cet endroit, alors que l'original l'est : rien n'est écrit.
+    Unprotected(PathBuf),
     /// Un fichier porte déjà ce nom : rien n'est écrit.
     Exists(PathBuf, Fingerprint),
     /// Rien n'est enregistré.
@@ -222,6 +347,8 @@ pub enum Unopened {
 pub struct Spare {
     /// Le schéma. Il s'ouvre à côté, sans fichier.
     pub session: Session,
+    /// Si elle est chiffrée par le système.
+    pub secrecy: Secrecy,
     /// Sa date, depuis le 1er janvier 1970.
     pub taken: Duration,
 }
@@ -232,6 +359,8 @@ pub enum RecoveryJob {
     Write(Saving, Note, Secrecy),
     /// La retirer, si cet enregistrement prouve qu'elle ne sert plus.
     Retire(Saved),
+    /// La retirer sans preuve : ce qu'elle porte a été défait, ou remplacé à la demande de l'utilisateur.
+    Discard,
     /// Chercher ce qu'un autre lancement a laissé.
     Leftovers,
     /// « Reprendre » : ce reste devient la copie de ce travail.
@@ -272,16 +401,16 @@ pub enum RecoveryReply {
 
 /// Une demande, pour un travail.
 pub enum Demand {
-    /// Au fil des fichiers.
-    File(Work, FileJob),
+    /// Au fil de cet emplacement.
+    File(Errand, FileJob),
     /// Au fil des reprises.
     Recovery(Work, RecoveryJob),
 }
 
 /// Une réponse, pour un travail.
 pub enum Reply {
-    /// Du fil des fichiers.
-    File(Work, FileReply),
+    /// D'un fil des fichiers.
+    File(Errand, FileReply),
     /// Du fil des reprises.
     Recovery(Work, RecoveryReply),
 }
@@ -344,6 +473,29 @@ mod tests {
         }
         assert_eq!(shown_name(Path::new("/d/Site.nord.kyftopo")), "Site.nord");
         assert_eq!(shown_name(Path::new("/d/Agence nord.json")), "Agence nord.json");
+    }
+
+    #[test]
+    fn un_emplacement_est_un_lecteur_ou_un_partage() {
+        let of = |path: &str| Spot::of(Path::new(path));
+        for (one, other) in [
+            (r"C:\schemas\a.kyftopo", r"c:/autre/b.kyftopo"),
+            (r"C:\a", r"\\?\C:\b"),
+            (r"\\Serveur\Plans\a", r"\\?\UNC\serveur\plans\sous\b"),
+            ("/schemas/a", "/schemas/b"),
+        ] {
+            assert_eq!(of(one), of(other), "{one}");
+        }
+        for (one, other) in [
+            (r"C:\a", r"D:\a"),
+            (r"\\serveur\plans\a", r"\\serveur\photos\a"),
+            (r"\\serveur\plans\a", r"\\autre\plans\a"),
+            // Le même endroit, peut-être : c'est au registre de le voir.
+            (r"Z:\a", r"\\serveur\plans\a"),
+            ("/schemas/a", "/partage/a"),
+        ] {
+            assert_ne!(of(one), of(other), "{one}");
+        }
     }
 
     #[test]

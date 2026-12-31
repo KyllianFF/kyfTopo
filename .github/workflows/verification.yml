@@ -17,6 +17,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Les numéros de ligne suffisent pour lire une erreur ; les informations complètes prennent trop de place.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   linux:
@@ -57,15 +59,15 @@ jobs:
       - name: Secrets dans l'historique
         run: gitleaks git --redact --no-banner .
 
-      # Le cache ne garde que les sources des dépendances et leur compilation, selon Cargo.lock.
+      # Le cache ne garde que les sources des dépendances et leur compilation, selon Cargo.lock. Notre propre code en est retiré à la fin,
+      # et un ancien cache n'est jamais repris : sinon tout s'accumule jusqu'à remplir le disque.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: linux-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: linux-
+          key: linux-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Rust, à la version de rust-toolchain.toml
         run: rustup toolchain install
@@ -79,6 +81,8 @@ jobs:
         run: cargo test --workspace --locked
       - name: Licences, sources et avis de sécurité
         run: cargo deny --locked check
+      - name: Retirer notre code du cache
+        run: cargo clean --workspace
 
   windows:
     name: Windows
@@ -96,8 +100,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: windows-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: windows-
+          key: windows-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
 
       - name: Rust, à la version de rust-toolchain.toml
         run: rustup toolchain install
@@ -124,3 +127,5 @@ jobs:
           path: paquet
           if-no-files-found: error
           retention-days: 14
+      - name: Retirer notre code du cache
+        run: cargo clean --workspace

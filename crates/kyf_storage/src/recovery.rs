@@ -126,6 +126,14 @@ impl Draft {
         }
         gone
     }
+
+    /// Retire la copie sans preuve. Seulement si l'utilisateur a défait ou remplacé ce qu'elle porte. Rend faux si elle reste.
+    pub fn discard<D: Disk>(&mut self, disk: &D) -> bool {
+        if self.holds.is_some() && clear(disk, &self.path) {
+            self.holds = None;
+        }
+        self.holds.is_none()
+    }
 }
 
 /// Une copie laissée par une fenêtre qui n'est plus là. Tant qu'elle vit, son dossier est à nous : aucune autre fenêtre ne la

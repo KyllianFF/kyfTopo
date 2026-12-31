@@ -3,6 +3,7 @@
 //! - [`OpenFile`] : un fichier ouvert. Il est remplacé d'un coup, et seulement s'il n'a pas changé ailleurs.
 //! - [`Versions`] : l'état d'ouverture, et celui qu'un conflit écarte.
 //! - [`Recovery`] : les copies de reprise d'une fenêtre, et ce qu'un arrêt brutal a laissé ([`leftovers`]).
+//! - [`Post`] : une seule fenêtre par séance, qui reçoit les demandes des suivantes.
 //! - [`Pace`] : quand écrire, sans horloge.
 //! - [`safe_stem`] : un nom de fichier que Windows accepte.
 //!
@@ -15,6 +16,7 @@ mod fingerprint;
 mod names;
 mod open;
 mod pace;
+mod post;
 mod recovery;
 mod system;
 mod tidy;
@@ -25,10 +27,11 @@ pub use disk::{Disk, Entry, Identity, Kind, Look, Secrecy};
 pub use error::{Cause, Fault, Step, StorageError};
 pub use fingerprint::Fingerprint;
 pub use names::safe_stem;
-pub use open::{OpenFile, Outside, Saved, Work};
+pub use open::{OpenFile, Outside, Saved, Work, openable};
 pub use pace::Pace;
+pub use post::{Entry as PostEntry, MAX_MESSAGE, Post};
 pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
-pub use system::SystemDisk;
+pub use system::{SystemDisk, session};
 pub use tidy::tidy;
 pub use versions::{Reason, Versions};
 pub use write::Kept;

@@ -5,6 +5,7 @@ pub mod file_texts;
 pub mod files;
 pub mod focus;
 mod index;
+pub mod launch;
 pub mod plan;
 pub mod samples;
 pub mod session;

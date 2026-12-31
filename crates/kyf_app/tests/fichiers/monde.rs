@@ -1,16 +1,19 @@
-//! Une fenêtre simulée : des onglets, les deux guichets du disque, et une horloge qui avance d'un coup jusqu'au prochain événement.
+//! Une fenêtre simulée : des onglets, un guichet par emplacement, celui des reprises, et une horloge qui avance d'un coup jusqu'au prochain événement.
 
 use crate::detour::{Act, Detour, Gate};
 use crate::faux_disque::FakeDisk;
 use kyf_app::files::{
-    Demand, FileDesk, FileJob, FileReply, RecoveryDesk, RecoveryJob, RecoveryReply, Reply, State, Work, open,
+    Demand, Errand, FileDesk, FileJob, FileReply, RecoveryDesk, RecoveryJob, RecoveryReply, Registry, Reply,
+    Spot, State, Work, open,
 };
 use kyf_app::model::{Document, Position};
+use kyf_app::plan::Version;
 use kyf_app::tabs::{Event, Notice, Tabs};
 use kyf_app::{Command, samples};
 use kyf_storage::{Disk, Fault, SystemDisk};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,6 +22,9 @@ pub const FOLDER: &str = "/schemas";
 pub const LOCAL: &str = "/local";
 pub const A: &str = "/schemas/a.kyftopo";
 pub const B: &str = "/schemas/b.kyftopo";
+/// Deux autres emplacements : un partage, et un disque amovible.
+pub const SHARE: &str = "/partage";
+pub const STICK: &str = "/usb";
 
 pub const fn ms(time: u64) -> Duration {
     Duration::from_millis(time)
@@ -59,39 +65,63 @@ impl Gate for Sky {
 type Rough = Detour<FakeDisk, Sky>;
 
 /// Un fil simulé : ses demandes, et la réponse en route avec son heure d'arrivée.
-struct Line<J> {
-    waiting: VecDeque<(Work, J)>,
+struct Line<K, J> {
+    waiting: VecDeque<(K, J)>,
     coming: Option<(Duration, Option<Reply>)>,
     /// Le temps que prend une demande, attentes du disque en plus.
-    pub lasts: Duration,
+    lasts: Duration,
+    /// L'emplacement ne répond plus : rien ne commence, et une réponse en route n'arrive pas.
+    mute: bool,
 }
 
-impl<J> Line<J> {
+impl<K, J> Line<K, J> {
     fn new() -> Self {
         Self {
             waiting: VecDeque::new(),
             coming: None,
             lasts: ms(20),
+            mute: false,
         }
     }
 
     /// Commence la demande suivante, si le fil est libre. Elle se fait tout de suite ; la réponse attend.
-    fn start(&mut self, disk: &FakeDisk, now: Duration, run: impl FnOnce(Work, J) -> Option<Reply>) {
-        if self.coming.is_some() {
+    fn start(&mut self, disk: &FakeDisk, now: Duration, run: impl FnOnce(K, J) -> Option<Reply>) {
+        if self.coming.is_some() || self.mute {
             return;
         }
-        let Some((work, job)) = self.waiting.pop_front() else {
+        let Some((key, job)) = self.waiting.pop_front() else {
             return;
         };
-        let before = disk.now();
-        let reply = run(work, job);
-        self.coming = Some((now + self.lasts + (disk.now() - before), reply));
+        let (before, count) = (disk.now(), disk.operations());
+        let reply = run(key, job);
+        // Ce qui ne touche pas au disque ne l'attend pas.
+        let lasts = if reply.is_none() && disk.operations() == count {
+            Duration::ZERO
+        } else {
+            self.lasts
+        };
+        self.coming = Some((now + lasts + (disk.now() - before), reply));
     }
 
     fn arrived(&mut self, now: Duration) -> Option<Option<Reply>> {
+        if self.mute {
+            return None;
+        }
         let (_, reply) = self.coming.take_if(|(time, _)| *time <= now)?;
         Some(reply)
     }
+
+    fn next(&self) -> Option<Duration> {
+        let (time, _) = self.coming.as_ref().filter(|_| !self.mute)?;
+        Some(*time)
+    }
+}
+
+/// Un emplacement, avec son fil et son guichet.
+struct Place {
+    spot: Spot,
+    line: Line<Errand, FileJob>,
+    desk: FileDesk<Rough>,
 }
 
 pub struct World {
@@ -99,10 +129,21 @@ pub struct World {
     pub weather: Rc<RefCell<Weather>>,
     pub tabs: Tabs,
     pub now: Duration,
-    files: (Line<FileJob>, FileDesk<Rough>),
-    recovery: (Line<RecoveryJob>, RecoveryDesk<Rough>),
+    files: Vec<Place>,
+    lasts: Duration,
+    rough: Rough,
+    registry: Registry,
+    recovery: (Line<Work, RecoveryJob>, RecoveryDesk<Rough>),
+    /// Le temps que prend le plan de chaque version. `None` : il n'arrive jamais.
+    pub plans: Option<Duration>,
+    /// Le plan en calcul, et depuis quand.
+    drawing: Option<(Version, Duration)>,
+    /// Une modification à faire dès que la version d'un autre arrive, avant tout passage.
+    pub at_theirs: Option<f64>,
     /// Ce qui est arrivé.
     pub events: Vec<Event>,
+    /// Les demandes dont la réponse dit ce que le fichier contient : pour qui, et leurs opérations dans la trace du disque.
+    pub looked: Vec<(Work, Range<usize>)>,
     /// Le nom de chaque demande partie, et son heure.
     pub sent: Vec<(Duration, &'static str)>,
 }
@@ -110,7 +151,9 @@ pub struct World {
 impl World {
     pub fn new() -> Self {
         let disk = FakeDisk::default();
-        disk.make_folder(Path::new(FOLDER)).unwrap();
+        for folder in [FOLDER, SHARE, STICK] {
+            disk.make_folder(Path::new(folder)).unwrap();
+        }
         Self::on(disk)
     }
 
@@ -126,32 +169,103 @@ impl World {
             Path::new(LOCAL).join("versions"),
         );
         Self {
-            files: (Line::new(), FileDesk::new(rough.clone(), versions.clone())),
-            recovery: (Line::new(), RecoveryDesk::new(rough, recovery, versions)),
+            files: Vec::new(),
+            lasts: ms(20),
+            registry: Registry::default(),
+            recovery: (Line::new(), RecoveryDesk::new(rough.clone(), recovery, versions)),
+            rough,
             disk,
             weather,
             tabs: Tabs::new(),
             now: s(1),
+            plans: Some(Duration::ZERO),
+            drawing: None,
+            at_theirs: None,
             events: Vec::new(),
+            looked: Vec::new(),
             sent: Vec::new(),
         }
     }
 
     /// Les fichiers, ou les copies de reprise, prennent ce temps-là.
     pub fn slow(&mut self, files: Duration, recovery: Duration) {
-        self.files.0.lasts = files;
+        self.lasts = files;
+        for place in &mut self.files {
+            place.line.lasts = files;
+        }
         self.recovery.0.lasts = recovery;
+    }
+
+    /// L'emplacement de ce chemin se tait, ou parle de nouveau.
+    pub fn mute(&mut self, path: &str, mute: bool) {
+        self.place(&Spot::of(Path::new(path))).line.mute = mute;
+    }
+
+    fn place(&mut self, spot: &Spot) -> &mut Place {
+        let rank = self.files.iter().position(|place| place.spot == *spot);
+        let rank = rank.unwrap_or_else(|| {
+            let versions = Path::new(LOCAL).join("versions");
+            let mut line = Line::new();
+            line.lasts = self.lasts;
+            self.files.push(Place {
+                spot: spot.clone(),
+                line,
+                desk: FileDesk::new(self.rough.clone(), versions, self.registry.clone()),
+            });
+            self.files.len() - 1
+        });
+        &mut self.files[rank]
+    }
+
+    /// Le plan de ce que l'on regarde, comme la fenêtre le calcule : pour la dernière version seulement.
+    fn draw(&mut self) {
+        let (Some(time), Some(session)) = (self.plans, self.tabs.session_mut()) else {
+            self.drawing = None;
+            return;
+        };
+        let Some(draft) = session.draft() else {
+            self.drawing = None;
+            return;
+        };
+        let started = self.drawing.filter(|(version, _)| *version == draft.version());
+        let (_, since) = *self
+            .drawing
+            .insert(started.unwrap_or((draft.version(), self.now)));
+        if self.now - since >= time {
+            self.drawing = None;
+            assert!(session.receive(draft.compute()));
+        }
+    }
+
+    /// Vrai si toutes les demandes ont leur réponse.
+    pub fn is_quiet(&self) -> bool {
+        let lines = self.files.iter().map(|place| &place.line);
+        let mut lines = lines.map(|line| line.waiting.is_empty() && line.coming.is_none());
+        lines.all(|quiet| quiet) && self.recovery.0.waiting.is_empty() && self.recovery.0.coming.is_none()
     }
 
     /// Fait tout ce qui est dû maintenant.
     pub fn settle(&mut self) {
         for turn in 0.. {
-            assert!(turn < 200, "les onglets tournent sans fin");
-            for demand in self.tabs.tick(self.now) {
+            let last = &self.sent[self.sent.len().saturating_sub(8)..];
+            assert!(turn < 200, "les onglets tournent sans fin : {last:?}");
+            self.draw();
+            // Un passage ne change jamais ce qui est à l'écran : l'utilisateur a pu agir depuis la dernière réponse.
+            let states = |tabs: &Tabs| -> Vec<(Work, Version)> {
+                let states = tabs.all().iter().map(|tab| (tab.work(), tab.session().version()));
+                states.collect()
+            };
+            let before = states(&self.tabs);
+            let demands = self.tabs.tick(self.now);
+            for after in states(&self.tabs) {
+                assert!(before.contains(&after), "un passage a remplacé un schéma");
+            }
+            for demand in demands {
                 match demand {
-                    Demand::File(work, job) => {
+                    Demand::File(errand, job) => {
                         self.sent.push((self.now, file_job(&job)));
-                        self.files.0.waiting.push_back((work, job));
+                        let place = self.place(errand.spot());
+                        place.line.waiting.push_back((errand, job));
                     }
                     Demand::Recovery(work, job) => {
                         self.sent.push((self.now, recovery_job(&job)));
@@ -159,18 +273,40 @@ impl World {
                     }
                 }
             }
-            let (line, desk) = &mut self.files;
-            line.start(&self.disk, self.now, |work, job| {
-                desk.run(work, job).map(|reply| Reply::File(work, reply))
-            });
+            let mut replies = Vec::new();
+            for Place { line, desk, .. } in &mut self.files {
+                line.start(&self.disk, self.now, |errand, job| {
+                    let start = self.disk.operations();
+                    let reply = desk.run(&errand, job)?;
+                    let is_seen = matches!(
+                        reply,
+                        FileReply::Opened(_)
+                            | FileReply::Saved(..)
+                            | FileReply::Confirmed(_)
+                            | FileReply::Outside(_)
+                            | FileReply::Theirs(_)
+                            | FileReply::Changed(..)
+                            | FileReply::Attached(..)
+                    );
+                    if is_seen {
+                        self.looked.push((errand.work(), start..self.disk.operations()));
+                    }
+                    Some(Reply::File(errand, reply))
+                });
+                replies.push(line.arrived(self.now));
+            }
             let (line, desk) = &mut self.recovery;
             line.start(&self.disk, self.now, |work, job| {
                 Some(Reply::Recovery(work, desk.run(work, job)))
             });
-            let replies = [self.files.0.arrived(self.now), self.recovery.0.arrived(self.now)];
+            replies.push(self.recovery.0.arrived(self.now));
             let any = replies.iter().any(Option::is_some);
             for reply in replies.into_iter().flatten().flatten() {
+                let is_theirs = matches!(&reply, Reply::File(_, FileReply::Theirs(_)));
                 self.tabs.receive(reply, self.now);
+                if is_theirs && let Some(by) = self.at_theirs.take() {
+                    self.edit(by);
+                }
             }
             self.events.extend(self.tabs.events());
             if !any && self.tabs.wake(self.now).is_none_or(|wake| wake > self.now) {
@@ -182,18 +318,21 @@ impl World {
     /// Laisse passer du temps ; `check` voit le monde après chaque événement.
     pub fn pass_with(&mut self, time: Duration, mut check: impl FnMut(&Self)) {
         let until = self.now + time;
-        loop {
+        for turn in 0.. {
+            let last = &self.sent[self.sent.len().saturating_sub(8)..];
+            assert!(turn < 20_000, "le temps n'avance plus : {last:?}, {:?}", self.now);
             self.settle();
             check(self);
             if self.now >= until {
                 return;
             }
-            let coming = [
-                self.files.0.coming.as_ref().map(|(time, _)| *time),
-                self.recovery.0.coming.as_ref().map(|(time, _)| *time),
-                self.tabs.wake(self.now),
-            ];
-            let next = coming.into_iter().flatten().min().unwrap_or(until).min(until);
+            let files = self.files.iter().map(|place| place.line.next());
+            let drawn = self
+                .drawing
+                .zip(self.plans)
+                .map(|((_, since), time)| since + time);
+            let coming = files.chain([self.recovery.0.next(), self.tabs.wake(self.now), drawn]);
+            let next = coming.flatten().min().unwrap_or(until).min(until);
             let next = next.max(self.now + Duration::from_nanos(1));
             self.disk.tick(next - self.now);
             self.now = next;
@@ -231,6 +370,32 @@ impl World {
         self.tabs.shown().unwrap().session().document().clone()
     }
 
+    /// Ce travail est quelque part sur le disque : fichier, copie de reprise ou version.
+    pub fn is_kept(&self, document: &Document) -> bool {
+        let mut all = self.under("/").into_iter();
+        all.any(|path| {
+            let content = self.disk.content(&path);
+            content
+                .is_some_and(|content| open(&content).is_ok_and(|found| found.session.document() == document))
+        })
+    }
+
+    /// « Enregistré » n'est jamais dit d'un fichier qui a autre chose. Seulement quand un autre n'y touche pas.
+    pub fn check_saved(&self) {
+        for tab in self.tabs.all() {
+            if tab.state(self.now) == State::Saved {
+                let path = tab.keeping().path().unwrap().to_str().unwrap();
+                let content = self.disk.content(path).and_then(|content| open(&content).ok());
+                let content = content.map(|found| found.session.document().clone());
+                assert!(
+                    content.as_ref() == Some(tab.session().document()),
+                    "« enregistré » à tort, à {:?}",
+                    self.now
+                );
+            }
+        }
+    }
+
     pub fn state(&self) -> State {
         self.tabs.shown().unwrap().state(self.now)
     }
@@ -244,6 +409,12 @@ impl World {
                 .document()
                 .clone(),
         )
+    }
+
+    /// Pareil, s'il se lit.
+    pub fn read_any(&self, path: &str) -> Option<Document> {
+        let opened = open(&self.disk.content(path)?).ok()?;
+        Some(opened.session.document().clone())
     }
 
     /// Les fichiers sous ce dossier de `/local`.
@@ -298,7 +469,7 @@ fn file_job(job: &FileJob) -> &'static str {
         FileJob::Open(_) => "open",
         FileJob::Save(_) => "save",
         FileJob::SaveAs { .. } => "save as",
-        FileJob::SaveBeside(_) => "beside",
+        FileJob::SaveBeside { .. } => "beside",
         FileJob::KeepMine(..) => "mine",
         FileJob::ReadTheirs(_) => "theirs",
         FileJob::Adopt(_) => "adopt",
@@ -318,6 +489,7 @@ fn recovery_job(job: &RecoveryJob) -> &'static str {
         RecoveryJob::Leftovers => "leftovers",
         RecoveryJob::Take(..) => "take",
         RecoveryJob::SetAside(_) => "set aside",
+        RecoveryJob::Discard => "discard",
     }
 }
 

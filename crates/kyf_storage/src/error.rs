@@ -132,7 +132,8 @@ impl Fault {
         matches!(self.system, Some(1 | 50 | 87 | 124))
     }
 
-    pub(crate) fn at(self, step: Step) -> StorageError {
+    /// La même panne, avec ce que l'on faisait.
+    pub fn at(self, step: Step) -> StorageError {
         StorageError {
             cause: self.cause,
             step,

@@ -1,12 +1,15 @@
-//! Les deux fils du disque. La fenêtre dépose une demande et s'en va ; la réponse la réveille.
+//! Les fils du disque. La fenêtre dépose une demande et s'en va ; la réponse la réveille.
 //!
-//! Deux, et pas un : un partage qui ne répond plus peut retenir le fil des fichiers une minute, et la copie de reprise doit
-//! continuer.
+//! Un pour les copies de reprise, et un par emplacement pour les fichiers : un partage qui ne répond plus peut retenir le sien une
+//! minute, et les autres doivent continuer. Ce qui se demande pour un même fichier passe par un même fil, donc dans l'ordre.
 
-use super::{Demand, FileDesk, FileJob, RecoveryDesk, RecoveryJob, Reply};
-use kyf_storage::{Disk, SystemDisk, Work};
-use std::collections::VecDeque;
+use super::jobs::{Handle, Hidden, Spot};
+use super::{Demand, Errand, FileDesk, FileJob, RecoveryDesk, RecoveryJob, Registry, Reply};
+use kyf_storage::{Disk, SystemDisk, Work, session};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,13 +17,29 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Les fils des fichiers, au plus. Un emplacement de plus partage alors l'un d'eux, pour toujours : celui qui a le moins à faire. S'ils
+/// sont tous muets, les fichiers de cet emplacement attendent avec eux ; leurs copies de reprise, non.
+pub const MAX_LINES: usize = 8;
+
 /// Les dossiers de kyfTopo sur ce poste.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Folders {
     /// Les copies de reprise.
     pub recovery: PathBuf,
     /// Les versions.
     pub versions: PathBuf,
+    /// Où les autres lancements de cette séance laissent leurs messages : [`crate::launch`]. `None` si kyfTopo ne doit pas en recevoir.
+    pub calls: Option<PathBuf>,
+}
+
+/// Sans chemin entier : il porte le nom de l'utilisateur.
+impl fmt::Debug for Folders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut shown = f.debug_struct("Folders");
+        shown.field("recovery", &Hidden(&self.recovery));
+        shown.field("versions", &Hidden(&self.versions));
+        shown.field("calls", &self.calls.as_deref().map(Hidden)).finish()
+    }
 }
 
 impl Folders {
@@ -29,6 +48,7 @@ impl Folders {
         Self {
             recovery: root.join("reprise"),
             versions: root.join("versions"),
+            calls: Some(root.join("fenetre")),
         }
     }
 
@@ -48,7 +68,13 @@ impl Folders {
             };
             std::env::var_os("XDG_DATA_HOME").or_else(home)
         };
-        Self::in_place(place.filter(|_| !is_trial))
+        let mut folders = Self::in_place(place.filter(|_| !is_trial))?;
+        // Deux séances d'un même compte n'ont pas le même écran : à chacune sa fenêtre.
+        folders.calls = session().and_then(|session| {
+            let calls = folders.calls?;
+            Some(calls.with_file_name(format!("fenetre-{session}")))
+        });
+        Some(folders)
     }
 
     fn in_place(place: Option<OsString>) -> Option<Self> {
@@ -58,29 +84,39 @@ impl Folders {
 }
 
 /// Les demandes en attente.
-struct Queue<J> {
-    waiting: VecDeque<(Work, J)>,
+struct Queue<K, J> {
+    waiting: VecDeque<(K, J)>,
+    /// Une demande est en train de se faire.
+    busy: bool,
     /// Plus rien ne viendra : le fil finit ce qui attend, puis s'arrête.
     closed: bool,
     /// Le fil s'est arrêté.
     done: bool,
 }
 
-struct Shared<J> {
-    queue: Mutex<Queue<J>>,
+struct Shared<K, J> {
+    queue: Mutex<Queue<K, J>>,
     changed: Condvar,
 }
 
-impl<J> Shared<J> {
-    fn queue(&self) -> MutexGuard<'_, Queue<J>> {
+impl<K, J> Shared<K, J> {
+    fn queue(&self) -> MutexGuard<'_, Queue<K, J>> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Plus rien ne viendra.
+    fn close(&self) {
+        self.queue().closed = true;
+        self.changed.notify_all();
+    }
+
     /// La demande suivante. Attend qu'il y en ait une ; `None` quand il n'y en aura plus.
-    fn next(&self) -> Option<(Work, J)> {
+    fn next(&self) -> Option<(K, J)> {
         let mut queue = self.queue();
+        queue.busy = false;
         loop {
             if let Some(next) = queue.waiting.pop_front() {
+                queue.busy = true;
                 return Some(next);
             }
             if queue.closed {
@@ -108,18 +144,38 @@ impl Replaceable for RecoveryJob {
     }
 }
 
-/// Un fil et ses demandes.
-struct Line<J>(Arc<Shared<J>>);
+/// Ce qui dit qu'une demande en remplace une autre : elles sont pour le même fichier, ou la même copie.
+trait Key: Send + 'static {
+    type Same: PartialEq;
+    fn same(&self) -> Self::Same;
+}
 
-impl<J: Replaceable + Send + 'static> Line<J> {
+impl Key for Work {
+    type Same = Self;
+    fn same(&self) -> Self {
+        *self
+    }
+}
+
+impl Key for Errand {
+    type Same = Handle;
+    fn same(&self) -> Handle {
+        self.handle()
+    }
+}
+
+/// Un fil et ses demandes.
+struct Line<K, J>(Arc<Shared<K, J>>);
+
+impl<K: Key, J: Replaceable + Send + 'static> Line<K, J> {
     /// `serve` tourne sur le fil, jusqu'à ce qu'il n'y ait plus de demandes.
     fn start(
         name: &str,
-        serve: impl FnOnce(&dyn Fn() -> Option<(Work, J)>) + Send + 'static,
+        serve: impl FnOnce(&dyn Fn() -> Option<(K, J)>) + Send + 'static,
     ) -> io::Result<Self> {
         /// Le dit même si le fil s'arrête sur une faute.
-        struct End<J>(Arc<Shared<J>>);
-        impl<J> Drop for End<J> {
+        struct End<K, J>(Arc<Shared<K, J>>);
+        impl<K, J> Drop for End<K, J> {
             fn drop(&mut self) {
                 self.0.queue().done = true;
                 self.0.changed.notify_all();
@@ -128,6 +184,7 @@ impl<J: Replaceable + Send + 'static> Line<J> {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 waiting: VecDeque::new(),
+                busy: false,
                 closed: false,
                 done: false,
             }),
@@ -140,23 +197,31 @@ impl<J: Replaceable + Send + 'static> Line<J> {
         Ok(Self(shared))
     }
 
-    /// Dépose une demande. Elle prend la place de la dernière du même travail, si celle-ci n'est pas commencée et ne vaudrait plus
+    /// Dépose une demande. Elle prend la place de la dernière pour le même fichier, si celle-ci n'est pas commencée et ne vaudrait plus
     /// rien : seul le dernier état compte. Jamais par-dessus une demande d'une autre sorte, dont l'ordre compte.
-    fn send(&self, work: Work, job: J) {
+    fn send(&self, key: K, job: J) {
         let mut queue = self.0.queue();
-        let last = queue.waiting.iter_mut().rev().find(|(other, _)| *other == work);
+        let last = queue
+            .waiting
+            .iter_mut()
+            .rev()
+            .find(|(other, _)| other.same() == key.same());
         match last {
             Some((_, last)) if last.is_replaceable() && job.is_replaceable() => *last = job,
-            _ => queue.waiting.push_back((work, job)),
+            _ => queue.waiting.push_back((key, job)),
         }
         drop(queue);
         self.0.changed.notify_all();
     }
 
-    /// Plus rien ne viendra.
+    /// Combien de demandes ne sont pas finies.
+    fn load(&self) -> usize {
+        let queue = self.0.queue();
+        queue.waiting.len() + usize::from(queue.busy)
+    }
+
     fn close(&self) {
-        self.0.queue().closed = true;
-        self.0.changed.notify_all();
+        self.0.close();
     }
 
     /// Attend que tout soit fait, jusqu'à cette heure au plus. Faux si le fil est encore retenu.
@@ -174,15 +239,62 @@ impl<J: Replaceable + Send + 'static> Line<J> {
     }
 }
 
+/// Sans personne pour lui parler, le fil finit ce qui attend et s'arrête, même si [`Disks::finish`] n'a pas été appelé.
+impl<K, J> Drop for Line<K, J> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+type FileLine = Line<Errand, FileJob>;
+
+/// Les fils des fichiers, et l'emplacement de chacun.
+struct Files {
+    lines: Vec<FileLine>,
+    /// Chaque emplacement garde le sien : le fil a les fichiers ouverts, et l'ordre de leurs demandes.
+    spots: HashMap<Spot, usize>,
+    start: Box<dyn Fn() -> io::Result<FileLine> + Send>,
+}
+
+impl Files {
+    fn send(&mut self, errand: Errand, job: FileJob) {
+        let rank = match self.spots.get(errand.spot()) {
+            Some(rank) => *rank,
+            None => {
+                let rank = self.choose();
+                self.spots.insert(errand.spot().clone(), rank);
+                rank
+            }
+        };
+        self.lines[rank].send(errand, job);
+    }
+
+    /// Le fil d'un emplacement neuf : un qui n'en a pas encore, un de plus, ou le moins chargé.
+    fn choose(&mut self) -> usize {
+        let taken: Vec<usize> = self.spots.values().copied().collect();
+        if let Some(free) = (0..self.lines.len()).find(|rank| !taken.contains(rank)) {
+            return free;
+        }
+        if self.lines.len() < MAX_LINES
+            && let Ok(line) = (self.start)()
+        {
+            self.lines.push(line);
+            return self.lines.len() - 1;
+        }
+        let load = |rank: &usize| self.lines[*rank].load();
+        (0..self.lines.len()).min_by_key(load).unwrap_or_default()
+    }
+}
+
 /// Le disque, vu de la fenêtre : des demandes, des réponses, et rien à attendre.
 pub struct Disks {
-    files: Line<FileJob>,
-    recovery: Line<RecoveryJob>,
+    files: RefCell<Files>,
+    recovery: Line<Work, RecoveryJob>,
     replies: Receiver<Reply>,
 }
 
 impl Disks {
-    /// Lance les deux fils sur le vrai disque. `wake` est appelée à chaque réponse, depuis un autre fil : elle réveille la fenêtre.
+    /// Lance les fils sur le vrai disque. `wake` est appelée à chaque réponse, depuis un autre fil : elle réveille la fenêtre.
     ///
     /// # Errors
     /// Le système ne donne pas de fil.
@@ -190,7 +302,7 @@ impl Disks {
         Self::with(SystemDisk, SystemDisk, folders, wake)
     }
 
-    /// Avec d'autres disques, pour les essais : un par fil.
+    /// Avec d'autres disques, pour les essais : un pour les fichiers, un pour les reprises.
     ///
     /// # Errors
     /// Le système ne donne pas de fil.
@@ -201,7 +313,7 @@ impl Disks {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Self>
     where
-        D: Disk<Lock = L> + Send + 'static,
+        D: Disk<Lock = L> + Clone + Send + 'static,
     {
         let (sender, replies) = channel();
         let answer = move |sender: &Sender<Reply>, reply, wake: &dyn Fn()| {
@@ -211,15 +323,19 @@ impl Disks {
         };
         let wake = Arc::new(wake);
         let (own, own_wake) = (sender.clone(), Arc::clone(&wake));
-        let versions = folders.versions.clone();
-        let files = Line::start("fichiers", move |next| {
-            let mut desk = FileDesk::new(files, versions);
-            while let Some((work, job)) = next() {
-                if let Some(reply) = desk.run(work, job) {
-                    answer(&own, Reply::File(work, reply), &*own_wake);
+        let (versions, registry) = (folders.versions.clone(), Registry::default());
+        let start = move || {
+            let (own, own_wake) = (own.clone(), Arc::clone(&own_wake));
+            let (disk, versions, registry) = (files.clone(), versions.clone(), registry.clone());
+            Line::start("fichiers", move |next| {
+                let mut desk = FileDesk::new(disk, versions, registry);
+                while let Some((errand, job)) = next() {
+                    if let Some(reply) = desk.run(&errand, job) {
+                        answer(&own, Reply::File(errand, reply), &*own_wake);
+                    }
                 }
-            }
-        })?;
+            })
+        };
         let recovery = Line::start("reprise", move |next| {
             let mut desk = RecoveryDesk::new(local, folders.recovery, folders.versions);
             while let Some((work, job)) = next() {
@@ -228,8 +344,14 @@ impl Disks {
             }
             desk.close();
         })?;
+        // Le premier tout de suite : sans lui, rien ne marcherait, et il faut le dire.
+        let files = Files {
+            lines: vec![start()?],
+            spots: HashMap::new(),
+            start: Box::new(start),
+        };
         Ok(Self {
-            files,
+            files: RefCell::new(files),
             recovery,
             replies,
         })
@@ -238,7 +360,7 @@ impl Disks {
     /// Dépose une demande. N'attend jamais le disque.
     pub fn send(&self, demand: Demand) {
         match demand {
-            Demand::File(work, job) => self.files.send(work, job),
+            Demand::File(errand, job) => self.files.borrow_mut().send(errand, job),
             Demand::Recovery(work, job) => self.recovery.send(work, job),
         }
     }
@@ -248,14 +370,18 @@ impl Disks {
         self.replies.try_recv().ok()
     }
 
-    /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus. Vrai si tout est fini. Un partage muet peut retenir le fil
-    /// des fichiers bien plus longtemps : il s'arrête avec le programme, et le fichier reste entier.
+    /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus. Vrai si tout est fini. Un partage muet peut retenir son fil
+    /// bien plus longtemps : il s'arrête avec le programme, et le fichier reste entier.
     pub fn finish(self, limit: Duration) -> bool {
         let until = Instant::now() + limit;
-        self.files.close();
+        let files = self.files.into_inner().lines;
+        files.iter().for_each(Line::close);
         self.recovery.close();
-        let kept = self.recovery.wait(until);
-        self.files.wait(until) && kept
+        let mut done = self.recovery.wait(until);
+        for line in &files {
+            done &= line.wait(until);
+        }
+        done
     }
 }
 
@@ -298,10 +424,51 @@ mod tests {
         assert_eq!(done.iter().collect::<Vec<_>>(), [3, 2, 4, 6]);
     }
 
+    /// Un emplacement garde son fil, un autre a le sien, et le neuvième partage celui qui a le moins à faire.
+    #[test]
+    fn un_fil_par_emplacement_et_pas_plus_que_la_borne() {
+        let mut gates = Vec::new();
+        let gate = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..MAX_LINES {
+            let (open, held) = channel::<()>();
+            gates.push(open);
+            gate.lock().unwrap().push(held);
+        }
+        let start = move || {
+            let held = gate.lock().unwrap().remove(0);
+            Line::start("essai", move |next| {
+                let _ = held.recv();
+                while next().is_some() {}
+            })
+        };
+        let mut files = Files {
+            lines: vec![start().unwrap()],
+            spots: HashMap::new(),
+            start: Box::new(start),
+        };
+        let mut send = |path: &str| {
+            let errand = Errand::new(Work::start(), Path::new(path));
+            let spot = errand.spot().clone();
+            files.send(errand, FileJob::Check);
+            (files.spots[&spot], files.lines.len())
+        };
+        assert_eq!(send(r"C:\a"), (0, 1));
+        assert_eq!(send(r"\\serveur\plans\a"), (1, 2));
+        assert_eq!(send(r"C:\b"), (0, 2));
+        for (rank, drive) in ["D", "E", "F", "G", "H", "I"].into_iter().enumerate() {
+            assert_eq!(send(&format!(r"{drive}:\a")), (rank + 2, rank + 3));
+        }
+        // C: en a deux : le moins chargé est le suivant.
+        assert_eq!(send(r"J:\a"), (1, MAX_LINES));
+        assert_eq!(send(r"K:\a"), (2, MAX_LINES));
+        assert_eq!(send(r"J:\b"), (1, MAX_LINES));
+        drop(gates);
+    }
+
     #[test]
     fn un_fil_retenu_ne_retient_pas_la_fermeture() {
         let (_gate, held) = channel::<()>();
-        let line = Line::<(bool, u32)>::start("essai", move |_| {
+        let line = Line::<Work, (bool, u32)>::start("essai", move |_| {
             let _ = held.recv();
         })
         .unwrap();

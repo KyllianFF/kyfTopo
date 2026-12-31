@@ -2,11 +2,12 @@
 
 use kyf_format::MAX_RECOVERY;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::PathBuf;
 
 /// Ce que dit `recovery.json`. Elle n'est lue que dans le dossier des reprises de ce poste : un fichier ordinaire peut en porter
 /// une, écrite par n'importe qui.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Note {
     /// Le nom de l'onglet.
@@ -19,6 +20,19 @@ pub struct Note {
     pub written: u64,
     /// Vrai si l'utilisateur a fermé l'onglet : son travail attend, sans revenir seul.
     pub closed: bool,
+}
+
+/// Sans le chemin entier : voir [`super::Place`].
+impl fmt::Debug for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Note")
+            .field("name", &self.name)
+            .field("path", &self.path.as_deref().map(super::jobs::Hidden))
+            .field("fingerprint", &self.fingerprint)
+            .field("written", &self.written)
+            .field("closed", &self.closed)
+            .finish()
+    }
 }
 
 impl Note {

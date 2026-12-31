@@ -13,10 +13,10 @@ use std::time::Duration;
 /// Combien de parties. `KYFTOPO_GRAINES` en demande davantage.
 const SEEDS: u64 = 200;
 
-struct Dice(u64);
+pub struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
+    pub fn roll(&mut self, sides: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;

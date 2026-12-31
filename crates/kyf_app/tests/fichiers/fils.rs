@@ -4,14 +4,14 @@ use crate::detour::{Act, Detour};
 use crate::monde::{bytes, small};
 use kyf_app::Command;
 use kyf_app::files::{
-    Demand, Disks, FileJob, FileReply, Folders, RecoveryJob, RecoveryReply, Reply, State, Work,
+    Demand, Disks, Errand, FileJob, FileReply, Folders, RecoveryJob, RecoveryReply, Reply, State, Work,
 };
 use kyf_app::model::Position;
 use kyf_app::tabs::Tabs;
-use kyf_storage::{Fault, Secrecy, SystemDisk};
+use kyf_storage::{Cause, Fault, Secrecy, SystemDisk};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,7 @@ const LONG: Duration = Duration::from_secs(30);
 
 /// Un dossier à cet essai. Comme celui des essais de `kyf_storage` : là où le dit `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers
 /// temporaires, et jamais dans un dossier synchronisé.
-struct Folder(PathBuf);
+pub struct Folder(PathBuf);
 
 #[cfg(windows)]
 fn is_synced(place: &Path) -> bool {
@@ -35,7 +35,7 @@ fn is_synced(_place: &Path) -> bool {
 }
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
         let place = std::fs::canonicalize(place).unwrap();
@@ -48,7 +48,7 @@ impl Folder {
     }
 
     /// Un nom simple, sous ce dossier : vérifié avant toute écriture.
-    fn at(&self, name: &str) -> PathBuf {
+    pub fn at(&self, name: &str) -> PathBuf {
         assert!(!name.is_empty() && name.bytes().all(|one| one.is_ascii_alphanumeric() || one == b'.'));
         assert!(!name.starts_with('.') && !name.ends_with('.'));
         let path = self.0.join(name);
@@ -56,9 +56,13 @@ impl Folder {
         path
     }
 
-    fn folders(&self) -> Folders {
+    pub fn folders(&self) -> Folders {
         let folders = Folders::under(&self.at("local"));
-        for folder in [&folders.recovery, &folders.versions] {
+        for folder in [
+            &folders.recovery,
+            &folders.versions,
+            folders.calls.as_ref().unwrap(),
+        ] {
             assert!(folder.starts_with(&self.0));
         }
         folders
@@ -153,7 +157,7 @@ fn un_partage_muet_ne_bloque_pas_la_reprise() {
     })
     .unwrap();
     let (far, near) = (Work::start(), Work::start());
-    disks.send(Demand::File(far, FileJob::Open(path)));
+    disks.send(Demand::File(Errand::new(far, &path), FileJob::Open(path)));
     let saving = kyf_app::session::Session::new(small(2)).saving();
     let write = RecoveryJob::Write(saving, kyf_app::files::Note::default(), Secrecy::Ordinary);
     disks.send(Demand::Recovery(near, write));
@@ -189,8 +193,11 @@ fn une_faute_ne_tue_pas_le_fil() {
         let _ = wake.send(());
     })
     .unwrap();
-    disks.send(Demand::File(Work::start(), FileJob::Open(bad)));
-    disks.send(Demand::File(Work::start(), FileJob::Open(path)));
+    disks.send(Demand::File(Errand::new(Work::start(), &bad), FileJob::Open(bad)));
+    disks.send(Demand::File(
+        Errand::new(Work::start(), &path),
+        FileJob::Open(path),
+    ));
     let mut replies = Vec::new();
     while replies.len() < 2 {
         woken.recv_timeout(LONG).unwrap();
@@ -199,4 +206,110 @@ fn une_faute_ne_tue_pas_le_fil() {
     assert!(matches!(replies[0], Reply::File(_, FileReply::NotOpened(_))));
     assert!(matches!(replies[1], Reply::File(_, FileReply::Opened(_))));
     assert!(disks.finish(LONG));
+}
+
+/// Une faute sur le fil des reprises se rattrape et se dit : pour une copie à écrire, à retirer, et pour la recherche du lancement.
+#[test]
+fn une_faute_ne_tue_pas_le_fil_des_reprises() {
+    let folder = Folder::new();
+    let is_broken = Arc::new(AtomicBool::new(true));
+    let broken = Arc::clone(&is_broken);
+    let disk = Detour {
+        disk: SystemDisk,
+        before: move |_: &Path, _: Act| -> Result<(), Fault> {
+            assert!(!broken.load(Ordering::SeqCst), "faute voulue par l'essai");
+            Ok(())
+        },
+    };
+    let (wake, woken) = channel();
+    let disks = Disks::with(disk.clone(), disk, folder.folders(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    let work = Work::start();
+    let write = |number| {
+        let saving = kyf_app::session::Session::new(small(number)).saving();
+        let note = kyf_app::files::Note::default();
+        Demand::Recovery(work, RecoveryJob::Write(saving, note, Secrecy::Ordinary))
+    };
+    let next = || {
+        woken.recv_timeout(LONG).unwrap();
+        disks.receive().unwrap()
+    };
+    disks.send(write(1));
+    assert!(matches!(
+        next(),
+        Reply::Recovery(_, RecoveryReply::Written(_, Err(_)))
+    ));
+    disks.send(Demand::Recovery(work, RecoveryJob::Discard));
+    next();
+    disks.send(Demand::Recovery(work, RecoveryJob::Leftovers));
+    next();
+    is_broken.store(false, Ordering::SeqCst);
+    disks.send(write(2));
+    assert!(matches!(
+        next(),
+        Reply::Recovery(_, RecoveryReply::Written(_, Ok(())))
+    ));
+    assert!(disks.finish(LONG));
+}
+
+/// Deux emplacements, dont un muet : l'autre enregistre pendant ce temps, et la fermeture n'attend que le temps dit.
+#[test]
+fn un_partage_muet_ne_retarde_pas_un_disque_sain() {
+    let folder = Folder::new();
+    let near = folder.at("a.kyftopo");
+    std::fs::write(&near, bytes(small(1))).unwrap();
+    // Un partage qui n'existe pas : le détour le retient avant que le vrai disque n'en sache rien.
+    let far = PathBuf::from(r"\\partage.invalid\plans\a.kyftopo");
+    let (gate, mute) = channel::<()>();
+    let (mute, held) = (Arc::new(Mutex::new(mute)), far.clone());
+    let disk = Detour {
+        disk: SystemDisk,
+        before: move |path: &Path, _: Act| -> Result<(), Fault> {
+            if path.starts_with(held.parent().unwrap()) {
+                let _ = mute.lock().unwrap().recv();
+                return Err(Fault::new(Cause::Unreachable));
+            }
+            Ok(())
+        },
+    };
+    let (wake, woken) = channel();
+    let disks = Disks::with(disk.clone(), disk, folder.folders(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    disks.send(Demand::File(Errand::new(Work::start(), &far), FileJob::Open(far)));
+    let work = Work::start();
+    disks.send(Demand::File(Errand::new(work, &near), FileJob::Open(near)));
+    woken.recv_timeout(LONG).unwrap();
+    let Some(Reply::File(errand, FileReply::Opened(_))) = disks.receive() else {
+        panic!("le disque sain a attendu")
+    };
+    assert_eq!(errand.work(), work);
+    let start = Instant::now();
+    assert!(!disks.finish(Duration::from_millis(200)));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    drop(gate);
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// Lâchés sans `finish`, les fils font ce qui est demandé, puis s'arrêtent : le réveil qu'ils tenaient est lâché avec eux.
+#[test]
+fn des_fils_laches_s_arretent() {
+    let folder = Folder::new();
+    let path = folder.at("a.kyftopo");
+    std::fs::write(&path, bytes(small(1))).unwrap();
+    let (wake, woken) = channel();
+    let disks = Disks::start(folder.folders(), move || {
+        let _ = wake.send(());
+    })
+    .unwrap();
+    disks.send(Demand::File(
+        Errand::new(Work::start(), &path),
+        FileJob::Open(path),
+    ));
+    drop(disks);
+    woken.recv_timeout(LONG).unwrap();
+    assert_eq!(woken.recv_timeout(LONG), Err(RecvTimeoutError::Disconnected));
 }

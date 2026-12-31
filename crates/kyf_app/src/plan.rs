@@ -182,6 +182,11 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
         .collect()
 }
 
+/// La mémoire que laisserait le plan de ce document, sans le reste du plan : les mêmes routes.
+pub(crate) fn routes_after(document: &Document, memory: &Hints) -> Hints {
+    Hints::new(document, &kyf_layout::layout_after(document, memory))
+}
+
 /// Un plan à calculer. Il se suffit à lui-même : un autre fil peut s'en charger, et le document changer pendant ce temps.
 pub struct Draft {
     pub(crate) version: Version,
