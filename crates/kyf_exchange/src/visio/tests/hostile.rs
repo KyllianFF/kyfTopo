@@ -106,6 +106,135 @@ fn une_archive_trompeuse_est_refusee() {
     }
 }
 
+/// Les mêmes pièges que pour `.kyftopo`.
+#[test]
+fn chaque_archive_piegee_de_la_liste_est_refusee() {
+    let faults = include_str!("../../../../../testdata/archives/pieges.txt").lines();
+    let faults = faults.filter(|line| !line.is_empty() && !line.starts_with('#'));
+    let mut count = 0;
+    for fault in faults {
+        let (kind, value) = fault.split_once(' ').unwrap_or((fault, ""));
+        let number = || value.parse::<i64>().unwrap();
+        let mut parts = packed(&SIEGE);
+        let own = &mut parts[2];
+        let named = |name: &str| Some(Part::new(name, b"x", false));
+        let more = match kind {
+            "nom" => named(value),
+            "long" => named(&"x".repeat(number() as usize)),
+            "signe" => named(&format!("a{}b", char::from(number() as u8))),
+            "double" => named("VISIO/DOCUMENT.XML"),
+            "marque" => {
+                own.flags = number() as u16;
+                None
+            }
+            "methode" => {
+                own.method = number() as u16;
+                None
+            }
+            "controle" => {
+                own.crc ^= 1;
+                None
+            }
+            "taille" => {
+                own.size = own.size.checked_add_signed(number() as i32).unwrap();
+                None
+            }
+            "zip64" => {
+                own.size = u32::MAX;
+                None
+            }
+            "cachee" => {
+                let inner = zip(&[Part::new("b", b"b", false)]);
+                parts.insert(0, Part::new("a", &inner, false));
+                let mut hidden = Part::new("b", b"b", false);
+                hidden.start = Some(31);
+                Some(hidden)
+            }
+            other => panic!("piège inconnu : {other}"),
+        };
+        parts.extend(more);
+        assert!(read(&zip(&parts)).is_err(), "{fault}");
+        count += 1;
+    }
+    assert!(count > 20 && read(&zip(&packed(&SIEGE))).is_ok());
+}
+
+/// Un identifiant se recopie, ou se cherche, pour chaque forme qui le cite : il a une taille.
+#[test]
+fn un_identifiant_demesure_est_refuse() {
+    let long = "9".repeat(201);
+    let fits = "9".repeat(200);
+    let inner = shape(2, SWITCH, 1.0, 2.0, "A", "");
+    let group = |id: &str| {
+        format!("<Shapes><Shape ID=\"{id}\" Type=\"Group\"><Shapes>{inner}</Shapes></Shape></Shapes>")
+    };
+    let style = |id: &str| format!("<Shapes><Shape ID=\"1\" LineStyle=\"{id}\"/></Shapes>");
+    let glued =
+        |id: &str| format!("<Shapes/><Connects><Connect FromSheet=\"1\" ToSheet=\"{id}\"/></Connects>");
+    let pages = |id: &str| {
+        [
+            ("groupe", group(id)),
+            ("style", style(id)),
+            ("collage", glued(id)),
+        ]
+    };
+    for (name, page) in pages(&fits) {
+        assert!(read(&drawing("", &page)).is_ok(), "{name}");
+    }
+    for (name, page) in pages(&long) {
+        assert_eq!(code(&drawing("", &page)), "XCH-008", "{name}");
+    }
+    // Le nom d'un fichier de l'archive : chaque maître peut citer le même.
+    let named = |name: &str| code_or_ok(&with(&[(name, "x")]));
+    assert_eq!(named(&fits), "");
+    assert_eq!(named(&long), "XCH-008");
+    let (list, masters) = SIEGE[4];
+    assert_eq!(
+        code(&with(&[(
+            list,
+            &masters.replace("ID=\"2\"", &format!("ID=\"{long}\""))
+        )])),
+        "XCH-008"
+    );
+}
+
+fn code_or_ok(bytes: &[u8]) -> &'static str {
+    read(bytes).map_or_else(|error| error.code(), |_| "")
+}
+
+/// Mettre une page à plat peut être long : l'arrêt se demande aussi pendant ce temps.
+#[test]
+fn l_arret_s_entend_pendant_la_mise_a_plat() {
+    let shapes: Vec<String> = (1..=5_000)
+        .map(|id| shape(id, SWITCH, id as f64, 5.0, "A", ""))
+        .collect();
+    let bytes = drawing("", &page(&shapes, &[]));
+    let mut calls = 0;
+    // Le premier appel précède la page.
+    let stopped = read_with(&bytes, |_| {
+        calls += 1;
+        calls < 3
+    });
+    assert_eq!(stopped.map(|_| ()).unwrap_err().code(), "XCH-013");
+    assert_eq!(calls, 3);
+}
+
+/// Un projet VBA dont rien ne dit le nom ni le type : le lien qui y mène le trahit.
+#[test]
+fn un_lien_vers_un_projet_vba_suffit_a_refuser() {
+    let (name, links) = SIEGE[3];
+    for kind in ["vbaProject", "VBAPROJECT", "wordVbaProjectSignature"] {
+        for target in ["code.bin", "absent.bin", "pages/pages.xml"] {
+            let link = format!(
+                "<Relationship Id=\"v\" Type=\"http://schemas.microsoft.com/office/2006/relationships/{kind}\" Target=\"{target}\"/>"
+            );
+            let links = links.replace("</Relationships>", &(link + "</Relationships>"));
+            let bytes = with(&[(name, &links), ("visio/code.bin", "x")]);
+            assert_eq!(code(&bytes), "XCH-017", "{kind}, {target}");
+        }
+    }
+}
+
 /// Les octets qui sortent sont comptés un à un : la taille annoncée ne sert qu'à refuser.
 #[test]
 fn une_bombe_s_arrete_vite() {

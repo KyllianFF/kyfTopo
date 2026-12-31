@@ -26,6 +26,7 @@ use roxmltree::Node;
 use shape::{Cells, Sheet};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 /// Le début d'un fichier `.vsd`, et de tout fichier Office protégé par un mot de passe ou des droits.
 const OLD: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
@@ -139,7 +140,7 @@ struct Listed {
     id: String,
     name: String,
     /// Le fichier de son contenu.
-    file: Option<String>,
+    file: Option<Rc<str>>,
     is_background: bool,
     /// L'arrière-plan qu'elle montre.
     behind: Option<String>,
@@ -154,7 +155,7 @@ struct Reader<'a> {
     /// Les maîtres déjà lus, et les styles.
     shared: Shared,
     /// Le nom et le fichier de chaque maître.
-    masters: HashMap<String, (String, Option<String>)>,
+    masters: HashMap<String, (String, Option<Rc<str>>)>,
 }
 
 /// L'enfant de ce nom.
@@ -168,10 +169,10 @@ fn names(node: Node) -> [String; 2] {
 }
 
 /// Le fichier auquel mène l'élément `Rel` d'une page ou d'un maître.
-fn file_of(node: Node, links: &BTreeMap<String, Relation>) -> Option<String> {
+fn file_of(node: Node, links: &BTreeMap<String, Relation>) -> Option<Rc<str>> {
     let rel = child(node, "Rel")?;
     let id = rel.attributes().find(|one| one.name() == "id")?;
-    Some(links.get(id.value())?.target.clone())
+    Some(Rc::clone(&links.get(id.value())?.target))
 }
 
 impl Reader<'_> {
@@ -182,7 +183,7 @@ impl Reader<'_> {
             links
                 .values()
                 .find(|link| link.kind == kind)
-                .map(|link| link.target.clone())
+                .map(|link| Rc::clone(&link.target))
         };
         self.read_styles(&document)?;
         if let Some(masters) = file("masters") {
@@ -218,10 +219,17 @@ impl Reader<'_> {
                 return Err(ImportError::Drawing(drawio::ImportError::Stopped));
             }
             let sheet = self.sheet(listed_page.file.as_deref(), Some(rank + 1))?;
-            self.read_masters(&sheet)?;
+            self.read_masters(&sheet, &mut || watch(&progress))?;
             let hidden = &listed_page.hidden;
-            let flat = page::flatten(&sheet, &listed_page.settings, hidden, &self.shared, &mut copied);
-            let flat = flat.ok_or(ImportError::Drawing(drawio::ImportError::TooComplex))?;
+            let flat = page::flatten(
+                &sheet,
+                &listed_page.settings,
+                hidden,
+                &self.shared,
+                &mut copied,
+                &mut || watch(&progress),
+            );
+            let flat = flat.map_err(ImportError::Drawing)?;
             let behind = listed_page.behind.as_deref();
             let behind = behind.and_then(|id| listed.iter().find(|page| page.is_background && page.id == id));
             let count = |report: &mut Report| {
@@ -256,19 +264,13 @@ impl Reader<'_> {
             return Ok(Sheet::default());
         };
         let text = self.package.read(file, &mut self.budget)?;
-        let xml = self
-            .budget
-            .parse_part(&text, page)
-            .map_err(ImportError::Drawing)?;
+        let xml = package::parse(&text, page, &mut self.budget)?;
         Ok(Sheet::read(xml.root_element()))
     }
 
     fn read_styles(&mut self, document: &str) -> Result<(), ImportError> {
         let text = self.package.read(document, &mut self.budget)?;
-        let xml = self
-            .budget
-            .parse_part(&text, None)
-            .map_err(ImportError::Drawing)?;
+        let xml = package::parse(&text, None, &mut self.budget)?;
         let root = xml.root_element();
         if !root.has_tag_name("VisioDocument") {
             return Err(ImportError::NotVisio);
@@ -290,10 +292,7 @@ impl Reader<'_> {
     fn list_masters(&mut self, file: &str) -> Result<(), ImportError> {
         let links = self.package.relations(file, &mut self.budget)?;
         let text = self.package.read(file, &mut self.budget)?;
-        let xml = self
-            .budget
-            .parse_part(&text, None)
-            .map_err(ImportError::Drawing)?;
+        let xml = package::parse(&text, None, &mut self.budget)?;
         for node in xml
             .root_element()
             .children()
@@ -310,7 +309,7 @@ impl Reader<'_> {
     }
 
     /// Lit les maîtres qu'emploie une page, sauf ceux qui le sont déjà. Les autres ne sont jamais ouverts : un dessin en garde beaucoup.
-    fn read_masters(&mut self, sheet: &Sheet) -> Result<(), ImportError> {
+    fn read_masters(&mut self, sheet: &Sheet, watch: &mut dyn FnMut() -> bool) -> Result<(), ImportError> {
         for id in sheet.shapes.iter().filter_map(|shape| shape.master.as_ref()) {
             if self.shared.masters.contains_key(id) {
                 continue;
@@ -318,8 +317,11 @@ impl Reader<'_> {
             let Some((name, file)) = self.masters.get(id).cloned() else {
                 continue;
             };
+            if !watch() {
+                return Err(ImportError::Drawing(drawio::ImportError::Stopped));
+            }
             let sheet = self.sheet(file.as_deref(), None)?;
-            self.shared.masters.insert(id.clone(), Master { name, sheet });
+            self.shared.masters.insert(id.clone(), Master::new(name, sheet));
         }
         Ok(())
     }
@@ -327,10 +329,7 @@ impl Reader<'_> {
     fn list_pages(&mut self, file: &str) -> Result<Vec<Listed>, ImportError> {
         let links = self.package.relations(file, &mut self.budget)?;
         let text = self.package.read(file, &mut self.budget)?;
-        let xml = self
-            .budget
-            .parse_part(&text, None)
-            .map_err(ImportError::Drawing)?;
+        let xml = package::parse(&text, None, &mut self.budget)?;
         let nodes: Vec<Node> = xml
             .root_element()
             .children()

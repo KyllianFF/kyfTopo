@@ -5,6 +5,7 @@ use super::archive::Archive;
 use crate::drawio::xml::Budget;
 use roxmltree::Node;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 const DRAWING: &str = "application/vnd.ms-visio.drawing.main+xml";
 
@@ -15,12 +16,43 @@ pub struct Package<'a> {
     pub document: String,
 }
 
+/// Octets d'un identifiant, au plus. Il est recopié ou cherché pour chaque forme qui le cite.
+const MAX_ID: usize = 200;
+/// Les attributs qui en portent un.
+const IDS: [&str; 11] = [
+    "ID",
+    "Id",
+    "id",
+    "Master",
+    "MasterShape",
+    "LineStyle",
+    "FillStyle",
+    "TextStyle",
+    "FromSheet",
+    "ToSheet",
+    "BackPage",
+];
+
+/// Lit le XML d'un fichier de l'archive. `page` : la page du dessin, s'il en est une.
+pub fn parse<'t>(
+    text: &'t str,
+    page: Option<usize>,
+    budget: &mut Budget,
+) -> Result<roxmltree::Document<'t>, ImportError> {
+    let xml = budget.parse_part(text, page).map_err(ImportError::Drawing)?;
+    let mut attributes = xml.descendants().flat_map(|node| node.attributes());
+    if attributes.any(|one| one.value().len() > MAX_ID && IDS.contains(&one.name())) {
+        return Err(ImportError::Drawing(crate::drawio::ImportError::TooComplex));
+    }
+    Ok(xml)
+}
+
 /// Un lien d'un fichier à un autre de la même archive.
 pub struct Relation {
     /// Le dernier mot de sa sorte : `pages`, `master`…
     pub kind: String,
     /// Le nom du fichier visé, dans l'archive.
-    pub target: String,
+    pub target: Rc<str>,
 }
 
 impl<'a> Package<'a> {
@@ -52,7 +84,7 @@ impl<'a> Package<'a> {
         };
         let first = package.relations("", budget)?;
         let document = first.into_values().find(|link| link.kind == "document");
-        let document = document.ok_or(ImportError::NotVisio)?.target;
+        let document = document.ok_or(ImportError::NotVisio)?.target.to_string();
         match by_name.get(&document.to_ascii_lowercase()).map(String::as_str) {
             Some(DRAWING) => {}
             Some(kind) if kind.starts_with("application/vnd.ms-visio.") => {
@@ -94,9 +126,14 @@ impl<'a> Package<'a> {
         let Some(text) = self.archive.read(&name, budget)? else {
             return Ok(all);
         };
-        let links = budget.parse_part(&text, None).map_err(ImportError::Drawing)?;
+        let links = parse(&text, None, budget)?;
         for node in links.root_element().children().filter(Node::is_element) {
             let value = |name: &str| node.attribute(name).unwrap_or_default();
+            let kind = value("Type").rsplit('/').next().unwrap_or_default();
+            // Un projet VBA, même sous un autre nom et un autre type, ou s'il manque.
+            if kind.to_ascii_lowercase().contains("vbaproject") {
+                return Err(ImportError::Macros);
+            }
             if value("TargetMode").eq_ignore_ascii_case("External") {
                 continue;
             }
@@ -104,9 +141,10 @@ impl<'a> Package<'a> {
             let Some(target) = joined(folder, value("Target")).filter(|name| self.archive.has(name)) else {
                 continue;
             };
-            let kind = value("Type").rsplit('/').next().unwrap_or_default().to_owned();
-            all.entry(value("Id").to_owned())
-                .or_insert(Relation { kind, target });
+            all.entry(value("Id").to_owned()).or_insert(Relation {
+                kind: kind.to_owned(),
+                target: target.into(),
+            });
         }
         Ok(all)
     }

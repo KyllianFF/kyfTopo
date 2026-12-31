@@ -10,6 +10,8 @@ use std::ops::Range;
 
 /// Fichiers d'une archive, au plus.
 const MAX_ENTRIES: usize = 10_000;
+/// Octets d'un nom, au plus, comme pour `.kyftopo`.
+const MAX_NAME: usize = 200;
 /// Le commentaire d'une archive, au plus : sa taille tient sur deux octets.
 const MAX_COMMENT: usize = 0xffff;
 
@@ -170,6 +172,9 @@ fn entry(
     }
     if [packed, size, start].contains(&0xffff_ffff) {
         return Err(ImportError::Unsupported);
+    }
+    if name.len() > MAX_NAME {
+        return Err(ImportError::Drawing(crate::drawio::ImportError::TooComplex));
     }
     let text = std::str::from_utf8(name).ok().filter(|name| is_plain(name));
     let text = text.ok_or(ImportError::Trapped)?.to_owned();

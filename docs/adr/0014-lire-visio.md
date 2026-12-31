@@ -28,14 +28,15 @@
 
 **Un fichier dont on se méfie**
 
-- `.vsdm`, `.vstm`, `.vssm`, et tout projet VBA, quel que soit le nom du fichier : refusés, avec la marche à suivre. `.vsd`, `.vdx` et les fichiers protégés de même. Gabarits (`.vssx`) et modèles (`.vstx`) : refusés aussi, ce ne sont pas des dessins.
+- `.vsdm`, `.vstm`, `.vssm`, et tout projet VBA que son nom, son type déclaré ou un lien trahit, même sous un autre nom : refusés, avec la marche à suivre. Un projet que rien n'annonce n'est pas cherché dans les octets ; il ne serait de toute façon jamais lu ni lancé. `.vsd`, `.vdx` et les fichiers protégés de même. Gabarits (`.vssx`) et modèles (`.vstx`) : refusés aussi, ce ne sont pas des dessins.
 - **Une formule n'est jamais regardée.** Seule compte la valeur que Visio a gardée à côté.
 - Objets d'autres logiciels, contrôles et connexions de données : jamais ouverts, comptés. Images, dont EMF et WMF : jamais décodées.
 - Un lien vers l'extérieur n'est jamais suivi. Un nom de fichier de l'archive ne sert qu'à chercher dans l'archive, et rien n'est écrit sur le disque.
 - Un maître se recopie dans chaque forme : ces copies sont comptées dans tout le fichier, et trop de copies le font refuser. Un petit fichier n'en fait donc pas un énorme.
+- Un identifiant ou un nom de fichier de l'archive tient en 200 octets, sinon le fichier est refusé ; la valeur d'une cellule se coupe à 256 octets, sauf les données de forme. Ce qui se répète d'une forme à l'autre est emprunté, jamais recopié.
 - Les octets décompressés se comptent à la sortie, contre 32 Mo par fichier et 128 Mo en tout. Une archive dans l'archive n'est jamais ouverte. Noms en double, fichiers qui se recouvrent, noms qui sortent de leur dossier : refusés.
 
-**Un second lecteur d'archive.** Celui de `.kyftopo` ne convient pas : il n'accepte que ce que kyfTopo écrit, et les échanges ne dépendent pas de cette couche. Celui-ci fait deux cents lignes, avec `flate2` et `crc32fast`, déjà dans le programme : aucun paquet de plus.
+**Un second lecteur d'archive.** Celui de `.kyftopo` ne convient pas : il n'accepte que ce que kyfTopo écrit, et les échanges ne dépendent pas de cette couche. Celui-ci fait deux cents lignes, avec `flate2` et `crc32fast`, déjà dans le programme : aucun paquet de plus. Les deux restent séparés exprès, et leurs essais refusent la même liste d'archives piégées, `testdata/archives/pieges.txt`.
 
 **Ce qu'aucun essai ne prouve.** L'exemple est écrit à la main d'après la description publique du format (`[MS-VSDX]`). Restent à voir sur de vrais dessins :
 

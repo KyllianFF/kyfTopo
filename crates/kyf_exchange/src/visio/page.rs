@@ -5,7 +5,7 @@ use super::names;
 use super::shape::{Cells, Property, Shape, Sheet, Sort, Step, trace};
 use crate::drawio::cells::{self, Area, Cell, Given};
 use crate::drawio::shapes::Look;
-use crate::drawio::text;
+use crate::drawio::{ImportError, text};
 use kyf_model::{Position, fold, one_line};
 use std::collections::{HashMap, HashSet};
 
@@ -17,14 +17,32 @@ const FLAT: f64 = 0.5;
 pub const MAX_COPIED: usize = 64 * 1024 * 1024;
 /// Ce que compte un point d'un tracé.
 const POINT: usize = 16;
+/// Formes entre deux demandes d'arrêt.
+const WATCHED: usize = 1_024;
 /// Styles qui se suivent, au plus : ils peuvent tourner en rond.
 const MAX_STYLES: usize = 16;
 
 /// Un maître : son nom, et ses formes.
 #[derive(Default)]
 pub struct Master {
-    pub name: String,
-    pub sheet: Sheet,
+    name: String,
+    sheet: Sheet,
+    /// Le rang de chaque forme, par identifiant.
+    ranks: HashMap<String, usize>,
+}
+
+impl Master {
+    pub fn new(name: String, sheet: Sheet) -> Self {
+        let mut ranks = HashMap::with_capacity(sheet.shapes.len());
+        for (rank, shape) in sheet.shapes.iter().enumerate() {
+            ranks.entry(shape.id.clone()).or_insert(rank);
+        }
+        Self { name, sheet, ranks }
+    }
+
+    fn part(&self, id: &str) -> Option<&Shape> {
+        self.sheet.shapes.get(*self.ranks.get(id)?)
+    }
 }
 
 /// Une feuille de style.
@@ -93,17 +111,17 @@ impl Frame {
     }
 }
 
-/// Une forme mise à plat. Ses textes sont à elle : le lecteur commun les emprunte.
-struct Drawn {
-    id: String,
-    parent: String,
+/// Une forme mise à plat. Ce qu'elle tient du fichier est emprunté : recopié dans chaque forme, un long texte en ferait un immense.
+struct Drawn<'a> {
+    id: &'a str,
+    parent: &'a str,
     is_line: bool,
     look: Look,
     name: String,
     area: Area,
-    label: String,
+    label: &'a str,
     style: String,
-    ends: [Option<String>; 2],
+    ends: [Option<&'a str>; 2],
     points: [Option<Position>; 2],
     waypoints: Vec<Position>,
     /// Où est son texte le long d'un trait, de −1 à 1.
@@ -115,8 +133,8 @@ struct Drawn {
 }
 
 /// Une page mise à plat.
-pub struct Flat {
-    all: Vec<Drawn>,
+pub struct Flat<'a> {
+    all: Vec<Drawn<'a>>,
     strangers: usize,
     /// Poignées collées à une forme : les branches d'un réseau dessiné en barre ou en anneau.
     pub handles: usize,
@@ -196,14 +214,26 @@ impl<'a> Seen<'a> {
 }
 
 /// Met une page à plat. `page` : les réglages de sa feuille. `hidden` : ses calques cachés. `left` : ce qui reste de [`MAX_COPIED`].
-/// `None` si ses maîtres recopient trop.
-pub fn flatten(
-    sheet: &Sheet,
+/// `watch` : s'il rend faux, tout s'arrête.
+///
+/// # Errors
+/// Ses maîtres recopient trop, ou l'arrêt est demandé.
+pub fn flatten<'a>(
+    sheet: &'a Sheet,
     page: &Cells,
     hidden: &HashSet<String>,
-    shared: &Shared,
+    shared: &'a Shared,
     left: &mut usize,
-) -> Option<Flat> {
+    watch: &mut dyn FnMut() -> bool,
+) -> Result<Flat<'a>, ImportError> {
+    let mut go_on = |rank: usize| {
+        let is_stopped = rank % WATCHED == WATCHED - 1 && !watch();
+        if is_stopped {
+            Err(ImportError::Stopped)
+        } else {
+            Ok(())
+        }
+    };
     let shapes = &sheet.shapes;
     let mut ranks: HashMap<&str, usize> = HashMap::with_capacity(shapes.len());
     for (rank, shape) in shapes.iter().enumerate() {
@@ -217,7 +247,9 @@ pub fn flatten(
     };
 
     for rank in 0..shapes.len() {
-        *left = left.checked_sub(seen(rank).copied())?;
+        go_on(rank)?;
+        let copied = left.checked_sub(seen(rank).copied());
+        *left = copied.ok_or(ImportError::TooComplex)?;
     }
 
     // Un morceau d'icône, venu du maître avec elle, n'est gardé que s'il porte un texte écrit sur cette page.
@@ -231,9 +263,11 @@ pub fn flatten(
                     .is_some_and(|text| !text.trim().is_empty())
         })
         .collect();
-    let mut looks: Vec<Look> = (0..shapes.len())
-        .map(|rank| look(&seen(rank), bases[rank].0, is_part(rank)))
-        .collect();
+    let mut looks = Vec::with_capacity(shapes.len());
+    for (rank, (name, _)) in bases.iter().enumerate() {
+        go_on(rank)?;
+        looks.push(look(&seen(rank), *name, is_part(rank)));
+    }
 
     // La forme gardée la plus proche, elle-même comprise.
     let kept_above = |kept: &[bool], mut rank: usize| loop {
@@ -252,7 +286,7 @@ pub fn flatten(
     }
     draw_groups(shapes, &glued, &mut looks, &mut kept);
 
-    let mut ends: HashMap<&str, [Option<String>; 2]> = HashMap::new();
+    let mut ends: HashMap<&str, [Option<&str>; 2]> = HashMap::new();
     let mut handles = 0;
     for glue in &sheet.glues {
         let Some(side) = glue.side else {
@@ -264,13 +298,14 @@ pub fn flatten(
             .and_then(|rank| kept_above(&kept, *rank));
         let own = &mut ends.entry(&glue.line).or_default()[side];
         if own.is_none() {
-            *own = to.map(|rank| shapes[rank].id.clone());
+            *own = to.map(|rank| shapes[rank].id.as_str());
         }
     }
 
     let mut frames: Vec<Frame> = Vec::with_capacity(shapes.len());
     let mut all = Vec::new();
     for (rank, shape) in shapes.iter().enumerate() {
+        go_on(rank)?;
         let one = seen(rank);
         let outer = shape
             .parent
@@ -284,13 +319,13 @@ pub fn flatten(
         let is_line = one.is_line() && !is_part(rank);
         let parent = shape.parent.and_then(|parent| kept_above(&kept, parent));
         let mut drawn = Drawn {
-            id: shape.id.clone(),
-            parent: parent.map(|parent| shapes[parent].id.clone()).unwrap_or_default(),
+            id: &shape.id,
+            parent: parent.map_or("", |parent| &shapes[parent].id),
             is_line,
             look: looks[rank],
             name: shown_name(shape, bases[rank].0, looks[rank]),
             area: Area::default(),
-            label: one.text().to_owned(),
+            label: one.text(),
             style: String::new(),
             ends: [None, None],
             points: [None; 2],
@@ -311,7 +346,7 @@ pub fn flatten(
         read_data(&one, &mut drawn);
         all.push(drawn);
     }
-    Some(Flat {
+    Ok(Flat {
         all,
         strangers: sheet.strangers,
         handles,
@@ -322,7 +357,6 @@ pub fn flatten(
 fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a str>, Option<&'a Shape>)> {
     let mut found: Vec<(Option<&Master>, Option<&'a str>, Option<&'a Shape>)> =
         Vec::with_capacity(shapes.len());
-    let mut indexes: HashMap<*const Master, HashMap<&str, &Shape>> = HashMap::new();
     for shape in shapes {
         if let Some(master) = shape.master.as_ref().and_then(|id| shared.masters.get(id)) {
             found.push((Some(master), Some(&master.name), master.sheet.shapes.first()));
@@ -330,16 +364,8 @@ fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a str>, Opti
         }
         // Un morceau vient du maître de son groupe.
         let master = shape.parent.and_then(|parent| found[parent].0);
-        let base = master
-            .zip(shape.master_shape.as_deref())
-            .and_then(|(master, id)| {
-                let index = indexes.entry(std::ptr::from_ref(master)).or_insert_with(|| {
-                    let all = master.sheet.shapes.iter().rev();
-                    all.map(|shape| (shape.id.as_str(), shape)).collect()
-                });
-                index.get(id).copied()
-            });
-        found.push((master, None, base));
+        let base = master.zip(shape.master_shape.as_deref());
+        found.push((master, None, base.and_then(|(master, id)| master.part(id))));
     }
     found.into_iter().map(|(_, name, base)| (name, base)).collect()
 }
@@ -672,7 +698,7 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
         && let Some(at) = find(&["networkname", "hostname", "nomreseau", "nomdhote"])
     {
         let name = one_line(filled[at].2);
-        if drawn.label.is_empty() || one_line(&drawn.label) == name {
+        if drawn.label.is_empty() || one_line(drawn.label) == name {
             taken.push(at);
             drawn.data.push(("hostname", name));
         }
@@ -688,7 +714,7 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
     }
 }
 
-impl Flat {
+impl Flat<'_> {
     /// Les cellules que lit la suite, commune à draw.io.
     pub fn cells(&self) -> cells::Cells<'_> {
         let all = self.all.iter().map(|one| {
@@ -707,10 +733,10 @@ impl Flat {
                 .iter()
                 .map(|(key, value)| (*key, value.as_str()))
                 .collect();
-            let mut cell = Cell::given(&one.id, &one.parent, sort, one.area, given);
-            cell.label = &one.label;
+            let mut cell = Cell::given(one.id, one.parent, sort, one.area, given);
+            cell.label = one.label;
             cell.style = cells::Style(&one.style);
-            cell.ends = [0, 1].map(|side| one.ends[side].as_deref());
+            cell.ends = one.ends;
             cell.points = one.points;
             cell.waypoints.clone_from(&one.waypoints);
             if one.is_line {

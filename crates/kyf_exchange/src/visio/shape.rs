@@ -44,34 +44,78 @@ const KEPT: [&str; 30] = [
     "Label",
 ];
 
-/// Les valeurs des cellules d'une forme, sans celles qui sont vides.
+/// Octets gardés d'une valeur. Aucune de celles qui servent n'approche de cela, et celles d'un maître se relisent pour chaque copie.
+const MAX_VALUE: usize = 256;
+
+/// La valeur d'une cellule.
+#[derive(Clone, Debug)]
+struct Kept {
+    name: &'static str,
+    text: String,
+    /// Son nombre, ramené à [`FAR`]. `None` si elle n'en est pas un.
+    number: Option<f64>,
+    /// Ce nombre ne se lit pas, ou il est démesuré.
+    is_wrong: bool,
+}
+
+impl Kept {
+    fn new(name: &'static str, text: &str) -> Self {
+        // Celles d'une donnée de forme ne servent qu'une fois.
+        let is_data = ["Value", "Label"].contains(&name);
+        let end = if is_data {
+            text.len()
+        } else {
+            text.floor_char_boundary(MAX_VALUE)
+        };
+        let text = &text[..end];
+        let read = || text.trim().parse::<f64>().ok().filter(|value| value.is_finite());
+        let read = if is_data { None } else { read() };
+        let number = read.map(|read| read.clamp(-FAR, FAR));
+        Self {
+            name,
+            text: text.to_owned(),
+            number,
+            is_wrong: number.is_none() || number != read,
+        }
+    }
+}
+
+/// Les valeurs des cellules d'une forme, sans celles qui sont vides. Chaque nom y est une fois : la dernière valeur compte.
 #[derive(Clone, Debug, Default)]
-pub struct Cells(Vec<(&'static str, String)>);
+pub struct Cells(Vec<Kept>);
 
 impl Cells {
     pub fn read(node: Node) -> Self {
-        let cells = node.children().filter(|node| node.has_tag_name("Cell"));
-        let cells = cells.filter_map(|cell| {
-            let name = cell.attribute("N")?;
-            let name = KEPT.iter().find(|kept| **kept == name)?;
-            let value = cell.attribute("V").filter(|value| !value.is_empty())?;
-            Some((*name, value.to_owned()))
-        });
-        Self(cells.collect())
+        let mut cells = Self::default();
+        for cell in node.children().filter(|node| node.has_tag_name("Cell")) {
+            let name = cell.attribute("N").unwrap_or_default();
+            let name = KEPT.iter().find(|kept| **kept == name);
+            let value = cell.attribute("V").filter(|value| !value.is_empty());
+            let Some((name, value)) = name.zip(value) else {
+                continue;
+            };
+            let kept = Kept::new(name, value);
+            match cells.0.iter_mut().find(|own| own.name == *name) {
+                Some(own) => *own = kept,
+                None => cells.0.push(kept),
+            }
+        }
+        cells
+    }
+
+    fn find(&self, name: &str) -> Option<&Kept> {
+        self.0.iter().find(|own| own.name == name)
     }
 
     pub fn get(&self, name: &str) -> Option<&str> {
-        let own = self.0.iter().rfind(|(own, _)| *own == name);
-        own.map(|(_, value)| value.as_str())
+        self.find(name).map(|own| own.text.as_str())
     }
 
     /// Un nombre. `is_wrong` passe à vrai s'il ne se lit pas, ou s'il est démesuré.
     pub fn number(&self, name: &str, is_wrong: &mut bool) -> Option<f64> {
-        let text = self.get(name)?;
-        let read = text.trim().parse::<f64>().ok().filter(|value| value.is_finite());
-        let kept = read.unwrap_or_default().clamp(-FAR, FAR);
-        *is_wrong |= read != Some(kept);
-        read.map(|_| kept)
+        let own = self.find(name)?;
+        *is_wrong |= own.is_wrong;
+        own.number
     }
 }
 
@@ -407,5 +451,33 @@ impl Sheet {
             sheet.glues.push(Glue { line, side, to });
         }
         sheet
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La valeur d'un maître se relit pour chacune de ses copies : elle est courte, et ne se cherche pas parmi des milliers.
+    #[test]
+    fn une_cellule_garde_peu() {
+        let many = "<Cell N=\"PinX\" V=\"1\"/>".repeat(5_000);
+        let long = ";".repeat(100_000);
+        let text = format!(
+            "<Row>{many}<Cell N=\"PinX\" V=\"2\"/><Cell N=\"LayerMember\" V=\"é{long}\"/><Cell N=\"PinY\" V=\"{}1\"/>\
+             <Cell N=\"Value\" V=\"{long}\"/></Row>",
+            "9".repeat(100_000)
+        );
+        let xml = roxmltree::Document::parse(&text).unwrap();
+        let cells = Cells::read(xml.root_element());
+        assert_eq!(cells.0.len(), 4);
+        // La dernière compte.
+        assert_eq!(cells.number("PinX", &mut false), Some(2.0));
+        assert!(cells.get("LayerMember").unwrap().len() <= 256);
+        let mut is_wrong = false;
+        cells.number("PinY", &mut is_wrong);
+        assert!(is_wrong && cells.get("PinY").unwrap().len() <= 256);
+        // Une donnée de forme garde la sienne : elle ne sert qu'une fois.
+        assert_eq!(cells.get("Value").unwrap().len(), long.len());
     }
 }
