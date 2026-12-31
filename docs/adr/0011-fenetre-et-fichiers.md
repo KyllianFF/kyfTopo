@@ -21,7 +21,7 @@
 **Écarté.**
 
 - Les fenêtres de Windows appelées directement : une centaine de lignes `unsafe` de plus à tenir.
-- Une barre de titre à nous dès maintenant : elle change la fenêtre entière, et viendra seule.
+- Une barre de titre à nous dès maintenant : elle change la fenêtre entière, et viendra seule. La décision 17 la reprend.
 - La commande de mise au premier plan d'egui : elle simule un appui sur Alt, et prend le clavier même au milieu d'une frappe ailleurs.
 - Demander à la fermeture s'il faut enregistrer : tout est déjà gardé.
 

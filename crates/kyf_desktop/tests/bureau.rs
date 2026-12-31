@@ -1,5 +1,5 @@
 //! Ouvre la vraie fenêtre, l'agrandit par à-coups, et lit à l'écran la partie découverte pendant que l'image
-//! suivante est retenue.
+//! suivante est retenue. Puis recommence sans la barre de titre de Windows, avec notre écouteur, et agrandit la fenêtre à tout l'écran.
 //!
 //! Il prend l'écran : il ne tourne qu'avec `--ignored` et `KYFTOPO_BUREAU=1`, sur la machine Windows de la CI
 //! (`.github/workflows/verification.yml`). Jamais sur un poste où quelqu'un travaille.
@@ -35,6 +35,7 @@ mod windows {
     use kyf_desktop::app::{App, Sample};
     use kyf_desktop::theme;
     use kyf_windows::screen::pixel;
+    use kyf_windows::{Area, TitleBar, Zones};
     use std::process::ExitCode;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
@@ -50,6 +51,10 @@ mod windows {
     const WITNESS: [u8; 3] = [200, 0, 200];
     /// Le temps que Windows montre la fenêtre agrandie, l'image étant retenue.
     const HELD: Duration = Duration::from_millis(300);
+    /// Le même, quand elle prend tout l'écran : Windows l'anime.
+    const HELD_WHOLE: Duration = Duration::from_millis(700);
+    /// Le temps que la fenêtre se pose.
+    const SETTLED: Duration = Duration::from_millis(800);
     /// Au-delà, quelque chose n'arrive pas.
     const LIMIT: Duration = Duration::from_secs(60);
 
@@ -67,7 +72,8 @@ mod windows {
     struct Report {
         lines: Vec<String>,
         faults: usize,
-        done: bool,
+        /// Fenêtres allées jusqu'au bout.
+        done: usize,
     }
 
     enum Stage {
@@ -81,13 +87,21 @@ mod windows {
             series: usize,
             next: usize,
         },
+        /// Tout l'écran est demandé, puis rendu. `back` : la taille d'avant, une fois l'image agrandie passée.
+        Whole {
+            back: Option<Vec2>,
+            since: Instant,
+        },
         Close,
     }
 
     struct Held {
         app: App,
+        /// Notre écouteur, sur la fenêtre sans décorations.
+        bar: Option<TitleBar>,
         stage: Stage,
         started: Instant,
+        is_done: bool,
         /// Taille de la dernière image montrée, en pixels.
         shown: Vec2,
         report: Arc<Mutex<Report>>,
@@ -103,6 +117,13 @@ mod windows {
             self.stage = match stage {
                 Stage::Settle { series, since } => {
                     let Some((theme, witness)) = SERIES.get(series).copied() else {
+                        if self.bar.is_some() {
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+                            self.stage = Stage::Whole {
+                                back: None,
+                                since: Instant::now(),
+                            };
+                        }
                         return;
                     };
                     match since {
@@ -115,9 +136,7 @@ mod windows {
                             }
                         }
                         // L'ouverture de la fenêtre est animée : on attend qu'elle soit finie.
-                        Some(at) if at.elapsed() < Duration::from_millis(800) => {
-                            Stage::Settle { series, since }
-                        }
+                        Some(at) if at.elapsed() < SETTLED => Stage::Settle { series, since },
                         Some(_) => {
                             if let Some(color) = witness {
                                 self.check(kyf_windows::set_background(frame, color), "témoin posé");
@@ -128,7 +147,8 @@ mod windows {
                     }
                 }
                 Stage::Grow { series, next } if grown => {
-                    self.look(frame, series, size);
+                    self.look(frame, series, size, HELD);
+                    self.line(frame, series, size);
                     match SIZES.get(next + 1) {
                         Some(to) => {
                             resize(*to);
@@ -143,17 +163,40 @@ mod windows {
                         },
                     }
                 }
+                Stage::Whole { back: None, .. } if grown => {
+                    self.look(frame, SERIES.len() - 1, size, HELD_WHOLE);
+                    Stage::Whole {
+                        back: Some(self.shown),
+                        since: Instant::now(),
+                    }
+                }
+                Stage::Whole {
+                    back: Some(back),
+                    since,
+                } if since.elapsed() >= SETTLED => {
+                    let is_whole = ctx.input(|input| input.viewport().maximized == Some(true));
+                    if is_whole {
+                        self.whole(frame, size);
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+                        Stage::Whole {
+                            back: Some(back),
+                            since: Instant::now(),
+                        }
+                    } else {
+                        self.check(size == back, &format!("rendue à {back:?} : {size:?}"));
+                        Stage::Close
+                    }
+                }
                 same => same,
             };
             self.shown = size;
         }
 
         /// Lit la partie découverte. L'image en cours n'est pas encore partie : l'écran montre l'ancienne, plus petite.
-        fn look(&self, frame: &eframe::Frame, series: usize, size: Vec2) {
-            std::thread::sleep(HELD);
-            let (theme, witness) = SERIES[series];
-            let ground = theme::color(theme::Palette::of(theme).scene, kyf_scene::Token::Plan);
-            let wanted = witness.unwrap_or([ground.r(), ground.g(), ground.b()]);
+        fn look(&self, frame: &eframe::Frame, series: usize, size: Vec2, held: Duration) {
+            std::thread::sleep(held);
+            let (theme, _) = SERIES[series];
+            let wanted = wanted(series);
             let old = self.shown;
             for share in [0.2, 0.5, 0.8] {
                 let right = vec2(old.x + (size.x - old.x) * share, size.y * share);
@@ -171,6 +214,48 @@ mod windows {
             }
         }
 
+        /// Sans décorations, Windows ne doit rien dessiner à lui en haut : ni ses boutons dans le coin découvert, ni une ligne qui tranche.
+        fn line(&self, frame: &eframe::Frame, series: usize, size: Vec2) {
+            if self.bar.is_none() {
+                return;
+            }
+            let wanted = wanted(series);
+            // Le coin lui-même peut être arrondi.
+            let (right, left) = (size.x as i32 - 12, self.shown.x as i32 + 2);
+            let wrong = (left.max(right - 150)..right)
+                .step_by(6)
+                .flat_map(|x| [3, 10, 20, 30].map(|y| (x, y)))
+                .map(|(x, y)| (x, y, pixel(frame, x, y)))
+                .find(|(.., seen)| !seen.is_some_and(|seen| close(seen, wanted)));
+            self.check(
+                wrong.is_none(),
+                &format!("coin en haut à droite, série {series} : {wrong:?} pour {wanted:?}"),
+            );
+            // Avec son ombre, Windows garde une ligne au-dessus du contenu. Un gris passe ; pas du noir sur le clair, ni du blanc sur le sombre.
+            let (ground, above) = (ground(SERIES[series].0), pixel(frame, size.x as i32 / 2, -1));
+            let is_quiet =
+                above.is_some_and(|above| above.iter().zip(ground).all(|(a, b)| a.abs_diff(b) <= 128));
+            self.check(
+                is_quiet,
+                &format!("ligne du haut, série {series} : {above:?} sur {ground:?}"),
+            );
+        }
+
+        /// Agrandie, elle tient dans l'écran : ses quatre coins s'y voient.
+        fn whole(&self, frame: &eframe::Frame, size: Vec2) {
+            let (right, bottom) = (size.x as i32 - 1, size.y as i32 - 1);
+            for (x, y) in [(0, 0), (right, 0), (0, bottom), (right, bottom)] {
+                let seen = pixel(frame, x, y);
+                self.check(seen.is_some(), &format!("agrandie, coin {x} {y} : {seen:?}"));
+            }
+            // Rien de l'application n'est de la couleur du témoin : la dernière image couvre donc toute la fenêtre.
+            let edge = pixel(frame, right - 2, bottom / 2);
+            self.check(
+                edge.is_some_and(|edge| !close(edge, WITNESS)),
+                &format!("agrandie, bord droit : {edge:?}"),
+            );
+        }
+
         fn check(&self, good: bool, what: &str) {
             self.say(format!("{} {what}", if good { "  bon  " } else { "FAUTE  " }));
             if !good {
@@ -185,6 +270,17 @@ mod windows {
                 .lines
                 .push(line);
         }
+    }
+
+    fn ground(theme: Theme) -> [u8; 3] {
+        let ground = theme::color(theme::Palette::of(theme).scene, kyf_scene::Token::Plan);
+        [ground.r(), ground.g(), ground.b()]
+    }
+
+    /// La couleur attendue dans la partie découverte.
+    fn wanted(series: usize) -> [u8; 3] {
+        let (theme, witness) = SERIES[series];
+        witness.unwrap_or_else(|| ground(theme))
     }
 
     /// L'écran peut arrondir une couleur d'une unité.
@@ -206,48 +302,92 @@ mod windows {
             }
             self.step(&ctx, frame);
             if matches!(self.stage, Stage::Close) {
-                self.report.lock().unwrap_or_else(PoisonError::into_inner).done = true;
+                if !std::mem::replace(&mut self.is_done, true) {
+                    self.report.lock().unwrap_or_else(PoisonError::into_inner).done += 1;
+                }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
             ctx.request_repaint();
         }
+
+        /// Comme le fera l'application : l'écouteur part avant celui d'AccessKit.
+        fn on_exit(&mut self) {
+            self.bar = None;
+        }
     }
 
-    pub fn open() -> ExitCode {
-        let report = Arc::new(Mutex::new(Report::default()));
+    fn run(is_ours: bool, report: &Arc<Mutex<Report>>) -> eframe::Result {
         let mut options = kyf_desktop::options();
         options.viewport = options
             .viewport
             .with_inner_size(SIZES[0])
             .with_position([20.0, 20.0])
-            .with_window_level(WindowLevel::AlwaysOnTop);
-        let kept = Arc::clone(&report);
-        let ran = eframe::run_native(
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_decorations(!is_ours);
+        let report = Arc::clone(report);
+        eframe::run_native(
             "kyfTopo",
             options,
             Box::new(move |context| {
                 theme::install(&context.egui_ctx);
-                Ok(Box::new(Held {
+                // Ici, AccessKit est déjà posé.
+                let bar = is_ours.then(|| TitleBar::install(context)).flatten();
+                let held = Held {
                     app: App::with(Sample::Siege, String::new()),
+                    bar,
                     stage: Stage::Settle {
                         series: 0,
                         since: None,
                     },
                     started: Instant::now(),
+                    is_done: false,
                     shown: Vec2::ZERO,
-                    report: kept,
-                }))
+                    report,
+                };
+                held.say(format!(
+                    "fenêtre {}",
+                    if is_ours {
+                        "sans décorations"
+                    } else {
+                        "de Windows"
+                    }
+                ));
+                held.check(held.bar.is_some() == is_ours, "écouteur posé");
+                if let Some(bar) = &held.bar {
+                    bar.set(Zones {
+                        drag: vec![Area {
+                            left: 0,
+                            top: 0,
+                            right: 300,
+                            bottom: 40,
+                        }],
+                        maximize: Some(Area {
+                            left: 400,
+                            top: 0,
+                            right: 446,
+                            bottom: 40,
+                        }),
+                        edge: 6,
+                    });
+                }
+                Ok(Box::new(held))
             }),
-        );
+        )
+    }
+
+    pub fn open() -> ExitCode {
+        let report = Arc::new(Mutex::new(Report::default()));
+        // Celle de Windows, puis la nôtre. eframe rend la main entre les deux.
+        let ran = [false, true].map(|is_ours| run(is_ours, &report));
         let report = report.lock().unwrap_or_else(PoisonError::into_inner);
         for line in &report.lines {
             println!("{line}");
         }
-        if let Err(error) = &ran {
+        for error in ran.iter().filter_map(|ran| ran.as_ref().err()) {
             println!("fenêtre impossible à ouvrir : {error}");
         }
         println!("bureau : {} faute(s)", report.faults);
-        if ran.is_ok() && report.done && report.faults == 0 {
+        if ran.iter().all(Result::is_ok) && report.done == ran.len() && report.faults == 0 {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
