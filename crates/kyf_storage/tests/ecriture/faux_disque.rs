@@ -343,9 +343,13 @@ impl FakeDisk {
                     };
                     (path.clone(), Rc::new(RefCell::new(file)))
                 });
+                let names: Names = names.collect();
+                // Un dossier retiré après son dernier fichier revient avec lui.
+                let mut folders = state.folders.clone();
+                folders.extend(names.keys().filter_map(|path| path.parent()).map(Path::to_owned));
                 let mut after = State {
-                    names: names.collect(),
-                    folders: state.folders.clone(),
+                    names,
+                    folders,
                     clock: state.clock + Duration::from_secs(60),
                     ..State::default()
                 };
@@ -632,7 +636,7 @@ impl Disk for FakeDisk {
             state.names.remove(path);
             state.names.insert(place.clone(), file);
             state.barrier();
-            Ok(Some(Binned::new(place)))
+            Ok(Some(Binned::new(place, known)))
         })
     }
 
@@ -641,6 +645,9 @@ impl Disk for FakeDisk {
             let Some(file) = state.names.get(binned.place()).cloned() else {
                 return Err(Fault::windows(2));
             };
+            if number(&file) != binned.identity() {
+                return Err(Fault::new(Cause::Missing));
+            }
             if state.names.contains_key(path) {
                 return Err(Fault::windows(183));
             }
@@ -683,6 +690,14 @@ impl Disk for FakeDisk {
             }
             Ok(number(&file))
         })
+    }
+
+    fn has_other_name(&self, path: &Path) -> bool {
+        let found = self.act("has_other_name", path, |state| {
+            let file = state.file(path)?;
+            Ok(state.names.values().filter(|one| Rc::ptr_eq(one, &file)).count() > 1)
+        });
+        found.unwrap_or(false)
     }
 
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {

@@ -596,6 +596,11 @@ pub fn notice(notice: &Notice) -> Phrase {
             bold(name, text, Some(Button::Restore))
         }
         Notice::Restored(name) => bold(name, " est revenu à sa place.", None),
+        Notice::NotRestored(name, failure) if failure.cause() == Some(Cause::Missing) => bold(
+            name,
+            " n'est plus dans la Corbeille de Windows : il n'est pas revenu.",
+            None,
+        ),
         Notice::NotRestored(name, failure) => {
             let text = format!(" est toujours dans la Corbeille de Windows. {}", why(failure));
             bold(name, &text, None)
@@ -802,11 +807,20 @@ pub fn erase(doomed: &Doomed) -> Asked {
     } else {
         format!("{} et {last} seront effacés de ce poste.", parts.join(", "))
     };
-    let unsaved = if doomed.has_unsaved() {
-        " Votre dernier travail n'est pas dans le fichier : il sera perdu aussi."
-    } else {
-        ""
+    let unsaved = match (doomed.has_unsaved(), doomed.has_leftover()) {
+        (true, false) => " Votre dernier travail n'est pas dans le fichier : il sera perdu aussi.",
+        (false, true) => " Un travail à reprendre n'est pas dans le fichier : il sera perdu aussi.",
+        (true, true) => {
+            " Votre dernier travail et un travail à reprendre ne sont pas dans le fichier : ils seront perdus aussi."
+        }
+        (false, false) => "",
     };
+    let unreadable = match doomed.unreadable() {
+        0 => String::new(),
+        1 => " Une copie illisible reste sur ce poste.".to_owned(),
+        many => format!(" {} copies illisibles restent sur ce poste.", count(many)),
+    };
+    let other = other_name(doomed);
     let tab = if doomed.is_open() {
         " Son onglet sera fermé."
     } else {
@@ -818,10 +832,18 @@ pub fn erase(doomed: &Doomed) -> Asked {
         )),
         ..asked(
             &format!("Supprimer « {} » pour de bon ?", doomed.name()),
-            &format!("{what}{unsaved}{tab} Ce geste ne s'annule pas."),
+            &format!("{what}{unsaved}{other}{unreadable}{tab} Ce geste ne s'annule pas."),
             &[Button::Erase, Button::Cancel],
             Button::Cancel,
         )
+    }
+}
+
+fn other_name(doomed: &Doomed) -> &'static str {
+    if doomed.has_other_name() {
+        " Ce fichier existe aussi sous un autre nom : son contenu restera."
+    } else {
+        ""
     }
 }
 
@@ -832,13 +854,19 @@ pub fn no_bin(doomed: &Doomed) -> Asked {
     } else {
         "à un endroit sans Corbeille"
     };
+    let kept = if doomed.has_leftover() {
+        "ses versions et son brouillon restent"
+    } else {
+        "ses versions restent"
+    };
     Asked {
-        help: Some("Si vous l'effacez, ses versions restent 30 jours sur ce poste.".to_owned()),
+        help: Some(format!("Si vous l'effacez, {kept} sur ce poste.")),
         ..asked(
             "Pas de Corbeille à cet endroit",
             &format!(
-                "« {} » est {place} : Windows l'effacerait tout de suite. Rien n'a été supprimé.",
-                doomed.name()
+                "« {} » est {place} : Windows l'effacerait tout de suite. Rien n'a été supprimé.{}",
+                doomed.name(),
+                other_name(doomed)
             ),
             &[Button::EraseFile, Button::KeepFile],
             Button::KeepFile,

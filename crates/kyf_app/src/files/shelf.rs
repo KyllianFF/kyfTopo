@@ -2,12 +2,14 @@
 
 use super::jobs::Hidden;
 use super::recents::Recents;
+use super::unfinished::Unfinished;
 use super::{Failure, Saving, Work, open, shown_name, shown_path};
 use crate::file_texts::Moment;
 use crate::plan::Version as Revision;
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
+    Whereabouts as Found,
 };
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -53,7 +55,6 @@ pub enum Whereabouts {
 
 impl Whereabouts {
     pub(super) fn of(found: kyf_storage::Whereabouts) -> Self {
-        use kyf_storage::Whereabouts as Found;
         match found {
             Found::Here | Found::Unsure => Self::Here,
             Found::Online => Self::Online,
@@ -215,20 +216,25 @@ pub enum ShelfJob {
     /// « Supprimer pour de bon » : effacer la ligne, l'aperçu et les versions de ce fichier, qui n'est plus là. Les listes abîmées gardées
     /// de côté aussi : elles disent des chemins.
     Erase(Work, PathBuf),
+    /// Plus rien ne parle de lui : retirer la marque qui dit de finir.
+    Finished(Work, PathBuf),
+    /// Au lancement, après les copies de reprise : finir ce qu'un arrêt a coupé. Un fichier revenu à sa place n'est pas concerné.
+    Finish,
 }
 
 impl ShelfJob {
     /// Le fichier dont elle parle. `None` : la liste.
     pub(crate) fn file(&self) -> Option<RecentId> {
         match self {
-            Self::Recents | Self::Trim(_) => None,
+            Self::Recents | Self::Trim(_) | Self::Finish => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
             Self::Versions(_, path)
             | Self::Count(_, path, _)
             | Self::Look(_, path, _)
             | Self::Keep(_, path, ..)
-            | Self::Erase(_, path) => Some(RecentId::of(path)),
+            | Self::Erase(_, path)
+            | Self::Finished(_, path) => Some(RecentId::of(path)),
         }
     }
 
@@ -238,7 +244,7 @@ impl ShelfJob {
             Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
                 ShelfReply::Recents(Vec::new())
             }
-            Self::Seen(_) | Self::Trim(_) => return None,
+            Self::Seen(_) | Self::Trim(_) | Self::Finish => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Vec::new()),
             Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
@@ -246,7 +252,7 @@ impl ShelfJob {
             Self::Keep(work, _, reason, saving, _) => {
                 ShelfReply::Kept(*work, *reason, saving.version(), Err(Failure::Crash))
             }
-            Self::Erase(work, _) => ShelfReply::Erased(*work, 0),
+            Self::Erase(work, _) | Self::Finished(work, _) => ShelfReply::Erased(*work, 0),
         })
     }
 }
@@ -274,6 +280,7 @@ pub struct ShelfDesk<D: Disk> {
     disk: D,
     recents: Recents,
     versions: Versions,
+    unfinished: Unfinished,
 }
 
 impl<D: Disk> ShelfDesk<D> {
@@ -282,6 +289,7 @@ impl<D: Disk> ShelfDesk<D> {
         Self {
             disk,
             recents: Recents::new(recents),
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
         }
     }
@@ -301,6 +309,11 @@ impl<D: Disk> ShelfDesk<D> {
         let _ = match job {
             ShelfJob::Recents => Ok(()),
             ShelfJob::Seen(seen) => {
+                // Un fichier est revenu là : ses versions sont de nouveau les siennes. Sauf si cette demande a attendu, et qu'il est
+                // reparti.
+                if !matches!(disk.whereabouts(&seen.path), Found::Missing(_)) {
+                    self.unfinished.unmark(disk, &seen.path);
+                }
                 let _ = recents.saw(disk, &seen);
                 return None;
             }
@@ -327,11 +340,31 @@ impl<D: Disk> ShelfDesk<D> {
                 return None;
             }
             ShelfJob::Erase(work, path) => {
-                let left = self.versions.erase(disk, &path).left + recents.erase(disk, &path);
+                return Some(ShelfReply::Erased(work, self.erase(&path)));
+            }
+            ShelfJob::Finished(work, path) => {
+                let left = usize::from(!self.unfinished.unmark(disk, &path));
                 return Some(ShelfReply::Erased(work, left));
+            }
+            ShelfJob::Finish => {
+                let all = self.unfinished.all(disk);
+                if all.is_empty() {
+                    return None;
+                }
+                for path in all {
+                    if self.erase(&path) == 0 {
+                        self.unfinished.unmark(disk, &path);
+                    }
+                }
+                Ok(())
             }
         };
         Some(ShelfReply::Recents(recents.list(disk)))
+    }
+
+    /// Efface ce que l'on garde de ce fichier. Rend combien résistent.
+    fn erase(&self, path: &Path) -> usize {
+        self.versions.erase(&self.disk, path).left + self.recents.erase(&self.disk, path)
     }
 
     fn pasts(&self, path: &Path) -> Vec<Past> {

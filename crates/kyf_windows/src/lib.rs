@@ -43,4 +43,4 @@ pub use motion::animations;
 #[cfg(windows)]
 pub use owner::{computer, is_private, session};
 #[cfg(windows)]
-pub use trash::{erase_file, recycle, restore, show_in_folder};
+pub use trash::{erase_file, has_other_name, recycle, restore, show_in_folder};

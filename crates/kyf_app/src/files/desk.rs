@@ -8,13 +8,14 @@ use super::jobs::{
     Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
+use super::unfinished::Unfinished;
 use super::{Doomed, Foreign, Note, RecentId, Recycled, Removal, Removed, Saving, open};
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Owner, Reason, Recovery, Saved,
     Secrecy, Step, StorageError, Versions, Work, leftovers, openable,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,6 +42,7 @@ const TOGETHER: Duration = Duration::from_secs(2);
 pub struct FileDesk<D: Disk> {
     disk: D,
     versions: Versions,
+    unfinished: Unfinished,
     held: HashMap<Handle, Held>,
     registry: Registry,
 }
@@ -62,6 +64,7 @@ impl<D: Disk> FileDesk<D> {
     pub fn new(disk: D, versions: PathBuf, registry: Registry) -> Self {
         Self {
             disk,
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
             held: HashMap::new(),
             registry,
@@ -497,7 +500,7 @@ impl<D: Disk> FileDesk<D> {
                 Ok(Removed::Restored(recycled.path))
             }
             Removal::Weigh(path) => Ok(Removed::Weighed(self.aim(errand, &path)?)),
-            Removal::Erase(doomed) => {
+            Removal::Erase(doomed, is_whole) => {
                 let now = self.aim(errand, &doomed.path)?;
                 if (now.identity, now.look) != (doomed.identity, doomed.look) {
                     // Ce n'est plus celui que la question a montré.
@@ -507,8 +510,29 @@ impl<D: Disk> FileDesk<D> {
                         .map_err(|fault| fault.at(Step::Compare))?;
                     return Err(refused(Cause::Changed(Fingerprint::of(&bytes)), Step::Compare));
                 }
+                let now = Doomed {
+                    versions: now.versions,
+                    has_other_name: now.has_other_name,
+                    ..doomed.clone()
+                };
+                if !now.asks_like(&doomed, is_whole) {
+                    // Le oui ne valait que pour ce que la question disait.
+                    return Ok(if is_whole {
+                        Removed::Weighed(now)
+                    } else {
+                        Removed::NoBin(now)
+                    });
+                }
+                if is_whole {
+                    self.unfinished.mark(&self.disk, &now.path)?;
+                }
                 let erased = self.insist(|| self.disk.erase(&now.path, now.identity));
-                erased.map_err(|fault| fault.at(Step::Remove))?;
+                if let Err(fault) = erased {
+                    if is_whole {
+                        self.unfinished.unmark(&self.disk, &now.path);
+                    }
+                    return Err(fault.at(Step::Remove).into());
+                }
                 Ok(Removed::Erased(now.path))
             }
         }
@@ -523,6 +547,10 @@ impl<D: Disk> FileDesk<D> {
         self.versions
             .keep(&self.disk, owner, Reason::Removing, &bytes, secrecy)?;
         drop(guard);
+        // Une vieille marque ferait effacer ces versions au lancement suivant.
+        if !self.unfinished.unmark(&self.disk, &doomed.path) {
+            return Err(refused(Cause::Refused, Step::Remove));
+        }
         let binned = self.insist(|| self.disk.recycle(&doomed.path, doomed.identity));
         Ok(match binned.map_err(|fault| fault.at(Step::Remove))? {
             Some(binned) => Removed::Recycled(Recycled {
@@ -530,7 +558,7 @@ impl<D: Disk> FileDesk<D> {
                 binned,
             }),
             None => Removed::NoBin(Doomed {
-                versions: self.count(&doomed.path),
+                versions: self.count(&doomed.path)?,
                 ..doomed
             }),
         })
@@ -552,18 +580,22 @@ impl<D: Disk> FileDesk<D> {
             work: errand.work(),
             identity: sight.identity.ok_or(Failure::Unsure)?,
             look,
-            versions: self.count(&sight.target),
+            versions: self.count(&sight.target)?,
+            has_other_name: self.disk.has_other_name(&sight.target),
             path: sight.target,
             // Les onglets le savent.
             has_draft: false,
+            has_leftover: false,
             has_unsaved: false,
             has_preview: false,
             is_open: false,
+            unreadable: 0,
+            states: Vec::new(),
         })
     }
 
-    fn count(&self, path: &Path) -> usize {
-        self.versions.list(&self.disk, path).map_or(0, |all| all.len())
+    fn count(&self, path: &Path) -> Result<usize, Failure> {
+        Ok(self.versions.list(&self.disk, path)?.len())
     }
 
     fn check(&mut self, errand: &Errand) -> Answer {
@@ -617,6 +649,7 @@ pub struct RecoveryDesk<D: Disk> {
     disk: D,
     root: PathBuf,
     versions: Versions,
+    unfinished: Unfinished,
     /// Le dossier de cette fenêtre. Créé avec la première copie : sans travail à garder, rien ne s'écrit.
     folder: Option<Recovery<D>>,
     drafts: HashMap<Work, Draft>,
@@ -630,6 +663,7 @@ impl<D: Disk> RecoveryDesk<D> {
         Self {
             disk,
             root: recovery,
+            unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
             folder: None,
             drafts: HashMap::new(),
@@ -734,12 +768,15 @@ impl<D: Disk> RecoveryDesk<D> {
         left.forget_saved(&self.disk, &read).err().map(|(left, _)| left)
     }
 
-    /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
+    /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas. Une copie d'un schéma que
+    /// l'utilisateur effaçait quand kyfTopo s'est arrêté s'en va aussi.
     fn look(&mut self, found: &mut Vec<Leftover>) -> usize {
         let Ok(all) = leftovers(&self.disk, &self.root) else {
             return 1;
         };
         let mut unreadable = all.unreadable;
+        let gone = self.unfinished.all(&self.disk);
+        let gone: HashSet<RecentId> = gone.iter().map(|path| RecentId::of(path)).collect();
         for left in all.found {
             let read = || {
                 let opened = open(&left.read(&self.disk).ok()?).ok()?;
@@ -751,9 +788,17 @@ impl<D: Disk> RecoveryDesk<D> {
                 unreadable += 1;
                 continue;
             };
-            let Some(left) = self.drop_saved(left, &note, &session) else {
-                continue;
+            let is_gone = note
+                .path
+                .as_deref()
+                .is_some_and(|path| gone.contains(&RecentId::of(path)));
+            let left = if is_gone {
+                // Elle résiste : elle se propose, comme une autre.
+                left.erase(&self.disk).err().map(|(left, _)| left)
+            } else {
+                self.drop_saved(left, &note, &session)
             };
+            let Some(left) = left else { continue };
             let id = LeftoverId(self.next);
             self.next += 1;
             let secrecy = note.secrecy(left.look.secrecy);

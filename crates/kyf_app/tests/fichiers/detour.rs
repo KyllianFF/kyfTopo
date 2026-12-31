@@ -116,6 +116,9 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
         self.before.ask(path, Act::Read)?;
         self.disk.identity(path)
     }
+    fn has_other_name(&self, path: &Path) -> bool {
+        self.before.ask(path, Act::Read).is_ok() && self.disk.has_other_name(path)
+    }
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
         self.before.ask(folder, Act::Read)?;
         self.disk.list(folder)

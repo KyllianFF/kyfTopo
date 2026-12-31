@@ -14,8 +14,9 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FileDispositionInfo,
-    FileDispositionInfoEx, GetDriveTypeW, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO,
+    FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
     SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Registry::{
@@ -71,11 +72,12 @@ pub fn recycle(path: &Path, identity: (u64, [u8; 16])) -> io::Result<Option<Path
     }
 }
 
-/// Sort un fichier de la Corbeille et le remet à ce chemin. Il ne remplace jamais rien.
+/// Sort un fichier de la Corbeille et le remet à ce chemin. Il ne remplace jamais rien. `identity` : le volume et le numéro qu'il avait ;
+/// la Corbeille a pu se vider, et un autre y prendre le même nom.
 ///
 /// # Errors
-/// Il est toujours dans la Corbeille, ou n'y est plus.
-pub fn restore(binned: &Path, path: &Path) -> io::Result<()> {
+/// Il est toujours dans la Corbeille, ou n'y est plus. Rien n'a bougé.
+pub fn restore(binned: &Path, identity: (u64, [u8; 16]), path: &Path) -> io::Result<()> {
     // « $R… » est le fichier ; « $I… », à côté, ce que la Corbeille en dit.
     let name = binned.file_name().and_then(|name| name.to_str());
     let Some(rest) = name.and_then(|name| name.strip_prefix("$R")) else {
@@ -84,9 +86,8 @@ pub fn restore(binned: &Path, path: &Path) -> io::Result<()> {
     if !is_binned(binned) || !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    if !binned.symlink_metadata()?.is_file() {
-        return Err(io::ErrorKind::NotFound.into());
-    }
+    // Tenu ouvert, son numéro ne peut pas passer à un autre avant qu'il soit déplacé.
+    let _held = aim(binned, identity, FILE_READ_ATTRIBUTES)?;
     place_file(binned, path)?;
     // S'il reste, la Corbeille montre une ligne vide, que Windows retire en la vidant.
     let _ = std::fs::remove_file(binned.with_file_name(format!("$I{rest}")));
@@ -136,6 +137,31 @@ pub fn erase_file(path: &Path, identity: (u64, [u8; 16])) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Vrai si ce fichier porte aussi un autre nom (un « lien dur ») : effacer celui-ci laisse alors son contenu.
+///
+/// # Errors
+/// Il est absent, ou son disque ne le dit pas.
+pub fn has_other_name(path: &Path) -> io::Result<bool> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: le fichier est ouvert pendant l'appel ; Windows écrit une `FILE_STANDARD_INFO` à nous, dont la taille est la bonne.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.NumberOfLinks > 1)
 }
 
 /// Montre un fichier dans l'Explorateur. N'attend pas : un partage muet retient un fil à part.

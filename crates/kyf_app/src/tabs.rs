@@ -1080,6 +1080,7 @@ impl Tabs {
                 self.unreadable = unreadable;
                 self.leftovers.extend(found);
                 self.bring_back(now);
+                self.out.push(Demand::Shelf(ShelfJob::Finish));
             }
             Reply::Recovery(work, RecoveryReply::SetAside(id, done)) => {
                 let rank = self.leftovers.iter().position(|left| left.id == id);

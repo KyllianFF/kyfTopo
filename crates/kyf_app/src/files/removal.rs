@@ -6,6 +6,8 @@
 use super::jobs::Hidden;
 use super::shelf::is_far;
 use super::{Failure, Work, shown_name};
+use crate::file_texts;
+use crate::plan::Version;
 use kyf_storage::{Binned, Identity, Look};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -19,13 +21,29 @@ pub struct Doomed {
     /// Sa taille et sa date : un autre programme a pu écrire dedans, sans le remplacer.
     pub(crate) look: Look,
     pub(crate) versions: usize,
+    pub(crate) has_other_name: bool,
     pub(crate) has_draft: bool,
+    pub(crate) has_leftover: bool,
     pub(crate) has_unsaved: bool,
     pub(crate) has_preview: bool,
     pub(crate) is_open: bool,
+    /// Combien de copies de reprise ne se lisent pas : on ne sait pas de quel schéma elles sont.
+    pub(crate) unreadable: usize,
+    /// Ses onglets, avec l'état de leur schéma.
+    pub(crate) states: Vec<(Work, Version)>,
 }
 
 impl Doomed {
+    /// Vrai si la question posée pour l'un dit la même chose que pour l'autre. `is_whole` : celle de « Supprimer pour de bon ».
+    pub(crate) fn asks_like(&self, other: &Self, is_whole: bool) -> bool {
+        let asked = if is_whole {
+            file_texts::erase
+        } else {
+            file_texts::no_bin
+        };
+        asked(self) == asked(other)
+    }
+
     /// Le travail de son onglet, ou un travail neuf s'il n'est pas ouvert.
     pub fn work(&self) -> Work {
         self.work
@@ -51,7 +69,22 @@ impl Doomed {
         self.has_draft
     }
 
-    /// Vrai si un travail n'est pas dans le fichier : l'effacer le perdrait aussi.
+    /// Vrai si le fichier porte aussi un autre nom, qui gardera son contenu.
+    pub fn has_other_name(&self) -> bool {
+        self.has_other_name
+    }
+
+    /// Vrai si un autre lancement a laissé une copie de reprise dont le travail n'est pas dans le fichier.
+    pub fn has_leftover(&self) -> bool {
+        self.has_leftover
+    }
+
+    /// Combien de copies de reprise ne se lisent pas. Elles restent.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
+    /// Vrai si le travail d'un de ses onglets n'est pas dans le fichier : l'effacer le perdrait aussi.
     pub fn has_unsaved(&self) -> bool {
         self.has_unsaved
     }
@@ -80,6 +113,7 @@ impl fmt::Debug for Doomed {
             .field("path", &Hidden(&self.path))
             .field("versions", &self.versions)
             .field("has_draft", &self.has_draft)
+            .field("has_leftover", &self.has_leftover)
             .field("has_unsaved", &self.has_unsaved)
             .field("has_preview", &self.has_preview)
             .finish_non_exhaustive()
@@ -102,8 +136,9 @@ pub enum Removal {
     Restore(Recycled),
     /// Voir ce que « Supprimer pour de bon » effacerait. Rien ne bouge.
     Weigh(PathBuf),
-    /// L'effacer, s'il est encore celui-là. Ses versions restent.
-    Erase(Doomed),
+    /// L'effacer, s'il est encore celui-là, et si la question posée dirait encore la même chose. Ses versions restent. Vrai : ce poste va
+    /// effacer aussi tout ce qu'il en garde, même si kyfTopo s'arrête entre les deux.
+    Erase(Doomed, bool),
 }
 
 /// Ce qu'il est devenu.

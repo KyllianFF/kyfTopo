@@ -7,8 +7,10 @@ use crate::files::file_identity;
 use crate::files::tests::Folder;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
+use std::os::windows::process::CommandExt;
 use windows_sys::Win32::Foundation::{E_ABORT, S_OK};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
 
 const RECYCLE: u32 = TSF_DELETE_RECYCLE_IF_POSSIBLE as u32;
@@ -69,12 +71,67 @@ fn un_lien_n_est_pas_suivi() {
     erase_file(&second, identity).unwrap();
     assert!(path.exists() && !second.exists());
     let link = folder.at("lien.kyftopo");
-    // Windows ne le permet pas à tous les comptes.
-    if std::os::windows::fs::symlink_file(&path, &link).is_ok() {
+    // Windows ne le permet pas à tous les comptes. Chez GitHub, si : l'essai n'y est jamais sauté.
+    let made = std::os::windows::fs::symlink_file(&path, &link);
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        assert!(made.is_ok(), "{made:?}");
+    }
+    if made.is_ok() {
         assert_eq!(file_identity(&link).unwrap(), identity);
         assert_eq!(kind(erase_file(&link, identity)), io::ErrorKind::InvalidInput);
         assert!(link.symlink_metadata().is_ok() && path.exists());
     }
+}
+
+/// Un dossier du chemin mène maintenant ailleurs. Une jonction se pose sans droit d'administrateur.
+#[test]
+fn un_dossier_devie_ne_fait_pas_effacer_un_autre() {
+    let folder = Folder::new();
+    let (shown, other, link) = (folder.at("montre"), folder.at("autre"), folder.at("jonction"));
+    for (place, content) in [(&shown, "montré"), (&other, "un autre")] {
+        fs::create_dir(place).unwrap();
+        fs::write(place.join("a.kyftopo"), content).unwrap();
+    }
+    // `mklink` lit « /nom » comme une option.
+    let plain = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+    let lead_to = |goal: &Path| {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([plain(&link), plain(goal)])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    };
+    let path = link.join("a.kyftopo");
+    lead_to(&shown);
+    let identity = file_identity(&path).unwrap();
+    // Le vrai chemin, celui que l'on donne à l'Explorateur, ne passe plus par elle.
+    let held = aim(&path, identity, FILE_READ_ATTRIBUTES).unwrap();
+    assert!(place_of(&held).unwrap().ends_with(r"montre\a.kyftopo"));
+    drop(held);
+    fs::remove_dir(&link).unwrap();
+    lead_to(&other);
+    assert_eq!(kind(erase_file(&path, identity)), io::ErrorKind::NotFound);
+    assert_eq!(fs::read_to_string(other.join("a.kyftopo")).unwrap(), "un autre");
+    assert_eq!(fs::read_to_string(shown.join("a.kyftopo")).unwrap(), "montré");
+    // Ni la jonction elle-même.
+    assert!(erase_file(&link, file_identity(&other.join("a.kyftopo")).unwrap()).is_err());
+    fs::remove_dir(&link).unwrap();
+    assert!(other.join("a.kyftopo").exists());
+}
+
+#[test]
+fn un_second_nom_se_voit() {
+    let folder = Folder::new();
+    let path = folder.file("a.kyftopo", "a");
+    assert!(!has_other_name(&path).unwrap());
+    let second = folder.at("b.kyftopo");
+    fs::hard_link(&path, &second).unwrap();
+    assert!(has_other_name(&path).unwrap() && has_other_name(&second).unwrap());
+    fs::remove_file(&second).unwrap();
+    assert!(!has_other_name(&path).unwrap());
+    assert!(has_other_name(&second).is_err());
 }
 
 #[test]
@@ -108,8 +165,9 @@ fn restaurer_ne_remplace_rien_et_ne_sort_que_de_la_corbeille() {
     fs::write(&file, "a").unwrap();
     fs::write(&about, "son nom").unwrap();
     let path = folder.file("a.kyftopo", "un autre");
+    let identity = file_identity(&file).unwrap();
     assert!(matches!(
-        restore(&file, &path).unwrap_err().raw_os_error(),
+        restore(&file, identity, &path).unwrap_err().raw_os_error(),
         Some(80 | 183)
     ));
     assert_eq!(fs::read_to_string(&path).unwrap(), "un autre");
@@ -118,18 +176,27 @@ fn restaurer_ne_remplace_rien_et_ne_sort_que_de_la_corbeille() {
     let outside = folder.file("$RAB12.kyftopo", "dehors");
     let free = folder.at("libre.kyftopo");
     for wrong in [&outside, &about, &path] {
-        assert_eq!(kind(restore(wrong, &free)), io::ErrorKind::InvalidInput);
+        let own = file_identity(wrong).unwrap();
+        assert_eq!(kind(restore(wrong, own, &free)), io::ErrorKind::InvalidInput);
     }
     assert_eq!(
-        kind(restore(&file, Path::new("libre.kyftopo"))),
+        kind(restore(&file, identity, Path::new("libre.kyftopo"))),
         io::ErrorKind::InvalidInput
     );
+    // La Corbeille s'est vidée, et un autre fichier y a pris ce nom : rien ne bouge.
+    let kept = folder.at("gardé.kyftopo");
+    fs::rename(&file, &kept).unwrap();
+    fs::write(&file, "un autre").unwrap();
+    assert_eq!(kind(restore(&file, identity, &free)), io::ErrorKind::NotFound);
+    assert!(file.exists() && about.exists());
+    fs::remove_file(&file).unwrap();
+    fs::rename(&kept, &file).unwrap();
     assert!(!free.exists());
-    restore(&file, &free).unwrap();
+    restore(&file, identity, &free).unwrap();
     assert_eq!(fs::read_to_string(&free).unwrap(), "a");
     assert!(!file.exists() && !about.exists());
     assert_eq!(
-        kind(restore(&file, &folder.at("c.kyftopo"))),
+        kind(restore(&file, identity, &folder.at("c.kyftopo"))),
         io::ErrorKind::NotFound
     );
 }
@@ -189,8 +256,10 @@ fn la_vraie_corbeille() {
     assert!(is_binned(&binned) && !path.exists());
     assert_eq!(file_identity(&binned).unwrap(), identity);
     folder.file("a.kyftopo", "un autre");
-    assert!(restore(&binned, &path).is_err());
+    assert!(restore(&binned, identity, &path).is_err());
     fs::remove_file(&path).unwrap();
-    restore(&binned, &path).unwrap();
+    assert!(restore(&binned, (identity.0, [7; 16]), &path).is_err());
+    assert!(binned.exists());
+    restore(&binned, identity, &path).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap(), "témoin");
 }

@@ -599,6 +599,9 @@ mod windows {
         fn identity(&self, path: &Path) -> Result<Identity, Fault> {
             DISK.identity(path)
         }
+        fn has_other_name(&self, path: &Path) -> bool {
+            DISK.has_other_name(path)
+        }
         fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
             DISK.list(folder)
         }

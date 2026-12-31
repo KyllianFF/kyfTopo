@@ -72,10 +72,13 @@ struct Away {
 
 struct Clearing {
     work: Work,
+    path: PathBuf,
     name: String,
     left: usize,
     /// Combien de fils n'ont pas encore répondu.
     waits: u8,
+    /// Tout est effacé : reste la marque qui disait de finir.
+    is_last: bool,
 }
 
 impl Removing {
@@ -149,7 +152,7 @@ impl Tabs {
 
     /// Oui à [`super::Question::Erase`] : le fichier, ses versions, son brouillon et son aperçu sont effacés. Oui à
     /// [`super::Question::NoBin`] : le fichier seul ; ses versions restent. Dans les deux cas, seulement s'il est encore celui que la
-    /// question a montré.
+    /// question a montré, et si elle dirait encore la même chose. Sinon rien ne s'efface, et elle se repose.
     pub fn erase(&mut self, now: Duration) {
         let (doomed, is_whole) = match self.removing.questions.pop_front() {
             Some(Question::Erase(doomed)) => (doomed, true),
@@ -157,13 +160,11 @@ impl Tabs {
             _ => return,
         };
         self.tell_all(&doomed.path, now);
-        if self.has_unsaved(&doomed.path) && !doomed.has_unsaved {
-            if is_whole {
-                // Du travail est venu depuis : la question ne le disait pas.
-                self.settle_at(doomed.work, doomed.path, Then::Weigh, now);
-            } else {
-                self.say(doomed.work, Notice::NotRecycled(doomed.name()));
-            }
+        // Du travail est venu depuis, même enregistré, ou un onglet : la question ne le disait pas.
+        let present = self.known(doomed.clone());
+        if present.states != doomed.states || !present.asks_like(&doomed, is_whole) {
+            let then = if is_whole { Then::Weigh } else { Then::Recycle };
+            self.settle_at(doomed.work, doomed.path, then, now);
             return;
         }
         let away = self.set_away(&doomed.path, now);
@@ -173,7 +174,7 @@ impl Tabs {
             path,
             Then::Erase(is_whole),
             away,
-            Removal::Erase(doomed),
+            Removal::Erase(doomed, is_whole),
         );
     }
 
@@ -353,6 +354,7 @@ impl Tabs {
                 self.removing.questions.push_back(Question::NoBin(doomed));
             }
             (Removed::Weighed(doomed), _) => {
+                self.give_back(away, now);
                 let doomed = self.known(doomed);
                 self.removing.questions.push_back(Question::Erase(doomed));
             }
@@ -394,9 +396,12 @@ impl Tabs {
         });
         Doomed {
             has_draft: has_left || self.tabs_of(&path).any(|tab| tab.keeping.has_copy()),
-            has_unsaved: has_left || self.has_unsaved(&path),
+            has_leftover: has_left,
+            has_unsaved: self.has_unsaved(&path),
             has_preview: self.recents.has_drawing(RecentId::of(&path)),
             is_open: self.all.iter().any(|tab| is_of(tab, &path)),
+            unreadable: self.unreadable,
+            states: self.tabs_of(&path).map(|tab| (tab.work(), tab.told)).collect(),
             ..doomed
         }
     }
@@ -408,9 +413,11 @@ impl Tabs {
             .retain(|left| !left.note.path.as_deref().is_some_and(|own| is_same(own, &path)));
         self.removing.clearing.push(Clearing {
             work,
+            path: path.clone(),
             name,
             left: 0,
             waits: 2,
+            is_last: false,
         });
         self.out
             .push(Demand::Recovery(work, RecoveryJob::Erase(path.clone(), works)));
@@ -423,16 +430,25 @@ impl Tabs {
         let Some(rank) = all.iter().position(|one| one.work == work) else {
             return;
         };
-        all[rank].left += left;
-        all[rank].waits -= 1;
-        if all[rank].waits == 0 {
-            let Clearing { name, left, .. } = all.remove(rank);
-            let notice = if left == 0 {
-                Notice::Erased(name)
-            } else {
-                Notice::PartlyErased(name, left)
-            };
-            self.say(work, notice);
+        let one = &mut all[rank];
+        one.left += left;
+        one.waits -= 1;
+        if one.waits > 0 {
+            return;
         }
+        if one.left == 0 && !one.is_last {
+            (one.waits, one.is_last) = (1, true);
+            let job = ShelfJob::Finished(work, one.path.clone());
+            self.out.push(Demand::Shelf(job));
+            return;
+        }
+        // Ce qui résiste s'effacera au lancement suivant : sa marque reste.
+        let Clearing { name, left, .. } = all.remove(rank);
+        let notice = if left == 0 {
+            Notice::Erased(name)
+        } else {
+            Notice::PartlyErased(name, left)
+        };
+        self.say(work, notice);
     }
 }
