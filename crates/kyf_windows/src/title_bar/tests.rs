@@ -4,11 +4,13 @@ use super::*;
 use raw_window_handle::{HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle};
 use std::num::NonZeroIsize;
 use std::rc::Weak;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_WNDPROC, GetMenuState, IsWindow,
-    IsWindowVisible, MSG, NCCALCSIZE_PARAMS, PM_NOREMOVE, PeekMessageW, RegisterClassW, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos,
-    WM_APP, WM_LBUTTONDOWN, WM_NCCALCSIZE, WNDCLASSW, WNDPROC, WS_MAXIMIZE, WS_OVERLAPPEDWINDOW,
+    IsWindowVisible, MSG, NCCALCSIZE_PARAMS, PM_NOREMOVE, PM_REMOVE, PeekMessageW, RegisterClassW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowLongPtrW,
+    SetWindowPos, WM_APP, WM_LBUTTONDOWN, WM_NCCALCSIZE, WNDCLASSW, WNDPROC, WS_MAXIMIZE,
+    WS_OVERLAPPEDWINDOW,
 };
 
 /// Ce message fait paniquer l'écouteur.
@@ -128,7 +130,13 @@ impl Hidden {
         self.send(WM_NCHITTEST, 0, packed(x, y))
     }
 
+    /// Comme Windows : le bouton change en même temps que le message arrive.
     fn mouse(&self, message: u32, place: u32) -> isize {
+        match message {
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => holds(true),
+            WM_NCLBUTTONUP | WM_LBUTTONUP => holds(false),
+            _ => {}
+        }
         self.send(message, place as usize, 0)
     }
 
@@ -159,6 +167,14 @@ impl Hidden {
         // SAFETY: la fenêtre est à nous ; ce qu'il y avait avant l'autre écouteur y revient.
         unsafe { SetWindowLongPtrW(self.0, GWLP_WNDPROC, before) };
     }
+}
+
+/// Le bouton gauche, pour ce fil seulement : la souris du poste ne bouge pas, et les autres programmes n'en savent rien.
+fn holds(is_down: bool) {
+    let mut keys = [0_u8; 256];
+    keys[usize::from(VK_LBUTTON)] = if is_down { 0x80 } else { 0 };
+    // SAFETY: l'appel lit 256 octets, à nous pendant ce temps.
+    assert_ne!(unsafe { SetKeyboardState(keys.as_ptr()) }, 0);
 }
 
 fn packed(x: i32, y: i32) -> isize {
@@ -333,6 +349,84 @@ fn un_appui_sorti_d_agrandir_ne_fait_rien() {
     assert!(!bar.take_maximize_click());
 }
 
+/// Le menu ouvert ou une autre fenêtre a pris le relâchement : aucun message ne l'a dit.
+#[test]
+fn un_relachement_perdu_se_voit_quand_meme() {
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    bar.set(zones());
+    for is_moved in [true, false] {
+        window.mouse(WM_NCMOUSEMOVE, HTMAXBUTTON);
+        window.mouse(WM_NCLBUTTONDOWN, HTMAXBUTTON);
+        assert_eq!(bar.maximize(), Hover::Pressed);
+        holds(false);
+        // La souris revient, ou l'application regarde seulement.
+        if is_moved {
+            window.mouse(WM_NCMOUSEMOVE, HTMAXBUTTON);
+            assert_eq!(bar.state.hover.get(), Hover::Over);
+        }
+        assert_eq!(bar.maximize(), Hover::Over);
+        window.mouse(WM_NCLBUTTONUP, HTMAXBUTTON);
+        assert!(!bar.take_maximize_click(), "{is_moved}");
+    }
+}
+
+/// L'application n'a pas encore relevé le clic, et le bouton n'est plus là : le clic part avec lui.
+#[test]
+fn un_clic_ne_survit_pas_a_son_bouton() {
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    bar.set(zones());
+    let click = || {
+        window.mouse(WM_NCLBUTTONDOWN, HTMAXBUTTON);
+        window.mouse(WM_NCLBUTTONUP, HTMAXBUTTON);
+    };
+    click();
+    bar.set(Zones::default());
+    bar.set(zones());
+    assert!(!bar.take_maximize_click());
+    // Une image de plus avec le bouton n'efface rien.
+    click();
+    bar.set(zones());
+    assert!(bar.take_maximize_click());
+}
+
+#[test]
+fn des_nombres_extremes_ne_debordent_pas() {
+    let (min, max) = (i32::MIN, i32::MAX);
+    let whole = area(0, 0, 800, 600);
+    let zones = |edge| Zones {
+        edge,
+        ..Zones::default()
+    };
+    // Un bord si épais que son double ne tient plus dans le nombre : tout est coin.
+    for edge in [max / 2 + 1, max] {
+        assert_eq!(zones(edge).edge_at(whole, (0, 0)), Some(HTTOPLEFT), "{edge}");
+    }
+    for edge in [min, -1, 0] {
+        assert_eq!(zones(edge).edge_at(whole, (0, 0)), None, "{edge}");
+    }
+    let all = Zones {
+        drag: vec![area(min, min, max, max)],
+        maximize: None,
+        edge: 6,
+    };
+    for at in [(min, min), (max, max), (0, 0)] {
+        for corner in [(min, min), (max, max)] {
+            all.place(area(min, min, max, max), corner, false, at);
+            all.place(area(max, max, min, min), corner, true, at);
+        }
+    }
+    assert_eq!(
+        all.place(area(min, min, max, max), (0, 0), true, (min, 0)),
+        HTLEFT
+    );
+    assert_eq!(
+        all.place(area(min, min, max, max), (min, min), true, (0, 0)),
+        HTCLIENT
+    );
+}
+
 #[test]
 fn le_reste_va_a_la_fenetre() {
     let window = Hidden::new(60, 80);
@@ -479,7 +573,64 @@ fn le_menu_suit_la_fenetre_et_attend_son_tour() {
     assert_eq!(HEARD.take(), [own]);
 }
 
+/// La file de ce fil est pleine : Windows refuse un message de plus, et la demande ne doit pas rester pour un autre.
+#[test]
+fn un_menu_refuse_ne_s_ouvre_pas_plus_tard() {
+    let window = Hidden::new(60, 80);
+    let bar = TitleBar::install(&window).unwrap();
+    // Windows en garde dix mille, sauf réglage du poste.
+    let is_full = (0..200_000).any(|_| {
+        // SAFETY: la fenêtre est à ce fil ; le message ne porte aucun pointeur.
+        unsafe { PostMessageW(window.0, WM_APP, 0, 0) == 0 }
+    });
+    assert!(is_full);
+    assert!(!bar.show_menu((10, 20)));
+    assert_eq!(bar.state.menu_at.get(), None);
+    let mut waiting = MSG::default();
+    // SAFETY: la fenêtre est à ce fil, et `waiting` est à nous pendant l'appel.
+    while unsafe { PeekMessageW(&mut waiting, window.0, WM_APP, WM_APP, PM_REMOVE) } != 0 {}
+    assert!(bar.show_menu((10, 20)));
+}
+
 #[test]
 fn sans_fenetre_rien_n_est_fait() {
     assert!(TitleBar::install(&Hidden(std::ptr::null_mut())).is_none());
+}
+
+/// Ce que `bureau` demande à la vraie fenêtre.
+#[cfg(feature = "screen")]
+#[test]
+fn la_sonde_dit_ce_que_repond_la_fenetre() {
+    use crate::screen::{Place, Probe};
+    for (x, y) in PLACES {
+        let window = Hidden::new(x, y);
+        let probe = Probe::new(&window).unwrap();
+        // Sans écouteur, elle n'appuie pas.
+        assert_eq!(probe.place(720, 20), Some(Place::Other(BELOW)));
+        HEARD.take();
+        assert!(!probe.click_maximize(720, 20));
+        assert_eq!(HEARD.take(), [WM_NCHITTEST]);
+        let bar = TitleBar::install(&window).unwrap();
+        bar.set(zones());
+        for (at, wanted) in [
+            ((50, 20), Place::Bar),
+            ((720, 20), Place::Maximize),
+            ((400, 300), Place::Content),
+            ((1, 1), Place::TopLeft),
+            ((250, 1), Place::Top),
+            ((1, 300), Place::Left),
+            ((798, 300), Place::Right),
+            ((400, 597), Place::Bottom),
+        ] {
+            assert_eq!(probe.place(at.0, at.1), Some(wanted), "{at:?}");
+        }
+        assert!(!probe.click_maximize(50, 20));
+        assert!(!bar.take_maximize_click());
+        assert!(probe.click_maximize(720, 20));
+        assert!(bar.take_maximize_click());
+        drop(bar);
+        assert_eq!(probe.place(720, 20), Some(Place::Other(BELOW)));
+        window.destroy();
+        assert_eq!(probe.place(720, 20), None);
+    }
 }

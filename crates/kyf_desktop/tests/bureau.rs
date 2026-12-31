@@ -1,5 +1,6 @@
 //! Ouvre la vraie fenêtre, l'agrandit par à-coups, et lit à l'écran la partie découverte pendant que l'image
 //! suivante est retenue. Puis recommence sans la barre de titre de Windows, avec notre écouteur, et agrandit la fenêtre à tout l'écran.
+//! Là, il demande aussi à la fenêtre ce que Windows lui demande sous la souris, clique sur Agrandir sans souris, et contrôle la sortie.
 //!
 //! Il prend l'écran : il ne tourne qu'avec `--ignored` et `KYFTOPO_BUREAU=1`, sur la machine Windows de la CI
 //! (`.github/workflows/verification.yml`). Jamais sur un poste où quelqu'un travaille.
@@ -34,9 +35,10 @@ mod windows {
     use eframe::egui::{Context, Theme, Ui, Vec2, ViewportCommand, WindowLevel, vec2};
     use kyf_desktop::app::{App, Sample};
     use kyf_desktop::theme;
-    use kyf_windows::screen::pixel;
+    use kyf_windows::screen::{Place, Probe, pixel};
     use kyf_windows::{Area, TitleBar, Zones};
     use std::process::ExitCode;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -57,6 +59,24 @@ mod windows {
     const SETTLED: Duration = Duration::from_millis(800);
     /// Au-delà, quelque chose n'arrive pas.
     const LIMIT: Duration = Duration::from_secs(60);
+    /// Les deux fenêtres ont eu tout leur temps : la fermeture de l'une d'elles est bloquée.
+    const BLOCKED: Duration = Duration::from_secs(150);
+
+    /// Notre barre, en pixels du contenu.
+    const BAR: Area = Area {
+        left: 0,
+        top: 0,
+        right: 300,
+        bottom: 40,
+    };
+    const MAXIMIZE: Area = Area {
+        left: 400,
+        top: 0,
+        right: 446,
+        bottom: 40,
+    };
+    /// Un point d'Agrandir.
+    const ON_MAXIMIZE: (i32, i32) = (MAXIMIZE.left + 20, 20);
 
     /// Ce que montre une série : le thème, et la couleur posée à la place de celle de l'application.
     ///
@@ -74,6 +94,8 @@ mod windows {
         faults: usize,
         /// Fenêtres allées jusqu'au bout.
         done: usize,
+        /// Fenêtres dont la sortie est passée par `on_exit`.
+        left: usize,
     }
 
     enum Stage {
@@ -99,6 +121,8 @@ mod windows {
         app: App,
         /// Notre écouteur, sur la fenêtre sans décorations.
         bar: Option<TitleBar>,
+        /// Lui parle comme Windows.
+        probe: Option<Probe>,
         stage: Stage,
         started: Instant,
         is_done: bool,
@@ -118,6 +142,8 @@ mod windows {
                 Stage::Settle { series, since } => {
                     let Some((theme, witness)) = SERIES.get(series).copied() else {
                         if self.bar.is_some() {
+                            self.places(size, false);
+                            self.click();
                             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
                             self.stage = Stage::Whole {
                                 back: None,
@@ -177,6 +203,7 @@ mod windows {
                     let is_whole = ctx.input(|input| input.viewport().maximized == Some(true));
                     if is_whole {
                         self.whole(frame, size);
+                        self.places(size, true);
                         ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
                         Stage::Whole {
                             back: Some(back),
@@ -256,6 +283,44 @@ mod windows {
             );
         }
 
+        /// Dans la vraie fenêtre d'eframe, l'écouteur entend le premier. Agrandie, elle n'a plus de bord.
+        fn places(&self, size: Vec2, is_whole: bool) {
+            let (right, bottom) = (size.x as i32, size.y as i32);
+            let edge = |edge, inside| if is_whole { inside } else { edge };
+            for ((x, y), wanted) in [
+                ((1, 1), edge(Place::TopLeft, Place::Bar)),
+                ((100, 1), edge(Place::Top, Place::Bar)),
+                ((1, 300), edge(Place::Left, Place::Content)),
+                ((right - 2, 300), edge(Place::Right, Place::Content)),
+                // Le contenu dépasse d'une ligne en bas : winit le descend d'autant en haut.
+                ((200, bottom - 3), edge(Place::Bottom, Place::Content)),
+                ((100, 20), Place::Bar),
+                (ON_MAXIMIZE, Place::Maximize),
+                ((350, 20), Place::Content),
+                ((200, 300), Place::Content),
+            ] {
+                let seen = self.probe.as_ref().and_then(|probe| probe.place(x, y));
+                self.check(
+                    seen == Some(wanted),
+                    &format!("agrandie {is_whole}, sous {x} {y} : {seen:?} pour {wanted:?}"),
+                );
+            }
+        }
+
+        /// Un clic sur Agrandir, sans souris : l'application le relève, une seule fois.
+        fn click(&self) {
+            let (Some(bar), Some(probe)) = (&self.bar, &self.probe) else {
+                return self.check(false, "de quoi cliquer sur Agrandir");
+            };
+            let was_clicked = bar.take_maximize_click();
+            let is_sent = probe.click_maximize(ON_MAXIMIZE.0, ON_MAXIMIZE.1);
+            let clicks = [bar.take_maximize_click(), bar.take_maximize_click()];
+            self.check(
+                !was_clicked && is_sent && clicks == [true, false],
+                &format!("clic sur Agrandir : avant {was_clicked}, envoyé {is_sent}, relevé {clicks:?}"),
+            );
+        }
+
         fn check(&self, good: bool, what: &str) {
             self.say(format!("{} {what}", if good { "  bon  " } else { "FAUTE  " }));
             if !good {
@@ -312,7 +377,18 @@ mod windows {
 
         /// Comme le fera l'application : l'écouteur part avant celui d'AccessKit.
         fn on_exit(&mut self) {
-            self.bar = None;
+            let ours = |probe: &Option<Probe>| probe.as_ref()?.place(ON_MAXIMIZE.0, ON_MAXIMIZE.1);
+            if let Some(bar) = self.bar.take() {
+                let before = ours(&self.probe);
+                drop(bar);
+                // La fenêtre vit encore, et répond sans nous.
+                let after = ours(&self.probe);
+                self.check(
+                    before == Some(Place::Maximize) && after.is_some_and(|after| after != Place::Maximize),
+                    &format!("écouteur retiré à la sortie : {before:?}, puis {after:?}"),
+                );
+            }
+            self.report.lock().unwrap_or_else(PoisonError::into_inner).left += 1;
         }
     }
 
@@ -335,6 +411,7 @@ mod windows {
                 let held = Held {
                     app: App::with(Sample::Siege, String::new()),
                     bar,
+                    probe: Probe::new(context),
                     stage: Stage::Settle {
                         series: 0,
                         since: None,
@@ -355,18 +432,8 @@ mod windows {
                 held.check(held.bar.is_some() == is_ours, "écouteur posé");
                 if let Some(bar) = &held.bar {
                     bar.set(Zones {
-                        drag: vec![Area {
-                            left: 0,
-                            top: 0,
-                            right: 300,
-                            bottom: 40,
-                        }],
-                        maximize: Some(Area {
-                            left: 400,
-                            top: 0,
-                            right: 446,
-                            bottom: 40,
-                        }),
+                        drag: vec![BAR],
+                        maximize: Some(MAXIMIZE),
                         edge: 6,
                     });
                 }
@@ -375,19 +442,38 @@ mod windows {
         )
     }
 
-    pub fn open() -> ExitCode {
-        let report = Arc::new(Mutex::new(Report::default()));
-        // Celle de Windows, puis la nôtre. eframe rend la main entre les deux.
-        let ran = [false, true].map(|is_ours| run(is_ours, &report));
-        let report = report.lock().unwrap_or_else(PoisonError::into_inner);
+    fn tell(report: &Report) {
         for line in &report.lines {
             println!("{line}");
         }
+    }
+
+    pub fn open() -> ExitCode {
+        let report = Arc::new(Mutex::new(Report::default()));
+        let (finished, waiting) = channel::<()>();
+        let told = Arc::clone(&report);
+        // Une fermeture bloquée ne rend jamais la main : ce fil dit où l'on en était, puis arrête tout.
+        std::thread::spawn(move || {
+            if waiting.recv_timeout(BLOCKED) == Err(RecvTimeoutError::Timeout) {
+                tell(&told.lock().unwrap_or_else(PoisonError::into_inner));
+                println!("bureau : bloqué, la fenêtre ne rend pas la main");
+                std::process::exit(1);
+            }
+        });
+        // Celle de Windows, puis la nôtre. eframe rend la main entre les deux.
+        let ran = [false, true].map(|is_ours| run(is_ours, &report));
+        drop(finished);
+        let report = report.lock().unwrap_or_else(PoisonError::into_inner);
+        tell(&report);
         for error in ran.iter().filter_map(|ran| ran.as_ref().err()) {
             println!("fenêtre impossible à ouvrir : {error}");
         }
-        println!("bureau : {} faute(s)", report.faults);
-        if ran.iter().all(Result::is_ok) && report.done == ran.len() && report.faults == 0 {
+        println!(
+            "bureau : {} faute(s), {} fenêtre(s) finie(s), {} sortie(s)",
+            report.faults, report.done, report.left
+        );
+        let is_whole = report.done == ran.len() && report.left == ran.len();
+        if ran.iter().all(Result::is_ok) && is_whole && report.faults == 0 {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE

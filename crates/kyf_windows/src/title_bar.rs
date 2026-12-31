@@ -15,7 +15,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM}
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, RDW_INTERNALPAINT, RedrawWindow};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
+    GetKeyState, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SUBCLASSPROC, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -99,6 +99,7 @@ impl TitleBar {
         let state = Rc::new(State {
             window,
             menu,
+            part: Cell::new(std::ptr::null()),
             is_heard: Cell::new(true),
             zones: RefCell::default(),
             hover: Cell::default(),
@@ -107,6 +108,7 @@ impl TitleBar {
         });
         // Windows garde sa part jusqu'à `State::leave`.
         let part = Rc::into_raw(Rc::clone(&state));
+        state.part.set(part);
         // SAFETY: la fenêtre est à ce fil, et `part` reste valable tant que l'écouteur est posé.
         if unsafe { SetWindowSubclass(window, LISTEN, ID, part as usize) } == 0 {
             // SAFETY: Windows a refusé : la part est encore à nous, et n'est rendue qu'ici.
@@ -120,13 +122,16 @@ impl TitleBar {
     /// Ce qui répond à Windows, jusqu'au prochain appel. À poser à chaque image où la barre change.
     pub fn set(&self, zones: Zones) {
         if zones.maximize.is_none() {
+            // Ni survol, ni clic d'un bouton qui n'est plus là.
             self.state.hover.set(Hover::Away);
+            self.state.is_clicked.set(false);
         }
         self.state.zones.replace(zones);
     }
 
     /// Où en est la souris sur Agrandir.
     pub fn maximize(&self) -> Hover {
+        self.state.forgets_lost_press();
         self.state.hover.get()
     }
 
@@ -143,13 +148,19 @@ impl TitleBar {
             return false;
         }
         let mut at = POINT { x, y };
-        // SAFETY: la fenêtre est vivante tant que l'écouteur l'entend, et `at` est à nous pendant l'appel.
+        // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. `at` est à nous pendant
+        // l'appel.
         if unsafe { ClientToScreen(window, &mut at) } == 0 {
             return false;
         }
         self.state.menu_at.set(Some((at.x, at.y)));
         // SAFETY: même fenêtre ; le message ne porte aucun pointeur.
-        unsafe { PostMessageW(window, menu, 0, 0) != 0 }
+        let is_sent = unsafe { PostMessageW(window, menu, 0, 0) } != 0;
+        if !is_sent {
+            // Sans ce message, le menu ne doit pas s'ouvrir plus tard, sur un autre.
+            self.state.menu_at.set(None);
+        }
+        is_sent
     }
 }
 
@@ -164,7 +175,11 @@ struct State {
     window: HWND,
     /// Le message qui ouvre le menu, ou 0.
     menu: u32,
-    /// Faux une fois l'écouteur retiré, ou la fenêtre détruite.
+    /// La part de Windows, telle que `Rc::into_raw` l'a donnée. Elle ne se rend que par ce pointeur : une adresse prise sur `&self` ne vaut
+    /// que pour l'état, pas pour le compte rangé à côté.
+    part: Cell<*const State>,
+    /// Faux une fois l'écouteur retiré, ou la fenêtre détruite. Reste vrai si AccessKit part le premier : la fenêtre peut alors être
+    /// détruite sans que l'écouteur l'entende.
     is_heard: Cell<bool>,
     zones: RefCell<Zones>,
     hover: Cell<Hover>,
@@ -220,6 +235,7 @@ impl State {
         match message {
             WM_NCHITTEST => return self.hits(point(lparam)).map(|place| place as LRESULT),
             WM_NCMOUSEMOVE if is_on_maximize => {
+                self.forgets_lost_press();
                 if self.hover.get() == Hover::Away {
                     self.wait_leave();
                     self.moves(Hover::Over);
@@ -255,7 +271,8 @@ impl State {
 
     fn moves(&self, hover: Hover) {
         if self.hover.replace(hover) != hover {
-            // SAFETY: la fenêtre reçoit un message, donc elle est vivante. Les pointeurs nuls veulent dire « toute la fenêtre ».
+            // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. Les pointeurs nuls
+            // veulent dire « toute la fenêtre ».
             unsafe {
                 RedrawWindow(
                     self.window,
@@ -264,6 +281,17 @@ impl State {
                     RDW_INTERNALPAINT,
                 )
             };
+        }
+    }
+
+    /// Un appui dont le relâchement est allé ailleurs, dans un menu ou une autre fenêtre, ne compte plus.
+    fn forgets_lost_press(&self) {
+        // `GetKeyState` suit les messages que ce fil a lus. `GetAsyncKeyState` les devance : le bouton y serait déjà relâché alors que
+        // `WM_NCLBUTTONUP` attend encore, et le clic se perdrait.
+        // SAFETY: l'appel ne prend qu'un numéro de touche et ne fait que lire.
+        let is_down = unsafe { GetKeyState(VK_LBUTTON.into()) } < 0;
+        if self.hover.get() == Hover::Pressed && !is_down {
+            self.moves(Hover::Over);
         }
     }
 
@@ -324,7 +352,8 @@ impl State {
         let chosen = unsafe { TrackPopupMenu(menu, flags, x, y, 0, self.window, std::ptr::null()) };
         // La fenêtre a pu se fermer pendant qu'il était ouvert.
         if chosen != 0 && self.is_heard.get() {
-            // SAFETY: la fenêtre est vivante ; le message ne porte aucun pointeur.
+            // SAFETY: la fenêtre est vivante, sauf si AccessKit est parti le premier : Windows refuse alors l'appel. Le message ne porte
+            // aucun pointeur.
             unsafe { PostMessageW(self.window, WM_SYSCOMMAND, chosen as usize, 0) };
         }
     }
@@ -362,9 +391,9 @@ impl State {
         let _ = LISTENED.try_with(|known| known.borrow_mut().retain(|window| *window != self.window));
         // SAFETY: la fenêtre est vivante, ou reçoit son dernier message, et l'écouteur posé par `on` y est encore ; sinon Windows refuse.
         if unsafe { RemoveWindowSubclass(self.window, LISTEN, ID) } != 0 {
-            // SAFETY: la part donnée par `Rc::into_raw`. Windows ne s'en sert plus, et `is_heard` ne laisse passer ici qu'une fois.
+            // SAFETY: `part` vient de `Rc::into_raw`, dans `on`. Windows ne s'en sert plus, et `is_heard` ne laisse passer ici qu'une fois.
             // L'appelant en tient une autre.
-            unsafe { Rc::decrement_strong_count(self) };
+            unsafe { Rc::decrement_strong_count(self.part.get()) };
         }
     }
 }
@@ -376,7 +405,7 @@ impl Zones {
         if can_resize && let Some(edge) = self.edge_at(whole, at) {
             return edge;
         }
-        let inside = (at.0 - corner.0, at.1 - corner.1);
+        let inside = (at.0.saturating_sub(corner.0), at.1.saturating_sub(corner.1));
         if self.maximize.is_some_and(|button| button.has(inside)) {
             HTMAXBUTTON
         } else if self.drag.iter().any(|zone| zone.has(inside)) {
@@ -389,16 +418,17 @@ impl Zones {
     /// Le bord ou le coin. Un coin se prend aussi un peu plus loin le long de ses deux bords.
     fn edge_at(&self, whole: Area, (x, y): (i32, i32)) -> Option<u32> {
         let from = [
-            x - whole.left,
-            y - whole.top,
-            whole.right - 1 - x,
-            whole.bottom - 1 - y,
+            x.saturating_sub(whole.left),
+            y.saturating_sub(whole.top),
+            whole.right.saturating_sub(1).saturating_sub(x),
+            whole.bottom.saturating_sub(1).saturating_sub(y),
         ];
         let near = from.map(|far| far < self.edge);
         if !near.contains(&true) {
             return None;
         }
-        let [left, top, right, bottom] = from.map(|far| far < 2 * self.edge);
+        let corner = self.edge.saturating_mul(2);
+        let [left, top, right, bottom] = from.map(|far| far < corner);
         Some(match (left, top, right, bottom) {
             (true, true, ..) => HTTOPLEFT,
             (_, true, true, _) => HTTOPRIGHT,
