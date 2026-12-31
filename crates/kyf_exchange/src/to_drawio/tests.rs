@@ -791,7 +791,7 @@ fn les_couleurs_suivent_le_theme() {
 #[test]
 fn chaque_support_a_un_mot_que_la_lecture_connait() {
     for medium in random::MEDIA {
-        assert_eq!(kyfrev::medium(Some(medium_word(medium))), medium);
+        assert_eq!(kyfrev::known_medium(medium_word(medium)), Some(medium));
     }
 }
 

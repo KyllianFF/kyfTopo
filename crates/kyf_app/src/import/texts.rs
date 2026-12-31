@@ -4,9 +4,9 @@ use super::{CITED, Draft, Line, Page, Program, Refused, Seen, Shape};
 use crate::file_texts::{self, Button, Clock};
 use crate::files::{NotOpened, Unopened};
 use crate::texts::{count, named};
-use kyf_exchange::drawio::{ImportError, MAX_BYTES, MAX_PAGES, Progress, Reason};
-use kyf_exchange::visio;
-use kyf_model::Counted;
+use kyf_exchange::drawio::{Detailed, ImportError, MAX_BYTES, MAX_PAGES, Progress, Reason};
+use kyf_exchange::{kyfrev, visio};
+use kyf_model::{Counted, MAX_OBJECTS, ModelError};
 use kyf_storage::Cause;
 use std::path::Path;
 
@@ -21,7 +21,11 @@ pub const OR: &str = "ou";
 /// Le bouton du cadre.
 pub const CHOOSE: &str = "Choisir le fichier…";
 /// Ce qui se lit.
-pub const FORMATS: [&str; 2] = ["draw.io\u{a0}: .drawio, .xml", "Visio\u{a0}: .vsdx"];
+pub const FORMATS: [&str; 3] = [
+    "kyfRev\u{a0}: .json",
+    "draw.io\u{a0}: .drawio, .xml",
+    "Visio\u{a0}: .vsdx",
+];
 /// Ce qui ne se lit pas, et quoi faire.
 pub const OLD: &str = "Un ancien fichier Visio (.vsd) ne se lit pas\u{a0}: dans Visio, «\u{a0}Enregistrer sous\u{a0}», type «\u{a0}Dessin \
                        Visio (*.vsdx)\u{a0}».";
@@ -51,6 +55,7 @@ pub const LEFT: &str = "Laissé";
 /// Les colonnes des formes à confirmer.
 pub fn columns(program: Program) -> [&'static str; 3] {
     let first = match program {
+        Program::KyfRev => "Type dans kyfRev",
         Program::DrawIo => "Forme dans draw.io",
         Program::Visio => "Forme dans Visio",
     };
@@ -162,12 +167,12 @@ fn left_there(page: &Page) -> String {
     format!("\u{a0}: {list} {left}")
 }
 
-/// Des dessins demandés avec celui que l'on vient d'arrêter.
+/// Des fichiers demandés avec celui que l'on vient d'arrêter.
 pub fn unread(number: usize) -> String {
     if number == 1 {
-        "1 autre dessin n'a pas été lu.".to_owned()
+        "1 autre fichier n'a pas été lu.".to_owned()
     } else {
-        format!("{} autres dessins n'ont pas été lus.", count(number))
+        format!("{} autres fichiers n'ont pas été lus.", count(number))
     }
 }
 
@@ -243,7 +248,7 @@ fn examples(texts: &[&str]) -> String {
 }
 
 /// Les raisons, dans l'ordre où elles se lisent.
-pub(super) const APPROXIMATED: [Reason; 11] = [
+pub(super) const APPROXIMATED: [Reason; 17] = [
     Reason::TouchingCable,
     Reason::GroupedCable,
     Reason::Arrow,
@@ -255,14 +260,35 @@ pub(super) const APPROXIMATED: [Reason; 11] = [
     Reason::ShortenedText,
     Reason::MovedObject,
     Reason::FoldedGroup,
+    Reason::PlacedLabel,
+    Reason::PlacedName,
+    Reason::ShortenedAggregate,
+    Reason::UnknownMedium,
+    Reason::StrayObject,
+    Reason::MergedPage,
 ];
-pub(super) const LEFT_OUT: [Reason; 21] = [
+pub(super) const LEFT_OUT: [Reason; 36] = [
     Reason::LooseCable,
     Reason::CableToDrawing,
+    Reason::CableToOtherPage,
     Reason::LoopCable,
     Reason::Relation,
     Reason::CableText,
+    Reason::CableName,
     Reason::ExtraPort,
+    Reason::EmptyAggregate,
+    Reason::LostMember,
+    Reason::StrayPlace,
+    Reason::UnreadVlan,
+    Reason::UnreadValue,
+    Reason::Details(Detailed::Devices),
+    Reason::Details(Detailed::Ports),
+    Reason::Details(Detailed::Links),
+    Reason::Details(Detailed::Vlans),
+    Reason::Details(Detailed::Aggregates),
+    Reason::Details(Detailed::Pages),
+    Reason::Details(Detailed::Schema),
+    Reason::HardwareModel,
     Reason::Zone,
     Reason::FreeText,
     Reason::DeviceText,
@@ -316,6 +342,9 @@ fn told(draft: &Draft, reasons: &[Reason]) -> Vec<Line> {
     told.collect()
 }
 
+/// Informations nommées dans une phrase, au plus.
+const NAMED: usize = 6;
+
 pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
     let (one, several) = match reason {
         Reason::TouchingCable => (
@@ -356,6 +385,65 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "objets hors du plan, ramenés dedans",
         ),
         Reason::FoldedGroup => ("groupe replié, repris déplié", "groupes repliés, repris dépliés"),
+        Reason::PlacedLabel => (
+            "étiquette de câble placée à la main, remise à sa place habituelle",
+            "étiquettes de câbles placées à la main, remises à leur place habituelle",
+        ),
+        Reason::PlacedName => (
+            "nom placé à la main, remis sous son équipement",
+            "noms placés à la main, remis sous leur équipement",
+        ),
+        Reason::ShortenedAggregate => (
+            "agrégat de trop de ports, raccourci",
+            "agrégats de trop de ports, raccourcis",
+        ),
+        Reason::UnknownMedium => (
+            "câble d'un support inconnu, repris en cuivre",
+            "câbles d'un support inconnu, repris en cuivre",
+        ),
+        Reason::StrayObject => (
+            "objet d'une page inconnue, posé sur la première",
+            "objets d'une page inconnue, posés sur la première",
+        ),
+        Reason::MergedPage => (
+            "page au même identifiant qu'une autre, réunie à elle",
+            "pages au même identifiant qu'une autre, réunies à elle",
+        ),
+        Reason::LostMember => (
+            "port d'agrégat inconnu ou en double",
+            "ports d'agrégats inconnus ou en double",
+        ),
+        Reason::StrayPlace => (
+            "place ou tracé sans page connue, ou en double",
+            "places ou tracés sans page connue, ou en double",
+        ),
+        Reason::CableToOtherPage => ("câble d'une page à une autre", "câbles d'une page à une autre"),
+        Reason::CableName => ("nom de câble", "noms de câbles"),
+        Reason::EmptyAggregate => (
+            "agrégat sans équipement ou sans port connu",
+            "agrégats sans équipement ou sans port connu",
+        ),
+        Reason::UnreadVlan => ("VLAN illisible ou de trop", "VLAN illisibles ou de trop"),
+        Reason::UnreadValue => (
+            "objet avec une valeur illisible",
+            "objets avec une valeur illisible",
+        ),
+        Reason::HardwareModel => ("modèle de matériel", "modèles de matériel"),
+        Reason::Details(detailed) => {
+            let what = match detailed {
+                Detailed::Devices => many(number, "équipement", "équipements"),
+                Detailed::Ports => many(number, "port", "ports"),
+                Detailed::Links => many(number, "câble", "câbles"),
+                Detailed::Vlans => many(number, "VLAN", "VLAN"),
+                Detailed::Aggregates => many(number, "agrégat", "agrégats"),
+                Detailed::Pages => many(number, "page", "pages"),
+                Detailed::Schema => "le schéma".to_owned(),
+            };
+            // Ces noms sont les nôtres, pas des textes de l'utilisateur : ils se lisent sans guillemets.
+            let cited = &texts[..texts.len().min(NAMED)];
+            let names = listed(cited, texts.len() - cited.len());
+            return format!("Informations sur {what}\u{a0}: {names}");
+        }
         Reason::LooseCable => (
             "câble dont un bout n'est relié à rien",
             "câbles dont un bout n'est relié à rien",
@@ -377,8 +465,8 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "textes de câble au sens incertain",
         ),
         Reason::ExtraPort => (
-            "port de trop sur un équipement",
-            "ports de trop sur un équipement",
+            "port en double, illisible ou de trop",
+            "ports en double, illisibles ou de trop",
         ),
         Reason::BackgroundPage => ("page d'arrière-plan", "pages d'arrière-plan"),
         Reason::EmbeddedObject => (
@@ -419,7 +507,7 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         Reason::KyfrevExtra => return "Des repères ajoutés par kyfRev ou kyfTopo".to_owned(),
     };
     let examples = match reason {
-        Reason::Zone | Reason::CableText | Reason::BackgroundPage => examples(texts),
+        Reason::Zone | Reason::CableText | Reason::BackgroundPage | Reason::MergedPage => examples(texts),
         _ => String::new(),
     };
     format!("{}{examples}", many(number, one, several))
@@ -440,7 +528,7 @@ pub struct Refusal {
 
 /// Le refus d'un dessin. `None` : l'utilisateur l'a arrêté lui-même.
 pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refusal> {
-    const NOT_ONE: &str = "Ce n'est pas un dessin de draw.io ni de Visio.";
+    const NOT_ONE: &str = "Ce n'est ni un schéma de kyfRev, ni un dessin de draw.io ou de Visio.";
     const UNREADABLE: &str = "kyfTopo n'a pas pu lire ce fichier. Il n'a pas été changé.";
     const BROKEN: &str = "Le fichier est abîmé ou incomplet. Il n'a pas été changé.";
     let name = file_name(path);
@@ -473,6 +561,20 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
                 "S'il vient de Visio, enregistrez-en là-bas une copie sans protection, puis importez-la.".to_owned(),
             ]
         }
+        Refused::KyfRev(error) => vec![match error {
+            kyfrev::ImportError::TooRecent(_) => {
+                "Il vient d'une version plus récente de kyfRev. Mettez kyfTopo à jour pour l'importer.".to_owned()
+            }
+            kyfrev::ImportError::NotASchema => NOT_ONE.to_owned(),
+            kyfrev::ImportError::TooManyObjects(_) => format!(
+                "Il dépasse ce que kyfTopo accepte\u{a0}: {} équipements et autant de câbles au plus, toutes pages réunies.",
+                count(MAX_OBJECTS)
+            ),
+            kyfrev::ImportError::Model(ModelError::TooMany(_) | ModelError::TooLarge) => {
+                "Ce schéma est trop chargé pour être lu ici. Dans kyfRev, séparez-le en plusieurs schémas.".to_owned()
+            }
+            _ => BROKEN.to_owned(),
+        }],
         Refused::Visio(visio::ImportError::Macros) => {
             title = "Ce fichier contient des macros".to_owned();
             let why = format!(
@@ -563,8 +665,13 @@ fn steps(why: String, first: &str) -> Vec<String> {
 
 fn too_large(program: Program) -> String {
     let (most, name) = (MAX_BYTES / 1024 / 1024, program.name());
+    let what = if program == Program::KyfRev {
+        "schéma"
+    } else {
+        "dessin"
+    };
     format!(
-        "Il est trop gros\u{a0}: {most} Mo au plus pour un dessin {name}. Dans {name}, enlevez des images ou séparez les \
+        "Il est trop gros\u{a0}: {most} Mo au plus pour un {what} {name}. Dans {name}, enlevez des images ou séparez les \
          pages."
     )
 }
@@ -573,6 +680,7 @@ impl Program {
     /// Son nom, dans une phrase.
     pub fn name(self) -> &'static str {
         match self {
+            Self::KyfRev => "kyfRev",
             Self::DrawIo => "draw.io",
             Self::Visio => "Visio",
         }

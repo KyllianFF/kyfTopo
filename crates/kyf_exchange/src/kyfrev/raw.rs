@@ -3,6 +3,7 @@
 //! Le fichier n'est jamais chargé en entier dans un arbre : un petit JSON hostile y prendrait des gigaoctets. Ce qui
 //! n'est que compté ne coûte aucune mémoire, et une liste ne garde que ses premiers éléments.
 
+use super::MAX_PAGES;
 use super::labels::{Ports, RawDisplay, RawVlan, RawVlans, placed};
 use kyf_model::{MAX_MEMBERS, MAX_OBJECTS, MAX_VLANS, MAX_WAYPOINTS};
 use serde::de::value::MapAccessDeserializer;
@@ -11,9 +12,6 @@ use serde::de::{
 };
 use std::fmt;
 use std::marker::PhantomData;
-
-/// Pages d'un schéma, au plus. C'est la limite de kyfRev : un objet n'a pas plus de places ni de tracés.
-const MAX_PAGES: usize = 200;
 
 #[derive(serde::Deserialize)]
 pub struct Raw {
@@ -58,9 +56,43 @@ pub struct Raw {
     pub notes: Count,
 }
 
+impl Raw {
+    /// Vrai si le fichier n'a ni un objet, ni un titre.
+    pub fn is_empty(&self) -> bool {
+        let count = self.equipements.total + self.liens.total + self.zones.0 + self.notes.0;
+        count == 0 && self.titre.is_none()
+    }
+}
+
+/// De quoi dire si du JSON illisible est un schéma.
+#[derive(serde::Deserialize)]
+pub struct Probe {
+    #[serde(default)]
+    format: Loose<u64>,
+    #[serde(default)]
+    version: Loose<u64>,
+    #[serde(default)]
+    equipements: Loose<IgnoredAny>,
+}
+
+impl Probe {
+    /// Le format annoncé. `None` si ce n'est pas un schéma.
+    pub fn format(self) -> Option<u64> {
+        let format = match (self.format, self.version) {
+            (Loose::Read(format), _) => format,
+            (_, Loose::Read(1)) => 1,
+            _ => return None,
+        };
+        let is_schema = !matches!(self.equipements, Loose::Missing);
+        is_schema.then_some(format)
+    }
+}
+
 #[derive(serde::Deserialize)]
 pub struct RawPage {
     pub id: String,
+    #[serde(default)]
+    pub nom: Loose<Box<str>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -98,7 +130,7 @@ pub struct RawPoint {
     pub y: Option<f64>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct RawManagement {
     #[serde(default)]
     pub adresse: Loose<Box<str>>,
@@ -148,7 +180,8 @@ pub struct RawLink {
     pub a: Option<RawEnd>,
     pub b: Option<RawEnd>,
     pub support: Option<String>,
-    pub couleur: Option<IgnoredAny>,
+    #[serde(default)]
+    pub couleur: Loose<Box<str>>,
     #[serde(default)]
     pub nom: Loose<Box<str>>,
     #[serde(default)]
@@ -173,8 +206,8 @@ pub struct RawLink {
     #[serde(rename = "pageDuTrace")]
     pub page_du_trace: Option<String>,
     /// Format 4 : ses tracés sur les autres pages.
-    #[serde(default, deserialize_with = "traces")]
-    pub ailleurs: Vec<RawTrace>,
+    #[serde(default)]
+    pub ailleurs: Traces,
     /// Format 1.
     pub de: Option<String>,
     /// Format 1.
@@ -263,11 +296,23 @@ impl<'de> Deserialize<'de> for RawPoints {
 }
 
 /// Les tracés d'un câble sur les pages nommées. Les autres ne serviraient à rien.
-fn traces<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RawTrace>, D::Error> {
-    let mut traces = List::<RawTrace, MAX_PAGES>::deserialize(deserializer)?.items;
-    traces.retain(|trace| trace.page.is_some());
-    traces.shrink_to_fit();
-    Ok(traces)
+#[derive(Default)]
+pub struct Traces {
+    pub items: Vec<RawTrace>,
+    /// Combien il y en avait.
+    pub total: usize,
+}
+
+impl<'de> Deserialize<'de> for Traces {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut traces = List::<RawTrace, MAX_PAGES>::deserialize(deserializer)?;
+        traces.items.retain(|trace| trace.page.is_some());
+        traces.items.shrink_to_fit();
+        Ok(Self {
+            items: traces.items,
+            total: traces.total,
+        })
+    }
 }
 
 #[derive(Clone, Copy, serde::Deserialize)]

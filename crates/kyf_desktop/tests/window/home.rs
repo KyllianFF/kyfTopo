@@ -357,11 +357,7 @@ fn le_tour_au_clavier() {
         seen.extend(focused(&bench.window));
         bench.key(Modifiers::NONE, Key::Tab);
     }
-    let start = [
-        "Nouveau schéma",
-        "Ouvrir un fichier…",
-        "Importer draw.io ou Visio…",
-    ];
+    let start = ["Nouveau schéma", "Ouvrir un fichier…", "Importer un schéma…"];
     assert_eq!(seen[..3], start);
     assert_eq!(
         seen[3],
@@ -786,7 +782,7 @@ fn le_premier_lancement() {
     for name in [
         "Nouveau schéma",
         "Depuis un modèle…",
-        "Importer draw.io ou Visio…",
+        "Importer un schéma…",
         "Ouvrir un fichier…",
     ] {
         let place = bench.window.get_by_role_and_label(Role::Button, name).rect();

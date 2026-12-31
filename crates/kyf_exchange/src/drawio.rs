@@ -15,7 +15,7 @@ pub(crate) mod text;
 pub(crate) mod xml;
 
 pub use cells::Area;
-pub use report::{Item, Level, MAX_ITEMS, Note, Reason, Report, Taken, UnsureShape};
+pub use report::{Detailed, Item, Level, MAX_ITEMS, Note, Reason, Report, Taken, UnsureShape};
 
 use cells::Cells;
 use kyf_model::{Counted, Document, ModelError, shorten};

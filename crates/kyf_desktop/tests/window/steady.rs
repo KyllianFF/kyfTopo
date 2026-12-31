@@ -1173,7 +1173,10 @@ fn un_double_clic_ne_lit_qu_un_refus() {
             std::fs::write(path, b"rien d'un schema").unwrap();
             bench.window.state_mut().launch(vec![path.clone()]);
         }
-        bench.until("le refus", asks);
+        // Les deux : lu après le premier clic, le second refus ne serait pas encore là.
+        bench.until("les deux refus", |window| {
+            asks(window) && window.state().tabs().is_opening() == 0
+        });
         bench.window.run();
         let at = bench.window.get_by_label("Fermer").rect().center();
         wait(&mut bench.window, 0.7);

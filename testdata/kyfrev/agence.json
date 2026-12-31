@@ -1,0 +1,74 @@
+{
+  "format": 4,
+  "id": "agence-nord",
+  "titre": "Agence nord",
+  "description": "Réseau inventé.",
+  "pages": [
+    { "id": "p1", "nom": "Rez" },
+    { "id": "p2", "nom": "Étage 1" },
+    { "id": "p3", "nom": "Légende" }
+  ],
+  "equipements": [
+    {
+      "id": "rt", "type": "routeur", "nom": "RT-1", "page": "p1", "position": { "x": 320, "y": 0 },
+      "nomHote": "rt-1.exemple", "fabricant": "Lyrane", "reference": "R-100", "serie": "S-0001", "site": "Agence", "salle": "Local 2",
+      "statut": "actif", "criticite": "critique", "referenceSecret": "coffre/rt-1",
+      "gestion": { "adresse": "192.0.2.1", "interface": "g1", "vlan": 99 },
+      "interfaces": [
+        { "id": "g1", "nom": "Gi0/1", "vitesse": 1000, "adresses": [{ "adresse": "192.0.2.1", "prefixe": 24 }, { "adresse": "198.51.100.1", "prefixe": 24 }] },
+        { "id": "g2", "nom": "Gi0/2", "vitesse": 1000, "description": "Vers le coeur" }
+      ],
+      "membres": [{ "numero": 1, "groupes": [] }]
+    },
+    {
+      "id": "sw", "type": "switch-coeur", "nom": "SW-Core", "page": "p1", "position": { "x": 320, "y": 200 }, "statut": "actif",
+      "fabricant": "Lyrane", "baie": "B1", "tags": ["cœur"],
+      "interfaces": [
+        { "id": "1", "nom": "Gi1/0/1", "vitesse": 1000 },
+        { "id": "2", "nom": "Gi1/0/2", "vitesse": 1000, "vlan": { "mode": "trunk", "natif": 1, "tagues": "10,20" } },
+        { "id": "3", "nom": "Gi1/0/3", "vitesse": 1000, "vlan": { "mode": "trunk", "natif": 1, "tagues": "10,20" } },
+        { "id": "4", "nom": "Gi1/0/4", "vitesse": 1000, "vlan": { "mode": "acces", "acces": 10 }, "macs": ["02:00:00:00:00:01"] },
+        { "id": "5", "nom": "Gi1/0/5", "vitesse": 1000 }
+      ],
+      "ailleurs": [{ "page": "p2", "position": { "x": 260, "y": 0 } }]
+    },
+    {
+      "id": "srv", "type": "serveur", "nom": "SRV-1", "page": "p1", "position": { "x": 620, "y": 200 }, "systeme": "Linux",
+      "interfaces": [{ "id": "e0", "nom": "eth0", "vitesse": 1000, "adresses": [{ "adresse": "192.0.2.10", "prefixe": 24 }] }]
+    },
+    {
+      "id": "so", "type": "sonde-lunaire", "nom": "SONDE-1", "page": "p1", "position": { "x": 20, "y": 200 }
+    },
+    {
+      "id": "s1", "type": "switch", "nom": "SW-Etage", "page": "p2", "position": { "x": 260, "y": 200 },
+      "interfaces": [
+        { "id": "1", "nom": "Gi0/1", "vitesse": 1000 }, { "id": "2", "nom": "Gi0/2", "vitesse": 1000 },
+        { "id": "3", "nom": "Gi0/3", "vitesse": 100, "vlan": { "mode": "acces", "acces": 20, "voix": 30 } }
+      ]
+    },
+    {
+      "id": "pc", "type": "pc", "nom": "PC-1", "page": "p2", "position": { "x": 520, "y": 200 },
+      "interfaces": [{ "id": "e0", "nom": "eth0" }]
+    }
+  ],
+  "liens": [
+    { "id": "l1", "a": { "equipement": "rt", "interface": "g1" }, "b": { "equipement": "sw", "interface": "1" }, "support": "cuivre", "debit": 1000, "nom": "Montée", "longueurM": 3 },
+    { "id": "l2", "a": { "equipement": "sw", "interface": "2" }, "b": { "equipement": "s1", "interface": "1" }, "support": "fibre-monomode", "debit": 1000 },
+    { "id": "l3", "a": { "equipement": "sw", "interface": "3" }, "b": { "equipement": "s1", "interface": "2" }, "support": "fibre-monomode", "debit": 1000, "couleur": "#a03060" },
+    { "id": "l4", "a": { "equipement": "sw", "interface": "4" }, "b": { "equipement": "srv", "interface": "e0" }, "support": "cuivre", "debit": 1000 },
+    { "id": "l5", "a": { "equipement": "s1", "interface": "3" }, "b": { "equipement": "pc", "interface": "e0" }, "support": "cuivre", "debit": 100 },
+    { "id": "l6", "a": { "equipement": "rt", "interface": "g2" }, "b": { "equipement": "pc" }, "support": "cuivre" }
+  ],
+  "agregats": [{ "id": "po1", "equipement": "sw", "nom": "Po1", "mode": "lacp", "membres": ["2", "3"] }],
+  "relations": [{ "id": "r1", "genre": "flux", "nom": "Sauvegarde" }],
+  "groupes": [{ "id": "z1", "nom": "Local technique", "page": "p1" }],
+  "annotations": [
+    { "id": "n1", "page": "p1", "texte": "À vérifier" },
+    { "id": "n2", "page": "p3", "forme": "texte", "texte": "Cuivre et fibre" },
+    { "id": "n3", "page": "p3", "forme": "rectangle" }
+  ],
+  "vlans": [
+    { "id": "v10", "numero": 10, "nom": "Serveurs", "usage": "serveurs" },
+    { "id": "v20", "numero": 20, "nom": "Bureau" }
+  ]
+}

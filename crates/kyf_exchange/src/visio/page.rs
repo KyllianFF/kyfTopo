@@ -6,7 +6,7 @@ use super::shape::{Cells, Property, Shape, Sheet, Sort, Step, trace};
 use crate::drawio::cells::{self, Area, Cell, Given};
 use crate::drawio::shapes::{self, Look};
 use crate::drawio::{ImportError, Reason, Report, text};
-use crate::kyfrev::medium;
+use crate::kyfrev::known_medium;
 use crate::to_drawio::xml::Color;
 use kyf_model::{Position, fold, one_line};
 use kyf_scene::theme::Theme;
@@ -884,7 +884,8 @@ const DECORS: [&str; 4] = ["fond", "etiquette", "cercle", "brin"];
 
 /// Vrai si un câble de ce support a cette couleur, dans l'un de nos thèmes.
 fn is_medium_color(support: Option<&str>, color: &str) -> bool {
-    let token = kyf_layout::medium_stroke(Some(medium(support))).token;
+    let medium = support.and_then(known_medium).unwrap_or_default();
+    let token = kyf_layout::medium_stroke(Some(medium)).token;
     let themes = [Theme::Light, Theme::Dark, Theme::Contrast];
     let mut usual = themes.iter().map(|theme| Color(theme.color(token)).to_string());
     usual.any(|usual| usual.eq_ignore_ascii_case(color))

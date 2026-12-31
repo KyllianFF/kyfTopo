@@ -6,8 +6,8 @@
 use super::raw::{List, Loose, RawPose};
 use super::{interface_id, round};
 use kyf_model::{
-    Color, Document, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind,
-    PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
+    Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind, PortMode,
+    PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::HashSet;
@@ -64,6 +64,20 @@ impl Losses {
         Some(text)
     }
 
+    /// Ce que veut dire un mot de kyfRev. Comme chez lui, un mot inconnu vaut un mot absent ; ici, il est compté.
+    pub fn word<T: Copy>(&mut self, word: Option<&str>, known: &[(&str, T)]) -> Option<T> {
+        let word = word?;
+        let found = known.iter().find(|(one, _)| *one == word);
+        self.wrong |= found.is_none() && !word.trim().is_empty();
+        found.map(|(_, value)| *value)
+    }
+
+    /// Le même, pour une valeur lue.
+    fn read_word<T: Copy>(&mut self, word: Loose<Box<str>>, known: &[(&str, T)]) -> Option<T> {
+        let word = word.take(&mut self.wrong);
+        self.word(word.as_deref(), known)
+    }
+
     /// Un débit en Mbit/s. Hors des bornes, il manque : kyfRev l'y ramène, ce qui en inventerait un.
     pub fn speed(&mut self, value: Loose<f64>) -> Option<Speed> {
         let value = round(value.take(&mut self.wrong)?, 1.0);
@@ -85,11 +99,12 @@ impl Losses {
     pub fn port_vlans(&mut self, vlans: Loose<RawVlans>) -> Option<PortVlans> {
         let raw = vlans.take(&mut self.wrong)?;
         // Comme dans kyfRev, un mode inconnu est un accès.
-        let mode = match raw.mode.take(&mut self.wrong).as_deref() {
-            Some("trunk") => PortMode::Trunk,
-            Some("hybride") => PortMode::Hybrid,
-            _ => PortMode::Access,
-        };
+        let modes = [
+            ("acces", PortMode::Access),
+            ("trunk", PortMode::Trunk),
+            ("hybride", PortMode::Hybrid),
+        ];
+        let mode = self.read_word(raw.mode, &modes).unwrap_or(PortMode::Access);
         let (access, native) = (self.vlan(raw.acces), self.vlan(raw.natif));
         let access_only = mode == PortMode::Access;
         let tagged = raw.tagues.take(&mut self.wrong);
@@ -104,7 +119,7 @@ impl Losses {
     }
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct RawVlans {
     #[serde(default)]
     mode: Loose<Box<str>>,
@@ -164,40 +179,42 @@ impl RawInterface {
                 address = losses.address(one.adresse, one.prefixe);
             }
         }
-        // Comme dans kyfRev, un mot inconnu vaut un mot absent.
-        let kind = match self.genre.take(&mut losses.wrong).as_deref() {
-            Some("fibre") => PortKind::Fiber,
-            Some("radio") => PortKind::Radio,
-            Some("virtuel") => PortKind::Virtual,
-            Some("console") => PortKind::Console,
-            Some("stockage") => PortKind::Storage,
-            Some("usb") => PortKind::Usb,
-            Some("autre") => PortKind::Other,
-            _ => PortKind::Copper,
-        };
-        let nature = match self.nature.take(&mut losses.wrong).as_deref() {
-            Some("sous-interface") => PortNature::SubInterface,
-            Some("vlan") => PortNature::Vlan,
-            Some("virtuelle") => PortNature::Virtual,
-            Some("boucle") => PortNature::Loopback,
-            _ => PortNature::Physical,
-        };
-        let role = match self.role.take(&mut losses.wrong).as_deref() {
-            Some("acces") => Some(PortRole::Access),
-            Some("uplink") => Some(PortRole::Uplink),
-            Some("gestion") => Some(PortRole::Management),
-            Some("wan") => Some(PortRole::Wan),
-            Some("lan") => Some(PortRole::Lan),
-            Some("stockage") => Some(PortRole::Storage),
-            Some("console") => Some(PortRole::Console),
-            _ => None,
-        };
+        let kinds = [
+            ("cuivre", PortKind::Copper),
+            ("fibre", PortKind::Fiber),
+            ("radio", PortKind::Radio),
+            ("virtuel", PortKind::Virtual),
+            ("console", PortKind::Console),
+            ("stockage", PortKind::Storage),
+            ("usb", PortKind::Usb),
+            ("autre", PortKind::Other),
+        ];
+        let natures = [
+            ("physique", PortNature::Physical),
+            ("sous-interface", PortNature::SubInterface),
+            ("vlan", PortNature::Vlan),
+            ("virtuelle", PortNature::Virtual),
+            ("boucle", PortNature::Loopback),
+        ];
+        let roles = [
+            ("acces", PortRole::Access),
+            ("uplink", PortRole::Uplink),
+            ("gestion", PortRole::Management),
+            ("wan", PortRole::Wan),
+            ("lan", PortRole::Lan),
+            ("stockage", PortRole::Storage),
+            ("console", PortRole::Console),
+        ];
+        let kind = losses.read_word(self.genre, &kinds).unwrap_or(PortKind::Copper);
+        let nature = losses.read_word(self.nature, &natures);
+        let role = losses.read_word(self.role, &roles);
+        let disabled = losses.read_word(self.admin, &[("actif", false), ("desactive", true)]);
         let interface = Interface {
             kind,
             shared: self.shared.take(&mut losses.wrong) == Some(true),
-            nature,
+            nature: nature.unwrap_or(PortNature::Physical),
             role,
-            disabled: self.admin.take(&mut losses.wrong).as_deref() == Some("desactive"),
+            disabled: disabled == Some(true),
             speed,
             vlans,
             address,
@@ -208,7 +225,7 @@ impl RawInterface {
 }
 
 /// Les interfaces d'un équipement.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Ports {
     /// Celles qui se lisent, chacune une fois.
     pub kept: Vec<Interface>,
@@ -271,12 +288,11 @@ pub struct RawVlan {
 }
 
 /// Les VLAN déclarés. Le second nombre compte ceux qui manquent, ou qui ne se lisent pas en entier. Un identifiant absent, ou déjà
-/// pris dans `document`, est remplacé : rien ne le cite.
-pub fn vlans(list: List<Loose<RawVlan>, MAX_VLANS>, document: &Document) -> (Vec<Vlan>, usize, usize) {
-    let devices = document.devices().iter().map(|device| &device.id);
-    let links = document.links().iter().map(|link| &link.id);
-    let aggregates = document.aggregates().iter().map(|aggregate| &aggregate.id);
-    let mut taken: HashSet<ObjectId> = devices.chain(links).chain(aggregates).cloned().collect();
+/// dans `taken`, est remplacé : rien ne le cite.
+pub fn vlans(
+    list: List<Loose<RawVlan>, MAX_VLANS>,
+    mut taken: HashSet<ObjectId>,
+) -> (Vec<Vlan>, usize, usize) {
     let mut free = (1..).map(|number: usize| ObjectId::new(format!("v_{number}")));
     let mut lost = list.total - list.items.len();
     let mut cut = 0;
@@ -327,23 +343,45 @@ pub struct RawDisplay {
 /// Ce qui s'écrit sur le plan : les choix du schéma, sinon ceux de la vue où kyfRev l'ouvre.
 pub fn settings(display: Loose<RawDisplay>, view: Loose<Box<str>>, wrong: &mut bool) -> LabelSettings {
     let display = display.take(wrong).unwrap_or_default();
-    let view = view.take(wrong);
-    let view = view.as_deref();
-    let density = display.densite.take(wrong);
-    let detailed = density.as_deref() == Some("detaille");
-    let names_ports = !matches!(view, Some("logique" | "virtualisation" | "simplifiee"));
+    #[derive(Clone, Copy, PartialEq)]
+    enum View {
+        /// Les ports s'écrivent.
+        Ports,
+        /// Tous les VLAN s'écrivent.
+        Logical,
+        Plain,
+    }
+    let mut losses = Losses::default();
+    let views = [
+        ("physique", View::Ports),
+        ("stockage", View::Ports),
+        ("logique", View::Logical),
+        ("virtualisation", View::Plain),
+        ("simplifiee", View::Plain),
+    ];
+    let view = losses.read_word(view, &views).unwrap_or(View::Ports);
+    // Vrai : tout s'écrit. Faux : le moins possible.
+    let densities = [
+        ("detaille", Some(true)),
+        ("epure", Some(false)),
+        ("equilibre", None),
+    ];
+    let density = losses.read_word(display.densite, &densities).flatten();
+    *wrong |= losses.wrong;
+    let detailed = density == Some(true);
+    let names_ports = view == View::Ports;
     LabelSettings {
         // « Détaillé » montre les interfaces dans toutes les vues.
         ports: display.ports.take(wrong).unwrap_or(names_ports || detailed),
         vlans: match display.vlans.take(wrong) {
             Some(false) => VlanLabels::Hidden,
             Some(true) => VlanLabels::All,
-            None if view == Some("logique") => VlanLabels::All,
+            None if view == View::Logical => VlanLabels::All,
             None => VlanLabels::Modes,
         },
         addresses: display.adresses.take(wrong).unwrap_or(true),
         bundle_speeds: display.debit_faisceaux.take(wrong).unwrap_or(false),
-        compact: density.as_deref() == Some("epure"),
+        compact: density == Some(false),
     }
 }
 

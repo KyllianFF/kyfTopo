@@ -8,7 +8,7 @@ use crate::files::Foreign;
 use crate::session::Session;
 use crate::texts::named;
 use kyf_exchange::drawio::{self, ImportError, Progress, Reason, Report, Taken};
-use kyf_exchange::visio;
+use kyf_exchange::{kyfrev, visio};
 use kyf_model::{Document, MAX_TITLE, ModelError, ObjectId, shorten};
 use kyf_storage::{OpenFile, SystemDisk, Work};
 pub use kyf_storage::{Secrecy, StorageError};
@@ -36,6 +36,8 @@ pub fn disk() -> Source {
 /// Le programme d'où vient un dessin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Program {
+    /// kyfRev.
+    KyfRev,
     /// draw.io.
     DrawIo,
     /// Visio.
@@ -48,6 +50,8 @@ impl Program {
     fn of(bytes: &[u8], foreign: Option<Foreign>) -> Self {
         if Foreign::is_archive(bytes) || foreign == Some(Foreign::Visio) {
             Self::Visio
+        } else if foreign == Some(Foreign::KyfRev) || Foreign::is_json(bytes) {
+            Self::KyfRev
         } else {
             Self::DrawIo
         }
@@ -59,6 +63,8 @@ impl Program {
         let visio = ["vsdx", "vsdm", "vsd", "vdx"];
         if visio.iter().any(|own| end.eq_ignore_ascii_case(own)) {
             Self::Visio
+        } else if end.eq_ignore_ascii_case("json") {
+            Self::KyfRev
         } else {
             Self::DrawIo
         }
@@ -72,6 +78,8 @@ pub enum Refused {
     Storage(StorageError),
     /// Son contenu.
     Content(Program, ImportError),
+    /// Ce qui n'arrive qu'à un schéma de kyfRev.
+    KyfRev(kyfrev::ImportError),
     /// Ce qui n'arrive qu'à un fichier de Visio.
     Visio(visio::ImportError),
     /// Office l'a protégé : ses pages sont chiffrées.
@@ -165,6 +173,14 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     }
     let program = Program::of(&bytes, foreign);
     let import = match program {
+        Program::KyfRev => kyfrev::read_with(&bytes, watch).map_err(|error| match error {
+            kyfrev::ImportError::Stopped => Refused::Content(program, ImportError::Stopped),
+            kyfrev::ImportError::TooLarge => Refused::Content(program, ImportError::TooLarge),
+            kyfrev::ImportError::TooManyPages(pages) => {
+                Refused::Content(program, ImportError::TooManyPages(pages))
+            }
+            error => Refused::KyfRev(error),
+        }),
         Program::DrawIo => drawio::read_with(&bytes, watch).map_err(|error| match error {
             ImportError::NotADrawing if is_picture(&bytes) => Refused::Picture,
             error => Refused::Content(program, error),
@@ -177,7 +193,10 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     drop(bytes);
     let has_devices = |page: &&drawio::Page| page.report.taken.devices > 0;
     let full = import.pages.iter().filter(has_devices).count();
-    let name = stem(path);
+    // Un schéma de kyfRev a un titre à lui ; son fichier, dans un coffre, n'a pour nom qu'un identifiant.
+    let own = import.pages.first().map(|page| page.document.title());
+    let own = own.filter(|title| program == Program::KyfRev && *title != kyfrev::DEFAULT_TITLE);
+    let name = own.map_or_else(|| stem(path), str::to_owned);
     let mut pages = Vec::with_capacity(import.pages.len());
     for page in import.pages {
         // Le tracé des câbles prend du temps, lui aussi.
@@ -223,11 +242,11 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     Ok(draft)
 }
 
-/// Le nom du fichier, sans « .drawio », « .drawio.xml » ni « .vsdx ».
+/// Le nom du fichier, sans « .drawio », « .drawio.xml », « .vsdx » ni « .json ».
 fn stem(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut name = &*name;
-    for end in [".xml", ".drawio", ".vsdx"] {
+    for end in [".xml", ".drawio", ".vsdx", ".json"] {
         let rest = name.len().checked_sub(end.len()).filter(|rest| *rest > 0);
         if let Some((before, last)) = rest.and_then(|rest| name.split_at_checked(rest))
             && last.eq_ignore_ascii_case(end)
@@ -537,6 +556,10 @@ impl Draft {
             all.port_vlans += own.port_vlans;
             all.vlans += own.vlans;
         }
+        if self.count() > 0 {
+            // Les VLAN de kyfRev sont ceux de toutes ses pages : ils ne se comptent qu'une fois.
+            all.vlans += self.apart.taken.vlans;
+        }
         all
     }
 
@@ -550,10 +573,9 @@ impl Draft {
         for note in reports.filter_map(|report| report.note(reason)) {
             count += note.count;
             for item in &note.items {
-                // Les noms des données d'une forme sont réunis par la lecture.
-                let parts = item
-                    .text
-                    .split(if reason == Reason::Properties { ", " } else { "\n" });
+                // Les noms des données d'une forme, ou des informations d'un objet, sont réunis par la lecture.
+                let is_joined = matches!(reason, Reason::Properties | Reason::Details(_));
+                let parts = item.text.split(if is_joined { ", " } else { "\n" });
                 for part in parts.map(str::trim).filter(|part| !part.is_empty()) {
                     if texts.len() < TOLD && !texts.contains(&part) {
                         texts.push(part);

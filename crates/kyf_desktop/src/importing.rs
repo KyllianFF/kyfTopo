@@ -1,4 +1,4 @@
-//! Importer un dessin de draw.io ou de Visio (planche 3B) : choisir le fichier, le lire, voir le compte rendu, puis garder.
+//! Importer un schéma de kyfRev, de draw.io ou de Visio (planche 3B) : choisir le fichier, le lire, voir le compte rendu, puis garder.
 //!
 //! La lecture se fait sur son fil, et n'est montrée que si elle dure. Rien n'est posé avant « Garder ».
 
@@ -118,7 +118,7 @@ impl Importing {
         self.source = source;
     }
 
-    /// « Importer draw.io ou Visio… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
+    /// « Importer un schéma… » : la fenêtre qui fait choisir. Elle répond à un geste, et n'attend donc pas.
     pub fn begin(&mut self) {
         if self.step.is_none() {
             self.put(Step::Choosing);
