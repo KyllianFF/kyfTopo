@@ -5,6 +5,7 @@ mod asking;
 mod banner;
 mod bar;
 mod cables;
+pub mod calls;
 pub mod canvas;
 mod catalog;
 pub mod dialogs;

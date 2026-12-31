@@ -27,6 +27,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
 - Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
 - Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
+- Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.
+- Une seule fenêtre : ouvrir un schéma quand kyfTopo tourne déjà l'ajoute à la fenêtre ouverte, qui passe devant ou clignote dans la barre des tâches. Une question en cours passe d'abord.
 - La bulle d'un onglet sans fichier permet de l'enregistrer.
 - « Modèles » ouvre un modèle ou un exemple dans un nouvel onglet. À partir d'un schéma vide, il en prend la place.
 - Supprimer (Suppr), annuler (Ctrl+Z) et rétablir (Ctrl+Y). Une suppression se dit en bas du plan, avec un bouton « Annuler ».

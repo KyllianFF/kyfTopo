@@ -1,15 +1,21 @@
 //! Ouvre la fenêtre de kyfTopo.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use kyf_app::files::Folders;
 use kyf_desktop::app::App;
+use kyf_desktop::calls::Calls;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
     let paths = given(std::env::args_os().skip(1));
+    // Une fenêtre de cette séance est déjà ouverte : elle s'en charge.
+    let Some(calls) = Calls::start(Folders::local(), &paths) else {
+        return Ok(());
+    };
     eframe::run_native(
         "kyfTopo",
         kyf_desktop::options(),
-        Box::new(|context| Ok(Box::new(App::new(context, paths)))),
+        Box::new(|context| Ok(Box::new(App::new(context, paths, calls)))),
     )
 }
 

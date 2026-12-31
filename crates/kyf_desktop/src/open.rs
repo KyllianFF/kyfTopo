@@ -84,11 +84,12 @@ impl Open {
     /// Vrai si cette réponse peut montrer un autre schéma : un fichier qui s'ouvre, un travail qui revient.
     pub fn brings(&self, reply: &Reply) -> bool {
         match reply {
-            // L'écriture d'un onglet déjà fermé ne montre rien de neuf, sauf si elle le ramène avec une question.
+            // L'écriture d'un onglet déjà fermé ne montre rien de neuf, sauf si elle le ramène avec une question. Un fichier refusé non
+            // plus.
             Reply::File(errand, reply) => {
                 let is_done = matches!(
                     reply,
-                    FileReply::Saved(..) | FileReply::Confirmed(_) | FileReply::Own
+                    FileReply::Saved(..) | FileReply::Confirmed(_) | FileReply::Own | FileReply::NotOpened(_)
                 );
                 !is_done && self.tabs.get(errand.work()).is_none()
             }
@@ -98,6 +99,25 @@ impl Open {
                 notes.any(|note| note.path.is_none() && !note.closed)
             }
             Reply::Recovery(..) => false,
+        }
+    }
+
+    /// Vrai si cette réponse peut changer le schéma que l'on regarde, ou en montrer un autre.
+    pub fn disturbs(&self, reply: &Reply) -> bool {
+        let is_known = |work| self.tabs.get(work).is_some();
+        match reply {
+            Reply::File(errand, reply) => match reply {
+                FileReply::Saved(..) | FileReply::Confirmed(_) | FileReply::Own => false,
+                // Un onglet fermé peut revenir avec sa question.
+                FileReply::Failed(_)
+                | FileReply::Changed(..)
+                | FileReply::Outside(_)
+                | FileReply::Unprotected(_)
+                | FileReply::Exists(..) => !is_known(errand.work()),
+                _ => true,
+            },
+            Reply::Recovery(work, RecoveryReply::Written(_, Err(_))) => !is_known(*work),
+            Reply::Recovery(_, reply) => matches!(reply, RecoveryReply::Leftovers(..)),
         }
     }
 }

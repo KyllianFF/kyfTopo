@@ -47,8 +47,9 @@ impl Recovery {
             all.any(|tab| tab.keeping().path() == left.note.path.as_deref())
         };
         let left = tabs.leftovers().iter();
-        // Sans fichier et fermé : dans l'invite d'un schéma vide.
-        left.filter(|left| left.note.path.is_some() && !left.note.closed)
+        // Sans fichier et fermé : dans l'invite d'un schéma vide. Fermé exprès, un travail se tait tant que son fichier ne s'ouvre pas ;
+        // mais sans un mot, l'ancienne version passerait alors pour la bonne.
+        left.filter(|left| left.note.path.is_some() && (!left.note.closed || is_open(left)))
             .filter(|left| !self.settled.contains(&left.id))
             .map(|left| {
                 (

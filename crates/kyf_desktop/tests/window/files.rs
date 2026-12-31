@@ -7,12 +7,16 @@ use kyf_app::Command;
 use kyf_app::files::{Demand, Disks, FileJob, FileReply, Folders, RecoveryJob, Reply, State};
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
+use kyf_desktop::calls::Calls;
 use kyf_desktop::dialogs::{Answer, Dialogs, Wanted};
 use kyf_desktop::store::{Nowhere, Store};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+
+#[path = "questions.rs"]
+mod questions;
 
 const PREFIX: &str = "kyftopo-fenetre-";
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -43,11 +47,16 @@ impl Folder {
         let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
         let place = std::fs::canonicalize(place).unwrap();
         assert!(!is_synced(&place), "dossier synchronisé : en choisir un autre");
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = place.join(format!("{PREFIX}{}-{number}", std::process::id()));
-        assert!(folder.parent() == Some(&*place));
-        std::fs::create_dir(&folder).unwrap();
-        Self(folder)
+        // Un essai arrêté net laisse son dossier, et Windows redonne les numéros de processus : on passe au suivant.
+        loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let folder = place.join(format!("{PREFIX}{}-{number}", std::process::id()));
+            assert!(folder.parent() == Some(&*place));
+            match std::fs::create_dir(&folder) {
+                Ok(()) => return Self(folder),
+                Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists),
+            }
+        }
     }
 
     /// Un nom simple, sous ce dossier : vérifié avant toute écriture.
@@ -767,6 +776,8 @@ fn la_reprise_n_interrompt_rien() {
     letters(&mut bench.window, "sw");
     bench.held.store(false, Ordering::Relaxed);
     bench.until("le travail laissé", |window| {
+        // Il écrit toujours, si longtemps que mette le disque.
+        window.key_press(Key::ArrowRight);
         !window.state().tabs().leftovers().is_empty()
     });
     wait(&mut bench.window, 1.0);
@@ -1300,7 +1311,11 @@ fn un_onglet_ferme_se_rouvre_avec_son_rang_et_ses_annulations() {
     let changed = bench.window.state().session().document().clone();
     bench.key(CONTROL, Key::W);
     bench.until("fermer", |window| window.state().tabs().all().len() == 2);
-    assert_eq!(read(&paths[1]), changed);
+    // L'onglet peut partir dès que la copie est gardée : le fichier suit.
+    bench.until("écrire", |_| {
+        let bytes = std::fs::read(&paths[1]).unwrap_or_default();
+        kyf_app::files::open(&bytes).is_ok_and(|one| *one.session.document() == changed)
+    });
     bench.key(SHIFTED, Key::T);
     bench.until("rouvrir", |window| window.state().tabs().all().len() == 3);
     assert_eq!(bench.names(), ["A", "B", "C"]);
@@ -1634,6 +1649,141 @@ fn rien_ne_se_redessine_sans_raison() {
     bench.held.store(false, Ordering::Relaxed);
 }
 
+/// Un autre lancement de kyfTopo. Vrai si la fenêtre ouverte s'est chargée de ces fichiers.
+fn relaunch(folders: &Folders, paths: &[&Path]) -> bool {
+    let paths: Vec<_> = paths.iter().map(|path| path.to_path_buf()).collect();
+    Calls::start(Some(folders.clone()), &paths).is_none()
+}
+
+/// Une fenêtre qui écoute, comme au vrai lancement.
+fn listening() -> Bench {
+    let mut bench = Bench::new();
+    let calls = Calls::start(Some(bench.folder.folders()), &[]).unwrap();
+    let ctx = bench.window.ctx.clone();
+    bench.window.state_mut().set_calls(calls, &ctx);
+    bench
+}
+
+fn comes(bench: &mut Bench) -> bool {
+    let ctx = bench.window.ctx.clone();
+    bench.window.state_mut().comes(&ctx)
+}
+
+/// L'autre lancement s'arrête dès que son message est pris, un instant avant que la fenêtre le reçoive.
+#[track_caller]
+fn called(bench: &mut Bench) {
+    let start = Instant::now();
+    while !comes(bench) {
+        assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+        std::thread::sleep(Duration::from_millis(1));
+        bench.window.step();
+    }
+    assert!(!comes(bench), "une seule fois");
+}
+
+#[test]
+fn un_second_lancement_ouvre_ses_fichiers_dans_la_meme_fenetre() {
+    let mut bench = listening();
+    let folders = bench.folder.folders();
+    let [one, two] = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, template(0)));
+    assert!(!comes(&mut bench));
+    assert!(relaunch(&folders, &[&one, &two]));
+    bench.until("ouvrir", |window| window.state().tabs().all().len() == 2);
+    assert_eq!(bench.names(), ["A", "B"]);
+    called(&mut bench);
+    // Déjà ouvert : ramené à son onglet.
+    assert!(relaunch(&folders, &[&one]));
+    bench.until("revenir", |window| shown(window) == "A");
+    assert_eq!(bench.names().len(), 2);
+    called(&mut bench);
+    // Sans fichier : elle passe devant, et rien d'autre.
+    assert!(relaunch(&folders, &[]));
+    called(&mut bench);
+    assert_eq!(bench.names().len(), 2);
+}
+
+/// Une fenêtre réduite se rouvre avant de passer devant ; une fenêtre qui l'est déjà ne demande rien.
+#[test]
+fn une_fenetre_reduite_se_rouvre_une_fois() {
+    let mut bench = listening();
+    let folders = bench.folder.folders();
+    let small = |bench: &mut Bench, small, focused| {
+        let input = bench.window.input_mut();
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        (info.minimized, info.focused) = (Some(small), Some(focused));
+    };
+    let rise = egui::ViewportCommand::Minimized(false);
+    small(&mut bench, true, false);
+    assert!(relaunch(&folders, &[]));
+    let start = Instant::now();
+    while !sent(&bench.window, &rise) {
+        assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+        assert!(!comes(&mut bench));
+        std::thread::sleep(Duration::from_millis(1));
+        bench.window.step();
+    }
+    // Toujours réduite : on ne le redemande pas.
+    assert!(!comes(&mut bench));
+    bench.window.step();
+    assert!(!sent(&bench.window, &rise));
+    small(&mut bench, false, false);
+    bench.window.step();
+    assert!(comes(&mut bench));
+    small(&mut bench, false, true);
+    let two = bench.file("B.kyftopo", template(0));
+    assert!(relaunch(&folders, &[&two]));
+    bench.until("ouvrir", |window| shown(window) == "B");
+    assert!(!comes(&mut bench));
+}
+
+#[test]
+fn un_fichier_confie_attend_la_fin_d_une_question() {
+    let mut bench = listening();
+    let folders = bench.folder.folders();
+    let path = bench.file("A.kyftopo", template(0));
+    let odd = bench.folder.at("Abime.kyftopo");
+    std::fs::write(&odd, "rien").unwrap();
+    assert!(relaunch(&folders, &[&odd]));
+    bench.asks("Choisir un autre fichier…");
+    assert!(relaunch(&folders, &[&path]));
+    wait(&mut bench.window, 1.0);
+    assert_ne!(bench.names(), ["A"]);
+    called(&mut bench);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.until("ouvrir", |window| shown(window) == "A");
+}
+
+/// Un double clic pendant que la fenêtre se ferme : le programme lancé s'arrête en comptant sur elle, alors elle reste.
+#[test]
+fn un_lancement_pendant_la_fermeture_retient_la_fenetre() {
+    use egui::ViewportCommand::{CancelClose, Close};
+    let mut bench = listening();
+    let folders = bench.folder.folders();
+    let [one, two] = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, template(0)));
+    bench.open(&[&one]);
+    bench.held.store(true, Ordering::Relaxed);
+    bench.change();
+    close(&mut bench.window);
+    assert!(sent(&bench.window, &CancelClose));
+    assert!(relaunch(&folders, &[&two]));
+    bench.held.store(false, Ordering::Relaxed);
+    bench.until("ouvrir", |window| {
+        assert!(!sent(window, &Close));
+        shown(window) == "B"
+    });
+    assert_eq!(bench.names(), ["A", "B"]);
+    called(&mut bench);
+    // Elle écoute encore.
+    assert!(relaunch(&folders, &[&one]));
+    bench.until("revenir", |window| shown(window) == "A");
+    // Cette fois, plus personne ne compte sur elle : elle se ferme, et rend sa place.
+    close(&mut bench.window);
+    if sent(&bench.window, &CancelClose) {
+        bench.until("se fermer", |window| sent(window, &Close));
+    }
+    assert!(!relaunch(&folders, &[]));
+}
+
 /// 2 000 équipements enregistrés pendant que l'on déplace le plan : la plus longue image.
 #[test]
 #[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
@@ -1681,6 +1831,180 @@ fn mesurer_l_enregistrement() {
             times[200].0,
             times[380].0,
             &times[394..]
+        );
+    }
+}
+
+/// Changer d'onglet avec la vraie carte : le calcul de l'image, puis sa peinture. La première peinture porte tout le plan ; les
+/// suivantes disent ce que coûte la relecture de l'image, que la vraie fenêtre ne fait pas.
+#[test]
+#[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
+fn mesurer_la_peinture_d_un_onglet() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0).wgpu(), Sample::Empty);
+    let document = Sample::Generated(2000).document();
+    let paths = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, document.clone()));
+    bench.open(&[&paths[0], &paths[1]]);
+    let (mut firsts, mut others) = (Vec::new(), Vec::new());
+    for _ in 0..30 {
+        bench.window.key_press_modifiers(CONTROL, Key::Tab);
+        for rank in 0..6 {
+            let start = Instant::now();
+            bench.window.step();
+            let step = start.elapsed().as_secs_f64() * 1e3;
+            let start = Instant::now();
+            bench.window.render().unwrap();
+            let paint = start.elapsed().as_secs_f64() * 1e3;
+            if rank < 2 { &mut firsts } else { &mut others }.push((step, paint));
+        }
+    }
+    for (what, times) in [("juste après", firsts), ("ensuite", others)] {
+        let sort = |pick: fn(&(f64, f64)) -> f64| {
+            let mut all: Vec<_> = times.iter().map(pick).collect();
+            all.sort_by(f64::total_cmp);
+            (all[all.len() / 2], all[all.len() - 1])
+        };
+        let (step, paint) = (sort(|time| time.0), sort(|time| time.1));
+        println!(
+            "{what} : calcul {:.1} ms ({:.1} au plus), peinture et relecture {:.1} ms ({:.1} au plus)",
+            step.0, step.1, paint.0, paint.1
+        );
+    }
+}
+
+/// Où passe le temps d'une modification, image par image.
+#[test]
+#[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
+fn mesurer_une_modification() {
+    let mut bench = Bench::with(
+        builder(Theme::Light, [1280.0, 800.0], 1.0),
+        Sample::Generated(2000),
+    );
+    settle(&mut bench.window);
+    for _ in 0..6 {
+        for what in ["modifier", "annuler"] {
+            let start = Instant::now();
+            let session = bench.window.state_mut().session_mut();
+            if what == "modifier" {
+                let objects = vec![session.document().devices()[0].id.clone()];
+                let by = Position { x: 20.0, y: 0.0 };
+                session.play(&Command::Move { objects, by }).unwrap().unwrap();
+            } else {
+                let _ = session.undo();
+            }
+            let command = start.elapsed().as_secs_f64() * 1e3;
+            let mut images = Vec::new();
+            for _ in 0..200 {
+                let start = Instant::now();
+                bench.window.step();
+                images.push(start.elapsed().as_secs_f64() * 1e3);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut order: Vec<_> = (0..images.len()).collect();
+            order.sort_by(|one, two| images[*two].total_cmp(&images[*one]));
+            let worst: Vec<_> = order[..5]
+                .iter()
+                .map(|at| format!("{at}:{:.1}", images[*at]))
+                .collect();
+            println!(
+                "{what} : commande {command:.2} ms, médiane {:.1}, pires {worst:?}",
+                images[order[100]]
+            );
+        }
+    }
+}
+
+/// Deux schémas de 2 000 équipements : chaque geste de fichier, la plus longue image, et le temps jusqu'à le voir.
+#[test]
+#[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
+fn mesurer_les_gestes_de_fichier() {
+    let mut bench = Bench::new();
+    let document = Sample::Generated(2000).document();
+    let paths = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, document.clone()));
+    let mut lines: std::collections::BTreeMap<&str, Vec<(f64, f64, usize)>> = Default::default();
+    // Les images d'un geste, une par une, jusqu'à ce qu'il soit fini ; puis dix de plus.
+    let mut watch = |bench: &mut Bench, what, (modifiers, key), done: &dyn Fn(&Window) -> bool| {
+        for pressed in [true, false] {
+            bench.window.input_mut().events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+        }
+        let start = Instant::now();
+        let (mut longest, mut late, mut seen, mut after) = (0.0_f64, 0, None, 0);
+        while after < 10 {
+            let image = Instant::now();
+            bench.window.step();
+            let time = image.elapsed().as_secs_f64() * 1e3;
+            longest = longest.max(time);
+            late += usize::from(time > 16.0);
+            if done(&bench.window) {
+                seen.get_or_insert(start.elapsed().as_secs_f64() * 1e3);
+                after += 1;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lines
+            .entry(what)
+            .or_default()
+            .push((longest, seen.unwrap(), late));
+        settle(&mut bench.window);
+    };
+    let settled = |window: &Window| window.state().is_settled();
+    for _ in 0..8 {
+        for (path, name) in paths.iter().zip(["A", "B"]) {
+            bench.plan(&[path]);
+            watch(&mut bench, "1 ouvrir", (CONTROL, Key::O), &|window| {
+                shown(window) == name && settled(window)
+            });
+        }
+        for name in ["A", "B", "A", "B"] {
+            watch(&mut bench, "2 changer d'onglet", (CONTROL, Key::Tab), &|window| {
+                shown(window) == name && settled(window)
+            });
+        }
+        change(&mut bench.window);
+        watch(
+            &mut bench,
+            "3 modifier et enregistrer",
+            (CONTROL, Key::S),
+            &|window| state(window) == State::Saved,
+        );
+        change(&mut bench.window);
+        watch(&mut bench, "4 annuler", (CONTROL, Key::Z), &settled);
+        let copy = bench.folder.at("Copie.kyftopo");
+        let _ = std::fs::remove_file(&copy);
+        bench.plan(&[&copy]);
+        watch(&mut bench, "5 enregistrer sous", (SHIFTED, Key::S), &|window| {
+            shown(window) == "Copie" && state(window) == State::Saved
+        });
+        watch(&mut bench, "6 fermer un onglet", (CONTROL, Key::W), &|window| {
+            window.state().tabs().all().len() == 1
+        });
+        watch(
+            &mut bench,
+            "7 rouvrir le dernier fermé",
+            (SHIFTED, Key::T),
+            &|window| window.state().tabs().all().len() == 2 && settled(window),
+        );
+        for left in [1, 0] {
+            watch(&mut bench, "8 tout fermer", (CONTROL, Key::W), &|window| {
+                let tabs = window.state().tabs().all();
+                tabs.len() == 1 && (left == 1 || shown(window).starts_with("Nouveau"))
+            });
+        }
+    }
+    for (what, mut times) in lines {
+        let longest = times.iter().map(|time| time.0).fold(0.0, f64::max);
+        let late: usize = times.iter().map(|time| time.2).sum();
+        times.sort_by(|one, two| one.1.total_cmp(&two.1));
+        let (_, middle, _) = times[times.len() / 2];
+        println!(
+            "{what} : plus longue image {longest:.1} ms, {late} au-dessus de 16 ms ; fini en {middle:.0} ms (médiane), {:.0} ms au plus",
+            times[times.len() - 1].1
         );
     }
 }
