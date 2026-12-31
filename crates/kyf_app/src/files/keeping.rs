@@ -461,6 +461,11 @@ impl Keeping {
         self.path().map_or_else(|| self.title.clone(), super::shown_name)
     }
 
+    /// Si le système chiffre ce travail, ou l'a chiffré un jour.
+    pub fn secrecy(&self) -> Secrecy {
+        self.secrecy
+    }
+
     /// Le chemin de son fichier, retrouvé ou non.
     pub fn path(&self) -> Option<&Path> {
         let place = self.place.as_ref().map(|place| &place.path);

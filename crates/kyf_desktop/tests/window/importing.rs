@@ -576,24 +576,26 @@ fn rester_retrouve_le_titre_de_la_lecture() {
     bench.plan(&[&path]);
     bench.key(CONTROL, Key::O);
     comes(&mut bench, STOP);
-    bench.cut.store(true, Ordering::Relaxed);
-    bench
-        .window
-        .state_mut()
-        .session_mut()
-        .set_view(kyf_scene::View::default());
     let title = "Lecture de «\u{a0}Agence.drawio\u{a0}»";
+    assert!(has(&bench.window, title));
+    bench.cut.store(true, Ordering::Relaxed);
+    bench.change();
+    close(&mut bench.window);
+    comes(&mut bench, "Rester");
+    assert!(!has(&bench.window, STOP));
     let_through(&gate);
-    let mut seen = 0;
-    for _ in 0..400 {
+    std::thread::sleep(Duration::from_millis(50));
+    bench.window.get_by_label("Rester").click();
+    // La lecture peut se montrer encore un instant, ou plus du tout : jamais sans son titre.
+    for _ in 0..200 {
         bench.window.step();
-        std::thread::sleep(Duration::from_millis(1));
-        if has(&bench.window, STOP) {
-            seen += 1;
-            assert!(has(&bench.window, title));
+        assert_eq!(has(&bench.window, STOP), has(&bench.window, title));
+        if has(&bench.window, "Garder") {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(seen > 0);
+    panic!("le compte rendu n'est pas venu");
 }
 
 /// « Voir » montre l'objet au milieu du plan, sans rien pouvoir y changer. Les flèches vont au suivant ; Échap revient à la même ligne.

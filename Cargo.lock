@@ -1624,6 +1624,7 @@ dependencies = [
 name = "kyf_app"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "kyf_catalog",
  "kyf_edit",
  "kyf_exchange",

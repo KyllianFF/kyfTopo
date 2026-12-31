@@ -176,6 +176,7 @@ impl App {
         #[cfg(not(windows))]
         let dialogs: Box<dyn Dialogs> = Box::new(Without);
         let mut app = Self::start(graphics).with_outside(store, dialogs);
+        app.set_exports(kyf_app::exporting::writer(Folders::local()));
         app.open.start = Some(Instant::now());
         app.open.tabs.add(Duration::ZERO);
         app.launch(paths);
@@ -454,6 +455,9 @@ impl App {
             if let Some(Pressed::File(button, work)) = pressed {
                 self.press(button, work, ui.ctx());
             }
+            if pressed == Some(Pressed::Reveal) {
+                self.reveal_export();
+            }
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
                 if has_keyboard
@@ -491,6 +495,7 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Import => self.import(ui.ctx()),
+                Ask::Export => self.export(ui.ctx()),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {

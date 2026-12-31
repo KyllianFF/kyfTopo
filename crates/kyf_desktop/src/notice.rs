@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, Margin, Rect, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2,
     text::LayoutJob, vec2,
 };
+use kyf_app::exporting;
 use kyf_app::file_texts::{self, Phrase};
 use kyf_app::files::Work;
 use kyf_app::plan::Version;
@@ -27,12 +28,16 @@ pub enum Pressed {
     Undo,
     /// Faire ce que dit cette phrase, pour cet onglet.
     File(file_texts::Button, Work),
+    /// Ouvrir le dossier de ce qui vient d'être exporté.
+    Reveal,
 }
 
 struct Shown {
     notice: Notice,
     /// Le bouton d'une phrase sur un fichier.
     button: Option<(file_texts::Button, Work)>,
+    /// Le message d'un export : il ouvre son dossier.
+    reveals: bool,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
     version: Option<Version>,
     left: f64,
@@ -64,10 +69,24 @@ impl Notices {
         self.put(notice, phrase.button.map(|button| (button, work)), None);
     }
 
+    /// Dit qu'un export est fait.
+    pub fn exported(&mut self, phrase: Phrase) {
+        let notice = Notice {
+            name: phrase.name,
+            text: phrase.text,
+            undoes: None,
+        };
+        self.put(notice, None, None);
+        if let Some(shown) = &mut self.shown {
+            shown.reveals = true;
+        }
+    }
+
     fn put(&mut self, notice: Notice, button: Option<(file_texts::Button, Work)>, version: Option<Version>) {
         self.shown = Some(Shown {
             notice,
             button,
+            reveals: false,
             version,
             left: STAYS,
             before: None,
@@ -125,6 +144,7 @@ impl Notices {
         let undoes = notice.undoes == Some(version);
         let pressed = match button {
             Some((button, work)) => Some(Pressed::File(button, work)),
+            None if self.shown.as_ref().is_some_and(|shown| shown.reveals) => Some(Pressed::Reveal),
             None => undoes.then_some(Pressed::Undo),
         };
         let has_button = pressed.is_some();
@@ -176,10 +196,12 @@ fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed
             .tip("Annuler (Ctrl+Z)")
             .small(),
         Pressed::File(button, _) => Button::text(button.text(), Look::Framed).small(),
+        Pressed::Reveal => Button::text(exporting::texts::REVEAL, Look::Framed).small(),
     });
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);
     let undoes = does == Some(Pressed::Undo);
-    let icon = if undoes { 16.0 + GAP } else { 0.0 };
+    let is_done = does == Some(Pressed::Reveal);
+    let icon = if undoes || is_done { 16.0 + GAP } else { 0.0 };
     let room = ui.ctx().content_rect().width() - 2.0 * EDGE - 26.0 - button - icon;
     let mut job = LayoutJob::default();
     job.wrap.max_width = room.min(WIDTH);
@@ -195,9 +217,10 @@ fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed
     let width = icon + galley.size().x + button;
     let (rect, text) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     text.widget_info(|| WidgetInfo::labeled(Role::Label, true, notice.to_string()));
-    if undoes {
+    if undoes || is_done {
         let place = pos2(rect.left() + 8.0, rect.center().y);
-        Glyph::Trash.paint(ui.painter(), place, palette.second);
+        let glyph = if is_done { Glyph::Check } else { Glyph::Trash };
+        glyph.paint(ui.painter(), place, palette.second);
     }
     let corner = pos2(rect.left() + icon, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(corner, galley, palette.ink);

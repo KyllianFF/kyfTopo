@@ -1,6 +1,7 @@
 //! Les fenêtres de Windows : choisir des fichiers à ouvrir, dire où enregistrer, montrer un dossier.
 
 use eframe::Frame;
+use kyf_app::exporting::Format;
 use std::path::{Path, PathBuf};
 
 /// Ce qu'on demande de choisir.
@@ -14,6 +15,8 @@ pub enum Wanted {
     One(Option<PathBuf>),
     /// Où enregistrer : le dossier d'avant, et le nom à proposer.
     Place(Option<PathBuf>, String),
+    /// Où exporter, dans ce format : le dossier d'avant, et le nom à proposer.
+    Export(Option<PathBuf>, String, Format),
 }
 
 /// Reçoit ce que l'utilisateur a choisi, depuis n'importe quel fil. Rien : il a renoncé.
@@ -51,6 +54,7 @@ pub use system::System;
 #[cfg(windows)]
 mod system {
     use super::{Answer, Dialogs, Frame, Path, PathBuf, Wanted};
+    use kyf_app::exporting::Format;
     use kyf_app::files::EXTENSION;
     use rfd::FileDialog;
     use std::os::windows::process::CommandExt;
@@ -115,6 +119,14 @@ mod system {
             ),
             Wanted::Drawings => dialog.add_filter("Dessins draw.io et Visio", &["drawio", "xml", "vsdx"]),
             Wanted::One(_) | Wanted::Place(..) => dialog.add_filter("Schémas kyfTopo", &[EXTENSION]),
+            Wanted::Export(_, _, format) => {
+                let name = match format {
+                    Format::Kyftopo => "Schéma kyfTopo",
+                    Format::DrawIo => "Dessin draw.io",
+                    Format::Visio => "Dessin Visio",
+                };
+                dialog.add_filter(name, &[format.extension()])
+            }
         };
         let start = |dialog: FileDialog, folder: Option<PathBuf>| {
             let usual = || kyf_windows::documents().map(|documents| documents.join(FOLDER));
@@ -126,7 +138,7 @@ mod system {
         match wanted {
             Wanted::Files | Wanted::Drawings => start(dialog, None).pick_files().unwrap_or_default(),
             Wanted::One(folder) => start(dialog, folder).pick_file().into_iter().collect(),
-            Wanted::Place(folder, name) => {
+            Wanted::Place(folder, name) | Wanted::Export(folder, name, _) => {
                 let dialog = start(dialog, folder).set_file_name(name);
                 dialog.save_file().into_iter().collect()
             }

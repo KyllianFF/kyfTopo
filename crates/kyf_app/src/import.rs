@@ -595,6 +595,7 @@ impl Draft {
             (page.title, made.map_or(page.session, Session::new))
         });
         Kept {
+            path: self.path,
             schemas: schemas.collect(),
             secrecy: self.secrecy,
         }
@@ -606,6 +607,8 @@ const TOLD: usize = 200;
 
 /// Ce que l'on garde d'un dessin.
 pub struct Kept {
+    /// Le dessin.
+    pub path: PathBuf,
     /// Le nom de chaque onglet, et son schéma.
     pub schemas: Vec<(String, Session)>,
     /// Si le système chiffrait le dessin : les brouillons doivent l'être autant.

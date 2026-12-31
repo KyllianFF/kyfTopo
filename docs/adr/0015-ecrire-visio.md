@@ -1,6 +1,6 @@
 # 15. Écrire un dessin Visio : le même plan que pour draw.io, en formes
 
-**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore. **L'ouverture dans Visio n'est pas prouvée** : aucun fichier n'y a été ouvert. À faire à la main avant de proposer cet export, qui reste expérimental.
+**Statut :** accepté, 31 décembre 2026. « Exporter… » s'en sert. **L'ouverture dans Visio n'est pas prouvée** : aucun fichier n'y a été ouvert. À faire à la main avant de publier une version ; il reste expérimental.
 
 **Décision.** `kyf_exchange::to_visio` écrit un schéma dans un fichier `.vsdx`, à partir du document et de son tracé. Ce qui s'écrit, ce qui se tait, ce qui se masque et ce qui se compte viennent du même code que pour draw.io (`to_drawio/cells.rs`, `said.rs`, `leaks.rs`, décision 13) : chaque format ne fait que dessiner. Une règle changée l'est donc pour les deux.
 

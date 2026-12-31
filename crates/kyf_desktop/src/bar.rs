@@ -20,6 +20,8 @@ use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tools::Tool;
 
+/// Ouvre la fenêtre de l'export.
+const EXPORT: &str = "Exporter…";
 /// Écart entre un îlot et le bord de la fenêtre.
 pub const EDGE: f32 = 12.0;
 /// Écart entre deux îlots.
@@ -57,6 +59,8 @@ pub enum Ask {
     Open(Sample),
     /// Importer un dessin d'un autre programme.
     Import,
+    /// Exporter le schéma.
+    Export,
     /// Changer de thème.
     Dress(Theme),
     /// Prendre un câble en main ; sans support, les ports décideront.
@@ -71,6 +75,7 @@ enum Does {
     /// Rien pour l'instant.
     Nothing,
     Do(Action),
+    Export,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
     /// Les autres commandes, en haut puis en bas.
@@ -170,7 +175,7 @@ fn commands(tier: Tier) -> Vec<Slot<'static>> {
     if tier == Tier::Large {
         slots.extend([
             soon(Button::text("Présenter", Look::Bare)),
-            soon(Button::text("Exporter…", Look::Bare)),
+            Some((Button::text(EXPORT, Look::Bare), Does::Export)),
         ]);
     }
     slots.push(Some((
@@ -419,6 +424,11 @@ impl Bars {
                                 asks.push(Ask::Do(action));
                             }
                         }
+                        Does::Export => {
+                            if response.clicked() {
+                                asks.push(Ask::Export);
+                            }
+                        }
                         Does::Cables => asks.extend(cables::menu(&response, palette).map(Ask::Cable)),
                         Does::TopMenu => {
                             let menu = |ui: &mut Ui| self.top_menu(ui, palette, state, asks);
@@ -442,10 +452,16 @@ impl Bars {
             away.extend(["Vue physique", "Revue"]);
         }
         if self.top < Tier::Large {
-            away.extend(["Présenter", "Exporter…"]);
+            away.push("Présenter");
         }
         for name in &away {
             Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
+        }
+        if self.top < Tier::Large {
+            let export = Line::new(Role::MenuItem, EXPORT, MENU);
+            if export.show(ui, palette).clicked() {
+                asks.push(Ask::Export);
+            }
         }
         if !away.is_empty() {
             menu_rule(ui, palette, MENU);

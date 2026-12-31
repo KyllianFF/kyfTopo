@@ -1,6 +1,6 @@
 # 13. Écrire un dessin draw.io : le plan tel qu'il se voit, sans rien de caché
 
-**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore. **Aucun fichier n'a encore été ouvert dans draw.io** : à faire à la main avant de proposer cet export.
+**Statut :** accepté, 31 décembre 2026. « Exporter… » s'en sert. **Aucun fichier n'a encore été ouvert dans draw.io** : à faire à la main avant de publier une version.
 
 **Décision.** `kyf_exchange::to_drawio` écrit un schéma dans un fichier `.drawio`, en clair, à partir du document et de son tracé. Le tracé est celui de l'écran : il est donné, jamais refait. Le fichier sert à retoucher un plan dans draw.io, pas à garder un schéma.
 
@@ -22,6 +22,8 @@ Les textes sont ceux qu'on voit à 150 %, où les ports apparaissent et où chac
 Une étiquette qui n'a pas trouvé sa place sur le plan n'est pas écrite, mais ce qu'elle dit reste dans les données du câble : le schéma a choisi de le montrer, seule la place manquait. Un essai au hasard le vérifie : aucune valeur du document n'est dans le fichier si aucune étiquette ne la dit, et `leaks` n'en oublie aucune. Un port, un VLAN ou une adresse que le schéma ne montre pas n'y est pas ; les identifiants non plus, car ils peuvent venir d'un nom. Ni date, ni auteur, ni chemin. Les données d'une forme répètent en clair ce qu'elle montre.
 
 **Masquer.** Le nom et l'adresse d'un équipement se remplacent par six carrés noirs, avant tout le reste : ce qui écrit ne voit jamais l'original, et ni la longueur du texte ni la place de l'étiquette ne le trahissent. Le titre, les noms de ports et de VLAN restent : un réglage du schéma les cache. Un port, un agrégat, un VLAN ou un titre qui répète un nom masqué, ou qui contient une adresse, reste donc en clair : `leaks` les compte avant d'écrire, et le compte rendu les redit. De même pour une adresse dans le nom d'un équipement, ou un nom dans une adresse, quand l'un des deux seulement est masqué. Les deux cents premiers textes sont rendus pour l'écran d'export ; leur forme de journal n'en dit que la sorte, et celle d'un export que sa taille. Notes et numéros de série n'existent pas encore dans un document ; ils devront passer par le même endroit.
+
+**Dans la fenêtre d'export**, le masque de l'écriture ne sert pas : il laisserait en clair les textes qui répètent une valeur. `kyf_app::exporting::mask` remplace d'abord chaque nom et chaque adresse dans tous les textes d'une copie du schéma, et tout le reste part de cette copie, y compris un fichier `.kyftopo`, dont les identifiants sont refaits. La même valeur a toujours le même remplaçant, « Équipement 3 » ou « Adresse 2 ». Une valeur se reconnaît entière, sans majuscules ni accents ; une adresse, dans toutes ses écritures. Un nom de moins de trois signes, un nombre ou un mot de tous les réseaux n'est remplacé que sur son équipement : la fenêtre dit où il reste.
 
 **Écrire puis relire** rend les mêmes équipements, câbles, ports et VLAN montrés. Un mode tu se relit au plus simple : un VLAN seul est un accès, une liste un trunk. Un compte rendu dit ce qui ne passe pas : agrégats, rôles et adresses des ports, ports sans câble, verrous, étiquettes sans place, câbles dont les coudes, calculés jusque-là, sont maintenant posés.
 

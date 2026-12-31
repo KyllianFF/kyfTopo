@@ -284,7 +284,7 @@ impl Importing {
 }
 
 /// Des mots lus d'un seul tenant, sur la largeur qui reste.
-fn say(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) -> Response {
+pub fn say(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) -> Response {
     let galley = ui
         .painter()
         .layout(text.to_owned(), font, color, ui.available_width());
@@ -296,7 +296,7 @@ fn say(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32) -> Response 
 }
 
 /// Des boutons à droite, le dernier au bord. Rend chacun.
-fn at_right(ui: &mut Ui, palette: &Palette, buttons: Vec<Button<'_>>) -> Vec<Response> {
+pub fn at_right(ui: &mut Ui, palette: &Palette, buttons: Vec<Button<'_>>) -> Vec<Response> {
     let widths: Vec<f32> = buttons.iter().map(|button| button.needs(ui)).collect();
     let needs = widths.iter().sum::<f32>() + 8.0 * (widths.len().max(1) - 1) as f32;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
@@ -1281,7 +1281,7 @@ fn kinds(button: &Response, palette: &Palette, now: &str, width: f32, since: u32
 }
 
 /// Ce que le clavier vient d'atteindre se voit.
-fn into_view(response: &Response) {
+pub fn into_view(response: &Response) {
     if response.gained_focus() {
         response.scroll_to_me(None);
     }

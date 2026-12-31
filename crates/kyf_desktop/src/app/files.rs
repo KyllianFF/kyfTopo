@@ -7,6 +7,7 @@ use crate::banner::{self, Banner};
 use crate::bar::{Bars, EDGE};
 use crate::calls::Calls;
 use crate::dialogs::{Dialogs, Wanted};
+use crate::exporting;
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
@@ -18,6 +19,7 @@ use crate::strip::{self, Strip};
 use crate::theme::Palette;
 use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
+use kyf_app::exporting::{Format, Subject, Writer, texts as export_texts};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
     Foreign, FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path,
@@ -52,6 +54,7 @@ enum Purpose {
     Import,
     SaveAs(Work),
     Find(Work),
+    Export(Format),
 }
 
 /// Ce que l'utilisateur vient de faire, pour ne pas poser une question au milieu.
@@ -110,7 +113,10 @@ pub(super) struct Files {
     pub(super) strip: Strip,
     /// Les onglets dont la vue reste à cadrer.
     fresh: Vec<Work>,
-    /// Ce qui avait le clavier avant l'import que l'on voit.
+    /// Le nom à proposer pour l'export, et le dernier fichier exporté.
+    export_name: String,
+    exported: Option<PathBuf>,
+    /// Ce qui avait le clavier avant l'import ou l'export que l'on voit.
     before_import: Option<Option<egui::Id>>,
     /// Ce qui le reprend à l'image suivante.
     keyboard_back: Option<egui::Id>,
@@ -150,6 +156,8 @@ impl Files {
             asked: None,
             strip: Strip::default(),
             fresh: Vec::new(),
+            export_name: String::new(),
+            exported: None,
             before_import: None,
             keyboard_back: None,
             shown: None,
@@ -215,6 +223,11 @@ impl App {
         self.asking.import.set_source(source);
     }
 
+    /// Écrit les exports autrement que sur le disque du poste, pour les essais.
+    pub fn set_exports(&mut self, writer: Writer) {
+        self.asking.export.set_writer(writer);
+    }
+
     /// Fixe la date du jour, pour les essais : les heures s'écrivent alors à celle de Greenwich.
     pub fn set_today(&mut self, today: Duration) {
         self.open.today = Some(today);
@@ -257,7 +270,7 @@ impl App {
         }
         self.settle(now);
         self.hear();
-        self.asking.import.tick(ctx, now);
+        self.tick_drawings(ctx, now);
         self.seek(ctx);
         if self.carries && self.tools.placing().is_none() {
             self.carries = false;
@@ -276,7 +289,7 @@ impl App {
         });
         self.exchange(ctx, now);
         let is_new = self.settle(now) | self.hear();
-        self.asking.import.tick(ctx, now);
+        self.tick_drawings(ctx, now);
         let is_new = is_new | self.seek(ctx);
         if is_new || self.looks(now) != self.files.looks {
             ctx.request_repaint();
@@ -742,6 +755,42 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// « Exporter… » : le schéma que l'on regarde, tel qu'il est.
+    pub(super) fn export(&mut self, ctx: &Context) {
+        self.make_way(ctx);
+        self.files.hands.demands = true;
+        let Some(tab) = self.open.tabs.shown() else { return };
+        let subject = Subject {
+            saving: tab.session().saving(),
+            name: tab.name(),
+        };
+        self.asking.export.begin(subject, tab.keeping().secrecy());
+        ctx.request_repaint();
+    }
+
+    /// Montre le dernier fichier exporté dans son dossier.
+    pub(super) fn reveal_export(&mut self) {
+        if let Some(path) = &self.files.exported {
+            self.files.dialogs.reveal(&shown_path(path));
+        }
+    }
+
+    /// Avance l'import et l'export, et dit ce que l'export a donné.
+    fn tick_drawings(&mut self, ctx: &Context, now: Duration) {
+        self.asking.import.tick(ctx, now);
+        match self.asking.export.tick(ctx) {
+            Some(exporting::Told::Written(path, hidden)) => {
+                self.notices.exported(export_texts::done(&path, hidden));
+                self.files.exported = Some(path);
+            }
+            Some(exporting::Told::Lost(path)) => {
+                let version = self.session().version();
+                self.notices.say(export_texts::lost(&path), version);
+            }
+            None => {}
+        }
+    }
+
     /// Ouvre une fenêtre de Windows, si aucune ne l'est déjà.
     fn ask_windows(&mut self, purpose: Purpose, ctx: &Context) {
         if self.files.asked.is_some() {
@@ -755,6 +804,10 @@ impl App {
             Purpose::SaveAs(work) => {
                 let (folder, name) = folder(work);
                 Wanted::Place(folder, name)
+            }
+            Purpose::Export(format) => {
+                let folder = self.open.shown().and_then(|work| folder(work).0);
+                Wanted::Export(folder, self.files.export_name.clone(), format)
             }
         };
         let (sender, answer) = channel();
@@ -794,6 +847,15 @@ impl App {
                     self.files.hands.demands = true;
                     self.open.tabs.save_as(work, path, now);
                     self.files.is_leaving = false;
+                }
+            }
+            Purpose::Export(_) => {
+                if let Some(path) = paths.first() {
+                    self.files.hands.demands = true;
+                    let tabs = self.open.tabs.all().iter();
+                    let open = tabs.filter_map(|tab| tab.keeping().path());
+                    let open = open.map(PathBuf::from).collect();
+                    self.asking.export.place(ctx, path, open);
                 }
             }
             Purpose::Find(work) => {
@@ -939,11 +1001,11 @@ impl App {
         {
             ctx.memory_mut(|memory| memory.request_focus(before));
         }
-        if asking.import.is_open() && self.files.before_import.is_none() {
+        if asking.has_file() && self.files.before_import.is_none() {
             self.files.before_import = Some(ctx.memory(|memory| memory.focused()));
         }
         let answer = open.dated(|clock| asking.show(ui, palette, asked, &open.tabs, clock));
-        if !asking.import.is_open()
+        if !asking.has_file()
             && let Some(Some(before)) = self.files.before_import.take()
             && !matches!(answer, Some(Answer::Import(importing::Answer::Keep(_))))
             && ctx.read_response(before).is_some()
@@ -960,8 +1022,14 @@ impl App {
                 self.files.hands.demands = true;
                 self.ask_windows(Purpose::Import, ctx);
             }
+            Answer::Export(exporting::Answer::Place(name, format)) => {
+                self.files.hands.demands = true;
+                self.files.export_name = name;
+                self.ask_windows(Purpose::Export(format), ctx);
+            }
             Answer::Import(importing::Answer::Keep(kept)) => {
                 self.files.hands.demands = true;
+                self.asking.export.spare(kept.path.clone());
                 self.leave_plan(ctx);
                 self.open.tabs.import(kept, now);
             }

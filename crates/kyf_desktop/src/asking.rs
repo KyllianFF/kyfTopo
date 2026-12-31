@@ -2,6 +2,7 @@
 //! (planche 3E), et un fichier qui ne s'ouvre pas (planche 3F).
 
 use crate::canvas::miniature::Miniatures;
+use crate::exporting::{self, Exporting};
 use crate::importing::{self, Importing};
 use crate::recovery::Recovery;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
@@ -42,6 +43,8 @@ pub enum Answer {
     Recovery(Vec<(LeftoverId, Button)>),
     /// Ce que l'import demande.
     Import(importing::Answer),
+    /// Ce que l'export demande.
+    Export(exporting::Answer),
 }
 
 /// Des fichiers qui ne s'ouvrent pas, sur tant de demandés.
@@ -59,6 +62,7 @@ enum Shown {
     Refusal(u64),
     Recovery,
     Import(u64),
+    Export(u64),
 }
 
 /// Les questions à poser.
@@ -80,6 +84,8 @@ pub struct Asking {
     pub recovery: Recovery,
     /// Un dessin d'un autre programme.
     pub import: Importing,
+    /// Le schéma vers un autre fichier.
+    pub export: Exporting,
     pictures: Miniatures,
 }
 
@@ -101,21 +107,22 @@ impl Asking {
     /// Une seule chose à la fois, et ce qui est posé reste. Seule la question de la fermeture n'attend jamais. Vrai si
     /// quelque chose vient d'arriver.
     pub fn turn(&mut self, question: Option<Question>, tabs: &Tabs, asks: bool, resumes: bool) -> bool {
-        let is_clear = !self.refuses && !self.recovery.is_open() && !self.import.is_open();
+        let is_clear = !self.refuses && !self.recovery.is_open() && !self.has_file();
         let is_posed = |question: &Question| {
             matches!(question, Question::Leave(_)) || self.poses(question) || asks && is_clear
         };
         let posed = question.filter(is_posed);
         let is_new = posed.is_some() && posed != self.posed;
         self.posed = posed;
-        let is_clear = self.posed.is_none() && !self.recovery.is_open() && !self.import.is_open();
+        let is_clear = self.posed.is_none() && !self.recovery.is_open() && !self.has_file();
         let refused = !self.refused.is_empty() && (self.refuses || asks && is_clear);
         let is_new = is_new || refused && !self.refuses;
         self.refuses = refused;
         let is_clear = self.posed.is_none() && !self.refuses;
-        let resumes = resumes && is_clear && !self.import.is_open();
+        let resumes = resumes && is_clear && !self.has_file();
         let is_new = self.recovery.turn(tabs, resumes) || is_new;
-        self.import.turn(asks && is_clear && !self.recovery.is_open()) || is_new
+        let is_clear = is_clear && !self.recovery.is_open() && !self.export.is_open();
+        self.import.turn(asks && is_clear) || is_new
     }
 
     /// Vrai si cette question est posée.
@@ -125,7 +132,12 @@ impl Asking {
 
     /// Vrai si quelque chose est posé.
     pub fn is_open(&self) -> bool {
-        self.posed.is_some() || self.refuses || self.recovery.is_open() || self.import.is_open()
+        self.posed.is_some() || self.refuses || self.recovery.is_open() || self.has_file()
+    }
+
+    /// Vrai si un import ou un export est à l'écran, ou attend derrière une question.
+    pub fn has_file(&self) -> bool {
+        self.import.is_open() || self.export.is_open()
     }
 
     /// Vrai si l'import est à l'écran, et rien par-dessus.
@@ -160,8 +172,10 @@ impl Asking {
             (None, true) => Some(Shown::Refusal(self.read)),
             (None, false) if self.recovery.is_open() => Some(Shown::Recovery),
             (None, false) => {
-                let is_open = self.import.is_open();
-                is_open.then(|| Shown::Import(self.import.number()))
+                let imports = self.import.is_open();
+                let imports = imports.then(|| Shown::Import(self.import.number()));
+                let exports = self.export.is_open();
+                imports.or_else(|| exports.then(|| Shown::Export(self.export.number())))
             }
         };
         let is_new = next != self.shown || self.lost > 1;
@@ -197,6 +211,9 @@ impl Asking {
         if matches!(self.shown, Some(Shown::Import(_))) {
             let answer = self.import.show(ui, palette, clock, is_new);
             return answer.map(Answer::Import);
+        }
+        if matches!(self.shown, Some(Shown::Export(_))) {
+            return self.export.show(ui, palette, is_new).map(Answer::Export);
         }
         let refused = self.refused.front().filter(|_| self.refuses)?;
         if let ([(path, why)], 1) = (&*refused.all, refused.asked) {

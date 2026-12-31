@@ -434,7 +434,6 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         "Vue : Physique",
         "Revue",
         "Présenter",
-        "Exporter…",
         "Relation",
         "Zone",
         "Texte",
@@ -451,6 +450,7 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
         );
     }
     for name in [
+        "Exporter…",
         "Sélection",
         "Ajouter",
         "Connecter",
@@ -535,9 +535,14 @@ fn ce_que_la_barre_ne_montre_pas_est_dans_son_menu() {
     let mut window = build(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Siege);
     window.get_by_label("Autres commandes").click();
     window.run();
-    for name in ["Vue physique", "Revue", "Présenter", "Exporter…"] {
+    for (name, is_soon) in [
+        ("Vue physique", true),
+        ("Revue", true),
+        ("Présenter", true),
+        ("Exporter…", false),
+    ] {
         let line = window.get_by_role_and_label(Role::MenuItem, name);
-        assert!(line.accesskit_node().is_disabled(), "{name}");
+        assert_eq!(line.accesskit_node().is_disabled(), is_soon, "{name}");
     }
     window.get_by_label("Passer au thème foncé").click();
     window.run();

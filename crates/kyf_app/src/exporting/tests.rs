@@ -1,0 +1,454 @@
+use super::*;
+use crate::files::open;
+use crate::samples::{Template, bundles, generated, siege, template};
+use kyf_edit::Command;
+use kyf_model::{
+    Aggregate, Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, PortVlans, Position,
+    Vlan, VlanId, VlanLabels,
+};
+use std::io::Read as _;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const NOTHING: Hidden = Hidden {
+    names: false,
+    addresses: false,
+};
+const NAMES: Hidden = Hidden {
+    names: true,
+    addresses: false,
+};
+const ADDRESSES: Hidden = Hidden {
+    names: false,
+    addresses: true,
+};
+const BOTH: Hidden = Hidden {
+    names: true,
+    addresses: true,
+};
+
+/// Des noms inventés, dont l'un doit s'échapper dans du XML.
+const OWN_NAMES: [&str; 3] = ["SW-Témoin", "R&D <Zèbre>", "PC_Quokka 7"];
+/// Et des adresses, dans plusieurs écritures.
+const OWN_ADDRESSES: [&str; 3] = ["10.77.12.1/24", "2001:db8:77::12", "10.77.13.254"];
+
+fn id(text: &str) -> ObjectId {
+    ObjectId::new(text)
+}
+
+/// Un schéma dont chaque texte, identifiants compris, répète un nom et une adresse.
+fn telling() -> Document {
+    let said = |rank: usize| format!("{} {}", OWN_NAMES[rank % 3], OWN_ADDRESSES[(rank + 1) % 3]);
+    let devices = (0..3).map(|rank| {
+        let place = Position {
+            x: rank as f64 * 400.0,
+            y: 0.0,
+        };
+        let mut device = Device::new(id(&format!("sw-témoin-{rank}")), "switch", OWN_NAMES[rank], place);
+        device.address = Some(OWN_ADDRESSES[rank].to_owned());
+        let ports = (0..2).map(|port| Interface {
+            address: Some(OWN_ADDRESSES[(rank + port) % 3].to_owned()),
+            vlans: Some(PortVlans {
+                untagged: VlanId::new(12),
+                ..PortVlans::default()
+            }),
+            ..Interface::new(id(&format!("port-10-77-12-1-{port}")), said(rank + port))
+        });
+        device.interfaces = ports.collect();
+        if rank == 2 {
+            // Un type inconnu, venu d'un fichier, est un texte comme un autre.
+            device.kind = "type pc_quokka 7".into();
+        }
+        device
+    });
+    let end = |device: usize, port: usize| End {
+        device: id(&format!("sw-témoin-{device}")),
+        interface: Some(id(&format!("port-10-77-12-1-{port}"))),
+    };
+    let links = [(0, 1), (1, 2)].map(|(a, b)| {
+        let own = id(&format!("câble pc_quokka 7 {a}"));
+        Link::new(own, end(a, 1), end(b, 0), Medium::Copper)
+    });
+    let group = Aggregate::new(
+        id("groupe 10.77.13.254"),
+        id("sw-témoin-0"),
+        said(1),
+        vec![id("port-10-77-12-1-1")],
+    );
+    let vlan = Vlan {
+        id: id("vlan r&d <zèbre>"),
+        number: VlanId::new(12).unwrap(),
+        name: said(2),
+        color: None,
+    };
+    let labels = LabelSettings {
+        ports: true,
+        vlans: VlanLabels::Modes,
+        addresses: true,
+        bundle_speeds: true,
+        compact: false,
+    };
+    Document::new(format!("Plan de {}", said(0)), devices.collect(), links.into())
+        .unwrap()
+        .with_aggregates(vec![group])
+        .unwrap()
+        .with_vlans(vec![vlan])
+        .unwrap()
+        .with_labels(labels)
+}
+
+fn subject(document: Document) -> Subject {
+    Subject {
+        saving: Session::new(document).saving(),
+        name: "Réseau sw-témoin 10.77.12.1".to_owned(),
+    }
+}
+
+fn made(document: Document, format: Format, hidden: Hidden) -> Made {
+    let made = make(&subject(document), Wish { format, hidden });
+    made.unwrap_or_else(|why| panic!("{why:?}"))
+}
+
+/// Tout ce qui se lit dans un fichier : ses octets, et le contenu déplié de chaque entrée d'une archive.
+fn all_of(bytes: &[u8]) -> Vec<String> {
+    let mut all = vec![String::from_utf8_lossy(bytes).into_owned()];
+    let short = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let long = |at: usize| short(at) + (short(at + 2) << 16);
+    // Par le répertoire de la fin : il dit la taille de chaque entrée.
+    for at in 0..bytes.len().saturating_sub(46) {
+        if !bytes[at..].starts_with(b"PK\x01\x02") {
+            continue;
+        }
+        let (method, size, start) = (short(at + 10), long(at + 20), long(at + 42));
+        let data = start + 30 + short(start + 26) + short(start + 28);
+        let packed = &bytes[data..data + size];
+        let mut text = Vec::new();
+        match method {
+            0 => text.extend_from_slice(packed),
+            8 => {
+                _ = flate2::read::DeflateDecoder::new(packed)
+                    .read_to_end(&mut text)
+                    .unwrap()
+            }
+            other => panic!("méthode {other}"),
+        }
+        all.push(String::from_utf8_lossy(&text).into_owned());
+    }
+    all
+}
+
+/// Ce texte, tel qu'un fichier peut l'écrire.
+fn written_as(value: &str) -> Vec<String> {
+    let escaped = value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let twice = escaped.replace('&', "&amp;");
+    let json = value.replace('&', "\\u0026").replace('<', "\\u003c");
+    [value.to_owned(), escaped, twice, json]
+        .map(|text| text.to_lowercase())
+        .into()
+}
+
+fn holds(bytes: &[u8], value: &str) -> bool {
+    let all: Vec<String> = all_of(bytes).iter().map(|text| text.to_lowercase()).collect();
+    written_as(value)
+        .iter()
+        .any(|value| all.iter().any(|text| text.contains(value)))
+}
+
+/// Ce qui compte le plus : une valeur masquée n'est nulle part dans le fichier.
+#[test]
+fn une_valeur_masquee_n_est_nulle_part_dans_le_fichier() {
+    let addresses = ["10.77.12", "10-77-12", "2001:db8:77", "10.77.13"];
+    let names = ["Témoin", "Zèbre", "Quokka"];
+    for format in Format::ALL {
+        for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
+            let made = made(telling(), format, hidden);
+            let what = format!("{format:?}, {hidden:?}");
+            for (values, is_hidden) in [(&names[..], hidden.names), (&addresses[..], hidden.addresses)] {
+                for value in values {
+                    // « 10-77-12 » n'est que dans des identifiants : un dessin n'en écrit aucun.
+                    let is_id = value.contains('-') && format != Format::Kyftopo;
+                    if is_hidden {
+                        assert!(!holds(&made.bytes, value), "{what} : {value}");
+                    } else if !is_id && !(hidden.names && value.contains('-')) {
+                        assert!(holds(&made.bytes, value), "{what} : {value} devrait y être");
+                    }
+                }
+            }
+            let name = made.name.to_lowercase();
+            assert_eq!(name.contains("témoin"), !hidden.names, "{what}");
+            assert_eq!(name.contains("10.77"), !hidden.addresses, "{what}");
+            assert!(made.left.is_empty(), "{what}");
+            // L'aperçu est le schéma qui sort.
+            let shown = &made.session.document().devices()[1];
+            assert_eq!(shown.name == OWN_NAMES[1], !hidden.names, "{what}");
+            let address = shown.address.as_deref();
+            assert_eq!(address == Some(OWN_ADDRESSES[1]), !hidden.addresses, "{what}");
+        }
+    }
+}
+
+/// Un très grand schéma se masque sans faire attendre.
+#[test]
+fn deux_mille_equipements_se_masquent_vite() {
+    let document = generated(2_000).unwrap();
+    let start = std::time::Instant::now();
+    let mut mask = Mask::new(&document, BOTH);
+    mask.document(&document).unwrap();
+    let passed = start.elapsed();
+    // Large : le poste de contrôle est lent, et l'essai n'est pas optimisé.
+    assert!(passed < std::time::Duration::from_secs(20), "{passed:?}");
+    eprintln!("masquer 2 000 équipements : {passed:?}");
+}
+
+#[test]
+fn un_fichier_masque_se_rouvre_avec_le_meme_plan() {
+    let before = Session::new(telling());
+    let subject = Subject {
+        saving: before.saving(),
+        name: "Plan".to_owned(),
+    };
+    let wish = Wish {
+        format: Format::Kyftopo,
+        hidden: BOTH,
+    };
+    let made = make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
+    let after = open(&made.bytes).unwrap_or_else(|_| panic!("illisible")).session;
+    let (old, new) = (before.document(), after.document());
+    assert_eq!(new.devices()[1].name, "Équipement 2");
+    assert_eq!(new.title(), "Plan de Équipement 1 Adresse 2");
+    assert_eq!(old.links().len(), new.links().len());
+    for (old, new) in old.links().iter().zip(new.links()) {
+        assert_ne!(old.id, new.id);
+        // Chaque câble tient toujours à ses ports.
+        for end in [&new.a, &new.b] {
+            let device = after.document().device(&end.device).unwrap();
+            assert!(
+                device
+                    .interfaces
+                    .iter()
+                    .any(|port| Some(&port.id) == end.interface.as_ref())
+            );
+        }
+    }
+    let group = &new.aggregates()[0];
+    assert!(new.device(&group.device).unwrap().interfaces[1].id == group.members[0]);
+}
+
+#[test]
+fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
+    let session = Session::new(telling());
+    let subject = Subject {
+        saving: session.saving(),
+        name: "Plan".to_owned(),
+    };
+    let wish = Wish {
+        format: Format::Kyftopo,
+        hidden: NOTHING,
+    };
+    let made = make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
+    assert_eq!(*made.bytes, *session.saving().copied().unwrap());
+    assert_eq!(made.changes[0], "rien ne se perd");
+}
+
+#[test]
+fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
+    let mut session = Session::new(telling());
+    let objects = vec![session.document().devices()[0].id.clone()];
+    let by = Position { x: 20.0, y: 0.0 };
+    session.play(&Command::Move { objects, by }).unwrap().unwrap();
+    let (document, version) = (session.document().clone(), session.version());
+    let before = session.saving().copied().unwrap();
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let wish = Wish { format, hidden: BOTH };
+        assert!(make(&subject, wish).is_ok());
+    }
+    assert_eq!(*session.document(), document);
+    assert_eq!(session.version(), version);
+    assert!(session.can_undo() && !session.can_redo());
+    assert_eq!(session.saving().copied().unwrap(), before);
+}
+
+/// Ce que la fenêtre annonce est ce que le fichier contient.
+#[test]
+fn les_comptes_disent_ce_que_le_fichier_montre() {
+    let kyftopo = made(telling(), Format::Kyftopo, NOTHING);
+    // Trois équipements, six ports, et une dans le titre, six noms de port, un agrégat et un VLAN.
+    assert_eq!((kyftopo.addresses, kyftopo.names), (9 + 9, 3));
+    let visio = made(telling(), Format::Visio, BOTH);
+    assert_eq!((visio.addresses, visio.names), (4, 3));
+    let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
+    for format in Format::ALL {
+        let bare = made(bare.clone(), format, NOTHING);
+        assert_eq!((bare.addresses, bare.names), (0, 0));
+    }
+    let changes = visio.changes.join("\n");
+    for wanted in [
+        "les réglages de port et de VLAN deviennent du texte",
+        "1 agrégat devient un dessin et du texte",
+        "une légende des VLAN s'ajoute sous le plan",
+        "adresses de ports n'y sont pas",
+    ] {
+        assert!(changes.contains(wanted), "{wanted} : {changes}");
+    }
+}
+
+/// Aucun exemple ne fait échouer l'export, quel que soit le format.
+#[test]
+fn chaque_exemple_s_exporte() {
+    let templates = Template::ALL.map(|one| template(one).unwrap());
+    let others = [siege().unwrap(), bundles().unwrap(), generated(120).unwrap()];
+    for document in templates.into_iter().chain(others) {
+        for format in Format::ALL {
+            let made = made(document.clone(), format, BOTH);
+            assert_eq!(made.names, document.devices().len());
+            for device in document
+                .devices()
+                .iter()
+                .filter(|device| device.name.chars().count() > 4)
+            {
+                // Le type de l'équipement s'écrit aussi : « switch » ne dit rien de personne.
+                let own = device.name.to_lowercase();
+                let kinds = kyf_catalog::all().iter();
+                let mut kinds = kinds.map(|kind| format!("{} {}", kind.key, kind.name).to_lowercase());
+                if kinds.any(|kind| kind.contains(&own)) {
+                    continue;
+                }
+                let is_told = made.left.iter().any(|left| left.name == device.name);
+                assert!(
+                    is_told || !holds(&made.bytes, &device.name),
+                    "{format:?} : {}",
+                    device.name
+                );
+            }
+        }
+    }
+}
+
+/// Un dossier à soi, effacé à la fin.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!(
+            "kyftopo-export-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn order(&self, name: &str) -> Order {
+        Order {
+            path: self.0.join(name),
+            bytes: b"nouveau".as_slice().into(),
+            version: Session::new(telling()).version(),
+            open: Vec::new(),
+            imported: Vec::new(),
+            replaces: false,
+            secrecy: Secrecy::Ordinary,
+            in_clear: false,
+        }
+    }
+
+    fn write(&self, order: &Order) -> Result<(), Unwritten> {
+        writer(Some(Folders::under(&self.0.join("données"))))(order)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn un_fichier_ne_se_remplace_qu_apres_un_oui_et_reste_dans_les_versions() {
+    let folder = Folder::new();
+    let mut order = folder.order("plan.drawio");
+    folder.write(&order).unwrap();
+    std::fs::write(&order.path, b"ancien").unwrap();
+    assert!(matches!(folder.write(&order), Err(Unwritten::Exists)));
+    assert_eq!(std::fs::read(&order.path).unwrap(), b"ancien");
+    order.replaces = true;
+    // Sans dossier de versions, l'ancien serait perdu : il reste.
+    assert!(matches!(writer(None)(&order), Err(Unwritten::Exists)));
+    folder.write(&order).unwrap();
+    assert_eq!(std::fs::read(&order.path).unwrap(), b"nouveau");
+    let mut kept = Vec::new();
+    let mut folders = vec![folder.0.join("données/versions")];
+    while let Some(one) = folders.pop() {
+        for entry in std::fs::read_dir(one).unwrap().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                kept.push(std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    assert!(kept.iter().any(|bytes| bytes == b"ancien"));
+}
+
+#[test]
+fn le_fichier_d_un_schema_ouvert_ne_se_remplace_jamais() {
+    let folder = Folder::new();
+    let mut order = folder.order("Plan.kyftopo");
+    std::fs::write(&order.path, b"le mien").unwrap();
+    order.replaces = true;
+    // Même par une autre casse, et par un détour.
+    let detour = folder.0.join("sous");
+    std::fs::create_dir_all(&detour).unwrap();
+    let ways = [
+        order.path.clone(),
+        folder.0.join("PLAN.KYFTOPO"),
+        detour.join("../Plan.kyftopo"),
+    ];
+    for (rank, own) in ways.into_iter().enumerate() {
+        // Ailleurs que sous Windows, une autre casse est un autre fichier : la refuser aussi ne coûte rien.
+        order.open = vec![own.clone()];
+        order.imported = Vec::new();
+        assert!(matches!(folder.write(&order), Err(Unwritten::Open)), "{rank}");
+        (order.open, order.imported) = (Vec::new(), vec![own]);
+        assert!(matches!(folder.write(&order), Err(Unwritten::Imported)), "{rank}");
+    }
+    // Un lien dur est le même fichier sous un autre nom.
+    let twin = folder.0.join("jumeau.kyftopo");
+    std::fs::hard_link(&order.path, &twin).unwrap();
+    (order.open, order.imported) = (vec![twin], Vec::new());
+    assert!(matches!(folder.write(&order), Err(Unwritten::Open)));
+    assert_eq!(std::fs::read(&order.path).unwrap(), b"le mien");
+}
+
+#[test]
+fn un_schema_chiffre_ne_part_pas_en_clair_sans_un_oui() {
+    let folder = Folder::new();
+    let mut order = folder.order("plan.vsdx");
+    order.secrecy = Secrecy::Encrypted;
+    std::fs::write(&order.path, b"ancien").unwrap();
+    order.replaces = true;
+    assert!(matches!(folder.write(&order), Err(Unwritten::Unprotected)));
+    assert_eq!(std::fs::read(&order.path).unwrap(), b"ancien");
+    order.in_clear = true;
+    folder.write(&order).unwrap();
+    assert_eq!(std::fs::read(&order.path).unwrap(), b"nouveau");
+}
+
+#[test]
+fn l_extension_s_ajoute_si_elle_manque() {
+    for (format, typed, whole, added) in [
+        (Format::Visio, "/d/plan", "/d/plan.vsdx", true),
+        (Format::Visio, "/d/plan.VSDX", "/d/plan.VSDX", false),
+        (Format::DrawIo, "/d/plan.vsdx", "/d/plan.vsdx.drawio", true),
+        (Format::Kyftopo, "/d/v1.2", "/d/v1.2.kyftopo", true),
+    ] {
+        assert_eq!(format.complete(Path::new(typed)), (PathBuf::from(whole), added));
+    }
+}
