@@ -2,8 +2,7 @@
 
 use crate::{NEW, OLD, cause, kept, open_and_save, temporaries, write_draft};
 use kyf_storage::{
-    Cause, Disk, MAX_FILE, OpenFile, Outside, Owner, Recovery, Secrecy, SystemDisk, Versions, Work,
-    leftovers, tidy,
+    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, Secrecy, SystemDisk, Versions, Work, leftovers, tidy,
 };
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -283,7 +282,7 @@ fn un_lien_reste_un_lien() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use kyf_storage::{Binned, Entry, Fault, Identity, Look, Reason, Secrecy, Whereabouts};
+    use kyf_storage::{Binned, Entry, Fault, Identity, Look, Owner, Reason, Secrecy, Whereabouts};
     use std::cell::Cell;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::process::CommandExt;
