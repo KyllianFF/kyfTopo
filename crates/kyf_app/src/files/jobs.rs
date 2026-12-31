@@ -177,6 +177,10 @@ pub enum Failure {
     Storage(StorageError),
     /// Le schéma ne s'est pas laissé écrire. Ce serait un défaut du programme.
     Format(FormatError),
+    /// Ce disque ne donne pas de numéro à ses fichiers : celui-ci ne se reconnaîtrait pas à coup sûr, et rien n'est retiré.
+    Unsure,
+    /// Cet onglet a ouvert ce fichier par un autre chemin : rien n'est retiré.
+    Taken(Work),
     /// Un défaut du programme, arrêté avant de gêner les autres schémas.
     Crash,
 }
@@ -188,6 +192,8 @@ impl Failure {
             Self::Storage(error) => error.code(),
             Self::Format(error) => error.code(),
             Self::Crash => "APP-002",
+            Self::Unsure => "APP-003",
+            Self::Taken(_) => "APP-004",
         }
     }
 
@@ -203,7 +209,7 @@ impl Failure {
     pub(crate) fn is_doubtful(&self) -> bool {
         match self {
             Self::Storage(error) => matches!(error.step, Step::Replace | Step::Verify),
-            Self::Format(_) => false,
+            Self::Format(_) | Self::Unsure | Self::Taken(_) => false,
             Self::Crash => true,
         }
     }
@@ -292,7 +298,7 @@ pub enum FileJob {
     Show,
     /// Il ne se rouvrira plus. Sans réponse.
     Forget,
-    /// Retirer un fichier, ou le remettre. Aucun onglet ne le tient alors.
+    /// Retirer un fichier, ou le remettre. Aucun onglet ne s'en sert alors, sauf celui de cette demande, mis de côté.
     Remove(Removal),
 }
 
@@ -387,6 +393,8 @@ pub enum RecoveryJob {
     Take(LeftoverId, Saving),
     /// « Écarter », ou la corbeille : ce reste va dans les versions.
     SetAside(LeftoverId),
+    /// « Supprimer pour de bon » : effacer les copies de ces travaux, et celles que d'autres lancements ont laissées pour ce fichier.
+    Erase(PathBuf, Vec<Work>),
 }
 
 /// Désigne un reste, tant que kyfTopo est ouvert.
@@ -431,6 +439,8 @@ pub enum RecoveryReply {
     SetAside(LeftoverId, Result<(), Failure>),
     /// La copie de ce travail est écartée, ou n'a pas pu l'être : elle est alors toujours là.
     PutAside(Result<(), Failure>),
+    /// Combien de copies n'ont pas pu être effacées.
+    Erased(usize),
 }
 
 /// Une demande, pour un travail.
@@ -460,7 +470,7 @@ impl Reply {
             Self::File(errand, _) => Some(errand.work()),
             Self::Recovery(work, _) => Some(*work),
             Self::Shelf(reply) => match reply {
-                ShelfReply::Recents(_) | ShelfReply::Preview(..) => None,
+                ShelfReply::Recents(_) | ShelfReply::Finished(..) | ShelfReply::Preview(..) => None,
                 ShelfReply::Versions(work, _)
                 | ShelfReply::Looked(work, ..)
                 | ShelfReply::Counted(work, _)

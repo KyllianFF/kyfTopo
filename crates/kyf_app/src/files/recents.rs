@@ -4,7 +4,7 @@
 //! thème de la fenêtre. Un schéma que Windows protège n'a ni aperçu, ni nombre d'équipements. Aucun fichier de l'utilisateur n'est lu.
 
 use super::shelf::{Drawing, MAX_RECENTS, Recent, RecentId, Seen, Whereabouts};
-use super::{Failure, open};
+use super::{Failure, open, shown_path};
 use kyf_storage::{Disk, Drawer, Secrecy, StorageError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -154,6 +154,36 @@ impl Recents {
         if is_gone { Ok(()) } else { Err(Failure::Crash) }
     }
 
+    /// « Supprimer pour de bon » : retire tout ce qui parle de ce fichier. Rend combien de nos fichiers en parlent encore, peut-être.
+    ///
+    /// Une liste abîmée, ou gardée de côté, ne se lit pas : elle s'en va tout entière. Une ligne que l'on ne comprend pas s'en va si elle
+    /// porte ce chemin.
+    pub fn erase<D: Disk>(&self, disk: &D, path: &Path) -> usize {
+        let id = RecentId::of(path);
+        let lock = self.0.hold(disk);
+        let mut left = usize::from(!self.0.remove(disk, &drawing_of(id)));
+        let cleaned = self.read(disk).map_err(Failure::from).and_then(|mut list| {
+            list.broken = None;
+            list.lines.retain(|line| line.id() != id);
+            let text = shown_path(path).to_string_lossy().to_lowercase();
+            list.odd.retain(|value| !says(value, &text));
+            list.rest.retain(|_, value| !says(value, &text));
+            for line in &mut list.lines {
+                line.rest.retain(|_, value| !says(value, &text));
+            }
+            self.write(disk, list)
+        });
+        left += usize::from(cleaned.is_err());
+        let names = self.0.names(disk).into_iter();
+        let resists = |name: &String| name.starts_with(BROKEN) && !self.0.remove(disk, name);
+        left += names.filter(resists).count();
+        // Un arrêt brutal a pu laisser une liste ou un dessin à moitié écrit. Sans le verrou, ce serait peut-être celui d'une autre fenêtre.
+        if lock.is_some() {
+            self.0.sweep(disk);
+        }
+        left
+    }
+
     /// Cette ligne suit maintenant un autre fichier, déjà dans la liste : elle s'en va, et lui laisse son épingle.
     pub fn follow<D: Disk>(&self, disk: &D, id: RecentId, now: RecentId) -> Result<(), Failure> {
         let mut pinned = false;
@@ -256,6 +286,18 @@ impl Recents {
             }
         }
         Ok(())
+    }
+}
+
+/// Vrai si ce texte, en minuscules, est quelque part dans cette valeur.
+fn says(value: &Value, text: &str) -> bool {
+    match value {
+        Value::String(found) => found.to_lowercase().contains(text),
+        Value::Array(all) => all.iter().any(|one| says(one, text)),
+        Value::Object(all) => all
+            .iter()
+            .any(|(key, one)| key.to_lowercase().contains(text) || says(one, text)),
+        _ => false,
     }
 }
 

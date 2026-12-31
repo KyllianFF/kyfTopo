@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod ailleurs;
+mod corbeille;
 mod detour;
 mod emplacements;
 #[path = "../../../kyf_storage/tests/ecriture/faux_disque.rs"]

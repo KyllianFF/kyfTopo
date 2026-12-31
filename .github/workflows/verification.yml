@@ -111,6 +111,10 @@ jobs:
           KYFTOPO_BUREAU: "1"
         timeout-minutes: 5
         run: cargo test --workspace --release --locked --test bureau -- --ignored
+      # La vraie Corbeille de Windows : sur cette machine jetable, jamais sur le poste de quelqu'un.
+      - name: Vraie Corbeille
+        timeout-minutes: 5
+        run: cargo test --package kyf_windows --release --locked -- --ignored --exact trash::tests::la_vraie_corbeille
       - name: Exécutable
         run: cargo build --package kyf_desktop --release --locked
 

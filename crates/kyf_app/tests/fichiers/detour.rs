@@ -101,9 +101,9 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
         self.before.ask(path, Act::Write)?;
         self.disk.restore(binned, path)
     }
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
         self.before.ask(path, Act::Write)?;
-        self.disk.erase(path, known)
+        self.disk.erase(path, known, seen)
     }
     fn is_held(&self, path: &Path) -> bool {
         self.disk.is_held(path)
@@ -116,12 +116,23 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
         self.before.ask(path, Act::Read)?;
         self.disk.identity(path)
     }
+    fn has_other_name(&self, path: &Path) -> bool {
+        self.before.ask(path, Act::Read).is_ok() && self.disk.has_other_name(path)
+    }
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, Fault> {
         self.before.ask(folder, Act::Read)?;
         self.disk.list(folder)
     }
     fn make_folder(&self, folder: &Path) -> Result<(), Fault> {
-        self.before.ask(folder, Act::Write)?;
+        // Sur un disque plein, un dossier vide se crée encore.
+        let gate = self.before.ask(folder, Act::Write);
+        gate.or_else(|fault| {
+            if fault.system == Some(112) {
+                Ok(())
+            } else {
+                Err(fault)
+            }
+        })?;
         self.disk.make_folder(folder)
     }
     fn remove_folder(&self, folder: &Path) -> Result<(), Fault> {

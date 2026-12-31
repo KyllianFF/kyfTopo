@@ -98,6 +98,8 @@ pub mod menu {
     pub const TRASH: &str = "Mettre à la Corbeille";
     /// Sans retour.
     pub const DESTROY: &str = "Supprimer pour de bon…";
+    /// Sans retour non plus, quand le fichier n'existe sûrement plus : ses versions, son brouillon et son aperçu.
+    pub const CLEAR: &str = "Effacer ce que ce poste garde…";
     /// Laisser un travail sans fichier.
     pub const SET_ASIDE: &str = "Écarter";
     /// Pourquoi « Ouvrir son dossier » est grisé.

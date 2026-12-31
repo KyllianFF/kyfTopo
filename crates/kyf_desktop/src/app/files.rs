@@ -10,6 +10,7 @@ use crate::dialogs::{Dialogs, Wanted};
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
+use crate::notice::Turn;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
@@ -588,8 +589,18 @@ impl App {
             match event {
                 Told::Arrived(_) => {}
                 Told::Said(work, notice) => {
-                    let holds = matches!(notice, kyf_app::tabs::Notice::VersionsStayed(..));
-                    self.notices.tell(file_texts::notice(&notice), work, holds);
+                    use kyf_app::tabs::Notice as Said;
+                    if let Said::Cleared(name)
+                    | Said::PartlyCleared(name, ..)
+                    | Said::Erased(name)
+                    | Said::PartlyErased(name, ..) = &notice
+                    {
+                        // L'effacement interrompu est maintenant fini.
+                        let cut = Said::EraseCut(name.clone());
+                        self.notices.withdraw(&file_texts::notice(&cut));
+                    }
+                    self.notices
+                        .tell(file_texts::notice(&notice), work, Turn::of(&notice));
                 }
                 Told::NotOpened(all, asked) => {
                     // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
@@ -899,6 +910,10 @@ impl App {
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
             Button::Restore => self.open.tabs.restore(now),
+            // Fermé depuis : il n'y a plus rien à voir.
+            Button::Show if self.open.tabs.get(work).is_some() => {
+                self.act_on_tabs(vec![strip::Ask::Show(work)], ctx);
+            }
             Button::GoBack => {
                 self.open.tabs.go_back(now);
                 self.versions.note(self.open.tabs.history());
@@ -979,7 +994,7 @@ impl App {
             self.files.recalled = Some((work, None));
         } else {
             // Un autre ennui a pris la place du bandeau.
-            self.notices.tell(file_texts::read_only(), work, false);
+            self.notices.tell(file_texts::read_only(), work, Turn::Now);
         }
     }
 

@@ -86,6 +86,12 @@ impl Drawer {
             .collect()
     }
 
+    /// Retire tous nos temporaires, même récents. Une autre fenêtre est peut-être en train d'en écrire un : tenir le verrou, sauf si elle
+    /// peut échouer sans rien perdre.
+    pub fn sweep<D: Disk>(&self, disk: &D) {
+        let _ = crate::tidy::sweep(disk, &self.root, Duration::ZERO);
+    }
+
     /// Un nom ne sort jamais de ce dossier.
     fn path(&self, name: &str, step: Step) -> Result<PathBuf, StorageError> {
         if is_simple(name) {

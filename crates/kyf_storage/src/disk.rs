@@ -107,14 +107,16 @@ pub trait Disk {
     /// Sort un fichier de la Corbeille et le remet à ce chemin.
     ///
     /// # Errors
-    /// [`Cause::Exists`] si le nom est pris, [`Cause::Missing`] si la Corbeille a été vidée. Rien n'a bougé.
+    /// [`Cause::Exists`] si le nom est pris, [`Cause::Missing`] si la Corbeille a été vidée, même si un autre fichier y a pris sa place.
+    /// Rien n'a bougé.
     fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault>;
 
-    /// Efface un seul fichier, sans Corbeille, s'il est encore celui-là. Un disque qui ne sait pas dire lequel c'est n'efface rien.
+    /// Efface un seul fichier, sans Corbeille, s'il est encore celui-là. Un disque qui ne sait pas dire lequel c'est n'efface rien. Faux s'il
+    /// n'est plus comme `seen` : un autre programme y a écrit, et il reste. Entre cette vérification et l'effacement, personne n'y écrit.
     ///
     /// # Errors
     /// Il est toujours là.
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault>;
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault>;
 
     /// Vrai si un autre programme tient ce fichier ouvert. Sert à lire le code 5, que Windows rend aussi dans ce cas.
     fn is_held(&self, path: &Path) -> bool;
@@ -130,6 +132,9 @@ pub trait Disk {
     /// # Errors
     /// Il est absent, ou ce disque ne sait pas le dire.
     fn identity(&self, path: &Path) -> Result<Identity, Fault>;
+
+    /// Vrai si le même fichier porte aussi un autre nom : effacer celui-ci laisse son contenu. Faux si ce disque ne sait pas le dire.
+    fn has_other_name(&self, path: &Path) -> bool;
 
     /// Ce que contient un dossier, sans suivre aucun lien.
     ///
@@ -224,17 +229,25 @@ pub struct Identity {
 
 /// Un fichier dans la Corbeille du système.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Binned(PathBuf);
+pub struct Binned {
+    place: PathBuf,
+    identity: Identity,
+}
 
 impl Binned {
-    /// Celui qui est là, dans la Corbeille.
-    pub fn new(place: PathBuf) -> Self {
-        Self(place)
+    /// Celui qui est là, dans la Corbeille. Il garde le numéro qu'il avait : un autre peut un jour prendre sa place.
+    pub fn new(place: PathBuf, identity: Identity) -> Self {
+        Self { place, identity }
+    }
+
+    /// Lequel c'est.
+    pub fn identity(&self) -> Identity {
+        self.identity
     }
 
     /// Où il est, dans la Corbeille.
     pub fn place(&self) -> &Path {
-        &self.0
+        &self.place
     }
 }
 

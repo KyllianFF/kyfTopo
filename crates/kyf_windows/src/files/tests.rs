@@ -16,7 +16,7 @@ const PREFIX: &str = "kyftopo-windows-";
 
 /// Un dossier à cet essai, retiré à la fin : dans celui que donne `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers temporaires du
 /// système. Jamais dans un dossier synchronisé : un nuage recevrait tout ce qui s'y écrit.
-struct Folder(PathBuf);
+pub(crate) struct Folder(PathBuf);
 
 /// Un chemin sous ce dossier, vérifié avant toute écriture et tout ménage. Un nom peut mener ailleurs : `join` lit « a:b » comme le
 /// lecteur A:, et Windows lit NUL comme un appareil. Les noms de cette sorte ne s'essaient qu'en mémoire.
@@ -41,7 +41,7 @@ fn is_synced(place: &Path) -> bool {
 }
 
 impl Folder {
-    fn new() -> Self {
+    pub fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "{PREFIX}{}-{}",
@@ -55,11 +55,11 @@ impl Folder {
         Self(folder)
     }
 
-    fn at(&self, name: &str) -> PathBuf {
+    pub fn at(&self, name: &str) -> PathBuf {
         under(&self.0, name)
     }
 
-    fn file(&self, name: &str, content: &str) -> PathBuf {
+    pub fn file(&self, name: &str, content: &str) -> PathBuf {
         let path = self.at(name);
         fs::write(&path, content).unwrap();
         path

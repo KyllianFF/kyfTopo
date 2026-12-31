@@ -3,8 +3,9 @@
 use super::add::{all_names, letters, message};
 use super::modify::{at, click, drag, focused, release, sent};
 use super::*;
+use bin::Binned;
 use kyf_app::Command;
-use kyf_app::files::{Demand, Disks, FileJob, FileReply, Folders, RecoveryJob, Reply, State};
+use kyf_app::files::{Demand, FileJob, FileReply, Folders, RecoveryJob, Reply, State};
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
 use kyf_desktop::calls::Calls;
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "bin.rs"]
+mod bin;
 #[path = "home.rs"]
 mod home;
 #[path = "importing.rs"]
@@ -85,6 +88,11 @@ impl Folder {
         folders
     }
 
+    /// Le vrai disque, avec une Corbeille à cet essai.
+    fn disks(&self, lacks_bin: &Arc<AtomicBool>) -> Binned {
+        Binned::start(&self.0, self.folders(), Arc::clone(lacks_bin))
+    }
+
     /// Combien de fichiers gardent les brouillons, puis les versions.
     fn kept(&self) -> (usize, usize) {
         let folders = self.folders();
@@ -126,7 +134,7 @@ impl Drop for Folder {
 /// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus et ne range rien : il
 /// lit et regarde encore. Coincé, il n'écrit plus que les brouillons.
 struct Gate {
-    disks: Disks,
+    disks: Binned,
     broken: Nowhere,
     held: Arc<AtomicBool>,
     /// La prochaine fois que l'on relève les réponses, il n'y en a pas encore.
@@ -169,7 +177,7 @@ impl Store for Gate {
         if is_stuck || writes && self.cut.load(Ordering::Relaxed) {
             self.broken.send(demand);
         } else {
-            Disks::send(&self.disks, demand);
+            self.disks.send(demand);
         }
     }
 
@@ -184,7 +192,7 @@ impl Store for Gate {
         }
         loop {
             let broken = self.refused.take().or_else(|| self.broken.receive());
-            let reply = broken.or_else(|| Disks::receive(&self.disks))?;
+            let reply = broken.or_else(|| self.disks.receive())?;
             if self.slow.load(Ordering::Relaxed) && matches!(reply, Reply::File(..)) {
                 self.behind.push_back(reply);
             } else {
@@ -194,8 +202,7 @@ impl Store for Gate {
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
-        // Un poste chargé prend son temps : ce qui compte ici est que tout finisse.
-        assert!(self.disks.finish(limit * 10, late));
+        Box::new(self.disks).finish(limit, late);
     }
 }
 
@@ -236,6 +243,8 @@ struct Bench {
     stuck: Arc<AtomicBool>,
     bare: Arc<AtomicBool>,
     slow: Arc<AtomicBool>,
+    /// Ce dossier n'a pas de Corbeille.
+    lacks_bin: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     planned: Planned,
     /// De quoi rouvrir la même fenêtre, et si le contraste y est élevé.
@@ -254,7 +263,8 @@ impl Bench {
 
     fn with(builder: HarnessBuilder<App>, sample: Sample) -> Self {
         let folder = Folder::new();
-        let disks = Disks::start(folder.folders(), || {}).unwrap();
+        let lacks_bin = Arc::default();
+        let disks = folder.disks(&lacks_bin);
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
         let (late, stuck, bare) = (Arc::default(), Arc::default(), Arc::default());
         let slow = Arc::default();
@@ -284,6 +294,7 @@ impl Bench {
             stuck,
             bare,
             slow,
+            lacks_bin,
             asked,
             planned,
             remake: Box::new(normal),
@@ -397,7 +408,7 @@ impl Bench {
     fn crash(&mut self, paths: Vec<PathBuf>) {
         // Le verrou part avec le programme : ici, avec ses fils. Rien de plus ne leur est demandé.
         self.window.state_mut().finish_files();
-        let disks = Disks::start(self.folder.folders(), || {}).unwrap();
+        let disks = self.folder.disks(&self.lacks_bin);
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
@@ -1465,7 +1476,7 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
         return;
     }
     // Au lancement d'après, le schéma sans fichier est là.
-    let disks = Disks::start(bench.folder.folders(), || {}).unwrap();
+    let disks = bench.folder.disks(&bench.lacks_bin);
     let app = App::with(Sample::Empty, "Carte d'essai".to_owned());
     let mut app = app.with_outside(Box::new(disks), Box::new(Planned::default()));
     app.launch(Vec::new());

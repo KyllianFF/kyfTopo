@@ -11,7 +11,9 @@ use kyf_app::file_texts::{self, Phrase};
 use kyf_app::files::Work;
 use kyf_app::plan::Version;
 use kyf_app::shortcuts::{self, Action};
+use kyf_app::tabs;
 use kyf_app::texts::Notice;
+use std::collections::VecDeque;
 
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
 pub const STAYS: f64 = 5.0;
@@ -31,14 +33,38 @@ pub enum Pressed {
     PutBack,
 }
 
+/// Quand une phrase se dit, si une autre est à l'écran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Tout de suite, à sa place.
+    Now,
+    /// De même, mais elle laisse finir celle qui passe en dernier.
+    Polite,
+    /// Tout de suite, mais celle qui passe en dernier la redit : elle prend sa place.
+    Repeated,
+    /// Après toutes les autres. Rien d'autre ne le dira : si une autre passe devant, elle revient.
+    Last,
+}
+
+impl Turn {
+    /// Celui de cette phrase. Un échec n'attend pas.
+    pub fn of(notice: &tabs::Notice) -> Self {
+        match notice {
+            tabs::Notice::Saved(_) => Self::Polite,
+            tabs::Notice::AlreadyOpen(_) => Self::Repeated,
+            tabs::Notice::VersionsStayed(..) | tabs::Notice::EraseCut(_) => Self::Last,
+            _ => Self::Now,
+        }
+    }
+}
+
 struct Shown {
     notice: Notice,
     /// Son bouton, s'il ne vient pas du dessin.
     button: Option<Pressed>,
     /// Le temps passé, il attend encore le prochain geste.
     lingers: bool,
-    /// Un message sans bouton attend qu'il ait fini : il dit une chose que rien d'autre ne dira.
-    holds: bool,
+    turn: Turn,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
     version: Option<Version>,
     left: f64,
@@ -60,8 +86,10 @@ pub struct Notices {
     shown: Option<Shown>,
     /// « Annuler » d'une ligne retirée, quand un autre bouton est passé devant. Il revient ensuite, s'il lui reste du temps.
     behind: Option<Shown>,
-    /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore, ou qu'une phrase tenait la place : il attend son tour.
+    /// Un message sans bouton, arrivé pendant qu'une ligne se rendait encore, ou « est enregistré » : il attend son tour.
     next: Option<Shown>,
+    /// Les phrases qui passent après toutes les autres, chacune à son tour.
+    last: VecDeque<Shown>,
     /// Où il était à la dernière image.
     place: Option<Rect>,
 }
@@ -69,11 +97,11 @@ pub struct Notices {
 impl Notices {
     /// Montre un message, à la place de l'autre ; sans bouton, il laisse passer celui qui peut rendre une ligne. `version` : l'état du document.
     pub fn say(&mut self, notice: Notice, version: Version) {
-        self.put(notice, None, Some(version), false);
+        self.put(notice, None, Some(version), Turn::Now);
     }
 
-    /// Montre une phrase sur le fichier de cet onglet. `holds` : la suivante, sans bouton, attend que celle-ci ait fini.
-    pub fn tell(&mut self, phrase: Phrase, work: Work, holds: bool) {
+    /// Montre une phrase sur le fichier de cet onglet, à son tour.
+    pub fn tell(&mut self, phrase: Phrase, work: Work, turn: Turn) {
         let notice = Notice {
             name: phrase.name,
             text: phrase.text,
@@ -83,7 +111,7 @@ impl Notices {
             notice,
             phrase.button.map(|button| Pressed::File(button, work)),
             None,
-            holds,
+            turn,
         );
     }
 
@@ -92,7 +120,7 @@ impl Notices {
     pub fn removed(&mut self, notice: Notice, lingers: bool) {
         self.behind = None;
         self.shown.take_if(|shown| shown.puts_back());
-        self.put(notice, Some(Pressed::PutBack), None, false);
+        self.put(notice, Some(Pressed::PutBack), None, Turn::Now);
         if let Some(shown) = self.shown.as_mut().filter(|_| lingers) {
             (shown.left, shown.lingers) = (2.0 * STAYS, true);
         }
@@ -117,25 +145,42 @@ impl Notices {
         self.shown.take_if(|shown| shown.puts_back());
     }
 
-    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>, holds: bool) {
+    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>, turn: Turn) {
         let acts = button.is_some() || notice.undoes.is_some();
         let shown = Shown {
             notice,
             button,
             lingers: false,
-            holds,
+            turn,
             version,
             left: STAYS,
             before: None,
             was_held: false,
         };
+        if turn == Turn::Last {
+            for own in [&mut self.shown, &mut self.next] {
+                own.take_if(|own| own.turn == Turn::Repeated);
+            }
+            self.last.push_back(shown);
+            return;
+        }
         match self.shown.take() {
             Some(own) if own.puts_back() && acts => {
                 (self.behind, self.shown) = (Some(own), Some(shown));
             }
-            // Un geste sur le plan se dit tout de suite, et passe avant.
-            Some(own) if own.puts_back() || own.holds && !acts && shown.version.is_none() => {
+            Some(own) if own.puts_back() || own.turn == Turn::Last && turn == Turn::Polite => {
                 (self.shown, self.next) = (Some(own), Some(shown));
+            }
+            Some(own) if own.turn == Turn::Last => {
+                // Elle reviendra le temps de se lire. « est enregistré », dit avant, ne se dit plus après.
+                let again = Shown {
+                    left: STAYS,
+                    before: None,
+                    was_held: false,
+                    ..own
+                };
+                (self.shown, self.next) = (Some(shown), None);
+                self.last.push_front(again);
             }
             _ => self.shown = Some(shown),
         }
@@ -143,7 +188,7 @@ impl Notices {
 
     /// Vrai si un message est à l'écran, ou attend d'y être.
     pub fn is_shown(&self) -> bool {
-        self.shown.is_some()
+        self.shown.is_some() || !self.last.is_empty()
     }
 
     /// Où il est, s'il a déjà été dessiné.
@@ -151,19 +196,28 @@ impl Notices {
         self.place.filter(|_| self.is_shown())
     }
 
-    /// Efface le message, sauf s'il peut encore rendre une ligne.
+    /// Efface le message, sauf s'il peut encore rendre une ligne, ou si rien d'autre ne le redira.
     pub fn clear(&mut self) {
-        self.shown.take_if(|shown| !shown.puts_back());
+        self.shown
+            .take_if(|shown| !shown.puts_back() && shown.turn != Turn::Last);
         self.next.take_if(|next| next.version.is_some());
+    }
+
+    /// Cette phrase n'est plus vraie : elle s'en va, une seule fois si elle attend pour deux fichiers du même nom.
+    pub fn withdraw(&mut self, phrase: &Phrase) {
+        let is_it = |own: &Shown| own.notice.name == phrase.name && own.notice.text == phrase.text;
+        if self.shown.take_if(|shown| is_it(shown)).is_none()
+            && let Some(rank) = self.last.iter().position(is_it)
+        {
+            self.last.remove(rank);
+        }
     }
 
     /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
     pub fn wait(&mut self, ui: &Ui) {
         announce(ui, "message", ui.max_rect().min, "");
-        for shown in [&mut self.shown, &mut self.behind, &mut self.next]
-            .into_iter()
-            .flatten()
-        {
+        let all = [&mut self.shown, &mut self.behind, &mut self.next];
+        for shown in all.into_iter().flatten().chain(&mut self.last) {
             (shown.before, shown.was_held) = (None, false);
         }
     }
@@ -186,7 +240,8 @@ impl Notices {
             }
         }
         if self.shown.is_none() {
-            self.shown = self.behind.take().or_else(|| self.next.take());
+            let next = self.behind.take().or_else(|| self.next.take());
+            self.shown = next.or_else(|| self.last.pop_front());
         }
     }
 
@@ -328,4 +383,177 @@ fn content(
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
     let response = shown.show(&mut child, palette);
     (response.clicked(), response.has_focus())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_app::files::Failure;
+    use kyf_app::session::Session;
+    use kyf_app::tabs::Notice as Said;
+
+    /// Ce qui arrive : une phrase sur un fichier, un geste sur le plan, ou une ligne retirée de l'accueil.
+    enum Come {
+        File(Said),
+        Plan,
+        Removed,
+        /// Un autre onglet se montre.
+        Clear,
+    }
+
+    /// Dit tout cela, à une demi-seconde d'écart, puis laisse passer le temps. Rend ce qui s'est vu, dans l'ordre, et combien de
+    /// demi-secondes.
+    fn seen(all: Vec<Come>) -> Vec<(String, usize)> {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let palette = Palette::of(egui::Theme::Light);
+        let version = Session::new(crate::app::Sample::Empty.document()).version();
+        let (mut notices, mut seen) = (Notices::default(), Vec::<(String, usize)>::new());
+        let mut all = all.into_iter();
+        for step in 0..400 {
+            if step % 5 == 0 {
+                let plain = |text: &str| Notice {
+                    name: None,
+                    text: text.to_owned(),
+                    undoes: None,
+                };
+                match all.next() {
+                    Some(Come::File(said)) => {
+                        notices.tell(file_texts::notice(&said), Work::start(), Turn::of(&said));
+                    }
+                    Some(Come::Plan) => notices.say(plain("geste"), version),
+                    Some(Come::Removed) => notices.removed(plain("retiré"), false),
+                    Some(Come::Clear) => notices.clear(),
+                    None => {}
+                }
+            }
+            let input = egui::RawInput {
+                time: Some(f64::from(step) / 10.0),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                ..Default::default()
+            };
+            let mut drawn = ctx.run_ui(input, |ui| {
+                notices.show(ui, &palette, version, None, ui.max_rect());
+            });
+            drawn.textures_delta.clear();
+            let now = notices.shown.as_ref().map(|shown| shown.notice.to_string());
+            match (now, seen.last_mut()) {
+                (Some(now), Some((last, images))) if now == *last => *images += 1,
+                (Some(now), _) => seen.push((now, 1)),
+                (None, _) => {}
+            }
+        }
+        let halves = |(text, images): (String, usize)| (text, images.div_ceil(5).min(10));
+        seen.into_iter().map(halves).collect()
+    }
+
+    fn stayed() -> Said {
+        Said::VersionsStayed("Copie".to_owned(), false)
+    }
+
+    fn failed() -> Said {
+        Said::Failed("Copie".to_owned(), Failure::Crash)
+    }
+
+    fn text(said: &Said) -> String {
+        let phrase = file_texts::notice(said);
+        format!("{}{}", phrase.name.unwrap_or_default(), phrase.text)
+    }
+
+    /// Cette phrase peut attendre : elle n'efface ni « Rouvrir », ni un échec, ni ce qui se rend, et se dit après.
+    #[test]
+    fn des_versions_restees_se_disent_apres_le_reste() {
+        let name = || "Copie".to_owned();
+        let others = [
+            Said::Waiting(name()),
+            Said::ClosedUnsaved(name(), Failure::Crash),
+            Said::InClear(name()),
+            Said::Saved(name()),
+            failed(),
+        ];
+        for other in others {
+            let own = text(&other);
+            let told = seen(vec![Come::File(other), Come::File(stayed())]);
+            assert_eq!(told, [(own, 10), (text(&stayed()), 10)]);
+        }
+        // Elle redit celle-ci, et prend sa place.
+        let open = Said::AlreadyOpen(name());
+        let own = text(&open);
+        let told = seen(vec![Come::File(open), Come::File(stayed())]);
+        assert_eq!(told, [(own, 1), (text(&stayed()), 10)]);
+        let open = Said::AlreadyOpen(name());
+        let told = seen(vec![Come::Removed, Come::File(open), Come::File(stayed())]);
+        assert_eq!(told, [("retiré".to_owned(), 10), (text(&stayed()), 10)]);
+        let expected = [
+            ("retiré".to_owned(), 10),
+            (text(&failed()), 10),
+            (text(&stayed()), 10),
+        ];
+        let told = seen(vec![Come::Removed, Come::File(failed()), Come::File(stayed())]);
+        assert_eq!(told, expected);
+        let told = seen(vec![Come::Removed, Come::File(stayed()), Come::File(failed())]);
+        assert_eq!(told, expected);
+    }
+
+    /// Pendant qu'elle se lit, seul « est enregistré » attend. Le reste passe devant, et elle revient.
+    #[test]
+    fn un_echec_n_attend_pas_des_versions_restees() {
+        let name = || "Copie".to_owned();
+        let saved = || Said::Saved("Autre".to_owned());
+        let stay = |halves: usize| (text(&stayed()), halves);
+        let told = seen(vec![Come::File(stayed()), Come::File(saved())]);
+        assert_eq!(told, [stay(10), (text(&saved()), 10)]);
+        for other in [
+            failed(),
+            Said::Blocked(name()),
+            Said::InClear(name()),
+            Said::Waiting(name()),
+        ] {
+            let own = text(&other);
+            let told = seen(vec![Come::File(stayed()), Come::File(other)]);
+            assert_eq!(told, [stay(1), (own, 10), stay(10)]);
+        }
+        let told = seen(vec![Come::File(stayed()), Come::Plan]);
+        assert_eq!(told, [stay(1), ("geste".to_owned(), 10), stay(10)]);
+        // Un échec s'est vu, même si autre chose s'enregistre ensuite.
+        let told = seen(vec![
+            Come::File(stayed()),
+            Come::File(failed()),
+            Come::File(saved()),
+        ]);
+        assert_eq!(
+            told,
+            [stay(1), (text(&failed()), 1), (text(&saved()), 10), stay(10)]
+        );
+        // Un enregistrement d'avant l'échec ne se raconte pas après lui.
+        let told = seen(vec![
+            Come::File(stayed()),
+            Come::File(saved()),
+            Come::File(failed()),
+        ]);
+        assert_eq!(told, [stay(2), (text(&failed()), 10), stay(10)]);
+    }
+
+    /// Deux phrases que rien d'autre ne redira : chacune a son tour, et un autre onglet qui se montre n'en efface aucune.
+    #[test]
+    fn deux_phrases_qui_attendent_se_disent_toutes() {
+        let cut = |name: &str| Said::EraseCut(name.to_owned());
+        let whole = |said: &Said| (text(said), 10);
+        let all = [stayed(), cut("Un"), cut("Deux")];
+        for turn in 0..3 {
+            let mut all = all.clone();
+            all.rotate_left(turn);
+            let told = seen(all.iter().cloned().map(Come::File).collect());
+            assert_eq!(told, all.each_ref().map(whole));
+            let mut comes: Vec<Come> = all.iter().cloned().map(Come::File).collect();
+            comes.push(Come::Clear);
+            assert_eq!(seen(comes), all.each_ref().map(whole));
+            // Un échec passe devant, et la première revient avant les autres.
+            let mut comes: Vec<Come> = all.iter().cloned().map(Come::File).collect();
+            comes.push(Come::File(failed()));
+            let mut expected = vec![(text(&all[0]), 3), whole(&failed())];
+            expected.extend(all.each_ref().map(whole));
+            assert_eq!(seen(comes), expected);
+        }
+    }
 }

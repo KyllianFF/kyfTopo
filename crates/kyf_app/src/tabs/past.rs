@@ -220,7 +220,8 @@ impl Tabs {
         let counts: HashMap<VersionId, Option<usize>> =
             history.lines.iter().map(|line| (line.id, line.devices)).collect();
         for line in &mut lines {
-            line.devices = counts.get(&line.id).copied().flatten();
+            let known = counts.get(&line.id).copied().flatten();
+            line.devices = line.devices.or(known);
         }
         let uncounted = lines.iter().filter(|line| line.devices.is_none());
         history.uncounted = uncounted.map(|line| line.id).collect();

@@ -6,6 +6,8 @@ use kyf_app::samples::Template;
 
 #[path = "past.rs"]
 mod past;
+#[path = "removing.rs"]
+mod removing;
 
 const DAY: u64 = 86_400;
 
@@ -86,7 +88,7 @@ fn lines() -> Vec<Line> {
 
 /// Le vrai disque, avec des récents inventés.
 struct Shelved {
-    disks: Disks,
+    disks: Binned,
     lines: Arc<Mutex<Vec<Line>>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     replies: VecDeque<Reply>,
@@ -101,7 +103,7 @@ impl Store for Shelved {
             if let Demand::File(_, FileJob::Open(_)) = &demand {
                 asked.push("ouvrir");
             }
-            Disks::send(&self.disks, demand);
+            self.disks.send(demand);
             return;
         };
         let mut lines = self.lines.lock().unwrap();
@@ -137,8 +139,10 @@ impl Store for Shelved {
             }
             ShelfJob::Versions(work, _) => {
                 asked.push("versions");
+                let mut all = versions();
+                all.iter_mut().for_each(|line| line.devices = None);
                 self.replies
-                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(versions()))));
+                    .push_back(Reply::Shelf(ShelfReply::Versions(work, Ok(all))));
             }
             // Comme pour de vrai, les équipements arrivent après la liste.
             ShelfJob::Count(work, _, ids) => {
@@ -164,11 +168,11 @@ impl Store for Shelved {
         let is_there = |reply: &Reply| !is_late || !matches!(reply, Reply::Shelf(ShelfReply::Counted(..)));
         let rank = self.replies.iter().position(is_there);
         let reply = rank.and_then(|rank| self.replies.remove(rank));
-        reply.or_else(|| Disks::receive(&self.disks))
+        reply.or_else(|| self.disks.receive())
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
-        assert!(self.disks.finish(limit * 10, late));
+        Box::new(self.disks).finish(limit, late);
     }
 }
 
@@ -211,7 +215,7 @@ impl Hall {
         let lines = Arc::new(Mutex::new(lines));
         bench.asked = Arc::default();
         let store = Shelved {
-            disks: Disks::start(folder.folders(), || {}).unwrap(),
+            disks: folder.disks(&bench.lacks_bin),
             lines: Arc::clone(&lines),
             asked: Arc::clone(&bench.asked),
             replies: VecDeque::new(),
@@ -453,15 +457,17 @@ fn une_recherche_vide_se_dit() {
     }
 }
 
+/// Les lignes du menu ouvert.
+fn menu(bench: &Bench) -> Vec<String> {
+    let nodes = bench.window.root().children_recursive();
+    let lines = nodes.filter(|node| node.accesskit_node().role() == Role::MenuItem);
+    lines.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
 /// Le menu d'une ligne : le bouton, le clic droit et Maj+F10 donnent le même. Il ferme l'aperçu.
 #[test]
 fn le_menu_d_une_ligne() {
     let Hall { mut bench, .. } = hall();
-    let menu = |bench: &Bench| -> Vec<String> {
-        let nodes = bench.window.root().children_recursive();
-        let lines = nodes.filter(|node| node.accesskit_node().role() == Role::MenuItem);
-        lines.filter_map(|node| node.accesskit_node().label()).collect()
-    };
     let wanted = [
         "Ouvrir",
         "Ne plus épingler",
@@ -503,6 +509,7 @@ fn le_menu_d_une_ligne() {
         "Copier le chemin",
         "Ouvrir son dossier",
         "Retirer de la liste",
+        "Effacer ce que ce poste garde…",
     ];
     assert_eq!(menu(&bench), gone);
     bench.window.get_by_label("Épingler en haut").click();
@@ -584,6 +591,10 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
             bench.window.get_by_label("Accueil").click();
         }
         bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
+        if is_open {
+            // Celui que l'on vient d'ouvrir passe en tête : avant, un clic tomberait sur l'autre ligne.
+            bench.until("en tête", |window| names(window) == ["Copie", "Plan"]);
+        }
         bench.window.run();
         bench.plan(&[copy]);
         let at = row(&bench.window, "Plan").center();
@@ -602,9 +613,13 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         // Ctrl+S attendait : « est enregistré » arrive juste après, et n'efface pas cette phrase.
         bench.until("retrouver", |window| shown(window) == "Copie");
         bench.slow.store(true, Ordering::Relaxed);
-        bench.until("le dire", |window| message(window).contains("ancienne place"));
+        // Cette phrase ne reste que cinq secondes : l'heure de l'essai ne doit pas aller plus vite que le disque.
+        let pace = Duration::from_millis(17);
+        bench.until_at(pace, "le dire", |window| {
+            message(window).contains("ancienne place")
+        });
         bench.slow.store(false, Ordering::Relaxed);
-        bench.until("enregistrer", |window| state(window) == State::Saved);
+        bench.until_at(pace, "enregistrer", |window| state(window) == State::Saved);
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));
     bench.window.run();

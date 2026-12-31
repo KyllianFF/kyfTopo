@@ -304,6 +304,14 @@ impl<D: Disk> Leftover<D> {
         self.leave(disk)
     }
 
+    /// Retire la copie sans preuve : l'utilisateur efface son schéma pour de bon, elle comprise.
+    ///
+    /// # Errors
+    /// Elle résiste : elle reste. Elle est alors rendue.
+    pub fn erase(self, disk: &D) -> Result<(), (Self, StorageError)> {
+        self.leave(disk)
+    }
+
     fn leave(self, disk: &D) -> Result<(), (Self, StorageError)> {
         if !clear(disk, &self.path) {
             return Err((self, Fault::new(Cause::Refused).at(Step::Remove)));

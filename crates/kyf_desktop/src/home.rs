@@ -195,6 +195,12 @@ pub struct Home {
     /// Le menu d'une ligne, et où il s'est ouvert.
     menu: Option<(Key, Rect, RectAlign)>,
     opens: bool,
+    /// Il vient de s'ouvrir au clavier, qui n'y est pas encore.
+    enters: bool,
+    /// Une de ses lignes a le clavier.
+    is_in_menu: bool,
+    /// Une question était posée à l'image d'avant.
+    was_asking: bool,
     peek: Peek,
     pictures: Miniatures,
     /// Les lignes de la dernière image, dans l'ordre.
@@ -230,6 +236,8 @@ struct Row<'a> {
     is_pinned: bool,
     /// Ce que l'on sait de son endroit.
     place: Whereabouts,
+    /// Son fichier n'existe sûrement plus.
+    is_gone: bool,
     devices: Option<usize>,
     time: Option<Duration>,
     picture: Picture<'a>,
@@ -275,6 +283,7 @@ impl<'a> Row<'a> {
             glyph,
             is_pinned: recent.is_pinned,
             place: recent.whereabouts,
+            is_gone: tabs.recents().is_surely_missing(recent.id()),
             devices: recent.devices,
             time: recent.modified,
             picture: match tabs.recents().preview(recent.id()) {
@@ -316,6 +325,7 @@ impl<'a> Row<'a> {
             glyph: Glyph::File,
             is_pinned: false,
             place: Whereabouts::Here,
+            is_gone: false,
             devices: Some(session.document().devices().len()),
             time: Some(time),
             picture: Picture::Known(session, time),
@@ -599,6 +609,15 @@ impl Home {
         }
         let rows = self.rows(see, now);
         self.keep_place(ui.ctx(), rows.all.iter().map(|row| row.key).collect());
+        // Une question avait le clavier. Sa réponse donnée, il revient d'où il venait.
+        if std::mem::replace(&mut self.was_asking, see.is_asking) && !see.is_asking {
+            let arrival = if self.current.is_some() {
+                Arrival::Row
+            } else {
+                Arrival::Start
+            };
+            self.arrives = self.arrives.or(Some(arrival));
+        }
         let is_blocked = see.is_asking || Popup::is_any_open(ui.ctx());
         let mut is_keyed = false;
         if !is_blocked {
@@ -786,12 +805,13 @@ impl Home {
             let place = ctx.read_response(id(row.key)).map(|response| response.rect);
             let at = place.map_or(Pos2::ZERO, |place| place.left_bottom() + vec2(ICON, 0.0));
             self.open_menu(row.key, Rect::from_pos(at), RectAlign::BOTTOM_START);
+            self.enters = true;
         }
         is_keyed
     }
 
     fn open_menu(&mut self, key: Key, at: Rect, align: RectAlign) {
-        (self.menu, self.opens) = (Some((key, at, align)), true);
+        (self.menu, self.opens, self.enters) = (Some((key, at, align)), true, false);
         self.current = Some(key);
         self.peek.reset();
     }
@@ -1251,6 +1271,7 @@ impl Home {
         if dots.clicked() {
             // Leurs bords droits s'alignent.
             self.open_menu(row.key, place.expand2(vec2(0.0, 1.0)), RectAlign::BOTTOM_END);
+            self.enters = !dots.clicked_by(egui::PointerButton::Primary);
         }
         if response.secondary_clicked() {
             let at = response.interact_pointer_pos().unwrap_or(rect.left_bottom());
@@ -1417,13 +1438,18 @@ impl Home {
             .frame(menu_frame(palette));
         let shown = popup.show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            lines(ui, palette, row)
+            let mut all = Vec::new();
+            let asked = lines(ui, palette, row, &mut all);
+            rove(ui, &all, self.enters);
+            self.is_in_menu = all.iter().any(Response::has_focus);
+            self.enters &= ui.is_sizing_pass() || !self.is_in_menu;
+            asked
         });
         match shown {
             None => {
                 self.menu = None;
-                // Refermé sans rien choisir : le clavier revient à la ligne.
-                if ui.memory(|memory| memory.focused()).is_none() {
+                // Le clavier revient à la ligne, s'il n'est pas parti ailleurs.
+                if std::mem::take(&mut self.is_in_menu) || ui.memory(|memory| memory.focused()).is_none() {
                     self.arrives = self.arrives.or(Some(Arrival::Row));
                 }
                 ui.ctx().request_repaint();
@@ -1697,13 +1723,49 @@ fn ground(ui: &Ui) -> Color32 {
     theme::background(ui.ctx())
 }
 
+/// Haut, bas, Début et Fin vont d'une ligne du menu à l'autre. `enters` : le clavier l'a ouvert, et y entre.
+fn rove(ui: &Ui, lines: &[Response], enters: bool) {
+    let Some(end) = lines.len().checked_sub(1) else {
+        return;
+    };
+    let keys = [
+        egui::Key::ArrowUp,
+        egui::Key::ArrowDown,
+        egui::Key::Home,
+        egui::Key::End,
+    ];
+    let count = |key| ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+    let [up, down, first, last] = keys.map(count);
+    let at = lines.iter().position(Response::has_focus);
+    let to = match at {
+        _ if first > 0 => Some(0),
+        _ if last > 0 => Some(end),
+        Some(at) => Some((at + down).min(end).saturating_sub(up)),
+        None if enters || down > 0 => Some(down.saturating_sub(1).min(end)),
+        None if up > 0 => Some(end),
+        None => None,
+    };
+    if let Some(to) = to.filter(|to| at != Some(*to)) {
+        lines[to].request_focus();
+    }
+    if let Some(at) = to {
+        let filter = EventFilter {
+            vertical_arrows: true,
+            ..EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(lines[at].id, filter));
+    }
+}
+
 /// Les lignes du menu d'un schéma. Rend ce que l'on choisit.
-fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>) -> Option<Act> {
+fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>, all: &mut Vec<Response>) -> Option<Act> {
     let mut asked = None;
     let mut line = |ui: &mut Ui, line: Line<'_>, act: Act| {
-        if line.show(ui, palette).clicked() {
+        let line = line.show(ui, palette);
+        if line.clicked() {
             asked = Some(act);
         }
+        all.push(line);
     };
     let item = |text| Line::new(Role::MenuItem, text, MENU);
     let first = match row.act() {
@@ -1734,10 +1796,12 @@ fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>) -> Option<Act> {
     menu_rule(ui, palette, MENU);
     line(ui, item(menu::FORGET).key("Suppr"), Act::Forget);
     if !row.is_missing() {
-        // Grisés tant que rien ne s'efface vraiment.
-        line(ui, item(menu::TRASH).soon(), Act::Recycle);
+        line(ui, item(menu::TRASH), Act::Recycle);
         menu_rule(ui, palette, MENU);
-        line(ui, item(menu::DESTROY).soon(), Act::Erase);
+        line(ui, item(menu::DESTROY), Act::Erase);
+    } else if row.is_gone {
+        menu_rule(ui, palette, MENU);
+        line(ui, item(menu::CLEAR), Act::Erase);
     }
     asked
 }

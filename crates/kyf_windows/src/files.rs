@@ -20,11 +20,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
     FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
-    FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_WRITE_DATA,
-    FileBasicInfo, FileIdInfo, FileRenameInfoEx, FreeEncryptionCertificateHashList, GetDriveTypeW,
-    GetFileInformationByHandleEx, GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW, QueryUsersOnEncryptedFile, READ_CONTROL, SYNCHRONIZE,
-    SetFileInformationByHandle, WRITE_DAC,
+    FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_WRITE_DATA, FileBasicInfo, FileIdInfo, FileRenameInfo, FileRenameInfoEx,
+    FreeEncryptionCertificateHashList, GetDriveTypeW, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    QueryUsersOnEncryptedFile, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle, WRITE_DAC,
 };
 
 /// Les attributs qui suivent un fichier remplacé. « Temporaire » n'en est pas : Proton Drive et OneDrive n'envoient pas un
@@ -47,7 +47,7 @@ const POSIX_SEMANTICS: u32 = 2;
 const SUPPORTS_POSIX_RENAME: u32 = 0x400;
 
 /// Ce que rend `GetDriveTypeW` pour un disque fixe (`DRIVE_FIXED`).
-const FIXED: u32 = 3;
+pub(crate) const FIXED: u32 = 3;
 /// Et pour un lecteur réseau (`DRIVE_REMOTE`).
 const REMOTE: u32 = 4;
 /// Le contenu de ce fichier est ailleurs : le lire le ferait venir.
@@ -417,15 +417,21 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
     }
 }
 
-/// Le remplacement « à la manière d'Unix » : `MoveFileExW` refuse, lui, un fichier que quelqu'un lit, même s'il le partage.
-fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
+/// Donne ce nom à un fichier ouvert avec le droit de le supprimer, seulement si personne ne le porte. C'est lui qui change de nom, même si
+/// un autre a pris sa place entre-temps.
+pub(crate) fn place_open_file(file: &File, to: &Path) -> io::Result<()> {
+    rename(file, to, FileRenameInfo, 0)
+}
+
+/// Change le nom d'un fichier ouvert. `flags` : ce que lit `class` au début de sa demande. Zéro : ne rien remplacer.
+fn rename(file: &File, to: &Path, class: FILE_INFO_BY_HANDLE_CLASS, flags: u32) -> io::Result<()> {
     const NAME: usize = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     const LENGTH: usize = std::mem::offset_of!(FILE_RENAME_INFO, FileNameLength);
     let name = wide(to)?;
     // La taille du nom ne compte pas le zéro final.
     let length = u32::try_from((name.len() - 1) * 2).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut bytes = vec![0u8; size_of::<FILE_RENAME_INFO>().max(NAME + name.len() * 2)];
-    bytes[..4].copy_from_slice(&(REPLACE_IF_EXISTS | POSIX_SEMANTICS).to_le_bytes());
+    bytes[..4].copy_from_slice(&flags.to_le_bytes());
     bytes[LENGTH..LENGTH + 4].copy_from_slice(&length.to_le_bytes());
     for (place, unit) in bytes[NAME..].as_chunks_mut::<2>().0.iter_mut().zip(name) {
         *place = unit.to_le_bytes();
@@ -439,25 +445,33 @@ fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
             u64::from_le_bytes(word)
         })
         .collect();
+    // SAFETY: le fichier est ouvert pendant l'appel ; Windows lit une `FILE_RENAME_INFO` suivie de son nom, dans un tampon à
+    // nous, aligné sur huit octets, dont la taille est celle donnée. Les deux `class` données ici lisent cette même structure.
+    let moved = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            class,
+            info.as_ptr().cast(),
+            bytes.len() as u32,
+        )
+    };
+    if moved == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Le remplacement « à la manière d'Unix » : `MoveFileExW` refuse, lui, un fichier que quelqu'un lit, même s'il le partage.
+fn rename_over(from: &Path, to: &Path) -> io::Result<()> {
     let file = OpenOptions::new()
         .access_mode(DELETE | SYNCHRONIZE)
         // Le changement de nom part sur le disque avant que l'appel ne rende la main.
         .custom_flags(FILE_FLAG_WRITE_THROUGH)
         .open(from)?;
-    // SAFETY: le fichier est ouvert pendant l'appel ; Windows lit une `FILE_RENAME_INFO` suivie de son nom, dans un tampon à
-    // nous, aligné sur huit octets, dont la taille est au moins celle donnée.
-    let moved = unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileRenameInfoEx,
-            info.as_ptr().cast(),
-            bytes.len() as u32,
-        )
-    };
-    if moved != 0 {
+    let Err(error) = rename(&file, to, FileRenameInfoEx, REPLACE_IF_EXISTS | POSIX_SEMANTICS) else {
         return Ok(());
-    }
-    let error = io::Error::last_os_error();
+    };
     // Un disque peut comprendre la demande et refuser quand même un fichier ouvert, parce qu'il ne sait pas faire.
     if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) && !knows_open_rename(&file) {
         return Err(io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32));
@@ -487,7 +501,7 @@ fn knows_open_rename(file: &File) -> bool {
 
 /// Un chemin comme Windows le lit : entier, avec le préfixe qui lève la limite de 260 signes. Un zéro au milieu désignerait un autre
 /// fichier : refusé.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     if path.as_os_str().encode_wide().any(|unit| unit == 0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -558,4 +572,4 @@ fn write_zone(path: &Path, found: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
