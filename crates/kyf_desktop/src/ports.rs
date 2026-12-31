@@ -8,8 +8,8 @@ use crate::widgets::{
     Button, Field, Glyph, HEIGHT, Look, announce, bound, clip_node, enter_field, focus_ring, panel_frame,
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Event, EventFilter, Id, Key, Modifiers, PointerButton, Pos2,
-    Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, Id, Key, Modifiers,
+    PointerButton, Pos2, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
     accesskit::Role,
     pos2,
     text::{LayoutJob, TextWrapping},
@@ -83,15 +83,54 @@ impl Ports {
         }
     }
 
-    /// Vrai si le clavier y est, ou va y être.
-    pub fn has_keyboard(&self, ctx: &egui::Context) -> bool {
-        let focused = ctx.memory(|memory| memory.focused());
-        self.device.is_some() && (self.asks.is_some() || focused.is_some_and(|id| self.holds(id)))
-    }
-
     /// Vrai si cet objet d'egui est à lui.
     pub fn holds(&self, id: Id) -> bool {
         self.ids.contains(&id)
+    }
+
+    /// Vrai s'il est ouvert.
+    pub fn is_open(&self) -> bool {
+        self.device.is_some()
+    }
+
+    /// Vrai si le clavier est dans le filtre, et que rien n'y est tapé.
+    pub fn is_blank(&self, ctx: &egui::Context) -> bool {
+        self.is_open() && self.text.is_empty() && ctx.memory(|memory| memory.has_focus(filter_id()))
+    }
+
+    /// Le clavier vient, ou revient : au filtre si l'on vient d'y taper, sinon là où il était dans les ports.
+    pub fn take_keyboard(&mut self, is_typed: bool) {
+        if self.asks.is_none() || is_typed {
+            self.asks = Some(if is_typed { To::Filter } else { To::Port });
+        }
+    }
+
+    /// Tab fait le tour du menu sans en sortir. À donner avant que rien ne soit posé : egui l'enverrait au voisin.
+    pub fn turn(&self, ctx: &egui::Context) {
+        let step: isize = ctx.input(|input| {
+            let steps = input.events.iter().map(|event| match event {
+                Event::Key {
+                    key: Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.command && !modifiers.alt => 1 - 2 * isize::from(modifiers.shift),
+                _ => 0,
+            });
+            steps.sum()
+        });
+        let count = self.ids.len() as isize;
+        if step == 0 || count == 0 {
+            return;
+        }
+        ctx.memory_mut(|memory| {
+            let own = memory.focused();
+            let own = own.and_then(|own| self.ids.iter().position(|id| *id == own));
+            // D'ailleurs, Tab entre par le premier, et Maj+Tab par le dernier.
+            let from = own.map_or(if step > 0 { -1 } else { count }, |own| own as isize);
+            memory.move_focus(FocusDirection::None);
+            memory.request_focus(self.ids[(from + step).rem_euclid(count) as usize]);
+        });
     }
 
     /// Prêt pour cet équipement : le port proposé a le clavier, sinon le bouton qui en ajoute un.
@@ -179,7 +218,11 @@ impl Ports {
         let mut ids = Vec::new();
         let is_ready = !ui.is_sizing_pass();
         let has_ports = !menu.ports.is_empty();
-        let filter = Id::unique("Ports").with("filtre");
+        let filter = filter_id();
+        if !has_ports {
+            self.asks.take_if(|to| *to == To::Filter);
+        }
+        let mut home = None;
         let arrives = is_ready && self.asks.take_if(|to| *to == To::Filter).is_some();
         if arrives {
             enter_field(ui, filter, &self.text, false);
@@ -227,6 +270,13 @@ impl Ports {
             };
             announce(ui, "trouvés", row.min, &said);
             let plugged = self.grid(ui, palette, &found, grid, &mut ids);
+            // Quand le filtre cache tout, le clavier reste au filtre.
+            home = Some(
+                self.active
+                    .as_ref()
+                    .filter(|_| !found.is_empty())
+                    .map_or(filter, cell),
+            );
             pick = pick.or(plugged);
         } else {
             let (row, label) = ui.allocate_exact_size(vec2(width, TEXT_LINE), Sense::hover());
@@ -255,16 +305,19 @@ impl Ports {
         }
 
         if is_ready {
+            let home = home
+                .filter(|_| menu.free > 0 || !self.text.is_empty())
+                .unwrap_or(add.id);
             let to = match self.asks.take_if(|to| *to != To::Filter) {
-                Some(To::Port) => self.active.as_ref().map(cell),
+                Some(To::Port) => Some(home),
                 Some(To::Add) => Some(add.id),
                 _ => None,
             };
             // Un clic à côté des boutons, ou sur l'équipement, a pu laisser le clavier à personne : une lettre irait au plan.
             let is_lost =
-                ui.memory(|memory| memory.focused().is_none()) && !egui::Popup::is_any_open(ui.ctx());
-            let usual = || self.active.as_ref().map_or(add.id, cell);
-            if let Some(to) = to.or_else(|| is_lost.then(usual)) {
+                ui.memory(|memory| memory.focused().is_none() && memory.top_modal_layer().is_none());
+            let is_lost = is_lost && !egui::Popup::is_any_open(ui.ctx());
+            if let Some(to) = to.or_else(|| is_lost.then_some(home)) {
                 ui.memory_mut(|memory| memory.request_focus(to));
                 ui.ctx().request_repaint();
             }
@@ -288,6 +341,9 @@ impl Ports {
                 self.asks = Some(To::Port);
             }
         }
+        let undoes = ui.memory(|memory| memory.has_focus(filter))
+            && ui.input(|input| input.modifiers.command && input.key_pressed(Key::Z));
+        let before = undoes.then(|| self.text.clone());
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
         let text = ui
             .painter()
@@ -300,6 +356,11 @@ impl Ports {
             .hint(FILTER)
             .arrives(arrives)
             .show(ui, palette, field, &mut self.text);
+        if before.is_some_and(|before| before == self.text) {
+            // Le champ ne se souvient plus de ce qui a été tapé avant qu'on le quitte.
+            self.text.clear();
+            self.shows = true;
+        }
         if field.changed() {
             self.shows = true;
         }
@@ -428,47 +489,40 @@ impl Ports {
         }
         let last = found.len() - 1;
         let mut next = active;
-        let mut typed = String::new();
         ui.input(|input| {
             for event in &input.events {
-                match event {
-                    Event::Text(text) if !text.trim().is_empty() => typed.push_str(text),
-                    Event::Key {
-                        key, pressed: true, ..
-                    } => {
-                        next = match key {
-                            Key::ArrowLeft => next.saturating_sub(1),
-                            Key::ArrowRight => (next + 1).min(last),
-                            Key::ArrowDown if next + COLUMNS <= last => next + COLUMNS,
-                            Key::ArrowDown if next / COLUMNS < last / COLUMNS => last,
-                            Key::ArrowUp if next >= COLUMNS => next - COLUMNS,
-                            Key::ArrowUp => {
-                                self.asks = Some(To::Filter);
-                                next
-                            }
-                            Key::Home => 0,
-                            Key::End => last,
-                            _ => next,
-                        };
-                    }
-                    _ => {}
+                if let Event::Key {
+                    key, pressed: true, ..
+                } = event
+                {
+                    next = match key {
+                        Key::ArrowLeft => next.saturating_sub(1),
+                        Key::ArrowRight => (next + 1).min(last),
+                        Key::ArrowDown if next + COLUMNS <= last => next + COLUMNS,
+                        Key::ArrowDown if next / COLUMNS < last / COLUMNS => last,
+                        Key::ArrowUp if next >= COLUMNS => next - COLUMNS,
+                        Key::ArrowUp => {
+                            self.asks = Some(To::Filter);
+                            next
+                        }
+                        Key::Home => 0,
+                        Key::End => last,
+                        _ => next,
+                    };
                 }
             }
         });
-        if !typed.is_empty() {
-            // On tape depuis un port : c'est un filtre.
-            self.text.push_str(&typed);
-            self.asks = Some(To::Filter);
-            self.shows = true;
-            ui.ctx().request_repaint();
-            return active;
-        }
         if next != active {
             ui.memory_mut(|memory| memory.request_focus(cell(&found[next].id)));
             self.shows = true;
         }
         next
     }
+}
+
+/// Le filtre, pour egui.
+fn filter_id() -> Id {
+    Id::unique("Ports").with("filtre")
 }
 
 /// Le nom d'un port pour egui.

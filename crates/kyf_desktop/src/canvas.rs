@@ -20,7 +20,7 @@ use kyf_app::clipboard::Clipboard;
 use kyf_app::focus::{Focus, Mark, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Insets, Session, Shown};
-use kyf_app::shortcuts::{Action, Chord, Key, Mods};
+use kyf_app::shortcuts::{self, Action, Chord, Key, Mods};
 use kyf_app::texts;
 use kyf_app::tools::{Cursor, Effect, Grip, Input, Tip, Tools};
 use kyf_app::{device_side, medium_stroke};
@@ -108,8 +108,12 @@ pub struct Around {
     pub held: bool,
     /// Échap est pour un menu ou un champ, avant la tuile en main.
     pub escapes: bool,
-    /// Le catalogue est ouvert : les touches sans Ctrl ne visent plus le plan.
+    /// Le catalogue est ouvert : les touches sans Ctrl ne visent plus le plan, sauf F2.
     pub covered: bool,
+    /// Le menu des ports est ouvert : la même chose, F2 compris.
+    pub ports: bool,
+    /// Le clavier est dans un champ où rien n'est tapé, et Ctrl+Z est pour le plan.
+    pub undoes: bool,
 }
 
 impl Canvas {
@@ -151,7 +155,7 @@ impl Canvas {
         if !around.locked {
             self.scrolling(ui, &response, rect, session);
             if tools.is_busy() || response.hovered() {
-                ui.ctx().set_cursor_icon(match tools.cursor() {
+                ui.ctx().set_cursor_icon(match tools.cursor(session) {
                     Cursor::Arrow => CursorIcon::Default,
                     Cursor::Open => CursorIcon::Grab,
                     Cursor::Closed => CursorIcon::Grabbing,
@@ -171,6 +175,13 @@ impl Canvas {
         let moving = self.zooming(ui, session.view().zoom);
         let busy = moving || around.locked || tools.is_busy() || tools.placing().is_some();
         self.hover(&response, rect, session, busy, tools.cable().is_some());
+        // Sur la pastille d'un équipement, c'est lui qui ressort, pas le câble qui passe dessous.
+        if let Some(Grip::Device(id)) = tools.grip(session)
+            && let Some(place) = session.place(id)
+        {
+            self.pointer = None;
+            session.hover_at(Some(place.center()));
+        }
         tools.look(session);
         self.paint(ui, rect, session, drawings, tools.preview(), moving);
         marks(ui, rect, session, tools, current);
@@ -194,8 +205,8 @@ impl Canvas {
 
     /// Avant les événements : le clavier a pu quitter le plan, ou y revenir d'un menu qui s'est fermé.
     fn keep_keyboard(&mut self, ui: &Ui, session: &mut Session, around: Around) {
-        let was_held = std::mem::replace(&mut self.was_held, around.held);
-        if around.held || session.current().is_none() || self.has_keyboard(ui) {
+        let was_held = std::mem::replace(&mut self.was_held, around.held || around.ports);
+        if around.held || around.ports || session.current().is_none() || self.has_keyboard(ui) {
             return;
         }
         let is_free = ui.memory(|memory| memory.focused().is_none());
@@ -285,7 +296,7 @@ impl Canvas {
                         continue;
                     }
                 }
-                Event::Text(text) if !is_typing && !around.held && !around.locked => {
+                Event::Text(text) if !is_typing && !around.held && !around.ports && !around.locked => {
                     for chord in input::typed(&text) {
                         let input = Input::KeyDown { chord, repeat: false };
                         push(&mut effects, tools.handle(input, session, clipboard));
@@ -324,12 +335,17 @@ impl Canvas {
                         }
                         continue;
                     }
-                    let is_covered = around.covered && !modifiers.command && key != Key::F2;
+                    let is_covered = !modifiers.command && (around.ports || around.covered && key != Key::F2);
+                    let undoes = around.undoes && {
+                        let line = shortcuts::find(Chord::new(input::mods(modifiers), key));
+                        line.is_some_and(|line| line.action == Action::Undo)
+                    };
                     if !pressed {
                         Input::KeyUp(key)
                     } else if is_covered && !is_for_all {
                         continue;
                     } else if is_for_all
+                        || undoes
                         || !(is_typing || around.held || around.locked || is_for_focus && is_elsewhere)
                     {
                         let chord = Chord::new(input::mods(modifiers), key);
@@ -1495,9 +1511,9 @@ fn leave(place: Rect, to: Pos2) -> Pos2 {
 }
 
 /// Les poignées : d'où tirer un câble, et ses bouts à détacher.
-fn grips(painter: &egui::Painter, rect: Rect, tools: &Tools, palette: &Palette) {
+fn grips(painter: &egui::Painter, rect: Rect, (session, tools): (&Session, &Tools), palette: &Palette) {
     let [ink, plan] = [Token::Selection, Token::Plan].map(|token| theme::color(palette.scene, token));
-    let held = tools.grip().cloned();
+    let held = tools.grip(session).cloned();
     for (grip, place) in tools.grips() {
         let center = rect.min + vec2(place.x as f32, place.y as f32);
         let is_lit = held.as_ref() == Some(grip);
@@ -1555,7 +1571,7 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<
     }
     let palette = Palette::now(ui.ctx());
     cable(&painter, rect, session, tools, &palette);
-    grips(&painter, rect, tools, &palette);
+    grips(&painter, rect, (session, tools), &palette);
     if let Some(place) = current {
         let (away, line) = KEYBOARD;
         let line = Stroke::new(line, theme::color(colors, Token::Selection));

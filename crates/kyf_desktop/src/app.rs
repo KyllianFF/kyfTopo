@@ -233,7 +233,7 @@ impl App {
         self.let_go();
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.put_away();
-        self.tools.disarm();
+        self.tools.disarm(self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
         self.fitted = !self.open.open(Some(sample), || sample.document());
@@ -314,26 +314,33 @@ impl App {
         if !asks && !self.tools.is_busy() {
             self.listen(ui.ctx());
         }
-        let is_adding = self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
-        let is_writing = is_adding || self.ports.has_keyboard(ui.ctx());
+        let shows_ports = self.asked().is_some();
+        if shows_ports && !asks {
+            self.ports.turn(ui.ctx());
+        }
+        let is_writing =
+            self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
             held: asks || is_writing,
             // Échap repose le câble même depuis son menu des ports : il n'est pas un champ comme les autres.
             escapes: asks
-                || is_adding
+                || is_writing
                 || self.catalog.is_open()
                 || self
                     .keyboard
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id)),
             covered: self.catalog.is_open(),
+            ports: shows_ports,
+            undoes: !asks && self.ports.is_blank(ui.ctx()),
         };
         let asked = self.asked().cloned();
         self.learn();
         let room = self.room(&bars, true);
         self.session_mut().set_room(room);
         let before = self.session().version();
+        let had_cable = self.tools.cable().is_some();
         let desk = self.open.desk();
         let effects = self
             .canvas
@@ -353,6 +360,10 @@ impl App {
             if self.session().version() != before {
                 self.catalog.close();
             }
+        }
+        if self.tools.cable().is_some() && !had_cable {
+            // « Câble branché. » ne cache pas la consigne du suivant.
+            self.notices.clear();
         }
         for effect in effects {
             self.obey(effect, &bars, asks, ui);
@@ -396,6 +407,8 @@ impl App {
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
+                    // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
+                    self.tools.close_ports();
                     self.session_mut().reveal(&id);
                     self.search.close();
                     // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
@@ -468,14 +481,15 @@ impl App {
         all.bottom() - top + BETWEEN
     }
 
-    /// Le catalogue est ouvert et aucun champ n'a le clavier : ce qui se tape est une recherche.
+    /// Le menu des ports ou le catalogue est ouvert et aucun champ n'a le clavier : ce qui se tape est une recherche.
     fn listen(&mut self, ctx: &Context) {
         let types = |event: &egui::Event| matches!(event, egui::Event::Text(text) if !text.trim().is_empty());
-        if self.catalog.is_open()
-            && !self.catalog.has_keyboard(ctx)
-            && !ctx.text_edit_focused()
-            && ctx.input(|input| input.events.iter().any(types))
-        {
+        if ctx.text_edit_focused() || !ctx.input(|input| input.events.iter().any(types)) {
+            return;
+        }
+        if self.ports.is_open() {
+            self.ports.take_keyboard(true);
+        } else if self.catalog.is_open() && !self.catalog.has_keyboard(ctx) {
             self.catalog.take_keyboard();
         }
     }
@@ -558,7 +572,7 @@ impl App {
             }
             Effect::Insert(here) => {
                 self.catalog.close();
-                self.tools.disarm();
+                self.tools.disarm(self.open.session_mut());
                 self.insert.open(here, typed(ctx));
                 ctx.request_repaint();
             }
@@ -607,7 +621,10 @@ impl App {
                     if is_field {
                         self.search.close();
                     }
-                } else if !self.catalog.escape() && !self.tools.disarm() && !self.search.close() {
+                } else if !self.catalog.escape()
+                    && !self.tools.disarm(self.open.session_mut())
+                    && !self.search.close()
+                {
                     self.session_mut().select(None);
                 }
             }
@@ -682,6 +699,8 @@ impl App {
         } else {
             self.rename.show(ui, palette, session, all.min)
         };
+        // Un lecteur d'écran clique sans toucher au champ : le nom se garde, comme pour un clic ailleurs.
+        let named = named.or_else(|| connects.then(|| self.rename.leave(ui.ctx(), 0)).flatten());
         if let Some(named) = named.or_else(|| self.rename.sweep(ui.ctx())) {
             self.name(ui, named, bars);
         }
@@ -705,6 +724,7 @@ impl App {
     /// Prend un câble en main, depuis le menu des câbles. Choisi au clavier, le clavier va au plan : Tab y mène au premier
     /// équipement, Entrée montre ses ports.
     fn take_cable(&mut self, ui: &Ui, medium: Option<Medium>, bars: &Bars) {
+        keep_name(ui.ctx(), &mut self.rename, self.open.session_mut());
         self.put_away();
         self.notices.clear();
         self.tools.take_cable(medium, self.open.session_mut());
@@ -727,6 +747,10 @@ impl App {
             self.ports.close();
             return;
         };
+        if self.ports.is_open() && self.canvas.has_keyboard(ui) {
+            // Tant que le menu est ouvert, le plan ne garde pas le clavier.
+            self.ports.take_keyboard(false);
+        }
         let all = ui.max_rect();
         let mut free = between(all, bars);
         free.max.y -= NOTICE - BETWEEN / 2.0;
@@ -756,10 +780,8 @@ impl App {
                 }
             });
         } else {
-            // Au câble qui vient d'être branché, sinon à l'équipement.
-            let done = self.session().selection().first().cloned();
-            let next = done.filter(|_| self.tools.cable().is_none());
-            self.give_keyboard(ui, &next.unwrap_or(id), bars);
+            // À l'équipement, même une fois le câble branché : C puis Entrée en tirent un autre.
+            self.give_keyboard(ui, &id, bars);
         }
     }
 
@@ -791,7 +813,7 @@ impl App {
         match pick {
             None => {}
             Some(Pick::Arm(kind)) => {
-                if self.tools.arm(kind) {
+                if self.tools.arm(kind, self.open.session_mut()) {
                     self.catalog.close();
                     self.notices.clear();
                 }
@@ -813,7 +835,7 @@ impl App {
 
     /// Pose un équipement sans passer par le pointeur. Sauf si le catalogue reste ouvert, le clavier va à l'équipement posé.
     fn pose(&mut self, ui: &Ui, kind: &'static DeviceKind, at: Option<Point>, stays: bool, bars: &Bars) {
-        self.tools.disarm();
+        self.tools.disarm(self.open.session_mut());
         let room = self.room(bars, stays);
         self.session_mut().set_room(room);
         let effect = self.tools.pose(kind, at, self.open.session_mut());
@@ -902,7 +924,7 @@ impl App {
             // Les flèches tenues ou un geste n'ont plus cours : l'essai mène la vue.
             self.let_go();
             self.put_away();
-            self.tools.disarm();
+            self.tools.disarm(self.open.session_mut());
             self.meter.start(now, self.session().view());
             ui.ctx().request_repaint();
         }

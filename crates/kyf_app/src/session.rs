@@ -29,6 +29,12 @@ const ZOOM_STEPS: [f64; 16] = [
 ];
 /// Côté minimal de la zone cliquable d'un équipement, en pixels d'écran.
 const MIN_TARGET: f64 = 16.0;
+/// Entre l'icône d'un équipement et la poignée d'un bout de câble, en pixels d'écran.
+const OUT: f64 = 9.0;
+/// En dessous de cette taille à l'écran, un équipement n'a pas de poignée : elle serait plus visible que lui.
+pub(crate) const SEEN: f64 = 22.0;
+/// Entre les deux poignées d'un câble, au moins, en pixels d'écran.
+const APART: f64 = 24.0;
 /// Un câble se survole jusqu'à cette distance de chacun de ses bords, en pixels d'écran.
 const GRAB: f64 = 6.0;
 /// Essais pour cadrer tout le plan, dans chaque sens, au plus.
@@ -552,16 +558,7 @@ impl Session {
         if self.live().is_some_and(|live| live.touches(id)) {
             return None;
         }
-        let own = |item: &&Item| *item.object == *id.as_str();
-        let path = self
-            .scene()
-            .items
-            .iter()
-            .filter(own)
-            .find_map(|item| match &item.shape {
-                Shape::Path { path, .. } => Some(path),
-                _ => None,
-            })?;
+        let path = self.trace_of(id)?;
         let shown = self.plan.document();
         let link = shown.links().iter().find(|link| link.id == *id)?;
         let ends = [path.start(), path.points().last()?];
@@ -575,6 +572,45 @@ impl Session {
             [last, first]
         };
         Some(ends.map(|end| self.view.to_screen(end)))
+    }
+
+    /// Là où se prennent les deux bouts d'un câble : sur son trait, juste hors de l'icône de ses équipements, à qui restent les clics.
+    /// `None` si le câble ou l'un d'eux est trop petit à l'écran, ou s'il n'est pas dessiné.
+    pub fn holds(&self, id: &ObjectId) -> Option<[Point; 2]> {
+        let ends = self.ends(id)?;
+        let link = self.link(id)?;
+        let mut path: Vec<Point> = self.trace_of(id)?.points().collect();
+        for point in &mut path {
+            *point = self.view.to_screen(*point);
+        }
+        if path.first() != Some(&ends[0]) {
+            path.reverse();
+        }
+        let places = [&link.a.device, &link.b.device].map(|device| self.place(device));
+        let [Some(source), Some(destination)] = places else {
+            return None;
+        };
+        if source.width().min(destination.width()) < SEEN {
+            return None;
+        }
+        let from = leaves(path.iter().copied(), &source.expand(OUT))?;
+        let to = leaves(path.iter().rev().copied(), &destination.expand(OUT))?;
+        let whole: f64 = path.windows(2).map(|ends| gap(ends[0], ends[1])).sum();
+        (whole - from.1 - to.1 >= APART).then_some([from.0, to.0])
+    }
+
+    /// Le tracé d'un câble dans le plan.
+    fn trace_of(&self, id: &ObjectId) -> Option<&kyf_scene::path::Path> {
+        let mut items = self.scene().items.iter();
+        items.find_map(|item| match &item.shape {
+            Shape::Path { path, .. } if *item.object == *id.as_str() => Some(path),
+            _ => None,
+        })
+    }
+
+    /// Vrai si l'icône d'un équipement est sous ce point : le clic est à elle.
+    pub(crate) fn is_on_icon(&self, point: Point) -> bool {
+        self.device_rank_at(point).is_some()
     }
 
     /// Met un câble de côté : un de ses bouts est en main, et le plan ne le montre plus. `None` : aucun.
@@ -691,17 +727,19 @@ impl Session {
     /// Les câbles choisis, s'il n'y a rien d'autre et qu'un seul clic les a pris : un câble, ou tous ceux d'un agrégat.
     pub fn chosen_cables(&self) -> Option<Vec<&Link>> {
         let first = self.selection.first()?;
+        if self.selection.len() > 1 {
+            // Tout le reste se compte d'abord : des milliers d'objets choisis ne coûtent rien.
+            let target = self.plan.target(first.as_str())?;
+            let is_bundle =
+                !matches!(target, Target::Device(_)) && self.objects(target).len() == self.selection.len();
+            let mut chosen = self.selection.iter();
+            if !is_bundle || !chosen.all(|id| self.plan.target(id.as_str()) == Some(target)) {
+                return None;
+            }
+        }
         let links = self.document.links().iter();
         let links: Vec<&Link> = links.filter(|link| self.selection.contains(&link.id)).collect();
-        let is_one = links.len() == self.selection.len()
-            && (links.len() == 1
-                || self.plan.target(first.as_str()).is_some_and(|target| {
-                    self.objects(target).len() == links.len()
-                        && links
-                            .iter()
-                            .all(|link| self.plan.target(link.id.as_str()) == Some(target))
-                }));
-        is_one.then_some(links)
+        (links.len() == self.selection.len()).then_some(links)
     }
 
     /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il
@@ -855,6 +893,39 @@ fn clamp_zoom(zoom: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+fn gap(from: Point, to: Point) -> f64 {
+    (to.x - from.x).hypot(to.y - from.y)
+}
+
+/// Où un trait sort de cette place, et le chemin fait jusque-là. `None` s'il n'en sort pas.
+fn leaves(mut path: impl Iterator<Item = Point>, place: &Rect) -> Option<(Point, f64)> {
+    let mut from = path.next()?;
+    let mut before = 0.0;
+    if !place.contains(from) {
+        return Some((from, before));
+    }
+    for to in path {
+        if !place.contains(to) {
+            // La part du segment jusqu'au bord, sur chaque axe.
+            let share = |from: f64, to: f64, low: f64, high: f64| {
+                let edge = if to > from { high } else { low };
+                if to == from {
+                    1.0
+                } else {
+                    ((edge - from) / (to - from)).clamp(0.0, 1.0)
+                }
+            };
+            let across = share(from.x, to.x, place.min.x, place.max.x);
+            let share = across.min(share(from.y, to.y, place.min.y, place.max.y));
+            let at = Point::new(from.x + (to.x - from.x) * share, from.y + (to.y - from.y) * share);
+            return Some((at, before + gap(from, at)));
+        }
+        before += gap(from, to);
+        from = to;
+    }
+    None
 }
 
 #[cfg(test)]

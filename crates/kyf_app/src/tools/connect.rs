@@ -3,7 +3,7 @@
 //! Le document ne change qu'au dernier port choisi, d'un seul pas : renoncer avant ne laisse rien, pas même un port ajouté.
 
 use crate::focus::Target;
-use crate::session::{Refused, Session};
+use crate::session::{Refused, SEEN, Session};
 use crate::texts::{self, Notice};
 use kyf_edit::{Command, Plug, PlugPort, PortMenu, Refusal, Side};
 use kyf_model::{Link, Medium, ObjectId, PortKind};
@@ -14,8 +14,6 @@ use kyf_scene::{Point, Rect};
 const REACH: f64 = 10.0;
 /// Entre un équipement et sa poignée, en pixels d'écran.
 const AWAY: f64 = 16.0;
-/// En dessous de cette taille à l'écran, un équipement n'a pas de poignée : elle serait plus visible que lui.
-const SMALLEST: f64 = 22.0;
 /// Au-delà, les bouts des câbles choisis ne se montrent plus : on ne saurait plus lequel on prend.
 const MOST_ENDS: usize = 8;
 
@@ -33,6 +31,8 @@ pub struct Cable {
     then: Option<ObjectId>,
     /// L'équipement d'où on le tire, tant que le bouton est tenu.
     pulled: Option<ObjectId>,
+    /// Ce qui était choisi avant que son bout ne se détache : y renoncer le rend.
+    before: Vec<ObjectId>,
 }
 
 struct Plugged {
@@ -73,6 +73,7 @@ impl Cable {
             asks: None,
             then: None,
             pulled: None,
+            before: Vec::new(),
         }
     }
 
@@ -89,6 +90,7 @@ impl Cable {
         let link = session.link(id)?;
         Some(Self {
             moves: Some((id.clone(), side)),
+            before: session.selection().to_vec(),
             ..Self::new(Some(link.medium))
         })
     }
@@ -113,6 +115,13 @@ impl Cable {
         self.moves.as_ref().map(|(link, _)| link)
     }
 
+    /// On y renonce. Un bout détaché revient, et le choix avec lui.
+    pub(super) fn give_up(self, session: &mut Session) {
+        if self.moves.is_some() {
+            session.select_only(self.before);
+        }
+    }
+
     /// L'équipement où il est déjà branché.
     fn start<'a>(&'a self, session: &'a Session) -> Option<&'a ObjectId> {
         match &self.moves {
@@ -125,7 +134,8 @@ impl Cable {
     pub(super) fn hint(&self, session: &Session) -> Notice {
         let name = |id: &ObjectId| session.document().device(id).map(|device| &*device.name);
         let start = self.start(session).and_then(name);
-        texts::cable_held(self.medium, start, self.moves.is_some())
+        let asked = self.asks.as_ref().and_then(|asked| name(&asked.device));
+        texts::cable_held(self.medium, start, self.moves.is_some(), asked)
     }
 
     /// Ferme le menu des ports. Le câble reste en main.
@@ -181,9 +191,10 @@ impl Cable {
                 side: *side,
                 to: plug,
             };
-            let link = link.clone();
+            let (link, arrival) = (link.clone(), asked.device.clone());
             let is_moved = session.play(&command)?.is_some();
             session.select_only([link]);
+            session.move_keyboard(&arrival);
             return Ok((true, is_moved.then(texts::reconnected)));
         }
         let Some(from) = &self.from else {
@@ -218,7 +229,10 @@ impl Cable {
             b: plug,
             medium: self.medium,
         };
+        let arrival = asked.device.clone();
         session.play(&command)?;
+        // Le câble neuf est choisi ; le clavier va à l'arrivée, d'où part souvent le suivant.
+        session.move_keyboard(&arrival);
         Ok((true, Some(texts::connected())))
     }
 
@@ -275,8 +289,11 @@ impl Grips {
         &self.all
     }
 
-    /// Celle que ce point prend : la plus proche.
-    pub fn at(&self, at: Point) -> Option<&Grip> {
+    /// Celle que ce point prend : la plus proche. L'icône d'un équipement passe avant.
+    pub fn at(&self, at: Point, session: &Session) -> Option<&Grip> {
+        if self.all.is_empty() || session.is_on_icon(at) {
+            return None;
+        }
         let away = |place: &Point| (place.x - at.x).hypot(place.y - at.y);
         let near = self.all.iter().map(|(grip, place)| (away(place), grip));
         let near = near.filter(|(away, _)| *away <= REACH);
@@ -291,11 +308,14 @@ impl Grips {
 
     /// Remet les poignées d'accord avec le survol, le choix et la vue. `at` : le pointeur, s'il est sur le plan.
     pub fn look(&mut self, at: Option<Point>, session: &Session) {
-        match session.hovered() {
-            // L'étiquette de plusieurs câbles ne dit pas lequel.
-            Some(target @ (Target::Device(_) | Target::Cable(_))) => self.near = session.objects(target),
-            _ if at.is_some_and(|at| self.holds(at, session)) => {}
-            _ => self.near.clear(),
+        // Un câble qui passe entre l'équipement et sa poignée ne la prend pas ; un autre équipement, si.
+        let is_held = at.is_some_and(|at| self.holds(at, session) && !session.is_on_icon(at));
+        if !is_held {
+            self.near = match session.hovered() {
+                // L'étiquette de plusieurs câbles ne dit pas lequel.
+                Some(target @ (Target::Device(_) | Target::Cable(_))) => session.objects(target),
+                _ => Vec::new(),
+            };
         }
         let chosen = session.selection();
         let near = self.near.iter().filter(|id| !chosen.contains(id));
@@ -337,7 +357,7 @@ impl Grips {
 fn grips(id: &ObjectId, is_alone: bool, session: &Session, all: &mut Vec<(Grip, Point)>) {
     if session.document().rank(id).is_some() {
         let place = session.place(id).filter(|_| is_alone);
-        if let Some(place) = place.filter(|place| place.width() >= SMALLEST) {
+        if let Some(place) = place.filter(|place| place.width() >= SEEN) {
             let x = if session.name_side(id) == Some(Beside::Right) {
                 place.min.x - AWAY
             } else {
@@ -346,7 +366,7 @@ fn grips(id: &ObjectId, is_alone: bool, session: &Session, all: &mut Vec<(Grip, 
             let at = Point::new(x, place.center().y);
             all.push((Grip::Device(id.clone()), at));
         }
-    } else if let Some([source, destination]) = session.ends(id) {
+    } else if let Some([source, destination]) = session.holds(id) {
         all.push((Grip::End(id.clone(), Side::Source), source));
         all.push((Grip::End(id.clone(), Side::Destination), destination));
     }

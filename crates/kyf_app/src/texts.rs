@@ -117,18 +117,30 @@ pub fn reconnected() -> Notice {
     plain("Câble rebranché.".to_owned())
 }
 
-/// Un câble est en main. `start` : l'équipement où il est déjà branché. `is_moved` : c'est le bout d'un câble du schéma.
-pub fn cable_held(medium: Option<Medium>, start: Option<&str>, is_moved: bool) -> Notice {
+/// Un câble est en main. `start` : l'équipement où il est déjà branché. `is_moved` : c'est le bout d'un câble du schéma. `asked` :
+/// l'équipement qui montre ses ports.
+pub fn cable_held(
+    medium: Option<Medium>,
+    start: Option<&str>,
+    is_moved: bool,
+    asked: Option<&str>,
+) -> Notice {
     let start = start.map(named);
+    let next = |click: &str| match asked {
+        Some(asked) => format!("choisissez le port de {}.", named(asked)),
+        None => click.to_owned(),
+    };
     let cable = medium.map_or("Câble automatique", called);
     plain(match start {
         Some(start) if is_moved => {
-            format!(
-                "Bout de câble en main (l'autre reste sur {start}) : cliquez l'équipement où le brancher."
-            )
+            let next = next("cliquez l'équipement où le brancher.");
+            format!("Bout de câble en main (l'autre reste sur {start}) : {next}")
         }
-        Some(start) => format!("{cable} branché sur {start} : cliquez le second équipement."),
-        None => format!("{cable} en main : cliquez le premier équipement."),
+        Some(start) => format!(
+            "{cable} branché sur {start} : {}",
+            next("cliquez le second équipement.")
+        ),
+        None => format!("{cable} en main : {}", next("cliquez le premier équipement.")),
     })
 }
 

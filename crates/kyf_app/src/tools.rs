@@ -306,8 +306,13 @@ impl Tools {
     }
 
     fn hold_cable(&mut self, cable: Cable, session: &mut Session) {
-        self.disarm();
+        self.disarm(session);
         self.tool = Tool::Select;
+        // Un câble ne se branche pas sur un câble : le clavier passe à son arrivée.
+        let arrival = session.current().and_then(|id| session.link(id));
+        if let Some(arrival) = arrival.map(|link| link.b.device.clone()) {
+            session.move_keyboard(&arrival);
+        }
         session.select(None);
         self.cable = Some(cable);
         self.grips.hide();
@@ -354,8 +359,8 @@ impl Tools {
     }
 
     /// La poignée que prendrait un appui là où est le pointeur.
-    pub fn grip(&self) -> Option<&Grip> {
-        self.grips.at(self.at).filter(|_| self.is_over)
+    pub fn grip(&self, session: &Session) -> Option<&Grip> {
+        self.grips.at(self.at, session).filter(|_| self.is_over)
     }
 
     /// Remet les poignées d'accord avec ce qui est survolé et choisi. À appeler à la fin de chaque image.
@@ -369,9 +374,9 @@ impl Tools {
     }
 
     /// Prend une tuile en main : le prochain clic sur le plan la pose. La même, et elle est reposée. Vrai si elle est en main.
-    pub fn arm(&mut self, kind: &'static DeviceKind) -> bool {
+    pub fn arm(&mut self, kind: &'static DeviceKind, session: &mut Session) -> bool {
         let same = self.placing().is_some_and(|held| held.key == kind.key);
-        self.disarm();
+        self.disarm(session);
         self.placing = (!same).then(|| Placing::new(kind));
         !same
     }
@@ -379,18 +384,29 @@ impl Tools {
     /// Prend une tuile que le bouton gauche fait glisser depuis le catalogue : elle se pose où il se relâche.
     pub fn carry(&mut self, kind: &'static DeviceKind, session: &mut Session) {
         self.cancel(session);
+        self.disarm(session);
         self.placing = Some(Placing::new(kind));
         self.hand = Some((Button::Primary, Hand::Place));
         self.is_over = false;
     }
 
     /// Repose la tuile ou le câble en main. Faux s'il n'y avait rien.
-    pub fn disarm(&mut self) -> bool {
+    pub fn disarm(&mut self, session: &mut Session) -> bool {
         if matches!(self.hand, Some((_, Hand::Place | Hand::Pull(..)))) {
             self.hand = None;
         }
-        let had_cable = self.cable.take().is_some();
+        let had_cable = self.drop_cable(session);
         self.placing.take().is_some() || had_cable
+    }
+
+    /// Repose le câble en main. Faux s'il n'y en avait pas.
+    fn drop_cable(&mut self, session: &mut Session) -> bool {
+        let cable = self.cable.take();
+        let had_cable = cable.is_some();
+        if let Some(cable) = cable {
+            cable.give_up(session);
+        }
+        had_cable
     }
 
     /// Pose un équipement à cette place du plan ; sans place, au milieu de l'écran.
@@ -403,13 +419,13 @@ impl Tools {
     }
 
     /// La forme du pointeur.
-    pub fn cursor(&self) -> Cursor {
+    pub fn cursor(&self, session: &Session) -> Cursor {
         match &self.hand {
             Some((_, Hand::Pan(_) | Hand::Aim { pan: Some(_), .. })) => Cursor::Closed,
             Some((_, Hand::Select(hold))) if hold.moves() => Cursor::Move,
             None if self.is_hand() => Cursor::Open,
             Some((_, Hand::Pull(..) | Hand::Aim { .. })) => Cursor::Plug,
-            None if self.cable.is_some() || self.grips.at(self.at).is_some() => Cursor::Plug,
+            None if self.cable.is_some() || self.grips.at(self.at, session).is_some() => Cursor::Plug,
             _ => Cursor::Arrow,
         }
     }
@@ -503,7 +519,7 @@ impl Tools {
         match hand {
             Some((_, Hand::Select(hold))) => hold.cancel(session),
             Some((_, Hand::Place)) => self.placing = None,
-            Some((_, Hand::Pull(..))) => self.cable = None,
+            Some((_, Hand::Pull(..))) => _ = self.drop_cable(session),
             _ => {}
         }
         session.cancel_drag();
@@ -540,7 +556,7 @@ impl Tools {
                     pan: None,
                 }
             }
-            Button::Primary if !mods.adds() && self.grips.at(at).is_some() => self.grab(at, session),
+            Button::Primary if !mods.adds() && self.grips.at(at, session).is_some() => self.grab(at, session),
             Button::Primary => select::press(at, mods, session).map_or(Hand::Nothing, Hand::Select),
             Button::Secondary if self.cable.is_some() => Hand::Nothing,
             Button::Secondary => {
@@ -557,7 +573,7 @@ impl Tools {
 
     /// Prend la poignée qui est là : un câble neuf part de l'équipement, ou le bout d'un câble se détache.
     fn grab(&mut self, at: Point, session: &mut Session) -> Hand {
-        let cable = match self.grips.at(at) {
+        let cable = match self.grips.at(at, session) {
             Some(Grip::Device(id)) => Some(Cable::pulled(id)),
             Some(Grip::End(id, side)) => Cable::detach(id, *side, session),
             None => None,
@@ -571,7 +587,7 @@ impl Tools {
 
     /// La poignée se relâche. Sans avoir bougé, le câble reste en main, et l'équipement d'où il part montre ses ports. Tiré jusqu'à un
     /// équipement, il s'y branche ; dans le vide, il est reposé.
-    fn let_grip(&mut self, has_moved: bool, session: &Session) -> Effect {
+    fn let_grip(&mut self, has_moved: bool, session: &mut Session) -> Effect {
         let from = self.cable.as_ref().and_then(Cable::puller).cloned();
         let to = session.device_at(self.at).filter(|_| self.is_over);
         let to = to.map(|device| device.id.clone());
@@ -587,7 +603,7 @@ impl Tools {
             }
             (None, Some(to)) => self.ask(&to, session),
             _ => {
-                self.cable = None;
+                self.drop_cable(session);
                 Effect::None
             }
         }
@@ -824,7 +840,7 @@ impl Tools {
                 let is_taken = self.cancel(session) == Effect::Taken;
                 // Un appui, un effet : le geste abandonné, le câble est encore en main.
                 let holds_cable = is_taken && self.cable.is_some();
-                return Ok(if holds_cable || self.disarm() || is_taken {
+                return Ok(if holds_cable || self.disarm(session) || is_taken {
                     Effect::Taken
                 } else {
                     Effect::Window(action)
@@ -851,9 +867,12 @@ impl Tools {
         session: &mut Session,
         clipboard: &mut Clipboard,
     ) -> Result<Effect, Refused> {
-        if !matches!(action, Action::Connect | Action::Choose | Action::Copy) {
+        match action {
+            Action::Connect | Action::Choose | Action::Copy => {}
             // Le câble est d'abord reposé : il ne partira jamais d'un équipement disparu.
-            self.cable = None;
+            Action::Undo | Action::Redo => _ = self.drop_cable(session),
+            // Le câble dont un bout était en main n'est pas choisi : une autre action ne vise pas ce qui ne se voyait plus.
+            _ => self.cable = None,
         }
         match action {
             Action::Undo => _ = session.undo()?,
@@ -865,7 +884,7 @@ impl Tools {
                 return Ok(notice.map_or(Effect::None, Effect::Say));
             }
             Action::PickSelect | Action::PickHand => {
-                self.disarm();
+                self.disarm(session);
                 self.tool = if action == Action::PickHand {
                     Tool::Hand
                 } else {

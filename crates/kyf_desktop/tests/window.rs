@@ -42,6 +42,11 @@ fn builder(theme: Theme, size: [f32; 2], density: f32) -> HarnessBuilder<App> {
 }
 
 fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
+    open(builder, App::with(sample, "Carte d'essai".to_owned()))
+}
+
+/// La même chose, avec un schéma qui n'est pas dans le menu.
+fn open(builder: HarnessBuilder<App>, app: App) -> Window {
     let mut window = builder.build_ui_state(
         |ui, app| {
             // Comme dans la vraie fenêtre : sans marge, sur la couleur dont elle s'efface.
@@ -52,7 +57,7 @@ fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
             app.watch_closing(ui.ctx());
             app.show(&mut ui, Some(0.004));
         },
-        App::with(sample, "Carte d'essai".to_owned()),
+        app,
     );
     window.run();
     window

@@ -114,7 +114,7 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
             let kinds = catalog::all();
             let kind = &kinds[dice.roll(kinds.len())];
             if dice.roll(2) == 0 {
-                bench.tools.arm(kind);
+                bench.tools.arm(kind, &mut bench.session);
             } else {
                 bench.tools.carry(kind, &mut bench.session);
                 bench.buttons.primary = true;

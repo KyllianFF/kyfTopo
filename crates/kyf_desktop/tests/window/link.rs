@@ -99,11 +99,9 @@ fn relier_au_clavier_seul() {
     settle(&mut window);
     assert_eq!(count(&window), before + 1);
     assert!(message(&window).contains("Câble branché."));
-    assert!(
-        focused(&window)
-            .unwrap()
-            .starts_with("Câble entre SW-Core (1/6) et SW-Etage2")
-    );
+    // Le câble est choisi, et le clavier à son arrivée : C puis Entrée enchaînent.
+    assert!(message(&window).contains("Câble entre SW-Core (1/6) et SW-Etage2"));
+    assert!(focused(&window).unwrap().starts_with("SW-Etage2"));
     assert!(window.query_by_label("Retirer le câble").is_some());
     assert!(window.state().tools().cable().is_none());
 }
@@ -240,6 +238,18 @@ fn echap_quitte_le_champ_avant_de_reposer_le_cable() {
     assert!(holds(&window) && window.state().searched().is_empty());
     key(&mut window, Key::Escape);
     assert!(!holds(&window));
+    // La même chose, menu des ports ouvert : il garde le câble, et reprend le clavier.
+    let mut window = held();
+    let place = window.get_by_label("Chercher un équipement").rect().center();
+    click(&mut window, place, Modifiers::NONE);
+    window.run();
+    letters(&mut window, "nas");
+    window.run();
+    assert_eq!(window.state().searched(), "nas");
+    key(&mut window, Key::Escape);
+    assert!(holds(&window) && window.state().searched().is_empty());
+    assert_eq!(asked(&window).as_deref(), Some("SW-Core"));
+    assert!(is_inside(&window));
     // Le filtre des ports : tout part d'un coup.
     let mut window = held();
     let title = window.get_by_role_and_label(Role::Label, "Brancher sur SW-Core");
@@ -268,33 +278,6 @@ fn c_dans_le_catalogue_est_une_lettre() {
     assert!(window.state().tools().cable().is_none());
     assert_eq!(focused(&window).as_deref(), Some("Chercher un équipement"));
     assert!(window.query_by_label("Famille : Tous").is_some());
-}
-
-/// F2 dans le menu des ports ne fait rien : le câble reste en main. Le clavier ailleurs, il repose le câble, comme toute autre action ; rien n'étant
-/// choisi, aucun nom ne s'ouvre.
-#[test]
-fn f2_dans_le_menu_des_ports() {
-    for is_inside in [true, false] {
-        let mut window = window(Sample::Siege);
-        let core = at(&window, "SW-Core");
-        click(&mut window, core, Modifiers::NONE);
-        settle(&mut window);
-        // C part de l'équipement choisi ; un clic de plus sur lui laisse le clavier à ses ports.
-        letters(&mut window, "c");
-        window.run();
-        click(&mut window, core, Modifiers::NONE);
-        window.run();
-        assert!(focused(&window).unwrap().starts_with("Port 1/6, "));
-        assert_eq!(asked(&window).as_deref(), Some("SW-Core"));
-        if !is_inside {
-            window.get_by_label("Tout voir").focus();
-            window.run();
-        }
-        key(&mut window, Key::F2);
-        assert_eq!(asked(&window).is_some(), is_inside);
-        assert_eq!(window.state().tools().cable().is_some(), is_inside);
-        assert!(window.query_by_label("Nom de l'équipement").is_none());
-    }
 }
 
 #[test]
@@ -866,9 +849,14 @@ mod images {
                 press(window, "Type de câble : Fibre multimode");
             }),
             ("13-bout-detache", Sample::Siege, |window| {
+                // En dessous de 40 %, un câble n'a pas de poignées.
+                window.state_mut().session_mut().zoom_reset();
                 choose_cable(window);
-                let (_, grip) = window.state().tools().grips()[1];
-                let grip = pos2(grip.x as f32, grip.y as f32);
+                // Le bout le plus loin de SW-Core, s'il est dans la fenêtre.
+                let screen = window.ctx.content_rect().shrink(20.0);
+                let grips = window.state().tools().grips().iter().rev();
+                let mut grips = grips.map(|(_, at)| pos2(at.x as f32, at.y as f32));
+                let grip = grips.find(|at| screen.contains(*at)).unwrap();
                 click(window, grip, Modifiers::NONE);
                 window.run();
                 window.hover_at(grip + vec2(60.0, 40.0));
@@ -987,7 +975,11 @@ impl Hidden {
         use kyf_scene::Shape;
         let session = window.state().session();
         let pos = |at: Point| pos2(at.x as f32, at.y as f32);
-        let ends = session.selection().iter().filter_map(|id| session.ends(id));
+        let chosen = session.selection().iter();
+        // Les bouts d'abord, puis leurs poignées, juste hors des icônes.
+        let ends = chosen
+            .flat_map(|id| [session.ends(id), session.holds(id)])
+            .flatten();
         let view = session.view();
         let shown = session.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
         let shown = shown.map(|shown| (shown.item, shown.target));
@@ -1174,5 +1166,366 @@ fn mesurer_la_barre_du_cable() {
                 times[50], times[95]
             );
         }
+    }
+}
+
+/// Le menu des ports de cet équipement, ouvert à la souris.
+fn opened(name: &str) -> Window {
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "c");
+    let place = at(&window, name);
+    click(&mut window, place, Modifiers::NONE);
+    window.run();
+    window
+}
+
+/// Ce qui est tapé dans le filtre des ports.
+fn filtered(window: &Window) -> String {
+    let field = window.get_by_role_and_label(Role::TextInput, "Filtrer les ports");
+    field.accesskit_node().value().unwrap_or_default()
+}
+
+/// Vrai si le clavier est à quelque chose du menu des ports.
+fn is_inside(window: &Window) -> bool {
+    let place = focused_place(window);
+    place.is_positive() && area(window, "Ports").contains_rect(place)
+}
+
+/// Quoi que l'on ait cliqué, le menu ouvert garde le clavier : rien de ce qui se tape ne va au plan.
+#[test]
+fn le_menu_des_ports_garde_le_clavier() {
+    type Way = fn(&Window) -> egui::Pos2;
+    let ways: [(&str, Way); 5] = [
+        ("libres", |window| {
+            window.get_by_label("Libres seulement").rect().center()
+        }),
+        ("occupé", |window| {
+            let name = named(window, "Port 1/1, occupé, va vers ");
+            window.get_by_label(&name).rect().center()
+        }),
+        ("compte", |window| {
+            window.get_by_label("25 interfaces libres sur 28").rect().center()
+        }),
+        ("fond", |window| {
+            area(window, "Ports").left_bottom() + vec2(4.0, -4.0)
+        }),
+        ("équipement", |window| at(window, "SW-Etage2")),
+    ];
+    let same = |window: &Window, name: &str| {
+        assert_eq!(asked(window).as_deref(), Some("SW-Etage2"), "{name}");
+        assert_eq!(all_devices(window), 13, "{name}");
+        assert!(is_inside(window), "{name} : {:?}", focused(window));
+        assert!(window.query_by_label("Famille : Tous").is_none(), "{name}");
+    };
+    for (way, place) in ways {
+        for waits in [true, false] {
+            for letter in ["s", "a", "v", "c", "/", "1"] {
+                let name = format!("{way} {letter} {waits}");
+                let mut window = opened("SW-Etage2");
+                let place = place(&window);
+                click(&mut window, place, Modifiers::NONE);
+                if waits {
+                    window.run();
+                }
+                letters(&mut window, letter);
+                window.run();
+                same(&window, &name);
+                assert_eq!(filtered(&window), letter, "{name}");
+            }
+        }
+        for key_of in [Key::Delete, Key::ArrowDown, Key::ArrowLeft, Key::F2, Key::Space] {
+            let mut window = opened("SW-Etage2");
+            let place = place(&window);
+            click(&mut window, place, Modifiers::NONE);
+            window.run();
+            key(&mut window, key_of);
+            assert!(
+                asked(&window).is_some() || key_of == Key::Space,
+                "{way} {key_of:?}"
+            );
+            assert_eq!(all_devices(&window), 13);
+        }
+    }
+    // Un filtre sans résultat garde le clavier.
+    for key_of in [Key::Enter, Key::ArrowDown] {
+        let mut window = opened("SW-Etage2");
+        letters(&mut window, "zz");
+        window.run();
+        key(&mut window, key_of);
+        same(&window, "sans résultat");
+        letters(&mut window, "s");
+        window.run();
+        assert_eq!(filtered(&window), "zzs");
+    }
+    // Une autre fenêtre devant, puis la nôtre.
+    let mut window = opened("SW-Etage2");
+    for has_focus in [false, true] {
+        window.event(Event::WindowFocused(has_focus));
+        window.run();
+    }
+    letters(&mut window, "s");
+    window.run();
+    same(&window, "fenêtre");
+    assert_eq!(filtered(&window), "s");
+    // Le clavier ailleurs : il revient avec la lettre.
+    let mut window = opened("SW-Etage2");
+    window.get_by_label("Tout voir").focus();
+    window.run();
+    letters(&mut window, "s");
+    window.run();
+    same(&window, "ailleurs");
+    assert_eq!(filtered(&window), "s");
+}
+
+/// Tab fait le tour du menu des ports, dans les deux sens, sans en sortir.
+#[test]
+fn tab_fait_le_tour_du_menu_des_ports() {
+    let mut window = opened("SW-Etage2");
+    for modifiers in [Modifiers::NONE, Modifiers::SHIFT] {
+        let first = focused(&window);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            window.key_press_modifiers(modifiers, Key::Tab);
+            window.run();
+            assert!(is_inside(&window), "{:?}", focused(&window));
+            seen.push(focused(&window));
+        }
+        assert_eq!(seen.last(), Some(&first));
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 5, "{seen:?}");
+    }
+}
+
+/// Ctrl+Z repose le câble puis annule, menu ouvert ou non. Dans le filtre, il défait d'abord ce qui est tapé.
+#[test]
+fn ctrl_z_repose_le_cable_puis_annule() {
+    let undo = |window: &mut Window| {
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        settle(window);
+    };
+    for (name, text, start) in [
+        ("sans menu", None, None),
+        ("menu", Some(""), None),
+        ("filtre", Some("1/2"), None),
+        // Quitté puis repris, le filtre n'a plus rien à défaire lui-même.
+        ("filtre repris", Some("1/2"), Some(Key::Enter)),
+    ] {
+        let mut window = window(Sample::Siege);
+        let before = window.state().session().document().clone();
+        letters(&mut window, "s");
+        settle(&mut window);
+        assert_eq!(all_devices(&window), 14);
+        letters(&mut window, "c");
+        window.run();
+        if text.is_none() {
+            press(&mut window, "Fermer le menu des ports");
+        }
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            letters(&mut window, text);
+            window.run();
+            if let Some(leave) = start {
+                key(&mut window, leave);
+                key(&mut window, Key::ArrowUp);
+                assert_eq!(focused(&window).as_deref(), Some("Filtrer les ports"));
+            }
+            for _ in 0..4 {
+                if filtered(&window).is_empty() {
+                    break;
+                }
+                undo(&mut window);
+                assert_eq!(all_devices(&window), 14, "{name}");
+                assert!(window.state().tools().cable().is_some(), "{name}");
+            }
+            assert_eq!(filtered(&window), "", "{name}");
+        }
+        undo(&mut window);
+        assert!(window.state().tools().cable().is_none(), "{name}");
+        assert!(asked(&window).is_none(), "{name}");
+        assert_eq!(*window.state().session().document(), before, "{name}");
+    }
+}
+
+/// Un câble après l'autre, au clavier seul ; et le message du premier ne cache pas la consigne du second.
+#[test]
+fn les_cables_s_enchainent_au_clavier() {
+    let mut window = window(Sample::Siege);
+    let before = count(&window);
+    letters(&mut window, "c");
+    tab_to(&mut window, "SW-Core");
+    for _ in 0..2 {
+        key(&mut window, Key::Enter);
+    }
+    tab_to(&mut window, "SW-Etage1");
+    for _ in 0..2 {
+        key(&mut window, Key::Enter);
+    }
+    settle(&mut window);
+    assert_eq!(count(&window), before + 1);
+    assert!(message(&window).contains("Câble branché."));
+    letters(&mut window, "c");
+    window.run();
+    let said = message(&window);
+    assert!(
+        said.contains("Câble automatique en main : cliquez le premier équipement."),
+        "{said}"
+    );
+    key(&mut window, Key::Enter);
+    assert_eq!(asked(&window).as_deref(), Some("SW-Etage1"));
+    assert!(message(&window).contains("choisissez le port de SW-Etage1."));
+}
+
+/// « Connecter », actionné par un lecteur d'écran, garde le nom en train de s'écrire.
+#[test]
+fn connecter_garde_le_nom_qui_s_ecrit() {
+    for is_small in [true, false] {
+        let mut window = window(Sample::Siege);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        settle(&mut window);
+        let small = area(&window, "Équipement choisi");
+        let field = window.get_by_role_and_label(Role::TextInput, "Nom de l'équipement");
+        let field = field.rect().center();
+        click(&mut window, field, Modifiers::NONE);
+        window.run();
+        window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        letters(&mut window, "Coeur");
+        window.run();
+        for button in window.get_all_by_role_and_label(Role::Button, "Connecter") {
+            if small.contains(button.rect().center()) == is_small {
+                button.click_accesskit();
+            }
+        }
+        window.run();
+        if !is_small {
+            let line = window.get_by_label("Fibre multimode");
+            line.click_accesskit();
+            window.run();
+        }
+        settle(&mut window);
+        let devices = window.state().session().document().devices();
+        assert!(devices.iter().any(|device| device.name == "Coeur"), "{is_small}");
+        assert!(window.state().tools().cable().is_some(), "{is_small}");
+        assert_eq!(asked(&window).as_deref(), is_small.then_some("Coeur"));
+    }
+}
+
+/// Une question ou une liste ouverte par-dessus garde le clavier ; le menu des ports le reprend ensuite.
+#[test]
+fn le_menu_des_ports_laisse_le_clavier_a_la_question() {
+    let mut window = window(Sample::Siege);
+    letters(&mut window, "s");
+    settle(&mut window);
+    letters(&mut window, "c");
+    window.run();
+    assert!(asked(&window).is_some());
+    super::modify::ask_to_close(&mut window);
+    window.run();
+    assert_eq!(focused(&window).as_deref(), Some("Rester"));
+    key(&mut window, Key::Enter);
+    assert!(
+        asked(&window).is_some() && is_inside(&window),
+        "{:?}",
+        focused(&window)
+    );
+}
+
+fn all_devices(window: &Window) -> usize {
+    window.state().session().document().devices().len()
+}
+
+/// Des ports en nombre, aucun port, un port d'agrégat : le menu tient, se parcourt et refuse ce qu'il faut, à toutes les tailles.
+#[test]
+fn le_menu_montre_les_equipements_extremes() {
+    use kyf_app::model::{Aggregate, Device, Link, Position};
+    let id = |name: &str| ObjectId::new(name);
+    let port = |rank: usize| Interface::new(id(&format!("p{rank}")), format!("1/{rank}"));
+    let device = |name: &str, kind: &str, x: f64, ports: usize| {
+        let mut device = Device::new(id(name), kind, name, Position { x, y: 0.0 });
+        device.interfaces = (1..=ports).map(port).collect();
+        device
+    };
+    let devices = vec![
+        device("Dense", "switch", 0.0, 52),
+        device("Châssis", "switch", 180.0, 384),
+        device("Baie", "switch", 360.0, 0),
+        device("PC", "pc", 540.0, 1),
+    ];
+    // Deux ports de « Dense » en agrégat, dont un est câblé.
+    let mut link = Link::new(id("l"), id("Dense"), id("PC"), Medium::Copper);
+    link.a.interface = Some(id("p1"));
+    link.b.interface = Some(id("p1"));
+    let group = Aggregate::new(id("g"), id("Dense"), "Po1", vec![id("p1"), id("p2")]);
+    let start = Document::new("Extrêmes", devices, vec![link]).unwrap();
+    let start = start.with_aggregates(vec![group]).unwrap();
+    // Le menu ouvert peut couvrir le voisin : la croix d'abord.
+    let reach = |window: &mut Window, name: &str| {
+        if asked(window).is_some() {
+            press(window, "Fermer le menu des ports");
+        }
+        let there = at(window, name);
+        click(window, there, Modifiers::NONE);
+        window.run();
+        assert_eq!(asked(window).as_deref(), Some(name));
+    };
+    for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
+        let app = App::open(start.clone(), "Carte d'essai".to_owned());
+        let mut window = open(builder(Theme::Light, size, 1.0), app);
+        letters(&mut window, "c");
+        for (name, ports) in [("Dense", 52), ("Châssis", 384)] {
+            reach(&mut window, name);
+            assert!(screen.contains_rect(area(&window, "Ports")), "{size:?} {name}");
+            assert!(is_inside(&window), "{size:?} {name}");
+            for (key_of, rank) in [(Key::End, ports), (Key::Home, 1)] {
+                key(&mut window, key_of);
+                window.run_steps(30);
+                let start = format!("Port 1/{rank}, ");
+                assert!(focused(&window).unwrap().starts_with(&start), "{size:?} {name}");
+                assert!(is_inside(&window), "{size:?} {name} {rank}");
+            }
+        }
+        // Un membre de l'agrégat dit pourquoi il se refuse ; le câble reste en main.
+        reach(&mut window, "Dense");
+        for (rank, why) in [
+            (1, "déjà occupée par un câble."),
+            (2, "membre de l'agrégat « Po1 », déjà câblé."),
+        ] {
+            let name = named(&window, &format!("Port 1/{rank}, "));
+            press(&mut window, &name);
+            let why = format!("Interface source « 1/{rank} » : {why}");
+            assert!(message(&window).contains(&why), "{}", message(&window));
+            assert!(window.state().tools().cable().is_some() && is_inside(&window));
+        }
+        // Sans aucun port : rien à filtrer, et Entrée en ajoute un.
+        reach(&mut window, "Baie");
+        window.get_by_label("Cet équipement n'a pas encore d'interface.");
+        assert!(window.query_by_label("Filtrer les ports").is_none());
+        letters(&mut window, "s1");
+        window.key_press(Key::Tab);
+        window.run();
+        assert_eq!(all_devices(&window), 4);
+        assert!(is_inside(&window));
+        let add = "Aucun port libre : ajouter un port et y brancher";
+        tab_to(&mut window, add);
+        key(&mut window, Key::Enter);
+        // Du port ajouté au 52e de l'autre, en un pas.
+        reach(&mut window, "Dense");
+        letters(&mut window, "1/52");
+        window.run();
+        for _ in 0..2 {
+            key(&mut window, Key::Enter);
+        }
+        settle(&mut window);
+        let last = cables(window.state().session().document()).pop().unwrap();
+        assert_eq!(last.1, "Dense [1/52]", "{size:?}");
+        assert!(
+            last.0.starts_with("Baie [") && last.0 != "Baie [-]",
+            "{size:?} {}",
+            last.0
+        );
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        settle(&mut window);
+        assert_eq!(*window.state().session().document(), start);
     }
 }

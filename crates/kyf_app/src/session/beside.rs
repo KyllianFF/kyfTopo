@@ -269,7 +269,11 @@ impl Session {
         }
         let away = |(along, _): &(f64, Point)| (along - before / 2.0).abs();
         let middle = path.iter().min_by(|one, two| away(one).total_cmp(&away(two)))?.1;
-        let ends = links.iter().filter_map(|id| self.ends(id)).flatten();
+        let ends = links
+            .iter()
+            .flat_map(|id| [self.ends(id), self.holds(id)])
+            .flatten()
+            .flatten();
         let reach = Rect {
             min: Point::new(middle.x - size.x - FAR, middle.y - size.y - FAR),
             max: Point::new(middle.x + size.x + FAR, middle.y + size.y + FAR),

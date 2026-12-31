@@ -100,7 +100,7 @@ fn deux_clics_et_deux_ports_font_un_cable_choisi() {
         bench.hint(),
         "Câble automatique en main : cliquez le premier équipement."
     );
-    assert_eq!(bench.tools.cursor(), Cursor::Plug);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Plug);
     bench.click(0.0, 0.0);
     assert_eq!(bench.asks(), Some("sw"));
     assert_eq!(bench.accept(), ("1".to_owned(), Effect::None));
@@ -345,7 +345,7 @@ fn tirer_la_poignee_demande_les_deux_ports_l_un_apres_l_autre() {
         bench.hover(Point::new(over.x + (at.x - over.x) * share, over.y));
         assert_eq!(bench.tools.grips().len(), 1, "{share}");
     }
-    assert_eq!(bench.tools.cursor(), Cursor::Plug);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Plug);
     bench.press_at(at, Button::Primary);
     bench.move_to(300.0, 100.0);
     let (from, _) = bench.tools.cable_line(&bench.session).unwrap();
@@ -392,7 +392,7 @@ fn le_cable_en_main_ne_gene_pas_le_plan() {
     let (from, to) = (bench.screen(0.0, 0.0), Point::new(700.0, 560.0));
     bench.press_at(from, Button::Primary);
     bench.move_at(to);
-    assert_eq!(bench.tools.cursor(), Cursor::Closed);
+    assert_eq!(bench.tools.cursor(&bench.session), Cursor::Closed);
     // Échap n'abandonne que le glissement.
     assert_eq!(bench.act(Action::Cancel), Effect::Taken);
     bench.release_at(to, Button::Primary);
@@ -435,7 +435,9 @@ fn une_autre_action_repose_d_abord_le_cable() {
     }
     // Une tuile et un câble ne se tiennent pas ensemble.
     bench.tools.take_cable(None, &mut bench.session);
-    bench.tools.arm(catalog::find_or_generic("nas"));
+    bench
+        .tools
+        .arm(catalog::find_or_generic("nas"), &mut bench.session);
     assert!(bench.tools.cable().is_none() && bench.tools.placing().is_some());
     bench.tools.take_cable(None, &mut bench.session);
     assert!(bench.tools.cable().is_some() && bench.tools.placing().is_none());
@@ -446,6 +448,8 @@ fn une_autre_action_repose_d_abord_le_cable() {
 fn entree_branche_l_equipement_qui_a_le_clavier() {
     let mut bench = Bench::new(house(), 1.0);
     for key in [Key::Enter, Key::Space] {
+        // Le clavier hors du plan : Entrée n'y branche rien.
+        bench.session.go_to(None, Default::default());
         bench.key(Mods::NONE, Key::Char('c'));
         assert_eq!(bench.tap(Mods::NONE, key), Effect::None);
         assert!(bench.asks().is_none());
@@ -459,12 +463,13 @@ fn entree_branche_l_equipement_qui_a_le_clavier() {
                 Some(kind) => _ = bench.tools.plug(PlugPort::New(kind), &mut bench.session),
             }
         }
-        // Le clavier est au câble, avant même que le plan ne le montre.
+        // Le clavier est à l'arrivée, pour enchaîner ; le câble est choisi.
         let link = bench.session.document().links().last().unwrap().id.clone();
-        assert_eq!(bench.session.current(), Some(&link));
-        assert_eq!(bench.session.spots().current.unwrap().id, link);
-        bench.settle();
-        assert_eq!(bench.session.spots().current.unwrap().id, link);
+        for _ in 0..2 {
+            assert_eq!(bench.session.spots().current.unwrap().id.as_str(), "pc");
+            assert_eq!(bench.chosen(), [link.as_str()]);
+            bench.settle();
+        }
         let near = bench.session.stops(true);
         for spot in [near.previous, near.next].into_iter().flatten() {
             assert!(bench.session.document().rank(&spot.id).is_some());
@@ -494,4 +499,282 @@ fn chaque_port_se_dit_et_se_compte() {
     );
     assert_eq!(texts::free_ports(1, 2), "1 interface libre sur 2");
     assert_eq!(texts::free_ports(0, 2), "Aucune interface libre sur 2");
+}
+
+/// Le commutateur et le portable reliés, le câble choisi, à ce zoom. Rend le câble.
+fn wired(zoom: f64) -> (Bench, ObjectId) {
+    let mut bench = Bench::new(house(), zoom);
+    bench.key(Mods::NONE, Key::Char('c'));
+    bench.click(0.0, 0.0);
+    bench.accept();
+    bench.click(400.0, 130.0);
+    bench.accept();
+    bench.settle();
+    let id = bench.session.document().links()[0].id.clone();
+    bench.tools.look(&bench.session);
+    (bench, id)
+}
+
+/// Un câble choisi ne prend pas les clics de ses équipements, à aucun zoom. Trop petit, il n'a pas de poignée.
+#[test]
+fn l_icone_passe_avant_les_bouts_du_cable() {
+    for zoom in [0.2, 0.3, 0.4, 0.6, 1.0, 2.0] {
+        let (mut bench, id) = wired(zoom);
+        for name in ["sw", "pc"] {
+            let device = ObjectId::new(name);
+            let place = bench.session.place(&device).unwrap();
+            for step in 0..=10 {
+                let share = f64::from(step) / 10.0;
+                for at in [
+                    Point::new(place.min.x + place.width() * share, place.center().y),
+                    Point::new(place.center().x, place.min.y + place.height() * share),
+                ] {
+                    bench.session.select_only([id.clone()]);
+                    bench.hover(at);
+                    bench.press_at(at, Button::Primary);
+                    bench.release_at(at, Button::Primary);
+                    assert!(bench.tools.cable().is_none(), "{zoom} {name} {share}");
+                    assert_eq!(bench.chosen(), [name], "{zoom} {share}");
+                }
+            }
+        }
+        // Rebrancher reste possible dès qu'un équipement se voit assez.
+        bench.session.select_only([id.clone()]);
+        bench.hover(Point::new(-1.0, -1.0));
+        let ends = bench.tools.grips().to_vec();
+        assert_eq!(ends.len(), if zoom < 0.4 { 0 } else { 2 }, "{zoom}");
+        for (grip, at) in ends {
+            assert!(bench.session.device_at(at).is_none(), "{zoom} {grip:?}");
+            bench.session.select_only([id.clone()]);
+            bench.hover(at);
+            bench.press_at(at, Button::Primary);
+            bench.release_at(at, Button::Primary);
+            assert!(bench.tools.cable().is_some(), "{zoom} {grip:?}");
+            bench.act(Action::Cancel);
+        }
+    }
+}
+
+/// À 100 %, chaque câble des modèles se rebranche par ses deux bouts.
+#[test]
+fn chaque_cable_des_modeles_se_rebranche() {
+    use samples::Template;
+    for template in [
+        Template::SmallOffice,
+        Template::Floor,
+        Template::RemoteSite,
+        Template::Lab,
+        Template::DataCenter,
+    ] {
+        let mut bench = Bench::new(samples::template(template).unwrap(), 1.0);
+        for link in bench.session.document().links().to_vec() {
+            bench.session.select_only([link.id.clone()]);
+            bench.tools.look(&bench.session);
+            let ends = bench.tools.grips().to_vec();
+            assert_eq!(ends.len(), 2, "{template:?} {:?}", link.id);
+            for (grip, at) in ends {
+                bench.session.select_only([link.id.clone()]);
+                bench.tools.look(&bench.session);
+                bench.press_at(at, Button::Primary);
+                bench.release_at(at, Button::Primary);
+                assert!(bench.tools.cable().is_some(), "{template:?} {grip:?}");
+                bench.act(Action::Cancel);
+            }
+        }
+    }
+}
+
+/// La pastille montrée le reste jusqu'à ce que l'on y arrive, même si un câble part du même côté.
+#[test]
+fn la_pastille_reste_sous_le_pointeur() {
+    use samples::Template;
+    let mut crossed = 0;
+    for template in [Template::RemoteSite, Template::Lab, Template::DataCenter] {
+        let mut bench = Bench::new(samples::template(template).unwrap(), 1.0);
+        for device in bench.session.document().devices().to_vec() {
+            bench.session.select(None);
+            bench.hover(Point::new(-1.0, -1.0));
+            let center = bench.session.place(&device.id).unwrap().center();
+            bench.hover(center);
+            let own = Grip::Device(device.id.clone());
+            let find = |bench: &Bench| {
+                let mut all = bench.tools.grips().iter();
+                all.find(|(grip, _)| *grip == own).map(|(_, at)| *at)
+            };
+            let Some(at) = find(&bench) else {
+                panic!("{template:?} {}", device.name)
+            };
+            for step in 0..=20 {
+                let share = f64::from(step) / 20.0;
+                bench.hover(Point::new(center.x + (at.x - center.x) * share, center.y));
+                assert_eq!(find(&bench), Some(at), "{template:?} {} {share}", device.name);
+            }
+            crossed += usize::from(bench.session.target_at(at).is_some());
+            bench.press_at(at, Button::Primary);
+            assert!(bench.tools.cable().is_some(), "{template:?} {}", device.name);
+            bench.release_at(at, Button::Primary);
+            bench.act(Action::Cancel);
+        }
+    }
+    assert!(
+        crossed > 0,
+        "aucun câble ne passe sous une pastille : l'essai ne dit rien"
+    );
+}
+
+/// Une tuile et un câble ne se tiennent jamais ensemble, tuile glissée comprise.
+#[test]
+fn une_tuile_glissee_repose_le_cable() {
+    let mut bench = Bench::new(house(), 1.0);
+    bench.key(Mods::NONE, Key::Char('c'));
+    bench.click(0.0, 0.0);
+    bench.accept();
+    bench
+        .tools
+        .carry(catalog::find_or_generic("nas"), &mut bench.session);
+    assert!(bench.tools.cable().is_none() && bench.tools.placing().is_some());
+    bench.tools.take_cable(None, &mut bench.session);
+    assert!(bench.tools.cable().is_some() && bench.tools.placing().is_none());
+}
+
+/// Un bout détaché puis reposé, d'une façon ou d'une autre, laisse le choix d'avant.
+#[test]
+fn un_bout_repose_rend_le_choix_d_avant() {
+    for way in ["échap", "vide", "fenêtre", "annuler"] {
+        for is_chosen in [true, false] {
+            let (mut bench, id) = wired(1.0);
+            let start = bench.session.document().clone();
+            if !is_chosen {
+                bench.session.select_only([ObjectId::new("tv")]);
+                let [one, two] = [(0.0, 0.0), (400.0, 130.0)].map(|(x, y)| bench.screen(x, y));
+                let links = kyf_app::focus::Target::Cable(0);
+                let middle = Point::new((one.x + two.x) / 2.0, (one.y + two.y) / 2.0);
+                let near = (-80..80).map(|down| Point::new(middle.x, middle.y + f64::from(down)));
+                let on = near
+                    .into_iter()
+                    .find(|at| bench.session.target_at(*at) == Some(links));
+                bench.hover(on.unwrap());
+            }
+            let before = bench.chosen().join(" ");
+            let mut ends = bench.tools.grips().iter();
+            let at = ends.find(|(grip, _)| *grip == Grip::End(id.clone(), Side::Destination));
+            let at = at.unwrap().1;
+            bench.press_at(at, Button::Primary);
+            if matches!(way, "échap" | "annuler") {
+                bench.release_at(at, Button::Primary);
+            } else {
+                bench.move_to(100.0, 300.0);
+            }
+            match way {
+                "échap" => _ = bench.act(Action::Cancel),
+                "vide" => bench.release(100.0, 300.0),
+                "fenêtre" => _ = bench.give(Input::FocusLost),
+                _ => _ = bench.key(Mods::CTRL, Key::Char('z')),
+            }
+            assert!(bench.tools.cable().is_none(), "{way}");
+            if way == "annuler" {
+                // Le câble est reposé, puis le dernier pas s'annule : c'est celui qui l'avait posé.
+                assert!(bench.session.document().links().is_empty());
+                assert_eq!(bench.chosen().join(" "), if is_chosen { "" } else { "tv" });
+            } else {
+                assert_eq!(*bench.session.document(), start, "{way}");
+                assert_eq!(bench.chosen().join(" "), before, "{way} {is_chosen}");
+            }
+        }
+    }
+}
+
+/// Du port de l'équipement choisi au second équipement, la consigne dit chaque fois quoi faire.
+#[test]
+fn la_consigne_suit_le_cable() {
+    let mut bench = Bench::new(house(), 1.0);
+    bench.session.select(Some(ObjectId::new("sw")));
+    bench.key(Mods::NONE, Key::Char('c'));
+    assert_eq!(
+        bench.hint(),
+        "Câble automatique en main : choisissez le port de SW."
+    );
+    bench.accept();
+    assert_eq!(
+        bench.hint(),
+        "Câble automatique branché sur SW : cliquez le second équipement."
+    );
+    bench.click(400.0, 130.0);
+    assert_eq!(
+        bench.hint(),
+        "Câble automatique branché sur SW : choisissez le port de PC."
+    );
+    bench.accept();
+    bench.settle();
+    bench.tools.look(&bench.session);
+    let at = bench.tools.grips()[1].1;
+    bench.press_at(at, Button::Primary);
+    bench.release_at(at, Button::Primary);
+    bench.click(210.0, 400.0);
+    assert_eq!(
+        bench.hint(),
+        "Bout de câble en main (l'autre reste sur SW) : choisissez le port de TV."
+    );
+}
+
+/// Le clavier au câble, C puis Entrée partent de son équipement d'arrivée.
+#[test]
+fn c_sur_un_cable_part_de_son_arrivee() {
+    let (mut bench, id) = wired(1.0);
+    bench.session.go_to(Some(&id), Default::default());
+    bench.key(Mods::NONE, Key::Char('c'));
+    assert_eq!(bench.session.current(), Some(&ObjectId::new("pc")));
+    bench.tap(Mods::NONE, Key::Enter);
+    assert_eq!(bench.asks(), Some("pc"));
+}
+
+/// La barre d'un câble se montre pour un câble, ou pour tous ceux d'un agrégat, et pour rien d'autre.
+#[test]
+fn les_cables_d_un_seul_trait() {
+    let port = |rank: usize| ObjectId::new(format!("p{rank}"));
+    let mut devices = vec![
+        equipment("sw", "switch-non-administrable", 0.0, 0.0),
+        equipment("pc", "switch-non-administrable", 400.0, 130.0),
+    ];
+    devices.push(equipment("tv", "pc", 210.0, 400.0));
+    let wire = |name: &str, rank: usize, other: &str, end: usize| {
+        let mut link = Link::new(
+            ObjectId::new(name),
+            ObjectId::new("sw"),
+            ObjectId::new(other),
+            Medium::Copper,
+        );
+        link.a.interface = Some(port(rank));
+        link.b.interface = Some(port(end));
+        link
+    };
+    let links = vec![
+        wire("l1", 0, "pc", 0),
+        wire("l2", 1, "pc", 1),
+        wire("l3", 2, "tv", 0),
+    ];
+    let groups = ["sw", "pc"].map(|device| {
+        let id = ObjectId::new(format!("g-{device}"));
+        Aggregate::new(id, ObjectId::new(device), "Po1", vec![port(0), port(1)])
+    });
+    let document = document(devices, links).with_aggregates(groups.to_vec()).unwrap();
+    let mut bench = Bench::new(document, 1.0);
+    for (names, count) in [
+        ("l1", Some(1)),
+        ("l3", Some(1)),
+        ("l1 l2", Some(2)),
+        ("l2 l1", Some(2)),
+        ("l1 l3", None),
+        ("l1 l2 l3", None),
+        ("l1 sw", None),
+        ("sw", None),
+        ("sw pc", None),
+        ("", None),
+    ] {
+        bench
+            .session
+            .select_only(names.split_whitespace().map(ObjectId::new));
+        let found = bench.session.chosen_cables().map(|links| links.len());
+        assert_eq!(found, count, "{names}");
+    }
 }
