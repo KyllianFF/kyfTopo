@@ -14,7 +14,8 @@
 //! même si le fichier d'avant ne répond plus. Le travail ne change de fichier qu'à leur réussite.
 
 use super::jobs::{
-    Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob, RecoveryReply,
+    Errand, Failure, FileJob, FileReply, Found, Lock, NotOpened, Overwrite, Place, RecoveryJob,
+    RecoveryReply, Written,
 };
 use super::{Note, Saving};
 use crate::plan::Version;
@@ -290,8 +291,12 @@ pub struct Keeping {
     sought: Option<PathBuf>,
     /// L'empreinte du contenu dont ce travail est parti : ce que nous avons lu ou écrit, jamais ce qu'un autre y a mis.
     known: Option<String>,
-    /// S'il est chiffré par le système : sa copie doit l'être aussi.
+    /// Si le système chiffre ce travail, ou l'a chiffré un jour : son fichier et sa copie doivent l'être aussi, jusqu'à la fin.
     secrecy: Secrecy,
+    /// L'utilisateur accepte que ce fichier-ci ne le soit pas. Ne vaut pour aucun autre.
+    in_clear: bool,
+    /// Ce fichier n'est pas chiffré, et ce travail devrait l'être : rien n'est écrit, l'utilisateur choisit.
+    is_exposed: bool,
     lock: Option<Lock>,
     /// L'état de l'onglet, figé : le même part vers le fichier et vers la copie, donc les mêmes octets.
     current: Saving,
@@ -351,6 +356,8 @@ impl Keeping {
             sought: None,
             known: None,
             secrecy: Secrecy::Ordinary,
+            in_clear: false,
+            is_exposed: false,
             lock: None,
             base: Some(Arc::clone(current.document())),
             current,
@@ -513,6 +520,17 @@ impl Keeping {
         matches!(&self.broken, Some(broken) if broken.kind == Trouble::Changed(false))
             && self.is_quiet()
             && self.goal.is_none()
+    }
+
+    /// Vrai si la question porte sur une copie ailleurs, et non sur son propre fichier.
+    pub(crate) fn asks_for_copy(&self) -> bool {
+        self.in_doubt.is_some()
+    }
+
+    /// Son fichier, si le système ne le chiffre pas alors que ce travail devrait l'être, et que rien d'autre n'est en cours.
+    pub(crate) fn asks_protection(&self) -> Option<&Path> {
+        let is_asked = self.is_exposed && self.needs_file() && self.is_quiet() && self.goal.is_none();
+        self.path().filter(|_| is_asked && self.wish.is_none())
     }
 
     /// Où il en est.
@@ -682,6 +700,22 @@ impl Keeping {
     /// « Annuler ».
     pub(crate) fn refuse_in_clear(&mut self) {
         self.in_doubt = None;
+    }
+
+    /// « Enregistrer sans protection », pour son propre fichier. Le choix fait d'un conflit reste fait.
+    pub(crate) fn accept_exposed(&mut self, now: Duration) {
+        self.is_exposed = false;
+        self.in_clear = true;
+        if self.has_changed_outside() {
+            self.wish = Some(Wish::Mine);
+        } else {
+            self.retry(now);
+        }
+    }
+
+    /// « Annuler » : le bandeau reste, et « Réessayer » repose la question.
+    pub(crate) fn refuse_exposed(&mut self) {
+        self.is_exposed = false;
     }
 
     /// « Enregistrer la mienne à côté ». Sans effet s'il n'y a plus de question.
@@ -1006,7 +1040,15 @@ impl Keeping {
 
     fn write_file(&mut self, now: Duration) {
         self.file.start(self.current.clone(), now);
-        self.demand(FileJob::Save(self.current.clone()));
+        self.demand(FileJob::Save(self.written()));
+    }
+
+    fn written(&self) -> Written {
+        Written {
+            saving: self.current.clone(),
+            secrecy: self.secrecy,
+            in_clear: self.in_clear,
+        }
     }
 
     /// Cherche le fichier d'un travail repris.
@@ -1026,7 +1068,8 @@ impl Keeping {
                     path: path.clone(),
                     saving: saving.clone(),
                     overwrite: *overwrite,
-                    secrecy,
+                    secrecy: self.secrecy,
+                    in_clear,
                     own: self.errand.clone(),
                 };
                 (Errand::new(self.work, path), job)
@@ -1086,15 +1129,14 @@ impl Keeping {
             // La question a trouvé sa réponse entre-temps.
             return;
         };
-        let saving = self.current.clone();
         match wish {
             Wish::Mine => {
-                self.file.start(saving.clone(), now);
-                self.demand(FileJob::KeepMine(found, saving));
+                self.file.start(self.current.clone(), now);
+                self.demand(FileJob::KeepMine(found, self.written()));
             }
             Wish::Theirs => {
                 let asked = Asked::Theirs(self.current.version(), true);
-                self.ask(asked, FileJob::ReadTheirs(Some(saving)));
+                self.ask(asked, FileJob::ReadTheirs(Some(self.written())));
             }
         }
     }
@@ -1128,6 +1170,7 @@ impl Keeping {
                 self.detach(now);
                 self.out.push(Effect::Say(Said::TakenBy(other)));
             }
+            FileReply::Unprotected(_) => self.exposed(now),
             FileReply::Theirs(found) => self.theirs(*found, is_dragging, now),
             FileReply::NotOpened(refused) => {
                 let asked = self.asked.take();
@@ -1160,11 +1203,24 @@ impl Keeping {
                 self.is_back(now);
             }
             // L'onglet n'existe qu'une fois son fichier ouvert ; les autres répondent à la demande d'un autre fichier.
-            FileReply::Opened(_)
-            | FileReply::Attached(..)
-            | FileReply::Own
-            | FileReply::Exists(..)
-            | FileReply::Unprotected(_) => {}
+            FileReply::Opened(_) | FileReply::Attached(..) | FileReply::Own | FileReply::Exists(..) => {}
+        }
+    }
+
+    /// Son fichier n'est pas chiffré, et ce travail devrait l'être. La question ne revient d'elle-même que si l'écriture a marché depuis.
+    fn exposed(&mut self, now: Duration) {
+        let is_asked_again = std::mem::take(&mut self.insists);
+        let is_known = self.failure().and_then(Failure::cause) == Some(Cause::Exposed);
+        // La question répond à Ctrl+S.
+        self.is_awaited = false;
+        if self.has_changed_outside() {
+            // « Garder la mienne » : si l'utilisateur renonce, le conflit attend toujours.
+            self.file.run = None;
+            self.file.pace.succeeded();
+            self.is_exposed = true;
+        } else {
+            self.failed(storage(Cause::Exposed), now);
+            self.is_exposed |= is_asked_again || !is_known;
         }
     }
 
@@ -1177,6 +1233,7 @@ impl Keeping {
                     self.out.push(Effect::Say(Said::InClear));
                 }
                 self.move_to(away.errand);
+                self.in_clear = away.in_clear;
                 if let Some(later) = away.later {
                     self.file.changed(later);
                 }
@@ -1214,7 +1271,10 @@ impl Keeping {
                 }
                 return self.hide_if_closed();
             }
-            FileReply::Own if self.lock.is_none() => return self.save(now),
+            FileReply::Own if self.lock.is_none() => {
+                self.in_clear |= away.in_clear;
+                return self.save(now);
+            }
             FileReply::Own => Said::Failed(storage(Cause::ReadOnly)),
             FileReply::Exists(path, found) => Said::Exists(path, found, away.in_clear),
             FileReply::Unprotected(path) => {
@@ -1262,6 +1322,8 @@ impl Keeping {
         self.asked = None;
         self.wish = None;
         self.reopening = false;
+        self.in_clear = false;
+        self.is_exposed = false;
     }
 
     fn hide_if_closed(&mut self) {
@@ -1289,6 +1351,8 @@ impl Keeping {
         self.base = None;
         self.changed = true;
         self.broken = None;
+        self.in_clear = false;
+        self.is_exposed = false;
         self.file = Writer::default();
         self.draft.changed(now);
         self.out.push(Effect::Kept(None));
@@ -1300,7 +1364,8 @@ impl Keeping {
         // Une copie peut se modifier, sauf si elle a été faite à l'octet faute de savoir la réécrire.
         let lock = saving.is_locked().then_some(Lock::Newer);
         self.insists = false;
-        self.secrecy = place.secrecy;
+        self.is_exposed = false;
+        self.secrecy = self.secrecy.max(place.secrecy);
         self.known = Some(place.fingerprint.to_string());
         self.set_place(place, lock);
         self.base = Some(Arc::clone(saving.document()));
@@ -1335,6 +1400,7 @@ impl Keeping {
 
     fn is_back(&mut self, now: Duration) {
         let was_broken = self.broken.take().is_some();
+        self.is_exposed = false;
         self.resume(now);
         self.file.at_once |= was_broken;
         if !self.needs_file() {
@@ -1434,6 +1500,7 @@ impl Keeping {
 
     fn conflict(&mut self, found: Fingerprint, now: Duration) {
         self.is_awaited = false;
+        self.is_exposed = false;
         self.broken = Some(Broken {
             kind: Trouble::Changed(false),
             found: Some(found),
@@ -1463,6 +1530,8 @@ impl Keeping {
         }
         let Found { session, place, lock } = found;
         self.demand(FileJob::Adopt(print));
+        self.is_exposed = false;
+        self.secrecy = self.secrecy.max(place.secrecy);
         self.current = session.saving();
         self.base = Some(Arc::clone(self.current.document()));
         self.known = Some(print.to_string());

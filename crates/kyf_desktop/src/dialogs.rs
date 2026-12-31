@@ -25,6 +25,10 @@ pub trait Dialogs {
     fn reveal(&mut self, path: &Path);
     /// La fenêtre qui attend la réponse, à chaque image.
     fn stand_over(&mut self, _: &Frame) {}
+    /// Met la fenêtre devant les autres. Faux si Windows refuse.
+    fn come_front(&mut self, _: &Frame) -> bool {
+        false
+    }
 }
 
 /// Pour un système dont on n'a pas les fenêtres, et pour les essais qui n'en parlent pas : on renonce toujours.

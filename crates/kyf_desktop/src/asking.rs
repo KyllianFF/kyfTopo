@@ -6,8 +6,9 @@ use crate::recovery::Recovery;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{self, Glyph, Look, SMALL_HEIGHT, clip_node, focus_ring, panel_frame, scroll_style};
 use eframe::egui::{
-    self, Color32, Modal, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2,
-    vec2,
+    self, Color32, LayerId, Modal, Order, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
+    accesskit::{NodeId, Role},
+    pos2, vec2,
 };
 use kyf_app::file_texts::{self, Asked, Button, Clock};
 use kyf_app::files::{LeftoverId, NotOpened};
@@ -59,9 +60,16 @@ enum Shown {
 pub struct Asking {
     /// Les refus à lire, le plus ancien d'abord.
     refused: VecDeque<Refused>,
+    /// La question posée : elle reste jusqu'à sa réponse.
+    posed: Option<Question>,
+    /// Un refus est posé.
+    refuses: bool,
     /// Combien ont été lus.
     read: u64,
     shown: Option<Shown>,
+    /// Combien d'images de suite le clavier n'a pas été dans la question. Une seule ne dit rien : Tab, au dernier bouton, passe par
+    /// là pour revenir au premier.
+    lost: u8,
     /// Les travaux à reprendre après un arrêt.
     pub recovery: Recovery,
     pictures: Miniatures,
@@ -73,9 +81,40 @@ impl Asking {
         self.refused.push_back(refused);
     }
 
-    /// Vrai s'il y a un refus à lire.
-    pub fn has_refusals(&self) -> bool {
-        !self.refused.is_empty()
+    /// Vrai s'il reste à poser cette question, un refus, ou ce qu'un arrêt a laissé.
+    pub fn waits(&self, question: Option<&Question>, tabs: &Tabs) -> bool {
+        question.is_some_and(|question| !self.poses(question))
+            || !self.refused.is_empty() && !self.refuses
+            || self.recovery.waits(tabs) && !self.recovery.is_open()
+    }
+
+    /// Pose ce qui attend. `asks` : c'est le moment pour une question ou un refus ; `resumes` : pour ce qu'un arrêt a laissé.
+    /// Une seule chose à la fois, et ce qui est posé reste. Seule la question de la fermeture n'attend jamais. Vrai si
+    /// quelque chose vient d'arriver.
+    pub fn turn(&mut self, question: Option<Question>, tabs: &Tabs, asks: bool, resumes: bool) -> bool {
+        let is_clear = !self.refuses && !self.recovery.is_open();
+        let is_posed = |question: &Question| {
+            matches!(question, Question::Leave(_)) || self.poses(question) || asks && is_clear
+        };
+        let posed = question.filter(is_posed);
+        let is_new = posed.is_some() && posed != self.posed;
+        self.posed = posed;
+        let is_clear = self.posed.is_none() && !self.recovery.is_open();
+        let refused = !self.refused.is_empty() && (self.refuses || asks && is_clear);
+        let is_new = is_new || refused && !self.refuses;
+        self.refuses = refused;
+        let is_clear = self.posed.is_none() && !self.refuses;
+        self.recovery.turn(tabs, resumes && is_clear) || is_new
+    }
+
+    /// Vrai si cette question est posée.
+    pub fn poses(&self, question: &Question) -> bool {
+        self.posed.as_ref() == Some(question)
+    }
+
+    /// Vrai si quelque chose est posé.
+    pub fn is_open(&self) -> bool {
+        self.posed.is_some() || self.refuses || self.recovery.is_open()
     }
 
     /// Le refus que l'on lit, pour en prendre une version.
@@ -86,10 +125,12 @@ impl Asking {
     /// Le refus est lu.
     pub fn done(&mut self) -> Option<Refused> {
         self.read += 1;
-        self.refused.pop_front()
+        let read = self.refused.pop_front();
+        self.refuses &= !self.refused.is_empty();
+        read
     }
 
-    /// Pose la question, s'il y en a une, sinon montre le plus ancien refus, sinon ce qu'un arrêt a laissé.
+    /// Montre la question, s'il y en a une, sinon le plus ancien refus, sinon ce qu'un arrêt a laissé : ce qui est posé.
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -98,13 +139,33 @@ impl Asking {
         tabs: &Tabs,
         clock: Clock<'_>,
     ) -> Option<Answer> {
-        let next = match (&question, self.refused.is_empty()) {
+        let next = match (&question, self.refuses) {
             (Some((question, _)), _) => Some(Shown::Question(question.clone())),
-            (None, false) => Some(Shown::Refusal(self.read)),
-            (None, true) => self.recovery.is_open().then_some(Shown::Recovery),
+            (None, true) => Some(Shown::Refusal(self.read)),
+            (None, false) => self.recovery.is_open().then_some(Shown::Recovery),
         };
-        let is_new = next != self.shown;
+        let is_new = next != self.shown || self.lost > 1;
         self.shown = next;
+        let answer = self.show_one(ui, palette, question, tabs, clock, is_new);
+        // Un clic à côté des boutons, ou un choix qui vient d'être pris, laisse le clavier à personne : il revient au bouton qui
+        // répond à Entrée.
+        let is_lost = self.shown.is_some() && !has_keyboard(ui.ctx());
+        self.lost = if is_lost { (self.lost + 1).min(2) } else { 0 };
+        if is_lost {
+            ui.ctx().request_repaint();
+        }
+        answer
+    }
+
+    fn show_one(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        question: Option<(Question, Asked)>,
+        tabs: &Tabs,
+        clock: Clock<'_>,
+        is_new: bool,
+    ) -> Option<Answer> {
         if let Some((question, asked)) = question {
             let button = ask(ui, palette, &question, &asked, is_new);
             return button.map(|button| Answer::Question(question, button));
@@ -113,7 +174,7 @@ impl Asking {
             let decided = self.recovery.show(ui, palette, tabs, clock, is_new);
             return decided.map(Answer::Recovery);
         }
-        let refused = self.refused.front()?;
+        let refused = self.refused.front().filter(|_| self.refuses)?;
         if let ([(path, why)], 1) = (&*refused.all, refused.asked) {
             let refusal = file_texts::refusal(path, why, clock);
             let spare = why.spare.as_ref().map(|spare| &spare.session);
@@ -133,6 +194,26 @@ impl Asking {
         }
         many(ui, palette, refused, clock, is_new)
     }
+}
+
+/// La couche de la question.
+fn layer() -> LayerId {
+    LayerId::new(Order::Foreground, egui::Id::unique("Question"))
+}
+
+/// Ce que contient la question, pour un lecteur d'écran. Vide à sa première image.
+pub fn nodes(ctx: &egui::Context) -> Vec<NodeId> {
+    ctx.viewport(|viewport| {
+        let all = viewport.prev_pass.widgets.get_layer(layer());
+        all.map(|one| one.id.accesskit_id()).collect()
+    })
+}
+
+/// Vrai si le clavier est dans la question.
+fn has_keyboard(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|memory| memory.focused());
+    let focused = focused.and_then(|id| ctx.read_response(id));
+    focused.is_some_and(|one| one.layer_id == layer())
 }
 
 /// Une question. Rend le bouton pressé ; Échap en presse un aussi, qui ne perd rien.
@@ -304,7 +385,7 @@ pub fn window<R>(
     content: impl FnOnce(&mut Ui) -> Option<R>,
 ) -> (Option<R>, bool) {
     let ctx = ui.ctx();
-    let id = egui::Id::unique("Question");
+    let id = layer().id;
     let area = Modal::default_area(id)
         .accessible_name(title)
         .role(Role::AlertDialog);

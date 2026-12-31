@@ -2,9 +2,10 @@
 //! Les règles sont dans [`kyf_app::tabs`], les phrases dans [`kyf_app::file_texts`].
 
 use super::{App, Sample, drawings, drop_objects, keep_name};
-use crate::asking::{Answer, Refused};
+use crate::asking::{self, Answer, Refused};
 use crate::banner::{self, Banner};
 use crate::bar::{Bars, EDGE};
+use crate::calls::Calls;
 use crate::dialogs::{Dialogs, Wanted};
 use crate::input;
 use crate::meter::Meter;
@@ -17,11 +18,12 @@ use crate::theme::Palette;
 use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::file_texts::{self, Asked, Button};
-use kyf_app::files::{FormatError, Leaving, LeftoverId, NotOpened, State, Unopened, Work, shown_path};
+use kyf_app::files::{FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path};
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
 use kyf_app::texts::Notice;
 use kyf_app::tools::Tools;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
@@ -31,6 +33,10 @@ const LAST: Duration = Duration::from_secs(2);
 /// Après ce temps sans toucher au clavier, une question peut le prendre : sinon, la touche suivante y répondrait. Le second vaut dans
 /// un champ.
 const QUIET: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// Le même temps après un clic : le second d'un double clic y répondrait.
+const DOUBLE: Duration = Duration::from_millis(500);
+/// Après ce temps sans rien toucher, un nom ouvert ou un câble en main ne retient plus une question.
+const LONG: Duration = Duration::from_secs(10);
 /// Le temps, en secondes, pendant lequel un bandeau ressort.
 const RECALL: f64 = 1.2;
 /// Le disque répond parfois dans l'instant : on relève alors sa réponse sans attendre l'image suivante. Ce nombre de fois au plus.
@@ -42,6 +48,54 @@ enum Purpose {
     Open,
     SaveAs(Work),
     Find(Work),
+}
+
+/// Ce que l'utilisateur vient de faire, pour ne pas poser une question au milieu.
+#[derive(Default)]
+struct Hands {
+    /// La dernière image lue : une fenêtre réduite rend toujours la même.
+    pass: Option<u64>,
+    /// La dernière fois que l'on a tapé quelque chose.
+    typed: Option<Duration>,
+    /// Le dernier clic.
+    clicked: Option<Duration>,
+    /// Le dernier signe de vie, souris comprise.
+    moved: Option<Duration>,
+    /// Il vient de demander quelque chose au disque, et n'a rien fait depuis : il en attend la réponse, question comprise.
+    demands: bool,
+    /// Depuis quand une question attend.
+    waits: Option<Duration>,
+}
+
+impl Hands {
+    /// À lire une fois par image, avant que chacun ne prenne ses touches.
+    fn read(&mut self, ctx: &Context, now: Duration) {
+        let pass = Some(ctx.cumulative_pass_nr());
+        if std::mem::replace(&mut self.pass, pass) == pass {
+            return;
+        }
+        ctx.input(|input| {
+            for event in &input.events {
+                self.moved = Some(now);
+                match event {
+                    // Un raccourci avec Ctrl ne répond à aucune question.
+                    Event::Text(_) | Event::Paste(_) => self.typed = Some(now),
+                    Event::Key {
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !modifiers.command => self.typed = Some(now),
+                    Event::PointerButton { pressed, .. } => {
+                        self.clicked = Some(now);
+                        self.demands &= !pressed;
+                        continue;
+                    }
+                    _ => continue,
+                }
+                self.demands = false;
+            }
+        });
+    }
 }
 
 /// Ce qui concerne les fichiers, d'une image à l'autre.
@@ -62,8 +116,11 @@ pub(super) struct Files {
     is_done: bool,
     /// La question de la fermeture est déjà à l'écran.
     is_asking: bool,
-    /// La dernière fois que l'on a tapé quelque chose.
-    typed: Option<Duration>,
+    /// La fenêtre doit passer devant. Vrai quand, réduite, on lui a déjà dit de se rouvrir.
+    comes: Option<bool>,
+    hands: Hands,
+    /// Ce que le disque a répondu pendant un geste, et qui montrerait un autre schéma.
+    kept: VecDeque<Reply>,
     /// Ce qui est arrivé, et reste à dire.
     told: Vec<Told>,
     /// Où en étaient les onglets à la dernière image.
@@ -88,7 +145,9 @@ impl Files {
             is_leaving: false,
             is_done: false,
             is_asking: false,
-            typed: None,
+            comes: None,
+            hands: Hands::default(),
+            kept: VecDeque::new(),
             told: Vec::new(),
             looks: Vec::new(),
             slide: Slide::default(),
@@ -127,6 +186,12 @@ impl App {
         self
     }
 
+    /// Écoute les autres lancements.
+    pub fn set_calls(&mut self, calls: Calls, ctx: &Context) {
+        self.calls = calls;
+        self.calls.listen(ctx);
+    }
+
     /// Emploie un autre disque, pour les essais.
     pub fn set_store(&mut self, store: Box<dyn Store>) {
         self.open.store = store;
@@ -145,11 +210,16 @@ impl App {
     /// À chaque image, même fenêtre réduite : le disque, la fermeture, et ce qui répond de loin.
     pub fn turn(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
+        self.files.hands.read(ctx, now);
         let is_active = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
         if std::mem::replace(&mut self.files.is_active, is_active) != is_active {
             self.open.tabs.activate(is_active, now);
         }
         self.answered(ctx, now);
+        // En pleine fermeture, un appel attend : il la retiendra au dernier moment, ou sera servi si elle s'arrête.
+        if !self.files.is_leaving && !self.files.is_done && self.calls.receive() {
+            self.files.comes = Some(false);
+        }
         let wanted = ctx.input(|input| input.viewport().close_requested());
         if wanted && !self.files.is_done {
             self.begin_leaving(ctx, now);
@@ -179,28 +249,44 @@ impl App {
     pub(super) fn turn_again(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
         self.exchange(ctx, now);
-        let is_new = self.settle(now) | self.seek(ctx);
-        if self.hear() || is_new || self.looks(now) != self.files.looks {
+        let is_new = self.settle(now) | self.hear() | self.seek(ctx);
+        if is_new || self.looks(now) != self.files.looks {
             ctx.request_repaint();
         }
     }
 
-    /// Pose la question de la reprise dès qu'elle ne gêne personne. Vrai si elle vient d'arriver.
+    /// Pose ce qui est à demander dès que cela ne gêne personne : une touche destinée à autre chose y répondrait. Vrai si une question
+    /// vient d'arriver.
     fn seek(&mut self, ctx: &Context) -> bool {
         let now = self.open.now(ctx);
-        let writes = |event: &Event| matches!(event, Event::Text(_) | Event::Key { .. } | Event::Paste(_));
-        if ctx.input(|input| input.events.iter().any(writes)) {
-            self.files.typed = Some(now);
+        let question = self.open.tabs.question(now);
+        let waits = self.asking.waits(question.as_ref(), &self.open.tabs);
+        let since = waits.then(|| *self.files.hands.waits.get_or_insert(now));
+        self.files.hands.waits = since;
+        let Some(since) = since else {
+            return self.asking.turn(question, &self.open.tabs, false, false);
+        };
+        let left = self.patience(ctx, now, since);
+        let is_time = left == Some(Duration::ZERO);
+        let is_answer = self.files.is_leaving || self.files.hands.demands;
+        let asks = is_time || is_answer && self.is_still(ctx);
+        // Ce qu'un arrêt a laissé ne répond à aucune demande, et se dit une fois les fichiers ouverts.
+        let is_loaded = self.open.tabs.is_opening() == 0 || now >= since + LONG;
+        let resumes = is_time && is_loaded && !self.files.is_leaving;
+        let is_new = self.asking.turn(question, &self.open.tabs, asks, resumes);
+        if is_new {
+            self.make_way(ctx);
+        } else if let Some(left) = left {
+            let left = if left.is_zero() {
+                (since + LONG).saturating_sub(now)
+            } else {
+                left
+            };
+            if !left.is_zero() {
+                ctx.request_repaint_after(left);
+            }
         }
-        // Le clavier reste souvent dans la recherche : on n'y écrit pas pour autant.
-        let is_field = self.keyboard.is_some_and(|(_, is_field)| is_field);
-        let quiet = |typed: Duration| (typed + QUIET[usize::from(is_field)]).saturating_sub(now);
-        let left = self.files.typed.map(quiet).unwrap_or_default();
-        let is_free = self.is_free(ctx) && left.is_zero();
-        if !left.is_zero() && self.asking.recovery.waits(&self.open.tabs) {
-            ctx.request_repaint_after(left);
-        }
-        self.asking.recovery.turn(&self.open.tabs, is_free)
+        is_new
     }
 
     fn looks(&self, now: Duration) -> Vec<(Work, State, bool)> {
@@ -215,23 +301,46 @@ impl App {
         std::mem::replace(&mut self.open.store, nowhere).finish(LAST);
     }
 
-    /// Vrai si une question ou un refus passe avant tout le reste.
-    pub(super) fn asks(&self, ctx: &Context) -> bool {
-        self.asking.has_refusals()
-            || self.asking.recovery.is_open()
-            || self.open.tabs.question(self.open.now(ctx)).is_some()
+    /// Vrai si une question ou un refus est posé : il passe avant tout le reste.
+    pub(super) fn asks(&self) -> bool {
+        self.asking.is_open()
     }
 
-    /// Vrai si l'utilisateur n'est au milieu de rien : ni geste, ni nom, ni recherche, ni menu, ni fichier en train de s'ouvrir.
-    fn is_free(&self, ctx: &Context) -> bool {
-        let has_hands = self.tools.is_busy()
-            || self.tools.placing().is_some()
+    /// Vrai si aucun geste n'est en cours, et si rien d'autre n'a la parole.
+    fn is_still(&self, ctx: &Context) -> bool {
+        let has_hands = self.tools.is_busy() || ctx.input(|input| input.pointer.any_down());
+        !(has_hands || self.files.asked.is_some() || self.files.is_done || self.meter.running())
+    }
+
+    /// Combien de temps attendre encore pour poser une question qui attend depuis `since`. `None` : la fin du geste.
+    fn patience(&self, ctx: &Context, now: Duration, since: Duration) -> Option<Duration> {
+        if !self.is_still(ctx) {
+            return None;
+        }
+        let hands = &self.files.hands;
+        // Le clavier reste souvent dans la recherche : on n'y écrit pas pour autant.
+        let is_field = self.keyboard.is_some_and(|(_, is_field)| is_field);
+        let typed = hands.typed.map(|typed| typed + QUIET[usize::from(is_field)]);
+        let clicked = hands.clicked.map(|clicked| clicked + DOUBLE);
+        let holds = self.tools.placing().is_some()
             || self.tools.cable().is_some()
-            || ctx.input(|input| input.pointer.any_down());
-        let writes = self.rename.is_open() || self.insert.is_open();
-        let waits = self.files.asked.is_some() || self.open.tabs.is_opening() > 0;
-        let is_away = self.files.is_leaving || self.files.is_done || self.meter.running();
-        !(has_hands || writes || waits || is_away || egui::Popup::is_any_open(ctx))
+            || self.rename.is_open()
+            || self.insert.is_open()
+            || egui::Popup::is_any_open(ctx);
+        let long = hands.moved.map_or(since, |moved| moved.max(since)) + LONG;
+        let until = if holds {
+            long
+        } else {
+            typed.max(clicked).unwrap_or_default().min(long)
+        };
+        Some(until.saturating_sub(now))
+    }
+
+    /// Une question vient d'arriver : le nom qui s'écrivait est gardé, et rien d'ouvert ne reste sous elle.
+    fn make_way(&mut self, ctx: &Context) {
+        keep_name(ctx, &mut self.rename, self.open.session_mut());
+        self.insert.close();
+        egui::Popup::close_all(ctx);
     }
 
     /// La croix de la fenêtre. Ce qui est en train de se faire est d'abord gardé.
@@ -239,6 +348,7 @@ impl App {
         if std::mem::replace(&mut self.files.is_leaving, true) {
             return;
         }
+        self.files.hands.demands = true;
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         drop_objects(ctx, &mut self.tools, self.open.desk());
         self.open.tabs.quit(now);
@@ -249,6 +359,16 @@ impl App {
     /// Windows qui s'arrête ne passe pas par ici : il n'attend aucune réponse. Les copies de reprise sont là pour cela.
     fn leave_or_wait(&mut self, ctx: &Context, now: Duration, wanted: bool) {
         if self.open.tabs.is_ready_to_quit(now) {
+            if !self.calls.leave(ctx) {
+                // Un double clic au même instant : le programme lancé compte sur cette fenêtre, et s'est déjà arrêté.
+                self.open.tabs.stay(now);
+                (self.files.is_leaving, self.files.comes) = (false, Some(false));
+                if wanted {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                self.exchange(ctx, now);
+                return;
+            }
             (self.files.is_done, self.files.is_leaving) = (true, false);
             if !wanted {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -260,17 +380,52 @@ impl App {
         }
         let asks = matches!(self.open.tabs.question(now), Some(Question::Leave(_)));
         if asks && (wanted || !self.files.is_asking) {
-            // Demandée depuis la barre des tâches, la fenêtre est peut-être réduite.
-            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            // Demandée depuis la barre des tâches, la fenêtre est peut-être réduite, ou derrière une autre.
+            self.files.comes = Some(false);
             ctx.request_repaint();
         }
         self.files.is_asking = asks;
     }
 
+    /// Vrai quand c'est le moment de demander le premier plan à Windows : une fois par appel. Une fenêtre réduite se rouvre d'abord,
+    /// à sa taille d'avant.
+    pub fn comes(&mut self, ctx: &Context) -> bool {
+        let Some(is_rising) = self.files.comes else {
+            return false;
+        };
+        let (is_small, is_active) = ctx.input(|input| {
+            let window = input.viewport();
+            (window.minimized == Some(true), window.focused == Some(true))
+        });
+        if is_small {
+            if !is_rising {
+                self.files.comes = Some(true);
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.request_repaint();
+            }
+            return false;
+        }
+        self.files.comes = None;
+        !is_active
+    }
+
+    /// Passe devant, comme on vient de le demander. Si Windows refuse, la fenêtre clignote dans la barre des tâches, sans insister.
+    pub(super) fn come(&mut self, ctx: &Context, frame: &eframe::Frame) {
+        if self.comes(ctx) && !self.files.dialogs.come_front(frame) {
+            let calm = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(calm));
+        }
+    }
+
     /// Relève les réponses du disque, et lui envoie ce qui est dû. N'attend rien.
     pub(super) fn exchange(&mut self, ctx: &Context, now: Duration) {
-        // Un geste tenu appartient au schéma qui se voit : ce qui en montrerait un autre attend qu'il finisse.
+        // Les fichiers confiés par un autre lancement, comme ceux que l'on dépose : une question passe d'abord.
+        if !self.files.is_leaving && !self.files.is_done && !self.meter.running() && !self.asks() {
+            let called = self.calls.take();
+            if !called.is_empty() {
+                self.open_paths(called);
+            }
+        }
         let is_free = !self.tools.is_busy();
         let closes = |app: &Self| {
             let shown = app.open.tabs.shown();
@@ -281,7 +436,7 @@ impl App {
         }
         for _ in 0..TURNS {
             let mut is_quiet = true;
-            while is_free && let Some(reply) = self.open.store.receive() {
+            while let Some(reply) = self.next_reply(is_free) {
                 if self.open.brings(&reply) {
                     self.leave_plan(ctx);
                 }
@@ -304,6 +459,23 @@ impl App {
         if let Some(wake) = self.open.tabs.wake(now) {
             ctx.request_repaint_after(wake.saturating_sub(now));
         }
+    }
+
+    /// La réponse du disque à lire. Un geste tenu appartient au schéma qui se voit : ce qui en montrerait un autre attend qu'il
+    /// finisse, et ce qui le suit pour le même travail aussi. Le reste passe : un travail bien gardé doit se savoir.
+    fn next_reply(&mut self, is_free: bool) -> Option<Reply> {
+        let kept = &mut self.files.kept;
+        if is_free && let Some(reply) = kept.pop_front() {
+            return Some(reply);
+        }
+        while let Some(reply) = self.open.store.receive() {
+            let is_after = kept.iter().any(|one| work_of(one) == work_of(&reply));
+            if is_free || !is_after && !self.open.disturbs(&reply) {
+                return Some(reply);
+            }
+            kept.push_back(reply);
+        }
+        None
     }
 
     /// Le schéma que l'on regarde va peut-être changer : ce qui est en main est à lui. Un nom qui s'écrit est gardé.
@@ -398,7 +570,10 @@ impl App {
             });
         });
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
-        if self.asks(ctx) || self.tools.is_busy() || self.meter.running() {
+        if self.asks() {
+            shield(ctx);
+        }
+        if self.asks() || self.tools.is_busy() || self.meter.running() {
             return;
         }
         let dropped: Vec<PathBuf> = dropped.iter().map(|file| file.path().to_owned()).collect();
@@ -414,6 +589,7 @@ impl App {
 
     /// Ouvre ces fichiers, chacun dans son onglet.
     pub(super) fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        self.files.hands.demands = true;
         let asked = paths.len();
         // « nom:flux » désigne un contenu caché dans un fichier, jamais un schéma.
         let is_plain = |path: &PathBuf| {
@@ -435,6 +611,7 @@ impl App {
     /// Fait une action des fichiers ou des onglets, pour l'onglet que l'on regarde.
     pub(super) fn act_on_files(&mut self, action: Action, ctx: &Context) {
         let now = self.open.now(ctx);
+        self.files.hands.demands = true;
         ctx.request_repaint();
         let Some(shown) = self.open.shown() else {
             return;
@@ -541,12 +718,14 @@ impl App {
             Purpose::Open => self.open_paths(paths),
             Purpose::SaveAs(work) => {
                 if let Some(path) = paths.first() {
+                    self.files.hands.demands = true;
                     self.open.tabs.save_as(work, path, now);
                     self.files.is_leaving = false;
                 }
             }
             Purpose::Find(work) => {
                 if let Some(path) = paths.into_iter().next() {
+                    self.files.hands.demands = true;
                     self.open.tabs.find(work, path);
                 }
             }
@@ -556,6 +735,7 @@ impl App {
     /// Le bouton d'un bandeau, d'un message ou d'un refus, pour cet onglet.
     pub(super) fn press(&mut self, button: Button, work: Work, ctx: &Context) {
         let now = self.open.now(ctx);
+        self.files.hands.demands = true;
         ctx.request_repaint();
         match button {
             Button::SaveAs(_) => {
@@ -577,6 +757,7 @@ impl App {
     pub(super) fn act_on_tabs(&mut self, asks: Vec<strip::Ask>, ctx: &Context) {
         let now = self.open.now(ctx);
         for ask in asks {
+            self.files.hands.demands = true;
             ctx.request_repaint();
             match ask {
                 strip::Ask::Show(work) => {
@@ -672,6 +853,7 @@ impl App {
         let ctx = ui.ctx();
         let now = self.open.now(ctx);
         let question = self.open.tabs.question(now);
+        let question = question.filter(|question| self.asking.poses(question));
         let asked = question.and_then(|question| {
             let asked = self.asked_text(&question)?;
             Some((question, asked))
@@ -817,4 +999,29 @@ impl App {
     pub(super) fn stand_over(&mut self, frame: &eframe::Frame) {
         self.files.dialogs.stand_over(frame);
     }
+}
+
+/// Le travail dont parle cette réponse.
+fn work_of(reply: &Reply) -> Work {
+    match reply {
+        Reply::File(errand, _) => errand.work(),
+        Reply::Recovery(work, _) => *work,
+    }
+}
+
+/// Rien ne répond derrière une question : ni ce que presse un lecteur d'écran, qui se passe de la souris, ni une touche restée
+/// enfoncée depuis la question d'avant.
+fn shield(ctx: &Context) {
+    let own = asking::nodes(ctx);
+    ctx.input_mut(|input| {
+        input.events.retain(|event| match event {
+            Event::AccessKitActionRequest(request) => own.contains(&request.target_node),
+            Event::Key {
+                key: egui::Key::Enter | egui::Key::Space | egui::Key::Escape,
+                repeat: true,
+                ..
+            } => false,
+            _ => true,
+        });
+    });
 }

@@ -867,3 +867,41 @@ fn annuler_pendant_que_celle_du_disque_arrive_n_enregistre_rien() {
     pass(&mut world, s(10));
     assert_eq!((world.state(), world.document()), (State::Saved, small(7)));
 }
+
+/// Un onglet qui arrive pendant la fermeture se ferme aussi : même si son partage ne répond plus, kyfTopo finit par quitter.
+#[test]
+fn un_onglet_arrive_pendant_la_fermeture_ne_la_retient_pas() {
+    const FAR: &str = "/partage/loin.kyftopo";
+    for how in ["rouvert", "ouvert", "modifié"] {
+        let mut world = opened();
+        world.disk.put(FAR, &bytes(small(3)));
+        if how == "rouvert" {
+            let far = world.open(FAR);
+            world.tabs.close(far, world.now);
+            pass(&mut world, s(1));
+        }
+        world.slow(ms(1800), ms(20));
+        world.edit(20.0);
+        world.tabs.quit(world.now);
+        pass(&mut world, ms(20));
+        world.slow(ms(20), ms(20));
+        if how == "rouvert" {
+            world.tabs.reopen(world.now);
+        } else {
+            world.tabs.open([PathBuf::from(FAR)]);
+        }
+        pass(&mut world, ms(50));
+        assert_eq!(world.tabs.all().len(), 2, "{how}");
+        world.mute(FAR, true);
+        if how != "ouvert" {
+            world.edit(40.0);
+        }
+        let work = world.document();
+        let start = world.now;
+        while !world.tabs.is_ready_to_quit(world.now) {
+            pass(&mut world, ms(100));
+            assert!(world.now - start < s(10), "{how} : la fermeture ne finit pas");
+        }
+        assert!(world.is_kept(&work), "{how}");
+    }
+}

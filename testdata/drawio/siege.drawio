@@ -1,0 +1,82 @@
+<mxfile host="exemple.invalid" version="24.0.0" pages="2">
+  <diagram id="siege" name="Siège">
+    <mxGraphModel dx="800" dy="600" grid="1" gridSize="10" page="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="z1" value="Site de Lyrane" style="swimlane;startSize=24;html=1;fillColor=#dae8fc;" vertex="1" parent="1">
+          <mxGeometry x="40" y="160" width="560" height="320" as="geometry"/>
+        </mxCell>
+        <mxCell id="net" value="Internet" style="ellipse;shape=cloud;whiteSpace=wrap;html=1;" vertex="1" parent="1">
+          <mxGeometry x="240" y="20" width="120" height="80" as="geometry"/>
+        </mxCell>
+        <mxCell id="fw" value="&lt;b&gt;FW-LYR-1&lt;/b&gt;&lt;br&gt;192.0.2.1/30" style="shape=mxgraph.cisco.security.firewall;html=1;fillColor=#036897;strokeColor=#ffffff;verticalLabelPosition=bottom;" vertex="1" parent="z1">
+          <mxGeometry x="230" y="40" width="64" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="sw" value="SW-LYR-1&lt;div&gt;10.20.0.2/24&lt;/div&gt;" style="sketch=0;shape=mxgraph.cisco.switches.workgroup_switch;html=1;fillColor=#036897;strokeColor=#ffffff;" vertex="1" parent="z1">
+          <mxGeometry x="210" y="150" width="101" height="50" as="geometry"/>
+        </mxCell>
+        <UserObject id="srv" label="%nom%" placeholders="1" nom="SRV-LYR-1" ip="10.20.0.10" garantie="2028">
+          <mxCell style="shape=image;html=1;image=img/lib/clip_art/computers/Server_Tower_128x128.png;" vertex="1" parent="z1">
+            <mxGeometry x="60" y="230" width="60" height="60" as="geometry"/>
+          </mxCell>
+        </UserObject>
+        <mxCell id="ap" value="AP-LYR-1" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="z1">
+          <mxGeometry x="400" y="235" width="100" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="note" value="Plan inventé, pour les essais" style="text;html=1;strokeColor=none;fillColor=none;" vertex="1" parent="1">
+          <mxGeometry x="40" y="500" width="240" height="30" as="geometry"/>
+        </mxCell>
+        <mxCell id="c1" value="" style="endArrow=none;html=1;" edge="1" parent="1" source="net" target="fw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c1b" value="WAN" style="edgeLabel;html=1;" connectable="0" vertex="1" parent="c1">
+          <mxGeometry x="0.7" relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2" value="Trunk 10,20" style="edgeStyle=orthogonalEdgeStyle;endArrow=none;html=1;" edge="1" parent="z1" source="fw" target="sw">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2a" value="Gi0/1" style="edgeLabel;html=1;" connectable="0" vertex="1" parent="c2">
+          <mxGeometry x="-0.8" relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c2b" value="Gi1/0/48" style="edgeLabel;html=1;" connectable="0" vertex="1" parent="c2">
+          <mxGeometry x="0.8" relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c3" value="Fibre 10G" style="edgeStyle=orthogonalEdgeStyle;endArrow=none;html=1;dashed=1;" edge="1" parent="z1" source="sw" target="srv">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points"><mxPoint x="90" y="175"/></Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="c4" value="" style="edgeStyle=orthogonalEdgeStyle;html=1;strokeColor=#d79b00;" edge="1" parent="z1" source="sw" target="ap">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c4b" value="Gi1/0/12 VLAN 30" style="edgeLabel;html=1;" connectable="0" vertex="1" parent="c4">
+          <mxGeometry x="-0.6" relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="c5" value="" style="endArrow=none;html=1;" edge="1" parent="1" source="fw">
+          <mxGeometry relative="1" as="geometry"><mxPoint x="700" y="230" as="targetPoint"/></mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="etage" name="Étage 1">
+    <mxGraphModel>
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="legende" value="VLAN 10 : Bureautique&lt;br&gt;VLAN 20 : Voix" style="text;html=1;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="160" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="sw" value="SW-ETAGE" style="shape=mxgraph.cisco19.rect;prIcon=l2_switch;html=1;" vertex="1" parent="1">
+          <mxGeometry x="200" y="80" width="50" height="50" as="geometry"/>
+        </mxCell>
+        <mxCell id="pc" value="PC-12" style="shape=mxgraph.networks.pc;html=1;" vertex="1" parent="1">
+          <mxGeometry x="200" y="240" width="50" height="40" as="geometry"/>
+        </mxCell>
+        <mxCell id="c" value="VLAN 10" style="curved=1;endArrow=none;html=1;" edge="1" parent="1" source="sw" target="pc">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

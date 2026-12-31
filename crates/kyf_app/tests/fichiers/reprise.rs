@@ -107,6 +107,28 @@ fn voir_les_deux_ouvre_le_travail_sans_fichier() {
     assert_eq!(world.said(), [Notice::Back("a (reprise)".into())]);
 }
 
+/// kyfTopo s'arrête entre l'enregistrement et le retrait de la copie : le fichier dit tout, il n'y a rien à demander.
+#[test]
+fn une_copie_deja_dans_son_fichier_s_en_va_sans_question() {
+    for (path, is_kept) in [(A, false), ("/partage/a.kyftopo", true)] {
+        let mut world = World::new();
+        world.disk.put(path, &bytes(small(1)));
+        world.open(path);
+        world.edit(20.0);
+        // L'enregistrement se fait tout de suite, et sa réponse n'arrive jamais.
+        world.slow(s(600), ms(20));
+        world.pass(s(5));
+        let work = world.document();
+        assert_eq!(world.read(path).unwrap(), work);
+        assert_eq!(world.local("reprise").len(), 1);
+        let world = restarted(world);
+        // Un partage ne se touche pas sans un geste.
+        assert_eq!(world.tabs.leftovers().len(), usize::from(is_kept));
+        assert_eq!(world.local("reprise").len(), usize::from(is_kept));
+        assert_eq!((world.read(path).unwrap(), world.tabs.unreadable()), (work, 0));
+    }
+}
+
 /// Fermer kyfTopo ne veut pas dire abandonner un dessin ; fermer son onglet, si.
 #[test]
 fn un_schema_sans_fichier_revient_seul_sauf_si_on_l_a_ferme() {

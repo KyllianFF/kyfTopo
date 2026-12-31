@@ -31,7 +31,7 @@ pub use open::{OpenFile, Outside, Saved, Work, openable};
 pub use pace::Pace;
 pub use post::{Entry as PostEntry, MAX_MESSAGE, Post};
 pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
-pub use system::{SystemDisk, session};
+pub use system::{SystemDisk, give_front, session};
 pub use tidy::tidy;
 pub use versions::{Reason, Versions};
 pub use write::Kept;

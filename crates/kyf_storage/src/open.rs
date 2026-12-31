@@ -5,7 +5,7 @@ use crate::{
     Cause, Disk, Fault, Fingerprint, Kept, Look, Reason, Secrecy, Step, StorageError, Versions, names, tidy,
 };
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -59,6 +59,8 @@ pub struct OpenFile {
     seen: Option<Look>,
     /// Chiffré une fois, il compte comme chiffré jusqu'à la fin.
     secrecy: Secrecy,
+    /// L'utilisateur accepte que ce fichier-ci ne le soit pas.
+    in_clear: bool,
     tidied: bool,
 }
 
@@ -94,16 +96,35 @@ pub enum Outside {
 }
 
 /// Refuse un chemin sans racine. Sous Windows, un dossier joint à `z:nom` donne `z:nom` : le dossier choisi disparaît, et le fichier
-/// irait dans le dossier courant d'un autre lecteur.
+/// irait dans le dossier courant d'un autre lecteur. Refuse aussi un appareil ou un canal : l'ouvrir peut attendre sans fin, ou parler à
+/// un autre programme.
 fn rooted(path: &Path) -> Result<(), StorageError> {
-    if path.has_root() {
+    if path.has_root() && !is_device(path) {
         Ok(())
     } else {
         Err(Fault::new(Cause::Name).at(Step::Locate))
     }
 }
 
-/// Refuse un chemin qui ne mène pas là où il se lit : il n'est pas entier, ou son nom a un deux-points, et Windows y lirait un flux
+/// `\\.\…`, `\\?\…` sauf un disque ou un partage, et les canaux d'un poste, que Windows range avec ses partages.
+fn is_device(path: &Path) -> bool {
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => false,
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+            // `//?/` et `//./` : Windows les lit comme `\\?\` et `\\.\`.
+            [".", "?"].iter().any(|name| server == *name)
+                || ["pipe", "mailslot"]
+                    .iter()
+                    .any(|name| share.eq_ignore_ascii_case(name))
+        }
+        Prefix::DeviceNS(_) | Prefix::Verbatim(_) => true,
+    }
+}
+
+/// Refuse un chemin qui ne mène pas là où il se lit : il n'est pas entier, il désigne un appareil, ou son nom a un deux-points, et Windows y lirait un flux
 /// caché du fichier. À demander avant de le montrer au disque. Les autres noms que [`OpenFile::create`] refuse peuvent exister : ceux-là
 /// s'ouvrent.
 ///
@@ -143,6 +164,7 @@ impl OpenFile {
             set_aside: None,
             seen: Some(seen),
             secrecy: seen.secrecy,
+            in_clear: false,
             tidied: false,
         };
         Ok((file, bytes))
@@ -207,6 +229,7 @@ impl OpenFile {
             seen,
             // Un dossier chiffré chiffre ce qui y naît, sans qu'on le demande.
             secrecy: seen.map_or(secrecy, |look| look.secrecy),
+            in_clear: false,
             tidied: false,
         };
         let saved = Saved {
@@ -239,6 +262,13 @@ impl OpenFile {
         self.secrecy
     }
 
+    /// Ce que ce travail doit à son fichier : `secrecy`, s'il a été chiffré un jour, même dans un autre fichier ou une copie de
+    /// reprise ; `in_clear`, si l'utilisateur accepte que ce fichier-ci ne le soit pas. Ses versions le restent.
+    pub fn protect(&mut self, secrecy: Secrecy, in_clear: bool) {
+        self.secrecy = self.secrecy.max(secrecy);
+        self.in_clear = in_clear;
+    }
+
     /// L'empreinte du dernier contenu connu.
     pub fn fingerprint(&self) -> Fingerprint {
         self.known
@@ -260,7 +290,8 @@ impl OpenFile {
     ///
     /// # Errors
     /// Le fichier n'est pas remplacé, sauf à l'étape [`Step::Verify`] et, réseau coupé, [`Step::Replace`] : on ne sait pas. Dans
-    /// tous les cas, il est entier, et le travail n'est pas enregistré. Recommencer est toujours sans danger.
+    /// tous les cas, il est entier, et le travail n'est pas enregistré. Recommencer est toujours sans danger. [`Cause::Exposed`] : le
+    /// système ne chiffre plus ce fichier. Rien n'est écrit, pas même un temporaire, avant [`OpenFile::protect`].
     pub fn save<D: Disk>(
         &mut self,
         disk: &D,
@@ -286,6 +317,14 @@ impl OpenFile {
                 return Err(Fault::new(cause).at(Step::Locate));
             }
             let secrecy = disk.secrecy(&dress);
+            if secrecy < self.secrecy && !self.in_clear {
+                // S'il a changé ailleurs, c'est cela qui se dit d'abord ; s'il a déjà ce contenu, il n'y a rien à écrire.
+                let (before, _guard) = self.current(disk, &target, fingerprint, &mut patience)?;
+                if before.is_some() {
+                    return Err(Fault::new(Cause::Exposed).at(Step::Compare));
+                }
+                break 'dress;
+            }
             self.secrecy = self.secrecy.max(secrecy);
             let temporary = Temporary::write(disk, folder, bytes, Some(&dress), secrecy, &mut patience)?;
             loop {

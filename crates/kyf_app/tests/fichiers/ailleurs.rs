@@ -9,7 +9,7 @@ use kyf_storage::Disk;
 use std::path::Path;
 
 const FAR: &str = "/partage/loin.kyftopo";
-const KEY: &str = "/usb/cle.kyftopo";
+pub const KEY: &str = "/usb/cle.kyftopo";
 
 /// Un schéma ouvert sur le partage, qui se tait ensuite.
 fn far() -> World {
@@ -227,7 +227,7 @@ fn enregistrer_sous_son_propre_nom_enregistre() {
 }
 
 /// Un schéma que Windows chiffre, sur un poste dont la clé et le partage ne chiffrent pas.
-fn secret(folder: &str) -> World {
+pub fn secret(folder: &str) -> World {
     let mut world = World::new();
     world.disk.never_encrypts(folder);
     world.disk.put(A, &bytes(small(1)));

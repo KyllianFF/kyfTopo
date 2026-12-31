@@ -4,13 +4,13 @@
 //! ouvert à d'autres. Au moindre doute, une nouvelle fenêtre s'ouvre : rien de ce qui a été demandé ne se perd.
 
 use crate::files::Folders;
-use kyf_storage::{Disk, Post, PostEntry, SystemDisk};
+use kyf_storage::{Disk, Post, PostEntry, SystemDisk, give_front};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,13 @@ impl fmt::Debug for Call {
     }
 }
 
+impl Call {
+    /// Sa part de [`MAX_PATHS`]. Un appel sans fichier compte aussi.
+    fn cost(&self) -> usize {
+        self.paths.len().max(1)
+    }
+}
+
 /// Ce que devient un lancement.
 pub enum Launch<D: Disk = SystemDisk> {
     /// La fenêtre ouverte s'en charge : ce programme n'a plus qu'à s'arrêter.
@@ -69,19 +76,30 @@ impl<D: Disk> fmt::Debug for Launch<D> {
 
 impl Launch {
     /// Au démarrage, avant toute fenêtre, avec les fichiers donnés au programme. Attend trois secondes au plus, et seulement si une
-    /// autre fenêtre est ouverte.
+    /// autre fenêtre est ouverte. Lui cède avant cela le droit de passer devant, que Windows ne donne qu'au programme qui vient d'être
+    /// lancé.
     pub fn start(folders: &Folders, paths: &[PathBuf]) -> Self {
-        Self::with(SystemDisk, folders, paths, ANSWER)
+        Self::meet(SystemDisk, folders, paths, ANSWER, give_front)
     }
 }
 
 impl<D: Disk> Launch<D> {
-    /// Avec un autre disque et une autre attente, pour les essais.
+    /// Avec un autre disque et une autre attente, pour les essais. Ne touche pas au premier plan.
     pub fn with(disk: D, folders: &Folders, paths: &[PathBuf], limit: Duration) -> Self {
+        Self::meet(disk, folders, paths, limit, |_| {})
+    }
+
+    fn meet(
+        disk: D,
+        folders: &Folders,
+        paths: &[PathBuf],
+        limit: Duration,
+        give_front: impl FnOnce(u32),
+    ) -> Self {
         let (Some(folder), Some(message)) = (&folders.calls, written(paths)) else {
             return Self::Alone;
         };
-        match Post::enter(&disk, folder, &message, limit) {
+        match Post::enter(&disk, folder, &message, limit, give_front) {
             PostEntry::First(post) => Self::First(Place { disk, post }),
             PostEntry::Delivered => Self::Handed,
             PostEntry::Alone(_) => Self::Alone,
@@ -129,29 +147,34 @@ impl<D: Disk<Lock: Send> + Send + 'static> Place<D> {
     /// # Errors
     /// Le système ne donne pas de fil. La place est rendue.
     pub fn listen(self, wake: impl Fn() + Send + 'static) -> io::Result<Door> {
-        let (sender, calls) = channel();
         let state = Arc::new(State::default());
         let end = End(Arc::clone(&state));
         thread::Builder::new().name("appels".to_owned()).spawn(move || {
             // La place est rendue avant de dire que c'est fini, même sur une faute.
             let end = end;
             let place = self;
-            place.serve(&end.0, &sender, &wake);
+            place.serve(&end.0, &wake);
         })?;
-        Ok(Door { state, calls })
+        Ok(Door { state })
     }
 
-    fn serve(&self, state: &State, sender: &Sender<Call>, wake: &dyn Fn()) {
+    fn serve(&self, state: &State, wake: &dyn Fn()) {
         while !state.wait(GLANCE, |stage| stage.is_closed) {
-            if !self.post.is_waiting(&self.disk) || !state.takes() {
+            if !self.post.is_waiting(&self.disk) {
                 continue;
             }
-            let calls = self.post.take(&self.disk, read);
+            let Some(mut room) = state.takes() else { continue };
+            let fits = |call: &Call| {
+                let left = room.checked_sub(call.cost());
+                room = left.unwrap_or(0);
+                left.is_some()
+            };
+            let calls = self.post.take(&self.disk, read, fits);
             let is_any = !calls.is_empty();
-            for call in calls {
-                let _ = sender.send(call);
-            }
-            state.change(|stage| stage.is_taking = false);
+            state.change(|stage| {
+                stage.calls.extend(calls);
+                stage.is_taking = false;
+            });
             if is_any {
                 wake();
             }
@@ -161,6 +184,8 @@ impl<D: Disk<Lock: Send> + Send + 'static> Place<D> {
 
 #[derive(Default)]
 struct Stage {
+    /// Ceux que la fenêtre n'a pas encore reçus : [`MAX_PATHS`] fichiers au plus, à eux tous.
+    calls: VecDeque<Call>,
     is_closed: bool,
     /// Des messages sont peut-être pris, et pas encore rendus : leurs lancements comptent sur nous.
     is_taking: bool,
@@ -174,22 +199,29 @@ struct State {
 }
 
 impl State {
+    fn stage(&self) -> MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn change(&self, change: impl FnOnce(&mut Stage)) {
-        change(&mut self.stage.lock().unwrap_or_else(PoisonError::into_inner));
+        change(&mut self.stage());
         self.changed.notify_all();
     }
 
-    /// Annonce que des messages vont être pris. Faux si la fenêtre se ferme : ils ne le seront pas.
-    fn takes(&self) -> bool {
-        let mut stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
-        stage.is_taking = !stage.is_closed;
-        stage.is_taking
+    /// Annonce que des messages vont être pris, et rend la place qui reste. `None` si la fenêtre se ferme, ou n'a pas encore reçu les
+    /// précédents : aucun ne sera pris.
+    fn takes(&self) -> Option<usize> {
+        let mut stage = self.stage();
+        let waiting: usize = stage.calls.iter().map(Call::cost).sum();
+        let room = MAX_PATHS.saturating_sub(waiting);
+        stage.is_taking = !stage.is_closed && room > 0;
+        stage.is_taking.then_some(room)
     }
 
     /// Attend que ce soit vrai, `limit` au plus. Dit si ce l'est.
     fn wait(&self, limit: Duration, is_true: impl Fn(&Stage) -> bool) -> bool {
         let until = Instant::now() + limit;
-        let mut stage = self.stage.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut stage = self.stage();
         while !is_true(&stage) {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -214,7 +246,6 @@ impl Drop for End {
 /// Les appels des autres lancements. La lâcher rend la place.
 pub struct Door {
     state: Arc<State>,
-    calls: Receiver<Call>,
 }
 
 impl fmt::Debug for Door {
@@ -226,7 +257,7 @@ impl fmt::Debug for Door {
 impl Door {
     /// L'appel suivant, s'il y en a un. N'attend jamais.
     pub fn receive(&self) -> Option<Call> {
-        self.calls.try_recv().ok()
+        self.state.stage().calls.pop_front()
     }
 
     /// La fenêtre va se fermer : rend la place, puis les appels arrivés juste avant. S'il y en a, leurs lancements se sont déjà arrêtés
@@ -241,7 +272,7 @@ impl Door {
         if !self.state.wait(Duration::from_secs(1), |stage| stage.is_done) {
             self.state.wait(TAKING, |stage| stage.is_done || !stage.is_taking);
         }
-        self.calls.try_iter().collect()
+        self.state.stage().calls.drain(..).collect()
     }
 }
 

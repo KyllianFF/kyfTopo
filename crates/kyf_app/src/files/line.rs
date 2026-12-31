@@ -69,7 +69,7 @@ impl Folders {
             std::env::var_os("XDG_DATA_HOME").or_else(home)
         };
         let mut folders = Self::in_place(place.filter(|_| !is_trial))?;
-        // Deux séances d'un même compte n'ont pas le même écran : à chacune sa fenêtre.
+        // Deux séances d'un même compte n'ont pas le même écran, et deux postes peuvent partager ce dossier : à chacune sa fenêtre.
         folders.calls = session().and_then(|session| {
             let calls = folders.calls?;
             Some(calls.with_file_name(format!("fenetre-{session}")))

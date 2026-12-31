@@ -35,15 +35,15 @@ Un disque ou un partage qui ne connaît pas cette demande le dit (codes 1, 50, 8
 
 **Le même fichier par deux chemins** se reconnaît à son volume et à son numéro, même par un partage de ce poste (`\\localhost\C$`), dont le vrai chemin est différent. Sans ces numéros, seuls les vrais chemins se comparent. L'empreinte protège dans tous les cas. Les versions, elles, sont rangées par vrai chemin : un tel fichier en a deux dossiers.
 
-**La copie de reprise est un seul fichier**, donc une seule écriture sûre. La fiche qui dit d'où elle vient (`recovery.json`) est dans l'archive, mise par l'appelant : une fiche à côté pourrait ne plus aller avec sa copie après une coupure. Chaque fenêtre a son dossier, avec un verrou que Windows rend si elle meurt. Au lancement, seul ce dossier est lu ; le chemin d'origine, peut-être sur un partage, ne l'est pas.
+**La copie de reprise est un seul fichier**, donc une seule écriture sûre. La fiche qui dit d'où elle vient (`recovery.json`) est dans l'archive, mise par l'appelant : une fiche à côté pourrait ne plus aller avec sa copie après une coupure. Chaque fenêtre a son dossier, avec un verrou que Windows rend si elle meurt. Au lancement, ce dossier est lu, et le fichier d'origine seulement s'il est sur un disque fixe de ce poste : un partage ou une clé ne se touchent pas sans un geste.
 
 **Le rythme** : 2 s après une modification. Quand elles s'enchaînent, une écriture part toutes les 9 s, pour être finie avant 10.
 
-**Rien ne se retire sans preuve.** Une copie de reprise ne part que contre un enregistrement relu du même travail : même numéro et même contenu, ou numéro plus grand. L'empreinte comparée est celle du travail sans sa fiche : un même état doit donc toujours s'encoder pareil, sinon la copie reste. Un reste d'arrêt brutal ne part que contre une copie identique, et chiffrée s'il l'est, dans les versions ou dans la fenêtre courante.
+**Rien ne se retire sans preuve.** Une copie de reprise ne part que contre un enregistrement relu du même travail : même numéro et même contenu, ou numéro plus grand. L'empreinte comparée est celle du travail sans sa fiche : un même état doit donc toujours s'encoder pareil, sinon la copie reste. Un reste d'arrêt brutal ne part que contre une copie identique, et chiffrée s'il l'est, dans les versions ou dans la fenêtre courante ; ou contre son fichier d'origine, s'il dit exactement le même travail et n'est pas plus ancien : kyfTopo s'est arrêté juste avant de la retirer, et il n'y a rien à demander.
 
 **Les versions** gardent l'état d'ouverture avant le premier remplacement, et l'état qu'un conflit écarte. « Garder la mienne » garde les deux : l'état d'ouverture reste en mémoire jusque-là, car un conflit l'a effacé du disque. Si cette version ne peut pas s'écrire, l'enregistrement s'arrête et le dit. L'utilisateur peut passer outre.
 
-**Une erreur** est un code stable (`STO-001` à `STO-012`), une étape et le code du système. Elle ne contient aucun chemin.
+**Une erreur** est un code stable (`STO-001` à `STO-013`), une étape et le code du système. Elle ne contient aucun chemin.
 
 **Écarté.**
 

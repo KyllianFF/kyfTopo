@@ -8,10 +8,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const CALLS: &str = "/local/fenetre-1";
+const LOCK: &str = "/local/fenetre-1/lock";
+const HOLDER: &str = "/local/fenetre-1/processus";
 const LIMIT: Duration = Duration::from_secs(5);
 
 fn enter(disk: &FakeDisk, message: &[u8]) -> PostEntry<FakeDisk> {
-    Post::enter(disk, Path::new(CALLS), message, LIMIT)
+    Post::enter(disk, Path::new(CALLS), message, LIMIT, |_| {})
 }
 
 fn first(disk: &FakeDisk) -> Post<FakeDisk> {
@@ -22,13 +24,13 @@ fn first(disk: &FakeDisk) -> Post<FakeDisk> {
 }
 
 fn take(post: &Post<FakeDisk>, disk: &FakeDisk) -> Vec<Vec<u8>> {
-    post.take(disk, |bytes| Some(bytes.to_vec()))
+    post.take(disk, |bytes| Some(bytes.to_vec()), |_| true)
 }
 
-/// Les fichiers du dossier, sans le verrou.
+/// Les fichiers du dossier, sans le verrou ni le numéro du programme.
 fn files(disk: &FakeDisk) -> Vec<String> {
     let mut names = disk.names();
-    names.retain(|name| name.starts_with(CALLS) && !name.ends_with("/lock"));
+    names.retain(|name| name.starts_with(CALLS) && ![LOCK, HOLDER].contains(&name.as_str()));
     names
 }
 
@@ -82,6 +84,72 @@ fn une_fenetre_morte_laisse_sa_place() {
     assert!(disk.now() - start < Duration::from_secs(1));
     // Son propre message n'est pas à refaire.
     assert!(take(&post, &disk).is_empty());
+}
+
+/// Le suivant rencontre celle qui a la place avant de lui laisser son message : ensuite, il serait trop tard pour lui céder le premier
+/// plan. Un numéro absent ou illisible ne gêne rien.
+#[test]
+fn le_suivant_rencontre_celle_qui_a_la_place() {
+    let own = std::process::id().to_string();
+    for (number, met) in [
+        (Some(own.as_bytes()), Some(std::process::id())),
+        (None, None),
+        (Some(b"".as_slice()), None),
+        (Some(b"-1"), None),
+        (Some(b"99999999999"), None),
+        (Some(b"\xff"), None),
+    ] {
+        let disk = FakeDisk::default();
+        let post = first(&disk);
+        assert_eq!(disk.content(HOLDER).unwrap(), own.as_bytes());
+        match number {
+            Some(number) => disk.put(HOLDER, number),
+            None => disk.other_removes(HOLDER),
+        }
+        disk.restart();
+        disk.event(When::Wait(2), move |disk| {
+            assert_eq!(take(&post, disk).len(), 1);
+            disk.event(When::Before(usize::MAX), move |_| drop(post));
+        });
+        let mut found = None;
+        let entry = Post::enter(&disk, Path::new(CALLS), b"un schema", LIMIT, |number| {
+            assert!(files(&disk).is_empty(), "le message est déjà parti");
+            found = Some(number);
+        });
+        assert!(matches!(entry, PostEntry::Delivered));
+        assert_eq!(found, met);
+    }
+}
+
+/// Le numéro d'une fenêtre morte ne passe pas pour le nôtre, même si le disque refuse d'écrire.
+#[test]
+fn la_place_prise_porte_toujours_le_bon_numero() {
+    let run = |broken: Option<Breakdown>| {
+        let disk = FakeDisk::default();
+        drop(first(&disk));
+        disk.put(HOLDER, b"1");
+        disk.restart();
+        disk.break_down(broken);
+        let entry = enter(&disk, b"un schema");
+        (matches!(entry, PostEntry::First(_)), disk)
+    };
+    let (_, disk) = run(None);
+    let own = std::process::id().to_string();
+    assert_eq!(disk.content(HOLDER).unwrap(), own.as_bytes());
+    for at in 0..disk.trace().len() {
+        let broken = Breakdown {
+            at,
+            code: 5,
+            lasts: false,
+            done_anyway: false,
+        };
+        let (is_first, disk) = run(Some(broken));
+        let number = disk.content(HOLDER);
+        assert!(
+            !is_first || number.is_none_or(|number| number == own.as_bytes()),
+            "au rang {at}"
+        );
+    }
 }
 
 /// À chaque opération de celle qui attend, l'autre prend ce qu'elle trouve : le message est fait une fois, jamais deux, jamais zéro.
@@ -163,6 +231,26 @@ fn un_dossier_ouvert_a_d_autres_comptes_ne_sert_pas() {
 }
 
 #[test]
+fn ce_qui_ne_tient_pas_attend_le_releve_suivant() {
+    let disk = FakeDisk::default();
+    let post = first(&disk);
+    for (number, text) in [b"aa", b"bb", b"cc"].into_iter().enumerate() {
+        disk.put(&format!("{CALLS}/message-{number:013}.json"), text);
+    }
+    let some = |mut room: usize| {
+        let read = |bytes: &[u8]| Some(bytes.to_vec());
+        let fits = |message: &Vec<u8>| {
+            let left = room.checked_sub(message.len());
+            room = left.unwrap_or(0);
+            left.is_some()
+        };
+        post.take(&disk, read, fits)
+    };
+    assert_eq!(some(5), [b"aa", b"bb"]);
+    assert_eq!(some(5), [b"cc"]);
+}
+
+#[test]
 fn les_messages_sont_bornes() {
     let disk = FakeDisk::default();
     let post = first(&disk);
@@ -177,7 +265,7 @@ fn les_messages_sont_bornes() {
     assert!(take(&post, &disk).is_empty());
     assert!(disk.trace().iter().all(|(act, _)| *act != "read"));
     disk.put(&message(1), b"incompris");
-    assert!(post.take(&disk, |_| None::<()>).is_empty());
+    assert!(post.take(&disk, |_| None::<()>, |()| true).is_empty());
     assert_eq!(files(&disk).len(), 3);
     for number in 2..130 {
         disk.put(&message(number), b"a");

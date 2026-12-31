@@ -263,6 +263,27 @@ impl<D: Disk> Leftover<D> {
         if kept.secrecy < self.look.secrecy {
             return Err((self, Fault::new(Cause::RightsLost).at(Step::Remove)));
         }
+        self.leave(disk)
+    }
+
+    /// Retire la copie parce que ce fichier, ouvert et lu à l'instant, dit exactement le même travail : c'est à l'appelant de l'avoir
+    /// comparé. Tant que `_read` est tenu, personne n'écrit dedans.
+    ///
+    /// # Errors
+    /// Le fichier est en clair alors que la copie est chiffrée, ou elle résiste : elle reste. Elle est alors rendue.
+    pub fn forget_saved(
+        self,
+        disk: &D,
+        secrecy: Secrecy,
+        _read: &D::Guard,
+    ) -> Result<(), (Self, StorageError)> {
+        if secrecy < self.look.secrecy {
+            return Err((self, Fault::new(Cause::RightsLost).at(Step::Remove)));
+        }
+        self.leave(disk)
+    }
+
+    fn leave(self, disk: &D) -> Result<(), (Self, StorageError)> {
         if !clear(disk, &self.path) {
             return Err((self, Fault::new(Cause::Refused).at(Step::Remove)));
         }

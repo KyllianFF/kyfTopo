@@ -80,10 +80,11 @@ impl Banner {
     pub fn show(self, ui: &Ui, palette: &Palette, top: f32, stands_out: bool) -> Option<file_texts::Button> {
         let all = ui.max_rect();
         let tint = color(palette, self.what.tone);
-        let (fill, ink, line) = if stands_out {
-            (palette.active, palette.on_active, 3.0)
+        // Sur le fond d'un choix, la couleur de l'ennui ne se lirait plus en contraste élevé.
+        let (fill, ink, tint, line) = if stands_out {
+            (palette.active, palette.on_active, palette.on_active, 3.0)
         } else {
-            (palette.surface, palette.ink, 1.0)
+            (palette.surface, palette.ink, tint, 1.0)
         };
         // Le trait épais prend sur la marge : rien ne bouge.
         let pad = |pad: i8| f32::from(pad) + 1.0 - line;

@@ -12,7 +12,8 @@ use std::path::PathBuf;
 pub struct Note {
     /// Le nom de l'onglet.
     pub name: String,
-    /// Le fichier du travail, s'il en a un. Il est peut-être sur un partage : ne pas y toucher sans un geste de l'utilisateur.
+    /// Le fichier du travail, s'il en a un. Il est peut-être sur un partage : dans ce cas, ne pas y toucher sans un geste
+    /// de l'utilisateur.
     pub path: Option<PathBuf>,
     /// L'empreinte de ce fichier, quand ce travail en est parti. Une autre : il a changé depuis.
     pub fingerprint: Option<String>,

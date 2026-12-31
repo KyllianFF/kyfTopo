@@ -5,6 +5,7 @@ mod files;
 use crate::asking::Asking;
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
 use crate::cables::{CableBar, Change};
+use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
@@ -114,6 +115,8 @@ pub struct App {
     /// Les schémas ouverts.
     open: Open,
     files: Files,
+    /// Ce que les autres lancements demandent à cette fenêtre.
+    calls: Calls,
     asking: Asking,
     /// Ceux du schéma qui se voit, et l'état du document dont ils viennent.
     drawings: Drawings,
@@ -152,7 +155,7 @@ pub struct App {
 
 impl App {
     /// Le vrai lancement : règle egui, prend le disque et les fenêtres de Windows, et ouvre ces fichiers.
-    pub fn new(context: &eframe::CreationContext<'_>, paths: Vec<PathBuf>) -> Self {
+    pub fn new(context: &eframe::CreationContext<'_>, paths: Vec<PathBuf>, calls: Calls) -> Self {
         theme::install(&context.egui_ctx);
         let graphics = context.wgpu_render_state.as_ref().map_or_else(
             || "inconnue".to_owned(),
@@ -176,6 +179,8 @@ impl App {
         app.open.start = Some(Instant::now());
         app.open.tabs.add(Duration::ZERO);
         app.launch(paths);
+        // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
+        app.set_calls(calls, &context.egui_ctx);
         app
     }
 
@@ -209,6 +214,7 @@ impl App {
             tiles: None,
             open: Open::new(Box::new(Nowhere::new(true))),
             files: Files::new(Box::new(Without)),
+            calls: Calls::default(),
             asking: Asking::default(),
             canvas: Canvas::default(),
             tools: Tools::default(),
@@ -324,8 +330,10 @@ impl App {
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
         self.file_keys(ui);
-        let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
-        self.act_on_tabs(asks, ui.ctx());
+        if !self.asks() {
+            let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
+            self.act_on_tabs(asks, ui.ctx());
+        }
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
@@ -348,7 +356,7 @@ impl App {
 
         // Le plan arrivé depuis la dernière image se voit dès celle-ci.
         self.compute(ui.ctx());
-        let is_asking = self.asks(ui.ctx());
+        let is_asking = self.asks();
         if is_asking && self.tools.is_busy() {
             self.let_go();
         }
@@ -677,7 +685,7 @@ impl App {
                 ctx.request_repaint();
             }
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
-            Effect::Window(Action::Measures) if self.asks(ctx) => {}
+            Effect::Window(Action::Measures) if self.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}
             Effect::Window(Action::Cancel) => {
@@ -1195,8 +1203,9 @@ impl eframe::App for App {
         self.pace(&mut input.events);
     }
 
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.turn(ctx);
+        self.come(ctx, frame);
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {

@@ -5,10 +5,11 @@
 
 use super::jobs::{
     EXTENSION, Errand, Failure, FileJob, FileReply, Found, Handle, Leftover, LeftoverId, Lock, NotOpened,
-    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened,
+    Overwrite, Place, RecoveryJob, RecoveryReply, Spare, Unopened, Written,
 };
 use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Saving, open};
+use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
     Step, StorageError, Versions, Work, leftovers, openable,
@@ -33,6 +34,8 @@ const TRIES: u32 = 3;
 const AGAIN: Duration = Duration::from_millis(100);
 /// Au-delà, ce n'est plus un raté.
 const PROMPT: Duration = Duration::from_secs(1);
+/// Une copie et son fichier partent ensemble, vers deux disques : leurs dates peuvent différer de cela.
+const TOGETHER: Duration = Duration::from_secs(2);
 
 /// Un guichet des fichiers.
 pub struct FileDesk<D: Disk> {
@@ -109,23 +112,31 @@ impl<D: Disk> FileDesk<D> {
     fn answer(&mut self, errand: &Errand, job: FileJob) -> Option<Answer> {
         Some(match job {
             FileJob::Open(path) => self.open(errand, &path),
-            FileJob::Save(saving) => self.save(errand, &saving),
+            FileJob::Save(written) => self.save(errand, &written),
             FileJob::SaveAs {
                 path,
                 saving,
                 overwrite,
                 secrecy,
+                in_clear,
                 own,
-            } => self.save_as(errand, &path, &saving, overwrite, secrecy, own.as_ref()),
+            } => self.save_as(
+                errand,
+                &path,
+                &saving,
+                overwrite,
+                (secrecy, in_clear),
+                own.as_ref(),
+            ),
             FileJob::SaveBeside {
                 path,
                 saving,
                 secrecy,
             } => self.save_beside(errand, &path, &saving, secrecy),
-            FileJob::KeepMine(found, saving) => {
+            FileJob::KeepMine(found, written) => {
                 let held = self.of(errand);
                 held.map(|held| held.file.overrule(found))
-                    .and_then(|()| self.save(errand, &saving))
+                    .and_then(|()| self.save(errand, &written))
             }
             FileJob::ReadTheirs(mine) => self.read_theirs(errand, mine.as_ref()),
             FileJob::Adopt(found) => {
@@ -304,13 +315,18 @@ impl<D: Disk> FileDesk<D> {
         NotOpened { why, spare }
     }
 
-    fn save(&mut self, errand: &Errand, saving: &Saving) -> Answer {
-        let bytes = saving.checked()?;
-        let held = held(&mut self.held, errand)?;
-        let saved = held
-            .file
-            .save(&self.disk, &self.versions, &bytes, saving.version().number())?;
-        Ok(FileReply::Saved(saved, Place::of(&held.file)))
+    fn save(&mut self, errand: &Errand, written: &Written) -> Answer {
+        let bytes = written.saving.checked()?;
+        let file = &mut held(&mut self.held, errand)?.file;
+        file.protect(written.secrecy, written.in_clear);
+        let revision = written.saving.version().number();
+        match file.save(&self.disk, &self.versions, &bytes, revision) {
+            Ok(saved) => Ok(FileReply::Saved(saved, Place::of(file))),
+            Err(error) if error.cause == Cause::Exposed => {
+                Ok(FileReply::Unprotected(file.target().to_owned()))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn save_as(
@@ -319,7 +335,7 @@ impl<D: Disk> FileDesk<D> {
         path: &Path,
         saving: &Saving,
         overwrite: Overwrite,
-        secrecy: Secrecy,
+        (secrecy, in_clear): (Secrecy, bool),
         own: Option<&Errand>,
     ) -> Answer {
         let sight = self.seek(path)?;
@@ -339,9 +355,10 @@ impl<D: Disk> FileDesk<D> {
         };
         let (file, saved) = match there {
             Some(mut file) => {
-                if secrecy > file.secrecy() {
+                if secrecy > file.secrecy() && !in_clear {
                     return Ok(FileReply::Unprotected(path.to_owned()));
                 }
+                file.protect(secrecy, in_clear);
                 let found = file.fingerprint();
                 if !(overwrite == Overwrite::Confirmed || overwrite == Overwrite::Only(found)) {
                     return Ok(FileReply::Exists(path.to_owned(), found));
@@ -349,10 +366,16 @@ impl<D: Disk> FileDesk<D> {
                 if let Err(other) = self.claim(errand, file.target().to_owned()) {
                     return Ok(FileReply::TakenBy(other));
                 }
-                let saved = file.save(&self.disk, &self.versions, &bytes, revision)?;
-                (file, saved)
+                match file.save(&self.disk, &self.versions, &bytes, revision) {
+                    Ok(saved) => (file, saved),
+                    // Il a perdu son chiffrement à l'instant.
+                    Err(error) if error.cause == Cause::Exposed => {
+                        return Ok(FileReply::Unprotected(path.to_owned()));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
-            None => match self.create(errand, path, &bytes, revision, secrecy)? {
+            None => match self.create(errand, path, &bytes, revision, asked(secrecy, in_clear))? {
                 Made::Done(file, saved) => (*file, saved),
                 // Apparu à l'instant : personne n'a dit oui pour celui-là.
                 Made::Taken => {
@@ -405,11 +428,14 @@ impl<D: Disk> FileDesk<D> {
         Err(refused(Cause::Exists, Step::Create))
     }
 
-    fn read_theirs(&mut self, errand: &Errand, mine: Option<&Saving>) -> Answer {
-        let file = &self.of(errand)?.file;
+    fn read_theirs(&mut self, errand: &Errand, mine: Option<&Written>) -> Answer {
+        let file = &mut self.of(errand)?.file;
+        if let Some(mine) = mine {
+            file.protect(mine.secrecy, mine.in_clear);
+        }
         let (target, secrecy) = (file.target().to_owned(), file.secrecy());
         if let Some(mine) = mine {
-            let bytes = mine.checked()?;
+            let bytes = mine.saving.checked()?;
             self.versions
                 .keep(&self.disk, Some(&target), Reason::SetAside, &bytes, secrecy)?;
         }
@@ -472,6 +498,11 @@ fn refused(cause: Cause, step: Step) -> Failure {
     })
 }
 
+/// Ce qu'une copie neuve doit être.
+fn asked(secrecy: Secrecy, in_clear: bool) -> Secrecy {
+    if in_clear { Secrecy::Ordinary } else { secrecy }
+}
+
 /// Un nom sans son « (2) ».
 fn unnumbered(stem: &str) -> &str {
     let inside = stem.strip_suffix(')').and_then(|rest| rest.rsplit_once(" ("));
@@ -494,7 +525,7 @@ fn read_schema(bytes: &[u8]) -> Result<crate::session::Session, Unopened> {
     }
 }
 
-/// Le guichet des copies de reprise. Il ne touche que les données de ce poste.
+/// Le guichet des copies de reprise. Il ne touche que les données de ce poste, et n'attend jamais un partage.
 pub struct RecoveryDesk<D: Disk> {
     disk: D,
     root: PathBuf,
@@ -578,6 +609,35 @@ impl<D: Disk> RecoveryDesk<D> {
         Ok(draft.write(&self.disk, bytes, saving.version().number(), content, secrecy)?)
     }
 
+    /// Retire un reste dont le fichier dit déjà tout : kyfTopo s'est arrêté entre l'enregistrement et le retrait de la copie. Le rend s'il
+    /// est encore utile, et au moindre doute. Une copie plus récente que le fichier l'est : l'utilisateur voulait encore autre chose,
+    /// comme un « Enregistrer sous » resté sans réponse.
+    fn drop_saved(
+        &self,
+        left: kyf_storage::Leftover<D>,
+        note: &Note,
+        session: &Session,
+    ) -> Option<kyf_storage::Leftover<D>> {
+        // Un partage ou un lecteur amovible ne se touche pas sans un geste, et pourrait retenir ce fil.
+        let Some(path) = note.path.as_deref().filter(|path| self.disk.is_at_hand(path)) else {
+            return Some(left);
+        };
+        let whole = |session: &Session| session.saving().bytes(None).ok();
+        let look = || {
+            let (bytes, read) = self.disk.read(path).ok()?;
+            let theirs = whole(&open(&bytes).ok()?.session)?;
+            let found = self.disk.look(path).ok()?;
+            let is_later = left.look.modified > found.modified + TOGETHER;
+            (!is_later && whole(session)? == theirs).then_some((found.secrecy, read))
+        };
+        let Ok(Some((secrecy, read))) = catch_unwind(AssertUnwindSafe(look)) else {
+            return Some(left);
+        };
+        left.forget_saved(&self.disk, secrecy, &read)
+            .err()
+            .map(|(left, _)| left)
+    }
+
     /// Ajoute à `found` ce que d'autres lancements ont laissé, et rend combien de copies ne se lisent pas.
     fn look(&mut self, found: &mut Vec<Leftover>) -> usize {
         let Ok(all) = leftovers(&self.disk, &self.root) else {
@@ -593,6 +653,9 @@ impl<D: Disk> RecoveryDesk<D> {
             let read = catch_unwind(AssertUnwindSafe(read));
             let Ok(Some((session, note))) = read else {
                 unreadable += 1;
+                continue;
+            };
+            let Some(left) = self.drop_saved(left, &note, &session) else {
                 continue;
             };
             let id = LeftoverId(self.next);
