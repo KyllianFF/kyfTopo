@@ -64,6 +64,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
+- À l'accueil, une ligne ne change plus de place sous la souris : la liste se range quand elle en sort. Appuyer sur une ligne et relâcher sur une autre n'ouvre rien.
 - Un geste rapide n'est plus perdu quand l'image est lente à venir : un double clic pour renommer, une tuile tirée du catalogue.
 - Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.

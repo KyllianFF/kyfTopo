@@ -2,6 +2,7 @@
 //!
 //! Rien n'est lu au survol, ni le fichier ni le réseau : l'aperçu montre le dernier dessin gardé sur ce poste.
 
+mod order;
 mod peek;
 
 use crate::app::Sample;
@@ -30,6 +31,7 @@ use kyf_app::model::fold;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
 use kyf_app::tabs::{KeptWork, Preview, Tab, Tabs, Unsaved};
+use order::{One, Order as Places, Slot};
 use peek::Peek;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -69,6 +71,8 @@ const MENU: f32 = 252.0;
 const DRAFTS: usize = 3;
 /// Le temps au bout duquel un fichier qui s'ouvre encore le dit, en secondes.
 const SLOW: f64 = 0.5;
+/// Au lancement, le temps laissé aux récents et aux travaux gardés pour se montrer ensemble, en secondes.
+const PATIENCE: f64 = 0.15;
 /// Taille d'un grand titre.
 const TITLE: f32 = 22.0;
 
@@ -192,8 +196,8 @@ pub struct Home {
     current: Option<Key>,
     /// Tous les schémas sans fichier, et non les premiers.
     shows_all: bool,
-    /// Le menu d'une ligne, et où il s'est ouvert.
-    menu: Option<(Key, Rect, RectAlign)>,
+    /// Le menu d'une ligne.
+    menu: Option<Menu>,
     opens: bool,
     /// Il vient de s'ouvrir au clavier, qui n'y est pas encore.
     enters: bool,
@@ -205,6 +209,15 @@ pub struct Home {
     pictures: Miniatures,
     /// Les lignes de la dernière image, dans l'ordre.
     keys: Vec<Key>,
+    /// La place de chacune, et ce que l'on cherchait alors.
+    places: Places,
+    sorted_for: String,
+    /// Le cadre de la liste à l'image d'avant, s'il y avait des lignes.
+    frame: Option<Rect>,
+    /// L'ordre vient de changer : la ligne qui a le clavier reste en vue.
+    has_moved: bool,
+    /// Depuis quand on attend de savoir quelles lignes montrer.
+    waits: Option<f64>,
     /// La ligne d'où l'on vient : la liste qui la porte peut arriver après, tant que l'on n'a rien fait.
     awaited: Option<Key>,
     /// Quand chaque schéma sans fichier de ce lancement s'est fermé.
@@ -224,6 +237,26 @@ pub struct Home {
     opening: HashMap<RecentId, f64>,
     /// Ce que le message couvrait de la liste à l'image d'avant.
     covered: f32,
+}
+
+/// Le menu d'une ligne, tel qu'il s'est ouvert : ses choix ne changent plus sous la souris, et valent pour cette ligne.
+struct Menu {
+    key: Key,
+    /// D'où il s'ouvre.
+    at: Rect,
+    align: RectAlign,
+    name: String,
+    lines: Vec<Choice>,
+}
+
+/// Une ligne du menu.
+struct Choice {
+    text: &'static str,
+    key: Option<&'static str>,
+    act: Act,
+    why: Option<&'static str>,
+    /// Un trait la sépare de celle d'avant.
+    is_apart: bool,
 }
 
 /// Une ligne.
@@ -356,6 +389,11 @@ impl<'a> Row<'a> {
         self.draft.is_some() || !matches!(self.key, Key::File(_))
     }
 
+    /// Vrai si cette clé la désigne, ou désigne le travail gardé qu'elle porte.
+    fn is(&self, key: Key) -> bool {
+        self.key == key || self.draft == Some(key)
+    }
+
     fn is_missing(&self) -> bool {
         matches!(self.place, Whereabouts::Missing(_))
     }
@@ -430,10 +468,12 @@ impl<'a> Row<'a> {
 }
 
 /// Ce que montre la liste.
+#[derive(Default)]
 struct Rows<'a> {
+    /// Dans l'ordre où elles se montrent.
     all: Vec<Row<'a>>,
-    /// Les schémas sans fichier que l'on ne montre pas encore, et le rang où le dire.
-    more: Option<(usize, usize)>,
+    /// Les mêmes, par leur rang, et ce qu'il y a entre elles.
+    slots: Vec<Slot>,
     /// La liste est vide, recherche mise à part.
     is_empty: bool,
 }
@@ -480,11 +520,13 @@ impl Home {
     pub fn close(&mut self) {
         self.is_open = false;
         self.menu = None;
+        self.frame = None;
         self.peek.reset();
     }
 
     /// Une ligne partie laisse sa place à la suivante, ou à la précédente si c'était la dernière. Le clavier y va s'il était sur elle.
-    fn keep_place(&mut self, ctx: &Context, keys: Vec<Key>) {
+    fn keep_place(&mut self, ctx: &Context, rows: &Rows<'_>) {
+        let keys: Vec<Key> = rows.all.iter().map(|row| row.key).collect();
         let acts = |event: &Event| matches!(event, Event::Key { .. } | Event::PointerButton { .. });
         if let Some(key) = self.awaited.filter(|key| keys.contains(key)) {
             (self.current, self.arrives, self.awaited) = (Some(key), Some(Arrival::Row), None);
@@ -497,12 +539,15 @@ impl Home {
             let (before, after) = self.keys.split_at(rank.min(self.keys.len()));
             let is_left = |key: &&Key| keys.contains(key);
             let next = after.iter().find(is_left);
-            self.current = next.or_else(|| before.iter().rev().find(is_left)).copied();
+            let next = next.or_else(|| before.iter().rev().find(is_left)).copied();
+            // Son travail est maintenant sur la ligne de son fichier.
+            let same = rows.all.iter().find(|row| row.is(gone)).map(|row| row.key);
+            self.current = same.or(next);
             let focused = ctx.memory(|memory| memory.focused());
             let had = focused.is_some_and(|focused| {
                 focused == id(gone) || focused == dots_id(gone) || self.foot.contains(&focused)
             });
-            if had || self.menu.is_some_and(|(key, ..)| key == gone) {
+            if had {
                 self.arrives = Some(Arrival::Row);
             }
         }
@@ -512,6 +557,7 @@ impl Home {
         if self.current.is_none() && self.arrives == Some(Arrival::Row) {
             self.arrives = Some(Arrival::Start);
         }
+        self.has_moved = self.keys != keys;
         self.keys = keys;
     }
 
@@ -550,7 +596,35 @@ impl Home {
         kept.or(self.current).filter(is_there)
     }
 
-    fn rows<'a>(&self, see: &See<'a>, now: f64) -> Rows<'a> {
+    /// Vrai si l'on peut viser une ligne : la souris est sur la liste ou sur l'aperçu, un bouton est appuyé, ou un menu est ouvert.
+    fn is_aimed(&self, ui: &Ui) -> bool {
+        let is_pressed = ui.input(|input| {
+            let pointer = &input.pointer;
+            pointer.any_down() || pointer.any_pressed() || pointer.any_released()
+        });
+        let is_over = |at: Pos2| {
+            let is_in = |place: Rect| place.contains(at);
+            let is_on_list = self.frame.is_some_and(is_in) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
+            is_on_list || self.peek.place.is_some_and(|(place, _)| is_in(place))
+        };
+        self.menu.is_some() || is_pressed || ui.input(|input| input.pointer.hover_pos()).is_some_and(is_over)
+    }
+
+    /// Vrai au lancement, tant que les récents ou les travaux gardés manquent : montrés l'un après l'autre, ils se pousseraient. Pas plus de
+    /// [`PATIENCE`].
+    fn is_waiting(&mut self, ctx: &Context, tabs: &Tabs, now: f64) -> bool {
+        if tabs.recents().is_known() && tabs.knows_leftovers() {
+            self.waits = None;
+            return false;
+        }
+        let left = *self.waits.get_or_insert(now) + PATIENCE - now;
+        if left > 0.0 {
+            ctx.request_repaint_after_secs(left as f32);
+        }
+        left > 0.0
+    }
+
+    fn rows<'a>(&mut self, see: &See<'a>, now: f64, is_aimed: bool) -> Rows<'a> {
         let tabs = see.tabs;
         let recents = tabs.recents().all();
         let (mut works, mut lone) = (HashMap::new(), Vec::new());
@@ -581,18 +655,35 @@ impl Home {
             row
         });
         let wanted = fold(self.text.trim());
-        let is_seen = |row: &Row<'_>| !see.hidden.contains(&row.key) && row.matches(&wanted);
-        let mut all: Vec<Row<'a>> = drafts.into_iter().filter(is_seen).collect();
-        let more = all.len().saturating_sub(DRAFTS);
-        let more = (more > 0 && !self.shows_all && wanted.is_empty()).then_some((DRAFTS, more));
-        if more.is_some() {
-            all.truncate(DRAFTS);
+        let alone = drafts.len();
+        let all: Vec<Row<'a>> = drafts.into_iter().chain(files).collect();
+        let ones: Vec<One<'_>> = (all.iter().enumerate())
+            .map(|(rank, row)| One {
+                key: row.key,
+                name: &row.name,
+                draft: row.draft,
+                is_alone: rank < alone,
+                is_seen: !see.hidden.contains(&row.key) && row.matches(&wanted),
+            })
+            .collect();
+        let most = (!self.shows_all && wanted.is_empty()).then_some(DRAFTS);
+        let is_held = is_aimed && self.sorted_for == wanted;
+        let mut slots = self.places.turn(&ones, is_held, most, see.hidden);
+        let is_empty = tabs.recents().is_known() && slots.is_empty() && wanted.is_empty();
+        self.sorted_for = wanted;
+        let mut all: Vec<Option<Row<'a>>> = all.into_iter().map(Some).collect();
+        let mut shown = Vec::with_capacity(all.len());
+        for slot in &mut slots {
+            if let Slot::Row(at) = slot {
+                shown.extend(all.get_mut(*at).and_then(Option::take));
+                *at = shown.len().saturating_sub(1);
+            }
         }
-        let files: Vec<Row<'a>> = files.collect();
-        let is_empty =
-            tabs.recents().is_known() && all.is_empty() && wanted.is_empty() && !files.iter().any(is_seen);
-        all.extend(files.into_iter().filter(is_seen));
-        Rows { all, more, is_empty }
+        Rows {
+            all: shown,
+            slots,
+            is_empty,
+        }
     }
 
     /// Pose l'accueil dans toute la fenêtre, sous les onglets.
@@ -607,8 +698,19 @@ impl Home {
                 ui.ctx().request_repaint_after_secs((since + SLOW - now) as f32);
             }
         }
-        let rows = self.rows(see, now);
-        self.keep_place(ui.ctx(), rows.all.iter().map(|row| row.key).collect());
+        let is_aimed = self.is_aimed(ui);
+        let is_waiting = self.is_waiting(ui.ctx(), tabs, now);
+        if is_waiting && tabs.all().is_empty() {
+            // Rien encore : ce qui se montrerait changerait peut-être tout de suite pour le premier lancement.
+            ui.painter().rect_filled(ui.max_rect(), 0, ground(ui));
+            return asks;
+        }
+        let rows = if is_waiting {
+            Rows::default()
+        } else {
+            self.rows(see, now, is_aimed)
+        };
+        self.keep_place(ui.ctx(), &rows);
         // Une question avait le clavier. Sa réponse donnée, il revient d'où il venait.
         if std::mem::replace(&mut self.was_asking, see.is_asking) && !see.is_asking {
             let arrival = if self.current.is_some() {
@@ -649,6 +751,7 @@ impl Home {
             page = all.with_min_x(place.right());
         }
         let list = self.page(ui, palette, see, page, &rows, &mut asks);
+        self.frame = (!list.rows.is_empty()).then_some(list.place);
 
         // L'aperçu, une fois tout le reste en place.
         let over = list.over;
@@ -804,15 +907,22 @@ impl Home {
         if opens && let Some(row) = row {
             let place = ctx.read_response(id(row.key)).map(|response| response.rect);
             let at = place.map_or(Pos2::ZERO, |place| place.left_bottom() + vec2(ICON, 0.0));
-            self.open_menu(row.key, Rect::from_pos(at), RectAlign::BOTTOM_START);
+            self.open_menu(row, Rect::from_pos(at), RectAlign::BOTTOM_START);
             self.enters = true;
         }
         is_keyed
     }
 
-    fn open_menu(&mut self, key: Key, at: Rect, align: RectAlign) {
-        (self.menu, self.opens, self.enters) = (Some((key, at, align)), true, false);
-        self.current = Some(key);
+    fn open_menu(&mut self, row: &Row<'_>, at: Rect, align: RectAlign) {
+        self.menu = Some(Menu {
+            key: row.key,
+            at,
+            align,
+            name: texts::actions(&row.name),
+            lines: choices(row),
+        });
+        (self.opens, self.enters) = (true, false);
+        self.current = Some(row.key);
         self.peek.reset();
     }
 
@@ -1126,20 +1236,19 @@ impl Home {
             covered: 0.0,
             rises: false,
         };
-        if rows.all.is_empty() && self.text.is_empty() {
+        if rows.slots.is_empty() && self.text.is_empty() {
             // Rien tant qu'elle se lit.
             if rows.is_empty {
                 self.nothing(ui, palette, area, texts::NONE_RECENT);
             }
             return list;
         }
-        if rows.all.is_empty() {
+        if rows.slots.is_empty() {
             self.nothing(ui, palette, area, texts::NOTHING);
             return list;
         }
         let head = if has_columns { HEAD } else { 0.0 };
-        let lines = rows.all.len() + usize::from(rows.more.is_some());
-        let needs = head + lines as f32 * ROW + 2.0;
+        let needs = head + rows.slots.len() as f32 * ROW + 2.0;
         let frame = area.with_max_y((area.top() + needs).min(area.bottom()));
         list.place = frame;
         let line = Stroke::new(1.0, palette.outline);
@@ -1174,26 +1283,18 @@ impl Home {
         let scroll = ScrollArea::vertical().auto_shrink([false, false]);
         let shown = scroll.show(&mut child, |ui| {
             ui.set_max_width(width);
-            for (rank, row) in rows.all.iter().enumerate() {
-                if let Some((at, count)) = rows.more
-                    && at == rank
-                {
-                    self.more(ui, palette, width, count);
+            for (rank, slot) in rows.slots.iter().enumerate() {
+                let is_first = rank == 0;
+                match slot {
+                    Slot::More(count) => self.more(ui, palette, width, *count),
+                    Slot::Gone(name) => gone(ui, palette, name, width, is_first),
+                    Slot::Row(at) => {
+                        if let Some(row) = rows.all.get(*at) {
+                            let shape = (width, is_first, has_columns);
+                            self.row(ui, palette, row, shape, see, &mut list, asks);
+                        }
+                    }
                 }
-                self.row(
-                    ui,
-                    palette,
-                    row,
-                    (width, rank == 0, has_columns),
-                    see,
-                    &mut list,
-                    asks,
-                );
-            }
-            if let Some((at, count)) = rows.more
-                && at >= rows.all.len()
-            {
-                self.more(ui, palette, width, count);
             }
             ui.add_space(list.covered);
         });
@@ -1248,7 +1349,7 @@ impl Home {
             };
             ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
         }
-        if response.gained_focus() || list.rises && response.has_focus() {
+        if response.gained_focus() || (list.rises || self.has_moved) && response.has_focus() {
             ui.scroll_to_rect(rect.with_max_y(rect.bottom() + list.covered), None);
         }
         let place =
@@ -1263,19 +1364,22 @@ impl Home {
         if response.contains_pointer() {
             list.over = Some(row.key);
         }
-        let has_menu = self.menu.is_some_and(|(key, ..)| key == row.key);
-        if response.clicked() {
+        let has_menu = self.menu.as_ref().is_some_and(|menu| row.is(menu.key));
+        // La liste a pu défiler entre l'appui et le relâcher : c'est alors une autre ligne qui est sous la souris.
+        let released = ui.input(|input| input.pointer.any_released().then(|| input.pointer.interact_pos()));
+        let is_on = |place: Rect| released.flatten().is_none_or(|at| place.contains(at));
+        if response.clicked() && is_on(rect) {
             self.current = Some(row.key);
             asks.push(Ask::Do(row.act(), row.key));
         }
-        if dots.clicked() {
+        if dots.clicked() && is_on(place) {
             // Leurs bords droits s'alignent.
-            self.open_menu(row.key, place.expand2(vec2(0.0, 1.0)), RectAlign::BOTTOM_END);
+            self.open_menu(row, place.expand2(vec2(0.0, 1.0)), RectAlign::BOTTOM_END);
             self.enters = !dots.clicked_by(egui::PointerButton::Primary);
         }
-        if response.secondary_clicked() {
+        if response.secondary_clicked() && is_on(rect) {
             let at = response.interact_pointer_pos().unwrap_or(rect.left_bottom());
-            self.open_menu(row.key, Rect::from_pos(at), RectAlign::BOTTOM_START);
+            self.open_menu(row, Rect::from_pos(at), RectAlign::BOTTOM_START);
         }
         list.rows.push((row.key, rect));
         if !ui.is_rect_visible(rect) {
@@ -1412,23 +1516,21 @@ impl Home {
         }
     }
 
-    /// Le menu d'une ligne, s'il est ouvert.
+    /// Le menu d'une ligne, s'il est ouvert. Il reste celui de cette ligne, où qu'elle soit. Partie, plus rien ne s'y choisit : le fermer
+    /// ferait tomber le clic sur ce qu'il cachait.
     fn show_menu(&mut self, ui: &Ui, palette: &Palette, rows: &Rows<'_>, asks: &mut Vec<Ask>) {
-        let Some((key, at, align)) = self.menu else {
+        let Some(menu) = &self.menu else {
             return;
         };
         let opens = std::mem::take(&mut self.opens);
-        let Some(row) = rows.all.iter().find(|row| row.key == key) else {
-            self.menu = None;
-            Popup::close_id(ui.ctx(), menu_id());
-            return;
-        };
-        let popup = Popup::new(menu_id(), ui.ctx().clone(), at, ui.layer_id())
+        let is_there = rows.all.iter().any(|row| row.is(menu.key));
+        let key = menu.key;
+        let popup = Popup::new(menu_id(), ui.ctx().clone(), menu.at, ui.layer_id())
             .kind(PopupKind::Menu)
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
-            .accessible_name(texts::actions(&row.name))
+            .accessible_name(menu.name.as_str())
             .gap(0.0)
-            .align(align)
+            .align(menu.align)
             .align_alternatives(&[
                 RectAlign::BOTTOM_START,
                 RectAlign::BOTTOM_END,
@@ -1439,7 +1541,7 @@ impl Home {
         let shown = popup.show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut all = Vec::new();
-            let asked = lines(ui, palette, row, &mut all);
+            let asked = lines(ui, palette, &menu.lines, is_there, &mut all);
             rove(ui, &all, self.enters);
             self.is_in_menu = all.iter().any(Response::has_focus);
             self.enters &= ui.is_sizing_pass() || !self.is_in_menu;
@@ -1757,51 +1859,99 @@ fn rove(ui: &Ui, lines: &[Response], enters: bool) {
     }
 }
 
-/// Les lignes du menu d'un schéma. Rend ce que l'on choisit.
-fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>, all: &mut Vec<Response>) -> Option<Act> {
-    let mut asked = None;
-    let mut line = |ui: &mut Ui, line: Line<'_>, act: Act| {
-        let line = line.show(ui, palette);
-        if line.clicked() {
-            asked = Some(act);
-        }
-        all.push(line);
+/// La place d'une ligne partie : elle la garde, et ne fait rien.
+fn gone(ui: &mut Ui, palette: &Palette, name: &str, width: f32, is_first: bool) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+    let said = format!("{name}, {}", texts::LEFT);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &said));
+    clip_node(ui, &response);
+    let painter = ui.painter();
+    if !is_first {
+        painter.hline(rect.x_range(), rect.top() + 0.5, Stroke::new(1.0, palette.rule));
+    }
+    let room = width - ICON - 12.0;
+    let name = cut(ui, name, regular(TEXT), palette.second, room);
+    let under = cut(ui, texts::LEFT, regular(12.0), palette.second, room);
+    let top = rect.center().y - (name.size().y + under.size().y + 1.0) / 2.0;
+    let below = name.size().y + 1.0;
+    painter.galley(pos2(rect.left() + ICON, top), name, palette.second);
+    painter.galley(pos2(rect.left() + ICON, top + below), under, palette.second);
+}
+
+/// Ce que propose le menu de cette ligne.
+fn choices(row: &Row<'_>) -> Vec<Choice> {
+    let choice = |text, act| Choice {
+        text,
+        key: None,
+        act,
+        why: None,
+        is_apart: false,
     };
-    let item = |text| Line::new(Role::MenuItem, text, MENU);
+    let keyed = |text, act, key| Choice {
+        key: Some(key),
+        ..choice(text, act)
+    };
     let first = match row.act() {
         Act::Show(_) => menu::SHOW,
         Act::Resume(_) => menu::DRAFT,
         Act::Find => menu::FIND,
         _ => menu::OPEN,
     };
-    line(ui, item(first).key("Entrée"), row.act());
+    let mut all = vec![keyed(first, row.act(), "Entrée")];
     if row.draft.is_some() && row.is_missing() && row.tab.is_none() {
-        line(ui, item(menu::FIND), Act::Find);
+        all.push(choice(menu::FIND, Act::Find));
     }
     if row.path.is_none() {
-        line(ui, item(menu::SET_ASIDE).key("Suppr"), Act::Forget);
-        return asked;
+        all.push(keyed(menu::SET_ASIDE, Act::Forget, "Suppr"));
+        return all;
     }
     let pin = if row.is_pinned { menu::UNPIN } else { menu::PIN };
-    line(ui, item(pin), Act::Pin(!row.is_pinned));
-    menu_rule(ui, palette, MENU);
-    line(ui, item(file_texts::COPY_PATH), Act::CopyPath);
-    let reveal = item(file_texts::REVEAL);
-    let reveal = if row.place == Whereabouts::Missing(true) {
-        reveal.because(menu::NO_FOLDER)
-    } else {
-        reveal
+    all.push(choice(pin, Act::Pin(!row.is_pinned)));
+    let apart = |choice| Choice {
+        is_apart: true,
+        ..choice
     };
-    line(ui, reveal, Act::Reveal);
-    menu_rule(ui, palette, MENU);
-    line(ui, item(menu::FORGET).key("Suppr"), Act::Forget);
+    all.push(apart(choice(file_texts::COPY_PATH, Act::CopyPath)));
+    all.push(Choice {
+        why: (row.place == Whereabouts::Missing(true)).then_some(menu::NO_FOLDER),
+        ..choice(file_texts::REVEAL, Act::Reveal)
+    });
+    all.push(apart(keyed(menu::FORGET, Act::Forget, "Suppr")));
     if !row.is_missing() {
-        line(ui, item(menu::TRASH), Act::Recycle);
-        menu_rule(ui, palette, MENU);
-        line(ui, item(menu::DESTROY), Act::Erase);
+        all.push(choice(menu::TRASH, Act::Recycle));
+        all.push(apart(choice(menu::DESTROY, Act::Erase)));
     } else if row.is_gone {
-        menu_rule(ui, palette, MENU);
-        line(ui, item(menu::CLEAR), Act::Erase);
+        all.push(apart(choice(menu::CLEAR, Act::Erase)));
+    }
+    all
+}
+
+/// Les lignes du menu d'un schéma. Rend ce que l'on choisit. `is_there` : sa ligne est encore dans la liste.
+fn lines(
+    ui: &mut Ui,
+    palette: &Palette,
+    choices: &[Choice],
+    is_there: bool,
+    all: &mut Vec<Response>,
+) -> Option<Act> {
+    let mut asked = None;
+    for choice in choices {
+        if choice.is_apart {
+            menu_rule(ui, palette, MENU);
+        }
+        let mut line = Line::new(Role::MenuItem, choice.text, MENU);
+        if let Some(key) = choice.key {
+            line = line.key(key);
+        }
+        let why = if is_there { choice.why } else { Some(menu::GONE) };
+        if let Some(why) = why {
+            line = line.because(why);
+        }
+        let line = line.show(ui, palette);
+        if line.clicked() {
+            asked = Some(choice.act);
+        }
+        all.push(line);
     }
     asked
 }

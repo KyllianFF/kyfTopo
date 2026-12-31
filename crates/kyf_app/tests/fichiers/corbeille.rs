@@ -1741,6 +1741,31 @@ fn des_versions_restees_gardent_leur_ligne() {
     }
 }
 
+/// La liste demandée juste avant le oui répond après lui, avec la ligne : elle ne revient pas.
+#[test]
+fn une_liste_en_retard_ne_rend_pas_la_ligne_effacee() {
+    for is_gone in [false, true] {
+        let mut world = with_a_version(T);
+        if is_gone {
+            world.disk.other_removes(T);
+            home(&mut world);
+        }
+        ask(&mut world, line(T));
+        world.is_shelf_mute = true;
+        world.tabs.seek_recents();
+        erase(&mut world);
+        assert!(!is_listed(&world, T), "{is_gone}");
+        world.is_shelf_mute = false;
+        world.pass(s(1));
+        assert!(!is_listed(&world, T), "{is_gone}");
+        // Un nouveau fichier à cette place a sa ligne.
+        world.disk.put(T, &bytes(small(3)));
+        world.open(T);
+        home(&mut world);
+        assert!(is_listed(&world, T), "{is_gone}");
+    }
+}
+
 /// Le courant se coupe pendant que l'accueil retrouve le fichier : tant que des versions sont à l'ancienne place, une ligne y mène.
 #[test]
 fn un_arret_pendant_que_les_versions_suivent_garde_la_ligne() {

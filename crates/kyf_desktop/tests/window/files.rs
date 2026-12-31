@@ -5,7 +5,9 @@ use super::modify::{at, click, drag, focused, release, sent};
 use super::*;
 use bin::Binned;
 use kyf_app::Command;
-use kyf_app::files::{Demand, FileJob, FileReply, Folders, RecoveryJob, Reply, State};
+use kyf_app::files::{
+    Demand, FileJob, FileReply, Folders, RecoveryJob, RecoveryReply, Reply, ShelfReply, State,
+};
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
 use kyf_desktop::calls::Calls;
@@ -149,6 +151,15 @@ impl Drop for Folder {
     }
 }
 
+/// Ce qui se fait attendre au lancement.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Lag {
+    #[default]
+    None,
+    Recents,
+    Drafts,
+}
+
 /// Le vrai disque, que l'essai peut retenir ou couper, et qui note ce qu'on lui demande. Coupé, il n'écrit plus et ne range rien : il
 /// lit et regarde encore. Coincé, il n'écrit plus que les brouillons.
 struct Gate {
@@ -164,6 +175,8 @@ struct Gate {
     refused: Option<Reply>,
     /// Les fichiers répondent plus tard que le reste : leurs réponses attendent ici.
     slow: Arc<AtomicBool>,
+    /// Les récents, ou les travaux gardés, répondent plus tard que le reste.
+    lags: Arc<Mutex<Lag>>,
     behind: VecDeque<Reply>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -203,15 +216,22 @@ impl Store for Gate {
         if self.held.load(Ordering::Relaxed) || self.late.swap(false, Ordering::Relaxed) {
             return None;
         }
-        if !self.slow.load(Ordering::Relaxed)
-            && let Some(reply) = self.behind.pop_front()
-        {
-            return Some(reply);
+        let (is_slow, lag) = (self.slow.load(Ordering::Relaxed), *self.lags.lock().unwrap());
+        let waits = |reply: &Reply| match reply {
+            Reply::File(..) => is_slow,
+            Reply::Shelf(ShelfReply::Recents(_) | ShelfReply::Finished(..) | ShelfReply::Moved(_)) => {
+                lag == Lag::Recents
+            }
+            Reply::Recovery(_, RecoveryReply::Leftovers(..)) => lag == Lag::Drafts,
+            _ => false,
+        };
+        if let Some(rank) = self.behind.iter().position(|reply| !waits(reply)) {
+            return self.behind.remove(rank);
         }
         loop {
             let broken = self.refused.take().or_else(|| self.broken.receive());
             let reply = broken.or_else(|| self.disks.receive())?;
-            if self.slow.load(Ordering::Relaxed) && matches!(reply, Reply::File(..)) {
+            if waits(&reply) {
                 self.behind.push_back(reply);
             } else {
                 return Some(reply);
@@ -261,6 +281,7 @@ struct Bench {
     stuck: Arc<AtomicBool>,
     bare: Arc<AtomicBool>,
     slow: Arc<AtomicBool>,
+    lags: Arc<Mutex<Lag>>,
     /// Ce dossier n'a pas de Corbeille.
     lacks_bin: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
@@ -286,6 +307,7 @@ impl Bench {
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
         let (late, stuck, bare) = (Arc::default(), Arc::default(), Arc::default());
         let slow = Arc::default();
+        let lags = Arc::default();
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
@@ -296,6 +318,7 @@ impl Bench {
             bare: Arc::clone(&bare),
             refused: None,
             slow: Arc::clone(&slow),
+            lags: Arc::clone(&lags),
             behind: VecDeque::new(),
             asked: Arc::clone(&asked),
         };
@@ -312,6 +335,7 @@ impl Bench {
             stuck,
             bare,
             slow,
+            lags,
             lacks_bin,
             asked,
             planned,
@@ -424,6 +448,13 @@ impl Bench {
 
     /// Arrête kyfTopo net, puis le relance avec ces fichiers à ouvrir.
     fn crash(&mut self, paths: Vec<PathBuf>) {
+        let app = self.relaunch(paths);
+        self.window = open((self.remake)(), app);
+        theme::set_contrast(&self.window.ctx, self.high);
+    }
+
+    /// L'arrête, et rend le suivant, qui n'a pas encore de fenêtre.
+    fn relaunch(&mut self, paths: Vec<PathBuf>) -> App {
         // Le verrou part avec le programme : ici, avec ses fils. Rien de plus ne leur est demandé.
         self.window.state_mut().finish_files();
         let disks = self.folder.disks(&self.lacks_bin);
@@ -437,6 +468,7 @@ impl Bench {
             bare: Arc::clone(&self.bare),
             refused: None,
             slow: Arc::clone(&self.slow),
+            lags: Arc::clone(&self.lags),
             behind: VecDeque::new(),
             asked: Arc::clone(&self.asked),
         };
@@ -444,8 +476,7 @@ impl Bench {
         let mut app = app.with_outside(Box::new(gate), Box::new(self.planned.clone()));
         app.set_today(self.today);
         app.launch(paths);
-        self.window = open((self.remake)(), app);
-        theme::set_contrast(&self.window.ctx, self.high);
+        app
     }
 
     /// Modifie chacun de ces fichiers, et arrête kyfTopo quand seuls les brouillons sont écrits. Rend chaque travail.

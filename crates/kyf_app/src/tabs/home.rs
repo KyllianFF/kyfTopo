@@ -5,6 +5,7 @@ use crate::files::{Demand, Drawing, Proof, Recent, RecentId, Seen, ShelfJob, Whe
 use kyf_storage::{Secrecy, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Les aperçus gardés en mémoire, au plus. Les autres se relisent, sur ce poste.
 const DRAWINGS: usize = 8;
@@ -43,6 +44,8 @@ pub struct Recents {
     hidden: Vec<Recent>,
     /// Les fichiers mis à la Corbeille depuis le lancement : leur ligne ne se montre pas, même si la liste se relit.
     binned: HashSet<RecentId>,
+    /// Ceux qui s'effacent : une liste demandée avant les rendrait.
+    erasing: HashSet<RecentId>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +109,9 @@ impl Recents {
         (self.lines, self.is_known) = (lines, true);
         let is_hidden = |line: &Recent, all: &[Recent]| all.iter().any(|gone| gone.id() == line.id());
         let hidden = &self.hidden;
-        self.lines.retain(|line| !is_hidden(line, hidden));
+        let erasing = &self.erasing;
+        self.lines
+            .retain(|line| !is_hidden(line, hidden) && !erasing.contains(&line.id()));
         // Une ligne arrivée après son fichier à la Corbeille : « Annuler » la rendra comme les autres.
         let binned = &self.binned;
         let late = self.lines.extract_if(.., |line| binned.contains(&line.id()));
@@ -143,6 +148,15 @@ impl Recents {
         // Sa ligne revient : l'oublier maintenant retirerait le fichier que l'on regarde.
         self.hidden.retain(|line| line.id() != id);
         self.binned.remove(&id);
+        self.erasing.remove(&id);
+        // En tête tout de suite, comme la liste le dira : revenir à l'accueil ne doit pas la montrer deux fois, dans deux ordres.
+        if let Some(rank) = self.lines.iter().position(|line| line.id() == id) {
+            let mut line = self.lines.remove(rank);
+            if let Some(last) = self.lines.iter().map(|line| line.seen).max() {
+                line.seen = line.seen.max(last + Duration::from_millis(1));
+            }
+            self.insert(line);
+        }
         if let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) {
             line.is_protected = seen.secrecy == Secrecy::Encrypted;
             line.devices = (!line.is_protected).then(|| seen.saving.document().devices().len());
@@ -181,6 +195,17 @@ impl Recents {
     pub(super) fn has_drawing(&self, id: RecentId) -> bool {
         let mut all = self.lines.iter().chain(&self.hidden);
         all.any(|line| line.id() == id && !line.is_protected)
+    }
+
+    /// Son fichier n'est plus là, le reste s'efface : aucune liste ne rend sa ligne avant [`Recents::cleared`].
+    pub(super) fn erasing(&mut self, id: RecentId) {
+        self.erased(id);
+        self.erasing.insert(id);
+    }
+
+    /// Tout est effacé, ou ce qui résiste se dit.
+    pub(super) fn cleared(&mut self, id: RecentId) {
+        self.erasing.remove(&id);
     }
 
     /// Il est effacé : plus rien ici n'en parle.
