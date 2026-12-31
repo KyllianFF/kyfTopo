@@ -18,11 +18,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Rebrancher un câble en prenant l'un de ses bouts, dès qu'il est assez grand à l'écran : de loin, un clic prend toujours l'équipement. Près du câble choisi, une petite barre change son type, le coude ou le retire ; elle s'écarte pour ne cacher ni ses bouts ni un nom.
 - Enregistrer (Ctrl+S) et « Enregistrer sous… » (Ctrl+Maj+S) dans un fichier `.kyftopo`. Ensuite, kyfTopo enregistre tout seul. Entre deux, et pour un schéma sans fichier, un brouillon garde le travail sur ce poste.
 - Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
-- Un écran d'accueil, au lancement et par la flèche « ← » : les schémas récents, à épingler et à chercher par nom ou par dossier, et les six modèles. Une demi-seconde sur une ligne montre le schéma sans l'ouvrir, d'après une image gardée sur ce poste : ni le fichier ni le partage ne sont lus.
+- Une barre de titre à nous, sous Windows : l'accueil, les onglets, la recherche, « ··· » et les trois boutons de la fenêtre sur une seule rangée. Le plan y gagne de la place, surtout dans une petite fenêtre. Le vide de la barre déplace la fenêtre, un double clic l'agrandit, et Windows propose ses dispositions sur « Agrandir ». Fermer vite plusieurs onglets n'agrandit pas la fenêtre. Pendant une question, la fenêtre se déplace et se réduit encore.
+- Chercher un équipement : la loupe de la barre de titre, ou Ctrl+F. Le champ s'ouvre dessous, avec l'adresse de chaque équipement trouvé. Échap ou un clic ailleurs le ferme et le vide.
+- Un écran d'accueil, au lancement et par le signe de kyfTopo, en haut à gauche : les schémas récents, à épingler et à chercher par nom ou par dossier, et les six modèles. Une demi-seconde sur une ligne montre le schéma sans l'ouvrir, d'après une image gardée sur ce poste : ni le fichier ni le partage ne sont lus.
 - L'accueil montre aussi les travaux sans fichier, et ceux que leur fichier n'a pas en entier ou plus du tout. Suppr retire une ligne de la liste sans toucher au fichier, et « Annuler » la rend, où que l'on soit.
 - « Versions précédentes… » : les anciens états d'un schéma, gardés sur ce poste. On les regarde sans rien changer, puis on ouvre l'un d'eux à côté ou on y revient ; l'état que l'on quitte est gardé aussi. Elles suivent un fichier retrouvé par « Chercher le fichier… ».
 - Dans le menu d'un schéma récent, « Mettre à la Corbeille » envoie le fichier dans celle de Windows, et « Annuler » le rend, pendant dix secondes. « Supprimer pour de bon… » demande d'abord, puis efface le fichier et tout ce que ce poste en garde. Pour un fichier déjà parti, « Effacer ce que ce poste garde… ». Dans le doute, kyfTopo garde les versions et le dit. Seulement sous Windows.
-- Des onglets en haut de la fenêtre : nouveau (Ctrl+N), fermer (Ctrl+W ou clic du milieu), rouvrir (Ctrl+Maj+T), suivant (Ctrl+Tab), et glisser pour les ranger. Ceux qui n'ont pas la place sont dans une liste.
+- Des onglets dans la barre de titre : nouveau (Ctrl+N), fermer (Ctrl+W ou clic du milieu), rouvrir (Ctrl+Maj+T), suivant (Ctrl+Tab), et glisser pour les ranger. Ceux qui n'ont pas la place sont dans une liste.
 - Chaque onglet dit si quelque chose ne va pas : lecture seule, occupé, introuvable, changé ailleurs, disque plein. Un bandeau l'explique et propose quoi faire.
 - La fenêtre se ferme sans question : tout est gardé. Elle n'en pose une que si ni le fichier ni le brouillon n'ont pu s'écrire. Un schéma sans fichier revient au lancement suivant.
 - Après un arrêt brutal, kyfTopo propose de reprendre le travail, de le voir à côté du fichier, ou de l'écarter. Un travail écarté va dans les versions précédentes.
@@ -42,11 +44,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.
 - Une seule fenêtre : ouvrir un schéma quand kyfTopo tourne déjà l'ajoute à la fenêtre ouverte, qui passe devant ou clignote dans la barre des tâches. Une question en cours passe d'abord.
 - La bulle d'un onglet sans fichier permet de l'enregistrer.
-- « Modèles » ouvre un modèle ou un exemple dans un nouvel onglet. À partir d'un schéma vide, il en prend la place.
+- Un modèle ou un exemple s'ouvre dans un nouvel onglet, depuis l'accueil et son menu « ··· », ou depuis un schéma vide, dont il prend la place.
 - Supprimer (Suppr), annuler (Ctrl+Z) et rétablir (Ctrl+Y). Une suppression se dit en bas du plan, avec un bouton « Annuler ».
 - Le plan se déplace avec la main (H), en tenant Espace, ou avec le bouton du milieu. Le bouton gauche ne le déplace plus.
 - Tout au clavier, sauf rebrancher un bout : Tab passe d'un objet à l'autre, Entrée choisit, les flèches déplacent. Clic droit ou touche Menu : le menu de ce qui est choisi.
-- Barres d'outils en haut et en bas. Ce qui n'existe pas encore est grisé, à sa place. Dans une petite fenêtre, une partie passe sous « ··· ».
+- Barres d'outils en haut et en bas. Ce qui n'existe pas encore est grisé, à sa place. Dans une petite fenêtre, la vue, la revue, « Présenter » et « Exporter… » passent sous le « ··· » de la barre de titre.
 - Un lecteur d'écran trouve chaque équipement visible, et tout ce qu'il a sous le doigt ou le pointeur.
 - Le contraste élevé de Windows est suivi.
 - Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre ; un nom ou une adresse sans place attend qu'on s'approche.

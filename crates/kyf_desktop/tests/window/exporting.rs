@@ -847,7 +847,11 @@ fn rien_ne_s_exporte_depuis_l_accueil() {
     bench.window.run();
     assert!(bench.window.state().is_home());
     assert_eq!(bench.window.state().tabs().all().len(), 1);
-    assert!(!has(&bench.window, EXPORT) && !has(&bench.window, "Autres commandes"));
+    assert!(!has(&bench.window, EXPORT));
+    bench.window.get_by_label("Autres commandes").click();
+    bench.window.run();
+    assert!(has(&bench.window, "Lab de TP") && !has(&bench.window, EXPORT));
+    bench.key(Modifiers::NONE, Key::Escape);
     bench.key(CONTROL | Modifiers::SHIFT, Key::E);
     bench.window.run();
     assert!(bench.window.state().is_home() && !has(&bench.window, TITLE));
@@ -970,6 +974,7 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
         }
         ready(&mut bench);
         assert!(shows(&bench.window, "Dans Visio, ceci change\u{a0}:"));
+        super::importing::under_the_bar(&bench.window, &format!("{size:?}"));
         for label in [CANCEL, CHOOSE] {
             let place = last(&bench.window, label).rect();
             assert!(

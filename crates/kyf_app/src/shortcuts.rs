@@ -223,6 +223,8 @@ pub enum Action {
     Fit,
     /// Montrer ou cacher les mesures. À la fenêtre.
     Measures,
+    /// Chercher un équipement. À la fenêtre, et depuis un champ aussi.
+    Find,
     /// Renoncer. Une fois le geste en cours abandonné, le reste est à la fenêtre : menu, texte cherché, puis choix.
     Cancel,
     /// Un schéma vide, dans un onglet de plus. À la fenêtre, comme les suivantes.
@@ -337,7 +339,7 @@ const fn file(
     }
 }
 
-/// Tous les raccourcis. Aucun n'agit dans un champ, sauf Échap, F12, et ceux des fichiers et des onglets : ce qui s'écrit est alors
+/// Tous les raccourcis. Aucun n'agit dans un champ, sauf Échap, F12, Ctrl+F, et ceux des fichiers et des onglets : ce qui s'écrit est alors
 /// d'abord gardé.
 pub const ALL: &[Shortcut] = &[
     Shortcut {
@@ -521,6 +523,13 @@ pub const ALL: &[Shortcut] = &[
         chords: &[Chord::key(Key::F12)],
         name: "Mesures",
         tip: "Mesures (F12)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Find,
+        chords: &[ctrl('f')],
+        name: "Chercher un équipement",
+        tip: "Chercher un équipement (Ctrl+F)",
         repeats: false,
     },
     Shortcut {

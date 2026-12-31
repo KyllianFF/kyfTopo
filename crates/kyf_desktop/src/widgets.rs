@@ -55,8 +55,10 @@ pub enum Glyph {
     Check,
     /// Fermer.
     Close,
-    /// Revenir en arrière.
-    Back,
+    /// Agrandir la fenêtre.
+    Maximize,
+    /// Rétablir la fenêtre.
+    Restore,
     /// Annuler.
     Undo,
     /// Rétablir.
@@ -177,9 +179,14 @@ impl Glyph {
                 line(&[(6.0, 6.0), (18.0, 18.0)]);
                 line(&[(18.0, 6.0), (6.0, 18.0)]);
             }
-            Self::Back => {
-                line(&[(12.0, 19.0), (5.0, 12.0), (12.0, 5.0)]);
-                line(&[(5.0, 12.0), (19.0, 12.0)]);
+            Self::Maximize => {
+                let place = Rect::from_min_max(at((3.0, 3.0)), at((21.0, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+            }
+            Self::Restore => {
+                let place = Rect::from_min_max(at((3.0, 7.0)), at((17.0, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                line(&[(7.0, 7.0), (7.0, 3.0), (21.0, 3.0), (21.0, 17.0), (17.0, 17.0)]);
             }
             Self::Undo => {
                 line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
@@ -403,7 +410,7 @@ pub struct Button<'a> {
     opens_list: bool,
     held: Option<bool>,
     width: Option<f32>,
-    small: bool,
+    height: f32,
     tight: bool,
     enabled: bool,
     rests: bool,
@@ -422,7 +429,7 @@ impl<'a> Button<'a> {
             opens_list: false,
             held: None,
             width: None,
-            small: false,
+            height: HEIGHT,
             tight: false,
             enabled: true,
             rests: false,
@@ -483,8 +490,13 @@ impl<'a> Button<'a> {
     }
 
     /// Un petit bouton, dans un message ou une question.
-    pub fn small(mut self) -> Self {
-        self.small = true;
+    pub fn small(self) -> Self {
+        self.height(SMALL_HEIGHT)
+    }
+
+    /// Fixe la hauteur.
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
         self
     }
 
@@ -551,15 +563,13 @@ impl<'a> Button<'a> {
     pub fn needs(&self, ui: &Ui) -> f32 {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
-            let height = if self.small { SMALL_HEIGHT } else { HEIGHT };
-            (self.content(text) + 2.0 * self.pad()).ceil().max(height)
+            (self.content(text) + 2.0 * self.pad()).ceil().max(self.height)
         })
     }
 
     /// Pose le bouton.
     pub fn show(self, ui: &mut Ui, palette: &Palette) -> Response {
-        let height = if self.small { SMALL_HEIGHT } else { HEIGHT };
-        let size = vec2(self.needs(ui), height);
+        let size = vec2(self.needs(ui), self.height);
         let sense = if self.enabled {
             Sense::click()
         } else {
@@ -652,18 +662,26 @@ impl<'a> Button<'a> {
         if self.rings {
             focus_ring(ui, &response, rect, palette);
         }
-        // Entrée ouvre un menu dans cette même image : egui n'admet pas la bulle avec lui.
-        let Some(tip) = self.tip.filter(|_| !response.clicked()) else {
-            return response;
-        };
-        let keyed = ui.memory(|memory| memory.focused_via());
-        let by_key = matches!(keyed, Some(FocusDirection::Next | FocusDirection::Previous));
-        if response.has_focus() && by_key && !egui::Popup::is_any_open(ui.ctx()) {
-            response.show_tooltip_text(tip);
-            response
-        } else {
-            response.on_hover_text(tip)
+        match self.tip {
+            Some(text) => tip(ui, response, text),
+            None => response,
         }
+    }
+}
+
+/// La bulle d'un bouton : au survol, et quand le clavier s'arrête dessus.
+pub fn tip(ui: &Ui, response: Response, text: &str) -> Response {
+    // Entrée ouvre un menu dans cette même image : egui n'admet pas la bulle avec lui.
+    if response.clicked() {
+        return response;
+    }
+    let keyed = ui.memory(|memory| memory.focused_via());
+    let by_key = matches!(keyed, Some(FocusDirection::Next | FocusDirection::Previous));
+    if response.has_focus() && by_key && !egui::Popup::is_any_open(ui.ctx()) {
+        response.show_tooltip_text(text);
+        response
+    } else {
+        response.on_hover_text(text)
     }
 }
 

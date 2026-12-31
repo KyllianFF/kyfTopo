@@ -601,9 +601,10 @@ fn sans_fenetre_rien_n_est_fait() {
 #[cfg(feature = "screen")]
 #[test]
 fn la_sonde_dit_ce_que_repond_la_fenetre() {
-    use crate::screen::{Place, Probe};
+    use crate::screen::{Place, Probe, above};
     for (x, y) in PLACES {
         let window = Hidden::new(x, y);
+        assert_eq!(above(&window), Some(1));
         let probe = Probe::new(&window).unwrap();
         // Sans écouteur, elle n'appuie pas.
         assert_eq!(probe.place(720, 20), Some(Place::Other(BELOW)));
@@ -632,5 +633,6 @@ fn la_sonde_dit_ce_que_repond_la_fenetre() {
         assert_eq!(probe.place(720, 20), Some(Place::Other(BELOW)));
         window.destroy();
         assert_eq!(probe.place(720, 20), None);
+        assert_eq!(above(&window), None);
     }
 }

@@ -6,7 +6,7 @@ mod order;
 mod peek;
 
 use crate::app::Sample;
-use crate::bar::{drop_down, key, menu_frame};
+use crate::bar::{dress, drop_down, key, menu_frame};
 use crate::canvas::miniature::Miniatures;
 use crate::echo;
 use crate::start::{self, Models};
@@ -228,8 +228,8 @@ pub struct Home {
     holds: Holds,
     /// Le volet de gauche et le haut de la page : on y vise des boutons.
     zones: Vec<Rect>,
-    /// La hauteur laissée aux onglets.
-    top: f32,
+    /// La liste se voit, et non le premier lancement.
+    has_list: bool,
     /// L'aperçu, tel qu'il s'est dessiné.
     drawn: Option<Drawn>,
     /// Depuis quand on attend de savoir quelles lignes montrer.
@@ -571,7 +571,7 @@ impl Home {
         self.frame = None;
         self.drawn = None;
         self.zones.clear();
-        self.top = 0.0;
+        self.has_list = false;
         self.peek.reset();
     }
 
@@ -840,20 +840,15 @@ impl Home {
             is_keyed = self.listen(ui.ctx(), &rows, &mut asks);
         }
         see.models.begin(ui.ctx());
-        let top = if see.tabs.all().is_empty() {
-            0.0
-        } else {
-            strip::HEIGHT
-        };
-        // Le dernier onglet parti, sa rangée garde sa hauteur tant que l'on vise quelque chose.
-        self.top = if self.holds.page { self.top.max(top) } else { top };
+        // Un schéma sans fichier dans un onglet n'est pas un premier lancement. Le dernier onglet parti, la liste reste tant que l'on vise
+        // quelque chose.
+        self.has_list = !see.tabs.all().is_empty() || self.holds.page && self.has_list;
         let all = ui.max_rect();
         ui.painter().rect_filled(all, 0, ground(ui));
-        let all = all.with_min_y(all.top() + self.top);
+        let all = all.with_min_y(all.top() + strip::HEIGHT);
         let whole = all.width();
 
-        // Un schéma sans fichier dans un onglet n'est pas un premier lancement.
-        if rows.is_empty && self.text.is_empty() && self.top == 0.0 {
+        if rows.is_empty && self.text.is_empty() && !self.has_list {
             self.peek.reset();
             self.first(ui, palette, see, all, &mut asks);
             return asks;
@@ -1262,13 +1257,11 @@ impl Home {
         ui.painter().galley(place.min, title, palette.ink);
         let mut below = head.bottom() + 14.0;
         if is_narrow {
-            let more = Button::glyph(texts::MORE, Glyph::More).framed();
             let new = Button::text(texts::NEW, Look::Primary)
                 .shows(texts::NEW_SHORT)
                 .with(Glyph::Plus);
-            let place = Rect::from_min_max(pos2(head.right() - HEIGHT, head.top()), head.max);
             let width = new.needs(ui);
-            let at = pos2(place.left() - GAP - width, head.top());
+            let at = pos2(head.right() - width, head.top());
             let mut child =
                 ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(width, HEIGHT))));
             let new = new.show(&mut child, palette);
@@ -1276,22 +1269,6 @@ impl Home {
             if new.clicked() {
                 asks.push(Ask::New);
             }
-            let mut child = ui.new_child(UiBuilder::new().max_rect(place));
-            let more = more.show(&mut child, palette);
-            drop_down(&more, palette, texts::MORE, |ui| {
-                let keys = key(Action::Open);
-                let open = Line::new(Role::MenuItem, texts::OPEN, MENU).key(&keys);
-                if open.show(ui, palette).clicked() {
-                    asks.push(Ask::Open);
-                }
-                let import = Line::new(Role::MenuItem, texts::IMPORT, MENU);
-                if import.show(ui, palette).clicked() {
-                    asks.push(Ask::Import);
-                }
-                menu_rule(ui, palette, MENU);
-                menu_title(ui, palette, texts::MODELS, MENU);
-                models_menu(ui, palette, asks);
-            });
             let field = Rect::from_min_size(
                 pos2(inner.left(), head.bottom() + 12.0),
                 vec2(inner.width(), HEIGHT),
@@ -2215,6 +2192,24 @@ fn lines(
 }
 
 /// Les six modèles, dans un menu.
+/// Les lignes de « ··· » dans la barre de titre, quand l'accueil se voit.
+pub fn more(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
+    let keys = key(Action::Open);
+    let open = Line::new(Role::MenuItem, texts::OPEN, MENU).key(&keys);
+    if open.show(ui, palette).clicked() {
+        asks.push(Ask::Open);
+    }
+    let import = Line::new(Role::MenuItem, texts::IMPORT, MENU);
+    if import.show(ui, palette).clicked() {
+        asks.push(Ask::Import);
+    }
+    menu_rule(ui, palette, MENU);
+    menu_title(ui, palette, texts::MODELS, MENU);
+    models_menu(ui, palette, asks);
+    menu_rule(ui, palette, MENU);
+    dress(ui, palette, MENU);
+}
+
 fn models_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     for sample in Sample::MODELS {
         let line = Line::new(Role::MenuItem, sample.name(), MENU);

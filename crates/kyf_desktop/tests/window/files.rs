@@ -28,6 +28,8 @@ mod home;
 mod importing;
 #[path = "questions.rs"]
 mod questions;
+#[path = "title.rs"]
+mod title;
 
 const PREFIX: &str = "kyftopo-fenetre-";
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -523,8 +525,7 @@ impl Bench {
 
     /// Met le clavier dans la recherche.
     fn search(&mut self) {
-        self.window.get_by_label("Chercher un équipement").focus();
-        self.window.step();
+        seek(&mut self.window);
     }
 
     /// Laisse le temps de lire la question : avant, si elle peut faire perdre ou exposer quelque chose, aucun clic n'y répond.
@@ -1937,10 +1938,7 @@ fn la_rangee_tient_a_toutes_les_tailles() {
         ] {
             let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
             for _ in 1..count {
-                window.get_by_role_and_label(Role::Button, "Modèles").click();
-                window.run();
-                window.get_by_role_and_label(Role::MenuItem, "Lab de TP").click();
-                window.run();
+                start_model(&mut window, Sample::Template(Template::Lab));
             }
             for _ in 0..3 {
                 window.key_press_modifiers(CONTROL, Key::Tab);
@@ -1951,7 +1949,7 @@ fn la_rangee_tient_a_toutes_les_tailles() {
             assert_eq!(all.len(), count);
             let shown = window.state().tabs().shown().unwrap().work();
             let rank = window.state().tabs().rank(shown).unwrap();
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], 34.0));
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(size[0], 36.0));
             let nodes: Vec<_> = window.root().children_recursive().collect();
             let mut places: Vec<egui::Rect> = Vec::new();
             let mut is_seen = false;
@@ -1978,11 +1976,11 @@ fn la_rangee_tient_a_toutes_les_tailles() {
                 .filter(|node| node.accesskit_node().role() == Role::Button)
                 .map(|node| node.rect())
                 .collect();
-            assert_eq!(
-                extra.len(),
-                if places.len() < count { 2 } else { 1 },
-                "{size:?} {count}"
-            );
+            // En étroit, avec plusieurs onglets, « Nouveau schéma » est dans la liste des autres.
+            let has_list = places.len() < count;
+            let has_plus = size[0] >= 620.0 || count == 1;
+            let expected = usize::from(has_list) + usize::from(has_plus);
+            assert_eq!(extra.len(), expected, "{size:?} {count}");
             places.extend(extra);
             for (rank, one) in places.iter().enumerate() {
                 assert!(screen.expand(1.0).contains_rect(*one), "{size:?} {count} {one:?}");
@@ -2708,8 +2706,9 @@ mod images {
             }),
             ("11-modeles", |bench| {
                 three(bench);
-                let models = bench.window.get_by_role_and_label(Role::Button, "Modèles");
-                models.click();
+                bench.go_home();
+                bench.window.run();
+                bench.window.get_by_label("Autres commandes").click();
             }),
             ("12-beaucoup-d-onglets", |bench| {
                 for name in [

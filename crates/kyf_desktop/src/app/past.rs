@@ -76,7 +76,7 @@ impl App {
             let (pressed, _) = self.notices.show(ui, palette, version, None, room);
             self.answer_message(pressed, ui.ctx());
         }
-        self.show_tabs(ui, palette);
+        self.show_title(ui, palette, false, None);
         for ask in asks.into_iter().flatten() {
             ui.ctx().request_repaint();
             self.expect_answer();

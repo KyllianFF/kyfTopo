@@ -2,10 +2,11 @@
 
 use super::*;
 
-const SIZES: [[f32; 2]; 3] = [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]];
+/// La première est la plus petite, avec les 36 px de la barre de titre : la liste y a la place de ses lignes.
+const SIZES: [[f32; 2]; 3] = [[470.0, 576.0], [1280.0, 800.0], [3440.0, 1440.0]];
 
 /// Hors de la liste.
-const AWAY: egui::Pos2 = pos2(3.0, 3.0);
+const AWAY: egui::Pos2 = pos2(3.0, 45.0);
 
 impl Hall {
     /// Une autre fenêtre de kyfTopo change la liste, qui se relit ici.

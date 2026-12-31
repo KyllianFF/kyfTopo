@@ -40,6 +40,17 @@ pub fn rim(window: &impl HasWindowHandle, x: i32) -> Option<[u8; 3]> {
     color_at(POINT { x, y: whole.top })
 }
 
+/// Combien de lignes séparent le haut de la fenêtre du haut de son contenu.
+pub fn above(window: &impl HasWindowHandle) -> Option<i32> {
+    let window = handle(window)?;
+    let (mut whole, mut content) = (RECT::default(), POINT::default());
+    // SAFETY: la fenêtre est vivante, et `whole` est à nous pendant l'appel.
+    let is_known = unsafe { GetWindowRect(window, &mut whole) } != 0;
+    // SAFETY: même fenêtre, et `content` est à nous pendant l'appel.
+    let is_known = is_known && unsafe { ClientToScreen(window, &mut content) } != 0;
+    is_known.then(|| content.y.saturating_sub(whole.top))
+}
+
 /// La couleur d'un point de l'écran.
 fn color_at(point: POINT) -> Option<[u8; 3]> {
     // SAFETY: sans fenêtre, Windows rend le contexte de tout l'écran, ou un pointeur nul.

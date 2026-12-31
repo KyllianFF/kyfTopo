@@ -94,14 +94,14 @@ impl Recovery {
         let all = self.waiting(tabs);
         let texts = file_texts::resume(&all, clock);
         let is_alone = all.len() == 1;
-        let is_narrow = ui.ctx().content_rect().width() < NARROW;
+        let is_narrow = asking::room(ui.ctx()).width() < NARROW;
         self.pictures.begin(ui.ctx());
         let width = if is_alone { WIDTH.0 } else { WIDTH.1 };
         let title = &texts.asked.title;
         let (pressed, escaped) = asking::window(ui, palette, title, width, |ui| {
             asking::heading(ui, palette, title, None);
             asking::write(ui, &texts.asked.text, palette.second);
-            let room = (ui.ctx().content_rect().height() - AROUND).max(110.0);
+            let room = (asking::room(ui.ctx()).height() - AROUND).max(110.0);
             ui.scope(|ui| {
                 scroll_style(ui, palette, 6.0);
                 ScrollArea::vertical().max_height(room).show(ui, |ui| {

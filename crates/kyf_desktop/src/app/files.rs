@@ -4,7 +4,7 @@
 use super::{App, Sample, drawings, drop_objects, keep_name};
 use crate::asking::{self, Answer, Refused};
 use crate::banner::{self, Banner};
-use crate::bar::{Bars, EDGE};
+use crate::bar::{Bars, EDGE, FileState};
 use crate::calls::Calls;
 use crate::dialogs::{Dialogs, Wanted};
 use crate::exporting;
@@ -14,8 +14,9 @@ use crate::meter::Meter;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
-use crate::strip::{self, Strip};
+use crate::strip;
 use crate::theme::Palette;
+use crate::title::{self, Title};
 use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::exporting::{Format, Subject, Writer, texts as export_texts};
@@ -111,7 +112,7 @@ pub(super) struct Files {
     pub(super) dialogs: Box<dyn Dialogs>,
     /// Une fenêtre de Windows est ouverte : à quoi elle sert, et d'où viendra la réponse.
     asked: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
-    pub(super) strip: Strip,
+    pub(super) title_bar: Title,
     /// Les onglets dont la vue reste à cadrer.
     fresh: Vec<Work>,
     /// Le nom à proposer pour l'export, et le dernier fichier exporté.
@@ -155,7 +156,7 @@ impl Files {
         Self {
             dialogs,
             asked: None,
-            strip: Strip::default(),
+            title_bar: Title::default(),
             fresh: Vec::new(),
             export_name: String::new(),
             exported: None,
@@ -206,6 +207,16 @@ impl App {
         self.open.store = store;
         self.files.dialogs = dialogs;
         self
+    }
+
+    /// La barre de titre est celle de la fenêtre, avec ses trois boutons, ou bien Windows garde la sienne.
+    pub fn draw_window(&mut self, is_ours: bool) {
+        self.files.title_bar.is_ours = is_ours;
+    }
+
+    /// La barre de titre, pour ce que Windows en demande.
+    pub fn title_bar(&mut self) -> &mut Title {
+        &mut self.files.title_bar
     }
 
     /// Écoute les autres lancements.
@@ -397,6 +408,7 @@ impl App {
     fn make_way(&mut self, ctx: &Context) {
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.insert.close();
+        self.search.close();
         egui::Popup::close_all(ctx);
     }
 
@@ -633,10 +645,18 @@ impl App {
 
     /// Les touches des fichiers et des onglets, avant tout le monde : elles valent aussi dans un champ, et le plan ne les voit pas.
     pub(super) fn file_keys(&mut self, ui: &Ui) {
-        let ctx = ui.ctx();
+        let (ctx, is_home) = (ui.ctx(), self.home.is_open());
         let mut actions = Vec::new();
+        // Ce qui suit Ctrl+F à la même image est pour le champ, qui n'est pas encore là.
+        let (mut finds, mut typed) = (false, String::new());
         ctx.input_mut(|input| {
             input.events.retain(|event| {
+                if let Event::Text(text) = event
+                    && finds
+                {
+                    typed.push_str(text);
+                    return false;
+                }
                 let Event::Key {
                     key,
                     physical_key,
@@ -649,9 +669,12 @@ impl App {
                 };
                 let key = input::key(*key, *physical_key, *modifiers);
                 let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(*modifiers), key)));
-                let Some(line) = line.filter(|line| line.action.is_for_files()) else {
+                // L'accueil a sa propre recherche.
+                let is_ours = |action: Action| action.is_for_files() || action == Action::Find && !is_home;
+                let Some(line) = line.filter(|line| is_ours(line.action)) else {
                     return true;
                 };
+                finds |= line.action == Action::Find;
                 if !repeat || line.repeats {
                     actions.push(line.action);
                 }
@@ -684,7 +707,11 @@ impl App {
         }
         for action in actions {
             egui::Popup::close_all(ctx);
-            self.act_on_files(action, ctx);
+            if action == Action::Find {
+                self.find(ctx, &typed);
+            } else {
+                self.act_on_files(action, ctx);
+            }
         }
     }
 
@@ -1067,8 +1094,42 @@ impl App {
         banner.map(|banner| Banner::new(ui, banner))
     }
 
-    /// La rangée des onglets, et le titre de la fenêtre.
-    pub(super) fn show_tabs(&mut self, ui: &Ui, palette: &Palette) {
+    /// Montre la recherche sous la loupe, avec ce qui a déjà été tapé. L'écran des versions n'en a pas.
+    pub(super) fn find(&mut self, ctx: &Context, typed: &str) {
+        if self.open.tabs.history().is_none() {
+            keep_name(ctx, &mut self.rename, self.open.session_mut());
+            self.insert.close();
+            self.search.open(typed);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Où en est le fichier du schéma que l'on regarde, pour « ··· ».
+    pub(super) fn file_state(&self, ctx: &Context) -> FileState {
+        let now = self.open.now(ctx);
+        let Some(tab) = self.open.tabs.shown() else {
+            return FileState::default();
+        };
+        FileState {
+            file: self.open.dated(|clock| file_texts::line(tab, now, clock)),
+            saves: [file_texts::save_line(tab), file_texts::save_as_line(tab, now)],
+            has_versions: self.open.tabs.has_history(tab.work()),
+            is_locked: tab.keeping().lock().is_some(),
+        }
+    }
+
+    /// La barre de titre, et le titre que Windows montre ailleurs. `has_loupe` : un schéma se voit, et l'on peut y chercher. `menu` : les
+    /// lignes de « ··· ».
+    pub(super) fn show_title(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        has_loupe: bool,
+        menu: Option<&mut dyn FnMut(&mut Ui)>,
+    ) {
+        if !has_loupe || self.asks() {
+            self.search.close();
+        }
         let now = self.open.now(ui.ctx());
         self.files.looks = self.looks(now);
         let open = &self.open;
@@ -1076,10 +1137,25 @@ impl App {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));
             strip::Bubble::new(tab, line)
         };
-        // Sans onglet, il n'y a que l'accueil.
-        if !open.tabs.all().is_empty() {
-            let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
-            self.act_on_tabs(asks, ui.ctx());
+        let see = title::See {
+            strip: strip::See {
+                palette,
+                tabs: &open.tabs,
+                now,
+                bubble: &bubble,
+                is_active: self.files.is_active,
+            },
+            finds: has_loupe.then(|| self.search.is_open()),
+            menu,
+        };
+        let asks = self.files.title_bar.show(ui, see, self.asking.is_open());
+        for ask in asks {
+            match ask {
+                title::Ask::Home => self.go_home(ui.ctx()),
+                title::Ask::Find if self.search.close() => ui.ctx().request_repaint(),
+                title::Ask::Find => self.find(ui.ctx(), ""),
+                title::Ask::Tab(ask) => self.act_on_tabs(vec![ask], ui.ctx()),
+            }
         }
         if ui.input(|input| !input.raw.hovered_files.is_empty()) {
             strip::drop_here(ui, palette);
@@ -1323,10 +1399,11 @@ fn plain(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
     paths.into_iter().partition(is_plain)
 }
 
-/// Rien ne répond derrière une question : ni ce que presse un lecteur d'écran, qui se passe de la souris, ni une touche restée
+/// Rien ne répond derrière une question, sauf les boutons de la fenêtre : ni ce que presse un lecteur d'écran, qui se passe de la souris, ni une touche restée
 /// enfoncée depuis la question d'avant.
 fn shield(ctx: &Context) {
-    let own = asking::nodes(ctx);
+    let mut own = asking::nodes(ctx);
+    own.extend(title::nodes());
     ctx.input_mut(|input| {
         input.events.retain(|event| match event {
             Event::AccessKitActionRequest(request) => own.contains(&request.target_node),

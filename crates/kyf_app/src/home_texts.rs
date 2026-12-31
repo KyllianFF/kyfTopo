@@ -24,8 +24,6 @@ pub const RECENT: &str = "Récents";
 pub const SEARCH: &str = "Chercher…";
 /// Son nom, pour un lecteur d'écran.
 pub const SEARCH_NAME: &str = "Chercher un schéma";
-/// Le reste des commandes, en fenêtre étroite.
-pub const MORE: &str = "Ouvrir, importer, modèles";
 /// Les colonnes : le nom, les équipements, la date.
 pub const COLUMNS: [&str; 3] = ["Schéma", "Équip.", "Modifié"];
 /// La recherche n'a rien donné.
@@ -41,7 +39,7 @@ pub const NONE_TEXT: &str =
     "Un schéma est un fichier ordinaire, rangé où vous voulez. Il apparaîtra ici une fois ouvert.";
 /// Sa dernière ligne.
 pub const DROP: &str = "Ou déposez un fichier dans cette fenêtre.";
-/// La bulle de la flèche qui mène ici.
+/// La bulle du signe qui mène ici.
 pub const BACK: &str = "Accueil. Le schéma reste ouvert";
 
 /// Sous le nom d'un schéma sans fichier.

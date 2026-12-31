@@ -1,8 +1,12 @@
-//! La recherche d'un équipement, par son nom ou son adresse.
+//! La recherche d'un équipement, par son nom ou son adresse. Elle s'ouvre sous la loupe de la barre de titre.
 
+use crate::bar::{EDGE, menu_frame};
+use crate::strip;
 use crate::theme::Palette;
-use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, bound, panel_frame};
-use eframe::egui::{self, Key, Modifiers, Rect, RichText, Sense, Stroke, Ui, accesskit::Role, pos2, vec2};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, bound, enter_field};
+use eframe::egui::{
+    self, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
+};
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 
@@ -12,12 +16,23 @@ const RESULTS: usize = 8;
 const NOBODY: &str = "Aucun équipement trouvé";
 /// Ce que le champ demande.
 pub const NAME: &str = "Chercher un équipement";
+/// Largeur du champ et des résultats, au plus.
+const WIDTH: f32 = 290.0;
+/// Marges et tour du panneau, des deux côtés.
+const AROUND: f32 = 10.0;
+/// Entre la barre de titre et le panneau.
+const UNDER: f32 = 6.0;
 
 /// Ce qui est cherché.
 #[derive(Default)]
 pub struct Search {
+    is_open: bool,
+    /// Le champ prend le clavier à la prochaine image. Vrai : son texte est choisi, et ce que l'on tape le remplace.
+    arrives: Option<bool>,
     text: String,
     chosen: usize,
+    /// Où est le panneau.
+    place: Option<Rect>,
 }
 
 impl Search {
@@ -26,26 +41,88 @@ impl Search {
         &self.text
     }
 
-    /// Vide la recherche. Faux si elle l'était déjà.
-    pub fn close(&mut self) -> bool {
-        !std::mem::take(self).text.is_empty()
+    /// Vrai si le champ se voit.
+    pub fn is_open(&self) -> bool {
+        self.is_open
     }
 
-    /// Pose le champ, et ses résultats dessous. Rend l'équipement voulu.
+    /// Ouvre le champ. Déjà ouvert, il reprend le clavier, et ce qui y est écrit est choisi. `typed` : ce qui a été tapé à la même image.
+    pub fn open(&mut self, typed: &str) {
+        if !typed.is_empty() {
+            (self.text, self.chosen) = (typed.to_owned(), 0);
+        }
+        (self.is_open, self.arrives) = (true, Some(typed.is_empty()));
+    }
+
+    /// Ferme et vide la recherche. Faux si elle l'était déjà.
+    pub fn close(&mut self) -> bool {
+        std::mem::take(self).is_open
+    }
+
+    /// Pose le champ sous la loupe, et ses résultats dessous. Un clic ailleurs la ferme. Rend l'équipement voulu.
     pub fn show(
         &mut self,
-        ui: &mut Ui,
+        ui: &Ui,
         palette: &Palette,
-        width: f32,
+        loupe: Option<Rect>,
         session: &Session,
     ) -> Option<ObjectId> {
+        // La loupe elle-même ouvre et ferme : elle n'est pas « ailleurs ».
+        let press = ui.input(|input| {
+            let is_new = input.pointer.any_pressed();
+            input.pointer.interact_pos().filter(|_| is_new)
+        });
+        let is_beside = |at| {
+            ![self.place, loupe]
+                .into_iter()
+                .flatten()
+                .any(|place| place.contains(at))
+        };
+        if press.is_some_and(is_beside) {
+            self.close();
+        }
+        if !self.is_open {
+            return None;
+        }
+        let all = ui.max_rect();
+        let width = WIDTH.min(all.width() - 2.0 * EDGE - AROUND);
+        let whole = width + AROUND;
+        let right = loupe.map_or(all.right(), |loupe| loupe.right());
+        let left = (right - whole).clamp(
+            all.left() + EDGE,
+            (all.right() - EDGE - whole).max(all.left() + EDGE),
+        );
+        let mut wanted = None;
+        let area = egui::Area::new(Id::unique("Recherche"))
+            .accessible_name("Recherche")
+            .role(Role::Search)
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(left, all.top() + strip::HEIGHT + UNDER))
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                menu_frame(palette).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    wanted = self.content(ui, palette, width, session);
+                });
+                bound(ui);
+            });
+        if self.is_open {
+            self.place = Some(area.response.rect);
+        }
+        wanted
+    }
+
+    fn content(&mut self, ui: &mut Ui, palette: &Palette, width: f32, session: &Session) -> Option<ObjectId> {
+        let id = Id::unique("Champ de la recherche");
+        // À la première image, egui mesure sans rien montrer : un champ n'y garde pas le clavier.
+        let arrives = self.arrives.take_if(|_| !ui.is_sizing_pass());
+        if let Some(all) = arrives {
+            enter_field(ui, id, &self.text, all);
+        }
         let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
-        // Un enfant à part : ce qu’on y pose ne décale pas le bouton suivant.
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let id = ui.scope_id().with("search");
-        let open = !self.text.trim().is_empty();
+        let has_text = !self.text.trim().is_empty();
         let mut accepted = false;
-        if open && ui.memory(|memory| memory.has_focus(id)) {
+        if has_text && ui.memory(|memory| memory.has_focus(id)) {
             // Prises avant le champ, qui s'en servirait pour bouger le curseur.
             let (down, up, enter) = ui.input_mut(|input| {
                 (
@@ -65,8 +142,9 @@ impl Search {
 
         let field = Field::new(id, NAME)
             .hint(NAME)
-            .room(32.0, if open { HEIGHT } else { 8.0 });
-        let response = field.show(ui, palette, rect, &mut self.text);
+            .room(32.0, if has_text { HEIGHT } else { 8.0 })
+            .arrives(arrives.is_some());
+        let response = field.show(ui, palette, rect.shrink(1.0), &mut self.text);
         let place = pos2(rect.left() + 18.0, rect.center().y);
         Glyph::Search.paint(ui.painter(), place, palette.second);
         ui.ctx().accesskit_node_builder(id, |node| {
@@ -77,29 +155,33 @@ impl Search {
         }
         let found = session.search(&self.text, usize::MAX);
         let total = found.len();
-        let found: Vec<(ObjectId, String)> = found
+        // Le nom, puis l'adresse trouvée, ou sinon la sienne.
+        let found: Vec<(ObjectId, String, String)> = found
             .into_iter()
             .take(RESULTS)
             .map(|found| {
-                let name = &found.device.name;
-                // Trouvé par son adresse : elle dit pourquoi il est là.
-                let text = found
-                    .address
-                    .map_or_else(|| name.clone(), |address| format!("{name} · {address}"));
-                (found.device.id.clone(), text)
+                let device = found.device;
+                let address = found.address.or(device.shown_address()).unwrap_or_default();
+                (device.id.clone(), device.name.clone(), address.to_owned())
             })
             .collect();
-        let text = if open { said(&found, total) } else { String::new() };
+        let text = if has_text {
+            said(&found, total)
+        } else {
+            String::new()
+        };
         announce(ui, "found", rect.min, &text);
-        if !open {
+        if !has_text {
             return None;
         }
 
         let clear = Rect::from_min_size(pos2(rect.right() - HEIGHT, rect.top()), vec2(HEIGHT, HEIGHT));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(clear));
-        let clear = Button::glyph("Effacer la recherche", Glyph::Close).show(&mut child, palette);
-        if clear.clicked() {
-            self.close();
+        let mut child = ui.new_child(UiBuilder::new().max_rect(clear.shrink(3.0)));
+        let clear = Button::glyph("Effacer la recherche", Glyph::Close).small();
+        if clear.show(&mut child, palette).clicked() {
+            self.text.clear();
+            self.open("");
+            ui.ctx().request_repaint();
             return None;
         }
 
@@ -107,53 +189,54 @@ impl Search {
         let mut wanted = found
             .get(self.chosen)
             .filter(|_| accepted)
-            .map(|(id, _)| id.clone());
-        egui::Area::new(ui.scope_id().with("results"))
-            .accessible_name("Équipements trouvés")
-            .role(Role::ListBox)
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos2(rect.left(), rect.bottom() + 9.0))
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                panel_frame(palette)
-                    .stroke(Stroke::new(1.0, palette.border))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if found.is_empty() {
-                            ui.add_sized(
-                                vec2(width - 10.0, 30.0),
-                                egui::Label::new(RichText::new(NOBODY).color(palette.second)),
-                            );
-                        }
-                        for (rank, (device, name)) in found.iter().enumerate() {
-                            let on = rank == self.chosen;
-                            let line = Line::new(Role::ListBoxOption, name, width - 10.0).on(on);
-                            let row = line.show(ui, palette);
-                            if on {
-                                // Le focus reste dans le champ : c'est lui qui désigne la ligne retenue.
-                                ui.ctx().accesskit_node_builder(id, |node| {
-                                    node.set_active_descendant(row.id.accesskit_id());
-                                });
-                            }
-                            if row.clicked() {
-                                wanted = Some(device.clone());
-                            }
-                        }
+            .map(|(id, ..)| id.clone());
+        ui.add_space(4.0);
+        let list = UiBuilder::new()
+            .scope_id(Id::unique("Équipements trouvés"))
+            .accessibility_role(Role::ListBox)
+            .accessibility_label("Équipements trouvés");
+        ui.scope_builder(list, |ui| {
+            if found.is_empty() {
+                ui.add_sized(
+                    vec2(width, 30.0),
+                    egui::Label::new(RichText::new(NOBODY).color(palette.second)),
+                );
+            }
+            for (rank, (device, name, address)) in found.iter().enumerate() {
+                let on = rank == self.chosen;
+                let mut line = Line::new(Role::ListBoxOption, name, width).on(on);
+                if !address.is_empty() {
+                    line = line.note(address);
+                }
+                let row = line.show(ui, palette);
+                if on {
+                    // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
+                    ui.ctx().accesskit_node_builder(id, |node| {
+                        node.set_active_descendant(row.id.accesskit_id());
                     });
-                bound(ui);
-            });
+                }
+                if row.clicked() {
+                    wanted = Some(device.clone());
+                }
+            }
+        });
         wanted
     }
 }
 
 /// Ce que la recherche a trouvé, en une phrase : le nombre, puis la première ligne.
-fn said(found: &[(ObjectId, String)], total: usize) -> String {
-    match found {
-        [] => NOBODY.to_owned(),
-        [(_, name)] => format!("1 équipement, {name}"),
-        [(_, name), ..] if total > found.len() => {
-            format!("{} équipements sur {total}, {name}", found.len())
-        }
-        [(_, name), ..] => format!("{total} équipements, {name}"),
+fn said(found: &[(ObjectId, String, String)], total: usize) -> String {
+    let Some((_, name, address)) = found.first() else {
+        return NOBODY.to_owned();
+    };
+    let first = if address.is_empty() {
+        name.clone()
+    } else {
+        format!("{name}, {address}")
+    };
+    match found.len() {
+        1 => format!("1 équipement, {first}"),
+        shown if total > shown => format!("{shown} équipements sur {total}, {first}"),
+        _ => format!("{total} équipements, {first}"),
     }
 }

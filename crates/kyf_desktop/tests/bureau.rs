@@ -36,7 +36,7 @@ mod windows {
     use eframe::egui::{Context, Theme, Ui, Vec2, ViewportCommand, WindowLevel, vec2};
     use kyf_desktop::app::{App, Sample};
     use kyf_desktop::theme;
-    use kyf_windows::screen::{Backdrop, Place, Probe, pixel, rim};
+    use kyf_windows::screen::{Backdrop, Place, Probe, above, pixel, rim};
     use kyf_windows::{Area, TitleBar, Zones};
     use std::process::ExitCode;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -54,6 +54,8 @@ mod windows {
     const WITNESS: [u8; 3] = [200, 0, 200];
     /// Le fond derrière les fenêtres. Leur contour le laisse voir : une ligne pleine, claire ou sombre, ne peut pas lui ressembler.
     const BEHIND: [u8; 3] = [0, 140, 60];
+    /// Où lire ce fond, à droite de la fenêtre : assez loin pour que son ombre n'y soit plus, assez près pour rester dans l'écran.
+    const ASIDE: i32 = 80;
     /// Le temps que Windows montre la fenêtre agrandie, l'image étant retenue.
     const HELD: Duration = Duration::from_millis(300);
     /// Le même, quand elle prend tout l'écran : Windows l'anime.
@@ -258,6 +260,12 @@ mod windows {
         /// notre contenu commencer juste dessous : ni boutons de Windows dans le coin découvert, ni seconde ligne.
         fn line(&self, frame: &eframe::Frame, series: usize, size: Vec2) {
             let width = size.x as i32;
+            // Sans ce fond, deux contours pareils ne diraient rien de ce qu'ils laissent voir.
+            let beside = pixel(frame, width + ASIDE, size.y as i32 / 2);
+            self.check(
+                beside.is_some_and(|beside| close(beside, BEHIND)),
+                &format!("fond uni à côté, série {series}, {width} : {beside:?} pour {BEHIND:?}"),
+            );
             let [Some(a), Some(b), Some(c)] =
                 [0.25, 0.5, 0.75].map(|share| rim(frame, (size.x * share) as i32))
             else {
@@ -271,6 +279,12 @@ mod windows {
                 let mut report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
                 return report.rims.push((series, width, ours));
             }
+            // Une ligne de plus entre le contour et le contenu échapperait aux couleurs lues ci-dessous.
+            let above = above(frame);
+            self.check(
+                above == Some(1),
+                &format!("contenu une ligne sous le haut, série {series}, {width} : {above:?}"),
+            );
             let theirs = self.rim_of_windows(series, width);
             let is_same = |theirs: [[u8; 3]; 3]| ours.iter().zip(theirs).all(|(a, b)| close(*a, b));
             self.check(

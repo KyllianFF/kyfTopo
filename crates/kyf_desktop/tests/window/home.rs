@@ -353,7 +353,7 @@ fn le_lancement_montre_l_accueil() {
 fn le_tour_au_clavier() {
     let Hall { mut bench, .. } = hall();
     let mut seen = Vec::new();
-    for _ in 0..13 {
+    for _ in 0..16 {
         seen.extend(focused(&bench.window));
         bench.key(Modifiers::NONE, Key::Tab);
     }
@@ -366,7 +366,10 @@ fn le_tour_au_clavier() {
     assert_eq!(seen[9], "Chercher un schéma");
     assert!(seen[10].starts_with("Réseau du siège, épinglé"), "{seen:?}");
     assert_eq!(seen[11], "Autres actions sur «\u{a0}Réseau du siège\u{a0}»");
-    assert_eq!(seen[12], start[0], "{seen:?}");
+    // Puis la barre de titre, et l'on recommence.
+    let bar = ["Accueil", "Nouveau schéma", "Autres commandes"];
+    assert_eq!(seen[12..15], bar, "{seen:?}");
+    assert_eq!(seen[15], start[0], "{seen:?}");
 }
 
 /// Une demi-seconde sur une ligne ouvre l'aperçu ; de l'une à l'autre, il suit sans attendre. Il est lu sur ce poste, une fois.
@@ -772,6 +775,14 @@ fn quitter_l_accueil_et_y_revenir() {
     assert_eq!(bench.names().len(), 2);
 }
 
+/// Où est ce bouton de la page. La barre de titre a aussi son « Nouveau schéma ».
+#[track_caller]
+fn on_page(window: &Window, name: &str) -> egui::Rect {
+    let all = window.query_all_by_role_and_label(Role::Button, name);
+    let mut all = all.map(|node| node.rect()).filter(|place| place.top() >= 36.0);
+    all.next().unwrap()
+}
+
 /// Le premier lancement, et tant que la liste n'est pas lue.
 #[test]
 fn le_premier_lancement() {
@@ -785,7 +796,7 @@ fn le_premier_lancement() {
         "Importer un schéma…",
         "Ouvrir un fichier…",
     ] {
-        let place = bench.window.get_by_role_and_label(Role::Button, name).rect();
+        let place = on_page(&bench.window, name);
         assert!(screen.contains_rect(place), "{name}");
     }
     bench.window.get_by_label("Depuis un modèle…").click();
@@ -844,10 +855,7 @@ fn l_apercu_ne_couvre_rien_d_utile() {
             assert!(!place.intersects(row(&bench.window, &name)), "{size:?} {name}");
             let field = bench.window.get_by_label("Chercher un schéma").rect();
             assert!(!place.intersects(field), "{size:?} {name}");
-            let new = bench
-                .window
-                .get_by_role_and_label(Role::Button, "Nouveau schéma")
-                .rect();
+            let new = on_page(&bench.window, "Nouveau schéma");
             assert!(!place.intersects(new), "{size:?} {name}");
         }
     }
@@ -1020,13 +1028,17 @@ fn l_apercu_ne_coupe_aucun_nom() {
                 place.bottom()
             };
             let rows = names(&bench.window);
-            let rows = rows.iter().map(|name| row(&bench.window, name));
+            // Ce qui a défilé hors de la page n'a pas de place : rien ne le coupe.
             let nodes = bench.window.root().children_recursive();
-            let cards = nodes.filter(|node| {
-                let label = node.accesskit_node().label();
-                label.is_some_and(|label| label.starts_with("Partir du modèle"))
+            let all = nodes.filter(|node| {
+                let label = node.accesskit_node().label().unwrap_or_default();
+                let is_row = node.accesskit_node().role() == Role::ListBoxOption
+                    && rows.iter().any(|name| label.starts_with(&**name));
+                is_row || label.starts_with("Partir du modèle")
             });
-            let mut all = rows.chain(cards.map(|node| node.rect()));
+            let all = all.filter(|node| node.accesskit_node().bounding_box().is_some());
+            let mut all = all.map(|node| node.rect()).peekable();
+            assert!(all.peek().is_some());
             let is_cut = |own: egui::Rect| {
                 own.intersects(place) && own.top() + 1.0 < edge && edge < own.bottom() - 1.0
             };

@@ -3,7 +3,7 @@
 use super::App;
 use crate::banner;
 use crate::bar::EDGE;
-use crate::home::{Act, Ask, Key, Message, See};
+use crate::home::{self, Act, Ask, Key, Message, See};
 use crate::notice::Pressed;
 use crate::strip;
 use crate::theme::Palette;
@@ -70,8 +70,10 @@ impl App {
             let (pressed, _) = self.notices.show(ui, palette, version, None, room);
             self.answer_message(pressed, ui.ctx());
         }
-        self.show_tabs(ui, palette);
-        for ask in asks {
+        let mut chosen = Vec::new();
+        let mut menu = |ui: &mut Ui| home::more(ui, palette, &mut chosen);
+        self.show_title(ui, palette, false, Some(&mut menu));
+        for ask in asks.into_iter().chain(chosen) {
             if !matches!(ask, Ask::Peek(_)) {
                 ui.ctx().request_repaint();
             }

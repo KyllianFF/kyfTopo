@@ -320,8 +320,7 @@ fn ce_qui_se_tape_dans_la_recherche_ne_change_pas_le_schema() {
     let before = window.state().session().document().clone();
     let pc = at(&window, "PC-101");
     click(&mut window, pc, Modifiers::NONE);
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "sw h v");
     for key in [Key::ArrowLeft, Key::ArrowDown, Key::Delete, Key::Backspace] {
         window.key_press(key);
@@ -404,10 +403,7 @@ fn tab_parcourt_tout_le_plan_puis_en_sort() {
         window.run();
         seen.push(focused(&window).unwrap());
     }
-    assert_eq!(
-        seen.last().unwrap(),
-        "Nouveau schéma, onglet 1 sur 1, sans fichier"
-    );
+    assert_eq!(seen.last().unwrap(), "Accueil");
     assert!(window.state().session().current().is_none());
     seen.sort();
     seen.dedup();
@@ -504,7 +500,7 @@ fn le_message_tient_a_toutes_les_tailles() {
             }
             // Annuler et Rétablir ne se replient jamais.
             for name in ["Annuler", "Rétablir"] {
-                let file = area(&window, "Fichier");
+                let file = area(&window, STEPS);
                 let mut nodes = window.query_all_by_label(name);
                 assert!(
                     nodes.any(|node| file.contains_rect(node.rect())),
@@ -568,9 +564,7 @@ fn changer_de_schema_garde_ses_changements_et_ses_annulations() {
     let changed = window.state().session().document().clone();
     let lab = Sample::Template(kyf_app::samples::Template::Lab);
     // Le calcul du premier est peut-être encore en route : il ne doit pas arriver dans le second.
-    window.get_by_role_and_label(Role::Button, "Modèles").click();
-    window.run();
-    window.get_by_role_and_label(Role::MenuItem, lab.name()).click();
+    start_model(&mut window, lab);
     settle(&mut window);
     assert_eq!(*window.state().session().document(), lab.document());
     assert!(!window.state().session().can_undo());
@@ -712,7 +706,7 @@ mod images {
                 drag(
                     window,
                     core + vec2(-240.0, 100.0) * zoom,
-                    core + vec2(150.0, 330.0) * zoom,
+                    core + vec2(150.0, 320.0) * zoom,
                 );
             }),
             ("5-deplacement", |window| {

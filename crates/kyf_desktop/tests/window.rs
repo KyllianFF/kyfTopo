@@ -96,14 +96,10 @@ fn settle(window: &mut Window) {
 }
 
 /// Les îlots, là où ils sont.
-const ISLANDS: [&str; 6] = [
-    "Onglets",
-    "Fichier",
-    "Modèles",
-    "Recherche",
-    "Commandes",
-    "Outils",
-];
+const ISLANDS: [&str; 3] = [TITLE_BAR, STEPS, "Outils"];
+/// La barre de titre, et l'îlot d'Annuler, de Rétablir et de la page.
+const TITLE_BAR: &str = "Barre de titre";
+const STEPS: &str = "Étapes et page";
 
 /// Les îlots, et la petite barre de l'équipement choisi si elle est là : tout ce qui n'est pas le plan.
 fn bars(window: &Window) -> Vec<egui::Rect> {
@@ -111,7 +107,9 @@ fn bars(window: &Window) -> Vec<egui::Rect> {
     let small = small.map(|_| "Équipement choisi");
     ISLANDS
         .into_iter()
+        .chain(["Commandes", "Recherche"])
         .chain(small)
+        .filter(|name| is_shown(window, name))
         .map(|name| area(window, name))
         .collect()
 }
@@ -122,6 +120,13 @@ fn area(window: &Window, name: &str) -> egui::Rect {
     place.unwrap_or(egui::Rect::NOTHING)
 }
 
+/// Vrai si ce panneau se voit : egui se souvient aussi de la place de ceux qui sont partis.
+fn is_shown(window: &Window, name: &str) -> bool {
+    let id = egui::Id::unique(name);
+    let shown = window.ctx.memory(|memory| memory.areas().visible_layer_ids());
+    shown.iter().any(|layer| layer.id == id)
+}
+
 /// Un bouton de la souris qui s'enfonce ou se relâche.
 fn button(button: PointerButton, pos: egui::Pos2, pressed: bool) -> Event {
     Event::PointerButton {
@@ -130,6 +135,28 @@ fn button(button: PointerButton, pos: egui::Pos2, pressed: bool) -> Event {
         pressed,
         modifiers: Modifiers::NONE,
     }
+}
+
+/// Ouvre la recherche au clavier : son champ le prend.
+#[track_caller]
+fn seek(window: &mut Window) {
+    window.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    window.run();
+    let mut fields = window.query_all_by_role_and_label(Role::TextInput, SEARCH);
+    assert!(fields.any(|field| field.accesskit_node().is_focused()));
+}
+
+/// Le nom de la loupe et de son champ, et de celui du catalogue.
+const SEARCH: &str = "Chercher un équipement";
+
+/// Ouvre ce modèle dans un onglet de plus, depuis un schéma vide.
+#[track_caller]
+fn start_model(window: &mut Window, sample: Sample) {
+    window.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    window.run();
+    let card = format!("Partir du modèle « {} »", sample.name());
+    window.get_by_label(&card).click();
+    window.run();
 }
 
 fn window(sample: Sample) -> Window {
@@ -288,8 +315,7 @@ fn le_clavier_regle_le_zoom_meme_en_azerty() {
 #[test]
 fn les_accents_arrivent_justes_dans_le_champ() {
     let mut window = window(Sample::Siege);
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     let letters = "éèêïÊçà@€";
     for letter in letters.chars() {
         typed(&window, &letter.to_string());
@@ -307,11 +333,13 @@ fn les_accents_arrivent_justes_dans_le_champ() {
 fn chercher_puis_entree_centre_et_annonce_l_equipement() {
     let mut window = window(Sample::Siege);
     assert!(window.query_by_label("Aucun équipement choisi").is_some());
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "ETAGE");
     window.run();
-    assert_eq!(window.query_all_by_label("SW-Etage2").count(), 1);
+    let lines = window.query_all_by_role(Role::ListBoxOption);
+    let is_wanted = |label: String| label.starts_with("SW-Etage2");
+    let lines = lines.filter(|line| line.accesskit_node().label().is_some_and(is_wanted));
+    assert_eq!(lines.count(), 1);
     window.key_press(Key::ArrowDown);
     window.key_press(Key::Enter);
     window.run();
@@ -332,8 +360,7 @@ fn echap_ferme_la_recherche_puis_deselectionne() {
     let mut window = window(Sample::Siege);
     let id = window.state().session().document().devices()[0].id.clone();
     window.state_mut().session_mut().select(Some(id));
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "sw");
     window.run();
     window.key_press(Key::Escape);
@@ -583,12 +610,16 @@ fn tout_voir_montre_les_2000_equipements_entre_les_barres() {
 #[test]
 fn la_recherche_se_dit_au_lecteur_d_ecran() {
     let mut window = window(Sample::Siege);
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "sw");
     window.run();
     let found = window.state().session().search("sw", usize::MAX);
-    let names: Vec<_> = found.iter().map(|found| found.device.name.clone()).collect();
+    // Le nom, puis l'adresse à droite.
+    let line = |device: &kyf_app::model::Device| match device.shown_address() {
+        Some(address) => format!("{}, {address}", device.name),
+        None => device.name.clone(),
+    };
+    let names: Vec<_> = found.iter().map(|found| line(found.device)).collect();
     assert!(names.len() > 1 && names.len() <= 8);
     let said = format!("{} équipements, {}", names.len(), names[0]);
     let status = window.get_by_label(&said);
@@ -597,7 +628,7 @@ fn la_recherche_se_dit_au_lecteur_d_ecran() {
     for name in &names[..2] {
         let row = window.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, name);
         assert_eq!(row.accesskit_node().is_selected(), Some(true));
-        let node = window.get_by_label("Chercher un équipement");
+        let node = window.get_by_role_and_label(Role::TextInput, SEARCH);
         let active = node.accesskit_node().data().active_descendant();
         assert_eq!(active, Some(row.accesskit_node().locate().0));
         window.key_press(Key::ArrowDown);
@@ -612,7 +643,7 @@ fn la_recherche_se_dit_au_lecteur_d_ecran() {
             .into_iter()
             .any(|node| node.accesskit_node().live() == egui::accesskit::Live::Polite)
     );
-    let node = window.get_by_label("Chercher un équipement");
+    let node = window.get_by_role_and_label(Role::TextInput, SEARCH);
     assert_eq!(node.accesskit_node().data().active_descendant(), None);
 }
 
@@ -1023,13 +1054,11 @@ fn chercher_une_adresse_trouve_son_equipement() {
         .find(|device| device.shown_address().is_some());
     let device = device.unwrap().clone();
     let address = device.shown_address().unwrap().to_owned();
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, &address);
     window.run();
-    let name = format!("{} · {address}", device.name);
-    window.get_by_role_and_label(Role::ListBoxOption, &name);
-    window.get_by_label(&format!("1 équipement, {name}"));
+    window.get_by_role_and_label(Role::ListBoxOption, &format!("{}, {address}", device.name));
+    window.get_by_label(&format!("1 équipement, {}, {address}", device.name));
     window.key_press(Key::Enter);
     window.run();
     assert_eq!(window.state().session().selected().unwrap().id, device.id);
@@ -1057,8 +1086,7 @@ fn a_toutes_les_tailles_rien_ne_deborde_ni_ne_se_recouvre() {
             }
         }
         // Rien de ce qui se touche ne sort de la fenêtre, la liste de recherche comprise.
-        window.get_by_label("Chercher un équipement").focus();
-        window.run();
+        seek(&mut window);
         typed(&window, "s");
         window.run();
         for node in window.root().children_recursive() {
@@ -1211,7 +1239,11 @@ fn le_menu_propose_les_modeles_et_les_ouvre_dans_un_onglet() {
     let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
     let mut window = build(builder(Theme::Light, size, 1.0), Sample::Empty);
     for (rank, sample) in Sample::MODELS.into_iter().enumerate() {
-        window.get_by_role_and_label(Role::Button, "Modèles").click();
+        // Le plan n'a plus ce menu : il est à l'accueil, à toutes les largeurs.
+        assert!(window.query_by_role_and_label(Role::Button, "Modèles").is_none());
+        window.get_by_label("Accueil").click();
+        window.run();
+        window.get_by_label("Autres commandes").click();
         window.run();
         for one in Sample::MODELS {
             let row = window.get_by_role_and_label(Role::MenuItem, one.name()).rect();
@@ -1495,8 +1527,7 @@ fn rien_ne_se_survole_pendant_un_geste_ni_sous_une_barre() {
 #[test]
 fn le_clavier_et_la_souris_donnent_le_meme_relief() {
     let mut window = around_core(true, 1.0);
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "sw-core");
     window.run();
     window.key_press(Key::Enter);
@@ -1602,7 +1633,8 @@ mod images {
             let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
             let image = window.render().unwrap();
             let ground = theme::background(&window.ctx).to_array();
-            assert_eq!(image.get_pixel(2, 2).0, ground);
+            // Sous la barre de titre.
+            assert_eq!(image.get_pixel(2, 40).0, ground);
             assert!(image.pixels().filter(|pixel| pixel.0 != ground).count() > 5_000);
         }
     }
@@ -1842,14 +1874,13 @@ mod images {
                 window.run_steps(620);
                 save(&mut window, name("mesures"));
                 window.key_press(Key::F12);
-                window.get_by_label("Chercher un équipement").focus();
-                window.run();
+                seek(&mut window);
                 typed(&window, "sw");
                 window.run();
                 save(&mut window, name("recherche"));
                 window.key_press(Key::Enter);
                 window.run();
-                window.get_by_role_and_label(Role::Button, "Modèles").click();
+                window.get_by_label("Autres commandes").click();
                 window.run();
                 save(&mut window, name("choisi"));
             }
@@ -1860,7 +1891,9 @@ mod images {
                 }
             }
             let mut window = build(builder(theme, [470.0, 540.0], 1.0).wgpu(), Sample::Siege);
-            window.get_by_role_and_label(Role::Button, "Modèles").click();
+            window.get_by_label("Accueil").click();
+            window.run();
+            window.get_by_label("Autres commandes").click();
             window.run();
             save(&mut window, format!("menu-{tone}"));
             for (name, zoom) in [("COEUR-2", 1.0), ("COEUR-2", 4.0), ("FW-2", 1.5), ("FW-1", 4.0)] {

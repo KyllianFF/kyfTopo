@@ -6,6 +6,7 @@ use crate::echo;
 use crate::exporting::{self, Exporting};
 use crate::importing::{self, Importing};
 use crate::recovery::Recovery;
+use crate::strip;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{self, Glyph, Look, SMALL_HEIGHT, clip_node, focus_ring, panel_frame, scroll_style};
 use eframe::egui::{
@@ -400,7 +401,7 @@ fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new:
             write(ui, &texts.text, palette.ink);
         }
         let mut answer = None;
-        let room = (ui.ctx().content_rect().height() - 220.0).max(120.0);
+        let room = (room(ui.ctx()).height() - 220.0).max(120.0);
         ui.scope(|ui| {
             scroll_style(ui, palette, 6.0);
             ScrollArea::vertical().max_height(room).show(ui, |ui| {
@@ -466,6 +467,12 @@ fn refused_line(ui: &mut Ui, palette: &Palette, line: &file_texts::Refused, is_f
     button.show(&mut child, palette).clicked()
 }
 
+/// La place d'une question : tout, sauf la barre de titre.
+pub fn room(ctx: &egui::Context) -> Rect {
+    let all = ctx.content_rect();
+    all.with_min_y(all.top() + strip::HEIGHT)
+}
+
 /// Une fenêtre qui passe avant tout. Rend ce que rend son contenu, puis vrai si l'on y a renoncé.
 pub fn window<R>(
     ui: &Ui,
@@ -503,7 +510,11 @@ pub fn window_of<R>(
 ) -> (Option<R>, bool) {
     let ctx = ui.ctx();
     let id = layer().id;
+    let room = room(ctx);
+    // Le voile, juste sous la fenêtre. La barre de titre reste claire : elle déplace encore la fenêtre, et ses trois boutons répondent.
+    ctx.layer_painter(layer()).rect_filled(room, 0, palette.veil);
     let area = Modal::default_area(id)
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, strip::HEIGHT / 2.0))
         .accessible_name(title)
         .role(Role::AlertDialog);
     let mut frame = panel_frame(palette)
@@ -516,8 +527,8 @@ pub fn window_of<R>(
     let modal = Modal::new(id)
         .area(area)
         .frame(frame)
-        .backdrop_color(palette.veil);
-    let all = ctx.content_rect().size() - 2.0 * vec2(MARGIN, MARGIN);
+        .backdrop_color(Color32::TRANSPARENT);
+    let all = room.size() - 2.0 * vec2(MARGIN, MARGIN);
     let response = modal.show(ctx, |ui| {
         if size.is_whole {
             ui.set_width(all.x - 2.0);
@@ -535,7 +546,10 @@ pub fn window_of<R>(
         ctx.data_mut(|data| data.insert_temp(known, now));
         ctx.request_repaint();
     }
-    let is_beside = size.stays && response.backdrop_response.clicked();
+    // Un clic dans la barre de titre n'est pas une réponse : ses onglets attendent, et la question reste.
+    let beside = &response.backdrop_response;
+    let is_in_bar = beside.interact_pointer_pos().is_some_and(|at| !room.contains(at));
+    let is_beside = beside.clicked() && (size.stays || is_in_bar);
     let escaped = response.should_close() && !is_beside;
     (response.inner, escaped)
 }

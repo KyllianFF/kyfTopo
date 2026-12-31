@@ -863,7 +863,7 @@ impl Tools {
             Action::ZoomIn => session.zoom_step(true),
             Action::ZoomOut => session.zoom_step(false),
             Action::ZoomReset => session.zoom_reset(),
-            Action::Fit | Action::Measures => return Ok(Effect::Window(action)),
+            Action::Fit | Action::Measures | Action::Find => return Ok(Effect::Window(action)),
             _ if action.is_for_files() => return Ok(Effect::Window(action)),
             Action::Cancel => {
                 let is_taken = self.cancel(session) == Effect::Taken;
@@ -973,6 +973,7 @@ impl Tools {
             | Action::ZoomReset
             | Action::Fit
             | Action::Measures
+            | Action::Find
             | Action::Cancel
             | Action::New
             | Action::Open

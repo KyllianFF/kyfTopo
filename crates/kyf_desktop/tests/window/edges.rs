@@ -193,11 +193,12 @@ fn chaque_ligne_se_lit_au_survol_et_au_clavier_dans_les_quatre_themes() {
             window.get_by_label("Autres commandes").click();
         }),
         (Role::MenuItem, |window| {
-            window.get_by_role_and_label(Role::Button, "Modèles").click();
+            window.get_by_label("Accueil").click();
+            window.run();
+            window.get_by_label("Autres commandes").click();
         }),
         (Role::ListBoxOption, |window| {
-            window.get_by_label("Chercher un équipement").focus();
-            window.run();
+            seek(window);
             typed(window, "sw");
         }),
     ];
@@ -271,11 +272,15 @@ fn autres_commandes_s_ouvre_au_clavier() {
 /// Un appui sur Échap, un effet.
 #[test]
 fn echap_rend_d_abord_le_clavier() {
-    for name in ["Chercher un équipement", "Tout voir"] {
+    for name in [SEARCH, "Tout voir"] {
         let mut window = window(Sample::Siege);
         select(&mut window, "PC-101");
-        window.get_by_label(name).focus();
-        window.run();
+        if name == SEARCH {
+            seek(&mut window);
+        } else {
+            window.get_by_label(name).focus();
+            window.run();
+        }
         assert_eq!(focused(&window).as_deref(), Some(name));
         window.key_press(Key::Escape);
         window.run();
@@ -287,8 +292,7 @@ fn echap_rend_d_abord_le_clavier() {
     }
     // Sur un bouton, le texte cherché reste aussi.
     let mut window = window(Sample::Siege);
-    window.get_by_label("Chercher un équipement").focus();
-    window.run();
+    seek(&mut window);
     typed(&window, "sw");
     window.run();
     window.get_by_label("Tout voir").focus();
@@ -456,7 +460,7 @@ fn le_bouton_du_message_s_atteint_par_tab_et_rend_le_clavier_au_plan() {
     let mut window = window(Sample::Siege);
     let before = window.state().session().document().clone();
     let mut count = 0;
-    while focused(&window).as_deref() != Some("Nouveau schéma, onglet 1 sur 1, sans fichier") {
+    while focused(&window).as_deref() != Some("Accueil") {
         window.key_press(Key::Tab);
         window.run();
         count += 1;
@@ -496,8 +500,7 @@ fn le_bouton_du_message_s_atteint_par_tab_et_rend_le_clavier_au_plan() {
 fn apres_une_recherche_le_clavier_va_a_l_equipement_trouve() {
     for clicks in [false, true] {
         let mut window = window(Sample::Siege);
-        window.get_by_label("Chercher un équipement").focus();
-        window.run();
+        seek(&mut window);
         typed(&window, "PC-101");
         window.run();
         if clicks {

@@ -33,7 +33,7 @@ const HEIGHT: f32 = 720.0;
 /// Largeur, au plus, puis celle de la colonne des formats, puis l'écart entre les deux.
 const SIZE: [(f32, f32, f32); 2] = [(660.0, 250.0, 18.0), (866.0, 330.0, 22.0)];
 /// Ce qu'elle laisse au-dessus et en dessous d'elle.
-const AROUND: f32 = 40.0;
+const AROUND: f32 = 22.0;
 /// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
 /// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
@@ -354,7 +354,7 @@ impl Exporting {
 
     /// Vrai pour « Choisir le dossier… », faux pour « Annuler ». Puis vrai si l'on y renonce autrement.
     fn choose(&mut self, ui: &Ui, palette: &Palette, is_new: bool) -> (Option<bool>, bool) {
-        let screen = ui.ctx().content_rect();
+        let screen = asking::room(ui.ctx());
         let is_narrow = screen.width() < NARROW;
         let is_wide = screen.width() >= WIDE;
         let sizes = SIZE[usize::from(is_wide)];
@@ -378,7 +378,8 @@ impl Exporting {
                 .map(|(subject, _)| texts::subject(&subject.name));
             say(ui, &name.unwrap_or_default(), regular(SMALL), palette.second);
             let title = ui.next_widget_position().y - top;
-            let foot = SMALL_HEIGHT + 24.0;
+            // Les boutons, le trait, et ce qui les écarte.
+            let foot = SMALL_HEIGHT + 31.0;
             let room = (height - 2.0 * asking::MARGIN - 2.0 - title - foot).max(80.0);
             let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), room), Sense::hover());
             ui.scope(|ui| {

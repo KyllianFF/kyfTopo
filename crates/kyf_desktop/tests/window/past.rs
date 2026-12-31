@@ -3,7 +3,7 @@
 use super::*;
 
 /// La hauteur des onglets : l'écran des versions commence dessous, le plan passe aussi derrière.
-const STRIP: f64 = 34.0;
+const STRIP: f64 = 36.0;
 
 const BACK: &str = "Revenir à cette version";
 
