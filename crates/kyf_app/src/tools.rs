@@ -293,10 +293,28 @@ impl Tools {
         self.cable.as_ref().map(|cable| cable.hint(session))
     }
 
-    /// Le trait du câble en main, en pixels d'écran : l'équipement d'où il part, et où il va.
-    pub fn cable_line(&self, session: &Session) -> Option<(Option<Rect>, Tip)> {
+    /// Le trait du câble en main : l'équipement d'où il part, et où il va.
+    pub fn cable_line(&self, session: &Session) -> Option<(Option<ObjectId>, Tip)> {
         let at = self.is_over.then_some(self.at);
         self.cable.as_ref()?.line(at, session)
+    }
+
+    /// L'équipement d'où part le câble en main, et ce qui s'écrit près de lui : « Départ 1/5 ». `None` tant qu'il n'est branché nulle part.
+    pub fn cable_start(&self, session: &Session) -> Option<(ObjectId, String)> {
+        let (id, port) = self.cable.as_ref()?.start_port(session)?;
+        Some((id, texts::starts_at(port.as_deref())))
+    }
+
+    /// L'autre bout du câble en main, quand un équipement montre ses ports.
+    pub fn facing<'a>(&'a self, session: &'a Session) -> Option<&'a ObjectId> {
+        self.cable.as_ref()?.facing(session)
+    }
+
+    /// Fait ressortir les équipements où va le câble en main. À appeler à la fin de chaque image. Vrai si cela change.
+    pub fn mark(&self, session: &mut Session) -> bool {
+        let at = self.is_over.then_some(self.at);
+        let ends = self.cable.as_ref().map(|cable| cable.ends(at, session));
+        session.set_plugged(ends)
     }
 
     /// Prend un câble en main, à la place de ce qui y était. Sans support, il se fera d'après les ports. Plus rien n'est choisi.

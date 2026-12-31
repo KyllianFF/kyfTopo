@@ -2881,3 +2881,91 @@ mod images {
         }
     }
 }
+
+/// Un bandeau arrive, ou s'en va, pendant que le menu des ports est ouvert : une fois fermé, la vue est la même que sans lui.
+#[test]
+fn un_bandeau_menu_des_ports_ouvert_ne_decale_pas_le_plan() {
+    for leaves in [true, false] {
+        for animated in [false, true] {
+            // Sous les barres, où le bandeau couvrirait l'équipement, puis en bas à droite.
+            for place in [pos2(870.0, 125.0), pos2(860.0, 560.0)] {
+                let run = |opens: bool| {
+                    let mut bench = Bench::new();
+                    let path = bench.file("Siege.kyftopo", template(0));
+                    bench.open(&[&path]);
+                    bench.window.run();
+                    if animated {
+                        animate(&mut bench.window);
+                    }
+                    let first = bench.window.state().session().document().devices()[0].id.clone();
+                    let at = |bench: &Bench| {
+                        let icon = bench.window.state().session().place(&first).unwrap().center();
+                        pos2(icon.x as f32, icon.y as f32)
+                    };
+                    let by = place - at(&bench);
+                    let session = bench.window.state_mut().session_mut();
+                    session.pan_by(f64::from(by.x), f64::from(by.y));
+                    settle(&mut bench.window);
+                    let fail = |bench: &mut Bench| {
+                        bench.cut.store(true, Ordering::Relaxed);
+                        bench.change();
+                        bench.key(CONTROL, Key::S);
+                        bench.until("le bandeau", |window| {
+                            shows(window, "Non enregistré") || shows(window, "gardé nulle part")
+                        });
+                        settle(&mut bench.window);
+                    };
+                    if leaves {
+                        fail(&mut bench);
+                    }
+                    let before = bench.window.state().session().view();
+                    let is_open = |bench: &Bench| {
+                        let cable = bench.window.state().tools().cable();
+                        cable.is_some_and(|cable| cable.asks().is_some())
+                    };
+                    if opens {
+                        super::add::letters(&mut bench.window, "c");
+                        let icon = at(&bench);
+                        super::modify::click(&mut bench.window, icon, Modifiers::NONE);
+                        bench.window.run();
+                        assert!(is_open(&bench));
+                        assert!(bench.window.state().session().view() != before, "{place:?}");
+                    }
+                    if leaves {
+                        bench.cut.store(false, Ordering::Relaxed);
+                        bench.key(CONTROL, Key::S);
+                        bench.until("revenir", |window| state(window) == State::Saved);
+                    } else {
+                        fail(&mut bench);
+                    }
+                    settle(&mut bench.window);
+                    if opens {
+                        assert!(is_open(&bench));
+                        let icon = egui::Rect::from_center_size(at(&bench), egui::Vec2::splat(40.0));
+                        assert!(!area(&bench.window, "Ports").intersects(icon));
+                        assert!(!bars(&bench.window).iter().any(|bar| bar.intersects(icon)));
+                        let slid = bench.window.state().session().view();
+                        bench.window.key_press(Key::Escape);
+                        settle(&mut bench.window);
+                        // Le plan a glissé juste assez pour la nouvelle place : le menu rouvert le mène au même endroit.
+                        let home = bench.window.state().session().view();
+                        super::add::letters(&mut bench.window, "c");
+                        let icon = at(&bench);
+                        super::modify::click(&mut bench.window, icon, Modifiers::NONE);
+                        bench.window.run();
+                        if is_open(&bench) {
+                            let again = bench.window.state().session().view();
+                            let off = (again.origin.x - slid.origin.x).hypot(again.origin.y - slid.origin.y);
+                            assert!(off < 1.0, "{leaves} {animated} {place:?} {off}");
+                        }
+                        bench.window.key_press(Key::Escape);
+                        settle(&mut bench.window);
+                        assert_eq!(bench.window.state().session().view(), home);
+                    }
+                    bench.window.state().session().view()
+                };
+                assert_eq!(run(true), run(false), "{leaves} {animated} {place:?}");
+            }
+        }
+    }
+}

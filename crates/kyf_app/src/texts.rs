@@ -112,6 +112,11 @@ pub fn port_first(start: &str) -> Notice {
     plain(format!("Choisissez d'abord un port sur {}.", named(start)))
 }
 
+/// Près de l'équipement d'où part le câble en main : le port où il est branché.
+pub fn starts_at(port: Option<&str>) -> String {
+    port.map_or_else(|| "Départ".to_owned(), |port| format!("Départ {port}"))
+}
+
 /// Un câble est arrivé.
 pub fn connected() -> Notice {
     plain("Câble branché.".to_owned())

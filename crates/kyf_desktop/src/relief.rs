@@ -19,6 +19,9 @@ pub const CABLE: f64 = 1.5;
 /// L'écart entre un carré de loin et son cadre, puis l'épaisseur de celui-ci, en pixels.
 pub const FRAME: (f32, f32) = (3.5, 1.5);
 
+/// Combien il y a de marques.
+pub const MARKS: usize = Mark::ALL.len();
+
 /// Ce qu'un élément pâli garde de sa couleur ; le reste est celle du plan.
 pub mod kept {
     /// Une icône ou un câble.
@@ -67,6 +70,11 @@ pub const fn style(mark: Mark) -> Style {
             shadow: Some((vec2(4.0, 5.0), 0.55)),
             lift: vec2(-2.0, -3.0),
         },
+        // Le relief de ce qui est choisi, à l'encre : le magenta reste à ce qui est choisi, et au clavier.
+        Mark::Plugged => Style {
+            token: Token::Text,
+            ..style(Mark::Selected)
+        },
     }
 }
 
@@ -114,7 +122,7 @@ impl Fade {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Raised {
     /// La part de chaque marque, dans l'ordre de [`Mark::ALL`].
-    pub shares: [f32; 3],
+    pub shares: [f32; MARKS],
     /// Vrai si elle ne change plus.
     pub settled: bool,
 }
@@ -132,7 +140,7 @@ pub struct Relief {
     plan: Option<Arc<Plan>>,
     focus: Arc<Focus>,
     now: f64,
-    devices: HashMap<usize, [Fade; 3]>,
+    devices: HashMap<usize, [Fade; MARKS]>,
     cables: HashMap<usize, Fade>,
     /// Le pâlissement de ce qui n'a pas le sien.
     rest: Fade,

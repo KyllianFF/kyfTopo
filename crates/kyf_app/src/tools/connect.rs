@@ -58,12 +58,12 @@ pub enum Grip {
 }
 
 /// Où va le câble en main, à l'écran.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tip {
     /// Au pointeur.
     At(Point),
     /// À un équipement.
-    On(Rect),
+    On(ObjectId),
 }
 
 impl Cable {
@@ -129,6 +129,64 @@ impl Cable {
         match &self.moves {
             Some((link, side)) => Some(&end(session.link(link)?, other(*side)).device),
             None => self.from.as_ref().map(|from| &from.plug.device),
+        }
+    }
+
+    /// L'équipement d'où il part, et le nom du port où il y est branché. Le nom manque si l'on n'en a pas choisi.
+    pub(super) fn start_port(&self, session: &Session) -> Option<(ObjectId, Option<String>)> {
+        let id = self.start(session)?;
+        let device = session.document().device(id)?;
+        let named = |port: &ObjectId| {
+            let mut ports = device.interfaces.iter();
+            ports.find(|own| own.id == *port).map(|own| own.name.clone())
+        };
+        let name = match (&self.moves, &self.from) {
+            (Some((link, side)), _) => {
+                let end = end(session.link(link)?, other(*side));
+                end.interface.as_ref().and_then(named)
+            }
+            (None, Some(from)) => match &from.plug.port {
+                PlugPort::Existing(port) => named(port),
+                // Il s'ajoutera avec le câble, sous ce nom.
+                PlugPort::New(_) => Some(kyf_edit::free_name(device)),
+                PlugPort::Unnamed => None,
+            },
+            (None, None) => None,
+        };
+        Some((id.clone(), name))
+    }
+
+    /// L'autre bout, quand un équipement montre ses ports : celui d'où il part, ou celui où on l'a tiré.
+    pub(super) fn facing<'a>(&'a self, session: &'a Session) -> Option<&'a ObjectId> {
+        self.asks.as_ref()?;
+        self.start(session).or(self.then.as_ref())
+    }
+
+    /// Les équipements qui ressortent : ses deux bouts, et celui qu'un clic prendrait. `at` : comme pour [`Cable::line`].
+    pub(super) fn ends(&self, at: Option<Point>, session: &Session) -> Vec<ObjectId> {
+        let asked = self.asks.as_ref().map(|asked| &asked.device);
+        let own = [
+            self.start(session),
+            self.pulled.as_ref(),
+            asked,
+            self.then.as_ref(),
+        ];
+        let mut ends: Vec<ObjectId> = own.into_iter().flatten().cloned().collect();
+        // Le menu ouvert a le clavier : l'équipement courant du plan n'est alors pas visé.
+        let has_target = at.is_some() || asked.is_none();
+        ends.extend(self.target(at, session).filter(|_| has_target).cloned());
+        ends.sort_unstable();
+        ends.dedup();
+        ends
+    }
+
+    /// L'équipement sous le pointeur ; sans lui, celui qui a le clavier.
+    fn target<'a>(&self, at: Option<Point>, session: &'a Session) -> Option<&'a ObjectId> {
+        match at {
+            Some(at) => session.device_at(at).map(|device| &device.id),
+            None => session
+                .current()
+                .filter(|id| session.document().rank(id).is_some()),
         }
     }
 
@@ -276,28 +334,21 @@ impl Cable {
         Ok((true, Some(texts::connected())))
     }
 
-    /// Son trait, à l'écran : l'équipement d'où il part, et où il va. `at` : le pointeur, s'il est sur le plan. Sans lui, il va à
+    /// Son trait : l'équipement d'où il part, et où il va. `at` : le pointeur, s'il est sur le plan. Sans lui, il va à
     /// l'équipement qui a le clavier.
-    pub(super) fn line(&self, at: Option<Point>, session: &Session) -> Option<(Option<Rect>, Tip)> {
+    pub(super) fn line(&self, at: Option<Point>, session: &Session) -> Option<(Option<ObjectId>, Tip)> {
         let asked = self.asks.as_ref().map(|asked| &asked.device);
         let start = self.start(session).or(self.pulled.as_ref());
-        let from = start.and_then(|id| session.place(id));
-        if let Some(asked) = asked {
+        if let Some(asked) = asked.cloned() {
             // Au premier menu, le câble n'est encore nulle part, sauf s'il a été tiré jusqu'à un autre.
             return match &self.then {
-                Some(then) => Some((session.place(asked), Tip::On(session.place(then)?))),
-                None => Some((Some(from?), Tip::On(session.place(asked)?))),
+                Some(then) => Some((Some(asked), Tip::On(then.clone()))),
+                None => Some((Some(start?.clone()), Tip::On(asked))),
             };
         }
-        let under = match at {
-            Some(at) => session.device_at(at).map(|device| &device.id),
-            None => session
-                .current()
-                .filter(|id| session.document().rank(id).is_some()),
-        };
-        let under = under.filter(|id| Some(*id) != start);
-        let tip = under.and_then(|id| session.place(id)).map(Tip::On);
-        Some((from, tip.or(at.map(Tip::At))?))
+        let under = self.target(at, session).filter(|id| Some(*id) != start);
+        let tip = under.cloned().map(Tip::On);
+        Some((start.cloned(), tip.or(at.map(Tip::At))?))
     }
 }
 

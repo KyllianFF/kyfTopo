@@ -20,8 +20,9 @@ use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
 use crate::open::Open;
+use crate::plug;
 use crate::ports::{self, Ports};
-use crate::rename::{Named, Rename, Then, place_on};
+use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
@@ -383,6 +384,8 @@ impl App {
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
         let is_held = self.tools.is_busy() || self.meter.running();
+        // La taille et le bandeau déplacent la vue sans menu, jamais celle qu'il a fait glisser.
+        self.ports.lift(self.open.shown(), self.open.session_mut());
         self.session_mut().reframe(width, height, bars.insets(), is_held);
         if !std::mem::replace(&mut self.fitted, true) {
             // Un message annonce parfois ce schéma : il ne doit rien en cacher.
@@ -390,7 +393,8 @@ impl App {
             let spare = if self.notices.is_shown() { room } else { 0.0 };
             self.session_mut().fit_above(bars.insets(), spare);
         }
-        self.slide(ui, &bars, &bare);
+        let shakes = self.slide(ui, &bars, &bare);
+        self.ports.lay(self.open.session_mut(), shakes);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
         match self.meter.progress(now) {
@@ -457,15 +461,20 @@ impl App {
         let effects = self
             .canvas
             .show(ui, desk, &mut self.drawings, &mut self.tools, around);
+        let rings = self.ports.rings();
+        let is_left = asked.is_some() && self.asked().is_none();
         if self.canvas.pressed {
             self.catalog.close();
             self.insert.close();
-        } else if let Some(device) = asked.filter(|_| self.asked().is_none()) {
+        } else if let Some(device) = asked.filter(|_| is_left) {
             // Échap repose le câble : le clavier était dans le menu des ports.
-            self.ports.close();
             if self.session().document().rank(&device).is_some() {
-                self.give_keyboard(ui, &device, &bars);
+                self.leave_ports(ui, &device, &bars);
             }
+            self.ports.close();
+        }
+        if is_left {
+            self.canvas.comes_back(rings);
         }
         if self.carries && self.tools.placing().is_none() {
             self.carries = false;
@@ -492,9 +501,13 @@ impl App {
                 .placing()
                 .filter(|_| !self.carries && !self.catalog.is_open());
             let hint = armed.map(|kind| texts::armed(kind.name));
-            let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
+            // Le menu des ports posé en bas dit déjà où l'on branche : la consigne serait dessous.
+            let low = self.ports.low().filter(|_| self.asked().is_some());
+            let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
+            let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()).filter(|_| !is_low));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
             let room = ui.max_rect();
+            let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
             self.answer_message(pressed, ui.ctx());
@@ -544,6 +557,7 @@ impl App {
                 Ask::Reveal(id) => {
                     // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
                     self.tools.close_ports();
+                    self.ports.stay();
                     self.session_mut().reveal(&id);
                     self.search.close();
                     // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
@@ -694,6 +708,27 @@ impl App {
     fn give_keyboard(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
         let session = self.open.session_mut();
         self.canvas.give_keyboard(ui, session, id, bars.insets());
+    }
+
+    /// Ferme le menu des ports et rend le clavier à cet équipement. Le plan revient toujours d'où il a glissé ; si le cadre du clavier se
+    /// montre et que l'équipement ne s'y voit pas en entier, il bouge ensuite juste assez.
+    fn leave_ports(&mut self, ui: &Ui, id: &ObjectId, bars: &Bars) {
+        let (work, rings, insets) = (self.open.shown(), self.ports.rings(), bars.insets());
+        // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
+        let edge = f64::from(EDGE);
+        let seen = Insets {
+            side: 0.0,
+            top: insets.top - edge,
+            bottom: insets.bottom - edge,
+        };
+        self.ports.close_to(work, self.open.session_mut(), |session| {
+            if rings && !session.sees(id, seen) {
+                session.go_to(Some(id), insets);
+            } else {
+                session.hold(id);
+            }
+        });
+        self.canvas.take_keyboard(ui, id);
     }
 
     /// Fait ce que demandent les outils. `asks` : un menu ou une question était ouvert, et Échap est pour lui.
@@ -872,15 +907,21 @@ impl App {
         }
     }
 
-    /// Le menu des ports de l'équipement que vise le câble en main.
+    /// Le menu des ports de l'équipement que vise le câble en main, et le plan qui glisse pour lui.
     fn linking(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        self.choose_port(ui, palette, bars);
+        let work = self.open.shown();
+        self.ports.turn_plan(ui, work, self.open.session_mut());
+    }
+
+    fn choose_port(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let session = self.open.session();
         let asks = self.tools.cable().and_then(Cable::asks);
         let shown = asks.and_then(|(id, menu)| {
             let device = session.document().device(id)?;
-            Some((device, menu, session.place(id)?))
+            Some((device, menu, plug::places(session, id, ui.max_rect().min)?))
         });
-        let Some((device, menu, place)) = shown else {
+        let Some((device, menu, (icon, text))) = shown else {
             self.ports.close();
             return;
         };
@@ -890,10 +931,21 @@ impl App {
         }
         let all = ui.max_rect();
         let mut free = between(all, bars);
-        free.max.y -= NOTICE - BETWEEN / 2.0;
-        let place = (place_on(all.min, &place), free);
+        // La consigne, ou un message, reste lisible dessous. Sur deux lignes, il est plus haut.
+        let said = ui.memory(|memory| memory.area_rect(Id::unique("Message")));
+        free.max.y -= said.map_or(NOTICE, |said| said.height().max(NOTICE)) + BETWEEN;
+        let message = self.notices.place().map_or(0.0, |place| place.height() + BETWEEN);
+        let near = ports::Near {
+            icon,
+            text,
+            other: plug::facing(ui, free.top(), session, &self.tools),
+            free,
+            all,
+            message,
+            slid: self.ports.slid(self.open.shown(), session.view()),
+        };
         let id = device.id.clone();
-        let pick = self.ports.show(ui, palette, device, menu, place);
+        let pick = self.ports.show(ui, palette, device, menu, &near);
         self.tools.light(self.ports.active());
         let Some((pick, by_mouse)) = pick else {
             return;
@@ -911,8 +963,9 @@ impl App {
             // Refusé, ou l'autre équipement montre ses ports à son tour.
             return;
         }
-        self.ports.close();
+        let rings = self.ports.rings();
         if by_mouse {
+            self.ports.close();
             ui.memory_mut(|memory| {
                 if let Some(focused) = memory.focused() {
                     memory.surrender_focus(focused);
@@ -920,8 +973,9 @@ impl App {
             });
         } else {
             // À l'équipement, même une fois le câble branché : C puis Entrée en tirent un autre.
-            self.give_keyboard(ui, &id, bars);
+            self.leave_ports(ui, &id, bars);
         }
+        self.canvas.comes_back(rings);
     }
 
     /// Le catalogue, la ligne « / », et la tuile qui glisse vers le plan.

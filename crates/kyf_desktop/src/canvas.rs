@@ -6,27 +6,26 @@
 pub mod miniature;
 pub mod viewer;
 
-use crate::cables;
 use crate::drawings::{Drawings, WHITE, push_quad};
 use crate::input;
 use crate::menu;
-use crate::relief::{self, FRAME, Raised, Relief, kept};
+use crate::plug;
+use crate::relief::{self, FRAME, MARKS, Raised, Relief, kept};
 use crate::still::{self, Still};
 use crate::theme::{self, Palette};
-use crate::widgets::Glyph;
 use eframe::egui::{
     self, Color32, CursorIcon, Event, EventFilter, Id, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, TextureId, Ui, Vec2, WidgetInfo, accesskit, epaint::Mesh, pos2, text::LayoutJob, vec2,
 };
 use kyf_app::catalog::DeviceKind;
 use kyf_app::clipboard::Clipboard;
+use kyf_app::device_side;
 use kyf_app::focus::{Focus, Mark, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Insets, Session, Shown};
 use kyf_app::shortcuts::{self, Action, Chord, Key, Mods};
 use kyf_app::texts;
-use kyf_app::tools::{Cursor, Effect, Grip, Input, Tip, Tools};
-use kyf_app::{device_side, medium_stroke};
+use kyf_app::tools::{Cursor, Effect, Grip, Input, Tools};
 use kyf_scene::font::Face;
 use kyf_scene::label::{
     Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, NAME_SIZE, Side, TEXT_SIZE, text_size,
@@ -54,9 +53,13 @@ const FRAME_AWAY: f32 = 6.0;
 /// Épaisseur de ce cadre au-dehors.
 const FRAME_LINE: f32 = 2.0;
 /// Le relief d'un équipement choisi, entier.
-const CHOSEN: Raised = Raised {
-    shares: [0.0, 0.0, 1.0],
-    settled: true,
+const CHOSEN: Raised = {
+    let mut shares = [0.0; MARKS];
+    shares[Mark::Selected as usize] = 1.0;
+    Raised {
+        shares,
+        settled: true,
+    }
 };
 /// Entre un équipement en main et le nom de sa tuile, en pixels.
 const PREVIEW_NAME: f32 = 6.0;
@@ -72,10 +75,6 @@ const GUIDE: (f32, f32, f32) = (6.0, 4.0, 4.0);
 const BUBBLE: (f32, usize) = (360.0, 14);
 /// Marges dans une bulle, puis entre elle et son étiquette.
 const BUBBLE_PAD: (Vec2, f32) = (vec2(8.0, 6.0), 5.0);
-/// Entre un équipement et le bout du câble en main, en pixels.
-const CABLE_AWAY: f32 = 5.0;
-/// Du pointeur au petit dessin du câble en main.
-const CARRIED: Vec2 = vec2(18.0, 20.0);
 /// Pas du quadrillage dans l'unité du plan.
 const GRID: f64 = 24.0;
 
@@ -97,6 +96,8 @@ pub struct Canvas {
     /// Ce qui se touche sur le plan sans être à lui, à cette image.
     pub taken: Vec<Rect>,
     pasting: input::Pasting,
+    /// Le clavier est au plan, mais son cadre attend une flèche ou Tab.
+    is_quiet: bool,
     /// Un bouton de la souris vient d'être enfoncé sur le plan.
     pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
@@ -183,7 +184,11 @@ impl Canvas {
                 ui.ctx().request_repaint();
             }
         }
+        if !around.held && !around.ports && ui.input(|input| input.events.iter().any(walks)) {
+            self.is_quiet = false;
+        }
         let (current, clicked) = self.keyboard(ui, rect, response.id, session, tools, around);
+        let current = current.filter(|_| !self.is_quiet);
         if clicked {
             // Le lecteur d'écran clique : comme Entrée sur cet objet.
             push(&mut effects, tools.act(Action::Choose, session, clipboard));
@@ -199,18 +204,31 @@ impl Canvas {
             session.hover_at(Some(place.center()));
         }
         tools.look(session);
+        tools.mark(session);
         self.paint(ui, rect, session, drawings, tools.preview(), moving);
-        marks(ui, rect, session, tools, current);
+        marks(ui, rect, session, tools, (current, around.insets.top as f32));
         effects
     }
 
     /// Donne le clavier à un objet, et le montre. Un objet arrivé depuis la dernière image est déjà connu.
     pub fn give_keyboard(&mut self, ui: &Ui, session: &mut Session, id: &ObjectId, insets: Insets) {
         session.go_to(Some(id), insets);
+        self.take_keyboard(ui, id);
+    }
+
+    /// La même chose, pour l'objet courant : la vue ne bouge pas.
+    pub fn take_keyboard(&mut self, ui: &Ui, id: &ObjectId) {
         let zone = zone(ui, id);
         ui.memory_mut(|memory| memory.request_focus(zone));
         self.zones.push((zone, id.clone()));
+        self.is_quiet = false;
         ui.ctx().request_repaint();
+    }
+
+    /// Le clavier revient d'un menu : son cadre ne se voit sur le plan que s'il s'y voyait déjà (`rings`). Sinon il attend une flèche ou
+    /// Tab. À dire après [`Canvas::give_keyboard`].
+    pub fn comes_back(&mut self, rings: bool) {
+        self.is_quiet = !rings;
     }
 
     /// Vrai si l'objet courant du plan a le clavier.
@@ -487,6 +505,7 @@ impl Canvas {
             let id = zone(ui, &object);
             ui.memory_mut(|memory| memory.request_focus(id));
             session.go_to(Some(&object), around.insets);
+            self.is_quiet = false;
             self.zones.push((id, object));
             ui.ctx().request_repaint();
         }
@@ -1008,11 +1027,15 @@ impl Brush<'_> {
             let square = self.screen.drawing(&square, true);
             let color = self.pale(self.drawings.color(kind), paleness, kept::SQUARE);
             self.quad(TextureId::default(), square, WHITE, color);
-            if let Some([_, hovered, _]) = raised.map(|raised| raised.shares)
-                && hovered > 0.0
-            {
+            // Trop petit pour un relief : un cadre. Celui de ce qui est choisi se dessine par-dessus tout.
+            for mark in [Mark::Hovered, Mark::Plugged] {
+                let share = raised.map_or(0.0, |raised| raised.shares[mark as usize]);
+                if share <= 0.0 || !self.has_relief(mark) {
+                    continue;
+                }
                 let (away, width) = FRAME;
-                let line = Stroke::new(width, self.color(Token::Text).gamma_multiply(hovered));
+                let width = if mark == Mark::Plugged { 1.5 * width } else { width };
+                let line = Stroke::new(width, self.color(Token::Text).gamma_multiply(share));
                 self.flush();
                 let frame = Shape::rect_stroke(square.expand(away), 0, line, StrokeKind::Middle);
                 self.shapes.push(frame);
@@ -1036,13 +1059,20 @@ impl Brush<'_> {
         );
     }
 
+    /// En contraste élevé, quatre coins remplacent le relief de ce que l'on branche : voir [`plug::corners`].
+    fn has_relief(&self, mark: Mark) -> bool {
+        mark != Mark::Plugged || self.colors != kyf_scene::theme::Theme::Contrast
+    }
+
     /// Peint le relief d'une icône, et rend la place où la poser.
     fn relief(&mut self, kind: &str, place: Rect, side: f64, raised: Raised) -> Rect {
         let density = self.screen.density as f32;
         let mut lift = Vec2::ZERO;
         if !self.still {
             for (mark, share) in Mark::ALL.into_iter().zip(raised.shares) {
-                lift += relief::style(mark).lift * share;
+                if self.has_relief(mark) {
+                    lift += relief::style(mark).lift * share;
+                }
             }
             if raised.settled {
                 // L'icône reste posée pixel pour pixel.
@@ -1051,7 +1081,7 @@ impl Brush<'_> {
         }
         let place = place.translate(lift);
         for (mark, share) in Mark::ALL.into_iter().zip(raised.shares) {
-            if share <= 0.0 {
+            if share <= 0.0 || !self.has_relief(mark) {
                 continue;
             }
             let style = relief::style(mark);
@@ -1471,81 +1501,6 @@ fn selection(
     });
 }
 
-/// Le câble en main, et l'équipement dont on choisit un port : son cadre l'entoure avec son nom, sans le barrer.
-fn cable(painter: &egui::Painter, rect: Rect, session: &Session, tools: &Tools, palette: &Palette) {
-    let Some(held) = tools.cable() else { return };
-    let ink = theme::color(palette.scene, Token::Selection);
-    let place = |place: &kyf_scene::Rect| on_window(rect, place);
-    if let Some(place) = held
-        .asks()
-        .and_then(|(id, _)| session.surrounds(id))
-        .as_ref()
-        .map(place)
-    {
-        let line = Stroke::new(FRAME_LINE, ink);
-        painter.rect_stroke(place.expand(FRAME_AWAY), 0, line, StrokeKind::Outside);
-    }
-    let Some((from, tip)) = tools.cable_line(session) else {
-        return;
-    };
-    let at = |point: Point| rect.min + vec2(point.x as f32, point.y as f32);
-    let Some(from) = from.as_ref().map(place) else {
-        // Branché nulle part : un petit dessin suit le pointeur, à côté de sa pointe.
-        if let Tip::At(point) = tip {
-            let center = at(point) + CARRIED;
-            painter.rect(
-                Rect::from_center_size(center, Vec2::splat(22.0)),
-                theme::RADIUS_TOUCH,
-                palette.surface,
-                Stroke::new(1.0, palette.border),
-                StrokeKind::Inside,
-            );
-            Glyph::Cable.paint(painter, center, ink);
-        }
-        return;
-    };
-    let (end, stop) = match &tip {
-        Tip::At(point) => (at(*point), None),
-        Tip::On(there) => (place(there).center(), Some(place(there))),
-    };
-    let start = leave(from, end);
-    let end = stop.map_or(end, |there| leave(there, from.center()));
-    // Le pointeur est encore sur l'équipement d'où il part.
-    if from.expand(CABLE_AWAY).contains(end) {
-        return;
-    }
-    let own = medium_stroke(held.medium());
-    let color = match held.medium() {
-        Some(_) => theme::color(palette.scene, own.token),
-        None => palette.second,
-    };
-    let dashes = cables::dashes(&own);
-    // Tant qu'il est en main, un trait plein a des tirets lui aussi.
-    let dashes = if dashes.is_empty() { &[7.0, 4.0] } else { &*dashes };
-    let line = Stroke::new((own.width as f32).max(2.0), color);
-    cables::dashed(painter, &[start, end], line, dashes);
-    for end in [Some(start), stop.is_none().then_some(end)].into_iter().flatten() {
-        painter.circle(
-            end,
-            3.5,
-            theme::color(palette.scene, Token::Plan),
-            Stroke::new(2.0, ink),
-        );
-    }
-}
-
-/// Le point où un trait qui part du centre d'un équipement vers `to` en sort.
-fn leave(place: Rect, to: Pos2) -> Pos2 {
-    let (center, away) = (place.center(), to - place.center());
-    let half = place.size() / 2.0 + Vec2::splat(CABLE_AWAY);
-    let share = (half.x / away.x.abs()).min(half.y / away.y.abs());
-    if share.is_finite() && share < 1.0 {
-        center + away * share
-    } else {
-        to
-    }
-}
-
 /// Les poignées : d'où tirer un câble, et ses bouts à détacher.
 fn grips(painter: &egui::Painter, rect: Rect, (session, tools): (&Session, &Tools), palette: &Palette) {
     let [ink, plan] = [Token::Selection, Token::Plan].map(|token| theme::color(palette.scene, token));
@@ -1573,8 +1528,27 @@ fn grips(painter: &egui::Painter, rect: Rect, (session, tools): (&Session, &Tool
     }
 }
 
-/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier, le câble en main et les poignées.
-fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<Rect>) {
+/// Vrai pour une flèche ou Tab : le clavier se promène.
+fn walks(event: &Event) -> bool {
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let is_arrow = matches!(
+        key,
+        egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown
+    );
+    is_arrow || *key == egui::Key::Tab && !modifiers.command
+}
+
+/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier, le câble en main et les poignées. `top` :
+/// la place des barres du haut.
+fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): (Option<Rect>, f32)) {
     let colors = Palette::now(ui.ctx()).scene;
     let painter = ui.painter_at(rect);
     let view = session.view();
@@ -1605,13 +1579,27 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, current: Option<
             StrokeKind::Inside,
         );
     }
+    let palette = Palette::now(ui.ctx());
+    let below = rect.with_min_y(rect.top() + top);
+    let tag = plug::Tag::of(ui, below, session, tools);
     // Sous les poignées : un nom large peut mener le cadre jusqu'à elles.
-    if let Some(place) = current {
+    let ring = |place: Rect| {
         let (away, line) = KEYBOARD;
         let line = Stroke::new(line, theme::color(colors, Token::Selection));
         painter.rect_stroke(place.expand(away), theme::RADIUS_PANEL, line, StrokeKind::Outside);
+    };
+    // L'équipement de départ se voit déjà à son relief : le cadre n'entoure que son étiquette.
+    let own_tag = tag.as_ref().filter(|tag| session.current() == Some(&tag.device));
+    if let (Some(place), None) = (current, own_tag) {
+        ring(place);
     }
-    let palette = Palette::now(ui.ctx());
-    cable(&painter, rect, session, tools, &palette);
+    plug::corners(&painter, rect, session, &palette);
+    if let (Some(_), Some(tag)) = (current, own_tag) {
+        ring(tag.place);
+    }
+    plug::cable(&painter, rect, session, tools, &palette);
+    if let Some(tag) = &tag {
+        tag.show(ui, &painter, &palette);
+    }
     grips(&painter, rect, (session, tools), &palette);
 }

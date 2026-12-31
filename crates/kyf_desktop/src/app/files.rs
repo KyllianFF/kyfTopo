@@ -544,6 +544,9 @@ impl App {
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.put_away();
         self.tools.disarm(self.open.session_mut());
+        // Le menu des ports a pu faire glisser le plan.
+        let work = self.open.shown();
+        self.ports.give_back(work, self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
         self.hide_history(ctx);
@@ -1284,9 +1287,11 @@ impl App {
         })
     }
 
-    /// Fait place au bandeau, ou reprend cette place.
-    pub(super) fn slide(&mut self, ui: &Ui, bars: &Bars, bare: &Bars) {
-        let Some(work) = self.open.shown() else { return };
+    /// Fait place au bandeau, ou reprend cette place. Vrai tant que le plan bouge pour lui.
+    pub(super) fn slide(&mut self, ui: &Ui, bars: &Bars, bare: &Bars) -> bool {
+        let Some(work) = self.open.shown() else {
+            return false;
+        };
         let now = slide::Now {
             time: ui.input(|input| input.time),
             lasts: f64::from(ui.style().animation_time) * 2.0,
@@ -1294,11 +1299,13 @@ impl App {
             space: f64::from(bars.top() - bare.top()),
             is_held: self.tools.is_busy() || self.meter.running(),
         };
-        if self.files.slide.turn(work, self.open.session_mut(), &now) {
+        let moves = self.files.slide.turn(work, self.open.session_mut(), &now);
+        if moves {
             ui.ctx().request_repaint();
         }
         let tabs = &self.open.tabs;
         self.files.slide.keep(|work| tabs.get(work).is_some());
+        moves
     }
 
     /// La fenêtre qui attend les réponses de celles de Windows.
