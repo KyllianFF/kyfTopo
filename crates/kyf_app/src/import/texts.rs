@@ -365,6 +365,15 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "port de trop sur un équipement",
             "ports de trop sur un équipement",
         ),
+        Reason::BackgroundPage => ("page d'arrière-plan", "pages d'arrière-plan"),
+        Reason::EmbeddedObject => (
+            "objet d'un autre logiciel, jamais ouvert",
+            "objets d'un autre logiciel, jamais ouverts",
+        ),
+        Reason::DataConnection => (
+            "connexion à des données, jamais ouverte",
+            "connexions à des données, jamais ouvertes",
+        ),
         Reason::Zone => ("zone", "zones"),
         Reason::FreeText => ("texte libre", "textes libres"),
         Reason::DeviceText => (
