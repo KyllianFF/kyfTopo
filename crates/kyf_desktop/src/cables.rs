@@ -7,13 +7,13 @@ use crate::widgets::{
     strip_width, written,
 };
 use eframe::egui::{
-    self, Color32, Event, EventFilter, FocusDirection, Id, Key, Painter, PointerButton, Pos2, Rect, Response,
-    ScrollArea, Sense, Shape, Stroke, Ui, accesskit::Role, pos2, vec2,
+    self, Color32, Event, EventFilter, FocusDirection, Id, Key, Painter, PointerButton, Popup, Pos2, Rect,
+    Response, ScrollArea, Sense, Shape, Stroke, Ui, accesskit::Role, pos2, vec2,
 };
 use kyf_app::model::{CableShape, Document, Link, Medium, ObjectId};
 use kyf_app::session::{Beside, Session};
 use kyf_app::texts::{self, AUTOMATIC, MEDIA};
-use kyf_app::{LinkSetting, Side, medium_stroke};
+use kyf_app::{LinkSetting, Side, bundle_of, medium_stroke};
 
 /// Largeur du menu des câbles, et de la liste des types.
 const MENU: f32 = 280.0;
@@ -27,6 +27,8 @@ const KIND: &str = "Type de câble";
 /// Dans la barre d'un câble : la largeur d'un nom d'équipement, au moins et au plus, puis ce qui l'entoure.
 const NAME: (f32, f32) = (24.0, 150.0);
 const NAME_PAD: (f32, f32) = (7.0, 6.0);
+/// La largeur d'un nom, au moins, quand la barre se fait étroite pour moins cacher : « SW-C… » se reconnaît encore.
+const SHORT: f32 = 45.0;
 /// La largeur d'un nom de port, au plus : sur deux rangées, puis sur une.
 const PORT: (f32, f32) = (90.0, 130.0);
 /// Entre les deux bouts.
@@ -145,6 +147,8 @@ struct End<'a> {
     shown: String,
     /// Ce que dit le lecteur d'écran, et la bulle.
     spoken: String,
+    /// Dans un agrégat, il ne change pas de port.
+    is_bundled: bool,
 }
 
 impl<'a> End<'a> {
@@ -154,11 +158,16 @@ impl<'a> End<'a> {
         let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
         let port = port.map(|port| &*port.name);
         let device = device.map_or("", |device| &*device.name);
+        let bundle = bundle_of(document, end);
         Self {
             device: texts::named(device),
             port: texts::port_name(port),
             shown: String::new(),
-            spoken: texts::port_of(device, port),
+            spoken: bundle.map_or_else(
+                || texts::port_of(device, port),
+                |bundle| texts::port_bundled(port.unwrap_or_default(), bundle).to_string(),
+            ),
+            is_bundled: bundle.is_some(),
         }
     }
 }
@@ -172,8 +181,8 @@ struct Ends<'a> {
 }
 
 impl<'a> Ends<'a> {
-    /// `rest` : la largeur des autres boutons. `free` : celle que la barre peut prendre.
-    fn new(ui: &Ui, session: &'a Session, link: &Link, rest: f32, free: f32) -> Self {
+    /// `free` : la largeur que la barre peut prendre ; `least` : celle d'un nom, au moins.
+    fn new(ui: &Ui, session: &'a Session, link: &Link, is_double: bool, (free, least): (f32, f32)) -> Self {
         let ends = [&link.a, &link.b].map(|end| End::new(session.document(), end));
         let wide = |name: &str| {
             let name = ui
@@ -185,17 +194,17 @@ impl<'a> Ends<'a> {
         let mut own = Self {
             ends,
             names: names.map(|name| name.min(NAME.1)),
-            is_double: false,
+            is_double,
         };
-        own.shorten(ui, PORT.1);
-        own.is_double = own.width(ui) + rest > free;
-        if own.is_double {
-            own.shorten(ui, PORT.0);
+        own.shorten(ui, if is_double { PORT.0 } else { PORT.1 });
+        if is_double {
             own.names = [0.0; 2];
             // Un nom court laisse sa place à l'autre.
             let room = free - own.width(ui);
             let first = names[0].min((room / 2.0).max(room - names[1]).floor());
-            own.names = [first, names[1].min((room - first).floor())].map(|name| name.clamp(NAME.0, NAME.1));
+            let second = names[1].min((room - first).floor());
+            own.names = [(first, names[0]), (second, names[1])]
+                .map(|(name, whole)| name.clamp(least.min(whole).max(NAME.0), NAME.1));
         }
         own
     }
@@ -219,12 +228,16 @@ impl<'a> Ends<'a> {
 
     fn button(&self, rank: usize) -> Button<'_> {
         let end = &self.ends[rank];
-        Button::text(&end.spoken, Look::Framed)
+        let button = Button::text(&end.spoken, Look::Framed)
             .shows(&end.shown)
             .strong()
             .tight(self.is_double)
-            .opens_list()
-            .tip(&end.spoken)
+            .tip(&end.spoken);
+        if end.is_bundled {
+            button.enabled(false)
+        } else {
+            button.opens_list()
+        }
     }
 
     /// La largeur de cette rangée, marges de la barre comprises.
@@ -256,7 +269,13 @@ impl<'a> Ends<'a> {
                 at,
                 room,
             );
-            let button = self.button(rank).open(open == Some(side)).rings(rings);
+            let is_open = open == Some(side);
+            let button = self.button(rank).open(is_open).rings(rings);
+            let button = if self.ends[rank].is_bundled {
+                button
+            } else {
+                button.expands(is_open)
+            };
             button.show(ui, palette)
         })
     }
@@ -296,23 +315,32 @@ impl CableBar {
         let angle = Button::glyph("Câble coudé à angle droit", Glyph::Angle).held(all_angled);
         let remove = Button::glyph("Retirer le câble", Glyph::Trash).tip("Retirer le câble (Suppr)");
         let all = [Some(&kind), Some(&angle), Some(&remove)];
-        let mut size = vec2(strip_width(ui, all.into_iter()), HEIGHT + 2.0 * ISLAND_PAD);
-        // Les ports d'un faisceau n'ont pas de place ici.
-        let ends = (links.len() == 1).then(|| {
-            // Le filet prend la place des marges de l'une des deux rangées.
-            let rest = size.x - 2.0 * ISLAND_PAD + RULE + 2.0 * GAP;
-            Ends::new(ui, session, first, rest, free.width())
-        });
-        if let Some(ends) = &ends {
-            let width = ends.width(ui);
-            size = if ends.is_double {
-                vec2(width.max(size.x), size.y + ROWS + HEIGHT)
-            } else {
-                vec2(width + size.x - 2.0 * ISLAND_PAD + RULE + 2.0 * GAP, size.y)
-            };
+        let size = vec2(strip_width(ui, all.into_iter()), HEIGHT + 2.0 * ISLAND_PAD);
+        // Une rangée ; si elle ne tient pas ou cache quelque chose, deux ; puis deux plus étroites, les noms coupés. Les ports d'un
+        // faisceau n'ont pas de place ici.
+        let usual = (free.width(), NAME.0);
+        let mut ways: Vec<_> = [(false, usual), (true, usual), (true, (size.x, SHORT))]
+            .into_iter()
+            .filter(|_| links.len() == 1)
+            .map(|(is_double, room)| {
+                let ends = Ends::new(ui, session, first, is_double, room);
+                let width = ends.width(ui);
+                let size = if is_double {
+                    vec2(width.max(size.x), size.y + ROWS + HEIGHT)
+                } else {
+                    // Le filet prend la place des marges de l'une des deux rangées.
+                    vec2(width + size.x - 2.0 * ISLAND_PAD + RULE + 2.0 * GAP, size.y)
+                };
+                (Some(ends), size)
+            })
+            .collect();
+        if ways.is_empty() {
+            ways.push((None, size));
         }
         let ids: Vec<_> = links.iter().map(|link| &link.id).collect();
-        let at = self.near.find(session, &ids, point(size.to_pos2()), &inside)?;
+        let sizes: Vec<_> = ways.iter().map(|(_, size)| point(size.to_pos2())).collect();
+        let (at, rank) = self.near.find(session, &ids, &sizes, &inside)?;
+        let (ends, size) = ways.swap_remove(rank);
         let at = corner + vec2(at.x as f32, at.y as f32);
         self.is_quiet &= !ui.input(|input| input.events.iter().any(moves_keyboard));
         let mut change = None;
@@ -338,6 +366,7 @@ impl CableBar {
                 };
                 let others = |ui: &mut Ui, change: &mut Option<Change>| {
                     let kind = kind.show(ui, palette);
+                    let list = Popup::default_response_id(&kind);
                     if kind.clicked() && open.is_some() {
                         *change = Some(Change::Leave);
                     }
@@ -352,6 +381,9 @@ impl CableBar {
                             }
                         });
                     });
+                    let is_open = Popup::is_id_open(ui.ctx(), list);
+                    ui.ctx()
+                        .accesskit_node_builder(kind.id, |node| node.set_expanded(is_open));
                     let angle = angle.show(ui, palette);
                     if angle.clicked() {
                         let shape = if all_angled {

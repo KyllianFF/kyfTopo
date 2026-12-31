@@ -11,6 +11,10 @@ pub enum PortBlock {
     Taken,
     /// L'agrégat de ce nom est déjà câblé par un autre de ses ports.
     InAggregate(String),
+    /// Il est dans l'agrégat de ce nom, câblé ou non : un câble n'y entre pas et n'en sort pas en changeant de port.
+    Bundled(String),
+    /// L'autre bout du même câble y est.
+    OtherEnd,
     /// Un câble vers une autre page y est : ce schéma ne le montre pas.
     OnOtherPage,
     /// Le Wi-Fi n'a pas de câble.
@@ -64,7 +68,41 @@ pub fn ports(
     medium: Option<Medium>,
     other: Option<PortKind>,
 ) -> Result<PortMenu, Refusal> {
-    menu(document, id, medium, other, None)
+    menu(document, id, medium, other, None, None)
+}
+
+/// Le menu des ports de l'équipement où est le bout `side` de `link`, pour en changer : voir [`crate::Command::ChangePort`]. Les ports
+/// d'un agrégat et celui de l'autre bout ne s'y choisissent pas.
+///
+/// # Errors
+/// Un câble ou un équipement inconnu, ou un bout dans un agrégat.
+pub fn port_changes(document: &Document, link: &ObjectId, side: Side) -> Result<PortMenu, Refusal> {
+    let (_, held) = connect::link(document, link)?;
+    let (own, other) = connect::ends(held, side);
+    connect::check_bundle(document, own, side)?;
+    let port = port_of(document, other);
+    menu(
+        document,
+        &own.device,
+        Some(held.medium),
+        port.map(|port| port.kind),
+        Some((link, own)),
+        Some(other),
+    )
+}
+
+/// Le nom de l'agrégat où est ce bout de câble.
+pub fn bundle_of<'a>(document: &'a Document, end: &End) -> Option<&'a str> {
+    let port = end.interface.as_ref()?;
+    let mut all = document.aggregates().iter();
+    let own = all.find(|one| one.device == end.device && one.members.contains(port));
+    own.map(|one| one.name.as_str())
+}
+
+/// Le port de ce bout de câble.
+pub fn port_of<'a>(document: &'a Document, end: &End) -> Option<&'a Interface> {
+    let mut ports = document.device(&end.device)?.interfaces.iter();
+    ports.find(|port| Some(&port.id) == end.interface.as_ref())
 }
 
 /// Le menu des ports d'un équipement pour le bout `side` de `link`, détaché : les ports de ce câble y sont libres, et le menu dit lequel
@@ -79,36 +117,42 @@ pub fn reconnect_ports(
     side: Side,
 ) -> Result<PortMenu, Refusal> {
     let (_, held) = connect::link(document, link)?;
-    let (own, other) = match side {
-        Side::Source => (&held.a, &held.b),
-        Side::Destination => (&held.b, &held.a),
-    };
-    let ports = document.device(&other.device).map(|device| &device.interfaces);
-    let port = ports
-        .into_iter()
-        .flatten()
-        .find(|port| Some(&port.id) == other.interface.as_ref());
+    let (own, other) = connect::ends(held, side);
+    let port = port_of(document, other);
     menu(
         document,
         id,
         Some(held.medium),
         port.map(|port| port.kind),
         Some((link, own)),
+        None,
     )
 }
 
+/// `stays` : l'autre bout, quand le câble change de port sans changer d'équipement.
 fn menu(
     document: &Document,
     id: &ObjectId,
     medium: Option<Medium>,
     other: Option<PortKind>,
     held: Option<(&ObjectId, &End)>,
+    stays: Option<&End>,
 ) -> Result<PortMenu, Refusal> {
     let (_, device) = device(document, id)?;
     let state = Usage::new(document, device, held.map(|(link, _)| link));
     let own = held.map(|(_, end)| end).filter(|end| end.device == *id);
     let own = own.and_then(|end| end.interface.as_ref());
-    let block = |port: &Interface| state.block(port).filter(|_| own != Some(&port.id));
+    let block = |port: &Interface| {
+        if let Some(other) = stays {
+            if other.device == *id && other.interface.as_ref() == Some(&port.id) {
+                return Some(PortBlock::OtherEnd);
+            }
+            if let Some(name) = state.bundle(&port.id) {
+                return Some(PortBlock::Bundled(name.to_owned()));
+            }
+        }
+        state.block(port).filter(|_| own != Some(&port.id))
+    };
     let blocks: Vec<Option<PortBlock>> = device.interfaces.iter().map(block).collect();
     let mut candidates: Vec<&Interface> = device
         .interfaces
@@ -250,6 +294,11 @@ impl<'a> Usage<'a> {
             }
         }
         Self { cables, aggregates }
+    }
+
+    /// Le nom de l'agrégat de ce port.
+    pub fn bundle(&self, port: &ObjectId) -> Option<&'a str> {
+        self.aggregates.get(port).map(|(name, _)| *name)
     }
 
     /// Les raisons viennent dans l'ordre de kyfRev.

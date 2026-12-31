@@ -4,7 +4,7 @@ use super::add::{letters, message};
 use super::modify::{at, click, focused};
 use super::ports::{close, id, key, menu, places, plan_rings, plugged, put, thick, view};
 use super::*;
-use kyf_app::model::{Aggregate, Device, Document, Interface, Link};
+use kyf_app::model::{Aggregate, Device, Document, Interface, Link, Position};
 use kyf_app::samples::Template;
 use kyf_desktop::theme::Palette;
 
@@ -89,6 +89,49 @@ fn long_names(devices: &mut Vec<Device>, _: &mut Vec<Link>) {
             port.name = format!("TenGigabitEthernet{}", port.name);
         }
     }
+}
+
+/// Met ces ports du cœur dans un agrégat.
+fn bundle(window: &mut Window, ports: [&str; 2], name: &str) {
+    let core = id(window, "SW-Core");
+    let session = window.state_mut().session_mut();
+    let (chosen, view) = (session.selection().to_vec(), session.view());
+    let document = session.document().clone();
+    let known = &document.device(&core).unwrap().interfaces;
+    let ports = ports.map(|name| known.iter().find(|port| port.name == name).unwrap().id.clone());
+    let group = Aggregate::new(ObjectId::new("po"), core, name, ports.to_vec());
+    *session = Session::new(document.with_aggregates(vec![group]).unwrap());
+    settle(window);
+    let session = window.state_mut().session_mut();
+    session.set_view(view);
+    session.select_only(chosen);
+    settle(window);
+}
+
+/// Le câble choisi revient sur le cœur, par le port 1/8. Son tracé est posé à la main : sans lui, une boucle ne se dessine pas.
+fn loops(devices: &mut [Device], links: &mut [Link]) {
+    let name = |id: &ObjectId| devices.iter().find(|one| one.id == *id).map(|one| &*one.name);
+    let core = devices.iter().find(|one| one.name == "SW-Core").unwrap();
+    let port = core.interfaces.iter().find(|port| port.name == "1/8").unwrap();
+    let link = links.iter_mut().find(|link| {
+        let ends = [name(&link.a.device), name(&link.b.device)];
+        ends.contains(&Some("SW-Core")) && ends.contains(&Some("SW-Etage2"))
+    });
+    let link = link.unwrap();
+    let end = if link.a.device == core.id {
+        &mut link.b
+    } else {
+        &mut link.a
+    };
+    end.device = core.id.clone();
+    end.interface = Some(port.id.clone());
+    let corners = [(110.0, -50.0), (190.0, -50.0), (190.0, 60.0), (60.0, 60.0)];
+    link.waypoints = corners
+        .map(|(x, y)| Position {
+            x: core.position.x + x,
+            y: core.position.y + y,
+        })
+        .to_vec();
 }
 
 fn is_open(window: &Window) -> bool {
@@ -249,10 +292,64 @@ fn un_port_pris_se_refuse_et_dit_quoi_faire() {
     assert!(window.query_by_label(tip).is_some());
     click(&mut window, place, Modifiers::NONE);
     window.run();
-    assert!(message(&window).contains("déjà occupé"), "{}", message(&window));
+    // La phrase de la bulle, mot pour mot.
+    assert_eq!(told(&window), tip);
     assert!(is_open(&window));
     assert_eq!(*window.state().session().document(), start);
     assert!(!window.state().session().can_undo());
+}
+
+/// La phrase d'un port pris tient dans la fenêtre, même étroite, avec des noms très longs ou sans nom. Elle ne cache ni le menu, ni
+/// l'équipement.
+#[test]
+fn la_phrase_d_un_port_pris_tient_dans_la_fenetre() {
+    type Change = fn(&mut Vec<Device>, &mut Vec<Link>);
+    let nameless: Change = |devices, _| {
+        for device in devices {
+            device.name.clear();
+            device.interfaces.iter_mut().for_each(|port| port.name.clear());
+        }
+    };
+    let cases: [(Change, &str); 3] = [
+        (|_, _| (), "1/3 est pris par le câble vers SW-Serveurs."),
+        (
+            long_names,
+            "TenGigabitEthernet1/3 est pris par le câble vers SW-Serveurs du bâtiment des archives, au fond.",
+        ),
+        (
+            nameless,
+            "Ce port est pris par le câble vers Équipement sans nom.",
+        ),
+    ];
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for (change, start) in cases {
+            let mut window = chosen(Theme::Light, size);
+            replace(&mut window, change);
+            let core = buttons(&window)[0].clone();
+            // Sans noms, les deux boutons se disent pareil : le premier est celui du départ.
+            window
+                .query_all_by_label(&core)
+                .take(1)
+                .for_each(|port| port.click_accesskit());
+            settle(&mut window);
+            // Dans l'ordre des ports : FW-1, FW-2, puis SW-Serveurs.
+            let nodes = window.root().children_recursive();
+            let taken = nodes.filter(|node| {
+                let node = node.accesskit_node();
+                node.role() == Role::Button && node.label().is_some_and(|name| name.contains(", occupé, "))
+            });
+            taken.skip(2).take(1).for_each(|port| port.click_accesskit());
+            settle(&mut window);
+            assert_eq!(told(&window), format!("{start} Déplacez d'abord ce câble."));
+            let (said, menu) = (area(&window, "Message"), menu(&window));
+            let screen = window.ctx.content_rect();
+            assert!(screen.shrink(8.0).contains_rect(said), "{size:?} {said:?}");
+            assert!(!said.intersects(menu), "{size:?} {said:?} {menu:?}");
+            let device = &window.state().tools().asks().unwrap().0;
+            let icon = window.state().session().place(device).unwrap().center();
+            assert!(!said.contains(pos2(icon.x as f32, icon.y as f32)), "{size:?}");
+        }
+    }
 }
 
 /// Le port et le branchement ne font qu'un pas.
@@ -468,6 +565,111 @@ fn les_boutons_de_la_barre_s_entendent() {
     assert!(!is_open(&window));
 }
 
+/// Un port d'agrégat se montre et ne s'active pas : son nom lu et sa bulle disent pourquoi.
+#[test]
+fn un_bout_dans_un_agregat_ne_change_pas_de_port() {
+    let mut window = chosen(Theme::Light, [1280.0, 800.0]);
+    bundle(&mut window, ["1/5", "1/6"], "Po1");
+    let start = window.state().session().document().clone();
+    let why = "1/5 fait partie de l'agrégat Po1.";
+    let node = window.get_by_label(why);
+    assert!(node.accesskit_node().is_disabled());
+    let place = node.rect().center();
+    assert!(area(&window, BAR).contains(place));
+    window.hover_at(place);
+    window.run_steps(40);
+    // Le bouton, puis sa bulle.
+    assert_eq!(window.query_all_by_label(why).count(), 2);
+    click(&mut window, place, Modifiers::NONE);
+    window.run();
+    assert!(!is_open(&window) && *window.state().session().document() == start);
+    // L'autre bout en change toujours.
+    window.event(Event::PointerGone);
+    open_ports(&mut window, "SW-Etage2");
+    assert_eq!(plugged(&window), ["SW-Etage2"]);
+}
+
+/// Dans le menu, un port d'agrégat et l'autre bout d'une boucle se montrent pris, et la phrase est celle de la bulle.
+#[test]
+fn le_menu_refuse_un_agregat_et_l_autre_bout() {
+    for is_loop in [false, true] {
+        let mut window = chosen(Theme::Light, [1280.0, 800.0]);
+        let (name, why, first) = if is_loop {
+            replace(&mut window, |devices, links| loops(devices, links));
+            let name = "Port 1/8, ce câble, autre bout";
+            (name, "1/8 est l'autre bout de ce câble.", "Port de SW-Core : 1/5")
+        } else {
+            bundle(&mut window, ["1/6", "1/7"], "Po1");
+            let name = "Port 1/6, fait partie de l'agrégat Po1";
+            (name, "1/6 fait partie de l'agrégat Po1.", "Port de SW-Core : 1/5")
+        };
+        let start = window.state().session().document().clone();
+        window.get_by_label(first).click_accesskit();
+        window.run();
+        assert!(window.get_by_label(name).accesskit_node().is_disabled());
+        let place = window.get_by_label(name).rect().center();
+        window.hover_at(place);
+        window.run_steps(40);
+        assert!(window.query_by_label(why).is_some());
+        click(&mut window, place, Modifiers::NONE);
+        window.run();
+        assert_eq!(told(&window), why);
+        assert!(is_open(&window) && *window.state().session().document() == start);
+        // Un port libre se prend.
+        window.get_by_label("Port 1/9, libre, fibre").click_accesskit();
+        settle(&mut window);
+        assert_eq!(told(&window), "SW-Core : port 1/9 au lieu de 1/5.");
+        assert!(!is_open(&window));
+    }
+}
+
+/// Le lecteur d'écran sait ce qui est développé : le menu des ports de chaque bout, et la liste des types.
+#[test]
+fn un_bouton_dit_s_il_est_developpe() {
+    let mut window = chosen(Theme::Light, [1280.0, 800.0]);
+    let names = [
+        "Port de SW-Core : 1/5",
+        "Port de SW-Etage2 : 1/25",
+        "Type de câble : Fibre multimode",
+    ];
+    let open =
+        |window: &Window| names.map(|name| window.get_by_label(name).accesskit_node().data().is_expanded());
+    assert_eq!(open(&window), [Some(false); 3]);
+    for rank in 0..3 {
+        window.get_by_label(names[rank]).click_accesskit();
+        settle(&mut window);
+        let mut expected = [Some(false); 3];
+        expected[rank] = Some(true);
+        assert_eq!(open(&window), expected);
+    }
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    assert_eq!(open(&window), [Some(false); 3]);
+}
+
+/// La liste de « Connecter » prend la place du menu, comme celle des types. Le câble reste choisi et branché.
+#[test]
+fn ouvrir_connecter_ferme_le_menu_des_ports() {
+    for by_mouse in [false, true] {
+        let mut window = chosen(Theme::Light, [1280.0, 800.0]);
+        let start = link(&window);
+        open_ports(&mut window, "SW-Etage2");
+        let place = window.get_by_label("Connecter").rect().center();
+        if by_mouse {
+            click(&mut window, place, Modifiers::NONE);
+        } else {
+            window.get_by_label("Connecter").click_accesskit();
+        }
+        settle(&mut window);
+        assert!(!is_open(&window) && !is_shown(&window, "Ports"));
+        assert!(window.query_by_label("Fibre monomode").is_some());
+        assert_eq!(link(&window), start);
+        window.get_by_label("Fibre monomode").click_accesskit();
+        settle(&mut window);
+        assert!(window.state().tools().cable().is_some() && !is_open(&window));
+    }
+}
+
 /// Un clic ailleurs ne fait que fermer le menu : rien ne se choisit, rien ne bouge.
 #[test]
 fn un_clic_ailleurs_ferme_le_menu_et_garde_le_cable() {
@@ -670,6 +872,16 @@ mod images {
     use std::path::PathBuf;
     use std::sync::PoisonError;
 
+    /// Le VLAN 40, en accès.
+    fn core_access() -> Option<kyf_app::model::PortVlans> {
+        use kyf_app::model::{PortMode, PortVlans, VlanId};
+        Some(PortVlans {
+            mode: PortMode::Access,
+            untagged: VlanId::new(40),
+            tagged: None,
+        })
+    }
+
     #[test]
     #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
     fn ecrire_changer_de_port() {
@@ -677,7 +889,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 14] = [
             ("c1-barre", |_| ()),
             ("c2-menu", |window| open_ports(window, "SW-Etage2")),
             ("c3-menu-source", |window| open_ports(window, "SW-Core")),
@@ -704,6 +916,34 @@ mod images {
                 key(window, Key::Escape);
             }),
             ("c8-noms-longs", |window| replace(window, long_names)),
+            ("d1-agregat", |window| bundle(window, ["1/5", "1/6"], "Po1")),
+            ("d2-agregat-menu", |window| {
+                bundle(window, ["1/6", "1/7"], "Po1");
+                open_ports(window, "SW-Core");
+                let place = window.get_by_label_contains("Port 1/6, ").rect().center();
+                window.hover_at(place);
+                window.run_steps(40);
+            }),
+            ("d3-boucle", |window| {
+                replace(window, |devices, links| loops(devices, links))
+            }),
+            ("d4-boucle-menu", |window| {
+                replace(window, |devices, links| loops(devices, links));
+                window.get_by_label("Port de SW-Core : 1/5").click_accesskit();
+                window.run();
+                let place = window.get_by_label_contains("Port 1/8, ").rect().center();
+                click(window, place, Modifiers::NONE);
+                window.event(Event::PointerGone);
+            }),
+            ("d5-vlan", |window| {
+                replace(window, |devices, _| {
+                    let core = devices.iter_mut().find(|one| one.name == "SW-Core").unwrap();
+                    let port = core.interfaces.iter_mut().find(|port| port.name == "1/9");
+                    port.unwrap().vlans = core_access();
+                });
+                open_ports(window, "SW-Core");
+                window.get_by_label("Port 1/9, libre, fibre").click_accesskit();
+            }),
             ("c9-loin", |window| {
                 window.state_mut().session_mut().zoom_reset();
                 settle(window);

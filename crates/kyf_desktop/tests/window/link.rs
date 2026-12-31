@@ -128,7 +128,7 @@ fn le_menu_des_cables_en_prend_un_et_la_souris_le_branche() {
     // Un port pris dit vers qui il va, et se refuse.
     let taken = named(&window, "Port 1/1, occupé, va vers ");
     press(&mut window, &taken);
-    assert!(message(&window).contains("Interface source « 1/1 » : déjà occupée par un câble."));
+    assert!(message(&window).contains("1/1 est pris par le câble vers FW-1. Déplacez d'abord ce câble."));
     assert_eq!(asked(&window).as_deref(), Some("SW-Core"));
     press(&mut window, "Port 1/6, libre, fibre");
     assert!(
@@ -178,7 +178,7 @@ fn le_menu_des_ports_se_filtre_se_parcourt_et_se_ferme() {
             .starts_with("Port 1/1, occupé, va vers ")
     );
     key(&mut window, Key::Enter);
-    assert!(message(&window).contains("Interface source « 1/1 »"));
+    assert!(message(&window).contains("1/1 est pris par le câble vers "));
     // Une lettre filtre.
     letters(&mut window, "1/2");
     window.run();
@@ -1157,6 +1157,43 @@ fn la_barre_du_cable_ne_cache_pas_ses_bouts() {
     }
 }
 
+/// Dans une petite fenêtre, la barre passe sur deux rangées ou s'éloigne plutôt que de cacher un nom ou un équipement. Jamais une poignée.
+#[test]
+fn etroite_la_barre_du_cable_cache_le_moins_possible() {
+    // Pour chaque taille : combien de barres cachent encore quelque chose, faute de place, et combien de pixels carrés au plus.
+    let sizes = [[470.0, 540.0], [560.0, 540.0], [620.0, 540.0], [760.0, 600.0]];
+    for (sample, most) in [
+        (Sample::Siege, [(14, 400), (9, 1200), (3, 940), (0, 0)]),
+        (
+            Sample::Template(Template::DataCenter),
+            [(11, 1160), (3, 1180), (2, 800), (0, 0)],
+        ),
+        (
+            Sample::Template(Template::RemoteSite),
+            [(7, 1540), (4, 1350), (2, 80), (0, 0)],
+        ),
+    ] {
+        for (size, (count, widest)) in sizes.into_iter().zip(most) {
+            let mut window = build(builder(Theme::Light, size, 1.0), sample);
+            let links = window.state().session().document().links();
+            let links: Vec<_> = links.iter().map(|link| link.id.clone()).collect();
+            let (mut hidden, mut grips) = (Vec::new(), 0);
+            for id in links {
+                window.state_mut().session_mut().select_only([id]);
+                settle(&mut window);
+                let bar = area(&window, "Câble choisi");
+                let around = Hidden::new(&window);
+                hidden.push(around.area(bar) as u32);
+                grips += around.ends(bar, 6.0);
+            }
+            assert_eq!(grips, 0, "{sample:?} {size:?}");
+            let bad = hidden.iter().filter(|hidden| **hidden > 0).count();
+            let is_less = bad <= count && hidden.iter().all(|hidden| *hidden <= widest);
+            assert!(is_less, "{sample:?} {size:?} {hidden:?}");
+        }
+    }
+}
+
 /// Ce que coûte de chercher la place de la barre pendant que la vue glisse, au plus serré.
 #[test]
 #[ignore = "ne contrôle rien : une mesure, à lancer seule et en release"]
@@ -1515,13 +1552,15 @@ fn le_menu_montre_les_equipements_extremes() {
         // Un membre de l'agrégat dit pourquoi il se refuse ; le câble reste en main.
         reach(&mut window, "Dense");
         for (rank, why) in [
-            (1, "déjà occupée par un câble."),
-            (2, "membre de l'agrégat « Po1 », déjà câblé."),
+            (1, "1/1 est pris par le câble vers PC. Déplacez d'abord ce câble."),
+            (
+                2,
+                "Interface source « 1/2 » : membre de l'agrégat « Po1 », déjà câblé.",
+            ),
         ] {
             let name = named(&window, &format!("Port 1/{rank}, "));
             press(&mut window, &name);
-            let why = format!("Interface source « 1/{rank} » : {why}");
-            assert!(message(&window).contains(&why), "{}", message(&window));
+            assert!(message(&window).contains(why), "{}", message(&window));
             assert!(window.state().tools().cable().is_some() && is_inside(&window));
         }
         // Sans aucun port : rien à filtrer, et Entrée en ajoute un.

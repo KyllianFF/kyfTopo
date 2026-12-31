@@ -20,7 +20,9 @@ pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
 pub use paste::Clip;
-pub use ports::{PortBlock, PortChoice, PortMenu, medium_between, ports, reconnect_ports};
+pub use ports::{
+    PortBlock, PortChoice, PortMenu, bundle_of, medium_between, port_changes, ports, reconnect_ports,
+};
 pub use shift::reach;
 
 use kyf_model::{CableShape, Device, Document, MAX_NAME, Medium, ObjectId, Patch, Position};
@@ -87,6 +89,16 @@ pub enum Command {
         side: Side,
         /// Où le brancher.
         to: Plug,
+    },
+    /// Change le port d'un bout de câble, sur le même équipement. On n'entre pas dans un agrégat et on n'en sort pas : ses câbles vont
+    /// ensemble.
+    ChangePort {
+        /// Le câble.
+        link: ObjectId,
+        /// Le bout.
+        side: Side,
+        /// Le nouveau port.
+        port: PlugPort,
     },
     /// Règle des câbles : tous ceux d'un agrégat, d'un seul pas.
     SetLink {
@@ -228,6 +240,8 @@ impl Refusal {
                 PortBlock::Radio => "EDT-012",
                 PortBlock::Logical => "EDT-013",
                 PortBlock::OnOtherPage => "EDT-014",
+                PortBlock::Bundled(_) => "EDT-015",
+                PortBlock::OtherEnd => "EDT-016",
             },
         }
     }
@@ -254,6 +268,8 @@ impl fmt::Display for Refusal {
                     PortBlock::Radio => "port radio",
                     PortBlock::Logical => "interface logique",
                     PortBlock::OnOtherPage => "câblé sur une autre page",
+                    PortBlock::Bundled(_) => "dans un agrégat",
+                    PortBlock::OtherEnd => "l'autre bout du même câble",
                 };
                 write!(f, "{} : port {port}, {why}", self.code())
             }
@@ -286,6 +302,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::Rename { device, name } => rename::plan(document, device, name),
         Command::Connect { a, b, medium } => connect::plan(document, a, b, *medium, ids),
         Command::Reconnect { link, side, to } => connect::move_end(document, link, *side, to, ids),
+        Command::ChangePort { link, side, port } => connect::change_port(document, link, *side, port, ids),
         Command::SetLink { objects, setting } => {
             Ok(setting::plan(document, &chosen(document, objects)?, *setting))
         }

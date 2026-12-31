@@ -410,6 +410,7 @@ pub enum Look {
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
     name: &'a str,
+    expands: Option<bool>,
     text: Option<&'a str>,
     glyph: Option<Glyph>,
     look: Look,
@@ -431,6 +432,7 @@ impl<'a> Button<'a> {
     pub fn text(name: &'a str, look: Look) -> Self {
         Self {
             name,
+            expands: None,
             text: Some(name),
             glyph: None,
             look,
@@ -547,6 +549,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Dit au lecteur d'écran si ce qu'il ouvre est développé ou réduit.
+    pub fn expands(mut self, is_open: bool) -> Self {
+        self.expands = Some(is_open);
+        self
+    }
+
     /// Un bouton d'un lot à venir : à sa place, mais inactif.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
@@ -603,6 +611,10 @@ impl<'a> Button<'a> {
             Some(held) => WidgetInfo::selected(Role::Button, self.enabled, held, self.name),
             None => WidgetInfo::labeled(Role::Button, self.enabled, self.name),
         });
+        if let Some(is_open) = self.expands {
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_expanded(is_open));
+        }
         if self.tip == Some(SOON) {
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.set_description(SOON.to_owned());
