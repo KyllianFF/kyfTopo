@@ -91,6 +91,8 @@ pub struct Given<'a> {
     pub name: &'a str,
     /// Les noms des données à citer. Aucune n'a de sens pour ce lecteur, même si elle s'appelle « type ».
     pub data: &'a [String],
+    /// Une image, un objet ou une plaque dont seul le texte sert : il peut nommer l'équipement où elle est. Elle n'en est jamais un.
+    pub is_label: bool,
 }
 
 /// Une cellule, telle qu'elle est écrite.
