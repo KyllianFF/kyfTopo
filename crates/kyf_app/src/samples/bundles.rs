@@ -128,6 +128,7 @@ pub fn build() -> Result<Document, ModelError> {
     ];
     let vlans = vlans.into_iter().filter_map(|(number, name, color)| {
         Some(Vlan {
+            id: ObjectId::new(format!("v{number}")),
             number: VlanId::new(number)?,
             name: name.to_owned(),
             color: Some(Color(color)),

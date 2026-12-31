@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Les mêmes schémas, et deux avec leurs câbles en peigne : là, tous dépendent les uns des autres.
-fn drawings() -> Vec<Document> {
+pub fn drawings() -> Vec<Document> {
     let combed = [samples::siege().unwrap(), samples::generated(50).unwrap()].map(|document| {
         let cabling = Cabling {
             combed: true,
@@ -35,7 +35,7 @@ fn open(document: Document) -> Session {
 }
 
 /// Calcule le plan qui manque, comme le fera la fenêtre.
-fn settle(session: &mut Session) {
+pub fn settle(session: &mut Session) {
     if let Some(draft) = session.draft() {
         assert!(session.receive(draft.compute()));
     }
@@ -44,7 +44,7 @@ fn settle(session: &mut Session) {
 }
 
 /// Tout ce qui se dessine, et ce que chaque élément représente.
-fn picture(session: &Session) -> (Scene, Vec<Option<Target>>) {
+pub fn picture(session: &Session) -> (Scene, Vec<Option<Target>>) {
     let owners = session.shown(1e12, 1e12, |_| false).map(|shown| shown.target);
     (session.scene().clone(), owners.collect())
 }

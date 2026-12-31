@@ -1579,6 +1579,7 @@ dependencies = [
  "kyf_catalog",
  "kyf_edit",
  "kyf_exchange",
+ "kyf_format",
  "kyf_layout",
  "kyf_model",
  "kyf_render",
@@ -1625,6 +1626,17 @@ name = "kyf_exchange"
 version = "0.1.0"
 dependencies = [
  "kyf_catalog",
+ "kyf_model",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kyf_format"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
  "kyf_model",
  "serde",
  "serde_json",

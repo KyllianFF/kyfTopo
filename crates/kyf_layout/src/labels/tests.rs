@@ -54,6 +54,7 @@ fn pair(cables: &[(&str, &str, Option<PortVlans>)]) -> Document {
     let devices = vec![device("a", 0.0, 0), device("b", 400.0, 1)];
     let colors = [(10, [0x1f, 0x62, 0xb0]), (20, [0xa3, 0x5a, 0x00])];
     let vlans = colors.map(|(number, color)| Vlan {
+        id: ObjectId::new(format!("v{number}")),
         number: vlan(number).unwrap(),
         name: String::new(),
         color: Some(Color(color)),
