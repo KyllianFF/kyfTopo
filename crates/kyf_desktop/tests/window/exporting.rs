@@ -367,6 +367,45 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
     }
 }
 
+/// Tant que tout tient, cocher les cases ne coupe rien en haut, et elles ne bougent pas : c'est l'aperçu qui cède la place.
+#[test]
+fn rien_ne_defile_tant_que_tout_tient() {
+    for (size, cards) in [
+        ([1280.0, 800.0], &[KYFTOPO, DRAWIO, VISIO][..]),
+        ([713.0, 640.0], &[KYFTOPO][..]),
+        ([3440.0, 1440.0], &[KYFTOPO, DRAWIO, VISIO][..]),
+    ] {
+        for (card, format) in cards.iter().zip(Format::ALL) {
+            let mut bench = siege(builder(Theme::Light, size, 1.0));
+            long_title(&mut bench);
+            begin(&mut bench);
+            press(&mut bench, card);
+            ready(&mut bench);
+            let ends = ["adresses IP", "noms d'équipements"];
+            let row = |window: &Window, end| window.get_by_label(&to_hide(window, end)).rect();
+            let before = ends.map(|end| row(&bench.window, end));
+            for is_hidden in [true, false, true] {
+                for (rank, end) in ends.into_iter().enumerate() {
+                    click(&mut bench.window, before[rank].center(), Modifiers::NONE);
+                    ready(&mut bench);
+                    let title = last(&bench.window, texts::change(format)).rect();
+                    let top = last(&bench.window, "Format").rect().min.y;
+                    let what = format!("{size:?} {format:?} {is_hidden} {end} {title:?}");
+                    // Coupé, il serait moins haut, ou contre le bord.
+                    assert!(title.height() > 17.0 && title.min.y > top + 5.0, "{what}");
+                    for (end, before) in ends.iter().zip(before) {
+                        let now = row(&bench.window, *end);
+                        assert!(
+                            (now.min - before.min).length() < 1.0 && now.height() > 30.0,
+                            "{what} {before:?} {now:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Un schéma dont deux noms masqués se lisent encore dans le titre.
 fn ambiguous(bench: &mut Bench) {
     let mut devices = template(0).devices().to_vec();
