@@ -136,25 +136,29 @@ impl<K, J> Shared<K, J> {
 
 /// Une demande dont une plus récente peut prendre la place.
 trait Replaceable {
-    fn is_replaceable(&self) -> bool;
+    /// Vrai si elle rend celle-ci inutile : la dernière du même fichier, pas encore commencée.
+    fn replaces(&self, last: &Self) -> bool;
 }
 
 impl Replaceable for FileJob {
-    fn is_replaceable(&self) -> bool {
-        matches!(self, Self::Save(_))
+    fn replaces(&self, last: &Self) -> bool {
+        matches!((self, last), (Self::Save(_), Self::Save(_)))
     }
 }
 
 impl Replaceable for RecoveryJob {
-    fn is_replaceable(&self) -> bool {
-        matches!(self, Self::Write(..))
+    fn replaces(&self, last: &Self) -> bool {
+        matches!((self, last), (Self::Write(..), Self::Write(..)))
     }
 }
 
-/// Un schéma enregistré deux fois ne garde qu'un aperçu.
+/// Un schéma enregistré deux fois ne garde qu'un aperçu, et la dernière version choisie est la seule que l'on attend.
 impl Replaceable for ShelfJob {
-    fn is_replaceable(&self) -> bool {
-        matches!(self, Self::Seen(_))
+    fn replaces(&self, last: &Self) -> bool {
+        matches!(
+            (self, last),
+            (Self::Seen(_), Self::Seen(_)) | (Self::Look(..), Self::Look(..))
+        )
     }
 }
 
@@ -229,7 +233,7 @@ impl<K: Key, J: Replaceable + Send + 'static> Line<K, J> {
             .rev()
             .find(|(other, _)| other.same() == key.same());
         match last {
-            Some((_, last)) if last.is_replaceable() && job.is_replaceable() => *last = job,
+            Some((_, last)) if job.replaces(last) => *last = job,
             _ => queue.waiting.push_back((key, job)),
         }
         drop(queue);
@@ -442,8 +446,8 @@ mod tests {
     use super::*;
 
     impl Replaceable for (bool, u32) {
-        fn is_replaceable(&self) -> bool {
-            self.0
+        fn replaces(&self, last: &Self) -> bool {
+            self.0 && last.0
         }
     }
 

@@ -36,7 +36,7 @@ pub use post::{Entry as PostEntry, MAX_MESSAGE, Post};
 pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
 pub use system::{SystemDisk, give_front, session};
 pub use tidy::tidy;
-pub use versions::{Erased, Reason, Version, Versions};
+pub use versions::{Erased, Reason, VERSIONS_ROOM, Version, Versions};
 pub use write::Kept;
 
 /// Taille d'un fichier, au plus, en octets : la borne du format. Au-delà, rien n'est lu en entier ni écrit.

@@ -66,6 +66,7 @@ pub fn arrive(
         devices: after(document.devices().len(), devices),
         links: after(document.links().len(), links),
         aggregates: after(document.aggregates().len(), aggregates),
+        settings: None,
     };
     Transaction { patch, report }
 }

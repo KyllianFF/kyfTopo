@@ -2,9 +2,12 @@
 
 use super::jobs::Hidden;
 use super::recents::Recents;
-use super::{Failure, Saving, Work, shown_name, shown_path};
+use super::{Failure, Saving, Work, open, shown_name, shown_path};
+use crate::plan::Version as Revision;
 use crate::session::Session;
-use kyf_storage::{Cause, Disk, Fingerprint, Reason, Secrecy, StorageError, Versions};
+use kyf_storage::{
+    Cause, Disk, Fingerprint, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version, Versions,
+};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -149,9 +152,13 @@ pub struct Drawing {
 pub struct VersionId(Fingerprint);
 
 impl VersionId {
-    /// Celle qui a ce contenu.
-    pub fn of(bytes: &[u8]) -> Self {
-        Self(Fingerprint::of(bytes))
+    /// Celle qui porte ce nom.
+    pub fn named(name: &str) -> Self {
+        Self(Fingerprint::of(name.as_bytes()))
+    }
+
+    fn of(version: &Version) -> Self {
+        Self::named(&version.name)
     }
 }
 
@@ -194,12 +201,16 @@ pub enum ShelfJob {
     Follow(RecentId, RecentId),
     /// Donner son dernier dessin.
     Preview(RecentId),
-    /// Donner la liste des versions du fichier de ce travail, puis leurs équipements.
+    /// Donner la liste des versions du fichier de ce travail, sans en ouvrir aucune.
     Versions(Work, PathBuf),
+    /// Compter les équipements de celles-là.
+    Count(Work, PathBuf, Vec<VersionId>),
     /// Ouvrir l'une d'elles, pour la regarder.
     Look(Work, PathBuf, VersionId),
-    /// Garder cet état dans les versions.
+    /// Garder cet état dans les versions, puis retirer celles de trop.
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
+    /// Retirer les versions de trop, pour tous les fichiers.
+    Trim,
     /// « Supprimer pour de bon » : effacer la ligne, l'aperçu, les versions et les brouillons de ce fichier, qui n'est plus là.
     Erase(Work, PathBuf),
 }
@@ -208,10 +219,11 @@ impl ShelfJob {
     /// Le fichier dont elle parle. `None` : la liste.
     pub(crate) fn file(&self) -> Option<RecentId> {
         match self {
-            Self::Recents => None,
+            Self::Recents | Self::Trim => None,
             Self::Seen(seen) => Some(RecentId::of(&seen.path)),
             Self::Pin(id, _) | Self::Forget(id) | Self::Follow(id, _) | Self::Preview(id) => Some(*id),
             Self::Versions(_, path)
+            | Self::Count(_, path, _)
             | Self::Look(_, path, _)
             | Self::Keep(_, path, ..)
             | Self::Erase(_, path) => Some(RecentId::of(path)),
@@ -224,11 +236,14 @@ impl ShelfJob {
             Self::Recents | Self::Pin(..) | Self::Forget(_) | Self::Follow(..) => {
                 ShelfReply::Recents(Vec::new())
             }
-            Self::Seen(_) => return None,
+            Self::Seen(_) | Self::Trim => return None,
             Self::Preview(id) => ShelfReply::Preview(*id, None),
             Self::Versions(work, _) => ShelfReply::Versions(*work, Vec::new()),
+            Self::Count(work, ..) => ShelfReply::Counted(*work, Vec::new()),
             Self::Look(work, _, id) => ShelfReply::Looked(*work, *id, Err(Failure::Crash)),
-            Self::Keep(work, ..) => ShelfReply::Kept(*work, Err(Failure::Crash)),
+            Self::Keep(work, _, reason, saving, _) => {
+                ShelfReply::Kept(*work, *reason, saving.version(), Err(Failure::Crash))
+            }
             Self::Erase(work, _) => ShelfReply::Erased(*work, 0),
         })
     }
@@ -240,12 +255,14 @@ pub enum ShelfReply {
     Recents(Vec<Recent>),
     /// Le dernier dessin. `None` : il n'y en a pas sur ce poste.
     Preview(RecentId, Option<Box<Drawing>>),
-    /// Les versions, la plus récente d'abord. Peut venir deux fois : la seconde a les nombres d'équipements.
+    /// Les versions, la plus récente d'abord, sans leurs équipements.
     Versions(Work, Vec<Past>),
+    /// Les équipements de certaines. Une version qui ne s'ouvre pas n'y est pas.
+    Counted(Work, Vec<(VersionId, usize)>),
     /// La version demandée, avec sa protection.
     Looked(Work, VersionId, Result<Box<(Session, Secrecy)>, Failure>),
-    /// L'état est gardé, ou ne l'est pas : il ne faut alors pas le remplacer.
-    Kept(Work, Result<(), Failure>),
+    /// Cet état du schéma est gardé pour cette raison, ou ne l'est pas : il ne faut alors pas le remplacer.
+    Kept(Work, Reason, Revision, Result<(), Failure>),
     /// Combien de nos fichiers n'ont pas pu être effacés.
     Erased(Work, usize),
 }
@@ -291,12 +308,68 @@ impl<D: Disk> ShelfDesk<D> {
             ShelfJob::Preview(id) => {
                 return Some(ShelfReply::Preview(id, recents.drawing(disk, id).map(Box::new)));
             }
-            // En attendant le corps : rien n'est écrit, et rien n'est effacé.
-            job => {
-                let _ = &self.versions;
-                return job.nowhere();
+            ShelfJob::Versions(work, path) => return Some(ShelfReply::Versions(work, self.pasts(&path))),
+            ShelfJob::Count(work, path, ids) => {
+                return Some(ShelfReply::Counted(work, self.count(&path, &ids)));
             }
+            ShelfJob::Look(work, path, id) => {
+                return Some(ShelfReply::Looked(work, id, self.look(&path, id)));
+            }
+            ShelfJob::Keep(work, path, reason, saving, secrecy) => {
+                let kept = self.keep(&path, reason, &saving, secrecy);
+                self.versions.trim(disk, VERSIONS_ROOM);
+                return Some(ShelfReply::Kept(work, reason, saving.version(), kept));
+            }
+            ShelfJob::Trim => {
+                self.versions.trim(disk, VERSIONS_ROOM);
+                return None;
+            }
+            // En attendant le corps : rien n'est effacé.
+            job @ ShelfJob::Erase(..) => return job.nowhere(),
         };
         Some(ShelfReply::Recents(recents.list(disk)))
+    }
+
+    fn pasts(&self, path: &Path) -> Vec<Past> {
+        let all = self.versions.list(&self.disk, path).unwrap_or_default();
+        let past = |version: &Version| Past {
+            id: VersionId::of(version),
+            taken: version.taken,
+            reason: version.reason,
+            devices: None,
+        };
+        all.iter().map(past).collect()
+    }
+
+    fn count(&self, path: &Path, ids: &[VersionId]) -> Vec<(VersionId, usize)> {
+        let all = self.versions.list(&self.disk, path).unwrap_or_default();
+        let all = all.iter().map(|version| (VersionId::of(version), version));
+        let wanted = all.filter(|(id, _)| ids.contains(id));
+        let counted = wanted.filter_map(|(id, version)| {
+            let bytes = self.versions.read_one(&self.disk, path, version).ok()?;
+            Some((id, kyf_format::read(&bytes).ok()?.document.devices().len()))
+        });
+        counted.collect()
+    }
+
+    fn look(&self, path: &Path, id: VersionId) -> Result<Box<(Session, Secrecy)>, Failure> {
+        let all = self.versions.list(&self.disk, path)?;
+        let version = all.iter().find(|version| VersionId::of(version) == id);
+        let version = version.ok_or(StorageError {
+            cause: Cause::Missing,
+            step: Step::Read,
+            system: None,
+        })?;
+        let bytes = self.versions.read_one(&self.disk, path, version)?;
+        let mut session = open(&bytes)?.session;
+        session.freeze(true);
+        Ok(Box::new((session, version.secrecy)))
+    }
+
+    fn keep(&self, path: &Path, reason: Reason, saving: &Saving, secrecy: Secrecy) -> Result<(), Failure> {
+        let bytes = saving.copied()?;
+        self.versions
+            .keep(&self.disk, Some(path), reason, &bytes, secrecy)?;
+        Ok(())
     }
 }

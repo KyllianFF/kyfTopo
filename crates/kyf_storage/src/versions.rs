@@ -1,9 +1,20 @@
 //! Les versions : des états entiers, gardés à part avant d'être remplacés ou écartés.
 
-use crate::write::{Kept, Patience, put};
-use crate::{Cause, Disk, Fingerprint, Kind, Secrecy, Step, StorageError};
+use crate::write::{Kept, Patience, clear, put};
+use crate::{Cause, Disk, Entry, Fingerprint, Kind, Secrecy, Step, StorageError};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Les dernières versions d'un schéma, toutes gardées.
+const LAST: usize = 50;
+/// Ensuite, une par jour, pendant tant de jours.
+const DAYS: u64 = 30;
+/// La place des versions, tous schémas réunis : voir [`Versions::trim`].
+pub const VERSIONS_ROOM: u64 = 500 * 1024 * 1024;
+const DAY: u64 = 24 * 60 * 60;
+/// Le dossier des schémas sans fichier.
+const UNNAMED: &str = "unnamed";
 
 /// Pourquoi un état est gardé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +32,14 @@ pub enum Reason {
 }
 
 impl Reason {
+    const ALL: [Self; 5] = [
+        Self::Opened,
+        Self::SetAside,
+        Self::Working,
+        Self::GoingBack,
+        Self::Removing,
+    ];
+
     fn word(self) -> &'static str {
         match self {
             Self::Opened => "opened",
@@ -72,7 +91,7 @@ impl Versions {
     }
 
     /// Garde un état. `origin` : le vrai chemin du fichier ([`crate::OpenFile::target`]), s'il en a un. Un état déjà gardé pour la
-    /// même raison ne l'est pas deux fois. `secrecy` : celle de ce qu'on copie ([`crate::OpenFile::secrecy`], ou celle d'un reste).
+    /// même raison ne l'est pas deux fois de suite : seule la dernière version est sûre de rester ([`Versions::trim`]). `secrecy` : celle de ce qu'on copie ([`crate::OpenFile::secrecy`], ou celle d'un reste).
     ///
     /// # Errors
     /// La version n'est pas sûre : il ne faut alors ni remplacer ni retirer ce qu'elle copiait.
@@ -90,18 +109,16 @@ impl Versions {
         let fingerprint = Fingerprint::of(bytes);
         let end = format!("-{}-{}.kyftopo", reason.word(), fingerprint.short());
         let entries = patience.insist(disk, Step::List, || disk.list(&folder))?;
-        for entry in entries {
-            // Une copie en clair ne vaut pas pour un fichier chiffré.
-            if entry.kind != Kind::File || !entry.name.ends_with(&end) || entry.look.secrecy < secrecy {
-                continue;
-            }
+        // Une copie en clair ne vaut pas pour un fichier chiffré.
+        let last = versions_in(entries).into_iter().next();
+        if let Some(last) = last.filter(|last| last.name.ends_with(&end) && last.secrecy >= secrecy) {
             // Relu en entier : une copie abîmée ne compte pas.
-            let path = folder.join(&entry.name);
+            let path = folder.join(&last.name);
             if disk.read(&path).is_ok_and(|(found, _)| found == bytes) {
                 return Ok(Kept {
                     path,
                     fingerprint,
-                    secrecy: entry.look.secrecy,
+                    secrecy: last.secrecy,
                 });
             }
         }
@@ -153,21 +170,11 @@ impl Versions {
         disk: &'a D,
         origin: &Path,
     ) -> impl Iterator<Item = (Duration, Secrecy, Vec<u8>)> + 'a {
-        let folder = self.folder(Some(origin));
-        let mut entries: Vec<_> = disk
-            .list(&folder)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|entry| entry.kind == Kind::File && entry.name.ends_with(".kyftopo"))
-            .filter_map(|entry| {
-                let taken: u64 = entry.name.split('-').next()?.parse().ok()?;
-                Some((taken, entry.name, entry.look.secrecy))
-            })
-            .collect();
-        entries.sort_unstable_by(|a, b| b.cmp(a));
-        entries.into_iter().filter_map(move |(taken, name, secrecy)| {
-            let (bytes, _guard) = disk.read(&folder.join(name)).ok()?;
-            Some((Duration::from_secs(taken), secrecy, bytes))
+        let origin = origin.to_owned();
+        let all = self.list(disk, &origin).unwrap_or_default().into_iter();
+        all.filter_map(move |version| {
+            let bytes = self.read_one(disk, &origin, &version).ok()?;
+            Some((version.taken, version.secrecy, bytes))
         })
     }
 
@@ -176,9 +183,13 @@ impl Versions {
     /// # Errors
     /// Leur dossier ne se laisse pas lire. S'il n'existe pas, il n'y en a aucune.
     pub fn list<D: Disk>(&self, disk: &D, origin: &Path) -> Result<Vec<Version>, StorageError> {
-        // En attendant le corps.
-        let _ = (disk, self.folder(Some(origin)));
-        Ok(Vec::new())
+        let folder = self.folder(Some(origin));
+        let mut patience = Patience::without_absence();
+        match patience.insist(disk, Step::List, || disk.list(&folder)) {
+            Ok(entries) => Ok(versions_in(entries)),
+            Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
     }
 
     /// Relit celle-ci.
@@ -191,14 +202,58 @@ impl Versions {
         origin: &Path,
         version: &Version,
     ) -> Result<Vec<u8>, StorageError> {
-        let _ = (disk, self.folder(Some(origin)), version);
-        Err(crate::Fault::new(Cause::Missing).at(Step::Read))
+        // Ce nom ne sort pas de son dossier.
+        let Some(named) = Named::parse(&version.name) else {
+            return Err(crate::Fault::new(Cause::Name).at(Step::Read));
+        };
+        let path = self.folder(Some(origin)).join(&version.name);
+        let mut patience = Patience::without_absence();
+        let (bytes, _guard) = patience.insist(disk, Step::Read, || disk.read(&path))?;
+        let found = Fingerprint::of(&bytes);
+        if found.short() != named.print {
+            return Err(crate::Fault::new(Cause::Changed(found)).at(Step::Read));
+        }
+        Ok(bytes)
     }
 
-    /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et 500 Mo en tout.
-    /// La dernière d'un schéma reste toujours. Ne touche qu'à des noms de versions.
-    pub fn trim<D: Disk>(&self, disk: &D) {
-        let _ = disk;
+    /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et `room` octets en tout.
+    /// La dernière d'un schéma reste toujours. Ne touche qu'à des noms de versions. Un jour va de minuit à minuit, heure universelle, et
+    /// sa dernière version le représente.
+    pub fn trim<D: Disk>(&self, disk: &D, room: u64) {
+        let today = disk.now().as_secs() / DAY;
+        let folders = disk.list(&self.root).unwrap_or_default().into_iter();
+        let folders = folders.filter(|entry| entry.kind == Kind::Folder && is_folder(&entry.name));
+        // Celles qui restent, sauf la dernière de chacun : de quoi rendre de la place.
+        let (mut spare, mut total) = (Vec::new(), 0);
+        for folder in folders {
+            let folder = self.root.join(folder.name);
+            let mut days = HashSet::new();
+            for (rank, version) in versions_in(disk.list(&folder).unwrap_or_default())
+                .into_iter()
+                .enumerate()
+            {
+                let day = version.taken.as_secs() / DAY;
+                let is_first = days.insert(day);
+                let is_kept = rank < LAST || (is_first && today.saturating_sub(day) < DAYS);
+                let path = folder.join(&version.name);
+                if !is_kept && clear(disk, &path) {
+                    continue;
+                }
+                total += version.size;
+                if rank > 0 {
+                    spare.push((version.taken, version.size, path));
+                }
+            }
+        }
+        spare.sort_unstable();
+        for (_, size, path) in spare {
+            if total <= room {
+                return;
+            }
+            if clear(disk, &path) {
+                total -= size;
+            }
+        }
     }
 
     /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.
@@ -210,8 +265,90 @@ impl Versions {
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.
     fn folder(&self, origin: Option<&Path>) -> PathBuf {
         self.root.join(origin.map_or_else(
-            || "unnamed".to_owned(),
+            || UNNAMED.to_owned(),
             |path| Fingerprint::of(path.to_string_lossy().to_lowercase().as_bytes()).short(),
         ))
+    }
+}
+
+/// Ce que dit un nom de version.
+struct Named<'a> {
+    taken: u64,
+    reason: &'a str,
+    print: &'a str,
+}
+
+impl<'a> Named<'a> {
+    /// `None` : ce fichier n'est pas une version, ou son nom sort de son dossier.
+    fn parse(name: &'a str) -> Option<Self> {
+        let (taken, rest) = name.strip_suffix(".kyftopo")?.split_once('-')?;
+        let (reason, print) = rest.rsplit_once('-')?;
+        let is_word = !reason.is_empty() && reason.bytes().all(|one| one.is_ascii_lowercase() || one == b'-');
+        let is_date = taken.len() >= 12 && taken.bytes().all(|one| one.is_ascii_digit());
+        (is_word && is_date && is_print(print)).then_some(())?;
+        let taken = taken.parse().ok()?;
+        Some(Self { taken, reason, print })
+    }
+}
+
+/// Seize chiffres hexadécimaux, comme [`Fingerprint::short`].
+fn is_print(text: &str) -> bool {
+    text.len() == 16 && text.bytes().all(|one| matches!(one, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Vrai pour le nom d'un de nos dossiers.
+fn is_folder(name: &str) -> bool {
+    name == UNNAMED || is_print(name)
+}
+
+/// Les versions parmi ces lignes, la plus récente d'abord.
+fn versions_in(entries: Vec<Entry>) -> Vec<Version> {
+    let entries = entries.into_iter().filter(|entry| entry.kind == Kind::File);
+    let mut all: Vec<Version> = entries
+        .filter_map(|entry| {
+            let named = Named::parse(&entry.name)?;
+            Some(Version {
+                taken: Duration::from_secs(named.taken),
+                reason: Reason::ALL
+                    .into_iter()
+                    .find(|reason| reason.word() == named.reason),
+                size: entry.look.size,
+                secrecy: entry.look.secrecy,
+                name: entry.name,
+            })
+        })
+        .collect();
+    all.sort_unstable_by(|a, b| (b.taken, &b.name).cmp(&(a.taken, &a.name)));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Named;
+
+    #[test]
+    fn seul_un_nom_de_version_en_est_un() {
+        for good in [
+            "001798700000-opened-0123456789abcdef.kyftopo",
+            "001798700000-un-autre-mot-0123456789abcdef.kyftopo",
+        ] {
+            assert!(Named::parse(good).is_some(), "{good}");
+        }
+        for bad in [
+            "",
+            "a.kyftopo",
+            "001798700000-opened-0123456789abcdef.kyftopo.tmp",
+            "001798700000-opened-0123456789ABCDEF.kyftopo",
+            "001798700000-opened-0123.kyftopo",
+            "001798700000--0123456789abcdef.kyftopo",
+            "1798700000-opened-0123456789abcdef.kyftopo",
+            "+01798700000-opened-0123456789abcdef.kyftopo",
+            "001798700000-../../x-0123456789abcdef.kyftopo",
+            "../001798700000-opened-0123456789abcdef.kyftopo",
+            "001798700000-*-0123456789abcdef.kyftopo",
+            "99999999999999999999999-opened-0123456789abcdef.kyftopo",
+        ] {
+            assert!(Named::parse(bad).is_none(), "{bad}");
+        }
     }
 }

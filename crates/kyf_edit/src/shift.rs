@@ -183,7 +183,7 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>, by: Position) -> R
         patch: Patch {
             devices: devices.collect(),
             links: links.collect(),
-            aggregates: Vec::new(),
+            ..Patch::default()
         },
         ..Transaction::default()
     })

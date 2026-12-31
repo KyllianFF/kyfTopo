@@ -158,6 +158,10 @@ impl Tabs {
     pub fn seek_recents(&mut self) {
         self.recents.marks.clear();
         self.out.push(Demand::Shelf(ShelfJob::Recents));
+        if !self.recents.is_known {
+            // Une fois par lancement, après la liste : l'accueil l'attend.
+            self.out.push(Demand::Shelf(ShelfJob::Trim));
+        }
     }
 
     /// Demande un aperçu, une demi-seconde après l'arrivée sur sa ligne. Il est lu sur ce poste : ni le fichier ni le réseau ne le sont.

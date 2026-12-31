@@ -1303,7 +1303,7 @@ fn un_double_clic_n_ouvre_qu_une_fois() {
 /// Les versions de la planche 3D.
 fn versions() -> Vec<Past> {
     let past = |rank: u8, taken: Duration, devices: usize| Past {
-        id: VersionId::of(&[rank]),
+        id: VersionId::named(&rank.to_string()),
         taken,
         reason: None,
         devices: Some(devices),
