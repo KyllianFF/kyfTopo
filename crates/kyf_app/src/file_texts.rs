@@ -614,13 +614,21 @@ pub fn notice(notice: &Notice) -> Phrase {
             " n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.",
             None,
         ),
+        Notice::StillMarked(name, failure) => {
+            let text = format!(
+                " n'a pas été supprimé. {} Rouvrez-le ici avant de le déplacer : sinon, ses versions pourraient s'effacer.",
+                why(failure)
+            );
+            bold(name, &text, None)
+        }
         Notice::Erased(name) => bold(name, " est effacé.", None),
-        Notice::PartlyErased(name, left) => {
-            let left = match left {
-                1 => "une copie gardée par kyfTopo reste sur ce poste".to_owned(),
-                many => format!("{} copies gardées par kyfTopo restent sur ce poste", count(*many)),
-            };
-            bold(name, &format!(" est effacé, mais {left}."), None)
+        Notice::Cleared(name) => bold(name, " : ce poste n'en garde plus rien.", None),
+        Notice::PartlyErased(name, left, will_finish) => {
+            let text = format!(" est effacé, mais {}", left_here(*left, *will_finish));
+            bold(name, &text, None)
+        }
+        Notice::PartlyCleared(name, left, will_finish) => {
+            bold(name, &format!(" : {}", left_here(*left, *will_finish)), None)
         }
         Notice::VersionLost(name) => bold(name, " : cette version ne s'ouvre pas. Rien n'a changé.", None),
         Notice::NotGoneBack(name, failure) => {
@@ -631,6 +639,24 @@ pub fn notice(notice: &Notice) -> Phrase {
             bold(name, &text, None)
         }
     }
+}
+
+/// Les copies qui ont résisté à l'effacement. Sur un partage ou un lecteur amovible, ou si le fichier vit encore sous un autre nom, rien ne
+/// se finit seul : on ne le promet pas.
+fn left_here(left: usize, will_finish: bool) -> String {
+    let (what, next) = match left {
+        1 => ("une copie gardée par kyfTopo reste".to_owned(), "Elle partira"),
+        many => (
+            format!("{} copies gardées par kyfTopo restent", count(many)),
+            "Elles partiront",
+        ),
+    };
+    let next = if will_finish {
+        format!(" {next} au prochain lancement.")
+    } else {
+        String::new()
+    };
+    format!("{what} sur ce poste.{next}")
 }
 
 fn phrase(name: Option<&str>, text: &str, button: Option<Button>) -> Phrase {
@@ -793,14 +819,11 @@ pub enum Origin {
 
 /// « Supprimer « X » pour de bon ? » : ce qui partirait, et rien d'autre.
 pub fn erase(doomed: &Doomed) -> Asked {
-    let mut parts = vec!["Le fichier".to_owned()];
-    match doomed.versions() {
-        0 => {}
-        1 => parts.push("sa version".to_owned()),
-        many => parts.push(format!("ses {} versions", count(many))),
+    if doomed.is_gone() {
+        return clear(doomed);
     }
-    parts.extend(doomed.has_draft().then(|| "son brouillon".to_owned()));
-    parts.extend(doomed.has_preview().then(|| "sa vignette".to_owned()));
+    let mut parts = vec!["Le fichier".to_owned()];
+    parts.extend(copies(doomed));
     let last = parts.pop().unwrap_or_default();
     let what = if parts.is_empty() {
         format!("{last} sera effacé.")
@@ -815,28 +838,89 @@ pub fn erase(doomed: &Doomed) -> Asked {
         }
         (false, false) => "",
     };
-    let unreadable = match doomed.unreadable() {
-        0 => String::new(),
-        1 => " Une copie illisible reste sur ce poste.".to_owned(),
-        many => format!(" {} copies illisibles restent sur ce poste.", count(many)),
-    };
-    let other = other_name(doomed);
-    let tab = if doomed.is_open() {
-        " Son onglet sera fermé."
-    } else {
-        ""
-    };
+    let (other, rest) = (other_name(doomed), staying(doomed));
     Asked {
         help: Some(spaced(
             "Un nuage, une sauvegarde ou un disque SSD peuvent en garder une trace : l'application n'y peut rien.",
         )),
         ..asked(
             &format!("Supprimer « {} » pour de bon ?", doomed.name()),
-            &format!("{what}{unsaved}{other}{unreadable}{tab} Ce geste ne s'annule pas."),
+            &format!("{what}{unsaved}{other}{rest} Ce geste ne s'annule pas."),
             &[Button::Erase, Button::Cancel],
             Button::Cancel,
         )
     }
+}
+
+/// Le fichier n'est plus à sa place : il ne reste à effacer que ce que ce poste en garde.
+fn clear(doomed: &Doomed) -> Asked {
+    let mut parts = copies(doomed);
+    let last = parts.pop();
+    let what = match last {
+        None => "Sa ligne quittera la liste des schémas récents.".to_owned(),
+        Some(last) => {
+            let is_male = doomed.has_draft();
+            let verb = match (parts.is_empty() && doomed.versions() < 2, is_male) {
+                (true, true) => "sera effacé",
+                (true, false) => "sera effacée",
+                (false, true) => "seront effacés",
+                (false, false) => "seront effacées",
+            };
+            let all = if parts.is_empty() {
+                last
+            } else {
+                format!("{} et {last}", parts.join(", "))
+            };
+            format!("{} {verb} de ce poste.", capital(&all))
+        }
+    };
+    let unsaved = match (doomed.has_unsaved(), doomed.has_leftover()) {
+        (true, false) => " Votre dernier travail sera perdu aussi.",
+        (false, true) => " Un travail à reprendre sera perdu aussi.",
+        (true, true) => " Votre dernier travail et un travail à reprendre seront perdus aussi.",
+        (false, false) => "",
+    };
+    let rest = staying(doomed);
+    Asked {
+        help: Some("S'il est à la Corbeille ou dans un autre dossier, le fichier y reste.".to_owned()),
+        ..asked(
+            &format!("Effacer ce que ce poste garde de « {} » ?", doomed.name()),
+            &format!(
+                "Le fichier n'est plus à sa place. {what}{unsaved}{rest} Ce sont peut-être les dernières copies de ce schéma. Ce geste \
+                 ne s'annule pas."
+            ),
+            &[Button::Erase, Button::Cancel],
+            Button::Cancel,
+        )
+    }
+}
+
+/// Ce que ce poste garde d'un schéma, en plus de son fichier.
+fn copies(doomed: &Doomed) -> Vec<String> {
+    let mut parts = Vec::new();
+    match doomed.versions() {
+        0 => {}
+        1 => parts.push("sa version".to_owned()),
+        many => parts.push(format!("ses {} versions", count(many))),
+    }
+    parts.extend(doomed.has_draft().then(|| "son brouillon".to_owned()));
+    parts.extend(doomed.has_preview().then(|| "sa vignette".to_owned()));
+    parts
+}
+
+/// Les copies qui restent, et l'onglet qui se ferme.
+fn staying(doomed: &Doomed) -> String {
+    let unreadable = match doomed.unreadable() {
+        0 => String::new(),
+        1 => " Une copie illisible reste sur ce poste.".to_owned(),
+        many => format!(" {} copies illisibles restent sur ce poste.", count(many)),
+    };
+    let tab = if doomed.is_open() {
+        " Son onglet sera fermé."
+    } else {
+        ""
+    };
+    format!("{unreadable}{tab}")
 }
 
 fn other_name(doomed: &Doomed) -> &'static str {
@@ -897,8 +981,8 @@ pub fn version_line(version: &Past) -> String {
 }
 
 /// Au pied du panneau des versions.
-pub const KEPT_VERSIONS: &str =
-    "Gardées sur ce poste : les 50 dernières, puis une par jour pendant 30 jours.";
+pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. 500\u{a0}Mo au plus, tous \
+     schémas réunis.";
 
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1552,11 +1636,14 @@ mod tests {
             Notice::Recycled(name(), true),
             Notice::NotRecycled(name()),
             Notice::NotRemoved(name(), Failure::Unsure),
-            Notice::PartlyErased(name(), 2),
+            Notice::StillMarked(name(), Failure::Unsure),
+            Notice::Cleared(name()),
+            Notice::PartlyErased(name(), 2, true),
+            Notice::PartlyCleared(name(), 1, false),
         ] {
             let said = notice(&one);
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));
-            assert!(said.text.starts_with(' '), "{}", said.text);
+            assert!(said.text.starts_with(char::is_whitespace), "{}", said.text);
         }
         assert_eq!(
             why(&Failure::Format(FormatError::Model(ModelError::TooLarge))),

@@ -5,19 +5,22 @@
 
 mod shell;
 
-use crate::files::{FIXED, open_file_identity, place_file};
-use std::fs::{File, OpenOptions};
+use crate::files::{FIXED, open_file_identity, place_open_file};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_STANDARD_INFO,
-    FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetDriveTypeW,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW,
-    SetFileInformationByHandle,
+    DELETE, ExtendedFileIdType, FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_ID_128, FILE_ID_DESCRIPTOR,
+    FILE_ID_DESCRIPTOR_0, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_STANDARD_INFO, FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeNameForVolumeMountPointW, OpenFileById,
+    SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
@@ -28,6 +31,9 @@ const BIN: &str = "$Recycle.Bin";
 /// Où Windows note les réglages de la Corbeille, disque par disque, et la règle d'une entreprise.
 const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\";
 const POLICY: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
+
+/// Ce que les autres programmes peuvent faire pendant que l'on tient un fichier ouvert : tout.
+const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 /// Met un seul fichier à la Corbeille, sans rien demander à l'utilisateur. `identity` : son volume et son numéro, relus juste avant ; un
 /// autre fichier du même nom n'est pas touché, un dossier ou un lien non plus. Rend où il est dans la Corbeille. `None` : il n'y a pas
@@ -86,21 +92,36 @@ pub fn restore(binned: &Path, identity: (u64, [u8; 16]), path: &Path) -> io::Res
     if !is_binned(binned) || !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    // Tenu ouvert, son numéro ne peut pas passer à un autre avant qu'il soit déplacé.
-    let _held = aim(binned, identity, FILE_READ_ATTRIBUTES)?;
-    place_file(binned, path)?;
+    // C'est ce fichier ouvert qui se déplace : un autre ne peut pas prendre sa place entre les deux.
+    let file = aim(binned, identity, DELETE | SYNCHRONIZE | FILE_READ_ATTRIBUTES)?;
+    place_open_file(&file, path)?;
+    drop(file);
     // S'il reste, la Corbeille montre une ligne vide, que Windows retire en la vidant.
     let _ = std::fs::remove_file(binned.with_file_name(format!("$I{rest}")));
     Ok(())
 }
 
 /// Efface un seul fichier, sans passer par la Corbeille. L'identité se lit sur le fichier ouvert, et c'est lui qui s'efface : aucun
-/// autre ne peut prendre son nom entre les deux.
+/// autre ne peut prendre son nom entre les deux. `is_expected` dit si c'est toujours celui que l'utilisateur a vu ; sinon, rend faux, et il
+/// reste. De cette lecture à l'effacement, aucun programme ne peut y écrire.
 ///
 /// # Errors
-/// Il est toujours là.
-pub fn erase_file(path: &Path, identity: (u64, [u8; 16])) -> io::Result<()> {
-    let file = aim(path, identity, DELETE | FILE_READ_ATTRIBUTES)?;
+/// Il est toujours là. Un programme qui l'a ouvert pour y écrire le retient (code 32).
+pub fn erase_file(
+    path: &Path,
+    identity: (u64, [u8; 16]),
+    is_expected: impl FnOnce(&Metadata) -> bool,
+) -> io::Result<bool> {
+    let file = aim_sharing(
+        path,
+        identity,
+        DELETE | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_DELETE,
+    )?;
+    // Personne n'écrit plus : sa taille et sa date sont les dernières.
+    if !is_expected(&file.metadata()?) {
+        return Ok(false);
+    }
     let now = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
@@ -115,7 +136,7 @@ pub fn erase_file(path: &Path, identity: (u64, [u8; 16])) -> io::Result<()> {
         )
     };
     if done != 0 {
-        return Ok(());
+        return Ok(true);
     }
     let error = io::Error::last_os_error();
     // Un disque qui ne connaît pas cette demande : reste celle d'avant.
@@ -135,8 +156,66 @@ pub fn erase_file(path: &Path, identity: (u64, [u8; 16])) -> io::Result<()> {
     if done == 0 {
         Err(io::Error::last_os_error())
     } else {
-        Ok(())
+        Ok(true)
     }
+}
+
+/// Vrai si ce fichier existe encore sur ce disque, où qu'il soit : sous un autre nom, dans un autre dossier ou dans la Corbeille. `place` :
+/// où il était ; seule sa lettre compte.
+///
+/// # Errors
+/// On ne le sait pas : ce n'est pas un disque fixe, ce n'est plus le même, ou il ne sait pas répondre.
+pub fn is_alive(place: &Path, identity: (u64, [u8; 16])) -> io::Result<bool> {
+    let Some(letter) = letter(place).filter(|_| is_fixed(place).unwrap_or(false)) else {
+        return Err(io::ErrorKind::Unsupported.into());
+    };
+    let root = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(format!(r"{}:\", char::from(letter)))?;
+    let (volume, folder) = open_file_identity(&root)?;
+    if volume != identity.0 {
+        // Un autre disque a pris cette lettre.
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // Un numéro que personne ne porte et une demande inconnue ont le même code. La racine, elle, existe : si elle répond, ce disque sait.
+    if open_file_identity(&open_by_number(&root, folder)?)? != (volume, folder) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    match open_by_number(&root, identity.1) {
+        Ok(found) if open_file_identity(&found)? == identity => Ok(true),
+        Ok(_) => Err(io::ErrorKind::Unsupported.into()),
+        Err(error) if matches!(error.raw_os_error(), Some(2 | 87)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Ouvre un fichier ou un dossier par son numéro, sans droit sur son contenu. `near` : n'importe quoi d'ouvert sur le même disque.
+fn open_by_number(near: &File, number: [u8; 16]) -> io::Result<File> {
+    let wanted = FILE_ID_DESCRIPTOR {
+        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: ExtendedFileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 {
+            ExtendedFileId: FILE_ID_128 { Identifier: number },
+        },
+    };
+    // SAFETY: `near` est ouvert pendant l'appel ; Windows ne fait que lire `wanted`, dont la taille et la sorte sont les bonnes. La place des
+    // droits est nulle : ceux d'office.
+    let handle = unsafe {
+        OpenFileById(
+            near.as_raw_handle(),
+            &raw const wanted,
+            FILE_READ_ATTRIBUTES,
+            SHARED,
+            std::ptr::null(),
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: l'appel vient de l'ouvrir pour nous, et personne d'autre ne le fermera.
+    Ok(unsafe { File::from_raw_handle(handle) })
 }
 
 /// Vrai si ce fichier porte aussi un autre nom (un « lien dur ») : effacer celui-ci laisse alors son contenu.
@@ -176,12 +255,19 @@ pub fn show_in_folder(path: &Path) -> io::Result<()> {
 /// Ouvre ce fichier, et vérifie que c'est lui : un fichier ordinaire, ni dossier ni lien, avec ce volume et ce numéro. Un lien n'est pas
 /// suivi. Windows refuse de lui-même un nom qui porte un joker.
 fn aim(path: &Path, identity: (u64, [u8; 16]), access: u32) -> io::Result<File> {
+    aim_sharing(path, identity, access, SHARED)
+}
+
+/// Pareil. `share` : ce que les autres programmes peuvent faire tant qu'il est ouvert.
+fn aim_sharing(path: &Path, identity: (u64, [u8; 16]), access: u32, share: u32) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let file = OpenOptions::new()
         .access_mode(access)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .share_mode(share)
+        // Le second ne sert qu'à un changement de nom : il est sur le disque avant que l'appel ne rende la main.
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
         .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());

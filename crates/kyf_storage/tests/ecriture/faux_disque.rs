@@ -6,11 +6,14 @@ use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Un fichier, sans son nom.
 #[derive(Debug)]
 struct Inode {
+    /// Le même par tous ses noms, et après une coupure. Jamais celui d'un autre.
+    number: u64,
     bytes: Vec<u8>,
     /// Ce qui est vraiment sur le disque.
     flushed: Option<Vec<u8>>,
@@ -24,6 +27,11 @@ struct Inode {
 }
 
 impl Inode {
+    fn next_number() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
     fn look(&self) -> Look {
         Look {
             size: self.bytes.len() as u64,
@@ -123,9 +131,8 @@ struct State {
     never_numbers: bool,
 }
 
-/// La place de l'inode en mémoire : la même par tous ses noms.
 fn number(file: &File) -> Identity {
-    let number = Rc::as_ptr(file).addr() as u128;
+    let number = u128::from(file.borrow().number);
     Identity {
         volume: 1,
         file: number.to_le_bytes(),
@@ -182,6 +189,7 @@ impl FakeDisk {
     pub fn put(&self, path: &str, bytes: &[u8]) {
         let mut state = self.state();
         let file = Rc::new(RefCell::new(Inode {
+            number: Inode::next_number(),
             bytes: bytes.to_vec(),
             flushed: Some(bytes.to_vec()),
             dress: FakeDress::default(),
@@ -244,6 +252,16 @@ impl FakeDisk {
     /// Un autre programme retire le fichier.
     pub fn other_removes(&self, path: &str) {
         self.state().names.remove(Path::new(path));
+    }
+
+    /// Un autre programme le déplace : c'est toujours le même fichier.
+    #[allow(dead_code, reason = "pour les essais de kyf_app")]
+    pub fn other_moves(&self, from: &str, to: &str) {
+        let mut state = self.state();
+        let file = state.names.remove(Path::new(from)).unwrap();
+        state.folders.extend(Path::new(to).parent().map(Path::to_owned));
+        state.names.insert(to.into(), file);
+        state.barrier();
     }
 
     pub fn only_closed(&self) {
@@ -510,6 +528,7 @@ impl Disk for FakeDisk {
                 return Err(Fault::windows(6004));
             }
             let file = Rc::new(RefCell::new(Inode {
+                number: Inode::next_number(),
                 bytes: Vec::new(),
                 flushed: None,
                 dress: FakeDress {
@@ -658,12 +677,23 @@ impl Disk for FakeDisk {
         })
     }
 
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
         self.act("erase", path, |state| {
-            state.known(path, known)?;
+            if state.known(path, known)?.borrow().look() != seen {
+                return Ok(false);
+            }
             state.names.remove(path);
             state.barrier();
-            Ok(())
+            Ok(true)
+        })
+    }
+
+    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
+        self.act("is_alive", place, |state| {
+            if state.never_numbers || place.starts_with("/partage") || place.starts_with("/usb") {
+                return Err(Fault::windows(50));
+            }
+            Ok(state.names.values().any(|file| number(file) == known))
         })
     }
 
@@ -783,6 +813,7 @@ impl Disk for FakeDisk {
                     return Err(Fault::windows(3));
                 }
                 let file = Inode {
+                    number: Inode::next_number(),
                     bytes: Vec::new(),
                     flushed: Some(Vec::new()),
                     dress: FakeDress::default(),

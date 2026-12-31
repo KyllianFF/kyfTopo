@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 pub struct Doomed {
     pub(crate) work: Work,
     pub(crate) path: PathBuf,
-    pub(crate) identity: Identity,
-    /// Sa taille et sa date : un autre programme a pu écrire dedans, sans le remplacer.
-    pub(crate) look: Look,
+    /// Lequel c'est, avec sa taille et sa date : un autre programme a pu écrire dedans, sans le remplacer. `None` : il n'est sûrement plus à
+    /// sa place, et il ne reste à effacer que ce que ce poste en garde.
+    pub(crate) found: Option<(Identity, Look)>,
     pub(crate) versions: usize,
     pub(crate) has_other_name: bool,
     pub(crate) has_draft: bool,
@@ -34,6 +34,24 @@ pub struct Doomed {
 }
 
 impl Doomed {
+    /// Ce que le fil des fichiers en sait. Le reste, les onglets l'ajoutent.
+    pub(super) fn new(work: Work, path: PathBuf, found: Option<(Identity, Look)>, versions: usize) -> Self {
+        Self {
+            work,
+            path,
+            found,
+            versions,
+            has_other_name: false,
+            has_draft: false,
+            has_leftover: false,
+            has_unsaved: false,
+            has_preview: false,
+            is_open: false,
+            unreadable: 0,
+            states: Vec::new(),
+        }
+    }
+
     /// Vrai si la question posée pour l'un dit la même chose que pour l'autre. `is_whole` : celle de « Supprimer pour de bon ».
     pub(crate) fn asks_like(&self, other: &Self, is_whole: bool) -> bool {
         let asked = if is_whole {
@@ -57,6 +75,11 @@ impl Doomed {
     /// Son nom, sans l'extension.
     pub fn name(&self) -> String {
         shown_name(&self.path)
+    }
+
+    /// Vrai si le fichier n'est plus à sa place.
+    pub fn is_gone(&self) -> bool {
+        self.found.is_none()
     }
 
     /// Combien de versions ce poste en garde.
@@ -151,8 +174,10 @@ pub enum Removed {
     Restored(PathBuf),
     /// Ce qui serait effacé.
     Weighed(Doomed),
-    /// Il est effacé.
-    Erased(PathBuf),
+    /// Il est effacé, ou il était déjà parti. Vrai : si une copie gardée ici résiste ensuite, le lancement suivant s'en chargera.
+    Erased(PathBuf, bool),
     /// Rien n'a bougé.
     Failed(Failure),
+    /// Pareil, mais la marque de l'effacement est restée. Tant que le fichier n'est pas rouvert ici, elle peut faire effacer ses versions.
+    Marked(Failure),
 }

@@ -13,7 +13,7 @@ use super::{Doomed, Foreign, Note, RecentId, Recycled, Removal, Removed, Saving,
 use crate::session::Session;
 use kyf_storage::{
     Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Owner, Reason, Recovery, Saved,
-    Secrecy, Step, StorageError, Versions, Work, leftovers, openable,
+    Secrecy, Step, StorageError, Versions, Whereabouts, Work, leftovers, openable,
 };
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -499,18 +499,19 @@ impl<D: Disk> FileDesk<D> {
                 back.map_err(|fault| fault.at(Step::Replace))?;
                 Ok(Removed::Restored(recycled.path))
             }
-            Removal::Weigh(path) => Ok(Removed::Weighed(self.aim(errand, &path)?)),
+            Removal::Weigh(path) => Ok(Removed::Weighed(self.weigh(errand, &path)?)),
             Removal::Erase(doomed, is_whole) => {
-                let now = self.aim(errand, &doomed.path)?;
-                if (now.identity, now.look) != (doomed.identity, doomed.look) {
+                let now = if doomed.is_gone() {
+                    self.weigh(errand, &doomed.path)?
+                } else {
+                    self.aim(errand, &doomed.path)?
+                };
+                if !doomed.is_gone() && now.found != doomed.found {
                     // Ce n'est plus celui que la question a montré.
-                    let (bytes, _guard) = self
-                        .disk
-                        .read(&now.path)
-                        .map_err(|fault| fault.at(Step::Compare))?;
-                    return Err(refused(Cause::Changed(Fingerprint::of(&bytes)), Step::Compare));
+                    return Err(self.changed(&now.path));
                 }
                 let now = Doomed {
+                    found: now.found,
                     versions: now.versions,
                     has_other_name: now.has_other_name,
                     ..doomed.clone()
@@ -523,26 +524,75 @@ impl<D: Disk> FileDesk<D> {
                         Removed::NoBin(now)
                     });
                 }
+                let identity = now.found.map(|(identity, _)| identity);
                 if is_whole {
-                    self.unfinished.mark(&self.disk, &now.path)?;
+                    self.unfinished.mark(&self.disk, &now.path, identity)?;
                 }
-                let erased = self.insist(|| self.disk.erase(&now.path, now.identity));
-                if let Err(fault) = erased {
-                    if is_whole {
-                        self.unfinished.unmark(&self.disk, &now.path);
+                if let Some((identity, look)) = now.found {
+                    let failure = match self.insist(|| self.disk.erase(&now.path, identity, look)) {
+                        Ok(true) => None,
+                        // Un autre programme y a écrit à l'instant : personne n'a dit oui pour cela.
+                        Ok(false) => Some(self.changed(&now.path)),
+                        Err(fault) => Some(fault.at(Step::Remove).into()),
+                    };
+                    if let Some(failure) = failure {
+                        let is_clean = !is_whole || self.unfinished.unmark(&self.disk, &now.path);
+                        return Ok(if is_clean {
+                            Removed::Failed(failure)
+                        } else {
+                            Removed::Marked(failure)
+                        });
                     }
-                    return Err(fault.at(Step::Remove).into());
                 }
-                Ok(Removed::Erased(now.path))
+                let will_finish = is_whole && Unfinished::will_finish(&self.disk, &now.path, identity);
+                Ok(Removed::Erased(now.path, will_finish))
             }
         }
     }
 
+    /// Ce fichier n'est plus celui que l'on a montré.
+    fn changed(&self, path: &Path) -> Failure {
+        match self.disk.read(path) {
+            Ok((bytes, _guard)) => refused(Cause::Changed(Fingerprint::of(&bytes)), Step::Compare),
+            Err(fault) => fault.at(Step::Compare).into(),
+        }
+    }
+
+    /// Ce que « Supprimer pour de bon » effacerait. Un fichier déjà parti laisse encore des copies sur ce poste.
+    fn weigh(&self, errand: &Errand, path: &Path) -> Result<Doomed, Failure> {
+        if !self.is_gone(path)? {
+            return self.aim(errand, path);
+        }
+        // Un autre onglet n'a pas à être cherché : sans fichier, il aurait ce même chemin, et les onglets le savent.
+        Ok(Doomed::new(
+            errand.work(),
+            path.to_owned(),
+            None,
+            self.count(path)?,
+        ))
+    }
+
+    /// Vrai si ce fichier n'est sûrement plus là : son disque fixe le dit, ou son dossier répond, sans lui. Un partage coupé ou une clé
+    /// débranchée ne disent rien.
+    fn is_gone(&self, path: &Path) -> Result<bool, Failure> {
+        Ok(match self.disk.whereabouts(path) {
+            Whereabouts::Missing(_) => true,
+            Whereabouts::Here | Whereabouts::Online => false,
+            Whereabouts::Far | Whereabouts::Unsure => {
+                let sight = self.seek(path)?;
+                sight.is_absent && (sight.target == path || RecentId::of(&sight.target) == RecentId::of(path))
+            }
+        })
+    }
+
     fn recycle(&self, errand: &Errand, path: &Path) -> Result<Removed, Failure> {
         let doomed = self.aim(errand, path)?;
+        let (identity, look) = doomed
+            .found
+            .ok_or_else(|| refused(Cause::Missing, Step::Locate))?;
         let read = self.insist(|| self.disk.read(&doomed.path));
         let (bytes, guard) = read.map_err(|fault| fault.at(Step::Read))?;
-        let (owner, secrecy) = (Owner::File(&doomed.path), doomed.look.secrecy);
+        let (owner, secrecy) = (Owner::File(&doomed.path), look.secrecy);
         // D'abord une version : la Corbeille peut se vider, et celle d'un disque peut tout effacer sans le dire.
         self.versions
             .keep(&self.disk, owner, Reason::Removing, &bytes, secrecy)?;
@@ -551,7 +601,7 @@ impl<D: Disk> FileDesk<D> {
         if !self.unfinished.unmark(&self.disk, &doomed.path) {
             return Err(refused(Cause::Refused, Step::Remove));
         }
-        let binned = self.insist(|| self.disk.recycle(&doomed.path, doomed.identity));
+        let binned = self.insist(|| self.disk.recycle(&doomed.path, identity));
         Ok(match binned.map_err(|fault| fault.at(Step::Remove))? {
             Some(binned) => Removed::Recycled(Recycled {
                 path: doomed.path,
@@ -576,21 +626,11 @@ impl<D: Disk> FileDesk<D> {
         }
         let look = self.insist(|| self.disk.look(&sight.target));
         let look = look.map_err(|fault| fault.at(Step::Locate))?;
+        let found = Some((sight.identity.ok_or(Failure::Unsure)?, look));
+        let versions = self.count(&sight.target)?;
         Ok(Doomed {
-            work: errand.work(),
-            identity: sight.identity.ok_or(Failure::Unsure)?,
-            look,
-            versions: self.count(&sight.target)?,
             has_other_name: self.disk.has_other_name(&sight.target),
-            path: sight.target,
-            // Les onglets le savent.
-            has_draft: false,
-            has_leftover: false,
-            has_unsaved: false,
-            has_preview: false,
-            is_open: false,
-            unreadable: 0,
-            states: Vec::new(),
+            ..Doomed::new(errand.work(), sight.target, found, versions)
         })
     }
 

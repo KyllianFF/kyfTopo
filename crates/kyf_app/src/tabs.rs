@@ -212,10 +212,17 @@ pub enum Notice {
     NotRestored(String, Failure),
     /// Ni à la Corbeille, ni effacé : le fichier n'a pas bougé.
     NotRemoved(String, Failure),
+    /// Pareil, mais la marque de l'effacement n'a pas pu partir : la prochaine ouverture du fichier la retire.
+    StillMarked(String, Failure),
     /// Le fichier est effacé. Ses versions, selon la question.
     Erased(String),
-    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous.
-    PartlyErased(String, usize),
+    /// Le fichier était déjà parti : ce poste n'en garde plus rien.
+    Cleared(String),
+    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous. Vrai s'ils partiront au prochain
+    /// lancement.
+    PartlyErased(String, usize, bool),
+    /// Pareil, pour un fichier déjà parti.
+    PartlyCleared(String, usize, bool),
     /// Une version ne s'ouvre pas. Rien n'a changé.
     VersionLost(String),
     /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.

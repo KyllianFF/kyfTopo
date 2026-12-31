@@ -137,8 +137,13 @@ impl Disk for SystemDisk {
         Ok(own::restore(binned.place(), (volume, file), path)?)
     }
 
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
-        Ok(own::erase_file(path, (known.volume, known.file))?)
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault> {
+        let is_expected = |now: &Metadata| look(now) == seen;
+        Ok(own::erase_file(path, (known.volume, known.file), is_expected)?)
+    }
+
+    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault> {
+        Ok(own::is_alive(place, (known.volume, known.file))?)
     }
 
     fn is_held(&self, path: &Path) -> bool {
@@ -268,7 +273,7 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, computer, erase_file, file_identity, give_front, has_other_name, is_private,
+        Dress, computer, erase_file, file_identity, give_front, has_other_name, is_alive, is_private,
         open_file_identity, place_file, recycle, replace_closed_file, replace_file, restore, session,
     };
 
@@ -410,7 +415,15 @@ mod other {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    pub fn erase_file(_path: &Path, _identity: (u64, [u8; 16])) -> io::Result<()> {
+    pub fn erase_file(
+        _path: &Path,
+        _identity: (u64, [u8; 16]),
+        _is_expected: impl FnOnce(&Metadata) -> bool,
+    ) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn is_alive(_place: &Path, _identity: (u64, [u8; 16])) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

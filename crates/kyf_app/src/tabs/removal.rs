@@ -57,8 +57,10 @@ enum Then {
     Recycle,
     Weigh,
     Restore(Recycled),
-    /// Vrai : avec tout ce que ce poste en garde.
-    Erase(bool),
+    /// L'effacer seul.
+    Erase,
+    /// L'effacer avec tout ce que ce poste en garde. Vrai : il est déjà parti.
+    EraseAll(bool),
 }
 
 struct Away {
@@ -77,6 +79,10 @@ struct Clearing {
     left: usize,
     /// Combien de fils n'ont pas encore répondu.
     waits: u8,
+    /// Le fichier était déjà parti.
+    was_gone: bool,
+    /// Le lancement suivant s'occupera de ce qui résiste.
+    will_finish: bool,
     /// Tout est effacé : reste la marque qui disait de finir.
     is_last: bool,
 }
@@ -169,13 +175,12 @@ impl Tabs {
         }
         let away = self.set_away(&doomed.path, now);
         let path = doomed.path.clone();
-        self.ask(
-            doomed.work,
-            path,
-            Then::Erase(is_whole),
-            away,
-            Removal::Erase(doomed, is_whole),
-        );
+        let then = if is_whole {
+            Then::EraseAll(doomed.is_gone())
+        } else {
+            Then::Erase
+        };
+        self.ask(doomed.work, path, then, away, Removal::Erase(doomed, is_whole));
     }
 
     /// « Annuler », ou « Garder le fichier » : rien ne bouge.
@@ -358,12 +363,24 @@ impl Tabs {
                 let doomed = self.known(doomed);
                 self.removing.questions.push_back(Question::Erase(doomed));
             }
-            (Removed::Erased(path), Then::Erase(true)) => {
+            (Removed::Erased(path, will_finish), Then::EraseAll(was_gone)) => {
                 self.let_go(&away);
                 let works = away.iter().map(|one| one.tab.work()).collect();
-                self.clear(work, path, works, name);
+                self.clear(
+                    works,
+                    Clearing {
+                        work,
+                        path,
+                        name,
+                        left: 0,
+                        waits: 2,
+                        was_gone,
+                        will_finish,
+                        is_last: false,
+                    },
+                );
             }
-            (Removed::Erased(_), _) => {
+            (Removed::Erased(..), _) => {
                 self.let_go(&away);
                 self.recents.erased(id);
                 self.out.push(Demand::Shelf(ShelfJob::Forget(id)));
@@ -377,6 +394,10 @@ impl Tabs {
             (Removed::Failed(failure), _) => {
                 self.give_back(away, now);
                 self.say(work, Notice::NotRemoved(name, failure));
+            }
+            (Removed::Marked(failure), _) => {
+                self.give_back(away, now);
+                self.say(work, Notice::StillMarked(name, failure));
             }
         }
     }
@@ -407,18 +428,12 @@ impl Tabs {
     }
 
     /// Le fichier n'est plus là : efface tout ce que ce poste en garde.
-    fn clear(&mut self, work: Work, path: PathBuf, works: Vec<Work>, name: String) {
+    fn clear(&mut self, works: Vec<Work>, clearing: Clearing) {
+        let (work, path) = (clearing.work, clearing.path.clone());
         self.recents.erased(RecentId::of(&path));
         self.leftovers
             .retain(|left| !left.note.path.as_deref().is_some_and(|own| is_same(own, &path)));
-        self.removing.clearing.push(Clearing {
-            work,
-            path: path.clone(),
-            name,
-            left: 0,
-            waits: 2,
-            is_last: false,
-        });
+        self.removing.clearing.push(clearing);
         self.out
             .push(Demand::Recovery(work, RecoveryJob::Erase(path.clone(), works)));
         self.out.push(Demand::Shelf(ShelfJob::Erase(work, path)));
@@ -443,11 +458,12 @@ impl Tabs {
             return;
         }
         // Ce qui résiste s'effacera au lancement suivant : sa marque reste.
-        let Clearing { name, left, .. } = all.remove(rank);
-        let notice = if left == 0 {
-            Notice::Erased(name)
-        } else {
-            Notice::PartlyErased(name, left)
+        let one = all.remove(rank);
+        let notice = match (one.left, one.was_gone) {
+            (0, false) => Notice::Erased(one.name),
+            (0, true) => Notice::Cleared(one.name),
+            (left, false) => Notice::PartlyErased(one.name, left, one.will_finish),
+            (left, true) => Notice::PartlyCleared(one.name, left, one.will_finish),
         };
         self.say(work, notice);
     }

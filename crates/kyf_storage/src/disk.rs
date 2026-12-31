@@ -111,11 +111,18 @@ pub trait Disk {
     /// Rien n'a bougé.
     fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault>;
 
-    /// Efface un seul fichier, sans Corbeille, s'il est encore celui-là. Un disque qui ne sait pas dire lequel c'est n'efface rien.
+    /// Efface un seul fichier, sans Corbeille, s'il est encore celui-là. Un disque qui ne sait pas dire lequel c'est n'efface rien. Faux s'il
+    /// n'est plus comme `seen` : un autre programme y a écrit, et il reste. Entre cette vérification et l'effacement, personne n'y écrit.
     ///
     /// # Errors
     /// Il est toujours là.
-    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault>;
+    fn erase(&self, path: &Path, known: Identity, seen: Look) -> Result<bool, Fault>;
+
+    /// Vrai si ce fichier existe encore, où qu'il soit sur le disque fixe de `place`, Corbeille comprise.
+    ///
+    /// # Errors
+    /// On ne le sait pas : ce n'est pas un disque fixe, ce n'est plus le même, ou il ne sait pas répondre.
+    fn is_alive(&self, place: &Path, known: Identity) -> Result<bool, Fault>;
 
     /// Vrai si un autre programme tient ce fichier ouvert. Sert à lire le code 5, que Windows rend aussi dans ce cas.
     fn is_held(&self, path: &Path) -> bool;
