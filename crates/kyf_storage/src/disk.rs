@@ -27,7 +27,8 @@ pub trait Disk {
     /// Il est absent ou tenu ; ou bien [`Cause::Refused`] : y écrire est interdit, même si son dossier permet de le remplacer.
     fn dress_of(&self, path: &Path) -> Result<Self::Dress, Fault>;
 
-    /// Ce qui interdit de remplacer ce fichier : il est en lecture seule, ou chiffré pour d'autres comptes que le nôtre.
+    /// Ce qui interdit de remplacer ce fichier : il est en lecture seule, ou chiffré pour d'autres comptes que le nôtre ; ou bien
+    /// [`Cause::Held`], si un autre programme empêche de savoir si l'on a le droit d'y écrire.
     fn obstacle(&self, dress: &Self::Dress) -> Option<Cause>;
 
     /// Si le système chiffre ce fichier.
