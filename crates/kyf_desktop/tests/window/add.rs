@@ -300,6 +300,55 @@ fn une_tuile_se_glisse_jusqu_au_plan() {
     assert!(!catalog_is_open(&window));
 }
 
+/// Tout ce qui arrive pendant une image lente, d'un coup. Ailleurs, l'essai donne une image à chaque événement.
+fn at_once(window: &mut Window, events: Vec<Event>) {
+    let mut events = events;
+    loop {
+        let ctx = window.ctx.clone();
+        window.state_mut().pace(&ctx, &mut events);
+        if events.is_empty() {
+            break;
+        }
+        window.input_mut().events.append(&mut events);
+        window.step();
+    }
+}
+
+#[test]
+fn une_image_lente_ne_perd_ni_la_tuile_qui_glisse_ni_la_lettre_apres_un_clic() {
+    let press = |pos, pressed| button(PointerButton::Primary, pos, pressed);
+    let mut window = window(Sample::Empty);
+    letters(&mut window, "aimp");
+    window.run();
+    let (from, to) = (window.get_by_label(TILE).rect().center(), pos2(360.0, 200.0));
+    let mut events = vec![Event::PointerMoved(from), press(from, true)];
+    events.extend((1..=6).map(|step| Event::PointerMoved(from.lerp(to, step as f32 / 6.0))));
+    events.push(press(to, false));
+    at_once(&mut window, events);
+    settle(&mut window);
+    assert_eq!(names_chosen(&window), ["IMP 1"]);
+    assert!((at(&window, "IMP 1") - to).length() < 20.0 && !catalog_is_open(&window));
+
+    // Le catalogue et le menu des ports prennent ce qui se tape, sauf dans la recherche du haut.
+    for opener in ["a", "c"] {
+        let mut window = build(builder(Theme::Light, [900.0, 700.0], 1.0), Sample::Siege);
+        let field = window.get_by_label("Chercher un équipement").rect().center();
+        let place = at(&window, "SW-Core");
+        click(&mut window, place, Modifiers::NONE);
+        letters(&mut window, opener);
+        window.run();
+        let mut events = vec![
+            Event::PointerMoved(field),
+            press(field, true),
+            press(field, false),
+        ];
+        events.extend(["n", "a", "s"].map(|letter| Event::Text(letter.to_owned())));
+        at_once(&mut window, events);
+        window.run();
+        assert_eq!(window.state().searched(), "nas", "{opener}");
+    }
+}
+
 /// Rien ne clignote entre la pose et l'arrivée du plan calculé.
 #[test]
 fn ce_qui_se_pose_se_voit_a_chaque_image() {
@@ -679,6 +728,52 @@ fn copier_donne_les_noms_a_windows_et_coller_ne_lit_que_la_copie_interne() {
     window.run();
     assert_eq!(window.state().searched(), "pc");
     assert_eq!(devices(&window).len(), 4);
+}
+
+/// Quand Windows n'a ni texte ni image à donner, un fichier copié par exemple, egui avale l'appui de Ctrl+V : seul le
+/// relâchement de V arrive.
+#[test]
+fn coller_sans_texte_ni_image_dans_windows_colle_la_copie_interne() {
+    let press = |pressed, modifiers| Event::Key {
+        key: Key::V,
+        physical_key: Some(Key::V),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    let text = || Event::Paste("d'ailleurs".to_owned());
+    let (ctrl, none) = (Modifiers::COMMAND, Modifiers::NONE);
+    for (name, events, copies) in [
+        ("rien", vec![press(false, ctrl)], 1),
+        ("rien, Ctrl relâché avant V", vec![press(false, none)], 1),
+        ("rien, deux fois", vec![press(false, ctrl), press(false, ctrl)], 2),
+        ("un texte", vec![text(), press(false, ctrl)], 1),
+        ("un texte, V tenu", vec![text(), text(), press(false, ctrl)], 2),
+        (
+            "un texte, puis rien",
+            vec![text(), press(false, ctrl), press(false, ctrl)],
+            2,
+        ),
+        ("la lettre v", vec![press(true, none), press(false, none)], 0),
+    ] {
+        for is_field in [false, true] {
+            let mut window = window(Sample::Siege);
+            let place = at(&window, "PC-201");
+            click(&mut window, place, Modifiers::NONE);
+            window.event(Event::Copy);
+            window.step();
+            if is_field {
+                window.get_by_label("Chercher un équipement").focus();
+                window.run();
+            }
+            for event in events.clone() {
+                window.event(event);
+                settle(&mut window);
+            }
+            let copies = if is_field { 0 } else { copies };
+            assert_eq!(devices(&window).len(), 13 + copies, "{name}, champ {is_field}");
+        }
+    }
 }
 
 /// Les noms de tous les équipements, dans l'ordre du document.

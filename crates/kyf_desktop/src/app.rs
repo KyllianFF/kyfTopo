@@ -114,6 +114,8 @@ pub struct App {
     tools: Tools,
     worker: Worker,
     search: Search,
+    /// Ce qui attend l'image suivante, voir [`App::pace`].
+    late: Vec<egui::Event>,
     catalog: Catalog,
     insert: Insert,
     rename: Rename,
@@ -170,6 +172,7 @@ impl App {
             tools: Tools::default(),
             worker: Worker::default(),
             search: Search::default(),
+            late: Vec::new(),
             catalog: Catalog::default(),
             insert: Insert::default(),
             rename: Rename::default(),
@@ -242,6 +245,30 @@ impl App {
         self.search = Search::default();
         self.notices = Notices::default();
         self.meter = Meter::default();
+    }
+
+    /// Un bouton de la souris finit l'image où il s'enfonce, et a la sienne quand il se relâche ; la suite attend. egui ne regarde
+    /// que la dernière place du pointeur : une image lente, qui reçoit aussi les mouvements et les lettres d'après, ne verrait ni
+    /// la tuile que l'on tire ni le champ où l'on vient de cliquer.
+    pub fn pace(&mut self, ctx: &Context, events: &mut Vec<egui::Event>) {
+        self.late.append(events);
+        let mut buttons = self
+            .late
+            .iter()
+            .enumerate()
+            .filter_map(|(rank, event)| match event {
+                egui::Event::PointerButton { pressed, .. } => Some((rank, *pressed)),
+                _ => None,
+            });
+        let end = match buttons.next() {
+            Some((rank, false)) if rank > 0 => rank,
+            Some((rank, _)) => rank + 1,
+            None => self.late.len(),
+        };
+        events.extend(self.late.drain(..end));
+        if !self.late.is_empty() {
+            ctx.request_repaint();
+        }
     }
 
     /// Abandonne le geste en cours.
@@ -1091,6 +1118,10 @@ fn verdict(outcome: &Outcome) -> String {
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         self.ground.to_normalized_gamma_f32()
+    }
+
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        self.pace(ctx, &mut input.events);
     }
 
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
