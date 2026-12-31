@@ -498,24 +498,6 @@ impl<'a> Reader<'a> {
             drafts[*member].group = Some(group);
             drafts[*member].whole = true;
         }
-        let side = |device: &'a ObjectId| {
-            let ends = members.iter().map(move |member| {
-                let link = cables[*member].0;
-                if link.a.device == *device {
-                    &link.a
-                } else {
-                    &link.b
-                }
-            });
-            ranges(ends.filter_map(|end| self.name(end)))
-        };
-        if !others.is_empty() && drafts[*first].ports.is_some() {
-            let text = |end: &'a End| {
-                let text = self.aggregate_text(end).unwrap_or_else(|| side(&end.device));
-                (!text.is_empty()).then(|| vec![text])
-            };
-            drafts[*first].ports = Some([text(&link.a), text(&link.b)]);
-        }
         // Un câble seul vaut pour toutes les interfaces de son agrégat.
         let strands = if others.is_empty() {
             let ends = [&link.a, &link.b].into_iter();
@@ -525,6 +507,27 @@ impl<'a> Reader<'a> {
             members.len()
         };
         self.count_speeds(drafts, members, strands);
+        let has_speed = drafts[*first].speed.is_some();
+        // Ce que dit le bout sans agrégat. Un « ? » n'y est que pour porter le débit, ou parmi d'autres noms.
+        let side = |device: &'a ObjectId| {
+            let ends = members.iter().map(move |member| {
+                let link = cables[*member].0;
+                if link.a.device == *device {
+                    &link.a
+                } else {
+                    &link.b
+                }
+            });
+            let says = has_speed || ends.clone().any(|end| self.is_named(end));
+            ranges(ends.filter(|_| says).filter_map(|end| self.name(end)))
+        };
+        if !others.is_empty() && drafts[*first].ports.is_some() {
+            let text = |end: &'a End| {
+                let text = self.aggregate_text(end).unwrap_or_else(|| side(&end.device));
+                (!text.is_empty()).then(|| vec![text])
+            };
+            drafts[*first].ports = Some([text(&link.a), text(&link.b)]);
+        }
         for member in others {
             let vlan = drafts[*member].vlan.take();
             drafts[*member].ports = None;

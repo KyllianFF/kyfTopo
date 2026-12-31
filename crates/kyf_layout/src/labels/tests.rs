@@ -224,8 +224,23 @@ fn un_agregat_garde_ses_ports_sans_nom() {
         members: vec![port_id(0), port_id(1)],
         vlans: None,
     };
-    let document = document.with_aggregates(vec![aggregate]).unwrap();
-    assert_eq!(port_lines(&labels(&document)[0])[0], ["Po1 (?)"]);
+    let document = document.with_aggregates(vec![aggregate.clone()]).unwrap();
+    // En face, sans agrégat, il n'y a rien à dire.
+    assert_eq!(port_lines(&labels(&document)[0]), [vec!["Po1 (?)"], vec![]]);
+
+    // Un nom, ou un débit à porter : l'autre bout s'écrit.
+    let shown = |names: [&str; 2], bundle_speeds: bool| {
+        let settings = LabelSettings {
+            bundle_speeds,
+            ..LabelSettings::default()
+        };
+        let document = pair(&[("", names[0], None), ("", names[1], None)]);
+        let document = document.with_aggregates(vec![aggregate.clone()]).unwrap();
+        port_lines(&labels(&document.with_labels(settings))[0])[1].clone()
+    };
+    assert_eq!(shown(["1", "2"], false), ["1–2"]);
+    assert!(shown(["", ""], false).is_empty());
+    assert_eq!(shown(["", ""], true), ["? · 2×10G"]);
 }
 
 #[test]
