@@ -37,6 +37,8 @@ struct Witness {
     /// Depuis quand deux onglets ont le même fichier.
     twins: Option<Duration>,
     saved: usize,
+    /// Combien de fois « Fermer sans garder » a été choisi avant de rester.
+    given_up: usize,
     trace: Vec<String>,
 }
 
@@ -239,6 +241,22 @@ impl Witness {
                 if world.tabs.is_ready_to_quit(world.now) && !world.tabs.all().is_empty() {
                     self.quit(dice, world);
                 } else {
+                    // « Fermer sans garder » pour les uns, puis « Rester » : rien n'est parti.
+                    let all = |world: &World| -> Vec<_> {
+                        let tabs = world.tabs.all().iter();
+                        tabs.map(|tab| (tab.work(), tab.session().version())).collect()
+                    };
+                    let before = all(world);
+                    while let Some(Question::Leave(work)) = world.tabs.question(world.now) {
+                        world.tabs.close_anyway(work, world.now);
+                        self.given_up += 1;
+                        if dice.roll(3) == 0 {
+                            break;
+                        }
+                    }
+                    if all(world) != before {
+                        self.fail(world, "un travail est jeté avant la fin de la fermeture");
+                    }
                     world.tabs.stay(world.now);
                 }
             }
@@ -364,7 +382,7 @@ impl Witness {
     }
 }
 
-fn play(seed: u64) -> usize {
+fn play(seed: u64) -> [usize; 2] {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..5 {
         dice.roll(2);
@@ -383,6 +401,7 @@ fn play(seed: u64) -> usize {
         bare: None,
         twins: None,
         saved: 0,
+        given_up: 0,
         trace: Vec::new(),
     };
     for _ in 0..45 {
@@ -444,7 +463,7 @@ fn play(seed: u64) -> usize {
             witness.fail(&world, "un onglet n'a pas fini");
         }
     }
-    witness.saved
+    [witness.saved, witness.given_up]
 }
 
 #[test]
@@ -455,11 +474,18 @@ fn au_hasard_aucun_geste_ne_perd_ni_ne_trompe() {
         play(one.parse().unwrap());
         return;
     }
-    let eighth = |first: u64| -> usize { (first..seeds).step_by(8).map(|seed| play(seed + 1)).sum() };
-    let saved: usize = std::thread::scope(|scope| {
+    let add = |[a, b]: [usize; 2], [c, d]: [usize; 2]| [a + c, b + d];
+    let eighth = |first: u64| {
+        let runs = (first..seeds).step_by(8).map(|seed| play(seed + 1));
+        runs.fold([0, 0], add)
+    };
+    let [saved, given_up] = std::thread::scope(|scope| {
         let threads = [0, 1, 2, 3, 4, 5, 6, 7].map(|first| scope.spawn(move || eighth(first)));
-        threads.map(|thread| thread.join().unwrap()).iter().sum()
+        threads
+            .map(|thread| thread.join().unwrap())
+            .into_iter()
+            .fold([0, 0], add)
     });
     // Sinon l'essai ne prouverait rien.
-    assert!(saved > 1_000, "{saved}");
+    assert!(saved > 1_000 && given_up > 0, "{saved} et {given_up}");
 }
