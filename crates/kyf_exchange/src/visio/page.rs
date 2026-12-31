@@ -4,7 +4,7 @@
 use super::names;
 use super::shape::{Cells, Property, Shape, Sheet, Sort, Step, trace};
 use crate::drawio::cells::{self, Area, Cell, Given};
-use crate::drawio::shapes::Look;
+use crate::drawio::shapes::{self, Look};
 use crate::drawio::{ImportError, text};
 use kyf_model::{Position, fold, one_line};
 use std::collections::{HashMap, HashSet};
@@ -17,27 +17,43 @@ const FLAT: f64 = 0.5;
 pub const MAX_COPIED: usize = 64 * 1024 * 1024;
 /// Ce que compte un point d'un tracé.
 const POINT: usize = 16;
-/// Formes entre deux demandes d'arrêt.
-const WATCHED: usize = 1_024;
+/// Octets de texte lus entre deux demandes d'arrêt.
+const WATCHED: usize = 256 * 1024;
+/// Ce que compte une forme, en plus de son texte.
+const SHAPE: usize = 256;
 /// Styles qui se suivent, au plus : ils peuvent tourner en rond.
 const MAX_STYLES: usize = 16;
 
-/// Un maître : son nom, et ses formes.
+/// Un maître : ce que dit son nom, cherché une fois pour toutes ses copies, et ses formes.
 #[derive(Default)]
 pub struct Master {
+    /// Son nom, comme on le lit. Vide s'il n'en a pas.
     name: String,
+    look: Option<Look>,
+    /// Un nuage : c'est l'étiquette de chaque copie qui dit lequel.
+    is_cloud: bool,
     sheet: Sheet,
     /// Le rang de chaque forme, par identifiant.
     ranks: HashMap<String, usize>,
 }
 
 impl Master {
-    pub fn new(name: String, sheet: Sheet) -> Self {
+    pub fn new(name: &str, sheet: Sheet) -> Self {
         let mut ranks = HashMap::with_capacity(sheet.shapes.len());
         for (rank, shape) in sheet.shapes.iter().enumerate() {
             ranks.entry(shape.id.clone()).or_insert(rank);
         }
-        Self { name, sheet, ranks }
+        Self {
+            name: if names::is_unnamed(name) {
+                String::new()
+            } else {
+                names::shown(name)
+            },
+            look: names::look(name, ""),
+            is_cloud: names::is_cloud(name),
+            sheet,
+            ranks,
+        }
     }
 
     fn part(&self, id: &str) -> Option<&Shape> {
@@ -226,12 +242,17 @@ pub fn flatten<'a>(
     left: &mut usize,
     watch: &mut dyn FnMut() -> bool,
 ) -> Result<Flat<'a>, ImportError> {
-    let mut go_on = |rank: usize| {
-        let is_stopped = rank % WATCHED == WATCHED - 1 && !watch();
-        if is_stopped {
-            Err(ImportError::Stopped)
-        } else {
+    let mut done = 0;
+    let mut go_on = |shape: &Seen| {
+        done += SHAPE + shape.text().len();
+        if done < WATCHED {
+            return Ok(());
+        }
+        done = 0;
+        if watch() {
             Ok(())
+        } else {
+            Err(ImportError::Stopped)
         }
     };
     let shapes = &sheet.shapes;
@@ -247,8 +268,9 @@ pub fn flatten<'a>(
     };
 
     for rank in 0..shapes.len() {
-        go_on(rank)?;
-        let copied = left.checked_sub(seen(rank).copied());
+        let one = seen(rank);
+        go_on(&one)?;
+        let copied = left.checked_sub(one.copied());
         *left = copied.ok_or(ImportError::TooComplex)?;
     }
 
@@ -264,9 +286,10 @@ pub fn flatten<'a>(
         })
         .collect();
     let mut looks = Vec::with_capacity(shapes.len());
-    for (rank, (name, _)) in bases.iter().enumerate() {
-        go_on(rank)?;
-        looks.push(look(&seen(rank), *name, is_part(rank)));
+    for (rank, (master, _)) in bases.iter().enumerate() {
+        let one = seen(rank);
+        go_on(&one)?;
+        looks.push(look(&one, *master, is_part(rank)));
     }
 
     // La forme gardée la plus proche, elle-même comprise.
@@ -305,8 +328,8 @@ pub fn flatten<'a>(
     let mut frames: Vec<Frame> = Vec::with_capacity(shapes.len());
     let mut all = Vec::new();
     for (rank, shape) in shapes.iter().enumerate() {
-        go_on(rank)?;
         let one = seen(rank);
+        go_on(&one)?;
         let outer = shape
             .parent
             .map_or_else(|| Frame::page(page), |parent| frames[parent]);
@@ -353,13 +376,13 @@ pub fn flatten<'a>(
     })
 }
 
-/// Le nom du maître de chaque forme, et la forme du maître dont elle vient.
-fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a str>, Option<&'a Shape>)> {
-    let mut found: Vec<(Option<&Master>, Option<&'a str>, Option<&'a Shape>)> =
+/// Le maître de chaque forme, et la forme du maître dont elle vient.
+fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a Master>, Option<&'a Shape>)> {
+    let mut found: Vec<(Option<&Master>, Option<&'a Master>, Option<&'a Shape>)> =
         Vec::with_capacity(shapes.len());
     for shape in shapes {
         if let Some(master) = shape.master.as_ref().and_then(|id| shared.masters.get(id)) {
-            found.push((Some(master), Some(&master.name), master.sheet.shapes.first()));
+            found.push((Some(master), Some(master), master.sheet.shapes.first()));
             continue;
         }
         // Un morceau vient du maître de son groupe.
@@ -367,11 +390,11 @@ fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a str>, Opti
         let base = master.zip(shape.master_shape.as_deref());
         found.push((master, None, base.and_then(|(master, id)| master.part(id))));
     }
-    found.into_iter().map(|(_, name, base)| (name, base)).collect()
+    found.into_iter().map(|(_, own, base)| (own, base)).collect()
 }
 
 /// Ce qu'est une forme.
-fn look(shape: &Seen, master: Option<&str>, is_part: bool) -> Look {
+fn look(shape: &Seen, master: Option<&Master>, is_part: bool) -> Look {
     if is_part {
         // Gardée pour son texte seul.
         return Look::Text;
@@ -390,7 +413,8 @@ fn look(shape: &Seen, master: Option<&str>, is_part: bool) -> Look {
     }
     // Une icône détachée de son maître garde souvent son nom : le type est alors à confirmer.
     let named = match master {
-        Some(name) => names::look(name, label),
+        Some(master) if master.is_cloud => Some(shapes::cloud(label)),
+        Some(master) => master.look,
         None => names::look(&shape.own.name, label).map(|look| match look {
             Look::Device(kind, _) => Look::Device(kind, true),
             look => look,
@@ -489,10 +513,11 @@ fn is_hidden(member: Option<&str>, hidden: &HashSet<String>) -> bool {
     first.is_some_and(|first| hidden.contains(first) && layers.all(|layer| hidden.contains(layer)))
 }
 
-fn shown_name(shape: &Shape, master: Option<&str>, look: Look) -> String {
-    let name = master.unwrap_or(&shape.name);
-    if !names::is_unnamed(name) {
-        return names::shown(name);
+fn shown_name(shape: &Shape, master: Option<&Master>, look: Look) -> String {
+    match master {
+        Some(master) if !master.name.is_empty() => return master.name.clone(),
+        None if !names::is_unnamed(&shape.name) => return names::shown(&shape.name),
+        _ => {}
     }
     let name = match (look, shape.sort) {
         (Look::Picture, _) => "image",

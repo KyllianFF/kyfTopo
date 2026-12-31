@@ -32,7 +32,7 @@
 - **Une formule n'est jamais regardée.** Seule compte la valeur que Visio a gardée à côté.
 - Objets d'autres logiciels, contrôles et connexions de données : jamais ouverts, comptés. Images, dont EMF et WMF : jamais décodées.
 - Un lien vers l'extérieur n'est jamais suivi. Un nom de fichier de l'archive ne sert qu'à chercher dans l'archive, et rien n'est écrit sur le disque.
-- Un maître se recopie dans chaque forme : ces copies sont comptées dans tout le fichier, et trop de copies le font refuser. Un petit fichier n'en fait donc pas un énorme.
+- Un maître se recopie dans chaque forme : ces copies sont comptées dans tout le fichier, et trop de copies le font refuser. Les lignes de toutes les étiquettes aussi, un million au plus, pour draw.io comme pour Visio : une ligne d'une lettre coûte vingt fois son texte. Un petit fichier n'en fait donc pas un énorme.
 - Un identifiant ou un nom de fichier de l'archive tient en 200 octets, sinon le fichier est refusé ; la valeur d'une cellule se coupe à 256 octets, sauf les données de forme. Ce qui se répète d'une forme à l'autre est emprunté, jamais recopié.
 - Les octets décompressés se comptent à la sortie, contre 32 Mo par fichier et 128 Mo en tout. Une archive dans l'archive n'est jamais ouverte. Noms en double, fichiers qui se recouvrent, noms qui sortent de leur dossier : refusés.
 

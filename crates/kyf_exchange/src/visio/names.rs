@@ -141,12 +141,17 @@ pub fn shown(name: &str) -> String {
     plain(name).replace('_', " ")
 }
 
+/// Vrai pour un nuage.
+pub fn is_cloud(name: &str) -> bool {
+    ["cloud", "nuage"].contains(&plain(name).as_str())
+}
+
 /// Ce que dit le nom d'un maître. `None` s'il ne dit rien d'un réseau.
 pub fn look(name: &str, label: &str) -> Option<Look> {
-    let name = plain(name);
-    if name == "cloud" || name == "nuage" {
+    if is_cloud(name) {
         return Some(shapes::cloud(label));
     }
+    let name = plain(name);
     if FRAMES.contains(&name.as_str()) {
         return Some(Look::Frame(false));
     }

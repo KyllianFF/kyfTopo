@@ -197,6 +197,8 @@ pub struct Shape {
     /// `None` : son texte est celui de son maître.
     pub text: Option<String>,
     pub geometries: Vec<Geometry>,
+    /// Un de ces tracés se voit. Cherché une fois : toutes les copies d'un maître le demandent.
+    has_outline: bool,
     pub properties: Vec<Property>,
     pub links: usize,
     /// Le rôle que Visio donne à ses conteneurs et à ses légendes.
@@ -279,6 +281,7 @@ impl Shape {
             cells: Cells::read(node),
             text: None,
             geometries: Vec::new(),
+            has_outline: false,
             properties: Vec::new(),
             links: 0,
             structure: None,
@@ -313,6 +316,8 @@ impl Shape {
                 _ => {}
             }
         }
+        let is_seen = |one: &Geometry| one.is_hidden != Some(true) && !one.rows.is_empty();
+        shape.has_outline = shape.geometries.iter().any(is_seen);
         shape
     }
 
@@ -321,12 +326,9 @@ impl Shape {
         self.cells.get("BeginX").is_some() && self.cells.get("EndX").is_some()
     }
 
+    /// Vrai si l'un de ses tracés se voit.
     pub fn has_geometry(&self) -> bool {
-        let is_seen = |geometry: &&Geometry| geometry.is_hidden != Some(true);
-        self.geometries
-            .iter()
-            .filter(is_seen)
-            .any(|geometry| !geometry.rows.is_empty())
+        self.has_outline
     }
 }
 
@@ -457,6 +459,24 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un maître a parfois des milliers de tracés : chaque copie demande s'il s'en voit un, sans les reparcourir.
+    #[test]
+    fn un_trace_qui_se_voit_se_cherche_une_fois() {
+        let read = |section: &str| {
+            let text = format!("<Shape ID=\"1\"><Section N=\"Geometry\"/>{section}</Shape>");
+            let xml = roxmltree::Document::parse(&text).unwrap();
+            let mut shape = Shape::read(xml.root_element(), None);
+            shape.geometries.clear();
+            shape.has_geometry()
+        };
+        let row = "<Row T=\"LineTo\" IX=\"1\"><Cell N=\"X\" V=\"1\"/></Row>";
+        assert!(read(&format!("<Section N=\"Geometry\" IX=\"1\">{row}</Section>")));
+        assert!(!read(&format!(
+            "<Section N=\"Geometry\" IX=\"1\"><Cell N=\"NoShow\" V=\"1\"/>{row}</Section>"
+        )));
+        assert!(!read(""));
+    }
 
     /// La valeur d'un maître se relit pour chacune de ses copies : elle est courte, et ne se cherche pas parmi des milliers.
     #[test]

@@ -42,6 +42,8 @@ pub struct Left {
     pub(super) compared: usize,
     /// Octets que les repères comme `%nom%` peuvent ajouter aux étiquettes : une donnée citée partout multiplierait le fichier par cent.
     replaced: usize,
+    /// Lignes de toutes les étiquettes. Un vrai dessin en a cent fois moins.
+    lines: usize,
 }
 
 impl Default for Left {
@@ -51,12 +53,16 @@ impl Default for Left {
             links: MAX_OBJECTS,
             compared: 1_000_000_000,
             replaced: 8 * 1024 * 1024,
+            lines: 1_000_000,
         }
     }
 }
 
 /// Comparaisons entre deux questions à qui peut arrêter la lecture : une ou deux millisecondes.
 const WATCH_EVERY: usize = 1_000_000;
+
+/// Ce que coûte une ligne d'étiquette, en comparaisons.
+const LINE: usize = 50;
 
 /// Les comparaisons d'une page. Les compter les borne, et laisse l'utilisateur arrêter une page trop longue.
 struct Work<'w> {
@@ -76,6 +82,11 @@ impl Work<'_> {
     /// Retire des comparaisons à ce qui reste.
     fn spend(&self, count: usize) -> bool {
         self.left.set(self.left.get().saturating_sub(count));
+        self.tell(count)
+    }
+
+    /// Demande de temps en temps s'il faut s'arrêter, d'après le travail fait.
+    fn tell(&self, count: usize) -> bool {
         match self.before_watch.get().checked_sub(count) {
             Some(left) => self.before_watch.set(left),
             None if self.goes_on() => {
@@ -157,7 +168,7 @@ pub fn read_cells(
         watch: RefCell::new(watch),
         is_stopped: Remaining::new(false),
     };
-    let mut reader = Reader::new(cells, number, work, &mut left.replaced)?;
+    let mut reader = Reader::new(cells, number, work, left)?;
     count(&mut reader.report);
     reader.find_devices();
     let cables = reader.follow_cables(left)?;
@@ -229,22 +240,22 @@ struct Reader<'a, 'w> {
 }
 
 impl<'a, 'w> Reader<'a, 'w> {
-    fn new(
-        cells: Cells<'a>,
-        number: usize,
-        work: Work<'w>,
-        replaced: &mut usize,
-    ) -> Result<Self, ImportError> {
+    fn new(cells: Cells<'a>, number: usize, work: Work<'w>, left: &mut Left) -> Result<Self, ImportError> {
         let count = cells.all.len();
-        let left = Remaining::new(*replaced);
+        let (replaced, room) = (Remaining::new(left.replaced), Remaining::new(left.lines));
         let mut lines = Vec::with_capacity(count);
         for cell in &cells.all {
-            lines.push(lines_of(cell, &left));
-            if left.get() == 0 {
+            let before = room.get();
+            lines.push(lines_of(cell, &replaced, &room));
+            if replaced.get() == 0 || room.get() == 0 {
                 return Err(ImportError::TooComplex);
             }
+            work.tell(cell.label.len() + (before - room.get()) * LINE);
+            if work.is_stopped.get() {
+                return Err(ImportError::Stopped);
+            }
         }
-        *replaced = left.get();
+        (left.replaced, left.lines) = (replaced.get(), room.get());
         let mut report = Report::default();
         report.add_count(Reason::Unknown, cells.strangers);
         let mut reader = Self {
@@ -1221,12 +1232,12 @@ impl Plug {
 }
 
 /// Le texte d'une cellule, repères remplacés par ses propres données.
-fn lines_of(cell: &Cell, left: &Remaining<usize>) -> Vec<String> {
+fn lines_of(cell: &Cell, left: &Remaining<usize>, room: &Remaining<usize>) -> Vec<String> {
     if cell.sort == Sort::Layer {
         return Vec::new();
     }
     let value = |name: &str| cell.data(name).filter(|_| cell.has_placeholders);
-    text::lines(cell.label, cell.style.is_on("html"), value, left)
+    text::lines(cell.label, cell.style.is_on("html"), value, left, room)
 }
 
 /// Un point ramené dans le plan, au centième. `is_moved` passe à vrai s'il en sortait.

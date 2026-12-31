@@ -219,6 +219,36 @@ fn l_arret_s_entend_pendant_la_mise_a_plat() {
     assert_eq!(calls, 3);
 }
 
+/// Une ligne coûte bien plus que son texte : celles d'un maître, recopiées dans chaque forme, sont comptées.
+#[test]
+fn un_texte_de_maitre_aux_lignes_sans_nombre_est_refuse() {
+    let heavy = |lines: usize| {
+        let text = "a\n".repeat(lines);
+        let master = format!(
+            "<MasterContents><Shapes><Shape ID=\"5\"><Text>{text}</Text></Shape></Shapes></MasterContents>"
+        );
+        let shapes: Vec<String> = (1..=100)
+            .map(|id| format!("<Shape ID=\"{id}\" Master=\"2\"/>"))
+            .collect();
+        let page = format!(
+            "<PageContents><Shapes>{}</Shapes></PageContents>",
+            shapes.concat()
+        );
+        with(&[(SIEGE[6].0, &master), (PAGE, &page)])
+    };
+    assert_eq!(code_or_ok(&heavy(100)), "");
+    // Deux millions de lignes pour 40 Ko de texte.
+    let heavy = heavy(20_000);
+    assert_eq!(code_or_ok(&heavy), "XCH-008");
+    // L'arrêt s'entend d'après le travail fait, pas d'après le nombre de formes.
+    let mut calls = 0;
+    let stopped = read_with(&heavy, |_| {
+        calls += 1;
+        calls < 4
+    });
+    assert_eq!(stopped.map(|_| ()).unwrap_err().code(), "XCH-013");
+}
+
 /// Un projet VBA dont rien ne dit le nom ni le type : le lien qui y mène le trahit.
 #[test]
 fn un_lien_vers_un_projet_vba_suffit_a_refuser() {

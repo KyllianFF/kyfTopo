@@ -321,7 +321,7 @@ impl Reader<'_> {
                 return Err(ImportError::Drawing(drawio::ImportError::Stopped));
             }
             let sheet = self.sheet(file.as_deref(), None)?;
-            self.shared.masters.insert(id.clone(), Master::new(name, sheet));
+            self.shared.masters.insert(id.clone(), Master::new(&name, sheet));
         }
         Ok(())
     }
