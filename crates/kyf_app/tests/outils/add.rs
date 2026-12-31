@@ -5,8 +5,8 @@ use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{Action, Key, Mods};
+use kyf_app::tabs::Tabs;
 use kyf_app::tools::{Button, Cursor, Effect, Input, Tool};
-use kyf_app::workspace::Workspace;
 use kyf_model::{Device, Document, Interface, MAX_ALL_INTERFACES, MAX_INTERFACES, ObjectId};
 use kyf_scene::Point;
 
@@ -306,20 +306,23 @@ fn sans_equipement_la_copie_d_avant_reste() {
 
 #[test]
 fn la_copie_sert_d_un_schema_a_l_autre() {
-    let mut space = Workspace::new(0, Session::new(trio()));
+    let now = std::time::Duration::ZERO;
+    let mut tabs = Tabs::new();
+    let first = tabs.add_from(trio(), now);
     let mut tools = kyf_app::tools::Tools::default();
-    space.session_mut().select_only(ids("a b"));
-    let mut act = |space: &mut Workspace<i32>, action| {
-        let (session, clipboard) = space.desk();
+    tabs.session_mut().unwrap().select_only(ids("a b"));
+    let mut act = |tabs: &mut Tabs, action| {
+        let (session, clipboard) = tabs.desk().unwrap();
         tools.act(action, session, clipboard)
     };
-    act(&mut space, Action::Copy);
-    space.open(1, empty);
-    act(&mut space, Action::Paste);
-    assert_eq!(names(space.session()), ["A copie", "B copie"]);
-    assert_eq!(space.session().document().links().len(), 1);
+    act(&mut tabs, Action::Copy);
+    tabs.add(now);
+    act(&mut tabs, Action::Paste);
+    let session = tabs.shown().unwrap().session();
+    assert_eq!(names(session), ["A copie", "B copie"]);
+    assert_eq!(session.document().links().len(), 1);
     // Le schéma quitté n'a pas changé.
-    assert_eq!(space.changed().collect::<Vec<_>>(), [&1]);
+    assert!(!tabs.get(first).unwrap().session().can_undo());
 }
 
 #[test]

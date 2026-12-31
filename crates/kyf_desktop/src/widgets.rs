@@ -83,6 +83,24 @@ pub enum Glyph {
     ArrowDown,
     /// Vers la droite.
     Right,
+    /// Quelque chose ne va pas.
+    Warning,
+    /// Ne se modifie pas.
+    Lock,
+    /// Enregistrer.
+    Save,
+    /// Écrire.
+    Pen,
+    /// Prendre ce qui est ailleurs.
+    Take,
+    /// Ouvrir un fichier.
+    Folder,
+    /// Mène plus loin.
+    Next,
+    /// Un fichier.
+    File,
+    /// Une question : à choisir.
+    Question,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -218,6 +236,59 @@ impl Glyph {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
                 line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
             }
+            Self::Warning => {
+                let points = [(12.0, 3.5), (22.0, 20.5), (2.0, 20.5)];
+                painter.add(Shape::closed_line(points.map(at).to_vec(), stroke));
+                line(&[(12.0, 10.0), (12.0, 14.5)]);
+                painter.circle_filled(at((12.0, 17.5)), 1.1 * scale.max(0.6), color);
+            }
+            Self::Lock => {
+                let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                let bow = arc(12.0, 7.5, 4.5, 180.0, 360.0);
+                trace(&mut [(7.5, 11.0)].into_iter().chain(bow).chain([(16.5, 11.0)]));
+            }
+            Self::Save => {
+                let edge = [(4.0, 4.0), (16.0, 4.0), (20.0, 8.0), (20.0, 20.0), (4.0, 20.0)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(8.0, 4.0), (8.0, 9.0), (15.0, 9.0), (15.0, 4.0)]);
+                line(&[(7.0, 20.0), (7.0, 13.5), (17.0, 13.5), (17.0, 20.0)]);
+            }
+            Self::Pen => {
+                let edge = [(3.5, 20.5), (4.5, 16.0), (16.5, 4.0), (20.0, 7.5), (8.0, 19.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 20.5), (21.0, 20.5)]);
+            }
+            Self::Take => {
+                line(&[(12.0, 3.0), (12.0, 15.0)]);
+                line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+                line(&[(4.0, 15.5), (4.0, 20.5), (20.0, 20.5), (20.0, 15.5)]);
+            }
+            Self::Folder => {
+                line(&[
+                    (6.0, 19.5),
+                    (3.0, 19.5),
+                    (3.0, 4.5),
+                    (9.0, 4.5),
+                    (11.0, 7.0),
+                    (18.5, 7.0),
+                    (18.5, 10.5),
+                ]);
+                let front = [(6.5, 10.5), (22.0, 10.5), (18.5, 19.5), (3.0, 19.5)];
+                painter.add(Shape::closed_line(front.map(at).to_vec(), stroke));
+            }
+            Self::Question => {
+                ring(12.0, 12.0, 9.5);
+                let hook = arc(12.0, 9.8, 2.8, 180.0, 405.0);
+                trace(&mut hook.chain([(12.0, 13.6), (12.0, 14.2)]));
+                painter.circle_filled(at((12.0, 17.2)), 1.2 * scale, color);
+            }
+            Self::File => {
+                let edge = [(5.0, 2.5), (14.0, 2.5), (19.0, 7.5), (19.0, 21.5), (5.0, 21.5)];
+                painter.add(Shape::closed_line(edge.map(at).to_vec(), stroke));
+                line(&[(14.0, 2.5), (14.0, 7.5), (19.0, 7.5)]);
+            }
+            Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);
@@ -417,7 +488,11 @@ impl<'a> Button<'a> {
             });
         }
 
+        let is_contrast = palette.scene == Scene::Contrast;
         let lit = self.enabled && (response.hovered() || self.held == Some(true));
+        // En contraste élevé, le survol est plein et blanc comme le bouton principal : celui d'un bouton cerné épaissit son tour.
+        let is_ringed = is_contrast && lit && self.look == Look::Framed && self.held.is_none();
+        let lit = lit && !is_ringed;
         let (fill, ink) = match self.look {
             Look::Primary if self.enabled => (palette.ink, palette.on_ink),
             _ if lit => (palette.active, palette.on_active),
@@ -440,7 +515,19 @@ impl<'a> Button<'a> {
             Look::Bare | Look::Primary => None,
         };
         if let Some(edge) = edge {
-            painter.rect_stroke(rect, corner, Stroke::new(1.0, edge), StrokeKind::Inside);
+            let width = if is_ringed { 3.0 } else { 1.0 };
+            painter.rect_stroke(rect, corner, Stroke::new(width, edge), StrokeKind::Inside);
+        } else if is_contrast && self.look == Look::Primary && !self.enabled {
+            // Grisé, il n'a plus son fond : des pointillés gardent sa place.
+            let edge = rect.shrink(0.5);
+            let corners = [
+                edge.left_top(),
+                edge.right_top(),
+                edge.right_bottom(),
+                edge.left_bottom(),
+                edge.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(&corners, Stroke::new(1.0, drawn), 3.0, 3.0));
         }
         if self.held == Some(true) {
             let mark = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
@@ -495,6 +582,7 @@ pub struct Line<'a> {
     role: Role,
     text: &'a str,
     key: Option<&'a str>,
+    note: Option<&'a str>,
     on: bool,
     enabled: bool,
     soon: bool,
@@ -510,6 +598,7 @@ impl<'a> Line<'a> {
             role,
             text,
             key: None,
+            note: None,
             on: false,
             enabled: true,
             soon: false,
@@ -528,6 +617,12 @@ impl<'a> Line<'a> {
     /// Montre sa touche à droite.
     pub fn key(mut self, key: &'a str) -> Self {
         self.key = Some(key);
+        self
+    }
+
+    /// Dit autre chose à droite, lu après le texte.
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = Some(note);
         self
     }
 
@@ -564,9 +659,13 @@ impl<'a> Line<'a> {
             Sense::focusable_noninteractive()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(self.width, 30.0), sense);
+        let spoken = match self.note {
+            Some(note) => format!("{}, {note}", self.text),
+            None => self.text.to_owned(),
+        };
         response.widget_info(|| match self.role {
-            Role::MenuItem => WidgetInfo::labeled(self.role, self.enabled, self.text),
-            _ => WidgetInfo::selected(self.role, self.enabled, self.on, self.text),
+            Role::MenuItem => WidgetInfo::labeled(self.role, self.enabled, &spoken),
+            _ => WidgetInfo::selected(self.role, self.enabled, self.on, &spoken),
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             if self.role == Role::ListBoxOption {
@@ -601,7 +700,7 @@ impl<'a> Line<'a> {
         }
         let font = if self.on { strong(TEXT) } else { regular(TEXT) };
         let mut end = rect.right() - 8.0;
-        if let Some(key) = self.key {
+        if let Some(key) = self.key.or(self.note) {
             let color = if lit { ink } else { palette.second };
             let place = pos2(rect.right() - 10.0, rect.center().y);
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);
@@ -914,7 +1013,12 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
     *scroll = egui::style::ScrollStyle::solid();
     (scroll.bar_width, scroll.bar_inner_margin, scroll.bar_outer_margin) = (width, gap, 0.0);
     scroll.fade.strength = 0.0;
-    ui.visuals_mut().extreme_bg_color = palette.rule;
+    // En contraste élevé, le trait et la bordure sont blancs tous les deux : le fond de la barre reste noir.
+    ui.visuals_mut().extreme_bg_color = if palette.scene == Scene::Contrast {
+        palette.surface
+    } else {
+        palette.rule
+    };
     let visuals = &mut ui.visuals_mut().widgets;
     visuals.inactive.bg_fill = palette.border;
     for own in [&mut visuals.hovered, &mut visuals.active] {
@@ -922,6 +1026,20 @@ pub fn scroll_style(ui: &mut Ui, palette: &Palette, width: f32) {
         own.fg_stroke.color = palette.ink;
     }
     visuals.inactive.fg_stroke.color = palette.border;
+}
+
+/// En contraste élevé, cerne la barre de ce panneau : son fond a la couleur de celui du panneau. À poser après lui.
+pub fn scroll_edge<R>(ui: &Ui, palette: &Palette, shown: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let inner = shown.inner_rect;
+    if palette.scene != Scene::Contrast || shown.content_size.y <= inner.height() + 0.5 {
+        return;
+    }
+    let scroll = &ui.spacing().scroll;
+    let left = inner.right() + scroll.bar_inner_margin;
+    let bar = Rect::from_x_y_ranges(left..=left + scroll.bar_width, inner.y_range());
+    let line = Stroke::new(1.0, palette.border);
+    ui.painter()
+        .rect_stroke(bar.expand(1.0), RADIUS_TOUCH, line, StrokeKind::Outside);
 }
 
 /// Ce qui a défilé hors de son panneau n'a pas de place pour le lecteur d'écran, et ce qui en dépasse n'a que la partie qui se voit :

@@ -51,6 +51,9 @@ pub(crate) fn release(window: &mut Window, pos: egui::Pos2) {
 
 /// Demande la fermeture, comme la croix de la fenêtre.
 pub(crate) fn ask_to_close(window: &mut Window) {
+    // Rien ne se garde : sinon, kyfTopo se ferme sans rien demander.
+    let nowhere = kyf_desktop::store::Nowhere::new(false);
+    window.state_mut().set_store(Box::new(nowhere));
     let info = window.input_mut().viewports.entry(egui::ViewportId::ROOT);
     info.or_default().events.push(egui::ViewportEvent::Close);
     window.step();
@@ -401,7 +404,10 @@ fn tab_parcourt_tout_le_plan_puis_en_sort() {
         window.run();
         seen.push(focused(&window).unwrap());
     }
-    assert_eq!(seen.last().unwrap(), "Accueil");
+    assert_eq!(
+        seen.last().unwrap(),
+        "Nouveau schéma, onglet 1 sur 1, sans fichier"
+    );
     assert!(window.state().session().current().is_none());
     seen.sort();
     seen.dedup();
@@ -550,15 +556,6 @@ fn ce_que_la_barre_ne_montre_pas_est_dans_son_menu() {
 #[test]
 fn changer_de_schema_garde_ses_changements_et_ses_annulations() {
     let mut window = window(Sample::Siege);
-    let go = |window: &mut Window, from: Sample, to: Sample| {
-        let button = format!("Schéma ouvert : {}", from.name());
-        window.get_by_label(&button).click();
-        window.run();
-        window
-            .get_by_role_and_label(Role::MenuItemRadio, to.name())
-            .click();
-        settle(window);
-    };
     let before = window.state().session().document().clone();
     let core = at(&window, "SW-Core");
     click(&mut window, core, Modifiers::NONE);
@@ -567,10 +564,16 @@ fn changer_de_schema_garde_ses_changements_et_ses_annulations() {
     let changed = window.state().session().document().clone();
     let lab = Sample::Template(kyf_app::samples::Template::Lab);
     // Le calcul du premier est peut-être encore en route : il ne doit pas arriver dans le second.
-    go(&mut window, Sample::Siege, lab);
+    window.get_by_role_and_label(Role::Button, "Modèles").click();
+    window.run();
+    window.get_by_role_and_label(Role::MenuItem, lab.name()).click();
+    settle(&mut window);
     assert_eq!(*window.state().session().document(), lab.document());
     assert!(!window.state().session().can_undo());
-    go(&mut window, lab, Sample::Siege);
+    window
+        .get_by_label("Nouveau schéma, onglet 1 sur 2, sans fichier")
+        .click();
+    settle(&mut window);
     assert_eq!(*window.state().session().document(), changed);
     window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(&mut window);
@@ -586,6 +589,7 @@ fn fermer_demande_seulement_si_quelque_chose_serait_perdu() {
     window.run();
     assert!(window.query_by_label("Rester").is_none());
 
+    let mut window = self::window(Sample::Siege);
     let core = at(&window, "SW-Core");
     click(&mut window, core, Modifiers::NONE);
     window.key_press(Key::Delete);
@@ -598,7 +602,7 @@ fn fermer_demande_seulement_si_quelque_chose_serait_perdu() {
         let dialog = window.get_by_role(Role::AlertDialog);
         assert_eq!(
             dialog.accesskit_node().label().as_deref(),
-            Some("Fermer kyfTopo ?")
+            Some("«\u{a0}Nouveau schéma\u{a0}» n'est pas enregistré")
         );
         // Rien ne se fait dans le plan pendant la question.
         window.key_press_modifiers(Modifiers::COMMAND, Key::Z);

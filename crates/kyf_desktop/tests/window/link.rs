@@ -442,8 +442,9 @@ fn changer_de_schema_repose_le_cable() {
     click(&mut window, core, Modifiers::NONE);
     window.run();
     assert!(asked(&window).is_some());
-    press(&mut window, "Schéma ouvert : Réseau du siège");
-    press(&mut window, "Lab TP");
+    window.get_by_role_and_label(Role::Button, "Modèles").click();
+    window.run();
+    press(&mut window, "Lab de TP");
     settle(&mut window);
     assert!(window.state().tools().cable().is_none() && asked(&window).is_none());
 }
@@ -611,7 +612,8 @@ fn with_mouse(window: &mut Window) {
         pos2(at.x as f32, at.y as f32)
     };
     let zero = place(window, 0.0, 0.0);
-    let from = pos2(720.0, 450.0);
+    // À côté des modèles que propose le schéma vide.
+    let from = pos2(100.0, 450.0);
     let to = from + (pos2(720.0, 500.0) - zero);
     window.event(Event::PointerMoved(from));
     window.event(button(PointerButton::Middle, from, true));

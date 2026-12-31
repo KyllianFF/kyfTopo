@@ -16,12 +16,25 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Sur le plan, Tab passe au nom suivant.
 - Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout. Au clavier, C puis Entrée reprennent de l'équipement qui vient d'être branché.
 - Rebrancher un câble en prenant l'un de ses bouts, dès qu'il est assez grand à l'écran : de loin, un clic prend toujours l'équipement. Près du câble choisi, une petite barre change son type, le coude ou le retire ; elle s'écarte pour ne cacher ni ses bouts ni un nom.
-- Un « Schéma vide » dans la liste, pour partir de zéro.
+- Enregistrer (Ctrl+S) et « Enregistrer sous… » (Ctrl+Maj+S) dans un fichier `.kyftopo`. Ensuite, kyfTopo enregistre tout seul. Entre deux, et pour un schéma sans fichier, un brouillon garde le travail sur ce poste.
+- Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
+- Des onglets en haut de la fenêtre : nouveau (Ctrl+N), fermer (Ctrl+W ou clic du milieu), rouvrir (Ctrl+Maj+T), suivant (Ctrl+Tab), et glisser pour les ranger. Ceux qui n'ont pas la place sont dans une liste.
+- Chaque onglet dit si quelque chose ne va pas : lecture seule, occupé, introuvable, changé ailleurs, disque plein. Un bandeau l'explique et propose quoi faire.
+- La fenêtre se ferme sans question : tout est gardé. Elle n'en pose une que si ni le fichier ni le brouillon n'ont pu s'écrire. Un schéma sans fichier revient au lancement suivant.
+- Après un arrêt brutal, kyfTopo propose de reprendre le travail, de le voir à côté du fichier, ou de l'écarter. Un travail écarté va dans les versions précédentes.
+- Un fichier changé ailleurs demande quoi garder : la vôtre à côté, la vôtre, ou celle du disque. Celle qui n'est pas gardée va dans les versions précédentes.
+- Un fichier abîmé propose la dernière version gardée sur ce poste, avec son image. Elle s'ouvre à côté : le fichier ne change pas.
+- Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
+- Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
+- Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
+- Une question venue du disque attend que vous ayez fini d'écrire ou de déplacer. Un brouillon laissé en fermant un onglet se propose quand son fichier s'ouvre.
+- Une seule fenêtre : ouvrir un schéma quand kyfTopo tourne déjà l'ajoute à la fenêtre ouverte, qui passe devant ou clignote dans la barre des tâches. Une question en cours passe d'abord.
+- La bulle d'un onglet sans fichier permet de l'enregistrer.
+- « Modèles » ouvre un modèle ou un exemple dans un nouvel onglet. À partir d'un schéma vide, il en prend la place.
 - Supprimer (Suppr), annuler (Ctrl+Z) et rétablir (Ctrl+Y). Une suppression se dit en bas du plan, avec un bouton « Annuler ».
 - Le plan se déplace avec la main (H), en tenant Espace, ou avec le bouton du milieu. Le bouton gauche ne le déplace plus.
 - Tout au clavier, sauf rebrancher un bout : Tab passe d'un objet à l'autre, Entrée choisit, les flèches déplacent. Clic droit ou touche Menu : le menu de ce qui est choisi.
 - Barres d'outils en haut et en bas. Ce qui n'existe pas encore est grisé, à sa place. Dans une petite fenêtre, une partie passe sous « ··· ».
-- Changer de schéma garde ses modifications tant que kyfTopo est ouvert. Rien ne s'enregistre encore : à la fermeture, une question prévient de ce qui serait perdu.
 - Un lecteur d'écran trouve chaque équipement visible, et tout ce qu'il a sous le doigt ou le pointeur.
 - Le contraste élevé de Windows est suivi.
 - Noms posés à côté ou au-dessous des équipements, jamais l'un sur l'autre ; un nom ou une adresse sans place attend qu'on s'approche.
@@ -34,6 +47,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Lecture des dessins draw.io, en clair ou compressés, page par page : équipements reconnus à leur icône, câbles, ports, VLAN et adresses quand le dessin les dit sans doute. Tout ce qui est approché ou laissé est compté, avec sa raison. Aucun écran ne s'en sert encore.
 - Lecture des dessins Visio (`.vsdx`), avec les mêmes règles et le même compte rendu : équipements reconnus au nom de leur forme, câbles collés ou posés, textes, adresses. Les fichiers avec macros et les anciens `.vsd` sont refusés, avec la marche à suivre. Aucune formule n'est évaluée. Pas encore essayée sur un vrai fichier de Visio, et aucun écran ne s'en sert.
 - Écriture d'un schéma en dessin draw.io, tel qu'il se voit : icônes, noms, adresses, câbles avec leurs coudes, étiquettes de ports et de VLAN, en clair ou en foncé. Noms et adresses peuvent être masqués, et ce que le schéma cache n'est pas dans le fichier. Aucun écran ne s'en sert encore.
+- Écriture d'un schéma en dessin Visio (`.vsdx`), avec les mêmes règles, le même masquage et le même compte rendu : icônes en tracés nets, câbles collés à leurs équipements, étiquettes, légende, en clair ou en foncé. Expérimental : jamais ouvert dans Visio, et aucun écran ne s'en sert.
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG.
 

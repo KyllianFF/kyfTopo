@@ -836,6 +836,7 @@ impl Tools {
             Action::ZoomOut => session.zoom_step(false),
             Action::ZoomReset => session.zoom_reset(),
             Action::Fit | Action::Measures => return Ok(Effect::Window(action)),
+            _ if action.is_for_files() => return Ok(Effect::Window(action)),
             Action::Cancel => {
                 let is_taken = self.cancel(session) == Effect::Taken;
                 // Un appui, un effet : le geste abandonné, le câble est encore en main.
@@ -943,7 +944,17 @@ impl Tools {
             | Action::ZoomReset
             | Action::Fit
             | Action::Measures
-            | Action::Cancel => {}
+            | Action::Cancel
+            | Action::New
+            | Action::Open
+            | Action::Save
+            | Action::SaveAs
+            | Action::CloseTab
+            | Action::ReopenTab
+            | Action::NextTab
+            | Action::PreviousTab
+            | Action::TabEarlier
+            | Action::TabLater => {}
         }
         Ok(Effect::None)
     }

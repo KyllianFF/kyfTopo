@@ -6,7 +6,10 @@ use super::shape::{Cells, Property, Shape, Sheet, Sort, Step, trace};
 use crate::drawio::cells::{self, Area, Cell, Given};
 use crate::drawio::shapes::{self, Look};
 use crate::drawio::{ImportError, text};
+use crate::kyfrev::medium;
+use crate::to_drawio::xml::Color;
 use kyf_model::{Position, fold, one_line};
+use kyf_scene::theme::Theme;
 use std::collections::{HashMap, HashSet};
 
 /// Unités du plan dans un pouce, l'unité de tout fichier Visio, quelle que soit celle qui s'affiche.
@@ -32,6 +35,8 @@ pub struct Master {
     look: Option<Look>,
     /// Un nuage : c'est l'étiquette de chaque copie qui dit lequel.
     is_cloud: bool,
+    /// Le type dont il a exactement le nom, comme les maîtres que nous écrivons.
+    kind: Option<&'static str>,
     sheet: Sheet,
     /// Le rang de chaque forme, par identifiant.
     ranks: HashMap<String, usize>,
@@ -51,6 +56,7 @@ impl Master {
             },
             look: names::look(name, ""),
             is_cloud: names::is_cloud(name),
+            kind: exact_kind(name),
             sheet,
             ranks,
         }
@@ -156,9 +162,21 @@ pub struct Flat<'a> {
     pub handles: usize,
 }
 
+/// Ce que notre marque dit d'une forme.
+#[derive(Clone, Copy, PartialEq)]
+enum Ours {
+    /// Rien : elle vient d'ailleurs, ou sa marque ne tient pas.
+    No,
+    /// Ses données parlent pour elle.
+    Data,
+    /// Un décor, qui répète ce que d'autres formes disent.
+    Decor(&'static str),
+}
+
 /// Une forme, complétée par son maître.
 #[derive(Clone, Copy)]
 struct Seen<'a> {
+    ours: Ours,
     own: &'a Shape,
     base: Option<&'a Shape>,
     shared: &'a Shared,
@@ -195,6 +213,12 @@ impl<'a> Seen<'a> {
     fn text(&self) -> &'a str {
         let own = self.own.text.as_ref().or_else(|| self.base?.text.as_ref());
         own.map(|text| text.trim()).unwrap_or_default()
+    }
+
+    /// Une donnée, telle que son maître ou elle-même la porte.
+    fn property(&self, key: &str) -> Option<&'a str> {
+        let own = self.own.properties.iter().find(|own| own.key == key)?;
+        own.value.as_deref()
     }
 
     /// Ce que son maître lui recopie, et ce que coûte de les réunir.
@@ -261,7 +285,12 @@ pub fn flatten<'a>(
         ranks.entry(&shape.id).or_insert(rank);
     }
     let bases = bases(shapes, shared);
+    let taken = taken(sheet, &ranks);
+    let ours: Vec<Ours> = (0..shapes.len())
+        .map(|rank| ours(&shapes[rank], bases[rank].1.is_some(), taken[rank]))
+        .collect();
     let seen = |rank: usize| Seen {
+        ours: ours[rank],
         own: &shapes[rank],
         base: bases[rank].1,
         shared,
@@ -376,6 +405,53 @@ pub fn flatten<'a>(
     })
 }
 
+/// Les formes où quelque chose est collé, et les groupes où elles sont.
+fn taken(sheet: &Sheet, ranks: &HashMap<&str, usize>) -> Vec<bool> {
+    let mut taken = vec![false; sheet.shapes.len()];
+    for glue in &sheet.glues {
+        let mut next = ranks.get(glue.to.as_str()).copied();
+        while let Some(rank) = next.filter(|rank| !taken[*rank]) {
+            taken[rank] = true;
+            next = sheet.shapes[rank].parent;
+        }
+    }
+    taken
+}
+
+/// Lit notre marque. Quelqu'un a pu la copier ou la changer dans Visio : un décor n'est cru que s'il ressemble à ceux que nous écrivons,
+/// car il ne se lit pas.
+fn ours(shape: &Shape, has_base: bool, is_taken: bool) -> Ours {
+    let Some(mark) = shape.mark.as_deref() else {
+        return Ours::No;
+    };
+    if mark == "1" {
+        return Ours::Data;
+    }
+    let Some(decor) = DECORS.iter().find(|decor| **decor == mark) else {
+        return Ours::No;
+    };
+    let is_line = shape.cells.get("BeginX").is_some() && shape.cells.get("EndX").is_some();
+    let has_data = shape
+        .properties
+        .iter()
+        .any(|own| OURS.contains(&own.key.as_str()));
+    let is_plain = !has_base && shape.master.is_none() && !is_taken && !has_data && shape.sort == Sort::Shape;
+    if is_plain && is_line == (*decor == "brin") {
+        Ours::Decor(decor)
+    } else {
+        Ours::No
+    }
+}
+
+/// Le type qui a exactement ce nom, avec ou sans le numéro qui distingue deux tailles.
+fn exact_kind(name: &str) -> Option<&'static str> {
+    let is_rank = |end: &str| !end.is_empty() && end.bytes().all(|byte| byte.is_ascii_digit());
+    let short = name.rsplit_once(' ').filter(|(_, end)| is_rank(end));
+    let find = |name: &str| kyf_catalog::all().iter().find(|kind| kind.name == name);
+    let kind = find(name).or_else(|| find(short?.0))?;
+    Some(kind.key)
+}
+
 /// Le maître de chaque forme, et la forme du maître dont elle vient.
 fn bases<'a>(shapes: &[Shape], shared: &'a Shared) -> Vec<(Option<&'a Master>, Option<&'a Shape>)> {
     let mut found: Vec<(Option<&Master>, Option<&'a Master>, Option<&'a Shape>)> =
@@ -401,6 +477,29 @@ fn look(shape: &Seen, master: Option<&Master>, is_part: bool) -> Look {
     }
     if shape.own.sort == Sort::Object {
         return Look::Object;
+    }
+    if let Ours::Decor(_) = shape.ours {
+        return Look::Text;
+    }
+    if shape.ours == Ours::Data {
+        // Une forme sans type est une ligne de la légende. Un type inconnu, ou le type d'une forme à maître, se lit plus bas.
+        match (shape.property("type"), master) {
+            (None, None) => return Look::Text,
+            (Some(given), _) => {
+                if let Some(kind) = kyf_catalog::find(given) {
+                    // Le maître dit un autre type : l'un des deux a été changé, c'est à l'utilisateur de choisir.
+                    let drawn = master.and_then(|master| {
+                        master.kind.or(match master.look {
+                            Some(Look::Device(kind, _)) => kind,
+                            _ => None,
+                        })
+                    });
+                    let is_unsure = drawn.is_some_and(|drawn| drawn != kind.key);
+                    return Look::Device(Some(kind.key), is_unsure);
+                }
+            }
+            _ => {}
+        }
     }
     let label = shape.text();
     let role = shape
@@ -570,10 +669,26 @@ fn draw_line(
             .styled(name, 0)
             .is_some_and(|arrow| arrow != "0" && arrow != "Themed")
     });
+    // Un câble de kyfTopo dit sa forme, même si son tracé est droit ; tout autre tiret y est celui de son support.
+    let is_ours = shape.ours != Ours::No;
+    let is_angled = if is_ours {
+        shape.get("ShapeRouteStyle") == Some("1")
+    } else {
+        is_angled
+    };
+    let dash = if is_ours && !["2", "3"].contains(&shape.get("LinePattern").unwrap_or("1")) {
+        0
+    } else {
+        dash
+    };
     let shape_rank = if is_curved { 2 } else { usize::from(is_angled) };
     let color = shape.own.cells.get("LineColor");
     let usual = shape.base.and_then(|base| base.cells.get("LineColor"));
-    let has_color = color.is_some_and(|own| !["Themed", "0", "#000000"].contains(&own) && Some(own) != usual);
+    let has_color = if shape.ours == Ours::Data {
+        color.is_some_and(|own| !is_medium_color(shape.property("support"), own))
+    } else {
+        color.is_some_and(|own| !["Themed", "0", "#000000"].contains(&own) && Some(own) != usual)
+    };
     // Les mots de draw.io, que lit la suite.
     drawn.style = [
         ["", "edgeStyle=orthogonalEdgeStyle;", "curved=1;"][shape_rank],
@@ -660,6 +775,22 @@ fn along(route: &[Position], to: Position) -> f64 {
     if place.abs() > 0.5 { place } else { 0.0 }
 }
 
+/// Les données que kyfTopo écrit pour se relire, les mêmes que dans draw.io.
+const OURS: [&str; 11] = [
+    "type", "nom", "ip", "support", "portA", "portB", "vlanA", "vlanB", "debit", "vlan", "couleur",
+];
+
+/// Les décors que kyfTopo écrit.
+const DECORS: [&str; 4] = ["fond", "etiquette", "cercle", "brin"];
+
+/// Vrai si un câble de ce support a cette couleur, dans l'un de nos thèmes.
+fn is_medium_color(support: Option<&str>, color: &str) -> bool {
+    let token = kyf_layout::medium_stroke(Some(medium(support))).token;
+    let themes = [Theme::Light, Theme::Dark, Theme::Contrast];
+    let mut usual = themes.iter().map(|theme| Color(theme.color(token)).to_string());
+    usual.any(|usual| usual.eq_ignore_ascii_case(color))
+}
+
 /// Le masque de sous-réseau d'une adresse, en nombre de bits : 24 pour 255.255.255.0.
 fn prefix(mask: &str) -> Option<u32> {
     let mask = u32::from(mask.trim().parse::<std::net::Ipv4Addr>().ok()?);
@@ -668,6 +799,22 @@ fn prefix(mask: &str) -> Option<u32> {
 
 /// Les données de forme : l'adresse et le nom sont repris s'ils se lisent, les autres sont citées par leur nom.
 fn read_data(shape: &Seen, drawn: &mut Drawn) {
+    // Nos données, chacune une fois : ce qui a été ajouté dans Visio se lit et se compte comme ailleurs.
+    let mut known: Vec<&Property> = Vec::new();
+    match shape.ours {
+        Ours::No => {}
+        Ours::Data => {
+            for name in OURS {
+                let own = shape.own.properties.iter().find(|own| own.key == name);
+                if let Some((own, value)) = own.and_then(|own| Some((own, own.value.clone()?))) {
+                    known.push(own);
+                    drawn.data.push((name, value));
+                }
+            }
+        }
+        Ours::Decor(decor) => drawn.data.push(("decor", decor.to_owned())),
+    }
+    let is_ours = shape.ours != Ours::No;
     let bases = shape
         .base
         .map(|base| base.properties.as_slice())
@@ -684,6 +831,7 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
         .own
         .properties
         .iter()
+        .filter(|own| !known.iter().any(|known| std::ptr::eq(*known, *own)))
         .filter_map(|own| {
             let value = own.value.as_deref().filter(|value| !value.trim().is_empty())?;
             let is_usual = bases
@@ -700,6 +848,7 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
     let find = |names: &[&str]| filled.iter().position(|one| is_called(one, names));
     let mut taken = Vec::new();
     if !drawn.is_line
+        && !is_ours
         && let Some(at) = find(&["ipaddress", "ip", "adresseip", "managementip"])
     {
         let (rest, address) = text::split_address(&one_line(filled[at].2));
@@ -720,6 +869,7 @@ fn read_data(shape: &Seen, drawn: &mut Drawn) {
     }
     // Le nom ne sert que sans étiquette, ou s'il la répète.
     if !drawn.is_line
+        && !is_ours
         && let Some(at) = find(&["networkname", "hostname", "nomreseau", "nomdhote"])
     {
         let name = one_line(filled[at].2);

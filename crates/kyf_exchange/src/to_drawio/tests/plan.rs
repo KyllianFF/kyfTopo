@@ -191,7 +191,20 @@ fn values(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn check_plan(seed: u64) {
+/// Ce que dit un fichier : ses textes et ses données, avec leur nom, et son compte rendu.
+type Written = (Vec<(String, String)>, Report);
+
+/// `write` écrit le schéma et déplie le fichier.
+pub(crate) fn check_plans(write: impl Fn(&Document, &kyf_layout::Layout, &Options) -> Written) {
+    let count = std::env::var("KYFTOPO_ESSAIS")
+        .ok()
+        .and_then(|count| count.parse().ok());
+    for seed in 0..count.unwrap_or(COUNT) {
+        check_plan(seed, &write);
+    }
+}
+
+fn check_plan(seed: u64, write: &impl Fn(&Document, &kyf_layout::Layout, &Options) -> Written) {
     let random = &mut Random::new(seed);
     let document = document(random);
     let options = Options {
@@ -201,7 +214,7 @@ fn check_plan(seed: u64) {
         ..Options::default()
     };
     let layout = kyf_layout::layout(&document);
-    let export = write(&document, &layout, &options).unwrap();
+    let (values, report) = write(&document, &layout, &options);
     let settings = document.labels();
 
     // Tout ce que disent les étiquettes, même celles qui n'ont pas de place.
@@ -227,7 +240,6 @@ fn check_plan(seed: u64) {
     let plan_words: BTreeSet<&str> = plan.iter().flat_map(|line| words(line)).collect();
     let is_said = |word: &str| plan_words.contains(word);
 
-    let values = values(&export.text);
     for (key, value) in &values {
         let context = || {
             format!(
@@ -269,7 +281,7 @@ fn check_plan(seed: u64) {
 
     // Chaque nom de port, d'agrégat ou de VLAN du fichier contient une adresse : masquées, tous sont signalés.
     let leaks = leaks(&document, &layout, &options);
-    assert_eq!(leaks, export.report.leaks);
+    assert_eq!(leaks, report.leaks);
     if options.hide_addresses {
         assert_eq!(leaks.total(), leaks.texts().len());
         let known: BTreeSet<&str> = leaks.texts().iter().flat_map(|leak| words(&leak.text)).collect();
@@ -286,12 +298,10 @@ fn check_plan(seed: u64) {
 
 #[test]
 fn le_fichier_ne_dit_que_ce_que_disent_les_etiquettes() {
-    let count = std::env::var("KYFTOPO_ESSAIS")
-        .ok()
-        .and_then(|count| count.parse().ok());
-    for seed in 0..count.unwrap_or(COUNT) {
-        check_plan(seed);
-    }
+    check_plans(|document, layout, options| {
+        let export = write(document, layout, options).unwrap();
+        (values(&export.text), export.report)
+    });
 }
 
 /// Un faisceau d'agrégat de deux câbles, dont chacun choisit s'il montre ses ports.

@@ -3,6 +3,9 @@
 //! La scène est peinte telle quelle à chaque image, à la taille finale en pixels physiques : le texte est mis en
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
+pub mod miniature;
+pub mod viewer;
+
 use crate::cables;
 use crate::drawings::{Drawings, WHITE, push_quad};
 use crate::input;
@@ -91,6 +94,8 @@ pub struct Canvas {
     was_held: bool,
     /// Où est le pointeur, s'il survole quelque chose.
     pointer: Option<Point>,
+    /// Ce qui se touche sur le plan sans être à lui, à cette image.
+    pub taken: Vec<Rect>,
     pasting: input::Pasting,
     /// Un bouton de la souris vient d'être enfoncé sur le plan.
     pub pressed: bool,
@@ -243,6 +248,9 @@ impl Canvas {
                 input.pointer.button_double_clicked(egui::PointerButton::Primary),
             )
         });
+        // Un bouton posé sur le plan même.
+        let taken = std::mem::take(&mut self.taken);
+        let is_taken = |pos: Pos2| taken.iter().any(|place| place.contains(pos));
         // Une barre, un panneau ou un menu couvre le plan.
         let is_plan = |pos: Pos2| {
             let layer = ctx.layer_id_at(pos);
@@ -289,7 +297,7 @@ impl Canvas {
                         let is_second = twice && button == kyf_app::tools::Button::Primary && is_plan(pos);
                         second = is_second.then_some(Input::DoubleClick { at });
                         Input::Release { at, button, mods }
-                    } else if is_plan(pos) {
+                    } else if is_plan(pos) && !is_taken(pos) {
                         self.pressed = true;
                         menu::close(ctx);
                         if is_elsewhere {
@@ -812,7 +820,8 @@ impl Brush<'_> {
         for (more, token) in CABLE_OUTLINE {
             for (item, target) in &*cables {
                 if matches!(target, Some(Target::Cable(rank)) if self.focus.is_chosen_cable(*rank)) {
-                    self.outline(item, *target, more, token);
+                    let color = self.color(token);
+                    self.outline(item, *target, more, color);
                 }
             }
         }
@@ -822,8 +831,7 @@ impl Brush<'_> {
     }
 
     /// Le trait d'un câble, plein et plus large de `more`.
-    fn outline(&mut self, item: &Item, target: Option<Target>, more: f32, token: Token) {
-        let color = self.color(token);
+    fn outline(&mut self, item: &Item, target: Option<Target>, more: f32, color: Color32) {
         let extra = self.relief.extra(target);
         match &item.shape {
             kyf_scene::Shape::Path { path, stroke } => {

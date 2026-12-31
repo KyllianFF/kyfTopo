@@ -1,4 +1,4 @@
-//! Le message bref en bas du plan, et son bouton « Annuler » (planche 3D).
+//! Le message bref en bas du plan, et son bouton : « Annuler » (planche 3D), ou celui d'une phrase sur un fichier (1G).
 
 use crate::bar::EDGE;
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
@@ -7,6 +7,8 @@ use eframe::egui::{
     self, Align2, Color32, Margin, Rect, Sense, Stroke, Ui, WidgetInfo, accesskit::Role, pos2,
     text::LayoutJob, vec2,
 };
+use kyf_app::file_texts::{self, Phrase};
+use kyf_app::files::Work;
 use kyf_app::plan::Version;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts::Notice;
@@ -18,10 +20,21 @@ const WIDTH: f32 = 540.0;
 /// Entre le dessin, le texte et le bouton.
 const GAP: f32 = 11.0;
 
+/// Ce que le bouton d'un message demande.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pressed {
+    /// Annuler le dernier pas.
+    Undo,
+    /// Faire ce que dit cette phrase, pour cet onglet.
+    File(file_texts::Button, Work),
+}
+
 struct Shown {
     notice: Notice,
-    /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être.
-    version: Version,
+    /// Le bouton d'une phrase sur un fichier.
+    button: Option<(file_texts::Button, Work)>,
+    /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
+    version: Option<Version>,
     left: f64,
     /// L'heure de l'image d'avant.
     before: Option<f64>,
@@ -38,13 +51,33 @@ pub struct Notices {
 impl Notices {
     /// Montre un message, à la place de l'autre. `version` : l'état du document.
     pub fn say(&mut self, notice: Notice, version: Version) {
+        self.put(notice, None, Some(version));
+    }
+
+    /// Montre une phrase sur le fichier de cet onglet.
+    pub fn tell(&mut self, phrase: Phrase, work: Work) {
+        let notice = Notice {
+            name: phrase.name,
+            text: phrase.text,
+            undoes: None,
+        };
+        self.put(notice, phrase.button.map(|button| (button, work)), None);
+    }
+
+    fn put(&mut self, notice: Notice, button: Option<(file_texts::Button, Work)>, version: Option<Version>) {
         self.shown = Some(Shown {
             notice,
+            button,
             version,
             left: STAYS,
             before: None,
             was_held: false,
         });
+    }
+
+    /// Vrai si un message est à l'écran, ou attend d'y être.
+    pub fn is_shown(&self) -> bool {
+        self.shown.is_some()
     }
 
     /// Efface le message.
@@ -61,7 +94,7 @@ impl Notices {
     }
 
     /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. `hint` : ce qui se dit quand il n'y en a pas,
-    /// tant qu'il le faut. Vrai si « Annuler » est cliqué, puis s'il avait le clavier.
+    /// tant qu'il le faut. Rend le bouton cliqué, puis vrai s'il avait le clavier.
     pub fn show(
         &mut self,
         ui: &Ui,
@@ -69,23 +102,32 @@ impl Notices {
         version: Version,
         hint: Option<Notice>,
         bottom: f32,
-    ) -> (bool, bool) {
+    ) -> (Option<Pressed>, bool) {
         let now = ui.input(|input| input.time);
         self.shown
-            .take_if(|shown| shown.version != version || shown.left <= 0.0);
+            .take_if(|shown| shown.version.is_some_and(|own| own != version) || shown.left <= 0.0);
+        let button = self.shown.as_ref().and_then(|shown| shown.button);
         // Le nœud existe toujours : seul son changement est annoncé.
         let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
         let said = notice.as_ref().map(|notice| {
             // Le bouton est loin au clavier : la touche se dit avec le message.
             let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
             let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
-            format!("{notice}{undo}")
+            let again = button.filter(|(button, _)| *button == file_texts::Button::Reopen);
+            let again = again.and_then(|_| shortcuts::of(Action::ReopenTab));
+            let again = again.map_or_else(String::new, |line| format!(" {} rouvre.", line.key()));
+            format!("{notice}{undo}{again}")
         });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
         let Some(notice) = notice else {
-            return (false, false);
+            return (None, false);
         };
         let undoes = notice.undoes == Some(version);
+        let pressed = match button {
+            Some((button, work)) => Some(Pressed::File(button, work)),
+            None => undoes.then_some(Pressed::Undo),
+        };
+        let has_button = pressed.is_some();
         let area = egui::Area::new(egui::Id::unique("Message"))
             .accessible_name("Message")
             .role(Role::Group)
@@ -98,17 +140,17 @@ impl Notices {
                     .shadow(shadow(palette))
                     .inner_margin(Margin {
                         left: 12,
-                        right: if undoes { 5 } else { 12 },
+                        right: if has_button { 5 } else { 12 },
                         top: 5,
                         bottom: 5,
                     });
-                let inner = frame.show(ui, |ui| content(ui, palette, &notice, undoes)).inner;
+                let inner = frame.show(ui, |ui| content(ui, palette, &notice, pressed)).inner;
                 bound(ui);
                 inner
             });
         let (clicked, has_focus) = area.inner;
         let Some(shown) = &mut self.shown else {
-            return (false, false);
+            return (None, false);
         };
         // Le temps s'arrête tant que l'on est dessus.
         let is_held = has_focus || area.response.contains_pointer();
@@ -122,17 +164,21 @@ impl Notices {
         if clicked {
             self.shown = None;
         }
-        (clicked, has_focus)
+        (pressed.filter(|_| clicked), has_focus)
     }
 }
 
 /// Le dessin, la phrase et le bouton. Rend vrai s'il est cliqué, puis s'il a le clavier.
-fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, undoes: bool) -> (bool, bool) {
-    let undo = Button::text("Annuler", Look::Framed)
-        .with(Glyph::Undo)
-        .tip("Annuler (Ctrl+Z)")
-        .small();
-    let button = if undoes { undo.needs(ui) + GAP } else { 0.0 };
+fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed>) -> (bool, bool) {
+    let shown = does.map(|does| match does {
+        Pressed::Undo => Button::text("Annuler", Look::Framed)
+            .with(Glyph::Undo)
+            .tip("Annuler (Ctrl+Z)")
+            .small(),
+        Pressed::File(button, _) => Button::text(button.text(), Look::Framed).small(),
+    });
+    let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);
+    let undoes = does == Some(Pressed::Undo);
     let icon = if undoes { 16.0 + GAP } else { 0.0 };
     let room = ui.ctx().content_rect().width() - 2.0 * EDGE - 26.0 - button - icon;
     let mut job = LayoutJob::default();
@@ -155,12 +201,12 @@ fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, undoes: bool) -> (bo
     }
     let corner = pos2(rect.left() + icon, rect.center().y - galley.size().y / 2.0);
     ui.painter().galley(corner, galley, palette.ink);
-    if !undoes {
+    let Some(shown) = shown else {
         return (false, false);
-    }
+    };
     let place = Rect::from_min_max(pos2(rect.right() - button + GAP, rect.top()), rect.max);
     let place = Rect::from_center_size(place.center(), vec2(place.width(), SMALL_HEIGHT));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
-    let response = undo.show(&mut child, palette);
+    let response = shown.show(&mut child, palette);
     (response.clicked(), response.has_focus())
 }
