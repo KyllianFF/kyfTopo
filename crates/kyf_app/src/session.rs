@@ -15,7 +15,7 @@ pub use keyboard::{Spot, Spots};
 use crate::files::Saving;
 use crate::focus::{Chosen, Focus, Target};
 use crate::plan::{Plan, Version};
-use change::{Beside, Drag};
+use change::{Aside, Drag};
 use kyf_edit::{History, Ids};
 use kyf_format::{Access, Kept};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
@@ -101,7 +101,7 @@ pub struct Session {
     access: Access,
     /// Vrai si rien ne peut l'enregistrer : on regarde seulement.
     frozen: bool,
-    history: History<Beside>,
+    history: History<Aside>,
     ids: Ids,
     /// Le déplacement en cours.
     drag: Option<Drag>,

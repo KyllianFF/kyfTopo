@@ -70,21 +70,21 @@ impl From<ModelError> for Refused {
 /// Les routes : avec elles, annuler rend aussi le même dessin. `back` mène de la mémoire d'après le pas à celle d'avant, et
 /// `forth` l'inverse.
 #[derive(Debug, Default)]
-pub(super) struct Beside {
+pub(super) struct Aside {
     back: Lost,
     forth: Lost,
     /// Les mots inconnus du fichier que ce pas a remplacés.
     words: Forgotten,
 }
 
-impl Beside {
+impl Aside {
     fn set_routes(&mut self, before: &Hints, after: &Hints) {
         self.back = before.lost_in(after);
         self.forth = after.lost_in(before);
     }
 }
 
-impl Extra for Beside {
+impl Extra for Aside {
     fn weight(&self) -> usize {
         (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight()
     }
