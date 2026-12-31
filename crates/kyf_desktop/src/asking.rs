@@ -68,7 +68,7 @@ enum Shown {
 
 impl Shown {
     /// Vrai si l'une de ses réponses fait perdre quelque chose, même gardé dans les versions précédentes, ou l'expose.
-    fn discards(&self) -> bool {
+    fn discards(&self, export: &Exporting) -> bool {
         match self {
             Self::Question(question) => match question {
                 Question::Leave(_)
@@ -81,7 +81,8 @@ impl Shown {
             },
             // « Écarter ».
             Self::Recovery => true,
-            Self::Refusal(_) | Self::Import(_) | Self::Export(_) => false,
+            Self::Export(_) => export.discards(),
+            Self::Refusal(_) | Self::Import(_) => false,
         }
     }
 }
@@ -206,7 +207,8 @@ impl Asking {
         self.shown = next;
         self.number += u64::from(comes);
         let what = self.shown.is_some().then(|| layer().id.with(self.number));
-        let discards = self.shown.as_ref().is_some_and(Shown::discards);
+        let shown = self.shown.as_ref();
+        let discards = shown.is_some_and(|shown| shown.discards(&self.export));
         echo::asks(ui.ctx(), layer().id, what, discards);
         let answer = self.show_one(ui, palette, question, tabs, clock, is_new);
         // Un clic ou une touche de cette image répondait à la question d'avant : personne n'a encore lu celle-ci.
