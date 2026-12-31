@@ -579,13 +579,14 @@ impl<D: Disk> FileDesk<D> {
         ))
     }
 
-    /// Vrai si ce fichier n'est sûrement plus là : son disque fixe le dit, ou son dossier répond, sans lui. Un partage coupé ou une clé
-    /// débranchée ne disent rien.
+    /// Vrai si ce fichier n'est sûrement plus là : son disque fixe le dit, ou le dossier de son partage répond, sans lui. Un partage coupé
+    /// ne dit rien. Un lecteur amovible non plus, même s'il répond : c'en est peut-être un autre, à la même lettre. La même règle que
+    /// [`crate::tabs::Recents::is_surely_missing`].
     fn is_gone(&self, path: &Path) -> Result<bool, Failure> {
         Ok(match self.disk.whereabouts(path) {
             Whereabouts::Missing(_) => true,
-            Whereabouts::Here | Whereabouts::Online => false,
-            Whereabouts::Far | Whereabouts::Unsure => {
+            Whereabouts::Here | Whereabouts::Online | Whereabouts::Unsure => false,
+            Whereabouts::Far => {
                 let sight = self.seek(path)?;
                 sight.is_absent && (sight.target == path || RecentId::of(&sight.target) == RecentId::of(path))
             }

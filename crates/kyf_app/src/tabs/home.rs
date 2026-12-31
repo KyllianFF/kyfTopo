@@ -172,7 +172,7 @@ impl Recents {
         true
     }
 
-    fn drop_drawing(&mut self, id: RecentId) {
+    pub(super) fn drop_drawing(&mut self, id: RecentId) {
         self.drawings.retain(|(one, _)| *one != id);
         self.sought.remove(&id);
     }
@@ -239,8 +239,8 @@ impl Tabs {
         self.open_from([path], Some(From::Sought(id)));
     }
 
-    /// `print` : l'empreinte de ce fichier. Les versions ne suivent que s'il a le contenu que l'on connaissait. `was_open` : ce travail
-    /// l'avait déjà.
+    /// `print` : l'empreinte de ce fichier. Les versions ne suivent que s'il a le contenu que l'on connaissait. La ligne part quand elles
+    /// ont suivi. `was_open` : ce travail l'avait déjà.
     pub(super) fn follow_recent(
         &mut self,
         id: RecentId,
@@ -249,21 +249,18 @@ impl Tabs {
         print: Option<String>,
         was_open: bool,
     ) {
-        let now = RecentId::of(place);
-        if now != id {
-            if let (Some(line), Some(print)) = (self.recents.get(id), print) {
-                let job = ShelfJob::Move {
-                    work,
-                    old: line.path.clone(),
-                    new: place.to_owned(),
-                    proof: Proof::Content(print),
-                    was_open,
-                };
-                self.out.push(Demand::Shelf(job));
-            }
-            self.recents.lines.retain(|line| line.id() != id);
-            self.recents.drop_drawing(id);
-            self.out.push(Demand::Shelf(ShelfJob::Follow(id, now)));
+        let mut all = self.recents.lines.iter().chain(&self.recents.hidden);
+        let line = all.find(|line| line.id() == id);
+        if let Some(line) = line.filter(|_| RecentId::of(place) != id) {
+            self.lead(ShelfJob::Move {
+                work,
+                old: line.path.clone(),
+                new: place.to_owned(),
+                // Sans empreinte, rien ne prouve que c'est le même.
+                proof: Proof::Content(print.unwrap_or_default()),
+                has_line: true,
+                was_open,
+            });
         }
     }
 

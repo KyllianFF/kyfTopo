@@ -489,7 +489,7 @@ fn is_too_large(failure: &Failure) -> bool {
             error,
             FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge)
         ),
-        Failure::Unsure | Failure::Taken(_) | Failure::Crash => false,
+        Failure::Unsure | Failure::Taken(_) | Failure::Moving | Failure::Crash => false,
     }
 }
 
@@ -692,6 +692,9 @@ pub fn why(failure: &Failure) -> String {
     }
     if matches!(failure, Failure::Taken(_)) {
         return "Un onglet l'a déjà ouvert.".to_owned();
+    }
+    if *failure == Failure::Moving {
+        return spaced("Ses versions changent encore de place : réessayez dans un instant.");
     }
     if is_too_large(failure) {
         return spaced("Ce schéma dépasse 136 Mo.");

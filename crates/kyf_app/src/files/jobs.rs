@@ -1,6 +1,6 @@
 //! Ce qui se demande au disque, et ce qu'il répond. Rien de cela ne porte d'octets : une demande ne coûte rien à la fenêtre.
 
-use super::{Foreign, Note, Removal, Removed, Saving, ShelfJob, ShelfReply};
+use super::{Foreign, Moved, Note, Removal, Removed, Saving, ShelfJob, ShelfReply};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_format::{Access, FormatError};
@@ -181,6 +181,8 @@ pub enum Failure {
     Unsure,
     /// Cet onglet a ouvert ce fichier par un autre chemin : rien n'est retiré.
     Taken(Work),
+    /// Ses versions suivent encore un fichier retrouvé : on ne sait pas ce qui partirait, et rien n'est retiré.
+    Moving,
     /// Un défaut du programme, arrêté avant de gêner les autres schémas.
     Crash,
 }
@@ -194,6 +196,7 @@ impl Failure {
             Self::Crash => "APP-002",
             Self::Unsure => "APP-003",
             Self::Taken(_) => "APP-004",
+            Self::Moving => "APP-005",
         }
     }
 
@@ -209,7 +212,7 @@ impl Failure {
     pub(crate) fn is_doubtful(&self) -> bool {
         match self {
             Self::Storage(error) => matches!(error.step, Step::Replace | Step::Verify),
-            Self::Format(_) | Self::Unsure | Self::Taken(_) => false,
+            Self::Format(_) | Self::Unsure | Self::Taken(_) | Self::Moving => false,
             Self::Crash => true,
         }
     }
@@ -475,7 +478,7 @@ impl Reply {
                 | ShelfReply::Looked(work, ..)
                 | ShelfReply::Counted(work, _)
                 | ShelfReply::Kept(work, ..)
-                | ShelfReply::Stayed(work, _)
+                | ShelfReply::Moved(Moved { work, .. })
                 | ShelfReply::Erased(work, _) => Some(*work),
             },
         }

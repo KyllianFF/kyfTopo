@@ -184,12 +184,22 @@ impl Recents {
         left
     }
 
-    /// Cette ligne suit maintenant un autre fichier, déjà dans la liste : elle s'en va, et lui laisse son épingle.
-    pub fn follow<D: Disk>(&self, disk: &D, id: RecentId, now: RecentId) -> Result<(), Failure> {
+    /// Cette ligne suit maintenant un autre fichier, déjà dans la liste : elle lui laisse son épingle, et s'en va. `has_more` : ce poste
+    /// garde encore autre chose à l'ancienne place, et elle y reste.
+    pub fn follow<D: Disk>(
+        &self,
+        disk: &D,
+        id: RecentId,
+        now: RecentId,
+        has_more: bool,
+    ) -> Result<(), Failure> {
         let mut pinned = false;
         self.change(disk, id, |line| {
             pinned = line.pinned;
-            None
+            has_more.then_some(Line {
+                pinned: false,
+                ..line
+            })
         })?;
         if pinned { self.pin(disk, now, true) } else { Ok(()) }
     }

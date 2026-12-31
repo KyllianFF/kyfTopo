@@ -170,9 +170,10 @@ impl Tabs {
             _ => return,
         };
         self.tell_all(&doomed.path, now);
-        // Du travail est venu depuis, même enregistré, ou un onglet : la question ne le disait pas.
+        // Du travail est venu depuis, même enregistré, un onglet, ou des versions en route : la question ne le disait pas.
         let present = self.known(doomed.clone());
-        if present.states != doomed.states || !present.asks_like(&doomed, is_whole) {
+        let is_moving = is_whole && self.is_moving(RecentId::of(&doomed.path));
+        if is_moving || present.states != doomed.states || !present.asks_like(&doomed, is_whole) {
             let then = if is_whole { Then::Weigh } else { Then::Recycle };
             self.settle_at(doomed.work, doomed.path, then, now);
             return;
@@ -264,10 +265,12 @@ impl Tabs {
                 let keeping = &tab.keeping;
                 keeping.has_unsaved() && (keeping.failure().is_some() || keeping.lock().is_some())
             };
-            let is_ready =
+            let is_settled =
                 !self.is_putting_aside(&path) && self.tabs_of(&path).all(|tab| tab.keeping.is_settled());
-            let is_blocked = !is_ready && (is_late || self.tabs_of(&path).any(is_stuck));
-            if !is_ready && !is_blocked && !self.is_leaving {
+            let is_blocked = !is_settled && (is_late || self.tabs_of(&path).any(is_stuck));
+            let is_moving = self.is_moving(RecentId::of(&path));
+            let is_ready = (is_settled || is_blocked) && (is_late || !is_moving);
+            if !is_ready && !self.is_leaving {
                 rank += 1;
                 continue;
             }
@@ -286,6 +289,8 @@ impl Tabs {
                     let away = self.set_away(&path, now);
                     self.ask(work, path.clone(), then, away, Removal::Recycle(path));
                 }
+                // La question ne saurait pas ce qui partirait.
+                _ if is_moving => self.say(work, Notice::NotRemoved(shown_name(&path), Failure::Moving)),
                 // Un travail qui ne s'écrit pas : la question le dira.
                 _ => self.ask(work, path.clone(), then, Vec::new(), Removal::Weigh(path)),
             }

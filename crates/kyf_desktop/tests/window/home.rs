@@ -107,7 +107,7 @@ impl Store for Shelved {
             return;
         };
         let mut lines = self.lines.lock().unwrap();
-        let is_changed = matches!(job, ShelfJob::Pin(..));
+        let mut is_changed = matches!(job, ShelfJob::Pin(..));
         match job {
             ShelfJob::Pin(id, is_pinned) => {
                 asked.push("épingler");
@@ -119,9 +119,11 @@ impl Store for Shelved {
                 asked.push("retirer");
                 lines.retain(|(line, _)| line.id() != id);
             }
-            ShelfJob::Follow(id, _) => {
+            ShelfJob::Move { ref old, .. } => {
                 asked.push("suivre");
-                lines.retain(|(line, _)| line.id() != id);
+                lines.retain(|(line, _)| line.id() != RecentId::of(old));
+                self.replies.extend(job.nowhere().map(Reply::Shelf));
+                is_changed = true;
             }
             ShelfJob::Preview(id) => {
                 asked.push("aperçu");

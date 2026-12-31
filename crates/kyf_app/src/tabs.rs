@@ -373,6 +373,8 @@ pub struct Tabs {
     unprotected: Option<(Work, PathBuf)>,
     recents: Recents,
     history: Option<History>,
+    /// Les fichiers retrouvés dont les versions sont en route, de cette place à cette autre.
+    moving: Vec<(RecentId, RecentId)>,
     removing: removal::Removing,
     clipboard: Clipboard,
     out: Vec<Demand>,
@@ -1263,13 +1265,7 @@ impl Tabs {
             ShelfReply::Counted(work, counts) => self.counted(work, &counts),
             ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
-            // Son message est là où il s'est ouvert ; fermé depuis, il n'y a plus rien à dire.
-            ShelfReply::Stayed(work, was_open) => {
-                if let Some(tab) = self.get(work) {
-                    let name = tab.name();
-                    self.say(work, Notice::VersionsStayed(name, was_open));
-                }
-            }
+            ShelfReply::Moved(moved) => self.moved(moved),
             ShelfReply::Erased(work, left) => self.cleared(work, left),
         }
     }

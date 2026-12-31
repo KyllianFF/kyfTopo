@@ -4,7 +4,7 @@ use crate::detour::{Act, Detour, Gate};
 use crate::faux_disque::FakeDisk;
 use kyf_app::files::{
     Demand, Errand, FileDesk, FileJob, FileReply, RecoveryDesk, RecoveryJob, RecoveryReply, Registry, Reply,
-    ShelfDesk, Spot, State, Work, open,
+    ShelfDesk, ShelfJob, Spot, State, Work, open,
 };
 use kyf_app::model::{Document, Position};
 use kyf_app::plan::Version;
@@ -135,6 +135,9 @@ pub struct World {
     registry: Registry,
     recovery: (Line<Work, RecoveryJob>, RecoveryDesk<Rough>),
     shelf: ShelfDesk<Rough>,
+    /// Vrai : le fil des récents et des versions ne commence plus rien. Ses demandes attendent.
+    pub is_shelf_mute: bool,
+    shelf_waiting: VecDeque<ShelfJob>,
     /// Le temps que prend le plan de chaque version. `None` : il n'arrive jamais.
     pub plans: Option<Duration>,
     /// Le plan en calcul, et depuis quand.
@@ -176,6 +179,8 @@ impl World {
             lasts: ms(20),
             registry: Registry::default(),
             shelf: ShelfDesk::new(rough.clone(), Path::new(LOCAL).join("recents"), versions.clone()),
+            is_shelf_mute: false,
+            shelf_waiting: VecDeque::new(),
             recovery: (Line::new(), RecoveryDesk::new(rough.clone(), recovery, versions)),
             rough,
             disk,
@@ -280,11 +285,16 @@ impl World {
                         self.sent.push((self.now, recovery_job(&job)));
                         self.recovery.0.waiting.push_back((work, job));
                     }
-                    Demand::Shelf(job) => {
-                        if let Some(reply) = self.shelf.run(job) {
-                            self.tabs.receive(Reply::Shelf(reply), self.now);
-                        }
-                    }
+                    Demand::Shelf(job) => self.shelf_waiting.push_back(job),
+                }
+            }
+            let mut has_told = false;
+            while !self.is_shelf_mute
+                && let Some(job) = self.shelf_waiting.pop_front()
+            {
+                if let Some(reply) = self.shelf.run(job) {
+                    self.tabs.receive(Reply::Shelf(reply), self.now);
+                    has_told = true;
                 }
             }
             self.left.append(&mut left);
@@ -315,7 +325,7 @@ impl World {
                 Some(Reply::Recovery(work, desk.run(work, job)))
             });
             replies.push(self.recovery.0.arrived(self.now));
-            let any = replies.iter().any(Option::is_some);
+            let any = has_told || replies.iter().any(Option::is_some);
             for reply in replies.into_iter().flatten().flatten() {
                 let is_theirs = matches!(&reply, Reply::File(_, FileReply::Theirs(_)));
                 self.tabs.receive(reply, self.now);

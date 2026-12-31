@@ -5,7 +5,7 @@ use crate::faux_disque::{Breakdown, FakeDisk, FakeDress, When};
 use crate::monde::{B, World, bytes, ms, s, small};
 use crate::reprise::restarted;
 use kyf_app::file_texts;
-use kyf_app::files::{Doomed, Failure, RecentId, Work, open};
+use kyf_app::files::{Doomed, Failure, Proof, RecentId, ShelfJob, ShelfReply, Work, open};
 use kyf_app::model::Document;
 use kyf_app::tabs::{Event, KeptWork, Notice, Preview, Question, Which};
 use kyf_storage::{Cause, Disk};
@@ -1350,7 +1350,7 @@ fn une_marque_d_un_autre_format_attend() {
 /// Le fichier est déjà parti : il ne peut plus s'effacer, mais ce que ce poste en garde, si. La question le dit.
 #[test]
 fn un_fichier_deja_parti_s_efface_d_ici() {
-    for path in [T, FAR, KEY] {
+    for path in [T, FAR] {
         for is_binned in [false, true] {
             let mut world = with_a_version(path);
             let place = "/corbeille/$R7.kyftopo";
@@ -1677,4 +1677,270 @@ fn a_la_corbeille_un_travail_qui_s_ecarte_reste_une_version() {
         };
         assert_eq!(world.said(), [said]);
     }
+}
+
+/// Une autre place, où le schéma a été rangé hors de kyfTopo.
+const NEW: &str = "/schemas/neuf/plan.kyftopo";
+const MOVING: &str =
+    "« plan » n'a pas été supprimé. Ses versions changent encore de place : réessayez dans un instant.";
+
+/// Les versions de ce fichier-là.
+fn versions_of(world: &World, path: &str) -> usize {
+    let print = kyf_storage::Fingerprint::of(path.to_lowercase().as_bytes()).to_string();
+    world.under(&format!("/local/versions/{}", &print[..16])).len()
+}
+
+/// Ce schéma a des versions, et l'accueil dit qu'il n'est plus à sa place. À [`NEW`] : lui, ou un autre.
+fn moved_away(is_same: bool) -> World {
+    let mut world = with_a_version(T);
+    let content = world.disk.content(T).unwrap();
+    world.disk.other_removes(T);
+    let other = bytes(small(6));
+    world.disk.put(NEW, if is_same { &content } else { &other });
+    home(&mut world);
+    world.said();
+    world
+}
+
+/// Les versions n'ont pas pu suivre : l'ancienne ligne reste, sans son épingle, et mène à la question qui les efface. Le fichier retrouvé
+/// garde tout.
+#[test]
+fn des_versions_restees_gardent_leur_ligne() {
+    for fails in [false, true] {
+        let mut world = moved_away(fails);
+        world.tabs.pin_recent(id(T), true);
+        world.pass(s(1));
+        world.weather.borrow_mut().local = fails.then_some(5);
+        world.tabs.find_recent(id(T), NEW.into());
+        world.pass(s(3));
+        world.weather.borrow_mut().local = None;
+        assert_eq!(world.said(), [Notice::VersionsStayed("plan".into(), false)]);
+        for is_relaunched in [false, true] {
+            if is_relaunched {
+                world = relaunched(world.disk.clone());
+            }
+            home(&mut world);
+            let recents = world.tabs.recents();
+            assert!(recents.is_surely_missing(id(T)), "{fails} {is_relaunched}");
+            if !fails {
+                let pins = [T, NEW].map(|path| recents.get(id(path)).unwrap().is_pinned);
+                assert_eq!(pins, [false, true], "{is_relaunched}");
+            }
+        }
+        let content = world.disk.content(NEW);
+        let doomed = ask(&mut world, line(T));
+        assert!(doomed.is_gone() && doomed.versions() == 1);
+        erase(&mut world);
+        assert_eq!(world.said(), [Notice::Cleared("temoin-7f3".into())]);
+        assert_eq!(versions_of(&world, T), 0);
+        assert!(!is_listed(&world, T));
+        assert_eq!(world.disk.content(NEW), content);
+    }
+}
+
+/// Le courant se coupe pendant que l'accueil retrouve le fichier : tant que des versions sont à l'ancienne place, une ligne y mène.
+#[test]
+fn un_arret_pendant_que_les_versions_suivent_garde_la_ligne() {
+    for is_same in [true, false] {
+        let mut left = 0;
+        for rank in 0.. {
+            let mut world = moved_away(is_same);
+            world.disk.restart();
+            world.disk.crash(When::Before(rank));
+            world.tabs.find_recent(id(T), NEW.into());
+            world.pass(s(5));
+            if !world.disk.is_dead() {
+                break;
+            }
+            for disk in world.disk.after_reboot() {
+                let world = relaunched(disk);
+                assert!(versions_of(&world, T) + versions_of(&world, NEW) > 0, "{rank}");
+                if versions_of(&world, T) > 0 {
+                    left += 1;
+                    assert!(is_listed(&world, T), "{is_same}, coupure {rank}");
+                }
+            }
+        }
+        assert!(left > 0);
+    }
+}
+
+/// Une panne qui dure, à chaque opération : un dossier de versions illisible n'est pas vide. Dans le doute, la ligne reste.
+#[test]
+fn une_panne_pendant_que_les_versions_suivent_garde_la_ligne() {
+    let mut left = 0;
+    for rank in 0.. {
+        let mut world = moved_away(true);
+        world.disk.restart();
+        world.disk.break_down(Some(Breakdown {
+            at: rank,
+            code: 5,
+            lasts: true,
+            done_anyway: false,
+        }));
+        world.tabs.find_recent(id(T), NEW.into());
+        world.pass(s(15));
+        let is_over = world.disk.operations() <= rank;
+        world.disk.break_down(None);
+        let world = relaunched(world.disk.clone());
+        if versions_of(&world, T) > 0 {
+            left += 1;
+            assert!(is_listed(&world, T), "panne {rank}");
+        }
+        if is_over {
+            break;
+        }
+    }
+    assert!(left > 0);
+}
+
+/// Une faute du programme pendant que les versions suivent, ou un poste où rien n'est gardé : une réponse vient quand même, sinon plus rien
+/// de ces deux fichiers ne s'effacerait.
+#[test]
+fn des_versions_en_route_ont_toujours_une_reponse() {
+    let job = ShelfJob::Move {
+        work: Work::start(),
+        old: T.into(),
+        new: NEW.into(),
+        proof: Proof::Given(None),
+        has_line: true,
+        was_open: false,
+    };
+    let Some(ShelfReply::Moved(moved)) = job.nowhere() else {
+        panic!("pas de réponse")
+    };
+    assert_eq!((moved.old, moved.new), (id(T), id(NEW)));
+    assert!(!moved.has_stayed && moved.lines.is_none());
+}
+
+/// Un schéma neuf prend l'ancien nom : kyfTopo ne reconnaît un schéma que par sa place, et lui montre les versions restées là. Sa question
+/// les compte avec les siennes.
+#[test]
+fn un_schema_neuf_a_l_ancien_nom_en_recoit_les_versions() {
+    let mut world = moved_away(false);
+    world.tabs.find_recent(id(T), NEW.into());
+    world.pass(s(3));
+    world.disk.put(T, &bytes(small(9)));
+    world.open(T);
+    world.pass(s(3));
+    home(&mut world);
+    assert!(is_listed(&world, T) && !world.tabs.recents().is_surely_missing(id(T)));
+    let doomed = ask(&mut world, line(T));
+    assert!(!doomed.is_gone());
+    assert_eq!(doomed.versions(), 1);
+}
+
+/// Les versions du fichier retrouvé sont encore en route : la question les attend, et les compte. Elles tardent trop : rien ne s'efface,
+/// et on le dit.
+#[test]
+fn la_question_attend_les_versions_en_route() {
+    for is_late in [false, true] {
+        let mut world = moved_away(true);
+        world.is_shelf_mute = true;
+        world.tabs.find_recent(id(T), NEW.into());
+        world.pass(s(3));
+        let work = world.shown();
+        for which in [Which::Tab(work), line(T)] {
+            world.tabs.ask_erase(which, world.now);
+        }
+        world.pass(s(4));
+        assert_eq!(world.tabs.question(world.now), None);
+        assert!(world.said().is_empty());
+        if is_late {
+            world.pass(s(2));
+            assert_eq!(world.tabs.question(world.now), None);
+            let old = MOVING.replace("plan", "temoin-7f3");
+            assert_eq!(told(&mut world), [MOVING, &old]);
+            world.is_shelf_mute = false;
+            world.pass(s(1));
+            world.tabs.ask_erase(Which::Tab(work), world.now);
+        }
+        world.is_shelf_mute = false;
+        world.pass(s(1));
+        assert!(asked(&world).contains("sa version"), "{}", asked(&world));
+        erase(&mut world);
+        assert_eq!(world.said(), [Notice::Erased("plan".into())]);
+        assert_eq!((versions_of(&world, T), versions_of(&world, NEW)), (0, 0));
+        assert_eq!(world.disk.content(NEW), None);
+    }
+}
+
+/// Le oui vient pendant que des versions arrivent : la question ne les disait pas. Elle se repose, et les compte.
+#[test]
+fn un_oui_ne_vaut_pas_pour_des_versions_venues_depuis() {
+    for is_there in [false, true] {
+        let mut world = moved_away(true);
+        let work = world.open(NEW);
+        let first = ask(&mut world, Which::Tab(work));
+        assert_eq!(first.versions(), 0);
+        world.is_shelf_mute = true;
+        world.tabs.find_recent(id(T), NEW.into());
+        world.pass(s(1));
+        world.is_shelf_mute = !is_there;
+        world.pass(s(1));
+        world.said();
+        erase(&mut world);
+        world.pass(s(2));
+        world.is_shelf_mute = false;
+        world.pass(s(1));
+        assert!(world.disk.content(NEW).is_some(), "{is_there}");
+        let Some(Question::Erase(second)) = world.tabs.question(world.now) else {
+            panic!("pas de question : {is_there}")
+        };
+        assert_eq!(second.versions(), 1, "{is_there}");
+        assert!(!is_listed(&world, T), "elles ont suivi, et sa ligne aussi");
+        erase(&mut world);
+        assert_eq!(world.said(), [Notice::Erased("plan".into())]);
+        assert_eq!(versions_of(&world, NEW), 0);
+    }
+}
+
+/// Mettre à la Corbeille n'efface aucune version : cela les attend un peu, puis se fait.
+#[test]
+fn a_la_corbeille_des_versions_en_route_ne_se_perdent_pas() {
+    for is_late in [false, true] {
+        let mut world = moved_away(true);
+        world.is_shelf_mute = true;
+        world.tabs.find_recent(id(T), NEW.into());
+        world.pass(s(3));
+        let work = world.shown();
+        world.said();
+        recycle(&mut world, Which::Tab(work));
+        assert!(binned(&world).is_empty());
+        world.pass(if is_late { s(5) } else { s(1) });
+        world.is_shelf_mute = false;
+        world.pass(s(3));
+        assert_eq!(world.said(), [Notice::Recycled("plan".into(), true)]);
+        assert_eq!(binned(&world).len(), 1);
+        home(&mut world);
+        let left = (versions_of(&world, T), versions_of(&world, NEW));
+        assert_eq!(left, if is_late { (1, 1) } else { (0, 2) });
+        assert_eq!(is_listed(&world, T), is_late);
+    }
+}
+
+/// Un autre lecteur amovible a pu prendre la même lettre : que le fichier n'y soit pas ne dit rien. Rien ne s'efface.
+#[test]
+fn un_lecteur_amovible_ne_prouve_jamais_qu_un_fichier_est_parti() {
+    let mut world = with_a_version(KEY);
+    let content = world.disk.content(KEY).unwrap();
+    let doomed = ask(&mut world, line(KEY));
+    let name = doomed.name();
+    world.tabs.spare();
+    world.disk.other_removes(KEY);
+    world.tabs.ask_erase(line(KEY), world.now);
+    world.pass(s(3));
+    assert_eq!(world.tabs.question(world.now), None);
+    let expected = format!("« {name} » n'a pas été supprimé. Le fichier n'est plus à sa place.");
+    assert_eq!(told(&mut world), [expected.as_str()]);
+    // Parti après la question : le oui ne vaut plus.
+    world.disk.put(KEY, &content);
+    ask(&mut world, line(KEY));
+    world.disk.other_removes(KEY);
+    erase(&mut world);
+    world.pass(s(3));
+    assert_eq!(world.tabs.question(world.now), None);
+    assert_eq!(told(&mut world), [expected]);
+    assert_eq!(world.local("versions").len(), 1);
+    assert!(is_listed(&world, KEY));
 }
