@@ -5,7 +5,6 @@ use super::{App, Sample, drawings, drop_objects, keep_name};
 use crate::asking::{Answer, Refused};
 use crate::banner::{self, Banner};
 use crate::bar::{Bars, EDGE};
-use crate::canvas::Canvas;
 use crate::dialogs::{Dialogs, Wanted};
 use crate::input;
 use crate::meter::Meter;
