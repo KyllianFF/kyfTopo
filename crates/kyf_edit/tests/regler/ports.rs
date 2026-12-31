@@ -1,0 +1,157 @@
+//! Le nom, le débit, la coupure et les VLAN des ports.
+
+use crate::{done, id, idle, list, office, port, refused, set_ports, speed, trunk, vlan};
+use kyf_edit::{Command, PortSetting, Refusal, VlanSetting, vlan_owner};
+use kyf_model::{MAX_SHORT_TEXT, PortMode, PortVlans};
+
+fn rename(port: &str, name: &str) -> Command {
+    Command::RenamePort {
+        device: id("b"),
+        port: id(port),
+        name: name.to_owned(),
+    }
+}
+
+fn vlans(ports: &str, setting: VlanSetting) -> Command {
+    set_ports("b", ports, PortSetting::Vlans(setting))
+}
+
+#[test]
+fn un_port_change_de_nom() {
+    let start = office();
+    let next = done(&start, &rename("p1", " Gi\u{202e}1/0/1\n"));
+    assert_eq!(port(&next, "b", "p1").name, "Gi1/0/1");
+    // Un nom déjà pris est accepté, comme pour un équipement.
+    done(&start, &rename("p1", "p2"));
+    idle(&start, &rename("p1", " p1 "));
+    for blank in ["", "\u{202e} "] {
+        assert_eq!(refused(&start, &rename("p1", blank)), Refusal::EmptyPortName);
+    }
+    done(&start, &rename("p1", &"é".repeat(MAX_SHORT_TEXT)));
+    assert_eq!(
+        refused(&start, &rename("p1", &"é".repeat(MAX_SHORT_TEXT + 1))),
+        Refusal::PortNameTooLong
+    );
+    assert!(matches!(
+        refused(&start, &rename("p9", "x")),
+        Refusal::UnknownPort { .. }
+    ));
+}
+
+#[test]
+fn plusieurs_ports_se_reglent_d_un_seul_pas_et_gardent_leurs_cables() {
+    let start = office();
+    let off = done(&start, &set_ports("b", "p3 p1 p1", PortSetting::Disabled(true)));
+    let cut = ["p1", "p2", "p3", "p4"].map(|name| port(&off, "b", name).disabled);
+    assert_eq!(cut, [true, false, true, false]);
+    assert_eq!(off.links(), start.links());
+    assert_eq!(
+        done(&off, &set_ports("b", "p1 p2 p3", PortSetting::Disabled(false))),
+        start
+    );
+    let fast = done(
+        &start,
+        &set_ports("b", "p1 p2", PortSetting::Speed(speed(10_000))),
+    );
+    assert_eq!(port(&fast, "b", "p2").speed, speed(10_000));
+    assert_eq!(
+        done(&fast, &set_ports("b", "p1 p2", PortSetting::Speed(None))),
+        start
+    );
+    idle(&start, &set_ports("b", "", PortSetting::Disabled(true)));
+    // Un port inconnu : aucun des autres ne change.
+    assert_eq!(
+        refused(&start, &set_ports("b", "p1 p9", PortSetting::Disabled(true))),
+        Refusal::UnknownPort {
+            device: id("b"),
+            port: id("p9")
+        }
+    );
+}
+
+#[test]
+fn chaque_reglage_de_vlan_ne_touche_que_ce_qu_il_dit() {
+    let start = office();
+    let own = |document: &kyf_model::Document| port(document, "b", "p1").vlans.clone();
+    let access = done(&start, &vlans("p1", VlanSetting::Untagged(vlan(10))));
+    assert_eq!(
+        own(&access),
+        Some(PortVlans {
+            untagged: vlan(10),
+            ..PortVlans::default()
+        })
+    );
+    // Des VLAN tagués ne comptent pas en accès : le port passe en trunk.
+    let tagged = done(&access, &vlans("p1", VlanSetting::Tagged(list("20,30-40"))));
+    let both = PortVlans {
+        mode: PortMode::Trunk,
+        untagged: vlan(10),
+        tagged: list("20,30-40"),
+    };
+    assert_eq!(own(&tagged), Some(both.clone()));
+    // La liste attend le retour du trunk.
+    let back = done(&tagged, &vlans("p1", VlanSetting::Mode(PortMode::Access)));
+    assert_eq!(own(&back).unwrap().tagged, both.tagged);
+    assert_eq!(
+        done(&back, &vlans("p1", VlanSetting::Mode(PortMode::Trunk))),
+        tagged
+    );
+    let moved = done(&tagged, &vlans("p1", VlanSetting::Access(vlan(99))));
+    assert_eq!(
+        own(&moved),
+        Some(PortVlans {
+            mode: PortMode::Access,
+            untagged: vlan(99),
+            ..both.clone()
+        })
+    );
+    let other = done(&back, &vlans("p1", VlanSetting::Trunk(list("7"))));
+    assert_eq!(own(&other).unwrap().untagged, vlan(10));
+    assert_eq!(own(&other).unwrap().tagged, list("7"));
+    // Un trunk vidé reste un trunk, un hybride reste hybride.
+    let empty = done(&tagged, &vlans("p1", VlanSetting::Tagged(None)));
+    assert_eq!(own(&empty).unwrap().mode, PortMode::Trunk);
+    let hybrid = done(&tagged, &vlans("p1", VlanSetting::Mode(PortMode::Hybrid)));
+    let hybrid = done(&hybrid, &vlans("p1", VlanSetting::Tagged(list("5"))));
+    assert_eq!(own(&hybrid).unwrap().mode, PortMode::Hybrid);
+    assert_eq!(done(&hybrid, &vlans("p1", VlanSetting::Unset)), start);
+    // Vider un port sans VLAN ne lui en donne pas.
+    for nothing in [
+        VlanSetting::Unset,
+        VlanSetting::Untagged(None),
+        VlanSetting::Tagged(None),
+    ] {
+        idle(&start, &vlans("p1 p2", nothing));
+    }
+}
+
+#[test]
+fn les_vlan_d_un_port_en_agregat_se_reglent_sur_l_agregat() {
+    let start = office();
+    let set = |ports: &str| {
+        let setting = VlanSetting::Tagged(list("50"));
+        set_ports("a", ports, PortSetting::Vlans(setting))
+    };
+    let owner = |port: &str| vlan_owner(&start, &id("a"), &id(port)).map(|one| &*one.name);
+    assert_eq!(["p1", "p3", "p4"].map(owner), [Some("Po1"), Some("Po2"), None]);
+    // Deux ports du même agrégat, et un autre à part.
+    let next = done(&start, &set("p1 p2 p4"));
+    assert_eq!(next.aggregates()[0].vlans, trunk("50"));
+    assert_eq!(port(&next, "a", "p1").vlans, None);
+    assert_eq!(port(&next, "a", "p4").vlans, trunk("50"));
+    // Un agrégat qui n'en a jamais eu en prend ; le port n'en reçoit pas.
+    let next = done(&start, &set("p3"));
+    assert_eq!(next.aggregates()[1].vlans, trunk("50"));
+    assert_eq!(next.devices(), start.devices());
+    // Mis à « Aucun », puis retapé : toujours sur lui.
+    let none = done(
+        &start,
+        &set_ports("a", "p1", PortSetting::Vlans(VlanSetting::Unset)),
+    );
+    assert_eq!(none.aggregates()[0].vlans, None);
+    assert_eq!(none.devices(), start.devices());
+    assert_eq!(done(&none, &set("p1")).aggregates()[0].vlans, trunk("50"));
+    // Le reste d'un port reste à lui.
+    let off = done(&start, &set_ports("a", "p1", PortSetting::Disabled(true)));
+    assert_eq!(off.aggregates(), start.aggregates());
+}
