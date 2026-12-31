@@ -1,0 +1,1103 @@
+//! Exporter le schéma (planche 3C) : choisir le format, voir ce qui change et ce que le fichier montre, masquer, puis dire où.
+//!
+//! Tout se prépare et s'écrit hors du fil de la fenêtre. Le schéma ouvert ne change pas.
+
+use crate::asking::{self, heading, own_list};
+use crate::canvas::viewer::Viewer;
+use crate::importing::{at_right, into_view, say};
+use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
+use crate::widgets::{
+    Button, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, clip_node, focus_ring, rule_across, scroll_edge,
+    scroll_style,
+};
+use eframe::egui::{
+    self, Color32, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Theme, Ui,
+    WidgetInfo, accesskit::Role, pos2, vec2,
+};
+use kyf_app::exporting::mask::{Hidden, Left};
+use kyf_app::exporting::{
+    self, Format, Made, Making, Order, Secrecy, Subject, Unmade, Unwritten, Wish, Writer,
+};
+use kyf_app::exporting::{Writing, texts};
+use kyf_app::file_texts::Button as Pressed;
+use kyf_app::session::Insets;
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+/// Sous cette largeur de fenêtre, elle prend toute la place, sur une colonne.
+const NARROW: f32 = 560.0;
+/// À partir de celle-ci, elle est plus large.
+const WIDE: f32 = 920.0;
+/// Sa hauteur, au plus. Elle ne suit pas ce qu'elle contient : la fenêtre bougerait sous la souris.
+const HEIGHT: f32 = 720.0;
+/// Largeur, au plus, puis celle de la colonne des formats, puis l'écart entre les deux.
+const SIZE: [(f32, f32, f32); 2] = [(660.0, 250.0, 18.0), (866.0, 330.0, 22.0)];
+/// Ce qu'elle laisse au-dessus et en dessous d'elle.
+const AROUND: f32 = 40.0;
+/// Hauteur de l'aperçu.
+const PREVIEW: f32 = 188.0;
+/// La même quand la partie droite est plus basse que cela : les cases se voient alors sans rien faire défiler.
+const LOW: f32 = 420.0;
+const SHORT_PREVIEW: f32 = 148.0;
+/// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
+const STAYS: f32 = 8.0;
+/// Retrait d'un avis après son triangle, puis d'une ligne après son point.
+const WARNED: f32 = 26.0;
+const DOTTED: f32 = 14.0;
+/// La marge d'un petit bouton sans tour : son texte s'aligne sur les lignes.
+const BUTTON: f32 = 10.0;
+/// La part de la hauteur que prend l'avis, sa liste ouverte.
+const UNFOLDED: f32 = 0.65;
+/// Une ligne à masquer.
+const ROW: f32 = 32.0;
+/// En dessous de ce zoom, les noms de l'aperçu se lisent mal : une partie du plan se montre alors.
+const READABLE: f64 = 0.55;
+/// Place d'une barre de défilement, dans la marge : ce qui défile garde sa largeur, qu'elle soit là ou non.
+const BAR: f32 = 12.0;
+/// La question après un refus.
+const ASKED: f32 = 456.0;
+
+/// Ce qui est à l'écran.
+enum Step {
+    Choosing,
+    /// Rien n'est écrit : pourquoi, et quoi faire.
+    Refused(Box<Order>, Unwritten),
+}
+
+/// Ce que l'écran demande à la fenêtre.
+pub enum Answer {
+    /// Demander à Windows où l'écrire, sous ce nom.
+    Place(String, Format),
+    /// L'écrire après un oui : les schémas ouverts ont pu changer depuis la question.
+    Again(Box<Order>),
+}
+
+/// Ce que l'écriture a donné.
+pub enum Told {
+    /// Écrit là, sans ces valeurs. À la fin, combien de noms et d'adresses se lisent peut-être encore.
+    Written(PathBuf, Hidden, (usize, usize)),
+    /// Pas écrit, et l'écran n'est plus là pour le dire.
+    Lost(PathBuf),
+}
+
+/// Où en est ce qui défile à droite. Cocher « Masquer » change ce qui est au-dessus de la case : elle, elle ne bouge pas.
+#[derive(Default)]
+struct Place {
+    /// De combien c'est descendu.
+    scrolled: f32,
+    /// Le défilement à prendre à la prochaine image.
+    goes: Option<f32>,
+    /// Un vide sous l'avis, quand il n'y a plus assez à faire défiler.
+    blank: f32,
+    /// La hauteur de chaque case, depuis le haut de la partie droite.
+    rows: [f32; 2],
+    /// La case que l'on vient de cocher.
+    ticked: Option<usize>,
+    /// Cette case doit rester à cette hauteur.
+    held: Option<(usize, f32)>,
+    /// L'avis montre toute sa liste.
+    is_unfolded: bool,
+    /// De combien cette liste est descendue.
+    listed: f32,
+    /// Jusqu'où elle peut descendre.
+    lowest: f32,
+    /// La hauteur gardée en bas pour dire ce qui reste lisible, case cochée ou non : la cocher ne pousse rien.
+    foot: f32,
+    /// La liste vient de s'ouvrir : le clavier y va. Ou de se refermer : il revient au bouton.
+    calls: bool,
+}
+
+/// L'export en cours.
+pub struct Exporting {
+    writer: Writer,
+    step: Option<Step>,
+    subject: Option<(Subject, Secrecy)>,
+    /// Les choix. Ils restent d'un export à l'autre, tant que kyfTopo est ouvert.
+    wish: Wish,
+    making: Option<Making>,
+    made: Option<Result<Made, Unmade>>,
+    writing: Option<(Writing, Hidden, (usize, usize))>,
+    place: Place,
+    /// Une étape de plus à chaque fois : le clavier y va alors.
+    number: u64,
+    /// La liste des formats était ouverte à la dernière image.
+    has_list: bool,
+    viewer: Viewer,
+    /// Les dessins d'où viennent des schémas, depuis le lancement.
+    imported: Vec<PathBuf>,
+}
+
+impl Default for Exporting {
+    fn default() -> Self {
+        Self {
+            // Le vrai lancement donne le sien. Celui-ci ne remplace aucun fichier : il ne saurait pas où garder l'ancien.
+            writer: exporting::writer(None),
+            step: None,
+            subject: None,
+            wish: Wish {
+                format: Format::Kyftopo,
+                hidden: Hidden::default(),
+            },
+            making: None,
+            made: None,
+            writing: None,
+            place: Place::default(),
+            number: 0,
+            has_list: false,
+            viewer: Viewer::in_theme(Theme::Light),
+            imported: Vec::new(),
+        }
+    }
+}
+
+impl Exporting {
+    /// Écrit autrement que sur le disque du poste, pour les essais.
+    pub fn set_writer(&mut self, writer: Writer) {
+        self.writer = writer;
+    }
+
+    /// « Exporter… », pour ce schéma tel qu'il est maintenant.
+    pub fn begin(&mut self, subject: Subject, secrecy: Secrecy) {
+        if self.step.is_some() || self.writing.is_some() {
+            return;
+        }
+        self.subject = Some((subject, secrecy));
+        (self.making, self.made) = (None, None);
+        self.place = Place::default();
+        self.put(Step::Choosing);
+    }
+
+    /// Un schéma vient de ce dessin : l'export ne l'écrasera pas.
+    pub fn spare(&mut self, path: PathBuf) {
+        self.imported.push(path);
+    }
+
+    /// Vrai si quelque chose est à l'écran.
+    pub fn is_open(&self) -> bool {
+        self.step.is_some()
+    }
+
+    /// Quelle étape est à l'écran.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    fn put(&mut self, step: Step) {
+        (self.step, self.has_list) = (Some(step), false);
+        self.number += 1;
+    }
+
+    fn close(&mut self) {
+        (self.step, self.subject, self.making, self.made) = (None, None, None, None);
+    }
+
+    /// Windows a dit où. `open` : les fichiers des schémas ouverts.
+    pub fn place(&mut self, ctx: &Context, path: &std::path::Path, open: Vec<PathBuf>) {
+        let (Some((subject, secrecy)), Some(Ok(made))) = (&self.subject, &self.made) else {
+            return;
+        };
+        if self.writing.is_some() || made.wish != self.wish {
+            return;
+        }
+        // Si l'extension manquait, Windows a parlé d'un autre fichier : la question se repose ici.
+        let (path, is_added) = made.wish.format.complete(path);
+        let order = Order {
+            path,
+            bytes: made.bytes.clone(),
+            version: subject.saving.version(),
+            open,
+            imported: self.imported.clone(),
+            replaces: !is_added,
+            secrecy: *secrecy,
+            in_clear: false,
+        };
+        self.write(ctx, order);
+    }
+
+    /// La même écriture, après un oui.
+    pub fn again(&mut self, ctx: &Context, mut order: Order, open: Vec<PathBuf>) {
+        if self.writing.is_none() {
+            (order.open, order.imported) = (open, self.imported.clone());
+            self.write(ctx, order);
+        }
+    }
+
+    fn write(&mut self, ctx: &Context, order: Order) {
+        let wake = ctx.clone();
+        let writer = Writer::clone(&self.writer);
+        let writing = Writing::start(order, writer, move || wake.request_repaint());
+        let made = self.made.as_ref().and_then(|made| made.as_ref().ok());
+        let left = made.map_or((0, 0), |made| {
+            let addresses = made.left.iter().filter(|left| left.is_address).count();
+            (made.left.len() - addresses, addresses)
+        });
+        self.writing = Some((writing, self.wish.hidden, left));
+        ctx.request_repaint();
+    }
+
+    /// Avance ce qui se prépare et ce qui s'écrit. À appeler à chaque image.
+    pub fn tick(&mut self, ctx: &Context) -> Option<Told> {
+        if let Some(answer) = self.making.as_ref().and_then(Making::answer) {
+            self.making = None;
+            let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
+            let is_same = self
+                .made
+                .as_ref()
+                .is_some_and(|made| format(made) == format(&answer));
+            if is_same {
+                let ticked = self.place.ticked.take();
+                self.place.held = ticked.map(|rank| (rank, self.place.rows[rank]));
+                self.place.is_unfolded = false;
+            } else {
+                // Un autre format se lit du début.
+                self.place = Place {
+                    goes: Some(0.0),
+                    ..Place::default()
+                };
+            }
+            self.made = Some(answer);
+            ctx.request_repaint();
+        }
+        let made = self.made.as_ref();
+        let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == self.wish));
+        let makes_it = self
+            .making
+            .as_ref()
+            .is_some_and(|making| making.wish() == self.wish);
+        if let Some((subject, _)) = &self.subject
+            && !has_it
+            && !makes_it
+        {
+            let wake = ctx.clone();
+            let own = subject.clone();
+            self.making = Some(Making::start(own, self.wish, move || wake.request_repaint()));
+        }
+        let answer = self.writing.as_ref().and_then(|(writing, ..)| writing.answer())?;
+        let (writing, hidden, left) = self.writing.take()?;
+        ctx.request_repaint();
+        let order = writing.order();
+        match answer {
+            Ok(()) => {
+                let path = order.path.clone();
+                self.close();
+                Some(Told::Written(path, hidden, left))
+            }
+            Err(_) if self.step.is_none() => Some(Told::Lost(order.path.clone())),
+            Err(why) => {
+                self.put(Step::Refused(Box::new(order.clone()), why));
+                None
+            }
+        }
+    }
+
+    fn wants(&mut self, wish: Wish) {
+        if self.wish.format != wish.format {
+            // Un refus ne vaut que pour son format.
+            self.made.take_if(|made| made.is_err());
+        }
+        self.wish = wish;
+    }
+
+    /// Le nom à proposer, si l'export demandé est prêt.
+    fn ready(&self) -> Option<String> {
+        let made = self.made.as_ref()?.as_ref().ok()?;
+        let is_ready = made.wish == self.wish && self.writing.is_none();
+        is_ready.then(|| format!("{}.{}", made.name, made.wish.format.extension()))
+    }
+
+    /// Montre l'étape.
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, is_new: bool) -> Option<Answer> {
+        if let Some(Step::Refused(order, why)) = &self.step {
+            let asked = texts::unwritten(&order.path, why);
+            let (pressed, escaped) = asking::window(ui, palette, &asked.title, ASKED, |ui| {
+                heading(ui, palette, &asked.title, Some(palette.warning));
+                asking::write(ui, &asked.text, palette.ink);
+                ui.add_space(2.0);
+                asking::answers(ui, palette, &asked, is_new)
+            });
+            let pressed = pressed.or(escaped.then_some(Pressed::Cancel))?;
+            let mut order = (**order).clone();
+            self.put(Step::Choosing);
+            ui.ctx().request_repaint();
+            match pressed {
+                Pressed::Replace => order.replaces = true,
+                // Les deux questions sont distinctes : l'autre se repose s'il le faut.
+                Pressed::InClear => order.in_clear = true,
+                Pressed::SaveAs(_) => return self.answer(),
+                _ => return None,
+            }
+            return Some(Answer::Again(Box::new(order)));
+        }
+        self.step.as_ref()?;
+        let (pressed, escaped) = self.choose(ui, palette, is_new);
+        if escaped || pressed == Some(false) {
+            // Ce qui s'écrit finit de s'écrire, et se dira.
+            self.close();
+            return None;
+        }
+        pressed.and_then(|_| self.answer())
+    }
+
+    fn answer(&self) -> Option<Answer> {
+        self.ready().map(|name| Answer::Place(name, self.wish.format))
+    }
+
+    /// Vrai pour « Choisir le dossier… », faux pour « Annuler ». Puis vrai si l'on y renonce autrement.
+    fn choose(&mut self, ui: &Ui, palette: &Palette, is_new: bool) -> (Option<bool>, bool) {
+        let screen = ui.ctx().content_rect();
+        let is_narrow = screen.width() < NARROW;
+        let is_wide = screen.width() >= WIDE;
+        let sizes = SIZE[usize::from(is_wide)];
+        let height = if is_narrow {
+            screen.height()
+        } else {
+            (screen.height() - 2.0 * AROUND).min(HEIGHT)
+        };
+        let size = asking::Size {
+            width: sizes.0 - 2.0 * asking::MARGIN,
+            is_whole: is_narrow,
+            stays: true,
+        };
+        asking::window_of(ui, palette, texts::TITLE, size, |ui| {
+            let top = ui.next_widget_position().y;
+            heading(ui, palette, texts::TITLE, None);
+            ui.add_space(-6.0);
+            let name = self
+                .subject
+                .as_ref()
+                .map(|(subject, _)| texts::subject(&subject.name));
+            say(ui, &name.unwrap_or_default(), regular(SMALL), palette.second);
+            let title = ui.next_widget_position().y - top;
+            let foot = SMALL_HEIGHT + 24.0;
+            let room = (height - 2.0 * asking::MARGIN - 2.0 - title - foot).max(80.0);
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), room), Sense::hover());
+            ui.scope(|ui| {
+                scroll_style(ui, palette, 6.0);
+                let beside = if is_narrow { 0.0 } else { sizes.1 + sizes.2 };
+                if !is_narrow {
+                    let place = Rect::from_min_size(area.min, vec2(sizes.1, room));
+                    column(ui, palette, "formats", place, None, |ui| {
+                        self.formats(ui, palette, is_new);
+                    });
+                }
+                let place = area.with_min_x(area.left() + beside);
+                self.beside(ui, palette, place, |this, ui| {
+                    if is_narrow {
+                        this.format_list(ui, palette, is_new);
+                    }
+                });
+            });
+            let left = self.made.as_ref().and_then(|made| made.as_ref().ok());
+            let left = left.map_or(&[][..], |made| &made.left);
+            announce(ui, "noms qui restent", area.min, &texts::left_aloud(left));
+            rule_across(ui, palette);
+            let row = Rect::from_min_size(
+                ui.next_widget_position(),
+                vec2(ui.available_width(), SMALL_HEIGHT),
+            );
+            let can_go = self.ready().is_some();
+            let cancel = Button::text(texts::CANCEL, Look::Framed).small();
+            let go = Button::text(texts::CHOOSE, Look::Primary).small().enabled(can_go);
+            let all = at_right(ui, palette, vec![cancel, go]);
+            let is_writing = self.writing.is_some();
+            let said = if is_writing { texts::WRITING } else { "" };
+            announce(ui, "écriture de l'export", row.min, said);
+            if is_writing {
+                let text = ui
+                    .painter()
+                    .layout_no_wrap(said.to_owned(), regular(SMALL), palette.second);
+                let at = pos2(row.left(), row.center().y - text.size().y / 2.0);
+                ui.painter().galley(at, text, palette.second);
+            }
+            match all.iter().position(Response::clicked) {
+                Some(0) => Some(false),
+                Some(_) if can_go => Some(true),
+                _ => None,
+            }
+        })
+    }
+
+    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
+    fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
+        let Some(Ok(made)) = &self.made else { return place };
+        if !made.wish.hidden.any() && made.addresses + made.names == 0 {
+            return place;
+        }
+        let height = lines(ui, &made.stays, place.width());
+        self.place.foot = self.place.foot.max(height + STAYS);
+        place.with_max_y(place.bottom() - self.place.foot)
+    }
+
+    /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
+    fn stays(&self, ui: &mut Ui, palette: &Palette, above: Rect) {
+        let Some(Ok(made)) = &self.made else { return };
+        if !made.wish.hidden.any() {
+            return;
+        }
+        let rows = above.top() + self.place.rows.iter().fold(0.0_f32, |one, other| one.max(*other)) + ROW;
+        let from = pos2(above.left(), rows.clamp(above.top(), above.bottom()) + STAYS);
+        let under = Rect::from_min_size(from, vec2(above.width(), self.place.foot));
+        let mut own = ui.new_child(egui::UiBuilder::new().max_rect(under));
+        say(&mut own, &made.stays, regular(SMALL), palette.ink);
+    }
+
+    /// L'avis sur les noms qui restent, toujours en vue, puis le reste, qui défile dessous. `before` : ce qui vient avant le reste.
+    fn beside(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        place: Rect,
+        before: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let place = self.above_stays(ui, place);
+        let mut notice = 0.0;
+        if let Some(Ok(made)) = &self.made
+            && !made.left.is_empty()
+        {
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(place));
+            warned(&mut top, palette, &made.left, place.height(), &mut self.place);
+            notice = top.min_rect().height() + 10.0;
+        }
+        let start = notice + self.place.blank;
+        let under = place.with_min_y((place.top() + start).min(place.bottom() - ROW));
+        let goes = self.place.goes.take();
+        let scrolled = goes.unwrap_or(self.place.scrolled);
+        self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
+            before(self, ui);
+            self.changes(ui, palette);
+            self.preview(
+                ui,
+                palette,
+                if place.height() < LOW {
+                    SHORT_PREVIEW
+                } else {
+                    PREVIEW
+                },
+            );
+            self.values(ui, palette, place.top());
+            let mut lowest = scrolled;
+            if let Some((rank, wanted)) = self.place.held.take() {
+                // Où elle serait sans défiler ni vide, puis ce qu'il manque.
+                let natural = self.place.rows[rank] + scrolled - self.place.blank;
+                // Une ligne de plus en bas ne doit pas la couvrir.
+                let more = natural - wanted.min(place.height() - ROW).max(notice);
+                (self.place.goes, self.place.blank) = (Some(more.max(0.0)), (-more).max(0.0));
+                lowest = lowest.max(more);
+                ui.ctx().request_discard("la case cochée garde sa place");
+                ui.ctx().request_repaint();
+            }
+            // Le bas reste vide tant qu'il le faut pour ne pas remonter tout seul. egui retient jusqu'où l'on peut défiler : la place se
+            // fait donc avant d'y aller.
+            let missing = lowest + under.height() - ui.min_rect().height();
+            if lowest > 0.0 && missing > 0.0 {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // `add_space` n'agrandirait pas ce qui défile.
+                ui.allocate_exact_size(vec2(1.0, missing), Sense::hover());
+            }
+        });
+        self.stays(ui, palette, place);
+    }
+
+    /// Les formats, l'un sous l'autre. Haut et bas passent de l'un à l'autre.
+    fn formats(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool) {
+        title(ui, palette, texts::FORMAT, "");
+        let mut picked = None;
+        for (name, help, format) in texts::FORMATS {
+            let is_on = format == Some(self.wish.format);
+            let card = card(ui, palette, (name, help), is_on, format.is_some());
+            if !is_on {
+                if card.clicked() {
+                    picked = format.or(picked);
+                }
+                continue;
+            }
+            if is_new {
+                card.request_focus();
+            }
+            if card.has_focus() {
+                let arrows = egui::EventFilter {
+                    vertical_arrows: true,
+                    ..egui::EventFilter::default()
+                };
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(card.id, arrows));
+                let count =
+                    |key| ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+                let (up, down) = (count(egui::Key::ArrowUp), count(egui::Key::ArrowDown));
+                let all = Format::ALL;
+                let at = all.iter().position(|one| *one == self.wish.format).unwrap_or(0);
+                picked = all
+                    .get((at + down).saturating_sub(up).min(all.len() - 1))
+                    .copied();
+            }
+        }
+        if let Some(format) = picked.filter(|format| *format != self.wish.format) {
+            self.wants(Wish { format, ..self.wish });
+            // Le clavier suit le format choisi.
+            self.number += 1;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Les mêmes, dans une liste.
+    fn format_list(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool) {
+        title(ui, palette, texts::FORMAT, "");
+        let now = texts::FORMATS
+            .iter()
+            .find(|(.., format)| *format == Some(self.wish.format));
+        let (name, help) = now.map_or(("", ""), |(name, help, _)| (*name, *help));
+        let spoken = format!("{}\u{a0}: {name}. {help}", texts::FORMAT);
+        let width = ui.available_width();
+        let button = Button::text(&spoken, Look::Framed).shows(name).opens_list();
+        let button = button.width(width).show(ui, palette);
+        clip_node(ui, &button);
+        into_view(&button);
+        if is_new {
+            button.request_focus();
+        }
+        say(ui, help, regular(SMALL), palette.second);
+        let mut picked = None;
+        let shown = Popup::menu(&button)
+            .accessible_name(texts::FORMAT)
+            .gap(3.0)
+            .frame(crate::bar::menu_frame(palette))
+            .show(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (name, _, format) in texts::FORMATS {
+                    let is_on = format == Some(self.wish.format);
+                    let line = Line::new(Role::MenuItemRadio, name, width - 12.0).on(is_on);
+                    let line = if format.is_some() { line } else { line.soon() };
+                    let line = line.show(ui, palette);
+                    if !self.has_list && is_on {
+                        line.request_focus();
+                    }
+                    if line.clicked() {
+                        picked = format;
+                    }
+                }
+            });
+        if let Some(shown) = shown {
+            own_list(ui.ctx(), shown.response.layer_id);
+        }
+        let is_open = Popup::is_id_open(ui.ctx(), Popup::default_response_id(&button));
+        // Choisie ou refermée au clavier, la liste le rend à son bouton.
+        if std::mem::replace(&mut self.has_list, is_open) && !is_open {
+            button.request_focus();
+        }
+        if let Some(format) = picked {
+            self.wants(Wish { format, ..self.wish });
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Ce qui change dans ce format, ou pourquoi il ne se fait pas.
+    fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
+        match &self.made {
+            Some(Ok(made)) => {
+                let format = made.wish.format;
+                let is_ours = format == Format::Kyftopo;
+                framed(ui, palette, texts::change(format), &made.changes, !is_ours);
+            }
+            Some(Err(why)) => framed(ui, palette, &texts::unmade(why), &[], true),
+            // Rien ne bouge pendant la première préparation : elle ne dure qu'un instant.
+            None => _ = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover()),
+        }
+        ui.add_space(6.0);
+    }
+
+    /// Le plan tel qu'il sortira, toujours en clair. Il se déplace, et rien d'autre.
+    fn preview(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
+        let whole = ui.available_width();
+        let mut made = self.made.as_mut().and_then(|made| made.as_mut().ok());
+        let mut is_part = false;
+        if let Some(made) = &mut made {
+            let session = &mut made.session;
+            let wanted = kyf_scene::Point::new(whole.into(), height.into());
+            if session.size() != wanted {
+                let insets = Insets {
+                    side: 12.0,
+                    top: 12.0,
+                    bottom: 12.0,
+                };
+                session.reframe(wanted.x, wanted.y, insets, false);
+                session.fit(insets);
+                let zoom = session.view().zoom;
+                if zoom < READABLE {
+                    // Le haut du plan, au milieu.
+                    let anchor = kyf_scene::Point::new(wanted.x / 2.0, 12.0);
+                    let whole = session.scene().on_screen(&session.view());
+                    let top = whole.map_or(12.0, |all| all.min.y);
+                    session.pan_by(0.0, 12.0 - top);
+                    session.zoom_by(READABLE / zoom, anchor);
+                }
+            }
+            let view = session.view();
+            let all = session.scene().on_screen(&view);
+            is_part = all.is_some_and(|all| all.width() > wanted.x || all.height() > wanted.y);
+        }
+        title(
+            ui,
+            palette,
+            texts::PREVIEW,
+            if is_part { texts::PART } else { "" },
+        );
+        let sense = if is_part { Sense::drag() } else { Sense::hover() };
+        let (rect, plan) = ui.allocate_exact_size(vec2(whole, height), sense);
+        plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PREVIEW));
+        clip_node(ui, &plan);
+        if ui.is_rect_visible(rect)
+            && let Some(made) = made
+        {
+            let by = plan.drag_delta();
+            if by != egui::Vec2::ZERO {
+                made.session.pan_by(by.x.into(), by.y.into());
+            }
+            self.viewer.paint(ui, rect, &made.session, &HashSet::new(), None);
+        }
+        let line = Stroke::new(1.0, palette.border);
+        ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
+        ui.add_space(6.0);
+    }
+
+    /// Ce que le fichier montre, et ce qui s'y masque.
+    /// `top` : le haut de la partie droite.
+    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
+        let Some(Ok(made)) = &self.made else { return };
+        title(ui, palette, texts::SHOWS, "");
+        let mut wish = self.wish;
+        let rows = [
+            (
+                made.addresses,
+                texts::addresses(made.addresses),
+                &mut wish.hidden.addresses,
+            ),
+            (made.names, texts::names(made.names), &mut wish.hidden.names),
+        ];
+        let mut is_empty = true;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (rank, (count, text, is_hidden)) in rows.into_iter().enumerate() {
+                // Une case cochée reste en vue, même si ce schéma n'a rien à masquer.
+                if count == 0 && !*is_hidden {
+                    continue;
+                }
+                is_empty = false;
+                let line = row(ui, palette, &text, *is_hidden);
+                self.place.rows[rank] = line.rect.top() - top;
+                // Une case que la souris touche se voit déjà, et une case tenue à sa place ne défile pas d'elle-même.
+                let by_mouse = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
+                if self.place.held.is_none() && !by_mouse {
+                    into_view(&line);
+                }
+                if line.clicked() {
+                    *is_hidden = !*is_hidden;
+                    self.place.ticked = Some(rank);
+                }
+            }
+        });
+        if is_empty {
+            say(ui, texts::NOTHING, regular(TEXT), palette.ink);
+        }
+        if wish != self.wish {
+            self.wants(wish);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Une colonne qui défile à cette place. Rend de combien elle est descendue.
+fn column(
+    ui: &mut Ui,
+    palette: &Palette,
+    name: &str,
+    place: Rect,
+    goes: Option<f32>,
+    content: impl FnOnce(&mut Ui),
+) -> f32 {
+    let whole = place.with_max_x(place.right() + BAR);
+    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+    let mut area = ScrollArea::vertical()
+        .id_salt(name)
+        .max_height(place.height())
+        .min_scrolled_height(place.height())
+        .auto_shrink(false);
+    if let Some(goes) = goes {
+        area = area.vertical_scroll_offset(goes);
+    }
+    let shown = area.show(&mut own, |ui| {
+        let size = vec2(place.width(), f32::INFINITY);
+        let own = Rect::from_min_size(ui.next_widget_position(), size);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(own), |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            content(ui);
+        });
+    });
+    scroll_edge(&own, palette, &shown);
+    shown.state.clamped_offset().y
+}
+
+/// L'avis sur ce qui ressemble encore à une valeur masquée : quelques lignes, et un bouton pour les voir toutes. `height` : la hauteur de
+/// la partie droite. L'avis en laisse assez pour que les cases à cocher restent visibles.
+fn warned(ui: &mut Ui, palette: &Palette, left: &[Left], height: f32, place: &mut Place) {
+    let foot = |cited| {
+        if left.len() > cited {
+            SMALL_HEIGHT + 3.0
+        } else {
+            0.0
+        }
+    };
+    let width = ui.available_width();
+    let fits = |cited: &usize| {
+        let lines = texts::left(left, *cited);
+        tall(ui, width, texts::LEFT, &lines) + foot(*cited) <= height / 2.0
+    };
+    let cited = (2..=texts::CITED).rev().find(fits).unwrap_or(1);
+    let is_unfolded = place.is_unfolded && left.len() > cited;
+    let room = height * UNFOLDED - tall(ui, width, texts::LEFT, &[]) - foot(0);
+    framed_with(ui, palette, texts::LEFT, true, |ui| {
+        if is_unfolded {
+            let lines = texts::left(left, left.len());
+            let whole = tall(ui, width, "", &lines) - tall(ui, width, "", &[]);
+            list(ui, palette, &lines, whole.min(room), place);
+        } else {
+            dotted(ui, palette, &texts::left(left, cited), WARNED);
+        }
+        if left.len() <= cited {
+            return;
+        }
+        let text = if is_unfolded {
+            texts::FEWER.to_owned()
+        } else {
+            texts::others(left.len() - cited)
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(WARNED + DOTTED - BUTTON);
+            let button = Button::text(&text, Look::Bare).small();
+            // La flèche dit qu'il y a une suite.
+            let button = if is_unfolded { button } else { button.opens_list() };
+            let button = button.show(ui, palette);
+            if !is_unfolded && std::mem::take(&mut place.calls) {
+                button.request_focus();
+            }
+            if button.clicked() {
+                (place.is_unfolded, place.listed, place.calls) = (!is_unfolded, 0.0, true);
+                ui.ctx().request_repaint();
+            }
+        });
+    });
+}
+
+/// Toutes ces lignes, dans une place qui défile. Elle prend le clavier : les flèches, une page, le début et la fin.
+fn list(ui: &mut Ui, palette: &Palette, lines: &[String], room: f32, place: &mut Place) {
+    let from = ui.next_widget_position() + vec2(WARNED, 0.0);
+    let whole = Rect::from_min_size(from, vec2(ui.available_width() - WARNED, room.max(ROW)));
+    let id = ui.scope_id().with("liste des avis");
+    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(whole));
+    let mut to = place.listed;
+    if own.memory(|memory| memory.has_focus(id)) {
+        let filter = egui::EventFilter {
+            vertical_arrows: true,
+            ..egui::EventFilter::default()
+        };
+        own.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        let page = whole.height() - ROW;
+        for (key, by) in [
+            (egui::Key::ArrowDown, ROW),
+            (egui::Key::ArrowUp, -ROW),
+            (egui::Key::PageDown, page),
+            (egui::Key::PageUp, -page),
+            (egui::Key::End, f32::INFINITY),
+            (egui::Key::Home, f32::NEG_INFINITY),
+        ] {
+            let count = own.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+            if count > 0 {
+                to = (to + by * count as f32).clamp(0.0, place.lowest);
+            }
+        }
+    }
+    let mut area = ScrollArea::vertical()
+        .id_salt("toute la liste")
+        .max_height(whole.height())
+        .auto_shrink([false, true]);
+    if to != place.listed {
+        area = area.vertical_scroll_offset(to);
+    }
+    scroll_style(&mut own, palette, 6.0);
+    let shown = area.show(&mut own, |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        dotted(ui, palette, lines, 0.0);
+    });
+    place.listed = shown.state.clamped_offset().y;
+    place.lowest = (shown.content_size.y - shown.inner_rect.height()).max(0.0);
+    scroll_edge(&own, palette, &shown);
+    let inner = shown.inner_rect;
+    ui.allocate_rect(inner, Sense::hover());
+    let all = ui.interact(inner, id, Sense::focusable_noninteractive());
+    all.widget_info(|| WidgetInfo::labeled(Role::List, true, texts::LEFT));
+    if std::mem::take(&mut place.calls) {
+        all.request_focus();
+    }
+    focus_ring(ui, &all, inner.expand2(vec2(5.0, 1.0)), palette);
+}
+
+/// La hauteur d'un petit texte de cette largeur.
+fn lines(ui: &Ui, text: &str, width: f32) -> f32 {
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), regular(SMALL), Color32::BLACK, width);
+    galley.size().y
+}
+
+/// La hauteur que prendra un avis de cette largeur.
+fn tall(ui: &Ui, width: f32, heading: &str, lines: &[String]) -> f32 {
+    let room = width - 24.0 - WARNED;
+    let height = |text: &str, font, room| {
+        let galley = ui.painter().layout(text.to_owned(), font, Color32::BLACK, room);
+        galley.size().y
+    };
+    let under = lines
+        .iter()
+        .map(|line| height(line, regular(TEXT), room - DOTTED) + 3.0);
+    height(heading, strong(TEXT), room) + under.sum::<f32>() + 18.0
+}
+
+/// Le titre d'une partie, et ce qui se dit à droite.
+fn title(ui: &mut Ui, palette: &Palette, text: &str, beside: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), strong(TEXT), palette.ink);
+    let (rect, label) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
+    label.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+    clip_node(ui, &label);
+    ui.painter().galley(rect.min, galley, palette.ink);
+    if beside.is_empty() {
+        return;
+    }
+    let galley = ui
+        .painter()
+        .layout_no_wrap(beside.to_owned(), regular(SMALL), palette.second);
+    let place = egui::Align2::RIGHT_CENTER.anchor_size(rect.right_center(), galley.size());
+    let node = ui.interact(place, ui.scope_id().with(beside), Sense::hover());
+    node.widget_info(|| WidgetInfo::labeled(Role::Label, true, beside));
+    clip_node(ui, &node);
+    ui.painter().galley(place.min, galley, palette.second);
+}
+
+/// Un format : son rond, son nom et ce qu'il permet.
+fn card(ui: &mut Ui, palette: &Palette, (name, help): (&str, &str), is_on: bool, is_ready: bool) -> Response {
+    let whole = ui.available_width();
+    let (left, pad) = (36.0, 9.0);
+    let faint = palette.surface.lerp_to_gamma(palette.second, 0.8);
+    let (ink, second) = if is_ready {
+        (palette.ink, palette.second)
+    } else {
+        (faint, faint)
+    };
+    let lay = |text: &str, font, tint| {
+        let room = whole - left - 10.0;
+        ui.painter().layout(text.to_owned(), font, tint, room)
+    };
+    let first = lay(name, strong(TEXT), ink);
+    let under = lay(help, regular(SMALL), second);
+    let height = first.size().y + 2.0 + under.size().y + 2.0 * pad;
+    let sense = if is_ready { Sense::click() } else { Sense::hover() };
+    let (_, rect) = ui.allocate_space(vec2(whole, height));
+    let response = ui.interact(rect, ui.scope_id().with(name), sense);
+    let spoken = format!("{name}. {help}");
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, is_ready, is_on, &spoken));
+    if !is_ready {
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_description(SOON.to_owned()));
+    }
+    clip_node(ui, &response);
+    into_view(&response);
+    let painter = ui.painter();
+    let round = pos2(rect.left() + 19.0, rect.top() + pad + first.size().y / 2.0);
+    if is_ready {
+        let wide = if is_on || response.hovered() { 2.0 } else { 1.0 };
+        let line = Stroke::new(wide, if is_on { palette.ink } else { palette.border });
+        painter.rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
+    } else {
+        let edge = rect.shrink(0.5);
+        let corners = [
+            edge.left_top(),
+            edge.right_top(),
+            edge.right_bottom(),
+            edge.left_bottom(),
+            edge.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(
+            &corners,
+            Stroke::new(1.0, palette.outline),
+            3.0,
+            3.0,
+        ));
+    }
+    // Retenu : un anneau épais, qui reste dans la même place.
+    let (radius, wide) = if is_on { (5.5, 5.0) } else { (7.5, 1.0) };
+    painter.circle_stroke(round, radius, Stroke::new(wide, ink));
+    let at = rect.min + vec2(left, pad);
+    let below = first.size().y + 2.0;
+    painter.galley(at, first, ink);
+    painter.galley(at + vec2(0.0, below), under, second);
+    focus_ring(ui, &response, rect, palette);
+    if is_ready {
+        response
+    } else {
+        response.on_hover_text(SOON)
+    }
+}
+
+/// Ce qu'il faut savoir, dans son cadre. `warns` : avec le triangle, sur un fond orangé.
+fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns: bool) {
+    let indent = if warns { WARNED } else { 0.0 };
+    framed_with(ui, palette, heading, warns, |ui| {
+        dotted(ui, palette, lines, indent)
+    });
+}
+
+/// Des lignes, chacune après son point.
+fn dotted(ui: &mut Ui, palette: &Palette, lines: &[String], indent: f32) {
+    for line in lines {
+        let own = paragraph(ui, line, regular(TEXT), palette.ink, indent + DOTTED);
+        let dot = pos2(own.left() + indent + 5.0, own.top() + 9.0);
+        ui.painter().circle_filled(dot, 2.0, palette.ink);
+    }
+}
+
+/// Un cadre, son titre, et ce qui vient dessous.
+fn framed_with(ui: &mut Ui, palette: &Palette, heading: &str, warns: bool, content: impl FnOnce(&mut Ui)) {
+    let is_contrast = palette.scene == kyf_scene::theme::Theme::Contrast;
+    let (fill, edge) = match (warns, is_contrast) {
+        (true, false) => (
+            palette.surface.lerp_to_gamma(palette.warning, 0.14),
+            palette.warning,
+        ),
+        (true, true) => (palette.surface, palette.warning),
+        (false, _) => (palette.field, palette.border),
+    };
+    // Le fond se pose après avoir mesuré ce qu'il contient.
+    let under = ui.painter().add(Shape::Noop);
+    let whole = ui.available_width();
+    let corner = ui.next_widget_position();
+    let indent = if warns { WARNED } else { 0.0 };
+    let place = Rect::from_min_size(corner + vec2(12.0, 9.0), vec2(whole - 24.0, f32::INFINITY));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place));
+    child.spacing_mut().item_spacing.y = 3.0;
+    let first = paragraph(&mut child, heading, strong(TEXT), palette.ink, indent);
+    content(&mut child);
+    let size = vec2(whole, child.min_rect().height() + 18.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if warns {
+        let at = pos2(first.left() + 8.0, first.top() + 9.0);
+        Glyph::Warning.paint_in(ui.painter(), at, 17.0, palette.warning);
+    }
+    let line = Stroke::new(1.0, edge);
+    ui.painter().set(
+        under,
+        egui::epaint::RectShape::new(rect, RADIUS_TOUCH, fill, line, StrokeKind::Inside),
+    );
+}
+
+/// Un paragraphe en retrait, lu d'un seul tenant.
+fn paragraph(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, indent: f32) -> Rect {
+    let whole = ui.available_width();
+    let galley = ui.painter().layout(text.to_owned(), font, color, whole - indent);
+    let (rect, label) = ui.allocate_exact_size(vec2(whole, galley.size().y), Sense::hover());
+    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    clip_node(ui, &label);
+    ui.painter().galley(rect.min + vec2(indent, 0.0), galley, color);
+    rect
+}
+
+/// Une valeur, et sa case « Masquer » : toute la ligne la coche.
+fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response {
+    let size = vec2(ui.available_width(), ROW);
+    let (_, rect) = ui.allocate_space(size);
+    let response = ui.interact(rect, ui.scope_id().with(text), Sense::click());
+    let spoken = format!("{}\u{a0}: {text}", texts::HIDE);
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, is_hidden, &spoken));
+    clip_node(ui, &response);
+    let painter = ui.painter();
+    painter.hline(rect.x_range(), rect.top(), Stroke::new(1.0, palette.rule));
+    let lay = |text: &str| painter.layout_no_wrap(text.to_owned(), regular(TEXT), palette.ink);
+    let (value, hide) = (lay(text), lay(texts::HIDE));
+    let middle = rect.center().y;
+    let top = |height: f32| middle - height / 2.0;
+    painter.galley(pos2(rect.left() + 2.0, top(value.size().y)), value, palette.ink);
+    let left = rect.right() - 4.0 - hide.size().x;
+    painter.galley(pos2(left, top(hide.size().y)), hide, palette.ink);
+    let square = Rect::from_center_size(pos2(left - 17.0, middle), vec2(16.0, 16.0));
+    let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, palette.ink);
+    let fill = if is_hidden { palette.ink } else { palette.field };
+    painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
+    if is_hidden {
+        Glyph::Check.paint_in(painter, square.center(), 14.0, palette.on_ink);
+    }
+    focus_ring(ui, &response, rect.shrink(1.0), palette);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_app::exporting::Unwritten;
+    use kyf_app::samples::siege;
+    use kyf_app::session::Session;
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Avance jusqu'à ce que ce soit vrai.
+    fn until(own: &mut Exporting, ctx: &Context, is_so: impl Fn(&Exporting) -> bool) -> Option<Told> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            let told = own.tick(ctx);
+            if told.is_some() || is_so(own) {
+                return told;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("rien n'arrive");
+    }
+
+    /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.
+    #[test]
+    fn le_oui_recompte_les_schemas_ouverts() {
+        let ctx = Context::default();
+        let orders = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&orders);
+        let mut own = Exporting::default();
+        own.set_writer(Arc::new(move |order| {
+            seen.lock().unwrap().push(order.clone());
+            if order.replaces {
+                Ok(())
+            } else {
+                Err(Unwritten::Exists)
+            }
+        }));
+        let subject = Subject {
+            saving: Session::new(siege().unwrap()).saving(),
+            name: "Plan".to_owned(),
+        };
+        own.begin(subject, Secrecy::Ordinary);
+        until(&mut own, &ctx, |own| own.ready().is_some());
+        let before = PathBuf::from("avant.kyftopo");
+        own.place(&ctx, Path::new("Copie"), vec![before.clone()]);
+        until(&mut own, &ctx, |own| matches!(own.step, Some(Step::Refused(..))));
+        let Some(Step::Refused(order, Unwritten::Exists)) = &own.step else {
+            panic!("la question ne se pose pas");
+        };
+        let mut order = (**order).clone();
+        order.replaces = true;
+        let (since, drawing) = (PathBuf::from("Copie.kyftopo"), PathBuf::from("plan.vsdx"));
+        own.spare(drawing.clone());
+        own.again(&ctx, order, vec![before.clone(), since.clone()]);
+        let told = until(&mut own, &ctx, |_| false);
+        assert!(matches!(told, Some(Told::Written(..))));
+        let orders = orders.lock().unwrap();
+        assert_eq!(orders[0].open, orders[1].open[..1]);
+        assert_eq!(orders[1].open, [before, since]);
+        assert_eq!(orders[1].imported, [drawing]);
+    }
+}

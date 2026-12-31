@@ -1,6 +1,6 @@
 # 13. Écrire un dessin draw.io : le plan tel qu'il se voit, sans rien de caché
 
-**Statut :** accepté, 31 décembre 2026. Le moteur seul : aucun écran ne s'en sert encore. **Aucun fichier n'a encore été ouvert dans draw.io** : à faire à la main avant de proposer cet export.
+**Statut :** accepté, 31 décembre 2026. « Exporter… » s'en sert. **Aucun fichier n'a encore été ouvert dans draw.io** : à faire à la main avant de publier une version.
 
 **Décision.** `kyf_exchange::to_drawio` écrit un schéma dans un fichier `.drawio`, en clair, à partir du document et de son tracé. Le tracé est celui de l'écran : il est donné, jamais refait. Le fichier sert à retoucher un plan dans draw.io, pas à garder un schéma.
 
@@ -22,6 +22,34 @@ Les textes sont ceux qu'on voit à 150 %, où les ports apparaissent et où chac
 Une étiquette qui n'a pas trouvé sa place sur le plan n'est pas écrite, mais ce qu'elle dit reste dans les données du câble : le schéma a choisi de le montrer, seule la place manquait. Un essai au hasard le vérifie : aucune valeur du document n'est dans le fichier si aucune étiquette ne la dit, et `leaks` n'en oublie aucune. Un port, un VLAN ou une adresse que le schéma ne montre pas n'y est pas ; les identifiants non plus, car ils peuvent venir d'un nom. Ni date, ni auteur, ni chemin. Les données d'une forme répètent en clair ce qu'elle montre.
 
 **Masquer.** Le nom et l'adresse d'un équipement se remplacent par six carrés noirs, avant tout le reste : ce qui écrit ne voit jamais l'original, et ni la longueur du texte ni la place de l'étiquette ne le trahissent. Le titre, les noms de ports et de VLAN restent : un réglage du schéma les cache. Un port, un agrégat, un VLAN ou un titre qui répète un nom masqué, ou qui contient une adresse, reste donc en clair : `leaks` les compte avant d'écrire, et le compte rendu les redit. De même pour une adresse dans le nom d'un équipement, ou un nom dans une adresse, quand l'un des deux seulement est masqué. Les deux cents premiers textes sont rendus pour l'écran d'export ; leur forme de journal n'en dit que la sorte, et celle d'un export que sa taille. Notes et numéros de série n'existent pas encore dans un document ; ils devront passer par le même endroit.
+
+**Dans la fenêtre d'export**, le masque de l'écriture ne sert pas : il laisserait en clair les textes qui répètent une valeur. `kyf_app::exporting::mask` remplace d'abord chaque nom et chaque adresse dans tous les textes d'une copie du schéma, et tout le reste part de cette copie, y compris un fichier `.kyftopo`, dont les identifiants sont refaits. La même valeur a toujours le même remplaçant, « Équipement 3 » ou « Adresse 2 ». Un nom se reconnaît entier, sans majuscules ni accents, quoi qui sépare ses mots ; une adresse, dans toutes ses écritures. Un nom de moins de trois signes, un nombre ou un mot de tous les réseaux n'est remplacé que sur son équipement.
+
+La règle : une valeur masquée n'est plus dans le fichier, ou la fenêtre le dit. Après avoir masqué, les textes que ce format écrit sont donc relus. S'annoncent, sans être remplacés :
+
+- une partie de nom, un nom collé à un mot, un domaine ; un nom collé se découpe à ses majuscules avant qu'elles ne soient retirées (« Paie » pour « SrvPaie ») ;
+- un mot de cinq lettres ou plus, dans les deux sens : pris dans un nom et lu au milieu d'un texte (« SwitchLyrane »), ou écrit dans un texte et lu au milieu d'un nom (« Lyrane » pour « srvlyrane01 ») ;
+- un nom fait de chiffres, quel que soit ce qui les sépare (« 4501 22 » pour « 4501-22 ») ; un nombre de quatre chiffres ou plus pris dans un nom, d'un seul tenant (« 88412 » pour « Client 88412 ») ;
+- un nom écrit dans un champ d'adresse, traité comme celui d'un équipement ;
+- un début d'adresse ; trois ou quatre nombres séparés par un à trois signes quelconques, s'ils commencent comme une adresse du schéma (« srv10-0-99-7 », « (10)(0)(99)(7) ») ; de même, le début d'une IPv6 du schéma (« 2001:db8 »).
+
+Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres » ouvre toute la liste. Un mot du catalogue ou un mot de lieu reste muet, même collé. Un avis de trop vaut mieux qu'un silence, mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue (« Internet », « NAS ») et « Web » ne s'annoncent pas.
+
+**Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris ; dans une fenêtre basse, l'aperçu en perd un peu.
+
+Ce qui reste en clair sans être annoncé :
+
+- une adresse écrite en un seul nombre, décimal ou hexadécimal ; une adresse MAC ;
+- trois nombres comme « 1.2.3 » ou « 8.8.8 », pris pour une version, sauf s'ils commencent par 20 ou plus, par un réseau privé, ou comme une adresse du schéma ;
+- le milieu ou la fin d'une adresse (« 0.99 », « :db8:77 »), des nombres séparés par quatre signes ou plus, une IPv6 sans aucun séparateur ;
+- un mot de quatre lettres ou moins collé à un autre sans majuscule (« paie » pour « srvpaie »), ou suivi d'un « s » ;
+- un mot tronqué (« Lyra »), un mot collé des deux côtés quand le nom l'est aussi, ou ses lettres espacées ; un nombre tronqué, ou de trois chiffres et moins ;
+- des lettres d'un autre alphabet qui imitent les nôtres ;
+- un mot de lieu seul (« étage », « accueil »).
+
+À l'inverse, « VLAN 10 20 30 40 » devient une adresse si le schéma contient 10.20.30.40. « C::D » reste tel quel : une IPv6 courte ne se reconnaît qu'avec un groupe de trois signes ou plus, ou « :: » au début ou à la fin, sauf si le schéma la contient.
+
+**Ne rien remplacer par erreur.** Ni le fichier d'un schéma ouvert, ni celui d'un onglet fermé que l'on peut rouvrir, ni un dessin importé ne se remplacent. Le compte se refait au moment du oui. Un schéma ouvert par kyfTopo dans une autre session Windows, ou sur un autre poste, n'est pas reconnu : son fichier peut se remplacer après un oui, et l'ancien va dans les versions précédentes.
 
 **Écrire puis relire** rend les mêmes équipements, câbles, ports et VLAN montrés. Un mode tu se relit au plus simple : un VLAN seul est un accès, une liste un trunk. Un compte rendu dit ce qui ne passe pas : agrégats, rôles et adresses des ports, ports sans câble, verrous, étiquettes sans place, câbles dont les coudes, calculés jusque-là, sont maintenant posés.
 

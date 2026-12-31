@@ -1,0 +1,932 @@
+//! Masquer des valeurs avant d'exporter : elles sont remplacées dans tous les textes du schéma, et ce qui écrit le fichier ne voit jamais
+//! l'original.
+//!
+//! La même valeur a toujours le même remplaçant : le plan reste lisible. Un nom se reconnaît entier, entre deux limites de mot, sans tenir
+//! compte des majuscules, des accents ni de ce qui sépare ses mots. Une adresse se reconnaît dans toutes ses écritures : voir [`written`].
+//!
+//! Ce qui n'est pas remplacé mais ressemble encore à une valeur masquée est relevé dans [`Mask::left`], et la fenêtre le dit. Un avis de
+//! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
+//! collé se lit dans les deux sens : voir [`Mask::inside`].
+
+use inside::Inside;
+use kyf_exchange::to_drawio::Place;
+use kyf_model::{
+    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError,
+    ObjectId, Vlan, one_line, shorten,
+};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
+use std::ops::Range;
+use written::{Plain, Starts, address_at, folded, humps, like_addresses};
+
+mod inside;
+mod written;
+
+/// Un nom plus court se trouve dans trop de textes pour y être remplacé.
+const SHORT: usize = 3;
+/// Des mots de tous les réseaux : un équipement qui n'a que ce nom-là n'en est pas reconnaissable, et les remplacer partout rendrait les
+/// textes illisibles. Les noms des types d'équipement s'y ajoutent.
+const COMMON: [&str; 34] = [
+    "acces",
+    "adresse",
+    "agregat",
+    "backup",
+    "bond",
+    "cable",
+    "cloud",
+    "data",
+    "debit",
+    "dhcp",
+    "dns",
+    "donnees",
+    "equipement",
+    "eth",
+    "ethernet",
+    "fibre",
+    "gestion",
+    "hybride",
+    "lacp",
+    "lag",
+    "lan",
+    "lien",
+    "management",
+    "port",
+    "reseau",
+    "statique",
+    "trunk",
+    "uplink",
+    "vlan",
+    "voip",
+    "voix",
+    "vpn",
+    "wan",
+    "wlan",
+];
+
+/// Des mots qui disent où est un équipement plutôt que lequel : seuls, ils ne le trahissent pas.
+const DULL: [&str; 16] = [
+    "accueil",
+    "baie",
+    "batiment",
+    "bureau",
+    "coeur",
+    "core",
+    "distribution",
+    "est",
+    "etage",
+    "nord",
+    "ouest",
+    "principal",
+    "salle",
+    "secours",
+    "site",
+    "sud",
+];
+/// Combien de morceaux d'un nom se cherchent ensemble, au plus.
+const PIECES: usize = 6;
+/// Combien de signes peuvent séparer deux morceaux d'un nom, ou deux nombres d'une adresse.
+const GAP: usize = 3;
+/// Un mot de cette longueur, pris dans un nom, se reconnaît même au milieu d'un autre : « SwitchLyrane ».
+const LONG: usize = 5;
+/// Un nombre de cette longueur, pris dans un nom, dit de qui l'on parle : « Client 88412 ».
+const CODE: usize = 4;
+
+/// Ce que l'on masque.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    /// Les noms des équipements.
+    pub names: bool,
+    /// Les adresses, celles des équipements et toutes celles qui se lisent dans un autre texte.
+    pub addresses: bool,
+}
+
+impl Hidden {
+    /// Vrai si l'on masque quelque chose.
+    pub fn any(self) -> bool {
+        self.names || self.addresses
+    }
+}
+
+/// Ce qui ressemble encore à une valeur masquée : un nom trop court ou trop courant pour être remplacé dans un autre texte, un nom pris dans
+/// un mot plus long, une partie de nom, un bout d'adresse. `Debug` ne le montre pas : il n'est que pour l'écran.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Left {
+    /// Ce qui se lit.
+    pub text: String,
+    /// Vrai si c'est une adresse, faux si c'est un nom.
+    pub is_address: bool,
+    /// Dans combien de textes.
+    pub count: usize,
+    /// L'un d'eux, tel qu'il sera dans le fichier.
+    pub example: String,
+}
+
+impl std::fmt::Debug for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Left")
+            .field("is_address", &self.is_address)
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Par quoi une valeur est remplacée.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stand {
+    Device(usize),
+    Address(usize),
+}
+
+impl Stand {
+    fn text(self) -> String {
+        match self {
+            Self::Device(rank) => format!("Équipement {rank}"),
+            Self::Address(rank) => format!("Adresse {rank}"),
+        }
+    }
+}
+
+/// Des mots rangés, pour trouver le plus long qui commence à une place d'un texte.
+struct Words<T> {
+    all: Vec<(Vec<char>, T)>,
+}
+
+impl<T: Copy> Words<T> {
+    /// De deux mots pareils, le premier reste.
+    fn new(mut all: Vec<(Vec<char>, T)>) -> Self {
+        all.retain(|(word, _)| !word.is_empty());
+        all.sort_by(|one, other| one.0.cmp(&other.0));
+        all.dedup_by(|next, kept| next.0 == kept.0);
+        Self { all }
+    }
+
+    /// Le plus long de ces mots par lequel commencent ces signes. Chacun vient avec la place qui le suit ; `ends` dit si un mot peut y
+    /// finir.
+    fn longest(
+        &self,
+        signs: impl Iterator<Item = (char, usize)>,
+        ends: impl Fn(usize) -> bool,
+    ) -> Option<(T, usize)> {
+        let (mut from, mut to) = (0, self.all.len());
+        let mut found = None;
+        for (depth, (sign, end)) in signs.enumerate() {
+            let own = &self.all[from..to];
+            let first = own.partition_point(|(word, _)| word.get(depth) < Some(&sign));
+            let last = own.partition_point(|(word, _)| word.get(depth) <= Some(&sign));
+            (from, to) = (from + first, from + last);
+            if from == to {
+                break;
+            }
+            // Rangés, le mot qui finit ici vient en premier.
+            let (word, own) = &self.all[from];
+            if word.len() == depth + 1 && ends(end) {
+                found = Some((*own, end));
+            }
+        }
+        found
+    }
+}
+
+/// De quoi remplacer.
+pub struct Mask {
+    hidden: Hidden,
+    /// Le rang de chaque nom, tel qu'il se compare.
+    names: HashMap<String, usize>,
+    /// Ce qui se remplace dans un autre texte, écrit ainsi.
+    exact: Words<Stand>,
+    /// La même chose sans ce qui sépare les mots : « swcore01 ».
+    loose: Words<Stand>,
+    /// Ce qui se dit s'il reste : les noms qui ne se remplacent pas ailleurs, écrits ainsi.
+    vague: Words<()>,
+    /// Ceux d'entre eux qui se lisent aussi collés à un mot ou à un nombre : « B2bis ».
+    glued: Words<()>,
+    /// Des parties de nom, sans séparateur.
+    pieces: Words<()>,
+    /// Les longs mots des noms, à chercher même au milieu d'un autre.
+    long: Words<()>,
+    /// Les noms faits de chiffres, sans ce qui les sépare : « 450122 ».
+    numbers: Words<()>,
+    /// Les longs nombres pris dans un nom, d'un seul tenant : « 88412 ».
+    codes: Words<()>,
+    /// Les noms entiers, où se cherche un long mot d'un texte : « Lyrane » est dans « srvlyrane ».
+    inside: Inside,
+    /// Les mots de tous les réseaux.
+    common: HashSet<String>,
+    addresses: HashMap<IpAddr, usize>,
+    /// Le début des adresses du schéma.
+    starts: Starts,
+    /// Les champs d'adresse, tels qu'ils se comparent.
+    fields: HashMap<String, usize>,
+    /// Combien d'adresses ont leur remplaçant.
+    ranks: usize,
+    /// Ce qui se lit encore, tel qu'il se compare.
+    left: BTreeMap<(bool, String), Left>,
+}
+
+impl Mask {
+    /// Relève les valeurs à masquer.
+    pub fn new(document: &Document, hidden: Hidden) -> Self {
+        let mut this = Self {
+            hidden,
+            names: HashMap::new(),
+            exact: Words::new(Vec::new()),
+            loose: Words::new(Vec::new()),
+            vague: Words::new(Vec::new()),
+            glued: Words::new(Vec::new()),
+            pieces: Words::new(Vec::new()),
+            long: Words::new(Vec::new()),
+            numbers: Words::new(Vec::new()),
+            codes: Words::new(Vec::new()),
+            inside: Inside::default(),
+            common: HashSet::new(),
+            addresses: HashMap::new(),
+            starts: Starts::default(),
+            fields: HashMap::new(),
+            ranks: 0,
+            left: BTreeMap::new(),
+        };
+        if !hidden.any() {
+            return this;
+        }
+        let mut relief = Relief::new();
+        // Écrit deux fois avec d'autres majuscules, un nom peut se découper autrement.
+        let mut seen: HashSet<&str> = HashSet::new();
+        if hidden.names {
+            for device in document.devices() {
+                let own = Plain::new(&one_line(&device.name));
+                if own.signs.is_empty() || !seen.insert(&device.name) {
+                    continue;
+                }
+                let next = this.names.len() + 1;
+                let rank = *this.names.entry(own.text()).or_insert(next);
+                relief.name(&own, Stand::Device(rank));
+            }
+            // « srv-paie » dit « srv-paie.banque.lan ». Un équipement qui porte ce nom court garde le sien.
+            let mut names: Vec<_> = this.names.iter().collect();
+            names.sort_by_key(|(_, rank)| **rank);
+            for (name, rank) in names {
+                if let Some((host, _)) = name.split_once('.')
+                    && !name.contains(' ')
+                    && !this.names.contains_key(host)
+                    && !host.chars().all(|sign| sign.is_ascii_digit())
+                {
+                    relief.hide(host, Stand::Device(*rank));
+                }
+            }
+        }
+        if hidden.addresses {
+            seen.clear();
+            for device in document.devices() {
+                let ports = device.interfaces.iter().map(|port| &port.address);
+                for address in [&device.address].into_iter().chain(ports).flatten() {
+                    let whole = Plain::new(&one_line(address));
+                    if whole.signs.is_empty() || !seen.insert(address) {
+                        continue;
+                    }
+                    let rank = this.address(address);
+                    let (own, around) = read_field(&whole.signs);
+                    if own.is_empty() {
+                        relief.field(&whole, Stand::Address(rank));
+                    }
+                    for range in around.into_iter().filter(|_| !own.is_empty()) {
+                        relief.pieces(&whole, range, true);
+                    }
+                }
+            }
+            for (address, rank) in &this.addresses {
+                this.starts.add(address);
+                if let IpAddr::V6(address) = address {
+                    let word = address.to_string().replace(':', "-");
+                    relief.exact.push((word.chars().collect(), Stand::Address(*rank)));
+                }
+            }
+        }
+        let all = |words: HashSet<Vec<char>>| Words::new(words.into_iter().map(|word| (word, ())).collect());
+        (this.exact, this.loose) = (Words::new(relief.exact), Words::new(relief.loose));
+        (this.vague, this.glued) = (all(relief.vague), all(relief.glued));
+        (this.pieces, this.long) = (all(relief.pieces), all(relief.long));
+        (this.numbers, this.codes) = (all(relief.numbers), all(relief.codes));
+        (this.inside, this.common) = (Inside::new(relief.wholes), relief.common);
+        this
+    }
+
+    /// Une adresse du schéma. Son champ est libre : il peut contenir un nom, ou plusieurs adresses.
+    fn address(&mut self, text: &str) -> usize {
+        let whole = plain(text);
+        if let Some(rank) = self.fields.get(&whole) {
+            return *rank;
+        }
+        let signs: Vec<char> = whole.chars().collect();
+        let found = read_field(&signs).0;
+        let known = found
+            .iter()
+            .find_map(|address| self.addresses.get(address).copied());
+        let rank = known.unwrap_or_else(|| self.next_address());
+        for address in found {
+            if let Entry::Vacant(place) = self.addresses.entry(address) {
+                place.insert(rank);
+            }
+        }
+        self.fields.insert(whole, rank);
+        rank
+    }
+
+    fn next_address(&mut self) -> usize {
+        self.ranks += 1;
+        self.ranks
+    }
+
+    /// Ce texte, sans ce qui est masqué.
+    pub fn text(&mut self, text: &str) -> String {
+        if !self.hidden.any() {
+            return text.to_owned();
+        }
+        let line = one_line(text);
+        let (folded, places) = folded(&line);
+        let mut out = String::with_capacity(line.len());
+        // Le début de ce qui se garde, et les bouts gardés, pour y chercher ce qui reste. Vrai si un nom vient d'y être remplacé.
+        let (mut from, mut at, mut is_after_name) = (0, 0, false);
+        let mut kept: Vec<(Range<usize>, bool)> = Vec::new();
+        while at < folded.len() {
+            let Some((stand, end, is_name)) = self.found_at(&folded, at) else {
+                at += 1;
+                continue;
+            };
+            out.push_str(&line[places[from]..places[at]]);
+            out.push_str(&stand.text());
+            kept.push((from..at, is_after_name));
+            is_after_name = is_name;
+            (from, at) = (end, end);
+        }
+        out.push_str(&line[places[from]..]);
+        kept.push((from..folded.len(), is_after_name));
+        let mut seen: HashMap<(bool, String), Range<usize>> = HashMap::new();
+        let humps = humps(&line, &places);
+        for (range, is_after_name) in &kept {
+            for (is_address, own) in self.rests((&folded, &humps), range, *is_after_name) {
+                let word: String = folded[own.clone()].iter().collect();
+                seen.entry((is_address, word)).or_insert(own);
+            }
+        }
+        for (key, own) in seen {
+            let is_address = key.0;
+            let left = self.left.entry(key).or_insert_with(|| Left {
+                text: line[places[own.start]..places[own.end]].to_owned(),
+                is_address,
+                count: 0,
+                example: out.clone(),
+            });
+            left.count += 1;
+        }
+        // Rien n'a été remplacé : le texte ne change pas, espaces compris.
+        if kept.len() == 1 { text.to_owned() } else { out }
+    }
+
+    /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse.
+    fn found_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
+        let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
+        if self.hidden.addresses
+            && let Some(found) = address_at(text, at)
+            && (found.is_sure || self.addresses.contains_key(&found.address))
+            && word.is_none_or(|(_, last)| last <= found.end)
+        {
+            let known = self.addresses.get(&found.address).copied();
+            let rank = known.unwrap_or_else(|| self.next_address());
+            self.addresses.insert(found.address, rank);
+            return Some((Stand::Address(rank), found.end, false));
+        }
+        word.map(|(stand, end)| (stand, end, true))
+    }
+
+    /// Le plus long mot masqué qui commence là, entier. Écrit comme dans le schéma, il passe devant.
+    fn word_at(&self, text: &[char], at: usize) -> Option<(Stand, usize)> {
+        let ends = |end: usize| is_limit(text, end);
+        let exact = self.exact.longest(signs(text, at), ends);
+        let loose = self.loose.longest(joined_signs(text, at), ends);
+        match (exact, loose) {
+            (Some(exact), Some(loose)) if loose.1 > exact.1 => Some(loose),
+            (exact, loose) => exact.or(loose),
+        }
+    }
+
+    /// Ce qui ressemble encore à une valeur masquée dans cette partie gardée d'un texte, et si c'est une adresse. `humps` : où une majuscule
+    /// commence un mot.
+    fn rests(
+        &self,
+        (text, humps): (&[char], &[bool]),
+        range: &Range<usize>,
+        is_after_name: bool,
+    ) -> Vec<(bool, Range<usize>)> {
+        let mut all = Vec::new();
+        if self.hidden.addresses {
+            let own = like_addresses(&text[range.clone()], &self.starts);
+            all.extend(
+                own.into_iter()
+                    .map(|own| (true, own.start + range.start..own.end + range.start)),
+            );
+        }
+        // Le reste d'un nom de réseau : « .agence.lan » après « Équipement 1 ».
+        let mut at = range.start;
+        if is_after_name && let Some(end) = domain_end(&text[..range.end], at) {
+            all.push((false, at..end));
+            at = end;
+        }
+        let text = &text[..range.end];
+        while at < range.end {
+            let limit = |end: usize| is_limit(text, end);
+            let is_hump = |at: usize| humps.get(at) == Some(&true);
+            let seam = |end: usize| is_hump(end) || is_seam(text, end);
+            // Un nom entier pris dans un mot plus long : « SW-Core2 ».
+            let mut found = self
+                .loose
+                .longest(joined_signs(text, at), |_| true)
+                .map(|(_, end)| end);
+            found = found.max(
+                self.long
+                    .longest(joined_signs(text, at), |_| true)
+                    .map(|(_, end)| end),
+            );
+            if !is_digit(text, at.checked_sub(1)) {
+                let ends = |end: usize| !is_digit(text, Some(end));
+                found = found.max(self.numbers.longest(digits(text, at), ends).map(|(_, end)| end));
+                found = found.max(self.codes.longest(signs(text, at), ends).map(|(_, end)| end));
+            }
+            if seam(at) {
+                found = found.max(
+                    self.pieces
+                        .longest(joined_signs(text, at), seam)
+                        .map(|(_, end)| end),
+                );
+                found = found.max(self.glued.longest(signs(text, at), seam).map(|(_, end)| end));
+                // Le mot jusqu'à la majuscule suivante, puis sans en tenir compte.
+                let ends = [true, false].map(|stops| {
+                    let goes_on = |end: &usize| text[*end].is_alphabetic() && !(stops && is_hump(*end));
+                    (at + 1..range.end).find(|end| !goes_on(end)).unwrap_or(range.end)
+                });
+                let own = ends.into_iter().filter(|end| self.is_inside(&text[at..*end]));
+                found = found.max(own.max());
+            }
+            if limit(at) {
+                found = found.max(self.vague.longest(signs(text, at), limit).map(|(_, end)| end));
+            }
+            match found {
+                Some(end) => {
+                    all.push((false, at..end));
+                    at = end;
+                }
+                None => at += 1,
+            }
+        }
+        all
+    }
+
+    /// Vrai si ce mot d'un texte est pris dans une valeur masquée : assez long, et pas un mot que tout le monde emploie. Son pluriel aussi.
+    fn is_inside(&self, word: &[char]) -> bool {
+        if word.len() < LONG || !word.iter().all(|sign| sign.is_alphabetic()) {
+            return false;
+        }
+        let one = word.strip_suffix(&['s']).unwrap_or(word);
+        let is_known = [word, one].into_iter().any(|word| {
+            let word: String = word.iter().collect();
+            self.common.contains(&word) || DULL.contains(&&*word)
+        });
+        !is_known && (self.inside.holds(word) || one.len() >= LONG && self.inside.holds(one))
+    }
+
+    /// Vrai si ce texte contient une adresse, ou quelque chose qui y ressemble.
+    pub fn has_address(&mut self, text: &str) -> bool {
+        let before = std::mem::take(&mut self.left);
+        let is_changed = self.text(text) != text;
+        let left = std::mem::replace(&mut self.left, before);
+        is_changed || left.keys().any(|(is_address, _)| *is_address)
+    }
+
+    /// Oublie ce qui a été relevé : à appeler avant de relire les seuls textes qui s'écrivent.
+    pub fn forget(&mut self) {
+        self.left.clear();
+    }
+
+    /// Le schéma, valeurs remplacées. Ses identifiants ne changent pas : voir [`Renamed`].
+    ///
+    /// # Errors
+    /// Un schéma déjà presque trop gros, que les remplaçants font déborder.
+    pub fn document(&mut self, document: &Document) -> Result<Document, ModelError> {
+        if !self.hidden.any() {
+            return Ok(document.clone());
+        }
+        let title = shorten(&self.text(document.title()), MAX_TITLE).0;
+        let mut devices = document.devices().to_vec();
+        for device in &mut devices {
+            self.device(device);
+        }
+        let mut groups = document.aggregates().to_vec();
+        for group in &mut groups {
+            group.name = shorten(&self.text(&group.name), MAX_SHORT_TEXT).0;
+        }
+        let mut vlans = document.vlans().to_vec();
+        for vlan in &mut vlans {
+            vlan.name = shorten(&self.text(&vlan.name), MAX_SHORT_TEXT).0;
+        }
+        let links = document.links().to_vec();
+        made(document, title, (devices, links), groups, vlans)
+    }
+
+    fn device(&mut self, device: &mut Device) {
+        // Un type que nous ne connaissons pas est un texte libre, venu d'un fichier.
+        if kyf_catalog::find(&device.kind).is_none() {
+            device.kind = shorten(&self.text(&device.kind), MAX_KIND).0.into();
+        }
+        let name = plain(&device.name);
+        device.name = match self.names.get(&name) {
+            Some(rank) => Stand::Device(*rank).text(),
+            None => shorten(&self.text(&device.name), MAX_NAME).0,
+        };
+        let address = |mask: &mut Self, text: &mut Option<String>| {
+            let Some(own) = text else { return };
+            *own = if mask.hidden.addresses {
+                Stand::Address(mask.address(own)).text()
+            } else {
+                shorten(&mask.text(own), MAX_SHORT_TEXT).0
+            };
+        };
+        address(self, &mut device.address);
+        for port in &mut device.interfaces {
+            address(self, &mut port.address);
+            port.name = shorten(&self.text(&port.name), MAX_SHORT_TEXT).0;
+        }
+    }
+
+    /// Ce qui ressemble encore à une valeur masquée dans les textes déjà vus : les noms, puis les adresses.
+    pub fn left(&self) -> Vec<Left> {
+        self.left.values().cloned().collect()
+    }
+}
+
+/// Un schéma aux identifiants neufs.
+pub struct Renamed {
+    /// Le schéma.
+    pub document: Document,
+    /// D'un câble d'avant à celui d'après.
+    pub links: HashMap<ObjectId, ObjectId>,
+}
+
+impl Renamed {
+    /// Le même schéma, avec des identifiants neufs : ils viennent parfois d'un nom, et un fichier de kyfTopo les écrit.
+    ///
+    /// # Errors
+    /// Comme [`Mask::document`].
+    pub fn new(document: &Document) -> Result<Self, ModelError> {
+        let (mut devices, mut links) = (document.devices().to_vec(), document.links().to_vec());
+        let (mut groups, mut vlans) = (document.aggregates().to_vec(), document.vlans().to_vec());
+        rename_ids(&mut devices, &mut links, &mut groups, &mut vlans);
+        let both = document.links().iter().zip(&links);
+        let ids = both.map(|(old, new)| (old.id.clone(), new.id.clone())).collect();
+        let title = document.title().to_owned();
+        let document = made(document, title, (devices, links), groups, vlans)?;
+        Ok(Self { document, links: ids })
+    }
+}
+
+/// Le même schéma, avec ces objets.
+fn made(
+    document: &Document,
+    title: String,
+    (devices, links): (Vec<Device>, Vec<Link>),
+    groups: Vec<Aggregate>,
+    vlans: Vec<Vlan>,
+) -> Result<Document, ModelError> {
+    Ok(Document::new(title, devices, links)?
+        .with_aggregates(groups)?
+        .with_vlans(vlans)?
+        .with_cabling(document.cabling())
+        .with_labels(document.labels()))
+}
+
+/// Tous les textes libres d'un schéma, sauf les champs d'adresse, et où ils sont : un fichier de kyfTopo les porte tous. `None` : le type
+/// d'un équipement que nous ne connaissons pas.
+pub fn free_texts(document: &Document) -> impl Iterator<Item = (Option<Place>, &str)> {
+    let devices = document.devices().iter().flat_map(|device| {
+        let ports = device.interfaces.iter();
+        let ports = ports.map(|port| (Some(Place::PortName), &*port.name));
+        let kind = kyf_catalog::find(&device.kind).is_none().then_some(&*device.kind);
+        [(Some(Place::DeviceName), &*device.name)]
+            .into_iter()
+            .chain(kind.map(|kind| (None, kind)))
+            .chain(ports)
+    });
+    let groups = document.aggregates().iter();
+    let vlans = document.vlans().iter();
+    [(Some(Place::Title), document.title())]
+        .into_iter()
+        .chain(devices)
+        .chain(groups.map(|group| (Some(Place::AggregateName), &*group.name)))
+        .chain(vlans.map(|vlan| (Some(Place::VlanName), &*vlan.name)))
+}
+
+/// Des identifiants neufs, qui ne disent rien.
+fn rename_ids(devices: &mut [Device], links: &mut [Link], groups: &mut [Aggregate], vlans: &mut [Vlan]) {
+    let mut names: HashMap<ObjectId, ObjectId> = HashMap::new();
+    // Chaque équipement a ses propres ports : deux équipements peuvent employer le même identifiant.
+    let mut ports: HashMap<(ObjectId, ObjectId), ObjectId> = HashMap::new();
+    for (rank, device) in devices.iter_mut().enumerate() {
+        let before = std::mem::replace(&mut device.id, ObjectId::new(format!("d{}", rank + 1)));
+        for (rank, port) in device.interfaces.iter_mut().enumerate() {
+            let own = std::mem::replace(&mut port.id, ObjectId::new(format!("p{}", rank + 1)));
+            ports.insert((before.clone(), own), port.id.clone());
+        }
+        names.insert(before, device.id.clone());
+    }
+    // Un câble peut parler d'un port ou d'un équipement qui n'est plus là : l'identifiant mort ne doit pas partir non plus.
+    let gone = |kind: &str, rank: usize| ObjectId::new(format!("{kind}x{}", rank + 1));
+    for (rank, link) in links.iter_mut().enumerate() {
+        link.id = ObjectId::new(format!("c{}", rank + 1));
+        for End { device, interface } in [&mut link.a, &mut link.b] {
+            if let Some(port) = interface {
+                let own = ports.get(&(device.clone(), port.clone()));
+                *port = own.cloned().unwrap_or_else(|| gone("p", rank));
+            }
+            *device = names.get(device).cloned().unwrap_or_else(|| gone("d", rank));
+        }
+    }
+    for (rank, group) in groups.iter_mut().enumerate() {
+        group.id = ObjectId::new(format!("a{}", rank + 1));
+        for (place, member) in group.members.iter_mut().enumerate() {
+            let own = ports.get(&(group.device.clone(), member.clone()));
+            *member = own
+                .cloned()
+                .unwrap_or_else(|| ObjectId::new(format!("px{}-{}", rank + 1, place + 1)));
+        }
+        let own = names.get(&group.device).cloned();
+        group.device = own.unwrap_or_else(|| gone("d", rank));
+    }
+    for (rank, vlan) in vlans.iter_mut().enumerate() {
+        vlan.id = ObjectId::new(format!("v{}", rank + 1));
+    }
+}
+
+/// Ce que l'on relève des noms, avant de le ranger.
+struct Relief {
+    /// Les mots de tous les réseaux, ceux du catalogue compris.
+    common: HashSet<String>,
+    /// Ceux du catalogue seulement.
+    kinds: HashSet<String>,
+    exact: Vec<(Vec<char>, Stand)>,
+    loose: Vec<(Vec<char>, Stand)>,
+    vague: HashSet<Vec<char>>,
+    glued: HashSet<Vec<char>>,
+    pieces: HashSet<Vec<char>>,
+    long: HashSet<Vec<char>>,
+    numbers: HashSet<Vec<char>>,
+    codes: HashSet<Vec<char>>,
+    /// Les valeurs entières, sans ce qui sépare leurs mots.
+    wholes: HashSet<String>,
+}
+
+impl Relief {
+    fn new() -> Self {
+        let kinds = kinds();
+        let common = COMMON.iter().map(|word| (*word).to_owned());
+        Self {
+            common: common.chain(kinds.iter().cloned()).collect(),
+            kinds,
+            exact: Vec::new(),
+            loose: Vec::new(),
+            vague: HashSet::new(),
+            glued: HashSet::new(),
+            pieces: HashSet::new(),
+            long: HashSet::new(),
+            numbers: HashSet::new(),
+            codes: HashSet::new(),
+            wholes: HashSet::new(),
+        }
+    }
+
+    /// Cette valeur se remplace dans les autres textes, si elle s'y reconnaît. Faux sinon.
+    fn hide(&mut self, text: &str, stand: Stand) -> bool {
+        let key = joined(text);
+        if is_telling(&key, &self.common) {
+            self.loose.push((key.chars().collect(), stand));
+        }
+        let is_sure = is_telling(text, &self.common);
+        if is_sure {
+            self.exact.push((text.chars().collect(), stand));
+        }
+        is_sure
+    }
+
+    /// Un nom : il se remplace, et ce qui en reste s'annonce.
+    fn name(&mut self, own: &Plain, stand: Stand) {
+        let name = &*own.text();
+        let is_sure = self.hide(name, stand);
+        // « Internet » ou « Web » se lisent sur la plupart des plans.
+        if !is_sure && !self.kinds.contains(name) {
+            let signs: Vec<char> = name.chars().collect();
+            if signs.len() > 1 && signs.iter().any(|sign| sign.is_alphabetic()) {
+                self.glued.insert(signs.clone());
+            }
+            self.vague.insert(signs);
+        }
+        let key: Vec<char> = joined(name).chars().collect();
+        if key.len() >= SHORT && key.iter().all(char::is_ascii_digit) {
+            self.numbers.insert(key);
+        }
+        self.pieces(own, 0..own.signs.len(), false);
+    }
+
+    /// Un nom écrit dans un champ d'adresse. « dhcp » n'est celui de personne.
+    fn field(&mut self, own: &Plain, stand: Stand) {
+        if !self.common.contains(&own.text()) {
+            self.name(own, stand);
+        }
+    }
+
+    /// Les parties d'un nom qui le trahissent : « swcore », « core01 » et « paie », mais pas « core ». `has_whole` : le tout aussi. Un nom
+    /// collé se découpe à ses majuscules, puis sans elles.
+    fn pieces(&mut self, own: &Plain, range: Range<usize>, has_whole: bool) {
+        let text = &own.signs[..range.end];
+        self.wholes.insert(
+            text[range.start..]
+                .iter()
+                .filter(|sign| sign.is_alphanumeric())
+                .collect(),
+        );
+        let tokens = |ends: &dyn Fn(usize) -> bool| {
+            let mut tokens: Vec<String> = Vec::new();
+            for at in range.clone().filter(|at| text[*at].is_alphanumeric()) {
+                match tokens.last_mut() {
+                    Some(last) if at > range.start && !ends(at) => last.push(text[at]),
+                    _ => tokens.push(text[at].to_string()),
+                }
+            }
+            tokens
+        };
+        let (split, plain) = (tokens(&|at| own.is_seam(at)), tokens(&|at| is_seam(text, at)));
+        if split.len() != plain.len() {
+            self.combine(&plain, has_whole);
+        }
+        self.combine(&split, has_whole);
+    }
+
+    /// Les suites de ces morceaux.
+    fn combine(&mut self, tokens: &[String], has_whole: bool) {
+        let count = tokens.len();
+        for from in 0..count {
+            for to in from + 1..=count.min(from + PIECES) {
+                if to - from == count && !has_whole {
+                    continue;
+                }
+                let piece = tokens[from..to].concat();
+                let is_one = to - from == 1;
+                let is_dull = is_one && DULL.contains(&&*piece);
+                let one = piece.strip_suffix('s').unwrap_or(&piece);
+                let is_code =
+                    is_one && piece.len() >= CODE && piece.bytes().all(|sign| sign.is_ascii_digit());
+                if is_code && !self.common.contains(&piece) {
+                    self.codes.insert(piece.chars().collect());
+                }
+                if is_telling(&piece, &self.common) && !self.common.contains(one) && !is_dull {
+                    let piece: Vec<char> = piece.chars().collect();
+                    if is_one && piece.len() >= LONG && piece.iter().all(|sign| sign.is_alphabetic()) {
+                        self.long.insert(piece.clone());
+                    }
+                    self.pieces.insert(piece);
+                }
+            }
+        }
+    }
+}
+
+/// Les adresses de ce champ, et ce qu'il y a autour. Un champ qui n'est qu'une adresse n'a pas de doute, même écrite « 10-0-0-1 ».
+fn read_field(folded: &[char]) -> (Vec<IpAddr>, Vec<Range<usize>>) {
+    let (mut found, mut around) = (Vec::new(), Vec::new());
+    let (mut from, mut at) = (0, 0);
+    while at < folded.len() {
+        let is_all = |end: usize| at == 0 && end == folded.len();
+        match address_at(folded, at).filter(|found| found.is_sure || is_all(found.end)) {
+            Some(own) => {
+                around.push(from..at);
+                found.push(own.address);
+                (from, at) = (own.end, own.end);
+            }
+            None => at += 1,
+        }
+    }
+    around.push(from..folded.len());
+    (found, around)
+}
+
+/// Tel qu'il se compare : une ligne, sans majuscules ni accents.
+fn plain(text: &str) -> String {
+    folded(&one_line(text)).0.into_iter().collect()
+}
+
+/// Les noms de nos types, et leurs mots. « Web » n'en est pas un, mais il ne dit rien non plus.
+fn kinds() -> HashSet<String> {
+    let mut all = HashSet::from(["web".to_owned()]);
+    for kind in kyf_catalog::all().iter().map(|kind| plain(kind.name)) {
+        let words = kind.split(|sign: char| !sign.is_alphanumeric());
+        all.extend(words.filter(|word| !word.is_empty()).map(str::to_owned));
+        all.insert(kind);
+    }
+    all
+}
+
+/// Vrai si cette valeur se reconnaît dans un texte : assez longue, et pas un nombre ni un mot de tous les réseaux.
+fn is_telling(word: &str, common: &HashSet<String>) -> bool {
+    word.chars().nth(SHORT - 1).is_some()
+        && !word.chars().all(|sign| sign.is_ascii_digit())
+        && !common.contains(word)
+}
+
+/// Les signes à partir de cette place, chacun avec celle qui le suit.
+fn signs(text: &[char], at: usize) -> impl Iterator<Item = (char, usize)> {
+    let own = text.get(at..).unwrap_or_default().iter().copied();
+    own.zip(at + 1..)
+}
+
+/// Les mêmes, sans ce qui sépare les mots d'un nom : « SW Core_01 » se lit « swcore01 ».
+fn joined_signs(text: &[char], start: usize) -> impl Iterator<Item = (char, usize)> {
+    let mut at = start;
+    std::iter::from_fn(move || {
+        let from = at;
+        while let Some(sign) = text.get(at).filter(|sign| !sign.is_alphanumeric()) {
+            if from == start
+                || at - from >= GAP
+                || !matches!(sign, ' ' | '-' | '_' | '.' | '/' | '\\' | ':' | '+' | '~')
+            {
+                return None;
+            }
+            at += 1;
+        }
+        let sign = *text.get(at)?;
+        // « SW-1 0/1 » n'est pas « SW-10/1 ».
+        let is_apart = text[from..at].iter().any(|sign| matches!(sign, ' ' | '/' | ':'));
+        if is_apart && is_digit(text, from.checked_sub(1)) && is_digit(text, Some(at)) {
+            return None;
+        }
+        at += 1;
+        Some((sign, at))
+    })
+}
+
+/// Des chiffres à partir de cette place, sans ce qui les sépare.
+fn digits(text: &[char], start: usize) -> impl Iterator<Item = (char, usize)> {
+    let mut at = start;
+    std::iter::from_fn(move || {
+        let from = at;
+        while text.get(at).is_some_and(|sign| !sign.is_alphanumeric()) {
+            if from == start || at - from >= GAP {
+                return None;
+            }
+            at += 1;
+        }
+        let sign = *text.get(at).filter(|sign| sign.is_ascii_digit())?;
+        at += 1;
+        Some((sign, at))
+    })
+}
+
+/// Vrai si un chiffre est à cette place.
+fn is_digit(text: &[char], at: Option<usize>) -> bool {
+    at.and_then(|at| text.get(at)).is_some_and(char::is_ascii_digit)
+}
+
+/// Un nom sans ce qui sépare ses mots.
+fn joined(text: &str) -> String {
+    text.chars().filter(|sign| sign.is_alphanumeric()).collect()
+}
+
+/// La fin d'un nom de réseau, « .agence.lan », s'il commence là.
+fn domain_end(text: &[char], at: usize) -> Option<usize> {
+    let run = text.get(at..)?.iter();
+    let size = run
+        .take_while(|sign| sign.is_alphanumeric() || matches!(sign, '.' | '-'))
+        .count();
+    let own: String = text[at..at + size].iter().collect();
+    let own = own.trim_end_matches(['.', '-']);
+    let last = own.strip_prefix('.')?.rsplit('.').next()?;
+    let is_name = last.chars().nth(1).is_some() && last.chars().all(char::is_alphabetic);
+    is_name.then(|| at + own.chars().count())
+}
+
+/// Vrai si un mot peut commencer ou finir à cette place.
+fn is_limit(text: &[char], at: usize) -> bool {
+    let is_part = |at: Option<usize>| {
+        at.and_then(|at| text.get(at))
+            .is_some_and(|sign| sign.is_alphanumeric())
+    };
+    !(is_part(at.checked_sub(1)) && is_part(Some(at)))
+}
+
+/// Vrai si un mot peut finir là, ou un nombre collé à un mot : « B2bis » a une couture après « 2 ».
+fn is_seam(text: &[char], at: usize) -> bool {
+    let is_digit = |at: Option<usize>| {
+        at.and_then(|at| text.get(at))
+            .is_some_and(|sign| sign.is_numeric())
+    };
+    is_limit(text, at) || is_digit(at.checked_sub(1)) != is_digit(Some(at))
+}
+
+#[cfg(test)]
+mod tests;

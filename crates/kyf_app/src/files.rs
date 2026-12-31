@@ -29,7 +29,8 @@ pub use registry::Registry;
 pub use removal::*;
 pub use shelf::*;
 
-use crate::plan::{Version, routes_after};
+pub use crate::plan::Version;
+use crate::plan::routes_after;
 use crate::session::Session;
 pub use kyf_format::{Access, FormatError, Newer};
 use kyf_format::{Kept, Route, RouteShape, Routes};
@@ -132,10 +133,14 @@ impl Saving {
     /// # Errors
     /// Un schéma ouvert en lecture seule. Le reste serait un défaut du programme.
     pub fn bytes(&self, recovery: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
+        kyf_format::write(&self.document, &self.kept, &self.drawn_routes(), recovery)
+    }
+
+    /// Les routes de cette version, telles qu'elles s'écrivent.
+    pub(crate) fn drawn_routes(&self) -> Routes {
         let drawn = self.routes.get_or_init(|| self.draw());
         let routes = drawn.routes(&self.document);
-        let routes: Routes = routes.map(|(id, route)| (id.clone(), written(&route))).collect();
-        kyf_format::write(&self.document, &self.kept, &routes, recovery)
+        routes.map(|(id, route)| (id.clone(), written(&route))).collect()
     }
 
     /// Les routes que montrera le plan de cette version. S'il échoue, celles d'avant : le schéma compte plus que son dessin.

@@ -10,48 +10,42 @@ use std::net::Ipv6Addr;
 /// En dessous, un nom n'est cherché que comme mot entier : « A » est dans presque tous les textes.
 const SHORT: usize = 3;
 
-/// Les textes du fichier où quelque chose reste. Un texte n'y compte que si le schéma le montre.
-pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
-    if !options.hide_names && !options.hide_addresses {
-        return Leaks::default();
-    }
-    let secrets = Secrets::new(document, options);
+/// Les textes libres du fichier, tels que le schéma les a. Un nom ou une adresse que l'on masque n'y est pas.
+pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> Vec<(Place, &'a str)> {
     let settings = document.labels();
-    let mut leaks = Leaks::default();
-    let mut look = |place: Place, text: &str| {
-        if secrets.are_in(text) {
-            leaks.add(place, text);
-        }
-    };
-    look(Place::Title, document.title());
-
+    let mut all = vec![(Place::Title, document.title())];
     let said = SaidPorts::new(document, layout, &cable_labels(document, layout));
-    for group in document
-        .aggregates()
-        .iter()
-        .filter(|group| said.has_aggregate(group))
-    {
-        look(Place::AggregateName, &group.name);
-    }
+    let groups = document.aggregates().iter();
+    let groups = groups.filter(|group| said.has_aggregate(group));
+    all.extend(groups.map(|group| (Place::AggregateName, &*group.name)));
     for device in document.devices() {
         if !options.hide_names {
-            look(Place::DeviceName, &device.name);
+            all.push((Place::DeviceName, &device.name));
         }
         let address = device
             .shown_address()
             .filter(|_| settings.addresses && !options.hide_addresses);
-        if let Some(address) = address {
-            look(Place::DeviceAddress, address);
-        }
-        for port in &device.interfaces {
-            if said.has_port(&device.id, &port.id) {
-                look(Place::PortName, &port.name);
-            }
-        }
+        all.extend(address.map(|address| (Place::DeviceAddress, address)));
+        let ports = device.interfaces.iter();
+        let ports = ports.filter(|port| said.has_port(&device.id, &port.id));
+        all.extend(ports.map(|port| (Place::PortName, &*port.name)));
     }
     if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
-        for vlan in document.vlans() {
-            look(Place::VlanName, &vlan.name);
+        all.extend(document.vlans().iter().map(|vlan| (Place::VlanName, &*vlan.name)));
+    }
+    all
+}
+
+/// Les textes du fichier où quelque chose reste.
+pub fn leaks(document: &Document, layout: &Layout, options: &Options) -> Leaks {
+    let mut leaks = Leaks::default();
+    if !options.hide_names && !options.hide_addresses {
+        return leaks;
+    }
+    let secrets = Secrets::new(document, options);
+    for (place, text) in texts(document, layout, options) {
+        if secrets.are_in(text) {
+            leaks.add(place, text);
         }
     }
     leaks

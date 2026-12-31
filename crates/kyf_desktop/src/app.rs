@@ -196,6 +196,7 @@ impl App {
         #[cfg(not(windows))]
         let dialogs: Box<dyn Dialogs> = Box::new(Without);
         let mut app = Self::start(graphics).with_outside(store, dialogs);
+        app.set_exports(kyf_app::exporting::writer(Folders::local()));
         app.open.start = Some(Instant::now());
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
@@ -439,6 +440,7 @@ impl App {
             covered: self.catalog.is_open(),
             ports: shows_ports,
             undoes: !asks && self.ports.is_blank(ui.ctx()),
+            veiled: is_asking,
         };
         let asked = self.asked().cloned();
         self.learn();
@@ -531,6 +533,7 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Import => self.import(ui.ctx()),
+                Ask::Export => self.export(ui.ctx()),
                 Ask::Home => self.go_home(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
