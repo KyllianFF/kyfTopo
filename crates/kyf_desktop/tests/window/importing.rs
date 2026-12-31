@@ -563,37 +563,45 @@ fn renoncer_rend_le_clavier() {
     assert_eq!(focused(&bench.window).as_deref(), Some(IMPORT));
 }
 
-/// Une question de fermeture passe devant la lecture. Revenir retrouve son titre, même si le dessin est lu entre-temps.
+/// Une question de fermeture passe devant la lecture. « Rester » la retrouve avec son titre, même si le dessin est lu entre-temps.
 #[test]
 fn rester_retrouve_le_titre_de_la_lecture() {
-    let mut bench = Bench::new();
-    let plan = bench.file("Siege.kyftopo", template(0));
-    bench.open(&[&plan]);
-    let path = put(&bench, "Agence.drawio", &THREE);
-    let gate = held_back(&mut bench);
-    bench.plan(&[&path]);
-    bench.key(CONTROL, Key::O);
-    comes(&mut bench, STOP);
     let title = "Lecture de «\u{a0}Agence.drawio\u{a0}»";
-    assert!(has(&bench.window, title));
-    bench.cut.store(true, Ordering::Relaxed);
-    bench.change();
-    close(&mut bench.window);
-    comes(&mut bench, "Rester");
-    assert!(!has(&bench.window, STOP));
-    let_through(&gate);
-    std::thread::sleep(Duration::from_millis(50));
-    bench.window.get_by_label("Rester").click();
-    // La lecture peut se montrer encore un instant, ou plus du tout : jamais sans son titre.
-    for _ in 0..200 {
-        bench.window.step();
-        assert_eq!(has(&bench.window, STOP), has(&bench.window, title));
-        if has(&bench.window, "Garder") {
-            return;
+    for is_read_meanwhile in [false, true] {
+        let mut bench = Bench::new();
+        let plan = bench.file("Siege.kyftopo", template(0));
+        bench.open(&[&plan]);
+        let path = put(&bench, "Agence.drawio", &THREE);
+        let gate = held_back(&mut bench);
+        // Rien ne s'écrit plus : fermer pose alors une question.
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+        comes(&mut bench, STOP);
+        close(&mut bench.window);
+        bench.until("la question", |window| has(window, "Rester"));
+        if is_read_meanwhile {
+            let_through(&gate);
         }
-        std::thread::sleep(Duration::from_millis(5));
+        for _ in 0..200 {
+            bench.window.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!has(&bench.window, STOP));
+        bench.window.get_by_label("Rester").click();
+        let mut seen = 0;
+        for _ in 0..200 {
+            bench.window.step();
+            if has(&bench.window, STOP) {
+                seen += 1;
+                assert!(has(&bench.window, title), "{is_read_meanwhile}, image {seen}");
+            }
+        }
+        assert!(seen > 0, "{is_read_meanwhile}");
+        let_through(&gate);
+        comes(&mut bench, KEEP);
     }
-    panic!("le compte rendu n'est pas venu");
 }
 
 /// « Voir » montre l'objet au milieu du plan, sans rien pouvoir y changer. Les flèches vont au suivant ; Échap revient à la même ligne.

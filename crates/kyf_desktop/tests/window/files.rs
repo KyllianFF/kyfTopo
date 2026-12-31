@@ -892,9 +892,16 @@ fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
             bench.key(Modifiers::NONE, Key::Escape);
             bench.change();
             wait(&mut bench.window, 12.0);
+            // Le temps simulé va plus vite que le disque : on attend qu'il ait répondu.
+            let recovery = bench.folder.folders().recovery;
+            bench.until("changé ailleurs, et un brouillon", |window| {
+                tabs(window)[0].ends_with("changé ailleurs") && count(&recovery) == 1
+            });
             assert_eq!(read(&path), template(1));
-            assert!(tabs(&bench.window)[0].ends_with("changé ailleurs"));
-            assert_eq!(bench.folder.kept().0, 1);
+            assert!(
+                bench.window.query_all_by_label(own).next().is_none(),
+                "la question revient seule"
+            );
             bench.window.get_by_label("Choisir…").click();
             bench.asks(own);
             continue;
@@ -2259,7 +2266,9 @@ fn un_arret_au_hasard_ne_perd_rien() {
             let mut tabs = window.state().tabs().all().iter();
             tabs.all(|tab| {
                 let session = tab.session();
-                !session.can_undo() || tab.keeping().has_copy() || tab.state(now) == State::Saved
+                !session.can_undo()
+                    || tab.keeping().unkept_since().is_none()
+                    || tab.state(now) == State::Saved
             })
         });
         let tabs = bench.window.state().tabs().all().iter();
