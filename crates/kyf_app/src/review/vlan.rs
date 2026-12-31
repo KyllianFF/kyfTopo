@@ -1,0 +1,315 @@
+//! Un câble dont les deux bouts n'ont pas les mêmes VLAN.
+//!
+//! La règle ne lit que ce qui est écrit, et se tait :
+//! - si un bout n'a aucun VLAN noté, ou un trunk sans liste, ou « 1-4094 » : c'est un oubli, ou « tous » ;
+//! - si le VLAN non tagué n'est noté que d'un côté, même quand l'autre a ce VLAN dans ses tagués ;
+//! - si une liste nomme aussi son VLAN non tagué : certains switchs l'écrivent ainsi ;
+//! - si un poste, un serveur ou une borne reçoit plus de VLAN qu'il n'en emploie, ou si le VLAN d'un téléphone lui arrive tagué ;
+//! - pour une prise, un panneau, Internet, un opérateur, une interface à plusieurs câbles, une interface coupée ou virtuelle ;
+//! - hors du cuivre et de la fibre : Wi-Fi, console, opérateur, haute disponibilité, stockage.
+//!
+//! Un agrégat a ses propres VLAN, qui remplacent ceux de ses interfaces : ses câbles ne font qu'un point.
+
+use super::{Finding, Part, Rule, name, part};
+use kyf_model::{
+    Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature, PortVlans,
+    VlanId, VlanList, one_line,
+};
+use std::collections::HashMap;
+
+/// Morceaux d'une liste écrits dans une phrase, au plus.
+const SHOWN: usize = 8;
+
+/// Une interface dans tout le document.
+type PortKey<'a> = (&'a ObjectId, &'a ObjectId);
+/// Ce qui porte les VLAN d'un bout : l'équipement, et son agrégat s'il en a un.
+type Owner<'a> = (&'a ObjectId, Option<&'a ObjectId>);
+
+pub(super) fn find(document: &Document) -> Vec<Finding> {
+    let reader = Reader::new(document);
+    let mut found: Vec<Finding> = Vec::new();
+    // Les câbles d'un même agrégat disent la même chose.
+    let mut known: HashMap<(Owner<'_>, Owner<'_>, String), usize> = HashMap::new();
+    for link in document.links() {
+        let sides = reader.side(link, &link.a).zip(reader.side(link, &link.b));
+        let Some((mut a, mut b)) = sides else { continue };
+        let is_grouped = a.aggregate.is_some() || b.aggregate.is_some();
+        // Deux de ses câbles peuvent être tirés en sens contraires.
+        if is_grouped && b.owner() < a.owner() {
+            (a, b) = (b, a);
+        }
+        let Some(reason) = compare(&a, &b) else { continue };
+        if is_grouped {
+            let key = (a.owner(), b.owner(), reason.clone());
+            if let Some(finding) = known.get(&key).and_then(|rank| found.get_mut(*rank)) {
+                finding.links.push(link.id.clone());
+                continue;
+            }
+            known.insert(key, found.len());
+        }
+        let mut devices = vec![a.device, b.device];
+        devices.sort_by_key(|device| document.rank(&device.id));
+        devices.dedup_by_key(|device| &device.id);
+        found.push(Finding {
+            id: format!("vlan:{}", link.id),
+            rule: Rule::VlanMismatch,
+            title: format!("Lien « {} » : VLAN différents aux extrémités", ends(&a, &b)),
+            reason,
+            devices: devices.into_iter().map(|device| device.id.clone()).collect(),
+            links: vec![link.id.clone()],
+        });
+    }
+    found
+}
+
+/// Un bout de câble dont les VLAN se comparent.
+struct Side<'a> {
+    device: &'a Device,
+    port: &'a Interface,
+    aggregate: Option<&'a Aggregate>,
+    vlans: &'a PortVlans,
+}
+
+impl<'a> Side<'a> {
+    fn owner(&self) -> Owner<'a> {
+        (&self.device.id, self.aggregate.map(|aggregate| &aggregate.id))
+    }
+
+    /// Le nom de l'agrégat ou de l'interface, s'il en a un.
+    fn name(&self) -> Option<String> {
+        let own = self
+            .aggregate
+            .map_or(&self.port.name, |aggregate| &aggregate.name);
+        Some(one_line(own)).filter(|name| !name.trim().is_empty())
+    }
+
+    /// Vrai s'il est fait pour passer tout ce qu'il reçoit.
+    fn relays(&self) -> bool {
+        part(self.device) == Part::Network
+    }
+
+    /// Ses VLAN tagués. Ils ne comptent pas en accès.
+    fn tagged(&self) -> Option<&'a VlanList> {
+        let tagged = self.vlans.tagged.as_ref();
+        tagged.filter(|_| self.vlans.mode != PortMode::Access)
+    }
+}
+
+struct Reader<'a> {
+    document: &'a Document,
+    /// Celles qui ont des VLAN, ou un agrégat. Un schéma peut en avoir un demi-million d'autres.
+    ports: HashMap<PortKey<'a>, &'a Interface>,
+    aggregates: HashMap<PortKey<'a>, &'a Aggregate>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(document: &'a Document) -> Self {
+        let mut aggregates = HashMap::new();
+        for aggregate in document.aggregates() {
+            for member in &aggregate.members {
+                aggregates.entry((&aggregate.device, member)).or_insert(aggregate);
+            }
+        }
+        let mut ports = HashMap::new();
+        for device in document.devices() {
+            for port in &device.interfaces {
+                let key = (&device.id, &port.id);
+                if port.vlans.is_some() || (!aggregates.is_empty() && aggregates.contains_key(&key)) {
+                    ports.insert(key, port);
+                }
+            }
+        }
+        Self {
+            document,
+            ports,
+            aggregates,
+        }
+    }
+
+    /// `None` si ce bout n'a rien à comparer, ou une bonne raison d'être différent.
+    fn side(&self, link: &Link, end: &'a End) -> Option<Side<'a>> {
+        let is_plain = matches!(
+            link.medium,
+            Medium::Copper | Medium::SingleModeFiber | Medium::MultiModeFiber | Medium::Dac | Medium::Aoc
+        );
+        let key = (&end.device, end.interface.as_ref()?);
+        let port = *self.ports.get(&key)?;
+        if !is_plain || port.disabled || port.shared || port.nature != PortNature::Physical {
+            return None;
+        }
+        let aggregate = self.aggregates.get(&key).copied();
+        let vlans = match aggregate {
+            Some(aggregate) => aggregate.vlans.as_ref()?,
+            None => port.vlans.as_ref()?,
+        };
+        let device = self.document.device(&end.device)?;
+        matches!(part(device), Part::Network | Part::Host).then_some(Side {
+            device,
+            port,
+            aggregate,
+            vlans,
+        })
+    }
+}
+
+/// Ce qui ne va pas entre deux bouts. `None` si rien ne le prouve.
+fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
+    let mut faults = Vec::new();
+    if let Some((of_a, of_b)) = a.tagged().zip(b.tagged())
+        && of_a != of_b
+    {
+        let lost = lost(a, b, &Set::new(of_a), &Set::new(of_b)).ranges();
+        if !lost.is_empty() {
+            faults.push(format!(
+                "Tagués {} d'un côté, {} de l'autre : le trafic {} se perd.",
+                shortened(&of_a.to_string()),
+                shortened(&of_b.to_string()),
+                of_vlans(&lost)
+            ));
+        }
+    }
+    if let Some((of_a, of_b)) = a.vlans.untagged.zip(b.vlans.untagged)
+        && of_a != of_b
+        && !gets_tagged(a, b)
+        && !gets_tagged(b, a)
+    {
+        faults.push(format!(
+            "Non tagué {of_a} d'un côté, {of_b} de l'autre : les deux VLAN se mélangent."
+        ));
+    }
+    (!faults.is_empty()).then(|| faults.join(" "))
+}
+
+/// Vrai si `host` est au bout, et que son seul VLAN lui arrive tagué : un téléphone, une caméra.
+fn gets_tagged(host: &Side<'_>, other: &Side<'_>) -> bool {
+    let is_told = |vlan| other.tagged().is_some_and(|tagged| Set::new(tagged).has(vlan));
+    !host.relays() && host.tagged().is_none() && host.vlans.untagged.is_some_and(is_told)
+}
+
+/// Les VLAN qu'un bout envoie tagués, et que l'autre n'attend pas.
+fn lost(a: &Side<'_>, b: &Side<'_>, of_a: &Set, of_b: &Set) -> Set {
+    let mut lost = Set::default();
+    if of_a.is_all() || of_b.is_all() {
+        return lost;
+    }
+    for (from, to, sent, awaited) in [(a, b, of_a, of_b), (b, a, of_b, of_a)] {
+        // Un poste ne prend que ce qui le regarde.
+        if !to.relays() {
+            continue;
+        }
+        let mut own = sent.without(awaited);
+        // Le sien, non tagué, noté aussi dans sa liste.
+        own.remove(from.vlans.untagged);
+        if from.vlans.untagged.is_none() {
+            own.remove(to.vlans.untagged);
+        }
+        lost.add(&own);
+    }
+    lost
+}
+
+/// Mots de 64 bits pour tous les numéros.
+const WORDS: usize = 64;
+
+/// Des VLAN, un bit chacun.
+struct Set([u64; WORDS]);
+
+impl Default for Set {
+    fn default() -> Self {
+        Self([0; WORDS])
+    }
+}
+
+impl Set {
+    fn new(list: &VlanList) -> Self {
+        let mut set = Self::default();
+        // Le modèle ne donne ses plages que par écrit : « 10,20,30-40 ».
+        for part in list.to_string().split(',') {
+            let (first, last) = part.split_once('-').unwrap_or((part, part));
+            if let (Ok(first), Ok(last)) = (first.parse(), last.parse()) {
+                for vlan in first..=last {
+                    let (word, bit) = place(vlan);
+                    set.0[word] |= bit;
+                }
+            }
+        }
+        set
+    }
+
+    fn has(&self, vlan: VlanId) -> bool {
+        self.holds(vlan.number())
+    }
+
+    fn holds(&self, vlan: u16) -> bool {
+        let (word, bit) = place(vlan);
+        self.0[word] & bit != 0
+    }
+
+    fn remove(&mut self, vlan: Option<VlanId>) {
+        if let Some(vlan) = vlan {
+            let (word, bit) = place(vlan.number());
+            self.0[word] &= !bit;
+        }
+    }
+
+    fn without(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
+    }
+
+    fn add(&mut self, other: &Self) {
+        for (word, other) in self.0.iter_mut().zip(other.0) {
+            *word |= other;
+        }
+    }
+
+    /// « Tous » : `1-4094`, ou `2-4094`.
+    fn is_all(&self) -> bool {
+        (2..=VlanId::MAX).all(|vlan| self.holds(vlan))
+    }
+
+    /// Ses morceaux, dans l'ordre.
+    fn ranges(&self) -> Vec<(u16, u16)> {
+        let mut ranges: Vec<(u16, u16)> = Vec::new();
+        for vlan in (1..=VlanId::MAX).filter(|vlan| self.holds(*vlan)) {
+            match ranges.last_mut() {
+                Some((_, last)) if *last + 1 == vlan => *last = vlan,
+                _ => ranges.push((vlan, vlan)),
+            }
+        }
+        ranges
+    }
+}
+
+/// Le mot et le bit d'un numéro. Le dernier, 4094, est dans le dernier mot.
+fn place(vlan: u16) -> (usize, u64) {
+    (usize::from(vlan / 64) % WORDS, 1 << (vlan % 64))
+}
+
+/// « du VLAN 30 », « des VLAN 30,40-42 ».
+fn of_vlans(ranges: &[(u16, u16)]) -> String {
+    let parts = ranges.iter().map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    let list = parts.collect::<Vec<_>>().join(",");
+    match ranges {
+        [(first, last)] if first == last => format!("du VLAN {list}"),
+        _ => format!("des VLAN {}", shortened(&list)),
+    }
+}
+
+/// Une liste, ses premiers morceaux seulement si elle est longue.
+fn shortened(list: &str) -> String {
+    match list.match_indices(',').nth(SHOWN - 1) {
+        Some((at, _)) => format!("{}…", &list[..=at]),
+        None => list.to_owned(),
+    }
+}
+
+/// « 1/5 ↔ 1/25 », ou les équipements si une interface n'a pas de nom.
+fn ends(a: &Side<'_>, b: &Side<'_>) -> String {
+    match a.name().zip(b.name()) {
+        Some((a, b)) => format!("{a} ↔ {b}"),
+        None => format!("{} ↔ {}", name(a.device), name(b.device)),
+    }
+}

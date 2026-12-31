@@ -1,5 +1,6 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
+pub mod addresses;
 pub mod clipboard;
 pub mod exporting;
 pub mod file_texts;
@@ -10,6 +11,7 @@ pub mod import;
 mod index;
 pub mod launch;
 pub mod plan;
+pub mod review;
 pub mod samples;
 pub mod session;
 pub mod shortcuts;
