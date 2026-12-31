@@ -252,7 +252,7 @@ impl Report {
     }
 
     /// Les données et le lien d'une forme : leurs noms seulement, car une valeur peut être un mot de passe.
-    pub(super) fn add_data(&mut self, cell: &Cell, used: &[&str], area: Option<Area>) {
+    pub(crate) fn add_data(&mut self, cell: &Cell, used: &[&str], area: Option<Area>) {
         let names = || cell.data.iter().map(|(name, _)| *name);
         if names().any(|name| name == "link" || name == "linkTarget") {
             self.add(Reason::Hyperlink, String::new, None, area);
