@@ -60,6 +60,8 @@ pub const UNSAVED: &str = "Changements non enregistrés";
 pub const OPENING: &str = "Ouverture…";
 /// Sous le nom d'un fichier dont le partage ne répond pas.
 pub const SILENT: &str = "Ne répond pas";
+/// Sa ligne est partie, mais sa place reste tant que la souris est sur la liste.
+pub const LEFT: &str = "N'est plus dans la liste";
 
 /// Dans l'aperçu d'un fichier parti.
 pub const LAST_KNOWN: &str = "Fichier introuvable. Voici son dernier dessin connu.";
@@ -104,6 +106,8 @@ pub mod menu {
     pub const SET_ASIDE: &str = "Écarter";
     /// Pourquoi « Ouvrir son dossier » est grisé.
     pub const NO_FOLDER: &str = "Ce dossier n'est plus là";
+    /// Pourquoi tout est grisé.
+    pub const GONE: &str = "Ce schéma n'est plus dans la liste";
 }
 
 /// Combien d'équipements, en toutes lettres.

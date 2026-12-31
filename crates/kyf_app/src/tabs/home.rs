@@ -5,6 +5,7 @@ use crate::files::{Demand, Drawing, Proof, Recent, RecentId, Seen, ShelfJob, Whe
 use kyf_storage::{Secrecy, StorageError};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Les aperçus gardés en mémoire, au plus. Les autres se relisent, sur ce poste.
 const DRAWINGS: usize = 8;
@@ -43,6 +44,10 @@ pub struct Recents {
     hidden: Vec<Recent>,
     /// Les fichiers mis à la Corbeille depuis le lancement : leur ligne ne se montre pas, même si la liste se relit.
     binned: HashSet<RecentId>,
+    /// Ceux qui s'effacent : une liste demandée avant les rendrait.
+    erasing: HashSet<RecentId>,
+    /// Le dernier effacé.
+    erased: Option<RecentId>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +102,11 @@ impl Recents {
         }
     }
 
+    /// Vrai si l'on a demandé soi-même que cette ligne s'en aille : retirée, à la Corbeille, ou effacée.
+    pub fn is_dismissed(&self, id: RecentId) -> bool {
+        self.is_hidden(id) || self.binned.contains(&id) || self.erased == Some(id)
+    }
+
     /// Vrai si cette ligne vient d'être retirée, et peut encore se rendre.
     pub fn is_hidden(&self, id: RecentId) -> bool {
         self.hidden.iter().any(|line| line.id() == id)
@@ -106,7 +116,12 @@ impl Recents {
         (self.lines, self.is_known) = (lines, true);
         let is_hidden = |line: &Recent, all: &[Recent]| all.iter().any(|gone| gone.id() == line.id());
         let hidden = &self.hidden;
-        self.lines.retain(|line| !is_hidden(line, hidden));
+        let erasing = &self.erasing;
+        self.lines
+            .retain(|line| !is_hidden(line, hidden) && !erasing.contains(&line.id()));
+        // Un autre kyfTopo a remis celle que l'on avait effacée.
+        self.erased
+            .take_if(|erased| self.lines.iter().any(|line| line.id() == *erased));
         // Une ligne arrivée après son fichier à la Corbeille : « Annuler » la rendra comme les autres.
         let binned = &self.binned;
         let late = self.lines.extract_if(.., |line| binned.contains(&line.id()));
@@ -143,6 +158,16 @@ impl Recents {
         // Sa ligne revient : l'oublier maintenant retirerait le fichier que l'on regarde.
         self.hidden.retain(|line| line.id() != id);
         self.binned.remove(&id);
+        self.erasing.remove(&id);
+        self.erased.take_if(|erased| *erased == id);
+        // En tête tout de suite, comme la liste le dira : revenir à l'accueil ne doit pas la montrer deux fois, dans deux ordres.
+        if let Some(rank) = self.lines.iter().position(|line| line.id() == id) {
+            let mut line = self.lines.remove(rank);
+            if let Some(last) = self.lines.iter().map(|line| line.seen).max() {
+                line.seen = line.seen.max(last + Duration::from_millis(1));
+            }
+            self.insert(line);
+        }
         if let Some(line) = self.lines.iter_mut().find(|line| line.id() == id) {
             line.is_protected = seen.secrecy == Secrecy::Encrypted;
             line.devices = (!line.is_protected).then(|| seen.saving.document().devices().len());
@@ -183,8 +208,20 @@ impl Recents {
         all.any(|line| line.id() == id && !line.is_protected)
     }
 
+    /// Son fichier n'est plus là, le reste s'efface : aucune liste ne rend sa ligne avant [`Recents::cleared`].
+    pub(super) fn erasing(&mut self, id: RecentId) {
+        self.erased(id);
+        self.erasing.insert(id);
+    }
+
+    /// Tout est effacé, ou ce qui résiste se dit.
+    pub(super) fn cleared(&mut self, id: RecentId) {
+        self.erasing.remove(&id);
+    }
+
     /// Il est effacé : plus rien ici n'en parle.
     pub(super) fn erased(&mut self, id: RecentId) {
+        self.erased = Some(id);
         self.drop_drawing(id);
         self.lines.retain(|line| line.id() != id);
         self.hidden.retain(|line| line.id() != id);
@@ -328,5 +365,36 @@ impl Tabs {
     pub fn is_opening_recent(&self, id: RecentId) -> bool {
         let from = Some(From::Line(id));
         self.opening.iter().any(|one| one.from == from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Effacé ici, remis par un autre kyfTopo : s'il part de nouveau, on ne l'a pas demandé.
+    #[test]
+    fn un_efface_qui_revient_n_est_plus_ecarte() {
+        let path = PathBuf::from(r"C:\Schémas\Plan.kyftopo");
+        let line = Recent {
+            id: RecentId::of(&path),
+            path,
+            devices: None,
+            modified: None,
+            seen: Duration::ZERO,
+            is_pinned: false,
+            is_protected: false,
+            whereabouts: Whereabouts::Here,
+        };
+        let (id, mut recents) = (line.id(), Recents::default());
+        recents.erasing(id);
+        // Une liste lue avant : elle ne la rend pas.
+        recents.arrived(vec![line.clone()]);
+        assert!(recents.is_dismissed(id) && recents.get(id).is_none());
+        recents.cleared(id);
+        recents.arrived(Vec::new());
+        assert!(recents.is_dismissed(id));
+        recents.arrived(vec![line]);
+        assert!(!recents.is_dismissed(id) && recents.get(id).is_some());
     }
 }

@@ -94,6 +94,10 @@ impl App {
                 self.home.close();
             }
             Ask::Peek(id) => self.open.tabs.seek_preview(id),
+            // Le menu a pu rester ouvert plus longtemps que cet onglet, ou que ce travail gardé.
+            Ask::Do(Act::Show(work), key) if self.open.tabs.get(work).is_none() => {
+                self.act_at_home(Ask::Do(Act::Open, key), ctx);
+            }
             Ask::Do(Act::Show(work), _) => self.act_on_tabs(vec![strip::Ask::Show(work)], ctx),
             Ask::Do(Act::Resume(key), _) => self.act_at_home(Ask::Do(Act::Open, key), ctx),
             Ask::Do(act, key @ Key::Draft(id)) => self.act_on_kept(act, key, KeptWork::Left(id), ctx),
@@ -104,7 +108,7 @@ impl App {
 
     fn act_on_kept(&mut self, act: Act, key: Key, kept: KeptWork, ctx: &Context) {
         match act {
-            Act::Open => {
+            Act::Open if self.kept_name(kept).is_some() => {
                 let now = self.open.now(ctx);
                 self.leave_plan(ctx);
                 self.open.tabs.reopen_kept(kept, now);

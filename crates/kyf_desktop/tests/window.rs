@@ -55,7 +55,14 @@ fn build(builder: HarnessBuilder<App>, sample: Sample) -> Window {
 
 /// La même chose, avec un schéma qui n'est pas dans le menu.
 fn open(builder: HarnessBuilder<App>, app: App) -> Window {
-    let mut window = builder.build_ui_state(
+    let mut window = mount(builder, app);
+    window.run();
+    window
+}
+
+/// Ses premières images seulement, autant que cette fenêtre en permet.
+fn mount(builder: HarnessBuilder<App>, app: App) -> Window {
+    builder.build_ui_state(
         |ui, app| {
             // Comme dans la vraie fenêtre : sans marge, sur la couleur dont elle s'efface.
             let all = ui.ctx().content_rect();
@@ -66,9 +73,7 @@ fn open(builder: HarnessBuilder<App>, app: App) -> Window {
             app.show(&mut ui, Some(0.004));
         },
         app,
-    );
-    window.run();
-    window
+    )
 }
 
 /// Laisse passer le délai du rendu exact, puis attend le repos et le plan calculé sur l'autre fil.

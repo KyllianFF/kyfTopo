@@ -369,6 +369,8 @@ pub struct Tabs {
     /// De même, les travaux fermés depuis le lancement, avec leur rang.
     going_aside: Vec<(usize, Tab)>,
     unreadable: usize,
+    /// Ce que d'autres lancements ont laissé se lit.
+    is_looking: bool,
     replacing: Option<Replacing>,
     /// La copie qui ne serait pas chiffrée.
     unprotected: Option<(Work, PathBuf)>,
@@ -1120,6 +1122,7 @@ impl Tabs {
 
     /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
     pub fn seek_leftovers(&mut self) {
+        self.is_looking = true;
         self.out
             .push(Demand::Recovery(Work::start(), RecoveryJob::Leftovers));
     }
@@ -1128,6 +1131,11 @@ impl Tabs {
     /// question. Les autres : « Reprendre votre travail ? ».
     pub fn leftovers(&self) -> &[Leftover] {
         &self.leftovers
+    }
+
+    /// Faux tant qu'ils se cherchent : on ne sait pas encore s'il y en a.
+    pub fn knows_leftovers(&self) -> bool {
+        !self.is_looking
     }
 
     /// Combien de copies n'ont pas pu être relues. Elles restent en place.
@@ -1228,7 +1236,7 @@ impl Tabs {
                 }
             }
             Reply::Recovery(_, RecoveryReply::Leftovers(found, unreadable)) => {
-                self.unreadable = unreadable;
+                (self.unreadable, self.is_looking) = (unreadable, false);
                 self.leftovers.extend(found);
                 self.bring_back(now);
                 self.out.push(Demand::Shelf(ShelfJob::Finish));

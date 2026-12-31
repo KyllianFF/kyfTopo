@@ -15,10 +15,10 @@ fn listed(all: &[&str]) -> (Bench, Vec<PathBuf>) {
     listed_in(Bench::new(), all)
 }
 
-fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
+pub(super) fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
     let mut paths = Vec::new();
     for (rank, name) in all.iter().enumerate() {
-        let path = bench.file(&format!("{name}.kyftopo"), template(rank));
+        let path = bench.file(&format!("{name}.kyftopo"), template(rank % 5));
         bench.open(&[&path]);
         bench.change();
         bench.until("enregistrer", |window| state(window) == State::Saved);
@@ -34,7 +34,7 @@ fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
 impl Bench {
     /// Ouvre le menu de cette ligne au clavier, y choisit cette action, et la fait.
     #[track_caller]
-    fn choose(&mut self, row: &str, action: &str) {
+    pub(super) fn choose(&mut self, row: &str, action: &str) {
         self.go_to(row);
         self.key(Modifiers::SHIFT, Key::F10);
         self.window.run();
@@ -254,6 +254,28 @@ fn une_absence_douteuse_ne_propose_pas_d_effacer() {
     bench.window.run();
     let lines = menu(&bench);
     assert_eq!(lines.last().map(String::as_str), Some("Retirer de la liste"));
+}
+
+/// À la Corbeille, la ligne ne part qu'un instant après : la souris vise déjà la suivante, qui ne bouge pas. « Annuler » rend la sienne.
+#[test]
+fn a_la_corbeille_les_autres_lignes_ne_bougent_pas() {
+    let (mut bench, _) = listed(&["Un", "Deux", "Trois"]);
+    let places = ["Trois", "Deux", "Un"].map(|name| row(&bench.window, name));
+    bench.window.event(Event::PointerMoved(places[1].center()));
+    bench.window.step();
+    bench.choose("Trois", TRASH);
+    bench.until("elle part", |window| names(window) == ["Deux", "Un"]);
+    bench.window.run();
+    assert_eq!(
+        [row(&bench.window, "Deux"), row(&bench.window, "Un")],
+        places[1..]
+    );
+    assert!(shows(&bench.window, "N'est plus dans la liste"));
+    bench.window.get_by_label("Annuler").click();
+    bench.until("elle revient", |window| names(window).len() == 3);
+    bench.window.run();
+    let after = ["Trois", "Deux", "Un"].map(|name| row(&bench.window, name));
+    assert_eq!(after, places);
 }
 
 /// Un fichier retrouvé n'a pas pris ses versions : son ancienne ligne est toujours là, introuvable, et c'est elle qui les efface. La
