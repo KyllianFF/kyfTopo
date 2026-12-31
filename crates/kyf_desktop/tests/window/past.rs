@@ -240,7 +240,8 @@ fn une_version_abimee_se_dit() {
         let folder = bench.folder.folders().versions;
         for own in std::fs::read_dir(&folder).unwrap() {
             for version in std::fs::read_dir(own.unwrap().path()).unwrap() {
-                std::fs::write(version.unwrap().path(), b"abime").unwrap();
+                let version = version.unwrap().path();
+                once_free(|| std::fs::write(&version, b"abime"));
             }
         }
         bench.key(Modifiers::NONE, Key::ArrowDown);
@@ -395,14 +396,14 @@ fn des_versions_illisibles_se_disent() {
         .unwrap()
         .path();
     let aside = folder.with_file_name("a-cote");
-    std::fs::rename(&own, &aside).unwrap();
+    once_free(|| std::fs::rename(&own, &aside));
     // Un fichier à la place du dossier : Windows refuse de le lire comme un dossier.
     std::fs::write(&own, b"").unwrap();
     open_history(&mut bench, 0);
     assert!(shows(&bench.window, "Les versions n'ont pas pu être lues."));
     assert!(!shows(&bench.window, "Pas encore d'autre version."));
-    std::fs::remove_file(&own).unwrap();
-    std::fs::rename(&aside, &own).unwrap();
+    once_free(|| std::fs::remove_file(&own));
+    once_free(|| std::fs::rename(&aside, &own));
     bench.window.get_by_label("Fermer les versions").click();
     bench.window.run();
     open_history(&mut bench, 2);

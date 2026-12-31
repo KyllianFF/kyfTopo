@@ -35,7 +35,7 @@ La règle : une valeur masquée n'est plus dans le fichier, ou la fenêtre le di
 
 Les adresses se lisent en premier, puis les noms les plus rares ; « et 4 autres » ouvre toute la liste. Un mot du catalogue ou un mot de lieu reste muet, même collé. Un avis de trop vaut mieux qu'un silence, mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue (« Internet », « NAS ») et « Web » ne s'annoncent pas.
 
-**Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris ; dans une fenêtre basse, l'aperçu en perd un peu.
+**Ce que l'on ne masque pas se dit toujours.** Dès qu'une case est cochée, une phrase sous les cases cite le titre, le nom du fichier, et les noms de ports, d'agrégats, de VLAN ou de types inconnus. Elle ne cite que ce que ce format écrit et que ce schéma contient. Le titre n'est pas remplacé d'office : lui seul dit de quel plan il s'agit. Sa place est gardée avant de cocher, pour que rien ne bouge sous la souris. Tant que tout tient, rien ne défile non plus : l'aperçu cède la place qu'il faut.
 
 Ce qui reste en clair sans être annoncé :
 

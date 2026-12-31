@@ -65,7 +65,7 @@ fn changed(bench: &mut Bench) -> PathBuf {
     let path = bench.file("Siege.kyftopo", template(0));
     let other = bench.file("autre.kyftopo", template(1));
     bench.open(&[&path]);
-    std::fs::copy(&other, &path).unwrap();
+    once_free(|| std::fs::copy(&other, &path));
     bench.change();
     path
 }

@@ -34,10 +34,10 @@ const HEIGHT: f32 = 720.0;
 const SIZE: [(f32, f32, f32); 2] = [(660.0, 250.0, 18.0), (866.0, 330.0, 22.0)];
 /// Ce qu'elle laisse au-dessus et en dessous d'elle.
 const AROUND: f32 = 40.0;
-/// Hauteur de l'aperçu.
+/// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
+/// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
-/// La même quand la partie droite est plus basse que cela : les cases se voient alors sans rien faire défiler.
-const LOW: f32 = 420.0;
+const LEAST_PREVIEW: f32 = 120.0;
 const SHORT_PREVIEW: f32 = 148.0;
 /// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
 const STAYS: f32 = 8.0;
@@ -87,6 +87,8 @@ struct Place {
     scrolled: f32,
     /// Le défilement à prendre à la prochaine image.
     goes: Option<f32>,
+    /// La hauteur de l'aperçu, et la place pour laquelle elle a été choisie.
+    preview: Option<(f32, egui::Vec2)>,
     /// Un vide sous l'avis, quand il n'y a plus assez à faire défiler.
     blank: f32,
     /// La hauteur de chaque case, depuis le haut de la partie droite.
@@ -449,6 +451,7 @@ impl Exporting {
         place: Rect,
         before: impl FnOnce(&mut Self, &mut Ui),
     ) {
+        let whole = place.size();
         let place = self.above_stays(ui, place);
         let mut notice = 0.0;
         if let Some(Ok(made)) = &self.made
@@ -465,22 +468,33 @@ impl Exporting {
         self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
             before(self, ui);
             self.changes(ui, palette);
-            self.preview(
-                ui,
-                palette,
-                if place.height() < LOW {
+            let preview = self.place.preview.map_or(PREVIEW, |(height, _)| height);
+            self.preview(ui, palette, preview);
+            self.values(ui, palette, place.top());
+            let is_made = matches!(self.made, Some(Ok(_)));
+            if is_made && self.place.preview.is_none_or(|(_, own)| own != whole) {
+                let room = under.height() - (ui.min_rect().height() - preview);
+                let height = if room < LEAST_PREVIEW {
                     SHORT_PREVIEW
                 } else {
-                    PREVIEW
-                },
-            );
-            self.values(ui, palette, place.top());
+                    room.min(PREVIEW)
+                };
+                self.place.preview = Some((height, whole));
+                ui.ctx().request_discard("l'aperçu prend la place qui reste");
+                ui.ctx().request_repaint();
+            }
             let mut lowest = scrolled;
             if let Some((rank, wanted)) = self.place.held.take() {
                 // Où elle serait sans défiler ni vide, puis ce qu'il manque.
                 let natural = self.place.rows[rank] + scrolled - self.place.blank;
                 // Une ligne de plus en bas ne doit pas la couvrir.
-                let more = natural - wanted.min(place.height() - ROW).max(notice);
+                let mut more = natural - wanted.min(place.height() - ROW).max(notice);
+                // L'aperçu cède ce qu'il faut plutôt que de faire défiler, et le reprend ensuite.
+                if scrolled <= 0.0 && more <= preview - LEAST_PREVIEW || more < 0.0 {
+                    let height = (preview - more).min(PREVIEW);
+                    more -= preview - height;
+                    self.place.preview = Some((height, whole));
+                }
                 (self.place.goes, self.place.blank) = (Some(more.max(0.0)), (-more).max(0.0));
                 lowest = lowest.max(more);
                 ui.ctx().request_discard("la case cochée garde sa place");

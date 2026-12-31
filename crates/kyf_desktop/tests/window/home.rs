@@ -676,7 +676,7 @@ fn les_recents_du_vrai_disque() {
     bench.until("l'aperçu", |window| shows(window, "10 équipements · modifié"));
     assert!(!shows(&bench.window, "Pas d'aperçu sur ce poste"));
     // Parti sans que l'on sache où : la ligne le dit, et garde son dernier dessin.
-    std::fs::remove_file(&path).unwrap();
+    once_free(|| std::fs::remove_file(&path));
     bench.crash(Vec::new());
     bench.until("introuvable", |window| shows(window, "Fichier introuvable"));
     bench.window.run();
@@ -1265,7 +1265,7 @@ fn un_brouillon_absent_de_son_fichier_se_voit() {
             spoken(window, "Cle USB").contains("Changements non enregistrés")
         });
         if is_gone {
-            std::fs::remove_file(&path).unwrap();
+            once_free(|| std::fs::remove_file(&path));
         }
         bench.stuck.store(false, Ordering::Relaxed);
         bench.crash(Vec::new());
@@ -1520,7 +1520,7 @@ fn un_brouillon_sans_ligne_de_fichier_a_la_sienne() {
     wait(&mut bench.window, 12.0);
     bench.key(CONTROL, Key::W);
     bench.until("fermer", |window| window.state().is_home());
-    std::fs::remove_file(&path).unwrap();
+    once_free(|| std::fs::remove_file(&path));
     bench.crash(Vec::new());
     bench.until("sa ligne", |window| {
         spoken(window, "Cle USB").contains("introuvable")
