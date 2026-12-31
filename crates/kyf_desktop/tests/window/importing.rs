@@ -563,7 +563,7 @@ fn renoncer_rend_le_clavier() {
     assert_eq!(focused(&bench.window).as_deref(), Some(IMPORT));
 }
 
-/// Une question de fermeture passe devant la lecture. Revenir retrouve son titre, même si le dessin est lu entre-temps.
+/// Une question de fermeture passe devant la lecture. « Rester » la retrouve avec son titre, même si le dessin est lu entre-temps.
 #[test]
 fn rester_retrouve_le_titre_de_la_lecture() {
     let title = "Lecture de «\u{a0}Agence.drawio\u{a0}»";
@@ -573,29 +573,32 @@ fn rester_retrouve_le_titre_de_la_lecture() {
         bench.open(&[&plan]);
         let path = put(&bench, "Agence.drawio", &THREE);
         let gate = held_back(&mut bench);
+        // Rien ne s'écrit plus : fermer pose alors une question.
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
         bench.plan(&[&path]);
         bench.key(CONTROL, Key::O);
         comes(&mut bench, STOP);
-        bench.cut.store(true, Ordering::Relaxed);
-        bench
-            .window
-            .state_mut()
-            .session_mut()
-            .set_view(kyf_scene::View::default());
-        // Lu entre-temps, le dessin peut arriver avant que la lecture se remontre : rien n'oblige alors à la voir.
+        close(&mut bench.window);
+        bench.until("la question", |window| has(window, "Rester"));
         if is_read_meanwhile {
             let_through(&gate);
         }
-        let mut seen = 0;
-        for _ in 0..400 {
+        for _ in 0..200 {
             bench.window.step();
             std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!has(&bench.window, STOP));
+        bench.window.get_by_label("Rester").click();
+        let mut seen = 0;
+        for _ in 0..200 {
+            bench.window.step();
             if has(&bench.window, STOP) {
                 seen += 1;
-                assert!(has(&bench.window, title));
+                assert!(has(&bench.window, title), "{is_read_meanwhile}, image {seen}");
             }
         }
-        assert!(seen > 0 || is_read_meanwhile);
+        assert!(seen > 0, "{is_read_meanwhile}");
         let_through(&gate);
         comes(&mut bench, KEEP);
     }
