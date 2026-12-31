@@ -529,8 +529,7 @@ impl Bench {
     }
 
     fn names(&self) -> Vec<String> {
-        let tabs = self.window.state().tabs().all().iter();
-        tabs.map(kyf_app::tabs::Tab::name).collect()
+        named(&self.window)
     }
 
     fn shown(&self) -> String {
@@ -573,6 +572,12 @@ fn tabs(window: &Window) -> Vec<String> {
     let nodes = window.root().children_recursive();
     let tabs = nodes.filter(|node| node.accesskit_node().role() == Role::Tab);
     tabs.filter_map(|node| node.accesskit_node().label()).collect()
+}
+
+/// Les noms des onglets, dans leur ordre.
+fn named(window: &Window) -> Vec<String> {
+    let all = window.state().tabs().all().iter();
+    all.map(kyf_app::tabs::Tab::name).collect()
 }
 
 fn shows(window: &Window, text: &str) -> bool {
@@ -1251,6 +1256,102 @@ fn un_fichier_n_a_qu_un_onglet() {
     });
     assert_eq!(std::fs::read(taken).unwrap(), before);
     assert_eq!(bench.shown(), other);
+}
+
+/// Ferme « A » avec un travail que son fichier n'a pas, l'ouvre de nouveau, puis rend l'onglet fermé. Le disque n'a pas encore dit que
+/// ce fichier est pris.
+fn reopen_taken(bench: &mut Bench) -> PathBuf {
+    let path = bench.file("A.kyftopo", Sample::Siege.document());
+    bench.open(&[&path]);
+    bench.stuck.store(true, Ordering::Relaxed);
+    bench.change();
+    bench.until("le brouillon", |window| {
+        window.state().tabs().shown().unwrap().keeping().has_copy()
+    });
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| !named(window).contains(&"A".to_owned()));
+    bench.stuck.store(false, Ordering::Relaxed);
+    bench.open(&[&path]);
+    bench.slow.store(true, Ordering::Relaxed);
+    bench.key(SHIFTED, Key::T);
+    bench.until("rouvrir", |window| named(window) == ["A", "A"]);
+    path
+}
+
+const SAVE_AS: &str = "Enregistrer sous…";
+
+/// Deux onglets n'écrivent pas au même endroit : celui qui laisse son fichier le dit, et change de nom. Son bouton l'enregistre, lui et
+/// pas l'onglet que l'on regarde.
+#[test]
+fn un_onglet_qui_laisse_son_fichier_s_enregistre_depuis_son_message() {
+    // Il est à l'écran, et l'on clique. Ou l'on en regarde un autre, et l'on ne prend que le clavier.
+    for is_away in [false, true] {
+        let mut bench = Bench::new();
+        let path = reopen_taken(&mut bench);
+        let before = std::fs::read(&path).unwrap();
+        let mine = bench.window.state().session().document().clone();
+        if is_away {
+            bench.key(CONTROL, Key::Tab);
+            assert_ne!(*bench.window.state().session().document(), mine);
+        }
+        bench.slow.store(false, Ordering::Relaxed);
+        let said = if is_away {
+            "«\u{a0}A (reprise)\u{a0}» n'a plus de fichier\u{a0}: son brouillon est gardé. «\u{a0}A\u{a0}» est déjà ouvert dans un \
+             autre onglet."
+        } else {
+            "«\u{a0}A\u{a0}» est déjà ouvert dans un autre onglet. Ce travail-ci n'a plus de fichier\u{a0}: son brouillon est gardé."
+        };
+        bench.until("le message", |window| message(window).contains(said));
+        let shown = if is_away { "A" } else { "A (reprise)" };
+        assert_eq!(bench.shown(), shown);
+        let copy = bench.folder.at("B.kyftopo");
+        bench.plan(&[&copy]);
+        bench.planned.wanted.lock().unwrap().clear();
+        if is_away {
+            for _ in 0..80 {
+                if focused(&bench.window).as_deref() == Some(SAVE_AS) {
+                    break;
+                }
+                bench.key(Modifiers::NONE, Key::Tab);
+            }
+            assert_eq!(focused(&bench.window).as_deref(), Some(SAVE_AS));
+            bench.key(Modifiers::NONE, Key::Enter);
+        } else {
+            settle(&mut bench.window);
+            bench.window.get_by_label(SAVE_AS).click();
+        }
+        bench.until("enregistrer", |window| named(window).contains(&"B".to_owned()));
+        let wanted = bench.planned.wanted.lock().unwrap();
+        assert!(matches!(&wanted[..], [Wanted::Place(None, name)] if name == "A (reprise).kyftopo"));
+        drop(wanted);
+        assert_eq!((read(&copy), std::fs::read(&path).unwrap()), (mine, before));
+        assert_eq!(bench.shown(), if is_away { "A" } else { "B" });
+        let mut names = bench.names();
+        names.sort();
+        assert_eq!(names, ["A", "B"]);
+    }
+}
+
+/// Le message d'un onglet que l'on ferme s'en va avec lui : c'est « Rouvrir » qui se propose.
+#[test]
+fn fermer_un_onglet_sans_fichier_retire_son_message() {
+    let mut bench = Bench::new();
+    reopen_taken(&mut bench);
+    bench.slow.store(false, Ordering::Relaxed);
+    bench.until("le message", |window| {
+        message(window).contains("n'a plus de fichier")
+    });
+    settle(&mut bench.window);
+    assert!(shows(&bench.window, SAVE_AS));
+    bench.key(CONTROL, Key::W);
+    bench.until("fermer", |window| named(window) == ["A"]);
+    bench.until("la suite", |window| {
+        message(window).contains("(reprise)\u{a0}» fermé.")
+    });
+    settle(&mut bench.window);
+    assert!(shows(&bench.window, "Rouvrir") && !shows(&bench.window, SAVE_AS));
+    bench.window.get_by_label("Rouvrir").click();
+    bench.until("rouvrir", |window| shown(window) == "A (reprise)");
 }
 
 /// Critère 30.
@@ -2478,7 +2579,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 24] = [
+        let scenes: [(&str, Act); 27] = [
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -2643,6 +2744,24 @@ mod images {
                 bench.change();
                 bench.key(CONTROL, Key::S);
                 wait(&mut bench.window, 2.0);
+            }),
+            ("25-fichier-laisse", |bench| {
+                reopen_taken(bench);
+                bench.slow.store(false, Ordering::Relaxed);
+                bench.until("le message", |window| message(window).contains("est gardé"));
+            }),
+            ("26-fichier-laisse-non-garde", |bench| {
+                reopen_taken(bench);
+                bench.cut.store(true, Ordering::Relaxed);
+                bench.change();
+                bench.slow.store(false, Ordering::Relaxed);
+                bench.until("le message", |window| message(window).contains("enregistrez-le"));
+            }),
+            ("27-fichier-laisse-ailleurs", |bench| {
+                reopen_taken(bench);
+                bench.key(CONTROL, Key::Tab);
+                bench.slow.store(false, Ordering::Relaxed);
+                bench.until("le message", |window| message(window).contains("(reprise)"));
             }),
             ("14-menu-onglet", |bench| {
                 three(bench);

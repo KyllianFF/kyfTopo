@@ -188,6 +188,17 @@ pub enum Notice {
     VersionsStayed(String, bool, RecentId),
     /// « Enregistrer sous » vise le fichier d'un autre onglet.
     TakenBy(String),
+    /// Un onglet avait un fichier, et le laisse à un autre : il s'appelle maintenant « (reprise) ».
+    LostFile {
+        /// Le nom de ce fichier, dans l'autre onglet.
+        name: String,
+        /// Son nouveau nom, si l'on regarde un autre onglet : « ce travail-ci » parlerait de celui-là.
+        away: Option<String>,
+        /// Faux si l'autre vient de se fermer, et que le disque ne l'avait pas encore appris.
+        is_open: bool,
+        /// Vrai si le brouillon a tout ce travail.
+        is_kept: bool,
+    },
     /// Fermé, sans fichier. Son travail est gardé.
     ClosedWithoutFile(String),
     /// Fermé, alors que son fichier attend un choix ou n'a pas pu s'écrire. Son travail n'est que dans la copie de reprise :
@@ -1547,6 +1558,23 @@ impl Tabs {
                 // Fermé, mais un fil retenu ne le sait pas encore : le fichier sera libre plus tard.
                 None => Notice::Failed(name, Failure::Storage(busy())),
             },
+            Said::LostFile(other, is_kept) => {
+                let title = self.unique(&files::beside(&name));
+                if let Some(tab) = self.tab(Some(work)) {
+                    tab.keeping.rename(title.clone());
+                }
+                if self.get(work).is_none() {
+                    // Fermé entre-temps : « Rouvrir » est à l'écran, et vaut mieux.
+                    return;
+                }
+                let open = self.get(other).map(Tab::name);
+                Notice::LostFile {
+                    is_open: open.is_some(),
+                    name: open.unwrap_or(name),
+                    away: (self.shown != Some(work)).then_some(title),
+                    is_kept,
+                }
+            }
         };
         self.say(work, notice);
     }

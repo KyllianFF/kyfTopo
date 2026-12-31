@@ -73,6 +73,27 @@ fn reprendre_sans_le_fichier_attend_son_retour() {
     assert_eq!((world.state(), world.read(A).unwrap()), (State::Saved, work));
 }
 
+/// Son fichier a déjà un onglet : le travail repris le lui laisse, et le dit.
+#[test]
+fn reprendre_un_fichier_deja_ouvert_le_laisse_a_son_onglet() {
+    let (mut world, work) = stopped();
+    let owner = world.open(A);
+    let id = world.tabs.leftovers()[0].id;
+    let tab = world.tabs.take(id, false, world.now).unwrap();
+    world.pass(s(5));
+    let lost = Notice::LostFile {
+        name: "a".into(),
+        away: None,
+        is_open: true,
+        is_kept: true,
+    };
+    assert_eq!(world.said(), [lost]);
+    assert_eq!((world.shown(), world.document()), (tab, work));
+    assert_eq!(world.state(), State::NoFile);
+    let names = [tab, owner].map(|one| world.tabs.get(one).unwrap().name());
+    assert_eq!(names, ["a (reprise)", "a"]);
+}
+
 /// Trois travaux pour un même fichier, de trois lancements : seul le plus récent peut y aller, dans quelque ordre qu'on les rouvre.
 #[test]
 fn seul_le_travail_le_plus_recent_va_dans_son_fichier() {
