@@ -1,5 +1,6 @@
 //! Les copies de reprise, sur le faux disque (critères 17 et 18).
 
+use crate::faux_disque::Breakdown;
 use crate::write_draft;
 use crate::{DRAFTS, FILE, NEW, OLD, VERSIONS, disk, kept, versions};
 use kyf_storage::{Disk, Fingerprint, OpenFile, Reason, Recovery, Secrecy, Work, leftovers};
@@ -208,4 +209,39 @@ fn le_plus_grand_numero_reste_apres_un_retrait() {
     assert!(draft.retire(&disk, &saved));
     write_draft(&mut draft, &disk, b"quatre", 4).unwrap();
     assert!(!draft.retire(&disk, &saved));
+}
+
+/// Un travail que l'on accepte de perdre : sa vieille copie va dans les versions. À chaque opération qui échoue, elle est encore ici ou
+/// déjà là-bas, entière.
+#[test]
+fn une_vieille_copie_ecartee_ne_se_perd_pas() {
+    let run = |broken: Option<Breakdown>| {
+        let disk = disk();
+        let mut draft = Recovery::open(&disk, root()).unwrap().draft(Work::start());
+        write_draft(&mut draft, &disk, NEW, 1).unwrap();
+        disk.restart();
+        disk.break_down(broken);
+        let is_gone = draft.set_aside(&disk, &versions(), Some(Path::new(FILE)));
+        let count = disk.trace().len();
+        disk.break_down(None);
+        let holds = |folder: &str| {
+            let mut names = disk.names().into_iter().filter(|name| name.starts_with(folder));
+            names.any(|name| disk.content(&name).unwrap() == NEW)
+        };
+        (is_gone, holds(DRAFTS), holds(VERSIONS), count)
+    };
+    let (is_gone, here, there, count) = run(None);
+    assert!(is_gone && !here && there);
+    for at in 0..count {
+        for (code, lasts, done_anyway) in [(5, false, false), (32, true, false), (5, false, true)] {
+            let broken = Breakdown {
+                at,
+                code,
+                lasts,
+                done_anyway,
+            };
+            let (is_gone, here, there, _) = run(Some(broken));
+            assert!(here != there && is_gone == there, "{broken:?}");
+        }
+    }
 }

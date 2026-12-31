@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 /// Pas gardés, au plus.
 pub const MAX_STEPS: usize = 200;
-/// Mémoire estimée de tous les pas, au plus, en octets.
+/// Mémoire estimée de tous les pas, au plus, en octets. C'est aussi la borne de tous les schémas ouverts réunis : voir
+/// [`History::shed`].
 pub const MAX_WEIGHT: usize = 256 * 1024 * 1024;
 
 /// Ce qu'un pas garde en plus de sa différence. L'historique n'en lit que le poids.
@@ -136,6 +137,23 @@ impl<T: Extra> History<T> {
     /// La mémoire estimée de tous les pas, en octets.
     pub fn weight(&self) -> usize {
         self.weight
+    }
+
+    /// Rend de la mémoire à un autre schéma : oublie les pas les plus anciens jusqu'à en avoir libéré `wanted` octets, si possible.
+    /// Le dernier pas fait reste toujours ; s'il n'y en a pas, le premier pas annulé. Rend ce qui a été libéré.
+    pub fn shed(&mut self, wanted: usize) -> usize {
+        let before = self.weight;
+        while before - self.weight < wanted && self.steps.len() > 1 {
+            let step = if self.done > 1 {
+                self.done -= 1;
+                self.steps.pop_front()
+            } else {
+                // Un pas annulé ne se refait qu'après ceux d'avant : le dernier part le premier.
+                self.steps.pop_back()
+            };
+            self.weight -= step.map_or(0, |step| step.weight());
+        }
+        before - self.weight
     }
 
     /// Annule le dernier pas. `None` s'il n'y en a aucun.

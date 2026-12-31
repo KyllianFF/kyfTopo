@@ -3,6 +3,7 @@
 use crate::write::{Kept, Patience, put};
 use crate::{Cause, Disk, Fingerprint, Kind, Secrecy, Step, StorageError};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Pourquoi un état est gardé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +77,29 @@ impl Versions {
         put(disk, &path, bytes, secrecy)
     }
 
+    /// Déplace un de nos fichiers parmi les versions. Rien n'est recopié : cela marche sur un disque plein, et il reste chiffré s'il
+    /// l'est. Rend faux s'il est toujours là.
+    pub(crate) fn take_in<D: Disk>(
+        &self,
+        disk: &D,
+        origin: Option<&Path>,
+        reason: Reason,
+        path: &Path,
+    ) -> bool {
+        let bytes = match disk.read(path) {
+            Ok((bytes, _guard)) => bytes,
+            Err(fault) => return fault.cause == Cause::Missing,
+        };
+        let folder = self.folder(origin);
+        // Il existe peut-être : c'est le déplacement qui compte.
+        let _ = disk.make_folder(&folder);
+        let end = format!("-{}-{}.kyftopo", reason.word(), Fingerprint::of(&bytes).short());
+        let to = folder.join(format!("{:012}{end}", disk.now().as_secs()));
+        let mut patience = Patience::without_absence();
+        let moved = patience.insist(disk, Step::Replace, || disk.place(path, &to));
+        moved.is_ok() || disk.look(path).is_err_and(|fault| fault.cause == Cause::Missing)
+    }
+
     /// Relit une version, « l'état d'ouverture » par exemple.
     ///
     /// # Errors
@@ -87,6 +111,31 @@ impl Versions {
             return Err(crate::Fault::new(Cause::Changed(found)).at(Step::Read));
         }
         Ok(bytes)
+    }
+
+    /// Les versions gardées de ce fichier, la plus récente d'abord, avec leur date depuis le 1er janvier 1970, et si elles sont
+    /// chiffrées. Pour un fichier qui ne s'ouvre plus. Une version illisible n'y est pas.
+    pub fn of<'a, D: Disk>(
+        &'a self,
+        disk: &'a D,
+        origin: &Path,
+    ) -> impl Iterator<Item = (Duration, Secrecy, Vec<u8>)> + 'a {
+        let folder = self.folder(Some(origin));
+        let mut entries: Vec<_> = disk
+            .list(&folder)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| entry.kind == Kind::File && entry.name.ends_with(".kyftopo"))
+            .filter_map(|entry| {
+                let taken: u64 = entry.name.split('-').next()?.parse().ok()?;
+                Some((taken, entry.name, entry.look.secrecy))
+            })
+            .collect();
+        entries.sort_unstable_by(|a, b| b.cmp(a));
+        entries.into_iter().filter_map(move |(taken, name, secrecy)| {
+            let (bytes, _guard) = disk.read(&folder.join(name)).ok()?;
+            Some((Duration::from_secs(taken), secrecy, bytes))
+        })
     }
 
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.

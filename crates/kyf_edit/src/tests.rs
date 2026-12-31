@@ -316,6 +316,28 @@ fn les_pas_les_plus_lourds_chassent_les_plus_anciens() {
     }
 }
 
+/// Un schéma rend la mémoire de ses vieux pas à un autre. Le dernier fait reste, et ce qui reste s'annule encore.
+#[test]
+fn ceder_oublie_les_plus_anciens_et_garde_le_dernier() {
+    let mut desk = Desk::new(History::default());
+    for _ in 0..5 {
+        desk.push(20.0);
+    }
+    let one = desk.history.weight() / 5;
+    desk.undo();
+    desk.undo();
+    assert!(desk.history.shed(one) >= one);
+    assert!(desk.history.can_redo());
+    let left = desk.history.weight();
+    assert_eq!(desk.history.shed(usize::MAX), left - desk.history.weight());
+    assert!(desk.history.weight() > 0 && !desk.history.can_redo());
+    assert!(desk.undo() && !desk.undo());
+    // Tout est annulé : il reste de quoi rétablir ce pas-là.
+    assert_eq!(desk.history.shed(usize::MAX), 0);
+    assert!(desk.history.can_redo());
+    assert_eq!(desk.place(), 40.0);
+}
+
 #[test]
 fn un_historique_sur_le_mauvais_document_ne_change_rien() {
     let mut desk = Desk::new(History::default());

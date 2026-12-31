@@ -383,3 +383,48 @@ fn un_chemin_recoit_le_prefixe_des_chemins_longs() {
         );
     }
 }
+
+/// Un dossier n'est à nous que si aucun autre compte n'y a accès, même pour lire, même par ses fichiers à venir.
+#[test]
+fn un_dossier_ouvert_a_un_autre_compte_n_est_pas_a_nous() {
+    let folder = Folder::new();
+    let mine = folder.at("a-nous");
+    fs::create_dir(&mine).unwrap();
+    // « Celui qui crée », le système et les administrateurs.
+    let ours = ["*S-1-3-4:F", "*S-1-5-18:F", "*S-1-5-32-544:F"];
+    icacls(&mine, &[&["/inheritance:r", "/grant:r"][..], &ours].concat());
+    assert!(crate::is_private(&mine).unwrap());
+    for other in ["*S-1-1-0:R", "*S-1-5-32-546:(OI)(IO)R", "*S-1-5-11:(W)"] {
+        icacls(&mine, &["/grant", other]);
+        assert!(!crate::is_private(&mine).unwrap(), "{other}");
+        let account = other.split(':').next().unwrap();
+        icacls(&mine, &["/remove", account]);
+        assert!(crate::is_private(&mine).unwrap());
+    }
+    assert!(!crate::is_private(&folder.file("fichier", "a")).unwrap());
+    assert!(crate::is_private(&folder.at("absent")).is_err());
+}
+
+#[test]
+fn la_seance_et_le_poste_se_lisent() {
+    assert_eq!(crate::session().unwrap(), crate::session().unwrap());
+    let name = crate::computer().unwrap();
+    assert!(!name.is_empty() && !name.contains('\0'));
+}
+
+/// Seuls des noms, sauf ce programme d'essai, qui est là.
+#[test]
+fn un_partage_ou_un_absent_n_est_pas_sous_la_main() {
+    let own = std::env::current_exe().unwrap().canonicalize().unwrap();
+    assert!(super::is_at_hand(&own));
+    assert!(!super::is_at_hand(&own.with_extension("absent")));
+    for away in [
+        r"\\serveur\plans\a.kyftopo",
+        r"\\?\UNC\serveur\plans\a",
+        "a.kyftopo",
+        r"C:a",
+        "",
+    ] {
+        assert!(!super::is_at_hand(Path::new(away)), "{away}");
+    }
+}

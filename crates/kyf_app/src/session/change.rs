@@ -155,7 +155,7 @@ impl Session {
 
     fn can_change(&self) -> Result<(), Refused> {
         match self.access {
-            Access::Write => Ok(()),
+            Access::Write if !self.frozen => Ok(()),
             _ => Err(Refused::ReadOnly),
         }
     }
@@ -206,6 +206,16 @@ impl Session {
     /// Vrai s'il y a un pas à rétablir.
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
+    }
+
+    /// La mémoire que prennent ses annulations, à peu près, en octets.
+    pub fn history_weight(&self) -> usize {
+        self.history.weight()
+    }
+
+    /// Oublie ses annulations les plus anciennes pour rendre cette mémoire, si possible. Rend ce qui est libéré : le dernier pas reste.
+    pub fn shed_history(&mut self, wanted: usize) -> usize {
+        self.history.shed(wanted)
     }
 
     /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. Faux s'il n'y en a pas, ou pendant un

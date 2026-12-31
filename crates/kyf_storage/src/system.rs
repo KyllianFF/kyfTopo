@@ -1,6 +1,6 @@
 //! Le vrai disque.
 
-use crate::{Cause, Disk, Entry, Fault, Identity, Kind, Look, MAX_FILE, Secrecy};
+use crate::{Cause, Disk, Entry, Fault, Fingerprint, Identity, Kind, Look, MAX_FILE, Secrecy};
 use std::fs::{self, File, FileType, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -161,6 +161,14 @@ impl Disk for SystemDisk {
         Ok(fs::remove_dir(folder)?)
     }
 
+    fn is_private(&self, folder: &Path) -> Result<bool, Fault> {
+        Ok(own::is_private(folder)?)
+    }
+
+    fn is_at_hand(&self, path: &Path) -> bool {
+        own::is_at_hand(path)
+    }
+
     fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
         let file = OpenOptions::new()
             .read(true)
@@ -182,6 +190,21 @@ impl Disk for SystemDisk {
     fn now(&self) -> Duration {
         since_1970(SystemTime::now())
     }
+}
+
+/// Ce qui désigne la séance du système où tourne ce programme, à mettre dans un nom de fichier : une fenêtre d'une autre séance, ou d'un
+/// autre poste qui partage ce dossier, ne se voit pas d'ici. Le nom du poste n'y est qu'en empreinte. `None` s'il ne doit rien recevoir
+/// d'un autre : lancé avec plus de droits qu'eux, ou dans une séance inconnue.
+pub fn session() -> Option<String> {
+    let number = own::session().ok().flatten()?;
+    let computer = Fingerprint::of(own::computer().ok()?.as_bytes()).to_string();
+    Some(format!("{number}-{}", computer.get(..16)?))
+}
+
+/// Cède à un autre programme le droit de passer devant. Seulement à un programme vivant de la même séance et du même compte ; sinon, ou
+/// si le système refuse, rien n'est fait.
+pub fn give_front(process: u32) {
+    own::give_front(process);
 }
 
 fn since_1970(time: SystemTime) -> Duration {
@@ -225,7 +248,8 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,
+        Dress, computer, file_identity, give_front, is_at_hand, is_private, open_file_identity, place_file,
+        replace_closed_file, replace_file, session,
     };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
@@ -301,6 +325,28 @@ mod other {
 
     pub fn is_encrypted(_found: &Metadata) -> bool {
         false
+    }
+
+    /// Ici, seule l'écriture compte : le dossier et ses fichiers sont au même compte.
+    pub fn is_private(folder: &Path) -> io::Result<bool> {
+        let found = fs::symlink_metadata(folder)?;
+        Ok(found.is_dir() && found.mode() & 0o022 == 0)
+    }
+
+    pub fn is_at_hand(path: &Path) -> bool {
+        path.is_absolute() && path.ancestors().all(|place| !place.is_symlink())
+    }
+
+    pub fn give_front(_process: u32) -> bool {
+        false
+    }
+
+    pub fn session() -> io::Result<Option<u32>> {
+        Ok(Some(0))
+    }
+
+    pub fn computer() -> io::Result<String> {
+        fs::read_to_string("/proc/sys/kernel/hostname")
     }
 
     pub fn file_identity(path: &Path) -> io::Result<(u64, [u8; 16])> {

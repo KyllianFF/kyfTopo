@@ -130,6 +130,16 @@ pub trait Disk {
     /// Il est toujours là, parce qu'il n'est pas vide par exemple.
     fn remove_folder(&self, folder: &Path) -> Result<(), Fault>;
 
+    /// Vrai si c'est un vrai dossier où seuls ce compte, le système et les administrateurs ont accès.
+    ///
+    /// # Errors
+    /// Il est absent, ou ne se laisse pas lire.
+    fn is_private(&self, folder: &Path) -> Result<bool, Fault>;
+
+    /// Vrai si lire ce fichier n'attend personne : il est sur un disque fixe de ce poste, sans lien sur son chemin, et son contenu est
+    /// là. Faux au moindre doute.
+    fn is_at_hand(&self, path: &Path) -> bool;
+
     /// Prend un verrou, posé sur un fichier vide ; `make` le crée s'il manque. `None` : un autre l'a.
     ///
     /// # Errors

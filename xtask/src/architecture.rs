@@ -17,6 +17,10 @@ const LAYERS: &[(&str, &[&str])] = &[
         "kyf_exchange",
         &["kyf_model", "kyf_catalog", "kyf_layout", "kyf_scene"],
     ),
+    // Les appels non sûrs à Windows, et rien d'autre : il ne connaît aucun autre crate du projet.
+    ("kyf_windows", &[]),
+    // Il ne voit que des octets. Les droits et le remplacement d'un fichier viennent de Windows.
+    ("kyf_storage", &["kyf_windows"]),
     (
         "kyf_app",
         &[
@@ -28,12 +32,10 @@ const LAYERS: &[(&str, &[&str])] = &[
             "kyf_render",
             "kyf_exchange",
             "kyf_format",
+            // Décider quand écrire, et le faire sur deux fils : `docs/adr/0010-onglets-et-fils.md`.
+            "kyf_storage",
         ],
     ),
-    // Les appels non sûrs à Windows, et rien d'autre : il ne connaît aucun autre crate du projet.
-    ("kyf_windows", &[]),
-    // Il ne voit que des octets. Les droits et le remplacement d'un fichier viennent de Windows.
-    ("kyf_storage", &["kyf_windows"]),
     ("kyf_desktop", &["kyf_app", "kyf_scene", "kyf_windows"]),
 ];
 

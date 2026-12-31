@@ -4,7 +4,7 @@ use crate::faux_disque::{FakeDisk, When};
 use crate::{
     DRAFTS, FILE, FOLDER, NEW, OLD, VERSIONS, disk, kept, open_and_save, temporaries, versions, write_draft,
 };
-use kyf_storage::{Disk, OpenFile, Recovery, Work, leftovers, tidy};
+use kyf_storage::{Disk, OpenFile, Recovery, Secrecy, Work, leftovers, tidy};
 use std::path::Path;
 use std::time::Duration;
 
@@ -72,7 +72,7 @@ fn un_fichier_neuf_est_absent_ou_entier() {
     let neuf = "/schemas/neuf.kyftopo";
     everywhere(
         disk,
-        |disk| OpenFile::create(disk, Path::new(neuf), NEW, 1, Work::start()).is_ok(),
+        |disk| OpenFile::create(disk, Path::new(neuf), NEW, 1, Work::start(), Secrecy::Ordinary).is_ok(),
         |saved, after| match after.content(neuf) {
             None => assert!(!saved),
             Some(found) => assert_eq!(found, NEW),

@@ -1,13 +1,16 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
 pub mod clipboard;
+pub mod file_texts;
 pub mod files;
 pub mod focus;
 mod index;
+pub mod launch;
 pub mod plan;
 pub mod samples;
 pub mod session;
 pub mod shortcuts;
+pub mod tabs;
 pub mod texts;
 pub mod tools;
 pub mod trial;
