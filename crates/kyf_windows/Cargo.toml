@@ -29,4 +29,10 @@ dbg_macro = "deny"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_UI_Accessibility", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }
