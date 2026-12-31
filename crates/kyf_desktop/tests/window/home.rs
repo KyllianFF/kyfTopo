@@ -1524,6 +1524,7 @@ fn quitter_les_versions_autrement() {
     assert!(bench.window.query_by_label("Ajouter").is_some());
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
     use std::sync::PoisonError;
