@@ -282,7 +282,7 @@ fn copier_coller_garde_les_cables_et_se_decale() {
     // Dupliquer ne touche pas à la copie.
     bench.select("c");
     bench.key(Mods::CTRL, Key::Char('d'));
-    assert_eq!(bench.places()[6], (250.0, 510.0));
+    assert_eq!(bench.places()[6], (330.0, 470.0));
     bench.key(Mods::CTRL, Key::Char('v'));
     assert_eq!(bench.places()[7], (28.0, 28.0));
     assert_eq!(names(&bench.session), ["C copie 3"]);

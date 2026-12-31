@@ -337,13 +337,14 @@ impl App {
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
-        self.session_mut().resize(width, height);
+        // Un message annonce parfois ce schéma : il ne doit rien en cacher.
+        let mut insets = bars.insets();
+        if self.notices.is_shown() {
+            insets.bottom += f64::from(NOTICE + BETWEEN);
+        }
+        let is_held = self.tools.is_busy() || self.meter.running();
+        self.session_mut().reframe(width, height, insets, is_held);
         if !std::mem::replace(&mut self.fitted, true) {
-            // Un message annonce ce schéma : il ne doit rien en cacher.
-            let mut insets = bars.insets();
-            if self.notices.is_shown() {
-                insets.bottom += f64::from(NOTICE + BETWEEN);
-            }
             self.session_mut().fit(insets);
         }
         self.slide(ui, &bars, &bare);
@@ -844,7 +845,9 @@ impl App {
         free.max.y -= NOTICE - BETWEEN / 2.0;
         let place = (place_on(all.min, &place), free);
         let id = device.id.clone();
-        let Some((pick, by_mouse)) = self.ports.show(ui, palette, device, menu, place) else {
+        let pick = self.ports.show(ui, palette, device, menu, place);
+        self.tools.light(self.ports.active());
+        let Some((pick, by_mouse)) = pick else {
             return;
         };
         ui.ctx().request_repaint();

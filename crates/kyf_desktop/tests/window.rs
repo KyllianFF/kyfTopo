@@ -31,6 +31,8 @@ mod files;
 mod link;
 #[path = "window/modify.rs"]
 mod modify;
+#[path = "window/natural.rs"]
+mod natural;
 #[path = "window/reach.rs"]
 mod reach;
 

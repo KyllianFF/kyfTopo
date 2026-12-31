@@ -342,13 +342,20 @@ impl Tools {
         }
     }
 
-    /// Ouvre les ports d'un équipement pour le câble en main. Refusé, il y reste.
-    fn ask(&mut self, device: &ObjectId, session: &Session) -> Effect {
+    /// Le port que le menu met en évidence : un clic sur un autre équipement le prend.
+    pub fn light(&mut self, port: Option<&ObjectId>) {
+        if let Some(cable) = &mut self.cable {
+            cable.light(port);
+        }
+    }
+
+    /// Ouvre les ports d'un équipement pour le câble en main, ou lui mène le câble dont on choisissait le départ. Refusé, il y reste.
+    fn ask(&mut self, device: &ObjectId, session: &mut Session) -> Effect {
         let Some(cable) = &mut self.cable else {
             return Effect::None;
         };
-        match cable.ask(device, session) {
-            Ok(()) => Effect::None,
+        match cable.visit(device, session) {
+            Ok(notice) => notice.map_or(Effect::None, Effect::Say),
             Err(refused) => Effect::Say(texts::refused(&refused)),
         }
     }
@@ -549,8 +556,11 @@ impl Tools {
             }
             Button::Primary if self.placing.is_some() => Hand::Place,
             Button::Primary if self.cable.is_some() => {
-                // Un autre équipement, ou aucun : le menu ouvert ne sert plus.
-                self.close_ports();
+                // Ailleurs, le menu ouvert ne sert plus. Sur un équipement, celui du départ dira d'où part le câble.
+                let is_starting = self.cable.as_ref().is_some_and(Cable::is_starting);
+                if !is_starting || session.device_at(at).is_none() {
+                    self.close_ports();
+                }
                 Hand::Aim {
                     pressed: at,
                     pan: None,
@@ -916,6 +926,7 @@ impl Tools {
             Action::Duplicate => {
                 let objects = session.selection().to_vec();
                 if session.play(&Command::Duplicate { objects })?.is_some() {
+                    session.show_selection();
                     return Ok(Effect::Say(texts::duplicated()));
                 }
             }
