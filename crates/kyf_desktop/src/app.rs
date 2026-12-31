@@ -440,7 +440,7 @@ impl App {
         }
         self.show_tabs(ui, &palette);
         if let Some(banner) = banner
-            && let Some(button) = banner.show(ui, &palette, bars.banner_top())
+            && let Some(button) = banner.show(ui, &palette, bars.banner_top(), self.files.stands_out(ui))
             && let Some(work) = self.open.shown()
         {
             self.press(button, work, ui.ctx());
@@ -452,7 +452,9 @@ impl App {
         let state = State {
             session: self.open.session(),
             file: &file,
-            has_file: tab.is_some_and(|tab| tab.keeping().path().is_some()),
+            saves: tab.map_or(["", ""], |tab| {
+                [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
+            }),
             is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
@@ -607,9 +609,9 @@ impl App {
     }
 
     /// Dit pourquoi une action est refusée.
-    fn refuse(&mut self, refused: &Refused) {
+    fn refuse(&mut self, refused: &Refused, ctx: &egui::Context) {
         match self.open.shown() {
-            Some(work) if *refused == Refused::ReadOnly => self.notices.tell(file_texts::read_only(), work),
+            Some(work) if *refused == Refused::ReadOnly => self.stay_locked(work, ctx),
             _ => self.say(texts::refused(refused)),
         }
     }
@@ -691,7 +693,7 @@ impl App {
             }
             // Les autres actions, les outils les font eux-mêmes.
             Effect::Window(_) => {}
-            Effect::Failed(refused) => self.refuse(&refused),
+            Effect::Failed(refused) => self.refuse(&refused, ui.ctx()),
         }
     }
 
@@ -717,7 +719,7 @@ impl App {
             }
             Err(refused) => {
                 self.rename.close();
-                self.refuse(&refused);
+                self.refuse(&refused, ui.ctx());
             }
         }
         match then {
@@ -775,7 +777,7 @@ impl App {
                 let objects = self.session().selection().to_vec();
                 let command = Command::SetLink { objects, setting };
                 if let Err(refused) = self.session_mut().play(&command) {
-                    self.refuse(&refused);
+                    self.refuse(&refused, ui.ctx());
                 }
                 ui.ctx().request_repaint();
             }

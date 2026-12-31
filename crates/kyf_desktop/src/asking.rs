@@ -5,12 +5,11 @@ use crate::canvas::miniature::Miniatures;
 use crate::recovery::Recovery;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{self, Glyph, Look, SMALL_HEIGHT, clip_node, focus_ring, panel_frame, scroll_style};
-use crate::words::{Asked, Button};
 use eframe::egui::{
     self, Color32, Modal, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2,
     vec2,
 };
-use kyf_app::file_texts::{self, Clock};
+use kyf_app::file_texts::{self, Asked, Button, Clock};
 use kyf_app::files::{LeftoverId, NotOpened};
 use kyf_app::tabs::{Choice, Question, Tabs};
 use std::collections::VecDeque;
@@ -165,7 +164,7 @@ fn ask(ui: &Ui, palette: &Palette, question: &Question, asked: &Asked, is_new: b
     });
     let escape = match question {
         Question::Leave(_) => Button::Stay,
-        Question::Replace(..) => Button::Cancel,
+        Question::Replace(..) | Question::Unprotected(..) => Button::Cancel,
         Question::Conflict(_) => Button::Pick(Choice::Later),
     };
     pressed.or_else(|| escaped.then_some(escape))
@@ -179,15 +178,11 @@ fn refusal_window(
     picture: impl FnOnce(&egui::Painter, Rect),
     is_new: bool,
 ) -> Option<Answer> {
-    let main = match (&refusal.spare, refusal.button) {
-        (Some(_), _) => Some(Button::OpenSpare),
-        (None, button) => button.map(Button::Usual),
-    };
     let asked = Asked {
         title: refusal.title.clone(),
-        text: refusal.text.clone(),
-        buttons: [Some(Button::Close), main].into_iter().flatten().collect(),
-        keyboard: main.unwrap_or(Button::Close),
+        text: String::new(),
+        buttons: refusal.buttons.clone(),
+        keyboard: refusal.buttons.last().copied().unwrap_or(Button::Close),
         help: None,
     };
     let (pressed, escaped) = window(ui, palette, &asked.title, WIDTH.0, |ui| {
@@ -198,9 +193,14 @@ fn refusal_window(
             palette.alert
         };
         heading(ui, palette, &asked.title, Some(tint));
-        write(ui, &asked.text, palette.ink);
-        if let Some([title, text]) = &refusal.spare {
-            kept(ui, palette, title, text, picture);
+        for text in &refusal.text {
+            write(ui, text, palette.ink);
+        }
+        if let Some(note) = &refusal.note {
+            framed(ui, palette, note);
+        }
+        if let Some([title, date, after]) = &refusal.spare {
+            kept(ui, palette, title, &format!("{date}\n{after}"), picture);
         }
         ui.add_space(4.0);
         answers(ui, palette, &asked, is_new)
@@ -219,8 +219,8 @@ fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new:
     let close = Asked {
         title: String::new(),
         text: String::new(),
-        buttons: vec![Button::Close],
-        keyboard: Button::Close,
+        buttons: vec![texts.button],
+        keyboard: texts.button,
         help: None,
     };
     let (answer, escaped) = window(ui, palette, &texts.title, WIDTH.1, |ui| {
@@ -234,8 +234,8 @@ fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new:
             scroll_style(ui, palette, 6.0);
             ScrollArea::vertical().max_height(room).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (rank, (line, (_, refused))) in texts.lines.iter().zip(&refused.all).enumerate() {
-                    if refused_line(ui, palette, line, refused.spare.is_some(), rank == 0) {
+                for (rank, line) in texts.lines.iter().enumerate() {
+                    if refused_line(ui, palette, line, rank == 0) {
                         answer = Some(Answer::Spare(rank));
                     }
                 }
@@ -249,18 +249,15 @@ fn many(ui: &Ui, palette: &Palette, refused: &Refused, clock: Clock<'_>, is_new:
 }
 
 /// Un fichier refusé parmi d'autres. Vrai si l'on ouvre sa version gardée.
-fn refused_line(
-    ui: &mut Ui,
-    palette: &Palette,
-    (name, why): &(String, String),
-    has_spare: bool,
-    is_first: bool,
-) -> bool {
+fn refused_line(ui: &mut Ui, palette: &Palette, line: &file_texts::Refused, is_first: bool) -> bool {
+    let (name, why, has_spare) = (&line.name, &line.text, line.button.is_some());
     let pad = vec2(12.0, 9.0);
     let whole = ui.available_width();
-    let spoken = format!("Ouvrir la version gardée de {name}");
-    let button = widgets::Button::text(&spoken, Look::Framed).shows(Button::OpenSpare.text());
-    let button = has_spare.then(|| button.small());
+    let spoken = file_texts::open_spare(line);
+    let button = line.button.map(|own| {
+        let button = widgets::Button::text(&spoken, Look::Framed).shows(own.text());
+        button.small()
+    });
     let needs = button.as_ref().map_or(0.0, |button| button.needs(ui));
     // Trop étroit : le bouton passe sous le texte.
     let is_tall = has_spare && whole < 430.0;
@@ -361,6 +358,22 @@ pub fn write(ui: &mut Ui, text: &str, color: Color32) {
     ui.painter().galley(rect.min, galley, color);
 }
 
+/// Une information, dans son cadre.
+fn framed(ui: &mut Ui, palette: &Palette, text: &str) {
+    let pad = vec2(12.0, 10.0);
+    let whole = ui.available_width();
+    let room = whole - 2.0 * pad.x;
+    let galley = ui
+        .painter()
+        .layout(text.to_owned(), regular(SMALL), palette.ink, room);
+    let (rect, label) = ui.allocate_exact_size(vec2(whole, galley.size().y + 2.0 * pad.y), Sense::hover());
+    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let line = Stroke::new(1.0, palette.border);
+    ui.painter()
+        .rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
+    ui.painter().galley(rect.min + pad, galley, palette.ink);
+}
+
 /// La version gardée sur ce poste, avec son image.
 fn kept(ui: &mut Ui, palette: &Palette, title: &str, text: &str, picture: impl FnOnce(&egui::Painter, Rect)) {
     let (pad, size) = (vec2(12.0, 10.0), vec2(104.0, 64.0));
@@ -375,7 +388,13 @@ fn kept(ui: &mut Ui, palette: &Palette, title: &str, text: &str, picture: impl F
     let written = title_line.size().y + 3.0 + text_line.size().y;
     let height = written.max(size.y) + 2.0 * pad.y;
     let (rect, label) = ui.allocate_exact_size(vec2(whole, height), Sense::hover());
-    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}. {text}")));
+    label.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Label,
+            true,
+            format!("{title}. {}", text.replace('\n', ". ")),
+        )
+    });
     let painter = ui.painter();
     let line = Stroke::new(1.0, palette.border);
     painter.rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);

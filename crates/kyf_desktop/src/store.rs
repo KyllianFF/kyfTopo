@@ -66,7 +66,7 @@ impl Store for Nowhere {
                 work,
                 match job {
                     RecoveryJob::Write(saving, ..) => RecoveryReply::Written(saving.version(), done()),
-                    RecoveryJob::Retire(_) => RecoveryReply::Retired(true),
+                    RecoveryJob::Retire(_) | RecoveryJob::Discard => RecoveryReply::Retired(true),
                     RecoveryJob::Leftovers => RecoveryReply::Leftovers(Vec::new(), 0),
                     RecoveryJob::Take(..) => RecoveryReply::Taken(done()),
                     RecoveryJob::SetAside(id) => RecoveryReply::SetAside(id, done()),

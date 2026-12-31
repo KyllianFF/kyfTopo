@@ -29,7 +29,6 @@ pub mod store;
 mod strip;
 pub mod theme;
 pub mod widgets;
-mod words;
 mod worker;
 
 use eframe::egui;

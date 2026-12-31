@@ -4,7 +4,7 @@ use crate::store::Store;
 use eframe::egui::Context;
 use kyf_app::clipboard::Clipboard;
 use kyf_app::file_texts::{Clock, Moment};
-use kyf_app::files::{RecoveryReply, Reply, Work};
+use kyf_app::files::{FileReply, RecoveryReply, Reply, Work};
 use kyf_app::model::Document;
 use kyf_app::session::Session;
 use kyf_app::tabs::{Tab, Tabs};
@@ -84,7 +84,14 @@ impl Open {
     /// Vrai si cette réponse peut montrer un autre schéma : un fichier qui s'ouvre, un travail qui revient.
     pub fn brings(&self, reply: &Reply) -> bool {
         match reply {
-            Reply::File(work, _) => self.tabs.get(*work).is_none(),
+            // L'écriture d'un onglet déjà fermé ne montre rien de neuf, sauf si elle le ramène avec une question.
+            Reply::File(errand, reply) => {
+                let is_done = matches!(
+                    reply,
+                    FileReply::Saved(..) | FileReply::Confirmed(_) | FileReply::Own
+                );
+                !is_done && self.tabs.get(errand.work()).is_none()
+            }
             // Un travail qui a un fichier ne revient pas seul : il se demande.
             Reply::Recovery(_, RecoveryReply::Leftovers(found, _)) => {
                 let mut notes = found.iter().map(|left| &left.note);

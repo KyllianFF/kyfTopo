@@ -21,7 +21,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Des onglets en haut de la fenêtre : nouveau (Ctrl+N), fermer (Ctrl+W ou clic du milieu), rouvrir (Ctrl+Maj+T), suivant (Ctrl+Tab), et glisser pour les ranger. Ceux qui n'ont pas la place sont dans une liste.
 - Chaque onglet dit si quelque chose ne va pas : lecture seule, occupé, introuvable, changé ailleurs, disque plein. Un bandeau l'explique et propose quoi faire.
 - La fenêtre se ferme sans question : tout est gardé. Elle n'en pose une que si ni le fichier ni le brouillon n'ont pu s'écrire. Un schéma sans fichier revient au lancement suivant.
-- « Modèles » ouvre un modèle ou un exemple dans un nouvel onglet.
+- Après un arrêt brutal, kyfTopo propose de reprendre le travail, de le voir à côté du fichier, ou de l'écarter. Un travail écarté va dans les versions précédentes.
+- Un fichier changé ailleurs demande quoi garder : la vôtre à côté, la vôtre, ou celle du disque. Celle qui n'est pas gardée va dans les versions précédentes.
+- Un fichier abîmé propose la dernière version gardée sur ce poste, avec son image. Elle s'ouvre à côté : le fichier ne change pas.
+- Copier un schéma chiffré par Windows là où la copie ne le serait pas se demande d'abord.
+- Un bandeau qui arrive ne cache pas un équipement : le plan descend, puis reprend sa place.
+- Un schéma vide propose six modèles en image, d'ouvrir un fichier, et les schémas fermés sans fichier.
+- La bulle d'un onglet sans fichier permet de l'enregistrer.
+- « Modèles » ouvre un modèle ou un exemple dans un nouvel onglet. À partir d'un schéma vide, il en prend la place.
 - Supprimer (Suppr), annuler (Ctrl+Z) et rétablir (Ctrl+Y). Une suppression se dit en bas du plan, avec un bouton « Annuler ».
 - Le plan se déplace avec la main (H), en tenant Espace, ou avec le bouton du milieu. Le bouton gauche ne le déplace plus.
 - Tout au clavier, sauf rebrancher un bout : Tab passe d'un objet à l'autre, Entrée choisit, les flèches déplacent. Clic droit ou touche Menu : le menu de ce qui est choisi.

@@ -15,9 +15,9 @@ use crate::slide::{self, Slide};
 use crate::store::Store;
 use crate::strip::{self, Strip};
 use crate::theme::Palette;
-use crate::words::{self, Asked, Button};
+use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
-use kyf_app::file_texts;
+use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{FormatError, Leaving, LeftoverId, NotOpened, State, Unopened, Work, shown_path};
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
@@ -32,6 +32,8 @@ const LAST: Duration = Duration::from_secs(2);
 /// Après ce temps sans toucher au clavier, une question peut le prendre : sinon, la touche suivante y répondrait. Le second vaut dans
 /// un champ.
 const QUIET: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// Le temps, en secondes, pendant lequel un bandeau ressort.
+const RECALL: f64 = 1.2;
 /// Le disque répond parfois dans l'instant : on relève alors sa réponse sans attendre l'image suivante. Ce nombre de fois au plus.
 const TURNS: usize = 6;
 
@@ -69,6 +71,8 @@ pub(super) struct Files {
     looks: Vec<(Work, State, bool)>,
     /// La place faite aux bandeaux.
     slide: Slide,
+    /// Le schéma en lecture seule que l'on vient d'essayer de modifier, et depuis quand son bandeau ressort.
+    recalled: Option<(Work, Option<f64>)>,
     /// Le titre de la fenêtre.
     title: String,
 }
@@ -89,8 +93,30 @@ impl Files {
             told: Vec::new(),
             looks: Vec::new(),
             slide: Slide::default(),
+            recalled: None,
             title: String::new(),
         }
+    }
+
+    /// Vrai pendant que le bandeau ressort. Un lecteur d'écran entend alors pourquoi rien n'a changé.
+    pub(super) fn stands_out(&mut self, ui: &Ui) -> bool {
+        let now = ui.input(|input| input.time);
+        let shown = self.shown;
+        let since = self.recalled.as_mut().map(|(_, since)| *since.get_or_insert(now));
+        let left = since.map_or(0.0, |since| since + RECALL - now);
+        self.recalled
+            .take_if(|(work, _)| left <= 0.0 || Some(*work) != shown);
+        let stands_out = self.recalled.is_some();
+        if stands_out {
+            ui.ctx().request_repaint_after_secs(left as f32);
+        }
+        let text = if stands_out {
+            file_texts::read_only().text
+        } else {
+            String::new()
+        };
+        announce(ui, "lecture seule", ui.max_rect().min, &text);
+        stands_out
     }
 }
 
@@ -130,6 +156,14 @@ impl App {
             self.begin_leaving(ctx, now);
         }
         self.exchange(ctx, now);
+        // Une question ou un enregistrement ailleurs a arrêté la fermeture : la croix la redemandera.
+        let all = self.open.tabs.all();
+        if !all.is_empty() && !all.iter().any(|tab| tab.keeping().is_closing()) {
+            self.files.is_leaving = false;
+            if wanted && !self.files.is_done {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
         if self.files.is_leaving {
             self.leave_or_wait(ctx, now, wanted);
         }
@@ -414,7 +448,7 @@ impl App {
                 match self.open.tabs.save(shown, now) {
                     Save::Underway => {}
                     Save::Where => self.ask_windows(Purpose::SaveAs(shown), ctx),
-                    Save::ReadOnly => self.notices.tell(file_texts::read_only(), shown),
+                    Save::ReadOnly => self.stay_locked(shown, ctx),
                 }
             }
             Action::SaveAs => {
@@ -521,10 +555,9 @@ impl App {
     }
 
     /// Le bouton d'un bandeau, d'un message ou d'un refus, pour cet onglet.
-    pub(super) fn press(&mut self, button: file_texts::Button, work: Work, ctx: &Context) {
+    pub(super) fn press(&mut self, button: Button, work: Work, ctx: &Context) {
         let now = self.open.now(ctx);
         ctx.request_repaint();
-        use file_texts::Button;
         match button {
             Button::SaveAs(_) => {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
@@ -536,6 +569,8 @@ impl App {
             Button::Find => self.ask_windows(Purpose::Find(work), ctx),
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
+            // Les autres répondent à une question : voir [`App::reply`].
+            _ => {}
         }
     }
 
@@ -574,18 +609,12 @@ impl App {
                         ctx.copy_text(shown_path(path).display().to_string());
                         self.say(Notice {
                             name: None,
-                            text: "Chemin copié.".to_owned(),
+                            text: file_texts::PATH_COPIED.to_owned(),
                             undoes: None,
                         });
                     }
                 }
-                strip::Ask::Save(work) => {
-                    if self.open.shown() == Some(work) {
-                        keep_name(ctx, &mut self.rename, self.open.session_mut());
-                        self.rename.close();
-                    }
-                    self.ask_windows(Purpose::SaveAs(work), ctx);
-                }
+                strip::Ask::Press(button, work) => self.press(button, work, ctx),
                 strip::Ask::Reveal(work) => {
                     let path = self.open.tabs.get(work).and_then(|tab| tab.keeping().path());
                     if let Some(path) = path {
@@ -593,6 +622,18 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// Dit que ce schéma ne se modifie pas. Son bandeau le dit déjà, avec le même bouton : il ressort un instant.
+    pub(super) fn stay_locked(&mut self, work: Work, ctx: &Context) {
+        let now = self.open.now(ctx);
+        let tab = self.open.tabs.get(work);
+        if tab.is_some_and(|tab| matches!(tab.state(now), State::ReadOnly(_))) {
+            self.files.recalled = Some((work, None));
+        } else {
+            // Un autre ennui a pris la place du bandeau.
+            self.notices.tell(file_texts::read_only(), work);
         }
     }
 
@@ -612,7 +653,7 @@ impl App {
         let open = &self.open;
         let bubble = |tab: &Tab| {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));
-            strip::bubble(tab, line)
+            strip::Bubble::new(tab, line)
         };
         let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
         self.act_on_tabs(asks, ui.ctx());
@@ -662,12 +703,12 @@ impl App {
             Answer::Read(button) => {
                 let refused = self.asking.done();
                 match button {
-                    Some(Button::Usual(file_texts::Button::Retry)) => {
+                    Some(Button::Retry) => {
                         let all = refused.into_iter().flat_map(|refused| refused.all);
                         let paths = all.map(|(path, _)| path).collect();
                         self.open_paths(paths);
                     }
-                    Some(Button::Usual(file_texts::Button::Open)) => self.ask_windows(Purpose::Open, ctx),
+                    Some(Button::Open) => self.ask_windows(Purpose::Open, ctx),
                     _ => {}
                 }
             }
@@ -677,7 +718,10 @@ impl App {
     /// Fait ce que dit ce bouton, à cette question.
     fn reply(&mut self, question: &Question, button: Button, ctx: &Context) {
         let now = self.open.now(ctx);
-        let (Question::Leave(work) | Question::Replace(work, _) | Question::Conflict(work)) = *question;
+        let (Question::Leave(work)
+        | Question::Unprotected(work, _)
+        | Question::Replace(work, _)
+        | Question::Conflict(work)) = *question;
         let tabs = &mut self.open.tabs;
         match button {
             Button::Lose => {
@@ -690,15 +734,19 @@ impl App {
                 self.files.is_leaving = false;
             }
             Button::Replace => tabs.replace(now),
+            Button::InClear => tabs.accept_in_clear(now),
+            Button::Cancel if matches!(question, Question::Unprotected(..)) => tabs.refuse_in_clear(),
             Button::Cancel => tabs.keep_other(),
             Button::Pick(choice) => tabs.choose(work, choice, now),
             // Enregistrer ailleurs, ou sous un autre nom : la question n'a plus lieu d'être.
-            Button::Usual(button) => {
-                if matches!(question, Question::Leave(_)) {
-                    tabs.stay(now);
-                    self.files.is_leaving = false;
-                } else {
-                    tabs.keep_other();
+            Button::SaveAs(_) => {
+                match question {
+                    Question::Leave(_) => {
+                        tabs.stay(now);
+                        self.files.is_leaving = false;
+                    }
+                    Question::Unprotected(..) => tabs.refuse_in_clear(),
+                    _ => tabs.keep_other(),
                 }
                 self.press(button, work, ctx);
             }
@@ -739,11 +787,12 @@ impl App {
     fn asked_text(&self, question: &Question) -> Option<Asked> {
         let tab = |work: &Work| self.open.tabs.get(*work);
         Some(match question {
-            Question::Leave(work) => words::leave(tab(work)?),
-            Question::Replace(_, path) => words::replace(path),
+            Question::Leave(work) => file_texts::leave(tab(work)?),
+            Question::Unprotected(work, _) => file_texts::unprotected(tab(work)?),
+            Question::Replace(_, path) => file_texts::replace(path),
             Question::Conflict(work) => {
                 let tab = tab(work)?;
-                self.open.dated(|clock| words::conflict(tab, clock))
+                self.open.dated(|clock| file_texts::conflict(tab, clock))
             }
         })
     }

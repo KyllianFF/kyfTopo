@@ -4,7 +4,6 @@ use crate::banner::color;
 use crate::bar::{drop_down, key, menu_frame};
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Glyph, Line, Look, bound, focus_ring, menu_rule, menu_title, scroll_style};
-use crate::words;
 use eframe::egui::{
     self, Align2, Color32, Context, Event, EventFilter, FocusDirection, Galley, Id, Popup, PopupKind, Pos2,
     Rect, Response, RichText, ScrollArea, Sense, SetOpenCommand, Ui, WidgetInfo, accesskit::Role, pos2,
@@ -41,7 +40,7 @@ const MENU: f32 = 260.0;
 /// Le trait de l'onglet que l'on regarde.
 const MARK: f32 = 2.0;
 /// Le nom de la liste.
-const OTHERS_NAME: &str = "Les autres fichiers ouverts";
+const OTHERS_NAME: &str = file_texts::OTHERS;
 
 /// Ce que la rangée demande.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,8 +61,8 @@ pub enum Ask {
     CopyPath(Work),
     /// Ouvrir le dossier de son fichier.
     Reveal(Work),
-    /// Lui donner un fichier.
-    Save(Work),
+    /// Le bouton de sa bulle.
+    Press(file_texts::Button, Work),
 }
 
 /// Ce que la rangée retient d'une image à l'autre.
@@ -250,7 +249,7 @@ impl Strip {
         palette: &Palette,
         tabs: &Tabs,
         now: Duration,
-        bubble: &dyn Fn(&Tab) -> [String; 3],
+        bubble: &dyn Fn(&Tab) -> Bubble,
     ) -> Vec<Ask> {
         let mut asks = Vec::new();
         let all = ui.max_rect();
@@ -279,7 +278,7 @@ impl Strip {
         tabs: &Tabs,
         now: Duration,
         row: Rect,
-        bubble: &dyn Fn(&Tab) -> [String; 3],
+        bubble: &dyn Fn(&Tab) -> Bubble,
         asks: &mut Vec<Ask>,
     ) {
         let shown = tabs.shown().and_then(|tab| tabs.rank(tab.work()));
@@ -306,7 +305,8 @@ impl Strip {
             self.places.push((one.work, place));
             let spoken = file_texts::spoken(tab, *rank, tabs.all().len(), now);
             let marks = (*rank == shown, *rank == stop);
-            self.tab(ui, palette, one, place, marks, (&spoken, &bubble(tab)), asks);
+            let texts = (&*spoken, &*file_texts::close_tab(tab), &bubble(tab));
+            self.tab(ui, palette, one, place, marks, texts, asks);
         }
         self.dragging(ui, palette, tabs, &laid, asks);
 
@@ -345,7 +345,7 @@ impl Strip {
         one: &Drawn,
         place: Rect,
         (is_shown, is_stop): (bool, bool),
-        (spoken, bubble): (&str, &[String; 3]),
+        (spoken, closes, bubble): (&str, &str, &Bubble),
         asks: &mut Vec<Ask>,
     ) {
         let work = one.work;
@@ -369,7 +369,7 @@ impl Strip {
             vec2(22.0, 22.0),
         );
         let cross = ui.interact(cross_place, response.id.with("fermer"), Sense::CLICK | focusable);
-        cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Fermer « {} »", one.name)));
+        cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, closes));
 
         let is_over = response.hovered() || cross.hovered();
         let painter = ui.painter().with_clip_rect(place.expand(2.0));
@@ -452,8 +452,8 @@ impl Strip {
             self.open_menu(work, at);
         }
         if self.drag.is_none() && self.menu.is_none() {
-            if hint(ui, palette, &response, bubble) {
-                asks.push(Ask::Save(work));
+            if let Some(button) = hint(ui, palette, &response, bubble) {
+                asks.push(Ask::Press(button, work));
             }
             let tip = shortcuts::of(Action::CloseTab).map_or("", |line| line.tip);
             cross.on_hover_text(tip);
@@ -520,7 +520,7 @@ impl Strip {
         let popup = Popup::new(menu_id(), ui.ctx().clone(), at, ui.layer_id())
             .kind(PopupKind::Menu)
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
-            .accessible_name("Menu de l'onglet")
+            .accessible_name(file_texts::TAB_MENU)
             .gap(0.0)
             .frame(menu_frame(palette));
         let shown = popup.show(|ui| {
@@ -537,13 +537,19 @@ impl Strip {
             };
             line(ui, "Fermer", &key(Action::CloseTab), true, Ask::Close(work));
             let has_others = tabs.all().len() > 1;
-            line(ui, "Fermer les autres", "", has_others, Ask::CloseOthers(work));
+            line(
+                ui,
+                file_texts::CLOSE_OTHERS,
+                "",
+                has_others,
+                Ask::CloseOthers(work),
+            );
             let name = shortcuts::of(Action::ReopenTab).map_or("", |line| line.name);
             let keys = key(Action::ReopenTab);
             line(ui, name, &keys, tabs.can_reopen(), Ask::Reopen);
             menu_rule(ui, palette, MENU);
-            line(ui, "Copier le chemin", "", has_file, Ask::CopyPath(work));
-            line(ui, "Ouvrir son dossier", "", has_file, Ask::Reveal(work));
+            line(ui, file_texts::COPY_PATH, "", has_file, Ask::CopyPath(work));
+            line(ui, file_texts::REVEAL, "", has_file, Ask::Reveal(work));
         });
         if shown.is_none() {
             self.menu = None;
@@ -568,12 +574,7 @@ fn others(
     let is_alert = hidden.iter().any(|tab| tone(tab).is_some());
     let count = hidden.len();
     let text = format!("+{count}");
-    let name = match (count, is_alert) {
-        (1, false) => "1 autre fichier ouvert".to_owned(),
-        (1, true) => "1 autre fichier ouvert, à regarder".to_owned(),
-        (_, false) => format!("{count} autres fichiers ouverts"),
-        (_, true) => format!("{count} autres fichiers ouverts, dont un à regarder"),
-    };
+    let name = file_texts::others(count, is_alert);
     let mut button = Button::text(&name, Look::Bare)
         .shows(&text)
         .tight(true)
@@ -605,23 +606,21 @@ fn others(
     });
 }
 
-/// La bulle : au survol, et quand le clavier s'arrête sur l'onglet. Vrai si l'on presse son bouton.
-fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) -> bool {
-    let mut saves = false;
+/// La bulle : au survol, et quand le clavier s'arrête sur l'onglet. Rend le bouton que l'on y presse.
+fn hint(ui: &Ui, palette: &Palette, response: &Response, bubble: &Bubble) -> Option<file_texts::Button> {
+    let mut pressed = None;
     let content = |ui: &mut Ui| {
         ui.set_max_width(360.0);
-        let [name, folder, state] = text;
-        ui.label(RichText::new(name).font(strong(TEXT)));
-        for more in [folder, state] {
-            if !more.is_empty() {
-                ui.label(RichText::new(more).font(regular(SMALL)).color(palette.second));
-            }
+        ui.label(RichText::new(&bubble.title).font(strong(TEXT)));
+        for line in &bubble.lines {
+            ui.label(RichText::new(line).font(regular(SMALL)).color(palette.second));
         }
-        if state.is_empty() {
-            // Sans fichier.
+        for button in &bubble.buttons {
             ui.add_space(4.0);
-            let button = Button::text(words::SAVE, Look::Primary).small();
-            saves = button.show(ui, palette).clicked();
+            let shown = Button::text(button.text(), Look::Primary).small();
+            if shown.show(ui, palette).clicked() {
+                pressed = Some(*button);
+            }
         }
     };
     let via = ui.memory(|memory| memory.focused_via());
@@ -631,30 +630,36 @@ fn hint(ui: &Ui, palette: &Palette, response: &Response, text: &[String; 3]) -> 
     } else {
         response.clone().on_hover_ui(content);
     }
-    saves
+    pressed
 }
 
-/// Le texte de la bulle d'un onglet : le nom de son fichier, son dossier, et où il en est.
-pub fn bubble(tab: &Tab, line: String) -> [String; 3] {
-    let Some(path) = tab.keeping().path() else {
-        let more = if tab.keeping().has_copy() {
-            "Un brouillon est gardé sur ce poste. Enregistrez-le une fois : la suite s'écrira toute seule."
-        } else {
-            "Enregistrez-le une fois : la suite s'écrira toute seule."
+/// La bulle d'un onglet.
+pub struct Bubble {
+    title: String,
+    lines: Vec<String>,
+    buttons: Vec<file_texts::Button>,
+}
+
+impl Bubble {
+    /// Le nom de son fichier, son dossier, et où il en est ; sans fichier, de quoi lui en donner un.
+    pub fn new(tab: &Tab, line: String) -> Self {
+        let Some(path) = tab.keeping().path() else {
+            let banner = file_texts::no_file(tab);
+            return Self {
+                title: banner.title,
+                lines: vec![banner.text],
+                buttons: banner.buttons,
+            };
         };
-        return ["Pas encore de fichier".to_owned(), more.to_owned(), String::new()];
-    };
-    let path = shown_path(path);
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let folder = path
-        .parent()
-        .map(|folder| folder.display().to_string())
-        .unwrap_or_default();
-    [name, folder, line]
+        let path = shown_path(path);
+        let name = path.file_name().unwrap_or_default();
+        let folder = path.parent().map(|folder| folder.display().to_string());
+        Self {
+            title: name.to_string_lossy().into_owned(),
+            lines: folder.into_iter().chain([line]).collect(),
+            buttons: Vec::new(),
+        }
+    }
 }
 
 /// Le repère de « déposez ici », pendant qu'un fichier est tenu au-dessus de la fenêtre.
@@ -668,8 +673,7 @@ pub fn drop_here(ui: &Ui, palette: &Palette) {
         egui::Stroke::new(2.0, palette.focus),
         egui::StrokeKind::Inside,
     );
-    let text = "Déposez pour ouvrir";
-    let galley = painter.layout_no_wrap(text.to_owned(), strong(TEXT), palette.ink);
+    let galley = painter.layout_no_wrap(file_texts::DROP.to_owned(), strong(TEXT), palette.ink);
     let place = Align2::CENTER_CENTER.anchor_size(all.center(), galley.size());
     painter.rect(
         place.expand2(vec2(14.0, 10.0)),

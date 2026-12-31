@@ -8,11 +8,11 @@ use crate::banner::color;
 use crate::canvas::miniature::Miniatures;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{Glyph, SMALL_HEIGHT, clip_node, focus_ring, scroll_style};
-use crate::words::{self, Button, Origin, Resumed};
+
 use eframe::egui::{
     self, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::file_texts::Clock;
+use kyf_app::file_texts::{self, Button, Clock, Origin, Resumed, Tone};
 use kyf_app::files::{Leftover, LeftoverId};
 use kyf_app::tabs::Tabs;
 use std::collections::{HashMap, HashSet};
@@ -91,7 +91,7 @@ impl Recovery {
         is_new: bool,
     ) -> Option<Vec<(LeftoverId, Button)>> {
         let all = self.waiting(tabs);
-        let texts = words::resume(&all, clock);
+        let texts = file_texts::resume(&all, clock);
         let is_alone = all.len() == 1;
         let is_narrow = ui.ctx().content_rect().width() < NARROW;
         self.pictures.begin(ui.ctx());
@@ -169,7 +169,7 @@ fn row(
     };
     let room = (whole - 2.0 * PAD.x - before - beside).max(60.0);
     let icon = 14.0 + 6.0;
-    let is_warning = |file: &(String, kyf_app::file_texts::Tone)| file.1 != kyf_app::file_texts::Tone::Quiet;
+    let is_warning = |file: &(String, Tone)| file.1 != Tone::Quiet;
     let mut texts = vec![
         (line.name.clone(), strong(TEXT), palette.ink, 0.0),
         (line.yours.clone(), regular(SMALL), palette.ink, 0.0),

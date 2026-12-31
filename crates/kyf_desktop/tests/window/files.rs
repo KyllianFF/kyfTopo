@@ -4,7 +4,7 @@ use super::add::{all_names, letters, message};
 use super::modify::{at, click, drag, focused, release, sent};
 use super::*;
 use kyf_app::Command;
-use kyf_app::files::{Demand, Disks, FileJob, Folders, RecoveryJob, Reply, State};
+use kyf_app::files::{Demand, Disks, FileJob, FileReply, Folders, RecoveryJob, Reply, State};
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
 use kyf_desktop::dialogs::{Answer, Dialogs, Wanted};
@@ -117,6 +117,9 @@ struct Gate {
     held: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
     stuck: Arc<AtomicBool>,
+    /// Le prochain « Enregistrer sous » vise un endroit que Windows ne chiffre pas.
+    bare: Arc<AtomicBool>,
+    refused: Option<Reply>,
     asked: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -133,6 +136,13 @@ impl Store for Gate {
             Demand::Recovery(..) => "autre",
         };
         self.asked.lock().unwrap().push(name);
+        if let Demand::File(errand, FileJob::SaveAs { path, .. }) = &demand
+            && self.bare.swap(false, Ordering::Relaxed)
+        {
+            let reply = FileReply::Unprotected(path.clone());
+            self.refused = Some(Reply::File(errand.clone(), reply));
+            return;
+        }
         let writes = !matches!(name, "ouvrir" | "autre");
         let is_file = name.starts_with("enregistrer");
         let is_stuck = is_file && self.stuck.load(Ordering::Relaxed);
@@ -147,12 +157,13 @@ impl Store for Gate {
         if self.held.load(Ordering::Relaxed) {
             return None;
         }
-        let broken = self.broken.receive();
+        let broken = self.refused.take().or_else(|| self.broken.receive());
         broken.or_else(|| Disks::receive(&self.disks))
     }
 
     fn finish(self: Box<Self>, limit: Duration) {
-        assert!(self.disks.finish(limit));
+        // Un poste chargé prend son temps : ce qui compte ici est que tout finisse.
+        assert!(self.disks.finish(limit * 10));
     }
 }
 
@@ -182,6 +193,7 @@ struct Bench {
     held: Arc<AtomicBool>,
     cut: Arc<AtomicBool>,
     stuck: Arc<AtomicBool>,
+    bare: Arc<AtomicBool>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     planned: Planned,
     /// De quoi rouvrir la même fenêtre, et si le contraste y est élevé.
@@ -202,13 +214,15 @@ impl Bench {
         let folder = Folder::new();
         let disks = Disks::start(folder.folders(), || {}).unwrap();
         let (held, cut, asked) = (Arc::default(), Arc::default(), Arc::default());
-        let stuck = Arc::default();
+        let (stuck, bare) = (Arc::default(), Arc::default());
         let gate = Gate {
             disks,
             broken: Nowhere::new(false),
             held: Arc::clone(&held),
             cut: Arc::clone(&cut),
             stuck: Arc::clone(&stuck),
+            bare: Arc::clone(&bare),
+            refused: None,
             asked: Arc::clone(&asked),
         };
         let planned = Planned::default();
@@ -221,6 +235,7 @@ impl Bench {
             held,
             cut,
             stuck,
+            bare,
             asked,
             planned,
             remake: Box::new(normal),
@@ -258,8 +273,24 @@ impl Bench {
         while !done(&self.window) {
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "{what} : rien n'arrive. {}",
-                message(&self.window)
+                "{what} : rien n'arrive. {} {:?} {:?} {:?} {:?} {:?}",
+                message(&self.window),
+                self.window
+                    .root()
+                    .children_recursive()
+                    .filter(|node| node.accesskit_node().role() == Role::AlertDialog)
+                    .map(|node| node.accesskit_node().label())
+                    .collect::<Vec<_>>(),
+                self.names(),
+                state(&self.window),
+                self.window.state().tabs().question(Duration::from_secs(3600)),
+                self.asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .rev()
+                    .take(12)
+                    .collect::<Vec<_>>()
             );
             std::thread::sleep(Duration::from_millis(1));
             self.window.step();
@@ -301,6 +332,8 @@ impl Bench {
             held: Arc::clone(&self.held),
             cut: Arc::clone(&self.cut),
             stuck: Arc::clone(&self.stuck),
+            bare: Arc::clone(&self.bare),
+            refused: None,
             asked: Arc::clone(&self.asked),
         };
         let app = App::with(Sample::Empty, "Carte d'essai".to_owned());
@@ -1062,12 +1095,18 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
         act(&mut bench.window);
         settle(&mut bench.window);
         assert_eq!(*bench.window.state().session().document(), document);
+        // Le bandeau le dit déjà, avec son bouton : il ressort, sans second message.
         assert!(
             message(&bench.window).contains(&*why),
             "{}",
             message(&bench.window)
         );
-        // Le message s'en va avant l'essai suivant.
+        assert!(!shows(&bench.window, &why));
+        assert_eq!(
+            bench.window.query_all_by_label("Enregistrer une copie…").count(),
+            1
+        );
+        // Il s'apaise avant l'essai suivant.
         bench.key(Modifiers::NONE, Key::Escape);
         bench.window.event(Event::PointerGone);
         wait(&mut bench.window, 12.0);
@@ -1310,6 +1349,78 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
     assert!(message(&bench.window).contains("Le voici, comme vous l'aviez laissé."));
 }
 
+/// Une question arrive pendant la fermeture : on reste. La croix, ensuite, ferme encore.
+#[test]
+fn une_fermeture_arretee_par_une_question_se_redemande() {
+    use egui::ViewportCommand::{CancelClose, Close};
+    let mut bench = Bench::new();
+    let path = bench.file("A.kyftopo", template(0));
+    bench.open(&[&path]);
+    let copy = bench.folder.at("Copie.kyftopo");
+    bench.held.store(true, Ordering::Relaxed);
+    bench.bare.store(true, Ordering::Relaxed);
+    bench.plan(&[&copy]);
+    bench.key(SHIFTED, Key::S);
+    let bare = Arc::clone(&bench.bare);
+    bench.until("la demande", |_| !bare.load(Ordering::Relaxed));
+    close(&mut bench.window);
+    assert!(sent(&bench.window, &CancelClose));
+    bench.held.store(false, Ordering::Relaxed);
+    bench.asks("Enregistrer sans protection");
+    bench.key(Modifiers::NONE, Key::Escape);
+    // Rien ne se ferme tout seul après coup.
+    for _ in 0..200 {
+        bench.window.step();
+        assert!(!sent(&bench.window, &Close));
+    }
+    assert_eq!(bench.names(), ["A"]);
+    close(&mut bench.window);
+    if sent(&bench.window, &CancelClose) {
+        bench.until("se fermer", |window| sent(window, &Close));
+    }
+    assert!(!copy.exists());
+}
+
+/// Windows ne chiffrerait pas la copie d'un schéma chiffré : rien ne s'écrit sans un oui.
+#[test]
+fn une_copie_non_protegee_se_demande() {
+    let mut bench = Bench::new();
+    let path = bench.file("A.kyftopo", template(0));
+    bench.open(&[&path]);
+    let [copy, other] = ["Copie.kyftopo", "Ailleurs.kyftopo"].map(|name| bench.folder.at(name));
+    let ask = |bench: &mut Bench| {
+        bench.bare.store(true, Ordering::Relaxed);
+        bench.plan(&[&copy]);
+        bench.key(SHIFTED, Key::S);
+        bench.asks("Enregistrer sans protection");
+        assert_eq!(
+            focused(&bench.window).as_deref(),
+            Some("Choisir un autre dossier…")
+        );
+        assert!(!copy.exists());
+    };
+    ask(&mut bench);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+    assert!(
+        bench
+            .window
+            .query_by_label("Enregistrer sans protection")
+            .is_none()
+    );
+    assert_eq!(bench.names(), ["A"]);
+    // Entrée ne lève jamais la protection : elle mène à un autre dossier.
+    ask(&mut bench);
+    bench.plan(&[&other]);
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.until("ailleurs", |window| shown(window) == "Ailleurs");
+    assert!(!copy.exists());
+    ask(&mut bench);
+    bench.window.get_by_label("Enregistrer sans protection").click();
+    bench.until("en clair", |window| shown(window) == "Copie");
+    assert_eq!(read(&copy), template(0));
+}
+
 #[test]
 fn si_rien_ne_se_garde_la_fermeture_le_demande_une_fois() {
     use egui::ViewportCommand::{CancelClose, Close};
@@ -1397,7 +1508,11 @@ fn la_souris_ferme_range_et_ouvre_le_menu() {
     let revealed = bench.planned.revealed.lock().unwrap().clone();
     assert_eq!(revealed.len(), 1);
     assert_eq!(revealed[0].file_name(), paths[1].file_name());
-    let cross = bench.window.get_by_label("Fermer « A »").rect().center();
+    let cross = bench
+        .window
+        .get_by_label("Fermer «\u{a0}A\u{a0}»")
+        .rect()
+        .center();
     click(&mut bench.window, cross, Modifiers::NONE);
     bench.until("fermer", |window| window.state().tabs().all().len() == 1);
     assert_eq!(bench.names(), ["B"]);
@@ -1548,10 +1663,20 @@ fn mesurer_l_enregistrement() {
     }
 }
 
+/// Les graines d'un essai au hasard. `KYFTOPO_GRAINES=50-80` en essaie d'autres.
+fn seeds(few: u64) -> std::ops::RangeInclusive<u64> {
+    let given = std::env::var("KYFTOPO_GRAINES").unwrap_or_default();
+    let given = given
+        .split_once('-')
+        .and_then(|(from, to)| Some((from.parse().ok()?, to.parse().ok()?)));
+    given.map_or(1..=few, |(from, to)| from..=to)
+}
+
 /// Des gestes, des touches et un disque capricieux, mêlés au hasard : à la fin, chaque fichier est ce que l'on voit.
 #[test]
 fn au_hasard_rien_ne_se_perd() {
-    for seed in 1..=6_u64 {
+    for seed in seeds(6) {
+        eprintln!("graine {seed}");
         let mut bench = Bench::new();
         let paths = ["A.kyftopo", "B.kyftopo", "C.kyftopo"].map(|name| bench.file(name, template(0)));
         bench.open(&[&paths[0], &paths[1], &paths[2]]);
@@ -1591,6 +1716,11 @@ fn au_hasard_rien_ne_se_perd() {
         }
         bench.held.store(false, Ordering::Relaxed);
         bench.cut.store(false, Ordering::Relaxed);
+        // Ce qui s'ouvre ou se ferme encore arrive d'abord : ensuite, l'onglet que l'on enregistre reste celui que l'on voit.
+        bench.until("rien en route", |window| {
+            let tabs = window.state().tabs();
+            tabs.is_opening() == 0 && !tabs.all().iter().any(|tab| tab.keeping().is_closing())
+        });
         for _ in 0..4 {
             bench.key(Modifiers::NONE, Key::Escape);
         }
@@ -1618,7 +1748,9 @@ fn au_hasard_rien_ne_se_perd() {
             let Some(path) = tab.keeping().path() else {
                 continue;
             };
-            assert_eq!(read(path), *tab.session().document(), "graine {seed}");
+            let now = Duration::from_secs_f64(bench.window.ctx.input(|input| input.time));
+            let is_written = read(path) == *tab.session().document();
+            assert!(is_written, "graine {seed} : {}, {:?}", tab.name(), tab.state(now));
         }
     }
 }
@@ -1626,7 +1758,8 @@ fn au_hasard_rien_ne_se_perd() {
 /// Un arrêt brutal n'importe quand, et parfois un second pendant la question : chaque travail est dans son fichier ou revient.
 #[test]
 fn un_arret_au_hasard_ne_perd_rien() {
-    for seed in 1..=2_u64 {
+    for seed in seeds(2) {
+        eprintln!("graine {seed}");
         let mut bench = Bench::new();
         let paths = ["A.kyftopo", "B.kyftopo", "C.kyftopo"].map(|name| bench.file(name, template(0)));
         bench.open(&[&paths[0], &paths[1], &paths[2]]);

@@ -75,13 +75,22 @@ impl Banner {
         }
     }
 
-    /// Le pose, son haut à `top` du haut de la fenêtre. Rend le bouton cliqué.
-    pub fn show(self, ui: &Ui, palette: &Palette, top: f32) -> Option<file_texts::Button> {
+    /// Le pose, son haut à `top` du haut de la fenêtre. `stands_out` : il vient de répondre à l'utilisateur, et ressort un instant.
+    /// Rend le bouton cliqué.
+    pub fn show(self, ui: &Ui, palette: &Palette, top: f32, stands_out: bool) -> Option<file_texts::Button> {
         let all = ui.max_rect();
         let tint = color(palette, self.what.tone);
+        let (fill, ink, line) = if stands_out {
+            (palette.active, palette.on_active, 3.0)
+        } else {
+            (palette.surface, palette.ink, 1.0)
+        };
+        // Le trait épais prend sur la marge : rien ne bouge.
+        let pad = |pad: i8| f32::from(pad) + 1.0 - line;
         let frame = panel_frame(palette)
-            .stroke(Stroke::new(1.0, tint))
-            .inner_margin(Margin::symmetric(PAD.0, PAD.1));
+            .fill(fill)
+            .stroke(Stroke::new(line, tint))
+            .inner_margin(Margin::symmetric(pad(PAD.0) as i8, pad(PAD.1) as i8));
         let inside = vec2(
             all.width() - 2.0 * EDGE - 2.0 * f32::from(PAD.0) - 2.0,
             self.height - 2.0 * f32::from(PAD.1) - 2.0,
@@ -92,7 +101,9 @@ impl Banner {
             .fixed_pos(pos2(all.left() + EDGE, all.top() + top))
             .fade_in(false)
             .show(ui.ctx(), |ui| {
-                let clicked = frame.show(ui, |ui| self.content(ui, palette, inside, tint)).inner;
+                let clicked = frame
+                    .show(ui, |ui| self.content(ui, palette, inside, (tint, ink)))
+                    .inner;
                 bound(ui);
                 clicked
             })
@@ -104,7 +115,7 @@ impl Banner {
         ui: &mut Ui,
         palette: &Palette,
         size: egui::Vec2,
-        tint: Color32,
+        (tint, ink): (Color32, Color32),
     ) -> Option<file_texts::Button> {
         let (place, _) = ui.allocate_exact_size(size, Sense::hover());
         let row = if self.is_tall { self.text.size().y } else { size.y };
@@ -129,7 +140,7 @@ impl Banner {
             Sense::hover(),
         );
         node.widget_info(|| WidgetInfo::labeled(Role::Label, true, whole.trim_end()));
-        ui.painter().galley(at, Arc::clone(&self.text), palette.ink);
+        ui.painter().galley(at, Arc::clone(&self.text), ink);
         let all: Vec<_> = buttons(&self.what).collect();
         let width: f32 = all.iter().map(|(button, _)| button.needs(ui) + BETWEEN).sum();
         let left = if self.is_tall {

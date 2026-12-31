@@ -14,6 +14,7 @@ use crate::widgets::{
     strip_width,
 };
 use eframe::egui::{self, Align2, Popup, Response, Stroke, Theme, Ui, accesskit::Role, vec2};
+use kyf_app::file_texts;
 use kyf_app::model::{Medium, ObjectId};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
@@ -84,8 +85,8 @@ pub struct State<'a> {
     pub session: &'a Session,
     /// L'état de son fichier, en toutes lettres.
     pub file: &'a str,
-    /// Il a un fichier.
-    pub has_file: bool,
+    /// Ses deux lignes qui enregistrent.
+    pub saves: [&'a str; 2],
     /// On le regarde seulement.
     pub is_locked: bool,
     /// L'outil en main.
@@ -473,20 +474,9 @@ fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>)
             asks.push(Ask::Do(action));
         }
     };
-    // Les points disent qu'une question suit.
-    let save = if state.has_file {
-        "Enregistrer"
-    } else {
-        "Enregistrer…"
-    };
-    line(ui, Action::Save, save, !state.is_locked);
-    let elsewhere = if state.is_locked {
-        "Enregistrer une copie…"
-    } else {
-        "Enregistrer sous…"
-    };
-    line(ui, Action::SaveAs, elsewhere, true);
-    let versions = Line::new(Role::MenuItem, "Versions précédentes…", MENU);
+    line(ui, Action::Save, state.saves[0], !state.is_locked);
+    line(ui, Action::SaveAs, state.saves[1], true);
+    let versions = Line::new(Role::MenuItem, file_texts::VERSIONS, MENU);
     versions.soon().show(ui, palette);
 }
 

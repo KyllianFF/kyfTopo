@@ -5,7 +5,6 @@ use crate::bar::EDGE;
 use crate::canvas::miniature::Miniatures;
 use crate::theme::{self, Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{Button, Glyph, Look, clip_node, focus_ring, scroll_style};
-use crate::words;
 use eframe::egui::{
     self, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2,
     scroll_area::ScrollSource, vec2,
@@ -16,6 +15,14 @@ use kyf_app::samples::Template;
 use kyf_app::session::Session;
 use kyf_app::tabs::Tabs;
 
+/// Ce qui viendra : décrire un réseau.
+const DESCRIBE: &str = "Décrire le réseau en une phrase…";
+/// Au-dessus des modèles.
+const TITLE: &str = "Ou partez d'un modèle";
+/// Choisir un fichier à ouvrir.
+const OPEN: &str = "Ouvrir…";
+/// Lire un fichier d'un autre programme.
+const IMPORT: &str = "Importer…";
 /// Les modèles, dans l'ordre des planches.
 const MODELS: [Sample; 6] = [
     Sample::Template(Template::SmallOffice),
@@ -109,11 +116,11 @@ impl Start {
     ) -> Option<Ask> {
         let mut asked = None;
         if !is_small {
-            let describe = Button::text(words::DESCRIBE, Look::Framed).soon();
+            let describe = Button::text(DESCRIBE, Look::Framed).soon();
             row(ui, palette, vec![describe], &mut self.places);
             ui.add_space(BETWEEN + 6.0);
         }
-        title(ui, palette, words::MODELS);
+        title(ui, palette, TITLE);
         ui.add_space(8.0);
         self.pictures.begin(ui.ctx());
         let picture = (card * if is_small { 0.36 } else { 0.62 }).round();
@@ -141,8 +148,8 @@ impl Start {
             }
         }
         ui.add_space(if is_small { GAP } else { BETWEEN });
-        let open = Button::text(words::OPEN, Look::Framed).with(Glyph::Folder);
-        let import = Button::text(words::IMPORT, Look::Framed).with(Glyph::Take).soon();
+        let open = Button::text(OPEN, Look::Framed).with(Glyph::Folder);
+        let import = Button::text(IMPORT, Look::Framed).with(Glyph::Take).soon();
         if row(ui, palette, vec![open, import], &mut self.places) == Some(0) {
             asked = Some(Ask::Open);
         }
@@ -150,7 +157,7 @@ impl Start {
         let left: Vec<&Leftover> = left.collect();
         if !left.is_empty() {
             ui.add_space(BETWEEN + 4.0);
-            title(ui, palette, words::WITHOUT_FILE);
+            title(ui, palette, file_texts::WITHOUT_FILE);
             ui.add_space(8.0);
             for (rank, left) in left.into_iter().enumerate() {
                 asked = waiting(ui, palette, left, (rank, &mut self.places), clock).or(asked);
@@ -281,7 +288,7 @@ fn waiting(
         Rect::from_min_size(pos2(left, rect.center().y - height / 2.0), vec2(width, height))
     };
     let room = edge - side - GAP - needs - GAP - (rect.left() + 38.0);
-    let more = words::waiting(left, clock);
+    let more = file_texts::waiting(left, clock);
     let label = ui.interact(rect, ui.scope_id().with(("reste", rank)), Sense::hover());
     label.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {more}")));
     clip_node(ui, &label);

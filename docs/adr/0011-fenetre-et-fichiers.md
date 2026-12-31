@@ -9,6 +9,8 @@
 - **Les fenêtres de Windows** (ouvrir, enregistrer sous) s'ouvrent sur leur propre fil : le plan continue d'être dessiné, et l'enregistrement aussi. Elles viennent de `rfd` 0.18.0, licence MIT, sans ses fonctions optionnelles.
 - **Les onglets** sont dans une rangée à nous, sous la barre de titre de Windows. La rangée est posée sur le plan : la montrer ne déplace pas le schéma.
 - **Les touches des fichiers** passent avant tout, même dans un champ, sauf pendant un geste ou une question.
+- **La reprise attend un moment libre** : ni geste, ni menu, ni recherche en cours, et rien de tapé depuis une seconde (trois dans un champ). Échap la remet au lancement suivant.
+- **Un bandeau décale la vue** de sa hauteur seulement s'il cache un équipement, et la rend en partant, sauf si l'utilisateur l'a bougée entre-temps.
 - **Un nom avec « : »** ne va pas au disque : il désigne un contenu caché dans un fichier.
 
 **Écarté.**
