@@ -1,0 +1,54 @@
+name: Gestes réels
+
+# Une vraie souris et un vrai clavier dans la vraie fenêtre. Seulement à la demande.
+on:
+  workflow_dispatch:
+  # Le temps de le régler, sur sa branche seulement.
+  push:
+    branches: [essais/gestes-reels]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gestes-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  gestes:
+    name: Souris et clavier
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Le cache de verification.yml, lu et jamais écrit : ici, une partie seulement des dépendances est compilée.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: windows-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+
+      - name: Lecture de l'arbre, sur un exemple
+        shell: pwsh
+        run: ./tools/gestes/essais.ps1
+      - name: Rust, à la version de rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Exécutable
+        run: cargo build --package kyf_desktop --release --locked
+      # Il prend la souris et le clavier. Il ne tourne nulle part ailleurs.
+      - name: Gestes
+        shell: pwsh
+        env:
+          KYFTOPO_GESTES: "1"
+        timeout-minutes: 8
+        run: ./tools/gestes/gestes.ps1 -Programme target/release/kyftopo.exe
