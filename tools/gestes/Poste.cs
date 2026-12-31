@@ -135,21 +135,30 @@ namespace KyfTopo.Gestes
         /// <summary>La fenêtre de devant : son programme, sa classe et son titre.</summary>
         public static string Devant() => Decrire(GetForegroundWindow());
 
+        /// <summary>Vrai si la fenêtre est réduite dans la barre des tâches.</summary>
+        public static bool Reduite(IntPtr fenetre) => IsIconic(fenetre);
+
         /// <summary>Le milieu de la croix de la fenêtre. Windows confirme que c'est elle.</summary>
-        public static int[] Croix(IntPtr fenetre)
+        public static int[] Croix(IntPtr fenetre) => BoutonDeTitre(fenetre, 5, 20);
+
+        /// <summary>Le milieu du bouton « Réduire ». Windows confirme que c'est lui.</summary>
+        public static int[] Reduction(IntPtr fenetre) => BoutonDeTitre(fenetre, 1, 8);
+
+        /// <summary>Un des trois boutons de la barre de titre : sa place en sixièmes, et le nom que Windows lui donne.</summary>
+        static int[] BoutonDeTitre(IntPtr fenetre, int sixieme, int attendu)
         {
             Exiger(GetWindowRect(fenetre, out var place), "GetWindowRect");
             var boutons = new Rectangle();
             var refus = DwmGetWindowAttribute(fenetre, 5, ref boutons, Marshal.SizeOf<Rectangle>());
             if (refus != 0) throw new InvalidOperationException($"DWMWA_CAPTION_BUTTON_BOUNDS : 0x{refus:X8}");
-            int x = place.Gauche + boutons.Droite - (boutons.Droite - boutons.Gauche) / 6;
+            int x = place.Gauche + boutons.Gauche + (boutons.Droite - boutons.Gauche) * sixieme / 6;
             int y = place.Haut + (boutons.Haut + boutons.Bas) / 2;
             var ici = Sous(fenetre, x, y);
-            if (ici != 20) throw new InvalidOperationException($"La croix n'est pas en {x}, {y} : Windows y voit {ici}, 20 attendu.");
+            if (ici != attendu) throw new InvalidOperationException($"Le bouton de titre n'est pas en {x}, {y} : Windows y voit {ici}, {attendu} attendu.");
             return new[] { x, y };
         }
 
-        /// <summary>Ce que la fenêtre dit avoir en ce point : 2 pour la barre de titre, 20 pour la croix.</summary>
+        /// <summary>Ce que la fenêtre dit avoir en ce point : 2 pour la barre de titre, 8 pour « Réduire », 20 pour la croix.</summary>
         static long Sous(IntPtr fenetre, int x, int y)
         {
             var point = new IntPtr((y << 16) | (x & 0xFFFF));
@@ -470,6 +479,7 @@ namespace KyfTopo.Gestes
         [DllImport("user32", SetLastError = true)] static extern bool SystemParametersInfoW(uint quoi, uint a, ref Rectangle b, uint c);
         [DllImport("user32")] static extern bool EnumWindows(Visite visite, IntPtr rien);
         [DllImport("user32")] static extern bool IsWindowVisible(IntPtr fenetre);
+        [DllImport("user32")] static extern bool IsIconic(IntPtr fenetre);
         [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr fenetre, out uint pid);
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr fenetre, StringBuilder texte, int taille);
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr fenetre, StringBuilder texte, int taille);

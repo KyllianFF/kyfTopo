@@ -442,8 +442,8 @@ function Invoke-Etape([string]$Nom, [scriptblock]$Geste, [string]$Schema = $sieg
     $rang = $journal.Count + 1
     $note = [pscustomobject]@{ Nom = $Nom; Reussie = $false }
     $journal.Add($note)
-    if ($debut.Elapsed.TotalMinutes -gt 16) {
-        Write-Host "[$rang] NON FAITE : $Nom (plus de seize minutes)"
+    if ($debut.Elapsed.TotalMinutes -gt 8) {
+        Write-Host "[$rang] NON FAITE : $Nom (plus de huit minutes)"
         return
     }
     $chrono = [Diagnostics.Stopwatch]::StartNew()

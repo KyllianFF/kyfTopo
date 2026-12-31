@@ -330,4 +330,127 @@ function Invoke-EtapesFichiers {
         } 15000
         if ((Read-Schema $fichier).Empreinte -cne $autre) { throw 'attendu : le fichier de l''autre intact, octet pour octet' }
     }
+
+    Invoke-EtapeFichiers 'Changé ailleurs pendant la frappe de « Baie 12 » : le nom est entier, puis la question vient' {
+        $fichier = Join-Path $dossier.Chemin 'partage.kyftopo'
+        Write-Schema $fichier 'SW-Depart'
+        Start-Fichiers $dossier $fichier
+        Wait-Onglet 'partage' 'enregistré'
+        # Ce premier nom part vers le fichier deux secondes plus tard : le second est alors en train de s'écrire.
+        Rename-Seul 'SW-Depart' 'SW-Mienne'
+        Write-Schema $fichier 'SW-Autre'
+        $autre = (Read-Schema $fichier).Empreinte
+        $null = Wait-Vue '« SW-Mienne » sur le plan, le champ fermé' { param($v) (Find-Equipement $v 'SW-Mienne') -and -not (Test-Renomme $v) }
+        Send-Touche 'F2'
+        Wait-Champ
+        Write-Texte 'Baie'
+        Wait-Ecrit 'Baie'
+        # Après dix secondes sans rien toucher, la question viendrait quand même : la suite se tape avant.
+        $null = Wait-Vue 'l''onglet « changé ailleurs » pendant la frappe' { param($v) (Read-Etat $v 'partage') -ceq 'changé ailleurs' } 7000
+        $question = 'Ce fichier a changé ailleurs'
+        $vue = Read-Vue
+        if ((Find-Question $vue $question) -or -not (Test-Renomme $vue)) { throw 'attendu : aucune question, le champ toujours ouvert, au milieu de la frappe' }
+        Write-Texte ' 12'
+        Wait-Ecrit 'Baie 12'
+        if (Find-Question (Read-Vue) $question) { throw 'attendu : aucune question avant la fin de la frappe' }
+        Send-Touche 'Entree'
+        $depuis = [Diagnostics.Stopwatch]::StartNew()
+        $null = Wait-Vue '« Baie 12 » sur le plan, puis la question' {
+            param($v) (Find-Equipement $v 'Baie 12') -and (Find-Question $v $question)
+        } 15000
+        $delai = $depuis.Elapsed.TotalSeconds
+        # Personne n'y a répondu : elle reste, et rien ne s'écrit.
+        Start-Sleep -Seconds 2
+        if (-not (Find-Question (Read-Vue) $question)) { throw 'attendu : la question toujours là, sans réponse' }
+        if ((Read-Schema $fichier).Empreinte -cne $autre) { throw 'attendu : le fichier de l''autre intact, octet pour octet' }
+        $schemas = @(Get-ChildItem $dossier.Chemin -Filter '*.kyftopo').Name -join ', '
+        if ($schemas -cne 'partage.kyftopo') { throw "attendu : aucun autre fichier ; lu : $schemas" }
+        'question {0:0.0} s après Entrée' -f $delai
+    }
+
+    Invoke-EtapeFichiers 'Onglet fermé en conflit : rouvrir le fichier propose le brouillon, tout de suite et au lancement suivant' {
+        $fichier = Join-Path $dossier.Chemin 'partage.kyftopo'
+        Write-Schema $fichier 'SW-Depart'
+        Start-Fichiers $dossier $fichier
+        Wait-Onglet 'partage' 'enregistré'
+        Rename-Seul 'SW-Depart' 'SW-Mienne'
+        Write-Schema $fichier 'SW-Autre'
+        $autre = (Read-Schema $fichier).Empreinte
+        $question = 'Ce fichier a changé ailleurs'
+        $null = Wait-Vue "la question « $question »" { param($v) Find-Question $v $question } 20000
+        # Échap : plus tard.
+        Send-Touche 'Echap'
+        $null = Wait-Vue 'la question partie, l''onglet toujours « changé ailleurs »' {
+            param($v) -not (Find-Question $v $question) -and (Read-Etat $v 'partage') -ceq 'changé ailleurs'
+        }
+        Wait-Reprise $dossier 'SW-Mienne'
+        Send-Raccourci 'w'
+        $null = Wait-Vue 'l''onglet fermé, un schéma vide à sa place' {
+            param($v) -not (Read-Etat $v 'partage') -and (Read-Plan $v).Equipements -eq 0
+        } 8000
+        Send-Raccourci 'o'
+        $null = Send-Chemin $fichier
+        $null = Wait-Vue 'la version du disque, le message qui parle du travail fermé, et « Rouvrir »' {
+            param($v)
+            (Find-Equipement $v 'SW-Autre') -and (Find-Noeud $v 'Rouvrir' 'Button') -and
+                (Test-Dit $v '« partage » a aussi un travail que vous avez fermé, et qui n''est pas dans le fichier.')
+        } 10000
+        Close-Kyftopo
+        Start-Fichiers $dossier $fichier
+        $titre = 'Reprendre votre travail ?'
+        $null = Wait-Vue "la question « $titre », avec « Voir les deux »" { param($v) (Find-Question $v $titre) -and (Find-Noeud $v 'Voir les deux' 'Button') } 15000
+        Invoke-ClicNoeud (Find-Noeud (Wait-Calme) 'Voir les deux' 'Button')
+        $vue = Wait-Vue 'la question partie, deux onglets' {
+            param($v) -not (Find-Question $v $titre) -and @(Read-Onglets $v).Count -eq 2 -and (Read-Etat $v 'partage (reprise)')
+        } 10000
+        Invoke-ClicNoeud (Read-Onglets $vue | Where-Object Nom -CEQ 'partage (reprise)').Noeud
+        Wait-Equipement 'SW-Mienne'
+        Invoke-ClicNoeud (Read-Onglets (Wait-Calme) | Where-Object Nom -CEQ 'partage').Noeud
+        Wait-Equipement 'SW-Autre'
+        if ((Read-Schema $fichier).Empreinte -cne $autre) { throw 'attendu : le fichier de l''autre intact, octet pour octet' }
+    }
+
+    foreach ($cas in 'réduit', 'caché derrière une autre fenêtre') {
+        Invoke-EtapeFichiers "Second lancement, kyfTopo $cas : une seule fenêtre, deux onglets" {
+            $premier, $second = 'premier', 'second' | ForEach-Object { Join-Path $dossier.Chemin "$_.kyftopo" }
+            Write-Schema $premier 'SW-Un'
+            Write-Schema $second 'SW-Deux'
+            Start-Fichiers $dossier $premier
+            Wait-Onglet 'premier' 'enregistré'
+            if ($cas -ceq 'réduit') {
+                $x, $y = [KyfTopo.Gestes.Poste]::Reduction($fenetre)
+                Invoke-Clic $x $y
+                $null = Wait-Disque 'kyfTopo réduit' { [KyfTopo.Gestes.Poste]::Reduite($fenetre) } 5000
+            }
+            else {
+                Open-Voisine
+                Send-Touche 'Tab' 'Alt'
+                Wait-Devant $autre 'la voisine'
+                # Toute la place libre de l'écran : kyfTopo ne se voit plus.
+                $null = [KyfTopo.Gestes.Poste]::Placer($autre, 9999, 9999)
+            }
+            Write-Sonde 'devant, avant le second lancement' { [KyfTopo.Gestes.Poste]::Devant() }
+            $lance = Start-Process -FilePath (Resolve-Path $Programme) -ArgumentList "`"$second`"" -Environment @{ LOCALAPPDATA = $dossier.Locales } -PassThru
+            try {
+                if (-not $lance.WaitForExit(15000)) {
+                    throw "attendu : le second lancement arrêté, son fichier confié ; ses fenêtres : $([KyfTopo.Gestes.Poste]::Fenetres($lance.Id) -join ', ')"
+                }
+            }
+            finally { Stop-Programme $lance }
+            $restes = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($Programme)) -ErrorAction Ignore | ForEach-Object Id)
+            if (($restes -join ', ') -cne "$($application.Id)") { throw "attendu : un seul kyfTopo, le premier, $($application.Id) ; lu : $($restes -join ', ')" }
+            $null = Wait-Disque 'la fenêtre de kyfTopo à l''écran, plus réduite' { -not [KyfTopo.Gestes.Poste]::Reduite($fenetre) } 10000
+            Wait-Onglet 'second' 'enregistré'
+            Wait-Equipement 'SW-Deux'
+            $noms = @(Read-Onglets (Read-Vue) | ForEach-Object Nom) -join ', '
+            if ($noms -cne 'premier, second') { throw "attendu : les onglets premier, second ; lu : $noms" }
+            # Windows peut refuser le premier plan : kyfTopo clignote alors dans la barre des tâches, et ce n'est pas une faute.
+            foreach ($essai in 1..20) {
+                if ([KyfTopo.Gestes.Poste]::EstDevant($fenetre)) { break }
+                Start-Sleep -Milliseconds 100
+            }
+            if ([KyfTopo.Gestes.Poste]::EstDevant($fenetre)) { 'premier plan : kyfTopo' }
+            else { "premier plan REFUSÉ par Windows (clignotement attendu, pas lu) ; devant : $([KyfTopo.Gestes.Poste]::Devant())" }
+        }
+    }
 }
