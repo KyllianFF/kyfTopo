@@ -1725,9 +1725,10 @@ fn lines(ui: &mut Ui, palette: &Palette, row: &Row<'_>) -> Option<Act> {
     menu_rule(ui, palette, MENU);
     line(ui, item(menu::FORGET).key("Suppr"), Act::Forget);
     if !row.is_missing() {
-        line(ui, item(menu::TRASH), Act::Recycle);
+        // Grisés tant que rien ne s'efface vraiment.
+        line(ui, item(menu::TRASH).soon(), Act::Recycle);
         menu_rule(ui, palette, MENU);
-        line(ui, item(menu::DESTROY).alert(), Act::Erase);
+        line(ui, item(menu::DESTROY).soon(), Act::Erase);
     }
     asked
 }
