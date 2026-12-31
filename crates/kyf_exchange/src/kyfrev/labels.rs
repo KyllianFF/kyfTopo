@@ -4,7 +4,7 @@
 //! sa lecture à ce que le document en garde : un fichier peut en porter des millions.
 
 use super::raw::{List, Loose, RawPose};
-use super::{interface_id, round};
+use super::{Omission, Report, interface_id, round};
 use kyf_model::{
     Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind, PortMode,
     PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
@@ -287,15 +287,14 @@ pub struct RawVlan {
     couleur: Loose<Box<str>>,
 }
 
-/// Les VLAN déclarés. Le second nombre compte ceux qui manquent, ou qui ne se lisent pas en entier. Un identifiant absent, ou déjà
-/// dans `taken`, est remplacé : rien ne le cite.
+/// Les VLAN déclarés. Un identifiant absent, ou déjà dans `taken`, est remplacé : rien ne le cite.
 pub fn vlans(
     list: List<Loose<RawVlan>, MAX_VLANS>,
     mut taken: HashSet<ObjectId>,
-) -> (Vec<Vlan>, usize, usize) {
+    report: &mut Report,
+) -> Vec<Vlan> {
     let mut free = (1..).map(|number: usize| ObjectId::new(format!("v_{number}")));
-    let mut lost = list.total - list.items.len();
-    let mut cut = 0;
+    report.add(Omission::Vlans, list.total - list.items.len());
     let mut vlans = Vec::with_capacity(list.items.len());
     for item in list.items {
         let mut losses = Losses::default();
@@ -319,11 +318,15 @@ pub fn vlans(
                 color: color.flatten(),
             })
         });
-        lost += usize::from(losses.wrong || vlan.is_none());
-        cut += losses.cut;
+        if vlan.is_none() {
+            report.add(Omission::Vlans, 1);
+        } else {
+            report.add(Omission::HalfReadVlans, usize::from(losses.wrong));
+        }
+        report.add(Omission::ShortenedTexts, losses.cut);
         vlans.extend(vlan);
     }
-    (vlans, lost, cut)
+    vlans
 }
 
 #[derive(Default, serde::Deserialize)]

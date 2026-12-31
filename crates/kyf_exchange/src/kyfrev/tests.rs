@@ -204,7 +204,7 @@ fn le_trace_d_un_cable_est_repris() {
                 { "id": "b", "taille": "grand", "position": { "x": 10.12345649, "y": -2.5 } }, { "id": "c" } ],
             "agregats": [
                 { "id": "g", "equipement": "a", "membres": ["i1", "i2", "i1", ""] },
-                { "id": "h", "equipement": "z", "membres": ["i1"] }, { "equipement": "a" } ],
+                { "id": "h", "equipement": "z", "membres": ["i1"] }, { "id": "i", "equipement": "a" } ],
             "liens": [
                 { "id": "l", "a": { "equipement": "a", "interface": "i1" }, "b": { "equipement": "b" },
                   "support": "dac", "forme": "courbe", "trait": "points", "couleur": "rouge",
@@ -602,8 +602,14 @@ fn une_valeur_d_etiquette_illisible_manque_et_se_compte() {
         (r#""vlans": [5]"#, Omission::Vlans),
         (r#""vlans": [{ "numero": 9999 }]"#, Omission::Vlans),
         (r#""vlans": [{ "nom": "Sans numéro" }]"#, Omission::Vlans),
+        // Repris, sans sa couleur ou sans son nom.
         (
             r#""vlans": [{ "numero": 5, "couleur": "bleu" }]"#,
+            Omission::HalfReadVlans,
+        ),
+        (r#""vlans": [{ "numero": 5, "nom": 3 }]"#, Omission::HalfReadVlans),
+        (
+            r#""vlans": [{ "numero": 9999, "couleur": "bleu" }]"#,
             Omission::Vlans,
         ),
     ] {
@@ -612,6 +618,8 @@ fn une_valeur_d_etiquette_illisible_manque_et_se_compte() {
         ))
         .unwrap();
         assert_eq!(import.report.entries(), [(omission, 1)], "{fields}");
+        let taken = usize::from(omission == Omission::HalfReadVlans);
+        assert_eq!(import.document.vlans().len(), taken, "{fields}");
     }
     let import = with_link(r#""debit": -10"#);
     assert_eq!(import.document.links()[0].speed, None);
@@ -907,6 +915,24 @@ fn un_cable_vers_un_absent_est_laisse() {
         assert_eq!(import.document.links().len(), 1, "{end}");
         assert_eq!(import.report.entries(), [(Omission::BrokenLinks, 1)], "{end}");
         assert!(!import.document.devices()[0].interfaces[0].wired_elsewhere);
+    }
+}
+
+/// Rien ne cite un câble ni un agrégat : sans identifiant, il est laissé, et le reste du schéma se lit.
+#[test]
+fn un_cable_ou_un_agregat_sans_identifiant_est_laisse() {
+    let long = format!(r#""id": "{}","#, "a".repeat(65));
+    for id in ["", r#""id": null,"#, r#""id": "","#, &long] {
+        let import = read_text(&format!(
+            r#"{{ "format": 2, "equipements": [{{ "id": "a", "interfaces": [{{ "id": "1" }}, {{ "id": "2" }}] }}, {{ "id": "b" }}],
+                "liens": [{{ {id} "a": {{ "equipement": "a", "interface": "1" }}, "b": {{ "equipement": "b" }} }}, {{ {id} "nom": "sans bout" }},
+                    {{ "id": "m", "a": {{ "equipement": "a" }}, "b": {{ "equipement": "b" }} }}],
+                "agregats": [{{ {id} "equipement": "a", "membres": ["1"] }}, {{ "id": "g", "equipement": "a", "membres": ["2"] }}] }}"#
+        ))
+        .unwrap();
+        assert_eq!(import.document.links().len(), 1, "{id}");
+        assert_eq!(import.document.aggregates().len(), 1, "{id}");
+        assert_eq!(import.report.entries(), [(Omission::Nameless, 3)], "{id}");
     }
 }
 

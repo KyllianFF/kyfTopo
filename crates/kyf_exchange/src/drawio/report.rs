@@ -99,6 +99,8 @@ pub enum Reason {
     StrayObject,
     /// Page de kyfRev au même identifiant qu'une autre : ce qu'elle porte est avec le contenu de l'autre.
     MergedPage,
+    /// VLAN de kyfRev repris, dont le nom ou la couleur ne se lit pas.
+    HalfReadVlan,
     /// Câble de kyfRev entre deux équipements qui n'ont pas de page en commun.
     CableToOtherPage,
     /// Nom donné à un câble.
@@ -109,7 +111,11 @@ pub enum Reason {
     LostMember,
     /// Place d'un équipement ou tracé d'un câble de kyfRev, sans page connue ou en double.
     StrayPlace,
-    /// VLAN de trop, ou qui ne se lit pas en entier.
+    /// Tracé d'un câble de kyfRev, sur une page où ses deux équipements ne sont pas dessinés.
+    StrayRoute,
+    /// Câble ou agrégat de kyfRev sans identifiant valable.
+    Nameless,
+    /// VLAN de trop, ou sans numéro lisible.
     UnreadVlan,
     /// Objet dont une valeur ne se lit pas : une adresse, un débit, un VLAN.
     UnreadValue,
@@ -158,7 +164,8 @@ impl Reason {
             | Self::ShortenedAggregate
             | Self::UnknownMedium
             | Self::StrayObject
-            | Self::MergedPage => Level::Approximate,
+            | Self::MergedPage
+            | Self::HalfReadVlan => Level::Approximate,
             Self::LooseCable
             | Self::CableToDrawing
             | Self::LoopCable
@@ -185,6 +192,8 @@ impl Reason {
             | Self::EmptyAggregate
             | Self::LostMember
             | Self::StrayPlace
+            | Self::StrayRoute
+            | Self::Nameless
             | Self::UnreadVlan
             | Self::UnreadValue
             | Self::HardwareModel
