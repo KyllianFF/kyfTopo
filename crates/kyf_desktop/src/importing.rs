@@ -972,7 +972,9 @@ impl Report<'_> {
         let picture = if is_narrow { PICTURE * 0.75 } else { PICTURE };
         let size = vec2(ui.available_width(), picture.y + 2.0 * PAD.y);
         let sense = if is_on { Sense::click() } else { Sense::hover() };
-        let (rect, response) = ui.allocate_exact_size(size, sense);
+        // Un nom à elle : le clavier y reste quand « Tout cocher » apparaît au-dessus.
+        let (_, rect) = ui.allocate_space(size);
+        let response = ui.interact(rect, ui.scope_id().with(("page", rank)), sense);
         let holds = texts::holds(page);
         let spoken = format!("{}, {holds}", page.name);
         response.widget_info(|| {

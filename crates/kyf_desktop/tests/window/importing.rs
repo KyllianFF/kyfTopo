@@ -698,6 +698,27 @@ fn cocher_les_pages() {
     assert_eq!(bench.names(), ["Agence, Étage 1"]);
 }
 
+/// Espace décoche une page, Espace la recoche : le clavier reste sur sa ligne quand « Tout cocher » apparaît.
+#[test]
+fn espace_deux_fois_recoche_la_page() {
+    for size in [[470.0, 540.0], [1280.0, 720.0]] {
+        let mut bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+        let path = put(&bench, "Agence.drawio", &THREE);
+        bench.plan(&[&path]);
+        bench.key(CONTROL, Key::O);
+        comes(&mut bench, KEEP);
+        let page = "Rez, 6 équipements, 5 câbles";
+        bench.window.get_by_label(page).focus();
+        bench.window.run();
+        for is_offered in [true, false] {
+            bench.key(Modifiers::NONE, Key::Space);
+            bench.window.run();
+            assert_eq!(focused(&bench.window).as_deref(), Some(page), "{size:?}");
+            assert_eq!(has(&bench.window, "Tout cocher"), is_offered, "{size:?}");
+        }
+    }
+}
+
 /// Un fichier refusé n'ouvre rien. « Choisir un autre fichier… » a le clavier, et rouvre la fenêtre de Windows.
 #[test]
 fn un_refus_fait_choisir_un_autre_fichier() {
