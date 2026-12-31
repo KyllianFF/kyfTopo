@@ -107,6 +107,11 @@ pub fn armed(kind: &str) -> Notice {
     ))
 }
 
+/// L'arrivée d'un câble est choisie, mais pas encore son port de départ. `start` : le nom du premier équipement.
+pub fn port_first(start: &str) -> Notice {
+    plain(format!("Choisissez d'abord un port sur {}.", named(start)))
+}
+
 /// Un câble est arrivé.
 pub fn connected() -> Notice {
     plain("Câble branché.".to_owned())

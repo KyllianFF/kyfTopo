@@ -203,6 +203,8 @@ pub struct Shape {
     pub links: usize,
     /// Le rôle que Visio donne à ses conteneurs et à ses légendes.
     pub structure: Option<String>,
+    /// Ce que kyfTopo a écrit pour se relire : `1` si ses données parlent pour elle, sinon la sorte de décor qu'elle est.
+    pub mark: Option<String>,
     /// Les feuilles de style de son trait et de son fond.
     pub styles: [Option<String>; 2],
 }
@@ -285,6 +287,7 @@ impl Shape {
             properties: Vec::new(),
             links: 0,
             structure: None,
+            mark: None,
             styles: ["LineStyle", "FillStyle"].map(|name| text_of(node, name)),
         };
         if let Some(text) = elements(node, "Text").next() {
@@ -309,9 +312,12 @@ impl Shape {
                     }
                 })),
                 Some("User") => {
-                    let mut roles = rows().filter(|row| row.attribute("N") == Some("msvStructureType"));
-                    let role = roles.next().map(Cells::read);
-                    shape.structure = role.and_then(|cells| cells.get("Value").map(str::to_owned));
+                    let value = |name: &str| {
+                        let cells = Cells::read(rows().find(|row| row.attribute("N") == Some(name))?);
+                        cells.get("Value").map(str::to_owned)
+                    };
+                    shape.structure = value("msvStructureType");
+                    shape.mark = value("kyfTopo");
                 }
                 _ => {}
             }

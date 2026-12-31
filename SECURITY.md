@@ -1,6 +1,8 @@
 # Sécurité
 
-Aucune version n'est publiée. Le dépôt est privé : une faille se signale directement à son propriétaire. Un formulaire privé sera ouvert avant que le dépôt devienne public.
+Une faille se signale en privé, par [ce formulaire](https://github.com/KyllianFF/kyfTopo/security/advisories/new). N'ouvrez pas de demande publique, et ne joignez jamais un vrai schéma de réseau : refaites le cas avec des données inventées.
+
+Aucune version n'est publiée pour l'instant : seule la branche `main` est suivie. Je réponds dès que je peux ; je suis seul sur ce projet, sans délai garanti.
 
 ## Principes
 

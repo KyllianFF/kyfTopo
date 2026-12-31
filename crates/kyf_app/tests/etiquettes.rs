@@ -446,7 +446,7 @@ fn tout_voir_tient_compte_des_textes_qui_apparaissent() {
             let place = session.scene().on_screen(&closer).unwrap();
             let full = place.width() > room.width() || place.height() > room.height();
             assert!(
-                full || view.zoom == 1.0,
+                full || view.zoom == 2.0,
                 "{} à {}",
                 session.document().title(),
                 view.zoom

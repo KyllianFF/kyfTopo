@@ -83,6 +83,13 @@ impl Bench {
         links.map(|link| (end(&link.a), end(&link.b))).collect()
     }
 
+    /// Clique un point du plan. Rend ce que donne le relâchement.
+    fn click_on(&mut self, x: f64, y: f64) -> Effect {
+        let at = self.screen(x, y);
+        self.press_at(at, Button::Primary);
+        self.release_at(at, Button::Primary)
+    }
+
     /// Survole un point, puis remet les poignées d'accord, comme à la fin d'une image.
     fn hover(&mut self, at: Point) {
         self.move_at(at);
@@ -227,6 +234,7 @@ fn chaque_refus_se_dit_et_laisse_le_cable_en_main() {
         assert_eq!(said(bench.plug(name)), source);
         assert_eq!(bench.asks(), Some("sw"));
         // Au second bout.
+        bench.tools.close_ports();
         bench.click(-300.0, 300.0);
         bench.accept();
         bench.click(0.0, 0.0);
@@ -777,4 +785,110 @@ fn les_cables_d_un_seul_trait() {
         let found = bench.session.chosen_cables().map(|links| links.len());
         assert_eq!(found, count, "{names}");
     }
+}
+
+/// Le menu du départ ouvert, un clic sur un autre équipement prend le port en évidence et montre les siens.
+#[test]
+fn un_clic_sur_l_arrivee_prend_le_port_en_evidence() {
+    let mut bench = Bench::new(house(), 1.0);
+    let start = bench.session.document().clone();
+    bench.select("sw");
+    bench.act(Action::Connect);
+    assert_eq!(bench.asks(), Some("sw"));
+    // Le même équipement : le menu reste.
+    assert_eq!(bench.click_on(0.0, 0.0), Effect::None);
+    assert_eq!(bench.asks(), Some("sw"));
+    assert_eq!(bench.click_on(400.0, 130.0), Effect::None);
+    assert_eq!(bench.asks(), Some("pc"));
+    // Un troisième équipement devient l'arrivée.
+    bench.click(210.0, 400.0);
+    assert_eq!(bench.asks(), Some("tv"));
+    let (_, effect) = bench.accept();
+    assert_eq!(said(effect), "Câble branché.");
+    assert_eq!(bench.links(), [("sw 1".to_owned(), "tv Ethernet".to_owned())]);
+    assert_eq!(bench.steps(), 1);
+    bench.act(Action::Undo);
+    assert_eq!(*bench.session.document(), start);
+
+    // Le port où les flèches sont allées.
+    bench.select("sw");
+    bench.act(Action::Connect);
+    let port = bench.port("3");
+    bench.tools.light(Some(&port));
+    bench.click(400.0, 130.0);
+    bench.accept();
+    assert_eq!(bench.links(), [("sw 3".to_owned(), "pc Ethernet".to_owned())]);
+
+    // Ailleurs sur le plan, le menu se ferme et le câble reste.
+    bench.act(Action::Undo);
+    bench.select("sw");
+    bench.act(Action::Connect);
+    bench.click(-150.0, 200.0);
+    assert_eq!(bench.asks(), None);
+    assert!(bench.tools.cable().is_some());
+}
+
+/// Sans port libre au départ, rien n'est pris ni ajouté en silence : l'arrivée attend.
+#[test]
+fn sans_port_au_depart_l_arrivee_attend() {
+    let mut bench = Bench::new(house(), 1.0);
+    // Le seul port du portable est pris.
+    bench.select("pc");
+    bench.act(Action::Connect);
+    bench.accept();
+    bench.click(0.0, 0.0);
+    bench.accept();
+    let start = bench.session.document().clone();
+    let ports = |bench: &Bench| {
+        let devices = bench.session.document().devices().iter();
+        devices.map(|device| device.interfaces.len()).sum::<usize>()
+    };
+    let before = ports(&bench);
+    for gives_up in [true, false] {
+        bench.select("pc");
+        bench.act(Action::Connect);
+        let effect = bench.click_on(210.0, 400.0);
+        assert_eq!(said(effect), "Choisissez d'abord un port sur PC.");
+        assert_eq!(bench.asks(), Some("pc"));
+        // Le port pris non plus, même en évidence.
+        let taken = bench.port("Ethernet");
+        bench.tools.light(Some(&taken));
+        let effect = bench.click_on(210.0, 400.0);
+        assert_eq!(said(effect), "Choisissez d'abord un port sur PC.");
+        assert_eq!(*bench.session.document(), start);
+        // Un port ajouté : l'arrivée s'ouvre seule.
+        let new = bench.tools.cable().unwrap().asks().unwrap().1.new_kind;
+        bench.tools.plug(PlugPort::New(new), &mut bench.session);
+        assert_eq!(bench.asks(), Some("tv"));
+        assert_eq!(ports(&bench), before);
+        if gives_up {
+            // Un seul Échap repose le câble : rien n'a été ajouté.
+            bench.key(Mods::NONE, Key::Escape);
+            assert!(bench.tools.cable().is_none());
+            assert_eq!(*bench.session.document(), start);
+        }
+    }
+    bench.accept();
+    assert_eq!((bench.links().len(), ports(&bench)), (2, before + 1));
+    bench.act(Action::Undo);
+    assert_eq!(*bench.session.document(), start);
+}
+
+/// Rebrancher un bout ne change pas : un clic sur un autre équipement montre ses ports.
+#[test]
+fn rebrancher_va_d_un_equipement_a_l_autre() {
+    let (mut bench, link) = wired(1.0);
+    let before = bench.links();
+    let end = bench.tools.grips().iter().find_map(|(grip, place)| match grip {
+        Grip::End(id, Side::Destination) if *id == link => Some(*place),
+        _ => None,
+    });
+    let end = end.expect("la poignée du bout");
+    bench.press_at(end, Button::Primary);
+    bench.release_at(end, Button::Primary);
+    bench.click(210.0, 400.0);
+    assert_eq!(bench.asks(), Some("tv"));
+    bench.click(400.0, 130.0);
+    assert_eq!(bench.asks(), Some("pc"));
+    assert_eq!(bench.links(), before);
 }
