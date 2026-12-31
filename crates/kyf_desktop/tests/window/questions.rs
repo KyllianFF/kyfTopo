@@ -210,6 +210,71 @@ fn un_refus_attend_la_fin_de_la_frappe() {
     bench.asks("Choisir un autre fichier…");
 }
 
+/// Le même refus, venu d'un autre lancement : personne ne l'a demandé ici.
+#[test]
+fn un_refus_confie_attend_la_fin_de_la_frappe() {
+    let mut bench = listening();
+    let path = bench.file("Siege.kyftopo", template(0));
+    bench.open(&[&path]);
+    let odd = bench.folder.at("Abime.kyftopo");
+    std::fs::write(&odd, "rien").unwrap();
+    rename(&mut bench);
+    strike(&mut bench, 'B', 1);
+    let asked = Arc::clone(&bench.asked);
+    let opened = || {
+        let asked = asked.lock().unwrap();
+        asked.iter().filter(|name| **name == "ouvrir").count()
+    };
+    let before = opened();
+    hand(&bench.folder.folders(), &[&odd]);
+    let started = Instant::now();
+    while opened() == before || bench.window.state().tabs().is_opening() > 0 {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        strike(&mut bench, 'a', 1);
+        bench.key(Modifiers::NONE, Key::Backspace);
+        assert!(!is_asked(&bench.window));
+    }
+    for letter in "ie 12".chars() {
+        strike(&mut bench, letter, 12);
+        assert!(!is_asked(&bench.window));
+    }
+    strike(&mut bench, '\n', 0);
+    assert_eq!(second(&bench), "Bie 12");
+    bench.asks("Choisir un autre fichier…");
+}
+
+/// Un fichier s'ouvre à la fin de l'image où l'on tape : le champ a déjà pris cette touche, elle ne compte pas deux fois.
+#[test]
+fn un_fichier_qui_s_ouvre_ne_double_pas_la_lettre_tapee() {
+    let mut bench = Bench::new();
+    let paths = ["A.kyftopo", "B.kyftopo"].map(|name| bench.file(name, template(0)));
+    bench.open(&[&paths[0]]);
+    bench.held.store(true, Ordering::Relaxed);
+    bench.plan(&[&paths[1]]);
+    bench.key(CONTROL, Key::O);
+    rename(&mut bench);
+    bench.held.store(false, Ordering::Relaxed);
+    let mut typed = String::new();
+    let started = Instant::now();
+    while bench.shown() == "A" {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        // La réponse du disque se lit après le champ, jamais avant.
+        bench.late.store(true, Ordering::Relaxed);
+        if typed.len() < 9 {
+            let letter = char::from(b'a' + typed.len() as u8);
+            typed.push(letter);
+            bench.window.event(Event::Text(letter.to_string()));
+        } else {
+            typed.pop();
+            bench.window.event(press(Key::Backspace, true));
+        }
+        bench.window.step();
+    }
+    let tabs = bench.window.state().tabs().all();
+    let first = tabs.iter().find(|tab| tab.name() == "A").unwrap();
+    assert_eq!(first.session().document().devices()[1].name, typed);
+}
+
 /// Entrée répond à une question ; tenue, elle ne répond pas à la suivante.
 #[test]
 fn une_touche_tenue_ne_repond_qu_une_fois() {

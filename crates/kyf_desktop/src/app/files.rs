@@ -114,6 +114,8 @@ pub(super) struct Files {
     is_leaving: bool,
     /// Plus rien ne retient la fenêtre.
     is_done: bool,
+    /// L'heure de la dernière image.
+    now: Duration,
     /// La question de la fermeture est déjà à l'écran.
     is_asking: bool,
     /// La fenêtre doit passer devant. Vrai quand, réduite, on lui a déjà dit de se rouvrir.
@@ -144,6 +146,7 @@ impl Files {
             is_active: true,
             is_leaving: false,
             is_done: false,
+            now: Duration::ZERO,
             is_asking: false,
             comes: None,
             hands: Hands::default(),
@@ -210,6 +213,7 @@ impl App {
     /// À chaque image, même fenêtre réduite : le disque, la fermeture, et ce qui répond de loin.
     pub fn turn(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
+        self.files.now = now;
         self.files.hands.read(ctx, now);
         let is_active = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
         if std::mem::replace(&mut self.files.is_active, is_active) != is_active {
@@ -248,6 +252,12 @@ impl App {
     /// À la fin de chaque image : ce qui vient de changer part tout de suite vers le disque, et se verra à la suivante.
     pub(super) fn turn_again(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
+        // Le champ a déjà pris ce qui est tapé à cette image : le nom que l'on garderait maintenant l'aurait deux fois.
+        ctx.input_mut(|input| {
+            let is_typed =
+                |event: &Event| matches!(event, Event::Text(_) | Event::Paste(_) | Event::Key { .. });
+            input.events.retain(|event| !is_typed(event));
+        });
         self.exchange(ctx, now);
         let is_new = self.settle(now) | self.hear() | self.seek(ctx);
         if is_new || self.looks(now) != self.files.looks {
@@ -298,7 +308,16 @@ impl App {
     /// Laisse le disque finir, deux secondes au plus. À appeler une fois la fenêtre fermée.
     pub fn finish_files(&mut self) {
         let nowhere = Box::new(crate::store::Nowhere::new(false));
-        std::mem::replace(&mut self.open.store, nowhere).finish(LAST);
+        let store = std::mem::replace(&mut self.open.store, nowhere);
+        let (tabs, is_done, now) = (&mut self.open.tabs, self.files.is_done, self.files.now);
+        // Un arrêt venu d'ailleurs, comme celui de Windows, garde toutes les copies de reprise.
+        store.finish(LAST, &mut |reply| {
+            if !is_done {
+                return Vec::new();
+            }
+            tabs.receive(reply, now);
+            tabs.tick(now).into_iter().collect()
+        });
     }
 
     /// Vrai si une question ou un refus est posé : il passe avant tout le reste.
@@ -423,7 +442,10 @@ impl App {
         if !self.files.is_leaving && !self.files.is_done && !self.meter.running() && !self.asks() {
             let called = self.calls.take();
             if !called.is_empty() {
+                // Personne ne vient de les demander ici : un refus attend la fin de la frappe.
+                let demands = self.files.hands.demands;
                 self.open_paths(called);
+                self.files.hands.demands = demands;
             }
         }
         let is_free = !self.tools.is_busy();
