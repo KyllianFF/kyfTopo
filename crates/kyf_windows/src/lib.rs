@@ -32,9 +32,9 @@ pub use files::{
     Dress, file_identity, is_at_hand, open_file_identity, place_file, replace_closed_file, replace_file,
 };
 #[cfg(windows)]
-pub use front::{come_front, give_front};
-#[cfg(windows)]
 pub use folders::documents;
+#[cfg(windows)]
+pub use front::{come_front, give_front};
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]
