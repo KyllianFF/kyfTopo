@@ -50,7 +50,7 @@ pub(super) struct Left {
 }
 
 /// Les marques, à côté des dossiers de versions.
-pub(super) struct Unfinished(Drawer);
+pub(crate) struct Unfinished(Drawer);
 
 impl Unfinished {
     /// `versions` : le dossier des versions.
@@ -77,6 +77,13 @@ impl Unfinished {
         self.0.remove(disk, &name_of(path))
     }
 
+    /// Un fichier est revenu à cette place : ses versions sont de nouveau les siennes, et la marque s'en va. Sauf s'il en est déjà reparti.
+    pub fn seen<D: Disk>(&self, disk: &D, path: &Path) {
+        if !matches!(disk.whereabouts(path), Whereabouts::Missing(_)) {
+            self.unmark(disk, path);
+        }
+    }
+
     /// Il est parti : le dit à sa marque. Vrai si le lancement suivant finira d'effacer ce qui reste de lui, d'après ce que l'on voit
     /// maintenant.
     pub fn erased<D: Disk>(&self, disk: &D, path: &Path) -> bool {
@@ -92,7 +99,7 @@ impl Unfinished {
     }
 
     /// Ce qu'un arrêt a laissé. La marque d'un fichier qui est à sa place s'en va ; dans le doute, elle attend.
-    pub fn all<D: Disk>(&self, disk: &D) -> Left {
+    pub(super) fn all<D: Disk>(&self, disk: &D) -> Left {
         let mut left = Left::default();
         // Une marque à moitié écrite dit un chemin elle aussi. Si c'est celle d'une autre fenêtre, qui l'écrit en ce moment, son effacement
         // échoue ou ne se finit pas : rien n'est perdu.

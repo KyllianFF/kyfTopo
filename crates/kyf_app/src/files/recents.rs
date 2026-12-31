@@ -33,6 +33,8 @@ struct Line {
     devices: Option<usize>,
     pinned: bool,
     protected: bool,
+    /// Son fichier a été retrouvé ailleurs, et des versions sont restées à cette place : rien d'autre ne mène à elles.
+    stays: bool,
     /// Ce que cette version ne connaît pas.
     #[serde(flatten)]
     rest: Map<String, Value>,
@@ -118,6 +120,7 @@ impl Recents {
             devices: (!is_protected).then(|| seen.saving.document().devices().len()),
             pinned: old.pinned,
             protected: is_protected,
+            stays: false,
             rest: old.rest,
         });
         // Sans son dessin, il est quand même dans la liste.
@@ -185,18 +188,25 @@ impl Recents {
     }
 
     /// Cette ligne suit maintenant un autre fichier : elle devient la sienne, ou lui laisse son épingle s'il en a déjà une. `has_more` : ce
-    /// poste garde encore autre chose à l'ancienne place, et une ligne y reste.
+    /// poste garde encore des versions à l'ancienne place, et une ligne y reste. Elle y revient si elle était sortie de la liste.
     pub fn follow<D: Disk>(&self, disk: &D, old: &Path, new: &Path, has_more: bool) -> Result<(), Failure> {
         let _lock = self.0.hold(disk);
         let mut list = self.read(disk)?;
         let (from, to) = (RecentId::of(old), RecentId::of(new));
-        let Some(rank) = list.lines.iter().position(|line| line.id() == from) else {
-            return Ok(());
+        let rank = list.lines.iter().position(|line| line.id() == from);
+        let line = match rank {
+            Some(rank) => list.lines.remove(rank),
+            None if has_more => Line {
+                path: old.to_owned(),
+                seen: millis(disk.now()),
+                ..Line::default()
+            },
+            None => return Ok(()),
         };
-        let line = list.lines.remove(rank);
         if has_more {
             list.lines.push(Line {
                 pinned: false,
+                stays: true,
                 ..line.clone()
             });
         }
@@ -205,6 +215,7 @@ impl Recents {
         } else {
             list.lines.push(Line {
                 path: new.to_owned(),
+                stays: false,
                 ..line
             });
         }
@@ -318,10 +329,11 @@ fn says(value: &Value, text: &str) -> bool {
     }
 }
 
-/// Les épinglés d'abord, puis le plus récent ; sans doublon, et pas plus que la borne.
+/// Les épinglés d'abord, puis le plus récent ; sans doublon, et pas plus que la borne. Les lignes des versions restées ne prennent la
+/// place d'aucune autre : elles ont la leur, avec la même borne.
 fn sorted(mut lines: Vec<Line>) -> Vec<Line> {
     lines.sort_by_key(|line| (!line.pinned, Reverse(line.seen)));
-    let (mut known, mut left) = (HashSet::new(), MAX_RECENTS);
+    let (mut known, mut left, mut stays_left) = (HashSet::new(), MAX_RECENTS, MAX_RECENTS);
     lines.retain(|line| {
         if !is_whole(&line.path) || !known.insert(line.id()) {
             return false;
@@ -329,8 +341,9 @@ fn sorted(mut lines: Vec<Line>) -> Vec<Line> {
         if line.pinned {
             return true;
         }
-        let is_kept = left > 0;
-        left = left.saturating_sub(1);
+        let left = if line.stays { &mut stays_left } else { &mut left };
+        let is_kept = *left > 0;
+        *left = left.saturating_sub(1);
         is_kept
     });
     lines
