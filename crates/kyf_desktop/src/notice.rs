@@ -348,13 +348,17 @@ impl Notices {
                     .show(ui, |ui| content(ui, palette, &notice, pressed, room.width()))
                     .inner;
                 bound(ui);
-                inner
+                (inner, ui.is_sizing_pass())
             });
-        if self.place.replace(area.response.rect) != Some(area.response.rect) {
+        let ((clicked, has_focus), is_sizing) = area.inner;
+        if is_sizing {
+            // Il se mesure : il n'est pas encore à sa place.
+            self.place = None;
+            ui.ctx().request_repaint();
+        } else if self.place.replace(area.response.rect) != Some(area.response.rect) {
             // Ce qui se pose au-dessus de lui en a besoin.
             ui.ctx().request_repaint();
         }
-        let (clicked, has_focus) = area.inner;
         let Some(shown) = &mut self.shown else {
             return (None, false);
         };

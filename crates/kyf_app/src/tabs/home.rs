@@ -46,6 +46,8 @@ pub struct Recents {
     binned: HashSet<RecentId>,
     /// Ceux qui s'effacent : une liste demandée avant les rendrait.
     erasing: HashSet<RecentId>,
+    /// Le dernier effacé.
+    erased: Option<RecentId>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +102,11 @@ impl Recents {
         }
     }
 
+    /// Vrai si l'on a demandé soi-même que cette ligne s'en aille : retirée, à la Corbeille, ou effacée.
+    pub fn is_dismissed(&self, id: RecentId) -> bool {
+        self.is_hidden(id) || self.binned.contains(&id) || self.erased == Some(id)
+    }
+
     /// Vrai si cette ligne vient d'être retirée, et peut encore se rendre.
     pub fn is_hidden(&self, id: RecentId) -> bool {
         self.hidden.iter().any(|line| line.id() == id)
@@ -149,6 +156,7 @@ impl Recents {
         self.hidden.retain(|line| line.id() != id);
         self.binned.remove(&id);
         self.erasing.remove(&id);
+        self.erased.take_if(|erased| *erased == id);
         // En tête tout de suite, comme la liste le dira : revenir à l'accueil ne doit pas la montrer deux fois, dans deux ordres.
         if let Some(rank) = self.lines.iter().position(|line| line.id() == id) {
             let mut line = self.lines.remove(rank);
@@ -210,6 +218,7 @@ impl Recents {
 
     /// Il est effacé : plus rien ici n'en parle.
     pub(super) fn erased(&mut self, id: RecentId) {
+        self.erased = Some(id);
         self.drop_drawing(id);
         self.lines.retain(|line| line.id() != id);
         self.hidden.retain(|line| line.id() != id);

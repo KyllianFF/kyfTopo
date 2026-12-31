@@ -15,7 +15,7 @@ fn listed(all: &[&str]) -> (Bench, Vec<PathBuf>) {
     listed_in(Bench::new(), all)
 }
 
-fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
+pub(super) fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
     let mut paths = Vec::new();
     for (rank, name) in all.iter().enumerate() {
         let path = bench.file(&format!("{name}.kyftopo"), template(rank));
@@ -34,7 +34,7 @@ fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
 impl Bench {
     /// Ouvre le menu de cette ligne au clavier, y choisit cette action, et la fait.
     #[track_caller]
-    fn choose(&mut self, row: &str, action: &str) {
+    pub(super) fn choose(&mut self, row: &str, action: &str) {
         self.go_to(row);
         self.key(Modifiers::SHIFT, Key::F10);
         self.window.run();

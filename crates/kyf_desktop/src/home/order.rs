@@ -23,7 +23,7 @@ pub enum Slot {
     /// Combien de schémas sans fichier ne se montrent pas.
     More(usize),
     /// Celle-ci n'est plus dans la liste. Sa place reste, et ne fait rien.
-    Gone(String),
+    Gone(Key, String),
 }
 
 struct Rank {
@@ -41,10 +41,28 @@ struct Rank {
 pub struct Order(Vec<Rank>);
 
 impl Order {
-    /// Rend ce qui se montre. `is_held` : rien ne bouge ; une ligne neuve va en bas, et la place d'une ligne partie reste. `most` : combien
-    /// de schémas sans fichier se montrent d'abord. `hidden` : les lignes que l'on vient de retirer soi-même, qui s'en vont tout de suite.
-    pub fn turn(&mut self, all: &[One<'_>], is_held: bool, most: Option<usize>, hidden: &[Key]) -> Vec<Slot> {
+    /// Rend ce qui se montre. `is_held` : rien ne bouge ; une ligne neuve va en bas, et la place d'une ligne partie reste. `keyed` : celle qui
+    /// a le clavier, dont la place reste même quand les autres bougent. `most` : combien de schémas sans fichier se montrent d'abord.
+    /// `hidden` : les lignes que l'on vient de retirer soi-même, qui s'en vont tout de suite.
+    pub fn turn(
+        &mut self,
+        all: &[One<'_>],
+        is_held: bool,
+        keyed: Option<Key>,
+        most: Option<usize>,
+        hidden: &[Key],
+    ) -> Vec<Slot> {
+        let mut left = None;
         if !is_held {
+            let is_left = |rank: &Rank| {
+                let is_there = |one: &One<'_>| one.key == rank.key || one.draft == Some(rank.key);
+                rank.was_seen && !rank.is_behind && !hidden.contains(&rank.key) && !all.iter().any(is_there)
+            };
+            let at = self.0.iter().position(|rank| Some(rank.key) == keyed);
+            if let Some(at) = at.filter(|at| is_left(&self.0[*at])) {
+                let before: Vec<Key> = self.0.drain(..at).map(|rank| rank.key).collect();
+                left = Some((before, self.0.swap_remove(0)));
+            }
             self.0.clear();
         }
         let is_held = !self.0.is_empty();
@@ -83,6 +101,18 @@ impl Order {
                 is_gone: false,
             });
         }
+        // Derrière la plus proche de celles qui la précédaient.
+        if let Some((before, rank)) = left {
+            let place = |key: &Key| self.0.iter().position(|rank| rank.key == *key && !rank.is_behind);
+            let at = before.iter().rev().find_map(place).map_or(0, |at| at + 1);
+            self.0.insert(
+                at,
+                Rank {
+                    is_gone: true,
+                    ..rank
+                },
+            );
+        }
         let mut slots = Vec::with_capacity(self.0.len());
         let mut behind = None;
         for rank in &mut self.0 {
@@ -103,7 +133,7 @@ impl Order {
             rank.was_seen = at.is_some() || rank.is_gone;
             match at {
                 Some(at) => slots.push(Slot::Row(at)),
-                None if rank.is_gone => slots.push(Slot::Gone(rank.name.clone())),
+                None if rank.is_gone => slots.push(Slot::Gone(rank.key, rank.name.clone())),
                 None => {}
             }
         }
@@ -139,7 +169,7 @@ mod tests {
         let say = |slot: &Slot| match slot {
             Slot::Row(at) => all[*at].name.to_owned(),
             Slot::More(count) => format!("+{count}"),
-            Slot::Gone(name) => format!("({name})"),
+            Slot::Gone(_, name) => format!("({name})"),
         };
         slots.iter().map(say).collect()
     }
@@ -171,7 +201,7 @@ mod tests {
                 all.sort_by_key(|(number, _)| *number < 100);
                 let ones: Vec<One<'_>> = all.iter().map(|(number, name)| one(*number, name)).collect();
                 let is_held = turn > 0;
-                let slots = places.turn(&ones, is_held, Some(3), &[]);
+                let slots = places.turn(&ones, is_held, None, Some(3), &[]);
                 let now = shown(&slots, &ones);
                 let bare = |text: &String| text.trim_matches(['(', ')']).to_owned();
                 for (was, is) in before.iter().zip(&now) {
@@ -192,9 +222,33 @@ mod tests {
                 before = now;
             }
             let ones: Vec<One<'_>> = names.iter().map(|(number, name)| one(*number, name)).collect();
-            let slots = places.turn(&ones, false, None, &[]);
+            let slots = places.turn(&ones, false, None, None, &[]);
             assert_eq!(slots, (0..ones.len()).map(Slot::Row).collect::<Vec<_>>());
         }
+    }
+
+    /// Celle qui a le clavier part : sa place reste derrière la même voisine, même si tout se range autour, jusqu'à ce que le clavier la
+    /// quitte.
+    #[test]
+    fn la_place_du_clavier_reste() {
+        let mut places = Order::default();
+        let before = [one(1, "Un"), one(2, "Deux"), one(3, "Trois")];
+        places.turn(&before, false, Some(key(2)), Some(3), &[]);
+        let after = [one(4, "Quatre"), one(3, "Trois"), one(1, "Un")];
+        for _ in 0..2 {
+            let slots = places.turn(&after, false, Some(key(2)), Some(3), &[]);
+            assert_eq!(shown(&slots, &after), ["Quatre", "Trois", "Un", "(Deux)"]);
+        }
+        // Revenue, elle reprend sa place dans l'ordre.
+        let slots = places.turn(&before, false, Some(key(2)), Some(3), &[]);
+        assert_eq!(shown(&slots, &before), ["Un", "Deux", "Trois"]);
+        places.turn(&after, false, Some(key(2)), Some(3), &[]);
+        let slots = places.turn(&after, false, Some(key(3)), Some(3), &[]);
+        assert_eq!(shown(&slots, &after), ["Quatre", "Trois", "Un"]);
+        // Retirée soi-même, elle s'en va.
+        places.turn(&before, false, Some(key(2)), Some(3), &[]);
+        let slots = places.turn(&after, false, Some(key(2)), Some(3), &[key(2)]);
+        assert_eq!(shown(&slots, &after), ["Quatre", "Trois", "Un"]);
     }
 
     /// Un travail gardé passe sur la ligne de son fichier quand la liste arrive : il garde sa place.
@@ -202,11 +256,11 @@ mod tests {
     fn un_travail_garde_sa_place_avec_son_fichier() {
         let mut places = Order::default();
         let before = [one(100, "Travail"), one(1, "Un")];
-        places.turn(&before, false, Some(3), &[]);
+        places.turn(&before, false, None, Some(3), &[]);
         let mut file = one(2, "Deux");
         file.draft = Some(key(100));
         let after = [one(1, "Un"), file];
-        let slots = places.turn(&after, true, Some(3), &[]);
+        let slots = places.turn(&after, true, None, Some(3), &[]);
         assert_eq!(shown(&slots, &after), ["Deux", "Un"]);
     }
 
@@ -216,13 +270,13 @@ mod tests {
         let mut places = Order::default();
         let all = || vec![one(1, "Un"), one(2, "Deux"), one(3, "Trois")];
         let without = || vec![one(1, "Un"), one(3, "Trois")];
-        places.turn(&all(), false, Some(3), &[]);
-        let slots = places.turn(&without(), true, Some(3), &[key(2)]);
+        places.turn(&all(), false, None, Some(3), &[]);
+        let slots = places.turn(&without(), true, None, Some(3), &[key(2)]);
         assert_eq!(shown(&slots, &without()), ["Un", "Trois"]);
-        let slots = places.turn(&all(), true, Some(3), &[]);
+        let slots = places.turn(&all(), true, None, Some(3), &[]);
         assert_eq!(shown(&slots, &all()), ["Un", "Deux", "Trois"]);
-        places.turn(&without(), true, Some(3), &[key(2)]);
-        let slots = places.turn(&without(), true, Some(3), &[]);
+        places.turn(&without(), true, None, Some(3), &[key(2)]);
+        let slots = places.turn(&without(), true, None, Some(3), &[]);
         assert_eq!(shown(&slots, &without()), ["Un", "Trois"]);
     }
 }

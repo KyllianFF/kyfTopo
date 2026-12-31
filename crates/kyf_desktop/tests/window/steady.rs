@@ -398,6 +398,365 @@ fn une_ligne_recreee_ne_pousse_pas_celle_que_l_on_vise() {
     }
 }
 
+/// Vingt lignes de plus que ce qui tient : la liste défile.
+fn many() -> Vec<Line> {
+    let mut all = lines();
+    all.extend((0..60).map(|rank| {
+        let name = format!("Site {rank:02}.");
+        recent(r"C:\Sites", &name, ago(30 + rank, 9, 0), None)
+    }));
+    all
+}
+
+/// Celle qui est sous ce point.
+fn under(window: &Window, at: egui::Pos2) -> Option<String> {
+    let nodes = window.root().children_recursive();
+    let rows = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
+    let mut seen = rows.filter(|node| node.accesskit_node().raw_bounds().is_some());
+    let label = seen
+        .find(|node| node.rect().contains(at))?
+        .accesskit_node()
+        .label()?;
+    Some(label.split(", ").next()?.to_owned())
+}
+
+/// Les lignes dont le fichier a été cherché en vain : le clic les a ouvertes.
+fn tried(bench: &mut Bench) -> Vec<String> {
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(2));
+        bench.window.step();
+    }
+    let nodes = bench.window.root().children_recursive();
+    let rows = nodes.filter(|node| node.accesskit_node().role() == Role::ListBoxOption);
+    let labels = rows.filter_map(|node| node.accesskit_node().label());
+    let lost = labels.filter(|label| label.contains("introuvable"));
+    lost.map(|label| label.split(", ").next().unwrap().to_owned())
+        .collect()
+}
+
+fn leaves(name: &str) -> impl FnOnce(&mut Vec<Line>) + '_ {
+    move |lines| lines.retain(|(line, _)| line.name() != name)
+}
+
+impl Bench {
+    /// Un clic en deux images, là où est déjà la souris.
+    fn press_at(&mut self, at: egui::Pos2) {
+        for pressed in [true, false] {
+            self.window.event(Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.window.step();
+        }
+    }
+}
+
+/// Le clavier est sur une ligne sortie de l'écran, et la souris en vise une autre : ce qui arrive ou part ne fait pas défiler la liste. Une
+/// touche, elle, y ramène.
+#[test]
+fn la_liste_ne_defile_pas_sous_la_souris() {
+    for size in SIZES {
+        for is_leaving in [false, true] {
+            let what = format!("{size:?} {is_leaving}");
+            let mut hall = Hall::new(size, many());
+            hall.bench.go_to("Plan salle B");
+            let at = hall.at("Étage type").center();
+            hall.point(at);
+            hall.bench.window.event(Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -900.0),
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            hall.bench.window.run();
+            let aim = under(&hall.bench.window, at).unwrap();
+            assert!(aim.starts_with("Site "), "{what} {aim}");
+            let before = hall.at(&aim);
+            if is_leaving {
+                hall.relist(leaves("Plan salle B"));
+            } else {
+                hall.relist(|lines| lines.push(recent(r"C:\Neuf", "Neuf", ago(0, 23, 0), None)));
+            }
+            assert_eq!(hall.at(&aim), before, "{what}");
+            hall.bench.key(Modifiers::NONE, Key::ArrowDown);
+            hall.bench.window.run();
+            let on = focused(&hall.bench.window).unwrap();
+            assert!(on.starts_with("Étage type"), "{what} {on}");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+            assert!(screen.contains_rect(hall.at("Étage type")), "{what}");
+        }
+    }
+}
+
+/// La ligne du clavier part d'elle-même : sa place reste, inerte, et ni Suppr, ni Entrée, ni le menu ne touchent la voisine. Une flèche va à
+/// celle d'après, ou d'avant.
+#[test]
+fn le_clavier_reste_sur_la_place_d_une_ligne_partie() {
+    for size in SIZES {
+        for (is_over, is_same) in [(false, false), (true, false), (false, true)] {
+            for (modifiers, key) in [
+                (Modifiers::NONE, Key::Delete),
+                (Modifiers::NONE, Key::Enter),
+                (Modifiers::NONE, Key::Space),
+                (Modifiers::SHIFT, Key::F10),
+            ] {
+                let what = format!("{size:?} {is_over} {is_same} {key:?}");
+                let mut hall = Hall::new(size, lines());
+                hall.point(AWAY);
+                hall.bench.go_to("Plan salle B");
+                if is_over {
+                    let at = hall.at("Atelier").center();
+                    hall.point(at);
+                }
+                if is_same {
+                    leaves("Plan salle B")(&mut hall.lines.lock().unwrap());
+                    hall.is_fresh.store(true, Ordering::Relaxed);
+                } else {
+                    hall.relist(leaves("Plan salle B"));
+                }
+                let left = ["Réseau du siège", "Étage type", "Atelier"];
+                for _ in 0..2 {
+                    hall.bench.key(modifiers, key);
+                    assert_eq!(names(&hall.bench.window)[..3], left, "{what}");
+                    assert!(menu(&hall.bench).is_empty(), "{what}");
+                }
+                assert_eq!(tried(&mut hall.bench), ["Ancien réseau"], "{what}");
+                let on = focused(&hall.bench.window);
+                assert_eq!(
+                    on.as_deref(),
+                    Some("Plan salle B, N'est plus dans la liste"),
+                    "{what}"
+                );
+                let (arrow, next) = match key {
+                    Key::Delete | Key::Space => (Key::ArrowDown, "Étage type"),
+                    _ => (Key::ArrowUp, "Réseau du siège"),
+                };
+                hall.bench.key(Modifiers::NONE, arrow);
+                assert!(focused(&hall.bench.window).unwrap().starts_with(next), "{what}");
+                // La place s'en va avec le clavier, si la souris n'est pas là.
+                hall.bench.window.run();
+                assert_eq!(
+                    shows(&hall.bench.window, "N'est plus dans la liste"),
+                    is_over,
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// La souris est sur l'aperçu, et sa ligne part : il reste le sien, et rien n'y répond. Un appui commencé avant n'y fait rien non plus.
+#[test]
+fn l_apercu_reste_celui_de_sa_ligne() {
+    for size in SIZES {
+        for is_pressed in [false, true] {
+            for button in ["Retirer de la liste", "Chercher le fichier…", "Aperçu de"] {
+                let what = format!("{size:?} {is_pressed} {button}");
+                let mut all = many();
+                for (line, _) in &mut all {
+                    if ["Plan salle B", "Étage type"].contains(&&*line.name()) {
+                        line.whereabouts = Whereabouts::Missing(false);
+                    }
+                }
+                let mut hall = Hall::new(size, all);
+                hall.bench.go_to("Étage type");
+                hall.point(AWAY);
+                hall.bench.rest_on("Plan salle B", 0.8);
+                assert_eq!(
+                    peeked(&hall.bench.window).as_deref(),
+                    Some("Plan salle B"),
+                    "{what}"
+                );
+                let at = hall.bench.window.get_by_label_contains(button).rect().center();
+                hall.point(at);
+                hall.bench.window.run();
+                if is_pressed {
+                    hall.press(at, true);
+                }
+                hall.relist(leaves("Plan salle B"));
+                assert_eq!(
+                    peeked(&hall.bench.window).as_deref(),
+                    Some("Plan salle B"),
+                    "{what}"
+                );
+                if !is_pressed {
+                    hall.press(at, true);
+                }
+                hall.press(at, false);
+                hall.bench.window.run();
+                assert!(hall.bench.planned.wanted.lock().unwrap().is_empty(), "{what}");
+                assert!(hall.bench.window.state().is_home(), "{what}");
+                assert_eq!(message(&hall.bench.window), "", "{what}");
+                assert!(
+                    names(&hall.bench.window).contains(&"Étage type".to_owned()),
+                    "{what}"
+                );
+                assert_eq!(tried(&mut hall.bench), ["Étage type", "Ancien réseau"], "{what}");
+                hall.point(AWAY);
+                wait(&mut hall.bench.window, 0.6);
+                assert_ne!(
+                    peeked(&hall.bench.window).as_deref(),
+                    Some("Plan salle B"),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+/// Le seul onglet part avec son fichier : sa rangée disparaît, mais rien ne monte tant que la souris vise une ligne.
+#[test]
+fn la_rangee_des_onglets_part_sans_que_rien_ne_monte() {
+    for size in SIZES {
+        let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+        let (mut bench, paths) = removing::listed_in(bench, &["Un", "Deux", "Trois", "Quatre"]);
+        bench.open(&[&paths[0]]);
+        bench.window.get_by_label("Accueil").click();
+        bench.until("les lignes", |window| names(window).len() == 4);
+        bench.window.run();
+        let before = row(&bench.window, "Trois");
+        bench.window.event(Event::PointerMoved(before.center()));
+        bench.window.step();
+        bench.choose("Un", "Mettre à la Corbeille");
+        bench.until("parti", |window| {
+            window.state().tabs().all().is_empty() && names(window).len() == 3
+        });
+        bench.window.run();
+        assert_eq!(row(&bench.window, "Trois"), before, "{size:?}");
+        bench.window.event(Event::PointerMoved(AWAY));
+        bench.window.run();
+        assert!(row(&bench.window, "Trois").top() < before.top(), "{size:?}");
+    }
+}
+
+/// Un double clic sur le menu, sur l'aperçu ou sur la question : le second ne tombe pas sur ce qu'ils cachaient. Plus tard, un clic au même
+/// endroit compte.
+#[test]
+fn un_double_clic_ne_traverse_pas() {
+    for size in SIZES {
+        for item in ["Retirer de la liste", "Copier le chemin", "Épingler en haut"] {
+            let what = format!("{size:?} {item}");
+            let mut hall = Hall::new(size, many());
+            hall.bench.go_to("Étage type");
+            let at = hall.at("Étage type").center();
+            hall.point(at);
+            hall.bench.key(Modifiers::SHIFT, Key::F10);
+            hall.bench.window.run();
+            let to = hall.bench.window.get_by_label(item).rect().center();
+            hall.point(to);
+            for _ in 0..2 {
+                hall.bench.press_at(to);
+                for _ in 0..4 {
+                    hall.bench.window.step();
+                }
+            }
+            assert!(menu(&hall.bench).is_empty(), "{what}");
+            assert_eq!(tried(&mut hall.bench), ["Ancien réseau"], "{what}");
+            // Le second clic n'a rien commencé non plus.
+            wait(&mut hall.bench.window, 0.6);
+            let aim = under(&hall.bench.window, to).unwrap();
+            hall.bench.press_at(to);
+            hall.bench.until("la ligne visée", |window| {
+                spoken(window, &aim).contains("introuvable")
+            });
+        }
+        let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+        let all = ["A1", "A2", "A3", "A4", "A9"];
+        let (mut bench, paths) = removing::listed_in(bench, &all);
+        bench.choose("A9", "Supprimer pour de bon…");
+        bench.until("la question", |window| {
+            let mut nodes = window.root().children_recursive();
+            nodes.any(|node| node.accesskit_node().role() == Role::AlertDialog)
+        });
+        bench.window.run();
+        let to = bench.window.get_by_label("Supprimer pour de bon").rect().center();
+        bench.window.event(Event::PointerMoved(to));
+        bench.window.step();
+        for _ in 0..2 {
+            bench.press_at(to);
+            for _ in 0..4 {
+                bench.window.step();
+            }
+        }
+        bench.until("effacé", |_| !paths[4].exists());
+        tried(&mut bench);
+        assert!(bench.window.state().is_home(), "{size:?}");
+    }
+}
+
+/// « Retirer de la liste » sous l'aperçu, en double clic : la suivante a le même bouton au même endroit, et reste.
+#[test]
+fn un_double_clic_sur_l_apercu_ne_retire_qu_une_ligne() {
+    for size in SIZES {
+        let mut all = lines();
+        for (line, _) in &mut all {
+            line.whereabouts = Whereabouts::Missing(false);
+        }
+        let mut hall = Hall::new(size, all);
+        hall.bench.rest_on("Plan salle B", 0.8);
+        let button = hall
+            .bench
+            .window
+            .get_by_role_and_label(Role::Button, "Retirer de la liste");
+        let to = button.rect().center();
+        hall.point(to);
+        let before = names(&hall.bench.window).len();
+        for _ in 0..2 {
+            hall.bench.press_at(to);
+            hall.bench.window.step();
+        }
+        hall.bench.window.run();
+        let left = names(&hall.bench.window);
+        assert_eq!(left.len(), before - 1, "{size:?} {left:?}");
+        assert!(!left.contains(&"Plan salle B".to_owned()), "{size:?}");
+        assert!(hall.bench.window.state().is_home(), "{size:?}");
+    }
+}
+
+/// La liste est défilée jusqu'en bas, au-dessus d'un message. Il s'en va : elle ne redescend pas sous la souris.
+#[test]
+fn le_message_part_sans_que_la_liste_descende() {
+    for size in SIZES {
+        let mut hall = Hall::new(size, many());
+        hall.bench.go_to("Étage type");
+        hall.bench.key(Modifiers::NONE, Key::Delete);
+        hall.bench.window.run();
+        assert!(message(&hall.bench.window).contains("retiré"), "{size:?}");
+        let at = pos2(hall.at("Atelier").center().x, size[1] * 0.4);
+        hall.point(at);
+        hall.bench.window.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -9000.0),
+            source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        hall.bench.window.run();
+        let aim = under(&hall.bench.window, at).unwrap();
+        let before = hall.at(&aim);
+        wait(&mut hall.bench.window, 12.0);
+        assert_eq!(message(&hall.bench.window), "", "{size:?}");
+        assert_eq!(hall.at(&aim), before, "{size:?} {aim}");
+    }
+}
+
+/// La liste devient trop longue pour la fenêtre : le bouton d'une ligne ne se décale pas.
+#[test]
+fn la_barre_de_defilement_a_toujours_sa_place() {
+    for size in SIZES {
+        let mut hall = Hall::new(size, lines()[..3].to_vec());
+        let name = format!("Autres actions sur «\u{a0}{}", names(&hall.bench.window)[1]);
+        let dots = |hall: &Hall| hall.bench.window.get_by_label_contains(&name).rect();
+        let before = dots(&hall);
+        hall.point(before.center());
+        hall.relist(|lines| *lines = many());
+        assert_eq!(dots(&hall), before, "{size:?}");
+    }
+}
+
 /// La liste retenue sous la souris : « Plan salle B » est partie, « Atelier » a perdu son fichier, « Neuf » attend en bas.
 #[cfg(windows)]
 #[test]
@@ -413,6 +772,30 @@ fn ecrire_la_liste_retenue() {
             ("fonce", Theme::Dark, false),
             ("contraste", Theme::Dark, true),
         ] {
+            for what in ["clavier", "apercu"] {
+                let mut all = lines();
+                for (line, _) in all.iter_mut().filter(|(line, _)| line.name() == "Plan salle B") {
+                    line.whereabouts = Whereabouts::Missing(false);
+                }
+                let mut hall = Hall::with(builder(theme, size, 1.0).wgpu(), all);
+                theme::set_contrast(&hall.bench.window.ctx, high);
+                if what == "clavier" {
+                    hall.bench.go_to("Plan salle B");
+                } else {
+                    hall.bench.rest_on("Plan salle B", 0.8);
+                    let button = "Retirer de la liste";
+                    let at = hall.bench.window.get_by_label(button).rect().center();
+                    hall.point(at);
+                }
+                hall.relist(leaves("Plan salle B"));
+                let file = format!("retenue-{what}-{}-{look}.png", size[0]);
+                hall.bench
+                    .window
+                    .render()
+                    .unwrap()
+                    .save(folder.join(file))
+                    .unwrap();
+            }
             for has_menu in [false, true] {
                 let mut hall = Hall::with(builder(theme, size, 1.0).wgpu(), lines());
                 theme::set_contrast(&hall.bench.window.ctx, high);

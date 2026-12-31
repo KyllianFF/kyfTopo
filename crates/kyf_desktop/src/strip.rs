@@ -18,6 +18,11 @@ use std::time::Duration;
 
 /// Hauteur de la rangée.
 pub const HEIGHT: f32 = 34.0;
+
+/// Où elle se dessine.
+pub fn layer_id() -> Id {
+    Id::unique("Onglets")
+}
 /// En dessous de cette largeur, l'onglet que l'on regarde reste seul ; les autres sont dans la liste.
 const ALONE: f32 = 620.0;
 /// Largeur d'un onglet : au moins, au plus.
@@ -255,7 +260,7 @@ impl Strip {
     ) -> Vec<Ask> {
         let mut asks = Vec::new();
         let all = ui.max_rect();
-        egui::Area::new(Id::unique("Onglets"))
+        egui::Area::new(layer_id())
             .accessible_name("Schémas ouverts")
             .role(Role::TabList)
             .fixed_pos(all.min)
