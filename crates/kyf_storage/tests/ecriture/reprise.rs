@@ -194,3 +194,18 @@ fn une_copie_part_pour_son_propre_travail() {
     recovery.close(&disk);
     assert!(disk.list(root()).unwrap().is_empty());
 }
+
+/// Un ancien enregistrement ne retire pas la copie écrite après le retrait, même si son numéro a reculé.
+#[test]
+fn le_plus_grand_numero_reste_apres_un_retrait() {
+    let disk = disk();
+    let mut recovery = Recovery::open(&disk, root()).unwrap();
+    let work = Work::start();
+    let mut draft = recovery.draft(work);
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), work).unwrap();
+    write_draft(&mut draft, &disk, b"cinq", 5).unwrap();
+    let saved = file.save(&disk, &versions(), b"six", 6).unwrap();
+    assert!(draft.retire(&disk, &saved));
+    write_draft(&mut draft, &disk, b"quatre", 4).unwrap();
+    assert!(!draft.retire(&disk, &saved));
+}

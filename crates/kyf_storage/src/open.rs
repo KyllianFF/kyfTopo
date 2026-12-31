@@ -88,12 +88,23 @@ pub enum Outside {
     Missing,
 }
 
+/// Refuse un chemin sans racine. Sous Windows, un dossier joint à `z:nom` donne `z:nom` : le dossier choisi disparaît, et le fichier
+/// irait dans le dossier courant d'un autre lecteur.
+fn rooted(path: &Path) -> Result<(), StorageError> {
+    if path.has_root() {
+        Ok(())
+    } else {
+        Err(Fault::new(Cause::Name).at(Step::Locate))
+    }
+}
+
 impl OpenFile {
     /// Ouvre un fichier et rend son contenu. Le chemin doit être entier.
     ///
     /// # Errors
-    /// Il est absent, tenu, interdit ou trop grand.
+    /// Il est absent, tenu, interdit ou trop grand. [`Cause::Name`] : le chemin n'est pas entier.
     pub fn open<D: Disk>(disk: &D, path: &Path, work: Work) -> Result<(Self, Vec<u8>), StorageError> {
+        rooted(path)?;
         let mut patience = Patience::without_absence();
         let target = patience.insist(disk, Step::Locate, || disk.resolve(path))?;
         // La date d'abord : si le fichier change ensuite, elle ne sera plus la même.
@@ -127,6 +138,7 @@ impl OpenFile {
         revision: u64,
         work: Work,
     ) -> Result<(Self, Saved), StorageError> {
+        rooted(path)?;
         let mut patience = Patience::without_absence();
         let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(Fault::new(Cause::Name).at(Step::Locate));
