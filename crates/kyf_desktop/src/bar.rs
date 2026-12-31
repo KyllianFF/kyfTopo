@@ -15,6 +15,7 @@ use crate::widgets::{
 };
 use eframe::egui::{self, Align2, Popup, Response, Stroke, Theme, Ui, accesskit::Role, vec2};
 use kyf_app::file_texts;
+use kyf_app::home_texts;
 use kyf_app::model::{Medium, ObjectId};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
@@ -55,6 +56,10 @@ pub enum Ask {
     Do(Action),
     /// Ouvrir ce modèle ou cet exemple dans un onglet.
     Open(Sample),
+    /// Aller à l'accueil.
+    Home,
+    /// Regarder les versions précédentes.
+    Versions,
     /// Importer un dessin d'un autre programme.
     Import,
     /// Changer de thème.
@@ -71,6 +76,8 @@ enum Does {
     /// Rien pour l'instant.
     Nothing,
     Do(Action),
+    /// Aller à l'accueil.
+    Home,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
     /// Les autres commandes, en haut puis en bas.
@@ -89,6 +96,8 @@ pub struct State<'a> {
     pub file: &'a str,
     /// Ses deux lignes qui enregistrent.
     pub saves: [&'a str; 2],
+    /// Il a des versions à montrer.
+    pub has_versions: bool,
     /// On le regarde seulement.
     pub is_locked: bool,
     /// L'outil en main.
@@ -148,7 +157,10 @@ fn width(ui: &Ui, slots: &[Slot<'_>]) -> f32 {
 fn file(can_undo: bool, can_redo: bool) -> Vec<Slot<'static>> {
     let step = |action, glyph, on| Some((tool(action, glyph).enabled(on), Does::Do(action)));
     vec![
-        soon(Button::glyph("Accueil", Glyph::Back)),
+        Some((
+            Button::glyph("Accueil", Glyph::Back).tip(home_texts::BACK),
+            Does::Home,
+        )),
         None,
         step(Action::Undo, Glyph::Undo, can_undo),
         step(Action::Redo, Glyph::Redo, can_redo),
@@ -414,6 +426,11 @@ impl Bars {
                     let response = button.show(ui, palette);
                     match does {
                         Does::Nothing => {}
+                        Does::Home => {
+                            if response.clicked() {
+                                asks.push(Ask::Home);
+                            }
+                        }
                         Does::Do(action) => {
                             if response.clicked() {
                                 asks.push(Ask::Do(action));
@@ -469,7 +486,7 @@ impl Bars {
 fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>) {
     menu_title(ui, palette, state.file, MENU);
     entry(ui, palette, Action::Open, asks);
-    let import = Line::new(Role::MenuItem, crate::start::IMPORT, MENU);
+    let import = Line::new(Role::MenuItem, home_texts::IMPORT, MENU);
     if import.show(ui, palette).clicked() {
         asks.push(Ask::Import);
     }
@@ -483,7 +500,13 @@ fn files(ui: &mut Ui, palette: &Palette, state: &State<'_>, asks: &mut Vec<Ask>)
     line(ui, Action::Save, state.saves[0], !state.is_locked);
     line(ui, Action::SaveAs, state.saves[1], true);
     let versions = Line::new(Role::MenuItem, file_texts::VERSIONS, MENU);
-    versions.soon().show(ui, palette);
+    if state.has_versions {
+        if versions.show(ui, palette).clicked() {
+            asks.push(Ask::Versions);
+        }
+    } else {
+        versions.soon().show(ui, palette);
+    }
 }
 
 /// Une ligne qui fait une action de la table, avec sa touche.
@@ -527,11 +550,10 @@ pub fn menu_frame(palette: &Palette) -> egui::Frame {
 }
 
 fn samples(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
-    let button =
-        Button::text("Modèles", Look::Bare).tip("Partir d'un modèle ou d'un exemple, dans un nouvel onglet");
+    let button = Button::text("Modèles", Look::Bare).tip("Partir d'un modèle, dans un nouvel onglet");
     let button = button.opens_list().width(SAMPLES.0).show(ui, palette);
     drop_down(&button, palette, "Partir d'un modèle", |ui| {
-        for sample in Sample::ALL {
+        for sample in crate::start::MODELS {
             let line = Line::new(Role::MenuItem, sample.name(), SAMPLES.1);
             if line.show(ui, palette).clicked() {
                 asks.push(Ask::Open(sample));

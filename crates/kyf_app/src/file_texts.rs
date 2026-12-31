@@ -82,7 +82,8 @@ impl Moment {
         year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + i64::from(self.day)
     }
 
-    fn time(self) -> String {
+    /// « 14 h 28 ».
+    pub(crate) fn time(self) -> String {
         format!("{}\u{a0}h\u{a0}{:02}", self.hour, self.minute)
     }
 }
@@ -90,29 +91,48 @@ impl Moment {
 impl Clock<'_> {
     /// « 14 h 28 », « hier à 17 h 05 », « le 18 déc. à 9 h 40 ».
     pub fn when(&self, time: Duration) -> String {
-        let then = (self.local)(time);
-        match self.now.days() - then.days() {
+        let (age, then) = self.age(time);
+        match age {
             0 => then.time(),
             1 => format!("hier à {}", then.time()),
-            _ => {
-                let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
-                let year = if then.year == self.now.year {
-                    String::new()
-                } else {
-                    format!(" {}", then.year)
-                };
-                let day = if then.day == 1 {
-                    "1er".to_owned()
-                } else {
-                    then.day.to_string()
-                };
-                format!("le {day}\u{a0}{month}{year} à {}", then.time())
-            }
+            _ => format!("le {} à {}", self.date(then), then.time()),
         }
     }
 
+    /// Combien de jours depuis ce temps, et son heure locale.
+    pub(crate) fn age(&self, time: Duration) -> (i64, Moment) {
+        let then = (self.local)(time);
+        (self.now.days() - then.days(), then)
+    }
+
+    /// « 14 h 28 », « hier », « 24 déc. » : pour une colonne étroite.
+    pub fn day(&self, time: Duration) -> String {
+        let (age, then) = self.age(time);
+        match age {
+            0 => then.time(),
+            1 => "hier".to_owned(),
+            _ => self.date(then),
+        }
+    }
+
+    /// « 1er déc. », « 24 déc. 2025 ».
+    fn date(&self, then: Moment) -> String {
+        let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
+        let day = if then.day == 1 {
+            "1er".to_owned()
+        } else {
+            then.day.to_string()
+        };
+        let year = if then.year == self.now.year {
+            String::new()
+        } else {
+            format!(" {}", then.year)
+        };
+        format!("{day}\u{a0}{month}{year}")
+    }
+
     /// « à 14 h 28 », « hier à 17 h 05 ».
-    fn at(&self, time: Duration) -> String {
+    pub(crate) fn at(&self, time: Duration) -> String {
         let when = self.when(time);
         if when.starts_with(|first: char| first.is_ascii_digit()) {
             format!("à {when}")
@@ -845,7 +865,8 @@ pub fn open_spare(refused: &Refused) -> String {
     format!("Ouvrir la version gardée de {}", refused.name)
 }
 
-fn devices_of(number: usize) -> String {
+/// « 21 équipements ».
+pub(crate) fn devices_of(number: usize) -> String {
     let word = if number == 1 {
         "équipement"
     } else {

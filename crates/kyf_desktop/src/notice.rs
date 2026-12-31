@@ -27,12 +27,16 @@ pub enum Pressed {
     Undo,
     /// Faire ce que dit cette phrase, pour cet onglet.
     File(file_texts::Button, Work),
+    /// Rendre la ligne que l'on vient de retirer de l'accueil.
+    PutBack,
 }
 
 struct Shown {
     notice: Notice,
-    /// Le bouton d'une phrase sur un fichier.
-    button: Option<(file_texts::Button, Work)>,
+    /// Son bouton, s'il ne vient pas du dessin.
+    button: Option<Pressed>,
+    /// Le temps passé, il attend encore le prochain geste.
+    lingers: bool,
     /// L'état du document qu'il raconte. Un autre : il n'a plus lieu d'être. `None` : il ne parle pas du dessin.
     version: Option<Version>,
     left: f64,
@@ -61,13 +65,32 @@ impl Notices {
             text: phrase.text,
             undoes: None,
         };
-        self.put(notice, phrase.button.map(|button| (button, work)), None);
+        self.put(
+            notice,
+            phrase.button.map(|button| Pressed::File(button, work)),
+            None,
+        );
     }
 
-    fn put(&mut self, notice: Notice, button: Option<(file_texts::Button, Work)>, version: Option<Version>) {
+    /// Dit qu'une ligne est partie de l'accueil. `lingers` : il dure deux fois plus, puis attend encore le prochain geste.
+    pub fn removed(&mut self, notice: Notice, lingers: bool) {
+        self.put(notice, Some(Pressed::PutBack), None);
+        if let Some(shown) = self.shown.as_mut().filter(|_| lingers) {
+            (shown.left, shown.lingers) = (2.0 * STAYS, true);
+        }
+    }
+
+    /// Vrai si le message à l'écran peut encore rendre une ligne.
+    pub fn puts_back(&self) -> bool {
+        let button = self.shown.as_ref().and_then(|shown| shown.button);
+        button == Some(Pressed::PutBack)
+    }
+
+    fn put(&mut self, notice: Notice, button: Option<Pressed>, version: Option<Version>) {
         self.shown = Some(Shown {
             notice,
             button,
+            lingers: false,
             version,
             left: STAYS,
             before: None,
@@ -104,8 +127,13 @@ impl Notices {
         bottom: f32,
     ) -> (Option<Pressed>, bool) {
         let now = ui.input(|input| input.time);
+        let acts = |event: &egui::Event| {
+            matches!(event, egui::Event::Key { .. } | egui::Event::PointerButton { .. })
+        };
+        let is_quiet = !ui.input(|input| input.events.iter().any(acts));
+        let is_over = |shown: &Shown| shown.left <= 0.0 && !(shown.lingers && (is_quiet || shown.was_held));
         self.shown
-            .take_if(|shown| shown.version.is_some_and(|own| own != version) || shown.left <= 0.0);
+            .take_if(|shown| shown.version.is_some_and(|own| own != version) || is_over(shown));
         let button = self.shown.as_ref().and_then(|shown| shown.button);
         // Le nœud existe toujours : seul son changement est annoncé.
         let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
@@ -113,7 +141,8 @@ impl Notices {
             // Le bouton est loin au clavier : la touche se dit avec le message.
             let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
             let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
-            let again = button.filter(|(button, _)| *button == file_texts::Button::Reopen);
+            let again =
+                button.filter(|button| matches!(button, Pressed::File(file_texts::Button::Reopen, _)));
             let again = again.and_then(|_| shortcuts::of(Action::ReopenTab));
             let again = again.map_or_else(String::new, |line| format!(" {} rouvre.", line.key()));
             format!("{notice}{undo}{again}")
@@ -124,7 +153,7 @@ impl Notices {
         };
         let undoes = notice.undoes == Some(version);
         let pressed = match button {
-            Some((button, work)) => Some(Pressed::File(button, work)),
+            Some(button) => Some(button),
             None => undoes.then_some(Pressed::Undo),
         };
         let has_button = pressed.is_some();
@@ -158,7 +187,7 @@ impl Notices {
         if !std::mem::replace(&mut shown.was_held, is_held) {
             shown.left -= now - before;
         }
-        if !is_held || shown.left <= 0.0 {
+        if shown.left > 0.0 && !is_held || shown.left <= 0.0 && !shown.lingers {
             ui.ctx().request_repaint_after_secs(shown.left.max(0.0) as f32);
         }
         if clicked {
@@ -175,10 +204,11 @@ fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed
             .with(Glyph::Undo)
             .tip("Annuler (Ctrl+Z)")
             .small(),
+        Pressed::PutBack => Button::text(file_texts::Button::Cancel.text(), Look::Framed).small(),
         Pressed::File(button, _) => Button::text(button.text(), Look::Framed).small(),
     });
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);
-    let undoes = does == Some(Pressed::Undo);
+    let undoes = matches!(does, Some(Pressed::Undo | Pressed::PutBack));
     let icon = if undoes { 16.0 + GAP } else { 0.0 };
     let room = ui.ctx().content_rect().width() - 2.0 * EDGE - 26.0 - button - icon;
     let mut job = LayoutJob::default();

@@ -104,7 +104,7 @@ impl Hands {
 
 /// Ce qui concerne les fichiers, d'une image à l'autre.
 pub(super) struct Files {
-    dialogs: Box<dyn Dialogs>,
+    pub(super) dialogs: Box<dyn Dialogs>,
     /// Une fenêtre de Windows est ouverte : à quoi elle sert, et d'où viendra la réponse.
     asked: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
     pub(super) strip: Strip,
@@ -255,7 +255,7 @@ impl App {
         if self.files.is_leaving {
             self.leave_or_wait(ctx, now, wanted);
         }
-        self.settle(now);
+        self.settle();
         self.hear();
         self.asking.import.tick(ctx, now);
         self.seek(ctx);
@@ -275,7 +275,7 @@ impl App {
             input.events.retain(|event| !is_typed(event));
         });
         self.exchange(ctx, now);
-        let is_new = self.settle(now) | self.hear();
+        let is_new = self.settle() | self.hear();
         self.asking.import.tick(ctx, now);
         let is_new = is_new | self.seek(ctx);
         if is_new || self.looks(now) != self.files.looks {
@@ -529,14 +529,25 @@ impl App {
     }
 
     /// Si un autre schéma se voit depuis la dernière image, tout ce qui était à l'ancien repart de zéro. Vrai alors.
-    fn settle(&mut self, now: Duration) -> bool {
+    fn settle(&mut self) -> bool {
+        // Le dernier onglet fermé mène à l'accueil.
         if self.open.tabs.all().is_empty() && !self.files.is_leaving && !self.files.is_done {
-            self.open.tabs.add(now);
+            self.home.open(true);
         }
         let events: Vec<Told> = self.open.tabs.events().collect();
         for event in events {
+            if matches!(event, Told::Said(_, kyf_app::tabs::Notice::AlreadyOpen(_))) {
+                self.home.close();
+            }
             match event {
-                Told::Arrived(work) => self.files.fresh.push(work),
+                Told::Arrived(work) => {
+                    // Un schéma qui arrive se voit. Un schéma vide, lui, se demande : voir `act_on_files`.
+                    let tab = self.open.tabs.get(work);
+                    if tab.is_some_and(|tab| !tab.is_blank()) {
+                        self.home.close();
+                    }
+                    self.files.fresh.push(work);
+                }
                 other => self.files.told.push(other),
             }
         }
@@ -673,11 +684,40 @@ impl App {
         let now = self.open.now(ctx);
         self.files.hands.demands = true;
         ctx.request_repaint();
-        let Some(shown) = self.open.shown() else {
+        // Sur l'accueil, aucun schéma ne se voit : rien ne s'y enregistre, et rien ne s'y ferme.
+        let is_home = self.home.is_open();
+        if is_home {
+            match action {
+                Action::Open => {}
+                Action::New | Action::ReopenTab => self.home.close(),
+                Action::NextTab | Action::PreviousTab => {
+                    if self.open.shown().is_some() {
+                        self.home.close();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+        let shown = self.open.shown();
+        match action {
+            Action::Open => return self.ask_windows(Purpose::Open, ctx),
+            Action::New => {
+                self.leave_plan(ctx);
+                self.open.tabs.add(now);
+                return;
+            }
+            Action::ReopenTab => {
+                self.leave_plan(ctx);
+                self.open.tabs.reopen(now);
+                return;
+            }
+            _ => {}
+        }
+        let Some(shown) = shown else {
             return;
         };
         match action {
-            Action::Open => self.ask_windows(Purpose::Open, ctx),
             Action::Save => {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
                 self.rename.close();
@@ -692,14 +732,13 @@ impl App {
                 self.rename.close();
                 self.ask_windows(Purpose::SaveAs(shown), ctx);
             }
-            Action::New | Action::CloseTab | Action::ReopenTab | Action::NextTab | Action::PreviousTab => {
+            Action::CloseTab | Action::NextTab | Action::PreviousTab => {
                 self.leave_plan(ctx);
                 let tabs = &mut self.open.tabs;
-                match action {
-                    Action::New => _ = tabs.add(now),
-                    Action::CloseTab => tabs.close(shown, now),
-                    Action::ReopenTab => tabs.reopen(now),
-                    _ => tabs.show_next(action == Action::NextTab, now),
+                if action == Action::CloseTab {
+                    tabs.close(shown, now);
+                } else {
+                    tabs.show_next(action == Action::NextTab, now);
                 }
             }
             Action::TabEarlier | Action::TabLater => {
@@ -834,6 +873,7 @@ impl App {
             ctx.request_repaint();
             match ask {
                 strip::Ask::Show(work) => {
+                    self.home.close();
                     if self.open.shown() != Some(work) {
                         self.leave_plan(ctx);
                         self.open.tabs.show(work, now);
@@ -858,13 +898,8 @@ impl App {
                 strip::Ask::Place(work, rank) => self.open.tabs.place(work, rank),
                 strip::Ask::CopyPath(work) => {
                     let path = self.open.tabs.get(work).and_then(|tab| tab.keeping().path());
-                    if let Some(path) = path {
-                        ctx.copy_text(shown_path(path).display().to_string());
-                        self.say(Notice {
-                            name: None,
-                            text: file_texts::PATH_COPIED.to_owned(),
-                            undoes: None,
-                        });
+                    if let Some(path) = path.map(std::path::Path::to_owned) {
+                        self.copy_path(&path, ctx);
                     }
                 }
                 strip::Ask::Press(button, work) => self.press(button, work, ctx),
@@ -876,6 +911,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Copie ce chemin, et le dit.
+    pub(super) fn copy_path(&mut self, path: &std::path::Path, ctx: &Context) {
+        ctx.copy_text(shown_path(path).display().to_string());
+        self.say(Notice {
+            name: None,
+            text: file_texts::PATH_COPIED.to_owned(),
+            undoes: None,
+        });
     }
 
     /// Dit que ce schéma ne se modifie pas. Son bandeau le dit déjà, avec le même bouton : il ressort un instant.
@@ -908,13 +953,21 @@ impl App {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));
             strip::Bubble::new(tab, line)
         };
-        let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
-        self.act_on_tabs(asks, ui.ctx());
+        // Sans onglet, il n'y a que l'accueil.
+        if !open.tabs.all().is_empty() {
+            let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
+            self.act_on_tabs(asks, ui.ctx());
+        }
         if ui.input(|input| !input.raw.hovered_files.is_empty()) {
             strip::drop_here(ui, palette);
         }
-        let name = self.open.tabs.shown().map(Tab::name).unwrap_or_default();
-        let title = format!("{name} – kyfTopo");
+        let name = self
+            .open
+            .tabs
+            .shown()
+            .filter(|_| !self.home.is_open())
+            .map(Tab::name);
+        let title = name.map_or_else(|| "kyfTopo".to_owned(), |name| format!("{name} – kyfTopo"));
         if title != self.files.title {
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.files.title = title;

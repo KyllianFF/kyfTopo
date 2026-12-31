@@ -1,6 +1,7 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
 mod files;
+mod home;
 
 use crate::asking::Asking;
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
@@ -10,6 +11,8 @@ use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
 use crate::drawings::Drawings;
+use crate::home::Home;
+use crate::home::shelf::{Key as RowKey, Shelf};
 use crate::input;
 use crate::insert::Insert;
 use crate::menu::Menu;
@@ -99,6 +102,19 @@ impl Sample {
         }
     }
 
+    /// Ce qu'il contient, en quelques mots. Vide pour ce qui n'est pas un modèle.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Siege => "Pare-feu, cœur, 2 étages",
+            Self::Template(Template::SmallOffice) => "Box, switch, Wi-Fi",
+            Self::Template(Template::Floor) => "Switch, bornes, prises",
+            Self::Template(Template::RemoteSite) => "Routeur VPN, NAS",
+            Self::Template(Template::Lab) => "2 routeurs, 2 switchs",
+            Self::Template(Template::DataCenter) => "Cœur, pare-feu en double",
+            Self::Empty | Self::Generated(_) => "",
+        }
+    }
+
     /// Le schéma. Vide si l'exemple est abîmé : les essais de `kyf_app` l'excluent.
     pub fn document(self) -> Document {
         match self {
@@ -140,6 +156,10 @@ pub struct App {
     carries: bool,
     menu: Menu,
     start: Start,
+    home: Home,
+    shelf: Shelf,
+    /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
+    gone: Option<RowKey>,
     notices: Notices,
     meter: Meter,
     measures: bool,
@@ -177,15 +197,18 @@ impl App {
         let dialogs: Box<dyn Dialogs> = Box::new(Without);
         let mut app = Self::start(graphics).with_outside(store, dialogs);
         app.open.start = Some(Instant::now());
-        app.open.tabs.add(Duration::ZERO);
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
         app.set_calls(calls, &context.egui_ctx);
         app
     }
 
-    /// Ouvre les fichiers donnés au lancement, et cherche ce qu'un autre a laissé.
+    /// Ouvre les fichiers donnés au lancement, et cherche ce qu'un autre a laissé. Sans fichier, l'accueil attend : un schéma sans fichier
+    /// resté ouvert prend sa place dès qu'il arrive.
     pub fn launch(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            self.home.open(false);
+        }
         self.open.tabs.seek_leftovers();
         self.open_paths(paths);
     }
@@ -198,6 +221,11 @@ impl App {
             return app;
         }
         Self::open(sample.document(), graphics)
+    }
+
+    /// La même, sans aucun onglet, comme au lancement.
+    pub fn bare(graphics: String) -> Self {
+        Self::start(graphics)
     }
 
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
@@ -230,6 +258,9 @@ impl App {
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
+            home: Home::default(),
+            shelf: Shelf::default(),
+            gone: None,
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
@@ -334,6 +365,12 @@ impl App {
             let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
             self.act_on_tabs(asks, ui.ctx());
         }
+        self.files.strip.is_home = self.home.is_open();
+        if self.home.is_open() {
+            self.show_home(ui, &palette);
+            return;
+        }
+        self.let_gone_go();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
@@ -479,6 +516,7 @@ impl App {
             saves: tab.map_or(["", ""], |tab| {
                 [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
             }),
+            has_versions: false,
             is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
@@ -490,6 +528,8 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Import => self.import(ui.ctx()),
+                Ask::Home => self.go_home(ui.ctx()),
+                Ask::Versions => {}
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
@@ -965,20 +1005,14 @@ impl App {
             return;
         }
         let room = (ground.bottom() + 8.0 - all.top(), bars.bottom());
-        let (open, start) = (&self.open, &mut self.start);
-        let asked = open.dated(|clock| start.show(ui, palette, &open.tabs, room, clock));
+        let start = &mut self.start;
+        let asked = start.show(ui, palette, room);
         let Some(asked) = asked else { return };
         ui.ctx().request_repaint();
-        let now = self.open.now(ui.ctx());
         match asked {
             start::Ask::Model(sample) => self.start_from(sample, ui.ctx()),
             start::Ask::Open => self.act_on_files(Action::Open, ui.ctx()),
             start::Ask::Import => self.import(ui.ctx()),
-            start::Ask::Take(id) => {
-                self.leave_plan(ui.ctx());
-                let _ = self.open.tabs.take(id, false, now);
-            }
-            start::Ask::SetAside(id) => self.open.tabs.set_aside(id),
         }
     }
 
