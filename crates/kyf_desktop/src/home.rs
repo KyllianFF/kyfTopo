@@ -8,6 +8,7 @@ mod peek;
 use crate::app::Sample;
 use crate::bar::{drop_down, key, menu_frame};
 use crate::canvas::miniature::Miniatures;
+use crate::echo;
 use crate::start::{self, Models};
 use crate::strip;
 use crate::theme::{self, Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
@@ -75,9 +76,6 @@ const DRAFTS: usize = 3;
 const SLOW: f64 = 0.5;
 /// Au lancement, le temps laissé aux récents et aux travaux gardés pour se montrer ensemble, en secondes.
 const PATIENCE: f64 = 0.15;
-/// Après un clic sur un menu, une question, un message ou l'aperçu : le temps et la distance où un second clic est encore le même geste.
-const DOUBLE: f64 = 0.5;
-const NEAR: f32 = 8.0;
 /// Taille d'un grand titre.
 const TITLE: f32 = 22.0;
 
@@ -232,8 +230,6 @@ pub struct Home {
     zones: Vec<Rect>,
     /// La hauteur laissée aux onglets.
     top: f32,
-    /// Un clic vient de tomber sur ce qui couvrait l'accueil : là, et jusqu'à cette heure, le suivant ne compte pas.
-    veil: Option<(Pos2, f64)>,
     /// L'aperçu, tel qu'il s'est dessiné.
     drawn: Option<Drawn>,
     /// Depuis quand on attend de savoir quelles lignes montrer.
@@ -547,10 +543,6 @@ fn menu_id() -> Id {
     Id::unique("Menu d'un récent")
 }
 
-fn veil_id() -> Id {
-    Id::unique("Après un clic")
-}
-
 fn peek_id() -> Id {
     Id::unique("Aperçu d'un récent")
 }
@@ -577,7 +569,6 @@ impl Home {
         self.is_open = false;
         self.menu = None;
         self.frame = None;
-        self.veil = None;
         self.drawn = None;
         self.zones.clear();
         self.top = 0.0;
@@ -699,30 +690,19 @@ impl Home {
 
     /// Lit les gestes, avant tout le reste. Ce qui est sous la souris garde sa place jusqu'à ce qu'elle s'en aille, et ce que le clavier
     /// tient, jusqu'à une touche.
-    fn feel(&mut self, ui: &Ui, now: f64) {
+    fn feel(&mut self, ui: &Ui) {
         let ctx = ui.ctx();
-        let own = [ui.layer_id().id, veil_id(), strip::layer_id()];
         let events = ctx.input(|input| input.events.clone());
         for event in events {
             match event {
                 Event::Key { pressed: true, .. } => self.is_mouse = false,
                 Event::PointerMoved(at) => self.is_mouse |= self.pointer != Some(at),
-                Event::MouseWheel { .. } => self.is_mouse = true,
-                Event::PointerButton { pos, button, .. } => {
-                    self.is_mouse = true;
-                    let layer = ctx.layer_id_at(pos).filter(|layer| !own.contains(&layer.id));
-                    if layer.is_some() && button == egui::PointerButton::Primary {
-                        self.veil = Some((pos, now + DOUBLE));
-                    }
-                }
+                Event::MouseWheel { .. } | Event::PointerButton { .. } => self.is_mouse = true,
                 _ => {}
             }
         }
         self.pointer = ctx.input(|input| input.pointer.hover_pos());
         let pointer = self.pointer;
-        self.veil.take_if(|(at, until)| {
-            now >= *until || pointer.is_some_and(|pointer| pointer.distance(*at) > NEAR)
-        });
         let is_pressed = ctx.input(|input| {
             let pointer = &input.pointer;
             pointer.any_down() || pointer.any_pressed() || pointer.any_released()
@@ -730,7 +710,7 @@ impl Home {
         let is_busy = is_pressed || self.menu.is_some();
         let is_on = |place: Rect| pointer.is_some_and(|at| place.contains(at));
         // L'aperçu et le menu d'une ligne se comptent à part ; l'image d'après, ils semblent encore là.
-        let below = [own[0], veil_id(), peek_id(), menu_id()];
+        let below = [ui.layer_id().id, peek_id(), menu_id()];
         let layer = pointer.and_then(|at| ctx.layer_id_at(at));
         let is_free = layer.is_some_and(|layer| below.contains(&layer.id));
         let is_on_list = is_free && self.frame.is_some_and(is_on);
@@ -740,23 +720,6 @@ impl Home {
             page: rows || is_free && self.zones.iter().any(|zone| is_on(*zone)),
             scroll: is_on_list && self.is_mouse,
         };
-    }
-
-    /// Couvre un instant l'endroit d'un clic tombé sur un menu, une question, un message ou l'aperçu : le second clic d'un double clic ne va
-    /// pas à ce qu'il y avait dessous.
-    fn cover(&self, ctx: &Context, now: f64) {
-        let Some((at, until)) = self.veil else {
-            return;
-        };
-        let size = vec2(2.0 * NEAR, 2.0 * NEAR);
-        let area = egui::Area::new(veil_id())
-            .order(Order::Middle)
-            .fixed_pos(at - size / 2.0)
-            .constrain(false)
-            .fade_in(false)
-            .show(ctx, |ui| _ = ui.allocate_exact_size(size, Sense::CLICK));
-        ctx.move_to_top(area.response.layer_id);
-        ctx.request_repaint_after_secs((until - now) as f32);
     }
 
     /// Vrai au lancement, tant que les récents ou les travaux gardés manquent : montrés l'un après l'autre, ils se pousseraient. Pas plus de
@@ -839,13 +802,7 @@ impl Home {
     /// Pose l'accueil dans toute la fenêtre, sous les onglets.
     pub fn show(&mut self, ui: &mut Ui, palette: &Palette, see: &mut See<'_>) -> Vec<Ask> {
         let now = ui.input(|input| input.time);
-        self.feel(ui, now);
-        let asks = self.draw(ui, palette, see, now);
-        self.cover(ui.ctx(), now);
-        asks
-    }
-
-    fn draw(&mut self, ui: &mut Ui, palette: &Palette, see: &mut See<'_>, now: f64) -> Vec<Ask> {
+        self.feel(ui);
         let mut asks = Vec::new();
         let tabs = see.tabs;
         self.opening.retain(|id, _| tabs.is_opening_recent(*id));
@@ -998,7 +955,9 @@ impl Home {
         });
         let is_searching = focused == Some(search_id());
         let (mut goes, mut is_keyed) = (None, false);
-        let (mut escapes, mut finds, mut opens, mut removes) = (false, false, false, false);
+        let (mut escapes, mut finds) = (false, false);
+        // Le rang de la ligne à qui l'on ouvre le menu, et de celle que l'on retire.
+        let (mut opens, mut removes) = (None, None);
         let last = self.keys.len().saturating_sub(1);
         let page = 8;
         ctx.input_mut(|input| {
@@ -1021,15 +980,17 @@ impl Home {
                     is_keyed = true;
                     return true;
                 }
-                if *key == egui::Key::F10 && modifiers.shift_only() && own.is_some() {
-                    opens = true;
+                // Celle où l'on est : les flèches de la même image y ont déjà mené.
+                let here = goes.or(own);
+                if *key == egui::Key::F10 && modifiers.shift_only() && here.is_some() {
+                    opens = here;
                     return false;
                 }
                 if !modifiers.is_none() {
                     return true;
                 }
                 // Celle d'avant, et celle d'après.
-                let at = goes.or(own).map(|at| (at.saturating_sub(1), at + 1));
+                let at = here.map(|at: usize| (at.saturating_sub(1), at + 1));
                 let at = at.or(left.map(|before| (before.saturating_sub(1), before)));
                 let step = match (key, at) {
                     (egui::Key::Escape, _) => {
@@ -1045,12 +1006,12 @@ impl Home {
                     (egui::Key::Home, Some(_)) => 0,
                     (egui::Key::End, Some(_)) => last,
                     (egui::Key::Menu, Some(_)) => {
-                        opens = true;
+                        opens = here;
                         return false;
                     }
                     (egui::Key::Delete, Some(_)) => {
-                        // Restée enfoncée, elle viderait la liste.
-                        removes |= !repeat;
+                        // Restée enfoncée, elle viderait la liste. Une seule par image : la place de la suivante n'est pas encore connue.
+                        removes = removes.or(here.filter(|_| !repeat));
                         return false;
                     }
                     _ => return true,
@@ -1071,11 +1032,11 @@ impl Home {
             self.current = Some(*key);
             ctx.memory_mut(|memory| memory.request_focus(id(*key)));
         }
-        let row = own.and_then(|rank| rows.all.get(rank));
-        if removes && let Some(row) = row {
+        let at = |rank: Option<usize>| rank.and_then(|rank| rows.all.get(rank));
+        if let Some(row) = at(removes) {
             asks.push(Ask::Do(Act::Forget, row.key));
         }
-        if opens && let Some(row) = row {
+        if let Some(row) = at(opens) {
             let place = ctx.read_response(id(row.key)).map(|response| response.rect);
             let at = place.map_or(Pos2::ZERO, |place| place.left_bottom() + vec2(ICON, 0.0));
             self.open_menu(row, Rect::from_pos(at), RectAlign::BOTTOM_START);
@@ -1842,6 +1803,7 @@ impl Home {
         let is_wide = spot.is_wide;
         let (mut asked, mut ids) = (None, Vec::new());
         // Sous un menu ou une question, au-dessus du reste.
+        echo::shows(ui.ctx(), peek_id(), Some(id(row.key)));
         let area = egui::Area::new(peek_id())
             .accessible_name(texts::picture(&row.name))
             .role(Role::Group)
@@ -1915,6 +1877,7 @@ impl Home {
     /// L'aperçu d'une ligne partie : au même endroit, sous le même nom, et rien n'y répond.
     fn fade(&mut self, ui: &Ui, palette: &Palette, drawn: Drawn) {
         let place = drawn.place;
+        echo::shows(ui.ctx(), peek_id(), Some(id(drawn.key)));
         egui::Area::new(peek_id())
             .accessible_name(texts::picture(&drawn.name))
             .role(Role::Group)

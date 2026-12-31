@@ -1,6 +1,7 @@
 //! Le message bref en bas du plan, et son bouton : « Annuler » (planche 3D), ou celui d'une phrase sur un fichier (1G).
 
 use crate::bar::EDGE;
+use crate::echo;
 use crate::theme::{Palette, TEXT, regular, shadow, strong};
 use crate::widgets::{Button, Glyph, Look, SMALL_HEIGHT, announce, bound, panel_frame};
 use eframe::egui::{
@@ -99,6 +100,9 @@ pub struct Notices {
     last: VecDeque<Shown>,
     /// Où il était à la dernière image.
     place: Option<Rect>,
+    /// Ce qu'il disait, et son bouton. Une fois de plus à chaque changement.
+    said: Option<(String, Option<Pressed>)>,
+    number: u64,
 }
 
 impl Notices {
@@ -318,7 +322,7 @@ impl Notices {
         });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
         let Some(notice) = notice else {
-            self.place = None;
+            (self.place, self.said) = (None, None);
             return (None, false);
         };
         let undoes = notice.undoes == Some(version);
@@ -327,8 +331,13 @@ impl Notices {
             None => undoes.then_some(Pressed::Undo),
         };
         let has_button = pressed.is_some();
+        let own = egui::Id::unique("Message");
+        let said = Some((notice.to_string(), pressed));
+        let comes = self.said != said;
+        (self.said, self.number) = (said, self.number + u64::from(comes));
+        echo::shows(ui.ctx(), own, Some(own.with(self.number)));
         let from = room.center_bottom() - ui.ctx().content_rect().center_bottom();
-        let area = egui::Area::new(egui::Id::unique("Message"))
+        let area = egui::Area::new(own)
             .accessible_name("Message")
             .role(Role::Group)
             .order(egui::Order::Foreground)
@@ -351,6 +360,8 @@ impl Notices {
                 (inner, ui.is_sizing_pass())
             });
         let ((clicked, has_focus), is_sizing) = area.inner;
+        // Le clic de cette image allait au message d'avant.
+        let clicked = clicked && !comes;
         if is_sizing {
             // Il se mesure : il n'est pas encore à sa place.
             self.place = None;
@@ -500,6 +511,72 @@ mod tests {
             }
         }
         seen
+    }
+
+    /// Des clics au milieu de « Annuler », chacun à son heure. Le message arrive à 1 seconde, et un autre à 3. Rend ceux qui l'ont eu.
+    fn clicked(all: &[f64]) -> Vec<f64> {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let palette = Palette::of(egui::Theme::Light);
+        let version = Session::new(crate::app::Sample::Empty.document()).version();
+        let (mut notices, mut got) = (Notices::default(), Vec::new());
+        // Là où sera le bouton, à droite du message.
+        let at = pos2(440.0, 580.0);
+        for step in 0..300 {
+            let time = f64::from(step) / 50.0;
+            if step == 50 || step == 150 {
+                let text = if step == 50 { "retiré" } else { "enlevé" };
+                let notice = Notice {
+                    name: None,
+                    text: text.to_owned(),
+                    undoes: None,
+                };
+                notices.removed(notice, true);
+            }
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let is = |wanted: f64| all.iter().any(|one| (one + wanted - time).abs() < 0.001);
+            let events = if is(0.0) {
+                vec![button(true)]
+            } else if is(0.02) {
+                vec![button(false)]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut drawn = ctx.run_ui(input, |ui| {
+                if notices
+                    .show(ui, &palette, version, None, ui.max_rect())
+                    .0
+                    .is_some()
+                {
+                    got.push(time - 0.02);
+                }
+            });
+            drawn.textures_delta.clear();
+        }
+        got.iter().map(|time| (time * 100.0).round() / 100.0).collect()
+    }
+
+    /// « Annuler » arrive sous la souris : le second clic d'un double clic n'y répond pas, un clic voulu, si.
+    #[test]
+    fn un_message_ne_prend_pas_le_second_clic() {
+        assert!(clicked(&[0.9, 1.1]).is_empty());
+        assert_eq!(clicked(&[0.9, 1.5]), [1.5]);
+        assert_eq!(clicked(&[1.5]), [1.5]);
+        // L'autre message le remplace entre les deux clics, puis à l'image même du relâcher.
+        assert_eq!(clicked(&[2.94, 3.1]), [2.94]);
+        assert!(clicked(&[2.98]).is_empty());
+        assert_eq!(clicked(&[2.98, 3.6]), [3.6]);
     }
 
     fn stayed() -> Said {

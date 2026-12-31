@@ -119,6 +119,9 @@ impl Recents {
         let erasing = &self.erasing;
         self.lines
             .retain(|line| !is_hidden(line, hidden) && !erasing.contains(&line.id()));
+        // Un autre kyfTopo a remis celle que l'on avait effacée.
+        self.erased
+            .take_if(|erased| self.lines.iter().any(|line| line.id() == *erased));
         // Une ligne arrivée après son fichier à la Corbeille : « Annuler » la rendra comme les autres.
         let binned = &self.binned;
         let late = self.lines.extract_if(.., |line| binned.contains(&line.id()));
@@ -362,5 +365,36 @@ impl Tabs {
     pub fn is_opening_recent(&self, id: RecentId) -> bool {
         let from = Some(From::Line(id));
         self.opening.iter().any(|one| one.from == from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Effacé ici, remis par un autre kyfTopo : s'il part de nouveau, on ne l'a pas demandé.
+    #[test]
+    fn un_efface_qui_revient_n_est_plus_ecarte() {
+        let path = PathBuf::from(r"C:\Schémas\Plan.kyftopo");
+        let line = Recent {
+            id: RecentId::of(&path),
+            path,
+            devices: None,
+            modified: None,
+            seen: Duration::ZERO,
+            is_pinned: false,
+            is_protected: false,
+            whereabouts: Whereabouts::Here,
+        };
+        let (id, mut recents) = (line.id(), Recents::default());
+        recents.erasing(id);
+        // Une liste lue avant : elle ne la rend pas.
+        recents.arrived(vec![line.clone()]);
+        assert!(recents.is_dismissed(id) && recents.get(id).is_none());
+        recents.cleared(id);
+        recents.arrived(Vec::new());
+        assert!(recents.is_dismissed(id));
+        recents.arrived(vec![line]);
+        assert!(!recents.is_dismissed(id) && recents.get(id).is_some());
     }
 }

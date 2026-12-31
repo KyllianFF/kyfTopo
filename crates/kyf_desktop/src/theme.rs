@@ -206,6 +206,7 @@ pub fn install(ctx: &egui::Context) {
     // Ctrl et +, - ou 0 règlent le zoom du plan, pas la taille de l'interface.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
     dress(ctx);
+    ctx.add_plugin(crate::echo::Echo::default());
 }
 
 /// Donne ses couleurs à egui.

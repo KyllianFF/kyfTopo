@@ -18,7 +18,7 @@ fn listed(all: &[&str]) -> (Bench, Vec<PathBuf>) {
 pub(super) fn listed_in(mut bench: Bench, all: &[&str]) -> (Bench, Vec<PathBuf>) {
     let mut paths = Vec::new();
     for (rank, name) in all.iter().enumerate() {
-        let path = bench.file(&format!("{name}.kyftopo"), template(rank));
+        let path = bench.file(&format!("{name}.kyftopo"), template(rank % 5));
         bench.open(&[&path]);
         bench.change();
         bench.until("enregistrer", |window| state(window) == State::Saved);

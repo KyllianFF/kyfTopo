@@ -12,6 +12,7 @@ use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
 use crate::drawings::Drawings;
+use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::Insert;
@@ -367,6 +368,8 @@ impl App {
             self.act_on_tabs(asks, ui.ctx());
         }
         self.files.strip.is_home = self.home.is_open();
+        let page = ui.layer_id().id;
+        echo::shows(ui.ctx(), page, self.home.is_open().then(|| page.with("Accueil")));
         if self.home.is_open() {
             self.show_home(ui, &palette);
             return;

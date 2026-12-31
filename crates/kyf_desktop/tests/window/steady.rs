@@ -818,3 +818,224 @@ fn ecrire_la_liste_retenue() {
         }
     }
 }
+
+fn asks(window: &Window) -> bool {
+    let mut nodes = window.root().children_recursive();
+    nodes.any(|node| node.accesskit_node().role() == Role::AlertDialog)
+}
+
+impl Bench {
+    /// Un clic droit, puis le menu de la ligne qui est là.
+    fn menu_at(&mut self, at: egui::Pos2) {
+        self.window.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            self.window.event(Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.window.step();
+        }
+        self.window.run();
+    }
+
+    fn close_menu(&mut self) {
+        self.key(Modifiers::NONE, Key::Escape);
+        self.window.event(Event::PointerMoved(AWAY));
+        self.window.run();
+    }
+}
+
+const FOR_GOOD: &str = "Supprimer pour de bon";
+
+/// Double clic sur « Supprimer pour de bon… » du menu, partout où le oui de la question se pose dessous : le second clic n'y répond pas. Une
+/// demi-seconde après, un clic répond.
+#[test]
+fn un_double_clic_du_menu_n_efface_rien() {
+    let item = format!("{FOR_GOOD}…");
+    let mut hits = 0;
+    for size in SIZES {
+        let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+        let all: Vec<String> = (10..22).map(|rank| format!("A{rank}")).collect();
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        let (mut bench, paths) = removing::listed_in(bench, &all);
+        bench.choose("A15", &item);
+        bench.until("la question", asks);
+        bench.window.run();
+        let yes = bench.window.get_by_label(FOR_GOOD).rect();
+        bench.key(Modifiers::NONE, Key::Escape);
+        bench.window.run();
+        // Les places du clic droit qui posent cette ligne du menu sur le oui.
+        let mut places = Vec::new();
+        let left = row(&bench.window, &names(&bench.window)[0]).left() + 10.0;
+        for step in 0..(size[1] / 8.0) as usize {
+            for x in [yes.left() - 60.0, yes.left() - 20.0, yes.center().x] {
+                let from = pos2(x.max(left), step as f32 * 8.0 + 4.0);
+                if under(&bench.window, from).is_none() {
+                    continue;
+                }
+                bench.menu_at(from);
+                let place = bench.window.query_by_label(&item).map(|node| node.rect());
+                let both = place.map(|place| place.intersect(yes));
+                bench.close_menu();
+                if let Some(both) = both.filter(|both| both.width() > 10.0 && both.height() > 2.0) {
+                    places.push((from, both.center()));
+                }
+            }
+        }
+
+        let few = places.len().div_ceil(6).max(1);
+        let tried: Vec<_> = places.into_iter().step_by(few).collect();
+        let mut last = None;
+        for (from, at) in &tried {
+            for wait_more in [1, 8] {
+                wait(&mut bench.window, 0.7);
+                bench.menu_at(*from);
+                // La liste a pu défiler vers la ligne d'avant.
+                let place = bench.window.query_by_label(&item).map(|node| node.rect());
+                if place.is_none_or(|place| !place.shrink(1.0).contains(*at)) {
+                    bench.close_menu();
+                    continue;
+                }
+                last = Some(*at);
+                bench.window.event(Event::PointerMoved(*at));
+                bench.window.step();
+                bench.press_at(*at);
+                bench.until("la question", asks);
+                for _ in 0..wait_more {
+                    bench.window.step();
+                }
+                bench.press_at(*at);
+                bench.window.run();
+                assert!(asks(&bench.window), "{size:?} {from:?} {at:?}");
+                assert!(paths.iter().all(|path| path.exists()), "{size:?} {from:?}");
+                bench.key(Modifiers::NONE, Key::Escape);
+                bench.window.run();
+                assert!(!asks(&bench.window), "{size:?}");
+            }
+        }
+        hits += usize::from(last.is_some());
+        if let Some(at) = last {
+            // Voulu, il répond.
+            bench.choose("A15", &item);
+            bench.until("la question", asks);
+            wait(&mut bench.window, 0.6);
+            bench.press_at(at);
+            bench.until("effacé", |_| paths.iter().any(|path| !path.exists()));
+        }
+    }
+    assert!(hits > 0, "aucune place essayée");
+}
+
+/// Un refus en remplace un autre, avec le même bouton au même endroit : un double clic n'en lit qu'un.
+#[test]
+fn un_double_clic_ne_lit_qu_un_refus() {
+    for size in SIZES {
+        let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+        let (mut bench, _) = removing::listed_in(bench, &["Bon"]);
+        let bad = ["Abime.kyftopo", "Autre.kyftopo"].map(|name| bench.folder.at(name));
+        for path in &bad {
+            std::fs::write(path, b"rien d'un schema").unwrap();
+            bench.window.state_mut().launch(vec![path.clone()]);
+        }
+        bench.until("le refus", asks);
+        bench.window.run();
+        let at = bench.window.get_by_label("Fermer").rect().center();
+        wait(&mut bench.window, 0.7);
+        bench.press_at(at);
+        bench.window.step();
+        bench.press_at(at);
+        bench.window.run();
+        assert!(asks(&bench.window), "{size:?}");
+        wait(&mut bench.window, 0.6);
+        let at = bench.window.get_by_label("Fermer").rect().center();
+        bench.press_at(at);
+        bench.window.run();
+        assert!(!asks(&bench.window), "{size:?}");
+    }
+}
+
+/// Entrée ou Espace choisit « Supprimer pour de bon… » et reste enfoncée : la répétition ne répond pas à la question. Relâchée puis
+/// enfoncée de nouveau, elle répond.
+#[test]
+fn une_touche_restee_enfoncee_ne_repond_pas() {
+    for size in SIZES {
+        for key in [Key::Enter, Key::Space] {
+            let bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Empty);
+            let (mut bench, paths) = removing::listed_in(bench, &["A1", "A2", "A3"]);
+            bench.go_to("A2");
+            bench.key(Modifiers::SHIFT, Key::F10);
+            bench.window.run();
+            let item = format!("{FOR_GOOD}…");
+            while focused(&bench.window).as_deref() != Some(&*item) {
+                bench.key(Modifiers::NONE, Key::ArrowDown);
+            }
+            let pushed = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            for _ in 0..200 {
+                bench.window.event(pushed(true));
+                bench.window.step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(asks(&bench.window), "{size:?} {key:?}");
+            assert!(paths.iter().all(|path| path.exists()), "{size:?} {key:?}");
+            bench.window.event(pushed(false));
+            bench.window.event(pushed(true));
+            bench.window.event(pushed(false));
+            bench.window.run();
+            assert!(!asks(&bench.window), "{size:?} {key:?}");
+        }
+    }
+}
+
+/// Une flèche et une autre touche dans la même image : la seconde vise la ligne d'arrivée, même en partant de la place d'une ligne partie.
+#[test]
+fn une_fleche_puis_une_touche_visent_l_arrivee() {
+    for size in SIZES {
+        let keys = [
+            (Key::Delete, Modifiers::NONE),
+            (Key::F10, Modifiers::SHIFT),
+            (Key::Menu, Modifiers::NONE),
+        ];
+        for (key, modifiers) in keys {
+            for is_gone in [false, true] {
+                let what = format!("{size:?} {key:?} {is_gone}");
+                let mut hall = Hall::new(size, lines());
+                hall.point(AWAY);
+                hall.bench.go_to("Plan salle B");
+                if is_gone {
+                    hall.relist(leaves("Plan salle B"));
+                }
+                let before = names(&hall.bench.window);
+                let strokes = [(Key::ArrowDown, Modifiers::NONE), (key, modifiers)];
+                let events = strokes.into_iter().flat_map(|(key, modifiers)| {
+                    [true, false].map(|pressed| Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                });
+                hall.bench.window.input_mut().events.extend(events);
+                hall.bench.window.run();
+                if key == Key::Delete {
+                    let after = names(&hall.bench.window);
+                    let lost: Vec<_> = before.iter().filter(|name| !after.contains(name)).collect();
+                    assert_eq!(lost, ["Étage type"], "{what}");
+                } else {
+                    let mut nodes = hall.bench.window.root().children_recursive();
+                    let menu = nodes.find(|node| node.accesskit_node().role() == Role::Menu);
+                    let name = menu.and_then(|menu| menu.accesskit_node().label());
+                    assert!(name.is_some_and(|name| name.contains("Étage type")), "{what}");
+                }
+            }
+        }
+    }
+}
