@@ -233,12 +233,23 @@ pub enum Overwrite {
     Confirmed,
 }
 
+/// Ce qui s'écrit dans le fichier d'un travail, et ce que ce travail lui doit.
+pub struct Written {
+    /// Quoi.
+    pub saving: Saving,
+    /// S'il est chiffré par le système, ou l'a été un jour. Un fichier qui ne l'est pas ne le reçoit pas : la réponse est
+    /// [`FileReply::Unprotected`].
+    pub secrecy: Secrecy,
+    /// Sauf si l'utilisateur l'accepte, pour ce fichier-ci.
+    pub in_clear: bool,
+}
+
 /// Une demande à un fil des fichiers.
 pub enum FileJob {
     /// Ouvrir un fichier.
     Open(PathBuf),
     /// Remplacer le fichier de ce travail.
-    Save(Saving),
+    Save(Written),
     /// Donner un autre fichier à ce travail. En cas d'échec, il garde le sien.
     SaveAs {
         /// Où.
@@ -247,8 +258,10 @@ pub enum FileJob {
         saving: Saving,
         /// Si ce nom est pris.
         overwrite: Overwrite,
-        /// Ce que la copie doit être.
+        /// Ce que la copie doit être, et la version du fichier remplacé.
         secrecy: Secrecy,
+        /// Sauf la copie, si l'utilisateur l'accepte.
+        in_clear: bool,
         /// Le fichier que ce travail a déjà : si c'est le même, la réponse est [`FileReply::Own`].
         own: Option<Errand>,
     },
@@ -262,10 +275,10 @@ pub enum FileJob {
         secrecy: Secrecy,
     },
     /// « Garder la mienne » : remplacer ce contenu venu d'ailleurs, qui va dans les versions.
-    KeepMine(Fingerprint, Saving),
+    KeepMine(Fingerprint, Written),
     /// Lire ce que le fichier contient maintenant. `Some` : la version de cette fenêtre va d'abord dans les versions. Rien ne change
     /// pour ce travail avant [`FileJob::Adopt`].
-    ReadTheirs(Option<Saving>),
+    ReadTheirs(Option<Written>),
     /// Repartir du contenu que [`FileJob::ReadTheirs`] vient de rendre.
     Adopt(Fingerprint),
     /// Rattacher ce travail à un fichier choisi, ou à celui d'où vient une copie de reprise. Le texte est l'empreinte qu'il doit avoir.
@@ -294,7 +307,7 @@ pub enum FileReply {
     Saved(Saved, Place),
     /// Le nom choisi est celui de son propre fichier : rien n'est fait, il s'enregistre comme d'habitude.
     Own,
-    /// Le système ne chiffrera pas une copie à cet endroit, alors que l'original l'est : rien n'est écrit.
+    /// Le système ne chiffre pas ce fichier, ou n'y chiffrera pas une copie, alors que ce travail doit l'être : rien n'est écrit.
     Unprotected(PathBuf),
     /// Un fichier porte déjà ce nom : rien n'est écrit.
     Exists(PathBuf, Fingerprint),

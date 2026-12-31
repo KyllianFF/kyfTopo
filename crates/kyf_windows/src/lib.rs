@@ -32,4 +32,4 @@ pub use folders::documents;
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]
-pub use owner::{is_private, session};
+pub use owner::{computer, is_private, session};

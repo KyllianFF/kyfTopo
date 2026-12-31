@@ -406,6 +406,8 @@ fn un_dossier_ouvert_a_un_autre_compte_n_est_pas_a_nous() {
 }
 
 #[test]
-fn la_seance_se_lit() {
+fn la_seance_et_le_poste_se_lisent() {
     assert_eq!(crate::session().unwrap(), crate::session().unwrap());
+    let name = crate::computer().unwrap();
+    assert!(!name.is_empty() && !name.contains('\0'));
 }

@@ -333,6 +333,68 @@ fn un_flux_cache_ne_s_ouvre_pas() {
     }
 }
 
+/// Un appareil ou un canal n'est pas un fichier : le disque n'en sait rien. Un partage, si.
+#[cfg(windows)]
+#[test]
+fn un_appareil_ne_s_ouvre_pas() {
+    for path in [
+        r"\\.\COM1",
+        r"\\.\C:\a.kyftopo",
+        r"\\.\pipe\a.kyftopo",
+        r"\\?\pipe\a.kyftopo",
+        r"\\?\GLOBALROOT\Device\a.kyftopo",
+        r"\\?\Volume{0}\a.kyftopo",
+        "//./pipe/a.kyftopo",
+        "//?/pipe/a.kyftopo",
+        r"\\poste\PIPE\a.kyftopo",
+        r"\\?\UNC\poste\pipe\a.kyftopo",
+        r"\\poste\mailslot\a.kyftopo",
+    ] {
+        let disk = disk();
+        disk.restart();
+        let opened = OpenFile::open(&disk, Path::new(path), Work::start()).unwrap_err();
+        let made = OpenFile::create(&disk, Path::new(path), NEW, 1, Work::start(), Secrecy::Ordinary);
+        assert_eq!(
+            (opened.cause, made.unwrap_err().cause),
+            (Cause::Name, Cause::Name),
+            "{path}"
+        );
+        assert!(disk.trace().is_empty(), "{path}");
+    }
+    for path in [
+        r"C:\a.kyftopo",
+        r"\\?\C:\a.kyftopo",
+        r"\\poste\partage\a.kyftopo",
+        r"\\?\UNC\poste\partage\a.kyftopo",
+        "//poste/partage/a.kyftopo",
+    ] {
+        assert!(kyf_storage::openable(Path::new(path)).is_ok(), "{path}");
+    }
+}
+
+/// Le fichier n'est plus chiffré : rien n'est écrit, pas même un temporaire, avant un oui. Ses versions le restent.
+#[test]
+fn un_fichier_moins_protege_ne_recoit_rien() {
+    let disk = secret_disk();
+    let (mut file, _) = OpenFile::open(&disk, Path::new(FILE), Work::start()).unwrap();
+    disk.set_dress(FILE, FakeDress::default());
+    disk.restart();
+    let error = file.save(&disk, &versions(), NEW, 1).unwrap_err();
+    assert_eq!((error.cause, error.code()), (Cause::Exposed, "STO-013"));
+    assert!(disk.trace().iter().all(|(act, _)| *act != "create"));
+    assert_eq!(disk.content(FILE).unwrap(), OLD);
+    file.protect(Secrecy::Ordinary, true);
+    file.save(&disk, &versions(), NEW, 1).unwrap();
+    assert_eq!(disk.content(FILE).unwrap(), NEW);
+    let kept = kept(&disk, Path::new(VERSIONS));
+    assert!(!kept.is_empty() && file.secrecy() == Secrecy::Encrypted);
+    // Changé ailleurs : c'est cela qui se dit.
+    file.protect(Secrecy::Ordinary, false);
+    disk.put(FILE, b"un autre");
+    let error = file.save(&disk, &versions(), OLD, 2).unwrap_err();
+    assert!(matches!(error.cause, Cause::Changed(_)));
+}
+
 /// Windows écrirait ailleurs : sous un autre nom, dans un flux caché, ou vers un appareil.
 #[test]
 fn un_nom_que_windows_changerait_est_refuse() {

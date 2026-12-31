@@ -31,6 +31,8 @@ pub enum Cause {
     Other,
     /// Windows écrirait sous un autre nom, ou ailleurs : point ou espace final, deux-points, CON…
     Name,
+    /// Le système ne chiffre pas ce fichier, alors qu'il chiffrait ce travail : l'écrire ici l'ouvrirait à d'autres.
+    Exposed,
 }
 
 impl Cause {
@@ -49,6 +51,7 @@ impl Cause {
             Self::TooLarge => "STO-010",
             Self::Other => "STO-011",
             Self::Name => "STO-012",
+            Self::Exposed => "STO-013",
         }
     }
 }
@@ -202,6 +205,7 @@ impl fmt::Display for StorageError {
             Cause::TooLarge => "fichier trop grand",
             Cause::Other => "échec du disque",
             Cause::Name => "nom que Windows changerait",
+            Cause::Exposed => "fichier moins protégé que ce travail",
         };
         let step = match self.step {
             Step::Locate => "recherche",

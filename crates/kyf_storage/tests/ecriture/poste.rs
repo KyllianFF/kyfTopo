@@ -22,7 +22,7 @@ fn first(disk: &FakeDisk) -> Post<FakeDisk> {
 }
 
 fn take(post: &Post<FakeDisk>, disk: &FakeDisk) -> Vec<Vec<u8>> {
-    post.take(disk, |bytes| Some(bytes.to_vec()))
+    post.take(disk, |bytes| Some(bytes.to_vec()), |_| true)
 }
 
 /// Les fichiers du dossier, sans le verrou.
@@ -163,6 +163,26 @@ fn un_dossier_ouvert_a_d_autres_comptes_ne_sert_pas() {
 }
 
 #[test]
+fn ce_qui_ne_tient_pas_attend_le_releve_suivant() {
+    let disk = FakeDisk::default();
+    let post = first(&disk);
+    for (number, text) in [b"aa", b"bb", b"cc"].into_iter().enumerate() {
+        disk.put(&format!("{CALLS}/message-{number:013}.json"), text);
+    }
+    let some = |mut room: usize| {
+        let read = |bytes: &[u8]| Some(bytes.to_vec());
+        let fits = |message: &Vec<u8>| {
+            let left = room.checked_sub(message.len());
+            room = left.unwrap_or(0);
+            left.is_some()
+        };
+        post.take(&disk, read, fits)
+    };
+    assert_eq!(some(5), [b"aa", b"bb"]);
+    assert_eq!(some(5), [b"cc"]);
+}
+
+#[test]
 fn les_messages_sont_bornes() {
     let disk = FakeDisk::default();
     let post = first(&disk);
@@ -177,7 +197,7 @@ fn les_messages_sont_bornes() {
     assert!(take(&post, &disk).is_empty());
     assert!(disk.trace().iter().all(|(act, _)| *act != "read"));
     disk.put(&message(1), b"incompris");
-    assert!(post.take(&disk, |_| None::<()>).is_empty());
+    assert!(post.take(&disk, |_| None::<()>, |()| true).is_empty());
     assert_eq!(files(&disk).len(), 3);
     for number in 2..130 {
         disk.put(&message(number), b"a");

@@ -43,7 +43,7 @@ Un disque ou un partage qui ne connaît pas cette demande le dit (codes 1, 50, 8
 
 **Les versions** gardent l'état d'ouverture avant le premier remplacement, et l'état qu'un conflit écarte. « Garder la mienne » garde les deux : l'état d'ouverture reste en mémoire jusque-là, car un conflit l'a effacé du disque. Si cette version ne peut pas s'écrire, l'enregistrement s'arrête et le dit. L'utilisateur peut passer outre.
 
-**Une erreur** est un code stable (`STO-001` à `STO-012`), une étape et le code du système. Elle ne contient aucun chemin.
+**Une erreur** est un code stable (`STO-001` à `STO-013`), une étape et le code du système. Elle ne contient aucun chemin.
 
 **Écarté.**
 

@@ -67,6 +67,39 @@ fn un_second_lancement_donne_ses_fichiers_a_la_fenetre_ouverte() {
     drop(first(&folders, || {}));
 }
 
+/// Bien des lancements pendant que la fenêtre est occupée : elle n'en prend que 256 fichiers, et le reste attend qu'elle les ait reçus.
+#[test]
+fn une_fenetre_occupee_ne_prend_qu_un_releve() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let door = first(&folders, || {});
+    let senders: Vec<_> = (0..5)
+        .map(|run| {
+            let paths: Vec<_> = (0..100)
+                .map(|one| folder.at(&format!("{run}x{one}.kyftopo")))
+                .collect();
+            let folders = folders.clone();
+            thread::spawn(move || matches!(launch(&folders, &paths, LONG), Launch::Handed))
+        })
+        .collect();
+    let handed = || senders.iter().filter(|sender| sender.is_finished()).count();
+    let start = Instant::now();
+    while handed() < 2 && start.elapsed() < LONG {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(handed(), 2);
+    let mut found = Vec::new();
+    while found.len() < 500 && start.elapsed() < LONG {
+        found.extend(door.receive().into_iter().flat_map(|call| call.paths));
+        thread::sleep(Duration::from_millis(5));
+    }
+    found.sort();
+    found.dedup();
+    assert_eq!(found.len(), 500);
+    assert!(senders.into_iter().all(|sender| sender.join().unwrap()));
+}
+
 #[test]
 fn une_fenetre_qui_n_ecoute_pas_ne_retient_que_le_temps_dit() {
     let folder = Folder::new();
