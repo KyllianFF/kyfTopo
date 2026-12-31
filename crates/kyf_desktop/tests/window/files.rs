@@ -887,6 +887,10 @@ fn chaque_choix_d_un_conflit_garde_les_deux_versions() {
                 tabs(window)[0].ends_with("changé ailleurs") && count(&recovery) == 1
             });
             assert_eq!(read(&path), template(1));
+            assert!(
+                bench.window.query_all_by_label(own).next().is_none(),
+                "la question revient seule"
+            );
             bench.window.get_by_label("Choisir…").click();
             bench.asks(own);
             continue;
