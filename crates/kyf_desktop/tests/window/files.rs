@@ -74,20 +74,6 @@ impl Folder {
 
     /// Combien de fichiers gardent les brouillons, puis les versions.
     fn kept(&self) -> (usize, usize) {
-        fn count(folder: &Path) -> usize {
-            let Ok(entries) = std::fs::read_dir(folder) else {
-                return 0;
-            };
-            let count = |entry: std::io::Result<std::fs::DirEntry>| {
-                let path = entry.unwrap().path();
-                // « lock » : le verrou de ce programme, pas une copie.
-                match path.is_dir() {
-                    true => count(&path),
-                    false => usize::from(path.file_name().is_some_and(|name| name != "lock")),
-                }
-            };
-            entries.map(count).sum()
-        }
         let folders = self.folders();
         (count(&folders.recovery), count(&folders.versions))
     }
@@ -99,6 +85,21 @@ impl Folder {
         rights.set_readonly(locked);
         std::fs::set_permissions(&path, rights).unwrap();
     }
+}
+
+fn count(folder: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    let count = |entry: std::io::Result<std::fs::DirEntry>| {
+        let path = entry.unwrap().path();
+        // « lock » : le verrou de ce programme, pas une copie.
+        match path.is_dir() {
+            true => count(&path),
+            false => usize::from(path.file_name().is_some_and(|name| name != "lock")),
+        }
+    };
+    entries.map(count).sum()
 }
 
 impl Drop for Folder {
@@ -269,6 +270,13 @@ impl Bench {
     /// Laisse vivre la fenêtre jusque-là. Le disque est vrai : il met le temps qu'il veut.
     #[track_caller]
     fn until(&mut self, what: &str, done: impl Fn(&Window) -> bool) {
+        self.until_at(Duration::from_millis(1), what, done);
+    }
+
+    /// La même attente, avec ce temps entre deux images. À 17 ms, l'heure de l'essai ne va pas plus vite que la vraie : il le faut
+    /// là où kyfTopo n'attend le disque qu'un moment.
+    #[track_caller]
+    fn until_at(&mut self, pace: Duration, what: &str, done: impl Fn(&Window) -> bool) {
         let start = Instant::now();
         while !done(&self.window) {
             assert!(
@@ -292,7 +300,7 @@ impl Bench {
                     .take(12)
                     .collect::<Vec<_>>()
             );
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(pace);
             self.window.step();
         }
     }
@@ -639,7 +647,9 @@ fn reprendre_un_travail_se_demande_et_entree_suffit() {
     bench.until("le brouillon s'en va", |window| {
         !window.state().tabs().shown().unwrap().keeping().has_copy()
     });
-    assert_eq!(bench.folder.kept().0, 0);
+    // La fenêtre le dit parti dès qu'elle le demande ; le disque suit.
+    let drafts = bench.folder.folders().recovery;
+    bench.until("le dossier se vide", |_| count(&drafts) == 0);
 }
 
 #[test]
@@ -917,6 +927,17 @@ fn un_bandeau_ne_cache_pas_un_equipement() {
     heal(&mut bench);
     bench.window.run();
     assert_eq!(bench.window.state().session().view(), view);
+    // À peine caché, à peine descendu : en bas aussi, il y a des équipements.
+    let near = f64::from(banner.bottom()) - 10.0;
+    let by = near - top(&bench);
+    bench.window.state_mut().session_mut().pan_by(0.0, by);
+    settle(&mut bench.window);
+    fail(&mut bench);
+    bench.window.run_steps(60);
+    let down = top(&bench) - near;
+    assert!((10.0..20.0).contains(&down), "{down}");
+    heal(&mut bench);
+    bench.window.run();
     // La vue que l'on a bougée soi-même reste où elle est.
     fail(&mut bench);
     bench.window.run_steps(60);
@@ -1330,7 +1351,8 @@ fn fermer_la_fenetre_garde_tout_sans_rien_demander() {
     if !sent(&bench.window, &CancelClose) {
         assert!(bench.window.state().tabs().is_ready_to_quit(Duration::ZERO));
     } else {
-        bench.until("se fermer", |window| sent(window, &Close));
+        let pace = Duration::from_millis(17);
+        bench.until_at(pace, "se fermer", |window| sent(window, &Close));
     }
     assert!(bench.window.query_by_label("Rester").is_none());
     bench.window.state_mut().finish_files();
@@ -1877,7 +1899,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 23] = [
+        let scenes: [(&str, Act); 24] = [
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -1989,6 +2011,14 @@ mod images {
                 bench.key(CONTROL, Key::O);
                 bench.asks("Fermer");
             }),
+            ("24-copie-non-protegee", |bench| {
+                three(bench);
+                let copy = bench.folder.at("Copie.kyftopo");
+                bench.bare.store(true, Ordering::Relaxed);
+                bench.plan(&[&copy]);
+                bench.key(SHIFTED, Key::S);
+                bench.asks("Enregistrer sans protection");
+            }),
             ("20-schema-vide", |bench| {
                 bench.window.run();
             }),
@@ -2012,7 +2042,9 @@ mod images {
                 bench.window.get_by_label("Partir du modèle « Étage »").focus();
             }),
             ("22-bulle-onglet", |bench| {
-                bench.start_from(template(0));
+                let card = bench.window.get_by_label("Partir du modèle « Petit bureau »");
+                card.click();
+                settle(&mut bench.window);
                 bench.change();
                 bench.until("le brouillon", |window| {
                     window.state().tabs().shown().unwrap().keeping().has_copy()

@@ -162,8 +162,8 @@ impl Start {
             for (rank, left) in left.into_iter().enumerate() {
                 asked = waiting(ui, palette, left, (rank, &mut self.places), clock).or(asked);
             }
+            ui.add_space(4.0);
         }
-        ui.add_space(4.0);
         asked
     }
 }

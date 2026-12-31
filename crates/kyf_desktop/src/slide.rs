@@ -28,6 +28,9 @@ pub struct Slide {
     shown: Option<Work>,
 }
 
+/// Le pas, en pixels, dont on cherche de combien descendre.
+const STEP: f64 = 8.0;
+
 /// Ce qui compte à cette image.
 pub struct Now {
     /// L'heure, en secondes.
@@ -76,15 +79,22 @@ impl Slide {
         }
         if now.space != one.space {
             let more = now.space - one.space;
-            let hides = || {
-                let from = Point::new(0.0, now.under);
-                let to = Point::new(session.size().x, now.under + now.space);
+            // Ce que le bandeau cacherait encore, une fois le plan descendu d'autant.
+            let hides = |by: f64| {
+                let from = Point::new(0.0, now.under - by);
+                let to = Point::new(session.size().x, now.under + now.space - by);
                 session.hidden_by(&Rect { min: from, max: to }).0 > 0.0
+            };
+            // Juste ce qu'il faut : en bas aussi, il y a des équipements.
+            let least = |most: f64| {
+                let steps = (1..).map(|step| f64::from(step) * STEP);
+                let mut steps = steps.take_while(|by| *by < most);
+                steps.find(|by| !hides(*by)).unwrap_or(most)
             };
             let aim = if more < 0.0 {
                 one.aim.min(now.space)
-            } else if hides() {
-                one.aim + more
+            } else if hides(0.0) {
+                one.aim + least(more)
             } else {
                 one.aim
             };
