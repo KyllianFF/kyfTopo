@@ -9,8 +9,8 @@ mod raw;
 
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, Landing, LineStyle, Link,
-    MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_OBJECTS,
-    MAX_SHORT_TEXT, Medium, ModelError, ObjectId, PortKind, PortNature, Position,
+    MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_ID, MAX_INTERFACES, MAX_KIND, MAX_LANDING, MAX_NAME,
+    MAX_OBJECTS, MAX_SHORT_TEXT, MAX_TITLE, Medium, ModelError, ObjectId, PortKind, PortNature, Position,
 };
 use labels::{Losses, Ports};
 use raw::{Loose, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawPoint, RawPoints};
@@ -21,10 +21,6 @@ use std::fmt;
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Plus grande coordonnée, en valeur absolue. C'est la limite de kyfRev, qui y ramène ce qui dépasse.
 pub const MAX_COORDINATE: f64 = kyf_model::MAX_COORDINATE;
-
-const MAX_ID: usize = 64;
-const MAX_KIND: usize = 64;
-const MAX_TITLE: usize = 200;
 
 /// Un schéma lu, et ce qui n'en a pas été repris.
 #[derive(Clone, Debug)]
@@ -236,8 +232,9 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     let (devices, links) = read_formats_2_to_4(&mut raw, &mut report)?;
     let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
     let aggregates = read_aggregates(&mut raw, &document, &mut report)?;
+    let document = document.with_aggregates(aggregates).map_err(ImportError::Model)?;
     let mut wrong = false;
-    let (vlans, lost, cut) = labels::vlans(raw.vlans.take(&mut wrong).unwrap_or_default());
+    let (vlans, lost, cut) = labels::vlans(raw.vlans.take(&mut wrong).unwrap_or_default(), &document);
     report.add(Omission::Vlans, lost + usize::from(wrong));
     report.add(Omission::ShortenedTexts, cut);
     let mut wrong = false;
@@ -254,7 +251,6 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
         },
         combed: on(raw.cables_en_peigne),
     };
-    let document = document.with_aggregates(aggregates).map_err(ImportError::Model)?;
     let document = document.with_vlans(vlans).map_err(ImportError::Model)?;
     Ok(Import {
         document: document.with_cabling(cabling).with_labels(settings),
@@ -819,8 +815,9 @@ fn object_id(text: Option<&str>) -> Result<ObjectId, ImportError> {
 
 /// L'identifiant d'une interface. Absent ou illisible, il manque seulement : le câble reste.
 fn interface_id(text: &str) -> Option<ObjectId> {
-    let valid = !text.is_empty() && text.len() <= MAX_ID && !text.chars().any(char::is_control);
-    valid.then(|| ObjectId::new(text))
+    // Un texte d'un mégaoctet ne se copie pas pour rien.
+    let id = (text.len() <= MAX_ID).then(|| ObjectId::new(text))?;
+    id.is_valid().then_some(id)
 }
 
 /// Un texte sur une seule ligne, coupé à `max` caractères. Ce qui est coupé est compté.

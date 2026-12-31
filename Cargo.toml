@@ -16,6 +16,7 @@ kyf_scene = { path = "crates/kyf_scene" }
 kyf_catalog = { path = "crates/kyf_catalog" }
 kyf_edit = { path = "crates/kyf_edit" }
 kyf_exchange = { path = "crates/kyf_exchange" }
+kyf_format = { path = "crates/kyf_format" }
 kyf_layout = { path = "crates/kyf_layout" }
 kyf_render = { path = "crates/kyf_render" }
 kyf_app = { path = "crates/kyf_app" }
@@ -23,6 +24,9 @@ kyf_windows = { path = "crates/kyf_windows" }
 # Lire du JSON (schémas de kyfRev, catalogue, cargo metadata), avec une profondeur bornée.
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+# Compresser et contrôler un fichier .kyftopo. Déjà amenés par png.
+flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
+crc32fast = "1.5.6"
 # Mesurer un texte. Déjà amené par resvg, à la même version.
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 # Joindre la police au SVG. Déjà amené par resvg.
@@ -61,3 +65,7 @@ dbg_macro = "deny"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Lire un fichier venu d'ailleurs : un calcul de taille qui déborde s'arrête, au lieu de donner un petit nombre.
+[profile.release.package.kyf_format]
+overflow-checks = true

@@ -46,6 +46,7 @@ pub fn key(key: egui::Key, physical: Option<egui::Key>, modifiers: egui::Modifie
         egui::Key::Space => Key::Space,
         egui::Key::Escape => Key::Escape,
         egui::Key::Menu => Key::Menu,
+        egui::Key::F2 => Key::F2,
         egui::Key::F10 => Key::F10,
         egui::Key::F12 => Key::F12,
         _ if !modifiers.command => return None,
@@ -112,14 +113,22 @@ mod tests {
             (egui::Key::Delete, None, Modifiers::NONE, Action::Delete),
             (egui::Key::F10, None, Modifiers::SHIFT, Action::OpenMenu),
             (egui::Key::Menu, None, Modifiers::NONE, Action::OpenMenu),
+            (egui::Key::F2, None, Modifiers::NONE, Action::Rename),
+            (egui::Key::D, None, Modifiers::COMMAND, Action::Duplicate),
         ] {
             let chord = Chord::new(mods(held), key(typed, physical, held).unwrap());
             assert_eq!(find(chord).map(|line| line.action), Some(action), "{typed:?}");
         }
         // Sans Ctrl, une lettre n'est qu'un texte.
         assert_eq!(key(egui::Key::V, None, Modifiers::NONE), None);
-        let actions = super::typed("h V+").filter_map(find).map(|line| line.action);
-        let expected = [Action::PickHand, Action::PickSelect, Action::ZoomIn];
+        let actions = super::typed("h V+/A").filter_map(find).map(|line| line.action);
+        let expected = [
+            Action::PickHand,
+            Action::PickSelect,
+            Action::ZoomIn,
+            Action::Insert,
+            Action::Add,
+        ];
         assert_eq!(actions.collect::<Vec<_>>(), expected);
     }
 }

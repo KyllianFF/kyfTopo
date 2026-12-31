@@ -6,8 +6,8 @@
 use super::raw::{List, Loose, RawPose};
 use super::{interface_id, round};
 use kyf_model::{
-    Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, PortKind, PortMode,
-    PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
+    Color, Document, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind,
+    PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::HashSet;
@@ -261,6 +261,8 @@ impl<'de> Deserialize<'de> for Ports {
 #[derive(serde::Deserialize)]
 pub struct RawVlan {
     #[serde(default)]
+    id: Loose<Box<str>>,
+    #[serde(default)]
     numero: Loose<f64>,
     #[serde(default)]
     nom: Loose<Box<str>>,
@@ -268,8 +270,14 @@ pub struct RawVlan {
     couleur: Loose<Box<str>>,
 }
 
-/// Les VLAN déclarés. Le second nombre compte ceux qui manquent, ou qui ne se lisent pas en entier.
-pub fn vlans(list: List<Loose<RawVlan>, MAX_VLANS>) -> (Vec<Vlan>, usize, usize) {
+/// Les VLAN déclarés. Le second nombre compte ceux qui manquent, ou qui ne se lisent pas en entier. Un identifiant absent, ou déjà
+/// pris dans `document`, est remplacé : rien ne le cite.
+pub fn vlans(list: List<Loose<RawVlan>, MAX_VLANS>, document: &Document) -> (Vec<Vlan>, usize, usize) {
+    let devices = document.devices().iter().map(|device| &device.id);
+    let links = document.links().iter().map(|link| &link.id);
+    let aggregates = document.aggregates().iter().map(|aggregate| &aggregate.id);
+    let mut taken: HashSet<ObjectId> = devices.chain(links).chain(aggregates).cloned().collect();
+    let mut free = (1..).map(|number: usize| ObjectId::new(format!("v_{number}")));
     let mut lost = list.total - list.items.len();
     let mut cut = 0;
     let mut vlans = Vec::with_capacity(list.items.len());
@@ -282,9 +290,16 @@ pub fn vlans(list: List<Loose<RawVlan>, MAX_VLANS>) -> (Vec<Vlan>, usize, usize)
                 .filter(|text| !text.is_empty())
                 .map(|text| Color::parse(&text));
             losses.wrong |= color == Some(None);
+            let name = losses.short(raw.nom);
+            let number = losses.vlan(raw.numero)?;
+            let id = raw.id.take(&mut false).and_then(|id| interface_id(&id));
+            let id = id.filter(|id| !taken.contains(id));
+            let id = id.or_else(|| free.find(|id| !taken.contains(id)))?;
+            taken.insert(id.clone());
             Some(Vlan {
-                name: losses.short(raw.nom),
-                number: losses.vlan(raw.numero)?,
+                id,
+                number,
+                name,
                 color: color.flatten(),
             })
         });

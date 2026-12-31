@@ -34,6 +34,7 @@ pub use labels::{
 };
 pub use live::{Frame, Gesture};
 pub use placement::{Labels, Speaker, Texts, Wanted};
+pub use strokes::medium_stroke;
 pub use trace::{Route, RouteShape};
 
 use kyf_model::{Device, Document, ObjectId};

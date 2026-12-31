@@ -1,8 +1,9 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
 use crate::plan::Version;
-use kyf_edit::Report;
-use kyf_model::{Device, Document, End, Link, Medium};
+use crate::session::Refused;
+use kyf_edit::{Counted, PortBlock, PortChoice, Refusal, Report, Side};
+use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium, PortKind};
 use std::fmt;
 
 /// Un message bref, à montrer en bas du plan.
@@ -71,6 +72,223 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     (!text.is_empty()).then_some(Notice { name, text, undoes })
 }
 
+/// Un équipement posé sans pointeur : on dit où. `kind` : le nom de son type.
+pub fn placed(kind: &str, name: &str) -> Notice {
+    plain(format!("{kind} posé au centre du plan : {name}."))
+}
+
+/// Des équipements copiés.
+pub fn copied(devices: usize) -> Notice {
+    let devices = count(devices);
+    plain(format!(
+        "Copié ({devices}) : Ctrl+V pour coller, ici ou dans un autre schéma."
+    ))
+}
+
+/// La copie est collée.
+pub fn pasted() -> Notice {
+    plain("Collé.".to_owned())
+}
+
+/// Copié et collé d'un coup.
+pub fn duplicated() -> Notice {
+    plain("Dupliqué.".to_owned())
+}
+
+/// Un équipement a un autre nom.
+pub fn renamed(name: &str) -> Notice {
+    plain(format!("Renommé : {name}."))
+}
+
+/// Une tuile est en main. `kind` : le nom de son type.
+pub fn armed(kind: &str) -> Notice {
+    plain(format!(
+        "{kind} : cliquez sur le plan à l'endroit voulu. Échap pour renoncer."
+    ))
+}
+
+/// Un câble est arrivé.
+pub fn connected() -> Notice {
+    plain("Câble branché.".to_owned())
+}
+
+/// Un bout de câble a changé de port.
+pub fn reconnected() -> Notice {
+    plain("Câble rebranché.".to_owned())
+}
+
+/// Un câble est en main. `start` : l'équipement où il est déjà branché. `is_moved` : c'est le bout d'un câble du schéma. `asked` :
+/// l'équipement qui montre ses ports.
+pub fn cable_held(
+    medium: Option<Medium>,
+    start: Option<&str>,
+    is_moved: bool,
+    asked: Option<&str>,
+) -> Notice {
+    let start = start.map(named);
+    let next = |click: &str| match asked {
+        Some(asked) => format!("choisissez le port de {}.", named(asked)),
+        None => click.to_owned(),
+    };
+    let cable = medium.map_or("Câble automatique", called);
+    plain(match start {
+        Some(start) if is_moved => {
+            let next = next("cliquez l'équipement où le brancher.");
+            format!("Bout de câble en main (l'autre reste sur {start}) : {next}")
+        }
+        Some(start) => format!(
+            "{cable} branché sur {start} : {}",
+            next("cliquez le second équipement.")
+        ),
+        None => format!("{cable} en main : {}", next("cliquez le premier équipement.")),
+    })
+}
+
+/// Un câble de ce support, au début d'une phrase.
+fn called(medium: Medium) -> &'static str {
+    match medium {
+        Medium::Copper => "Câble cuivre",
+        Medium::SingleModeFiber => "Câble fibre monomode",
+        Medium::MultiModeFiber => "Câble fibre multimode",
+        Medium::Dac => "Câble DAC",
+        Medium::Aoc => "Câble AOC",
+        Medium::Radio => "Câble radio",
+        Medium::Cellular => "Câble cellulaire",
+        Medium::FibreChannel => "Câble Fibre Channel",
+        Medium::Usb => "Câble USB",
+        Medium::Console => "Câble console",
+        Medium::Virtual => "Câble virtuel",
+        Medium::Wan => "Câble d'opérateur",
+        Medium::HighAvailability => "Câble de haute disponibilité",
+        Medium::Custom => "Câble personnalisé",
+    }
+}
+
+/// Le câble dont les ports décideront, dans le menu des câbles.
+pub const AUTOMATIC: &str = "Automatique (d'après les ports)";
+
+/// Les supports que l'on peut choisir, et leur nom, dans l'ordre des menus.
+pub const MEDIA: [(Medium, &str); 13] = [
+    (Medium::Copper, "Cuivre (Ethernet)"),
+    (Medium::SingleModeFiber, "Fibre monomode"),
+    (Medium::MultiModeFiber, "Fibre multimode"),
+    (Medium::Dac, "Câble DAC"),
+    (Medium::Aoc, "Câble AOC"),
+    (Medium::Radio, "Liaison radio point à point"),
+    (Medium::Cellular, "Cellulaire"),
+    (Medium::FibreChannel, "Fibre Channel"),
+    (Medium::Usb, "USB"),
+    (Medium::Console, "Console"),
+    (Medium::Virtual, "Connexion virtuelle"),
+    (Medium::Wan, "Interconnexion opérateur / WAN"),
+    (Medium::HighAvailability, "Lien de haute disponibilité (HA)"),
+];
+
+/// Le nom d'un support, tel que les menus l'écrivent.
+pub fn medium_name(medium: Medium) -> &'static str {
+    let mut known = MEDIA.iter();
+    let known = known.find(|(own, _)| *own == medium);
+    known.map_or("Personnalisé", |(_, name)| name)
+}
+
+/// L'équipement au bout du câble d'un port pris, s'il est dans le schéma.
+pub fn port_towards(port: &PortChoice) -> Option<&str> {
+    let is_taken = port.block == Some(PortBlock::Taken);
+    port.towards.first().filter(|_| is_taken).map(|name| named(name))
+}
+
+/// Ce que le menu écrit sous un port : libre, ou vers qui il va. La flèche qui précède ce nom se dessine : la police ne l'a pas.
+pub fn port_state(port: &PortChoice) -> &str {
+    match (port_towards(port), &port.block) {
+        (Some(other), _) => other,
+        (None, Some(_)) => "indisponible",
+        (None, None) if port.kind == PortKind::Fiber => "fibre",
+        (None, None) => "libre",
+    }
+}
+
+/// Un port, tel que le dit le lecteur d'écran : « Port 1/3, occupé, va vers Tel-201 ».
+pub fn spoken_port(port: &PortChoice) -> String {
+    let name = &port.name;
+    match &port.block {
+        None if port.kind == PortKind::Fiber => format!("Port {name}, libre, fibre"),
+        None => format!("Port {name}, libre"),
+        Some(block) => {
+            let towards: Vec<&str> = port.towards.iter().map(|other| named(other)).collect();
+            if towards.is_empty() {
+                format!("Port {name}, indisponible : {}", blocked(block))
+            } else {
+                format!("Port {name}, occupé, va vers {}", towards.join(", "))
+            }
+        }
+    }
+}
+
+/// Combien de ports sont libres : « 26 interfaces libres sur 28 ».
+pub fn free_ports(free: usize, all: usize) -> String {
+    let some = if free > 1 {
+        "interfaces libres"
+    } else {
+        "interface libre"
+    };
+    match free {
+        0 => format!("Aucune {some} sur {}", count(all)),
+        _ => format!("{} {some} sur {}", count(free), count(all)),
+    }
+}
+
+/// Pourquoi un port ne prend pas de câble.
+pub fn blocked(block: &PortBlock) -> String {
+    match block {
+        PortBlock::Taken => "déjà occupée par un câble.".to_owned(),
+        PortBlock::InAggregate(name) => format!("membre de l'agrégat « {name} », déjà câblé."),
+        PortBlock::OnOtherPage => "déjà occupée par un câble, sur une autre page.".to_owned(),
+        PortBlock::Radio => "une interface radio se relie par une association, pas par un câble.".to_owned(),
+        PortBlock::Logical => "interface logique : pas de câble.".to_owned(),
+    }
+}
+
+/// Une action refusée : rien n'a changé.
+pub fn refused(refused: &Refused) -> Notice {
+    plain(match refused {
+        Refused::Command(Refusal::SamePort) => {
+            "Une interface ne peut pas être reliée à elle-même.".to_owned()
+        }
+        Refused::Command(Refusal::SameDevice) => "Un câble relie deux équipements différents.".to_owned(),
+        Refused::Command(Refusal::PortBlocked { side, port, block }) => {
+            let side = match side {
+                Side::Source => "source",
+                Side::Destination => "destination",
+            };
+            format!("Interface {side} « {port} » : {}", blocked(block))
+        }
+        Refused::Command(Refusal::EmptyName) => "Un équipement doit avoir un nom.".to_owned(),
+        Refused::Command(Refusal::NameTooLong) => format!("Un nom a {MAX_NAME} caractères au plus."),
+        Refused::Command(Refusal::TooMany { what, most }) => {
+            let what = match what {
+                Counted::Devices => "équipements",
+                Counted::Links => "câbles",
+                Counted::Aggregates => "agrégats",
+                Counted::Interfaces => "interfaces",
+                Counted::Waypoints => "points de passage",
+            };
+            format!(
+                "Rien n'a été ajouté : un schéma a {} {what} au plus.",
+                count(*most)
+            )
+        }
+        _ => format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
+    })
+}
+
+fn plain(text: String) -> Notice {
+    Notice {
+        name: None,
+        text,
+        undoes: None,
+    }
+}
+
 /// Ce qui est choisi, en un mot : « 3 éléments ».
 pub fn elements(chosen: usize) -> String {
     match chosen {
@@ -94,7 +312,7 @@ fn count(number: usize) -> String {
 }
 
 /// Un équipement peut n'avoir aucun nom.
-fn named(name: &str) -> &str {
+pub fn named(name: &str) -> &str {
     if name.trim().is_empty() {
         "Équipement sans nom"
     } else {

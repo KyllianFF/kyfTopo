@@ -1,7 +1,7 @@
 //! Poser : les critères 1, 2 et 6 de la spécification.
 
 use crate::{add, at, done, empty, id, named, names, refused, rename};
-use kyf_edit::{Counted, Ids, Refusal, free_place};
+use kyf_edit::{Counted, Ids, Refusal, free_place, free_place_in};
 use kyf_model::{
     Device, Document, Interface, Link, MAX_ALL_INTERFACES, MAX_COORDINATE, MAX_INTERFACES, MAX_OBJECTS,
     Medium, PortKind, PortNature, PortRole,
@@ -108,6 +108,11 @@ fn dix_poses_de_suite_ne_se_recouvrent_pas() {
     let corner = at(MAX_COORDINATE, -MAX_COORDINATE);
     let document = done(&empty(), &add("pc", corner.x, corner.y), &mut ids).0;
     assert_eq!(free_place(&document, corner), at(corner.x - 120.0, corner.y));
+    // Parmi les places voulues seulement, ou aucune.
+    let below = |place: &kyf_model::Position| place.y > corner.y;
+    let place = free_place_in(&document, corner, below);
+    assert!(place.is_some_and(|place| place.y == corner.y + 120.0));
+    assert_eq!(free_place_in(&document, corner, |place| *place == corner), None);
     // Tout est pris : la place demandée.
     let all = (-60..60).flat_map(|x| (-60..60).map(move |y| at(f64::from(x) * 90.0, f64::from(y) * 80.0)));
     let devices = all.enumerate();

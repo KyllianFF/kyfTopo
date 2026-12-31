@@ -27,7 +27,7 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 
 **Ajouter ne casse rien.** Ce qui arrive se place après le reste, sous des identifiants tirés au hasard et comparés à ceux des équipements, des câbles et des agrégats du schéma. Un collage évite aussi tous ceux de l'original. Une interface n'est unique que dans son équipement.
 
-- **Les bornes sont celles de la lecture** : 20 000 équipements, câbles ou agrégats, 500 000 interfaces, 200 000 points de passage. Au-delà, la commande est refusée en entier, avant tout travail : le schéma ne se rouvrirait pas. Elles ont une seule source, `kyf_model`. Elles ne suffisent pas : la lecture refuse aussi un fichier de plus de 32 Mo, et rien ne compte encore cette taille. À traiter au lot 4, avec l'enregistrement.
+- **Les bornes sont celles de la lecture** : 20 000 équipements, câbles ou agrégats, 500 000 interfaces, 200 000 points de passage. Au-delà, la commande est refusée en entier, avant tout travail : le schéma ne se rouvrirait pas. Elles ont une seule source, `kyf_model`. La taille du schéma écrit en est une autre, de 64 Mo : voir la [décision 8](0008-fichier.md).
 - **Une copie ne dépend de rien.** Elle laisse les adresses et le verrou, et ne cite que ce qu'elle porte. Un câble dont l'interface manquait déjà est gardé sans interface ; kyfRev le perdait.
 - **La copie d'une copie** s'appelle « SW 1 copie 2 », pas « SW 1 copie copie ». Un nom trop long est coupé avant « copie ».
 - **Les noms des VLAN ne suivent pas** d'un schéma à l'autre : seuls leurs numéros sont dans les interfaces.
@@ -47,6 +47,8 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 - **Un équipement relié à lui-même** est refusé : la lecture écarte déjà ces câbles.
 - **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.
 - **Un mot inconnu** dans le genre, la nature ou le rôle d'une interface vaut un mot absent, comme dans kyfRev : le fichier s'ouvre.
+
+**Un lecteur d'écran voit tous les équipements à l'écran.** Tab n'en atteint que trois à la fois, le précédent, le courant et le suivant : avec 2 000 équipements, il faudrait autant de touches pour en sortir. Un lecteur d'écran explore aussi au doigt et par listes : il reçoit un nœud par équipement visible, avec sa place, un clic et le clavier. Une image entière à 2 000 équipements prend alors 2,3 ms, et rien de tout cela ne se calcule sans lecteur d'écran. Les câbles, eux, ne s'atteignent que par Tab : leur boîte couvrirait les équipements qu'ils contournent. Un panneau a une place, et ce qui a défilé hors de lui n'en a plus : sinon l'un ou l'autre cacherait ce qui est à côté.
 
 **Écarté.**
 

@@ -8,8 +8,9 @@ use super::selection::existing;
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
+use kyf_format::{Access, Forgotten};
 use kyf_layout::{Gesture, Hints, Lost};
-use kyf_model::{Document, ModelError, ObjectId, Position};
+use kyf_model::{Device, Document, ModelError, ObjectId, Position};
 use kyf_scene::{Point, Scene};
 use std::collections::HashSet;
 use std::fmt;
@@ -23,8 +24,10 @@ const ROUTE_WEIGHT: usize = 200;
 pub enum Refused {
     /// La commande est impossible.
     Command(Refusal),
-    /// Le document n'en veut pas. Ne doit pas arriver : c'est un défaut du programme.
+    /// Le document n'en veut pas : il ne tiendrait plus dans un fichier. Tout autre refus est un défaut du programme.
     Document(ModelError),
+    /// Le schéma s'est ouvert en lecture seule : voir [`Session::access`].
+    ReadOnly,
 }
 
 impl Refused {
@@ -33,6 +36,7 @@ impl Refused {
         match self {
             Self::Command(refusal) => refusal.code(),
             Self::Document(error) => error.code(),
+            Self::ReadOnly => "APP-001",
         }
     }
 }
@@ -42,6 +46,7 @@ impl fmt::Display for Refused {
         match self {
             Self::Command(refusal) => refusal.fmt(f),
             Self::Document(error) => error.fmt(f),
+            Self::ReadOnly => write!(f, "{} : ce schéma est ouvert en lecture seule", self.code()),
         }
     }
 }
@@ -60,27 +65,28 @@ impl From<ModelError> for Refused {
     }
 }
 
-/// Les routes qu'un pas de l'historique a fait changer : avec elles, annuler rend aussi le même dessin.
+/// Ce qu'un pas de l'historique a changé hors du document.
 ///
-/// `back` mène de la mémoire d'après le pas à celle d'avant, et `forth` l'inverse.
+/// Les routes : avec elles, annuler rend aussi le même dessin. `back` mène de la mémoire d'après le pas à celle d'avant, et
+/// `forth` l'inverse.
 #[derive(Debug, Default)]
-pub(super) struct Routes {
+pub(super) struct Aside {
     back: Lost,
     forth: Lost,
+    /// Les mots inconnus du fichier que ce pas a remplacés.
+    words: Forgotten,
 }
 
-impl Routes {
-    fn between(before: &Hints, after: &Hints) -> Self {
-        Self {
-            back: before.lost_in(after),
-            forth: after.lost_in(before),
-        }
+impl Aside {
+    fn set_routes(&mut self, before: &Hints, after: &Hints) {
+        self.back = before.lost_in(after);
+        self.forth = after.lost_in(before);
     }
 }
 
-impl Extra for Routes {
+impl Extra for Aside {
     fn weight(&self) -> usize {
-        (self.back.len() + self.forth.len()) * ROUTE_WEIGHT
+        (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight()
     }
 }
 
@@ -128,11 +134,11 @@ pub(super) struct Drag {
 }
 
 impl Session {
-    /// Joue une commande : un pas à annuler. Rend ce qui est parti ; `None` si rien n'a changé. Pendant un déplacement, elle est
-    /// ignorée.
+    /// Joue une commande : un pas à annuler. Rend ce qui est parti ou arrivé ; `None` si rien n'a changé. Ce qui arrive est choisi, et
+    /// seul choisi. Pendant un déplacement, elle est ignorée.
     ///
     /// # Errors
-    /// Une commande impossible : rien ne change.
+    /// Une commande impossible, ou un schéma en lecture seule : rien ne change.
     pub fn play(&mut self, command: &Command) -> Result<Option<Report>, Refused> {
         let (changed, report) = self.run(command)?;
         Ok(changed.then_some(report))
@@ -141,10 +147,17 @@ impl Session {
     /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé.
     ///
     /// # Errors
-    /// Un défaut du programme : rien ne change.
+    /// Un schéma en lecture seule : rien ne change.
     pub fn delete_selection(&mut self) -> Result<Report, Refused> {
         let objects = self.selection.clone();
         Ok(self.run(&Command::Delete { objects })?.1)
+    }
+
+    fn can_change(&self) -> Result<(), Refused> {
+        match self.access {
+            Access::Write => Ok(()),
+            _ => Err(Refused::ReadOnly),
+        }
     }
 
     /// Vrai si quelque chose a changé.
@@ -152,18 +165,36 @@ impl Session {
         if self.drag.is_some() {
             return Ok((false, Report::default()));
         }
+        self.can_change()?;
         let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
         if patch.is_empty() {
             return Ok((false, report));
         }
         let next = self.document.apply(&patch)?;
+        let words = self.kept.replaced_by(&patch);
+        if !words.is_empty() {
+            Arc::make_mut(&mut self.kept).forget(&words);
+        }
         // Un nouveau pas commence sans routes perdues : le document d'après a la même mémoire que celui d'avant.
         self.history.push(patch);
+        self.history.revise(|done, _| {
+            if let Some(step) = done {
+                step.words = words;
+            }
+        });
         if let Some(memory) = self.memory.unseen() {
             // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
             self.remember(Arc::new(memory));
         }
         self.change(next);
+        if let Some(first) = report.added.first() {
+            self.move_keyboard(&first.id);
+            self.select_only(report.added.iter().map(|added| added.id.clone()));
+        }
+        if let Some(linked) = &report.linked {
+            self.move_keyboard(&linked.id);
+            self.select_only([linked.id.clone()]);
+        }
         Ok((true, report))
     }
 
@@ -188,7 +219,10 @@ impl Session {
         }
         let restored = self.history.undo(&self.document)?;
         let (_, undone) = self.history.around();
-        let memory = undone.map(|routes| (*self.memory).clone().with(&routes.back));
+        let memory = undone.map(|step| (*self.memory).clone().with(&step.back));
+        if let Some(step) = undone.filter(|step| restored.is_some() && !step.words.is_empty()) {
+            Arc::make_mut(&mut self.kept).give_back(&step.words);
+        }
         Ok(self.restore(restored, memory))
     }
 
@@ -202,7 +236,10 @@ impl Session {
         }
         let restored = self.history.redo(&self.document)?;
         let (done, _) = self.history.around();
-        let memory = done.map(|routes| (*self.memory).clone().with(&routes.forth));
+        let memory = done.map(|step| (*self.memory).clone().with(&step.forth));
+        if let Some(step) = done.filter(|step| restored.is_some() && !step.words.is_empty()) {
+            Arc::make_mut(&mut self.kept).forget(&step.words);
+        }
         Ok(self.restore(restored, memory))
     }
 
@@ -243,7 +280,7 @@ impl Session {
     }
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
-    fn look_again(&mut self) {
+    pub(super) fn look_again(&mut self) {
         self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
@@ -253,8 +290,11 @@ impl Session {
     fn set_aside(&self) -> HashSet<Target> {
         let live = self.live();
         let plan = &self.plan;
+        // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
+        let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
+        let apart = apart.filter(|target| self.objects(*target).len() == 1);
         if live.is_none() && self.version == plan.version() {
-            return HashSet::new();
+            return apart.into_iter().collect();
         }
         let own: HashSet<&ObjectId> = self.document.links().iter().map(|link| &link.id).collect();
         let is_touched = |id: &ObjectId| live.is_some_and(|live| live.touches(id));
@@ -273,7 +313,7 @@ impl Session {
         let sets = sets
             .filter(|(_, cables)| cables.iter().all(|rank| is_gone(*rank)))
             .map(|(set, _)| Target::Cables(set));
-        devices.chain(cables).chain(sets).collect()
+        devices.chain(cables).chain(sets).chain(apart).collect()
     }
 
     /// Le plan à calculer, si celui à l'écran n'est plus celui du document. Un seul calcul à la fois suffit : la session n'en
@@ -309,13 +349,13 @@ impl Session {
             return;
         }
         self.history.revise(|done, undone| {
-            if let Some(routes) = done {
-                let past = (*before).clone().with(&routes.back);
-                *routes = Routes::between(&past, memory);
+            if let Some(step) = done {
+                let past = (*before).clone().with(&step.back);
+                step.set_routes(&past, memory);
             }
-            if let Some(routes) = undone {
-                let next = (*before).clone().with(&routes.forth);
-                *routes = Routes::between(memory, &next);
+            if let Some(step) = undone {
+                let next = (*before).clone().with(&step.forth);
+                step.set_routes(memory, &next);
             }
         });
     }
@@ -324,8 +364,9 @@ impl Session {
     /// compris : ils restent. Faux s'il n'y a rien à déplacer, ou si un déplacement est déjà en cours.
     ///
     /// # Errors
-    /// Un objet inconnu : rien ne commence.
+    /// Un objet inconnu, ou un schéma en lecture seule : rien ne commence.
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
+        self.can_change()?;
         kyf_edit::reach(&self.document, &objects, Position::default())?;
         let can_move = |id: &ObjectId| self.document.device(id).is_some_and(|device| !device.locked);
         let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();
@@ -418,6 +459,13 @@ impl Session {
     /// ne change.
     pub fn aside(&self) -> &Arc<HashSet<Target>> {
         &self.aside
+    }
+
+    /// Les équipements que le plan ne montre pas encore : arrivés, ou revenus. Vide une fois le plan à jour.
+    pub fn arriving(&self) -> impl Iterator<Item = &Device> {
+        let is_late = self.version != self.plan.version();
+        let devices = self.document.devices().iter().filter(move |_| is_late);
+        devices.filter(|device| self.plan.document().rank(&device.id).is_none())
     }
 
     /// Le décalage du déplacement en cours. `None` s'il n'y en a pas : [`Session::live`] montre aussi le dernier.
