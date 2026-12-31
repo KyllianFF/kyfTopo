@@ -8,11 +8,12 @@ use super::shapes::{self, Look};
 use super::text::{self, CableText};
 use super::{ImportError, Page};
 use crate::kyfrev::{medium, round};
+use crate::to_drawio::{dash_pattern, legend_text};
 use kyf_model::{
-    CableShape, Cabling, Counted, Device, DeviceSize, Document, End, Interface, LineStyle, Link,
+    CableShape, Cabling, Color, Counted, Device, DeviceSize, Document, End, Interface, LineStyle, Link,
     MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_COORDINATE, MAX_INTERFACES, MAX_NAME, MAX_OBJECTS,
     MAX_SHORT_TEXT, MAX_VLANS, MAX_WAYPOINTS, Medium, ObjectId, PortKind, PortNature, PortVlans, Position,
-    Vlan, VlanId, fold, one_line, shorten,
+    Speed, Vlan, VlanId, fold, one_line, shorten,
 };
 use std::cell::{Cell as Remaining, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -630,10 +631,19 @@ impl<'a, 'w> Reader<'a, 'w> {
             taken_data.push(key);
             Some(address)
         });
+        // Ce que ces données disent, quel que soit leur genre. Si l'étiquette le répète, il n'y a pas à deviner : « 10.0.0.1 » peut être un
+        // nom, et « DHCP » une adresse.
+        let sure_name = own_name.as_ref().map(|(_, name)| name.clone());
+        let sure_address = data(&ADDRESS_DATA).map(|(key, text)| (key, one_line(text)));
         let mut lines = self.lines[shape].clone();
+        let mut repeated = None;
+        if let Some((key, own)) = sure_address.filter(|(_, own)| lines.contains(own)) {
+            taken_data.push(key);
+            address = Some(own.clone());
+            repeated = Some(own);
+        }
         if lines.is_empty() {
-            let name = own_name.iter().map(|(_, name)| name.clone());
-            lines.extend(name.filter(|name| !name.is_empty()));
+            lines.extend(sure_name.clone().filter(|name| !name.is_empty()));
         }
 
         let mut interfaces: Vec<Interface> = Vec::new();
@@ -660,6 +670,13 @@ impl<'a, 'w> Reader<'a, 'w> {
 
         let mut name = String::new();
         for line in lines {
+            if name.is_empty() && sure_name.as_ref() == Some(&line) {
+                name = line;
+                continue;
+            }
+            if repeated.as_ref() == Some(&line) {
+                continue;
+            }
             let (rest, found) = text::split_address(&line);
             let is_new = address.is_none() || found.is_none() || address == found;
             // Une deuxième adresse, seule sur sa ligne, n'est pas un nom.
@@ -695,9 +712,17 @@ impl<'a, 'w> Reader<'a, 'w> {
         }
         self.report
             .add_data(&self.cells.all[shape], &taken_data, Some(area));
+        let address = address.map(|address| shorten(&address, MAX_SHORT_TEXT).0);
         let side = self.side(shape);
+        // kyfTopo et kyfRev dessinent chaque taille au même côté.
+        let is_ours = shapes::given_kind(&self.cells.all[shape]).is_some();
+        let same = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large]
+            .into_iter()
+            .find(|size| is_ours && (kyf_layout::side(*size) - side).abs() < 0.01);
         Device {
-            size: if side < usual * 0.6 {
+            size: if let Some(size) = same {
+                size
+            } else if side < usual * 0.6 {
                 DeviceSize::Small
             } else if side > usual * 1.6 {
                 DeviceSize::Large
@@ -755,10 +780,12 @@ impl<'a, 'w> Reader<'a, 'w> {
         let cell = &self.cells.all[cable.cell];
         let mut read = CableText {
             medium: given_medium(cell),
+            speed: given_speed(cell),
             ..CableText::default()
         };
-        let mut plugs = ["portA", "portB"].map(|name| Plug {
-            port: cell.data(name).map(one_line).filter(|name| !name.is_empty()),
+        let mut plugs = [("portA", "vlanA"), ("portB", "vlanB")].map(|(port, vlans)| Plug {
+            port: cell.data(port).map(one_line).filter(|name| !name.is_empty()),
+            vlans: given_vlans(cell, vlans),
             ..Plug::default()
         });
         for (plug, end) in plugs.iter_mut().zip(&cable.ends) {
@@ -842,6 +869,26 @@ impl<'a, 'w> Reader<'a, 'w> {
             color: None,
         });
         true
+    }
+
+    /// Une ligne de la légende de kyfTopo : ses données disent le VLAN, son nom et sa couleur, et son texte les répète. Faux si elle n'en est
+    /// pas une, si elle a été retouchée, ou si ce VLAN a déjà un autre nom.
+    fn name_given_vlan(&mut self, rank: usize) -> bool {
+        let cell = &self.cells.all[rank];
+        let Some(number) = cell.data("vlan").and_then(|text| VlanId::new(text.parse().ok()?)) else {
+            return false;
+        };
+        let name = cell.data("nom").map(one_line).unwrap_or_default();
+        if self.lines[rank] != [legend_text(number, &name)] {
+            return false;
+        }
+        let color = cell.data("couleur").and_then(Color::parse);
+        let count = self.vlans.len();
+        let is_named = self.name_vlan(Some((number, name)));
+        if let Some(vlan) = self.vlans.get_mut(count) {
+            vlan.color = color;
+        }
+        is_named
     }
 
     /// Branche un bout de câble sur le port que le texte nomme. Sans rien de sûr, le câble tient à l'équipement.
@@ -934,6 +981,10 @@ impl<'a, 'w> Reader<'a, 'w> {
                 LineStyle::Dashed
             }
         });
+        // Les tirets habituels de son support ne sont pas un choix de l'auteur.
+        let usual = given_medium(cell).and_then(|medium| kyf_layout::medium_stroke(Some(medium)).dash);
+        let is_usual = usual.is_some_and(|dash| style.get("dashPattern") == Some(&dash_pattern(dash)));
+        let line = line.filter(|_| !is_usual);
         let from = self.cells.placed[rank].area.corner;
         let mut is_moved = cell.is_wrong;
         let points = cell.waypoints.iter().take(MAX_WAYPOINTS.min(points_left));
@@ -983,9 +1034,18 @@ impl<'a, 'w> Reader<'a, 'w> {
             self.report.add(reason, String::new, Some(&link.id), None);
         }
         let mut taken_data = vec!["portA", "portB"];
-        if given_medium(cell).is_some() {
-            taken_data.push("support");
-        }
+        let is_taken = [
+            ("support", given_medium(cell).is_some()),
+            ("debit", given_speed(cell).is_some()),
+            ("vlanA", given_vlans(cell, "vlanA").is_some()),
+            ("vlanB", given_vlans(cell, "vlanB").is_some()),
+        ];
+        taken_data.extend(
+            is_taken
+                .iter()
+                .filter(|(_, is_taken)| *is_taken)
+                .map(|(name, _)| name),
+        );
         self.report.add_data(cell, &taken_data, None);
     }
 
@@ -1007,7 +1067,16 @@ impl<'a, 'w> Reader<'a, 'w> {
                 continue;
             }
             let area = (!is_edge && self.cable_of(rank).is_none()).then(|| self.area(rank));
-            self.report.add_data(&self.cells.all[rank], &[], area);
+            let is_legend = self.name_given_vlan(rank);
+            let taken: &[&str] = if is_legend {
+                &["vlan", "nom", "couleur"]
+            } else {
+                &[]
+            };
+            self.report.add_data(&self.cells.all[rank], taken, area);
+            if is_legend {
+                continue;
+            }
             let Some(area) = area else {
                 // Un câble laissé est déjà compté. Reste son étiquette, si elle est à part.
                 if !is_edge && !self.lines[rank].is_empty() {
@@ -1078,6 +1147,18 @@ fn given_medium(cell: &Cell) -> Option<Medium> {
     let read = medium(Some(support));
     // Un mot inconnu y vaut « cuivre » : ici, il reste une donnée.
     (read != Medium::Copper || support == "cuivre").then_some(read)
+}
+
+/// Le débit que kyfTopo écrit dans les données d'un câble.
+fn given_speed(cell: &Cell) -> Option<Speed> {
+    let read = text::cable(cell.data("debit")?)?;
+    read.speed.filter(|_| read.medium.is_none() && !read.is_any_fiber)
+}
+
+/// Les VLAN d'un de ses bouts.
+fn given_vlans(cell: &Cell, name: &str) -> Option<PortVlans> {
+    let read = text::vlans(cell.data(name)?)?;
+    read.name.is_none().then_some(read.vlans)
 }
 
 /// Ce qu'est le port d'un câble de ce support.

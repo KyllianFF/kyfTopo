@@ -1,7 +1,7 @@
 mod hostile;
 
 use super::*;
-use kyf_model::{CableShape, DeviceSize, LineStyle, Position};
+use kyf_model::{CableShape, DeviceSize, LineStyle, Medium, PortMode, Position};
 
 const SIEGE: &str = include_str!("../../../../testdata/drawio/siege.drawio");
 const PACKED: &str = include_str!("../../../../testdata/drawio/siege-compresse.drawio");
@@ -698,6 +698,81 @@ fn ce_qui_n_est_pas_un_dessin_est_refuse_avec_un_code() {
             .to_string()
             .starts_with("XCH-002 : fichier illisible, page 2, ligne 1"),
         "{broken}"
+    );
+}
+
+#[test]
+fn une_etiquette_qui_repete_ses_donnees_ne_se_devine_pas() {
+    let device = |label: &str, name: &str, ip: &str| {
+        format!(
+            r#"<object id="a" label="{label}" nom="{name}" ip="{ip}" type="switch"><mxCell style="html=1;" vertex="1" parent="1"><mxGeometry width="56" height="56" as="geometry"/></mxCell></object>"#
+        )
+    };
+    // Un nom qui ressemble à une adresse, et une adresse qui n'en est pas une.
+    let page = page_of(&[device("10.0.0.1&lt;br&gt;DHCP", "10.0.0.1", "DHCP")]);
+    assert_eq!(summary(&page), ["switch 10.0.0.1 DHCP"]);
+    assert!(reasons(&page).is_empty(), "{:?}", reasons(&page));
+    // L'étiquette a été retouchée : c'est elle qui compte, et la donnée est citée.
+    let page = page_of(&[device("SW-9", "SW-1", "DHCP")]);
+    assert_eq!(summary(&page), ["switch SW-9 -"]);
+    assert_eq!(texts(&page, Reason::Properties), ["nom, ip"]);
+}
+
+#[test]
+fn les_donnees_d_un_cable_de_kyftopo_se_lisent() {
+    let cable = |data: &str, style: &str| {
+        format!(
+            r#"<object id="c" label="" {data}><mxCell style="endArrow=none;{style}" edge="1" parent="1" source="a" target="b"/></object>"#
+        )
+    };
+    let page = |data: &str, style: &str| {
+        page_of(&[
+            shape("a", "A", SWITCH, 0, 0),
+            shape("b", "B", SWITCH, 200, 0),
+            cable(data, style),
+        ])
+    };
+    let read = page(
+        r#"support="fibre-multimode" vlanA="Hybride 10 natif 5" vlanB="Access 10" debit="2500 Mb/s""#,
+        "dashed=1;dashPattern=14 3;",
+    );
+    let link = &read.document.links()[0];
+    // Les tirets sont ceux de la fibre multimode, pas un choix.
+    assert_eq!((link.medium, link.style), (Medium::MultiModeFiber, None));
+    assert_eq!(link.speed.map(|speed| speed.mbits()), Some(2_500));
+    let modes = read
+        .document
+        .devices()
+        .iter()
+        .map(|device| device.interfaces[0].vlans.clone().unwrap().mode);
+    assert_eq!(modes.collect::<Vec<_>>(), [PortMode::Hybrid, PortMode::Access]);
+    assert!(reasons(&read).is_empty(), "{:?}", reasons(&read));
+    // Une donnée illisible est citée, jamais devinée. D'autres tirets sont un choix.
+    let read = page(
+        r#"support="cuivre" vlanA="tous" debit="vite""#,
+        "dashed=1;dashPattern=14 3;",
+    );
+    assert_eq!(read.document.links()[0].style, Some(LineStyle::Dashed));
+    assert_eq!(texts(&read, Reason::Properties), ["vlanA, debit"]);
+}
+
+#[test]
+fn une_legende_de_kyftopo_nomme_ses_vlan() {
+    let line = |id: &str, label: &str| {
+        format!(
+            r##"<object id="{id}" label="{label}" vlan="10" nom="Voix (hall)" couleur="#c81e5a"><mxCell style="text;html=1;" vertex="1" parent="1"/></object>"##
+        )
+    };
+    let page = page_of(&[line("a", "VLAN 10 : Voix (hall)")]);
+    let vlan = &page.document.vlans()[0];
+    assert_eq!((vlan.number.number(), &*vlan.name), (10, "Voix (hall)"));
+    assert_eq!(vlan.color, kyf_model::Color::parse("#c81e5a"));
+    assert!(reasons(&page).is_empty());
+    // Retouchée, elle se lit comme un autre texte.
+    let page = page_of(&[line("a", "VLAN 10 : Données")]);
+    assert_eq!(
+        (&*page.document.vlans()[0].name, page.document.vlans()[0].color),
+        ("Données", None)
     );
 }
 

@@ -372,14 +372,28 @@ impl Disks {
 
     /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus. Vrai si tout est fini. Un partage muet peut retenir son fil
     /// bien plus longtemps : il s'arrête avec le programme, et le fichier reste entier.
-    pub fn finish(self, limit: Duration) -> bool {
-        let until = Instant::now() + limit;
+    ///
+    /// `late` reçoit les réponses que personne n'a lues, et rend ce qu'il faut encore demander : un enregistrement fini à ce moment-là
+    /// doit retirer sa copie de reprise, sinon le lancement suivant la retrouverait. Seules les copies y ont encore droit.
+    pub fn finish(self, limit: Duration, mut late: impl FnMut(Reply) -> Vec<Demand>) -> bool {
+        let start = Instant::now();
         let files = self.files.into_inner().lines;
         files.iter().for_each(Line::close);
-        self.recovery.close();
-        let mut done = self.recovery.wait(until);
+        // Le dernier quart est pour les copies, même si un partage est muet.
         for line in &files {
-            done &= line.wait(until);
+            line.wait(start + limit * 3 / 4);
+        }
+        for reply in self.replies.try_iter() {
+            for demand in late(reply) {
+                if let Demand::Recovery(work, job) = demand {
+                    self.recovery.send(work, job);
+                }
+            }
+        }
+        self.recovery.close();
+        let mut done = self.recovery.wait(start + limit);
+        for line in &files {
+            done &= line.wait(start + limit);
         }
         done
     }

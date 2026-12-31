@@ -1,6 +1,6 @@
 [package]
 name = "kyf_exchange"
-description = "La lecture des schémas venus d'ailleurs."
+description = "La lecture et l'écriture des schémas d'autres logiciels."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,9 @@ workspace = true
 base64.workspace = true
 flate2.workspace = true
 kyf_catalog.workspace = true
+kyf_layout.workspace = true
 kyf_model.workspace = true
+kyf_scene.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
