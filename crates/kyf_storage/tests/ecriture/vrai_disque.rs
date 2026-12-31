@@ -2,7 +2,8 @@
 
 use crate::{NEW, OLD, cause, kept, open_and_save, temporaries, write_draft};
 use kyf_storage::{
-    Cause, Disk, MAX_FILE, OpenFile, Outside, Recovery, Secrecy, SystemDisk, Versions, Work, leftovers, tidy,
+    Cause, Disk, MAX_FILE, OpenFile, Outside, Owner, Recovery, Secrecy, SystemDisk, Versions, Work,
+    leftovers, tidy,
 };
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -660,7 +661,13 @@ mod windows {
         write_draft(&mut recovery.draft(Work::start()), &DISK, NEW, 1).unwrap();
         let versions = Versions::new(under(&deep, "versions"));
         let kept = versions
-            .keep(&DISK, None, Reason::SetAside, NEW, Secrecy::Ordinary)
+            .keep(
+                &DISK,
+                Owner::Draft(&deep),
+                Reason::SetAside,
+                NEW,
+                Secrecy::Ordinary,
+            )
             .unwrap();
         assert!(kept.path().as_os_str().len() > 270);
         assert_eq!(versions.read(&DISK, &kept).unwrap(), NEW);

@@ -11,8 +11,8 @@ use super::registry::{Registry, Sight};
 use super::{Foreign, Note, Removed, Saving, open};
 use crate::session::Session;
 use kyf_storage::{
-    Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Reason, Recovery, Saved, Secrecy,
-    Step, StorageError, Versions, Work, leftovers, openable,
+    Cause, Disk, Draft, Fault, Fingerprint, Identity, OpenFile, Outside, Owner, Reason, Recovery, Saved,
+    Secrecy, Step, StorageError, Versions, Work, leftovers, openable,
 };
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -438,8 +438,13 @@ impl<D: Disk> FileDesk<D> {
         let (target, secrecy) = (file.target().to_owned(), file.secrecy());
         if let Some(mine) = mine {
             let bytes = mine.saving.checked()?;
-            self.versions
-                .keep(&self.disk, Some(&target), Reason::SetAside, &bytes, secrecy)?;
+            self.versions.keep(
+                &self.disk,
+                Owner::File(&target),
+                Reason::SetAside,
+                &bytes,
+                secrecy,
+            )?;
         }
         match self.read(&target, errand.work()) {
             Ok((file, found)) => {
@@ -718,7 +723,7 @@ impl<D: Disk> RecoveryDesk<D> {
             let secrecy = left.look.secrecy;
             Ok(desk
                 .versions
-                .keep(&desk.disk, origin, Reason::SetAside, &bytes, secrecy)?)
+                .keep(&desk.disk, left.owner(origin), Reason::SetAside, &bytes, secrecy)?)
         })
     }
 

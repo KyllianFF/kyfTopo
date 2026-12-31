@@ -9,12 +9,20 @@ use std::time::Duration;
 /// Les dernières versions d'un schéma, toutes gardées.
 const LAST: usize = 50;
 /// Ensuite, une par jour, pendant tant de jours.
-const DAYS: u64 = 30;
+const DAYS: i64 = 30;
 /// La place des versions, tous schémas réunis : voir [`Versions::trim`].
 pub const VERSIONS_ROOM: u64 = 500 * 1024 * 1024;
-const DAY: u64 = 24 * 60 * 60;
-/// Le dossier des schémas sans fichier.
+/// Les dossiers des schémas sans fichier : `unnamed-0123456789abcdef`, un pour chacun. Seul, c'était le dossier de tous.
 const UNNAMED: &str = "unnamed";
+
+/// À qui sont des versions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner<'a> {
+    /// Un fichier, par son vrai chemin : [`crate::OpenFile::target`].
+    File(&'a Path),
+    /// Un schéma sans fichier, par le chemin de sa copie de reprise. Il ne sert qu'une fois : ni l'un ni l'autre ne se confondent.
+    Draft(&'a Path),
+}
 
 /// Pourquoi un état est gardé.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,20 +98,20 @@ impl Versions {
         Self { root }
     }
 
-    /// Garde un état. `origin` : le vrai chemin du fichier ([`crate::OpenFile::target`]), s'il en a un. Un état déjà gardé pour la
-    /// même raison ne l'est pas deux fois de suite : seule la dernière version est sûre de rester ([`Versions::trim`]). `secrecy` : celle de ce qu'on copie ([`crate::OpenFile::secrecy`], ou celle d'un reste).
+    /// Garde un état. Un état déjà gardé pour la même raison ne l'est pas deux fois de suite : seule la dernière version est sûre de
+    /// rester ([`Versions::trim`]). `secrecy` : celle de ce qu'on copie ([`crate::OpenFile::secrecy`], ou celle d'un reste).
     ///
     /// # Errors
     /// La version n'est pas sûre : il ne faut alors ni remplacer ni retirer ce qu'elle copiait.
     pub fn keep<D: Disk>(
         &self,
         disk: &D,
-        origin: Option<&Path>,
+        owner: Owner<'_>,
         reason: Reason,
         bytes: &[u8],
         secrecy: Secrecy,
     ) -> Result<Kept, StorageError> {
-        let folder = self.folder(origin);
+        let folder = self.folder(owner);
         let mut patience = Patience::without_absence();
         patience.insist(disk, Step::Create, || disk.make_folder(&folder))?;
         let fingerprint = Fingerprint::of(bytes);
@@ -129,18 +137,12 @@ impl Versions {
 
     /// Déplace un de nos fichiers parmi les versions. Rien n'est recopié : cela marche sur un disque plein, et il reste chiffré s'il
     /// l'est. Rend faux s'il est toujours là.
-    pub(crate) fn take_in<D: Disk>(
-        &self,
-        disk: &D,
-        origin: Option<&Path>,
-        reason: Reason,
-        path: &Path,
-    ) -> bool {
+    pub(crate) fn take_in<D: Disk>(&self, disk: &D, owner: Owner<'_>, reason: Reason, path: &Path) -> bool {
         let bytes = match disk.read(path) {
             Ok((bytes, _guard)) => bytes,
             Err(fault) => return fault.cause == Cause::Missing,
         };
-        let folder = self.folder(origin);
+        let folder = self.folder(owner);
         // Il existe peut-être : c'est le déplacement qui compte.
         let _ = disk.make_folder(&folder);
         let end = format!("-{}-{}.kyftopo", reason.word(), Fingerprint::of(&bytes).short());
@@ -183,7 +185,7 @@ impl Versions {
     /// # Errors
     /// Leur dossier ne se laisse pas lire. S'il n'existe pas, il n'y en a aucune.
     pub fn list<D: Disk>(&self, disk: &D, origin: &Path) -> Result<Vec<Version>, StorageError> {
-        let folder = self.folder(Some(origin));
+        let folder = self.folder(Owner::File(origin));
         let mut patience = Patience::without_absence();
         match patience.insist(disk, Step::List, || disk.list(&folder)) {
             Ok(entries) => Ok(versions_in(entries)),
@@ -206,7 +208,7 @@ impl Versions {
         let Some(named) = Named::parse(&version.name) else {
             return Err(crate::Fault::new(Cause::Name).at(Step::Read));
         };
-        let path = self.folder(Some(origin)).join(&version.name);
+        let path = self.folder(Owner::File(origin)).join(&version.name);
         let mut patience = Patience::without_absence();
         let (bytes, _guard) = patience.insist(disk, Step::Read, || disk.read(&path))?;
         let found = Fingerprint::of(&bytes);
@@ -217,30 +219,32 @@ impl Versions {
     }
 
     /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et `room` octets en tout.
-    /// La dernière d'un schéma reste toujours. Ne touche qu'à des noms de versions. Un jour va de minuit à minuit, heure universelle, et
-    /// sa dernière version le représente.
-    pub fn trim<D: Disk>(&self, disk: &D, room: u64) {
-        let today = disk.now().as_secs() / DAY;
+    /// La dernière d'un fichier reste toujours. Celle d'un schéma sans fichier peut s'en aller, si la place manque : rien n'en limite le
+    /// nombre. Ne touche qu'à des noms de versions. `day` : le numéro du jour d'une date, à l'heure du poste. Sa dernière version le
+    /// représente.
+    pub fn trim<D: Disk>(&self, disk: &D, room: u64, day: &dyn Fn(Duration) -> i64) {
+        let today = day(disk.now());
         let folders = disk.list(&self.root).unwrap_or_default().into_iter();
         let folders = folders.filter(|entry| entry.kind == Kind::Folder && is_folder(&entry.name));
-        // Celles qui restent, sauf la dernière de chacun : de quoi rendre de la place.
+        // Celles qui restent, sauf la dernière de chaque fichier : de quoi rendre de la place.
         let (mut spare, mut total) = (Vec::new(), 0);
         for folder in folders {
+            let is_draft = !is_print(&folder.name);
             let folder = self.root.join(folder.name);
             let mut days = HashSet::new();
             for (rank, version) in versions_in(disk.list(&folder).unwrap_or_default())
                 .into_iter()
                 .enumerate()
             {
-                let day = version.taken.as_secs() / DAY;
+                let day = day(version.taken);
                 let is_first = days.insert(day);
-                let is_kept = rank < LAST || (is_first && today.saturating_sub(day) < DAYS);
+                let is_kept = rank < LAST || (is_first && today - day < DAYS);
                 let path = folder.join(&version.name);
                 if !is_kept && clear(disk, &path) {
                     continue;
                 }
                 total += version.size;
-                if rank > 0 {
+                if rank > 0 || is_draft {
                     spare.push((version.taken, version.size, path));
                 }
             }
@@ -258,16 +262,17 @@ impl Versions {
 
     /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.
     pub fn erase<D: Disk>(&self, disk: &D, origin: &Path) -> Erased {
-        let _ = (disk, self.folder(Some(origin)));
+        let _ = (disk, self.folder(Owner::File(origin)));
         Erased::default()
     }
 
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.
-    fn folder(&self, origin: Option<&Path>) -> PathBuf {
-        self.root.join(origin.map_or_else(
-            || UNNAMED.to_owned(),
-            |path| Fingerprint::of(path.to_string_lossy().to_lowercase().as_bytes()).short(),
-        ))
+    fn folder(&self, owner: Owner<'_>) -> PathBuf {
+        let print = |path: &Path| Fingerprint::of(path.to_string_lossy().to_lowercase().as_bytes()).short();
+        self.root.join(match owner {
+            Owner::File(path) => print(path),
+            Owner::Draft(path) => format!("{UNNAMED}-{}", print(path)),
+        })
     }
 }
 
@@ -298,7 +303,8 @@ fn is_print(text: &str) -> bool {
 
 /// Vrai pour le nom d'un de nos dossiers.
 fn is_folder(name: &str) -> bool {
-    name == UNNAMED || is_print(name)
+    let of_draft = |rest: &str| rest.is_empty() || rest.strip_prefix('-').is_some_and(is_print);
+    is_print(name) || name.strip_prefix(UNNAMED).is_some_and(of_draft)
 }
 
 /// Les versions parmi ces lignes, la plus récente d'abord.

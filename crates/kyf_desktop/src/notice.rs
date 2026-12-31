@@ -169,7 +169,7 @@ impl Notices {
         }
     }
 
-    /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. `hint` : ce qui se dit quand il n'y en a pas,
+    /// Pose le message en bas de `room`, au milieu. `hint` : ce qui se dit quand il n'y en a pas,
     /// tant qu'il le faut. Rend le bouton cliqué, puis vrai s'il avait le clavier.
     pub fn show(
         &mut self,
@@ -177,7 +177,7 @@ impl Notices {
         palette: &Palette,
         version: Version,
         hint: Option<Notice>,
-        bottom: f32,
+        room: Rect,
     ) -> (Option<Pressed>, bool) {
         let now = ui.input(|input| input.time);
         let acts = |event: &egui::Event| {
@@ -212,11 +212,12 @@ impl Notices {
             None => undoes.then_some(Pressed::Undo),
         };
         let has_button = pressed.is_some();
+        let from = room.center_bottom() - ui.ctx().content_rect().center_bottom();
         let area = egui::Area::new(egui::Id::unique("Message"))
             .accessible_name("Message")
             .role(Role::Group)
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -bottom))
+            .anchor(Align2::CENTER_BOTTOM, from)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 let frame = panel_frame(palette)
@@ -228,7 +229,9 @@ impl Notices {
                         top: 5,
                         bottom: 5,
                     });
-                let inner = frame.show(ui, |ui| content(ui, palette, &notice, pressed)).inner;
+                let inner = frame
+                    .show(ui, |ui| content(ui, palette, &notice, pressed, room.width()))
+                    .inner;
                 bound(ui);
                 inner
             });
@@ -256,8 +259,14 @@ impl Notices {
     }
 }
 
-/// Le dessin, la phrase et le bouton. Rend vrai s'il est cliqué, puis s'il a le clavier.
-fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed>) -> (bool, bool) {
+/// Le dessin, la phrase et le bouton, dans cette largeur. Rend vrai s'il est cliqué, puis s'il a le clavier.
+fn content(
+    ui: &mut Ui,
+    palette: &Palette,
+    notice: &Notice,
+    does: Option<Pressed>,
+    room: f32,
+) -> (bool, bool) {
     let shown = does.map(|does| match does {
         Pressed::Undo => Button::text("Annuler", Look::Framed)
             .with(Glyph::Undo)
@@ -269,7 +278,7 @@ fn content(ui: &mut Ui, palette: &Palette, notice: &Notice, does: Option<Pressed
     let button = shown.as_ref().map_or(0.0, |button| button.needs(ui) + GAP);
     let undoes = matches!(does, Some(Pressed::Undo | Pressed::PutBack));
     let icon = if undoes { 16.0 + GAP } else { 0.0 };
-    let room = ui.ctx().content_rect().width() - 2.0 * EDGE - 26.0 - button - icon;
+    let room = room - 2.0 * EDGE - 26.0 - button - icon;
     let mut job = LayoutJob::default();
     job.wrap.max_width = room.min(WIDTH);
     let mut write = |text: &str, font| {

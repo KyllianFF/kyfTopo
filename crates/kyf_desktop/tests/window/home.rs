@@ -4,6 +4,9 @@ use super::*;
 use kyf_app::files::{Drawing, Past, Recent, RecentId, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
 
+#[path = "past.rs"]
+mod past;
+
 const DAY: u64 = 86_400;
 
 /// Tant de jours avant aujourd'hui, à cette heure de Greenwich.
@@ -87,6 +90,8 @@ struct Shelved {
     lines: Arc<Mutex<Vec<Line>>>,
     asked: Arc<Mutex<Vec<&'static str>>>,
     replies: VecDeque<Reply>,
+    /// Les versions ne sont pas encore comptées.
+    counts_late: Arc<AtomicBool>,
 }
 
 impl Store for Shelved {
@@ -135,6 +140,18 @@ impl Store for Shelved {
                 self.replies
                     .push_back(Reply::Shelf(ShelfReply::Versions(work, versions())));
             }
+            // Comme pour de vrai, les équipements arrivent après la liste.
+            ShelfJob::Count(work, _, ids) => {
+                let counts = ids.iter().map(|id| (*id, past(*id).devices().len())).collect();
+                self.replies
+                    .push_back(Reply::Shelf(ShelfReply::Counted(work, counts)));
+            }
+            ShelfJob::Look(work, _, id) => {
+                asked.push("regarder");
+                let seen = Box::new((Session::new(past(id)), Default::default()));
+                self.replies
+                    .push_back(Reply::Shelf(ShelfReply::Looked(work, id, Ok(seen))));
+            }
             job => self.replies.extend(job.nowhere().map(Reply::Shelf)),
         }
         if is_changed {
@@ -143,12 +160,28 @@ impl Store for Shelved {
     }
 
     fn receive(&mut self) -> Option<Reply> {
-        self.replies.pop_front().or_else(|| Disks::receive(&self.disks))
+        let is_late = self.counts_late.load(Ordering::Relaxed);
+        let is_there = |reply: &Reply| !is_late || !matches!(reply, Reply::Shelf(ShelfReply::Counted(..)));
+        let rank = self.replies.iter().position(is_there);
+        let reply = rank.and_then(|rank| self.replies.remove(rank));
+        reply.or_else(|| Disks::receive(&self.disks))
     }
 
     fn finish(self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         assert!(self.disks.finish(limit * 10, late));
     }
+}
+
+/// Ce que contient cette version.
+fn past(id: VersionId) -> Document {
+    let line = versions().into_iter().find(|line| line.id == id).unwrap();
+    let document = Sample::Siege.document();
+    let excess = document.devices().len() - line.devices.unwrap();
+    let objects = document.devices().iter().rev().take(excess);
+    let objects = objects.map(|device| device.id.clone()).collect();
+    let mut session = Session::new(document);
+    session.play(&Command::Delete { objects }).unwrap();
+    session.document().clone()
 }
 
 /// La liste, les épinglés d'abord.
@@ -163,6 +196,7 @@ fn answer(lines: &mut [Line]) -> Reply {
 struct Hall {
     bench: Bench,
     lines: Arc<Mutex<Vec<Line>>>,
+    counts_late: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -181,16 +215,21 @@ impl Hall {
             lines: Arc::clone(&lines),
             asked: Arc::clone(&bench.asked),
             replies: VecDeque::new(),
+            counts_late: Arc::default(),
         };
+        let counts_late = Arc::clone(&store.counts_late);
         let app = App::bare("Carte d'essai".to_owned());
         let mut app = app.with_outside(Box::new(store), Box::new(bench.planned.clone()));
         app.set_today(TODAY);
-        app.see_versions();
         app.launch(Vec::new());
         *bench.window.state_mut() = app;
         bench.folder = folder;
         bench.window.run();
-        Self { bench, lines }
+        Self {
+            bench,
+            lines,
+            counts_late,
+        }
     }
 }
 
@@ -474,7 +513,7 @@ fn le_menu_d_une_ligne() {
 /// Suppr retire la ligne, pas le fichier. Le clavier passe à la suivante, et « Annuler » la rend avec le clavier.
 #[test]
 fn retirer_de_la_liste() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     asked(&bench);
     bench.go_to("Plan salle B");
     bench.key(Modifiers::NONE, Key::Delete);
@@ -509,7 +548,7 @@ fn retirer_de_la_liste() {
 /// Un fichier parti se cherche : la fenêtre de Windows s'ouvre où il était, et la ligne suit celui que l'on montre.
 #[test]
 fn un_fichier_introuvable_se_cherche() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     let path = bench.file("Retrouve.kyftopo", template(1));
     bench.plan(&[&path]);
     let at = row(&bench.window, "Ancien réseau").center();
@@ -1052,7 +1091,7 @@ fn spoken(window: &Window, name: &str) -> String {
 /// Suppr tenue ne retire qu'une ligne. Retirées une à une, « Annuler » les rend toutes, à leur place.
 #[test]
 fn annuler_rend_toutes_les_lignes_retirees() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     drafts(&mut bench, 5);
     let before = names(&bench.window);
     hold(&mut bench, Key::Delete, 12);
@@ -1170,7 +1209,7 @@ fn un_brouillon_sans_ligne_de_fichier_a_la_sienne() {
 /// « Annuler » rend les lignes même sur le plan, et le dit.
 #[test]
 fn annuler_vaut_aussi_sur_le_plan() {
-    let Hall { mut bench, lines } = hall();
+    let Hall { mut bench, lines, .. } = hall();
     bench.key(CONTROL, Key::N);
     bench.start_from(template(0));
     bench.window.get_by_label("Accueil").click();
@@ -1320,7 +1359,7 @@ fn versions() -> Vec<Past> {
 impl Bench {
     /// Ouvre ce fichier, puis ses versions, par le menu.
     fn history(&mut self) {
-        let path = self.file("Siege.kyftopo", template(4));
+        let path = self.file("Siege.kyftopo", Sample::Siege.document());
         self.open(&[&path]);
         self.window.get_by_label("Autres commandes").click();
         self.window.run();

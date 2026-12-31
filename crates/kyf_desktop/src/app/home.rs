@@ -64,7 +64,9 @@ impl App {
         if is_asking {
             self.notices.wait(ui);
         } else {
-            let (pressed, _) = self.notices.show(ui, palette, version, None, EDGE);
+            let room = ui.max_rect();
+            let room = room.with_max_y(room.bottom() - EDGE);
+            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_tabs(ui, palette);

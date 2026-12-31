@@ -274,6 +274,8 @@ enum Picture<'a> {
     Waiting,
     /// Il n'y en a pas.
     Absent,
+    /// Il n'y en aura pas.
+    Protected,
 }
 
 impl<'a> Row<'a> {
@@ -298,6 +300,7 @@ impl<'a> Row<'a> {
             picture: match tabs.recents().preview(recent.id()) {
                 Preview::Known(drawing) => Picture::Known(&drawing.session, drawing.taken),
                 Preview::Waiting => Picture::Waiting,
+                Preview::Absent if recent.is_protected => Picture::Protected,
                 Preview::Absent => Picture::Absent,
             },
             path: Some(&recent.path),
@@ -1520,7 +1523,11 @@ impl Home {
                     Picture::Waiting => _ = painter.rect_filled(image, 0, palette.field),
                     Picture::Absent => {
                         spoken = format!("{spoken}. {}. {}", texts::NO_PICTURE[0], texts::NO_PICTURE[1]);
-                        blank(ui, palette, image);
+                        blank(ui, palette, image, texts::NO_PICTURE);
+                    }
+                    Picture::Protected => {
+                        spoken = format!("{spoken}. {}", texts::PROTECTED);
+                        blank(ui, palette, image, [texts::PROTECTED, ""]);
                     }
                 }
                 whole.widget_info(|| WidgetInfo::labeled(Role::Image, true, &spoken));
@@ -1763,14 +1770,14 @@ fn columns(ui: &mut Ui, palette: &Palette, rect: Rect, right: f32) {
     );
 }
 
-/// À la place du dessin, quand il n'y en a pas.
-fn blank(ui: &Ui, palette: &Palette, rect: Rect) {
+/// À la place du dessin, quand il n'y en a pas : un titre, et une phrase ou rien.
+fn blank(ui: &Ui, palette: &Palette, rect: Rect, [title, text]: [&str; 2]) {
     ui.painter().rect_filled(rect, 0, palette.field);
-    let [title, text] = texts::NO_PICTURE;
     let width = (rect.width() - 48.0).min(340.0);
     let title = lay(ui, title, strong(TEXT), palette.ink, width, Align::Center);
     let text = lay(ui, text, regular(13.0), palette.second, width, Align::Center);
-    let all = 28.0 + 16.0 + title.size().y + 8.0 + text.size().y;
+    let below = if text.is_empty() { 0.0 } else { 8.0 + text.size().y };
+    let all = 28.0 + 16.0 + title.size().y + below;
     let mut at = pos2(rect.center().x, rect.center().y - all / 2.0);
     Glyph::EyeOff.paint_in(ui.painter(), at + vec2(0.0, 14.0), 26.0, palette.second);
     at.y += 44.0;

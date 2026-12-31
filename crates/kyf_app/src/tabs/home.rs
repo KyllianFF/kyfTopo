@@ -160,7 +160,7 @@ impl Tabs {
         self.out.push(Demand::Shelf(ShelfJob::Recents));
         if !self.recents.is_known {
             // Une fois par lancement, après la liste : l'accueil l'attend.
-            self.out.push(Demand::Shelf(ShelfJob::Trim));
+            self.trim_versions();
         }
     }
 

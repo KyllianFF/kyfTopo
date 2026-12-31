@@ -734,6 +734,13 @@ impl App {
                     Save::ReadOnly => self.stay_locked(shown, ctx),
                 }
             }
+            // Ce que l'on voit n'est pas ce qui s'écrirait.
+            Action::SaveAs
+                if self
+                    .open
+                    .tabs
+                    .history()
+                    .is_some_and(|history| history.chosen().is_some()) => {}
             Action::SaveAs => {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
                 self.rename.close();
@@ -878,6 +885,8 @@ impl App {
         ctx.request_repaint();
         match button {
             Button::SaveAs(_) => {
+                // C'est le schéma qui s'enregistre : la version que l'on regarde lui rend sa place.
+                self.hide_history(ctx);
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
                 self.rename.close();
                 self.ask_windows(Purpose::SaveAs(work), ctx);
@@ -888,7 +897,10 @@ impl App {
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
             Button::Restore => self.open.tabs.restore(now),
-            Button::GoBack => self.open.tabs.go_back(now),
+            Button::GoBack => {
+                self.open.tabs.go_back(now);
+                self.versions.note(self.open.tabs.history());
+            }
             Button::OpenBeside => {
                 // Avant de fermer l'écran : c'est la version que l'on regarde.
                 self.open.tabs.open_beside(now);
