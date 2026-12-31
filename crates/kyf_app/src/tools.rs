@@ -7,17 +7,22 @@
 
 mod hand;
 mod magnet;
+mod place;
 mod select;
 
 pub use magnet::{GRID, MAGNET};
 pub use select::START;
 
+use crate::clipboard::Clipboard;
 use crate::session::{Insets, Refused, Session};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
 use hand::Pan;
+use kyf_catalog::DeviceKind;
+use kyf_edit::Command;
 use kyf_model::{MAX_COORDINATE, ObjectId};
 use kyf_scene::{Point, Rect};
+use place::Placing;
 use select::Hold;
 
 /// Distance au bord où le plan défile pendant un geste, en pixels d'écran.
@@ -30,6 +35,9 @@ const LONG_FRAME: f64 = 0.1;
 const STEPS: (f64, f64) = (20.0, 1.0);
 /// Ce que glisse le plan quand rien n'est choisi, en pixels d'écran ; avec Maj, le second.
 const SLIDES: (f64, f64) = (80.0, 400.0);
+
+/// Les types que posent les touches S et F.
+const BY_KEY: (&str, &str) = ("switch", "pare-feu");
 
 /// L'outil en main.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,6 +98,13 @@ pub enum Input {
         /// Où il est.
         at: Point,
     },
+    /// Le pointeur est au-dessus d'une barre, ou hors de la fenêtre. Un geste le suit encore, mais rien ne s'y pose.
+    Leave,
+    /// Un second clic du bouton gauche, au même endroit, aussitôt après le premier. À donner après son relâchement.
+    DoubleClick {
+        /// Où.
+        at: Point,
+    },
     /// Un bouton se relâche, où que ce soit.
     Release {
         /// Où.
@@ -136,10 +151,30 @@ pub enum Effect {
         /// Où.
         at: Point,
     },
+    /// Ouvrir la ligne qui cherche un équipement à poser.
+    Insert(Option<Here>),
+    /// Ouvrir le nom de cet équipement.
+    Rename(ObjectId),
+    /// Donner ce texte au presse-papiers, et montrer ce message.
+    Copied {
+        /// Les noms, un par ligne.
+        text: String,
+        /// Ce qui se dit.
+        notice: Notice,
+    },
     /// Faire ce que seule la fenêtre sait faire.
     Window(Action),
     /// Un défaut du programme : rien n'a changé.
     Failed(Refused),
+}
+
+/// Où était le pointeur : à l'écran, et le point de la grille le plus proche dans le plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Here {
+    /// En pixels d'écran.
+    pub screen: Point,
+    /// Dans l'unité du plan.
+    pub plan: Point,
 }
 
 /// La forme du pointeur sur le plan.
@@ -162,6 +197,8 @@ enum Hand {
     Select(Hold),
     /// Le bouton droit : le menu s'ouvre quand il se relâche.
     Menu(Point),
+    /// La tuile en main se pose quand il se relâche.
+    Place,
     /// L'appui a tout fait.
     Nothing,
 }
@@ -183,8 +220,13 @@ pub struct Tools {
     tool: Tool,
     /// Le bouton qui a commencé, et ce qu'il fait. Les autres sont ignorés jusqu'à ce qu'il se relâche.
     hand: Option<(Button, Hand)>,
-    /// Où est le pointeur, et ce qui était tenu avec lui.
+    /// La tuile en main. Elle le reste d'un clic à l'autre, jusqu'à ce qu'on la pose ou qu'on y renonce.
+    placing: Option<Placing>,
+    /// Vrai si le dernier clic a posé une tuile, puis celui d'avant : un clic de trop n'en ouvre pas le nom.
+    has_placed: [bool; 2],
+    /// Où est le pointeur, s'il est sur le plan, et ce qui était tenu avec lui.
     at: Point,
+    is_over: bool,
     mods: Mods,
     /// Les flèches tenues, et ce qu'elles font.
     arrows: Vec<Arrow>,
@@ -210,6 +252,54 @@ impl Tools {
         self.scrolls
     }
 
+    /// La tuile en main, armée ou glissée.
+    pub fn placing(&self) -> Option<&'static DeviceKind> {
+        self.placing.as_ref().map(|placing| placing.kind)
+    }
+
+    /// Vrai si le pointeur est sur le plan.
+    pub fn is_over(&self) -> bool {
+        self.is_over
+    }
+
+    /// L'équipement qui suit le pointeur, et où il tomberait dans le plan.
+    pub fn preview(&self) -> Option<(&'static DeviceKind, Point)> {
+        let placing = self.placing.as_ref()?;
+        Some((placing.kind, placing.spot()?))
+    }
+
+    /// Prend une tuile en main : le prochain clic sur le plan la pose. La même, et elle est reposée. Vrai si elle est en main.
+    pub fn arm(&mut self, kind: &'static DeviceKind) -> bool {
+        let same = self.placing().is_some_and(|held| held.key == kind.key);
+        self.placing = (!same).then(|| Placing::new(kind));
+        !same
+    }
+
+    /// Prend une tuile que le bouton gauche fait glisser depuis le catalogue : elle se pose où il se relâche.
+    pub fn carry(&mut self, kind: &'static DeviceKind, session: &mut Session) {
+        self.cancel(session);
+        self.placing = Some(Placing::new(kind));
+        self.hand = Some((Button::Primary, Hand::Place));
+        self.is_over = false;
+    }
+
+    /// Repose la tuile en main. Faux s'il n'y en avait pas.
+    pub fn disarm(&mut self) -> bool {
+        if matches!(self.hand, Some((_, Hand::Place))) {
+            self.hand = None;
+        }
+        self.placing.take().is_some()
+    }
+
+    /// Pose un équipement à cette place du plan ; sans place, au milieu de l'écran.
+    pub fn pose(&mut self, kind: &DeviceKind, at: Option<Point>, session: &mut Session) -> Effect {
+        let done = self.settle(session).and_then(|()| place::pose(kind, at, session));
+        match done {
+            Ok(notice) => notice.map_or(Effect::None, Effect::Say),
+            Err(refused) => Effect::Failed(refused),
+        }
+    }
+
     /// La forme du pointeur.
     pub fn cursor(&self) -> Cursor {
         match &self.hand {
@@ -233,23 +323,29 @@ impl Tools {
     pub fn guides(&self) -> impl Iterator<Item = (Point, Point)> {
         let guides = match &self.hand {
             Some((_, Hand::Select(hold))) => hold.guides(),
-            _ => [None, None],
+            _ => self.placing.as_ref().map_or([None, None], Placing::guides),
         };
         guides.into_iter().flatten()
     }
 
+    /// Une tuile en main passe avant l'outil : seule Espace fait alors glisser le plan.
     fn is_hand(&self) -> bool {
-        self.tool == Tool::Hand || self.space.is_some()
+        self.space.is_some() || self.tool == Tool::Hand && self.placing.is_none()
     }
 
     /// Prend un événement.
-    pub fn handle(&mut self, input: Input, session: &mut Session) -> Effect {
+    pub fn handle(&mut self, input: Input, session: &mut Session, clipboard: &mut Clipboard) -> Effect {
         let done = match input {
             Input::Press { at, button, mods } => self.press(at, button, mods, session),
             Input::Move { at } => {
-                self.at = at;
+                (self.at, self.is_over) = (at, true);
                 self.follow(session)
             }
+            Input::Leave => {
+                self.is_over = false;
+                self.follow(session)
+            }
+            Input::DoubleClick { at } => Ok(self.open_name(at, session)),
             Input::Release { at, button, mods } => {
                 if self.hand.as_ref().is_some_and(|(own, _)| *own == button) {
                     (self.at, self.mods) = (at, mods);
@@ -258,7 +354,7 @@ impl Tools {
                     Ok(Effect::None)
                 }
             }
-            Input::KeyDown { chord, repeat } => self.key_down(chord, repeat, session),
+            Input::KeyDown { chord, repeat } => self.key_down(chord, repeat, session, clipboard),
             Input::KeyUp(key) => self.key_up(key, session),
             Input::Tick {
                 seconds,
@@ -286,13 +382,13 @@ impl Tools {
     }
 
     /// Fait une action de la table, pour un bouton ou un menu. Pendant un geste de la souris, seuls Échap et le zoom agissent.
-    pub fn act(&mut self, action: Action, session: &mut Session) -> Effect {
-        let done = self.run(action, Mods::NONE, session);
+    pub fn act(&mut self, action: Action, session: &mut Session, clipboard: &mut Clipboard) -> Effect {
+        let done = self.run(action, Mods::NONE, session, clipboard);
         done.unwrap_or_else(Effect::Failed)
     }
 
     /// Abandonne tout geste. Rien n'a changé dans le document, et le choix est celui d'avant le cadre. Espace, si elle est tenue,
-    /// ne choisira rien.
+    /// ne choisira rien. Une tuile armée le reste, sauf si l'on était en train de la poser.
     fn cancel(&mut self, session: &mut Session) -> Effect {
         self.scrolls = false;
         self.space = self.space.map(|_| true);
@@ -300,8 +396,10 @@ impl Tools {
         let run = self.run.take();
         let hand = self.hand.take();
         let is_taken = hand.is_some() || run == Some(Run::Objects);
-        if let Some((_, Hand::Select(hold))) = hand {
-            hold.cancel(session);
+        match hand {
+            Some((_, Hand::Select(hold))) => hold.cancel(session),
+            Some((_, Hand::Place)) => self.placing = None,
+            _ => {}
         }
         session.cancel_drag();
         if is_taken { Effect::Taken } else { Effect::None }
@@ -321,13 +419,14 @@ impl Tools {
             None => {}
         }
         self.settle(session)?;
-        (self.at, self.mods) = (at, mods);
+        (self.at, self.mods, self.is_over) = (at, mods, true);
         let hand = match button {
             Button::Middle => Hand::Pan(Pan::new(at)),
             Button::Primary if self.is_hand() => {
                 self.space = self.space.map(|_| true);
                 Hand::Pan(Pan::new(at))
             }
+            Button::Primary if self.placing.is_some() => Hand::Place,
             Button::Primary => select::press(at, mods, session).map_or(Hand::Nothing, Hand::Select),
             Button::Secondary => {
                 if select::pick(at, session) {
@@ -338,14 +437,17 @@ impl Tools {
             }
         };
         self.hand = Some((button, hand));
-        Ok(Effect::None)
+        self.follow(session)
     }
 
     fn follow(&mut self, session: &mut Session) -> Result<Effect, Refused> {
         match &mut self.hand {
             Some((_, Hand::Pan(pan))) => pan.follow(self.at, session),
             Some((_, Hand::Select(hold))) => hold.follow(self.at, self.mods, session)?,
-            Some((_, Hand::Menu(_) | Hand::Nothing)) | None => {}
+            Some((_, Hand::Menu(_) | Hand::Place | Hand::Nothing)) | None => {}
+        }
+        if let Some(placing) = &mut self.placing {
+            placing.follow(self.is_over.then_some(self.at), self.mods, session);
         }
         Ok(Effect::None)
     }
@@ -353,12 +455,46 @@ impl Tools {
     fn release(&mut self, session: &mut Session) -> Result<Effect, Refused> {
         self.follow(session)?;
         self.scrolls = false;
+        self.has_placed = [false, self.has_placed[0]];
         match self.hand.take() {
             Some((_, Hand::Select(hold))) => hold.release(session)?,
             Some((_, Hand::Menu(at))) => return Ok(Effect::Menu { at }),
+            Some((_, Hand::Place)) => {
+                let placing = self.placing.take();
+                if let Some((kind, at)) = placing.and_then(|placing| Some((placing.kind, placing.spot()?))) {
+                    place::pose(kind, Some(at), session)?;
+                    self.has_placed[0] = true;
+                }
+            }
             Some((_, Hand::Pan(_) | Hand::Nothing)) | None => {}
         }
         Ok(Effect::None)
+    }
+
+    /// Un double clic sur un équipement ouvre son nom.
+    fn open_name(&self, at: Point, session: &Session) -> Effect {
+        if self.hand.is_some()
+            || self.placing.is_some()
+            || self.has_placed[1]
+            || self.is_hand()
+            || self.mods.adds()
+        {
+            return Effect::None;
+        }
+        let objects = session.target_at(at).map(|target| session.objects(target));
+        let mut devices = objects
+            .into_iter()
+            .flatten()
+            .filter(|id| session.document().rank(id).is_some());
+        devices.next_back().map_or(Effect::None, Effect::Rename)
+    }
+
+    /// Où est le pointeur, s'il est sur le plan.
+    fn here(&self, session: &Session) -> Option<Here> {
+        self.is_over.then(|| Here {
+            screen: self.at,
+            plan: place::grid(session.view().to_plan(self.at)),
+        })
     }
 
     /// Près du bord, le plan défile sous un objet déplacé ou un cadre, jusqu'à la limite du plan. La vitesse ne dépend pas de la
@@ -391,7 +527,13 @@ impl Tools {
         }
     }
 
-    fn key_down(&mut self, chord: Chord, repeat: bool, session: &mut Session) -> Result<Effect, Refused> {
+    fn key_down(
+        &mut self,
+        chord: Chord,
+        repeat: bool,
+        session: &mut Session,
+        clipboard: &mut Clipboard,
+    ) -> Result<Effect, Refused> {
         self.mods = chord.mods;
         if chord.key == Key::Space {
             // Elle ne choisit qu'en se relâchant : d'ici là, elle peut servir de main.
@@ -409,7 +551,7 @@ impl Tools {
         if repeat && !line.repeats {
             return Ok(Effect::None);
         }
-        self.run(line.action, chord.mods, session)
+        self.run(line.action, chord.mods, session, clipboard)
     }
 
     fn key_up(&mut self, key: Key, session: &mut Session) -> Result<Effect, Refused> {
@@ -482,16 +624,24 @@ impl Tools {
         Ok(())
     }
 
-    fn run(&mut self, action: Action, mods: Mods, session: &mut Session) -> Result<Effect, Refused> {
+    fn run(
+        &mut self,
+        action: Action,
+        mods: Mods,
+        session: &mut Session,
+        clipboard: &mut Clipboard,
+    ) -> Result<Effect, Refused> {
         match action {
             Action::ZoomIn => session.zoom_step(true),
             Action::ZoomOut => session.zoom_step(false),
             Action::ZoomReset => session.zoom_reset(),
             Action::Fit | Action::Measures => return Ok(Effect::Window(action)),
             Action::Cancel => {
-                return Ok(match self.cancel(session) {
-                    Effect::Taken => Effect::Taken,
-                    _ => Effect::Window(action),
+                let is_taken = self.cancel(session) == Effect::Taken;
+                return Ok(if self.disarm() || is_taken {
+                    Effect::Taken
+                } else {
+                    Effect::Window(action)
                 });
             }
             _ if self.hand.is_some() => {}
@@ -501,14 +651,20 @@ impl Tools {
             }
             _ => {
                 self.settle(session)?;
-                return self.play(action, mods, session);
+                return self.play(action, mods, session, clipboard);
             }
         }
         Ok(Effect::None)
     }
 
     /// Ce qui ne se fait pas pendant un geste.
-    fn play(&mut self, action: Action, mods: Mods, session: &mut Session) -> Result<Effect, Refused> {
+    fn play(
+        &mut self,
+        action: Action,
+        mods: Mods,
+        session: &mut Session,
+        clipboard: &mut Clipboard,
+    ) -> Result<Effect, Refused> {
         match action {
             Action::Undo => _ = session.undo()?,
             Action::Redo => _ = session.redo()?,
@@ -518,8 +674,46 @@ impl Tools {
                 let notice = texts::removed(&report, session.version());
                 return Ok(notice.map_or(Effect::None, Effect::Say));
             }
-            Action::PickSelect => self.tool = Tool::Select,
-            Action::PickHand => self.tool = Tool::Hand,
+            Action::PickSelect | Action::PickHand => {
+                self.disarm();
+                self.tool = if action == Action::PickHand {
+                    Tool::Hand
+                } else {
+                    Tool::Select
+                };
+            }
+            Action::Add => return Ok(Effect::Window(action)),
+            Action::Insert => return Ok(Effect::Insert(self.here(session))),
+            Action::AddSwitch | Action::AddFirewall if session.selection().is_empty() => {
+                let is_switch = action == Action::AddSwitch;
+                let kind = if is_switch { BY_KEY.0 } else { BY_KEY.1 };
+                let at = self.here(session).map(|here| here.plan);
+                let notice = place::pose(kyf_catalog::find_or_generic(kind), at, session)?;
+                return Ok(notice.map_or(Effect::None, Effect::Say));
+            }
+            Action::AddSwitch | Action::AddFirewall => {}
+            Action::Copy => {
+                if let Some(clip) = clipboard.copy(session)? {
+                    let (text, notice) = (clip.text(), texts::copied(clip.count()));
+                    return Ok(Effect::Copied { text, notice });
+                }
+            }
+            Action::Paste => {
+                if clipboard.paste(session)? {
+                    return Ok(Effect::Say(texts::pasted()));
+                }
+            }
+            Action::Duplicate => {
+                let objects = session.selection().to_vec();
+                if session.play(&Command::Duplicate { objects })?.is_some() {
+                    return Ok(Effect::Say(texts::duplicated()));
+                }
+            }
+            Action::Rename => {
+                if let Some(device) = session.selected() {
+                    return Ok(Effect::Rename(device.id.clone()));
+                }
+            }
             Action::Choose => session.choose_current(mods.adds()),
             Action::OpenMenu => {
                 if let Some(at) = menu_place(session) {

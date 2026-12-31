@@ -11,11 +11,11 @@ pub use change::{Live, Refused};
 pub use keyboard::{Spot, Spots};
 
 use crate::focus::{Chosen, Focus, Target};
-use crate::plan::{Plan, Version, fold};
+use crate::plan::{Plan, Version};
 use change::{Drag, Routes};
 use kyf_edit::{History, Ids};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
-use kyf_model::{Device, Document, ObjectId};
+use kyf_model::{Device, Document, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
 use std::collections::{HashMap, HashSet};
@@ -97,6 +97,8 @@ pub struct Session {
     revealed: Revealed,
     view: View,
     size: Point,
+    /// Ce qui couvre les bords du plan.
+    room: Insets,
     hovered: Option<Target>,
     /// Équipements et câbles, sans doublon.
     selection: Vec<ObjectId>,
@@ -134,6 +136,7 @@ impl Session {
             revealed: Revealed::default(),
             view: View::default(),
             size: Point::new(1.0, 1.0),
+            room: Insets::default(),
             hovered: None,
             selection: Vec::new(),
             chosen: Chosen::default(),
@@ -714,6 +717,56 @@ impl Session {
 
     fn middle(&self) -> Point {
         Point::new(self.size.x / 2.0, self.size.y / 2.0)
+    }
+
+    /// Ce que montre le plan au milieu de l'écran.
+    pub fn center(&self) -> Point {
+        self.view.to_plan(self.middle())
+    }
+
+    /// Ce qui couvre les bords du plan à cette image : ce qui se pose sans pointeur va dans ce qui reste.
+    pub fn set_room(&mut self, room: Insets) {
+        self.room = room;
+    }
+
+    /// Ce qui se voit du plan, dans son unité. Tout l'écran si les bords ne laissent rien.
+    pub(crate) fn free_area(&self) -> Rect {
+        let Insets { side, top, bottom } = self.room;
+        let (min, max) = (
+            Point::new(side, top),
+            Point::new(self.size.x - side, self.size.y - bottom),
+        );
+        let screen = if min.x < max.x && min.y < max.y {
+            Rect { min, max }
+        } else {
+            Rect::from_points(Point::default(), self.size)
+        };
+        Rect {
+            min: self.view.to_plan(screen.min),
+            max: self.view.to_plan(screen.max),
+        }
+    }
+
+    /// Ce qu'un panneau posé là cacherait, en pixels : des équipements, puis des étiquettes.
+    pub fn hidden_by(&self, panel: &Rect) -> (f64, f64) {
+        let area = |place: Rect| {
+            let width = place.max.x.min(panel.max.x) - place.min.x.max(panel.min.x);
+            let height = place.max.y.min(panel.max.y) - place.min.y.max(panel.min.y);
+            width.max(0.0) * height.max(0.0)
+        };
+        let written = self.shown(0.0, 0.0, |_| false).filter(|shown| !shown.covered);
+        let written = written.map(|shown| shown.item);
+        let all = written.chain(self.revealed().map(|(item, _)| item));
+        let (mut devices, mut labels) = (0.0, 0.0);
+        for item in all {
+            let sum = match &item.shape {
+                Shape::Icon { .. } => &mut devices,
+                Shape::Label(_) => &mut labels,
+                Shape::Path { .. } | Shape::Ring { .. } => continue,
+            };
+            *sum += item.on_screen(&self.view).map_or(0.0, area);
+        }
+        (devices, labels)
     }
 
     /// Place un point du plan sous un point de l'écran.

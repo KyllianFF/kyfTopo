@@ -1,10 +1,12 @@
 //! Les outils, sans fenêtre : on leur donne des événements, et l'on regarde le document, le choix et l'historique.
 #![cfg(test)]
 
+mod add;
 mod gestures;
 mod keyboard;
 mod random;
 
+use kyf_app::clipboard::Clipboard;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{Action, Arrow, Chord, Key, Mods};
 use kyf_app::tools::{Button, Buttons, Effect, Input, Tools};
@@ -44,6 +46,7 @@ fn trio() -> Document {
 /// Un schéma ouvert, les outils, et de quoi les conduire. Les points sont ceux du plan : la vue fait le reste.
 struct Bench {
     session: Session,
+    clipboard: Clipboard,
     tools: Tools,
     mods: Mods,
     buttons: Buttons,
@@ -60,6 +63,7 @@ impl Bench {
         });
         Self {
             session,
+            clipboard: Clipboard::default(),
             tools: Tools::default(),
             mods: Mods::NONE,
             buttons: Buttons::default(),
@@ -67,7 +71,7 @@ impl Bench {
     }
 
     fn give(&mut self, input: Input) -> Effect {
-        self.tools.handle(input, &mut self.session)
+        self.tools.handle(input, &mut self.session, &mut self.clipboard)
     }
 
     fn screen(&self, x: f64, y: f64) -> Point {
@@ -158,7 +162,7 @@ impl Bench {
     }
 
     fn act(&mut self, action: Action) -> Effect {
-        self.tools.act(action, &mut self.session)
+        self.tools.act(action, &mut self.session, &mut self.clipboard)
     }
 
     fn select(&mut self, names: &str) {

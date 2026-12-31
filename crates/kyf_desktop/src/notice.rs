@@ -14,7 +14,7 @@ use kyf_app::texts::Notice;
 /// Temps à l'écran, en secondes, sans compter celui où le pointeur ou le clavier est dessus.
 pub const STAYS: f64 = 5.0;
 /// Largeur du texte, au plus.
-const WIDTH: f32 = 460.0;
+const WIDTH: f32 = 540.0;
 /// Entre le dessin, le texte et le bouton.
 const GAP: f32 = 11.0;
 
@@ -47,6 +47,11 @@ impl Notices {
         });
     }
 
+    /// Efface le message.
+    pub fn clear(&mut self) {
+        self.shown = None;
+    }
+
     /// Une question est posée : le message attend la réponse sans se montrer, avec le temps qui lui reste.
     pub fn wait(&mut self, ui: &Ui) {
         announce(ui, "message", ui.max_rect().min, "");
@@ -55,24 +60,32 @@ impl Notices {
         }
     }
 
-    /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. Vrai si « Annuler » est cliqué, puis s'il avait le
-    /// clavier.
-    pub fn show(&mut self, ui: &Ui, palette: &Palette, version: Version, bottom: f32) -> (bool, bool) {
+    /// Pose le message au-dessus de la barre, `bottom` pixels plus haut que le bord. `hint` : ce qui se dit quand il n'y en a pas,
+    /// tant qu'il le faut. Vrai si « Annuler » est cliqué, puis s'il avait le clavier.
+    pub fn show(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        version: Version,
+        hint: Option<Notice>,
+        bottom: f32,
+    ) -> (bool, bool) {
         let now = ui.input(|input| input.time);
         self.shown
             .take_if(|shown| shown.version != version || shown.left <= 0.0);
         // Le nœud existe toujours : seul son changement est annoncé.
-        let said = self.shown.as_ref().map(|shown| {
+        let notice = self.shown.as_ref().map(|shown| shown.notice.clone()).or(hint);
+        let said = notice.as_ref().map(|notice| {
             // Le bouton est loin au clavier : la touche se dit avec le message.
-            let undo = shortcuts::of(Action::Undo).filter(|_| shown.notice.undoes == Some(version));
+            let undo = shortcuts::of(Action::Undo).filter(|_| notice.undoes == Some(version));
             let undo = undo.map_or_else(String::new, |line| format!(" {} annule.", line.key()));
-            format!("{}{undo}", shown.notice)
+            format!("{notice}{undo}")
         });
         announce(ui, "message", ui.max_rect().min, &said.unwrap_or_default());
-        let Some(shown) = &mut self.shown else {
+        let Some(notice) = notice else {
             return (false, false);
         };
-        let undoes = shown.notice.undoes == Some(version);
+        let undoes = notice.undoes == Some(version);
         let area = egui::Area::new(egui::Id::unique("Message"))
             .accessible_name("Message")
             .role(Role::Group)
@@ -89,11 +102,12 @@ impl Notices {
                         top: 5,
                         bottom: 5,
                     });
-                frame
-                    .show(ui, |ui| content(ui, palette, &shown.notice, undoes))
-                    .inner
+                frame.show(ui, |ui| content(ui, palette, &notice, undoes)).inner
             });
         let (clicked, has_focus) = area.inner;
+        let Some(shown) = &mut self.shown else {
+            return (false, false);
+        };
         // Le temps s'arrête tant que l'on est dessus.
         let is_held = has_focus || area.response.contains_pointer();
         let before = shown.before.replace(now).unwrap_or(now);

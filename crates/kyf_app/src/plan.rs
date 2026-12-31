@@ -6,7 +6,7 @@
 use crate::focus::{Target, Ties};
 use crate::index::SpatialIndex;
 use kyf_layout::{Hints, Labels, Shortcuts, Texts};
-use kyf_model::{DeviceSize, Document, ObjectId};
+use kyf_model::{DeviceSize, Document, ObjectId, fold};
 use kyf_scene::Scene;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -195,29 +195,6 @@ impl Draft {
         let texts = Texts::of(&self.document);
         Plan::new(self.version, self.document, &texts, Some(&self.memory))
     }
-}
-
-/// Met un texte en minuscules, sans accents. Couvre les lettres latines d'Europe de l'Ouest.
-pub(crate) fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for letter in text.chars().flat_map(char::to_lowercase) {
-        match letter {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
-            'ç' => out.push('c'),
-            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
-            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
-            'ñ' => out.push('n'),
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => out.push('o'),
-            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
-            'ý' | 'ÿ' => out.push('y'),
-            'œ' => out.push_str("oe"),
-            'æ' => out.push_str("ae"),
-            // Les accents écrits à part, comme les rendent certains systèmes.
-            '\u{300}'..='\u{36f}' => {}
-            _ => out.push(letter),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

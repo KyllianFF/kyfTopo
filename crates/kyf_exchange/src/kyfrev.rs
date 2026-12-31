@@ -9,8 +9,8 @@ mod raw;
 
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, Landing, LineStyle, Link,
-    MAX_ALL_INTERFACES, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_SHORT_TEXT, Medium, ModelError,
-    ObjectId, Position,
+    MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_INTERFACES, MAX_LANDING, MAX_NAME, MAX_OBJECTS,
+    MAX_SHORT_TEXT, Medium, ModelError, ObjectId, PortKind, PortNature, Position,
 };
 use labels::{Losses, Ports};
 use raw::{Loose, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawPoint, RawPoints};
@@ -19,13 +19,8 @@ use std::fmt;
 
 /// Taille maximale d'un fichier, en octets.
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
-/// Nombre maximal d'équipements, et de câbles. C'est la limite de kyfRev.
-pub const MAX_OBJECTS: usize = 20_000;
 /// Plus grande coordonnée, en valeur absolue. C'est la limite de kyfRev, qui y ramène ce qui dépasse.
 pub const MAX_COORDINATE: f64 = kyf_model::MAX_COORDINATE;
-
-/// Points de passage de tous les câbles, au plus : dix par câble dans le plus grand schéma.
-pub const MAX_ROUTE_POINTS: usize = 200_000;
 
 const MAX_ID: usize = 64;
 const MAX_KIND: usize = 64;
@@ -391,12 +386,19 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
         .flat_map(|device| device.interfaces.iter().map(move |port| (&device.id, &port.id)))
         .collect();
     let mut links = Vec::with_capacity(raw.liens.items.len());
-    let mut points_left = MAX_ROUTE_POINTS;
+    let mut points_left = MAX_ALL_WAYPOINTS;
+    // Les ports des câbles écartés : ils restent pris.
+    let mut wired_elsewhere = HashSet::new();
     for link in &raw.liens.items {
         let id = object_id(link.id.as_deref())?;
         let (a, b) = (end(&link.a)?, end(&link.b)?);
         if elsewhere.contains(&a.device) || elsewhere.contains(&b.device) {
             report.add(Omission::LinksToOtherPages, 1);
+            wired_elsewhere.extend(
+                [a, b]
+                    .into_iter()
+                    .filter_map(|end| Some((end.device, end.interface?))),
+            );
             continue;
         }
         let drawn = |device: &ObjectId, page: &str| {
@@ -488,6 +490,13 @@ fn read_formats_2_to_4(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device
             ..Link::new(id, a, b, medium(link.support.as_deref()))
         });
     }
+    if !wired_elsewhere.is_empty() {
+        for device in &mut devices {
+            for port in &mut device.interfaces {
+                port.wired_elsewhere = wired_elsewhere.contains(&(device.id.clone(), port.id.clone()));
+            }
+        }
+    }
     Ok((devices, links))
 }
 
@@ -557,10 +566,51 @@ fn bounded(value: f64, most: f64, altered: &mut bool) -> f64 {
     bounded
 }
 
-/// Le format 1 vient des fiches : ses équipements portent leur place, ses câbles n'ont ni identifiant ni port.
+/// Les interfaces d'un équipement du format 1, et celles qu'un câble occupe déjà.
+struct Holder {
+    ports: Vec<Interface>,
+    taken: Vec<bool>,
+}
+
+impl Holder {
+    /// Branche un câble, comme `boutDeLien` de kyfRev : sur l'interface libre de ce nom ; sans nom, sur la première du bon genre ;
+    /// sinon sur `new`, ajoutée. `None` s'il n'y a plus de place. `left` : combien le document peut encore en prendre.
+    fn plug(&mut self, mut new: Interface, number: usize, left: &mut usize) -> Option<ObjectId> {
+        let fits = |port: &Interface| {
+            if new.name.is_empty() {
+                port.kind == new.kind && port.nature == PortNature::Physical
+            } else {
+                port.name == new.name
+            }
+        };
+        let is_free = |(port, taken): (&Interface, &bool)| {
+            fits(port) && (port.shared || (!taken && port.kind != PortKind::Radio))
+        };
+        if let Some(rank) = self.ports.iter().zip(&self.taken).position(is_free) {
+            self.taken[rank] = true;
+            return Some(self.ports[rank].id.clone());
+        }
+        if self.ports.len() >= MAX_INTERFACES || *left == 0 {
+            return None;
+        }
+        *left -= 1;
+        if new.name.is_empty() {
+            new.name = format!("port {number}");
+        }
+        new.shared = self.ports.iter().any(|port| port.shared);
+        let id = new.id.clone();
+        self.ports.push(new);
+        self.taken.push(true);
+        Some(id)
+    }
+}
+
+/// Le format 1 vient des fiches : ses équipements portent leur place, ses câbles n'ont pas d'identifiant et ne nomment que leurs ports.
 fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
     let mut devices = Vec::with_capacity(raw.equipements.items.len());
     let mut places = HashMap::with_capacity(raw.equipements.items.len());
+    let mut holders = Vec::with_capacity(raw.equipements.items.len());
+    let mut ports_left = MAX_ALL_INTERFACES;
     for (rank, device) in raw.equipements.items.iter().enumerate() {
         let id = match device.id.as_deref() {
             Some(text) => object_id(Some(text))?,
@@ -574,10 +624,26 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
         // kyfRev arrondit au pixel les places de ce format.
         let position = position_of(&position, 1.0, report);
         places.insert(id.clone(), (kind, position, rank));
+        // Le fichier ne dit pas les interfaces : ce sont celles du type.
+        let mut port = 0;
+        let mut ports = kyf_catalog::find_or_generic(kind).interfaces(|| {
+            port += 1;
+            ObjectId::new(format!("port-{port}"))
+        });
+        let count = ports.len();
+        ports.truncate(ports_left);
+        ports_left -= ports.len();
+        report.add(Omission::Ports, count - ports.len());
+        holders.push(Holder {
+            taken: vec![false; ports.len()],
+            ports,
+        });
         devices.push(new_device(id, kind, device, position, report));
     }
 
     let mut links = Vec::with_capacity(raw.liens.items.len());
+    // kyfRev compte aussi les liaisons qui deviennent des relations.
+    let mut number = 0;
     for (rank, link) in raw.liens.items.iter().enumerate() {
         let ends = link.de.as_deref().zip(link.vers.as_deref());
         let Some((a, b)) = ends.map(|(a, b)| (ObjectId::new(a), ObjectId::new(b))) else {
@@ -593,6 +659,7 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             report.add(Omission::BrokenLinks, 1);
             continue;
         }
+        number += 1;
         let medium = match link.style.as_deref() {
             Some("vpn") => {
                 report.add(Omission::Relations, 1);
@@ -607,20 +674,27 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             _ => Medium::Copper,
         };
         report.add(Omission::CableNames, usize::from(is_named(&link.libelle)));
-        // Un bout ne note que le nom de son interface : elle est créée. kyfRev invente en plus celles qui n'en ont pas.
+        // Comme dans kyfRev, le genre d'un port suit son câble.
+        let (kind, nature) = match medium {
+            Medium::MultiModeFiber => (PortKind::Fiber, PortNature::Physical),
+            Medium::Radio => (PortKind::Virtual, PortNature::Virtual),
+            _ => (PortKind::Copper, PortNature::Physical),
+        };
         let mut losses = Losses::default();
         let mut dropped = 0;
         let mut end = |device: &ObjectId, holder: usize, side: char, port: &Loose<Box<str>>| {
             let port = port.as_ref().take(&mut losses.wrong);
-            let name = losses.line(port.map_or("", |port| port), MAX_SHORT_TEXT);
-            let holder = devices.get_mut(holder).filter(|_| !name.is_empty());
-            let holder = holder.map(|device: &mut Device| &mut device.interfaces);
-            dropped += usize::from(holder.as_ref().is_some_and(|ports| ports.len() >= MAX_INTERFACES));
-            let interface = holder.filter(|ports| ports.len() < MAX_INTERFACES).map(|ports| {
-                let id = ObjectId::new(format!("port-{rank}-{side}"));
-                ports.push(Interface::new(id.clone(), name));
-                id
-            });
+            let new = Interface {
+                kind,
+                nature,
+                ..Interface::new(
+                    ObjectId::new(format!("port-{rank}-{side}")),
+                    losses.line(port.map_or("", |port| port), MAX_SHORT_TEXT),
+                )
+            };
+            let holder: Option<&mut Holder> = holders.get_mut(holder);
+            let interface = holder.and_then(|holder| holder.plug(new, number, &mut ports_left));
+            dropped += usize::from(interface.is_none());
             End {
                 device: device.clone(),
                 interface,
@@ -654,6 +728,9 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             waypoints: waypoint.into_iter().collect(),
             ..Link::new(ObjectId::new(format!("lien-{rank}")), ends.0, ends.1, medium)
         });
+    }
+    for (device, holder) in devices.iter_mut().zip(holders) {
+        device.interfaces = holder.ports;
     }
     Ok((devices, links))
 }

@@ -1,0 +1,291 @@
+//! Rebrancher un bout de câble et régler des câbles : le critère 8 de « Relier », et ses cas limites.
+
+use crate::{at, done, id, ids, refused};
+use kyf_edit::{
+    Command, Counted, Ids, LinkSetting, Plug, PlugPort, PortBlock, Refusal, Side, Transaction, plan, ports,
+    reconnect_ports,
+};
+use kyf_model::{
+    Aggregate, CableShape, Cabling, Device, Document, End, Interface, Landing, Link, MAX_INTERFACES, Medium,
+    PortKind, Speed,
+};
+
+/// Trois switchs de quatre ports. « ab » est réglé à la main et tient un agrégat de A ; « bc » occupe un port de B et un de C.
+fn net() -> Document {
+    let device = |name: &str, x: f64| {
+        let mut device = Device::new(id(name), "switch", name, at(x, 0.0));
+        let port = |rank: u32| Interface {
+            speed: Speed::from_mbits(1_000 * rank),
+            ..Interface::new(id(&format!("i{rank}")), format!("1/{rank}"))
+        };
+        device.interfaces = (1..=4).map(port).collect();
+        device
+    };
+    let end = |device: &str, port: &str| End {
+        device: id(device),
+        interface: Some(id(port)),
+    };
+    let mut ab = Link::new(id("ab"), end("A", "i1"), end("B", "i1"), Medium::Aoc);
+    ab.waypoints = vec![at(50.0, 47.3), at(60.0, 80.0)];
+    ab.landing = Some(Landing::Vertical(55.0));
+    ab.bend = Some(12.0);
+    ab.speed = Speed::from_mbits(1_000);
+    let bc = Link::new(id("bc"), end("B", "i2"), end("C", "i2"), Medium::Copper);
+    let devices = vec![device("A", 0.0), device("B", 100.0), device("C", 200.0)];
+    Document::new("Essai", devices, vec![ab, bc])
+        .unwrap()
+        .with_aggregates(vec![
+            Aggregate::new(id("po"), id("A"), "Po1", ids("i1 i2")),
+            Aggregate::new(id("po2"), id("C"), "Po2", ids("i2 i3")),
+        ])
+        .unwrap()
+}
+
+fn on(device: &str, port: &str) -> Plug {
+    Plug {
+        device: id(device),
+        port: PlugPort::Existing(id(port)),
+    }
+}
+
+fn elsewhere(link: &str, side: Side, to: Plug) -> Command {
+    Command::Reconnect {
+        link: id(link),
+        side,
+        to,
+    }
+}
+
+/// Critère 8. Un bout suit, tout le reste demeure.
+#[test]
+fn un_cable_rebranche_garde_tout_le_reste() {
+    let start = net();
+    for (side, to, devices, ports) in [
+        (Side::Destination, on("B", "i3"), ["A", "B"], ["1/1", "1/3"]),
+        (Side::Destination, on("C", "i4"), ["A", "C"], ["1/1", "1/4"]),
+        (Side::Source, on("A", "i4"), ["A", "B"], ["1/4", "1/1"]),
+        // L'autre port du même agrégat : seul ce câble l'occupait.
+        (Side::Source, on("A", "i2"), ["A", "B"], ["1/2", "1/1"]),
+        (Side::Source, on("C", "i1"), ["C", "B"], ["1/1", "1/1"]),
+    ] {
+        let (next, report) = done(&start, &elsewhere("ab", side, to.clone()), &mut Ids::seeded(1));
+        let linked = report.linked.unwrap();
+        assert_eq!((linked.id, linked.medium), (id("ab"), Medium::Aoc));
+        assert_eq!(linked.devices, devices);
+        assert_eq!(linked.ports, ports.map(|port| Some(port.to_owned())));
+        // Identifiant, rang, support, débit et tracé compris.
+        let mut expected = start.links()[0].clone();
+        let PlugPort::Existing(port) = to.port else {
+            panic!()
+        };
+        let end = End {
+            device: to.device,
+            interface: Some(port),
+        };
+        match side {
+            Side::Source => expected.a = end,
+            Side::Destination => expected.b = end,
+        }
+        assert_eq!(next.links(), [expected, start.links()[1].clone()]);
+        // Les agrégats restent sur leur équipement.
+        assert_eq!(
+            (next.devices(), next.aggregates()),
+            (start.devices(), start.aggregates())
+        );
+    }
+}
+
+#[test]
+fn rebrancher_au_meme_endroit_ne_fait_aucun_pas() {
+    let start = net();
+    let mut ids = Ids::seeded(1);
+    for (side, port) in [(Side::Source, on("A", "i1")), (Side::Destination, on("B", "i1"))] {
+        let same = plan(&start, &elsewhere("ab", side, port), &mut ids);
+        assert_eq!(same, Ok(Transaction::default()));
+    }
+    // Un bout sans port le reste aussi.
+    let unnamed = Plug {
+        device: id("A"),
+        port: PlugPort::Unnamed,
+    };
+    let command = elsewhere("ab", Side::Source, unnamed);
+    let (next, report) = done(&start, &command, &mut ids);
+    assert_eq!(
+        (&next.links()[0].a.interface, &report.linked.unwrap().ports[0]),
+        (&None, &None)
+    );
+    assert_eq!(plan(&next, &command, &mut ids), Ok(Transaction::default()));
+}
+
+#[test]
+fn un_port_ajoute_vient_avec_le_bout_rebranche() {
+    let start = net();
+    for device in ["B", "C"] {
+        let to = Plug {
+            device: id(device),
+            port: PlugPort::New(PortKind::Fiber),
+        };
+        let (next, report) = done(
+            &start,
+            &elsewhere("ab", Side::Destination, to),
+            &mut Ids::seeded(1),
+        );
+        let port = next.device(&id(device)).unwrap().interfaces.last().unwrap();
+        assert_eq!((port.name.as_str(), port.kind), ("if1", PortKind::Fiber));
+        assert_eq!(next.links()[0].b.interface.as_ref(), Some(&port.id));
+        assert_eq!(report.linked.unwrap().ports[1].as_deref(), Some("if1"));
+    }
+}
+
+/// Les mêmes que pour un câble neuf.
+#[test]
+fn un_rebranchement_impossible_est_refuse() {
+    let start = net();
+    let blocked = |side, port: &str, block| Refusal::PortBlocked {
+        side,
+        port: port.to_owned(),
+        block,
+    };
+    let new = |device: &str, kind| Plug {
+        device: id(device),
+        port: PlugPort::New(kind),
+    };
+    let (source, destination) = (Side::Source, Side::Destination);
+    let unknown = Refusal::UnknownPort {
+        device: id("C"),
+        port: id("z"),
+    };
+    for (link, side, to, refusal) in [
+        (
+            "ab",
+            destination,
+            on("C", "i2"),
+            blocked(destination, "1/2", PortBlock::Taken),
+        ),
+        (
+            "ab",
+            source,
+            on("C", "i3"),
+            blocked(source, "1/3", PortBlock::InAggregate("Po2".to_owned())),
+        ),
+        (
+            "ab",
+            source,
+            new("C", PortKind::Radio),
+            blocked(source, "if1", PortBlock::Radio),
+        ),
+        ("ab", source, on("B", "i1"), Refusal::SamePort),
+        ("ab", source, on("B", "i4"), Refusal::SameDevice),
+        ("ab", destination, new("A", PortKind::Copper), Refusal::SameDevice),
+        ("ab", destination, on("C", "z"), unknown),
+        ("ab", destination, on("z", "i1"), Refusal::UnknownObject(id("z"))),
+        ("A", destination, on("C", "i1"), Refusal::UnknownObject(id("A"))),
+        ("z", destination, on("C", "i1"), Refusal::UnknownObject(id("z"))),
+    ] {
+        assert_eq!(refused(&start, &elsewhere(link, side, to)), refusal);
+    }
+    let mut devices = start.devices().to_vec();
+    let ports = (0..MAX_INTERFACES).map(|rank| Interface::new(id(&format!("p{rank}")), ""));
+    devices[2].interfaces = ports.collect();
+    let wide = Document::new("", devices, start.links()[..1].to_vec()).unwrap();
+    let full = refused(&wide, &elsewhere("ab", destination, new("C", PortKind::Copper)));
+    let (what, most) = (Counted::Interfaces, MAX_INTERFACES);
+    assert_eq!(full, Refusal::TooMany { what, most });
+}
+
+/// Le port que le câble quitte est libre pour lui, et pour lui seul.
+#[test]
+fn le_menu_d_un_bout_detache_libere_ses_ports() {
+    let mut start = net();
+    let menu = reconnect_ports(&start, &id("A"), &id("ab"), Side::Source).unwrap();
+    assert_eq!((menu.free, menu.new_kind), (4, PortKind::Fiber));
+    assert!(menu.ports[0].towards.is_empty() && menu.proposed.is_none());
+    assert_eq!(ports(&start, &id("A"), None, None).unwrap().free, 2);
+    let cable = Command::SetLink {
+        objects: ids("ab"),
+        setting: LinkSetting::Medium(Medium::Copper),
+    };
+    start = done(&start, &cable, &mut Ids::seeded(1)).0;
+    let menu = reconnect_ports(&start, &id("A"), &id("ab"), Side::Source).unwrap();
+    assert_eq!(menu.proposed, Some(id("i1")));
+    let menu = reconnect_ports(&start, &id("B"), &id("ab"), Side::Destination).unwrap();
+    assert_eq!(
+        (menu.free, menu.ports[1].block.clone()),
+        (3, Some(PortBlock::Taken))
+    );
+    // Un support qui va partout suit le genre de l'autre bout, celui qui reste branché.
+    let mut devices = start.devices().to_vec();
+    devices[0].interfaces[0].kind = PortKind::Fiber;
+    devices[2].interfaces[3].kind = PortKind::Fiber;
+    let mut link = start.links()[0].clone();
+    link.medium = Medium::Dac;
+    let mixed = Document::new("", devices, vec![link]).unwrap();
+    for (side, expected, new_kind) in [
+        (Side::Destination, "i4", PortKind::Fiber),
+        (Side::Source, "i1", PortKind::Copper),
+    ] {
+        let menu = reconnect_ports(&mixed, &id("C"), &id("ab"), side).unwrap();
+        assert_eq!((menu.proposed, menu.new_kind), (Some(id(expected)), new_kind));
+    }
+    for (device, link) in [("A", "z"), ("z", "ab")] {
+        let unknown = reconnect_ports(&start, &id(device), &id(link), Side::Source);
+        assert_eq!(unknown, Err(Refusal::UnknownObject(id("z"))));
+    }
+}
+
+#[test]
+fn le_support_et_le_coude_se_reglent_seuls() {
+    let start = net();
+    let set = |document: &Document, objects: &str, setting| {
+        let objects = ids(objects);
+        done(
+            document,
+            &Command::SetLink { objects, setting },
+            &mut Ids::seeded(1),
+        )
+        .0
+    };
+    let first = &start.links()[0];
+    // Un support qui ne va pas à ses ports est accepté ; le débit reste.
+    let next = set(&start, "ab", LinkSetting::Medium(Medium::FibreChannel));
+    let expected = Link {
+        medium: Medium::FibreChannel,
+        ..first.clone()
+    };
+    assert_eq!(next.links()[0], expected);
+    // Tous ceux d'une sélection, en un pas ; un équipement choisi avec eux ne change pas.
+    let next = set(&start, "bc ab A ab", LinkSetting::Shape(CableShape::Angled));
+    assert_eq!(next.devices(), start.devices());
+    for (link, before) in next.links().iter().zip(start.links()) {
+        let shape = Some(CableShape::Angled);
+        assert_eq!(
+            *link,
+            Link {
+                shape,
+                ..before.clone()
+            }
+        );
+    }
+    // Le tracé posé à la main revient avec la forme.
+    let back = set(&next, "ab bc", LinkSetting::Shape(CableShape::Straight));
+    assert_eq!(back.links()[0].waypoints, first.waypoints);
+
+    // Déjà réglé, par lui-même ou par le schéma : aucun pas.
+    let angled = start.clone().with_cabling(Cabling {
+        shape: CableShape::Angled,
+        ..start.cabling()
+    });
+    for (document, setting) in [
+        (&start, LinkSetting::Medium(Medium::Aoc)),
+        (&start, LinkSetting::Shape(CableShape::Straight)),
+        (&angled, LinkSetting::Shape(CableShape::Angled)),
+    ] {
+        assert_eq!(set(document, "ab A", setting), *document);
+    }
+    let straight = set(&angled, "ab", LinkSetting::Shape(CableShape::Straight));
+    assert_eq!(straight.links()[0].shape, Some(CableShape::Straight));
+
+    let (objects, setting) = (ids("ab z"), LinkSetting::Medium(Medium::Usb));
+    let unknown = refused(&start, &Command::SetLink { objects, setting });
+    assert_eq!(unknown, Refusal::UnknownObject(id("z")));
+}

@@ -12,4 +12,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+kyf_catalog.workspace = true
 kyf_model.workspace = true

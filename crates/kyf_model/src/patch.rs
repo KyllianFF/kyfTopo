@@ -15,6 +15,14 @@ pub struct Change<T> {
 }
 
 impl<T> Change<T> {
+    /// Un objet ajouté.
+    pub fn added(rank: usize, after: T) -> Self {
+        Self {
+            before: None,
+            after: Some((rank, after)),
+        }
+    }
+
     /// Un objet retiré.
     pub fn removed(rank: usize, before: T) -> Self {
         Self {

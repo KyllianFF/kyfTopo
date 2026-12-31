@@ -1,0 +1,531 @@
+//! Changer le nom d'un équipement : sur place (F2, double clic), ou dans la petite barre près de lui (planche 2C).
+
+use crate::theme::{Palette, SMALL, TEXT, background, regular, shadow, strong};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Look, announce, enter_field, panel_frame, strip};
+use eframe::egui::{
+    self, Color32, Context, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, TextBuffer, Ui,
+    accesskit::Role,
+    pos2,
+    text::{CCursor, CCursorRange},
+    text_edit::TextEditState,
+    vec2,
+};
+use kyf_app::model::{MAX_NAME, ObjectId};
+use kyf_app::plan::Version;
+use kyf_app::session::Session;
+use kyf_scene::label::{NAME_SIZE, Side, text_size};
+use kyf_scene::{Point, View};
+
+/// Taille du nom dans le champ, au moins : de loin, il reste lisible.
+const SMALLEST: f32 = 12.0;
+/// Largeur du champ : au moins, au plus.
+const FIELD: (f32, f32) = (96.0, 260.0);
+/// Ce que le champ ajoute au texte : de chaque côté, puis en haut et en bas.
+const FIELD_PAD: (f32, f32) = (4.0, 5.0);
+/// Largeur du nom dans la petite barre.
+const BAR_FIELD: f32 = 116.0;
+/// Entre un équipement et la petite barre : son relief et son cadre.
+const AWAY: f32 = 20.0;
+/// Entre le champ et la phrase du refus.
+const REFUSAL: f32 = 5.0;
+/// Ce que dit le champ au lecteur d'écran.
+const NAME: &str = "Nom de l'équipement";
+
+/// Où l'on écrit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spot {
+    /// À la place du nom, sur le plan.
+    Plan,
+    /// Dans la petite barre.
+    Bar,
+}
+
+impl Spot {
+    /// Le nom du champ pour egui.
+    fn id(self) -> Id {
+        Id::unique(match self {
+            Self::Plan => "Nom sur le plan",
+            Self::Bar => "Nom dans la barre",
+        })
+    }
+}
+
+struct Editing {
+    device: ObjectId,
+    spot: Spot,
+    text: String,
+    /// Pourquoi le nom est refusé.
+    refusal: Option<String>,
+    is_new: bool,
+    /// Son texte a été tapé avant qu'il n'arrive : le curseur va à la fin, au lieu de tout choisir.
+    is_typed: bool,
+    /// Le champ est à l'écran depuis la dernière image, ou vient de s'ouvrir.
+    is_shown: bool,
+    /// Sa place.
+    field: Rect,
+}
+
+impl Editing {
+    /// Écrit ce qui est tapé dans ces événements, que le champ ne verra pas : il n'est pas encore là, ou il se ferme.
+    fn catch_up(&mut self, ctx: &Context, events: &[Event]) {
+        let id = self.spot.id();
+        let end = CCursor::new(self.text.chars().count());
+        let mut chosen = if self.is_new {
+            let start = if self.is_typed { end } else { CCursor::new(0) };
+            CCursorRange::two(start, end)
+        } else if ctx.memory(|memory| memory.has_focus(id)) {
+            let state = TextEditState::load(ctx, id);
+            let chosen = state.and_then(|state| state.cursor.char_range());
+            chosen.unwrap_or(CCursorRange::one(end))
+        } else {
+            return;
+        };
+        for event in events {
+            let at = match event {
+                Event::Text(text) | Event::Paste(text) => {
+                    let mut at = self.text.delete_selected(&chosen);
+                    let text = text.replace(['\r', '\n'], " ");
+                    self.text.insert_text_at(&mut at, &text, MAX_NAME);
+                    at
+                }
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } if chosen.is_empty() => self.text.delete_previous_char(chosen.primary),
+                Event::Key {
+                    key: Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } if !chosen.is_empty() => self.text.delete_selected(&chosen),
+                _ => continue,
+            };
+            chosen = CCursorRange::one(at);
+            self.is_typed = true;
+        }
+    }
+}
+
+/// Ce qui se passe ensuite.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// Le clavier revient à l'équipement.
+    Back,
+    /// Le nom de l'équipement suivant s'ouvre, ou du précédent.
+    Next { forward: bool },
+    /// Un clic ailleurs : le clavier ne revient pas.
+    Leave,
+}
+
+/// Un nom à garder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub device: ObjectId,
+    pub name: String,
+    pub then: Then,
+}
+
+/// Le nom en train de changer, s'il y en a un.
+#[derive(Default)]
+pub struct Rename {
+    editing: Option<Editing>,
+    /// Où est la petite barre.
+    near: Option<Near>,
+}
+
+/// De quel côté de l'équipement est la petite barre, et pour quoi ce côté a été choisi.
+struct Near {
+    device: ObjectId,
+    seen: (Version, View, Rect, Rect),
+    side: usize,
+}
+
+impl Rename {
+    /// Vrai si l'on écrit un nom.
+    pub fn is_open(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// Vrai si l'on écrit un nom sur le plan.
+    pub fn is_on_plan(&self) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|editing| editing.spot == Spot::Plan)
+    }
+
+    /// La place du nom qui s'écrit, et du refus s'il y en a un.
+    pub fn place(&self) -> Option<(&ObjectId, Rect)> {
+        let editing = self.editing.as_ref()?;
+        let refusal = if editing.refusal.is_some() { 32.0 } else { 0.0 };
+        Some((&editing.device, editing.field.expand2(vec2(0.0, refusal))))
+    }
+
+    /// Ouvre le nom d'un équipement sur le plan, tout choisi. Ce qui reste à lire de cette image est pour lui. Rend le nom à garder,
+    /// si Entrée ou Tab est déjà venue.
+    pub fn open(&mut self, ctx: &Context, device: &ObjectId, name: &str) -> Option<Named> {
+        self.start(device, name, Spot::Plan);
+        let named = self.keys(ctx);
+        if named.is_none()
+            && let Some(editing) = &mut self.editing
+        {
+            let is_typed = |event: &Event| {
+                let is_text = matches!(event, Event::Text(_) | Event::Paste(_));
+                is_text || matches!(event, Event::Key { pressed: true, .. })
+            };
+            let events = ctx.input_mut(|input| {
+                let (typed, rest): (Vec<_>, Vec<_>) =
+                    std::mem::take(&mut input.events).into_iter().partition(is_typed);
+                input.events = rest;
+                typed
+            });
+            editing.catch_up(ctx, &events);
+        }
+        named
+    }
+
+    fn start(&mut self, device: &ObjectId, name: &str, spot: Spot) {
+        self.editing = Some(Editing {
+            device: device.clone(),
+            spot,
+            text: name.to_owned(),
+            refusal: None,
+            is_new: true,
+            is_typed: false,
+            is_shown: true,
+            field: Rect::NOTHING,
+        });
+    }
+
+    /// Revient à l'ancien nom. Rend l'équipement dont on changeait le nom.
+    pub fn close(&mut self) -> Option<ObjectId> {
+        self.editing.take().map(|editing| editing.device)
+    }
+
+    /// À la fin d'une image : un champ qui n'a plus sa place à l'écran se ferme. Rend le nom à garder, comme pour un clic ailleurs.
+    pub fn sweep(&mut self, ctx: &Context) -> Option<Named> {
+        let is_shown = std::mem::take(&mut self.editing.as_mut()?.is_shown);
+        if is_shown {
+            None
+        } else {
+            self.leave(ctx, usize::MAX)
+        }
+    }
+
+    /// Le nom est refusé : le champ reste ouvert, et dit pourquoi.
+    pub fn refuse(&mut self, why: String) {
+        if let Some(editing) = &mut self.editing {
+            editing.refusal = Some(why);
+            (editing.is_new, editing.is_typed) = (true, false);
+        }
+    }
+
+    /// À donner avant que le plan ne voie le clic : appuyer ailleurs garde le nom, ou l'ancien s'il ne reste rien.
+    pub fn left(&mut self, ui: &Ui) -> Option<Named> {
+        let editing = self.editing.as_ref()?;
+        let away = ui.input(|input| {
+            input.events.iter().position(|event| {
+                let Event::PointerButton { pos, pressed, .. } = event else {
+                    return false;
+                };
+                *pressed && !editing.field.contains(*pos)
+            })
+        });
+        self.leave(ui.ctx(), away?)
+    }
+
+    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend le nom à garder ; s'il ne reste
+    /// rien d'écrit, l'ancien reste.
+    pub fn leave(&mut self, ctx: &Context, count: usize) -> Option<Named> {
+        let mut editing = self.editing.take()?;
+        let events: Vec<Event> = ctx.input(|input| input.events.iter().take(count).cloned().collect());
+        editing.catch_up(ctx, &events);
+        (!editing.text.trim().is_empty()).then_some(Named {
+            device: editing.device,
+            name: editing.text,
+            then: Then::Leave,
+        })
+    }
+
+    /// Les touches du champ, prises avant lui, avec ce qui est tapé à la même image juste avant elles.
+    fn keys(&mut self, ctx: &Context) -> Option<Named> {
+        let editing = self.editing.as_mut()?;
+        let spot = editing.spot;
+        if !editing.is_new && !ctx.memory(|memory| memory.has_focus(spot.id())) {
+            return None;
+        }
+        let closes = |event: &Event| match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.matches_logically(Modifiers::NONE) => match (key, spot) {
+                (Key::Enter, _) => Some(Then::Back),
+                (Key::Tab, Spot::Plan) => Some(Then::Next {
+                    forward: !modifiers.shift,
+                }),
+                // Le clavier passe au bouton suivant, ou au précédent : egui s'en charge.
+                (Key::Tab, Spot::Bar) => Some(Then::Leave),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (events, then) = ctx.input_mut(|input| {
+            let mut all = input.events.iter().enumerate();
+            let (rank, then) = all.find_map(|(rank, event)| Some((rank, closes(event)?)))?;
+            Some((input.events.drain(..=rank).collect::<Vec<_>>(), then))
+        })?;
+        editing.catch_up(ctx, &events[..events.len() - 1]);
+        Some(Named {
+            device: editing.device.clone(),
+            name: editing.text.clone(),
+            then,
+        })
+    }
+
+    /// Pose le champ sur le plan, s'il est ouvert. `corner` : le coin du plan. Rend le nom à garder.
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session, corner: Pos2) -> Option<Named> {
+        let is_known = |editing: &Editing| session.document().device(&editing.device).is_some();
+        self.editing.take_if(|editing| !is_known(editing));
+        let named = self.keys(ui.ctx());
+        let editing = self
+            .editing
+            .as_mut()
+            .filter(|editing| editing.spot == Spot::Plan)?;
+        let size = (text_size(NAME_SIZE, session.view().zoom) as f32).max(SMALLEST);
+        let font = strong(size);
+        let wide = ui
+            .painter()
+            .layout_no_wrap(editing.text.clone(), font.clone(), Color32::PLACEHOLDER);
+        let (pad, over) = FIELD_PAD;
+        let width = (wide.size().x + 2.0 * pad + 4.0).clamp(FIELD.0, FIELD.1);
+        let line = wide.size().y;
+        let field = vec2(width, line + 2.0 * over);
+        let on_window = |place: &kyf_scene::Rect| place_on(corner, place);
+        // Le texte ne bouge pas : il est dans le champ là où il était sur le plan.
+        let name = session
+            .name_place()
+            .map(|(side, place)| (side, on_window(&place)));
+        let device = session.place(&editing.device).map(|place| on_window(&place))?;
+        let at = match name {
+            Some((Side::Right, name)) => pos2(name.left() - pad, name.top() - over),
+            Some((Side::Left, name)) => pos2(name.right() + pad - width, name.top() - over),
+            Some((_, name)) => pos2(name.center().x - width / 2.0, name.top() - over),
+            None => pos2(device.center().x - width / 2.0, device.bottom() + 4.0),
+        };
+        let screen = ui.max_rect().shrink(4.0);
+        let at = pos2(
+            at.x.min(screen.right() - width).max(screen.left()),
+            at.y.min(screen.bottom() - field.y).max(screen.top()),
+        );
+        let place = Rect::from_min_size(at, field);
+        editing.field = place;
+        let refusal = editing.refusal.clone();
+        egui::Area::new(Id::unique("Renommer"))
+            .accessible_name("Renommer")
+            .role(Role::Group)
+            .fixed_pos(at)
+            .constrain(false)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                ui.allocate_exact_size(field, Sense::hover());
+                if let Some((_, name)) = name {
+                    // L'adresse, sous le nom, ne dépasse pas du champ.
+                    let painter = ui.ctx().layer_painter(ui.layer_id());
+                    painter.rect_filled(name, 0, background(ui.ctx()));
+                }
+                write(ui, palette, editing, place, font);
+                if let Some(why) = &refusal {
+                    refused(ui, palette, place, why);
+                }
+            });
+        announce(
+            ui,
+            "refusé",
+            ui.max_rect().min,
+            refusal.as_deref().unwrap_or_default(),
+        );
+        named
+    }
+
+    /// Où tient la petite barre : du côté où elle cache le moins d'équipements, puis d'étiquettes. Elle y reste tant que rien ne
+    /// bouge, et à égalité. `None` si l'équipement n'est pas à l'écran, ou si aucun côté n'a la place.
+    fn beside(
+        &mut self,
+        id: &ObjectId,
+        session: &Session,
+        (corner, device): (Pos2, Rect),
+        size: egui::Vec2,
+        free: Rect,
+    ) -> Option<Pos2> {
+        if !free.intersects(device) {
+            return None;
+        }
+        let sides = sides(device, size, free);
+        let before = self.near.take_if(|near| near.device == *id);
+        let seen = (session.plan().version(), session.view(), device, free);
+        let known = before.as_ref().map(|near| near.side);
+        if let Some(near) = before.filter(|near| near.seen == seen) {
+            return sides[self.near.insert(near).side];
+        }
+        // Un équipement qui vient d'arriver attend le plan qui place son nom.
+        if known.is_none() && session.draft().is_some() {
+            return None;
+        }
+        let hides = |at: Pos2| {
+            let place = Rect::from_min_size(at, size).translate(-corner.to_vec2());
+            let point = |pos: Pos2| Point::new(f64::from(pos.x), f64::from(pos.y));
+            session.hidden_by(&kyf_scene::Rect::from_points(point(place.min), point(place.max)))
+        };
+        let costs = sides.iter().enumerate();
+        let costs = costs.filter_map(|(side, at)| Some((side, hides((*at)?))));
+        let (side, _) = costs.min_by(|(one, (a, b)), (two, (c, d))| {
+            let moves = |side: &usize| known.is_some_and(|known| known != *side);
+            let order = a.total_cmp(c).then(b.total_cmp(d));
+            order.then(moves(one).cmp(&moves(two)))
+        })?;
+        self.near = Some(Near {
+            device: id.clone(),
+            seen,
+            side,
+        });
+        sides[side]
+    }
+
+    /// Pose la petite barre près de l'équipement choisi, s'il est seul. `free` : ce que les barres laissent du plan. Rend le nom à
+    /// garder.
+    pub fn bar(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        session: &Session,
+        corner: Pos2,
+        free: Rect,
+    ) -> Option<Named> {
+        let device = session.selected()?;
+        let place = place_on(corner, &session.place(&device.id)?);
+        let connect = Button::text("Connecter", Look::Bare).with(Glyph::Cable).soon();
+        let size = vec2(BAR_FIELD + 9.0 + connect.needs(ui), HEIGHT) + egui::Vec2::splat(10.0);
+        let is_writing = self
+            .editing
+            .as_ref()
+            .is_some_and(|editing| editing.spot == Spot::Bar);
+        let at = self.beside(&device.id, session, (corner, place), size, free)?;
+        let named = if is_writing { self.keys(ui.ctx()) } else { None };
+        // Tab sort du champ, même vide : l'ancien nom reste, comme pour un clic ailleurs.
+        let is_blank = |named: &Named| named.then == Then::Leave && named.name.trim().is_empty();
+        let named = named.map(|named| Named {
+            name: if is_blank(&named) {
+                device.name.clone()
+            } else {
+                named.name
+            },
+            ..named
+        });
+        egui::Area::new(Id::unique("Équipement choisi"))
+            .accessible_name("Équipement choisi")
+            .role(Role::Group)
+            .fixed_pos(at)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                panel_frame(palette).shadow(shadow(palette)).show(ui, |ui| {
+                    strip(ui, |ui| {
+                        let (place, _) = ui.allocate_exact_size(vec2(BAR_FIELD, HEIGHT), Sense::hover());
+                        let place = place.shrink2(vec2(0.0, 2.0));
+                        if let Some(editing) = self.editing.as_mut().filter(|_| is_writing) {
+                            editing.field = place;
+                            write(ui, palette, editing, place, regular(TEXT));
+                            if let Some(why) = editing.refusal.clone() {
+                                refused(ui, palette, place, &why);
+                                announce(ui, "refusé", place.min, &why);
+                            }
+                        } else {
+                            let mut text = device.name.clone();
+                            let field = Field::new(Spot::Bar.id(), NAME).most(MAX_NAME);
+                            let response = field.show(ui, palette, place, &mut text);
+                            if response.has_focus() {
+                                self.start(&device.id, &device.name, Spot::Bar);
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        ui.add_space(8.0);
+                        connect.show(ui, palette);
+                    });
+                });
+            });
+        named
+    }
+}
+
+/// Une place de l'écran, dans la fenêtre.
+fn place_on(corner: Pos2, place: &kyf_scene::Rect) -> Rect {
+    let pos = |point: Point| corner + vec2(point.x as f32, point.y as f32);
+    Rect::from_min_max(pos(place.min), pos(place.max))
+}
+
+/// Les places de la petite barre autour d'un équipement : dessus, dessous, à droite, à gauche. `None` là où elle ne tient pas.
+fn sides(device: Rect, size: egui::Vec2, free: Rect) -> [Option<Pos2>; 4] {
+    let middle = device.center() - size / 2.0;
+    // Au-dessus ou au-dessous, elle peut glisser de côté.
+    let across = middle.x.min(free.right() - size.x).max(free.left());
+    let all = [
+        pos2(across, device.top() - AWAY - size.y),
+        pos2(across, device.bottom() + AWAY),
+        pos2(device.right() + AWAY, middle.y),
+        pos2(device.left() - AWAY - size.x, middle.y),
+    ];
+    all.map(|at| Some(at).filter(|at| free.contains_rect(Rect::from_min_size(*at, size))))
+}
+
+/// Le champ, son texte tout choisi la première fois, sauf si l'on a déjà tapé.
+fn write(ui: &mut Ui, palette: &Palette, editing: &mut Editing, place: Rect, font: egui::FontId) {
+    let id = editing.spot.id();
+    let arrives = editing.is_new && !ui.is_sizing_pass();
+    if arrives {
+        editing.is_new = false;
+        enter_field(ui, id, &editing.text, !editing.is_typed);
+        ui.ctx().request_repaint();
+    }
+    editing.is_shown = true;
+    let (pad, _) = FIELD_PAD;
+    let field = Field::new(id, NAME)
+        .font(font)
+        .room(pad, pad)
+        .most(MAX_NAME)
+        .arrives(arrives);
+    // Sur le plan, Tab passe au nom suivant.
+    let field = if editing.spot == Spot::Plan {
+        field.keeps_tab()
+    } else {
+        field
+    };
+    let field = field.wrong(editing.refusal.is_some());
+    if field.show(ui, palette, place, &mut editing.text).changed() {
+        editing.refusal = None;
+    }
+}
+
+/// La phrase du refus, sous le champ ; au-dessus en bas de la fenêtre.
+fn refused(ui: &Ui, palette: &Palette, field: Rect, why: &str) {
+    let screen = ui.ctx().content_rect().shrink(4.0);
+    let painter = ui.ctx().layer_painter(ui.layer_id());
+    let galley = painter.layout_no_wrap(why.to_owned(), regular(SMALL), palette.alert);
+    let size = galley.size() + vec2(16.0, 10.0);
+    let below = field.bottom() + REFUSAL;
+    let top = if below + size.y <= screen.bottom() {
+        below
+    } else {
+        field.top() - REFUSAL - size.y
+    };
+    let left = field.left().min(screen.right() - size.x).max(screen.left());
+    let place = Rect::from_min_size(pos2(left, top), size);
+    let line = Stroke::new(1.0, palette.alert);
+    painter.rect(
+        place,
+        crate::theme::RADIUS_TOUCH,
+        palette.surface,
+        line,
+        StrokeKind::Inside,
+    );
+    painter.galley(place.min + vec2(8.0, 5.0), galley, palette.alert);
+}

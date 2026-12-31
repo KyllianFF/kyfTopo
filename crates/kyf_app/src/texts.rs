@@ -1,8 +1,9 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
 use crate::plan::Version;
-use kyf_edit::Report;
-use kyf_model::{Device, Document, End, Link, Medium};
+use crate::session::Refused;
+use kyf_edit::{Counted, Refusal, Report};
+use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium};
 use std::fmt;
 
 /// Un message bref, à montrer en bas du plan.
@@ -69,6 +70,71 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
         text += &locked;
     }
     (!text.is_empty()).then_some(Notice { name, text, undoes })
+}
+
+/// Un équipement posé sans pointeur : on dit où. `kind` : le nom de son type.
+pub fn placed(kind: &str, name: &str) -> Notice {
+    plain(format!("{kind} posé au centre du plan : {name}."))
+}
+
+/// Des équipements copiés.
+pub fn copied(devices: usize) -> Notice {
+    let devices = count(devices);
+    plain(format!(
+        "Copié ({devices}) : Ctrl+V pour coller, ici ou dans un autre schéma."
+    ))
+}
+
+/// La copie est collée.
+pub fn pasted() -> Notice {
+    plain("Collé.".to_owned())
+}
+
+/// Copié et collé d'un coup.
+pub fn duplicated() -> Notice {
+    plain("Dupliqué.".to_owned())
+}
+
+/// Un équipement a un autre nom.
+pub fn renamed(name: &str) -> Notice {
+    plain(format!("Renommé : {name}."))
+}
+
+/// Une tuile est en main. `kind` : le nom de son type.
+pub fn armed(kind: &str) -> Notice {
+    plain(format!(
+        "{kind} : cliquez sur le plan à l'endroit voulu. Échap pour renoncer."
+    ))
+}
+
+/// Une action refusée : rien n'a changé.
+pub fn refused(refused: &Refused) -> Notice {
+    plain(match refused {
+        Refused::Command(Refusal::EmptyName) => "Un équipement doit avoir un nom.".to_owned(),
+        Refused::Command(Refusal::NameTooLong) => format!("Un nom a {MAX_NAME} caractères au plus."),
+        Refused::Command(Refusal::TooMany { what, most }) => {
+            let what = match what {
+                Counted::Devices => "équipements",
+                Counted::Links => "câbles",
+                Counted::Aggregates => "agrégats",
+                Counted::Interfaces => "interfaces",
+                Counted::Waypoints => "points de passage",
+            };
+            format!(
+                "Rien n'a été ajouté : un schéma a {} {what} au plus.",
+                count(*most)
+            )
+        }
+        _ => format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
+    })
+}
+
+fn plain(text: String) -> Notice {
+    Notice {
+        name: None,
+        text,
+        undoes: None,
+    }
 }
 
 /// Ce qui est choisi, en un mot : « 3 éléments ».

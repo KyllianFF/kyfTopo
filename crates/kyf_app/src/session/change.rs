@@ -9,7 +9,7 @@ use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
 use kyf_layout::{Gesture, Hints, Lost};
-use kyf_model::{Document, ModelError, ObjectId, Position};
+use kyf_model::{Device, Document, ModelError, ObjectId, Position};
 use kyf_scene::{Point, Scene};
 use std::collections::HashSet;
 use std::fmt;
@@ -128,8 +128,8 @@ pub(super) struct Drag {
 }
 
 impl Session {
-    /// Joue une commande : un pas à annuler. Rend ce qui est parti ; `None` si rien n'a changé. Pendant un déplacement, elle est
-    /// ignorée.
+    /// Joue une commande : un pas à annuler. Rend ce qui est parti ou arrivé ; `None` si rien n'a changé. Ce qui arrive est choisi, et
+    /// seul choisi. Pendant un déplacement, elle est ignorée.
     ///
     /// # Errors
     /// Une commande impossible : rien ne change.
@@ -164,6 +164,10 @@ impl Session {
             self.remember(Arc::new(memory));
         }
         self.change(next);
+        if let Some(first) = report.added.first() {
+            self.move_keyboard(&first.id);
+            self.select_only(report.added.iter().map(|added| added.id.clone()));
+        }
         Ok((true, report))
     }
 
@@ -418,6 +422,13 @@ impl Session {
     /// ne change.
     pub fn aside(&self) -> &Arc<HashSet<Target>> {
         &self.aside
+    }
+
+    /// Les équipements que le plan ne montre pas encore : arrivés, ou revenus. Vide une fois le plan à jour.
+    pub fn arriving(&self) -> impl Iterator<Item = &Device> {
+        let is_late = self.version != self.plan.version();
+        let devices = self.document.devices().iter().filter(move |_| is_late);
+        devices.filter(|device| self.plan.document().rank(&device.id).is_none())
     }
 
     /// Le décalage du déplacement en cours. `None` s'il n'y en a pas : [`Session::live`] montre aussi le dernier.

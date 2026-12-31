@@ -45,6 +45,8 @@ pub enum Key {
     Space,
     /// Échap.
     Escape,
+    /// F2.
+    F2,
     /// La touche Menu.
     Menu,
     /// F10.
@@ -154,6 +156,7 @@ impl Chord {
             Key::Enter => text += "Entrée",
             Key::Space => text += "Espace",
             Key::Escape => text += "Échap",
+            Key::F2 => text += "F2",
             Key::Menu => text += "Menu",
             Key::F10 => text += "F10",
             Key::F12 => text += "F12",
@@ -177,6 +180,22 @@ pub enum Action {
     PickSelect,
     /// Prendre la main.
     PickHand,
+    /// Ouvrir ou fermer le catalogue. À la fenêtre.
+    Add,
+    /// Chercher un équipement à poser sous le pointeur.
+    Insert,
+    /// Poser un switch sous le pointeur, si rien n'est choisi.
+    AddSwitch,
+    /// Poser un pare-feu, de même.
+    AddFirewall,
+    /// Copier les équipements choisis et leurs câbles.
+    Copy,
+    /// Coller la copie.
+    Paste,
+    /// Copier et coller d'un coup, juste à côté.
+    Duplicate,
+    /// Changer le nom de l'équipement choisi, s'il est seul.
+    Rename,
     /// Déplacer ce qui est choisi, ou le plan si rien ne l'est.
     Step(Arrow),
     /// Choisir l'objet qui a le clavier.
@@ -293,6 +312,62 @@ pub const ALL: &[Shortcut] = &[
         chords: &[Chord::key(Key::Delete), Chord::key(Key::Backspace)],
         name: "Supprimer",
         tip: "Supprimer (Suppr) ; Ctrl+Z annule",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Add,
+        chords: &[sign('a')],
+        name: "Ajouter",
+        tip: "Ajouter un équipement (A) ; « / » sur le plan insère sous le pointeur",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Insert,
+        chords: &[sign('/')],
+        name: "Insérer sous le pointeur",
+        tip: "Insérer un équipement sous le pointeur (/)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::AddSwitch,
+        chords: &[sign('s')],
+        name: "Poser un switch",
+        tip: "Poser un switch sous le pointeur (S), quand rien n'est choisi",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::AddFirewall,
+        chords: &[sign('f')],
+        name: "Poser un pare-feu",
+        tip: "Poser un pare-feu sous le pointeur (F), quand rien n'est choisi",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Copy,
+        chords: &[ctrl('c')],
+        name: "Copier",
+        tip: "Copier (Ctrl+C)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Paste,
+        chords: &[ctrl('v')],
+        name: "Coller",
+        tip: "Coller (Ctrl+V)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Duplicate,
+        chords: &[ctrl('d')],
+        name: "Dupliquer",
+        tip: "Dupliquer (Ctrl+D)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Rename,
+        chords: &[Chord::key(Key::F2)],
+        name: "Renommer",
+        tip: "Renommer (F2)",
         repeats: false,
     },
     step(

@@ -79,6 +79,8 @@ pub struct State<'a> {
     pub sample: Option<Sample>,
     /// L'outil en main.
     pub tool: Tool,
+    /// Le catalogue est ouvert, ou une tuile est en main.
+    pub adds: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -101,7 +103,7 @@ fn tool(action: Action, glyph: Glyph) -> Button<'static> {
     Button::glyph(name, glyph).tip(tip)
 }
 
-fn key(action: Action) -> String {
+pub fn key(action: Action) -> String {
     shortcuts::of(action).map_or_else(String::new, |line| line.key())
 }
 
@@ -161,11 +163,16 @@ fn commands(tier: Tier) -> Vec<Slot<'static>> {
 }
 
 /// L'îlot du bas.
-fn tools<'a>(tier: Tier, held: Tool, zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> {
-    let pick = |action, glyph, own| Some((tool(action, glyph).held(held == own), Does::Do(action)));
+fn tools<'a>(tier: Tier, (held, adds): (Tool, bool), zoom: (&'a str, &'a str)) -> Vec<Slot<'a>> {
+    let pick = |action, glyph, own| {
+        let is_held = held == own && !adds;
+        Some((tool(action, glyph).held(is_held), Does::Do(action)))
+    };
     let select = pick(Action::PickSelect, Glyph::Select, Tool::Select);
     let hand = pick(Action::PickHand, Glyph::Hand, Tool::Hand);
-    let add = soon(Button::text("Ajouter", Look::Primary).with(Glyph::Plus));
+    let (name, tip) = shortcuts::of(Action::Add).map_or(("", ""), |line| (line.name, line.tip));
+    let add = Button::text(name, Look::Primary).with(Glyph::Plus).tip(tip);
+    let add = Some((add.held(adds), Does::Do(Action::Add)));
     let list = |name| soon(soon_list(name));
     let arrange = soon(Button::glyph("Réorganiser", Glyph::Arrange).opens_list());
     let view = soon(Button::glyph("Affichage", Glyph::Eye).opens_list());
@@ -261,7 +268,7 @@ impl Bars {
             None => room - samples - BETWEEN - 2.0 * ISLAND_PAD,
         };
         // Le pourcentage ne change pas la largeur : la sienne est fixe.
-        let fits = |tier: &Tier| width(ui, &tools(*tier, Tool::Select, ("", ""))) <= room;
+        let fits = |tier: &Tier| width(ui, &tools(*tier, (Tool::Select, false), ("", ""))) <= room;
         Self {
             top,
             bottom: tiers().find(fits).unwrap_or(Tier::Narrow),
@@ -331,7 +338,7 @@ impl Bars {
         );
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
-        let bottom = tools(self.bottom, state.tool, (&name, &percent));
+        let bottom = tools(self.bottom, (state.tool, state.adds), (&name, &percent));
         let anchor = Align2::CENTER_BOTTOM;
         self.island(ui, palette, "Outils", anchor, 0.0, bottom, &mut asks);
         asks
@@ -432,7 +439,7 @@ fn bottom_menu(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     }
 }
 
-fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
+pub fn drop_down(button: &Response, palette: &Palette, name: &str, content: impl FnOnce(&mut Ui)) {
     Popup::menu(button)
         .anchor(button.rect.expand(ISLAND_PAD))
         .accessible_name(name)

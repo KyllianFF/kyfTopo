@@ -3,15 +3,18 @@
 pub mod app;
 mod bar;
 pub mod canvas;
+mod catalog;
 mod closing;
 pub mod drawings;
 mod input;
+mod insert;
 mod menu;
 pub mod meter;
 #[cfg(windows)]
 pub mod native;
 mod notice;
 pub mod relief;
+mod rename;
 mod search;
 mod still;
 pub mod theme;

@@ -1,6 +1,7 @@
 //! Des suites d'événements au hasard, à graine fixe : les invariants 11 et 12 du plan, et le critère 10.
 
 use crate::{Bench, Buttons, trio};
+use kyf_app::catalog;
 use kyf_app::samples::{self, Template};
 use kyf_app::shortcuts::{Action, Arrow, Key, Mods};
 use kyf_app::tools::{Button, Effect, Input};
@@ -41,7 +42,7 @@ impl Dice {
 
     fn key(&mut self) -> (Mods, Key) {
         let arrow = Arrow::ALL[self.roll(4)];
-        match self.roll(12) {
+        match self.roll(14) {
             0..=4 => ([Mods::NONE, Mods::SHIFT][self.roll(2)], Key::Arrow(arrow)),
             5 => (Mods::NONE, Key::Delete),
             6 => (Mods::CTRL, Key::Char(['a', 'z', 'y'][self.roll(3)])),
@@ -49,6 +50,8 @@ impl Dice {
             8 => (Mods::NONE, Key::Space),
             9 => (Mods::NONE, Key::Enter),
             10 => (Mods::SHIFT, Key::F10),
+            11 => (Mods::NONE, Key::Char(['s', 'f'][self.roll(2)])),
+            12 => (Mods::CTRL, Key::Char(['c', 'v', 'd'][self.roll(3)])),
             _ => (Mods::CTRL, Key::Char(['z', 'y'][self.roll(2)])),
         }
     }
@@ -87,7 +90,7 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
         Button::Middle,
     ][dice.roll(5)];
     let at = dice.point(bench);
-    let effect = match dice.roll(12) {
+    let effect = match dice.roll(13) {
         0 | 1 => {
             bench.mods = dice.mods();
             bench.press_at(at, button)
@@ -105,6 +108,17 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
         10 => {
             let (_, key) = dice.key();
             bench.give(Input::KeyUp(key))
+        }
+        11 => {
+            let kinds = catalog::all();
+            let kind = &kinds[dice.roll(kinds.len())];
+            if dice.roll(2) == 0 {
+                bench.tools.arm(kind);
+            } else {
+                bench.tools.carry(kind, &mut bench.session);
+                bench.buttons.primary = true;
+            }
+            Effect::None
         }
         _ => {
             if dice.roll(4) == 0 {
@@ -215,7 +229,7 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
 #[test]
 fn tout_s_annule_et_se_retablit() {
     let mut dice = Dice(0x3b10);
-    let (mut steps, mut deleted) = (0, 0);
+    let (mut steps, mut deleted, mut added) = (0, 0, 0);
     for start in documents() {
         let locked: Vec<Device> = start
             .devices()
@@ -237,7 +251,8 @@ fn tout_s_annule_et_se_retablit() {
                     .iter()
                     .all(|device| last.device(&device.id) == Some(device))
             );
-            deleted += start.devices().len() - last.devices().len();
+            deleted += missing(&start, &last);
+            added += missing(&last, &start);
             let chosen = bench.session.selection();
             let links: Vec<_> = last.links().iter().map(|link| &link.id).collect();
             assert!(
@@ -260,7 +275,14 @@ fn tout_s_annule_et_se_retablit() {
             assert_eq!(&**bench.session.plan().document(), &last);
         }
     }
-    assert!(steps > 400 && deleted > 50, "{steps} pas, {deleted} supprimés");
+    let counts = format!("{steps} pas, {deleted} supprimés, {added} ajoutés");
+    assert!(steps > 400 && deleted > 50 && added > 50, "{counts}");
+}
+
+/// Les équipements du premier que le second n'a pas.
+fn missing(of: &Document, other: &Document) -> usize {
+    let devices = of.devices().iter();
+    devices.filter(|device| other.rank(&device.id).is_none()).count()
 }
 
 /// Invariant 12 : un plan calculé avant un autre changement est jeté, même au milieu d'un geste.

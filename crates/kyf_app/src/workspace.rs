@@ -1,5 +1,6 @@
-//! Les schémas ouverts. Chacun garde ses changements, ses annulations et sa vue quand on passe à un autre.
+//! Les schémas ouverts. Chacun garde ses changements, ses annulations et sa vue quand on passe à un autre. La copie est à tous.
 
+use crate::clipboard::Clipboard;
 use crate::session::Session;
 use kyf_model::Document;
 
@@ -10,6 +11,7 @@ pub struct Workspace<K> {
     all: Vec<(K, Session)>,
     /// Le rang de celui qui se voit.
     shown: usize,
+    clipboard: Clipboard,
 }
 
 impl<K: PartialEq> Workspace<K> {
@@ -18,6 +20,7 @@ impl<K: PartialEq> Workspace<K> {
         Self {
             all: vec![(key, session)],
             shown: 0,
+            clipboard: Clipboard::default(),
         }
     }
 
@@ -34,6 +37,11 @@ impl<K: PartialEq> Workspace<K> {
     /// Le même, pour le changer.
     pub fn session_mut(&mut self) -> &mut Session {
         &mut self.all[self.shown].1
+    }
+
+    /// Le même, avec la copie : ce qu'il faut aux outils.
+    pub fn desk(&mut self) -> (&mut Session, &mut Clipboard) {
+        (&mut self.all[self.shown].1, &mut self.clipboard)
     }
 
     /// Passe à un schéma. Déjà ouvert, il est rendu tel qu'on l'a laissé ; sinon `read` le lit. Vrai s'il vient d'être ouvert : sa
