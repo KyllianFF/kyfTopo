@@ -248,7 +248,7 @@ fn examples(texts: &[&str]) -> String {
 }
 
 /// Les raisons, dans l'ordre où elles se lisent.
-pub(super) const APPROXIMATED: [Reason; 17] = [
+pub(super) const APPROXIMATED: [Reason; 18] = [
     Reason::TouchingCable,
     Reason::GroupedCable,
     Reason::Arrow,
@@ -266,8 +266,9 @@ pub(super) const APPROXIMATED: [Reason; 17] = [
     Reason::UnknownMedium,
     Reason::StrayObject,
     Reason::MergedPage,
+    Reason::HalfReadVlan,
 ];
-pub(super) const LEFT_OUT: [Reason; 36] = [
+pub(super) const LEFT_OUT: [Reason; 38] = [
     Reason::LooseCable,
     Reason::CableToDrawing,
     Reason::CableToOtherPage,
@@ -279,6 +280,8 @@ pub(super) const LEFT_OUT: [Reason; 36] = [
     Reason::EmptyAggregate,
     Reason::LostMember,
     Reason::StrayPlace,
+    Reason::StrayRoute,
+    Reason::Nameless,
     Reason::UnreadVlan,
     Reason::UnreadValue,
     Reason::Details(Detailed::Devices),
@@ -422,6 +425,18 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         Reason::EmptyAggregate => (
             "agrégat sans équipement ou sans port connu",
             "agrégats sans équipement ou sans port connu",
+        ),
+        Reason::StrayRoute => (
+            "tracé de câble sur une page où ce câble n'est pas dessiné",
+            "tracés de câbles sur une page où ces câbles ne sont pas dessinés",
+        ),
+        Reason::Nameless => (
+            "câble ou agrégat sans identifiant valable",
+            "câbles ou agrégats sans identifiant valable",
+        ),
+        Reason::HalfReadVlan => (
+            "VLAN au nom ou à la couleur illisible, repris sans",
+            "VLAN au nom ou à la couleur illisibles, repris sans",
         ),
         Reason::UnreadVlan => ("VLAN illisible ou de trop", "VLAN illisibles ou de trop"),
         Reason::UnreadValue => (

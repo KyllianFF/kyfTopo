@@ -55,8 +55,10 @@ pub enum Omission {
     LoopLinks,
     /// Interfaces sans identifiant à elles, ou de trop.
     Ports,
-    /// VLAN de trop, ou qui ne se lisent pas en entier.
+    /// VLAN de trop, ou sans numéro lisible.
     Vlans,
+    /// VLAN repris, dont le nom ou la couleur ne se lit pas.
+    HalfReadVlans,
     /// Objets dont une valeur ne se lit pas, ou est un mot inconnu : une adresse, un débit, un VLAN, un choix d'affichage, ou
     /// l'interface d'un câble que son équipement n'a pas.
     LabelDetails,
@@ -92,6 +94,10 @@ pub enum Omission {
     StrayObjects,
     /// Places d'équipements et tracés de câbles sans page connue, ou en double.
     StrayPlaces,
+    /// Tracés de câbles sur une page où leurs deux équipements ne sont pas dessinés.
+    StrayRoutes,
+    /// Câbles et agrégats sans identifiant valable.
+    Nameless,
     /// Textes raccourcis, parce que trop longs.
     ShortenedTexts,
     /// Positions trop lointaines, ramenées au bord.
@@ -352,9 +358,8 @@ impl Shared {
     fn read(raw: &mut Raw, ids: HashSet<ObjectId>, report: &mut Report) -> Self {
         let mut wrong = false;
         let vlans = std::mem::take(&mut raw.vlans);
-        let (vlans, lost, cut) = labels::vlans(vlans.take(&mut wrong).unwrap_or_default(), ids);
-        report.add(Omission::Vlans, lost + usize::from(wrong));
-        report.add(Omission::ShortenedTexts, cut);
+        let vlans = labels::vlans(vlans.take(&mut wrong).unwrap_or_default(), ids, report);
+        report.add(Omission::Vlans, usize::from(wrong));
         let mut wrong = false;
         let labels = labels::settings(
             std::mem::take(&mut raw.affichage),
@@ -436,6 +441,10 @@ fn read_aggregates(
     // Les interfaces des équipements qui ont un agrégat, et d'eux seulement.
     let mut ports: HashMap<ObjectId, HashSet<&ObjectId>> = HashMap::new();
     for (own_rank, aggregate) in raw.agregats.items.iter_mut().enumerate() {
+        // Son équipement n'a pas plus de ports ici que sur les pages d'avant : inutile d'y rechercher les siens.
+        if empty.contains(&own_rank) {
+            continue;
+        }
         let device = aggregate.equipement.as_deref().map(ObjectId::new);
         let rank = device.as_ref().and_then(|device| plan.ranks.get(device)).copied();
         let Some(device) = device.and_then(|device| document.device(&device)) else {

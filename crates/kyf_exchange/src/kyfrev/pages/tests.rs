@@ -355,6 +355,14 @@ fn une_page_inconnue_se_dit() {
         ),
         [(Reason::StrayPlace, 3)]
     );
+    // La page existe, mais un seul des deux équipements y est.
+    assert_eq!(
+        with(
+            r#"{ "id": "a", "page": "p1", "ailleurs": [{ "page": "p2" }] }, { "id": "b", "page": "p1" }"#,
+            r#", "ailleurs": [{ "page": "p2" }, { "page": "p9" }]"#
+        ),
+        [(Reason::StrayRoute, 1), (Reason::StrayPlace, 1)]
+    );
 }
 
 /// Un agrégat est sur chaque page de son équipement. Vide, il ne se compte qu'une fois, et ses ports perdus ne se taisent pas.
@@ -381,6 +389,43 @@ fn un_agregat_dit_ce_qu_il_perd() {
         assert_eq!(page.document.aggregates()[0].members.len(), 1);
         assert_eq!(page.report.count(Reason::LostMember), 3);
     }
+}
+
+/// Vingt mille agrégats de ports inconnus, sur deux cents pages : chacun ne s'examine qu'une fois. Tous les examiner à chaque page prenait
+/// plus d'une minute.
+#[test]
+fn des_agregats_vides_ne_se_relisent_pas_a_chaque_page() {
+    let list =
+        |count: usize, write: &dyn Fn(usize) -> String| (0..count).map(write).collect::<Vec<_>>().join(",");
+    let pages = list(MAX_PAGES, &|rank| format!(r#"{{ "id": "p{rank}" }}"#));
+    let spots = list(MAX_PAGES, &|rank| format!(r#"{{ "page": "p{rank}" }}"#));
+    let members = list(64, &|rank| format!(r#""x{rank}""#));
+    let aggregates = list(MAX_OBJECTS, &|rank| {
+        format!(r#"{{ "id": "g{rank}", "equipement": "a", "membres": [{members}] }}"#)
+    });
+    let json = format!(
+        r#"{{ "format": 4, "pages": [{pages}], "agregats": [{aggregates}],
+            "equipements": [{{ "id": "a", "ailleurs": [{spots}], "interfaces": [{{ "id": "1" }}] }}] }}"#
+    );
+    // Le temps entre la deuxième page et la dernière, face à celui de tout ce qui précède : le même poste sert de mesure aux deux.
+    let start = std::time::Instant::now();
+    let mut second = None;
+    let mut last = start.elapsed();
+    let import = read_with(json.as_bytes(), |now| {
+        last = start.elapsed();
+        if now.page == 2 {
+            second = Some(last);
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!(import.apart.count(Reason::EmptyAggregate), MAX_OBJECTS);
+    let second = second.unwrap();
+    assert!(
+        last - second < second * 10,
+        "{second:?}, puis {:?}",
+        last - second
+    );
 }
 
 /// Un câble laissé ne prend pas le port où il était, et les autres se lisent.
@@ -451,6 +496,9 @@ fn les_modeles_se_lisent_pareil() {
                             | Reason::UnknownMedium
                             | Reason::StrayObject
                             | Reason::StrayPlace
+                            | Reason::StrayRoute
+                            | Reason::Nameless
+                            | Reason::HalfReadVlan
                             | Reason::LostMember
                             | Reason::LooseCable
                     )

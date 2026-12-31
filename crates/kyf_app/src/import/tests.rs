@@ -555,7 +555,8 @@ fn un_schema_de_kyfrev_abime_dit_ce_qui_change() {
             { "id": "b", "page": "p9" }],
         "liens": [{ "id": "l", "a": { "equipement": "a" }, "b": { "equipement": "b" }, "support": "laser" },
             { "id": "m", "a": { "equipement": "a" }, "b": { "equipement": "parti" } }],
-        "agregats": [{ "id": "g", "equipement": "a", "membres": ["1", "7"] }] }"#;
+        "agregats": [{ "id": "g", "equipement": "a", "membres": ["1", "7"] }, { "equipement": "a", "membres": ["1"] }],
+        "vlans": [{ "id": "v", "numero": 10, "nom": "Bureau", "couleur": "bleu" }] }"#;
     let draft = lire("Plan.json", json).unwrap();
     let say = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     assert_eq!(
@@ -564,6 +565,7 @@ fn un_schema_de_kyfrev_abime_dit_ce_qui_change() {
             "1 câble d'un support inconnu, repris en cuivre",
             "1 objet d'une page inconnue, posé sur la première",
             "1 page au même identifiant qu'une autre, réunie à elle\u{a0}: «\u{a0}Étage\u{a0}»",
+            "1 VLAN au nom ou à la couleur illisible, repris sans",
         ]
     );
     assert_eq!(
@@ -573,6 +575,7 @@ fn un_schema_de_kyfrev_abime_dit_ce_qui_change() {
             "2 ports en double, illisibles ou de trop",
             "1 port d'agrégat inconnu ou en double",
             "2 places ou tracés sans page connue, ou en double",
+            "1 câble ou agrégat sans identifiant valable",
         ]
     );
 }

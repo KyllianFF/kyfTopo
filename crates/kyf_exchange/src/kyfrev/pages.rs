@@ -30,7 +30,7 @@ pub struct Plan {
     crossing: usize,
     /// Les noms des pages au même identifiant qu'une autre : ce qu'elles portent est sur la première des deux.
     merged: Vec<String>,
-    /// Ce qui ne se range pas : câbles sans leurs deux bouts, places et tracés d'une page inconnue.
+    /// Ce qui ne se range pas : objets sans identifiant, câbles sans leurs deux bouts, places et tracés d'une page inconnue.
     pub report: Report,
 }
 
@@ -95,9 +95,16 @@ impl Plan {
             }
         }
 
+        // Rien ne cite un câble ni un agrégat : sans identifiant valable, il est laissé, et le reste du schéma se lit.
+        let has_id = |id: &Option<String>| id.as_deref().and_then(interface_id).is_some();
+        let count = raw.liens.items.len() + raw.agregats.items.len();
+        raw.liens.items.retain(|link| has_id(&link.id));
+        raw.agregats.items.retain(|aggregate| has_id(&aggregate.id));
+        let kept = raw.liens.items.len() + raw.agregats.items.len();
+        plan.report.add(Omission::Nameless, count - kept);
+
         let mut drawn = 0;
         for (rank, link) in raw.liens.items.iter().enumerate() {
-            object_id(link.id.as_deref())?;
             let ranks = [&link.a, &link.b].map(|end| {
                 let device = end.as_ref()?.equipement.as_deref()?;
                 plan.ranks.get(&interface_id(device)?).copied()
@@ -129,13 +136,16 @@ impl Plan {
             }
             // Chaque page prend le premier tracé qui la nomme ; les autres ne servent pas.
             let traces = link.ailleurs.items.iter();
-            let traced: HashSet<usize> = traces
-                .filter_map(|trace| plan.page(trace.page.as_deref()?))
-                .filter(|page| own != Some(*page) && common.binary_search(page).is_ok())
-                .collect();
+            let named = traces.filter_map(|trace| plan.page(trace.page.as_deref()?));
+            let (mut traced, undrawn): (Vec<usize>, Vec<usize>) =
+                named.partition(|page| common.binary_search(page).is_ok());
+            traced.retain(|page| own != Some(*page));
+            traced.sort_unstable();
+            traced.dedup();
             plan.report.add(Omission::StrayObjects, usize::from(is_stray));
-            plan.report
-                .add(Omission::StrayPlaces, link.ailleurs.total - traced.len());
+            plan.report.add(Omission::StrayRoutes, undrawn.len());
+            let stray = link.ailleurs.total - undrawn.len() - traced.len();
+            plan.report.add(Omission::StrayPlaces, stray);
         }
         Ok(plan)
     }
@@ -310,6 +320,7 @@ fn reason(omission: Omission) -> Option<Reason> {
         Omission::LoopLinks => Reason::LoopCable,
         Omission::Ports => Reason::ExtraPort,
         Omission::Vlans => Reason::UnreadVlan,
+        Omission::HalfReadVlans => Reason::HalfReadVlan,
         Omission::LabelDetails => Reason::UnreadValue,
         Omission::CableNames => Reason::CableName,
         Omission::PlacedLabels => Reason::PlacedLabel,
@@ -321,6 +332,8 @@ fn reason(omission: Omission) -> Option<Reason> {
         Omission::UnknownMedia => Reason::UnknownMedium,
         Omission::StrayObjects => Reason::StrayObject,
         Omission::StrayPlaces => Reason::StrayPlace,
+        Omission::StrayRoutes => Reason::StrayRoute,
+        Omission::Nameless => Reason::Nameless,
         Omission::HardwareModels => Reason::HardwareModel,
         Omission::Groupings => Reason::Grouping,
         Omission::ShortenedRoutes => Reason::ShortenedRoute,
