@@ -1,0 +1,275 @@
+//! Le compte rendu d'une page : ce qui est repris, ce qui l'est à peu près, ce qui reste dans le fichier.
+
+use super::cells::{Area, Cell};
+use kyf_model::{ObjectId, shorten};
+use std::collections::HashMap;
+
+/// Objets montrés pour une même raison, au plus. Le compte, lui, est toujours entier.
+pub const MAX_ITEMS: usize = 1_000;
+/// Caractères d'un texte cité, au plus.
+const MAX_TEXT: usize = 200;
+
+/// Jusqu'où une chose est reprise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    /// Reprise, mais pas telle quelle.
+    Approximate,
+    /// Laissée dans le fichier.
+    Left,
+}
+
+/// Pourquoi une chose n'est pas reprise, ou pas telle quelle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Reason {
+    /// Câble posé sans être collé : relié à l'équipement que son bout touche.
+    TouchingCable,
+    /// Câble collé à un groupe : relié au seul équipement qui est dedans.
+    GroupedCable,
+    /// Câble avec une flèche : le plan n'en dessine pas.
+    Arrow,
+    /// Câble d'une couleur choisie : le plan garde celle du support.
+    CableColor,
+    /// Câble dont le tracé est coupé : trop de points de passage.
+    ShortenedRoute,
+    /// « Fibre » sans dire laquelle : multimode.
+    GuessedFiber,
+    /// Port écrit au bout de plusieurs câbles : ils le partagent.
+    SharedPort,
+    /// Équipement sans nom : il prend celui de son type.
+    UnnamedDevice,
+    /// Texte trop long, coupé.
+    ShortenedText,
+    /// Place illisible, ou trop loin, ramenée dans le plan.
+    MovedObject,
+    /// Groupe replié : son contenu est repris, déplié.
+    FoldedGroup,
+
+    /// Câble dont un bout n'est sur rien.
+    LooseCable,
+    /// Câble qui mène à une zone, à un texte, à un autre câble ou à un trait.
+    CableToDrawing,
+    /// Câble d'un équipement à lui-même, sans point de passage : il serait invisible.
+    LoopCable,
+    /// Relation entre deux équipements, et non un câble (export de kyfRev).
+    Relation,
+    /// Texte d'un câble dont le sens n'est pas certain.
+    CableText,
+    /// Texte en trop sur un équipement.
+    DeviceText,
+    /// Zone ou cadre.
+    Zone,
+    /// Texte libre.
+    FreeText,
+    /// Dessin : rectangle, ellipse, symbole, trait.
+    Drawing,
+    /// Image.
+    Picture,
+    /// Ce qui est caché, ou sur un calque caché.
+    Hidden,
+    /// Rangement en calques, ou en groupes sans cadre. Leur contenu est repris.
+    Grouping,
+    /// Données ajoutées à une forme. Leurs noms sont cités, jamais leurs valeurs.
+    Properties,
+    /// Lien vers une adresse ou une autre page. Il n'est jamais suivi, et son adresse n'est pas citée.
+    Hyperlink,
+    /// Forme dont les parents tournent en rond.
+    LostShape,
+    /// Ce que cette version ne connaît pas.
+    Unknown,
+    /// Port de trop pour un équipement.
+    ExtraPort,
+    /// Étiquettes et renvois que kyfRev ajoute à son export, et le schéma qu'il y joint.
+    KyfrevExtra,
+}
+
+impl Reason {
+    /// Repris à peu près, ou laissé.
+    pub fn level(self) -> Level {
+        match self {
+            Self::TouchingCable
+            | Self::GroupedCable
+            | Self::Arrow
+            | Self::CableColor
+            | Self::ShortenedRoute
+            | Self::GuessedFiber
+            | Self::SharedPort
+            | Self::UnnamedDevice
+            | Self::ShortenedText
+            | Self::MovedObject
+            | Self::FoldedGroup => Level::Approximate,
+            Self::LooseCable
+            | Self::CableToDrawing
+            | Self::LoopCable
+            | Self::Relation
+            | Self::CableText
+            | Self::DeviceText
+            | Self::Zone
+            | Self::FreeText
+            | Self::Drawing
+            | Self::Picture
+            | Self::Hidden
+            | Self::Grouping
+            | Self::Properties
+            | Self::Hyperlink
+            | Self::LostShape
+            | Self::Unknown
+            | Self::ExtraPort
+            | Self::KyfrevExtra => Level::Left,
+        }
+    }
+}
+
+/// Un objet cité par le compte rendu, de quoi le montrer sur le plan.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    /// Ce qui est écrit dessus, ou ce qui n'a pas été repris.
+    pub text: String,
+    /// L'objet du schéma, s'il y est.
+    pub object: Option<ObjectId>,
+    /// Sa place dans le dessin d'origine.
+    pub area: Option<Area>,
+}
+
+/// Une raison, et tout ce qu'elle concerne.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    /// La raison.
+    pub reason: Reason,
+    /// Combien d'objets, toujours au moins un.
+    pub count: usize,
+    /// Les premiers, [`MAX_ITEMS`] au plus.
+    pub items: Vec<Item>,
+}
+
+/// Une forme dont le type n'est pas certain : à choisir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsureShape {
+    /// Son nom dans le fichier : « router icon », « rectangle ».
+    pub name: String,
+    /// Le type posé, proposé d'après un mot de la forme ou de l'étiquette ; sinon le type générique.
+    pub kind: &'static str,
+    /// Les équipements posés pour elle.
+    pub devices: Vec<ObjectId>,
+}
+
+/// Ce qui est repris.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Taken {
+    /// Équipements.
+    pub devices: usize,
+    /// Câbles.
+    pub links: usize,
+    /// Ports nommés par le dessin.
+    pub ports: usize,
+    /// Adresses d'équipements et de ports.
+    pub addresses: usize,
+    /// Ports dont les VLAN sont écrits.
+    pub port_vlans: usize,
+    /// VLAN nommés.
+    pub vlans: usize,
+}
+
+/// Le compte rendu d'une page. Ne sont jamais repris, et n'y figurent pas : les couleurs, les polices, les épaisseurs et l'ordre des
+/// formes, ni le quadrillage et la taille de la page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Ce qui est repris.
+    pub taken: Taken,
+    unsure: Vec<UnsureShape>,
+    /// Où est chaque forme dans la liste.
+    ranks: HashMap<(String, &'static str), usize>,
+    notes: Vec<Note>,
+}
+
+impl Report {
+    /// Les formes dont le type est à choisir, dans l'ordre du dessin.
+    pub fn unsure(&self) -> &[UnsureShape] {
+        &self.unsure
+    }
+
+    /// Ce qui est repris à peu près, ou laissé, dans l'ordre où cela s'est vu.
+    pub fn notes(&self) -> &[Note] {
+        &self.notes
+    }
+
+    /// Combien d'objets pour une raison.
+    pub fn count(&self, reason: Reason) -> usize {
+        self.note(reason).map_or(0, |note| note.count)
+    }
+
+    /// Une raison, si elle a servi.
+    pub fn note(&self, reason: Reason) -> Option<&Note> {
+        self.notes.iter().find(|note| note.reason == reason)
+    }
+
+    pub(super) fn add_unsure(&mut self, name: String, kind: &'static str, device: ObjectId) {
+        let unsure = &mut self.unsure;
+        let rank = *self.ranks.entry((name.clone(), kind)).or_insert_with(|| {
+            unsure.push(UnsureShape {
+                name,
+                kind,
+                devices: Vec::new(),
+            });
+            unsure.len() - 1
+        });
+        if let Some(shape) = unsure.get_mut(rank) {
+            shape.devices.push(device);
+        }
+    }
+
+    pub(super) fn add_count(&mut self, reason: Reason, count: usize) {
+        if count > 0 {
+            self.entry(reason).count += count;
+        }
+    }
+
+    /// `text` ne se fabrique que s'il est gardé.
+    pub(super) fn add(
+        &mut self,
+        reason: Reason,
+        text: impl FnOnce() -> String,
+        object: Option<&ObjectId>,
+        area: Option<Area>,
+    ) {
+        let note = self.entry(reason);
+        note.count += 1;
+        if note.items.len() < MAX_ITEMS {
+            note.items.push(Item {
+                text: shorten(&text(), MAX_TEXT).0,
+                object: object.cloned(),
+                area,
+            });
+        }
+    }
+
+    /// Les données et le lien d'une forme : leurs noms seulement, car une valeur peut être un mot de passe.
+    pub(super) fn add_data(&mut self, cell: &Cell, used: &[&str], area: Option<Area>) {
+        let names = || cell.data.iter().map(|(name, _)| *name);
+        if names().any(|name| name == "link" || name == "linkTarget") {
+            self.add(Reason::Hyperlink, String::new, None, area);
+        }
+        if names().any(|name| name == "kyfrev") {
+            self.add_count(Reason::KyfrevExtra, 1);
+        }
+        let is_left = |name: &&str| {
+            !["link", "linkTarget", "kyfrev", "kyfrevPage"].contains(name) && !used.contains(name)
+        };
+        let left: Vec<&str> = names().filter(is_left).collect();
+        if !left.is_empty() {
+            self.add(Reason::Properties, || left.join(", "), None, area);
+        }
+    }
+
+    fn entry(&mut self, reason: Reason) -> &mut Note {
+        let rank = self.notes.iter().position(|note| note.reason == reason);
+        let rank = rank.unwrap_or_else(|| {
+            self.notes.push(Note {
+                reason,
+                count: 0,
+                items: Vec::new(),
+            });
+            self.notes.len() - 1
+        });
+        &mut self.notes[rank]
+    }
+}
