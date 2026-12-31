@@ -885,6 +885,47 @@ fn une_place_qui_a_des_versions_n_en_recoit_pas_d_autres() {
     }
 }
 
+/// Un choix remis à plus tard, l'onglet fermé, et onze heures de travail dans l'autre fichier : quand l'onglet revient et que l'on choisit,
+/// la place n'est plus vide depuis longtemps. Chacun garde sa liste.
+#[test]
+fn un_choix_tardif_ne_melange_pas_deux_listes() {
+    for choice in [Choice::Mine, Choice::Theirs] {
+        let mut world = World::new();
+        world.disk.tick(s(40 * 86_400));
+        let ours = full(&mut world, A, 1);
+        let work = world.open(A);
+        world.disk.other_removes(A);
+        world.disk.put(B, &bytes(small(4)));
+        world.pass(s(20));
+        world.tabs.find(work, B.into());
+        world.pass(s(5));
+        assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+        world.tabs.choose(work, Choice::Later, world.now);
+        world.tabs.close(work, world.now);
+        world.pass(s(10));
+        let other = world.open(B);
+        for _ in 0..110 {
+            world.edit(20.0);
+            world.pass(minutes(6));
+        }
+        let theirs = world.under(&folder(B));
+        assert!(theirs.len() > 30);
+        world.tabs.close(other, world.now);
+        world.pass(s(5));
+        world.tabs.reopen_kept(KeptWork::Closed(work), world.now);
+        world.pass(s(20));
+        assert_eq!(world.tabs.question(world.now), Some(Question::Conflict(work)));
+        world.tabs.choose(work, choice, world.now);
+        world.pass(minutes(3));
+        for _ in 0..2 {
+            world.edit(20.0);
+            world.pass(minutes(11));
+        }
+        assert_eq!(count(&world, A), 50, "{choice:?}");
+        assert!(all_left(&world, &ours) && all_left(&world, &theirs), "{choice:?}");
+    }
+}
+
 /// Le fichier retrouvé a le contenu connu, et du travail attendait : il s'écrit aussitôt, et garde l'état d'avant dans les versions. Ce
 /// que cette écriture vient d'y mettre n'empêche pas les autres de suivre.
 #[test]

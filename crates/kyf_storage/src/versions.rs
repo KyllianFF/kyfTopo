@@ -10,6 +10,8 @@ use std::time::Duration;
 const LAST: usize = 50;
 /// Ensuite, une par jour, pendant tant de jours.
 const DAYS: i64 = 30;
+/// Ce qu'un seul enregistrement peut garder à une nouvelle place : voir [`Versions::follow`].
+const JUST_WRITTEN: usize = 2;
 /// La place des versions, tous schémas réunis : voir [`Versions::trim`].
 pub const VERSIONS_ROOM: u64 = 500 * 1024 * 1024;
 /// Les dossiers des schémas sans fichier : `unnamed-0123456789abcdef`, un pour chacun. Seul, c'était le dossier de tous.
@@ -291,7 +293,8 @@ impl Versions {
     /// Le fichier `from` est maintenant `to` : ses versions y vont. Une place qui en a déjà n'en reçoit jamais d'autres : le ménage ne
     /// saurait plus lesquelles garder. Elles restent alors où elles sont, et ce n'est pas un échec.
     ///
-    /// `since` : cette place était vide à cette heure-là, et l'on vient d'y écrire. Ce qui s'y est gardé depuis ne compte pas.
+    /// `since` : cette place était vide à cette heure-là, et l'on vient d'y écrire. Ce que cette écriture y a gardé ne compte pas. Plus que
+    /// cela, quelqu'un d'autre y a travaillé.
     ///
     /// À n'appeler que si c'est bien le même schéma.
     ///
@@ -311,7 +314,8 @@ impl Versions {
         }
         // Un nom ne donne que les secondes.
         let is_recent = |one: &Version| since.is_some_and(|since| one.taken.as_secs() >= since.as_secs());
-        if !self.list(disk, to)?.iter().all(is_recent) {
+        let there = self.list(disk, to)?;
+        if there.len() > JUST_WRITTEN || !there.iter().all(is_recent) {
             return Ok(());
         }
         let mut patience = Patience::without_absence();
