@@ -46,16 +46,21 @@ impl Open {
         }
     }
 
+    /// L'heure, depuis le 1er janvier 1970.
+    pub fn date(&self) -> Duration {
+        let read = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        self.today.unwrap_or_else(read)
+    }
+
     /// Fait écrire des dates.
     pub fn dated<R>(&self, write: impl FnOnce(Clock<'_>) -> R) -> R {
-        let read = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let local: &dyn Fn(Duration) -> Moment = if self.today.is_some() {
             &Moment::utc
         } else {
             &local
         };
         write(Clock {
-            now: local(self.today.unwrap_or_else(read)),
+            now: local(self.date()),
             local,
         })
     }

@@ -1,6 +1,8 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
 mod files;
+mod home;
+mod past;
 
 use crate::asking::Asking;
 use crate::bar::{Ask, BETWEEN, Bars, EDGE, State};
@@ -10,6 +12,7 @@ use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
 use crate::drawings::Drawings;
+use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::Insert;
 use crate::menu::Menu;
@@ -22,6 +25,7 @@ use crate::search::Search;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
+use crate::versions::Versions;
 use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
 use eframe::egui::{
@@ -70,18 +74,17 @@ pub enum Sample {
 }
 
 impl Sample {
-    /// Dans l'ordre du menu. Le schéma vide n'y est pas : c'est « + ».
-    pub const ALL: [Self; 9] = [
-        Self::Siege,
+    /// Les modèles, du plus simple au plus grand.
+    pub const MODELS: [Self; 6] = [
         Self::Template(Template::SmallOffice),
         Self::Template(Template::Floor),
         Self::Template(Template::RemoteSite),
         Self::Template(Template::Lab),
         Self::Template(Template::DataCenter),
-        Self::Generated(50),
-        Self::Generated(500),
-        Self::Generated(2000),
+        Self::Siege,
     ];
+    /// Les réseaux fabriqués du panneau « Mesures ».
+    pub const GENERATED: [Self; 3] = [Self::Generated(50), Self::Generated(500), Self::Generated(2000)];
 
     /// Le nom montré.
     pub fn name(self) -> &'static str {
@@ -96,6 +99,19 @@ impl Sample {
             Self::Generated(50) => "50 équipements",
             Self::Generated(500) => "500 équipements",
             Self::Generated(_) => "2 000 équipements",
+        }
+    }
+
+    /// Ce qu'il contient, en quelques mots. Vide pour ce qui n'est pas un modèle.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::Siege => "Pare-feu, cœur, 2 étages",
+            Self::Template(Template::SmallOffice) => "Box, switch, Wi-Fi",
+            Self::Template(Template::Floor) => "Switch, bornes, prises",
+            Self::Template(Template::RemoteSite) => "Routeur VPN, NAS",
+            Self::Template(Template::Lab) => "2 routeurs, 2 switchs",
+            Self::Template(Template::DataCenter) => "Cœur, pare-feu en double",
+            Self::Empty | Self::Generated(_) => "",
         }
     }
 
@@ -140,6 +156,12 @@ pub struct App {
     carries: bool,
     menu: Menu,
     start: Start,
+    home: Home,
+    versions: Versions,
+    /// L'écran des versions se montre. En attendant que `kyf_app` lise les versions : sans elles, il dirait qu'il n'y en a pas.
+    has_versions: bool,
+    /// La ligne que l'on vient de retirer de l'accueil, tant qu'« Annuler » peut la rendre.
+    gone: Vec<RowKey>,
     notices: Notices,
     meter: Meter,
     measures: bool,
@@ -177,15 +199,18 @@ impl App {
         let dialogs: Box<dyn Dialogs> = Box::new(Without);
         let mut app = Self::start(graphics).with_outside(store, dialogs);
         app.open.start = Some(Instant::now());
-        app.open.tabs.add(Duration::ZERO);
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
         app.set_calls(calls, &context.egui_ctx);
         app
     }
 
-    /// Ouvre les fichiers donnés au lancement, et cherche ce qu'un autre a laissé.
+    /// Ouvre les fichiers donnés au lancement, et cherche ce qu'un autre a laissé. Sans fichier, l'accueil attend : un schéma sans fichier
+    /// resté ouvert prend sa place dès qu'il arrive.
     pub fn launch(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            self.arrive_home(false);
+        }
         self.open.tabs.seek_leftovers();
         self.open_paths(paths);
     }
@@ -198,6 +223,16 @@ impl App {
             return app;
         }
         Self::open(sample.document(), graphics)
+    }
+
+    /// La même, sans aucun onglet, comme au lancement.
+    pub fn bare(graphics: String) -> Self {
+        Self::start(graphics)
+    }
+
+    /// Rend « Versions précédentes… » active. À retirer quand `kyf_app` les lira.
+    pub fn see_versions(&mut self) {
+        self.has_versions = true;
     }
 
     /// Ouvre un document qui n'est pas dans le menu, pour les mesures.
@@ -230,6 +265,10 @@ impl App {
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
+            home: Home::default(),
+            versions: Versions::default(),
+            has_versions: false,
+            gone: Vec::new(),
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
@@ -334,17 +373,26 @@ impl App {
             let asks = self.files.strip.listen(ui.ctx(), &self.open.tabs);
             self.act_on_tabs(asks, ui.ctx());
         }
+        self.files.strip.is_home = self.home.is_open();
+        if self.home.is_open() {
+            self.show_home(ui, &palette);
+            return;
+        }
+        if self.open.tabs.history().is_some() {
+            self.show_versions(ui, &palette);
+            return;
+        }
+        self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
-        self.session_mut().resize(width, height);
+        let is_held = self.tools.is_busy() || self.meter.running();
+        self.session_mut().reframe(width, height, bars.insets(), is_held);
         if !std::mem::replace(&mut self.fitted, true) {
-            // Un message annonce ce schéma : il ne doit rien en cacher.
-            let mut insets = bars.insets();
-            if self.notices.is_shown() {
-                insets.bottom += f64::from(NOTICE + BETWEEN);
-            }
-            self.session_mut().fit(insets);
+            // Un message annonce parfois ce schéma : il ne doit rien en cacher.
+            let room = f64::from(NOTICE + BETWEEN);
+            let spare = if self.notices.is_shown() { room } else { 0.0 };
+            self.session_mut().fit_above(bars.insets(), spare);
         }
         self.slide(ui, &bars, &bare);
         let now = ui.input(|input| input.time);
@@ -450,9 +498,7 @@ impl App {
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, bottom);
-            if let Some(Pressed::File(button, work)) = pressed {
-                self.press(button, work, ui.ctx());
-            }
+            self.answer_message(pressed, ui.ctx());
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
                 if has_keyboard
@@ -479,6 +525,7 @@ impl App {
             saves: tab.map_or(["", ""], |tab| {
                 [file_texts::save_line(tab), file_texts::save_as_line(tab, now)]
             }),
+            has_versions: self.has_versions && tab.is_some_and(|tab| self.open.tabs.has_history(tab.work())),
             is_locked: tab.is_some_and(|tab| tab.keeping().lock().is_some()),
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
@@ -490,6 +537,8 @@ impl App {
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Open(sample) => self.start_from(sample, ui.ctx()),
                 Ask::Import => self.import(ui.ctx()),
+                Ask::Home => self.go_home(ui.ctx()),
+                Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Dress(theme) => ui.ctx().set_theme(theme),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Reveal(id) => {
@@ -844,7 +893,9 @@ impl App {
         free.max.y -= NOTICE - BETWEEN / 2.0;
         let place = (place_on(all.min, &place), free);
         let id = device.id.clone();
-        let Some((pick, by_mouse)) = self.ports.show(ui, palette, device, menu, place) else {
+        let pick = self.ports.show(ui, palette, device, menu, place);
+        self.tools.light(self.ports.active());
+        let Some((pick, by_mouse)) = pick else {
             return;
         };
         ui.ctx().request_repaint();
@@ -965,20 +1016,14 @@ impl App {
             return;
         }
         let room = (ground.bottom() + 8.0 - all.top(), bars.bottom());
-        let (open, start) = (&self.open, &mut self.start);
-        let asked = open.dated(|clock| start.show(ui, palette, &open.tabs, room, clock));
+        let start = &mut self.start;
+        let asked = start.show(ui, palette, room);
         let Some(asked) = asked else { return };
         ui.ctx().request_repaint();
-        let now = self.open.now(ui.ctx());
         match asked {
             start::Ask::Model(sample) => self.start_from(sample, ui.ctx()),
             start::Ask::Open => self.act_on_files(Action::Open, ui.ctx()),
             start::Ask::Import => self.import(ui.ctx()),
-            start::Ask::Take(id) => {
-                self.leave_plan(ui.ctx());
-                let _ = self.open.tabs.take(id, false, now);
-            }
-            start::Ask::SetAside(id) => self.open.tabs.set_aside(id),
         }
     }
 
@@ -991,7 +1036,7 @@ impl App {
     fn panel(&mut self, ui: &Ui, palette: &Palette, top: f32) {
         const WIDTH: f32 = 316.0;
         let now = ui.input(|input| input.time);
-        let mut start = false;
+        let (mut start, mut opened) = (false, None);
         island(
             ui,
             palette,
@@ -1002,7 +1047,20 @@ impl App {
                 ui.set_width(WIDTH);
                 Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.label(RichText::new("Mesures").font(strong(TEXT)));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Mesures").font(strong(TEXT)));
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            for (sample, text) in
+                                Sample::GENERATED.into_iter().zip(["50", "500", "2 000"]).rev()
+                            {
+                                let button = Button::text(sample.name(), Look::Framed).shows(text).small();
+                                let button = button.tip("Ouvrir ce réseau d'essai");
+                                if button.enabled(!self.meter.running()).show(ui, palette).clicked() {
+                                    opened = Some(sample);
+                                }
+                            }
+                        });
+                    });
                     let outcome = self.meter.outcome.or_else(|| self.meter.recent());
                     self.table(ui, palette, outcome);
                     let small = |text: String| RichText::new(text).font(regular(SMALL)).color(palette.second);
@@ -1033,6 +1091,9 @@ impl App {
                 });
             },
         );
+        if let Some(sample) = opened {
+            self.start_from(sample, ui.ctx());
+        }
         if start {
             // Les flèches tenues ou un geste n'ont plus cours : l'essai mène la vue.
             self.let_go();

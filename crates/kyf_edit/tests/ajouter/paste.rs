@@ -54,7 +54,7 @@ fn une_copie_a_ses_cables_et_ses_agregats_mais_pas_ses_adresses() {
             .collect::<Vec<_>>()
     );
     for (copy, source) in copies.iter().zip(start.devices()) {
-        assert_eq!(copy.position, at(source.position.x + 40.0, 40.0));
+        assert_eq!(copy.position, at(source.position.x, 120.0));
         assert!(copy.address.is_none() && copy.shown_address().is_none() && !copy.locked);
         assert_eq!(copy.interfaces[1].vlans, source.interfaces[1].vlans);
         assert_eq!(copy.interfaces[1].name, "i2");
@@ -65,10 +65,10 @@ fn une_copie_a_ses_cables_et_ses_agregats_mais_pas_ses_adresses() {
     };
     assert_eq!((&cable.a.device, &cable.b.device), (&copies[0].id, &copies[1].id));
     assert_eq!(cable.a.interface.as_ref(), Some(&copies[0].interfaces[0].id));
-    assert_eq!(cable.waypoints, [at(90.0, 87.3)]);
+    assert_eq!(cable.waypoints, [at(50.0, 167.3)]);
     assert_eq!(
         (cable.landing, cable.medium),
-        (Some(Landing::Vertical(100.0)), Medium::MultiModeFiber)
+        (Some(Landing::Vertical(60.0)), Medium::MultiModeFiber)
     );
     // L'agrégat vient en entier, même sans son câble.
     let [first, second] = next.aggregates() else {
@@ -240,16 +240,16 @@ fn au_bord_du_plan_la_copie_s_arrete_d_un_bloc() {
     );
 }
 
-/// Au bord, la copie double part de l'autre côté : posée sur l'original, elle ne se verrait pas.
+/// Au bord, la copie double prend le premier côté où elle tient.
 #[test]
 fn dans_un_coin_la_copie_ne_tombe_pas_sur_l_original() {
     let most = MAX_COORDINATE;
     for (x, y, expected) in [
-        (most, most, (most - 40.0, most - 40.0)),
-        (most, 0.0, (most - 40.0, 40.0)),
-        (0.0, most - 10.0, (40.0, most - 50.0)),
-        (-most, most, (40.0 - most, most - 40.0)),
-        (most - 40.0, most - 41.0, (most, most - 1.0)),
+        (most, most, (most - 120.0, most)),
+        (most, 0.0, (most, 120.0)),
+        (0.0, most - 10.0, (120.0, most - 10.0)),
+        (-most, most, (120.0 - most, most)),
+        (most - 40.0, most - 41.0, (most - 160.0, most - 41.0)),
     ] {
         let device = Device::new(id("a"), "switch", "A", at(x, y));
         let start = Document::new("Coin", vec![device], vec![]).unwrap();
@@ -261,17 +261,17 @@ fn dans_un_coin_la_copie_ne_tombe_pas_sur_l_original() {
     cable.waypoints = vec![at(most, 50.0)];
     let start = Document::new("Bord", named(&["A", "B"]).devices().to_vec(), vec![cable]).unwrap();
     let next = done(&start, &duplicate("n0 n1"), &mut Ids::seeded(1)).0;
-    assert_eq!(next.devices()[2].position, at(-40.0, 40.0));
-    assert_eq!(next.links()[1].waypoints, [at(most - 40.0, 90.0)]);
-    // Un groupe qui tient tout le plan n'a nulle part où aller.
+    assert_eq!(next.devices()[2].position, at(0.0, 120.0));
+    assert_eq!(next.links()[1].waypoints, [at(most, 170.0)]);
+    // Un groupe large comme le plan va dessous.
     let devices = [-most, most].map(|x| Device::new(id(&format!("d{x}")), "pc", "", at(x, 0.0)));
     let start = Document::new("Large", devices.to_vec(), vec![]).unwrap();
     let objects = start.devices().iter().map(|device| device.id.clone()).collect();
     let next = done(&start, &Command::Duplicate { objects }, &mut Ids::seeded(1)).0;
-    assert_eq!(next.devices()[2].position, at(-most, 40.0));
+    assert_eq!(next.devices()[2].position, at(-most, 120.0));
 }
 
-/// Ctrl+D plusieurs fois, sur la dernière copie, puis toujours sur l'original.
+/// Ctrl+D plusieurs fois, sur la dernière copie.
 #[test]
 fn les_copies_doubles_ne_se_recouvrent_jamais() {
     let most = MAX_COORDINATE;
@@ -294,26 +294,6 @@ fn les_copies_doubles_ne_se_recouvrent_jamais() {
             .map(|place| (place.x.to_bits(), place.y.to_bits()))
             .collect();
         assert_eq!(places.len(), 31, "{x} {y}");
-    }
-    // Loin des bords, l'original copié quatre fois donne quatre copies visibles. Ensuite, plus rien n'est libre.
-    let mut document = named(&["A"]);
-    for expected in [
-        (40.0, 40.0),
-        (-40.0, 40.0),
-        (40.0, -40.0),
-        (-40.0, -40.0),
-        (40.0, 40.0),
-    ] {
-        document = done(
-            &document,
-            &duplicate("n0"),
-            &mut Ids::seeded(document.devices().len() as u64),
-        )
-        .0;
-        assert_eq!(
-            document.devices().last().unwrap().position,
-            at(expected.0, expected.1)
-        );
     }
 }
 
@@ -427,4 +407,101 @@ fn dix_mille_copies_se_collent_vite() {
         let new: HashSet<&str> = names(&next)[MAX_OBJECTS / 2..].iter().copied().collect();
         assert_eq!(new.len(), MAX_OBJECTS / 2);
     }
+}
+
+/// Vrai si aucun de ces équipements n'est à moins de 100 sur 90 d'un autre.
+fn are_apart(document: &Document) -> bool {
+    let places: Vec<_> = document.devices().iter().map(|device| device.position).collect();
+    let is_near = |a: usize, b: usize| {
+        let (a, b) = (places[a], places[b]);
+        (a.x - b.x).abs() < 100.0 && (a.y - b.y).abs() < 90.0
+    };
+    (0..places.len()).all(|a| (0..a).all(|b| !is_near(a, b)))
+}
+
+/// Une copie se pose à une place libre : à droite, sinon dessous, sinon à gauche, sinon au-dessus, puis plus loin.
+#[test]
+fn une_copie_double_trouve_une_place_libre() {
+    let placed = |places: &[(f64, f64)]| {
+        let devices = places.iter().enumerate();
+        let devices = devices.map(|(rank, (x, y))| {
+            let name = rank.to_string();
+            Device::new(id(&format!("n{rank}")), "switch", name, at(*x, *y))
+        });
+        Document::new("Essai", devices.collect(), vec![]).unwrap()
+    };
+    let row: Vec<_> = (-3..=3).map(|x| (120.0 * f64::from(x), 40.0)).collect();
+    let block = [
+        (0.0, 0.0),
+        (120.0, 0.0),
+        (240.0, 0.0),
+        (0.0, 120.0),
+        (240.0, 120.0),
+    ];
+    for (places, chosen) in [
+        // Seul, au milieu d'une rangée, puis un bloc de cinq à côté d'un voisin.
+        (vec![(20.0, 20.0)], "n0"),
+        (row, "n3"),
+        ([&block[..], &[(400.0, 60.0)]].concat(), "n0 n1 n2 n3 n4"),
+    ] {
+        let mut document = placed(&places);
+        let mut ids = Ids::seeded(1);
+        let mut chosen = crate::ids(chosen);
+        // Ctrl+D trois fois de suite : chaque copie est choisie, et copiée à son tour.
+        for _ in 0..3 {
+            let old = document.devices().len();
+            let sources: Vec<_> = chosen
+                .iter()
+                .map(|id| document.device(id).unwrap().position)
+                .collect();
+            document = done(&document, &Command::Duplicate { objects: chosen }, &mut ids).0;
+            let copies = &document.devices()[old..];
+            assert!(are_apart(&document), "{places:?}");
+            // Le bloc garde sa forme.
+            let by = |copy: &Device, source: &kyf_model::Position| {
+                (copy.position.x - source.x, copy.position.y - source.y)
+            };
+            let first = by(&copies[0], &sources[0]);
+            assert!(
+                copies
+                    .iter()
+                    .zip(&sources)
+                    .all(|(copy, source)| by(copy, source) == first)
+            );
+            // Toujours sur la grille, de 20 en 20.
+            assert_eq!((first.0 % 20.0, first.1 % 20.0), (0.0, 0.0));
+            chosen = copies.iter().map(|copy| copy.id.clone()).collect();
+        }
+    }
+    // L'ordre des côtés, avec l'original copié sans fin.
+    let mut document = placed(&[(0.0, 0.0)]);
+    for expected in [
+        (120.0, 0.0),
+        (0.0, 120.0),
+        (-120.0, 0.0),
+        (0.0, -120.0),
+        (240.0, 0.0),
+        (0.0, 240.0),
+    ] {
+        let mut ids = Ids::seeded(document.devices().len() as u64);
+        document = done(&document, &duplicate("n0"), &mut ids).0;
+        let place = document.devices().last().unwrap().position;
+        assert_eq!(place, at(expected.0, expected.1));
+    }
+}
+
+/// Au milieu d'un plan serré de dix mille équipements, la copie en sort, et vite.
+#[test]
+fn un_plan_serre_laisse_sortir_la_copie() {
+    let devices = (0..MAX_OBJECTS - 1).map(|rank| {
+        let (x, y) = ((rank % 100) as f64, (rank / 100) as f64);
+        let name = id(&format!("n{rank}"));
+        Device::new(name, "switch", "SW", at(120.0 * x, 120.0 * y))
+    });
+    let start = Document::new("Serré", devices.collect(), vec![]).unwrap();
+    let clock = Instant::now();
+    let next = done(&start, &duplicate("n5050"), &mut Ids::seeded(1)).0;
+    assert!(clock.elapsed() < Duration::from_secs(5), "{:?}", clock.elapsed());
+    let place = next.devices().last().unwrap().position;
+    assert_eq!(place, at(120.0 * 100.0, 120.0 * 50.0));
 }

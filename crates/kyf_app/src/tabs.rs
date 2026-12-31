@@ -202,8 +202,10 @@ pub enum Notice {
     InClear(String),
     /// Un reste n'a pas pu être écarté : il est toujours là.
     NotSetAside(String, Failure),
-    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet.
-    Recycled(String),
+    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet. Vrai si son onglet s'est fermé.
+    Recycled(String, bool),
+    /// Il n'est pas à la Corbeille : son dernier travail n'a pas pu s'enregistrer d'abord. Rien n'a bougé.
+    NotRecycled(String),
     /// Il est revenu à sa place.
     Restored(String),
     /// Il est toujours à la Corbeille.
@@ -402,11 +404,8 @@ impl Tabs {
         if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
             return Some(Question::Leave(tab.work()));
         }
-        if let Some(doomed) = &self.removing.for_good {
-            return Some(Question::Erase(doomed.clone()));
-        }
-        if let Some(doomed) = &self.removing.no_bin {
-            return Some(Question::NoBin(doomed.clone()));
+        if let Some(question) = self.removing.question() {
+            return Some(question.clone());
         }
         let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
         let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
@@ -440,8 +439,13 @@ impl Tabs {
     /// Un schéma tout fait, sans fichier : un modèle, ou un exemple. Son modèle ne change jamais. Un schéma vide intact, si c'est lui que
     /// l'on regarde, lui laisse sa place et son nom.
     pub fn add_from(&mut self, document: Document, now: Duration) -> Work {
+        self.add_named(document, UNTITLED, now)
+    }
+
+    /// Le même, qui porte ce nom : celui de son modèle, puis « Étage 2 » s'il est pris.
+    pub fn add_named(&mut self, document: Document, name: &str, now: Duration) -> Work {
         let rank = self.make_room();
-        let title = self.unique(UNTITLED);
+        let title = self.unique(name);
         self.start(document, title, false, rank, now)
     }
 
@@ -935,6 +939,41 @@ impl Tabs {
         self.show(work, now);
     }
 
+    /// Les schémas sans fichier que l'on a fermés depuis le lancement, le dernier d'abord. L'accueil les montre avec ceux des lancements
+    /// d'avant : voir [`Tabs::leftovers`].
+    pub fn closed_drafts(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_none())
+    }
+
+    /// Les schémas fermés depuis le lancement dont le fichier n'a pas tout le travail, le dernier d'abord. [`Tabs::reopen_draft`] en
+    /// rouvre un.
+    pub fn closed_unsaved(&self) -> impl Iterator<Item = &Tab> {
+        let closed = self.closed.iter().rev().map(|(_, tab)| tab);
+        closed.filter(|tab| tab.keeping.path().is_some() && tab.keeping.has_unsaved())
+    }
+
+    /// En rouvre un.
+    pub fn reopen_draft(&mut self, work: Work, now: Duration) {
+        if let Some(rank) = self.closed.iter().position(|(_, tab)| tab.work() == work) {
+            self.reopen_at(rank, now);
+        }
+    }
+
+    /// « Écarter » l'un d'eux : sa copie va dans les versions. Rien si tout est dans son fichier.
+    pub fn set_draft_aside(&mut self, work: Work, now: Duration) {
+        let is_own = |(_, tab): &(usize, Tab)| {
+            tab.work() == work && (tab.keeping.path().is_none() || tab.keeping.has_unsaved())
+        };
+        let Some(rank) = self.closed.iter().position(is_own) else {
+            return;
+        };
+        self.closed[rank].1.keeping.set_draft_aside();
+        self.follow(work, now);
+        let (_, tab) = self.closed.remove(rank);
+        self.forget(&tab);
+    }
+
     /// Cherche ce que d'autres lancements ont laissé. À demander une fois, au début.
     pub fn seek_leftovers(&mut self) {
         self.out
@@ -1011,7 +1050,7 @@ impl Tabs {
 
     fn tab(&mut self, work: Option<Work>) -> Option<&mut Tab> {
         let closed = self.closed.iter_mut().map(|(_, tab)| tab);
-        let mut all = self.all.iter_mut().chain(closed);
+        let mut all = self.all.iter_mut().chain(closed).chain(self.removing.tabs());
         all.find(|tab| Some(tab.work()) == work)
     }
 
@@ -1023,8 +1062,9 @@ impl Tabs {
     /// déjà remplacé.
     pub fn receive(&mut self, reply: Reply, now: Duration) {
         match reply {
-            // En attendant le corps : personne ne le demande encore.
-            Reply::File(_, FileReply::Removed(_)) => {}
+            Reply::File(errand, reply) if self.removing.waits_for(&errand) => {
+                self.removed(&errand, reply, now);
+            }
             Reply::File(errand, reply) => {
                 if let Some(rank) = self.opening.iter().position(|one| one.errand == errand) {
                     let opening = self.opening.remove(rank);
@@ -1052,6 +1092,7 @@ impl Tabs {
                     }
                 }
             }
+            Reply::Recovery(work, RecoveryReply::Erased(left)) => self.cleared(work, left),
             Reply::Recovery(work, reply) => {
                 if let Some(tab) = self.tab(Some(work)) {
                     tab.tell(now);
@@ -1071,8 +1112,7 @@ impl Tabs {
             ShelfReply::Counted(work, counts) => self.counted(work, &counts),
             ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
-            // En attendant le corps : personne ne le demande encore.
-            ShelfReply::Erased(..) => {}
+            ShelfReply::Erased(work, left) => self.cleared(work, left),
         }
     }
 
@@ -1218,11 +1258,12 @@ impl Tabs {
         for work in works.into_iter().chain(closed.collect::<Vec<_>>()) {
             self.advance(work, now);
         }
+        self.tend_removals(now);
         self.close_ready(now);
         self.tend_history();
         if self.is_ready_to_quit(now) {
             self.set_drafts_aside(now);
-            self.forget_hidden(None);
+            self.forget_hidden();
         }
         let closed: Vec<Work> = self.closed.iter().map(|(_, tab)| tab.work()).collect();
         for work in closed {
@@ -1367,7 +1408,8 @@ impl Tabs {
         }
         let closed = self.closed.iter().map(|(_, tab)| tab);
         let all = self.all.iter().chain(closed);
-        all.filter_map(|tab| tab.keeping.wake(now)).min()
+        let tabs = all.filter_map(|tab| tab.keeping.wake(now));
+        tabs.chain(self.removing.wake()).min()
     }
 }
 

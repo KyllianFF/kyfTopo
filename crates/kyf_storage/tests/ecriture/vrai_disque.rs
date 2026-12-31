@@ -688,3 +688,21 @@ mod windows {
         assert_eq!(fs::read(&path).unwrap(), NEW);
     }
 }
+
+/// Seulement l'effacement et ses refus : la vraie Corbeille n'est jamais demandée ici.
+#[cfg(windows)]
+#[test]
+fn effacer_ne_touche_que_le_fichier_montre() {
+    let folder = Folder::new();
+    let (path, other) = (folder.file("a.kyftopo", OLD), folder.file("b.kyftopo", NEW));
+    let real = DISK.resolve(&path).unwrap();
+    let known = DISK.identity(&real).unwrap();
+    assert_eq!(DISK.erase(&other, known).unwrap_err().cause, Cause::Missing);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(DISK.erase(&real, known).unwrap_err().cause, Cause::Missing);
+    let path = folder.file("a.kyftopo", NEW);
+    assert_eq!(DISK.erase(&path, known).unwrap_err().cause, Cause::Missing);
+    assert!(path.exists() && other.exists());
+    DISK.erase(&real, DISK.identity(&real).unwrap()).unwrap();
+    assert!(!path.exists() && other.exists());
+}

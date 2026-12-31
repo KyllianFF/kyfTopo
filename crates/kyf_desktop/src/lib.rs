@@ -10,6 +10,7 @@ pub mod canvas;
 mod catalog;
 pub mod dialogs;
 pub mod drawings;
+pub mod home;
 mod importing;
 mod input;
 mod insert;
@@ -30,6 +31,7 @@ mod still;
 pub mod store;
 mod strip;
 pub mod theme;
+mod versions;
 pub mod widgets;
 mod worker;
 

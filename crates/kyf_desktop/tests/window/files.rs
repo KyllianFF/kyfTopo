@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "home.rs"]
+mod home;
 #[path = "importing.rs"]
 mod importing;
 #[path = "questions.rs"]
@@ -325,7 +327,13 @@ impl Bench {
                     .map(|node| node.accesskit_node().label())
                     .collect::<Vec<_>>(),
                 self.names(),
-                state(&self.window),
+                self.window
+                    .state()
+                    .tabs()
+                    .all()
+                    .iter()
+                    .map(kyf_app::tabs::Tab::name)
+                    .collect::<Vec<_>>(),
                 self.window.state().tabs().question(Duration::from_secs(3600)),
                 self.asked
                     .lock()
@@ -380,7 +388,7 @@ impl Bench {
             refused: None,
             asked: Arc::clone(&self.asked),
         };
-        let app = App::with(Sample::Empty, "Carte d'essai".to_owned());
+        let app = App::bare("Carte d'essai".to_owned());
         let mut app = app.with_outside(Box::new(gate), Box::new(self.planned.clone()));
         app.set_today(self.today);
         app.launch(paths);
@@ -658,7 +666,7 @@ fn reprendre_un_travail_se_demande_et_entree_suffit() {
     assert_eq!(focused(&bench.window).as_deref(), Some("Reprendre"));
     // Rien d'autre ne répond derrière.
     bench.key(CONTROL, Key::N);
-    assert_eq!(bench.names().len(), 1);
+    assert!(bench.names().is_empty());
     // Renoncer ne décide rien : ni écriture, ni question de plus ici. Elle revient au lancement suivant.
     bench.key(Modifiers::NONE, Key::Escape);
     bench.window.run();
@@ -707,7 +715,7 @@ fn voir_les_deux_et_ecarter_gardent_tout() {
     bench.window.get_by_label("Écarter").click();
     bench.until("écarter", |window| window.state().tabs().leftovers().is_empty());
     assert_eq!(bench.folder.kept(), (drafts - 1, versions + 1));
-    assert!(bench.window.state().tabs().shown().unwrap().is_blank());
+    assert!(bench.window.state().is_home());
     assert_eq!(read(&path), old);
 }
 
@@ -793,6 +801,7 @@ fn la_reprise_n_interrompt_rien() {
     bench.held.store(true, Ordering::Relaxed);
     bench.crash(Vec::new());
     // La fenêtre est là avant la question, et l'on s'en sert déjà.
+    bench.key(CONTROL, Key::N);
     bench.start_from(template(1));
     bench.search();
     letters(&mut bench.window, "sw");
@@ -1015,45 +1024,54 @@ fn un_schema_vide_propose_par_ou_commencer() {
         window.state().tabs().shown().unwrap().keeping().has_copy()
     });
     let name = bench.shown();
-    bench.key(CONTROL, Key::W);
-    bench.until("fermer", |window| {
-        window.state().tabs().shown().unwrap().is_blank()
-    });
-    wait(&mut bench.window, 1.0);
-    bench.crash(Vec::new());
-    let again = format!("Rouvrir « {name} »");
-    bench.until("le schéma resté", |window| {
-        window.query_by_label(&again).is_some()
-    });
-    assert!(bench.window.query_by_label("Reprendre").is_none());
-    bench.window.run();
-    // Un équipement en main : tout le plan est à prendre.
-    bench.window.get_by_label("Ajouter").click();
-    bench.window.run();
-    assert!(bench.window.query_by_label(&again).is_none());
-    bench.key(Modifiers::NONE, Key::Escape);
-    bench.window.run();
-    bench.window.get_by_label(&again).click();
-    bench.until("rouvrir", |window| {
-        !window.state().tabs().shown().unwrap().is_blank()
-    });
-    assert_eq!(*bench.window.state().session().document(), work);
+    let row = format!("{name}, Pas encore de fichier");
+    for _ in 0..2 {
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+        bench.until("sa ligne", |window| {
+            window.query_by_label_contains(&row).is_some()
+        });
+        wait(&mut bench.window, 1.0);
+        bench.crash(Vec::new());
+        bench.until("sa ligne", |window| {
+            window.query_by_label_contains(&row).is_some()
+        });
+        assert!(bench.window.query_by_label("Reprendre").is_none());
+        bench.window.run();
+        bench.window.get_by_label_contains(&row).click();
+        bench.until("rouvrir", |window| !window.state().is_home());
+        assert_eq!(*bench.window.state().session().document(), work);
+        bench.change();
+        bench.key(CONTROL, Key::Z);
+        bench.until("le brouillon", |window| {
+            window.state().tabs().shown().unwrap().keeping().has_copy()
+        });
+    }
     // Fermé encore, puis écarté : il va dans les versions.
     bench.key(CONTROL, Key::W);
-    bench.until("fermer", |window| {
-        window.state().tabs().shown().unwrap().is_blank()
-    });
-    wait(&mut bench.window, 1.0);
-    bench.crash(Vec::new());
-    let drop = format!("Écarter « {name} » : il va dans les versions précédentes");
-    bench.until("le schéma resté", |window| {
-        window.query_by_label(&drop).is_some()
+    bench.until("sa ligne", |window| {
+        window.query_by_label_contains(&row).is_some()
     });
     let versions = bench.folder.kept().1;
     bench.window.run();
-    bench.window.get_by_label(&drop).click();
-    bench.until("écarter", |window| window.query_by_label(&drop).is_none());
-    assert_eq!(bench.folder.kept().1, versions + 1);
+    bench.window.get_by_label_contains(&row).focus();
+    bench.window.step();
+    bench.key(Modifiers::NONE, Key::Delete);
+    bench.window.run();
+    assert!(bench.window.query_by_label_contains(&row).is_none());
+    assert!(message(&bench.window).contains("écarté."));
+    // Tant que « Annuler » est là, rien n'est rangé. Le message attend un geste après son temps.
+    wait(&mut bench.window, 12.0);
+    assert_eq!(bench.folder.kept().1, versions);
+    bench.key(Modifiers::NONE, Key::A);
+    bench.until("ranger", |window| window.state().tabs().leftovers().is_empty());
+    wait(&mut bench.window, 1.0);
+    let folder = &bench.folder;
+    let count = (0..200).map(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        folder.kept().1
+    });
+    assert!(count.into_iter().any(|count| count == versions + 1));
 }
 
 /// La bulle d'un schéma sans fichier permet de lui en donner un.
@@ -1308,14 +1326,16 @@ fn les_touches_des_onglets() {
     bench.key(CONTROL, Key::N);
     assert_eq!(works(&bench).len(), 2);
     release(&mut bench.window, from + vec2(40.0, 0.0));
-    // Le dernier fermé laisse un schéma vide.
+    // Le dernier fermé mène à l'accueil, qui offre d'en rouvrir un.
     bench.key(CONTROL, Key::W);
     bench.until("fermer", |window| window.state().tabs().all().len() == 1);
     bench.key(CONTROL, Key::W);
-    bench.until("un schéma vide", |window| {
-        let tabs = window.state().tabs().all();
-        tabs.len() == 1 && tabs[0].is_blank()
-    });
+    bench.until("l'accueil", |window| window.state().is_home());
+    assert!(bench.names().is_empty());
+    bench.window.run();
+    bench.key(SHIFTED, Key::T);
+    bench.until("rouvrir", |window| !window.state().is_home());
+    assert_eq!(bench.names().len(), 1);
 }
 
 /// Critère 33.

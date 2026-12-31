@@ -177,6 +177,8 @@ pub enum Failure {
     Storage(StorageError),
     /// Le schéma ne s'est pas laissé écrire. Ce serait un défaut du programme.
     Format(FormatError),
+    /// Ce disque ne donne pas de numéro à ses fichiers : celui-ci ne se reconnaîtrait pas à coup sûr, et rien n'est retiré.
+    Unsure,
     /// Un défaut du programme, arrêté avant de gêner les autres schémas.
     Crash,
 }
@@ -188,6 +190,7 @@ impl Failure {
             Self::Storage(error) => error.code(),
             Self::Format(error) => error.code(),
             Self::Crash => "APP-002",
+            Self::Unsure => "APP-003",
         }
     }
 
@@ -203,7 +206,7 @@ impl Failure {
     pub(crate) fn is_doubtful(&self) -> bool {
         match self {
             Self::Storage(error) => matches!(error.step, Step::Replace | Step::Verify),
-            Self::Format(_) => false,
+            Self::Format(_) | Self::Unsure => false,
             Self::Crash => true,
         }
     }
@@ -292,7 +295,7 @@ pub enum FileJob {
     Show,
     /// Il ne se rouvrira plus. Sans réponse.
     Forget,
-    /// Retirer un fichier, ou le remettre. Aucun onglet ne le tient alors.
+    /// Retirer un fichier, ou le remettre. Aucun onglet ne s'en sert alors, sauf celui de cette demande, mis de côté.
     Remove(Removal),
 }
 
@@ -385,6 +388,8 @@ pub enum RecoveryJob {
     Take(LeftoverId, Saving),
     /// « Écarter », ou la corbeille : ce reste va dans les versions.
     SetAside(LeftoverId),
+    /// « Supprimer pour de bon » : effacer les copies de ces travaux, et celles que d'autres lancements ont laissées pour ce fichier.
+    Erase(PathBuf, Vec<Work>),
 }
 
 /// Désigne un reste, tant que kyfTopo est ouvert.
@@ -415,6 +420,8 @@ pub enum RecoveryReply {
     Leftovers(Vec<Leftover>, usize),
     /// Un reste est écarté, ou n'a pas pu l'être : il est alors toujours là.
     SetAside(LeftoverId, Result<(), Failure>),
+    /// Combien de copies n'ont pas pu être effacées.
+    Erased(usize),
 }
 
 /// Une demande, pour un travail.

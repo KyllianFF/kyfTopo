@@ -77,6 +77,8 @@ impl Whereabouts {
 /// Un schéma ouvert ou enregistré il y a peu, comme on l'a vu la dernière fois.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Recent {
+    /// Ce qui le désigne. Le calculer coûte : il se garde.
+    pub id: RecentId,
     /// Son vrai chemin. À montrer par [`Recent::folder`], à copier par [`shown_path`].
     pub path: PathBuf,
     /// Ses équipements. `None` si on ne le sait pas, ou s'il est protégé : le nombre ne s'écrit alors nulle part.
@@ -111,7 +113,7 @@ impl fmt::Debug for Recent {
 impl Recent {
     /// Ce qui le désigne.
     pub fn id(&self) -> RecentId {
-        RecentId::of(&self.path)
+        self.id
     }
 
     /// Son nom, sans l'extension.
@@ -151,8 +153,13 @@ pub struct Drawing {
 pub struct VersionId(Fingerprint);
 
 impl VersionId {
+    /// Celle qui porte ce nom.
+    pub fn named(name: &str) -> Self {
+        Self(Fingerprint::of(name.as_bytes()))
+    }
+
     fn of(version: &Version) -> Self {
-        Self(Fingerprint::of(version.name.as_bytes()))
+        Self::named(&version.name)
     }
 }
 
@@ -205,7 +212,8 @@ pub enum ShelfJob {
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
     /// Retirer les versions de trop, pour tous les fichiers. Un jour se compte à cette heure-là.
     Trim(fn(Duration) -> Moment),
-    /// « Supprimer pour de bon » : effacer la ligne, l'aperçu, les versions et les brouillons de ce fichier, qui n'est plus là.
+    /// « Supprimer pour de bon » : effacer la ligne, l'aperçu et les versions de ce fichier, qui n'est plus là. Les listes abîmées gardées
+    /// de côté aussi : elles disent des chemins.
     Erase(Work, PathBuf),
 }
 
@@ -318,8 +326,10 @@ impl<D: Disk> ShelfDesk<D> {
                     .trim(disk, VERSIONS_ROOM, &|time| local(time).days());
                 return None;
             }
-            // En attendant le corps : rien n'est effacé.
-            job @ ShelfJob::Erase(..) => return job.nowhere(),
+            ShelfJob::Erase(work, path) => {
+                let left = self.versions.erase(disk, &path).left + recents.erase(disk, &path);
+                return Some(ShelfReply::Erased(work, left));
+            }
         };
         Some(ShelfReply::Recents(recents.list(disk)))
     }

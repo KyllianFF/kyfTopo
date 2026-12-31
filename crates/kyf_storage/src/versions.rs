@@ -1,7 +1,7 @@
 //! Les versions : des états entiers, gardés à part avant d'être remplacés ou écartés.
 
 use crate::write::{Kept, Patience, clear, put};
-use crate::{Cause, Disk, Entry, Fingerprint, Kind, Secrecy, Step, StorageError};
+use crate::{Cause, Disk, Entry, Fingerprint, Kind, Secrecy, Step, StorageError, names};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -260,10 +260,34 @@ impl Versions {
         }
     }
 
-    /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.
+    /// « Supprimer pour de bon » : efface toutes les versions de ce fichier, nos temporaires oubliés à côté d'elles, puis leur dossier.
+    /// Rien d'autre n'y est touché.
     pub fn erase<D: Disk>(&self, disk: &D, origin: &Path) -> Erased {
-        let _ = (disk, self.folder(Owner::File(origin)));
-        Erased::default()
+        let folder = self.folder(Owner::File(origin));
+        let is_ours = |entry: &Entry| {
+            entry.kind == Kind::File
+                && (Named::parse(&entry.name).is_some() || names::is_temporary(&entry.name))
+        };
+        let mut patience = Patience::without_absence();
+        let entries = match patience.insist(disk, Step::List, || disk.list(&folder)) {
+            Ok(entries) => entries,
+            Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) => Vec::new(),
+            // On ne sait pas ce qu'il y reste : au moins quelque chose.
+            Err(_) => return Erased { gone: 0, left: 1 },
+        };
+        let mut erased = Erased::default();
+        for entry in entries.iter().filter(|entry| is_ours(entry)) {
+            if clear(disk, &folder.join(&entry.name)) {
+                erased.gone += 1;
+            } else {
+                erased.left += 1;
+            }
+        }
+        if erased.left == 0 {
+            // Il ne s'en va que vide.
+            let _ = disk.remove_folder(&folder);
+        }
+        erased
     }
 
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.

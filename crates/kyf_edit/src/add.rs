@@ -5,9 +5,9 @@ use kyf_model::{Aggregate, Change, Device, Document, Link, MAX_COORDINATE, Patch
 use std::collections::HashSet;
 
 /// Deux équipements plus proches que cela, en largeur et en hauteur, se gênent.
-const ROOM: Position = Position { x: 100.0, y: 90.0 };
+pub(crate) const ROOM: Position = Position { x: 100.0, y: 90.0 };
 /// Pas de la recherche d'une place libre : un nombre entier de cases, pour rester sur la grille.
-const STEP: f64 = 120.0;
+pub(crate) const STEP: f64 = 120.0;
 /// Tours de cette recherche, au plus.
 const TURNS: i32 = 6;
 
@@ -106,6 +106,11 @@ fn after<T>(count: usize, objects: Vec<T>) -> Vec<Change<T>> {
         .collect()
 }
 
+/// Vrai si deux équipements à ces places se gênent.
+pub fn is_near(one: Position, other: Position) -> bool {
+    (one.x - other.x).abs() < ROOM.x && (one.y - other.y).abs() < ROOM.y
+}
+
 /// Une place libre près de `near`, pour une pose sans pointeur : celle-ci, sinon en spirale autour, comme dans kyfRev. Si tout est
 /// pris, `near`. Sur la grille, le résultat y reste.
 pub fn free_place(document: &Document, near: Position) -> Position {
@@ -121,8 +126,7 @@ pub fn free_place_in(
     let is_free = |place: &Position| {
         let is_inside = place.x.abs() <= MAX_COORDINATE && place.y.abs() <= MAX_COORDINATE;
         let mut others = document.devices().iter().map(|device| device.position);
-        is_inside
-            && !others.any(|other| (other.x - place.x).abs() < ROOM.x && (other.y - place.y).abs() < ROOM.y)
+        is_inside && !others.any(|other| is_near(other, *place))
     };
     let mut places = (0..=TURNS).flat_map(|turn| {
         let ring = move |(x, y): &(i32, i32)| x.abs().max(y.abs()) == turn;

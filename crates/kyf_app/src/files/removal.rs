@@ -6,7 +6,7 @@
 use super::jobs::Hidden;
 use super::shelf::is_far;
 use super::{Failure, Work, shown_name};
-use kyf_storage::{Binned, Identity};
+use kyf_storage::{Binned, Identity, Look};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -16,9 +16,13 @@ pub struct Doomed {
     pub(crate) work: Work,
     pub(crate) path: PathBuf,
     pub(crate) identity: Identity,
+    /// Sa taille et sa date : un autre programme a pu écrire dedans, sans le remplacer.
+    pub(crate) look: Look,
     pub(crate) versions: usize,
     pub(crate) has_draft: bool,
+    pub(crate) has_unsaved: bool,
     pub(crate) has_preview: bool,
+    pub(crate) is_open: bool,
 }
 
 impl Doomed {
@@ -47,6 +51,16 @@ impl Doomed {
         self.has_draft
     }
 
+    /// Vrai si un travail n'est pas dans le fichier : l'effacer le perdrait aussi.
+    pub fn has_unsaved(&self) -> bool {
+        self.has_unsaved
+    }
+
+    /// Vrai s'il est ouvert dans un onglet, qui se fermera.
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
     /// Vrai si un aperçu existe.
     pub fn has_preview(&self) -> bool {
         self.has_preview
@@ -66,6 +80,7 @@ impl fmt::Debug for Doomed {
             .field("path", &Hidden(&self.path))
             .field("versions", &self.versions)
             .field("has_draft", &self.has_draft)
+            .field("has_unsaved", &self.has_unsaved)
             .field("has_preview", &self.has_preview)
             .finish_non_exhaustive()
     }

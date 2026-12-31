@@ -73,6 +73,8 @@ pub struct Strip {
     /// Celui dont le menu est ouvert, et où.
     menu: Option<(Work, Pos2)>,
     opens: bool,
+    /// L'accueil est devant : aucun onglet n'est marqué.
+    pub is_home: bool,
     /// Les onglets qui se voient, et leur place.
     places: Vec<(Work, Rect)>,
 }
@@ -284,7 +286,7 @@ impl Strip {
         let shown = tabs.shown().and_then(|tab| tabs.rank(tab.work()));
         let ranked = tabs.all().iter().enumerate();
         let drawn: Vec<Drawn> = ranked
-            .map(|(rank, tab)| Drawn::new(ui, tab, Some(rank) == shown, now))
+            .map(|(rank, tab)| Drawn::new(ui, tab, Some(rank) == shown && !self.is_home, now))
             .collect();
         let natural: Vec<f32> = drawn.iter().map(|tab| tab.natural).collect();
         let shown = shown.unwrap_or(0);
@@ -304,7 +306,7 @@ impl Strip {
             left += width;
             self.places.push((one.work, place));
             let spoken = file_texts::spoken(tab, *rank, tabs.all().len(), now);
-            let marks = (*rank == shown, *rank == stop);
+            let marks = (*rank == shown && !self.is_home, *rank == stop);
             let texts = (&*spoken, &*file_texts::close_tab(tab), &bubble(tab));
             self.tab(ui, palette, one, place, marks, texts, asks);
         }

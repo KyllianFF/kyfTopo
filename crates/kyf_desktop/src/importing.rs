@@ -566,14 +566,15 @@ impl Watch {
         let Some(session) = draft.session_mut(stop.page) else {
             return;
         };
-        session.resize(f64::from(size.x), f64::from(size.y));
+        let insets = Insets {
+            side: 16.0,
+            top: 16.0,
+            bottom: 16.0,
+        };
+        session.reframe(f64::from(size.x), f64::from(size.y), insets, false);
         // Toute la page, si elle reste lisible ainsi : rien ne bouge alors d'un objet à l'autre.
         if !is_same {
-            session.fit(Insets {
-                side: 16.0,
-                top: 16.0,
-                bottom: 16.0,
-            });
+            session.fit(insets);
             self.is_whole = session.view().zoom >= READABLE;
             if !self.is_whole {
                 session.zoom_reset();

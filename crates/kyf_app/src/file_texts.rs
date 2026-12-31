@@ -83,7 +83,8 @@ impl Moment {
         year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + i64::from(self.day)
     }
 
-    fn time(self) -> String {
+    /// « 14 h 28 ».
+    pub(crate) fn time(self) -> String {
         format!("{}\u{a0}h\u{a0}{:02}", self.hour, self.minute)
     }
 }
@@ -91,29 +92,48 @@ impl Moment {
 impl Clock<'_> {
     /// « 14 h 28 », « hier à 17 h 05 », « le 18 déc. à 9 h 40 ».
     pub fn when(&self, time: Duration) -> String {
-        let then = (self.local)(time);
-        match self.now.days() - then.days() {
+        let (age, then) = self.age(time);
+        match age {
             0 => then.time(),
             1 => format!("hier à {}", then.time()),
-            _ => {
-                let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
-                let year = if then.year == self.now.year {
-                    String::new()
-                } else {
-                    format!(" {}", then.year)
-                };
-                let day = if then.day == 1 {
-                    "1er".to_owned()
-                } else {
-                    then.day.to_string()
-                };
-                format!("le {day}\u{a0}{month}{year} à {}", then.time())
-            }
+            _ => format!("le {} à {}", self.date(then), then.time()),
         }
     }
 
+    /// Combien de jours depuis ce temps, et son heure locale.
+    pub(crate) fn age(&self, time: Duration) -> (i64, Moment) {
+        let then = (self.local)(time);
+        (self.now.days() - then.days(), then)
+    }
+
+    /// « 14 h 28 », « hier », « 24 déc. » : pour une colonne étroite.
+    pub fn day(&self, time: Duration) -> String {
+        let (age, then) = self.age(time);
+        match age {
+            0 => then.time(),
+            1 => "hier".to_owned(),
+            _ => self.date(then),
+        }
+    }
+
+    /// « 1er déc. », « 24 déc. 2025 ».
+    fn date(&self, then: Moment) -> String {
+        let month = MONTHS.get(usize::from(then.month).wrapping_sub(1)).unwrap_or(&"");
+        let day = if then.day == 1 {
+            "1er".to_owned()
+        } else {
+            then.day.to_string()
+        };
+        let year = if then.year == self.now.year {
+            String::new()
+        } else {
+            format!(" {}", then.year)
+        };
+        format!("{day}\u{a0}{month}{year}")
+    }
+
     /// « à 14 h 28 », « hier à 17 h 05 ».
-    fn at(&self, time: Duration) -> String {
+    pub(crate) fn at(&self, time: Duration) -> String {
         let when = self.when(time);
         if when.starts_with(|first: char| first.is_ascii_digit()) {
             format!("à {when}")
@@ -466,7 +486,7 @@ fn is_too_large(failure: &Failure) -> bool {
             error,
             FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge)
         ),
-        Failure::Crash => false,
+        Failure::Unsure | Failure::Crash => false,
     }
 }
 
@@ -567,7 +587,14 @@ pub fn notice(notice: &Notice) -> Phrase {
             let text = format!(" n'a pas pu être écarté : il est toujours là. {}", why(failure));
             bold(name, &text, None)
         }
-        Notice::Recycled(name) => bold(name, " mis à la Corbeille de Windows.", Some(Button::Restore)),
+        Notice::Recycled(name, was_open) => {
+            let text = if *was_open {
+                " mis à la Corbeille de Windows. Son onglet est fermé."
+            } else {
+                " mis à la Corbeille de Windows."
+            };
+            bold(name, text, Some(Button::Restore))
+        }
         Notice::Restored(name) => bold(name, " est revenu à sa place.", None),
         Notice::NotRestored(name, failure) => {
             let text = format!(" est toujours dans la Corbeille de Windows. {}", why(failure));
@@ -577,6 +604,11 @@ pub fn notice(notice: &Notice) -> Phrase {
             let text = format!(" n'a pas été supprimé. {}", why(failure));
             bold(name, &text, None)
         }
+        Notice::NotRecycled(name) => bold(
+            name,
+            " n'est pas à la Corbeille. Son dernier travail n'est pas enregistré.",
+            None,
+        ),
         Notice::Erased(name) => bold(name, " est effacé.", None),
         Notice::PartlyErased(name, left) => {
             let left = match left {
@@ -606,6 +638,10 @@ fn phrase(name: Option<&str>, text: &str, button: Option<Button>) -> Phrase {
 
 /// Pourquoi une demande a échoué, en une phrase.
 pub fn why(failure: &Failure) -> String {
+    if *failure == Failure::Unsure {
+        return "Windows ne donne pas ici de quoi le reconnaître à coup sûr : passez par l'Explorateur."
+            .to_owned();
+    }
     if is_too_large(failure) {
         return spaced("Ce schéma dépasse 136 Mo.");
     }
@@ -766,13 +802,23 @@ pub fn erase(doomed: &Doomed) -> Asked {
     } else {
         format!("{} et {last} seront effacés de ce poste.", parts.join(", "))
     };
+    let unsaved = if doomed.has_unsaved() {
+        " Votre dernier travail n'est pas dans le fichier : il sera perdu aussi."
+    } else {
+        ""
+    };
+    let tab = if doomed.is_open() {
+        " Son onglet sera fermé."
+    } else {
+        ""
+    };
     Asked {
         help: Some(spaced(
             "Un nuage, une sauvegarde ou un disque SSD peuvent en garder une trace : l'application n'y peut rien.",
         )),
         ..asked(
             &format!("Supprimer « {} » pour de bon ?", doomed.name()),
-            &format!("{what} Ce geste ne s'annule pas."),
+            &format!("{what}{unsaved}{tab} Ce geste ne s'annule pas."),
             &[Button::Erase, Button::Cancel],
             Button::Cancel,
         )
@@ -972,7 +1018,8 @@ pub fn open_spare(refused: &Refused) -> String {
     format!("Ouvrir la version gardée de {}", refused.name)
 }
 
-fn devices_of(number: usize) -> String {
+/// « 21 équipements ».
+pub(crate) fn devices_of(number: usize) -> String {
     let word = if number == 1 {
         "équipement"
     } else {
@@ -1474,6 +1521,10 @@ mod tests {
             Notice::Failed(name(), Failure::Crash),
             Notice::ClosedUnsaved(name(), Failure::Crash),
             Notice::NotSetAside(name(), Failure::Crash),
+            Notice::Recycled(name(), true),
+            Notice::NotRecycled(name()),
+            Notice::NotRemoved(name(), Failure::Unsure),
+            Notice::PartlyErased(name(), 2),
         ] {
             let said = notice(&one);
             assert_eq!(said.name.as_deref(), Some("«\u{a0}Lab\u{a0}»"));

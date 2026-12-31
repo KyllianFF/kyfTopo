@@ -463,3 +463,86 @@ fn deux_fenetres_partagent_la_liste() {
     });
     assert_eq!(count(&mut desk()), 30);
 }
+
+/// Une liste abîmée se garde sous un autre nom avant qu'une neuve prenne sa place. Si ce n'est pas possible, rien ne s'écrit.
+#[test]
+fn une_liste_abimee_se_garde_de_cote() {
+    let mut world = after(&[A]);
+    let good = world.disk.content(LIST).unwrap();
+    let torn = good[..good.len() - 3].to_vec();
+    world.disk.put(LIST, &torn);
+    // La lire ne change rien.
+    home(&mut world);
+    assert_eq!(world.disk.content(LIST).unwrap(), torn);
+    let copies = |world: &World| -> Vec<Vec<u8>> {
+        let names = world.disk.names();
+        let names = names.iter().filter(|path| path.contains("recents-abime-"));
+        names.map(|path| world.disk.content(path).unwrap()).collect()
+    };
+    assert!(copies(&world).is_empty());
+    world.disk.put(B, &bytes(small(2)));
+    world.open(B);
+    world.pass(s(2));
+    assert_eq!(copies(&world), [torn]);
+    home(&mut world);
+    assert_eq!(paths(&world), [B]);
+    // Une seule copie : la liste neuve est bonne.
+    world.tabs.pin_recent(id(B), true);
+    world.pass(s(1));
+    assert_eq!(copies(&world).len(), 1);
+}
+
+/// Une version plus récente en dit plus : ses mots restent, et ses lignes que l'on ne comprend pas aussi.
+#[test]
+fn une_liste_plus_recente_garde_ses_mots() {
+    let mut world = after(&[A]);
+    let good = String::from_utf8(world.disk.content(LIST).unwrap()).unwrap();
+    let odd = r#"{"path":{"disque":3},"seen":1}"#;
+    let newer = good.replacen('{', r#"{"format":2,"dossiers":["x"],"#, 1);
+    let newer = newer.replacen("[{", &format!(r#"[{odd},{{"couleur":"rouge","#), 1);
+    assert_eq!(newer.matches("couleur").count(), 1);
+    world.disk.put(LIST, newer.as_bytes());
+    world.disk.put(B, &bytes(small(2)));
+    world.open(B);
+    world.pass(s(2));
+    home(&mut world);
+    world.tabs.pin_recent(id(A), true);
+    world.pass(s(1));
+    let now = String::from_utf8(world.disk.content(LIST).unwrap()).unwrap();
+    for word in [
+        r#""format":2"#,
+        r#""dossiers":["x"]"#,
+        r#""couleur":"rouge""#,
+        r#""disque":3"#,
+    ] {
+        assert!(now.contains(word), "{word} : {now}");
+    }
+    home(&mut world);
+    assert_eq!(paths(&world), [A, B]);
+}
+
+/// Plusieurs lignes retirées : chacune se rend, ou s'oublie, sans les autres.
+#[test]
+fn plusieurs_lignes_retirees_se_rendent() {
+    let mut world = after(&[A, B, FAR]);
+    home(&mut world);
+    let before: Vec<String> = paths(&world).into_iter().map(str::to_owned).collect();
+    for path in [A, B] {
+        world.tabs.hide_recent(id(path));
+    }
+    world.pass(s(1));
+    home(&mut world);
+    assert_eq!((paths(&world), drawings(&world)), (vec![FAR], 3));
+    for path in [A, B] {
+        world.tabs.unhide_recent(id(path));
+    }
+    assert_eq!(paths(&world), before);
+    for path in [A, B] {
+        world.tabs.hide_recent(id(path));
+    }
+    world.tabs.forget_recent(id(A));
+    world.tabs.unhide_recent(id(B));
+    world.pass(s(1));
+    home(&mut world);
+    assert_eq!(paths(&world), [FAR, B]);
+}

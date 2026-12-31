@@ -44,6 +44,8 @@ struct Plugged {
 struct Asked {
     device: ObjectId,
     menu: PortMenu,
+    /// Le port en évidence : le proposé, ou celui où les flèches sont allées.
+    lit: Option<ObjectId>,
 }
 
 /// Une poignée.
@@ -160,9 +162,47 @@ impl Cable {
         };
         self.asks = Some(Asked {
             device: device.clone(),
+            lit: menu.proposed.clone(),
             menu,
         });
         Ok(())
+    }
+
+    /// Dit quel port le menu met en évidence.
+    pub(super) fn light(&mut self, port: Option<&ObjectId>) {
+        if let Some(asked) = self.asks.as_mut().filter(|asked| asked.lit.as_ref() != port) {
+            asked.lit = port.cloned();
+        }
+    }
+
+    /// Vrai si l'on choisit le port de départ d'un câble neuf : un autre équipement est alors son arrivée.
+    pub(super) fn is_starting(&self) -> bool {
+        self.asks.is_some() && self.from.is_none() && self.moves.is_none()
+    }
+
+    /// Un équipement est visé. Le menu du départ ouvert, c'est l'arrivée : le port en évidence est pris, et elle montre les siens. S'il
+    /// ne peut pas l'être, l'arrivée attend que l'on en choisisse un. Rend ce qu'il faut en dire.
+    pub(super) fn visit(
+        &mut self,
+        device: &ObjectId,
+        session: &mut Session,
+    ) -> Result<Option<Notice>, Refused> {
+        let Some(asked) = self.asks.as_ref().filter(|_| self.is_starting()) else {
+            return self.ask(device, session).map(|()| None);
+        };
+        if asked.device == *device {
+            return Ok(None);
+        }
+        let mut ports = asked.menu.ports.iter();
+        let lit = ports.find(|port| Some(&port.id) == asked.lit.as_ref() && port.block.is_none());
+        let lit = lit.map(|port| port.id.clone());
+        let start = session.document().device(&asked.device);
+        let first = start.map(|start| texts::port_first(&start.name));
+        self.then = Some(device.clone());
+        match lit {
+            Some(port) => Ok(self.plug(PlugPort::Existing(port), session)?.1),
+            None => Ok(first),
+        }
     }
 
     /// Tire le câble d'un équipement à un autre : les ports du premier, puis ceux du second.

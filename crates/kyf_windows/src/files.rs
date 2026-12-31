@@ -47,7 +47,7 @@ const POSIX_SEMANTICS: u32 = 2;
 const SUPPORTS_POSIX_RENAME: u32 = 0x400;
 
 /// Ce que rend `GetDriveTypeW` pour un disque fixe (`DRIVE_FIXED`).
-const FIXED: u32 = 3;
+pub(crate) const FIXED: u32 = 3;
 /// Et pour un lecteur réseau (`DRIVE_REMOTE`).
 const REMOTE: u32 = 4;
 /// Le contenu de ce fichier est ailleurs : le lire le ferait venir.
@@ -487,7 +487,7 @@ fn knows_open_rename(file: &File) -> bool {
 
 /// Un chemin comme Windows le lit : entier, avec le préfixe qui lève la limite de 260 signes. Un zéro au milieu désignerait un autre
 /// fichier : refusé.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     if path.as_os_str().encode_wide().any(|unit| unit == 0) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -558,4 +558,4 @@ fn write_zone(path: &Path, found: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

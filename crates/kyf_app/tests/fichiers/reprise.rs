@@ -337,3 +337,55 @@ fn une_copie_abimee_reste_et_se_compte() {
     assert_eq!((world.tabs.leftovers().len(), world.tabs.unreadable()), (0, 1));
     assert_eq!(world.disk.content(&path).unwrap(), content);
 }
+
+/// « Fermer sans garder », le brouillon part dans les versions, et un second lancement retient la fenêtre : le travail reste à l'écran, il
+/// lui faut un nouveau brouillon.
+#[test]
+fn un_brouillon_mis_de_cote_est_refait_si_l_on_reste() {
+    // Le disque de ce poste revient juste avant ou juste après ; une modification suit, ou non.
+    for (is_back, is_edited) in [(false, false), (true, false), (false, true), (true, true)] {
+        for wait in [0, 100, 200] {
+            let case = format!("{is_back} {is_edited} {wait}");
+            let mut world = World::new();
+            world.disk.put(A, &bytes(small(1)));
+            world.open(A);
+            world.weather.borrow_mut().files = Some(112);
+            world.edit(20.0);
+            world.pass(s(10));
+            world.weather.borrow_mut().local = Some(112);
+            world.edit(20.0);
+            let work = world.shown();
+            world.tabs.quit(world.now);
+            world.pass(s(8));
+            assert_eq!(
+                world.tabs.question(world.now),
+                Some(Question::Leave(work)),
+                "{case}"
+            );
+            if is_back {
+                world.weather.borrow_mut().local = None;
+            }
+            assert!(world.tabs.close_anyway(work, world.now), "{case}");
+            world.pass(ms(wait));
+            world.tabs.stay(world.now);
+            world.weather.borrow_mut().local = None;
+            if is_edited {
+                world.edit(20.0);
+            }
+            let mine = world.document();
+            world.pass(s(20));
+            // Ce qui se dit est vrai : le brouillon est bien là.
+            let has_copy = world.tabs.get(work).unwrap().keeping().has_copy();
+            assert_eq!((has_copy, world.local("reprise").len()), (true, 1), "{case}");
+            // La croix suivante ferme, et le lancement d'après propose ce travail.
+            world.tabs.quit(world.now);
+            world.pass(s(8));
+            assert!(world.tabs.is_ready_to_quit(world.now), "{case}");
+            let mut world = restarted(world);
+            let id = world.tabs.leftovers()[0].id;
+            world.tabs.take(id, false, world.now);
+            world.pass(s(1));
+            assert_eq!(world.document(), mine, "{case}");
+        }
+    }
+}

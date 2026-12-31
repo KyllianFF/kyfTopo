@@ -117,6 +117,19 @@ struct State {
     never_encrypts: Option<PathBuf>,
     /// Ses dossiers sont ouverts à d'autres comptes.
     is_shared: bool,
+    /// Combien de fichiers sont passés par la Corbeille.
+    binned: usize,
+    /// Ce disque ne donne pas de numéro à ses fichiers.
+    never_numbers: bool,
+}
+
+/// La place de l'inode en mémoire : la même par tous ses noms.
+fn number(file: &File) -> Identity {
+    let number = Rc::as_ptr(file).addr() as u128;
+    Identity {
+        volume: 1,
+        file: number.to_le_bytes(),
+    }
 }
 
 #[derive(Clone)]
@@ -240,6 +253,12 @@ impl FakeDisk {
     /// Rien ne se chiffre sous ce dossier.
     pub fn never_encrypts(&self, folder: &str) {
         self.state().never_encrypts = Some(folder.into());
+    }
+
+    /// Ce disque ne dit plus qui sont ses fichiers.
+    #[allow(dead_code, reason = "pour les essais de kyf_app")]
+    pub fn never_numbers(&self) {
+        self.state().never_numbers = true;
     }
 
     /// D'autres comptes ont accès à tous ses dossiers, ou non.
@@ -406,6 +425,16 @@ impl State {
         } else {
             3
         }))
+    }
+
+    /// Le fichier, s'il est celui-là et que rien ne le tient. Un autre a pu prendre son nom.
+    fn known(&self, path: &Path, known: Identity) -> Result<File, Fault> {
+        let file = self.free(path)?;
+        if number(&file) == known {
+            Ok(file)
+        } else {
+            Err(Fault::new(Cause::Missing))
+        }
     }
 
     /// Le fichier, si aucun autre programme ne le tient.
@@ -591,17 +620,44 @@ impl Disk for FakeDisk {
         })
     }
 
-    // Pas encore de Corbeille ici : rien n'est jamais effacé.
-    fn recycle(&self, path: &Path, _known: Identity) -> Result<Option<Binned>, Fault> {
-        self.act("recycle", path, |_| Ok(None))
+    /// Sous `/corbeille`. Un partage et un lecteur amovible n'en ont pas.
+    fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
+        self.act("recycle", path, |state| {
+            if path.starts_with("/partage") || path.starts_with("/usb") {
+                return Ok(None);
+            }
+            let file = state.known(path, known)?;
+            state.binned += 1;
+            let place = PathBuf::from(format!("/corbeille/$R{}.kyftopo", state.binned));
+            state.names.remove(path);
+            state.names.insert(place.clone(), file);
+            state.barrier();
+            Ok(Some(Binned::new(place)))
+        })
     }
 
-    fn restore(&self, _binned: &Binned, path: &Path) -> Result<(), Fault> {
-        self.act("restore", path, |_| Err(Fault::new(Cause::Missing)))
+    fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
+        self.act("restore", path, |state| {
+            let Some(file) = state.names.get(binned.place()).cloned() else {
+                return Err(Fault::windows(2));
+            };
+            if state.names.contains_key(path) {
+                return Err(Fault::windows(183));
+            }
+            state.names.remove(binned.place());
+            state.names.insert(path.to_owned(), file);
+            state.barrier();
+            Ok(())
+        })
     }
 
-    fn erase(&self, path: &Path, _known: Identity) -> Result<(), Fault> {
-        self.act("erase", path, |_| Err(Fault::new(Cause::Other)))
+    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        self.act("erase", path, |state| {
+            state.known(path, known)?;
+            state.names.remove(path);
+            state.barrier();
+            Ok(())
+        })
     }
 
     fn is_held(&self, path: &Path) -> bool {
@@ -619,14 +675,13 @@ impl Disk for FakeDisk {
         })
     }
 
-    /// La place de l'inode en mémoire : la même par tous ses noms.
     fn identity(&self, path: &Path) -> Result<Identity, Fault> {
         self.act("identity", path, |state| {
-            let number = Rc::as_ptr(&state.file(path)?).addr() as u128;
-            Ok(Identity {
-                volume: 1,
-                file: number.to_le_bytes(),
-            })
+            let file = state.file(path)?;
+            if state.never_numbers {
+                return Err(Fault::windows(87));
+            }
+            Ok(number(&file))
         })
     }
 

@@ -58,7 +58,7 @@ pub enum Command {
         /// Le décalage depuis la place d'origine : voir [`Clip::shift`].
         by: Position,
     },
-    /// Copie et colle d'un coup, juste à côté. Sans équipement choisi, rien ne se passe.
+    /// Copie et colle d'un coup, à la place libre la plus proche. Sans équipement choisi, rien ne se passe.
     Duplicate {
         /// Les objets choisis.
         objects: Vec<ObjectId>,

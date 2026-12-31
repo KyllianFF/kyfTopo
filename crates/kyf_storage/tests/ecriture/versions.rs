@@ -318,3 +318,40 @@ fn une_version_abimee_ou_d_un_autre_nom_ne_se_lit_pas() {
     let entries = disk.list(&PathBuf::from(VERSIONS)).unwrap();
     assert!(entries.iter().all(|entry| entry.kind == Kind::Folder));
 }
+
+/// « Supprimer pour de bon » : ses versions, nos temporaires et son dossier. Ni celles d'un autre schéma, ni un fichier qui n'est pas à nous.
+#[test]
+fn effacer_les_versions_d_un_seul_schema() {
+    let disk = FakeDisk::default();
+    keep(&disk, FILE);
+    disk.tick(Duration::from_secs(60));
+    keep(&disk, FILE);
+    keep(&disk, OTHER);
+    let folder = |disk: &FakeDisk, path: &str| {
+        let name = list(disk, path)[0].name.clone();
+        let mut names = disk.names().into_iter();
+        let place = names.find(|one| one.ends_with(&name)).unwrap();
+        Path::new(&place).parent().unwrap().to_owned()
+    };
+    let own = folder(&disk, FILE);
+    let at = |name: &str| format!("{}/{name}", own.to_str().unwrap().replace('\\', "/"));
+    disk.put(&at(".ecriture-aaaaaa.tmp"), b"");
+    let erased = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((erased.gone, erased.left), (3, 0));
+    assert!(list(&disk, FILE).is_empty());
+    assert!(disk.list(&own).is_err(), "son dossier vide s'en va");
+    assert_eq!(list(&disk, OTHER).len(), 1);
+    // Rien à effacer n'est pas un échec.
+    let again = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((again.gone, again.left), (0, 0));
+
+    keep(&disk, FILE);
+    disk.put(&at("notes.txt"), b"a quelqu'un");
+    let last = at(&list(&disk, FILE)[0].name);
+    disk.hold(&last, true);
+    let erased = versions().erase(&disk, Path::new(FILE));
+    assert_eq!((erased.gone, erased.left), (0, 1));
+    disk.hold(&last, false);
+    assert_eq!(versions().erase(&disk, Path::new(FILE)).gone, 1);
+    assert!(disk.content(&at("notes.txt")).is_some());
+}

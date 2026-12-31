@@ -31,6 +31,8 @@ mod files;
 mod link;
 #[path = "window/modify.rs"]
 mod modify;
+#[path = "window/natural.rs"]
+mod natural;
 #[path = "window/reach.rs"]
 mod reach;
 
@@ -1177,15 +1179,30 @@ fn les_tirets_de_l_ecran_sont_ceux_de_la_scene() {
     }
 }
 
+/// Les grands réseaux des mesures s'ouvrent de leur panneau, au clavier aussi.
+#[test]
+fn les_mesures_ouvrent_leurs_reseaux() {
+    let mut window = build(builder(Theme::Light, [900.0, 700.0], 1.0), Sample::Empty);
+    window.key_press(Key::F12);
+    window.run();
+    for sample in Sample::GENERATED {
+        window.get_by_role_and_label(Role::Button, sample.name()).focus();
+        window.step();
+        window.key_press(Key::Enter);
+        window.run();
+        assert_eq!(*window.state().session().document(), sample.document());
+    }
+}
+
 #[test]
 fn le_menu_propose_les_modeles_et_les_ouvre_dans_un_onglet() {
     let size = [470.0, 540.0];
     let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), size.into());
     let mut window = build(builder(Theme::Light, size, 1.0), Sample::Empty);
-    for (rank, sample) in Sample::ALL.into_iter().enumerate() {
+    for (rank, sample) in Sample::MODELS.into_iter().enumerate() {
         window.get_by_role_and_label(Role::Button, "Modèles").click();
         window.run();
-        for one in Sample::ALL {
+        for one in Sample::MODELS {
             let row = window.get_by_role_and_label(Role::MenuItem, one.name()).rect();
             assert!(screen.contains_rect(row), "{} : {row:?}", one.name());
         }
@@ -1825,7 +1842,7 @@ mod images {
                 window.run();
                 save(&mut window, name("choisi"));
             }
-            for sample in Sample::ALL {
+            for sample in Sample::MODELS.into_iter().chain(Sample::GENERATED) {
                 if let Sample::Template(_) = sample {
                     let mut window = build(builder(theme, [1280.0, 800.0], 1.0).wgpu(), sample);
                     save(&mut window, format!("modele-{tone}-{}", sample.name()));

@@ -10,7 +10,6 @@ use crate::dialogs::{Dialogs, Wanted};
 use crate::importing;
 use crate::input;
 use crate::meter::Meter;
-use crate::notice::Notices;
 use crate::search::Search;
 use crate::slide::{self, Slide};
 use crate::store::Store;
@@ -20,7 +19,7 @@ use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
-    Foreign, FormatError, Leaving, LeftoverId, NotOpened, Reply, State, Unopened, Work, shown_path,
+    Foreign, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
@@ -52,6 +51,8 @@ enum Purpose {
     Import,
     SaveAs(Work),
     Find(Work),
+    /// Le fichier d'une ligne des récents, qui n'est plus à sa place.
+    FindRecent(RecentId),
 }
 
 /// Ce que l'utilisateur vient de faire, pour ne pas poser une question au milieu.
@@ -104,7 +105,7 @@ impl Hands {
 
 /// Ce qui concerne les fichiers, d'une image à l'autre.
 pub(super) struct Files {
-    dialogs: Box<dyn Dialogs>,
+    pub(super) dialogs: Box<dyn Dialogs>,
     /// Une fenêtre de Windows est ouverte : à quoi elle sert, et d'où viendra la réponse.
     asked: Option<(Purpose, Receiver<Vec<PathBuf>>)>,
     pub(super) strip: Strip,
@@ -241,9 +242,14 @@ impl App {
         }
         let wanted = ctx.input(|input| input.viewport().close_requested());
         if wanted && !self.files.is_done {
+            self.let_gone_go(ctx);
             self.begin_leaving(ctx, now);
         }
         self.exchange(ctx, now);
+        self.home.date_drafts(&self.open.tabs, || self.open.date());
+        if let Some(tab) = self.open.tabs.shown().filter(|_| !self.home.is_open()) {
+            self.home.come_from(tab);
+        }
         // Une question ou un enregistrement ailleurs a arrêté la fermeture : la croix la redemandera.
         let all = self.open.tabs.all();
         if !all.is_empty() && !all.iter().any(|tab| tab.keeping().is_closing()) {
@@ -255,7 +261,7 @@ impl App {
         if self.files.is_leaving {
             self.leave_or_wait(ctx, now, wanted);
         }
-        self.settle(now);
+        self.settle();
         self.hear();
         self.asking.import.tick(ctx, now);
         self.seek(ctx);
@@ -275,7 +281,7 @@ impl App {
             input.events.retain(|event| !is_typed(event));
         });
         self.exchange(ctx, now);
-        let is_new = self.settle(now) | self.hear();
+        let is_new = self.settle() | self.hear();
         self.asking.import.tick(ctx, now);
         let is_new = is_new | self.seek(ctx);
         if is_new || self.looks(now) != self.files.looks {
@@ -526,17 +532,29 @@ impl App {
         self.tools.disarm(self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
+        self.hide_history(ctx);
     }
 
     /// Si un autre schéma se voit depuis la dernière image, tout ce qui était à l'ancien repart de zéro. Vrai alors.
-    fn settle(&mut self, now: Duration) -> bool {
+    fn settle(&mut self) -> bool {
+        // Le dernier onglet fermé mène à l'accueil.
         if self.open.tabs.all().is_empty() && !self.files.is_leaving && !self.files.is_done {
-            self.open.tabs.add(now);
+            self.arrive_home(true);
         }
         let events: Vec<Told> = self.open.tabs.events().collect();
         for event in events {
+            if matches!(event, Told::Said(_, kyf_app::tabs::Notice::AlreadyOpen(_))) {
+                self.home.close();
+            }
             match event {
-                Told::Arrived(work) => self.files.fresh.push(work),
+                Told::Arrived(work) => {
+                    // Un schéma qui arrive se voit. Un schéma vide, lui, se demande : voir `act_on_files`.
+                    let tab = self.open.tabs.get(work);
+                    if tab.is_some_and(|tab| !tab.is_blank()) {
+                        self.home.close();
+                    }
+                    self.files.fresh.push(work);
+                }
                 other => self.files.told.push(other),
             }
         }
@@ -556,7 +574,7 @@ impl App {
         (self.drawings, self.drawn) = (drawings(self.session().document()), None);
         self.canvas.reset();
         self.search = Search::default();
-        self.notices = Notices::default();
+        self.notices.clear();
         self.meter = Meter::default();
         true
     }
@@ -673,11 +691,40 @@ impl App {
         let now = self.open.now(ctx);
         self.files.hands.demands = true;
         ctx.request_repaint();
-        let Some(shown) = self.open.shown() else {
+        // Sur l'accueil, aucun schéma ne se voit : rien ne s'y enregistre, et rien ne s'y ferme.
+        let is_home = self.home.is_open();
+        if is_home {
+            match action {
+                Action::Open => {}
+                Action::New | Action::ReopenTab => self.home.close(),
+                Action::NextTab | Action::PreviousTab => {
+                    if self.open.shown().is_some() {
+                        self.home.close();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
+        let shown = self.open.shown();
+        match action {
+            Action::Open => return self.ask_windows(Purpose::Open, ctx),
+            Action::New => {
+                self.leave_plan(ctx);
+                self.open.tabs.add(now);
+                return;
+            }
+            Action::ReopenTab => {
+                self.leave_plan(ctx);
+                self.open.tabs.reopen(now);
+                return;
+            }
+            _ => {}
+        }
+        let Some(shown) = shown else {
             return;
         };
         match action {
-            Action::Open => self.ask_windows(Purpose::Open, ctx),
             Action::Save => {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
                 self.rename.close();
@@ -692,14 +739,13 @@ impl App {
                 self.rename.close();
                 self.ask_windows(Purpose::SaveAs(shown), ctx);
             }
-            Action::New | Action::CloseTab | Action::ReopenTab | Action::NextTab | Action::PreviousTab => {
+            Action::CloseTab | Action::NextTab | Action::PreviousTab => {
                 self.leave_plan(ctx);
                 let tabs = &mut self.open.tabs;
-                match action {
-                    Action::New => _ = tabs.add(now),
-                    Action::CloseTab => tabs.close(shown, now),
-                    Action::ReopenTab => tabs.reopen(now),
-                    _ => tabs.show_next(action == Action::NextTab, now),
+                if action == Action::CloseTab {
+                    tabs.close(shown, now);
+                } else {
+                    tabs.show_next(action == Action::NextTab, now);
                 }
             }
             Action::TabEarlier | Action::TabLater => {
@@ -725,7 +771,7 @@ impl App {
         let blank = self.open.tabs.shown().filter(|tab| tab.is_blank());
         let blank = blank.map(Tab::work);
         let tabs = &mut self.open.tabs;
-        let work = tabs.add_from(sample.document(), now);
+        let work = tabs.add_named(sample.document(), sample.name(), now);
         if let Some(blank) = blank {
             if let Some(rank) = tabs.rank(blank) {
                 tabs.place(work, rank);
@@ -752,6 +798,10 @@ impl App {
             Purpose::Open => Wanted::Files,
             Purpose::Import => Wanted::Drawings,
             Purpose::Find(work) => Wanted::One(folder(work).0),
+            Purpose::FindRecent(id) => {
+                let recent = self.open.tabs.recents().get(id);
+                Wanted::One(recent.and_then(|recent| Some(shown_path(&recent.path).parent()?.to_owned())))
+            }
             Purpose::SaveAs(work) => {
                 let (folder, name) = folder(work);
                 Wanted::Place(folder, name)
@@ -768,6 +818,16 @@ impl App {
                 ctx.request_repaint();
             }),
         );
+    }
+
+    /// Fait chercher le fichier de cette ligne.
+    pub(super) fn find_recent(&mut self, id: RecentId, ctx: &Context) {
+        self.ask_windows(Purpose::FindRecent(id), ctx);
+    }
+
+    /// Ce que l'on vient de demander aura sa réponse tout de suite, question comprise.
+    pub(super) fn expect_answer(&mut self) {
+        self.files.hands.demands = true;
     }
 
     /// Fait ce que dit la réponse d'une fenêtre de Windows, si elle est arrivée.
@@ -802,6 +862,12 @@ impl App {
                     self.open.tabs.find(work, path);
                 }
             }
+            Purpose::FindRecent(id) => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.files.hands.demands = true;
+                    self.open.tabs.find_recent(id, path);
+                }
+            }
         }
     }
 
@@ -821,6 +887,13 @@ impl App {
             Button::Find => self.ask_windows(Purpose::Find(work), ctx),
             Button::Reopen => self.act_on_files(Action::ReopenTab, ctx),
             Button::Open => self.ask_windows(Purpose::Open, ctx),
+            Button::Restore => self.open.tabs.restore(now),
+            Button::GoBack => self.open.tabs.go_back(now),
+            Button::OpenBeside => {
+                // Avant de fermer l'écran : c'est la version que l'on regarde.
+                self.open.tabs.open_beside(now);
+                self.open.tabs.hide_history(now);
+            }
             // Les autres répondent à une question : voir [`App::reply`].
             _ => {}
         }
@@ -834,6 +907,7 @@ impl App {
             ctx.request_repaint();
             match ask {
                 strip::Ask::Show(work) => {
+                    self.home.close();
                     if self.open.shown() != Some(work) {
                         self.leave_plan(ctx);
                         self.open.tabs.show(work, now);
@@ -858,13 +932,8 @@ impl App {
                 strip::Ask::Place(work, rank) => self.open.tabs.place(work, rank),
                 strip::Ask::CopyPath(work) => {
                     let path = self.open.tabs.get(work).and_then(|tab| tab.keeping().path());
-                    if let Some(path) = path {
-                        ctx.copy_text(shown_path(path).display().to_string());
-                        self.say(Notice {
-                            name: None,
-                            text: file_texts::PATH_COPIED.to_owned(),
-                            undoes: None,
-                        });
+                    if let Some(path) = path.map(std::path::Path::to_owned) {
+                        self.copy_path(&path, ctx);
                     }
                 }
                 strip::Ask::Press(button, work) => self.press(button, work, ctx),
@@ -876,6 +945,16 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Copie ce chemin, et le dit.
+    pub(super) fn copy_path(&mut self, path: &std::path::Path, ctx: &Context) {
+        ctx.copy_text(shown_path(path).display().to_string());
+        self.say(Notice {
+            name: None,
+            text: file_texts::PATH_COPIED.to_owned(),
+            undoes: None,
+        });
     }
 
     /// Dit que ce schéma ne se modifie pas. Son bandeau le dit déjà, avec le même bouton : il ressort un instant.
@@ -908,13 +987,21 @@ impl App {
             let line = open.dated(|clock| file_texts::line(tab, now, clock));
             strip::Bubble::new(tab, line)
         };
-        let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
-        self.act_on_tabs(asks, ui.ctx());
+        // Sans onglet, il n'y a que l'accueil.
+        if !open.tabs.all().is_empty() {
+            let asks = self.files.strip.show(ui, palette, &open.tabs, now, &bubble);
+            self.act_on_tabs(asks, ui.ctx());
+        }
         if ui.input(|input| !input.raw.hovered_files.is_empty()) {
             strip::drop_here(ui, palette);
         }
-        let name = self.open.tabs.shown().map(Tab::name).unwrap_or_default();
-        let title = format!("{name} – kyfTopo");
+        let name = self
+            .open
+            .tabs
+            .shown()
+            .filter(|_| !self.home.is_open())
+            .map(Tab::name);
+        let title = name.map_or_else(|| "kyfTopo".to_owned(), |name| format!("{name} – kyfTopo"));
         if title != self.files.title {
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.files.title = title;
