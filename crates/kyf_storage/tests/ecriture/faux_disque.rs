@@ -1,7 +1,7 @@
 //! Un disque en mémoire, plus méchant qu'un vrai. À la coupure, il oublie ce qui n'a pas été vidé : le contenu d'un fichier devient
 //! vide, coupé ou rempli de zéros, et les derniers changements de noms peuvent manquer.
 
-use kyf_storage::{Cause, Disk, Entry, Fault, Identity, Kind, Look, Secrecy};
+use kyf_storage::{Binned, Cause, Disk, Entry, Fault, Identity, Kind, Look, Secrecy};
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -589,6 +589,19 @@ impl Disk for FakeDisk {
             state.renamed();
             Ok(())
         })
+    }
+
+    // Pas encore de Corbeille ici : rien n'est jamais effacé.
+    fn recycle(&self, path: &Path, _known: Identity) -> Result<Option<Binned>, Fault> {
+        self.act("recycle", path, |_| Ok(None))
+    }
+
+    fn restore(&self, _binned: &Binned, path: &Path) -> Result<(), Fault> {
+        self.act("restore", path, |_| Err(Fault::new(Cause::Missing)))
+    }
+
+    fn erase(&self, path: &Path, _known: Identity) -> Result<(), Fault> {
+        self.act("erase", path, |_| Err(Fault::new(Cause::Other)))
     }
 
     fn is_held(&self, path: &Path) -> bool {

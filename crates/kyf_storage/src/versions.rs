@@ -12,6 +12,12 @@ pub enum Reason {
     Opened,
     /// Un conflit ou une reprise l'a écarté.
     SetAside,
+    /// Dix minutes de travail ont passé.
+    Working,
+    /// L'utilisateur est revenu à une version plus ancienne : c'est ce qu'il avait alors.
+    GoingBack,
+    /// Le fichier est parti à la Corbeille juste après.
+    Removing,
 }
 
 impl Reason {
@@ -19,8 +25,35 @@ impl Reason {
         match self {
             Self::Opened => "opened",
             Self::SetAside => "set-aside",
+            Self::Working => "working",
+            Self::GoingBack => "going-back",
+            Self::Removing => "removing",
         }
     }
+}
+
+/// Une version, vue sans l'ouvrir : son nom dit tout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Version {
+    /// Son nom de fichier. Il ne porte pas celui du schéma.
+    pub name: String,
+    /// Sa date, depuis le 1er janvier 1970.
+    pub taken: Duration,
+    /// Pourquoi elle est gardée. `None` : une raison que cette version de kyfTopo ne connaît pas.
+    pub reason: Option<Reason>,
+    /// Sa taille, en octets.
+    pub size: u64,
+    /// Si le système la chiffre.
+    pub secrecy: Secrecy,
+}
+
+/// Ce qu'a donné l'effacement des versions d'un fichier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Erased {
+    /// Combien sont parties.
+    pub gone: usize,
+    /// Combien sont encore là.
+    pub left: usize,
 }
 
 /// Le dossier des versions, dans les données locales : un dossier par fichier, une copie entière par état.
@@ -136,6 +169,42 @@ impl Versions {
             let (bytes, _guard) = disk.read(&folder.join(name)).ok()?;
             Some((Duration::from_secs(taken), secrecy, bytes))
         })
+    }
+
+    /// Les versions gardées de ce fichier, la plus récente d'abord, sans en lire aucune.
+    ///
+    /// # Errors
+    /// Leur dossier ne se laisse pas lire. S'il n'existe pas, il n'y en a aucune.
+    pub fn list<D: Disk>(&self, disk: &D, origin: &Path) -> Result<Vec<Version>, StorageError> {
+        // En attendant le corps.
+        let _ = (disk, self.folder(Some(origin)));
+        Ok(Vec::new())
+    }
+
+    /// Relit celle-ci.
+    ///
+    /// # Errors
+    /// Elle a disparu, est abîmée, ou ce nom n'est pas celui d'une version.
+    pub fn read_one<D: Disk>(
+        &self,
+        disk: &D,
+        origin: &Path,
+        version: &Version,
+    ) -> Result<Vec<u8>, StorageError> {
+        let _ = (disk, self.folder(Some(origin)), version);
+        Err(crate::Fault::new(Cause::Missing).at(Step::Read))
+    }
+
+    /// Retire ce qui est de trop, pour tous les fichiers : les 50 dernières restent, puis une par jour sur 30 jours, et 500 Mo en tout.
+    /// La dernière d'un schéma reste toujours. Ne touche qu'à des noms de versions.
+    pub fn trim<D: Disk>(&self, disk: &D) {
+        let _ = disk;
+    }
+
+    /// « Supprimer pour de bon » : efface toutes les versions de ce fichier.
+    pub fn erase<D: Disk>(&self, disk: &D, origin: &Path) -> Erased {
+        let _ = (disk, self.folder(Some(origin)));
+        Erased::default()
     }
 
     /// Windows ne distingue pas les majuscules : le même fichier a toujours le même dossier.

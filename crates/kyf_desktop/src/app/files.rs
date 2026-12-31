@@ -509,7 +509,7 @@ impl App {
             return Some(reply);
         }
         while let Some(reply) = self.open.store.receive() {
-            let is_after = kept.iter().any(|one| work_of(one) == work_of(&reply));
+            let is_after = kept.iter().any(|one| one.work() == reply.work());
             if is_free || !is_after && !self.open.disturbs(&reply) {
                 return Some(reply);
             }
@@ -682,7 +682,7 @@ impl App {
                 keep_name(ctx, &mut self.rename, self.open.session_mut());
                 self.rename.close();
                 match self.open.tabs.save(shown, now) {
-                    Save::Underway => {}
+                    Save::Underway | Save::Past => {}
                     Save::Where => self.ask_windows(Purpose::SaveAs(shown), ctx),
                     Save::ReadOnly => self.stay_locked(shown, ctx),
                 }
@@ -1008,10 +1008,7 @@ impl App {
     /// Fait ce que dit ce bouton, à cette question.
     fn reply(&mut self, question: &Question, button: Button, ctx: &Context) {
         let now = self.open.now(ctx);
-        let (Question::Leave(work)
-        | Question::Unprotected(work, _)
-        | Question::Replace(work, _)
-        | Question::Conflict(work)) = *question;
+        let work = question.work();
         let tabs = &mut self.open.tabs;
         match button {
             Button::Lose => {
@@ -1023,6 +1020,9 @@ impl App {
                 tabs.stay(now);
                 self.files.is_leaving = false;
             }
+            Button::Erase | Button::EraseFile => tabs.erase(now),
+            Button::KeepFile => tabs.spare(),
+            Button::Cancel if matches!(question, Question::Erase(_) | Question::NoBin(_)) => tabs.spare(),
             Button::Replace => tabs.replace(now),
             Button::InClear => tabs.accept_in_clear(now),
             Button::Cancel if matches!(question, Question::Unprotected(..)) => tabs.refuse_in_clear(),
@@ -1080,6 +1080,8 @@ impl App {
             Question::Leave(work) => file_texts::leave(tab(work)?),
             Question::Unprotected(work, _) => file_texts::unprotected(tab(work)?),
             Question::Replace(_, path) => file_texts::replace(path),
+            Question::NoBin(doomed) => file_texts::no_bin(doomed),
+            Question::Erase(doomed) => file_texts::erase(doomed),
             Question::Conflict(work) => {
                 let tab = tab(work)?;
                 self.open.dated(|clock| file_texts::conflict(tab, clock))
@@ -1117,14 +1119,6 @@ fn plain(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
         path.has_root() && name.is_some_and(|name| !name.to_string_lossy().contains(':'))
     };
     paths.into_iter().partition(is_plain)
-}
-
-/// Le travail dont parle cette réponse.
-fn work_of(reply: &Reply) -> Work {
-    match reply {
-        Reply::File(errand, _) => errand.work(),
-        Reply::Recovery(work, _) => *work,
-    }
 }
 
 /// Rien ne répond derrière une question : ni ce que presse un lecteur d'écran, qui se passe de la souris, ni une touche restée

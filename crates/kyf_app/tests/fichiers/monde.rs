@@ -4,7 +4,7 @@ use crate::detour::{Act, Detour, Gate};
 use crate::faux_disque::FakeDisk;
 use kyf_app::files::{
     Demand, Errand, FileDesk, FileJob, FileReply, RecoveryDesk, RecoveryJob, RecoveryReply, Registry, Reply,
-    Spot, State, Work, open,
+    ShelfDesk, Spot, State, Work, open,
 };
 use kyf_app::model::{Document, Position};
 use kyf_app::plan::Version;
@@ -134,6 +134,7 @@ pub struct World {
     rough: Rough,
     registry: Registry,
     recovery: (Line<Work, RecoveryJob>, RecoveryDesk<Rough>),
+    shelf: ShelfDesk<Rough>,
     /// Le temps que prend le plan de chaque version. `None` : il n'arrive jamais.
     pub plans: Option<Duration>,
     /// Le plan en calcul, et depuis quand.
@@ -174,6 +175,7 @@ impl World {
             files: Vec::new(),
             lasts: ms(20),
             registry: Registry::default(),
+            shelf: ShelfDesk::new(rough.clone(), Path::new(LOCAL).join("recents"), versions.clone()),
             recovery: (Line::new(), RecoveryDesk::new(rough.clone(), recovery, versions)),
             rough,
             disk,
@@ -277,6 +279,11 @@ impl World {
                     Demand::Recovery(work, job) => {
                         self.sent.push((self.now, recovery_job(&job)));
                         self.recovery.0.waiting.push_back((work, job));
+                    }
+                    Demand::Shelf(job) => {
+                        if let Some(reply) = self.shelf.run(job) {
+                            self.tabs.receive(Reply::Shelf(reply), self.now);
+                        }
                     }
                 }
             }
@@ -487,6 +494,7 @@ fn file_job(job: &FileJob) -> &'static str {
         FileJob::Hide => "hide",
         FileJob::Show => "show",
         FileJob::Forget => "forget",
+        FileJob::Remove(_) => "remove",
     }
 }
 

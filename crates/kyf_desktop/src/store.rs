@@ -1,7 +1,8 @@
 //! Le disque, tel que la fenêtre le voit : elle dépose une demande, et relève les réponses. Elle n'attend jamais.
 
 use kyf_app::files::{
-    Demand, Disks, Failure, FileJob, FileReply, NotOpened, RecoveryJob, RecoveryReply, Reply, Unopened,
+    Demand, Disks, Failure, FileJob, FileReply, NotOpened, RecoveryJob, RecoveryReply, Removed, Reply,
+    Unopened,
 };
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -61,7 +62,14 @@ impl Store for Nowhere {
                 };
                 Reply::File(work, FileReply::NotOpened(Box::new(refused)))
             }
+            Demand::File(work, FileJob::Remove(_)) => {
+                Reply::File(work, FileReply::Removed(Removed::Failed(Failure::Crash)))
+            }
             Demand::File(work, _) => Reply::File(work, FileReply::Failed(Failure::Crash)),
+            Demand::Shelf(job) => match job.nowhere() {
+                Some(reply) => Reply::Shelf(reply),
+                None => return,
+            },
             Demand::Recovery(work, job) => Reply::Recovery(
                 work,
                 match job {

@@ -1,6 +1,6 @@
 //! Un disque qui demande la permission avant chaque opération : l'essai peut la refuser, ou la faire attendre.
 
-use kyf_storage::{Cause, Disk, Entry, Fault, Identity, Look, Secrecy};
+use kyf_storage::{Binned, Cause, Disk, Entry, Fault, Identity, Look, Secrecy};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -92,6 +92,18 @@ impl<D: Disk, H: Gate> Disk for Detour<D, H> {
     fn remove(&self, path: &Path) -> Result<(), Fault> {
         self.before.ask(path, Act::Read)?;
         self.disk.remove(path)
+    }
+    fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.recycle(path, known)
+    }
+    fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.restore(binned, path)
+    }
+    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        self.before.ask(path, Act::Write)?;
+        self.disk.erase(path, known)
     }
     fn is_held(&self, path: &Path) -> bool {
         self.disk.is_held(path)

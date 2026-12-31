@@ -23,7 +23,7 @@ mod tidy;
 mod versions;
 mod write;
 
-pub use disk::{Disk, Entry, Identity, Kind, Look, Secrecy};
+pub use disk::{Binned, Disk, Entry, Identity, Kind, Look, Secrecy};
 pub use error::{Cause, Fault, Step, StorageError};
 pub use fingerprint::Fingerprint;
 pub use names::safe_stem;
@@ -33,7 +33,7 @@ pub use post::{Entry as PostEntry, MAX_MESSAGE, Post};
 pub use recovery::{Draft, Leftover, Leftovers, Recovery, leftovers};
 pub use system::{SystemDisk, give_front, session};
 pub use tidy::tidy;
-pub use versions::{Reason, Versions};
+pub use versions::{Erased, Reason, Version, Versions};
 pub use write::Kept;
 
 /// Taille d'un fichier, au plus, en octets : la borne du format. Au-delà, rien n'est lu en entier ni écrit.

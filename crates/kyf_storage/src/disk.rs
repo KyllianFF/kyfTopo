@@ -97,6 +97,25 @@ pub trait Disk {
     /// Il est toujours là.
     fn remove(&self, path: &Path) -> Result<(), Fault>;
 
+    /// Met un seul fichier dans la Corbeille du système, sans rien demander. `known` : ce qu'il est, relu juste avant : un autre fichier du
+    /// même nom n'est pas touché, un dossier ou un lien non plus. `None` : pas de Corbeille à cet endroit, et rien n'est effacé.
+    ///
+    /// # Errors
+    /// Il est toujours là.
+    fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault>;
+
+    /// Sort un fichier de la Corbeille et le remet à ce chemin.
+    ///
+    /// # Errors
+    /// [`Cause::Exists`] si le nom est pris, [`Cause::Missing`] si la Corbeille a été vidée. Rien n'a bougé.
+    fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault>;
+
+    /// Efface un seul fichier, sans Corbeille, s'il est encore celui-là. Un disque qui ne sait pas dire lequel c'est n'efface rien.
+    ///
+    /// # Errors
+    /// Il est toujours là.
+    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault>;
+
     /// Vrai si un autre programme tient ce fichier ouvert. Sert à lire le code 5, que Windows rend aussi dans ce cas.
     fn is_held(&self, path: &Path) -> bool;
 
@@ -181,6 +200,29 @@ pub struct Identity {
     pub volume: u64,
     /// Le numéro, en octets : personne ne compte avec.
     pub file: [u8; 16],
+}
+
+/// Un fichier dans la Corbeille du système.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Binned(PathBuf);
+
+impl Binned {
+    /// Celui qui est là, dans la Corbeille.
+    pub fn new(place: PathBuf) -> Self {
+        Self(place)
+    }
+
+    /// Où il est, dans la Corbeille.
+    pub fn place(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Sans son chemin : il porte l'identifiant du compte.
+impl std::fmt::Debug for Binned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Binned(…)")
+    }
 }
 
 /// Une ligne d'un dossier.
