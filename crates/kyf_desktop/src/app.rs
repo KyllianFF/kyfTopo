@@ -126,6 +126,8 @@ pub struct App {
     search: Search,
     /// Ce qui attend l'image suivante, voir [`App::pace`].
     late: Vec<egui::Event>,
+    /// Combien [`App::pace`] en a laissé passer que l'application n'a pas encore vus.
+    given: usize,
     catalog: Catalog,
     insert: Insert,
     rename: Rename,
@@ -213,6 +215,7 @@ impl App {
             worker: Worker::default(),
             search: Search::default(),
             late: Vec::new(),
+            given: 0,
             catalog: Catalog::default(),
             insert: Insert::default(),
             rename: Rename::default(),
@@ -271,8 +274,14 @@ impl App {
     /// Un bouton de la souris finit l'image où il s'enfonce, et a la sienne quand il se relâche ; la suite attend. egui ne regarde
     /// que la dernière place du pointeur : une image lente, qui reçoit aussi les mouvements et les lettres d'après, ne verrait ni
     /// la tuile que l'on tire ni le champ où l'on vient de cliquer.
-    pub fn pace(&mut self, ctx: &Context, events: &mut Vec<egui::Event>) {
-        self.late.append(events);
+    ///
+    /// Fenêtre réduite, eframe n'appelle pas [`App::show`] : il redonne ce qui est passé ici, suivi du reste. Cela revient en tête.
+    ///
+    /// Un double clic arrivé d'un coup n'en est plus un si les images durent 160 ms ou plus : egui le veut en 0,3 s.
+    pub fn pace(&mut self, events: &mut Vec<egui::Event>) {
+        let new = events.split_off(self.given.min(events.len()));
+        self.late.splice(..0, events.drain(..));
+        self.late.extend(new);
         let mut buttons = self
             .late
             .iter()
@@ -287,9 +296,7 @@ impl App {
             None => self.late.len(),
         };
         events.extend(self.late.drain(..end));
-        if !self.late.is_empty() {
-            ctx.request_repaint();
-        }
+        self.given = events.len();
     }
 
     /// Abandonne le geste en cours.
@@ -308,6 +315,10 @@ impl App {
 
     /// Dessine une image. `work` : travail du processeur pour l'image précédente, en secondes.
     pub fn show(&mut self, ui: &mut Ui, work: Option<f32>) {
+        self.given = 0;
+        if !self.late.is_empty() {
+            ui.ctx().request_repaint();
+        }
         let size = ui.available_size();
         let (width, height) = (f64::from(size.x), f64::from(size.y));
         let palette = Palette::now(ui.ctx());
@@ -1180,8 +1191,8 @@ impl eframe::App for App {
         self.ground.to_normalized_gamma_f32()
     }
 
-    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
-        self.pace(ctx, &mut input.events);
+    fn raw_input_hook(&mut self, _: &Context, input: &mut egui::RawInput) {
+        self.pace(&mut input.events);
     }
 
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {

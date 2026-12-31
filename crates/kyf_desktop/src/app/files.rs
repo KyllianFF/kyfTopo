@@ -343,7 +343,7 @@ impl App {
         self.put_away();
         self.carries = false;
         (self.drawings, self.drawn) = (drawings(self.session().document()), None);
-        self.canvas = Canvas::default();
+        self.canvas.reset();
         self.search = Search::default();
         self.notices = Notices::default();
         self.meter = Meter::default();
