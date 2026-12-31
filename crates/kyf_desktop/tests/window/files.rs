@@ -180,6 +180,9 @@ impl Store for Gate {
 /// Les fenêtres de Windows : chacune rend tout de suite ce que l'essai a prévu.
 #[derive(Clone, Default)]
 struct Planned {
+    /// Windows laisse passer la fenêtre devant, et combien de fois on le lui a demandé.
+    lets_front: Arc<AtomicBool>,
+    fronts: Arc<AtomicU32>,
     answers: Arc<Mutex<VecDeque<Vec<PathBuf>>>>,
     wanted: Arc<Mutex<Vec<Wanted>>>,
     revealed: Arc<Mutex<Vec<PathBuf>>>,
@@ -193,6 +196,11 @@ impl Dialogs for Planned {
 
     fn reveal(&mut self, path: &Path) {
         self.revealed.lock().unwrap().push(path.to_owned());
+    }
+
+    fn come_front(&mut self, _: &eframe::Frame) -> bool {
+        self.fronts.fetch_add(1, Ordering::Relaxed);
+        self.lets_front.load(Ordering::Relaxed)
     }
 }
 
@@ -1700,6 +1708,37 @@ fn un_second_lancement_ouvre_ses_fichiers_dans_la_meme_fenetre() {
     assert!(relaunch(&folders, &[]));
     called(&mut bench);
     assert_eq!(bench.names().len(), 2);
+}
+
+/// Un appel demande une fois le premier plan ; si Windows refuse, la fenêtre se signale une fois dans la barre des tâches.
+#[test]
+fn passer_devant_se_demande_une_fois_par_appel() {
+    use egui::{UserAttentionType::Informational, ViewportCommand::RequestUserAttention};
+    for is_let in [true, false] {
+        let mut bench = listening();
+        let folders = bench.folder.folders();
+        bench.planned.lets_front.store(is_let, Ordering::Relaxed);
+        assert!(relaunch(&folders, &[]));
+        let frame = eframe::Frame::_new_kittest();
+        let mut blinks = 0;
+        let mut turn = |bench: &mut Bench| {
+            std::thread::sleep(Duration::from_millis(1));
+            let ctx = bench.window.ctx.clone();
+            bench.window.state_mut().come(&ctx, &frame);
+            bench.window.step();
+            blinks += u32::from(sent(&bench.window, &RequestUserAttention(Informational)));
+        };
+        let start = Instant::now();
+        while bench.planned.fronts.load(Ordering::Relaxed) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+            turn(&mut bench);
+        }
+        for _ in 0..60 {
+            turn(&mut bench);
+        }
+        assert_eq!(bench.planned.fronts.load(Ordering::Relaxed), 1);
+        assert_eq!(blinks, u32::from(!is_let));
+    }
 }
 
 /// Une fenêtre réduite se rouvre avant de passer devant ; une fenêtre qui l'est déjà ne demande rien.

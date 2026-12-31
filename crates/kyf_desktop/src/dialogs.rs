@@ -92,6 +92,10 @@ mod system {
             let _ = Command::new(system.join("explorer.exe")).raw_arg(mark).spawn();
         }
 
+        fn come_front(&mut self, frame: &Frame) -> bool {
+            kyf_windows::come_front(frame)
+        }
+
         fn stand_over(&mut self, frame: &Frame) {
             if !std::mem::replace(&mut self.is_owned, true) {
                 self.blank = FileDialog::new().set_parent(frame);
@@ -116,6 +120,16 @@ mod system {
                 let dialog = start(dialog, folder).set_file_name(name);
                 dialog.save_file().into_iter().collect()
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn sans_fenetre_rien_ne_passe_devant() {
+            assert!(!System::default().come_front(&Frame::_new_kittest()));
         }
     }
 }
