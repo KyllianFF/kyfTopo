@@ -151,7 +151,7 @@ struct Drawn<'a> {
     data: Vec<(&'static str, String)>,
     cited: Vec<String>,
     is_hidden: bool,
-    /// Une image ou un objet dans un groupe devenu équipement.
+    /// Une image, un objet ou une plaque dans un groupe devenu équipement.
     is_label: bool,
     is_wrong: bool,
 }
@@ -570,7 +570,7 @@ enum Told {
     No,
     /// Laissée, pour cette raison.
     Left(Reason),
-    /// Laissée elle aussi, mais son texte peut nommer l'équipement.
+    /// Elle se lit comme ailleurs, sans être un équipement, et son texte peut nommer celui où elle est.
     Label,
 }
 
@@ -652,6 +652,7 @@ fn draw_groups(
                 }
                 Look::Object | Look::Picture if !lines[rank] => Told::Label,
                 _ if lines[rank] || !has_text => Told::Left(Reason::Drawing),
+                Look::Drawing => Told::Label,
                 _ => Told::No,
             };
             match told[rank] {

@@ -784,3 +784,60 @@ fn une_page_vide_reste_une_page() {
     assert!(import.pages.iter().all(|page| page.document.devices().is_empty()));
     assert_eq!(import.pages[0].report, Report::default());
 }
+
+/// Une plaque qui n'est qu'un nom est dite par l'équipement. Un cadre qui l'entoure ou le range est une zone, même s'il le nomme.
+#[test]
+fn une_plaque_donne_son_nom_et_un_cadre_reste_une_zone() {
+    let rectangle = "rounded=0;html=1;";
+    let group = inside("g", "1", "", "group;", [0, 0, 400, 400]);
+    let switch = |parent: &str, x: i32, y: i32| inside("a", parent, "", SWITCH, [x, y, 60, 60]);
+    let title = |parent: &str, area: [i32; 4]| inside("r", parent, "Baie 3", rectangle, area);
+    let around = [50, 50, 200, 200];
+    let (grouping, zone) = ((Reason::Grouping, 1), (Reason::Zone, 1));
+    for (cells, said) in [
+        (
+            vec![
+                group.clone(),
+                switch("g", 100, 100),
+                title("g", [100, 170, 60, 20]),
+            ],
+            vec![grouping],
+        ),
+        // Derrière l'icône, puis la rangeant.
+        (
+            vec![group.clone(), title("g", around), switch("g", 100, 100)],
+            vec![grouping, zone],
+        ),
+        (
+            vec![group.clone(), title("g", around), switch("r", 10, 10)],
+            vec![grouping, zone],
+        ),
+        // Rangé dans l'équipement, dessous ou autour.
+        (vec![switch("1", 100, 100), title("a", [0, 70, 60, 20])], vec![]),
+        (
+            vec![switch("1", 100, 100), title("a", [-50, -50, 200, 200])],
+            vec![zone],
+        ),
+    ] {
+        let page = page_of(&cells);
+        assert_eq!(summary(&page), ["switch Baie 3 -"]);
+        assert_eq!(reasons(&page), said);
+    }
+}
+
+/// Une plaque qui nomme un VLAN le fait aussi à côté d'une icône sans nom.
+#[test]
+fn une_plaque_de_vlan_nomme_son_vlan() {
+    let page = page_of(&[
+        inside("g", "1", "", "group;", [0, 0, 400, 400]),
+        inside("a", "g", "", SWITCH, [100, 100, 60, 60]),
+        inside(
+            "r",
+            "g",
+            "VLAN 10 : Voix",
+            "rounded=0;html=1;",
+            [100, 170, 90, 20],
+        ),
+    ]);
+    assert_eq!(summary(&page), ["switch VLAN 10 : Voix -", "VLAN 10 Voix"]);
+}

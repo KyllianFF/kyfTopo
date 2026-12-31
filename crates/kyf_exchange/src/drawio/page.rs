@@ -20,6 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 /// À quelle distance d'une forme un bout de câble la touche.
 const TOUCH: f64 = 5.0;
+/// De combien une plaque dépasse, de chaque côté, l'équipement qu'elle entoure.
+const PLATE: f64 = 1.0;
 /// Une part de la longueur d'un câble, depuis son milieu, où une étiquette ne dit pas de quel bout elle parle.
 const MIDDLE: f64 = 0.1;
 /// Les données où draw.io, kyfRev ou un auteur écrivent l'adresse d'un équipement.
@@ -231,6 +233,8 @@ struct Reader<'a, 'w> {
     has_shapes: Vec<bool>,
     /// Les formes et les textes déjà repris.
     used: Vec<bool>,
+    /// Les dessins dont le texte est le nom d'un équipement.
+    names: Vec<bool>,
     /// Le rang de chaque équipement dans le schéma.
     ranks: HashMap<usize, usize>,
     vlans: Vec<Vlan>,
@@ -267,6 +271,7 @@ impl<'a, 'w> Reader<'a, 'w> {
             inside: vec![(0, 0); count],
             has_shapes: vec![false; count],
             used: vec![false; count],
+            names: vec![false; count],
             ranks: HashMap::new(),
             vlans: Vec::new(),
             vlan_names: HashMap::new(),
@@ -465,9 +470,22 @@ impl<'a, 'w> Reader<'a, 'w> {
             && self.port_text(rank).is_none()
     }
 
-    /// Vrai pour une image ou un objet dont seul le texte sert : il peut nommer l'équipement où elle est.
+    /// Vrai pour une forme dont seul le texte sert : il peut nommer l'équipement où elle est.
     fn is_label(&self, rank: usize) -> bool {
         self.cell(rank).given.as_ref().is_some_and(|given| given.is_label)
+    }
+
+    /// Ce qu'une forme entoure. Une plaque a souvent la taille de l'icône faite à la main où elle est, aux arrondis près : elle ne
+    /// l'entoure que si elle la dépasse.
+    fn frame(&self, rank: usize) -> Area {
+        let mut area = self.area(rank);
+        if self.is_label(rank) {
+            area.corner.x += PLATE;
+            area.corner.y += PLATE;
+            area.width -= 2.0 * PLATE;
+            area.height -= 2.0 * PLATE;
+        }
+        area
     }
 
     fn kind_by_label(&self, rank: usize) -> Kind {
@@ -696,8 +714,9 @@ impl<'a, 'w> Reader<'a, 'w> {
                     interfaces.push(Interface::new(id, port));
                 }
             } else if lines.is_empty() {
-                // Ce nom dit la forme qui le porte, mais pas ce qu'une image ou un objet montre.
-                self.used[*caption] = !self.is_label(*caption);
+                self.used[*caption] = self.looks[*caption] == Some(Look::Text);
+                // Ce nom dit la plaque qui le porte, mais pas un cadre, ni ce qu'une image ou un objet montre.
+                self.names[*caption] = self.looks[*caption] == Some(Look::Drawing);
                 lines.clone_from(&self.lines[*caption]);
             }
         }
@@ -1111,13 +1130,13 @@ impl<'a, 'w> Reader<'a, 'w> {
             if is_legend {
                 continue;
             }
-            let Some(area) = area else {
+            if area.is_none() {
                 // Un câble laissé est déjà compté. Reste son étiquette, si elle est à part.
                 if !is_edge && !self.lines[rank].is_empty() {
                     self.note(Reason::CableText, rank);
                 }
                 continue;
-            };
+            }
             // « VLAN 10 : Voix » dans une légende nomme un VLAN. Le texte, lui, n'est pas repris.
             let lines = std::mem::take(&mut self.lines[rank]);
             for line in &lines {
@@ -1132,7 +1151,10 @@ impl<'a, 'w> Reader<'a, 'w> {
                 Look::Text => Reason::FreeText,
                 Look::Picture => Reason::Picture,
                 Look::Object => Reason::EmbeddedObject,
-                _ if self.has_shapes[rank] || areas.has_one_inside(area, &self.work) => Reason::Zone,
+                _ if self.has_shapes[rank] || areas.has_one_inside(self.frame(rank), &self.work) => {
+                    Reason::Zone
+                }
+                _ if self.names[rank] => continue,
                 _ => Reason::Drawing,
             };
             self.note(reason, rank);

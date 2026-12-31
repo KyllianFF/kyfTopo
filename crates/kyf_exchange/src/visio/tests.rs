@@ -589,6 +589,50 @@ fn une_forme_qui_donne_son_nom_ne_compte_qu_une_fois() {
     assert_eq!(counts(&page.report), [(Reason::Grouping, 1)]);
 }
 
+/// Un cadre titré autour d'un équipement est une zone, même si son titre nomme l'équipement.
+#[test]
+fn un_cadre_qui_donne_son_nom_reste_une_zone() {
+    let size = |side: f64| cells(&[("Width", side), ("Height", side)]);
+    let small = size(0.5) + &cells(&[("LocPinX", 0.25), ("LocPinY", 0.25)]);
+    let large = size(3.0) + &cells(&[("LocPinX", 1.5), ("LocPinY", 1.5)]);
+    let frame = shape(6, RECTANGLE, 2.0, 2.0, "Baie 3", &large);
+    let page = read_page(
+        &[group(4, &(frame + &shape(5, SWITCH, 2.0, 2.0, "", &small)))],
+        &[],
+    );
+    assert_eq!(names(&page.document), [("Baie 3", "switch")]);
+    assert_eq!(counts(&page.report), [(Reason::Grouping, 1), (Reason::Zone, 1)]);
+}
+
+/// Le rectangle titré d'une icône faite à la main a la taille de son groupe, aux arrondis près : c'est sa plaque, pas un cadre.
+#[test]
+fn la_plaque_qui_remplit_son_icone_n_est_pas_une_zone() {
+    let sized = |x: f64, y: f64, side: f64| {
+        let half = side / 2.0;
+        let place = [("PinX", x), ("PinY", y), ("Width", side), ("Height", side)];
+        cells(&place) + &cells(&[("LocPinX", half), ("LocPinY", half)])
+    };
+    for excess in [-1e-9, 0.0, 1e-9] {
+        let plate = shape(
+            5,
+            RECTANGLE,
+            1.0,
+            1.0,
+            "Pare-feu maison",
+            &sized(1.0, 1.0, 2.0 + excess),
+        );
+        let group = sized(7.0, 5.0, 2.0);
+        let shapes = [
+            shape(1, SWITCH, 2.0, 5.0, "A", ""),
+            format!("<Shape ID=\"4\" Type=\"Group\">{group}<Shapes>{plate}</Shapes></Shape>"),
+            cable(3, [2.5, 5.0], [6.0, 5.0], ""),
+        ];
+        let page = read_page(&shapes, &[glue(3, 1, 4)]);
+        assert_eq!(names(&page.document)[1].0, "Pare-feu maison");
+        assert_eq!(counts(&page.report), [], "{excess}");
+    }
+}
+
 /// Ce que l'essai au hasard pose sur une page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sketch {
@@ -623,7 +667,11 @@ fn draw(all: &[Placed], of: Option<usize>) -> String {
                 draw(all, Some(rank))
             ),
             Sketch::Box(has_text) => shape(id, RECTANGLE, x, y, &text(has_text), ""),
-            Sketch::Switch(has_text) => shape(id, SWITCH, x, y, &text(has_text), ""),
+            Sketch::Switch(has_text) => {
+                // Plus large qu'un rectangle : aucun ne l'entoure.
+                let wide = cells(&[("Width", 1.2), ("LocPinX", 0.6)]);
+                shape(id, SWITCH, x, y, &text(has_text), &wide)
+            }
             Sketch::Foreign(kind, has_text) => format!(
                 "<Shape ID=\"{id}\" Type=\"Foreign\">{}<ForeignData ForeignType=\"{kind}\"/><Text>{}</Text></Shape>",
                 place(0.2),
@@ -706,6 +754,7 @@ fn rien_ne_manque_et_rien_ne_compte_deux_fois() {
         let notes =
             notes.filter(|note| note.reason.level() == Level::Left && note.reason != Reason::CableText);
         let items: Vec<_> = notes.flat_map(|note| &note.items).collect();
+        let zones = page.report.note(Reason::Zone).map_or(&[][..], |note| &note.items);
         let devices = page.document.devices();
         for &rank in &others {
             let (place, text) = (center(rank), format!("Forme {}", rank + 1));
@@ -716,6 +765,29 @@ fn rien_ne_manque_et_rien_ne_compte_deux_fois() {
                 is_near(at(area.corner.x + half.x, area.corner.y + half.y), place)
             };
             let as_left = items.iter().filter(|item| item.area.is_some_and(is_left)).count();
+            let as_zone = zones.iter().filter(|item| item.area.is_some_and(is_left)).count();
+            // Un rectangle d'un pouce ne peut entourer qu'une image, d'un cinquième de pouce, quand elle devient un équipement.
+            let is_around = |other: &usize| {
+                let (inside, room) = (center(*other), 0.4 * 96.0 + 0.01);
+                matches!(all[*other].sort, Sketch::Foreign(..))
+                    && (inside.x - place.x).abs() <= room
+                    && (inside.y - place.y).abs() <= room
+                    && devices.iter().any(|device| is_near(device.position, inside))
+            };
+            let is_frame = matches!(all[rank].sort, Sketch::Box(_)) && others.iter().any(is_around);
+            if is_frame {
+                // Une zone, que son titre nomme ou non ce qu'elle entoure. Sans titre, dans une icône faite à la main, c'est un dessin.
+                assert_eq!((as_device, as_left), (0, 1), "cadre {}, {}", rank + 1, told());
+                let has_title = all[rank].sort == Sketch::Box(true);
+                assert!(as_zone == 1 || !has_title, "cadre {}, {}", rank + 1, told());
+                continue;
+            }
+            assert!(
+                as_zone == 0 || all[rank].sort == Sketch::Group,
+                "forme {}, {}",
+                rank + 1,
+                told()
+            );
             // Le texte d'une image ou d'un objet peut nommer un équipement : l'image, elle, reste laissée.
             let is_foreign = matches!(all[rank].sort, Sketch::Foreign(..));
             let is_name = |device: &&Device| !is_here(device) && *device.name == *text && !is_foreign;
