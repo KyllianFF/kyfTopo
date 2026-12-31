@@ -640,3 +640,115 @@ fn l_extension_s_ajoute_si_elle_manque() {
         assert_eq!(format.complete(Path::new(typed)), (PathBuf::from(whole), added));
     }
 }
+
+#[path = "../../../kyf_storage/tests/ecriture/faux_disque.rs"]
+#[allow(
+    dead_code,
+    reason = "partagé avec les essais de kyf_storage, qui en emploient davantage"
+)]
+mod faux_disque;
+
+use crate::files::{ShelfDesk, ShelfJob, Unfinished};
+use faux_disque::{FakeDisk, When};
+
+const DATA: &str = "/local/versions";
+
+/// Ce fichier, dans ce dossier, écrit comme le système le rend.
+fn at(folder: &str) -> PathBuf {
+    Path::new(folder).join("x.drawio")
+}
+
+/// kyfTopo a effacé ce fichier, mais une de ses versions a résisté : sa marque attend le lancement suivant.
+fn erased(path: &Path) -> FakeDisk {
+    let disk = FakeDisk::default();
+    disk.make_folder(path.parent().unwrap()).unwrap();
+    Unfinished::new(DATA.into()).mark(&disk, path, None).unwrap();
+    disk
+}
+
+fn is_marked(disk: &FakeDisk) -> bool {
+    disk.names().iter().any(|name| name.contains("efface-"))
+}
+
+fn export(path: PathBuf, content: &str) -> Order {
+    Order {
+        path,
+        bytes: content.as_bytes().into(),
+        version: Session::new(telling()).version(),
+        open: Vec::new(),
+        imported: Vec::new(),
+        replaces: true,
+        secrecy: Secrecy::Ordinary,
+        in_clear: false,
+    }
+}
+
+/// Le fichier est rangé ailleurs, puis kyfTopo se relance et finit les effacements coupés. Vrai si ce contenu existe encore sur ce poste.
+fn outlives(disk: &FakeDisk, path: &Path, content: &[u8]) -> bool {
+    let path = path.to_str().unwrap();
+    if disk.content(path).is_some() {
+        disk.other_removes(path);
+    }
+    ShelfDesk::new(disk.clone(), "/local/recents".into(), DATA.into()).run(ShelfJob::Finish);
+    let names = disk.names();
+    names
+        .iter()
+        .any(|name| disk.content(name).is_some_and(|found| found == content))
+}
+
+/// Un export prend la place d'un fichier effacé, et un second le remplace : le premier reste dans les versions, même rangé ailleurs, et
+/// même par un lien.
+#[test]
+fn un_export_sur_une_place_effacee_garde_ses_versions() {
+    for by in ["/schemas", "/lien"] {
+        let path = at("/schemas");
+        let disk = erased(&path);
+        disk.link("/lien", "/schemas");
+        write(&disk, Some(Path::new(DATA)), &export(at(by), "premier")).unwrap();
+        assert!(!is_marked(&disk), "{by}");
+        write(&disk, Some(Path::new(DATA)), &export(at(by), "second")).unwrap();
+        assert!(outlives(&disk, &path, b"premier"), "{by}");
+    }
+}
+
+/// Le courant se coupe pendant que l'export remplace un fichier posé là par un autre : ce fichier, ou sa version, reste.
+#[test]
+fn un_export_coupe_garde_le_fichier_qu_il_remplace() {
+    let path = at("/schemas");
+    let mut kept = 0;
+    for rank in 0.. {
+        let disk = erased(&path);
+        disk.put(path.to_str().unwrap(), b"ancien");
+        disk.restart();
+        disk.crash(When::Before(rank));
+        let done = write(&disk, Some(Path::new(DATA)), &export(path.clone(), "neuf"));
+        if !disk.is_dead() {
+            done.unwrap();
+            assert!(!is_marked(&disk) && outlives(&disk, &path, b"ancien"));
+            break;
+        }
+        for disk in disk.after_reboot() {
+            let found = disk.content(path.to_str().unwrap());
+            if found.is_none_or(|found| found != b"ancien") {
+                kept += 1;
+                assert!(outlives(&disk, &path, b"ancien"), "coupure {rank}");
+            }
+        }
+    }
+    assert!(kept > 0);
+}
+
+/// Rien ne s'est écrit : la marque attend encore, et le lancement suivant finit d'effacer.
+#[test]
+fn un_export_refuse_laisse_la_marque() {
+    let disk = erased(&at("/schemas"));
+    let mut order = export(at("/schemas"), "neuf");
+    order.open = vec![at("/schemas")];
+    assert!(matches!(
+        write(&disk, Some(Path::new(DATA)), &order),
+        Err(Unwritten::Open)
+    ));
+    // De même si le fichier est déjà reparti quand on le note.
+    Unfinished::new(DATA.into()).seen(&disk, &at("/schemas"));
+    assert!(is_marked(&disk));
+}

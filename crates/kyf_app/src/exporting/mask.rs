@@ -2,11 +2,11 @@
 //! l'original.
 //!
 //! La même valeur a toujours le même remplaçant : le plan reste lisible. Un nom se reconnaît entier, entre deux limites de mot, sans tenir
-//! compte des majuscules, des accents ni de ce qui sépare ses mots. Une adresse se reconnaît dans toutes ses écritures : voir [`written`].
+//! compte des majuscules, des accents ni de ce qui sépare ses mots. Une adresse se reconnaît dans toutes ses écritures : voir `written`.
 //!
 //! Ce qui n'est pas remplacé mais ressemble encore à une valeur masquée est relevé dans [`Mask::left`], et la fenêtre le dit. Un avis de
 //! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
-//! collé se lit dans les deux sens : voir [`Mask::inside`].
+//! collé se lit dans les deux sens : voir `inside`.
 
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;

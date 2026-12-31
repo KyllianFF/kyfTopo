@@ -16,7 +16,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
-/// Les schémas gardés dans la liste, au plus, sans compter ceux qui sont épinglés.
+/// Les schémas gardés dans la liste, au plus, sans compter ceux qui sont épinglés. Autant de lignes de plus, au plus, ne mènent qu'à des
+/// versions restées à une ancienne place.
 pub const MAX_RECENTS: usize = 30;
 
 /// Désigne une ligne des récents : le même fichier a toujours le même, d'un lancement à l'autre.
@@ -367,11 +368,7 @@ impl<D: Disk> ShelfDesk<D> {
         let _ = match job {
             ShelfJob::Recents => Ok(()),
             ShelfJob::Seen(seen) => {
-                // Un fichier est revenu là : ses versions sont de nouveau les siennes. Sauf si cette demande a attendu, et qu'il est
-                // reparti.
-                if !matches!(disk.whereabouts(&seen.path), Found::Missing(_)) {
-                    self.unfinished.unmark(disk, &seen.path);
-                }
+                self.unfinished.seen(disk, &seen.path);
                 let _ = recents.saw(disk, &seen);
                 return None;
             }

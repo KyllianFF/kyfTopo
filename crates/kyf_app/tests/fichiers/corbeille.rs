@@ -5,7 +5,7 @@ use crate::faux_disque::{Breakdown, FakeDisk, FakeDress, When};
 use crate::monde::{B, World, bytes, ms, s, small};
 use crate::reprise::restarted;
 use kyf_app::file_texts;
-use kyf_app::files::{Doomed, Failure, Proof, RecentId, ShelfJob, ShelfReply, Work, open};
+use kyf_app::files::{Doomed, Failure, MAX_RECENTS, Proof, RecentId, ShelfJob, ShelfReply, Work, open};
 use kyf_app::model::Document;
 use kyf_app::tabs::{Choice, Event, KeptWork, Notice, Preview, Question, Which};
 use kyf_storage::{Cause, Disk};
@@ -2130,4 +2130,101 @@ fn retrouve_depuis_l_onglet_l_ancienne_ligne_suit() {
             }
         }
     }
+}
+
+/// Ouvre, puis ferme, assez d'autres schémas pour remplir la liste.
+fn fill(world: &mut World) {
+    for rank in 0..32 {
+        let path = format!("/schemas/f{rank}.kyftopo");
+        world.disk.put(&path, &bytes(small(rank)));
+        let work = world.open(&path);
+        world.pass(s(1));
+        world.tabs.close(work, world.now);
+        world.pass(s(1));
+    }
+    home(world);
+}
+
+/// La liste est pleine : la ligne qui mène à des versions restées ne prend la place d'aucune autre, et n'en sort pas.
+#[test]
+fn une_liste_pleine_garde_les_lignes_des_versions_restees() {
+    let mut world = moved_away(false);
+    world.tabs.find_recent(id(T), NEW.into());
+    world.pass(s(3));
+    fill(&mut world);
+    for is_relaunched in [false, true] {
+        if is_relaunched {
+            world = relaunched(world.disk.clone());
+        }
+        assert!(is_listed(&world, T), "{is_relaunched}");
+        assert!(!is_listed(&world, NEW), "{is_relaunched}");
+        assert_eq!(world.tabs.recents().search("").len(), MAX_RECENTS + 1);
+    }
+    assert!(ask(&mut world, line(T)).is_gone());
+    erase(&mut world);
+    assert_eq!(versions_of(&world, T), 0);
+    assert!(!is_listed(&world, T));
+}
+
+/// Son onglet est resté ouvert, et sa ligne était déjà sortie d'une liste pleine : elle revient avec les versions restées, et seulement
+/// s'il en reste.
+#[test]
+fn une_ligne_sortie_revient_si_des_versions_restent() {
+    for is_taken in [true, false] {
+        let mut world = if is_taken {
+            with_a_version(NEW)
+        } else {
+            World::new()
+        };
+        world.disk.put(T, &bytes(witness()));
+        let work = world.open(T);
+        world.edit(20.0);
+        world.pass(s(5));
+        fill(&mut world);
+        assert!(!is_listed(&world, T));
+        let content = world.disk.content(T).unwrap();
+        world.disk.other_removes(T);
+        world.disk.put(NEW, &content);
+        world.pass(s(20));
+        world.tabs.find(work, NEW.into());
+        world.pass(s(5));
+        let mut world = relaunched(world.disk.clone());
+        home(&mut world);
+        assert_eq!(versions_of(&world, T) > 0, is_taken);
+        assert_eq!(is_listed(&world, T), is_taken);
+        assert!(is_listed(&world, NEW));
+        if is_taken {
+            assert!(world.tabs.recents().is_surely_missing(id(T)));
+            ask(&mut world, line(T));
+            erase(&mut world);
+            assert_eq!(versions_of(&world, T), 0);
+        }
+    }
+}
+
+/// Ces lignes ont leur propre limite. Un schéma revenu à cette place y redevient comme les autres.
+#[test]
+fn les_lignes_des_versions_restees_sont_bornees() {
+    let mut world = World::new();
+    let lines: Vec<String> = (0..80)
+        .map(|rank| {
+            let stays = rank < 40;
+            format!(r#"{{"path":"/schemas/l{rank}.kyftopo","seen":{rank},"stays":{stays}}}"#)
+        })
+        .collect();
+    world
+        .disk
+        .put(LIST, format!(r#"{{"recents":[{}]}}"#, lines.join(",")).as_bytes());
+    world.disk.tick(s(10));
+    world.disk.put("/schemas/l39.kyftopo", &bytes(small(3)));
+    world.open("/schemas/l39.kyftopo");
+    world.pass(s(3));
+    home(&mut world);
+    let listed: Vec<bool> = (0..80)
+        .map(|rank| is_listed(&world, &format!("/schemas/l{rank}.kyftopo")))
+        .collect();
+    let count = |range: std::ops::Range<usize>| listed[range].iter().filter(|is| **is).count();
+    // Trente de chaque, et la dernière des versions restées vient de passer chez les autres.
+    assert_eq!((count(0..39), count(39..80)), (MAX_RECENTS - 1, MAX_RECENTS));
+    assert!(listed[39] && listed[38] && !listed[9]);
 }

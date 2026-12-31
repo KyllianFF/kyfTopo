@@ -29,6 +29,7 @@ pub use note::Note;
 pub use registry::Registry;
 pub use removal::*;
 pub use shelf::*;
+pub(crate) use unfinished::Unfinished;
 
 pub use crate::plan::Version;
 use crate::plan::routes_after;

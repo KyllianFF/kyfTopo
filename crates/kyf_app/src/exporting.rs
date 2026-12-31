@@ -6,7 +6,7 @@
 pub mod mask;
 pub mod texts;
 
-use crate::files::{self, Folders, Saving, Version};
+use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
 use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
 use kyf_exchange::to_visio;
@@ -329,12 +329,14 @@ pub type Writer = Arc<dyn Fn(&Order) -> Result<(), Unwritten> + Send + Sync>;
 
 /// Le disque de ce poste. Un fichier remplacé va d'abord dans les versions de `folders` ; sans elles, rien ne se remplace.
 pub fn writer(folders: Option<Folders>) -> Writer {
-    let versions = folders.map(|folders| Versions::new(folders.versions));
-    Arc::new(move |order| write(&SystemDisk, versions.as_ref(), order))
+    let versions = folders.map(|folders| folders.versions);
+    Arc::new(move |order| write(&SystemDisk, versions.as_deref(), order))
 }
 
-/// Pose un fichier par le même chemin que les nôtres : écrit à côté, relu, puis mis à sa place.
-fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Result<(), Unwritten> {
+/// Pose un fichier par le même chemin que les nôtres : écrit à côté, relu, puis mis à sa place. `versions` : leur dossier.
+///
+/// Un effacement coupé a pu laisser sa marque à cette place : un fichier y est de nouveau, et ses versions ne doivent pas s'effacer.
+fn write<D: Disk>(disk: &D, versions: Option<&Path>, order: &Order) -> Result<(), Unwritten> {
     let path = &order.path;
     spare(disk, order)?;
     let secrecy = if order.in_clear {
@@ -352,7 +354,12 @@ fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Resul
         spare(disk, order)?;
         let made = OpenFile::create(disk, path, &order.bytes, revision, work, secrecy);
         return match made {
-            Ok(_) => Ok(()),
+            Ok((file, _)) => {
+                if let Some(versions) = versions {
+                    Unfinished::new(versions.to_owned()).seen(disk, file.target());
+                }
+                Ok(())
+            }
             Err(error) if error.cause == Cause::RightsLost && secrecy == Secrecy::Encrypted => {
                 Err(Unwritten::Unprotected)
             }
@@ -366,7 +373,9 @@ fn write<D: Disk>(disk: &D, versions: Option<&Versions>, order: &Order) -> Resul
     file.protect(order.secrecy, order.in_clear);
     // Lire le fichier a pu prendre du temps : un lien a pu changer depuis.
     spare(disk, order)?;
-    file.save(disk, versions, &order.bytes, revision)?;
+    // Avant d'écrire : ce fichier-là va dans les versions, et un arrêt juste après l'y perdrait.
+    Unfinished::new(versions.to_owned()).seen(disk, file.target());
+    file.save(disk, &Versions::new(versions.to_owned()), &order.bytes, revision)?;
     Ok(())
 }
 
