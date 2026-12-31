@@ -19,7 +19,7 @@ use crate::widgets::announce;
 use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
-    Foreign, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
+    FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
@@ -589,10 +589,8 @@ impl App {
                 Told::Arrived(_) => {}
                 Told::Said(work, notice) => self.notices.tell(file_texts::notice(&notice), work),
                 Told::NotOpened(all, asked) => {
-                    // Un dessin de draw.io se reconnaît à son contenu, et s'importe.
-                    let is_drawing = |(_, refused): &(PathBuf, NotOpened)| {
-                        matches!(refused.why, Unopened::Foreign(Foreign::DrawIo))
-                    };
+                    // Un dessin de draw.io ou de Visio se reconnaît à son contenu, et s'importe. Un fichier protégé y dit quoi faire.
+                    let is_drawing = |(_, refused): &(PathBuf, NotOpened)| matches!(refused.why, Unopened::Foreign(foreign) if foreign.is_imported());
                     let (drawings, all): (Vec<_>, Vec<_>) = all.into_iter().partition(is_drawing);
                     let asked = asked.saturating_sub(drawings.len());
                     self.asking
@@ -781,7 +779,7 @@ impl App {
         }
     }
 
-    /// « Importer… » : la fenêtre qui fait choisir un dessin.
+    /// « Importer draw.io ou Visio… » : la fenêtre qui fait choisir un dessin.
     pub(super) fn import(&mut self, ctx: &Context) {
         self.make_way(ctx);
         self.files.hands.demands = true;

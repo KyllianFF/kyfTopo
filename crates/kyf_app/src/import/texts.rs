@@ -1,10 +1,11 @@
 //! Les phrases de l'import : la lecture, le compte rendu et les refus. Une raison qui n'a servi à rien ne se dit pas.
 
-use super::{CITED, Draft, Line, Page, Refused, Seen, Shape};
+use super::{CITED, Draft, Line, Page, Program, Refused, Seen, Shape};
 use crate::file_texts::{self, Button, Clock};
 use crate::files::{NotOpened, Unopened};
 use crate::texts::{count, named};
 use kyf_exchange::drawio::{ImportError, MAX_BYTES, MAX_PAGES, Progress, Reason};
+use kyf_exchange::visio;
 use kyf_model::Counted;
 use kyf_storage::Cause;
 use std::path::Path;
@@ -20,7 +21,10 @@ pub const OR: &str = "ou";
 /// Le bouton du cadre.
 pub const CHOOSE: &str = "Choisir le fichier…";
 /// Ce qui se lit.
-pub const FORMATS: &str = "draw.io\u{a0}: .drawio, .xml";
+pub const FORMATS: [&str; 2] = ["draw.io\u{a0}: .drawio, .xml", "Visio\u{a0}: .vsdx"];
+/// Ce qui ne se lit pas, et quoi faire.
+pub const OLD: &str = "Un ancien fichier Visio (.vsd) ne se lit pas\u{a0}: dans Visio, «\u{a0}Enregistrer sous\u{a0}», type «\u{a0}Dessin \
+                       Visio (*.vsdx)\u{a0}».";
 /// Arrêter la lecture.
 pub const STOP: &str = "Arrêter";
 /// Le titre du compte rendu.
@@ -43,8 +47,16 @@ pub const TAKEN: &str = "Repris";
 pub const APPROXIMATE: &str = "Approché";
 /// Ce qui ne l'est pas.
 pub const LEFT: &str = "Laissé";
+
 /// Les colonnes des formes à confirmer.
-pub const COLUMNS: [&str; 3] = ["Forme dans draw.io", "Sur le plan", "Devient"];
+pub fn columns(program: Program) -> [&'static str; 3] {
+    let first = match program {
+        Program::DrawIo => "Forme dans draw.io",
+        Program::Visio => "Forme dans Visio",
+    };
+    [first, "Sur le plan", "Devient"]
+}
+
 /// Un type que la lecture a deviné.
 pub const PROPOSED: &str = "proposé";
 /// Renoncer.
@@ -244,7 +256,7 @@ pub(super) const APPROXIMATED: [Reason; 11] = [
     Reason::MovedObject,
     Reason::FoldedGroup,
 ];
-pub(super) const LEFT_OUT: [Reason; 18] = [
+pub(super) const LEFT_OUT: [Reason; 21] = [
     Reason::LooseCable,
     Reason::CableToDrawing,
     Reason::LoopCable,
@@ -260,6 +272,9 @@ pub(super) const LEFT_OUT: [Reason; 18] = [
     Reason::Grouping,
     Reason::Properties,
     Reason::Hyperlink,
+    Reason::BackgroundPage,
+    Reason::EmbeddedObject,
+    Reason::DataConnection,
     Reason::LostShape,
     Reason::Unknown,
     Reason::KyfrevExtra,
@@ -404,7 +419,7 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         Reason::KyfrevExtra => return "Des repères ajoutés par kyfRev ou kyfTopo".to_owned(),
     };
     let examples = match reason {
-        Reason::Zone | Reason::CableText => examples(texts),
+        Reason::Zone | Reason::CableText | Reason::BackgroundPage => examples(texts),
         _ => String::new(),
     };
     format!("{}{examples}", many(number, one, several))
@@ -425,9 +440,7 @@ pub struct Refusal {
 
 /// Le refus d'un dessin. `None` : l'utilisateur l'a arrêté lui-même.
 pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refusal> {
-    const NOT_ONE: &str = "Ce n'est pas un dessin de draw.io.";
-    const TOO_BUSY: &str =
-        "Ce dessin est trop chargé pour être lu ici. Dans draw.io, séparez-le en plusieurs fichiers.";
+    const NOT_ONE: &str = "Ce n'est pas un dessin de draw.io ni de Visio.";
     const UNREADABLE: &str = "kyfTopo n'a pas pu lire ce fichier. Il n'a pas été changé.";
     const BROKEN: &str = "Le fichier est abîmé ou incomplet. Il n'a pas été changé.";
     let name = file_name(path);
@@ -435,8 +448,8 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
     let mut left = Vec::new();
     let mut retries = false;
     let text = match refused {
-        Refused::Content(ImportError::Stopped) => return None,
-        Refused::Storage(error) if error.cause == Cause::TooLarge => vec![too_large()],
+        Refused::Content(_, ImportError::Stopped) => return None,
+        Refused::Storage(error) if error.cause == Cause::TooLarge => vec![too_large(Program::named(path))],
         Refused::Storage(error) => {
             // Les mêmes mots que pour un fichier de kyfTopo.
             let why = Unopened::Storage(*error);
@@ -453,8 +466,47 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
             left = draft.left().iter().map(|line| line.text.clone()).collect();
             Vec::new()
         }
-        Refused::Content(error) => vec![match error {
-            ImportError::TooLarge => too_large(),
+        Refused::Locked => {
+            title = "Ce fichier est protégé".to_owned();
+            vec![
+                format!("«\u{a0}{name}\u{a0}» n'a pas été ouvert\u{a0}: Office a chiffré son contenu."),
+                "S'il vient de Visio, enregistrez-en là-bas une copie sans protection, puis importez-la.".to_owned(),
+            ]
+        }
+        Refused::Visio(visio::ImportError::Macros) => {
+            title = "Ce fichier contient des macros".to_owned();
+            let why = format!(
+                "«\u{a0}{name}\u{a0}» n'a pas été ouvert\u{a0}: des macros peuvent lancer des programmes."
+            );
+            let mut text = steps(why, "Ouvrez-le dans Visio.");
+            text.push("Rien n'a été exécuté.".to_owned());
+            text
+        }
+        Refused::Visio(visio::ImportError::OldVisio) => {
+            title = "Format Visio trop ancien".to_owned();
+            let why = format!("«\u{a0}{name}\u{a0}»\u{a0}: ce format ne se lit pas ici.");
+            steps(why, "Ouvrez-le dans Visio 2013 ou plus récent.")
+        }
+        Refused::Visio(error) => vec![match error {
+            visio::ImportError::NotADrawing => {
+                "C'est un gabarit ou un modèle de Visio, pas un dessin. Dans Visio, créez-en un dessin et enregistrez-le \
+                 en .vsdx."
+                    .to_owned()
+            }
+            visio::ImportError::Unsupported => {
+                "Il est chiffré, ou rangé d'une façon que kyfTopo ne lit pas. Dans Visio, enregistrez-le de nouveau."
+                    .to_owned()
+            }
+            visio::ImportError::Trapped => {
+                "Par sécurité, kyfTopo ne le lit pas\u{a0}: les noms ou les places de ses parties sont trompeurs. Dans \
+                 Visio, enregistrez-le de nouveau."
+                    .to_owned()
+            }
+            visio::ImportError::NotVisio => NOT_ONE.to_owned(),
+            _ => BROKEN.to_owned(),
+        }],
+        Refused::Content(program, error) => vec![match error {
+            ImportError::TooLarge => too_large(*program),
             ImportError::TooMany(counted) => {
                 let what = match counted {
                     Counted::Devices => "équipements",
@@ -472,17 +524,21 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
                 format!("Il dépasse ce que kyfTopo accepte\u{a0}: {MAX_PAGES} pages au plus.")
             }
             ImportError::TooComplex | ImportError::TooMuchUnpacked | ImportError::Model(_) => {
-                TOO_BUSY.to_owned()
+                format!(
+                    "Ce dessin est trop chargé pour être lu ici. Dans {}, séparez-le en plusieurs fichiers.",
+                    program.name()
+                )
             }
             ImportError::BrokenPage(page) | ImportError::Unreadable { page: Some(page), .. } => format!(
-                "La page {page} est abîmée. Dans draw.io, supprimez-la ou réparez-la, puis réessayez."
+                "La page {page} est abîmée. Dans {}, supprimez-la ou réparez-la, puis réessayez.",
+                program.name()
             ),
             ImportError::Unreadable { page: None, .. } | ImportError::Stopped => BROKEN.to_owned(),
-            ImportError::Doctype => {
-                "Ce fichier contient des instructions que kyfTopo ne lit pas, par sécurité. Dans \
-                                     draw.io, enregistrez-le de nouveau."
-                    .to_owned()
-            }
+            ImportError::Doctype => format!(
+                "Ce fichier contient des instructions que kyfTopo ne lit pas, par sécurité. Dans {}, enregistrez-le de \
+                 nouveau.",
+                program.name()
+            ),
             ImportError::Library => "C'est une bibliothèque de formes, pas un dessin.".to_owned(),
             ImportError::NotADrawing => NOT_ONE.to_owned(),
         }],
@@ -495,10 +551,30 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
     })
 }
 
-fn too_large() -> String {
-    let most = MAX_BYTES / 1024 / 1024;
+/// Pourquoi, puis comment en faire un fichier qui se lit.
+fn steps(why: String, first: &str) -> Vec<String> {
+    vec![
+        why,
+        format!("1. {first}"),
+        "2. Choisissez «\u{a0}Enregistrer sous\u{a0}», type «\u{a0}Dessin Visio (*.vsdx)\u{a0}».".to_owned(),
+        "3. Importez le nouveau fichier.".to_owned(),
+    ]
+}
+
+fn too_large(program: Program) -> String {
+    let (most, name) = (MAX_BYTES / 1024 / 1024, program.name());
     format!(
-        "Il est trop gros\u{a0}: {most} Mo au plus pour un dessin draw.io. Dans draw.io, enlevez des images ou séparez \
-         les pages."
+        "Il est trop gros\u{a0}: {most} Mo au plus pour un dessin {name}. Dans {name}, enlevez des images ou séparez les \
+         pages."
     )
+}
+
+impl Program {
+    /// Son nom, dans une phrase.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DrawIo => "draw.io",
+            Self::Visio => "Visio",
+        }
+    }
 }

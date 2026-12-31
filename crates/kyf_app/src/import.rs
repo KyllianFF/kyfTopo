@@ -4,9 +4,11 @@
 
 pub mod texts;
 
+use crate::files::Foreign;
 use crate::session::Session;
 use crate::texts::named;
 use kyf_exchange::drawio::{self, ImportError, Progress, Reason, Report, Taken};
+use kyf_exchange::visio;
 use kyf_model::{Document, MAX_TITLE, ModelError, ObjectId, shorten};
 use kyf_storage::{OpenFile, SystemDisk, Work};
 pub use kyf_storage::{Secrecy, StorageError};
@@ -31,13 +33,49 @@ pub fn disk() -> Source {
     })
 }
 
+/// Le programme d'où vient un dessin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// draw.io.
+    DrawIo,
+    /// Visio.
+    Visio,
+}
+
+impl Program {
+    /// D'après ce qui a été reconnu dans le contenu : le nom peut mentir. Ce qui n'est à personne se lit comme un dessin de draw.io, qui dit
+    /// pourquoi il refuse.
+    fn of(bytes: &[u8], foreign: Option<Foreign>) -> Self {
+        if Foreign::is_archive(bytes) || foreign == Some(Foreign::Visio) {
+            Self::Visio
+        } else {
+            Self::DrawIo
+        }
+    }
+
+    /// D'après le nom, quand le fichier ne se lit pas du tout.
+    fn named(path: &Path) -> Self {
+        let end = path.extension().unwrap_or_default();
+        let visio = ["vsdx", "vsdm", "vsd", "vdx"];
+        if visio.iter().any(|own| end.eq_ignore_ascii_case(own)) {
+            Self::Visio
+        } else {
+            Self::DrawIo
+        }
+    }
+}
+
 /// Pourquoi un dessin n'est pas importé. Il n'a pas été changé.
 #[derive(Debug)]
 pub enum Refused {
     /// Le disque refuse.
     Storage(StorageError),
     /// Son contenu.
-    Content(ImportError),
+    Content(Program, ImportError),
+    /// Ce qui n'arrive qu'à un fichier de Visio.
+    Visio(visio::ImportError),
+    /// Office l'a protégé : ses pages sont chiffrées.
+    Locked,
     /// C'est une image, peut-être exportée par draw.io.
     Picture,
     /// Il n'a aucun équipement. Son compte rendu dit ce qui s'y trouve.
@@ -117,14 +155,25 @@ impl Drop for Reading {
 fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool) -> Result<Draft, Refused> {
     let (bytes, secrecy) = source(path).map_err(Refused::Storage)?;
     let mut last = None;
-    let import = drawio::read_with(&bytes, |now| {
+    let watch = |now: &Progress| {
         last = Some(now.clone());
         goes_on(now)
-    });
-    let import = import.map_err(|error| match error {
-        ImportError::NotADrawing if is_picture(&bytes) => Refused::Picture,
-        error => Refused::Content(error),
-    })?;
+    };
+    let foreign = Foreign::of(&bytes);
+    if foreign == Some(Foreign::Locked) {
+        return Err(Refused::Locked);
+    }
+    let program = Program::of(&bytes, foreign);
+    let import = match program {
+        Program::DrawIo => drawio::read_with(&bytes, watch).map_err(|error| match error {
+            ImportError::NotADrawing if is_picture(&bytes) => Refused::Picture,
+            error => Refused::Content(program, error),
+        }),
+        Program::Visio => visio::read_with(&bytes, watch).map_err(|error| match error {
+            visio::ImportError::Drawing(error) => Refused::Content(program, error),
+            error => Refused::Visio(error),
+        }),
+    }?;
     drop(bytes);
     let has_devices = |page: &&drawio::Page| page.report.taken.devices > 0;
     let full = import.pages.iter().filter(has_devices).count();
@@ -133,7 +182,7 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     for page in import.pages {
         // Le tracé des câbles prend du temps, lui aussi.
         if !last.as_ref().is_none_or(&mut goes_on) {
-            return Err(Refused::Content(ImportError::Stopped));
+            return Err(Refused::Content(program, ImportError::Stopped));
         }
         let title = if full > 1 {
             format!("{name}, {}", page.name)
@@ -142,7 +191,7 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
         };
         let title = shorten(&title, MAX_TITLE).0;
         let document = remade(&page.document, title.clone(), |_, _| None);
-        let document = document.map_err(|error| Refused::Content(ImportError::Model(error)))?;
+        let document = document.map_err(|error| Refused::Content(program, ImportError::Model(error)))?;
         pages.push(Page {
             name: page.name,
             title,
@@ -153,8 +202,10 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     }
     let mut draft = Draft {
         path: path.to_owned(),
+        program,
         secrecy,
         pages,
+        apart: import.apart,
         chosen: HashMap::new(),
         shapes: Vec::new(),
         told: Told::default(),
@@ -172,11 +223,11 @@ fn read(path: &Path, source: &Source, mut goes_on: impl FnMut(&Progress) -> bool
     Ok(draft)
 }
 
-/// Le nom du fichier, sans « .drawio », ni « .drawio.xml ».
+/// Le nom du fichier, sans « .drawio », « .drawio.xml » ni « .vsdx ».
 fn stem(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut name = &*name;
-    for end in [".xml", ".drawio"] {
+    for end in [".xml", ".drawio", ".vsdx"] {
         let rest = name.len().checked_sub(end.len()).filter(|rest| *rest > 0);
         if let Some((before, last)) = rest.and_then(|rest| name.split_at_checked(rest))
             && last.eq_ignore_ascii_case(end)
@@ -261,8 +312,11 @@ pub struct Shape {
 /// Un dessin lu, que l'on peut encore refuser.
 pub struct Draft {
     path: PathBuf,
+    program: Program,
     secrecy: Secrecy,
     pages: Vec<Page>,
+    /// Ce qui n'est d'aucune page, et se dit quelles que soient celles qui sont cochées.
+    apart: Report,
     chosen: HashMap<(String, &'static str), &'static str>,
     shapes: Vec<Shape>,
     told: Told,
@@ -323,6 +377,11 @@ impl Draft {
     /// Le fichier d'origine.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Le programme d'où il vient.
+    pub fn program(&self) -> Program {
+        self.program
     }
 
     /// Ses pages, dans l'ordre du dessin.
@@ -485,9 +544,10 @@ impl Draft {
     fn tally(&self, reason: Reason) -> (usize, Vec<&str>) {
         // Sans page cochée, c'est un dessin sans équipement : son compte rendu parle de tout.
         let is_told = |page: &&Page| page.is_kept || !self.pages.iter().any(Page::has_devices);
-        let pages = self.pages.iter().filter(is_told);
+        let pages = self.pages.iter().filter(is_told).map(|page| &page.report);
+        let reports = pages.chain([&self.apart]);
         let (mut count, mut texts) = (0, Vec::new());
-        for note in pages.filter_map(|page| page.report.note(reason)) {
+        for note in reports.filter_map(|report| report.note(reason)) {
             count += note.count;
             for item in &note.items {
                 // Les noms des données d'une forme sont réunis par la lecture.

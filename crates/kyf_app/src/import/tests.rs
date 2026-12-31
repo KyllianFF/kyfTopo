@@ -5,6 +5,9 @@ use kyf_storage::{Cause, Step};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
+#[path = "../../../../testdata/visio/pack.rs"]
+mod visio_file;
+
 const NOW: Duration = Duration::from_secs(5);
 
 /// Une page draw.io : `devices` rectangles « Borne-1 », « Borne-2 »… et rien d'autre.
@@ -209,7 +212,7 @@ fn chaque_refus_dit_pourquoi() {
     assert!(!one(&storage(Cause::Missing)).retries);
     for (bytes, said) in [
         (&b"\x89PNG\r\n"[..], "enregistrez le dessin en .drawio"),
-        (b"du texte", "Ce n'est pas un dessin de draw.io."),
+        (b"du texte", "Ce n'est pas un dessin de draw.io ni de Visio."),
         (b"<mxlibrary>[]</mxlibrary>", "bibliothèque"),
         (b"<mxfile><diagram>%%%</diagram></mxfile>", "La page 1"),
         (b"<mxfile><diagram", "abîmé ou incomplet"),
@@ -223,6 +226,234 @@ fn chaque_refus_dit_pourquoi() {
     assert_eq!(
         one(&empty).title,
         "Aucun équipement dans «\u{a0}Plan.drawio\u{a0}»"
+    );
+}
+
+/// Un fichier d'Office d'avant 2007, ou protégé, avec ce mot dedans.
+fn ole(word: &str) -> Vec<u8> {
+    let mut bytes = visio::OLD.to_vec();
+    bytes.extend(word.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes
+}
+
+#[test]
+fn un_dessin_visio_s_importe_comme_un_dessin_de_draw_io() {
+    // Son nom ne compte pas : c'est son contenu qui dit d'où il vient.
+    for name in ["Siège.vsdx", "Siège.xml"] {
+        let draft = lire(name, visio_file::pack(&visio_file::SIEGE)).unwrap();
+        assert_eq!(draft.program(), Program::Visio);
+        assert_eq!(texts::columns(draft.program())[0], "Forme dans Visio");
+        let kept = draft.finish();
+        assert!(kept.schemas.iter().all(|(name, _)| name.starts_with("Siège")));
+        assert!(kept.schemas.iter().all(|(name, _)| !name.contains('.')));
+        assert!(!kept.schemas[0].1.document().links().is_empty());
+    }
+}
+
+/// Tout ce que la lecture de Visio compte se lit : rien ne se perd sans être dit.
+#[test]
+fn le_compte_rendu_d_un_dessin_visio_dit_tout() {
+    let draft = lire("Siège.vsdx", visio_file::pack(&visio_file::SIEGE)).unwrap();
+    let said: Vec<Reason> = draft
+        .approximate()
+        .iter()
+        .chain(draft.left())
+        .map(|line| line.reason)
+        .collect();
+    let pages = draft.pages().iter().map(|page| &page.report);
+    for note in pages.chain([&draft.apart]).flat_map(Report::notes) {
+        assert!(said.contains(&note.reason), "{:?}", note.reason);
+    }
+    let line = texts::line(Reason::BackgroundPage, 1, &["Cartouche"]);
+    assert_eq!(line, "1 page d'arrière-plan\u{a0}: «\u{a0}Cartouche\u{a0}»");
+}
+
+/// Un dessin Visio de ces pages : leur nom, leurs attributs, leurs formes. `more` : d'autres parties.
+fn visio_pages(pages: &[(&str, &str, &str)], more: &[(&str, &str)]) -> Vec<u8> {
+    let space = "xmlns=\"http://schemas.microsoft.com/office/visio/2012/main\"";
+    let own = visio_file::SIEGE.iter();
+    let own =
+        own.filter(|(name, _)| !name.starts_with("visio/pages/") && more.iter().all(|(own, _)| own != name));
+    let mut parts: Vec<(String, Vec<u8>)> = own
+        .map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec()))
+        .collect();
+    let (mut list, mut links) = (String::new(), String::new());
+    for (rank, (name, attributes, shapes)) in pages.iter().enumerate() {
+        write!(
+            list,
+            "<Page ID=\"{rank}\" Name=\"{name}\" {attributes}><PageSheet/><Rel r:id=\"r{rank}\"/></Page>"
+        )
+        .unwrap();
+        write!(
+            links,
+            "<Relationship Id=\"r{rank}\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/page\" \
+             Target=\"p{rank}.xml\"/>"
+        )
+        .unwrap();
+        let page = format!("<PageContents {space}><Shapes>{shapes}</Shapes></PageContents>");
+        parts.push((format!("visio/pages/p{rank}.xml"), page.into_bytes()));
+    }
+    let list = format!("<Pages {space} xmlns:r=\"http://r\">{list}</Pages>");
+    let relations = "xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"";
+    let links = format!("<Relationships {relations}>{links}</Relationships>");
+    parts.push(("visio/pages/pages.xml".to_owned(), list.into_bytes()));
+    parts.push(("visio/pages/_rels/pages.xml.rels".to_owned(), links.into_bytes()));
+    parts.extend(
+        more.iter()
+            .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec())),
+    );
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(name, bytes)| (&**name, &**bytes)).collect();
+    visio_file::pack(&parts)
+}
+
+/// Un switch, et une page qui n'a qu'un texte.
+const SWITCH: &str = "<Shape ID=\"1\" Type=\"Group\" Master=\"3\"><Cell N=\"PinX\" V=\"2\"/><Cell N=\"PinY\" V=\"5\"/>\
+                      <Text>SW</Text></Shape>";
+const SUMMARY: &str = "<Shape ID=\"1\" Type=\"Shape\"><Cell N=\"PinX\" V=\"2\"/><Cell N=\"PinY\" V=\"5\"/>\
+                       <Text>Sommaire</Text></Shape>";
+
+fn left_out(draft: &Draft) -> Vec<&str> {
+    draft.left().iter().map(|line| &*line.text).collect()
+}
+
+/// Ce qui vaut pour tout le fichier se dit, quelles que soient les pages cochées.
+#[test]
+fn ce_qui_n_est_d_aucune_page_se_dit_toujours() {
+    let comments = String::from_utf8(visio_file::SIEGE[3].1.to_vec()).unwrap().replace(
+        "</Relationships>",
+        "<Relationship Id=\"rId99\" Type=\"http://schemas.microsoft.com/visio/2010/relationships/comments\" \
+         Target=\"comments.xml\"/></Relationships>",
+    );
+    let more = [
+        ("visio/_rels/document.xml.rels", &*comments),
+        ("visio/data/connections.xml", "Password=TEMOIN"),
+        ("visio/comments.xml", "<Comments/>"),
+    ];
+    let pages = [
+        ("Sommaire", "", SUMMARY),
+        ("Plan", "", SWITCH),
+        ("Rez", "", SWITCH),
+        ("Fond perdu", "Background=\"1\"", SUMMARY),
+    ];
+    let mut draft = lire("Plan.vsdx", visio_pages(&pages, &more)).unwrap();
+    let all = [
+        "1 page d'arrière-plan\u{a0}: «\u{a0}Fond perdu\u{a0}»",
+        "1 connexion à des données, jamais ouverte",
+        "1 objet que kyfTopo ne connaît pas",
+    ];
+    assert!(!draft.pages()[0].is_kept());
+    assert_eq!(left_out(&draft), all);
+    draft.keep(1, false);
+    assert_eq!(left_out(&draft), all);
+    draft.keep(2, false);
+    assert_eq!(left_out(&draft), all);
+}
+
+/// Un arrière-plan partagé par trois pages compte pour un.
+#[test]
+fn un_arriere_plan_partage_compte_pour_un() {
+    let shared = "BackPage=\"3\"";
+    let pages = [
+        ("A", shared, SWITCH),
+        ("B", shared, SWITCH),
+        ("C", shared, SWITCH),
+        ("Cartouche", "Background=\"1\"", SUMMARY),
+    ];
+    let draft = lire("Plan.vsdx", visio_pages(&pages, &[])).unwrap();
+    assert_eq!(
+        left_out(&draft),
+        ["1 page d'arrière-plan\u{a0}: «\u{a0}Cartouche\u{a0}»"]
+    );
+}
+
+/// Un fichier trop gros pour être lu nomme le bon programme, d'après son nom.
+#[test]
+fn un_fichier_trop_gros_nomme_son_programme() {
+    for (name, program) in [
+        ("Plan.vsdx", "Visio"),
+        ("Plan.VSDM", "Visio"),
+        ("Plan.vsd", "Visio"),
+        ("Plan.drawio", "draw.io"),
+        ("Plan.xml", "draw.io"),
+    ] {
+        let error = StorageError {
+            cause: Cause::TooLarge,
+            step: Step::Read,
+            system: None,
+        };
+        let text = refusal(name, &Refused::Storage(error)).text.concat();
+        assert!(
+            text.contains(&format!("pour un dessin {program}.")),
+            "{name} : {text}"
+        );
+    }
+}
+
+/// Un fichier à macros ou trop ancien dit comment en faire un fichier qui se lit.
+#[test]
+fn chaque_refus_d_un_fichier_visio_dit_quoi_faire() {
+    let mut macros = visio_file::SIEGE.to_vec();
+    macros.push(("visio/vbaProject.bin", b"rien"));
+    let mut template = visio_file::SIEGE.to_vec();
+    let types = String::from_utf8(template[0].1.to_vec()).unwrap();
+    let types = types.replace("visio.drawing.main", "visio.template.main");
+    template[0].1 = types.as_bytes();
+    let whole = visio_file::pack(&visio_file::SIEGE);
+    for (bytes, title, said) in [
+        (
+            visio_file::pack(&macros),
+            "Ce fichier contient des macros",
+            "3. Importez le nouveau fichier.",
+        ),
+        (
+            ole("VisioDocument"),
+            "Format Visio trop ancien",
+            "Dessin Visio (*.vsdx)",
+        ),
+        (
+            b"<?xml version=\"1.0\"?><VisioDocument/>".to_vec(),
+            "Format Visio trop ancien",
+            "2013 ou plus récent",
+        ),
+        (
+            ole("EncryptedPackage"),
+            "Ce fichier est protégé",
+            "une copie sans protection",
+        ),
+        (ole("WordDocument"), "ne s'ouvre pas", "ni de Visio"),
+        (
+            visio_file::pack(&[("word/a.xml", b"<a/>")]),
+            "ne s'ouvre pas",
+            "ni de Visio",
+        ),
+        (
+            visio_file::pack(&template),
+            "ne s'ouvre pas",
+            "un gabarit ou un modèle",
+        ),
+        (
+            whole[..whole.len() / 2].to_vec(),
+            "ne s'ouvre pas",
+            "abîmé ou incomplet",
+        ),
+    ] {
+        let refused = lire("Plan.vsdx", bytes).unwrap_err();
+        let refusal = refusal("Plan.vsdx", &refused);
+        assert!(refusal.title.contains(title), "{refusal:?}");
+        let text = refusal.text.join("\n");
+        assert!(text.contains(said), "{text}");
+        assert!(!text.contains("Dans draw.io"), "{text}");
+        assert!(!refusal.retries);
+    }
+    let error = StorageError {
+        cause: Cause::TooLarge,
+        step: Step::Read,
+        system: None,
+    };
+    let refusal = refusal("Plan.vsdx", &Refused::Storage(error));
+    assert!(
+        refusal.text[0].contains("32 Mo au plus pour un dessin Visio"),
+        "{refusal:?}"
     );
 }
 
