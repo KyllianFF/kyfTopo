@@ -149,7 +149,7 @@ impl Store for Gate {
                 _ => "autre",
             },
             Demand::Recovery(_, RecoveryJob::Write(..)) => "brouillon",
-            Demand::Recovery(..) => "autre",
+            Demand::Recovery(..) | Demand::Shelf(_) => "autre",
         };
         self.asked.lock().unwrap().push(name);
         if let Demand::File(errand, FileJob::SaveAs { path, .. }) = &demand

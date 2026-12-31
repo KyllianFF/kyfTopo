@@ -4,7 +4,9 @@
 //! minute, et les autres doivent continuer. Ce qui se demande pour un même fichier passe par un même fil, donc dans l'ordre.
 
 use super::jobs::{Handle, Hidden, Spot};
-use super::{Demand, Errand, FileDesk, FileJob, RecoveryDesk, RecoveryJob, Registry, Reply};
+use super::{
+    Demand, Errand, FileDesk, FileJob, RecoveryDesk, RecoveryJob, Registry, Reply, ShelfDesk, ShelfJob,
+};
 use kyf_storage::{Disk, SystemDisk, Work, session};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -28,6 +30,8 @@ pub struct Folders {
     pub recovery: PathBuf,
     /// Les versions.
     pub versions: PathBuf,
+    /// La liste des récents, et leurs aperçus.
+    pub recents: PathBuf,
     /// Où les autres lancements de cette séance laissent leurs messages : [`crate::launch`]. `None` si kyfTopo ne doit pas en recevoir.
     pub calls: Option<PathBuf>,
 }
@@ -38,6 +42,7 @@ impl fmt::Debug for Folders {
         let mut shown = f.debug_struct("Folders");
         shown.field("recovery", &Hidden(&self.recovery));
         shown.field("versions", &Hidden(&self.versions));
+        shown.field("recents", &Hidden(&self.recents));
         shown.field("calls", &self.calls.as_deref().map(Hidden)).finish()
     }
 }
@@ -48,6 +53,7 @@ impl Folders {
         Self {
             recovery: root.join("reprise"),
             versions: root.join("versions"),
+            recents: root.join("recents"),
             calls: Some(root.join("fenetre")),
         }
     }
@@ -144,6 +150,12 @@ impl Replaceable for RecoveryJob {
     }
 }
 
+impl Replaceable for ShelfJob {
+    fn is_replaceable(&self) -> bool {
+        false
+    }
+}
+
 /// Ce qui dit qu'une demande en remplace une autre : elles sont pour le même fichier, ou la même copie.
 trait Key: Send + 'static {
     type Same: PartialEq;
@@ -155,6 +167,12 @@ impl Key for Work {
     fn same(&self) -> Self {
         *self
     }
+}
+
+/// Un seul ordre pour toutes les demandes.
+impl Key for () {
+    type Same = ();
+    fn same(&self) {}
 }
 
 impl Key for Errand {
@@ -290,6 +308,7 @@ impl Files {
 pub struct Disks {
     files: RefCell<Files>,
     recovery: Line<Work, RecoveryJob>,
+    shelf: Line<(), ShelfJob>,
     replies: Receiver<Reply>,
 }
 
@@ -336,6 +355,16 @@ impl Disks {
                 }
             })
         };
+        let (own, own_wake, own_disk) = (sender.clone(), Arc::clone(&wake), local.clone());
+        let (recents, versions) = (folders.recents, folders.versions.clone());
+        let shelf = Line::start("recents", move |next| {
+            let mut desk = ShelfDesk::new(own_disk, recents, versions);
+            while let Some(((), job)) = next() {
+                if let Some(reply) = desk.run(job) {
+                    answer(&own, Reply::Shelf(reply), &*own_wake);
+                }
+            }
+        })?;
         let recovery = Line::start("reprise", move |next| {
             let mut desk = RecoveryDesk::new(local, folders.recovery, folders.versions);
             while let Some((work, job)) = next() {
@@ -353,6 +382,7 @@ impl Disks {
         Ok(Self {
             files: RefCell::new(files),
             recovery,
+            shelf,
             replies,
         })
     }
@@ -362,6 +392,7 @@ impl Disks {
         match demand {
             Demand::File(errand, job) => self.files.borrow_mut().send(errand, job),
             Demand::Recovery(work, job) => self.recovery.send(work, job),
+            Demand::Shelf(job) => self.shelf.send((), job),
         }
     }
 
@@ -391,7 +422,8 @@ impl Disks {
             }
         }
         self.recovery.close();
-        let mut done = self.recovery.wait(start + limit);
+        self.shelf.close();
+        let mut done = self.recovery.wait(start + limit) & self.shelf.wait(start + limit);
         for line in &files {
             done &= line.wait(start + limit);
         }

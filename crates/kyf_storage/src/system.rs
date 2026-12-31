@@ -1,6 +1,6 @@
 //! Le vrai disque.
 
-use crate::{Cause, Disk, Entry, Fault, Fingerprint, Identity, Kind, Look, MAX_FILE, Secrecy};
+use crate::{Binned, Cause, Disk, Entry, Fault, Fingerprint, Identity, Kind, Look, MAX_FILE, Secrecy};
 use std::fs::{self, File, FileType, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -123,6 +123,18 @@ impl Disk for SystemDisk {
 
     fn remove(&self, path: &Path) -> Result<(), Fault> {
         Ok(fs::remove_file(path)?)
+    }
+
+    fn recycle(&self, path: &Path, known: Identity) -> Result<Option<Binned>, Fault> {
+        Ok(own::recycle(path, (known.volume, known.file))?.map(Binned::new))
+    }
+
+    fn restore(&self, binned: &Binned, path: &Path) -> Result<(), Fault> {
+        Ok(own::restore(binned.place(), path)?)
+    }
+
+    fn erase(&self, path: &Path, known: Identity) -> Result<(), Fault> {
+        Ok(own::erase_file(path, (known.volume, known.file))?)
     }
 
     fn is_held(&self, path: &Path) -> bool {
@@ -248,8 +260,8 @@ mod windows {
     use std::path::Path;
 
     pub use kyf_windows::{
-        Dress, computer, file_identity, give_front, is_at_hand, is_private, open_file_identity, place_file,
-        replace_closed_file, replace_file, session,
+        Dress, computer, erase_file, file_identity, give_front, is_at_hand, is_private, open_file_identity,
+        place_file, recycle, replace_closed_file, replace_file, restore, session,
     };
 
     /// Partages laissés aux autres programmes (`FILE_SHARE_…`).
@@ -289,7 +301,7 @@ mod other {
     use std::fs::{self, File, Metadata, OpenOptions, Permissions};
     use std::io;
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Dress(Permissions);
@@ -359,6 +371,19 @@ mod other {
     }
 
     pub fn without_writers(_options: &mut OpenOptions) {}
+
+    /// La Corbeille de Windows, et elle seule.
+    pub fn recycle(_path: &Path, _identity: (u64, [u8; 16])) -> io::Result<Option<PathBuf>> {
+        Ok(None)
+    }
+
+    pub fn restore(_binned: &Path, _path: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn erase_file(_path: &Path, _identity: (u64, [u8; 16])) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 
     pub fn is_held(_path: &Path) -> bool {
         false

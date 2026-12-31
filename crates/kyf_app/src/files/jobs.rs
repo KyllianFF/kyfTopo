@@ -1,13 +1,13 @@
 //! Ce qui se demande au disque, et ce qu'il répond. Rien de cela ne porte d'octets : une demande ne coûte rien à la fenêtre.
 
-use super::{Foreign, Note, Saving};
+use super::{Foreign, Note, Removal, Removed, Saving, ShelfJob, ShelfReply};
 use crate::plan::Version;
 use crate::session::Session;
 use kyf_format::{Access, FormatError};
 pub use kyf_storage::Work;
 use kyf_storage::{Cause, Fingerprint, OpenFile, Outside, Saved, Secrecy, Step, StorageError};
 use std::fmt;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -144,8 +144,7 @@ impl Place {
 
     /// Vrai s'il est sur un partage : on n'y va pas sans raison. Un lecteur réseau a lui aussi un vrai chemin de partage.
     pub fn is_far(&self) -> bool {
-        let first = self.path.components().next();
-        matches!(first, Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
+        super::shelf::is_far(&self.path)
     }
 }
 
@@ -293,6 +292,8 @@ pub enum FileJob {
     Show,
     /// Il ne se rouvrira plus. Sans réponse.
     Forget,
+    /// Retirer un fichier, ou le remettre. Aucun onglet ne le tient alors.
+    Remove(Removal),
 }
 
 /// Ce que répond un fil des fichiers.
@@ -323,6 +324,8 @@ pub enum FileReply {
     Outside(Outside),
     /// Le fichier a toujours le contenu connu.
     Confirmed(Saved),
+    /// À [`FileJob::Remove`].
+    Removed(Removed),
 }
 
 /// Un schéma lu dans un fichier.
@@ -420,6 +423,8 @@ pub enum Demand {
     File(Errand, FileJob),
     /// Au fil des reprises.
     Recovery(Work, RecoveryJob),
+    /// Au fil des récents et des versions.
+    Shelf(ShelfJob),
 }
 
 /// Une réponse, pour un travail.
@@ -428,6 +433,25 @@ pub enum Reply {
     File(Errand, FileReply),
     /// Du fil des reprises.
     Recovery(Work, RecoveryReply),
+    /// Du fil des récents et des versions.
+    Shelf(ShelfReply),
+}
+
+impl Reply {
+    /// Le travail dont elle parle. `None` : la liste des récents, ou un aperçu.
+    pub fn work(&self) -> Option<Work> {
+        match self {
+            Self::File(errand, _) => Some(errand.work()),
+            Self::Recovery(work, _) => Some(*work),
+            Self::Shelf(reply) => match reply {
+                ShelfReply::Recents(_) | ShelfReply::Preview(..) => None,
+                ShelfReply::Versions(work, _)
+                | ShelfReply::Looked(work, ..)
+                | ShelfReply::Kept(work, _)
+                | ShelfReply::Erased(work, _) => Some(*work),
+            },
+        }
+    }
 }
 
 /// Le nom à montrer pour un fichier : sans son extension, si c'est la nôtre.

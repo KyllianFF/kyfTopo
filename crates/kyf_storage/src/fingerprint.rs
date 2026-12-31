@@ -44,6 +44,6 @@ mod tests {
         let found = Fingerprint::of(b"abc");
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(found.to_string(), expected);
-        assert_eq!(found.short(), expected[..16]);
+        assert_eq!(found.day(), expected[..16]);
     }
 }

@@ -20,6 +20,8 @@ mod motion;
 mod owner;
 #[cfg(all(windows, feature = "screen"))]
 pub mod screen;
+#[cfg(windows)]
+mod trash;
 
 #[cfg(windows)]
 pub use background::set_background;
@@ -39,3 +41,5 @@ pub use front::{come_front, give_front};
 pub use motion::animations;
 #[cfg(windows)]
 pub use owner::{computer, is_private, session};
+#[cfg(windows)]
+pub use trash::{erase_file, recycle, restore, show_in_folder};

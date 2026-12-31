@@ -9,10 +9,18 @@
 //!
 //! L'heure est un temps écoulé depuis un moment quelconque, toujours le même.
 
+mod home;
+mod past;
+mod removal;
+
+pub use home::{Preview, Recents};
+pub use past::History;
+pub use removal::Which;
+
 use crate::clipboard::Clipboard;
 use crate::files::{
-    self, Demand, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId, NotOpened,
-    Overwrite, RecoveryJob, RecoveryReply, Reply, Spare, State, Work,
+    self, Demand, Doomed, Errand, Failure, FileJob, FileReply, Keeping, Leaving, Leftover, LeftoverId,
+    NotOpened, Overwrite, RecoveryJob, RecoveryReply, Reply, ShelfReply, Spare, State, Work,
 };
 use crate::files::{Effect, Said};
 use crate::import::Kept;
@@ -34,6 +42,8 @@ const UNTITLED: &str = "Nouveau schéma";
 /// Un schéma ouvert.
 pub struct Tab {
     session: Session,
+    /// La version que l'on regarde à sa place. Rien d'elle ne s'enregistre.
+    viewed: Option<Box<Session>>,
     keeping: Keeping,
     /// L'état du document la dernière fois qu'on l'a dit à `keeping`.
     told: Version,
@@ -52,6 +62,7 @@ impl Tab {
         Self {
             told: session.version(),
             session,
+            viewed: None,
             keeping,
             blank: None,
             seen: 0,
@@ -65,9 +76,14 @@ impl Tab {
         self.keeping.work()
     }
 
-    /// Le schéma.
+    /// Le schéma, ou la version que l'on regarde à sa place : voir [`Tab::is_past`].
     pub fn session(&self) -> &Session {
-        &self.session
+        self.viewed.as_deref().unwrap_or(&self.session)
+    }
+
+    /// Vrai si l'on regarde une version : rien ne se modifie, et [`Tabs::save`] répond [`Save::Past`].
+    pub fn is_past(&self) -> bool {
+        self.viewed.is_some()
     }
 
     /// Son enregistrement.
@@ -179,6 +195,22 @@ pub enum Notice {
     InClear(String),
     /// Un reste n'a pas pu être écarté : il est toujours là.
     NotSetAside(String, Failure),
+    /// Son fichier est à la Corbeille de Windows : [`Tabs::restore`] le remet.
+    Recycled(String),
+    /// Il est revenu à sa place.
+    Restored(String),
+    /// Il est toujours à la Corbeille.
+    NotRestored(String, Failure),
+    /// Ni à la Corbeille, ni effacé : le fichier n'a pas bougé.
+    NotRemoved(String, Failure),
+    /// Le fichier est effacé. Ses versions, selon la question.
+    Erased(String),
+    /// Le fichier est effacé, mais il en reste quelque chose sur ce poste : tant de fichiers à nous.
+    PartlyErased(String, usize),
+    /// Une version ne s'ouvre pas. Rien n'a changé.
+    VersionLost(String),
+    /// L'état présent n'a pas pu être gardé : on n'est pas revenu à une version. Rien n'a changé.
+    NotGoneBack(String, Failure),
 }
 
 /// Une question qui attend une réponse.
@@ -193,6 +225,23 @@ pub enum Question {
     Replace(Work, PathBuf),
     /// Le fichier a changé ailleurs : [`Tabs::choose`].
     Conflict(Work),
+    /// Pas de Corbeille où est ce fichier, et rien n'est effacé : [`Tabs::erase`] ou [`Tabs::spare`].
+    NoBin(Doomed),
+    /// « Supprimer pour de bon ? » : [`Tabs::erase`] ou [`Tabs::spare`].
+    Erase(Doomed),
+}
+
+impl Question {
+    /// Le travail qu'elle concerne. Celui d'un fichier qui n'est pas ouvert n'a pas d'onglet.
+    pub fn work(&self) -> Work {
+        match self {
+            Self::Leave(work)
+            | Self::Unprotected(work, _)
+            | Self::Replace(work, _)
+            | Self::Conflict(work) => *work,
+            Self::NoBin(doomed) | Self::Erase(doomed) => doomed.work(),
+        }
+    }
 }
 
 /// Sans chemin entier : voir [`files::Place`].
@@ -203,6 +252,8 @@ impl fmt::Debug for Question {
             Self::Unprotected(work, path) => ("Unprotected", work, Some(path)),
             Self::Replace(work, path) => ("Replace", work, Some(path)),
             Self::Conflict(work) => ("Conflict", work, None),
+            Self::NoBin(doomed) => ("NoBin", &doomed.work, Some(&doomed.path)),
+            Self::Erase(doomed) => ("Erase", &doomed.work, Some(&doomed.path)),
         };
         let mut shown = f.debug_tuple(name);
         shown.field(work);
@@ -237,6 +288,8 @@ pub enum Save {
     Where,
     /// On regarde seulement : proposer d'enregistrer une copie.
     ReadOnly,
+    /// On regarde une version : il n'y a rien à enregistrer.
+    Past,
 }
 
 /// Un nom déjà pris, en attendant oui ou non.
@@ -263,6 +316,9 @@ pub struct Tabs {
     replacing: Option<Replacing>,
     /// La copie qui ne serait pas chiffrée.
     unprotected: Option<(Work, PathBuf)>,
+    recents: Recents,
+    history: Option<History>,
+    removing: removal::Removing,
     clipboard: Clipboard,
     out: Vec<Demand>,
     events: VecDeque<Event>,
@@ -306,7 +362,11 @@ impl Tabs {
     pub fn desk(&mut self) -> Option<(&mut Session, &mut Clipboard)> {
         let shown = self.shown?;
         let tab = self.all.iter_mut().find(|tab| tab.work() == shown)?;
-        Some((&mut tab.session, &mut self.clipboard))
+        let session = match &mut tab.viewed {
+            Some(viewed) => viewed,
+            None => &mut tab.session,
+        };
+        Some((session, &mut self.clipboard))
     }
 
     /// Ce qui est arrivé depuis le dernier appel.
@@ -327,6 +387,12 @@ impl Tabs {
         let mut leaving = self.all.iter().filter(is_asked);
         if let Some(tab) = leaving.find(|tab| tab.keeping.leaving(now) == Leaving::Ask) {
             return Some(Question::Leave(tab.work()));
+        }
+        if let Some(doomed) = &self.removing.for_good {
+            return Some(Question::Erase(doomed.clone()));
+        }
+        if let Some(doomed) = &self.removing.no_bin {
+            return Some(Question::NoBin(doomed.clone()));
         }
         let shown = self.shown().filter(|tab| tab.keeping.asks_choice());
         let is_still = |tab: &&Tab| tab.session.dragged().is_none() && !tab.keeping.is_closing();
@@ -541,6 +607,9 @@ impl Tabs {
         let Some(tab) = self.tab(Some(work)) else {
             return Save::Underway;
         };
+        if tab.is_past() {
+            return Save::Past;
+        }
         if tab.keeping.path().is_none() {
             return Save::Where;
         }
@@ -925,6 +994,8 @@ impl Tabs {
     /// déjà remplacé.
     pub fn receive(&mut self, reply: Reply, now: Duration) {
         match reply {
+            // En attendant le corps : personne ne le demande encore.
+            Reply::File(_, FileReply::Removed(_)) => {}
             Reply::File(errand, reply) => {
                 if let Some(rank) = self.opening.iter().position(|one| one.errand == errand) {
                     let opening = self.opening.remove(rank);
@@ -959,6 +1030,21 @@ impl Tabs {
                     self.follow(work, now);
                 }
             }
+            Reply::Shelf(reply) => self.shelved(reply),
+        }
+    }
+
+    fn shelved(&mut self, reply: ShelfReply) {
+        match reply {
+            ShelfReply::Recents(lines) => (self.recents.lines, self.recents.is_known) = (lines, true),
+            ShelfReply::Preview(id, drawing) => drop(self.recents.drawings.insert(id, drawing)),
+            ShelfReply::Versions(work, lines) => {
+                if let Some(history) = self.history.as_mut().filter(|history| history.work == work) {
+                    (history.lines, history.is_known) = (lines, true);
+                }
+            }
+            // En attendant le corps : personne ne le demande encore.
+            ShelfReply::Looked(..) | ShelfReply::Kept(..) | ShelfReply::Erased(..) => {}
         }
     }
 

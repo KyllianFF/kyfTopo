@@ -43,7 +43,7 @@ impl Losses {
     /// Une adresse et son préfixe : `10.0.0.1/24`. `None` si elle est vide. Celle qui porte déjà son masque le garde seul,
     /// là où kyfRev en écrit un second.
     pub fn address(&mut self, address: Loose<Box<str>>, prefix: Loose<f64>) -> Option<String> {
-        let mut text = self.short(address);
+        let mut text = self.day(address);
         if text.is_empty() {
             return None;
         }
@@ -153,7 +153,7 @@ impl RawInterface {
     fn read(self) -> Option<(Interface, Losses)> {
         let mut losses = Losses::default();
         let id = interface_id(&self.id.take(&mut losses.wrong)?)?;
-        let name = losses.short(self.nom);
+        let name = losses.day(self.nom);
         let speed = losses.speed(self.vitesse);
         let vlans = losses.port_vlans(self.vlan);
         let mut address = None;
@@ -290,7 +290,7 @@ pub fn vlans(list: List<Loose<RawVlan>, MAX_VLANS>, document: &Document) -> (Vec
                 .filter(|text| !text.is_empty())
                 .map(|text| Color::parse(&text));
             losses.wrong |= color == Some(None);
-            let name = losses.short(raw.nom);
+            let name = losses.day(raw.nom);
             let number = losses.vlan(raw.numero)?;
             let id = raw.id.take(&mut false).and_then(|id| interface_id(&id));
             let id = id.filter(|id| !taken.contains(id));

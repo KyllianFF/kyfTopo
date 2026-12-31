@@ -2,7 +2,7 @@
 //!
 //! - [`open`] et [`Saving`] : d'un schéma aux octets d'un fichier `.kyftopo`, et retour.
 //! - [`Keeping`] : quand écrire, et ce qu'on peut en dire. Aucun disque, aucune horloge : l'heure lui est donnée.
-//! - [`FileDesk`] et [`RecoveryDesk`] : ce qui se fait sur le disque, une demande à la fois.
+//! - [`FileDesk`], [`RecoveryDesk`] et [`ShelfDesk`] : ce qui se fait sur le disque, une demande à la fois.
 //! - [`Disks`] : ces guichets, chacun sur son fil, un par emplacement. La fenêtre leur envoie des demandes et relève des réponses.
 //!
 //! La fenêtre ne parle qu'à [`crate::tabs::Tabs`] et à [`Disks`].
@@ -14,6 +14,8 @@ mod keeping;
 mod line;
 mod note;
 mod registry;
+mod removal;
+mod shelf;
 
 pub use desk::{FileDesk, RecoveryDesk};
 pub use foreign::Foreign;
@@ -23,6 +25,8 @@ pub use keeping::{Keeping, Leaving, State, Trouble};
 pub use line::{Disks, Folders};
 pub use note::Note;
 pub use registry::Registry;
+pub use removal::*;
+pub use shelf::*;
 
 use crate::plan::{Version, routes_after};
 use crate::session::Session;

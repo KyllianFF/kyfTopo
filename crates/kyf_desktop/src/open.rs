@@ -4,7 +4,7 @@ use crate::store::Store;
 use eframe::egui::Context;
 use kyf_app::clipboard::Clipboard;
 use kyf_app::file_texts::{Clock, Moment};
-use kyf_app::files::{FileReply, RecoveryReply, Reply, Work};
+use kyf_app::files::{FileReply, RecoveryReply, Reply, ShelfReply, Work};
 use kyf_app::model::Document;
 use kyf_app::session::Session;
 use kyf_app::tabs::{Tab, Tabs};
@@ -98,7 +98,7 @@ impl Open {
                 let mut notes = found.iter().map(|left| &left.note);
                 notes.any(|note| note.path.is_none() && !note.closed)
             }
-            Reply::Recovery(..) => false,
+            Reply::Recovery(..) | Reply::Shelf(_) => false,
         }
     }
 
@@ -118,6 +118,8 @@ impl Open {
             },
             Reply::Recovery(work, RecoveryReply::Written(_, Err(_))) => !is_known(*work),
             Reply::Recovery(_, reply) => matches!(reply, RecoveryReply::Leftovers(..)),
+            // Une version prend la place du schéma que l'on regarde.
+            Reply::Shelf(reply) => matches!(reply, ShelfReply::Looked(_, _, Ok(_))),
         }
     }
 }

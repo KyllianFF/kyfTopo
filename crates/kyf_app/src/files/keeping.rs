@@ -1214,7 +1214,11 @@ impl Keeping {
                 self.is_back(now);
             }
             // L'onglet n'existe qu'une fois son fichier ouvert ; les autres répondent à la demande d'un autre fichier.
-            FileReply::Opened(_) | FileReply::Attached(..) | FileReply::Own | FileReply::Exists(..) => {}
+            FileReply::Opened(_)
+            | FileReply::Attached(..)
+            | FileReply::Own
+            | FileReply::Exists(..)
+            | FileReply::Removed(_) => {}
         }
     }
 
@@ -1311,7 +1315,8 @@ impl Keeping {
             | FileReply::NotOpened(_)
             | FileReply::Theirs(_)
             | FileReply::Outside(_)
-            | FileReply::Confirmed(_) => return,
+            | FileReply::Confirmed(_)
+            | FileReply::Removed(_) => return,
         };
         // Le schéma garde son fichier, et son état.
         if !is_search {

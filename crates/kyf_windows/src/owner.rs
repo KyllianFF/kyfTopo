@@ -195,7 +195,7 @@ fn is_only_ours(bytes: &[u8], us: &[u8]) -> Option<bool> {
         return Some(false);
     }
     let mut entry = list + 8;
-    for _ in 0..short(list + 4)? {
+    for _ in 0..day(list + 4)? {
         match bytes.get(entry)? {
             // Permis : la permission sur quatre octets, puis le compte. Celles qui ne valent que pour les fichiers à venir comptent.
             0 if is_known(&account(bytes, entry + 8)?) => {}
