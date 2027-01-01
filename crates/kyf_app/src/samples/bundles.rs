@@ -19,11 +19,13 @@ impl Setting {
                 mode: PortMode::Access,
                 untagged: VlanId::new(vlan),
                 tagged: None,
+                voice: None,
             },
             Self::Trunk(native, tagged) => PortVlans {
                 mode: PortMode::Trunk,
                 untagged: VlanId::new(native),
                 tagged: VlanList::parse(tagged),
+                voice: None,
             },
         }
     }
@@ -132,6 +134,7 @@ pub fn build() -> Result<Document, ModelError> {
             number: VlanId::new(number)?,
             name: name.to_owned(),
             color: Some(Color(color)),
+            details: None,
         })
     });
     let document = Document::new("Faisceaux", plan.devices, plan.links)?;

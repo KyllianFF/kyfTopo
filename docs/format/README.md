@@ -58,7 +58,6 @@ Un lecteur commence par elles, avant de juger le reste. Même devant un contenu 
 
 Un schéma d'une seule page, sans relation, ne demande rien : une version de kyfTopo d'avant les pages l'ouvre et le modifie. S'il a des zones, des notes ou des images, elle les garde sans les montrer.
 
-¹ **Annoncé, pas encore écrit.** Cette marque, dans toute la page, dit un champ que kyfTopo ne lit ni n'écrit encore, mais dont le nom, la forme et les bornes sont arrêtés. D'ici là, il est traité comme un champ inconnu : gardé. Un autre programme ne donne pas un autre sens à ces noms.
 
 `format` ne change que si un ancien lecteur se tromperait. Un simple ajout garde le numéro.
 
@@ -88,10 +87,12 @@ Un schéma d'une seule page, sans relation, ne demande rien : une version de kyf
 - **Un champ absent vaut sa valeur par défaut.** `null` n'est pas une façon de dire « absent » : c'est une erreur dans un champ connu.
 - **Un champ inconnu se garde**, à tous les niveaux, avec l'objet qui le porte. Une entrée inconnue de l'archive aussi. Un autre programme doit faire de même : sinon, il efface ce qu'une version plus récente a ajouté.
 - **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne change pas ce champ. Une fois remplacé, il ne revient pas, même si l'utilisateur choisit ensuite la valeur par défaut ; annuler ce choix le rend.
+- **Les objets sans identifiant**, ceux de `members`, `properties` et `reviewIgnored`, ne se reconnaissent qu'à ce qu'ils disent. kyfTopo garde leurs champs inconnus tant qu'ils ne changent pas. Modifié, un tel objet les perd ; annuler la modification les rend.
 - **Une clé en double** dans un objet est une erreur, même dans un champ inconnu.
 - **Une valeur connue qui ne se lit pas, ou qui sort de ses bornes, est une erreur.** Le fichier est refusé en entier : rien n'est coupé. Seule exception, `route`.
 - L'ordre des listes compte : c'est celui du dessin et des menus. L'ordre des champs ne compte pas.
 - kyfTopo n'écrit pas les valeurs par défaut, et met un objet par ligne.
+- **La forme d'un détail ne se contrôle pas** : une adresse MAC, une passerelle ou un numéro de série est un texte libre. Un détail vide vaut un détail absent, et ne s'écrit pas.
 
 ### Mesures
 
@@ -114,9 +115,9 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `labels.bundleSpeeds` | `false` | Écrire le débit total des agrégats |
 | `labels.compact` | `false` | Des étiquettes courtes |
 | `pages`, `vlans`, `devices`, `links`, `aggregates`, `areas`, `notes`, `relations` | `[]` | Voir les tableaux suivants |
-| `description` ¹ | | 4 000 caractères au plus |
-| `view` ¹ | `physical` | La vue choisie : `physical`, `logical`, `virtualization`, `storage`, `simple` |
-| `reviewIgnored` ¹ | `[]` | Les points de la revue à ne plus dire, 200 au plus. Voir `reviewIgnored[]` |
+| `description` | `""` | 4 000 caractères au plus. Ses lignes sont séparées par U+000A |
+| `view` | `physical` | La vue choisie : `physical`, `logical`, `virtualization`, `storage`, `simple` |
+| `reviewIgnored` | `[]` | Les points de la revue à ne plus dire, 200 au plus. Voir `reviewIgnored[]` |
 
 ### `pages[]`
 
@@ -146,7 +147,7 @@ Un équipement est sur sa page, et sur celles de son `elsewhere`. C'est le même
 | `page` | la première | Sa page, où `at` donne sa place |
 | `elsewhere` | `[]` | Sa place sur d'autres pages : `{"page": page, "at": [x, y]}`. Chaque page une fois au plus, jamais la sienne |
 | `group` | | Un texte de 1 à 64 octets, sans caractère de contrôle. Ce qui porte le même se choisit ensemble : équipements, zones et notes |
-| `details` ¹ | | Voir plus bas |
+| `details` | `{}` | Voir plus bas |
 
 ### `devices[].interfaces[]`
 
@@ -163,13 +164,13 @@ Un équipement est sur sa page, et sur celles de son `elsewhere`. C'est le même
 | `wiredElsewhere` | `false` | Un câble la prend déjà, hors de ce schéma |
 | `address` | | 80 caractères au plus |
 | `vlans` | | Voir plus bas |
-| `description` ¹ | | 300 caractères au plus |
-| `macs` ¹ | `[]` | Ses adresses MAC, 16 au plus |
-| `moreAddresses` ¹ | `[]` | D'autres adresses que `address`, 16 au plus |
-| `parent` ¹ | | L'identifiant d'une interface du même équipement, pour une sous-interface. Peut manquer |
-| `poe` ¹ | | L'alimentation par le câble, en texte libre : `"PoE+, 30 W"`. 80 caractères au plus |
+| `description` | `""` | 300 caractères au plus |
+| `macs` | `[]` | Ses adresses MAC, 16 au plus, de 80 caractères |
+| `moreAddresses` | `[]` | D'autres adresses que `address`, 16 au plus, de 80 caractères |
+| `parent` | | L'identifiant d'une interface du même équipement, pour une sous-interface. Peut manquer |
+| `poe` | `""` | L'alimentation par le câble, en texte libre : `"PoE+, 30 W"`. 80 caractères au plus |
 
-### `devices[].details` ¹
+### `devices[].details`
 
 Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères au plus, sauf indication.
 
@@ -180,8 +181,8 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 | `system`, `contact`, `documentation`, `warranty` | Son système, qui le suit, où lire, jusqu'à quand |
 | `gateway`, `dns`, `vrf` | Son réseau |
 | `status` | `active` (défaut), `planned`, `maintenance`, `down` |
-| `criticality` | `normal`, `important`, `critical` |
-| `description`, `notes` | 4 000 caractères au plus |
+| `criticality` | `normal`, `important`, `critical`. Absent : elle n'est pas dite |
+| `description`, `notes` | 4 000 caractères au plus. Leurs lignes sont séparées par U+000A |
 | `tags` | Une liste de 20 mots au plus, de 40 caractères |
 | `members` | Les membres d'une pile, 16 au plus, dans l'ordre : `{"name": texte, "model": texte, "serial": texte}`. Chaque champ est facultatif, et a 300 caractères au plus |
 | `properties` | D'autres champs, nommés par l'utilisateur, 100 au plus, dans l'ordre : `{"name": texte, "value": texte}`. Le nom est obligatoire et a de 1 à 80 caractères, la valeur 300 au plus. Deux champs peuvent porter le même nom |
@@ -193,7 +194,7 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 | `mode` | `access` | `access`, `trunk`, `hybrid` |
 | `untagged` | | Le VLAN sans étiquette, de 1 à 4 094 |
 | `tagged` | | Les VLAN étiquetés, en texte : `"20,30-40"`. De 1 à 500 morceaux, séparés par `,`, `;` ou des espaces ; kyfTopo écrit des virgules. Un texte vide est une erreur : sans VLAN étiqueté, le champ est absent |
-| `voice` ¹ | | Le VLAN de la voix, de 1 à 4 094. Pour une interface seulement |
+| `voice` | | Le VLAN de la voix, de 1 à 4 094 |
 
 ### `links[]`
 
@@ -212,7 +213,7 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 | `showsPorts` | celui du schéma | `true` ou `false` |
 | `route` | | Voir plus bas |
 | `elsewhere` | `[]` | Son tracé sur d'autres pages : `{"page": page}`, avec `points`, `landing`, `bend` et `route`. Chaque page une fois au plus, jamais la sienne |
-| `details` ¹ | | `name`, `category`, `technology`, `medium`, `description` : 300 caractères au plus ; `notes` : 4 000 ; `status` : comme un équipement ; `lengthM` : la longueur en mètres |
+| `details` | `{}` | `name`, `category`, `technology`, `medium`, `description` : 300 caractères au plus ; `notes` : 4 000 ; `status` : comme un équipement ; `lengthM` : la longueur en mètres, un nombre de 0 à 10 000 000. Ce `medium`-ci est un texte libre, à côté du mot du câble |
 
 Les équipements cités doivent exister. Une interface citée peut manquer : le câble tient alors à l'équipement.
 
@@ -236,7 +237,7 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `name` | `""` | 80 caractères au plus |
 | `members` | obligatoire | Les identifiants de ses interfaces, de 1 à 64 |
 | `vlans` | | Comme une interface |
-| `lacp` ¹ | | `active` ou `passive`. Absent : un agrégat statique |
+| `lacp` | | `active` ou `passive`. Absent : un agrégat statique |
 
 ### `vlans[]` à la racine
 
@@ -245,9 +246,9 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `id`, `number` | obligatoires | `number` de 1 à 4 094 |
 | `name` | `""` | 80 caractères au plus |
 | `color` | | `#rrggbb` |
-| `subnets` ¹ | `[]` | 16 au plus, de 80 caractères |
-| `description` ¹ | | 300 caractères au plus |
-| `usage` ¹ | | À quoi il sert : un mot d'une liste qui reste à arrêter |
+| `subnets` | `[]` | 16 au plus, de 80 caractères |
+| `description` | `""` | 300 caractères au plus |
+| `usage` | `""` | À quoi il sert : `servers`, `users`, `voice`, `wifi`, `guests`, `management`, `storage`, `dmz`, `security`, `interconnect`. Ce n'est pas une liste fermée : un autre mot, de 40 caractères au plus, se garde et se montre tel quel |
 
 ### `areas[]` : les zones
 
@@ -293,7 +294,7 @@ L'empreinte s'écrit en 64 chiffres hexadécimaux minuscules. Une image absente,
 
 Comme un câble, une relation se dessine sur chaque page où ses deux équipements sont. Ses points comptent avec ceux des câbles, et ses tracés hors de sa page aussi : voir les bornes. Dans `elsewhere`, une ligne sans `points` ne dit rien, et ne compte pas comme un tracé.
 
-### `reviewIgnored[]` ¹
+### `reviewIgnored[]`
 
 | Champ | Défaut | Sens |
 |---|---|---|
@@ -364,4 +365,4 @@ Le schéma :
 
 Réservés, et pas encore définis : le dossier `attachments/` et l'entrée `preview.png` de l'archive. Un autre programme n'écrit rien sous ces noms, et n'écrit sous `images/` que les images des notes.
 
-`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `format-1-zones.kyftopo` a des zones, des notes, une image et des relations, avec un mot inconnu dans chacune de leurs listes fermées. `mots-inconnus.kyftopo` en a un dans chaque autre liste.
+`testdata/format/format-1.kyftopo` a chaque champ et chaque mot du format de la première version, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `format-1-zones.kyftopo` a des zones, des notes, une image et des relations, avec un mot inconnu dans chacune de leurs listes fermées. `format-1-details.kyftopo` a chaque champ de `details`, des VLAN enrichis et des points de la revue à ne plus dire, avec de l'inconnu à chacun de ces niveaux. `mots-inconnus.kyftopo` a un mot inconnu dans chaque liste fermée de la première version.

@@ -3,6 +3,7 @@
 //! Ce crate ne connaît ni fichier, ni dessin, ni interface.
 
 mod areas;
+mod details;
 mod notes;
 mod pages;
 mod patch;
@@ -12,6 +13,12 @@ mod size;
 mod text;
 
 pub use areas::{Area, AreaKind, AreaShape, Extent, MAX_AREA_NAME, MAX_SIDE, MIN_SIDE};
+pub use details::{
+    Cited, Criticality, Detail, DetailMut, DeviceDetails, Ignored, Lacp, LinkDetails, MAX_CITED, MAX_DETAIL,
+    MAX_IGNORED, MAX_LENGTH, MAX_LONG_DETAIL, MAX_PORT_ADDRESSES, MAX_PROPERTIES, MAX_PROPERTY_NAME,
+    MAX_RULE, MAX_STACK, MAX_SUBNETS, MAX_TAG, MAX_TAGS, MAX_USAGE, Member, PortDetails, Property, USAGES,
+    View, VlanDetails, noted,
+};
 pub use notes::{ImageKind, ImageName, MAX_ANGLE, MAX_NOTE, Note, NoteKind};
 pub use pages::{MAX_PAGE_NAME, MAX_PAGES, MAX_PRESENCES, MAX_TRACES, Page, Presence, Trace};
 pub use patch::{Change, Patch, Settings};
@@ -23,6 +30,7 @@ pub use ports::{
 pub use relations::{Course, MAX_RELATION_NAME, Relation, RelationKind, Status};
 pub use text::{fold, one_line, shorten};
 
+use details::Checked;
 use pages::Recalled;
 use ports::is_short;
 use std::collections::{HashMap, HashSet};
@@ -134,6 +142,8 @@ pub struct Device {
     pub locked: bool,
     /// Ce qui porte le même groupe se choisit ensemble : des équipements, des zones et des notes. De la forme d'un identifiant.
     pub group: Option<ObjectId>,
+    /// Ce que l'on en note, jamais vide : voir [`noted`].
+    pub details: Option<Arc<DeviceDetails>>,
 }
 
 impl Device {
@@ -151,7 +161,15 @@ impl Device {
             interfaces: Vec::new(),
             locked: false,
             group: None,
+            details: None,
         }
+    }
+
+    /// Le champ de ses détails, ou de ceux d'une de ses interfaces, qui sort de ses bornes.
+    fn wrong_detail(&self) -> Option<&'static str> {
+        let own = self.details.as_ref().and_then(|own| own.wrong_or_empty());
+        let mut ports = self.interfaces.iter().filter_map(|port| port.details.as_ref());
+        own.or_else(|| ports.find_map(|own| own.wrong_or_empty()))
     }
 
     /// L'adresse à montrer sous le nom : celle de gestion, sinon la première de ses interfaces.
@@ -298,6 +316,8 @@ pub struct Link {
     pub speed: Option<Speed>,
     /// Montre-t-il ses interfaces ? Sans choix à lui, il suit le schéma.
     pub shows_ports: Option<bool>,
+    /// Ce que l'on en note, jamais vide : voir [`noted`].
+    pub details: Option<Arc<LinkDetails>>,
 }
 
 impl Link {
@@ -317,6 +337,7 @@ impl Link {
             elsewhere: Vec::new(),
             speed: None,
             shows_ports: None,
+            details: None,
         }
     }
 
@@ -349,6 +370,8 @@ pub struct Aggregate {
     pub members: Vec<ObjectId>,
     /// Ses VLAN. Ils remplacent ceux de ses interfaces, même s'il n'en a pas.
     pub vlans: Option<PortVlans>,
+    /// Comment il se négocie ; `None` : il est statique.
+    pub lacp: Option<Lacp>,
 }
 
 impl Aggregate {
@@ -360,6 +383,7 @@ impl Aggregate {
             name: name.into(),
             members,
             vlans: None,
+            lacp: None,
         }
     }
 }
@@ -496,6 +520,13 @@ pub enum ModelError {
     InvalidRelation(ObjectId),
     /// Le groupe de cet objet n'a pas la forme d'un identifiant.
     InvalidGroup(ObjectId),
+    /// Ce que l'on note de cet objet sort de ses bornes, ou ne dit rien.
+    InvalidDetails {
+        /// L'équipement, même pour une de ses interfaces, le câble ou le VLAN ; `document` pour le schéma lui-même.
+        object: ObjectId,
+        /// Le champ, tel qu'un fichier le nomme.
+        field: &'static str,
+    },
 }
 
 impl ModelError {
@@ -523,6 +554,7 @@ impl ModelError {
             Self::InvalidNote(_) => "MDL-019",
             Self::InvalidRelation(_) => "MDL-020",
             Self::InvalidGroup(_) => "MDL-021",
+            Self::InvalidDetails { .. } => "MDL-022",
         }
     }
 }
@@ -587,6 +619,9 @@ impl fmt::Display for ModelError {
             Self::InvalidGroup(id) => {
                 write!(f, "groupe vide, trop long ou illisible pour {}", plain(id))
             }
+            Self::InvalidDetails { object, field } => {
+                write!(f, "« {field} » hors de ses bornes pour {}", plain(object))
+            }
         }
     }
 }
@@ -621,6 +656,9 @@ pub struct Document {
     areas: Vec<Area>,
     notes: Vec<Note>,
     relations: Vec<Relation>,
+    description: String,
+    view: View,
+    ignored: Vec<Ignored>,
     index: HashMap<ObjectId, usize>,
     sizes: Sizes,
 }
@@ -635,6 +673,8 @@ struct Sizes {
     areas: usize,
     notes: usize,
     relations: usize,
+    description: usize,
+    ignored: usize,
 }
 
 /// Une liste dont les identifiants se contrôlent quand on la remplace.
@@ -657,6 +697,17 @@ fn has_valid_id(id: &ObjectId) -> Result<(), ModelError> {
         Ok(())
     } else {
         Err(ModelError::InvalidId(id.clone()))
+    }
+}
+
+/// Refuse un champ hors de ses bornes.
+fn has_valid_details(object: &ObjectId, wrong: Option<&'static str>) -> Result<(), ModelError> {
+    match wrong {
+        Some(field) => Err(ModelError::InvalidDetails {
+            object: object.clone(),
+            field,
+        }),
+        None => Ok(()),
     }
 }
 
@@ -724,6 +775,7 @@ impl Document {
                 return Err(ModelError::InvalidInterfaces(device.id.clone()));
             }
             has_valid_group(&device.id, device.group.as_ref())?;
+            has_valid_details(&device.id, device.wrong_detail())?;
             let own = pages::of_device(&page_index, device)?;
             if has_pages {
                 recalled.device(own);
@@ -746,6 +798,8 @@ impl Document {
             if !is_valid_trace(&link.waypoints, link.landing, link.bend) {
                 return Err(ModelError::InvalidRoute(link.id.clone()));
             }
+            let details = link.details.as_ref();
+            has_valid_details(&link.id, details.and_then(|own| own.wrong_or_empty()))?;
             let mut ends = [0; 2];
             for (end, device) in ends.iter_mut().zip([&link.a.device, &link.b.device]) {
                 *end = *index.get(device).ok_or_else(|| ModelError::MissingDevice {
@@ -773,6 +827,9 @@ impl Document {
             areas: Vec::new(),
             notes: Vec::new(),
             relations: Vec::new(),
+            description: String::new(),
+            view: View::default(),
+            ignored: Vec::new(),
             index,
             sizes: Sizes {
                 objects: size,
@@ -800,8 +857,11 @@ impl Document {
             areas,
             notes,
             relations,
+            description,
+            ignored,
         } = self.sizes;
-        size::FRAME + objects + aggregates + vlans + areas + notes + relations
+        let about = size::view(self.view) + description + ignored;
+        size::FRAME + objects + aggregates + vlans + areas + notes + relations + about
     }
 
     /// Refuse une page absente.
@@ -883,10 +943,15 @@ impl Document {
     /// Le même document, avec ces VLAN.
     ///
     /// # Errors
-    /// Plus de [`MAX_VLANS`], un identifiant en double, un nom de plus de [`MAX_SHORT_TEXT`] caractères ; ou un document trop gros.
+    /// Plus de [`MAX_VLANS`], un identifiant en double, un nom de plus de [`MAX_SHORT_TEXT`] caractères, des détails hors de leurs bornes ;
+    /// ou un document trop gros.
     pub fn with_vlans(mut self, vlans: Vec<Vlan>) -> Result<Self, ModelError> {
         if vlans.len() > MAX_VLANS || !vlans.iter().all(|vlan| is_short(&vlan.name)) {
             return Err(ModelError::InvalidVlans);
+        }
+        for vlan in &vlans {
+            let details = vlan.details.as_ref();
+            has_valid_details(&vlan.id, details.and_then(|own| own.wrong_or_empty()))?;
         }
         self.has_new_ids(vlans.iter().map(|vlan| &vlan.id), Listed::Vlans)?;
         self.sizes.vlans = vlans.iter().map(size::vlan).sum();
@@ -899,6 +964,53 @@ impl Document {
     pub fn with_labels(mut self, labels: LabelSettings) -> Self {
         self.labels = labels;
         self
+    }
+
+    /// Le même document, avec cette description.
+    ///
+    /// # Errors
+    /// Plus de [`MAX_LONG_DETAIL`] caractères, ou un document trop gros.
+    pub fn with_description(mut self, description: impl Into<String>) -> Result<Self, ModelError> {
+        let description = description.into();
+        let wrong = (!is_within(&description, MAX_LONG_DETAIL)).then_some("description");
+        has_valid_details(&ObjectId::new("document"), wrong)?;
+        self.sizes.description = size::description(&description);
+        self.description = description;
+        self.within_size()
+    }
+
+    /// Le même document, vu ainsi.
+    #[must_use]
+    pub fn with_view(mut self, view: View) -> Self {
+        self.view = view;
+        self
+    }
+
+    /// Le même document, avec ces points de la revue à ne plus montrer. Ce dont ils parlent peut manquer.
+    ///
+    /// # Errors
+    /// Plus de [`MAX_IGNORED`], une règle vide ou trop longue, trop d'objets ou un identifiant illisible ; ou un document trop gros.
+    pub fn with_ignored(mut self, ignored: Vec<Ignored>) -> Result<Self, ModelError> {
+        let is_valid = ignored.len() <= MAX_IGNORED && ignored.iter().all(Ignored::is_valid);
+        has_valid_details(&ObjectId::new("document"), (!is_valid).then_some("reviewIgnored"))?;
+        self.sizes.ignored = size::lines("reviewIgnored", &ignored, size::ignored);
+        self.ignored = ignored;
+        self.within_size()
+    }
+
+    /// Ce que le schéma dit de lui-même.
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+
+    /// Comment il se regarde.
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// Les points de la revue à ne plus montrer.
+    pub fn ignored(&self) -> &[Ignored] {
+        &self.ignored
     }
 
     /// Titre du schéma.
@@ -1049,6 +1161,7 @@ mod tests {
             name: "Po1".to_owned(),
             vlans: None,
             members: (0..count).map(|rank| ObjectId::new(format!("i{rank}"))).collect(),
+            lacp: None,
         };
         let code = |aggregates| document.clone().with_aggregates(aggregates).unwrap_err().code();
         assert!(
@@ -1145,6 +1258,7 @@ mod tests {
             number: VlanId::new(10).unwrap(),
             name: name.to_owned(),
             color: None,
+            details: None,
         };
         let with = |vlans| document.clone().with_vlans(vlans);
         let many = |count: usize| with((0..count).map(|id| vlan(id, "Voix")).collect());
@@ -1165,6 +1279,7 @@ mod tests {
             number: VlanId::MIN,
             name: String::new(),
             color: None,
+            details: None,
         };
         let members = vec![ObjectId::new("i")];
         let aggregate = |id: &str| Aggregate::new(ObjectId::new(id), ObjectId::new("a"), "", members.clone());

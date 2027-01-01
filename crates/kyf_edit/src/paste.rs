@@ -4,9 +4,11 @@ use crate::add::{ROOM, STEP};
 use crate::shift::{self, Carried};
 use crate::{Counted, Ids, Refusal, Transaction, add};
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, Position, one_line, shorten,
+    Aggregate, Device, Document, End, Interface, Link, MAX_NAME, ObjectId, PortDetails, Position, noted,
+    one_line, shorten,
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Tours de la recherche d'une place pour une copie double, au plus. Après, elle sort du rectangle de tout le schéma.
 const TURNS: u32 = 100;
@@ -52,6 +54,7 @@ impl Clip {
                     .map(|port| Interface {
                         address: None,
                         wired_elsewhere: false,
+                        details: details(device, port),
                         ..port.clone()
                     })
                     .collect(),
@@ -265,9 +268,16 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
             new_ports.insert((&device.id, &port.id), id.clone());
             Interface { id, ..port.clone() }
         });
+        let mut interfaces: Vec<Interface> = interfaces.collect();
+        for details in interfaces.iter_mut().filter_map(|port| port.details.as_mut()) {
+            // La copie ne cite que des interfaces qu'elle a.
+            if let Some(parent) = details.parent.clone() {
+                Arc::make_mut(details).parent = new_ports.get(&(&device.id, &parent)).cloned();
+            }
+        }
         devices.push(Device {
             id,
-            interfaces: interfaces.collect(),
+            interfaces,
             name: names.copy(&device.name),
             position: shift::place(device.position, by),
             ..device.clone()
@@ -301,6 +311,22 @@ pub fn plan(document: &Document, clip: &Clip, by: Position, ids: &mut Ids) -> Re
     });
     let aggregates = aggregates.collect();
     Ok(add::arrive(document, devices, links, aggregates))
+}
+
+/// Ce que la copie garde d'une interface : ni ses autres adresses, ni une interface absente dont elle serait une part.
+fn details(device: &Device, port: &Interface) -> Option<Arc<PortDetails>> {
+    let own = port.details.as_ref()?;
+    let is_here = |id: &ObjectId| device.interfaces.iter().any(|port| port.id == *id);
+    let parent = own.parent.as_ref().filter(|id| is_here(id));
+    if own.macs.is_empty() && own.more_addresses.is_empty() && parent == own.parent.as_ref() {
+        return Some(Arc::clone(own));
+    }
+    noted(PortDetails {
+        macs: Vec::new(),
+        more_addresses: Vec::new(),
+        parent: parent.cloned(),
+        ..PortDetails::clone(own)
+    })
 }
 
 /// Les noms pris, et le prochain numéro à essayer pour chaque nom copié : coller mille équipements du même nom reste rapide.

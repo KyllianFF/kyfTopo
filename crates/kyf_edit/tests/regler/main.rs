@@ -38,6 +38,7 @@ fn trunk(tagged: &str) -> Option<PortVlans> {
         mode: PortMode::Trunk,
         untagged: None,
         tagged: list(tagged),
+        voice: None,
     })
 }
 
