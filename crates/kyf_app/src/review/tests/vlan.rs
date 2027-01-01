@@ -76,28 +76,28 @@ fn deux_switchs_n_ont_pas_les_memes_vlan() {
         } else {
             "Tagué"
         };
-        let said = format!("{word} {of_a} d'un côté, {of_b} de l'autre : le trafic {end} se perd.");
+        let said = format!("{word} {of_a} d'un côté, {of_b} de l'autre : {end}.");
         assert_eq!(switches(a, b), Some(said));
     };
-    lost("T 10,30,99", "T 10,99", "du VLAN 30");
-    lost("T 10,99", "T 10,30,99", "du VLAN 30");
-    lost("T 10,20", "T 10,30", "des VLAN 20,30");
-    lost("T 10-20", "T 10-15", "des VLAN 16-20");
-    lost("T 2-1000", "T 2-999", "du VLAN 1000");
-    lost("T 4094", "T 1", "des VLAN 1,4094");
+    lost("T 10,30,99", "T 10,99", "le VLAN 30 ne passe pas");
+    lost("T 10,99", "T 10,30,99", "le VLAN 30 ne passe pas");
+    lost("T 10,20", "T 10,30", "les VLAN 20,30 ne passent pas");
+    lost("T 10-20", "T 10-15", "les VLAN 16-20 ne passent pas");
+    lost("T 2-1000", "T 2-999", "le VLAN 1000 ne passe pas");
+    lost("T 4094", "T 1", "les VLAN 1,4094 ne passent pas");
     assert_eq!(
         switches("U 1 T 10", "U 99 T 10").as_deref(),
-        Some("Non tagué 1 d'un côté, 99 de l'autre : les deux VLAN se mélangent.")
+        Some("Non tagué 1 d'un côté, 99 de l'autre : les deux VLAN peuvent se mélanger, ou être bloqués.")
     );
     assert_eq!(
         switches("A 10", "A 20").as_deref(),
-        Some("Non tagué 10 d'un côté, 20 de l'autre : les deux VLAN se mélangent.")
+        Some("Non tagué 10 d'un côté, 20 de l'autre : les deux VLAN peuvent se mélanger, ou être bloqués.")
     );
     // Les deux à la fois.
     assert_eq!(
         switches("U 1 T 10,20", "U 99 T 10").as_deref(),
         Some(
-            "Tagués 10,20 d'un côté, 10 de l'autre : le trafic du VLAN 20 se perd. Non tagué 1 d'un côté, 99 de l'autre : les deux VLAN se mélangent."
+            "Tagués 10,20 d'un côté, 10 de l'autre : le VLAN 20 ne passe pas. Non tagué 1 d'un côté, 99 de l'autre : les deux VLAN peuvent se mélanger, ou être bloqués."
         )
     );
     assert!(switches("A 10", "U 99 T 10,20").is_some());
@@ -146,7 +146,7 @@ fn un_poste_peut_recevoir_plus_qu_il_n_en_emploie() {
         assert_eq!(host(kind, "T 20", "T 10,20,30"), None, "{kind}");
         assert_eq!(
             host(kind, "T 20,50", "T 20").as_deref(),
-            Some("Tagués 20,50 d'un côté, 20 de l'autre : le trafic du VLAN 50 se perd."),
+            Some("Tagués 20,50 d'un côté, 20 de l'autre : le VLAN 50 ne passe pas."),
             "{kind}"
         );
     }
@@ -322,14 +322,19 @@ fn un_agregat_ne_fait_qu_un_point() {
     let found = grouped(["T 10,30", "T 10"], ["", ""], true);
     assert_eq!(
         titles(&found),
-        ["Lien « Po1 ↔ Po12 » : VLAN différents aux extrémités"]
+        ["Agrégat « Po1 ↔ Po12 » : VLAN différents aux extrémités"]
     );
+    assert_eq!(found[0].between, "Entre A et B.");
     assert_eq!(found[0].links, ["l0", "l1", "l2", "l3"].map(id));
     assert_eq!(found[0].id, "vlan:A/po1+B/po2");
     // Un seul bout en agrégat.
     let found = grouped(["T 10,30", ""], ["", "T 10"], false);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].links.len(), 4);
+    assert_eq!(
+        titles(&found),
+        ["Câble « Po1 ↔ 1/0 » : VLAN différents aux extrémités"]
+    );
     assert_eq!(found[0].id, "vlan:A/po1+B");
     // Les VLAN de l'agrégat remplacent ceux de ses ports, même s'il n'en a pas.
     assert!(grouped(["T 10", "T 10"], ["T 10", "T 20"], true).is_empty());
@@ -349,7 +354,7 @@ fn une_longue_liste_se_coupe() {
     let said = switches(&format!("T {}", long.join(",")), "T 5").unwrap();
     assert_eq!(
         said,
-        "Tagués 10,20,30,40,50,60,70,80,… d'un côté, 5 de l'autre : le trafic des VLAN 5,10,20,30,40,50,60,70,… se perd."
+        "Tagués 10,20,30,40,50,60,70,80,… d'un côté, 5 de l'autre : les VLAN 5,10,20,30,40,50,60,70,… ne passent pas."
     );
     // Une interface sans nom : ce sont les équipements qui se disent.
     let mut devices = vec![
@@ -361,6 +366,40 @@ fn une_longue_liste_se_coupe() {
     let found = reviewed(devices, vec![link]);
     assert_eq!(
         titles(&found),
-        ["Lien « A ↔ B » : VLAN différents aux extrémités"]
+        ["Câble « A ↔ B » : VLAN différents aux extrémités"]
+    );
+    assert_eq!(found[0].between, "");
+}
+
+/// Le premier nom est celui du premier port, dans quelque sens que le câble soit tiré. Les équipements gardent l'ordre du document.
+#[test]
+fn les_deux_noms_suivent_les_deux_ports() {
+    let said = |a: End, b: End| {
+        let devices = vec![
+            with_port("switch", "A", "1", "T 10"),
+            with_port("switch", "B", "2", "T 20"),
+        ];
+        let found = reviewed(devices, vec![Link::new(id("l"), a, b, Medium::Copper)]);
+        assert_eq!(found[0].devices, ["A", "B"].map(id));
+        (found[0].title.clone(), found[0].between.clone())
+    };
+    let title = |ends: &str| format!("Câble « {ends} » : VLAN différents aux extrémités");
+    assert_eq!(
+        said(end("A", "1"), end("B", "2")),
+        (title("1 ↔ 2"), "Entre A et B.".to_owned())
+    );
+    assert_eq!(
+        said(end("B", "2"), end("A", "1")),
+        (title("2 ↔ 1"), "Entre B et A.".to_owned())
+    );
+    // Un câble qui revient sur le même équipement.
+    let mut own = with_port("switch", "A", "1", "T 10");
+    let other = with_port("switch", "A", "2", "T 20").interfaces;
+    own.interfaces.extend(other);
+    let link = Link::new(id("l"), end("A", "2"), end("A", "1"), Medium::Copper);
+    let found = reviewed(vec![own], vec![link]);
+    assert_eq!(
+        (&*found[0].title, &*found[0].between),
+        (&*title("2 ↔ 1"), "Sur A.")
     );
 }
