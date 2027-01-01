@@ -136,7 +136,7 @@ impl Worker {
 }
 
 /// Détruit un plan sur un autre fil. Sans fil, il est détruit ici.
-fn scrap<T: Send + 'static>(plan: T) {
+pub fn scrap<T: Send + 'static>(plan: T) {
     let _ = thread::Builder::new().spawn(move || drop(plan));
 }
 

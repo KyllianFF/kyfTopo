@@ -265,6 +265,7 @@ impl Session {
     /// La même, avec un plan qu'une autre montre peut-être aussi.
     fn with_plan(document: Arc<Document>, plan: Arc<Plan>, pages: Pages) -> Self {
         let version = plan.version();
+        let following = plan.following().cloned();
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
@@ -298,7 +299,7 @@ impl Session {
             plugged: None,
             named: Vec::new(),
             frame: None,
-            following: None,
+            following,
         }
     }
 
