@@ -7,6 +7,7 @@ mod connect;
 mod gestures;
 mod keyboard;
 mod random;
+mod tight;
 
 use kyf_app::clipboard::Clipboard;
 use kyf_app::session::Session;

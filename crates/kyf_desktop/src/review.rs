@@ -218,7 +218,13 @@ impl Review {
     }
 
     /// Pose ses numéros sur le plan, seulement quand elle se voit. Voir [`Marks::show`].
-    pub fn mark(&mut self, ui: &Ui, palette: &Palette, session: &Session, free: (Rect, bool)) -> Option<Ask> {
+    pub fn mark(
+        &mut self,
+        ui: &Ui,
+        palette: &Palette,
+        session: &Session,
+        free: (Rect, bool, bool),
+    ) -> Option<Ask> {
         let Some(review) = self
             .checker
             .found()
@@ -231,8 +237,12 @@ impl Review {
         let pressed = self
             .marks
             .show(ui, palette, (&review, chosen, &self.named()), session, free);
-        self.returns |= pressed.is_some();
         pressed.map(Ask::Choose)
+    }
+
+    /// Un clic sur le plan ne prend pas le clavier à la liste.
+    pub fn hold_keyboard(&mut self) {
+        self.returns = true;
     }
 
     /// Le clavier va à la liste, sauf s'il est déjà à un de ses boutons.

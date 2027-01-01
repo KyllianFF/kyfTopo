@@ -82,9 +82,9 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     })
 }
 
-/// Un équipement posé sans pointeur : on dit où. `kind` : le nom de son type.
+/// Un équipement posé sans pointeur : au centre, ou à la place libre la plus proche. `kind` : le nom de son type.
 pub fn placed(kind: &str, name: &str) -> Notice {
-    plain(format!("{kind} posé au centre du plan : {name}."))
+    plain(format!("{kind} posé sur le plan : {name}."))
 }
 
 /// La dernière ligne de « / » : ce que fait Ctrl+Entrée. `from` : le nom de l'équipement de départ.

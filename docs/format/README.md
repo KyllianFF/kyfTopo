@@ -286,7 +286,7 @@ L'empreinte s'écrit en 64 chiffres hexadécimaux minuscules. Une image absente,
 
 | Champ | Défaut | Sens |
 |---|---|---|
-| `id`, `a`, `b` | obligatoires | `a` et `b` : deux équipements, qui doivent exister |
+| `id`, `a`, `b` | obligatoires | `a` et `b` : deux équipements, qui doivent exister. Un simple texte, `"d1"`, et non `["d1"]` comme pour un câble |
 | `kind` | `dependency` | `dependency`, `hosting`, `cluster`, `highAvailability`, `wifi`, `vpn`, `carrier`, `storage`, `volume`, `containerNetwork`, `dataFlow`, `management`, `authentication` |
 | `name` | `""` | 120 caractères au plus |
 | `page`, `points`, `elsewhere` | | Comme un câble : `points` vaut sur `page`, et `elsewhere` donne `points` sur d'autres pages |

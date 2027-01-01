@@ -4263,6 +4263,7 @@ dependencies = [
  "kyf_model",
  "kyf_render",
  "kyf_scene",
+ "resvg",
  "serde",
  "serde_json",
 ]

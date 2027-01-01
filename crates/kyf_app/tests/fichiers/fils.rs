@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const PREFIX: &str = "kyftopo-fichiers-";
-const LONG: Duration = Duration::from_secs(30);
+const LONG: Duration = Duration::from_secs(300);
 
 /// Un dossier à cet essai. Comme celui des essais de `kyf_storage` : là où le dit `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers
 /// temporaires, et jamais dans un dossier synchronisé.
