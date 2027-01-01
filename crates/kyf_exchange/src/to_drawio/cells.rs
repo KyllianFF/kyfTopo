@@ -217,7 +217,7 @@ pub fn draw<I: Ink>(
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
         writer.legend(&bounds);
     } else {
-        writer.report.add(Loss::Vlan, document.vlans().len());
+        writer.report.add(Loss::VlanOff, document.vlans().len());
     }
     (!writer.is_full()).then_some((writer.ink, writer.report))
 }
@@ -630,7 +630,9 @@ impl<'a, I: Ink> Writer<'a, I> {
         }
         self.report.shown.vlans = seen.len();
         self.report.shown.numbers += seen.len();
-        self.report.add(Loss::Vlan, vlans.len() - seen.len());
+        // Sans légende, c'est le plan qui les tait : aucun n'a le numéro d'un autre.
+        let loss = if is_wanted { Loss::Vlan } else { Loss::VlanOff };
+        self.report.add(loss, vlans.len() - seen.len());
     }
 }
 

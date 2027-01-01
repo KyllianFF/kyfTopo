@@ -253,6 +253,8 @@ pub enum Action {
     TabLater,
     /// Ouvrir la page des paramètres, ou la quitter. À la fenêtre, et depuis un champ aussi.
     Settings,
+    /// Montrer le plan seul, en plein écran. À la fenêtre.
+    Present,
 }
 
 impl Action {
@@ -547,6 +549,13 @@ pub const ALL: &[Shortcut] = &[
         chords: &[ctrl('1')],
         name: "Tout voir",
         tip: "Tout voir (Ctrl+1)",
+        repeats: false,
+    },
+    Shortcut {
+        action: Action::Present,
+        chords: &[sign('p')],
+        name: "Présenter",
+        tip: "Présenter (P)",
         repeats: false,
     },
     Shortcut {

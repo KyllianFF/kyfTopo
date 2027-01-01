@@ -140,6 +140,8 @@ mod system {
                     Format::Visio => "Dessin Visio",
                     Format::Svg => "Image SVG",
                     Format::Png => "Image PNG",
+                    Format::Pdf => "PDF",
+                    Format::Csv => "Tableau",
                 };
                 dialog.add_filter(name, &[format.extension()])
             }

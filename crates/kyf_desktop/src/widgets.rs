@@ -27,6 +27,8 @@ const GLYPH: f32 = 16.0;
 const CHEVRON: f32 = 14.0;
 /// Entre le dessin, le texte et le chevron d'un bouton.
 const INNER_GAP: f32 = 6.0;
+/// Entre le texte d'un bouton et sa touche.
+const KEY_GAP: f32 = 5.0;
 /// Ce que gardent de leur encre le texte et le dessin de ce qui est inactif.
 const FAINT: (f32, f32) = (0.8, 0.55);
 /// Autour du nom d'une touche.
@@ -145,6 +147,8 @@ pub enum Glyph {
     Gear,
     /// Copier.
     Copy,
+    /// Une liste de signes : la légende.
+    List,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -355,6 +359,12 @@ impl Glyph {
                 boxes(&[(9.0, 9.0, 12.0, 12.0)]);
                 line(&[(5.5, 15.0), (3.0, 15.0), (3.0, 3.0), (15.0, 3.0), (15.0, 5.5)]);
             }
+            Self::List => {
+                for y in [6.0, 12.0, 18.0] {
+                    line(&[(9.0, y), (21.0, y)]);
+                    line(&[(3.0, y), (5.5, y)]);
+                }
+            }
             Self::ArrowDown => {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
                 line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
@@ -538,6 +548,7 @@ pub struct Button<'a> {
     glyph: Option<Glyph>,
     look: Look,
     tip: Option<&'a str>,
+    key: Option<&'a str>,
     opens_list: bool,
     held: Option<bool>,
     width: Option<f32>,
@@ -561,6 +572,7 @@ impl<'a> Button<'a> {
             glyph: None,
             look,
             tip: None,
+            key: None,
             opens_list: false,
             held: None,
             width: None,
@@ -600,6 +612,12 @@ impl<'a> Button<'a> {
     /// La bulle : montrée au survol, et quand le clavier s'arrête dessus.
     pub fn tip(mut self, tip: &'a str) -> Self {
         self.tip = Some(tip);
+        self
+    }
+
+    /// Écrit sa touche après le texte, plus pâle.
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
         self
     }
 
@@ -718,6 +736,15 @@ impl<'a> Button<'a> {
         self.text.map(lay)
     }
 
+    fn key_lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let lay = |text: &str| {
+            let text = text.to_owned();
+            ui.painter()
+                .layout_no_wrap(text, regular(TEXT), Color32::PLACEHOLDER)
+        };
+        self.key.map(lay)
+    }
+
     /// La largeur de ce que le bouton contient, sans ses marges.
     fn content(&self, text: Option<f32>) -> f32 {
         let parts = [
@@ -733,7 +760,10 @@ impl<'a> Button<'a> {
     pub fn needs(&self, ui: &Ui) -> f32 {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
-            (self.content(text) + 2.0 * self.pad()).ceil().max(self.height)
+            let key = self.key_lettering(ui).map(|galley| galley.size().x + KEY_GAP);
+            (self.content(text) + key.unwrap_or_default() + 2.0 * self.pad())
+                .ceil()
+                .max(self.height)
         })
     }
 
@@ -806,7 +836,9 @@ impl<'a> Button<'a> {
             painter.rect_filled(mark, 0, palette.ink);
         }
         let galley = self.lettering(ui);
-        let content = self.content(galley.as_ref().map(|galley| galley.size().x));
+        let key = self.key_lettering(ui);
+        let content = self.content(galley.as_ref().map(|galley| galley.size().x))
+            + key.as_ref().map_or(0.0, |key| key.size().x + KEY_GAP);
         // Le chevron d'un bouton élargi va au bord, son texte reste à gauche.
         let spread = self.opens_list && self.width.is_some();
         let mut left = if spread {
@@ -823,6 +855,10 @@ impl<'a> Button<'a> {
             let top = rect.center().y - galley.size().y / 2.0;
             let next = left + galley.size().x + INNER_GAP;
             painter.galley(pos2(left, top), galley, ink);
+            if let Some(key) = key {
+                let pale = if lit { ink } else { palette.second };
+                painter.galley(pos2(next - INNER_GAP + KEY_GAP, top), key, pale);
+            }
             left = next;
         }
         if self.opens_list {
