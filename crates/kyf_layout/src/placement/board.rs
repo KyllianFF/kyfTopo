@@ -348,24 +348,38 @@ impl Board {
 
     /// Vrai si cette étiquette de `own` en toucherait une autre, à l'un des zooms où les deux s'écrivent.
     pub fn on_label(&mut self, label: &Label, own: usize) -> bool {
-        let widest = label.zone(label.from);
+        self.on_label_but(label, own, |_| false)
+    }
+
+    /// [`Board::on_label`], sans compter celles que `skips` désigne.
+    pub fn on_label_but(&mut self, label: &Label, own: usize, skips: impl Fn(&Label) -> bool) -> bool {
         let mut hit = false;
-        let work = self
-            .label_grid
-            .visit(&widest.expand(MARGIN / label.from), |rank| {
-                let (owner, other) = &self.labels[rank];
-                // De plus près, elles ne feront que s'écarter : le premier zoom qu'elles partagent suffit.
-                let zoom = label.from.max(other.from);
-                hit = (*owner != own || other.owner != label.owner)
-                    && zoom < label.until.min(other.until)
-                    && label
-                        .zone(zoom)
-                        .expand(MARGIN / zoom)
-                        .intersects(&other.zone(zoom));
-                !hit
-            });
-        self.left = self.left.saturating_sub(work);
+        self.near(label, own, |_, other| {
+            hit = !skips(other);
+            !hit
+        });
         hit
+    }
+
+    /// Les numéros des étiquettes que celle-ci toucherait.
+    pub fn hits(&mut self, label: &Label, own: usize) -> Vec<usize> {
+        let mut found = Vec::new();
+        self.near(label, own, |number, _| {
+            found.push(number);
+            true
+        });
+        found
+    }
+
+    /// Montre à `next` chaque étiquette que celle-ci de `own` toucherait, tant qu'il en veut.
+    fn near(&mut self, label: &Label, own: usize, mut next: impl FnMut(usize, &Label) -> bool) {
+        let widest = label.zone(label.from).expand(MARGIN / label.from);
+        let work = self.label_grid.visit(&widest, |rank| {
+            let (owner, other) = &self.labels[rank];
+            let is_own = *owner == own && other.owner == label.owner;
+            is_own || !touch(label, other) || next(rank, other)
+        });
+        self.left = self.left.saturating_sub(work);
     }
 
     /// Vrai si ce fond, à ce zoom, touche une étiquette écrite que `matters` retient.
@@ -407,6 +421,13 @@ impl Board {
         self.labels.clear();
         self.label_grid.clear();
     }
+}
+
+/// Vrai si ces deux étiquettes se touchent à l'un des zooms où elles s'écrivent toutes les deux.
+pub fn touch(a: &Label, b: &Label) -> bool {
+    // De plus près, elles ne feront que s'écarter : le premier zoom qu'elles partagent suffit.
+    let zoom = a.from.max(b.from);
+    zoom < a.until.min(b.until) && a.zone(zoom).expand(MARGIN / zoom).intersects(&b.zone(zoom))
 }
 
 /// Vrai si une étiquette de l'équipement `own`, qui prend `zone`, est trop près de l'équipement `other`.
