@@ -1,6 +1,7 @@
 //! Le contenu du tiroir des propriétés, ce qu'on y tape, et ce que le fichier en garde.
 #![cfg(test)]
 
+mod bundles;
 mod content;
 mod files;
 mod front;

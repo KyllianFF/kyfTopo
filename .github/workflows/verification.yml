@@ -78,7 +78,8 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Essais
-        run: cargo test --workspace --locked
+        # Tous les essais, même après un rouge : un passage les montre tous. L'étape reste rouge.
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Licences, sources et avis de sécurité
         # Chaque système à part, en entier. Ensemble, leurs fonctions se mêlent en un assemblage que personne ne compile.
         run: |
@@ -112,7 +113,7 @@ jobs:
       - name: Rust, à la version de rust-toolchain.toml
         run: rustup toolchain install
       - name: Essais
-        run: cargo test --workspace --release --locked
+        run: cargo test --workspace --release --locked --no-fail-fast
       # Le seul essai qui prend l'écran. Il ne tourne nulle part ailleurs.
       - name: Vraie fenêtre, agrandie par à-coups
         env:
@@ -123,6 +124,20 @@ jobs:
       - name: Vraie Corbeille
         timeout-minutes: 5
         run: cargo test --package kyf_windows --release --locked -- --ignored --exact trash::tests::la_vraie_corbeille
+      # Un vrai raccourci, dans un dossier d'essai. Cette étape et la suivante tournent même si une étape d'avant est rouge : elles n'ont
+      # besoin que du code et de Rust. Le contrôle reste rouge.
+      - name: Vrai raccourci
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: cargo test --package kyf_windows --release --locked -- --ignored --exact shortcut::tests::un_raccourci_ecrit_se_relit
+      # Installer, couper, annuler et retirer pour de vrai. Le registre est comparé avant, après, et après le retrait. Sans cette variable,
+      # l'essai échoue ; les autres étapes ne le lancent pas.
+      - name: Vraie installation
+        if: ${{ !cancelled() }}
+        env:
+          KYFTOPO_INSTALLE: "1"
+        timeout-minutes: 10
+        run: cargo test --workspace --release --locked --test vrai_poste
       - name: Exécutable
         shell: bash
         run: |

@@ -355,6 +355,11 @@ impl<'a> Usage<'a> {
         self.cables.contains_key(port)
     }
 
+    /// Combien de câbles du schéma sont sur ce port.
+    pub fn cable_count(&self, port: &ObjectId) -> usize {
+        self.cables.get(port).map_or(0, Vec::len)
+    }
+
     /// Les raisons viennent dans l'ordre de kyfRev.
     pub fn block(&self, port: &Interface) -> Option<PortBlock> {
         // Un port partagé qui entre dans l'agrégat donnerait les VLAN de l'agrégat à ses autres câbles.
@@ -384,7 +389,7 @@ impl<'a> Usage<'a> {
 }
 
 /// Les rangs des ports, série par série : « 1/1 » et « 1/10 » sont de la même, « WAN1 » et « LAN1 » non.
-fn natural(ports: &[Interface]) -> Vec<usize> {
+pub fn natural(ports: &[Interface]) -> Vec<usize> {
     let mut series: HashMap<String, usize> = HashMap::new();
     let mut order: Vec<_> = ports
         .iter()

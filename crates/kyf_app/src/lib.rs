@@ -9,6 +9,7 @@ pub mod exporting;
 pub mod file_texts;
 pub mod files;
 pub mod focus;
+pub mod following;
 mod guard;
 pub mod home_texts;
 pub mod import;
@@ -37,7 +38,7 @@ pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.
-pub use kyf_edit::{DeviceSetting, PortSetting, VlanSetting};
+pub use kyf_edit::{DeviceSetting, PortSetting, VlanChange, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
 pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side};
 /// Ce qu'un tracé a dû simplifier.

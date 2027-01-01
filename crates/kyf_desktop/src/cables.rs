@@ -22,7 +22,7 @@ use kyf_app::{LinkSetting, Side, medium_stroke};
 /// Largeur du menu des câbles, et de la liste des types.
 const MENU: f32 = 280.0;
 /// Ce qu'un trait prend avant le nom, et sa longueur.
-const SAMPLE: (f32, f32) = (52.0, 40.0);
+pub(crate) const SAMPLE: (f32, f32) = (52.0, 40.0);
 /// Ce que le menu laisse de la fenêtre, au moins : la barre du bas et les marges.
 const LEFT: f32 = 96.0;
 /// Le titre du menu.
@@ -61,6 +61,28 @@ pub fn menu(button: &Response, palette: &Palette) -> Option<Option<Medium>> {
             for (medium, name) in automatic.chain(MEDIA.map(|(medium, name)| (Some(medium), name))) {
                 if line(ui, palette, (medium, name), None).clicked() {
                     picked = Some(medium);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// La liste des supports sous ce bouton. `medium` : celui qui est retenu. Rend celui que l'on choisit.
+pub(crate) fn media(
+    button: &Response,
+    palette: &Palette,
+    title: &str,
+    medium: Option<Medium>,
+) -> Option<Medium> {
+    let mut picked = None;
+    drop_down(button, palette, title, |ui| {
+        menu_title(ui, palette, title, MENU);
+        scrolled(ui, MEDIA.len(), |ui| {
+            for (own, name) in MEDIA {
+                let on = Some(medium == Some(own));
+                if line(ui, palette, (Some(own), name), on).clicked() {
+                    picked = Some(own);
                 }
             }
         });
@@ -429,17 +451,9 @@ impl CableBar {
                     if kind.clicked() && open.is_some() {
                         *change = Some(Change::Leave);
                     }
-                    drop_down(&kind, palette, KIND, |ui| {
-                        menu_title(ui, palette, KIND, MENU);
-                        scrolled(ui, MEDIA.len(), |ui| {
-                            for (own, name) in MEDIA {
-                                let on = Some(medium == Some(own));
-                                if line(ui, palette, (Some(own), name), on).clicked() {
-                                    *change = Some(Change::Set(LinkSetting::Medium(own)));
-                                }
-                            }
-                        });
-                    });
+                    if let Some(own) = media(&kind, palette, KIND, medium) {
+                        *change = Some(Change::Set(LinkSetting::Medium(own)));
+                    }
                     let is_open = Popup::is_id_open(ui.ctx(), list);
                     ui.ctx()
                         .accesskit_node_builder(kind.id, |node| node.set_expanded(is_open));

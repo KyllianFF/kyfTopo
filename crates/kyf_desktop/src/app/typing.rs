@@ -2,6 +2,7 @@
 
 use super::{App, Legend, between};
 use crate::bar::Bars;
+use crate::drawer::Room;
 use crate::properties::panel::See;
 use crate::properties::{self, Ask, Click, Hands, Then, Typed};
 use crate::rename::{Named, place_on};
@@ -23,12 +24,16 @@ impl App {
             is_busy: self.tools.is_busy(),
             carries: self.tools.placing().is_some() || self.tools.cable().is_some() || self.catalog.is_open(),
         };
-        let before = self.review.room().or(self.properties.room());
+        let before = self.side_room();
         let (work, session) = (self.open.shown(), self.open.session());
         let seen = work.map(|work| (work, session));
         self.review
             .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
-        self.properties.step_aside(self.review.is_open());
+        let lost = self
+            .vlans
+            .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
+        self.properties
+            .step_aside(self.review.is_open() || self.vlans.is_open());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
         let changes = session.changes();
         // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
@@ -40,7 +45,7 @@ impl App {
             let is_read_only = work == Some(typed.work) && !changes;
             self.lose(details::not_applied(ports, is_read_only), typed);
         }
-        let now = self.review.room().or(self.properties.room());
+        let now = self.side_room();
         if before != now {
             self.drawer.fill(now);
         }
@@ -51,7 +56,16 @@ impl App {
         if let Some(by) = self.properties.slides(ui, self.open.session(), left, free) {
             self.drawer.slide(by + self.drawer.slid().1, false);
         }
+        if let Some(lost) = lost {
+            self.do_vlans(lost, ui.ctx());
+        }
         typed
+    }
+
+    /// La place de ce qui est ouvert à côté du plan : la revue, les VLAN du schéma, ou les propriétés.
+    pub(super) fn side_room(&self) -> Option<Room> {
+        let own = self.review.room().or(self.vlans.room());
+        own.or(self.properties.room())
     }
 
     /// Les touches et le clic qui quittent un champ du tiroir, avant que le plan ne les voie.
@@ -86,7 +100,10 @@ impl App {
 
     /// Vrai si « Annuler » n'a qu'à abandonner la saisie en cours, qui n'écrit rien. Un lecteur d'écran appuie sans quitter le champ.
     pub(super) fn gives_up(&mut self, ctx: &Context) -> bool {
-        if self.properties.give_up_form() || self.properties.give_up_shared(self.gives_up) {
+        if self.properties.give_up_form()
+            || self.properties.give_up_shared(self.gives_up)
+            || self.vlans.give_up()
+        {
             return true;
         }
         let is_typing = self.properties.is_typing() || self.rename.is_typing();
@@ -97,7 +114,7 @@ impl App {
 
     /// Un clic sur un équipement ouvre le tiroir, sauf si la revue a sa place.
     pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
-        if self.review.is_open() {
+        if self.review.is_open() || self.vlans.is_open() {
             return;
         }
         let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
@@ -124,6 +141,9 @@ impl App {
         }
         if let Some(id) = self.session().selected().map(|device| device.id.clone()) {
             self.bring_back(ui, bars, &id);
+        } else if let Some(id) = self.session().only_cables().first().cloned() {
+            // Perdu de vue, le câble revient aussi. En voir une partie suffit.
+            self.session_mut().go_to(Some(&id), bars.insets());
         }
         self.catalog.close();
         self.insert.close();
@@ -135,6 +155,7 @@ impl App {
                 .retain(|event| !matches!(event, Event::Key { key: Key::Enter, .. }));
         });
         self.review.close();
+        self.leave_vlans(ui.ctx());
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
     }
@@ -173,7 +194,7 @@ impl App {
     }
 
     /// Le clavier va du tiroir au plan.
-    fn leave_properties(&mut self, ui: &Ui, rings: bool) {
+    pub(super) fn leave_properties(&mut self, ui: &Ui, rings: bool) {
         let session = self.open.session_mut();
         let first = session.selection().first().cloned();
         if let Some(id) = first {
@@ -193,6 +214,8 @@ impl App {
             work,
             session: self.open.session(),
         };
+        self.properties
+            .set_swap(self.tools.swaps().map(|(link, side)| (link.clone(), side)));
         let asks = self.properties.show(ui, &see);
         for ask in asks {
             ui.ctx().request_repaint();
@@ -211,6 +234,8 @@ impl App {
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Play(command) => self.play_ports(&command, ui.ctx()),
+                Ask::Deed(deed) => self.do_deed(ui, deed, bars),
+                Ask::Vlans => self.open_vlans(ui),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
                     self.session_mut().reveal(&id);
@@ -293,6 +318,7 @@ impl App {
             let _ = self.session_mut().play(&Command::Rename { device, name });
         }
         self.keep_field(ctx);
+        self.keep_vlans(ctx, false);
     }
 
     /// Garde le champ du tiroir, et le nom d'un VLAN que l'on y déclare.
@@ -300,13 +326,16 @@ impl App {
         while let Some(typed) = self.properties.leave(ctx, usize::MAX) {
             self.write(typed, false, ctx);
         }
+        self.keep_vlan_name(ctx);
     }
 
     /// Écrit une saisie là où elle a commencé, ou nulle part. `stays` : refusée, elle reste dans son champ. Vrai si elle est écrite.
     pub(super) fn write(&mut self, typed: Typed, stays: bool, ctx: &Context) -> bool {
         ctx.request_repaint();
-        let is_there = self.open.shown() == Some(typed.work)
-            && self.session().document().device(&typed.device).is_some();
+        let session = self.session();
+        let is_known =
+            session.document().device(&typed.device).is_some() || session.link(&typed.device).is_some();
+        let is_there = self.open.shown() == Some(typed.work) && is_known;
         if !is_there {
             self.lose(details::not_kept(&typed.text), typed);
             return false;
@@ -320,6 +349,7 @@ impl App {
             Err(why) => return self.hand_back(typed, why.to_string(), stays),
         };
         let before = self.port_of(&typed);
+        let turns = self.turns_to_trunk(&typed);
         let since = self.properties.since();
         // Un VLAN déclaré part et revient avec ce qui l'a fait déclarer.
         let played = match since.filter(|_| matches!(typed.field, details::Field::NewVlan(..))) {
@@ -330,6 +360,9 @@ impl App {
             Ok(report) => {
                 if report.is_some() {
                     self.after_vlans(&typed, before);
+                    if let Some(text) = turns {
+                        self.properties.tell(typed.work, text.to_owned());
+                    }
                 }
                 let device = self.session().document().device(&typed.device);
                 let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
@@ -345,6 +378,15 @@ impl App {
             }
             Err(refused) => self.hand_back(typed, texts::refused(&refused).to_string(), stays),
         }
+    }
+
+    /// Ce qu'il faut dire d'un câble dont on écrit les VLAN tagués : ses ports en accès passent en trunk.
+    fn turns_to_trunk(&self, typed: &Typed) -> Option<&'static str> {
+        if typed.field != details::Field::Tagged || one_line(&typed.text).is_empty() {
+            return None;
+        }
+        let own = details::cable(self.session().document(), &typed.device)?;
+        own.vlans?.trunk_notice()
     }
 
     /// Le port dont ce champ écrit une valeur.
@@ -398,6 +440,17 @@ impl App {
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),
                 details::Field::PortTagged(_) => self.port_of(&typed).map(|port| port.tagged),
+                details::Field::BundleName(bundle) => {
+                    let mut all = document.aggregates().iter();
+                    all.find(|one| one.id == *bundle).map(|one| one_line(&one.name))
+                }
+                details::Field::Speed | details::Field::Untagged | details::Field::Tagged => {
+                    details::cable(document, &typed.device).and_then(|own| match typed.field {
+                        details::Field::Speed => own.speed.map(|speed| speed.mbits().to_string()),
+                        details::Field::Untagged => own.vlans.map(|vlans| vlans.untagged.text()),
+                        _ => own.vlans.map(|vlans| vlans.tagged.text()),
+                    })
+                }
                 _ => None,
             };
             self.properties.refuse(typed, value.unwrap_or_default(), why);
@@ -409,7 +462,12 @@ impl App {
 
     /// Dit qu'une saisie n'est pas gardée, et propose de la copier.
     fn lose(&mut self, text: String, typed: Typed) {
-        self.lost = typed.text;
+        self.lose_text(text, typed.text);
+    }
+
+    /// Dit que cette saisie n'a pas été gardée, et la laisse à copier.
+    pub(super) fn lose_text(&mut self, text: String, lost: String) {
+        self.lost = lost;
         self.notices.lost(text);
     }
 }

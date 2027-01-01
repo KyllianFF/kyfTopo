@@ -4,6 +4,7 @@
 
 use crate::arrange;
 use crate::details::READ_ONLY;
+use crate::following::Passing;
 use crate::plan::{Draft, Plan, Version};
 use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
@@ -100,6 +101,8 @@ pub struct Order {
     version: Version,
     document: Arc<Document>,
     memory: Arc<Hints>,
+    /// Le VLAN que l'on suit se suit aussi dans l'aperçu : déplacer ne change pas par où il passe.
+    following: Option<Arc<Passing>>,
     plan: Arc<Plan>,
 }
 
@@ -121,6 +124,7 @@ impl Order {
             version: session.version(),
             document: Arc::clone(document),
             memory: draft.memory,
+            following: draft.following,
             plan: Arc::clone(session.plan()),
         })
     }
@@ -168,6 +172,7 @@ impl Order {
                 version: self.version,
                 document: Arc::clone(&self.document),
                 memory: Arc::clone(&self.memory),
+                following: self.following.clone(),
             };
             Arc::new(draft.compute())
         };
@@ -179,6 +184,7 @@ impl Order {
                 version: Version::next(),
                 document: after,
                 memory,
+                following: self.following.clone(),
             }
             .compute(),
         );
@@ -464,6 +470,24 @@ mod tests {
         settle(&mut session);
         assert!(*session.plan().scene() == shown);
         assert!(session.saving().bytes(None).unwrap() == bytes);
+    }
+
+    /// Le VLAN suivi l'est aussi dans l'aperçu, et le plan gardé n'est pas à redessiner.
+    #[test]
+    fn le_vlan_suivi_l_est_aussi_dans_l_apercu() {
+        let mut session = Session::new(crate::samples::siege().unwrap());
+        let vlan = session.vlans()[0].number;
+        session.follow(Some(vlan));
+        let draft = session.draft().unwrap();
+        assert!(session.receive(draft.compute()));
+        let made = preview(&session, Tidy::ByRole);
+        for look in made.looks() {
+            assert_eq!(look.followed(), Some(vlan));
+            assert!(look.draft().is_none());
+        }
+        made.keep(&mut session).unwrap().unwrap();
+        assert_eq!(session.followed(), Some(vlan));
+        assert!(session.draft().is_none());
     }
 
     #[test]

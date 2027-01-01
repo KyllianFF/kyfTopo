@@ -5,14 +5,17 @@ use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_INSUFFICIENT_BUFFER, GENERIC_ALL, GENERIC_WRITE, HANDLE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetKernelObjectSecurity, GetTokenInformation, OWNER_SECURITY_INFORMATION,
     TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalDnsHostname, GetComputerNameExW};
@@ -41,6 +44,50 @@ pub fn is_private(folder: &Path) -> io::Result<bool> {
     }
     let us = user()?;
     Ok(is_only_ours(&descriptor(&folder)?, &us).unwrap_or(false))
+}
+
+/// Ce que peuvent faire d'un dossier d'autres comptes que le nôtre, le système et les administrateurs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Others {
+    /// Y ajouter ou y changer un fichier, maintenant ou dans ce qui y sera créé.
+    pub change: bool,
+    /// Le retirer, lui donner un autre nom, retirer ce qu'il contient, ou s'en donner le droit.
+    pub displace: bool,
+}
+
+/// Ce que d'autres comptes peuvent faire de ce dossier. Au moindre doute, tout. Un lien compte pour un doute.
+///
+/// # Errors
+/// Le dossier est absent, ou ne se laisse pas lire.
+pub fn others(folder: &Path) -> io::Result<Others> {
+    let folder = OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(folder)?;
+    let marks = folder.metadata()?.file_attributes();
+    let doubt = Others {
+        change: true,
+        displace: true,
+    };
+    if marks & FILE_ATTRIBUTE_DIRECTORY == 0 || marks & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(doubt);
+    }
+    Ok(reach(&descriptor(&folder)?, &user()?).unwrap_or(doubt))
+}
+
+/// Notre compte, comme Windows l'écrit : `S-1-5-21-…`.
+pub(crate) fn account_text() -> io::Result<String> {
+    let us = user()?;
+    let unreadable = || io::Error::other("un compte illisible");
+    let authority = us.get(2..8).ok_or_else(unreadable)?;
+    let authority = authority
+        .iter()
+        .fold(0u64, |all, byte| all << 8 | u64::from(*byte));
+    let mut text = format!("S-{}-{authority}", us.first().ok_or_else(unreadable)?);
+    for part in us.get(8..).ok_or_else(unreadable)?.as_chunks::<4>().0 {
+        text.push_str(&format!("-{}", u32::from_le_bytes(*part)));
+    }
+    Ok(text)
 }
 
 /// Le numéro de la séance de Windows où tourne ce programme : deux séances d'un même compte n'ont pas le même écran. `None` s'il a été
@@ -183,6 +230,53 @@ fn is_trusted(account: &[u8]) -> bool {
     [SYSTEM, ADMINISTRATORS, CREATOR, OWNER].contains(&account)
 }
 
+/// Pareil, avec l'installateur de Windows (`TrustedInstaller`), à qui est la racine du disque.
+fn is_system(account: &[u8]) -> bool {
+    const INSTALLER: &[u8] = &[
+        1, 6, 0, 0, 0, 0, 0, 5, 80, 0, 0, 0, 0xb5, 0x89, 0xfb, 0x38, 0x19, 0x84, 0xc2, 0xcb, 0x5c, 0x6c,
+        0x23, 0x6d, 0x57, 0x00, 0x77, 0x6e, 0xc0, 0x02, 0x64, 0x87,
+    ];
+    is_trusted(account) || account == INSTALLER
+}
+
+/// Une application isolée, ou l'une de ses permissions (`S-1-15-2-…`, `S-1-15-3-…`). Ce n'est pas un compte : Windows ne la laisse entrer
+/// que là où le compte qui la lance entre déjà. Elle n'ouvre donc rien à un autre. Des applications en posent sur `AppData`.
+fn is_application(account: &[u8]) -> bool {
+    matches!(account, [1, _, 0, 0, 0, 0, 0, 15, 2 | 3, 0, 0, 0, ..])
+}
+
+/// Lit un descripteur « relatif », droit par droit. `None` : il n'est pas comme prévu.
+fn reach(bytes: &[u8], us: &[u8]) -> Option<Others> {
+    /// Ce droit ne vaut que pour ce qui sera créé dedans (`INHERIT_ONLY_ACE`).
+    const LATER: u8 = 8;
+    const CHANGE: u32 =
+        FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | GENERIC_WRITE;
+    const DISPLACE: u32 = DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER | GENERIC_ALL;
+    let word = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?));
+    let short = |at: usize| Some(usize::from(u16::from_le_bytes(*bytes.get(at..)?.first_chunk()?)));
+    let is_known = |account: &[u8]| account == us || is_system(account) || is_application(account);
+    let (owner, list) = (word(4)? as usize, word(16)? as usize);
+    // Sans liste, tout le monde a tous les droits. Le propriétaire peut toujours se les donner.
+    if owner == 0 || list == 0 || !is_known(&account(bytes, owner)?) {
+        return None;
+    }
+    let mut others = Others::default();
+    let mut entry = list + 8;
+    for _ in 0..short(list + 4)? {
+        match bytes.get(entry)? {
+            0 if !is_known(&account(bytes, entry + 8)?) => {
+                let (rights, is_later) = (word(entry + 4)?, bytes.get(entry + 1)? & LATER != 0);
+                others.change |= rights & (CHANGE | DISPLACE) != 0;
+                others.displace |= !is_later && rights & DISPLACE != 0;
+            }
+            0 | 1 => {}
+            _ => return None,
+        }
+        entry += short(entry + 2)?;
+    }
+    Some(others)
+}
+
 /// Lit un descripteur « relatif ». `None` : il n'est pas comme prévu.
 fn is_only_ours(bytes: &[u8], us: &[u8]) -> Option<bool> {
     let word = |at: usize| Some(u32::from_le_bytes(*bytes.get(at..)?.first_chunk()?) as usize);
@@ -230,5 +324,52 @@ mod tests {
             .unwrap();
         other.wait().unwrap();
         assert!(!is_companion(other.id()));
+    }
+
+    /// Ce que d'autres peuvent faire, d'après une liste écrite en clair. `MOI` est notre compte.
+    fn reach_of(text: &str) -> Others {
+        let text = text.replace("MOI", &account_text().unwrap());
+        let bytes = crate::install::Descriptor::new(&text).unwrap().bytes();
+        reach(&bytes, &user().unwrap()).unwrap_or(Others {
+            change: true,
+            displace: true,
+        })
+    }
+
+    #[test]
+    fn les_droits_des_autres_se_lisent_un_par_un() {
+        let found = |text: &str| {
+            let Others { change, displace } = reach_of(text);
+            (change, displace)
+        };
+        // Un dossier privé, puis lu par tous.
+        assert_eq!(
+            found("O:MOID:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;MOI)"),
+            (false, false)
+        );
+        assert_eq!(
+            found("O:MOID:(A;OICI;FA;;;MOI)(A;OICI;FRFX;;;WD)"),
+            (false, false)
+        );
+        // La racine habituelle d'un disque : chacun y ajoute un dossier, mais ne retire rien.
+        let root = "O:S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464\
+                    D:(A;OICI;FA;;;SY)(A;OICIIO;0x1301bf;;;AU)(A;;LC;;;AU)(A;OICI;FRFX;;;BU)";
+        assert_eq!(found(root), (true, false));
+        // Un dossier qu'un autre peut renommer, vider, ou s'approprier.
+        for right in ["0x1301bf", "SD", "DT", "WD", "WO", "FA", "GA"] {
+            assert_eq!(
+                found(&format!("O:MOID:(A;;{right};;;BU)")),
+                (true, true),
+                "{right}"
+            );
+        }
+        // La permission d'une application isolée n'est pas un compte. « Tous les paquets » non plus.
+        assert_eq!(
+            found("O:MOID:(A;OICI;FA;;;MOI)(A;OICI;FA;;;S-1-15-3-1-2-3)(A;;FA;;;AC)"),
+            (false, false)
+        );
+        // À un autre, ou sans liste.
+        assert_eq!(found("O:BUD:(A;;FA;;;MOI)"), (true, true));
+        assert_eq!(found("O:MOI"), (true, true));
     }
 }

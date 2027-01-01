@@ -19,7 +19,7 @@ mod tests;
 pub(crate) use board::crosses;
 
 use crate::Layout;
-use crate::labels::{cable_labels, device_label};
+use crate::labels::{Signs, cable_labels_of, device_label};
 use board::{Board, MAX_WORK};
 use cables::CableText;
 use kyf_model::Document;
@@ -46,6 +46,8 @@ pub struct Texts {
     pub addresses: Vec<Option<Arc<str>>>,
     /// Vrai si les câbles disent leurs VLAN, leurs ports et leurs débits.
     pub cables: bool,
+    /// Ce que chaque câble dit du VLAN que l'on suit, à la place de tous ses VLAN. `None` : on n'en suit aucun.
+    pub signs: Option<Arc<Signs>>,
 }
 
 impl Texts {
@@ -55,6 +57,7 @@ impl Texts {
         Self {
             addresses: document.devices().iter().map(address).collect(),
             cables: true,
+            signs: None,
         }
     }
 }
@@ -229,7 +232,7 @@ fn place_with(document: &Document, layout: &Layout, texts: &Texts, work: usize) 
     };
     let written = || {
         if texts.cables {
-            written(document, layout)
+            written(document, layout, texts.signs.as_deref())
         } else {
             Written::default()
         }
@@ -277,9 +280,9 @@ struct Written {
     family: Vec<u32>,
 }
 
-fn written(document: &Document, layout: &Layout) -> Written {
+fn written(document: &Document, layout: &Layout, signs: Option<&Signs>) -> Written {
     let mut sets: Vec<Vec<usize>> = Vec::new();
-    let labels = cable_labels(document, layout);
+    let labels = cable_labels_of(document, layout, signs);
     let texts = cables::texts(layout, &labels, |cable, others| {
         if others.len() < 2 {
             return Speaker::Cable(layout.cables[cable].bundle);

@@ -1259,11 +1259,13 @@ fn des_cables_seuls_ne_se_copient_pas() {
     window.run();
     window.key_press(Key::Menu);
     window.run();
-    for (name, is_off) in [("Copier", true), ("Dupliquer", true), ("Retirer", false)] {
-        let line = window.get_by_role_and_label(Role::MenuItem, name);
-        let line = line.accesskit_node();
-        assert_eq!((line.is_disabled(), line.description()), (is_off, None), "{name}");
-    }
+    let lines = window.query_all_by_role(Role::MenuItem);
+    let lines: Vec<_> = lines
+        .map(|line| line.accesskit_node())
+        .map(|line| (line.label().unwrap_or_default(), line.is_disabled()))
+        .collect();
+    let wanted = [("Propriétés", false), ("Retirer", false)];
+    assert_eq!(lines, wanted.map(|(name, is_off)| (name.to_owned(), is_off)));
 }
 
 /// La petite barre va du côté où elle cache le moins, et n'en bouge pas toute seule.

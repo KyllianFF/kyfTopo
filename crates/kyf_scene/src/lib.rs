@@ -5,6 +5,7 @@
 
 pub mod font;
 pub mod label;
+pub mod pale;
 pub mod path;
 pub mod theme;
 
@@ -147,6 +148,8 @@ pub enum Token {
     VlanPlum,
     /// VLAN gris.
     VlanGray,
+    /// Ce qui demande que l'on s'y arrête : le bord d'une étiquette et son triangle.
+    Warning,
 }
 
 impl Token {

@@ -68,13 +68,16 @@ fn start(place: &Path) -> Child {
     command.spawn().unwrap()
 }
 
-/// Lance l'écrivain et le tue, autant de fois. Rend le nombre d'arrêts qui ont laissé un temporaire, donc tombés en pleine écriture.
+/// Lance l'écrivain et le tue, autant de fois, puis encore, vingt fois plus au besoin, jusqu'à en couper un. Rend le nombre d'arrêts qui ont laissé un temporaire, donc tombés en pleine écriture.
 fn kill(times: u64) -> usize {
     let folder = Folder::new();
     let path = folder.at("bureau.kyftopo");
     std::fs::write(&path, content(0)).unwrap();
     let mut torn = 0;
-    for turn in 0..times {
+    for turn in 0..times * 20 {
+        if turn >= times && torn > 0 {
+            break;
+        }
         let mut child = start(folder.root());
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let mut said = Vec::new();

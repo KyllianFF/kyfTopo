@@ -1,0 +1,25 @@
+[package]
+name = "kyf_install"
+description = "Installer, mettre à jour et retirer kyfTopo, sans fenêtre : des étapes à montrer, et tout remis en place au premier échec."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_storage.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+kyf_windows.workspace = true
+
+# Il installe pour de vrai : chez GitHub seulement, et seulement si on le demande par son nom. Lancé ailleurs, il échoue sans rien faire. Sans
+# le cadre des essais : il sert aussi de programme à installer et de désinstallateur.
+[[test]]
+name = "vrai_poste"
+harness = false
+test = false

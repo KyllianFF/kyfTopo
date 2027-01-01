@@ -924,7 +924,10 @@ impl App {
             saving: tab.session().saving(),
             name: tab.name(),
         };
-        self.asking.export.begin(subject, tab.keeping().secrecy());
+        let following = tab.session().followed();
+        self.asking
+            .export
+            .begin(subject, tab.keeping().secrecy(), following);
         ctx.request_repaint();
     }
 

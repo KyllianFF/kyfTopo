@@ -21,6 +21,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("kyf_windows", &[]),
     // Il ne voit que des octets. Les droits et le remplacement d'un fichier viennent de Windows.
     ("kyf_storage", &["kyf_windows"]),
+    // L'installateur, sans fenêtre. Il écrit par le disque de `kyf_storage` : `docs/adr/0024-moteur-d-installation.md`.
+    ("kyf_install", &["kyf_storage", "kyf_windows"]),
     (
         "kyf_app",
         &[
