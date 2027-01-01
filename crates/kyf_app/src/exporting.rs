@@ -371,7 +371,7 @@ fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Un
         }
     }
     let bytes = kyf_format::write(document, &Kept::default(), &routes, None).map_err(unmade)?;
-    if kyf_format::read(&bytes).map_err(unmade)?.document != *document {
+    if kyf_format::read(&bytes).map_err(unmade)?.document != *document.explicit() {
         return Err(unmade(FormatError::NotWritten));
     }
     Ok(bytes)

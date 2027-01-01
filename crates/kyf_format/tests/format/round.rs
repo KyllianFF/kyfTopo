@@ -10,11 +10,11 @@ fn ce_qui_s_ecrit_se_relit() {
         let (document, routes) = random::document(seed);
         let bytes = save(&document, &Kept::default(), &routes);
         let opened = kyf_format::read(&bytes).unwrap_or_else(|error| panic!("graine {seed} : {error}"));
-        assert_eq!(opened.document, document, "graine {seed}");
+        assert_eq!(opened.document, *document.explicit(), "graine {seed}");
         // Deux zéros sont égaux ; leur signe revient quand même.
         assert_eq!(
             format!("{:?}", opened.document.links()),
-            format!("{:?}", document.links())
+            format!("{:?}", document.explicit().links())
         );
         assert_eq!(opened.routes, routes, "graine {seed}");
         assert!(opened.kept.is_empty() && opened.recovery.is_none());

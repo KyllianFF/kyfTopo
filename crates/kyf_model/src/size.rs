@@ -72,7 +72,7 @@ fn interface(port: &Interface) -> usize {
 }
 
 /// La page d'un objet, s'il la dit.
-fn own_page(page: Option<&ObjectId>) -> usize {
+pub fn own_page(page: Option<&ObjectId>) -> usize {
     page.map_or(0, |page| r#","page":"#.len() + id(page))
 }
 

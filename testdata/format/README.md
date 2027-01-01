@@ -5,7 +5,7 @@ Des fichiers inventés, écrits une fois par la première version du format. **I
 | Fichier | Contenu |
 |---|---|
 | `format-1.kyftopo` | Format 1. Chaque champ, chaque mot de chaque liste, un champ inconnu à chaque niveau et une entrée inconnue |
-| `format-1-pages.kyftopo` | Format 1, trois pages. Un équipement sur plusieurs, et chaque façon pour un câble d'y être tracé ; un champ inconnu sur une page, sur une place et sur un tracé |
+| `format-1-pages.kyftopo` | Format 1, trois pages. Un équipement sur plusieurs, et chaque façon pour un câble d'y être tracé ; un champ inconnu sur une page, sur une place et sur un tracé. Des objets n'y disent pas leur page : ils sont sur la première, et la gagnent en se réécrivant |
 | `plus-recent.kyftopo` | Un format 2 imaginaire. Se regarde, ne se modifie pas |
 
 Un nouveau format ajoute son témoin à côté. Les essais : `crates/kyf_format/tests/format/witness.rs` et `crates/kyf_app/tests/modifier/files.rs`. La description du format : `docs/format/`.

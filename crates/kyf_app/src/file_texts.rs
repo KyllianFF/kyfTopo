@@ -459,7 +459,10 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
                 buttons: buttons.to_vec(),
             });
         }
-        State::ReadOnly(lock) => (Tone::Warning, "Lecture seule.", locked(lock).to_owned(), &[COPY]),
+        State::ReadOnly(lock) => {
+            let text = locked(lock).to_owned();
+            (Tone::Warning, "Lecture seule.", text, &[COPY])
+        }
         State::Unkept => {
             let is_full = |failure: Option<&Failure>| failure.and_then(Failure::cause) == Some(Cause::Full);
             let is_heavy = exceeds(tab);

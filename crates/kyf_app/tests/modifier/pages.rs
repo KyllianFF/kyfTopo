@@ -360,9 +360,9 @@ fn annuler_rend_les_routes_des_autres_pages() {
 }
 
 /// Un fichier de deux pages, écrit à la main. Le câble a son palier sur la seconde, et ce tracé sur la première.
-fn by_hand(landing: &str) -> Vec<u8> {
+fn by_hand(first: &str, landing: &str) -> Vec<u8> {
     let document = format!(
-        r#"{{"title":"T","pages":[{{"id":"g0","name":"A"}},{{"id":"g1","name":"B"}}],"devices":[
+        r#"{{"title":"T","pages":[{{"id":"g0",{first}}},{{"id":"g1","name":"B"}}],"devices":[
 {{"id":"a","kind":"switch","name":"A","at":[0,0],"page":"g0","elsewhere":[{{"page":"g1","at":[0,0]}}]}},
 {{"id":"b","kind":"switch","name":"B","at":[300,200],"page":"g0","elsewhere":[{{"page":"g1","at":[300,200]}}]}}
 ],"links":[
@@ -415,7 +415,7 @@ fn by_hand(landing: &str) -> Vec<u8> {
 /// Un palier que nous ne connaissons pas vaut pour sa page : elle part, et il n'est pas appliqué à une autre. Annuler le rend.
 #[test]
 fn un_palier_inconnu_ne_change_pas_de_page() {
-    let open = |landing: &str| files::open(&by_hand(landing)).unwrap().session;
+    let open = |landing: &str| files::open(&by_hand(r#""name":"A""#, landing)).unwrap().session;
     let (mut known, mut unknown) = (open(""), open(r#","landing":{"diagonal":3}"#));
     let first = save(&unknown);
     assert!(save(&known) != first, "l'inconnu se garde");
@@ -428,6 +428,31 @@ fn un_palier_inconnu_ne_change_pas_de_page() {
     assert!(save(&unknown) == first);
     unknown.redo().unwrap();
     assert!(save(&known) == save(&unknown));
+}
+
+/// « Page 1 », restée seule, ne s'écrit plus. Sauf si son fichier en dit quelque chose que nous ne connaissons pas : rien ne se perd.
+#[test]
+fn une_page_qui_garde_de_l_inconnu_reste() {
+    for (first, count) in [
+        (r#""name":"Page 1""#, 0),
+        (r#""name":"Page 1","background":"grille""#, 1),
+    ] {
+        let mut session = files::open(&by_hand(first, "")).unwrap().session;
+        let before = save(&session);
+        play(&mut session, PageCommand::Remove { page: 1 });
+        assert_eq!(session.document().pages().len(), count, "{first}");
+        let after = save(&session);
+        // Relu, deux pages de nouveau, puis une : l'inconnu est toujours là.
+        let mut again = files::open(&after).unwrap().session;
+        assert_eq!(again.document(), session.document());
+        play(&mut again, PageCommand::Add { after: 0 });
+        play(&mut again, PageCommand::Remove { page: 1 });
+        assert!(save(&again) == after);
+        session.undo().unwrap();
+        assert!(save(&session) == before);
+        session.redo().unwrap();
+        assert!(save(&session) == after);
+    }
 }
 
 /// Un schéma que l'on regarde seulement : on va d'une page à l'autre, et rien ne change.

@@ -91,3 +91,13 @@ fn un_schema_relu_se_montre_pareil() {
         assert!(again.scene() == session.scene());
     }
 }
+
+/// Un fichier dont des objets ne disent pas leur page : enregistré puis relu, c'est le même schéma. Y revenir n'est pas un pas.
+#[test]
+fn un_objet_sans_page_ne_fait_pas_une_autre_version() {
+    let witness = include_bytes!("../../../../../testdata/format/format-1-pages.kyftopo");
+    let mut session = reopen(witness);
+    let past = reopen(&bytes(&session));
+    assert_eq!(session.document(), past.document());
+    assert!(!session.go_back_to(&past).unwrap());
+}

@@ -304,6 +304,73 @@ fn un_dessin_n_a_que_la_page_que_l_on_regarde() {
     }
 }
 
+/// Un fichier qui se regarde seulement : ce qui manque à un dessin se dit toujours, et le fichier de kyfTopo a toutes ses pages.
+#[test]
+fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let requires = kyf_format::Newer::Requires(vec!["calques".to_owned()]);
+    for access in [
+        Access::Write,
+        Access::TooMuchUnknown,
+        Access::Newer(requires),
+        Access::Newer(kyf_format::Newer::Format(2)),
+    ] {
+        let mut opened = kyf_format::read(pages).unwrap();
+        opened.access = access.clone();
+        let session = crate::files::shown(pages, opened).session;
+        for format in [Format::DrawIo, Format::Svg, Format::Kyftopo] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
+            let said = made.changes.contains(&texts::one_page("Vue d'ensemble"));
+            let is_whole = format == Format::Kyftopo;
+            assert_eq!(said, !is_whole, "{access:?}, {format:?} : {:?}", made.changes);
+            if is_whole {
+                assert_eq!(kyf_format::read(&made.bytes).unwrap().document.page_count(), 3);
+            }
+        }
+    }
+}
+
+/// Un nom ou une adresse de la deuxième page, répété sur la première : il ne sort d'aucun export, et rien ne reste à dire.
+#[test]
+fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {
+    let page = |name: &str| kyf_model::Page {
+        id: id(name),
+        name: name.to_owned(),
+    };
+    let mut first = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    first.interfaces = vec![Interface::new(id("i"), "vers FW-Lyrane")];
+    let mut cable = Link::new(id("l"), id("a"), id("c"), Medium::Copper);
+    cable.a.interface = Some(id("i"));
+    let other = Device::new(id("c"), "switch", "SW-Voisin", Position { x: 400.0, y: 0.0 });
+    let mut hidden = Device::new(id("b"), "pare-feu", "FW-Lyrane", Position::default());
+    hidden.page = Some(id("p2"));
+    let pages = vec![page("p1"), page("p2")];
+    let document = Document::paged(
+        "Autour de FW-Lyrane",
+        pages,
+        vec![first, other, hidden],
+        vec![cable],
+    );
+    let routes = kyf_format::Routes::new();
+    let bytes = kyf_format::write(&document.unwrap(), &Kept::default(), &routes, None).unwrap();
+    let session = open(&bytes).unwrap_or_else(|_| panic!("illisible")).session;
+    assert_eq!(session.sheet().devices().len(), 2);
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan de FW-Lyrane".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let text = format!("{:?} {}", made.session.document(), made.name).to_lowercase();
+        assert!(!text.contains("lyrane"), "{format:?} : {text}");
+        assert!(made.left.is_empty(), "{format:?} : {:?}", made.left.len());
+    }
+}
+
 #[test]
 fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
     let mut session = Session::new(telling());

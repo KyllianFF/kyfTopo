@@ -4,7 +4,7 @@ use super::App;
 use crate::bar::Bars;
 use crate::review::{Ask, Review, Travel};
 use crate::theme::Palette;
-use eframe::egui::Ui;
+use eframe::egui::{Rect, Ui, vec2};
 use kyf_app::model::Document;
 use std::sync::Arc;
 
@@ -52,14 +52,28 @@ impl App {
         }
     }
 
+    /// Ses numéros, sur le plan et sous les barres. Un clic sur l'un d'eux choisit son point, comme dans la liste.
+    pub(super) fn mark_review(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
+        let (all, insets) = (ui.max_rect(), bars.insets());
+        let [left, right, top, bottom] =
+            [insets.left, insets.right, insets.top, insets.bottom].map(|inset| inset as f32);
+        let free = Rect::from_min_max(all.min + vec2(left, top), all.max - vec2(right, bottom));
+        let is_busy = self.tools.is_busy() || self.tools.placing().is_some() || self.tools.cable().is_some();
+        let session = self.open.session();
+        if let Some(ask) = self.review.mark(ui, palette, session, (free, is_busy)) {
+            self.do_review(ui, ask, bars);
+        }
+    }
+
     /// La pose, et fait ce qu'elle demande.
     pub(super) fn show_review(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
-        let is_empty = self.open.session().document().devices().is_empty();
+        let session = self.open.session();
+        let shown = (session.document().devices().is_empty(), session.version());
         let rises = match self.review.room() {
             Some(room) if room.is_below => self.drawer.rises(ui),
             _ => 0.0,
         };
-        if let Some(ask) = self.review.show(ui, palette, rises, is_empty) {
+        if let Some(ask) = self.review.show(ui, palette, rises, shown) {
             self.do_review(ui, ask, bars);
         }
     }

@@ -133,6 +133,14 @@ fn rewrite(opened: &Opened) -> Vec<u8> {
     save(&opened.document, &opened.kept, &opened.routes)
 }
 
+/// Ce que rend un fichier réécrit : dès deux pages, chaque objet y dit la sienne.
+fn said(opened: &Opened) -> Opened {
+    Opened {
+        document: opened.document.explicit().into_owned(),
+        ..opened.clone()
+    }
+}
+
 /// Le contenu d'une entrée d'un fichier que nous avons écrit, lu sans passer par notre lecteur.
 fn entry(bytes: &[u8], name: &str) -> Vec<u8> {
     let short = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));

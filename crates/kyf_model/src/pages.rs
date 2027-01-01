@@ -9,6 +9,7 @@ use crate::{
     Device, Document, Landing, Link, ModelError, ObjectId, Position, Sizes, has_valid_id, is_valid_trace,
     is_within, size,
 };
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -24,7 +25,8 @@ pub const MAX_TRACES: usize = 100_000;
 /// Une page.
 ///
 /// **Un objet qui ne dit pas sa page est sur la première.** Avant de changer la première page, déplacée ou retirée, il faut donc donner
-/// la leur aux équipements et aux câbles qui n'en disent pas : sinon ils passeraient sur la nouvelle première.
+/// la leur aux équipements et aux câbles qui n'en disent pas : sinon ils passeraient sur la nouvelle première. Un fichier de plusieurs
+/// pages, lui, l'écrit toujours : voir [`Document::explicit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     /// Identifiant unique dans le document.
@@ -182,6 +184,27 @@ impl Document {
     /// Les pages, dans l'ordre. Vide pour un document d'une seule page sans nom : voir [`Document::page_count`].
     pub fn pages(&self) -> &[Page] {
         &self.pages
+    }
+
+    /// Le même schéma, tel qu'un fichier le rend : dès deux pages, chaque équipement et chaque câble y dit la sienne.
+    pub fn explicit(&self) -> Cow<'_, Self> {
+        let Some(first) = self.pages.first().filter(|_| self.pages.len() > 1) else {
+            return Cow::Borrowed(self);
+        };
+        let devices = self.devices.iter().map(|device| &device.page);
+        let links = self.links.iter().map(|link| &link.page);
+        if devices.chain(links).all(Option::is_some) {
+            return Cow::Borrowed(self);
+        }
+        let mut said = self.clone();
+        for device in &mut said.devices {
+            device.page.get_or_insert_with(|| first.id.clone());
+        }
+        for link in &mut said.links {
+            link.page.get_or_insert_with(|| first.id.clone());
+        }
+        // Sa taille comptait déjà ces pages.
+        Cow::Owned(said)
     }
 
     /// Combien de pages il a : au moins une.
@@ -501,6 +524,48 @@ mod tests {
         let named = Arc::new(named.unwrap());
         assert!(Arc::ptr_eq(&named.on_page(0), &named));
         assert_eq!(named.place_on(&named.devices()[0], 0), Some(at(1.0)));
+    }
+
+    #[test]
+    fn dire_la_page_de_chacun_ne_change_ni_le_schema_ni_sa_taille() {
+        let document = three();
+        let said = document.explicit();
+        let devices = said.devices().iter().map(|device| &device.page);
+        let mut pages = devices.chain(said.links().iter().map(|link| &link.page));
+        assert!(matches!(said, Cow::Owned(_)) && pages.all(Option::is_some));
+        assert_eq!(said.size(), document.size());
+        let said = Arc::new(said.into_owned());
+        for page in 0..3 {
+            assert_eq!(said.on_page(page), document.on_page(page));
+        }
+        assert!(matches!(said.explicit(), Cow::Borrowed(_)));
+        let again = Document::paged(
+            said.title(),
+            said.pages().to_vec(),
+            said.devices().to_vec(),
+            said.links().to_vec(),
+        );
+        let again = again
+            .unwrap()
+            .with_aggregates(said.aggregates().to_vec())
+            .unwrap();
+        assert_eq!(again.with_vlans(said.vlans().to_vec()).unwrap(), *said);
+        assert!(matches!(document.on_page(1).explicit(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn un_message_ne_rend_pas_un_identifiant_tel_quel() {
+        let trap = format!("\u{202e}{}", "x".repeat(300));
+        for broken in [
+            device(&trap, Some("z"), &[]),
+            device(&trap, Some("z\u{202e}"), &[]),
+            device(&trap[..40], None, &[("p1", 0.0)]),
+        ] {
+            let pages = ["p1", "p2"].map(page).to_vec();
+            let text = Document::paged("", pages, vec![broken], vec![]);
+            let text = text.unwrap_err().to_string();
+            assert!(!text.contains('\u{202e}') && text.len() < 200, "{text}");
+        }
     }
 
     #[test]

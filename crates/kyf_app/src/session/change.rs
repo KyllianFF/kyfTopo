@@ -216,8 +216,18 @@ impl Session {
         }
         self.can_change()?;
         let page = self.page();
-        let Transaction { patch, report } =
+        let Transaction { mut patch, report } =
             kyf_edit::plan_on(&self.document, &self.sheet, page, command, &mut self.ids)?;
+        if let Command::Pages(PageCommand::Remove { page }) = command
+            && let Some(last) = self.document.pages().get(1 - page.min(&1))
+            && self.kept.knows(&last.id)
+        {
+            // Revenu à une seule page, le schéma n'écrit plus la sienne si elle n'a rien à dire. Son fichier, lui, en dit quelque chose.
+            let is_last = |change: &Change<kyf_model::Page>| {
+                change.after.is_none() && matches!(&change.before, Some((_, page)) if page.id == last.id)
+            };
+            patch.pages.retain(|change| !is_last(change));
+        }
         if patch.is_empty() {
             return Ok((false, report));
         }

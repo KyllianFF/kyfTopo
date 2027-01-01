@@ -61,6 +61,12 @@ pub fn checks(outages: Outages) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// Le bouton d'un numéro, sur le plan. `has_more` : son objet en a d'autres, plus loin dans la liste.
+pub fn shows(rank: usize, has_more: bool) -> String {
+    let more = if has_more { ", le premier de cet objet" } else { "" };
+    format!("Montrer le point {}{more}", rank + 1)
+}
+
 /// Ce que dit en plus la page sans point, quand le schéma renvoie à une autre page.
 pub const PART: &str = "Seule cette page est vérifiée.";
 

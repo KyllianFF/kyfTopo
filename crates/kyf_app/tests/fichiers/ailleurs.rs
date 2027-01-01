@@ -133,6 +133,33 @@ fn un_schema_de_plusieurs_pages_s_enregistre_en_entier() {
     assert!(saved != before);
 }
 
+/// Plus récent, il se regarde seulement, et toutes ses pages se voient.
+#[test]
+fn un_schema_plus_recent_montre_toutes_ses_pages() {
+    let pages = newer(include_bytes!(
+        "../../../../testdata/format/format-1-pages.kyftopo"
+    ));
+    let mut world = World::new();
+    world.disk.put(FAR, &pages);
+    world.open(FAR);
+    assert_eq!(world.state(), State::ReadOnly(Lock::Newer));
+    let clock = file_texts::Clock {
+        now: file_texts::Moment::default(),
+        local: &|_| file_texts::Moment::default(),
+    };
+    let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock).unwrap();
+    assert!(banner.text.contains("version plus récente"), "{}", banner.text);
+    let session = world.tabs.session_mut().unwrap();
+    assert!(session.go_to_page(2));
+    assert!(
+        session
+            .sheet()
+            .devices()
+            .iter()
+            .any(|device| device.name == "SALLE")
+    );
+}
+
 /// Ce fichier, comme l'écrirait une version plus récente : le numéro de son format change, et sa somme de contrôle avec lui.
 fn newer(bytes: &[u8]) -> Vec<u8> {
     let crc = |content: &[u8]| {

@@ -55,15 +55,19 @@ pub struct Opened {
 /// # Errors
 /// Un fichier abîmé, protégé, trop gros ou trop récent.
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
-    let opened = kyf_format::read(bytes)?;
+    Ok(shown(bytes, kyf_format::read(bytes)?))
+}
+
+/// Ce que montre ce fichier, une fois lu.
+pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
     let mut session = Session::from_file(opened.document, opened.routes, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);
     }
-    Ok(Opened {
+    Opened {
         session,
         recovery: opened.recovery,
-    })
+    }
 }
 
 /// Un schéma à enregistrer, tel qu'il est maintenant. Ne copie rien, et ne change plus : peut partir vers un autre fil.
@@ -128,7 +132,7 @@ impl Saving {
     /// Comme [`Saving::bytes`].
     pub(crate) fn checked(&self) -> Result<Vec<u8>, FormatError> {
         let bytes = self.bytes(None)?;
-        if kyf_format::read(&bytes)?.document != *self.document {
+        if kyf_format::read(&bytes)?.document != *self.document.explicit() {
             return Err(FormatError::NotWritten);
         }
         Ok(bytes)
