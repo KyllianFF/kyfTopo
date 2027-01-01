@@ -246,7 +246,7 @@ pub fn write(
     let (ink, past) = draw(document, layout, drawing, options, ink, (Past::default(), None))?;
     let mut report = past.finish();
     report.add(Loss::LooseLabel, ink.loose);
-    report.add(Loss::Dash, ink.dashed);
+    report.add(Loss::Dash, ink.dashed.len());
     let title = one_line(document.title());
     let (title, is_cut) = shorten(&title, MAX_NAME);
     report.add(Loss::Title, usize::from(is_cut));
@@ -260,7 +260,8 @@ pub fn write_pages(sheets: &[Sheet], look: Look) -> Option<(Vec<u8>, Report)> {
     let (names, changed) = names(&book, sheets.len());
     let (mut past, mut leaves) = (Past::default(), Vec::<Leaf>::new());
     let (mut masters, mut ranks) = (Vec::new(), HashMap::new());
-    let (mut loose, mut dashed) = (0, 0);
+    // Un câble dessiné sur deux pages ne compte qu'une fois.
+    let (mut loose, mut dashed) = (0, HashSet::new());
     for (sheet, name) in sheets.iter().zip(&names) {
         let drawing = sheet
             .layout
@@ -284,7 +285,9 @@ pub fn write_pages(sheets: &[Sheet], look: Look) -> Option<(Vec<u8>, Report)> {
         )?;
         leaves.push(ink.leaf(name));
         loose += ink.loose;
-        dashed += ink.dashed;
+        let links = sheet.document.links();
+        let own = ink.dashed.iter().filter_map(|rank| links.get(*rank));
+        dashed.extend(own.map(|link| &link.id));
         (past, masters, ranks) = (told, ink.masters, ink.ranks);
     }
     let has_title = sheets
@@ -292,7 +295,7 @@ pub fn write_pages(sheets: &[Sheet], look: Look) -> Option<(Vec<u8>, Report)> {
         .any(|sheet| !one_line(sheet.document.title()).is_empty());
     let mut report = past.finish();
     report.add(Loss::LooseLabel, loose);
-    report.add(Loss::Dash, dashed);
+    report.add(Loss::Dash, dashed.len());
     report.add(Loss::PageName, changed);
     report.add(Loss::TitleOff, usize::from(has_title));
     Some((pack(&files(&leaves, &masters))?, report))
@@ -381,7 +384,8 @@ struct Shapes {
     /// Où des câbles touchent chaque équipement, depuis son coin en bas à gauche.
     touches: Vec<Vec<Point>>,
     loose: usize,
-    dashed: usize,
+    /// Les rangs des câbles en tirets de cette page.
+    dashed: Vec<usize>,
     /// Le nom de chaque page du fichier : un renvoi y mène.
     names: Vec<String>,
     /// Octets des pages d'avant.
@@ -411,7 +415,7 @@ impl Shapes {
             ranks: HashMap::new(),
             touches: vec![Vec::new(); devices],
             loose: 0,
-            dashed: 0,
+            dashed: Vec::new(),
             names: Vec::new(),
             before: 0,
         }
@@ -763,7 +767,9 @@ impl Ink for Shapes {
         cell(&mut out, "LineWeight", inches(stroke.width));
         cell(&mut out, "LineColor", self.color(stroke.token));
         cell(&mut out, "LinePattern", pattern(stroke.dash));
-        self.dashed += usize::from(stroke.dash.is_some() && wire.strand.is_none());
+        if stroke.dash.is_some() && wire.strand.is_none() {
+            self.dashed.push(wire.link);
+        }
         if shape == CableShape::Angled {
             cell(&mut out, "Rounding", inches(ROUNDING));
         }

@@ -555,8 +555,9 @@ fn une_perte_ne_se_dit_qu_une_fois() {
             let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
             let count = |text: &str| made.changes.iter().filter(|line| line.contains(text)).count();
             assert_eq!(count("numéros de série"), usize::from(is_drawing), "{case}");
-            // Un câble de l'une à l'autre, et un équipement sur les deux.
-            assert_eq!(count("renvoi"), usize::from(is_drawing), "{case}");
+            // Un câble de l'une à l'autre, et un équipement sur les deux. Une image nomme donc l'autre page.
+            let has_exits = is_drawing || format.is_picture();
+            assert_eq!(count("renvoi"), usize::from(has_exits), "{case}");
             assert_eq!(count("plusieurs pages"), usize::from(is_drawing), "{case}");
             assert_eq!(count("sans câble"), 0, "{case}");
             assert!(!(is_drawing && made.lacks.is_some()), "{case}");

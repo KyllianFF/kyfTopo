@@ -3,6 +3,7 @@
 use super::*;
 use crate::to_drawio::tests::sheets::{LOOK, Ready, odd};
 use crate::to_kyfrev::tests::agency;
+use kyf_model::{End, Page, Position, Presence};
 
 fn check_sheets(name: &str, document: &Document, ranks: &[usize]) -> Export {
     let ready = Ready::of(document, ranks);
@@ -115,5 +116,31 @@ fn une_page_seule_a_les_memes_octets() {
             pages.bytes,
             "{name}"
         );
+    }
+}
+
+/// Un câble en tirets dont les deux bouts sont sur deux pages s'y dessine deux fois, et ne compte qu'une fois.
+#[test]
+fn un_cable_en_tirets_sur_deux_pages_compte_une_fois() {
+    let pages = ["p1", "p2"].map(|own| Page {
+        id: id(own),
+        name: own.to_owned(),
+    });
+    let device = |name: &str, x: f64| Device {
+        page: Some(id("p1")),
+        elsewhere: vec![Presence {
+            page: id("p2"),
+            position: Position { x, y: 0.0 },
+        }],
+        ..Device::new(id(name), "switch", name, Position { x, y: 0.0 })
+    };
+    let radio = |own: &str| Link::new(id(own), End::from(id("A")), End::from(id("B")), Medium::Radio);
+    let devices = vec![device("A", 0.0), device("B", 400.0)];
+    let links = vec![radio("l1"), radio("l2")];
+    let document = Document::paged("", pages.into(), devices, links).unwrap();
+    for (ranks, wanted) in [(&[0][..], 2), (&[0, 1], 2)] {
+        let ready = Ready::of(&document, ranks);
+        let report = write_pages(&ready.sheets(), LOOK).unwrap().report;
+        assert_eq!(report.count(Loss::Dash), wanted, "{ranks:?}");
     }
 }

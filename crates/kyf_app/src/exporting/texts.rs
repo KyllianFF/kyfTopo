@@ -7,7 +7,7 @@ use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
 use crate::texts::{Notice, count};
-use kyf_exchange::to_drawio::{Loss, Place, Report, WriteError};
+use kyf_exchange::to_drawio::{Loss, Place};
 use kyf_model::VlanId;
 use kyf_storage::Cause;
 use std::collections::BTreeSet;
@@ -350,40 +350,32 @@ pub(super) fn one_page(name: &str) -> String {
     format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
 }
 
-/// Ce qui change dans un dessin, d'après ce qui l'a écrit.
-pub(super) fn changes(report: &Report) -> Vec<String> {
-    let mut all = Vec::new();
-    let shown = &report.shown;
-    if shown.ports + shown.port_vlans > 0 {
-        all.push("les réglages de port et de VLAN deviennent du texte".to_owned());
-    }
-    let off = [
-        (Loss::AddressOff, "adresses"),
-        (Loss::PortOff, "ports"),
-        (Loss::VlanOff, "VLAN"),
-        (Loss::ModeOff, "modes"),
-        (Loss::SpeedOff, "débits"),
-    ];
-    let off: Vec<&str> = off
-        .iter()
-        .filter(|(loss, _)| report.count(*loss) > 0)
-        .map(|(_, name)| *name)
-        .collect();
-    if !off.is_empty() {
-        all.push(format!(
-            "ce que les étiquettes du plan ne disent pas n'y est pas ({})",
-            off.join(", ")
-        ));
-    }
-    let own = report
-        .losses()
-        .iter()
-        .filter_map(|(loss, number)| said(*loss, *number));
-    all.extend(own);
-    if shown.vlans > 0 {
-        all.push("une légende des VLAN s'ajoute sous le plan".to_owned());
-    }
-    all
+/// Les ports et leurs VLAN, dans un dessin.
+pub(super) const AS_TEXT: &str = "les réglages de port et de VLAN deviennent du texte";
+/// Ce qu'un dessin a de plus que le plan.
+pub(super) const WITH_LEGEND: &str = "une légende des VLAN s'ajoute sous le plan";
+/// Le fichier pour kyfRev d'un schéma de plusieurs pages : il ne s'en laisse aucune.
+pub const EVERY_PAGE: &str = "toutes les pages y sont";
+
+/// Ce que les étiquettes ne disent pas, et qui manque donc à un dessin.
+pub(super) fn off(names: &[&str]) -> String {
+    format!(
+        "ce que les étiquettes du plan ne disent pas n'y est pas ({})",
+        names.join(", ")
+    )
+}
+
+/// Les renvois qui nomment une page que ce fichier n'a pas, avec son équipement. `is_picture` : l'image n'a pas de case à cocher.
+pub(super) fn named_apart(number: usize, is_picture: bool) -> Option<String> {
+    let (one, several) = if is_picture {
+        ("renvoi nomme une autre page", "renvois nomment d'autres pages")
+    } else {
+        (
+            "renvoi nomme une page non cochée",
+            "renvois nomment des pages non cochées",
+        )
+    };
+    (number > 0).then(|| many(number, one, several))
 }
 
 /// Les agrégats dont la négociation vient d'une version plus récente : un dessin ne la porte pas.
@@ -405,7 +397,11 @@ pub(super) fn pictured(
     waiting: usize,
     cut: usize,
 ) -> Vec<String> {
-    let mut all = Vec::new();
+    // Ce que l'image n'a pas passe avant ce qu'elle est.
+    let mut all = lacking(waiting, cut);
+    if !is_readable {
+        all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
+    }
     match pixels {
         Some(((width, height), is_reduced)) => {
             let size = format!("{} × {} pixels", count(width as usize), count(height as usize));
@@ -420,10 +416,6 @@ pub(super) fn pictured(
         }
         None => all.push("les textes se cherchent et se copient".to_owned()),
     }
-    if !is_readable {
-        all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
-    }
-    all.extend(lacking(waiting, cut));
     all
 }
 
@@ -447,11 +439,13 @@ pub(super) fn lacking(waiting: usize, cut: usize) -> Vec<String> {
     all
 }
 
-fn said(loss: Loss, number: usize) -> Option<String> {
+pub(super) fn said(loss: Loss, number: usize) -> Option<String> {
     let all = |one: &str, several: &str| Some(many(number, one, several));
     match loss {
-        // Dits ensemble, plus haut.
+        // Dits ensemble : voir [`off`].
         Loss::AddressOff | Loss::PortOff | Loss::VlanOff | Loss::ModeOff | Loss::SpeedOff => None,
+        // Dit en premier, et seulement si des noms sortent : voir [`named_apart`].
+        Loss::DeadExit => None,
         Loss::PortAddress => all("adresse de port n'y est pas", "adresses de ports n'y sont pas"),
         Loss::SparePort => all("port sans câble n'y est pas", "ports sans câble n'y sont pas"),
         Loss::PortDetail => all(
@@ -506,10 +500,6 @@ fn said(loss: Loss, number: usize) -> Option<String> {
             "câble entre deux pages n'y est qu'un renvoi",
             "câbles entre deux pages n'y sont que des renvois",
         ),
-        Loss::DeadExit => all(
-            "renvoi vers une page non cochée n'y est que du texte, sans lien",
-            "renvois vers des pages non cochées n'y sont que du texte, sans lien",
-        ),
         Loss::SharedDevice => all(
             "équipement est sur plusieurs pages\u{a0}: réimporté, il y en aura un par page",
             "équipements sont sur plusieurs pages\u{a0}: réimportés, il y en aura un par page",
@@ -554,6 +544,15 @@ pub fn left(all: &[Left], cited: usize) -> Vec<String> {
 /// Le bouton qui montre celles que l'on ne cite pas : « et 4 autres ».
 pub fn others(number: usize) -> String {
     format!("et {}", many(number, "autre", "autres"))
+}
+
+/// Le bouton qui montre la suite d'un avertissement replié : « Voir les 8 autres ».
+pub fn more(number: usize) -> String {
+    if number == 1 {
+        "Voir l'autre".to_owned()
+    } else {
+        format!("Voir les {} autres", count(number))
+    }
 }
 
 /// Celui qui les cache de nouveau.
@@ -629,9 +628,7 @@ fn listed(all: &[impl AsRef<str>], has_and: bool) -> String {
 /// Pourquoi rien n'est prêt.
 pub fn unmade(why: &Unmade) -> String {
     let code = match why {
-        Unmade::Write(WriteError::TooLarge) => {
-            return "Ce schéma est trop gros pour ce format.".to_owned();
-        }
+        Unmade::TooLarge(format, pages) => return too_large(*format, *pages),
         Unmade::Write(error) => error.code(),
         Unmade::KyfRev(why) => return super::back::refused(why),
         Unmade::Format(error) => error.code(),
@@ -643,6 +640,26 @@ pub fn unmade(why: &Unmade) -> String {
         Unmade::Crash => Failure::Crash.code(),
     };
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
+}
+
+/// Un dessin trop gros : pourquoi, et quoi faire. `pages` : combien il en aurait.
+fn too_large(format: Format, pages: usize) -> String {
+    let name = if format == Format::Visio {
+        "Visio"
+    } else {
+        "draw.io"
+    };
+    if pages > 1 {
+        return format!(
+            "Ces {} pages sont trop grosses pour un seul fichier {name}. Décochez-en une partie, exportez, puis exportez les autres dans un \
+             deuxième fichier.",
+            count(pages)
+        );
+    }
+    format!(
+        "Cette page est trop grosse pour un fichier {name}. Partagez ses équipements entre plusieurs pages, puis exportez-les en plusieurs \
+         fichiers."
+    )
 }
 
 /// Le message de la fin.

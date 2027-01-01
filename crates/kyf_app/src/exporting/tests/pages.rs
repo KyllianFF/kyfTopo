@@ -104,7 +104,9 @@ fn un_dessin_a_toutes_les_pages_choisies() {
         assert_eq!(two.session.sheet().devices()[1].name, "FW-Lyrane");
         // Le cœur et le serveur ont chacun un câble vers un équipement de la page laissée.
         assert!(
-            two.changes.iter().any(|line| line.contains("sans lien")),
+            two.changes
+                .iter()
+                .any(|line| line == "2 renvois nomment des pages non cochées"),
             "{:?}",
             two.changes
         );
@@ -142,7 +144,7 @@ fn un_schema_d_une_page_s_ecrit_comme_avant() {
 fn le_fichier_pour_kyfrev_a_tout_le_schema() {
     let session = three();
     let made = of(&session, Format::KyfRev, NOTHING, &[]);
-    assert_eq!(made.changes, [super::super::back::IMPORTED]);
+    assert_eq!(made.changes, [super::super::back::IMPORTED, texts::EVERY_PAGE]);
     let import = kyfrev::read_with(&made.bytes, |_| true).unwrap();
     let (read, own) = (import.document.explicit(), session.document().explicit());
     assert_eq!((read.devices(), read.links()), (own.devices(), own.links()));

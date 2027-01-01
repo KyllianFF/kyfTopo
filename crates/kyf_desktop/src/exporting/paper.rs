@@ -1,6 +1,6 @@
 //! Le volet d'un PDF (planche 3J) : la feuille telle qu'elle sortira, un avis au plus, puis ce qui se règle.
 
-use super::{Exporting, Picture, SIZE, title, told};
+use super::{Exporting, Picture, SIZE, fold, title};
 use crate::asking::own_list;
 use crate::bar::menu_frame;
 use crate::importing::into_view;
@@ -162,7 +162,7 @@ impl Exporting {
             && !(made.changes.is_empty() && made.lacks.is_none())
         {
             ui.add_space(4.0);
-            told(ui, palette, made, false);
+            fold::told(ui, palette, made, false, &mut self.place.fold);
         }
         ui.add_space(4.0);
     }

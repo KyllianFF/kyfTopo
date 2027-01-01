@@ -10,6 +10,7 @@ use kyf_model::{
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod apart;
 mod images;
 mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.
@@ -850,7 +851,13 @@ fn les_renvois_se_masquent_sans_disparaitre() {
             }
             assert_eq!(made.names, 4, "{case} : deux sur la page, deux dans ses renvois");
             assert_eq!(made.addresses, 1, "{case}");
-            assert!(made.stays.contains("de pages"), "{case} : {:?}", made.stays);
+            // « Masquer les noms » remplace aussi celui des pages que l'image n'a pas.
+            assert_eq!(
+                made.stays.contains("de pages"),
+                !hidden.names,
+                "{case} : {:?}",
+                made.stays
+            );
             let own = made.session.sheet().beyond().map(|beyond| beyond.leads.len());
             assert_eq!(own, Some(2), "{case} : l'aperçu les a aussi");
             if format != Format::Svg {

@@ -28,6 +28,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 mod choice;
+mod fold;
 mod grid;
 mod paper;
 
@@ -124,6 +125,8 @@ struct Place {
     lowest: f32,
     /// La hauteur gardée en bas pour dire ce qui reste lisible, case cochée ou non : la cocher ne pousse rien.
     foot: f32,
+    /// L'avertissement du format montre tout.
+    fold: fold::Fold,
     /// La liste vient de s'ouvrir : le clavier y va. Ou de se refermer : il revient au bouton.
     calls: bool,
 }
@@ -758,13 +761,14 @@ impl Exporting {
             if self.shows(Format::Pdf) {
                 self.sheets(ui, palette, preview);
             } else {
+                // Ce que l'on choisit passe avant ce qui en découle.
+                self.drawn_pages(ui, palette);
                 self.changes(ui, palette);
                 if self.shows(Format::Csv) {
                     self.table(ui, palette, preview);
                 } else {
                     self.preview(ui, palette, preview);
                 }
-                self.drawn_pages(ui, palette);
                 self.backdrop(ui, palette);
             }
             self.values(ui, palette, place.top());
@@ -955,7 +959,7 @@ impl Exporting {
     fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
         match &self.made {
             Some(Ok(made)) => {
-                told(ui, palette, made, made.warns);
+                fold::told(ui, palette, made, made.warns, &mut self.place.fold);
             }
             Some(Err(why)) => framed(ui, palette, &texts::unmade(why), &[], true),
             // Rien ne bouge pendant la première préparation : elle ne dure qu'un instant.
@@ -1468,21 +1472,6 @@ fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns
     let indent = if warns { WARNED } else { 0.0 };
     framed_with(ui, palette, heading, warns, |ui| {
         dotted(ui, palette, lines, indent)
-    });
-}
-
-/// Ce qui change dans ce format, puis ce qu'il ne porte pas. `warns` : avec le triangle.
-fn told(ui: &mut Ui, palette: &Palette, made: &Made, warns: bool) {
-    let indent = if warns { WARNED } else { 0.0 };
-    framed_with(ui, palette, texts::change(made.wish.format), warns, |ui| {
-        dotted(ui, palette, &made.changes, indent);
-        if let Some(lacks) = &made.lacks {
-            let node = dot(ui, palette, (&lacks.line, &lacks.whole), indent);
-            // La liste entière, au survol ; le lecteur d'écran la lit toujours.
-            if lacks.line != lacks.whole {
-                node.on_hover_text(&lacks.whole);
-            }
-        }
     });
 }
 

@@ -3,8 +3,10 @@
 //! Rien ici ne touche le schéma ouvert, son fichier ni l'historique : tout part d'une copie. Les valeurs masquées sont remplacées avant
 //! d'écrire, voir [`mask`]. Les phrases sont dans [`texts`].
 
+mod apart;
 mod back;
 mod drawing;
+mod gravity;
 mod lacks;
 pub mod mask;
 mod picture;
@@ -16,7 +18,7 @@ mod told;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
-use kyf_exchange::to_drawio::{Place, WriteError};
+use kyf_exchange::to_drawio::{Loss, Place, WriteError};
 use kyf_exchange::to_kyfrev;
 use kyf_format::{Access, FormatError, Kept};
 use kyf_layout::Hints;
@@ -176,6 +178,8 @@ pub struct Subject {
 pub enum Unmade {
     /// Dans un dessin.
     Write(WriteError),
+    /// Dans un dessin de ce format : tant de pages n'y tiennent pas.
+    TooLarge(Format, usize),
     /// Dans notre format.
     Format(Arc<FormatError>),
     /// Pour kyfRev : une de ses limites est dépassée.
@@ -304,11 +308,15 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     } else {
         saving.document()
     };
-    // Seule une image n'a que la page que l'on regarde.
-    let has_all = !wish.format.is_picture();
-    let original = if has_all { whole } else { &saving.sheet };
     // Un nom d'une autre page peut se lire sur celle-ci, dans une étiquette ou un titre : on masque ceux de tout le schéma.
     let mut mask = Mask::new(whole, wish.hidden);
+    // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
+    let all = Hidden {
+        names: false,
+        addresses: true,
+    };
+    going(stops)?;
+    let mut probe = Mask::new(whole, all);
     let all_numbers = mask::numbers(whole).count();
     if wish.hides_numbers && all_numbers > 0 {
         mask = mask.with_numbers(whole);
@@ -316,6 +324,18 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     // Sans numéro dans ce schéma, les masquer seuls ne change rien.
     let is_masked = wish.hidden.any() || wish.hides_numbers && all_numbers > 0;
     going(stops)?;
+    // D'ici à la fin, ce qui n'est que sur une page laissée n'existe plus : ni écrit, ni compté, ni dit.
+    let apart = apart::left(whole, &wish, saving.page);
+    let whole = &apart::reduced(whole, &apart, &wish).map_err(Unmade::Model)?;
+    // Seule une image n'a que la page que l'on regarde.
+    let has_all = !wish.format.is_picture();
+    let sheet;
+    let original = if has_all {
+        whole
+    } else {
+        sheet = whole.on_page(saving.page);
+        &sheet
+    };
     // Un renvoi dit un équipement et une page qui ne sont pas sur celle que l'on dessine : tout se masque, puis on prend la page.
     let entire = if is_masked {
         Arc::new(mask.document(whole, stops)?)
@@ -329,14 +349,6 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     };
 
     let mut names = original.devices().len();
-    // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
-    let all = Hidden {
-        names: false,
-        addresses: true,
-    };
-    going(stops)?;
-    let mut probe = Mask::new(whole, all);
-    going(stops)?;
     let addresses;
     // Où ce format écrit un texte.
     let mut places: HashSet<Place> = HashSet::new();
@@ -346,6 +358,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut session, mut closer) = (None, (false, false));
     let (mut readable, mut page) = (Readable::default(), saving.page);
     let has_numbers;
+    let mut named_apart = 0;
     let (bytes, mut changes) = match wish.format {
         Format::Kyftopo | Format::KyfRev => {
             let fields = mask::addresses(original).filter(|text| !text.trim().is_empty());
@@ -385,7 +398,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::DrawIo | Format::Visio => {
             // Tout est déjà masqué : ce qui écrit n'a plus rien à cacher, et rien à laisser passer.
-            let drawn = drawing::draw(subject, &entire, (wish.format, &wish.sheets.apart), stops)?;
+            let drawn = drawing::draw(saving, (whole, &entire), (wish.format, &wish.sheets.apart), stops)?;
             page = drawn.page;
             // Seuls comptent les textes que ce dessin écrit : ni les ports qu'il tait, ni une adresse qu'il ne montre pas.
             mask.forget();
@@ -406,22 +419,25 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let report = &drawn.report;
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
-            let mut changes = texts::changes(report);
-            changes.extend(told::missing(&drawn.sources));
+            let mut more = told::missing(&drawn.sources);
+            more.extend(crate::relations::left_out(&drawn.sources));
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
             let newer = drawn.count_aggregates(|group| !saving.kept.unknown_negotiation(group).is_empty());
-            changes.extend(texts::newer_negotiations(newer));
-            changes.extend(crate::relations::left_out(&drawn.sources));
-            (drawn.bytes, changes)
+            more.extend(texts::newer_negotiations(newer));
+            if !wish.hidden.names {
+                named_apart = report.count(Loss::DeadExit);
+            }
+            (drawn.bytes, gravity::sorted(report, more))
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
             let own = redrawn(&document, &saving.memory, &entire, wish.following);
             mask.forget();
             let all = ((&**whole, &**original), &own, &*saving.memory);
-            let drawn = picture::draw(all, &wish, sight, (&mut mask, &mut probe), stops)?;
+            let drawn = picture::draw(all, (&wish, &apart), sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             let told = drawn.told;
+            named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (shot, warns) = (Some(drawn.shot), drawn.warns);
@@ -430,8 +446,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::Pdf => {
             mask.forget();
-            let printed = sheets::print(saving, &document, &wish, (&mut mask, &mut probe), stops)?;
+            let printed = sheets::print(saving, (whole, &document), &wish, (&mut mask, &mut probe), stops)?;
             let told = printed.told;
+            named_apart = told.apart;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
             (album, said) = (Some(Arc::new(printed.album)), Some(printed.stays));
@@ -465,8 +482,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
     };
     if !has_all && whole.page_count() > 1 {
-        changes.push(texts::one_page(&kyf_edit::page_name(whole, saving.page)));
+        changes.insert(0, texts::one_page(&kyf_edit::page_name(whole, saving.page)));
     }
+    // Avant tout le reste : c'est ce que l'on montrerait sans le vouloir.
+    let named = texts::named_apart(named_apart, wish.format.is_picture());
+    changes.splice(0..0, named);
     let lacks = Lacks::of(original, wish.format, closer);
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));

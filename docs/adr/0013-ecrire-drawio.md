@@ -59,6 +59,12 @@ La lecture a été complétée pour cela : débit et VLAN de chaque bout, port h
 
 Un câble dont l'autre bout est ailleurs devient un renvoi : un trait et un cadre « vers SW-3, Étage 1 », avec le nom entier. Le cadre porte un lien de page (`data:page/id,page-2`), la forme que draw.io écrit lui-même. Vers une page non cochée, le texte reste sans lien. Notre lecture reconnaît ces décors et ne les prend pas pour des équipements.
 
+**Une page non cochée ne laisse rien.** Rien de ce qui ne vient que d'elle n'entre dans le fichier : ni ses équipements, ni ses VLAN, même déclarés pour tout le schéma, ni leurs numéros sur l'étiquette d'un câble, ni ce que l'on compte ou dit perdu. Le schéma est réduit une fois, dans `kyf_app::exporting::apart`, avant d'être écrit : la même règle vaut pour draw.io, Visio et le PDF, et pour une image, qui n'a que la page regardée. Un VLAN dont aucune page ne se sert reste : il est à tout le schéma. Une image et un PDF gardent aussi le numéro du VLAN que l'on suit : on l'a demandé.
+
+**Une seule exception** : un renvoi vers une page non cochée garde le nom de l'équipement d'en face et celui de sa page. La page cochée les montre à l'écran ; sans eux, le câble n'irait nulle part. L'avertissement le dit en premier, une fois, avec leur nombre : « 2 renvois nomment des pages non cochées ». « Masquer les noms » les remplace tous les deux, la page par « Page 3 ».
+
+kyfTopo, kyfRev et le tableau n'ont pas de pages à cocher : ils les écrivent toutes.
+
 `write_pages` ne sait rien masquer, exprès : un renvoi nomme un équipement d'une autre page, donc le schéma entier se masque avant que l'on prenne ses pages.
 
 **Choix faits au plus prudent**

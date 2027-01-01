@@ -2,8 +2,9 @@
 //!
 //! Un schéma d'une page s'écrit seul, sous son titre. Dès qu'il en a deux, chaque page porte son nom, et un renvoi mène à la sienne.
 
-use super::{Format, Subject, Unmade, going};
-use kyf_exchange::to_drawio::{self, Look, Options, Place, Report, Sheet};
+use super::{Format, Unmade, going};
+use crate::files::Saving;
+use kyf_exchange::to_drawio::{self, Look, Options, Place, Report, Sheet, WriteError};
 use kyf_exchange::to_visio;
 use kyf_layout::Layout;
 use kyf_model::{Document, ObjectId};
@@ -39,28 +40,31 @@ pub(super) fn chosen(document: &Document, apart: &BTreeSet<usize>) -> Vec<usize>
     all.filter(|page| !apart.contains(page)).collect()
 }
 
-/// Écrit ces pages. `entire` : le schéma déjà masqué.
+/// Écrit ces pages. `whole` : le schéma, sans ce qui n'est que sur les pages laissées. `entire` : le même, déjà masqué.
 pub(super) fn draw(
-    subject: &Subject,
-    entire: &Arc<Document>,
+    saving: &Saving,
+    (whole, entire): (&Arc<Document>, &Arc<Document>),
     (format, apart): (Format, &BTreeSet<usize>),
     stops: &dyn Fn() -> bool,
 ) -> Result<Drawn, Unmade> {
-    let (saving, whole) = (&subject.saving, subject.saving.document());
     let Options { theme, legend, .. } = Options::default();
     let pages = chosen(whole, apart);
+    let refused = |error| match error {
+        WriteError::TooLarge => Unmade::TooLarge(format, pages.len()),
+        error => Unmade::Write(error),
+    };
     let (Some(first), true) = (pages.first(), whole.page_count() > 1) else {
         let document = entire.on_page(saving.page);
         let layout = kyf_layout::layout_after(&document, &saving.memory);
         let options = Options::default();
         let (bytes, report) = if format == Format::DrawIo {
-            let export = to_drawio::write(&document, &layout, &options).map_err(Unmade::Write)?;
+            let export = to_drawio::write(&document, &layout, &options).map_err(refused)?;
             (export.text.into_bytes(), export.report)
         } else {
-            let export = to_visio::write(&document, &layout, &options).map_err(Unmade::Write)?;
+            let export = to_visio::write(&document, &layout, &options).map_err(refused)?;
             (export.bytes, export.report)
         };
-        let before = Arc::clone(&saving.sheet);
+        let before = whole.on_page(saving.page);
         let leaf = Leaf {
             before: Arc::clone(&before),
             name: String::new(),
@@ -99,10 +103,10 @@ pub(super) fn draw(
     let sheets: Vec<Sheet> = sheets.collect();
     let look = Look { theme, legend };
     let (bytes, report) = if format == Format::DrawIo {
-        let export = to_drawio::write_pages(&sheets, look).map_err(Unmade::Write)?;
+        let export = to_drawio::write_pages(&sheets, look).map_err(refused)?;
         (export.text.into_bytes(), export.report)
     } else {
-        let export = to_visio::write_pages(&sheets, look).map_err(Unmade::Write)?;
+        let export = to_visio::write_pages(&sheets, look).map_err(refused)?;
         (export.bytes, export.report)
     };
     let sources = if pages.len() == whole.page_count() {

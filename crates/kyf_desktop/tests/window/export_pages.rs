@@ -119,11 +119,115 @@ fn le_choix_des_pages_n_est_que_la_ou_il_sert() {
     }
 }
 
+/// Ce que dit l'avertissement de ce format, ligne par ligne.
+fn warning(window: &Window, format: Format) -> Vec<String> {
+    let nodes = window.root().children_recursive();
+    // Un texte a une valeur, et un bouton un nom.
+    let texts = nodes.filter_map(|node| {
+        let node = node.accesskit_node();
+        node.label().or_else(|| node.value())
+    });
+    let after = texts.skip_while(|text| text != texts::change(format)).skip(1);
+    after.take_while(|text| !text.starts_with("Voir ")).collect()
+}
+
+/// Le bouton qui en montre la suite.
+fn more(window: &Window) -> String {
+    let nodes = window.root().children_recursive();
+    let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
+    labels.find(|label| label.starts_with("Voir les ")).unwrap()
+}
+
+/// Décoche « Étage 1 », que nomme un renvoi.
+fn leave_one(bench: &mut Bench) {
+    last(&bench.window, LIST).focus();
+    bench.window.run();
+    press(bench, LIST);
+    press(bench, "Étage 1, 3 équipements");
+    ready(bench);
+    bench.key(Modifiers::NONE, Key::Escape);
+    bench.window.run();
+}
+
+/// Deux pages que Visio ne prendrait pas ensemble : les mêmes équipements sur l'une et sur l'autre.
+#[cfg(windows)]
+fn heavy() -> Document {
+    let own = kyf_app::samples::generated(1_600).unwrap();
+    let pages = ["Étage 1", "Étage 2"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    });
+    let mut devices = own.devices().to_vec();
+    for device in &mut devices {
+        device.elsewhere = vec![Presence {
+            page: pages[1].id.clone(),
+            position: device.position,
+        }];
+    }
+    Document::paged("Campus", pages.into(), devices, own.links().to_vec()).unwrap()
+}
+
+/// Ce que l'on choisit passe avant ce qui en découle, à toutes les tailles.
+#[test]
+fn les_pages_passent_avant_l_avertissement() {
+    for size in [[470.0, 540.0], [900.0, 740.0], [1280.0, 800.0]] {
+        for (card, line, format) in [
+            (DRAWIO, "draw.io", Format::DrawIo),
+            (VISIO, "Visio (.vsdx)", Format::Visio),
+        ] {
+            let bench = open(builder(Theme::Light, size, 1.0), joined(), (card, line));
+            let top = |label: &str| last(&bench.window, label).rect().top();
+            assert!(top(LIST) < top(texts::change(format)), "{card} à {size:?}");
+        }
+    }
+}
+
+/// Quatre lignes, les plus graves, puis un bouton pour les autres : à la souris et au clavier, qui reste sur lui.
+#[test]
+fn l_avertissement_se_replie_apres_quatre_lignes() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = open(
+            builder(Theme::Light, size, 1.0),
+            joined(),
+            (VISIO, "Visio (.vsdx)"),
+        );
+        leave_one(&mut bench);
+        let first = warning(&bench.window, Format::Visio);
+        assert_eq!(first.len(), 4, "{first:?}");
+        // Le cœur est sur deux pages, et chacune a son renvoi.
+        assert_eq!(first[0], "2 renvois nomment des pages non cochées");
+        let more = more(&bench.window);
+
+        // On y arrive par Tab depuis les pages, juste au-dessus.
+        last(&bench.window, "Pages\u{a0}: 3 pages").focus();
+        bench.window.run();
+        bench.key(Modifiers::NONE, Key::Tab);
+        bench.window.run();
+        assert_eq!(focused(&bench.window).as_deref(), Some(&*more));
+        bench.key(Modifiers::NONE, Key::Enter);
+        bench.window.run();
+        let all = warning(&bench.window, Format::Visio);
+        assert_eq!(more, texts::more(all.len() - 4), "{all:?}");
+        assert_eq!(all[..4], first[..]);
+        assert_eq!(focused(&bench.window).as_deref(), Some(texts::FEWER));
+        let place = last(&bench.window, texts::FEWER).rect();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size.into());
+        assert!(screen.contains_rect(place), "le bouton se voit : {place:?}");
+        bench.key(Modifiers::NONE, Key::Space);
+        bench.window.run();
+        assert_eq!(warning(&bench.window, Format::Visio), first);
+        assert_eq!(focused(&bench.window).as_deref(), Some(&*more));
+        press(&mut bench, &more);
+        assert_eq!(warning(&bench.window, Format::Visio), all);
+    }
+}
+
 /// Le nom d'un fichier qui existe : aucun remplacement n'est proposé, même si Windows a déjà eu un oui.
 #[test]
 fn le_fichier_pour_kyfrev_est_toujours_un_nouveau_fichier() {
     let mut bench = open(small(), joined(), (KYFREV, "kyfRev (.json)"));
     assert!(shows(&bench.window, "Dans kyfRev, ceci change\u{a0}:"));
+    assert!(shows(&bench.window, texts::EVERY_PAGE));
     let there = bench.folder.at("Agence.json");
     std::fs::write(&there, b"l'original").unwrap();
     bench.plan(&[&there]);
@@ -185,7 +289,7 @@ fn les_images_des_pages_s_ecrivent_si_on_les_demande() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
     let drawio = |builder| open(builder, joined(), (DRAWIO, "draw.io"));
-    let scenes: [(&str, Act); 6] = [
+    let scenes: [(&str, Act); 11] = [
         ("w1-drawio", drawio),
         ("w2-visio-pages", |builder| {
             let mut bench = open(builder, joined(), (VISIO, "Visio (.vsdx)"));
@@ -222,6 +326,40 @@ fn les_images_des_pages_s_ecrivent_si_on_les_demande() {
             });
             bench
         }),
+        ("w7-visio-replie", |builder| {
+            let mut bench = open(builder, joined(), (VISIO, "Visio (.vsdx)"));
+            leave_one(&mut bench);
+            bench
+        }),
+        ("w8-visio-ouvert", |builder| {
+            let mut bench = open(builder, joined(), (VISIO, "Visio (.vsdx)"));
+            leave_one(&mut bench);
+            let more = more(&bench.window);
+            press(&mut bench, &more);
+            bench
+        }),
+        ("w9-drawio-masque", |builder| {
+            let mut bench = open(builder, joined(), (DRAWIO, "draw.io"));
+            leave_one(&mut bench);
+            hide(&mut bench, "noms d'équipements");
+            bench
+        }),
+        ("w10-visio-trop-gros", |builder| {
+            let mut bench = siege(builder);
+            bench.start_from(heavy());
+            begin(&mut bench);
+            if has(&bench.window, VISIO) {
+                press(&mut bench, VISIO);
+            } else {
+                press(&mut bench, &format!("Format\u{a0}: {KYFTOPO}"));
+                press(&mut bench, "Visio (.vsdx)");
+            }
+            bench.until("le refus", |window| {
+                window.query_all_by_label_contains("Décochez-en").next().is_some()
+            });
+            bench
+        }),
+        ("w11-svg", |builder| open(builder, joined(), (SVG, "Image SVG"))),
         ("w6-nom-pris", |builder| {
             let mut bench = open(builder, joined(), (KYFREV, "kyfRev (.json)"));
             let there = bench.folder.at("Agence.json");
@@ -242,5 +380,22 @@ fn les_images_des_pages_s_ecrivent_si_on_les_demande() {
                 bench.window.render().unwrap().save(path).unwrap();
             }
         }
+    }
+}
+
+/// L'anneau du clavier autour des pages se voit en entier, même en haut de ce qui défile.
+#[test]
+fn l_anneau_des_pages_n_est_pas_coupe() {
+    for size in [[900.0, 740.0], [1280.0, 800.0]] {
+        let mut bench = open(
+            builder(Theme::Light, size, 1.0),
+            joined(),
+            (VISIO, "Visio (.vsdx)"),
+        );
+        last(&bench.window, LIST).focus();
+        bench.window.run();
+        let button = last(&bench.window, LIST).rect().top();
+        let format = last(&bench.window, "Format").rect().top();
+        assert!(button >= format + 3.0, "{size:?} : {button} sous {format}");
     }
 }

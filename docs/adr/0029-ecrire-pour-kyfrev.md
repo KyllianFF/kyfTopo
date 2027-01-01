@@ -10,6 +10,8 @@
 
 **Une limite dépassée arrête l'export**, avec les deux nombres : plus de 256 ports par membre de pile (`XCH-022`), un texte trop long (`XCH-023`), un fichier de plus de 8 Mo (`XCH-024`). Rien n'est coupé à la place de l'utilisateur.
 
+**Toutes les pages y sont**, et la fenêtre le dit : ce format n'a pas de pages à cocher.
+
 **Masqué**, il suit la même règle que les autres formats, identifiants refaits.
 
 **Supposé, faute d'avoir kyfRev sous la main**

@@ -42,6 +42,9 @@ pub(super) fn write(
             .map(|(left, number)| said(left, number)),
     );
     all.push(IMPORTED.to_owned());
+    if document.page_count() > 1 {
+        all.push(texts::EVERY_PAGE.to_owned());
+    }
     Ok((export.text.into_bytes(), all))
 }
 
