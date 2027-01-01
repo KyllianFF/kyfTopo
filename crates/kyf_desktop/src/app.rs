@@ -424,10 +424,9 @@ impl App {
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_properties(ui, &whole);
-        let aside = bare.with_drawer(ui, self.drawer.width()).right();
-        let whole = whole.with_legend(self.legend.takes(size.x, aside));
-        let bars = whole.with_drawer(ui, self.drawer.width());
-        let bars = bars.with_drawer_below(self.drawer.height());
+        let bars = self.with_drawer(ui, &whole);
+        // La vue nue ne connaît pas le tiroir : ce qu'il prend à la légende ne la déplace pas.
+        let whole = whole.with_legend(self.legend.takes(size.x, 0.0));
         let is_held = self.tools.is_busy() || self.meter.running();
         // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
         let shown = self.open.shown();
@@ -607,6 +606,8 @@ impl App {
         asks.extend(bars.show(ui, &palette, &state));
         let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
         let top = bars.top() - EDGE + BETWEEN;
+        let drawer = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
+        self.legend.give_way(size.x, drawer);
         self.legend.show(ui, &palette, self.open.session(), top, bottom);
         let loupe = self.files.title_bar.loupe();
         if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {
@@ -666,6 +667,13 @@ impl App {
         // Ce qui vient de changer se calcule et part vers le disque sans attendre l'image suivante.
         self.compute(ui.ctx());
         self.turn_again(ui.ctx());
+    }
+
+    /// Les barres avec le tiroir, puis la légende s'il lui laisse la place. `whole` : sans eux.
+    fn with_drawer(&self, ui: &Ui, whole: &Bars) -> Bars {
+        let bars = whole.with_drawer(ui, self.drawer.width());
+        let legend = self.legend.takes(ui.max_rect().width(), bars.right());
+        bars.with_drawer_below(self.drawer.height()).with_legend(legend)
     }
 
     /// Où se pose un message, au-dessus du bord. `stays` : le catalogue reste ouvert, et le message passe au-dessus de lui.

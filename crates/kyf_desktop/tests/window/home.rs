@@ -3,6 +3,7 @@
 use super::*;
 use kyf_app::files::{Drawing, Past, Recent, RecentId, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
+use std::sync::Condvar;
 
 #[path = "past.rs"]
 mod past;
@@ -1842,9 +1843,17 @@ fn quitter_les_versions_autrement() {
 /// Fermé avant que son plan n'arrive, un schéma le reçoit derrière l'accueil : son aperçu a ses câbles à leur place.
 #[test]
 fn un_schema_ferme_trop_vite_recoit_son_plan() {
+    // Le calcul attend que les deux schémas soient fermés : une durée ne suffirait pas sur un poste chargé.
+    static IS_CLOSED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
     let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
     bench.window.state_mut().compute_with(|draft| {
-        std::thread::sleep(Duration::from_millis(300));
+        let is_closed = IS_CLOSED.0.lock().unwrap();
+        drop(
+            IS_CLOSED
+                .1
+                .wait_while(is_closed, |is_closed| !*is_closed)
+                .unwrap(),
+        );
         draft.compute()
     });
     // Deux à la suite, pour un seul calcul à la fois.
@@ -1859,10 +1868,13 @@ fn un_schema_ferme_trop_vite_recoit_son_plan() {
         let closed = window.state().tabs().closed_drafts();
         closed.filter(|tab| tab.session().draft().is_some()).count()
     };
-    assert!(
-        late(&bench.window) > 0,
+    assert_eq!(
+        late(&bench.window),
+        2,
         "le calcul doit arriver après la fermeture"
     );
+    *IS_CLOSED.0.lock().unwrap() = true;
+    IS_CLOSED.1.notify_all();
     bench.until("leurs plans", |window| late(window) == 0);
     for tab in bench.window.state().tabs().closed_drafts() {
         let session = tab.session();

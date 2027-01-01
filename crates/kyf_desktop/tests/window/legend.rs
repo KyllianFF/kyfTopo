@@ -2,7 +2,8 @@
 
 use super::display::{bar_button, plain, press, set, show, undo, with};
 use super::modify::{at, click, focused};
-use super::ports::key;
+use super::ports::{id, key, places, put, view};
+use super::properties::{DRAWER, alt_enter};
 use super::swap::{choose, open_ports};
 use super::*;
 use kyf_app::display::Level;
@@ -301,6 +302,154 @@ fn elle_laisse_leur_place_aux_autres_panneaux() {
     }
 }
 
+/// Choisit cet équipement et ouvre ses propriétés, la légende déjà là.
+fn open_both(window: &mut Window, name: &str) {
+    if !is_shown(window, NAME) {
+        open_legend(window);
+        if window.ctx.content_rect().width() < 620.0 {
+            title(window);
+        }
+    }
+    let own = id(window, name);
+    window.state_mut().session_mut().select(Some(own));
+    alt_enter(window);
+}
+
+/// Le tiroir des propriétés et la légende ensemble, en bas comme à droite : aucun panneau n'en couvre un autre.
+#[test]
+fn le_tiroir_et_la_legende_tiennent_ensemble() {
+    for size in [
+        [470.0, 540.0],
+        [620.0, 540.0],
+        [900.0, 700.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        let mut window = plain(size);
+        open_legend(&mut window);
+        if size[0] < 620.0 {
+            title(&mut window);
+        }
+        for name in ["SW-Core", "SRV-Web", "Tel-201"] {
+            let before = view(&window);
+            open_both(&mut window, name);
+            let (legend, drawer) = (area(&window, NAME), area(&window, DRAWER));
+            let what = format!("{size:?} {name} {legend:?} {drawer:?}");
+            assert!(is_shown(&window, DRAWER) && is_shown(&window, NAME), "{what}");
+            assert!(!legend.intersects(drawer), "{what}");
+            assert!(legend.top() >= area(&window, STEPS).bottom(), "{what}");
+            if is_shown(&window, "Outils") {
+                assert!(!legend.intersects(area(&window, "Outils")), "{what}");
+            }
+            // Sans la place pour les deux, elle se plie : l'équipement se voit toujours.
+            assert_eq!(legend.width() < 110.0, size[0] < 900.0, "{what}");
+            let small = area(&window, "Équipement choisi");
+            assert!(
+                !is_shown(&window, "Équipement choisi") || !small.intersects(legend),
+                "{what} {small:?}"
+            );
+            let (icon, text) = places(&window, name);
+            let whole = text.map_or(icon, |text| icon.union(text));
+            assert!(
+                !whole.intersects(legend) && !whole.intersects(drawer),
+                "{what} {whole:?}"
+            );
+            key(&mut window, Key::Escape);
+            settle(&mut window);
+            assert!(!is_shown(&window, DRAWER), "{what}");
+            let back = view(&window);
+            let gap = (back.origin.x - before.origin.x).abs() + (back.origin.y - before.origin.y).abs();
+            assert!(gap < 1e-6, "{what} : le plan revient");
+            assert!(area(&window, NAME).width() > 200.0, "{what} : elle se rouvre");
+        }
+    }
+}
+
+/// Pliée pour le tiroir, un clic sur son titre la déplie, et un autre la plie pour de bon.
+#[test]
+fn pliee_pour_le_tiroir_elle_s_ouvre_d_un_clic() {
+    let mut window = plain([620.0, 540.0]);
+    open_both(&mut window, "SW-Core");
+    title(&mut window);
+    assert!(is_shown(&window, DRAWER) && area(&window, NAME).width() > 200.0);
+    title(&mut window);
+    assert!(area(&window, NAME).width() < 110.0);
+    window.state_mut().session_mut().select(None);
+    settle(&mut window);
+    assert!(!is_shown(&window, DRAWER) && area(&window, NAME).width() < 110.0);
+}
+
+/// Le plan glisse pour le tiroir, mais ne pousse pas l'équipement sous la légende, même si son texte est trop long pour la place.
+#[test]
+fn le_plan_ne_glisse_pas_sous_la_legende() {
+    let mut window = plain([900.0, 700.0]);
+    let device = |name: &str, x: f64| {
+        let mut device = Device::new(ObjectId::new(name), "switch", name, Position { x, y: 0.0 });
+        device.address = Some("2001:db8:1234:5678:9abc:def0:1234:5678/128".to_owned());
+        device
+    };
+    let document = Document::new("Long", vec![device("A", 0.0), device("B", 900.0)], Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(&mut window);
+    open_legend(&mut window);
+    put(&mut window, "B", egui::pos2(600.0, 300.0));
+    let before = places(&window, "B").0;
+    open_both(&mut window, "B");
+    let (icon, text) = places(&window, "B");
+    let whole = text.map_or(icon, |text| icon.union(text));
+    let legend = area(&window, NAME);
+    assert!(icon.left() < before.left() - 50.0, "{before:?} {icon:?}");
+    assert!(whole.left() >= legend.right(), "{whole:?} {legend:?}");
+}
+
+/// Le tiroir peut prendre sa place à la légende : la vue d'avant lui revient quand même.
+#[test]
+fn le_tiroir_rend_la_vue_meme_sans_place_pour_la_legende() {
+    let mut window = plain([860.0, 700.0]);
+    open_legend(&mut window);
+    press(&mut window, "Tout voir");
+    settle(&mut window);
+    let before = view(&window);
+    open_both(&mut window, "SW-Core");
+    key(&mut window, Key::Escape);
+    settle(&mut window);
+    let back = view(&window);
+    let gap = (back.origin.x - before.origin.x).abs() + (back.origin.y - before.origin.y).abs();
+    assert!(
+        gap < 1e-6 && (back.zoom - before.zoom).abs() < 1e-9,
+        "{before:?} {back:?}"
+    );
+}
+
+/// Tiroir à droite, « Tout voir » laisse la place aux deux.
+#[test]
+fn tout_voir_laisse_la_place_a_la_legende_et_au_tiroir() {
+    for size in [[900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = plain(size);
+        open_both(&mut window, "SW-Core");
+        press(&mut window, "Tout voir");
+        settle(&mut window);
+        let (legend, drawer) = (area(&window, NAME), area(&window, DRAWER));
+        assert!(is_shown(&window, DRAWER), "{size:?}");
+        let names: Vec<String> = window
+            .state()
+            .session()
+            .document()
+            .devices()
+            .iter()
+            .map(|one| one.name.clone())
+            .collect();
+        for name in names {
+            let (icon, text) = places(&window, &name);
+            let whole = text.map_or(icon, |text| icon.union(text));
+            assert!(
+                whole.left() >= legend.right() && whole.right() <= drawer.left(),
+                "{size:?} {name} {whole:?} {legend:?} {drawer:?}"
+            );
+        }
+    }
+}
+
 /// Le magenta ne dit que le clavier.
 #[test]
 fn rien_n_y_est_magenta_sans_le_clavier() {
@@ -356,7 +505,7 @@ mod images {
             window.event(Event::PointerGone);
         }
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 6] = [
+        let scenes: [(&str, Act); 8] = [
             ("b1-menu", |window| {
                 whole(window);
                 show(window);
@@ -377,6 +526,17 @@ mod images {
                 set(window, Level::Names.over(LabelSettings::default()));
                 whole(window);
             }),
+            ("b7-tiroir", |window| {
+                open_both(window, "SW-Core");
+                window.event(Event::PointerGone);
+            }),
+            ("b8-tiroir-tout-voir", |window| {
+                open_both(window, "SW-Core");
+                if window.query_by_label("Tout voir").is_some() {
+                    press(window, "Tout voir");
+                }
+                window.event(Event::PointerGone);
+            }),
             ("b6-lecture-clavier", |window| {
                 window.state_mut().session_mut().freeze(true);
                 show(window);
@@ -391,7 +551,13 @@ mod images {
             (Theme::Dark, "fonce"),
             (Theme::Dark, "contraste"),
         ] {
-            for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+            for size in [
+                [470.0, 540.0],
+                [620.0, 540.0],
+                [900.0, 700.0],
+                [1280.0, 800.0],
+                [3440.0, 1440.0],
+            ] {
                 for (name, act) in scenes {
                     let file = format!("{name}-{tone}-{}x{}.png", size[0], size[1]);
                     if !only.split(',').all(|part| file.contains(part)) {

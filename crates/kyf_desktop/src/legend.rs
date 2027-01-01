@@ -20,7 +20,7 @@ pub const WIDTH: f32 = 232.0;
 /// Ce que son cadre et sa marge prennent de chaque côté.
 const FRAME: f32 = 5.0;
 /// La place du plan, au moins, pour que « Tout voir » se fasse à côté d'elle. En dessous, elle en couvre un coin.
-const ROOM: f32 = 320.0;
+const ROOM: f32 = 240.0;
 /// Hauteur de son titre, et d'une ligne.
 const TITLE: f32 = 24.0;
 const ROW: f32 = 23.0;
@@ -38,6 +38,10 @@ const CHEVRON: f32 = 14.0;
 pub struct Panel {
     is_on: bool,
     is_folded: bool,
+    /// Le tiroir est ouvert et ne lui laisse pas sa place.
+    is_squeezed: bool,
+    /// Pliée pour cela : elle cacherait l'équipement que le tiroir montre. Un clic sur son titre la déplie quand même.
+    gives_way: bool,
     /// Tous les VLAN se montrent, même au-delà de [`words::MOST`].
     is_whole: bool,
     /// Le bouton qui vient de remplacer un autre prend le clavier.
@@ -66,12 +70,20 @@ impl Panel {
     /// Ce qu'elle prend au plan à gauche, avec sa marge. `right` : ce que le tiroir prend déjà à droite. Zéro si elle est fermée ou pliée,
     /// ou s'il ne resterait pas assez de plan à côté d'elle.
     pub fn takes(&self, window: f32, right: f32) -> f32 {
-        let own = WIDTH + EDGE;
-        let has_room = window - 4.0 * EDGE - right - own >= ROOM;
-        if self.is_on && !self.is_folded && has_room {
-            own
+        let opens = self.is_on && !self.is_folded;
+        if opens && has_room(window, right) {
+            WIDTH + EDGE
         } else {
             0.0
+        }
+    }
+
+    /// Le tiroir vient de s'ouvrir, de se fermer ou de changer de taille : elle se plie s'il ne lui laisse pas sa place, puis se rouvre.
+    /// `drawer` : ce qu'il prend à droite, s'il est ouvert.
+    pub fn give_way(&mut self, window: f32, drawer: Option<f32>) {
+        let is_squeezed = drawer.is_some_and(|right| !has_room(window, right));
+        if is_squeezed != self.is_squeezed {
+            (self.is_squeezed, self.gives_way) = (is_squeezed, is_squeezed);
         }
     }
 
@@ -89,7 +101,7 @@ impl Panel {
         };
         // Trop longue, elle défile à partir de la moitié de la fenêtre.
         let tall = (ui.max_rect().height() / 2.0).min(bottom - top) - TITLE - 2.0 * FRAME;
-        let is_shut = self.is_folded || tall < LEAST;
+        let is_shut = self.is_folded || self.gives_way || tall < LEAST;
         island(
             ui,
             palette,
@@ -101,7 +113,7 @@ impl Panel {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let title = self.title(ui, palette, is_shut);
                 if title.clicked() {
-                    self.is_folded = !is_shut;
+                    (self.is_folded, self.gives_way) = (!is_shut, false);
                     ui.ctx().request_repaint();
                 }
                 if is_shut {
@@ -242,6 +254,11 @@ impl Panel {
             }
         });
     }
+}
+
+/// Vrai s'il reste assez de plan à côté d'elle. `right` : ce que le tiroir prend à droite.
+fn has_room(window: f32, right: f32) -> bool {
+    window - 4.0 * EDGE - right - WIDTH - EDGE >= ROOM
 }
 
 /// Une ligne : son signe, peint par `sign`, puis son nom. `left` : où commence le nom. Trop long, il finit par des points, et se lit entier
