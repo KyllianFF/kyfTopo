@@ -20,6 +20,7 @@ pub mod home;
 mod importing;
 mod input;
 mod insert;
+mod legend;
 mod menu;
 pub mod meter;
 #[cfg(windows)]

@@ -1,10 +1,10 @@
 //! Ce que le tiroir dessine : l'en-tête, les onglets, puis les champs.
 
 use super::pieces::{Note, Tone, choice, label, steps};
-use super::{Active, Ask, Enter, Entry, Others, Properties, Tab, Typed, entry_id};
+use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
 use crate::bar::drop_down;
 use crate::drawings::Drawings;
-use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong, written as letters};
+use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
     Button, Field, GAP, Glyph, Line, SMALL_HEIGHT, SOON, announce, bound, bound_to, clip_node, enter_field,
     focus_ring, menu_rule, scroll_edge, scroll_style, written,
@@ -13,13 +13,11 @@ use eframe::egui::{
     self, Color32, Event, Id, Key, Order, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2, WidgetInfo, accesskit::Role, pos2, text_edit::TextEditState, vec2,
 };
-use kyf_app::addresses::AddressBook;
 use kyf_app::details::{self, DeviceDetails, FieldError};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
-use kyf_scene::font::Face;
 
 /// Hauteur de l'en-tête et de la rangée des onglets, filet compris.
 const HEAD: f32 = 59.0;
@@ -36,7 +34,7 @@ const TAB_PAD: (f32, f32) = (6.0, 4.0);
 /// Entre un onglet et son nombre.
 const COUNT: f32 = 4.0;
 /// Marges du corps, puis entre deux rangées, et entre un libellé et son champ.
-const BODY_PAD: Vec2 = vec2(12.0, 11.0);
+pub(super) const BODY_PAD: Vec2 = vec2(12.0, 11.0);
 const ROWS: f32 = 9.0;
 const UNDER_LABEL: f32 = 3.0;
 /// Un équipement dont la place ne bouge pas.
@@ -57,12 +55,14 @@ pub struct See<'a> {
 }
 
 /// Une valeur du schéma, et le champ où elle se change.
-struct Row<'a> {
-    device: &'a ObjectId,
-    field: Entry,
-    value: &'a str,
-    hint: &'a str,
-    font: egui::FontId,
+pub(super) struct Row<'a> {
+    pub device: &'a ObjectId,
+    pub field: Entry,
+    /// Ce que dit le lecteur d'écran.
+    pub name: &'a str,
+    pub value: &'a str,
+    pub hint: &'a str,
+    pub font: egui::FontId,
 }
 
 impl Properties {
@@ -79,6 +79,7 @@ impl Properties {
             ui.max_rect().min,
             refusal.as_deref().unwrap_or_default(),
         );
+        self.hush(see.work);
         announce(ui, "saisie gardée", ui.max_rect().min, &self.said);
         let Some((room, target)) = self.room.zip(self.target.clone()) else {
             return asks;
@@ -300,6 +301,7 @@ impl Properties {
         let tabs = Tab::ALL.map(|tab| {
             let count = match tab {
                 Tab::Ports => own.ports,
+                Tab::Network => own.addresses,
                 _ => 0,
             };
             let is_on = tab == self.tab;
@@ -428,6 +430,7 @@ impl Properties {
         let row = Row {
             device,
             field: Entry::Name,
+            name: Entry::Name.label(),
             value: name,
             hint: "",
             font: regular(TEXT),
@@ -445,74 +448,42 @@ impl Properties {
         asks.extend(asked.map(|(size, _)| Ask::Size(*size)));
     }
 
-    fn network(
+    /// Un champ, son libellé et ses phrases.
+    pub(super) fn entry(
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
-        (device, own): (&ObjectId, &DeviceDetails<'_>),
+        row: Row<'_>,
+        notes: Vec<Note>,
         asks: &mut Vec<Ask>,
     ) {
-        let mut notes = Vec::new();
-        if let Some(address) = own.address {
-            if let Some(doubt) = details::address_doubt(address) {
-                notes.push(Note::new(Tone::Warning, doubt));
-            }
-            let others = self.others(ui, see, device, address);
-            if let Some((first, name)) = others.first() {
-                notes.push(Note {
-                    tone: Tone::Warning,
-                    parts: details::also_on(name, others.len() - 1),
-                    to: Some(first.clone()),
-                });
-            }
-        }
-        notes.extend(own.address_note.clone().map(|note| Note::new(Tone::Plain, note)));
-        let row = Row {
-            device,
-            field: Entry::Address,
-            value: own.address.unwrap_or_default(),
-            hint: details::ADDRESS_EXAMPLE,
-            font: letters(Face::Mono, TEXT),
-        };
-        self.entry(ui, see, row, notes, asks);
-    }
-
-    /// Les autres équipements qui ont cette adresse, avec leur nom. Relu à chaque changement du schéma, mais pas sous un bouton enfoncé :
-    /// une ligne de plus déplacerait ce que l'on vise.
-    fn others(&mut self, ui: &Ui, see: &See<'_>, device: &ObjectId, address: &str) -> &[(ObjectId, String)] {
-        let key = (see.work, device.clone(), see.session.version());
-        let is_known = self.others.as_ref().is_some_and(|others| {
-            let is_same = others.key.0 == key.0 && others.key.1 == key.1;
-            others.key == key || is_same && ui.input(|input| input.pointer.any_down())
-        });
-        if !is_known {
-            let document = see.session.shared();
-            let all = AddressBook::new(document).others(device, None, address);
-            let name = |id: ObjectId| {
-                let name = document.device(&id)?.name.clone();
-                Some((id, name))
-            };
-            let all = all.into_iter().filter_map(name).collect();
-            self.others = Some(Others { key, all });
-        }
-        self.others.as_ref().map_or(&[], |others| &others.all)
-    }
-
-    /// Un champ, son libellé et ses phrases.
-    fn entry(&mut self, ui: &mut Ui, see: &See<'_>, row: Row<'_>, notes: Vec<Note>, asks: &mut Vec<Ask>) {
-        let (palette, name, id) = (see.palette, row.field.label(), entry_id(&row.field));
-        label(ui, palette, name);
+        label(ui, see.palette, row.name);
         ui.add_space(UNDER_LABEL);
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let (response, notes) = self.input(ui, see, &row, rect, notes, asks);
+        self.explain(ui, see.palette, &response, notes, asks);
+    }
+
+    /// Le champ seul, à cette place. Rend aussi les phrases à poser dessous.
+    pub(super) fn input(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        row: &Row<'_>,
+        rect: Rect,
+        notes: Vec<Note>,
+        asks: &mut Vec<Ask>,
+    ) -> (Response, Vec<Note>) {
+        let (palette, id) = (see.palette, entry_id(&row.field));
         self.own.push(id);
-        let field = Field::new(id, name)
+        let field = Field::new(id, row.name)
             .hint(row.hint)
             .font(row.font.clone())
             .most(row.field.most());
         let enters = match &self.enters {
             Some(Enter::First) => true,
             Some(Enter::Own(own)) => *own == row.field,
-            None => false,
+            Some(Enter::Add) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
         if enters {
@@ -523,10 +494,10 @@ impl Properties {
                 enter_field(ui, id, row.value, true);
             }
             let response = field.arrives(enters).read(ui, palette, rect, row.value);
-            self.explain(ui, palette, &response, notes, asks);
-            return;
+            let notes = self.steady(ui, &row.field, notes);
+            return (response, notes);
         }
-        let response = self.write(ui, see, &row, field, rect, enters, asks);
+        let response = self.write(ui, see, row, field, rect, enters, asks);
         let own = self
             .active
             .as_ref()
@@ -548,11 +519,12 @@ impl Properties {
                 .into_iter()
                 .filter(|note| !is_typing || note.tone == Tone::Plain),
         );
-        self.explain(ui, palette, &response, all, asks);
+        let all = self.steady(ui, &row.field, all);
+        (response, all)
     }
 
     /// Les phrases d'un champ, dites aussi avec lui.
-    fn explain(
+    pub(super) fn explain(
         &mut self,
         ui: &mut Ui,
         palette: &Palette,
@@ -624,8 +596,8 @@ impl Properties {
                 active.typed.text.clone_from(&active.value);
                 forget(ui, id);
             }
-            // Ctrl+Z a déjà défait un pas du schéma.
-            ui.input_mut(|input| input.events.retain(|event| !is_undo(event)));
+            // Ctrl+Z et Ctrl+Y ont déjà changé le schéma.
+            ui.input_mut(|input| input.events.retain(|event| !is_step(event)));
         }
         let mut text = active
             .as_ref()
@@ -668,8 +640,9 @@ fn forget(ui: &Ui, id: Id) {
     }
 }
 
-fn is_undo(event: &Event) -> bool {
-    matches!(event, Event::Key { key: Key::Z, pressed: true, modifiers, .. } if modifiers.command && !modifiers.shift)
+/// Annuler ou rétablir.
+fn is_step(event: &Event) -> bool {
+    matches!(event, Event::Key { key: Key::Z | Key::Y, pressed: true, modifiers, .. } if modifiers.command)
 }
 
 fn tab_id(tab: Tab) -> Id {

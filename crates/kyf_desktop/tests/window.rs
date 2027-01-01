@@ -51,6 +51,12 @@ mod drawer;
 )]
 #[path = "window/files.rs"]
 mod files;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/legend.rs"]
+mod legend;
 #[path = "window/link.rs"]
 mod link;
 #[path = "window/modify.rs"]
@@ -59,6 +65,12 @@ mod modify;
 mod names;
 #[path = "window/natural.rs"]
 mod natural;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/port_addresses.rs"]
+mod port_addresses;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"

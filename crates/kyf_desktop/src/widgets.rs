@@ -430,6 +430,12 @@ pub enum Look {
     Danger,
 }
 
+/// L'encre du texte, puis celle du dessin, de ce qui est inactif.
+pub fn faint(palette: &Palette) -> (Color32, Color32) {
+    let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
+    (faint(FAINT.0), faint(FAINT.1))
+}
+
 /// Un bouton.
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
@@ -657,12 +663,7 @@ impl<'a> Button<'a> {
             Look::Framed => (palette.field, palette.ink),
             Look::Bare | Look::Primary => (Color32::TRANSPARENT, palette.ink),
         };
-        let (ink, drawn) = if self.enabled {
-            (ink, ink)
-        } else {
-            let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
-            (faint(FAINT.0), faint(FAINT.1))
-        };
+        let (ink, drawn) = if self.enabled { (ink, ink) } else { faint(palette) };
         let painter = ui.painter();
         let corner = CornerRadius::same(RADIUS_TOUCH);
         painter.rect_filled(rect, corner, fill);
@@ -1174,6 +1175,19 @@ pub fn menu_title(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), palette.second);
     job.wrap = TextWrapping::truncate_at_width(width - 20.0);
     let galley = ui.painter().layout_job(job);
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 10.0, top), galley, palette.second);
+}
+
+/// Une phrase en tête d'un menu. Trop longue, elle passe sur une seconde ligne.
+pub fn menu_state(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
+    let mut job = LayoutJob::simple(text.to_owned(), strong(SMALL), palette.second, width - 20.0);
+    job.wrap.max_rows = 2;
+    let galley = ui.painter().layout_job(job);
+    let size = vec2(width, (galley.size().y + 8.0).max(24.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let top = rect.center().y - galley.size().y / 2.0;
     ui.painter()
         .galley(pos2(rect.left() + 10.0, top), galley, palette.second);

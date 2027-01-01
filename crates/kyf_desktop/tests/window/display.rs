@@ -17,18 +17,18 @@ const MIXED: LabelSettings = LabelSettings {
     compact: false,
 };
 
-fn with(theme: Theme, size: [f32; 2], labels: LabelSettings) -> Window {
+pub(crate) fn with(theme: Theme, size: [f32; 2], labels: LabelSettings) -> Window {
     let mut window = build(builder(theme, size, 1.0), Sample::Siege);
     set(&mut window, labels);
     window
 }
 
-fn plain(size: [f32; 2]) -> Window {
+pub(crate) fn plain(size: [f32; 2]) -> Window {
     with(Theme::Light, size, LabelSettings::default())
 }
 
 /// Le même schéma, avec ces étiquettes, comme s'il s'ouvrait ainsi.
-fn set(window: &mut Window, labels: LabelSettings) {
+pub(crate) fn set(window: &mut Window, labels: LabelSettings) {
     let session = window.state_mut().session_mut();
     let view = session.view();
     *session = Session::new(session.document().clone().with_labels(labels));
@@ -38,7 +38,7 @@ fn set(window: &mut Window, labels: LabelSettings) {
 }
 
 /// L'ouvre à la souris, par son bouton ou par « ··· ».
-fn show(window: &mut Window) {
+pub(crate) fn show(window: &mut Window) {
     if bar_button(window, "Affichage").is_none() {
         press(window, "Autres commandes du plan");
     }
@@ -86,7 +86,7 @@ fn on(window: &Window) -> Vec<String> {
     rows.map(|(name, _)| name).collect()
 }
 
-fn undo(window: &mut Window) {
+pub(crate) fn undo(window: &mut Window) {
     window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     settle(window);
 }
@@ -213,7 +213,7 @@ fn en_lecture_seule_le_menu_s_ouvre_et_rien_ne_change() {
     settle(&mut window);
     let before = window.state().session().document().clone();
     show(&mut window);
-    window.get_by_label("Lecture seule\u{a0}: ces réglages ne changent pas.");
+    window.get_by_label("Lecture seule\u{a0}: seule la légende se change.");
     assert!(
         window
             .query_by_label("Un câble réglé à part garde la sienne.")

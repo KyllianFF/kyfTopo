@@ -211,6 +211,51 @@ fn echap_sur_un_resultat_ferme_la_recherche() {
     }
 }
 
+/// La recherche encore ouverte, le clavier déjà ailleurs : Échap la ferme d'abord. Le choix, le câble et le catalogue attendent le suivant.
+#[test]
+fn echap_ferme_la_recherche_avant_le_reste() {
+    for (letter, with_cable) in [("", false), ("c", true), ("a", false)] {
+        let mut window = ours(Theme::Light, [900.0, 700.0], Sample::Siege);
+        let core = at(&window, "SW-Core");
+        if with_cable {
+            typed(&window, letter);
+            window.run();
+        }
+        click(&mut window, core, Modifiers::NONE);
+        if with_cable {
+            window.key_press(Key::Enter);
+        } else if !letter.is_empty() {
+            typed(&window, letter);
+        }
+        window.run();
+        seek(&mut window);
+        // Tab sort de la recherche, qui reste ouverte, et va jusqu'à un équipement ou un bouton.
+        let fields = ["Chercher un équipement", "Nom de l'équipement", ""];
+        for _ in 0..12 {
+            if !fields.contains(&&*focused(&window).unwrap_or_default()) {
+                break;
+            }
+            window.key_press(Key::Tab);
+            window.run();
+        }
+        let state = |window: &Window| {
+            (
+                super::super::modify::names_chosen(window),
+                window.state().tools().cable().is_some(),
+                is_shown(window, "Catalogue"),
+            )
+        };
+        let (before, keyboard) = (state(&window), focused(&window));
+        assert_eq!((before.1, before.2), (with_cable, letter == "a"), "{letter}");
+        assert!(is_shown(&window, "Recherche"), "{letter}");
+        window.key_press(Key::Escape);
+        window.run();
+        assert!(!is_shown(&window, "Recherche"), "{letter} {keyboard:?}");
+        assert_eq!(state(&window), before, "{letter}");
+        assert_eq!(focused(&window), keyboard, "{letter}");
+    }
+}
+
 /// Une barre des tâches cachée en haut ou à droite prend deux pixels à la fenêtre agrandie : poussée dans le coin de l'écran, la souris est
 /// alors juste hors du contenu, et la croix répond encore.
 #[test]

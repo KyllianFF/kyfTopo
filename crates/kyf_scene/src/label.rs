@@ -183,6 +183,9 @@ fn clean(text: &str) -> String {
     text.trim().chars().map(one_line).collect()
 }
 
+/// Il unit deux images en une seule : « 👩 » et « 💻 » en font une troisième.
+const JOINER: char = '\u{200d}';
+
 /// Le début et la fin de ce texte, aussi larges l'un que l'autre, avec « … » entre eux. `room` : leur largeur à eux deux.
 fn middle(text: &str, face: Face, room: f64) -> String {
     let (mut start, mut end) = (text.chars(), text.chars());
@@ -202,10 +205,21 @@ fn middle(text: &str, face: Face, room: f64) -> String {
             tail = (tail.0 - one.len_utf8(), tail.1 + width);
         }
     }
-    // Un accent séparé de sa lettre s'écrirait sur le « … ».
-    let is_accent = |one: char| matches!(one, '\u{300}'..='\u{36f}');
-    let tail = text[tail.0.max(head.0)..].trim_start_matches(is_accent);
-    format!("{}…{}", text[..head.0].trim_end(), tail.trim_start())
+    // Un accent séparé de sa lettre s'écrirait sur le « … », et une image coupée en deux en montrerait une autre.
+    let follows =
+        |one: char| matches!(one, '\u{300}'..='\u{36f}' | JOINER | '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}');
+    let splits = |(start, end): (&str, &str)| end.starts_with(follows) || start.ends_with(JOINER);
+    let before = |at: usize| text[..at].char_indices().next_back().map(|(at, _)| at);
+    let after = |at: usize| text[at..].chars().next().map(|one| at + one.len_utf8());
+    let own = |at: &usize| splits(text.split_at(*at));
+    let (mut head, mut tail) = (head.0, tail.0.max(head.0));
+    while let Some(at) = before(head).filter(|_| own(&head)) {
+        head = at;
+    }
+    while let Some(at) = after(tail).filter(|_| own(&tail)) {
+        tail = at;
+    }
+    format!("{}…{}", text[..head].trim_end(), text[tail..].trim_start())
 }
 
 /// Le cadre d'une étiquette posée sur un câble.
@@ -752,6 +766,21 @@ mod tests {
         assert!(!line("SW-1", 7.0).is_cut());
         let long = line(&"Commutateur du bâtiment principal ".repeat(3), f64::INFINITY);
         assert!(long.is_cut() && long.width() <= MAX_WIDTH && long.text().ends_with("principal"));
+        // Une image faite de plusieurs signes reste entière ou s'en va : ni teinte seule, ni moitié d'image.
+        for whole in [
+            "👩\u{200d}💻",
+            "👍\u{1f3fd}",
+            "❤\u{fe0f}",
+            "👩\u{1f3ff}\u{200d}💻",
+        ] {
+            for most in 4..60 {
+                let made = line(&whole.repeat(20), f64::from(most) / 4.0);
+                let (head, tail) = made.text().split_once('…').unwrap();
+                for side in [head, tail] {
+                    assert_eq!(side.replace(whole, ""), "", "{made:?}");
+                }
+            }
+        }
         // Un accent à part suit sa lettre ou s'en va, et rien ne s'arrête au milieu d'un signe.
         for most in 0..60 {
             let accents = line(&"e\u{301}🖧".repeat(20), f64::from(most) / 4.0);

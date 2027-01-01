@@ -13,6 +13,7 @@ pub mod home_texts;
 pub mod import;
 mod index;
 pub mod launch;
+pub mod legend;
 pub mod plan;
 pub mod review;
 pub mod samples;

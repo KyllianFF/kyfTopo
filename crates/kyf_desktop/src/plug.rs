@@ -18,7 +18,7 @@ use kyf_app::medium_stroke;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 use kyf_app::tools::{Tip, Tools};
-use kyf_scene::{SIMPLE_BELOW, Token, theme::Theme};
+use kyf_scene::{SIMPLE_BELOW, Shape, Token, theme::Theme};
 
 /// Entre un équipement, ou son texte, et le bout du câble en main.
 const AWAY: f32 = 5.0;
@@ -285,7 +285,8 @@ impl Tag {
         }
         let (pad, height, most, _) = TAG;
         let width = lay(ui.painter(), &text, most - 2.0 * pad).size().x + 2.0 * pad;
-        let place = beside(icon, name, vec2(width.ceil(), height), free);
+        let size = vec2(width.ceil(), height);
+        let place = clear(icon, name, size, free, &framed_labels(session, ui.max_rect().min));
         Some(Self { device, place, text })
     }
 
@@ -308,6 +309,37 @@ fn lay(painter: &Painter, text: &str, width: f32) -> std::sync::Arc<eframe::egui
     let mut job = LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), Color32::PLACEHOLDER);
     job.wrap = TextWrapping::truncate_at_width(width);
     painter.layout_job(job)
+}
+
+/// Les étiquettes encadrées du plan, à l'écran : les VLAN des câbles.
+fn framed_labels(session: &Session, corner: Pos2) -> Vec<Rect> {
+    let view = session.view();
+    let framed = session.visible(0.0).filter_map(|item| match &item.shape {
+        Shape::Label(label) if label.frame.is_some() => view.label(label),
+        _ => None,
+    });
+    framed.map(|label| place_on(corner, &label.place)).collect()
+}
+
+/// Comme [`beside`], sans couvrir une étiquette encadrée : sinon sous le nom, puis de l'autre côté de l'icône. Si rien n'est libre, elle
+/// garde sa place.
+fn clear(icon: Rect, text: Option<Rect>, size: Vec2, free: Rect, labels: &[Rect]) -> Rect {
+    let usual = beside(icon, text, size, free);
+    let covers = |place: &Rect| labels.iter().any(|label| label.intersects(*place));
+    if !covers(&usual) {
+        return usual;
+    }
+    let middle = icon.center().y - size.y / 2.0;
+    let sides = [icon.right() + TAG_AWAY, icon.left() - TAG_AWAY - size.x];
+    let under = text.map(|text| pos2(usual.left(), text.bottom() + TAG.3));
+    let others = under.into_iter().chain(sides.map(|x| pos2(x, middle)));
+    let free = free.shrink(TAG_EDGE);
+    others
+        .map(|at| Rect::from_min_size(at.round(), size))
+        .filter(|place| free.contains_rect(*place) && !place.intersects(icon))
+        .filter(|place| !text.is_some_and(|text| text.intersects(*place)))
+        .find(|place| !covers(place))
+        .unwrap_or(usual)
 }
 
 /// La place de l'étiquette : au-dessus du nom s'il est à côté de l'icône, ou dessous si `free` ne laisse pas la place ; sinon à côté de

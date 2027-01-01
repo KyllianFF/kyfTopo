@@ -7,7 +7,7 @@ use crate::display;
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
 use crate::widgets::{
-    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_title, panel_frame, rule, strip,
+    Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_state, panel_frame, rule, strip,
     strip_width,
 };
 use eframe::egui::{
@@ -80,6 +80,8 @@ pub enum Ask {
     View(ViewSetting),
     /// Ranger les équipements choisis.
     Arrange(Arrange),
+    /// Montrer la légende, ou la retirer.
+    Legend(bool),
 }
 
 /// Ce que fait un bouton.
@@ -125,6 +127,10 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// Une saisie n'est pas encore écrite : le clic sur « Annuler » la garde, puis la défait.
+    pub types: bool,
+    /// La légende se montre.
+    pub legend: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -135,6 +141,8 @@ pub struct Bars {
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
+    /// Ce que la légende prend à gauche, avec sa marge. Zéro : elle est fermée, ou pliée.
+    left: f32,
     /// Ce que le tiroir prend à droite, avec sa marge. Zéro : il est fermé.
     right: f32,
     /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
@@ -300,6 +308,7 @@ impl Bars {
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
             banner: None,
+            left: 0.0,
             right: 0.0,
             aside: 0.0,
             below: 0.0,
@@ -309,6 +318,12 @@ impl Bars {
     /// Laisse la place d'un bandeau de cette hauteur sous les barres du haut.
     pub fn with_banner(mut self, height: Option<f32>) -> Self {
         self.banner = height;
+        self
+    }
+
+    /// Laisse à gauche la place de la légende. Les barres ne bougent pas : elle ne couvre que le plan.
+    pub fn with_legend(mut self, width: f32) -> Self {
+        self.left = width;
         self
     }
 
@@ -338,6 +353,11 @@ impl Bars {
     /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
     pub fn gives_way(&self) -> bool {
         self.aside > 0.0
+    }
+
+    /// Ce que la légende prend à gauche, avec sa marge.
+    pub fn left(&self) -> f32 {
+        self.left
     }
 
     /// Ce que le tiroir prend à droite, avec sa marge.
@@ -377,7 +397,7 @@ impl Bars {
     /// La place que prennent les barres.
     pub fn insets(&self) -> Insets {
         Insets {
-            left: f64::from(EDGE) * 2.0,
+            left: f64::from(EDGE) * 2.0 + f64::from(self.left),
             right: f64::from(EDGE) * 2.0 + f64::from(self.right),
             top: f64::from(self.top()),
             bottom: f64::from(self.bottom()),
@@ -388,7 +408,7 @@ impl Bars {
     pub fn show(&self, ui: &Ui, palette: &Palette, state: &State<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
         let session = state.session;
-        let left = steps(session.can_undo(), session.can_redo());
+        let left = steps(session.can_undo() || state.types, session.can_redo());
         let anchor = Align2::LEFT_TOP;
         self.island(
             ui,
@@ -397,12 +417,12 @@ impl Bars {
             anchor,
             EDGE,
             left,
-            session,
+            state,
             &mut asks,
         );
         if let Some(view) = self.view {
             let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
-            self.island(ui, palette, "Commandes", anchor, -EDGE, right, session, &mut asks);
+            self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
         if self.below > 0.0 {
             return asks;
@@ -417,7 +437,7 @@ impl Bars {
         // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
         let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
         let anchor = Align2::LEFT_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, left, bottom, session, &mut asks);
+        self.island(ui, palette, "Outils", anchor, left, bottom, state, &mut asks);
         asks
     }
 
@@ -430,7 +450,7 @@ impl Bars {
         anchor: Align2,
         x: f32,
         slots: Vec<Slot<'_>>,
-        session: &Session,
+        state: &State<'_>,
         asks: &mut Vec<Ask>,
     ) {
         let y = if anchor == Align2::LEFT_BOTTOM {
@@ -475,10 +495,10 @@ impl Bars {
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
                         }
                         Does::View => {
-                            asks.extend(display::menu(&response, palette, session).map(Ask::View));
+                            asks.extend(display::menu(&response, palette, state));
                         }
                         Does::Arrange => {
-                            asks.extend(arrange::menu(&response, palette, session).map(Ask::Arrange));
+                            asks.extend(arrange::menu(&response, palette, state.session).map(Ask::Arrange));
                         }
                         Does::BottomMenu => {
                             let mut opens = None;
@@ -486,10 +506,10 @@ impl Bars {
                             drop_down(&response, palette, "Autres commandes du plan", menu);
                             // Un des deux, ou aucun : celui que l'on vient de demander, et si c'est au clavier.
                             let asked = |low| opens.filter(|(own, _)| *own == low).map(|(_, by_key)| by_key);
-                            let picked = arrange::low(ui, &response, palette, session, asked(Low::Arrange));
+                            let picked =
+                                arrange::low(ui, &response, palette, state.session, asked(Low::Arrange));
                             asks.extend(picked.map(Ask::Arrange));
-                            let picked = display::low(ui, &response, palette, session, asked(Low::View));
-                            asks.extend(picked.map(Ask::View));
+                            asks.extend(display::low(ui, &response, palette, state, asked(Low::View)));
                         }
                     }
                 }
@@ -535,7 +555,7 @@ pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
 
 /// Le groupe « Fichier » (planche 1F) : où en est le fichier, puis ce qu'on peut en faire.
 fn files(ui: &mut Ui, palette: &Palette, state: &FileState, asks: &mut Vec<Ask>) {
-    menu_title(ui, palette, &state.file, MENU);
+    menu_state(ui, palette, &state.file, MENU);
     entry(ui, palette, Action::Open, asks);
     let import = Line::new(Role::MenuItem, home_texts::IMPORT, MENU);
     if import.show(ui, palette).clicked() {

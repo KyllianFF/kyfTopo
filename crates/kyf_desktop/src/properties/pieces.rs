@@ -25,6 +25,7 @@ pub enum Tone {
 }
 
 /// Une phrase sous un champ.
+#[derive(Clone)]
 pub struct Note {
     pub tone: Tone,
     /// Le début, ce qui mène ailleurs, puis la fin.

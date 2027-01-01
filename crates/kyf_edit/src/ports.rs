@@ -42,6 +42,8 @@ pub struct PortChoice {
     pub towards: Vec<String>,
     /// Pourquoi il ne se choisit pas ; `None` s'il est libre.
     pub block: Option<PortBlock>,
+    /// Il est libre, et dans l'agrégat de ce nom : un câble branché là y entre, et en prend les VLAN.
+    pub joins: Option<String>,
     /// Vrai si le bout de câble à rebrancher y est déjà. Il se choisit toujours : c'est ne rien changer.
     pub is_own: bool,
 }
@@ -218,6 +220,10 @@ pub fn menu_of(
                 })
                 .collect(),
             block: blocks[rank].clone(),
+            joins: state
+                .bundle(&port.id)
+                .filter(|_| blocks[rank].is_none() && !state.is_mine(&port.id))
+                .map(str::to_owned),
             is_own: own == Some(&port.id),
         }
     };
