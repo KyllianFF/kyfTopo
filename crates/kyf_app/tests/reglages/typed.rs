@@ -4,7 +4,7 @@ use crate::{device, document, id, link, play, port};
 use kyf_app::details::{self, Field};
 use kyf_app::session::{Refused, Session};
 use kyf_app::texts;
-use kyf_edit::{Command, Refusal};
+use kyf_edit::{Command, Refusal, VlanSetting};
 use kyf_model::{MAX_SHORT_TEXT, MAX_VLAN_RANGES};
 
 fn office() -> Session {
@@ -105,6 +105,27 @@ fn chaque_champ_ecrit_une_fois_puis_plus_rien() {
             assert_eq!(empty, Ok(None), "{field:?}");
         }
         assert!(!field.label().is_empty() && text.len() < field.most());
+    }
+}
+
+/// Le même numéro deux fois, ou une plage dans une autre : la liste s'écrit rangée. Une liste sans répétition reste telle quelle.
+#[test]
+fn une_liste_qui_se_repete_se_range() {
+    for (text, written) in [
+        ("10,10,9-11", "9-11"),
+        ("20;10 10", "10,20"),
+        ("1-5,3-8,8-9,30", "1-9,30"),
+        ("10,11,12", "10,11,12"),
+        ("30,10-20", "30,10-20"),
+    ] {
+        let Command::SetLinkVlans {
+            setting: VlanSetting::Tagged(Some(list)),
+            ..
+        } = Field::Tagged.command(&id("l"), text).unwrap()
+        else {
+            unreachable!("{text}");
+        };
+        assert_eq!(list.to_string(), written, "{text}");
     }
 }
 

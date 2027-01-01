@@ -31,7 +31,7 @@ pub enum Field {
     PortUntagged(ObjectId),
     /// Ses VLAN tagués, ou ceux de son agrégat.
     PortTagged(ObjectId),
-    /// Le VLAN d'accès à donner à tous ces ports.
+    /// Le VLAN d'accès à donner à tous ces ports. Tant que l'on tape, la liste est vide : le choix peut encore changer.
     PortsAccess(Arc<[ObjectId]>),
     /// Les VLAN tagués à donner à tous ces ports.
     PortsTrunk(Arc<[ObjectId]>),
@@ -62,6 +62,29 @@ impl Field {
     /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
     pub fn is_needed(&self) -> bool {
         matches!(self, Self::Name | Self::PortName(_))
+    }
+
+    /// Vrai s'il règle plusieurs ports : il ne s'écrit que sur demande, jamais parce qu'on le quitte.
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::PortsAccess(_) | Self::PortsTrunk(_))
+    }
+
+    /// Ce champ, pour ces ports s'il en règle plusieurs.
+    pub fn with_ports(self, ports: &[ObjectId]) -> Self {
+        match self {
+            Self::PortsAccess(_) => Self::PortsAccess(ports.into()),
+            Self::PortsTrunk(_) => Self::PortsTrunk(ports.into()),
+            own => own,
+        }
+    }
+
+    /// Vrai si ce texte effacerait les VLAN de plusieurs ports : il n'y a rien à écrire.
+    pub fn erases(&self, text: &str) -> bool {
+        match self {
+            Self::PortsAccess(_) => untagged(text) == Ok(None),
+            Self::PortsTrunk(_) => tagged(text) == Ok(None),
+            _ => false,
+        }
     }
 
     /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
@@ -221,7 +244,8 @@ fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
     vlan(&line, &line).map(Some)
 }
 
-/// Une liste de VLAN ; vide, ou rien que des séparateurs : aucun. Un seul morceau illisible, et rien ne se lit.
+/// Une liste de VLAN ; vide, ou rien que des séparateurs : aucun. Un seul morceau illisible, et rien ne se lit. Un numéro écrit deux fois
+/// ne se garde qu'une : la liste se range alors.
 fn tagged(text: &str) -> Result<Option<VlanList>, FieldError> {
     let most = Field::Tagged.most();
     let line = one_line(text);
@@ -229,17 +253,36 @@ fn tagged(text: &str) -> Result<Option<VlanList>, FieldError> {
         return Err(FieldError::TooLong(most));
     }
     let parts = line.split(|sign: char| sign.is_whitespace() || sign == ',' || sign == ';');
-    let mut ranges = 0;
+    let mut ranges = Vec::new();
     for part in parts.filter(|part| !part.is_empty()) {
         let (first, last) = part.split_once('-').unwrap_or((part, part));
-        if vlan(first, part)? > vlan(last, part)? {
+        let range = (vlan(first, part)?, vlan(last, part)?);
+        if range.0 > range.1 {
             return Err(FieldError::ReversedRange(quoted(part)));
         }
-        ranges += 1;
+        ranges.push(range);
     }
-    match ranges {
-        0 => Ok(None),
-        // Tout s'est lu : il n'y a plus que leur nombre pour déplaire.
-        _ => VlanList::parse(&line).map(Some).ok_or(FieldError::TooManyVlans),
+    if ranges.is_empty() {
+        return Ok(None);
     }
+    // Tout s'est lu : il n'y a plus que leur nombre pour déplaire.
+    let list = VlanList::parse(&line).ok_or(FieldError::TooManyVlans)?;
+    ranges.sort_unstable();
+    let count = ranges.len();
+    ranges.dedup_by(|next, kept| {
+        let meets = next.0 <= kept.1;
+        if meets {
+            kept.1 = kept.1.max(next.1);
+        }
+        meets
+    });
+    if ranges.len() == count {
+        return Ok(Some(list));
+    }
+    let parts = ranges.iter().map(|(first, last)| match first == last {
+        true => first.to_string(),
+        false => format!("{first}-{last}"),
+    });
+    let tidy = parts.collect::<Vec<_>>().join(",");
+    Ok(Some(VlanList::parse(&tidy).unwrap_or(list)))
 }

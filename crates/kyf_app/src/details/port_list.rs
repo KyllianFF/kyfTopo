@@ -2,7 +2,7 @@
 
 use super::aggregate::port_notes;
 use super::{MODES, device_named, port_named, quoted, whole_port_name};
-use crate::texts::count;
+use crate::texts::{Notice, count, plain};
 use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
 use kyf_layout::tint;
 use kyf_model::{
@@ -32,6 +32,8 @@ pub const ACCESS_FOR: &str = "Accès VLAN…";
 pub const TRUNK_FOR: &str = "Trunk…";
 /// Voir [`ACCESS_FOR`].
 pub const UNCHECK: &str = "Ne plus choisir ces ports";
+/// Écrit ce qui est tapé pour les ports choisis.
+pub const APPLY: &str = "Appliquer";
 /// Coupe un port, ou le rétablit.
 pub const DISABLE: &str = "Désactiver";
 /// Voir [`DISABLE`].
@@ -516,6 +518,24 @@ pub fn mode_notice(before: &PortDetails, after: &PortDetails) -> Option<String> 
     };
     let mode = after.mode.filter(|_| before.mode != after.mode)?;
     Some(format!("{what} passe en {}.", fold_mode(mode)))
+}
+
+/// Ces ports viennent de passer en trunk : le VLAN non tagué qu'ils avaient reste, c'est celui du trunk. `None` s'ils n'en avaient pas.
+pub fn untagged_notice(document: &Document, device: &ObjectId, ports: &[ObjectId]) -> Option<Notice> {
+    let ports: HashSet<&ObjectId> = ports.iter().collect();
+    let own = document.device(device)?.interfaces.iter();
+    let own = own.filter(|port| ports.contains(&port.id)).filter_map(|port| {
+        let owner = vlan_owner(document, device, &port.id);
+        let vlans = owner.map_or(port.vlans.as_ref(), |owner| owner.vlans.as_ref());
+        vlans?.untagged
+    });
+    let all: HashSet<VlanId> = own.collect();
+    let first = all.iter().next()?;
+    Some(plain(if all.len() == 1 {
+        format!("Le VLAN {first} reste non tagué.")
+    } else {
+        "Chaque port garde son VLAN non tagué.".to_owned()
+    }))
 }
 
 fn fold_mode(mode: PortMode) -> &'static str {

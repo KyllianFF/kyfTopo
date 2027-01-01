@@ -630,7 +630,8 @@ impl Properties {
             (active.rect, active.is_shown) = (rect, true);
             let is_left = !response.has_focus() && !enters;
             self.active = Some(active);
-            if is_left {
+            // Celui des ports choisis attend sous eux.
+            if is_left && !row.field.is_shared() {
                 asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             }
         }

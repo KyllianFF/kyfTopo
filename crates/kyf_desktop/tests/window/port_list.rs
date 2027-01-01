@@ -661,6 +661,231 @@ fn les_ports_choisis_se_reglent_ensemble() {
     assert!(!shown(&window, "ports choisis"));
 }
 
+const ACCESS: &str = "En accès, dans le VLAN";
+const TRUNK: &str = "En trunk, avec les VLAN";
+const CROSS: &str = "Ne plus choisir ces ports";
+
+/// 1/6 et 1/7 cochés, et ce texte tapé dans le champ qu'ouvre ce bouton.
+fn typed_for_two(button: &str, text: &str) -> Window {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    for name in ["1/6", "1/7"] {
+        check(&mut window, name);
+    }
+    press(&mut window, button);
+    letters(&mut window, text);
+    settle(&mut window);
+    window
+}
+
+fn has_field(window: &Window, name: &str) -> bool {
+    window.query_by_role_and_label(Role::TextInput, name).is_some()
+}
+
+/// Les VLAN non tagués de ces trois ports.
+fn untagged(window: &Window) -> [String; 3] {
+    ["1/6", "1/7", "1/8"].map(|name| vlans(window, name).1)
+}
+
+/// Corriger le choix garde la saisie sans rien écrire : elle vaut pour les ports cochés quand on valide.
+#[test]
+fn changer_le_choix_garde_la_saisie_sans_rien_ecrire() {
+    let changes: [(&str, [&str; 3]); 2] = [("1/7", ["10", "", ""]), ("1/8", ["10", "10", "10"])];
+    for (name, written) in changes {
+        for by_key in [true, false] {
+            let mut window = typed_for_two("Accès VLAN…", "10");
+            let start = back(&window);
+            check(&mut window, name);
+            assert_eq!(back(&window), start, "{name}");
+            assert_eq!(value(&window, ACCESS), "10", "{name}");
+            if by_key {
+                enter(&mut window, ACCESS);
+                key(&mut window, Key::Enter);
+                settle(&mut window);
+            } else {
+                press(&mut window, "Appliquer");
+            }
+            assert_eq!(untagged(&window), written, "{name}");
+            assert!(!has_field(&window, ACCESS), "{name}");
+            undo(&mut window);
+            assert_eq!(back(&window), start, "{name}");
+            assert!(!window.state().session().can_undo(), "un seul pas");
+        }
+    }
+    // Un texte refusé reste aussi, et vaut encore une fois corrigé.
+    let mut window = typed_for_two("Accès VLAN…", "abc");
+    press(&mut window, "Appliquer");
+    assert!(shown(&window, "« abc » n'est pas un numéro de VLAN."));
+    assert_eq!(focused(&window).as_deref(), Some(ACCESS));
+    check(&mut window, "1/7");
+    assert_eq!(value(&window, ACCESS), "abc");
+    enter(&mut window, ACCESS);
+    retype(&mut window, "20");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert_eq!(untagged(&window), ["20", "", ""]);
+}
+
+/// La croix, « Trunk… », « Annuler » et Échap abandonnent la saisie des ports choisis.
+#[test]
+fn renoncer_au_reglage_de_plusieurs_ports_n_ecrit_rien() {
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    let start = back(&window);
+    press(&mut window, CROSS);
+    assert_eq!(back(&window), start, "la croix");
+    check(&mut window, "1/8");
+    press(&mut window, "Accès VLAN…");
+    assert_eq!(value(&window, ACCESS), "", "abandonnée pour de bon");
+
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    press(&mut window, "Trunk…");
+    assert_eq!(back(&window), start, "« Trunk… »");
+    assert!(has_field(&window, TRUNK) && !has_field(&window, ACCESS));
+    assert_eq!(focused(&window).as_deref(), Some(TRUNK));
+    assert_eq!(value(&window, TRUNK), "");
+
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    press(&mut window, "Annuler");
+    assert_eq!(back(&window), start, "« Annuler »");
+    assert_eq!(value(&window, ACCESS), "");
+
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    for left in [true, false] {
+        key(&mut window, Key::Escape);
+        settle(&mut window);
+        assert_eq!(has_field(&window, ACCESS), left);
+    }
+    assert!(is_open(&window) && back(&window) == start);
+}
+
+/// Aller ailleurs n'écrit pas non plus : rien ne dit que le choix des ports est fini.
+#[test]
+fn le_champ_de_plusieurs_ports_n_ecrit_pas_en_partant() {
+    let leaves: [(&str, Act); 7] = [
+        ("tabulation", |window| key(window, Key::Tab)),
+        ("onglet", |window| tab(window, "Général")),
+        ("équipement", |window| click_on(window, "FW-1")),
+        ("tiroir", |window| press(window, "Fermer les propriétés")),
+        ("fermeture", ask_to_close),
+        ("autre port", |window| unfold(window, "1/8")),
+        ("tout décocher", |window| {
+            for name in ["1/6", "1/7"] {
+                check(window, name);
+            }
+        }),
+    ];
+    for (name, leave) in leaves {
+        let mut window = typed_for_two("Accès VLAN…", "10");
+        let start = back(&window);
+        leave(&mut window);
+        window.run();
+        settle(&mut window);
+        assert_eq!(back(&window), start, "{name}");
+    }
+    // Un autre réglage des mêmes ports ne l'emporte pas.
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    press(&mut window, "Désactiver");
+    assert!(port(&window, "1/6").disabled && port(&window, "1/7").disabled);
+    assert_eq!(untagged(&window), ["", "", ""]);
+    assert_eq!(value(&window, ACCESS), "10");
+}
+
+/// Un champ blanc n'efface pas les VLAN de tous les ports choisis.
+#[test]
+fn un_champ_blanc_ne_change_aucun_port() {
+    for (button, name) in [("Accès VLAN…", ACCESS), ("Trunk…", TRUNK)] {
+        for text in ["", " ", "   "] {
+            let mut window = wide();
+            ports(&mut window, "SW-Core");
+            check(&mut window, "1/2");
+            let start = back(&window);
+            press(&mut window, button);
+            if !text.is_empty() {
+                letters(&mut window, text);
+            }
+            key(&mut window, Key::Enter);
+            settle(&mut window);
+            assert_eq!(back(&window), start, "{name} {text:?}");
+            assert!(has_field(&window, name), "{name} {text:?}");
+            press(&mut window, "Appliquer");
+            assert_eq!(back(&window), start, "{name} {text:?}");
+        }
+    }
+}
+
+/// Un trunk garde le VLAN non tagué qu'avait le port : le message le dit.
+#[test]
+fn un_trunk_garde_le_vlan_non_tague_et_le_dit() {
+    let mut window = typed_for_two("Accès VLAN…", "10");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    press(&mut window, "Trunk…");
+    letters(&mut window, "10,20");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert_eq!(
+        vlans(&window, "1/6"),
+        (Some(PortMode::Trunk), "10".into(), "10,20".into())
+    );
+    assert!(
+        message(&window).contains("Le VLAN 10 reste non tagué."),
+        "{}",
+        message(&window)
+    );
+    let drawn = super::port_addresses::drawn(&window);
+    assert!(drawn.iter().any(|text| text == "Le VLAN 10 reste non tagué."));
+}
+
+/// Un port déplié dit toujours ce qui n'est pas déclaré, même quand d'autres ports viennent d'être réglés ensemble.
+#[test]
+fn l_avis_du_port_deplie_survit_a_un_reglage_a_plusieurs() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    unfold(&mut window, "1/6");
+    enter(&mut window, UNTAGGED);
+    letters(&mut window, "42");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    check(&mut window, "1/8");
+    for text in ["10", "43", "42"] {
+        press(&mut window, "Accès VLAN…");
+        letters(&mut window, text);
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert!(shown(&window, "VLAN 42 : pas déclaré"), "{text}");
+        assert_eq!(shown(&window, "VLAN 43 : pas déclaré"), text == "43");
+    }
+    // Chacun déclare le sien, sans fermer la déclaration de l'autre.
+    press(&mut window, "Accès VLAN…");
+    letters(&mut window, "43");
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    for (number, name) in [(43, "Bureaux"), (42, "Invités")] {
+        press(&mut window, &format!("Déclarer le VLAN {number}…"));
+        letters(&mut window, name);
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert_eq!(
+            declared(&window, number).map(|(name, _)| name).as_deref(),
+            Some(name)
+        );
+    }
+}
+
+/// La croix rend le clavier à la liste, même si le filtre cache la ligne où il était.
+#[test]
+fn la_croix_garde_le_clavier_dans_la_liste_filtree() {
+    let mut window = wide();
+    ports(&mut window, "SW-Core");
+    check(&mut window, "1/6");
+    enter(&mut window, FILTER);
+    letters(&mut window, "fw");
+    settle(&mut window);
+    press(&mut window, CROSS);
+    let own = focused(&window).unwrap_or_default();
+    assert!(own.starts_with("Port 1/1,"), "{own}");
+}
+
 /// La bande arrive au-dessus de la liste : la case suivante reste pourtant sous le pointeur, même si rien ne défilait.
 #[test]
 fn choisir_un_port_ne_deplace_pas_la_liste() {
@@ -995,7 +1220,7 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 11] = [
+        let scenes: [(&str, Act); 12] = [
             ("01-liste", |window| ports(window, "SW-Core")),
             ("02-relie", |window| {
                 ports(window, "SW-Core");
@@ -1005,6 +1230,7 @@ mod images {
             ("04-acces", |window| {
                 two(window);
                 press(window, "Accès VLAN…");
+                letters(window, "10");
             }),
             ("05-inconnu", unknown),
             ("06-declarer", |window| {
@@ -1030,6 +1256,10 @@ mod images {
                 ports(window, "SW-Core");
                 enter(window, FILTER);
                 letters(window, "trunk");
+            }),
+            ("12-acces-vide", |window| {
+                two(window);
+                press(window, "Accès VLAN…");
             }),
         ];
         let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();

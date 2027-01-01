@@ -289,6 +289,23 @@ impl Properties {
         self.ports.form.take_if(|form| form.is_named()).is_some()
     }
 
+    /// Abandonne ce qui est tapé pour les ports choisis. `is_left` : l'appui qui vient d'avoir lieu a quitté un champ. Faux s'il n'y a rien,
+    /// ou si l'on a fait autre chose depuis.
+    pub fn give_up_shared(&mut self, is_left: bool) -> bool {
+        let is_typed = |active: &mut Active| active.typed.field.is_shared() && !active.is_intact();
+        let active = self.active.take_if(is_typed);
+        active.is_some() || is_left && self.ports.draft.take_if(is_typed).is_some()
+    }
+
+    /// Ce qui est tapé pour les ports choisis attend sous eux : changer le choix ne l'écrit pas. Toute autre saisie est rendue.
+    fn set_aside(&mut self, active: Active) -> Option<Active> {
+        if active.typed.field.is_shared() {
+            self.ports.draft = Some(active);
+            return None;
+        }
+        Some(active)
+    }
+
     /// Des VLAN viennent de s'écrire, ou de se déclarer : une déclaration de plus s'y joint tant que le schéma ne change pas. `field` : le
     /// champ d'où ils viennent.
     pub fn wrote(&mut self, version: Version, field: Option<&Entry>) {
@@ -340,7 +357,9 @@ impl Properties {
     }
 
     /// La saisie est refusée : le champ la garde, et dit pourquoi.
-    pub fn refuse(&mut self, typed: Typed, value: String, why: String) {
+    pub fn refuse(&mut self, mut typed: Typed, value: String, why: String) {
+        // Le choix des ports peut encore changer.
+        typed.field = typed.field.with_ports(&[]);
         self.enters = Some(Enter::Own(typed.field.clone()));
         self.active = Some(Active {
             typed,
@@ -541,9 +560,13 @@ impl Properties {
         ui.ctx().request_repaint();
     }
 
-    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend la saisie à écrire.
+    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend la saisie à écrire. Celle de plusieurs
+    /// ports n'en est pas : elle attend qu'on la valide.
     pub fn leave(&mut self, ctx: &Context, count: usize) -> Option<Typed> {
-        let typed = self.take(ctx, count).and_then(Active::done);
+        let active = self.take(ctx, count);
+        let typed = active
+            .and_then(|active| self.set_aside(active))
+            .and_then(Active::done);
         typed.or_else(|| {
             let typed = self.ports.named(ctx, count)?;
             self.had_typed = true;
@@ -632,11 +655,19 @@ impl Properties {
         }
         let active = if is_field { self.take(ctx, rank) } else { None };
         let typed = if then == Then::Stay {
+            let is_blank = |active: &Active| active.typed.field.erases(&active.typed.text);
+            if active.as_ref().is_some_and(is_blank) {
+                // Rien n'est tapé pour les ports choisis : le champ attend toujours.
+                self.active = active;
+                return None;
+            }
             // Entrée sur un nom vide : il est refusé, et non remplacé par l'ancien.
             let changed = active.filter(|active| active.typed.text != active.value);
-            changed.map(|active| active.typed)
+            changed.map(|active| self.ports.for_chosen(active.typed))
         } else {
-            active.and_then(Active::done)
+            active
+                .and_then(|active| self.set_aside(active))
+                .and_then(Active::done)
         };
         Some((typed, field, then))
     }

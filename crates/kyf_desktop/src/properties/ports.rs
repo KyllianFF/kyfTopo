@@ -7,7 +7,7 @@ use super::addresses::shortened;
 use super::panel::{BODY_PAD, See};
 use super::pieces::{Note, Tone};
 use super::port_fields::Form;
-use super::{Ask, Enter, Entry, Properties};
+use super::{Active, Ask, Enter, Entry, Properties, Typed};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, regular, strong};
 use crate::widgets::{
     Button, Field, Glyph, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node, focus_ring,
@@ -72,7 +72,7 @@ pub(super) struct Ports {
     filter: String,
     checked: HashSet<ObjectId>,
     /// Le port déplié, et s'il vient de l'être : il se montre alors en entier.
-    open: Option<ObjectId>,
+    pub(super) open: Option<ObjectId>,
     reveals: bool,
     /// La ligne, puis la case, où s'arrête le clavier.
     row: Option<ObjectId>,
@@ -85,6 +85,10 @@ pub(super) struct Ports {
     pub(super) shift: f32,
     /// Le champ ouvert sous les ports choisis.
     pub(super) bulk: Option<Bulk>,
+    /// Ce qui y est tapé, quand le clavier est ailleurs : cela vaudra pour les ports choisis au moment de valider.
+    pub(super) draft: Option<Active>,
+    /// Ce que disait ce champ de ces ports, tant que ni eux ni le schéma ne changent.
+    pub(super) shared: Option<(Version, HashSet<ObjectId>, Vec<String>)>,
     /// Ce champ a servi : il se ferme.
     pub(super) is_done: bool,
     /// Les derniers VLAN écrits l'ont été pour les ports choisis : ce qui n'est pas déclaré se dit chez eux.
@@ -194,6 +198,37 @@ impl Ports {
         own.map(|line| line.id.clone()).collect()
     }
 
+    pub(super) fn is_chosen(&self, port: &ObjectId) -> bool {
+        self.checked.contains(port)
+    }
+
+    /// Le premier d'entre eux.
+    pub(super) fn first_chosen(&self) -> Option<&ObjectId> {
+        let mut lines = self.seen.iter().flat_map(|seen| &seen.list.lines);
+        let own = lines.find(|line| self.checked.contains(&line.id));
+        own.map(|line| &line.id)
+    }
+
+    /// Cette saisie, pour les ports choisis maintenant si elle en règle plusieurs.
+    pub(super) fn for_chosen(&self, mut typed: Typed) -> Typed {
+        if typed.field.is_shared() {
+            typed.field = typed.field.with_ports(&self.chosen());
+        }
+        typed
+    }
+
+    /// Ce que dit le champ des ports choisis : à quels agrégats il vaut. Avec des milliers de ports, ce n'est pas à refaire à chaque image.
+    pub(super) fn shared_notes(&mut self, see: &See<'_>, device: &ObjectId) -> Vec<String> {
+        let version = see.session.version();
+        let known = self.shared.as_ref();
+        if let Some((.., notes)) = known.filter(|(own, ports, _)| *own == version && *ports == self.checked) {
+            return notes.clone();
+        }
+        let notes = details::port_notes(see.session.document(), device, &self.chosen());
+        self.shared = Some((version, self.checked.clone(), notes.clone()));
+        notes
+    }
+
     /// Les autres bouts des câbles de ce port.
     pub(super) fn towards(&self, port: &ObjectId) -> Vec<Towards> {
         let lines = self.seen.iter().flat_map(|seen| &seen.list.lines);
@@ -291,7 +326,7 @@ impl Properties {
         let changes = see.session.changes();
         if !changes {
             self.ports.checked.clear();
-            (self.ports.bulk, self.ports.form) = (None, None);
+            (self.ports.bulk, self.ports.draft, self.ports.form) = (None, None, None);
         }
         self.ports.read(ui, see, device);
         self.first(&key);
@@ -423,13 +458,18 @@ impl Properties {
         if self.enters != Some(Enter::First) {
             return;
         }
-        let first = self.ports.row.clone().or_else(|| {
-            let seen = self.ports.seen.as_ref()?;
-            seen.line(0).map(|line| line.id.clone())
+        let seen = self.ports.seen.as_deref();
+        // Le filtre peut cacher la ligne où il était : ce sera la première que l'on voit.
+        let row = seen.and_then(|seen| {
+            let own = self.ports.row.as_ref();
+            let own = own.and_then(|port| seen.lines().find(|line| line.id == *port));
+            own.or_else(|| seen.line(0))
         });
-        self.enters = Some(first.map_or(Enter::Press(details::ADD_PORT), |port| {
-            Enter::At(row_id(key, &port))
-        }));
+        self.enters = Some(match row {
+            Some(line) => Enter::At(row_id(key, &line.id)),
+            None if !self.ports.filter.is_empty() => Enter::At(filter_id(key)),
+            None => Enter::Press(details::ADD_PORT),
+        });
     }
 
     /// « 23 libres · 5 trunks », et le bouton qui ajoute un port.
@@ -692,7 +732,7 @@ impl Properties {
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             self.ports.checked.clear();
-            (self.ports.bulk, self.ports.offers) = (None, false);
+            (self.ports.bulk, self.ports.draft, self.ports.offers) = (None, None, false);
             self.enters = Some(Enter::First);
         }
         let mut left = if fits {
@@ -716,7 +756,7 @@ impl Properties {
             if own.is_some() {
                 asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
                 self.ports.bulk = own.filter(|own| bulk != Some(*own));
-                self.ports.form = None;
+                (self.ports.draft, self.ports.form) = (None, None);
                 if let Some(field) = self.bulk_field() {
                     self.enters = Some(Enter::Own(field));
                 }
@@ -743,12 +783,11 @@ impl Properties {
         ui.painter().set(under, fill);
     }
 
-    /// Le champ des ports choisis, s'il est ouvert.
+    /// Le champ des ports choisis, s'il est ouvert. Il reste le même quand le choix change.
     pub(super) fn bulk_field(&self) -> Option<Entry> {
-        let ports = || self.ports.chosen().into();
         Some(match self.ports.bulk? {
-            Bulk::Access => Entry::PortsAccess(ports()),
-            Bulk::Trunk => Entry::PortsTrunk(ports()),
+            Bulk::Access => Entry::PortsAccess([].into()),
+            Bulk::Trunk => Entry::PortsTrunk([].into()),
         })
     }
 
