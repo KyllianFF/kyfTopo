@@ -28,16 +28,16 @@ pub fn only_shown(mut opened: Opened) -> (Opened, Option<Arc<Document>>) {
 /// La raison, dans le bandeau.
 pub fn banner(why: NotYet) -> &'static str {
     match why {
-        NotYet::Pages => "Cette version de kyfTopo ne sait pas encore modifier un tel schéma.",
+        NotYet::Pages | NotYet::Relations => {
+            "Cette version de kyfTopo ne sait pas encore modifier un tel schéma."
+        }
     }
 }
 
 /// Ce que l'on ne voit pas, dans le bandeau. Vaut aussi pour un fichier en lecture seule pour une autre raison.
-pub fn unseen(whole: &Document) -> String {
-    format!(
-        "Ce schéma a {} pages : seule la première se montre.",
-        whole.page_count()
-    )
+pub fn unseen(whole: &Document) -> Option<String> {
+    let count = whole.page_count();
+    (count > 1).then(|| format!("Ce schéma a {count} pages : seule la première se montre."))
 }
 
 /// Ce qui manque à un export.

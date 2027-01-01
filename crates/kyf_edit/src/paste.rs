@@ -30,9 +30,9 @@ impl Clip {
     /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
     /// copie d'avant est à garder.
     ///
-    /// Les adresses et le verrou n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port câblé sur une
-    /// autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place et avec le tracé
-    /// que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
+    /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port
+    /// câblé sur une autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place
+    /// et avec le tracé que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
     ///
     /// # Errors
     /// Un objet inconnu.
@@ -44,6 +44,7 @@ impl Clip {
             .map(|device| Device {
                 address: None,
                 locked: false,
+                group: None,
                 page: None,
                 elsewhere: Vec::new(),
                 interfaces: device

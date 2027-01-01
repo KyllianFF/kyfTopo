@@ -6,11 +6,11 @@ use crate::json::Json;
 use crate::kept::{Extra, Kept, write_word};
 use crate::read::has_route;
 use crate::words::Word;
-use crate::{MAX_DOCUMENT, MAX_FILE, MAX_RECOVERY, MIMETYPE, Route, Routes, entry, manifest};
+use crate::{MAX_DOCUMENT, MAX_FILE, MAX_RECOVERY, MIMETYPE, Route, Routes, entry, images, manifest};
 use kyf_model::{
-    Aggregate, CableShape, Device, DeviceSize, Document, End, Interface, LabelSettings, Landing, Link,
-    MAX_TRACES, Medium, ObjectId, Page, PortKind, PortMode, PortNature, PortVlans, Position, Presence, Speed,
-    Trace, Vlan,
+    Aggregate, Area, AreaKind, AreaShape, CableShape, Color, Device, DeviceSize, Document, End, Extent,
+    Interface, LabelSettings, Landing, Link, MAX_TRACES, Medium, Note, NoteKind, ObjectId, Page, PortKind,
+    PortMode, PortNature, PortVlans, Position, Presence, Relation, RelationKind, Speed, Status, Trace, Vlan,
 };
 use std::cell::Cell;
 
@@ -50,7 +50,10 @@ pub fn write(
     if let Some(recovery) = recovery {
         own.push(Entry::deflated(entry::RECOVERY, recovery)?);
     }
-    let bytes = archive::pack(own.iter().chain(&kept.entries))?;
+    let cited = images::cited(document);
+    let images = kept.images.iter().filter(|(name, _)| cited.contains(name));
+    let images = images.map(|(_, image)| image);
+    let bytes = archive::pack(own.iter().chain(&kept.entries).chain(images))?;
     if bytes.len() > MAX_FILE {
         return Err(FormatError::NotWritten);
     }
@@ -107,6 +110,11 @@ impl Writer<'_> {
         json.lines("aggregates", document.aggregates(), |json, aggregate| {
             self.aggregate(json, aggregate);
         });
+        json.lines("areas", document.areas(), |json, area| self.area(json, area));
+        json.lines("notes", document.notes(), |json, note| self.note(json, note));
+        json.lines("relations", document.relations(), |json, relation| {
+            self.relation(json, relation);
+        });
         kept.root.write(&mut json);
         json.0.push_str("\n}\n");
         json.0
@@ -128,10 +136,85 @@ impl Writer<'_> {
         self.object(json, &vlan.id, |json, _| {
             json.raw("number", &vlan.number.to_string());
             json.text_field("name", &vlan.name);
-            if let Some(color) = vlan.color {
-                json.text_field("color", &color.to_string());
-            }
+            write_color(json, vlan.color);
         });
+    }
+
+    fn area(&self, json: &mut Json, area: &Area) {
+        self.object(json, &area.id, |json, extra| {
+            self.own_page(json, area.page.as_ref());
+            write_word(json, "kind", unless(area.kind, AreaKind::default()), extra);
+            write_word(json, "shape", unless(area.shape, AreaShape::default()), extra);
+            json.text_field("name", &area.name);
+            place(json, "at", area.position);
+            extent(json, area.size);
+            write_color(json, area.color);
+            json.flag("locked", area.locked, false);
+            write_group(json, area.group.as_ref());
+        });
+    }
+
+    fn note(&self, json: &mut Json, note: &Note) {
+        self.object(json, &note.id, |json, extra| {
+            self.own_page(json, note.page.as_ref());
+            write_word(json, "kind", unless(note.kind, NoteKind::default()), extra);
+            json.text_field("text", &note.text);
+            place(json, "at", note.position);
+            if let Some(size) = note.size {
+                extent(json, size);
+            }
+            if let Some(tip) = note.tip {
+                place(json, "to", tip);
+            }
+            if note.angle != 0.0 {
+                json.number_field("angle", note.angle);
+            }
+            write_color(json, note.color);
+            match (note.image, extra.and_then(|extra| extra.unknown("image"))) {
+                (Some(image), _) => json.text_field("image", &image.to_string()),
+                (None, Some(value)) => json.raw("image", value),
+                (None, None) => {}
+            }
+            write_group(json, note.group.as_ref());
+        });
+    }
+
+    fn relation(&self, json: &mut Json, relation: &Relation) {
+        self.object(json, &relation.id, |json, extra| {
+            let kind = unless(relation.kind, RelationKind::default());
+            write_word(json, "kind", kind, extra);
+            json.text_field("a", relation.a.as_str());
+            json.text_field("b", relation.b.as_str());
+            json.text_field("name", &relation.name);
+            self.own_page(json, relation.page.as_ref());
+            points(json, &relation.waypoints);
+            json.list("elsewhere", |json| self.courses(json, relation));
+            write_word(json, "status", unless(relation.status, Status::default()), extra);
+        });
+    }
+
+    /// Ce qu'une relation a sur d'autres pages que la sienne : ses points, puis, dans l'ordre des pages, ce qui n'est qu'inconnu.
+    fn courses(&self, json: &mut Json, relation: &Relation) {
+        let mut all: Vec<(&ObjectId, &[Position])> = Vec::new();
+        all.extend(relation.elsewhere.iter().map(|own| (&own.page, &*own.waypoints)));
+        if self.kept.elsewhere.contains_key(&relation.id) {
+            let home = self.document.page_rank(relation.page.as_ref());
+            for (rank, page) in self.document.pages().iter().enumerate() {
+                let is_said = Some(rank) == home || relation.elsewhere.iter().any(|own| own.page == page.id);
+                if !is_said && self.kept.on_page(&relation.id, &page.id).is_some() {
+                    all.push((&page.id, &[]));
+                }
+            }
+        }
+        for (page, waypoints) in all {
+            json.item(|json| {
+                json.text_field("page", page.as_str());
+                points(json, waypoints);
+                if let Some(extra) = self.kept.on_page(&relation.id, page) {
+                    extra.write(json);
+                }
+            });
+        }
     }
 
     /// La page d'un objet. Dès deux pages, elle s'écrit toujours : un autre programme peut alors changer leur ordre sans rien déplacer.
@@ -152,12 +235,12 @@ impl Writer<'_> {
             json.text_field("kind", &device.kind);
             json.text_field("name", &device.name);
             self.own_page(json, device.page.as_ref());
-            at(json, device.position);
+            place(json, "at", device.position);
             json.list("elsewhere", |json| {
                 for Presence { page, position } in &device.elsewhere {
                     json.item(|json| {
                         json.text_field("page", page.as_str());
-                        at(json, *position);
+                        place(json, "at", *position);
                         if let Some(extra) = self.kept.on_page(&device.id, page) {
                             extra.write(json);
                         }
@@ -167,6 +250,7 @@ impl Writer<'_> {
             write_word(json, "size", unless(device.size, DeviceSize::Normal), extra);
             address(json, device.address.as_deref());
             json.flag("locked", device.locked, false);
+            write_group(json, device.group.as_ref());
             json.lines("interfaces", &device.interfaces, |json, port| {
                 interface(json, port, self.kept.port(&device.id, &port.id));
             });
@@ -271,9 +355,35 @@ impl Writer<'_> {
     }
 }
 
-fn at(json: &mut Json, place: Position) {
-    json.key("at");
+fn place(json: &mut Json, key: &str, place: Position) {
+    json.key(key);
     json.row([place.x, place.y], Json::number);
+}
+
+fn extent(json: &mut Json, size: Extent) {
+    json.key("size");
+    json.row([size.width, size.height], Json::number);
+}
+
+fn write_color(json: &mut Json, color: Option<Color>) {
+    if let Some(color) = color {
+        json.text_field("color", &color.to_string());
+    }
+}
+
+fn write_group(json: &mut Json, group: Option<&ObjectId>) {
+    if let Some(group) = group {
+        json.text_field("group", group.as_str());
+    }
+}
+
+fn points(json: &mut Json, waypoints: &[Position]) {
+    if !waypoints.is_empty() {
+        json.key("points");
+        json.row(waypoints, |json, point| {
+            json.row([point.x, point.y], Json::number)
+        });
+    }
 }
 
 /// Le tracé posé à la main, sur une page.
@@ -282,12 +392,7 @@ fn path(
     (waypoints, place, bend): (&[Position], Option<Landing>, Option<f64>),
     extra: Option<&Extra>,
 ) {
-    if !waypoints.is_empty() {
-        json.key("points");
-        json.row(waypoints, |json, point| {
-            json.row([point.x, point.y], Json::number)
-        });
-    }
+    points(json, waypoints);
     landing(json, place, extra);
     if let Some(bend) = bend {
         json.number_field("bend", bend);

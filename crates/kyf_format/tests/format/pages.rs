@@ -169,6 +169,59 @@ fn l_inconnu_d_une_autre_page_demeure() {
     assert!(!text.contains("gauge") && !text.contains("angle"), "{text}");
 }
 
+/// Sa page retirée, un câble passe sur une autre : le palier inconnu qu'il y avait devient le sien, à la place de celui de la page partie.
+#[test]
+fn un_palier_inconnu_attend_le_cable_sur_sa_page() {
+    for own in ["", r#","landing":{"spiral":1}"#] {
+        let link = format!(r#"{own},"elsewhere":[{{"page":"q","landing":{{"diagonal":3}}}}]"#);
+        let opened = open_text(&two(ON_BOTH, &link, "")).unwrap();
+        let start = rewrite(&opened);
+        let lone = |document: &Document, page: Option<&str>| {
+            let page = page.map(ObjectId::new);
+            let mut devices = document.devices().to_vec();
+            for device in &mut devices {
+                (device.page, device.elsewhere) = (page.clone(), Vec::new());
+            }
+            let mut links = document.links().to_vec();
+            links[0].page.clone_from(&page);
+            (devices, links)
+        };
+        let (devices, links) = lone(&opened.document, Some("q"));
+        let pages = opened.document.pages()[1..].to_vec();
+        let after = Document::paged("", pages, devices, links).unwrap();
+        let patch = opened.document.changes_to(&after);
+        let mut kept = opened.kept.clone();
+        let words = kept.replaced_by(&patch);
+        kept.forget(&words);
+        let text = text_of(&save(&after, &kept, &Routes::new()));
+        let line = r#""page":"q","landing":{"diagonal":3}}"#;
+        assert!(text.contains(line) && !text.contains("spiral"), "{text}");
+        // Le fichier d'un schéma dont la seule page n'a plus de nom le garde aussi.
+        let (devices, links) = lone(&after, None);
+        let bare = Document::new("", devices, links).unwrap();
+        let text = text_of(&save(&bare, &kept, &Routes::new()));
+        assert!(text.contains(r#""b":["b"],"landing":{"diagonal":3}}"#), "{text}");
+
+        // Un palier choisi ensuite le remplace, et chaque annulation rend ce qu'il y avait.
+        let mut links = after.links().to_vec();
+        links[0].landing = Some(Landing::Vertical(4.0));
+        let (pages, devices) = (after.pages().to_vec(), after.devices().to_vec());
+        let chosen = Document::paged("", pages, devices, links).unwrap();
+        let moved = kept.clone();
+        let choice = kept.replaced_by(&after.changes_to(&chosen));
+        kept.forget(&choice);
+        let text = text_of(&save(&after, &kept, &Routes::new()));
+        assert!(!text.contains("landing"), "{text}");
+        kept.give_back(&choice);
+        assert_eq!(kept, moved);
+        kept.give_back(&words);
+        assert!(save(&opened.document, &kept, &opened.routes) == start);
+        // Rétablir refait le même chemin.
+        kept.forget(&words);
+        assert_eq!(kept, moved);
+    }
+}
+
 #[test]
 fn un_mot_remplace_ne_laisse_pas_une_page_vide() {
     let link = r#","elsewhere":[{"page":"q","landing":{"diagonal":3}}]"#;

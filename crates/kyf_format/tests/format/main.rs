@@ -8,6 +8,7 @@ mod random;
 mod round;
 mod unknown;
 mod witness;
+mod zones;
 
 use flate2::Compression;
 use flate2::write::DeflateEncoder;

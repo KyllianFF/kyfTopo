@@ -460,7 +460,8 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             });
         }
         State::ReadOnly(lock) => {
-            let text = locked(lock, tab.session().whole.as_deref());
+            let session = tab.session();
+            let text = locked(lock, session.whole.as_deref().unwrap_or(session.document()));
             (Tone::Warning, "Lecture seule.", text, &[COPY])
         }
         State::Unkept => {
@@ -506,8 +507,8 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-/// `whole` : le schéma entier, si l'on n'en voit que la première page.
-fn locked(lock: Lock, whole: Option<&Document>) -> String {
+/// `whole` : le schéma entier, même si l'on n'en voit qu'une page.
+fn locked(lock: Lock, whole: &Document) -> String {
     let text = match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
@@ -517,12 +518,9 @@ fn locked(lock: Lock, whole: Option<&Document>) -> String {
         Lock::NotYet(why) => crate::guard::banner(why),
     };
     // GARDE.
-    let pages = whole.map(crate::guard::unseen);
-    [pages, Some(text.to_owned())]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let unseen = [crate::guard::unseen(whole), crate::relations::unseen(whole)];
+    let all = unseen.into_iter().flatten().chain([text.to_owned()]);
+    all.collect::<Vec<_>>().join(" ")
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».
@@ -1331,6 +1329,9 @@ fn limit(error: &FormatError) -> Option<String> {
             Counted::Pages => "pages",
             Counted::Presences => "équipements, comptés sur chaque page,",
             Counted::Traces => "tracés de câbles hors de leur page",
+            Counted::Areas => "zones",
+            Counted::Notes => "textes et notes",
+            Counted::Relations => "relations",
         };
         format!(
             "Il dépasse ce que kyfTopo accepte : {} {what} au plus.",
@@ -1344,6 +1345,9 @@ fn limit(error: &FormatError) -> Option<String> {
             "links" => most(Counted::Links),
             "aggregates" => most(Counted::Aggregates),
             "pages" => most(Counted::Pages),
+            "areas" => most(Counted::Areas),
+            "notes" => most(Counted::Notes),
+            "relations" => most(Counted::Relations),
             _ => "Il dépasse ce que kyfTopo accepte.".to_owned(),
         }),
         FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge) => Some(TOO_LARGE.to_owned()),

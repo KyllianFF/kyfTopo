@@ -6,8 +6,8 @@
 //! Une page se désigne par son rang dans [`Document::pages`]. Un document sans aucune page écrite en a une, de rang 0 et sans nom.
 
 use crate::{
-    Device, Document, Landing, Link, ModelError, ObjectId, Position, Sizes, has_valid_id, is_valid_trace,
-    is_within, size,
+    Area, Device, Document, Landing, Link, ModelError, Note, ObjectId, Position, Relation, Sizes,
+    has_valid_id, is_valid_trace, is_within, size,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -25,8 +25,8 @@ pub const MAX_TRACES: usize = 100_000;
 /// Une page.
 ///
 /// **Un objet qui ne dit pas sa page est sur la première.** Avant de changer la première page, déplacée ou retirée, il faut donc donner
-/// la leur aux équipements et aux câbles qui n'en disent pas : sinon ils passeraient sur la nouvelle première. Un fichier de plusieurs
-/// pages, lui, l'écrit toujours : voir [`Document::explicit`].
+/// la leur aux équipements, aux câbles, aux zones, aux notes et aux relations qui n'en disent pas : sinon ils passeraient sur la nouvelle
+/// première. Un fichier de plusieurs pages, lui, l'écrit toujours : voir [`Document::explicit`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     /// Identifiant unique dans le document.
@@ -154,6 +154,15 @@ pub(crate) fn of_link(ranks: &HashMap<ObjectId, usize>, link: &Link) -> Result<P
     pages_of(ranks, &link.id, link.page.as_ref(), others)
 }
 
+/// Refuse une relation qui cite une page absente, deux fois la même, ou qui a un tracé vide.
+pub(crate) fn of_relation(ranks: &HashMap<ObjectId, usize>, relation: &Relation) -> Result<(), ModelError> {
+    if relation.elsewhere.iter().any(|own| own.waypoints.is_empty()) {
+        return Err(ModelError::InvalidPresence(relation.id.clone()));
+    }
+    let others = relation.elsewhere.iter().map(|own| &own.page);
+    pages_of(ranks, &relation.id, relation.page.as_ref(), others).map(|_| ())
+}
+
 /// Les routes qu'un fichier peut retenir en plus : celles des câbles dessinés sur une page où ils n'ont pas de tracé à eux.
 #[derive(Default)]
 pub(crate) struct Recalled {
@@ -186,22 +195,40 @@ impl Document {
         &self.pages
     }
 
-    /// Le même schéma, tel qu'un fichier le rend : dès deux pages, chaque équipement et chaque câble y dit la sienne.
+    /// La page que le fichier écrit pour un objet qui n'en dit rien : la première, dès qu'il y en a deux.
+    fn said_page(&self) -> Option<&ObjectId> {
+        let first = self.pages.first().filter(|_| self.pages.len() > 1);
+        first.map(|page| &page.id)
+    }
+
+    /// Ce qu'elle prend, une fois écrite.
+    pub(crate) fn unsaid(&self) -> usize {
+        size::own_page(self.said_page())
+    }
+
+    /// Le même schéma, tel qu'un fichier le rend : dès deux pages, chaque équipement, chaque câble, chaque zone, chaque note et chaque
+    /// relation y dit la sienne.
     pub fn explicit(&self) -> Cow<'_, Self> {
-        let Some(first) = self.pages.first().filter(|_| self.pages.len() > 1) else {
+        let Some(first) = self.said_page() else {
             return Cow::Borrowed(self);
         };
         let devices = self.devices.iter().map(|device| &device.page);
         let links = self.links.iter().map(|link| &link.page);
-        if devices.chain(links).all(Option::is_some) {
+        let areas = self.areas.iter().map(|area| &area.page);
+        let notes = self.notes.iter().map(|note| &note.page);
+        let relations = self.relations.iter().map(|relation| &relation.page);
+        let drawn = areas.chain(notes).chain(relations);
+        if devices.chain(links).chain(drawn).all(Option::is_some) {
             return Cow::Borrowed(self);
         }
         let mut said = self.clone();
-        for device in &mut said.devices {
-            device.page.get_or_insert_with(|| first.id.clone());
-        }
-        for link in &mut said.links {
-            link.page.get_or_insert_with(|| first.id.clone());
+        let devices = said.devices.iter_mut().map(|device| &mut device.page);
+        let links = said.links.iter_mut().map(|link| &mut link.page);
+        let areas = said.areas.iter_mut().map(|area| &mut area.page);
+        let notes = said.notes.iter_mut().map(|note| &mut note.page);
+        let relations = said.relations.iter_mut().map(|relation| &mut relation.page);
+        for page in devices.chain(links).chain(areas).chain(notes).chain(relations) {
+            page.get_or_insert_with(|| first.clone());
         }
         // Sa taille comptait déjà ces pages.
         Cow::Owned(said)
@@ -319,7 +346,45 @@ impl Document {
             .filter(|aggregate| index.contains_key(&aggregate.device))
             .cloned()
             .collect();
+        let here = |own: Option<&ObjectId>| self.page_rank(own) == Some(page);
+        let areas = self.areas.iter().filter(|area| here(area.page.as_ref()));
+        let areas = areas.map(|area| Area {
+            page: None,
+            ..area.clone()
+        });
+        let notes = self.notes.iter().filter(|note| here(note.page.as_ref()));
+        let notes = notes.map(|note| Note {
+            page: None,
+            ..note.clone()
+        });
+        let relations = self.relations.iter();
+        let relations = relations.filter(|own| index.contains_key(&own.a) && index.contains_key(&own.b));
+        let id = self.pages.get(page).map(|page| &page.id);
+        let relations = relations.map(|own| {
+            let mut others = own.elsewhere.iter();
+            let waypoints = if here(own.page.as_ref()) {
+                own.waypoints.clone()
+            } else {
+                let course = others.find(|course| Some(&course.page) == id);
+                course.map_or_else(Vec::new, |course| course.waypoints.clone())
+            };
+            Relation {
+                id: own.id.clone(),
+                a: own.a.clone(),
+                b: own.b.clone(),
+                name: own.name.clone(),
+                page: None,
+                waypoints,
+                elsewhere: Vec::new(),
+                ..*own
+            }
+        });
+        let (areas, notes): (Vec<_>, Vec<_>) = (areas.collect(), notes.collect());
+        let relations: Vec<Relation> = relations.collect();
         let sizes = Sizes {
+            areas: size::lines("areas", &areas, size::area),
+            notes: size::lines("notes", &notes, size::note),
+            relations: size::lines("relations", &relations, size::relation),
             objects: size::text(&self.title)
                 + devices.iter().map(size::device).sum::<usize>()
                 + links.iter().map(size::link).sum::<usize>(),
@@ -336,6 +401,9 @@ impl Document {
             cabling: self.cabling,
             vlans: self.vlans.clone(),
             labels: self.labels,
+            areas,
+            notes,
+            relations,
             index,
             sizes,
         })
@@ -345,7 +413,10 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Aggregate, Counted, End, Interface, MAX_COORDINATE, MAX_WAYPOINTS, Medium, Vlan, VlanId};
+    use crate::{
+        Aggregate, Counted, Course, End, Extent, Interface, MAX_COORDINATE, MAX_WAYPOINTS, Medium, NoteKind,
+        RelationKind, Vlan, VlanId,
+    };
 
     fn id(text: impl AsRef<str>) -> ObjectId {
         ObjectId::new(text)
@@ -425,7 +496,46 @@ mod tests {
             color: None,
         };
         let document = document.with_aggregates(aggregates).unwrap();
-        Arc::new(document.with_vlans(vec![vlan]).unwrap())
+        let document = document.with_vlans(vec![vlan]).unwrap();
+        let size = Extent {
+            width: 90.0,
+            height: 40.0,
+        };
+        let area = |name: &str, home: Option<&str>| Area {
+            page: home.map(id),
+            ..Area::new(id(name), at(0.0), size)
+        };
+        let note = |name: &str, home: Option<&str>| Note {
+            page: home.map(id),
+            ..Note::new(id(name), NoteKind::Info, name, at(0.0))
+        };
+        let relation = |name: &str, [a, b]: [&str; 2], home: Option<&str>| Relation {
+            page: home.map(id),
+            ..Relation::new(id(name), RelationKind::Hosting, id(a), id(b))
+        };
+        let mut hosting = relation("r1", ["a", "b"], None);
+        hosting.waypoints = vec![at(3.0)];
+        hosting.elsewhere = vec![Course {
+            page: id("p2"),
+            waypoints: vec![at(4.0); 2],
+        }];
+        let relations = vec![hosting, relation("r2", ["a", "c"], Some("p3"))];
+        let areas = vec![area("z1", None), area("z2", Some("p2"))];
+        let notes = vec![note("n1", Some("p3")), note("n2", None)];
+        let document = document.with_areas(areas).unwrap().with_notes(notes).unwrap();
+        Arc::new(document.with_relations(relations).unwrap())
+    }
+
+    /// Le même document, construit d'un coup : ses tailles sont refaites.
+    fn rebuilt(own: &Document) -> Document {
+        let (devices, links) = (own.devices().to_vec(), own.links().to_vec());
+        Document::paged(own.title(), own.pages().to_vec(), devices, links)
+            .and_then(|new| new.with_aggregates(own.aggregates().to_vec()))
+            .and_then(|new| new.with_vlans(own.vlans().to_vec()))
+            .and_then(|new| new.with_areas(own.areas().to_vec()))
+            .and_then(|new| new.with_notes(own.notes().to_vec()))
+            .and_then(|new| new.with_relations(own.relations().to_vec()))
+            .unwrap()
     }
 
     fn names<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> String {
@@ -435,26 +545,25 @@ mod tests {
     #[test]
     fn une_page_montre_ce_qui_y_est_pose() {
         let document = three();
-        for (rank, devices, links, aggregates) in [
-            (0, "a b", "ab", "x"),
-            (1, "a b d", "ab", "x"),
-            (2, "a c", "ac", "x y"),
+        for (rank, devices, links, aggregates, drawn) in [
+            (0, "a b", "ab", "x", "z1 n2 r1"),
+            (1, "a b d", "ab", "x", "z2 r1"),
+            (2, "a c", "ac", "x y", "n1 r2"),
             // Une page qui n'existe pas vaut la première.
-            (9, "a b", "ab", "x"),
+            (9, "a b", "ab", "x", "z1 n2 r1"),
         ] {
             let shown = document.on_page(rank);
             assert_eq!(names(shown.devices().iter().map(|device| &device.id)), devices);
             assert_eq!(names(shown.links().iter().map(|link| &link.id)), links);
             assert_eq!(names(shown.aggregates().iter().map(|own| &own.id)), aggregates);
+            let areas = shown.areas().iter().map(|own| &own.id);
+            let notes = shown.notes().iter().map(|own| &own.id);
+            let relations = shown.relations().iter().map(|own| &own.id);
+            assert_eq!(names(areas.chain(notes).chain(relations)), drawn);
             assert_eq!((shown.title(), shown.vlans().len()), ("Trois pages", 1));
             assert!(shown.pages().is_empty() && shown.page_count() == 1);
             // Le même document que s'il avait été construit ainsi : rien ne parle plus d'une page, et sa taille est juste.
-            let again = Document::new(shown.title(), shown.devices().to_vec(), shown.links().to_vec())
-                .unwrap()
-                .with_aggregates(shown.aggregates().to_vec())
-                .unwrap()
-                .with_vlans(shown.vlans().to_vec())
-                .unwrap();
+            let again = rebuilt(&shown);
             assert_eq!(*shown, again);
             assert_eq!(shown.size(), again.size());
         }
@@ -478,6 +587,12 @@ mod tests {
         };
         assert_eq!(traced(0), (0, Some(5.0)));
         assert_eq!(traced(1), (2, None));
+        let course = |rank: usize| document.on_page(rank).relations()[0].waypoints.clone();
+        assert_eq!(
+            [course(0), course(1), course(2)],
+            [vec![at(3.0)], vec![at(4.0); 2], vec![]]
+        );
+        assert_eq!((document.trace_count(), document.waypoint_count()), (2, 5));
 
         let (a, b) = (&document.devices()[0], &document.devices()[1]);
         assert_eq!(document.place_on(a, 2), Some(at(30.0)));
@@ -531,25 +646,20 @@ mod tests {
         let document = three();
         let said = document.explicit();
         let devices = said.devices().iter().map(|device| &device.page);
-        let mut pages = devices.chain(said.links().iter().map(|link| &link.page));
-        assert!(matches!(said, Cow::Owned(_)) && pages.all(Option::is_some));
+        let links = said.links().iter().map(|link| &link.page);
+        let areas = said.areas().iter().map(|area| &area.page);
+        let notes = said.notes().iter().map(|note| &note.page);
+        let relations = said.relations().iter().map(|relation| &relation.page);
+        let drawn = areas.chain(notes).chain(relations);
+        assert!(devices.chain(links).chain(drawn).all(Option::is_some));
+        assert!(matches!(said, Cow::Owned(_)));
         assert_eq!(said.size(), document.size());
         let said = Arc::new(said.into_owned());
         for page in 0..3 {
             assert_eq!(said.on_page(page), document.on_page(page));
         }
         assert!(matches!(said.explicit(), Cow::Borrowed(_)));
-        let again = Document::paged(
-            said.title(),
-            said.pages().to_vec(),
-            said.devices().to_vec(),
-            said.links().to_vec(),
-        );
-        let again = again
-            .unwrap()
-            .with_aggregates(said.aggregates().to_vec())
-            .unwrap();
-        assert_eq!(again.with_vlans(said.vlans().to_vec()).unwrap(), *said);
+        assert_eq!(rebuilt(&said), *said);
         assert!(matches!(document.on_page(1).explicit(), Cow::Borrowed(_)));
     }
 
@@ -702,21 +812,11 @@ mod tests {
     #[test]
     fn changer_de_pages_s_annule() {
         let start = three();
-        let mut devices = start.devices().to_vec();
-        // La première page part : ce qui ne disait pas la sienne la dit d'abord.
-        for device in &mut devices {
-            device.page.get_or_insert_with(|| id("p1"));
-        }
-        let mut links = start.links().to_vec();
-        for link in &mut links {
-            link.page.get_or_insert_with(|| id("p1"));
-        }
-        let mut pages = start.pages().to_vec();
-        pages.rotate_left(1);
-        pages[0].name = "Étage".to_owned();
-        let turned = Document::paged("Trois pages", pages, devices, links).unwrap();
-        let turned = turned.with_aggregates(start.aggregates().to_vec()).unwrap();
-        let turned = Arc::new(turned.with_vlans(start.vlans().to_vec()).unwrap());
+        // La première page change de rang : ce qui ne disait pas la sienne la dit d'abord.
+        let mut turned = start.explicit().into_owned();
+        turned.pages.rotate_left(1);
+        turned.pages[0].name = "Étage".to_owned();
+        let turned = Arc::new(rebuilt(&turned));
         let patch = start.changes_to(&turned);
         assert!(!patch.is_empty() && !patch.pages.is_empty() && patch.weight() > 0);
         assert_eq!(start.apply(&patch).unwrap(), *turned);

@@ -249,12 +249,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             } else {
                 saving.copied().map_err(unmade)?
             };
-            let has_more = match saving.not_yet {
-                // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
-                Some(_) => saving.kept.weight() > Kept::default().weight(),
-                None => !saving.kept.is_empty(),
-            };
-            (bytes, texts::kept(wish.hidden.any(), has_more, hides))
+            // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
+            let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
+            let has_more = is_newer || saving.kept.has_unknown();
+            let has_images = original.notes().iter().any(|note| note.image.is_some());
+            (bytes, texts::kept(wish.hidden.any(), has_more, hides, has_images))
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);
@@ -304,6 +303,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     if wish.format != Format::Kyftopo || wish.hidden.any() {
         changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
     }
+    if wish.format != Format::Kyftopo {
+        changes.extend(crate::relations::left_out(original));
+    }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();
@@ -315,6 +317,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         (places.contains(&Place::AggregateName), "d'agrégats"),
         (places.contains(&Place::VlanName), "de VLAN"),
         (places.contains(&Place::PageName), "de pages"),
+        (places.contains(&Place::AreaName), "de zones"),
+        (places.contains(&Place::RelationName), "de relations"),
         (has_types, "de types inconnus"),
     ];
     let names_left: Vec<&str> = names_left
@@ -329,7 +333,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     } else {
         document.title()
     };
-    let stays = texts::stays(title, &names_left, has_numbers, has_addresses);
+    let has_notes = places.contains(&Place::NoteText);
+    let stays = texts::stays(title, &names_left, has_notes, has_numbers, has_addresses);
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {

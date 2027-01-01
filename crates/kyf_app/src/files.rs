@@ -60,7 +60,7 @@ pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
 
 /// Ce que montre ce fichier, une fois lu.
 pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
-    let (opened, whole) = crate::guard::only_shown(opened);
+    let (opened, whole) = crate::guard::only_shown(crate::relations::only_shown(opened));
     let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
     let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
     if session.saving().is_locked() {

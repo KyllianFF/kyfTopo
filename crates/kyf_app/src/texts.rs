@@ -532,6 +532,9 @@ fn counted(what: Counted) -> &'static str {
         Counted::Pages => "pages",
         Counted::Presences => "équipements, comptés sur chaque page",
         Counted::Traces => "tracés de câbles hors de leur page",
+        Counted::Areas => "zones",
+        Counted::Notes => "textes et notes",
+        Counted::Relations => "relations",
     }
 }
 

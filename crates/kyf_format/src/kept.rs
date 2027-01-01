@@ -4,8 +4,8 @@ use crate::archive::Entry;
 use crate::error::{FormatError, short};
 use crate::json::{Json, Object, compact, is_sound};
 use crate::words::Word;
-use kyf_model::ObjectId;
-use std::collections::HashMap;
+use kyf_model::{ImageName, ObjectId};
+use std::collections::{BTreeMap, HashMap};
 
 /// Ce qu'une version ne connaît pas d'un fichier, rangé par identifiant à part du document : une commande n'en sait rien, un
 /// objet rendu par « Annuler » le retrouve, et une copie ne le reçoit pas.
@@ -15,7 +15,8 @@ pub struct Kept {
     pub(crate) root: Extra,
     pub(crate) cabling: Extra,
     pub(crate) labels: Extra,
-    /// Des pages, des VLAN, des équipements, des câbles et des agrégats : leurs identifiants sont tous différents.
+    /// Des pages, des VLAN, des équipements, des câbles, des agrégats, des zones, des notes et des relations : leurs identifiants sont
+    /// tous différents.
     pub(crate) objects: HashMap<ObjectId, Extra>,
     /// Des interfaces, par équipement.
     pub(crate) ports: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
@@ -23,6 +24,9 @@ pub struct Kept {
     pub(crate) elsewhere: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
     /// Les entrées de l'archive, dans leur ordre.
     pub(crate) entries: Vec<Entry>,
+    /// Les images que les notes montrent, ou ont montrées. Le document les cite : elles ne sont pas inconnues, mais ne se comptent et ne se
+    /// gardent qu'avec le reste.
+    pub(crate) images: BTreeMap<ImageName, Entry>,
     /// Vrai pour un fichier en lecture seule.
     pub(crate) is_locked: bool,
 }
@@ -31,6 +35,20 @@ impl Kept {
     /// Vrai s'il n'y a rien à garder.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Vrai si le fichier a quelque chose que cette version ne connaît pas. Une image qu'une note montre n'en est pas.
+    pub fn has_unknown(&self) -> bool {
+        // Un mot remplacé peut laisser une place vide.
+        !self.extras().all(Extra::is_empty) || !self.entries.is_empty()
+    }
+
+    fn extras(&self) -> impl Iterator<Item = &Extra> {
+        let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
+        let ports = self.ports.values().flat_map(HashMap::values);
+        let elsewhere = self.elsewhere.values().flat_map(HashMap::values);
+        let extras = whole.into_iter().chain(self.objects.values());
+        extras.chain(ports).chain(elsewhere)
     }
 
     /// Vrai pour un fichier en lecture seule : [`crate::write`] refusera.
@@ -45,16 +63,11 @@ impl Kept {
 
     /// Mémoire estimée, en octets.
     pub fn weight(&self) -> usize {
-        let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
-        let ports = self.ports.values().flat_map(HashMap::values);
-        let elsewhere = self.elsewhere.values().flat_map(HashMap::values);
-        let extras = whole.into_iter().chain(self.objects.values());
-        let extras = extras.chain(ports).chain(elsewhere);
-        let entries = self.entries.iter().map(Entry::weight);
-        size_of::<Self>() + extras.map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
+        let entries = self.entries.iter().chain(self.images.values()).map(Entry::weight);
+        size_of::<Self>() + self.extras().map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
     }
 
-    /// Les noms des entrées gardées, dans leur ordre.
+    /// Les noms des entrées inconnues, dans leur ordre.
     pub fn entries(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| &*entry.name)
     }
@@ -159,6 +172,19 @@ impl<'a> Opened<'a> {
 
     pub fn word<W: Word>(&mut self, key: &'static str) -> Result<Option<W>, FormatError> {
         self.object.word(key, &mut self.unknown)
+    }
+
+    /// Le nom d'une image. D'une autre forme, il se garde comme un mot inconnu : ce sera peut-être une autre sorte d'image.
+    pub fn image(&mut self) -> Result<Option<ImageName>, FormatError> {
+        let Some(raw) = self.object.raw("image") else {
+            return Ok(None);
+        };
+        let text: String = serde_json::from_str(raw.get()).map_err(|_| self.object.invalid("image"))?;
+        let name = ImageName::parse(&text);
+        if name.is_none() {
+            self.keep("image", raw.get());
+        }
+        Ok(name)
     }
 
     /// Garde telle quelle la valeur d'un champ connu.

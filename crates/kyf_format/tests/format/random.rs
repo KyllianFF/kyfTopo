@@ -283,6 +283,130 @@ impl Dice {
     }
 }
 
+impl Dice {
+    fn group(&mut self) -> Option<ObjectId> {
+        self.maybe(|dice| ObjectId::new(["g1", "groupe \"2\""][dice.next(2)]))
+    }
+
+    fn extent(&mut self) -> Extent {
+        let mut side = || match self.next(4) {
+            0 => MIN_SIDE,
+            1 => MAX_SIDE,
+            _ => self.number(MAX_SIDE).abs().max(MIN_SIDE),
+        };
+        Extent {
+            width: side(),
+            height: side(),
+        }
+    }
+
+    fn color(&mut self) -> Option<Color> {
+        self.maybe(|dice| Color([dice.next(256) as u8, dice.next(256) as u8, 7]))
+    }
+
+    fn area(&mut self, rank: usize, pages: &[Page]) -> Area {
+        Area {
+            page: self.sheets(pages).0,
+            kind: self.one(&AREAS),
+            shape: self.one(&[AreaShape::Rectangle, AreaShape::Rounded]),
+            name: self.text(),
+            color: self.color(),
+            locked: self.is(),
+            group: self.group(),
+            ..Area::new(ObjectId::new(format!("z{rank}")), self.position(), self.extent())
+        }
+    }
+
+    fn note(&mut self, rank: usize, pages: &[Page]) -> Note {
+        let kind = self.one(&NOTES);
+        Note {
+            page: self.sheets(pages).0,
+            size: self.maybe(Self::extent),
+            tip: self.maybe(Self::position),
+            angle: self.number(MAX_ANGLE),
+            color: self.color(),
+            image: self.maybe(|dice| ImageName {
+                hash: [dice.next(256) as u8; 32],
+                kind: dice.one(&[ImageKind::Png, ImageKind::Jpeg]),
+            }),
+            group: self.group(),
+            ..Note::new(
+                ObjectId::new(format!("n{rank}")),
+                kind,
+                self.text(),
+                self.position(),
+            )
+        }
+    }
+
+    fn relation(&mut self, rank: usize, devices: usize, pages: &[Page]) -> Relation {
+        let (home, others) = self.sheets(pages);
+        let [a, b] = [0; 2].map(|_| ObjectId::new(format!("d{}", self.next(devices))));
+        let others = others.into_iter().map(|page| Course {
+            page,
+            waypoints: (0..1 + self.next(3)).map(|_| self.position()).collect(),
+        });
+        let elsewhere = others.collect();
+        Relation {
+            name: self.text(),
+            page: home,
+            waypoints: (0..self.next(4)).map(|_| self.position()).collect(),
+            elsewhere,
+            status: self.one(&[Status::Active, Status::Planned, Status::Maintenance, Status::Down]),
+            ..Relation::new(ObjectId::new(format!("r{rank}")), self.one(&RELATIONS), a, b)
+        }
+    }
+
+    /// Des zones, des notes et des relations, trois fois sur quatre.
+    fn drawn(&mut self, document: Document) -> Document {
+        let pages = document.pages().to_vec();
+        let (devices, most) = (document.devices().len(), if self.next(4) == 0 { 1 } else { 5 });
+        let areas = (0..self.next(most)).map(|rank| self.area(rank, &pages)).collect();
+        let notes = (0..self.next(most)).map(|rank| self.note(rank, &pages)).collect();
+        let count = self.next(most);
+        let relations = (0..count).map(|rank| self.relation(rank, devices, &pages));
+        let relations = relations.collect();
+        let document = document.with_areas(areas).unwrap().with_notes(notes).unwrap();
+        document.with_relations(relations).unwrap()
+    }
+}
+
+pub const AREAS: [AreaKind; 5] = [
+    AreaKind::Zone,
+    AreaKind::Site,
+    AreaKind::Building,
+    AreaKind::Room,
+    AreaKind::Group,
+];
+pub const NOTES: [NoteKind; 11] = [
+    NoteKind::Text,
+    NoteKind::Note,
+    NoteKind::Info,
+    NoteKind::Warning,
+    NoteKind::Routing,
+    NoteKind::Rectangle,
+    NoteKind::Ellipse,
+    NoteKind::Cloud,
+    NoteKind::Cylinder,
+    NoteKind::Arrow,
+    NoteKind::Image,
+];
+pub const RELATIONS: [RelationKind; 13] = [
+    RelationKind::Dependency,
+    RelationKind::Hosting,
+    RelationKind::Cluster,
+    RelationKind::HighAvailability,
+    RelationKind::Wifi,
+    RelationKind::Vpn,
+    RelationKind::Carrier,
+    RelationKind::Storage,
+    RelationKind::Volume,
+    RelationKind::ContainerNetwork,
+    RelationKind::DataFlow,
+    RelationKind::Management,
+    RelationKind::Authentication,
+];
+
 /// Un document, et des routes pour une partie de ses câbles. Une fois sur deux, il a des pages.
 pub fn document(seed: u64) -> (Document, Routes) {
     let mut dice = Dice(seed);
@@ -300,6 +424,9 @@ pub fn document(seed: u64) -> (Document, Routes) {
     }
     for link in &mut links {
         dice.spread_link(link, &pages);
+    }
+    for device in &mut devices {
+        device.group = dice.group();
     }
     let aggregates = (0..dice.next(4)).map(|rank| Aggregate {
         vlans: dice.maybe(Dice::vlans),
@@ -336,5 +463,5 @@ pub fn document(seed: u64) -> (Document, Routes) {
             compact: dice.is(),
         });
     let routes = dice.routes(&document);
-    (document, routes)
+    (dice.drawn(document), routes)
 }
