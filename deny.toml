@@ -1,7 +1,7 @@
 # Contrôlé en CI par « cargo deny check ».
 
 [graph]
-# Les systèmes compilés : Windows pour l'application, Linux pour les essais.
+# Les systèmes compilés : Windows pour l'application, Linux pour les essais. La CI les contrôle l'un après l'autre, tous les deux en entier.
 targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 
 [advisories]
