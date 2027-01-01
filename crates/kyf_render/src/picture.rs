@@ -54,6 +54,7 @@ pub struct Picture<'a> {
     size: (u32, u32),
     theme: Theme,
     ground: Ground,
+    pale: &'a [bool],
 }
 
 impl<'a> Picture<'a> {
@@ -73,7 +74,13 @@ impl<'a> Picture<'a> {
             size: (side(origin.x, max.x), side(origin.y, max.y)),
             theme,
             ground,
+            pale: &[],
         })
+    }
+
+    /// La même, où pâlissent ces éléments de la scène : pour chacun, vrai ou faux. Vide : aucun.
+    pub fn paling(self, pale: &'a [bool]) -> Self {
+        Self { pale, ..self }
     }
 
     /// Largeur et hauteur à 100 %.
@@ -97,7 +104,7 @@ impl<'a> Picture<'a> {
             has_ground: self.ground == Ground::Plan,
             is_file,
         };
-        svg::write(self.scene, &self.view, self.size, look)
+        svg::write(self.scene, &self.view, self.size, look, self.pale)
     }
 
     /// Prêt à donner des pixels. `stops` : vrai arrête tout.

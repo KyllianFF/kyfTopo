@@ -144,6 +144,8 @@ pub struct Block {
 pub enum Mark {
     /// Un bout de câble.
     Cable(Stroke),
+    /// Le même, pâli comme sur le plan.
+    Pale(Stroke),
     /// Une étiquette, et sa couleur si le plan la montre.
     Label(String, Option<Token>),
     /// Une lettre des étiquettes, seule.
@@ -169,7 +171,7 @@ struct Column<'a> {
 impl<'a> Column<'a> {
     fn new(entries: Vec<&'a Entry>) -> Self {
         let sign = |entry: &&Entry| match &entry.mark {
-            Mark::Cable(_) => SAMPLE,
+            Mark::Cable(_) | Mark::Pale(_) => SAMPLE,
             Mark::Letter(text) => width(Face::Strong, text) * ENTRY,
             Mark::Label(text, _) => label(text, None, 0.0).area(1.0).width().max(LEAST),
         };
@@ -199,6 +201,7 @@ fn label(text: &str, tint: Option<Token>, least: f64) -> Label {
     let frame = Frame {
         token: tint.unwrap_or(Token::Second),
         tinted: tint.is_some(),
+        alert: false,
     };
     let line = Line::new(text, Face::Strong, TEXT_SIZE, Token::Text);
     let mut own = Label::framed(Point::default(), line, frame, Row::ALONE, 0.0);
@@ -384,13 +387,13 @@ impl Sheet {
     /// Les colonnes de la légende, à partir de cette hauteur. Ses signes sont ceux du plan, dessinés comme lui.
     fn columns(&mut self, columns: &[Column<'_>], top: f64) {
         let mut left = MARGIN;
-        let mut signs = Scene::default();
+        let (mut signs, mut pale) = (Scene::default(), Vec::new());
         for column in columns {
             for (rank, entry) in column.entries.iter().enumerate() {
                 let middle = top + (rank as f64 + 0.5) * ROW;
                 let base = middle + 0.35 * ENTRY;
                 signs.items.extend(match &entry.mark {
-                    Mark::Cable(stroke) => {
+                    Mark::Cable(stroke) | Mark::Pale(stroke) => {
                         let ends = [Point::new(left, middle), Point::new(left + SAMPLE, middle)];
                         Path::line(&ends).map(|path| Item::path("".into(), path, *stroke))
                     }
@@ -404,6 +407,7 @@ impl Sheet {
                         Some(Item::label("".into(), own))
                     }
                 });
+                pale.resize(signs.items.len(), matches!(entry.mark, Mark::Pale(_)));
                 let text = shortened(&entry.text, Face::Regular, ENTRY, LONGEST);
                 let at = (left + column.signs + BESIDE, base);
                 self.text(&text, at, Face::Regular, ENTRY, Token::Text);
@@ -416,7 +420,7 @@ impl Sheet {
                 has_ground: false,
                 ..Look::of(Theme::Light, false)
             };
-            let svg = svg::write(&signs, &View::default(), size, look);
+            let svg = svg::write(&signs, &View::default(), size, look, &pale);
             let _ = writeln!(self.svg, "<g>{}</g>", svg::inside(&svg));
         }
     }

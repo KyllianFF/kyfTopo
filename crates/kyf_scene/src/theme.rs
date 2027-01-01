@@ -39,6 +39,7 @@ impl Theme {
             Token::Selection => (0xc9_0f_78, 0xf4_37_89),
             Token::VlanViolet => (0x6d_3f_d0, 0xb7_9c_f5),
             Token::VlanOrange => (0x9a_52_00, 0xf0_ab_55),
+            Token::Warning => (0x8a_4b_00, 0xf0_ab_55),
         };
         let value: u32 = match self {
             Self::Light => light,
@@ -47,6 +48,7 @@ impl Theme {
                 // Le quadrillage ne se voit pas.
                 Token::Plan | Token::Grid => 0x00_00_00,
                 Token::Selection => 0xff_7a_d1,
+                Token::Warning => 0xff_e0_66,
                 Token::Text
                 | Token::Second
                 | Token::Copper
@@ -111,7 +113,7 @@ mod tests {
             for token in Token::CABLES
                 .into_iter()
                 .chain(Token::VLANS)
-                .chain([Token::Selection])
+                .chain([Token::Selection, Token::Warning])
             {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
             }

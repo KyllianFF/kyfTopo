@@ -22,6 +22,7 @@ use kyf_app::exporting::{
 };
 use kyf_app::exporting::{Writing, texts};
 use kyf_app::file_texts::Button as Pressed;
+use kyf_app::model::VlanId;
 use kyf_app::session::Insets;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -292,6 +293,7 @@ impl Exporting {
     pub fn hide_by_default(&mut self, hidden: Hidden) {
         if self.usual != hidden {
             (self.usual, self.wish.hidden) = (hidden, hidden);
+            self.wish.hides_numbers = hidden.any();
         }
     }
 
@@ -308,24 +310,26 @@ impl Exporting {
         self.today = today;
     }
 
-    /// « Exporter… », pour ce schéma tel qu'il est maintenant.
-    pub fn begin(&mut self, subject: Subject, secrecy: Secrecy) {
+    /// « Exporter… », pour ce schéma tel qu'il est maintenant. `following` : le VLAN que l'on y suit.
+    pub fn begin(&mut self, subject: Subject, secrecy: Secrecy, following: Option<VlanId>) {
         if self.step.is_some() || self.writing.is_some() {
             return;
         }
         self.pages = sheets::pages(&subject);
-        // Ni les pages, ni le titre, ni les numéros masqués ne valent pour un autre schéma.
+        // Ni les pages, ni le titre ne valent pour un autre schéma.
         self.wish.sheets = sheets::Sheets {
             title: one_line(&subject.name),
             date: self.today.clone(),
             ..self.wish.sheets.kept()
         };
-        self.wish.hides_numbers = false;
         self.subject = Some((subject, secrecy));
         self.wish.hidden.names |= self.usual.names;
         self.wish.hidden.addresses |= self.usual.addresses;
+        // Les réglages ne parlent pas des numéros : qui y masque quelque chose les veut masqués aussi.
+        self.wish.hides_numbers |= self.usual.any();
         self.forget();
         self.place = Place::default();
+        self.wish.following = following;
         self.put(Step::Choosing);
     }
 
@@ -414,7 +418,8 @@ impl Exporting {
         let album = made.and_then(|made| made.album.as_ref());
         let done = Done {
             hidden: wish.hidden,
-            hides_numbers: wish.hides_numbers,
+            // Sans numéro dans ce schéma, rien n'a été masqué.
+            hides_numbers: wish.hides_numbers && made.is_some_and(|made| made.numbers > 0),
             left,
             sheets: album.map_or(0, |album| album.count()),
         };
@@ -422,7 +427,7 @@ impl Exporting {
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image, les feuilles qu'à un PDF : les changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond n'est qu'à une image, les feuilles qu'à un PDF, et le VLAN suivi qu'à eux deux : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
         let own = &self.wish;
         let mut asked = Wish::new(own.format, own.hidden);
@@ -431,6 +436,9 @@ impl Exporting {
         }
         if own.format == Format::Pdf {
             asked.sheets = own.sheets.clone();
+        }
+        if own.format.is_picture() || own.format == Format::Pdf {
+            asked.following = own.following;
         }
         asked.hides_numbers = own.hides_numbers && own.format == Format::Csv;
         asked
@@ -441,6 +449,9 @@ impl Exporting {
         if let Backdrop::Screen(theme) = &mut self.wish.backdrop {
             *theme = Palette::now(ctx).scene;
         }
+        // On en est revenu : arrivé après, il prendrait la place de ce qui est prêt.
+        let asked = self.asked();
+        self.making.take_if(|making| making.wish() != &asked);
         if let Some(mut answer) = self.making.as_ref().and_then(Making::answer) {
             self.making = None;
             let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
@@ -494,12 +505,11 @@ impl Exporting {
         if waited < TYPED {
             ctx.request_repaint_after_secs((TYPED - waited) as f32 + 0.01);
         }
-        let (made, asked) = (self.made.as_ref(), self.asked());
+        let made = self.made.as_ref();
         let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == asked));
-        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == &asked);
         if let Some((subject, _)) = &self.subject
             && !has_it
-            && !makes_it
+            && self.making.is_none()
             && waited >= TYPED
         {
             let wake = ctx.clone();
@@ -709,6 +719,7 @@ impl Exporting {
         let (most, least, short) = self.heights(ui, whole.x);
         self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
             before(self, ui);
+            self.view(ui, palette);
             let preview = self.place.preview.map_or(most, |(height, _)| height);
             if self.shows(Format::Pdf) {
                 self.sheets(ui, palette, preview);
@@ -877,6 +888,30 @@ impl Exporting {
                 format,
                 ..self.wish.clone()
             });
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Une image et un PDF suivent le VLAN que suit le plan : la fenêtre le dit, et peut tout montrer. Le plan, lui, garde sa vue.
+    fn view(&mut self, ui: &mut Ui, palette: &Palette) {
+        let Some(vlan) = self.asked().following else {
+            return;
+        };
+        let mut clicked = false;
+        framed_with(ui, palette, &texts::following(vlan), false, |ui| {
+            let whole = Button::text(texts::WHOLE, Look::Framed).small().show(ui, palette);
+            clip_node(ui, &whole);
+            into_view(&whole);
+            clicked = whole.clicked();
+        });
+        ui.add_space(6.0);
+        if clicked {
+            self.wants(Wish {
+                following: None,
+                ..self.wish.clone()
+            });
+            // Le bouton s'en va : le clavier retourne au format.
+            self.number += 1;
             ui.ctx().request_repaint();
         }
     }
@@ -1611,6 +1646,46 @@ mod tests {
         assert_eq!(at(large, vec2(-900.0, -900.0)), vec2(-200.0, -300.0));
     }
 
+    /// On passe à un autre format, puis on revient à celui qui est prêt, avant que l'autre le soit : il le reste. Sinon, le bouton se grise
+    /// sous le clic, ou la place que Windows vient de donner ne sert à rien, sans un mot.
+    #[test]
+    fn revenir_a_un_format_pret_le_laisse_pret() {
+        let ctx = Context::default();
+        let mut own = Exporting::default();
+        own.set_writer(Arc::new(|_| Ok(())));
+        let subject = Subject {
+            saving: Session::new(siege().unwrap()).saving(),
+            name: "Plan".to_owned(),
+        };
+        own.begin(subject, Secrecy::Ordinary, None);
+        until(&mut own, &ctx, |own| own.ready().is_some());
+        // Le tableau et le PDF, dans les deux sens, comme les autres.
+        for (ready, other) in [
+            (Format::Kyftopo, Format::Visio),
+            (Format::Pdf, Format::Csv),
+            (Format::Csv, Format::Pdf),
+            (Format::Kyftopo, Format::Pdf),
+        ] {
+            let into = |own: &Exporting, format| Wish {
+                format,
+                ..own.wish.clone()
+            };
+            own.wants(into(&own, ready));
+            until(&mut own, &ctx, |own| own.ready().is_some());
+            own.wants(into(&own, other));
+            own.tick(&ctx);
+            assert!(own.making.is_some() && own.ready().is_none());
+            own.wants(into(&own, ready));
+            until(&mut own, &ctx, |own| {
+                assert!(own.ready().is_some(), "{other:?} a pris la place de {ready:?}");
+                own.making.is_none()
+            });
+        }
+        own.place(&ctx, Path::new("Copie"), Vec::new());
+        let told = until(&mut own, &ctx, |_| false);
+        assert!(matches!(told, Some(Told::Written(..))));
+    }
+
     /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.
     #[test]
     fn le_oui_recompte_les_schemas_ouverts() {
@@ -1630,7 +1705,7 @@ mod tests {
             saving: Session::new(siege().unwrap()).saving(),
             name: "Plan".to_owned(),
         };
-        own.begin(subject, Secrecy::Ordinary);
+        own.begin(subject, Secrecy::Ordinary, None);
         until(&mut own, &ctx, |own| own.ready().is_some());
         let before = PathBuf::from("avant.kyftopo");
         own.place(&ctx, Path::new("Copie"), vec![before.clone()]);

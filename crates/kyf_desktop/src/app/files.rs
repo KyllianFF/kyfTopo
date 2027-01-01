@@ -925,7 +925,10 @@ impl App {
         };
         let today = self.open.dated(|clock| export_texts::day(clock.now));
         self.asking.export.set_day(today);
-        self.asking.export.begin(subject, tab.keeping().secrecy());
+        let following = tab.session().followed();
+        self.asking
+            .export
+            .begin(subject, tab.keeping().secrecy(), following);
         ctx.request_repaint();
     }
 

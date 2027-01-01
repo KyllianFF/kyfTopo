@@ -16,11 +16,12 @@ const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
 const SVG: &str = "Image SVG. Nette à toute taille.";
 const PNG: &str = "Image PNG. Pour un message ou un document.";
 const PDF: &str = "PDF. Une page par feuille. À imprimer, à archiver.";
-const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
+pub(super) const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
 
 mod export_sheets;
+pub(super) use export_sheets::inventory;
 
 /// Le schéma du siège, dans une fenêtre de cette taille.
 pub(super) fn siege(builder: HarnessBuilder<App>) -> Bench {
@@ -75,7 +76,7 @@ fn press(bench: &mut Bench, label: &str) {
 }
 
 /// Choisit un format : sa carte, ou `line` dans la liste d'une fenêtre étroite.
-fn choose(bench: &mut Bench, card: &str, line: &str) {
+pub(super) fn choose(bench: &mut Bench, card: &str, line: &str) {
     if has(&bench.window, card) {
         press(bench, card);
     } else {
@@ -1383,5 +1384,34 @@ mod images {
                 }
             }
         }
+    }
+}
+
+/// Une image ou un PDF sort comme la vue, et la fenêtre le dit. « Vue physique » n'agit que sur cet export : le plan garde sa vue.
+#[test]
+fn une_image_suit_le_vlan_du_plan_et_le_dit() {
+    const SAYS: &str = "Vue VLAN 30\u{a0}: le reste est pâli.";
+    let cards = [(SVG, "Image SVG"), (PDF, "PDF")];
+    for (size, (card, name)) in [[470.0, 540.0], [1280.0, 800.0]]
+        .into_iter()
+        .flat_map(|size| cards.map(|card| (size, card)))
+    {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        let vlan = kyf_app::model::VlanId::new(30);
+        bench.window.state_mut().session_mut().follow(vlan);
+        settle(&mut bench.window);
+        begin(&mut bench);
+        // Un fichier à retoucher reste entier : rien à en dire.
+        assert!(!has(&bench.window, SAYS), "{size:?}");
+        choose(&mut bench, card, name);
+        assert!(has(&bench.window, SAYS), "{size:?} {name}");
+        press(&mut bench, "Vue physique");
+        ready(&mut bench);
+        assert!(!has(&bench.window, SAYS));
+        press(&mut bench, CANCEL);
+        assert_eq!(bench.window.state().session().followed(), vlan);
+        // L'export suivant repart de la vue du plan.
+        begin(&mut bench);
+        assert!(has(&bench.window, SAYS));
     }
 }

@@ -1,7 +1,7 @@
 //! Les pièces du tiroir : un libellé, un choix court, une phrase sous un champ.
 
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{Glyph, SMALL_HEIGHT, bound_to, clip_node, focus_ring};
+use crate::widgets::{Glyph, SMALL_HEIGHT, bound_to, clip_node, focus_ring, written};
 use eframe::egui::{
     self, Color32, CornerRadius, EventFilter, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextFormat, Ui, UiBuilder, WidgetInfo, accesskit::Role, pos2, text::LayoutJob, vec2,
@@ -107,6 +107,19 @@ pub fn label(ui: &mut Ui, palette: &Palette, text: &str) {
     // Le champ porte déjà ce nom pour le lecteur d'écran.
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
     ui.painter().galley(rect.min, galley, palette.second);
+}
+
+/// Le même, coupé s'il n'a pas la place : il cite un nom d'équipement.
+pub fn cut_label(ui: &mut Ui, palette: &Palette, text: &str) {
+    let size = vec2(ui.available_width(), SMALL + 4.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let whole = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), regular(SMALL), palette.second);
+    written(ui, text, regular(SMALL), palette.second, rect.min, rect.size());
+    if whole.size().x > size.x {
+        response.on_hover_text(text);
+    }
 }
 
 /// Les touches Gauche et Droite, prises à l'objet qui a le clavier : vrai pour la droite.

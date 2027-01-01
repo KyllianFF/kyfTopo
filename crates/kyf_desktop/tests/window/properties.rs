@@ -299,24 +299,27 @@ fn le_plan_laisse_voir_l_equipement() {
     }
 }
 
-/// Un câble a sa barre : il n'ouvre pas le tiroir, et l'efface.
+/// Un câble a son tiroir, à la place de celui de l'équipement. Fermé exprès, il le reste.
 #[test]
-fn un_cable_efface_le_tiroir() {
+fn un_cable_prend_le_tiroir() {
     let mut window = wide();
     show(&mut window, "SW-Core");
     let link = window.state().session().document().links()[0].id.clone();
     window.state_mut().session_mut().select(Some(link.clone()));
     window.run();
-    assert!(!is_open(&window));
+    assert!(is_open(&window));
+    assert!(title(&window).starts_with("Câble, "), "{}", title(&window));
     let core = id(&window, "SW-Core");
     window.state_mut().session_mut().select(Some(core));
     window.run();
-    assert!(is_open(&window));
+    assert!(title(&window).contains("SW-Core"));
     window.get_by_label(CLOSE).click();
     window.run();
     window.state_mut().session_mut().select(Some(link));
-    alt_enter(&mut window);
+    window.run();
     assert!(!is_open(&window));
+    alt_enter(&mut window);
+    assert!(is_open(&window));
 }
 
 /// Plusieurs choisis : leurs noms, et rien à régler. En bas, le plan reste visible.
@@ -943,7 +946,9 @@ fn le_clavier_suffit() {
     assert_eq!(focused(&window).as_deref(), Some("Général"));
     key(&mut window, Key::ArrowRight);
     assert!(focused(&window).unwrap().starts_with("Ports"));
-    assert!(window.query_by_label("Façade").is_some());
+    // Internet n'a pas de prise : sa liste vient sans façade.
+    assert!(window.query_by_label("Ajouter un port").is_some());
+    assert!(window.query_by_label("Façade").is_none());
     key(&mut window, Key::ArrowRight);
     assert!(focused(&window).unwrap().starts_with("Réseau"));
     assert!(window.query_by_label("Adresse de gestion").is_some());

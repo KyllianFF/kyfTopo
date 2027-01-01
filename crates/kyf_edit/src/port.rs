@@ -199,16 +199,16 @@ pub fn vlan_owner<'a>(document: &'a Document, device: &ObjectId, port: &ObjectId
 }
 
 /// Ce qui change, et une seule fois : deux câbles peuvent toucher le même équipement, deux ports le même agrégat.
-struct Edit<'a> {
+pub struct Edit<'a> {
     document: &'a Document,
-    devices: BTreeMap<usize, Device>,
-    aggregates: BTreeMap<usize, Aggregate>,
+    pub devices: BTreeMap<usize, Device>,
+    pub aggregates: BTreeMap<usize, Aggregate>,
     /// L'agrégat de chaque port.
     owners: HashMap<(&'a ObjectId, &'a ObjectId), usize>,
 }
 
 impl<'a> Edit<'a> {
-    fn new(document: &'a Document) -> Self {
+    pub fn new(document: &'a Document) -> Self {
         let mut owners = HashMap::new();
         for (rank, one) in document.aggregates().iter().enumerate() {
             for port in &one.members {
@@ -241,7 +241,7 @@ impl<'a> Edit<'a> {
         }
     }
 
-    fn finish(self) -> Transaction {
+    pub fn finish(self) -> Transaction {
         fn all<T: Clone + PartialEq>(before: &[T], after: BTreeMap<usize, T>) -> Vec<Change<T>> {
             let changes = after.into_iter().filter_map(|(rank, after)| {
                 let before = before.get(rank)?;

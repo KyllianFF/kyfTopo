@@ -3,6 +3,7 @@ use crate::exporting::mask::Hidden;
 use crate::exporting::tests::reader::{Reader, Value};
 use crate::exporting::{Format, Made, Shot, Sight, make};
 use crate::samples::{bundles, siege};
+use kyf_format::Kept;
 use kyf_model::{
     Device, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans, Position, Vlan, VlanId,
     VlanLabels,
@@ -424,7 +425,7 @@ fn au_hasard_chaque_feuille_dit_ce_qu_elle_doit() {
     }
 }
 
-/// Cinq fichiers à ouvrir ailleurs, dans le dossier que dit `KYFTOPO_PDF`. Sans lui, rien ne s'écrit.
+/// Six fichiers à ouvrir ailleurs, dans le dossier que dit `KYFTOPO_PDF`. Sans lui, rien ne s'écrit.
 #[test]
 fn les_exemples_s_ecrivent() {
     let long = "Interconnexion des sites de production, des agences et du centre de secours de la région, version de travail";
@@ -449,6 +450,10 @@ fn les_exemples_s_ecrivent() {
     let author = |own: &mut Sheets| own.author = "Service réseau".to_owned();
     let mut masked = wish(author);
     masked.hidden = BOTH;
+    let followed = |change: fn(&mut Sheets)| Wish {
+        following: VlanId::new(30),
+        ..wish(change)
+    };
     let all = [
         ("1-siege-A4", siege().unwrap(), wish(author)),
         ("2-portrait-sans-auteur", tall, wish(|_| {})),
@@ -470,6 +475,7 @@ fn les_exemples_s_ecrivent() {
             }),
         ),
         ("5-siege-masque", siege().unwrap(), masked),
+        ("6-siege-vlan-30", siege().unwrap(), followed(author)),
     ];
     for (name, document, mut wish) in all {
         if wish.sheets.title == "Réseau d'essai" {
@@ -519,4 +525,68 @@ fn on_y_renonce_a_toute_etape() {
         assert!(matches!(count(most), Err(Unmade::Stopped)), "{most} sur {whole}");
         assert_eq!(asked.get(), most + 1, "il s'arrête aussitôt");
     }
+}
+
+/// Le PDF suit le VLAN du plan : ses étiquettes ne disent que lui, et la légende aussi. Le reste pâlit, et elle dit pourquoi.
+#[test]
+fn le_pdf_suit_le_vlan_du_plan_et_sa_legende_aussi() {
+    let asked = |vlan, hidden| Wish {
+        following: VlanId::new(vlan),
+        hidden,
+        ..wish(|_| {})
+    };
+    let made = printed(siege().unwrap(), asked(30, NOTHING));
+    let said = texts_of(&made).concat();
+    for text in ["VLAN 30, Téléphonie", "Sans le VLAN 30", "U 30", "T 30"] {
+        assert!(said.iter().any(|own| own == text), "{text} : {said:?}");
+    }
+    for text in ["VLAN 10", "VLAN 20", "U 10", "Trunk", "Access"] {
+        assert!(!said.iter().any(|own| own.contains(text)), "{text} : {said:?}");
+    }
+    // Masqué, aucun nom n'y est, même dans une étiquette.
+    let hidden = printed(siege().unwrap(), asked(30, BOTH));
+    let said = texts_of(&hidden).concat();
+    assert!(
+        said.iter()
+            .all(|own| !own.contains("SW-") && !own.contains("10.0.")),
+        "{said:?}"
+    );
+    assert!(hidden.left.is_empty(), "{:?}", hidden.left.len());
+    // Un VLAN que le schéma n'a pas : le PDF de tous les jours.
+    let plain = printed(siege().unwrap(), wish(|_| {}));
+    assert!(printed(siege().unwrap(), asked(4_001, NOTHING)).bytes == plain.bytes);
+    assert!(made.bytes != plain.bytes);
+}
+
+/// Le VLAN n'est que sur la seconde page : la première sort quand même, toute pâle, et sa légende ne dit pas qu'elle le montre.
+#[test]
+fn chaque_page_suit_le_meme_vlan() {
+    let whole = book(&[("Rez-de-chaussée", 2), ("Étage", 2)], 1);
+    let mut devices = whole.devices().to_vec();
+    for own in devices.iter_mut().filter(|own| own.page.is_none()) {
+        own.interfaces.iter_mut().for_each(|port| port.vlans = None);
+    }
+    let document = Document::paged("Plan", whole.pages().to_vec(), devices, whole.links().to_vec())
+        .and_then(|own| own.with_vlans(whole.vlans().to_vec()))
+        .unwrap();
+    let made = printed(
+        document,
+        Wish {
+            following: VlanId::new(10),
+            ..wish(|_| {})
+        },
+    );
+    let said = texts_of(&made);
+    let has = |page: usize, text: &str| said[page].iter().any(|own| own == text);
+    assert_eq!(said.len(), 2);
+    assert!(
+        has(0, "Sans le VLAN 10") && !has(0, "VLAN 10, Service 0"),
+        "{:?}",
+        said[0]
+    );
+    assert!(
+        has(1, "VLAN 10, Service 0") && !has(1, "Sans le VLAN 10"),
+        "{:?}",
+        said[1]
+    );
 }

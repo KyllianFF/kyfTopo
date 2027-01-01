@@ -40,7 +40,17 @@ fn tag(text: &str, at: Point, tinted: bool) -> Item {
     let token = if tinted { Token::Fiber } else { Token::Second };
     Item::label(
         "a".into(),
-        Label::framed(at, line, Frame { token, tinted }, Row::ALONE, 0.0),
+        Label::framed(
+            at,
+            line,
+            Frame {
+                token,
+                tinted,
+                alert: false,
+            },
+            Row::ALONE,
+            0.0,
+        ),
     )
 }
 

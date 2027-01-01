@@ -5,16 +5,17 @@
 
 use super::mask::Mask;
 use super::picture::{Told, failed};
-use super::{Shot, Sight, Subject, Unmade, Wish, going, texts};
+use super::{Shot, Sight, Subject, Unmade, Wish, going, redrawn, texts};
 use crate::files::Saving;
+use crate::following::Passing;
 use crate::legend::{self, Carried, Legend};
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
-use kyf_format::{Access, Kept};
 use kyf_layout::{Hints, medium_stroke};
-use kyf_model::{Document, Medium};
+use kyf_model::{Document, Medium, VlanId};
 pub use kyf_render::Paper;
 use kyf_render::{About, Blank, Block, Entry, Ground, Ink, Mark, Picture, Sheet};
+use kyf_scene::Shape;
 use kyf_scene::theme::Theme;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -222,6 +223,21 @@ struct Plan {
     page: usize,
     session: Session,
     legend: Legend,
+    /// Pour chaque élément de sa scène, s'il pâlit : le VLAN suivi n'y passe pas.
+    pale: Vec<bool>,
+}
+
+impl Plan {
+    /// Le VLAN suivi, si un câble où il ne passe pas est pâle.
+    fn elsewhere(&self) -> Option<VlanId> {
+        let items = self.session.scene().items.iter().zip(&self.pale);
+        let is_cable = |shape: &Shape| matches!(shape, Shape::Path { .. });
+        self.session.followed().filter(|_| {
+            items
+                .clone()
+                .any(|(item, is_pale)| *is_pale && is_cable(&item.shape))
+        })
+    }
 }
 
 /// Imprime. `document` : le schéma entier, déjà masqué ; l'original ne sert qu'à dire ce qui reste lisible.
@@ -245,20 +261,33 @@ pub(super) fn print(
         let memory = memory(saving, page);
         let own = Arc::unwrap_or_clone(own);
         let legend = Legend::of(&own);
-        // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
-        let session = Session::reopened(own, &memory, Kept::default(), Access::Write);
-        told.add((&before, &session, &memory), wish.hidden, (mask, probe), stops)?;
+        let all = (whole.page_count() > 1).then(|| Arc::clone(document));
+        let session = redrawn(own, &memory, all, wish.following);
+        let legend = match session.following() {
+            Some(own) => legend.following(own),
+            None => legend,
+        };
+        told.add(((whole, &before), &session, &memory), wish, (mask, probe), stops)?;
         if asked.has_block {
             written.insert(page_name(whole, page));
         }
         if asked.has_legend {
             let vlans = Legend::of(&before).vlans.into_iter();
-            written.extend(vlans.filter_map(|vlan| vlan.name));
+            // Seul le VLAN suivi y est écrit.
+            let passing = session
+                .followed()
+                .and_then(|vlan| Passing::of(whole, &before, vlan));
+            match passing {
+                Some(own) => written.extend(own.vlan.name.filter(|_| !legend.vlans.is_empty())),
+                None => written.extend(vlans.filter_map(|vlan| vlan.name)),
+            }
         }
+        let pale = session.plan().pale();
         plans.push(Plan {
             page,
             session,
             legend,
+            pale,
         });
     }
     let is_bare = |plan: &Plan| plan.session.scene().items.is_empty();
@@ -286,22 +315,29 @@ pub(super) fn print(
     // Ce qui déborde se dessine d'abord : sa place se sait, et « 1 / 5 » compte toutes les feuilles.
     let pictures: Vec<Option<Picture<'_>>> = plans
         .iter()
-        .map(|plan| Picture::new(plan.session.scene(), Theme::Light, Ground::Nothing))
+        .map(|plan| {
+            let picture = Picture::new(plan.session.scene(), Theme::Light, Ground::Nothing)?;
+            Some(picture.paling(&plan.pale))
+        })
         .collect();
     let blanks: Vec<Blank> = pictures
         .iter()
         .map(|picture| Blank::of(asked.paper, picture.as_ref()))
         .collect();
-    let legends: Vec<Vec<Vec<Entry>>> = plans.iter().map(|plan| entries(&plan.legend)).collect();
-    let mut long = Union::default();
+    let legends: Vec<Vec<Vec<Entry>>> = plans
+        .iter()
+        .map(|plan| entries(&plan.legend, plan.elsewhere()))
+        .collect();
+    let (mut long, mut elsewhere) = (Union::default(), None);
     if asked.has_legend {
         for ((plan, blank), legend) in plans.iter().zip(&blanks).zip(&legends) {
             if !blank.holds(legend, has_block) {
                 long.add(&plan.legend);
+                elsewhere = elsewhere.or(plan.elsewhere());
             }
         }
     }
-    let long = entries(&long.legend());
+    let long = entries(&long.legend(), elsewhere);
     let lines = long.iter().map(Vec::len).sum::<usize>();
     let last = Sheet::legends(asked.paper, &long, has_block);
     let count = plans.len() + last.len();
@@ -389,8 +425,13 @@ pub(super) fn print(
     })
 }
 
-/// Les lignes d'une légende : les supports, les VLAN, puis les lettres de leurs étiquettes.
-fn entries(legend: &Legend) -> Vec<Vec<Entry>> {
+/// Les lignes d'une légende : les supports, les VLAN, puis les lettres de leurs étiquettes. `elsewhere` : le VLAN suivi, si des câbles où
+/// il ne passe pas sont pâles.
+fn entries(legend: &Legend, elsewhere: Option<VlanId>) -> Vec<Vec<Entry>> {
+    let pale = elsewhere.map(|vlan| Entry {
+        mark: Mark::Pale(medium_stroke(legend.media.first().copied())),
+        text: legend::elsewhere(vlan),
+    });
     let media = legend.media.iter().map(|medium| Entry {
         mark: Mark::Cable(medium_stroke(Some(*medium))),
         text: legend::medium(*medium),
@@ -404,7 +445,11 @@ fn entries(legend: &Legend) -> Vec<Vec<Entry>> {
         mark: Mark::Letter((*letter).to_owned()),
         text: (*text).to_owned(),
     });
-    let all = [media.collect::<Vec<_>>(), vlans.collect(), letters.collect()];
+    let all = [
+        media.chain(pale).collect::<Vec<_>>(),
+        vlans.collect(),
+        letters.collect(),
+    ];
     all.into_iter().filter(|sort| !sort.is_empty()).collect()
 }
 

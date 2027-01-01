@@ -3,12 +3,13 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
-use crate::{RenderError, font};
+use crate::{RenderError, font, pale};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
 use kyf_scene::font::Face;
-use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Placed};
+use kyf_scene::label::{Align, FRAME_CORNER, Label, Placed};
+use kyf_scene::pale as kept;
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
@@ -39,28 +40,34 @@ impl Look {
     }
 }
 
-/// Écrit la partie visible de la scène.
-pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String {
+/// Le nom d'un dessin pâli, après celui du dessin.
+const PALE: &str = "-pale";
+
+/// Écrit la partie visible de la scène. `pale` : pour chaque élément, s'il pâlit ; vide, rien ne pâlit.
+pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[bool]) -> String {
     let theme = look.theme;
     let mut body = String::new();
-    let mut icons: BTreeMap<&'static str, &'static DeviceKind> = BTreeMap::new();
+    let mut icons: BTreeMap<(&'static str, bool), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
-    for item in &scene.items {
+    for (item, is_pale) in pale::in_order(&scene.items, pale) {
         let Some(place) = item.on_screen(view).filter(|place| place.intersects(&screen)) else {
             continue;
         };
         // Écrire dans une chaîne n'échoue jamais.
         let _ = match &item.shape {
-            Shape::Path { path, stroke } => write_path(&mut body, view, &screen, path, stroke, theme),
-            Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, theme),
+            Shape::Path { path, stroke } => {
+                write_path(&mut body, view, &screen, path, stroke, (theme, is_pale))
+            }
+            Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, (theme, is_pale)),
             Shape::Icon { kind, rect } => {
                 let device = kyf_catalog::find_or_generic(kind);
                 if let Some(side) = view.square_side(rect.width()) {
-                    write_square(&mut body, &Rect::square(place.center(), side), device.color)
+                    let color = pale::color(theme, device.color, kept::ICON, is_pale);
+                    write_square(&mut body, &Rect::square(place.center(), side), color)
                 } else {
-                    icons.insert(device.key, device);
-                    write_icon(&mut body, device.key, &place)
+                    icons.insert((device.key, is_pale), device);
+                    write_icon(&mut body, (device.key, is_pale), &place)
                 }
             }
             Shape::Label(label) => {
@@ -68,7 +75,7 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String
                     continue;
                 };
                 faces.extend(label.lines.iter().map(|line| line.face()));
-                write_label(&mut body, &placed, label, look)
+                write_label(&mut body, &placed, label, (look, is_pale))
             }
         };
     }
@@ -94,8 +101,13 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look) -> String
         svg.push_str("</style>\n");
     }
     svg.push_str("<defs>\n");
-    for device in icons.values() {
-        let _ = writeln!(svg, "<g id=\"{}\">{}</g>", device.key, drawing(device));
+    for ((key, is_pale), device) in &icons {
+        let _ = if *is_pale {
+            let own = pale::drawing(theme, &drawing(device, PALE));
+            writeln!(svg, "<g id=\"{key}{PALE}\">{own}</g>")
+        } else {
+            writeln!(svg, "<g id=\"{key}\">{}</g>", drawing(device, ""))
+        };
     }
     svg.push_str("</defs>\n");
     if look.has_ground {
@@ -116,8 +128,13 @@ fn write_path(
     zone: &Rect,
     path: &Path,
     stroke: &Stroke,
-    theme: Theme,
+    (theme, is_pale): (Theme, bool),
 ) -> fmt::Result {
+    let stroke = &if is_pale {
+        kept::stroke(theme, stroke)
+    } else {
+        *stroke
+    };
     let pen = view.pen(stroke.width);
     let mut data = String::new();
     let mut result = Ok(());
@@ -141,7 +158,12 @@ fn write_path(
         out,
         "<path fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"{}\" stroke-linejoin=\"round\" \
          d=\"{data}\"/>",
-        Color(theme.color(stroke.token)),
+        Color(pale::color(
+            theme,
+            theme.color(stroke.token),
+            kept::cable(theme),
+            is_pale
+        )),
         Number(pen.width),
         if flat { "butt" } else { "round" }
     )
@@ -171,7 +193,13 @@ fn write_steps(out: &mut String, start: Point, steps: &[Step]) -> fmt::Result {
     Ok(())
 }
 
-fn write_ring(out: &mut String, view: &View, ring: &Ellipse, stroke: &Stroke, theme: Theme) -> fmt::Result {
+fn write_ring(
+    out: &mut String,
+    view: &View,
+    ring: &Ellipse,
+    stroke: &Stroke,
+    (theme, is_pale): (Theme, bool),
+) -> fmt::Result {
     let pen = view.pen(stroke.width);
     let ring = ring.on_pixels(pen.scale, pen.offset);
     let (x, y) = (Number(ring.center.x), Number(ring.center.y));
@@ -182,7 +210,12 @@ fn write_ring(out: &mut String, view: &View, ring: &Ellipse, stroke: &Stroke, th
         Number(ring.radii.0),
         Number(ring.radii.1),
         Number(ring.angle),
-        Color(theme.color(stroke.token)),
+        Color(pale::color(
+            theme,
+            theme.color(stroke.token),
+            kept::cable(theme),
+            is_pale
+        )),
         Number(pen.width)
     )
 }
@@ -201,10 +234,11 @@ fn write_square(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 }
 
 /// `xlink:href` plutôt que `href` : des programmes plus anciens ne connaissent que lui, et les autres le lisent encore.
-fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
+fn write_icon(out: &mut String, (key, is_pale): (&str, bool), place: &Rect) -> fmt::Result {
+    let after = if is_pale { PALE } else { "" };
     writeln!(
         out,
-        "<use xlink:href=\"#{key}\" transform=\"translate({} {}) scale({} {})\"/>",
+        "<use xlink:href=\"#{key}{after}\" transform=\"translate({} {}) scale({} {})\"/>",
         Number(place.min.x),
         Number(place.min.y),
         place.width() / 64.0,
@@ -212,20 +246,26 @@ fn write_icon(out: &mut String, key: &str, place: &Rect) -> fmt::Result {
     )
 }
 
-fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> fmt::Result {
+fn write_label(
+    out: &mut String,
+    placed: &Placed,
+    label: &Label,
+    (look, is_pale): (Look, bool),
+) -> fmt::Result {
     let theme = look.theme;
+    let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
     if let Some(stack) = &placed.stack {
         write_square(out, stack, theme.color(Token::Plan))?;
     }
     match label.frame {
         Some(frame) => {
             let back = if frame.tinted {
-                theme.tint(frame.token)
+                faded(theme.tint(frame.token))
             } else {
                 theme.color(Token::Plan)
             };
             // Le bord est au-dedans : la moitié du trait de chaque côté.
-            let place = placed.place.expand(-FRAME_LINE / 2.0);
+            let place = placed.place.expand(-frame.line() / 2.0);
             writeln!(
                 out,
                 "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
@@ -234,11 +274,18 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> 
                 Number(place.min.y),
                 Number(place.width()),
                 Number(place.height()),
-                Number(FRAME_CORNER - FRAME_LINE / 2.0),
+                Number(FRAME_CORNER - frame.line() / 2.0),
                 Color(back),
-                Color(theme.color(frame.token)),
-                Number(FRAME_LINE)
+                Color(faded(theme.color(if frame.alert {
+                    Token::Warning
+                } else {
+                    frame.token
+                }))),
+                Number(frame.line())
             )?;
+            if let Some(mark) = placed.mark(label) {
+                write_mark(out, &mark, faded(theme.color(Token::Warning)))?;
+            }
         }
         None => write_square(out, &placed.place, theme.color(Token::Plan))?,
     }
@@ -266,19 +313,32 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> 
             line.face().family(),
             line.face().weight(),
             Number(written.size),
-            Color(theme.color(line.token())),
+            Color(faded(theme.color(line.token()))),
             Escaped(line.text())
         )?;
     }
     Ok(())
 }
 
-/// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre.
-fn drawing(device: &DeviceKind) -> String {
+/// Le triangle d'une étiquette où l'on s'arrête : le même qu'à l'écran.
+fn write_mark(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
+    let color = Color(color);
+    writeln!(
+        out,
+        "<g transform=\"translate({} {}) scale({})\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2.6\" \
+         stroke-linejoin=\"round\" stroke-linecap=\"round\"><path d=\"M12 3.5L22 20.5L2 20.5Z\"/><path d=\"M12 10L12 14M12 17.3L12 17.4\"/></g>",
+        Number(place.min.x),
+        Number(place.min.y),
+        place.width() / 24.0
+    )
+}
+
+/// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre. `after` : ce qui suit sa clé dans ce nom.
+fn drawing(device: &DeviceKind, after: &str) -> String {
     inside(device.svg)
         .trim()
-        .replace("id=\"", &format!("id=\"{}-", device.key))
-        .replace("url(#", &format!("url(#{}-", device.key))
+        .replace("id=\"", &format!("id=\"{}{after}-", device.key))
+        .replace("url(#", &format!("url(#{}{after}-", device.key))
 }
 
 /// Ce qui est entre les balises `<svg>` et `</svg>`.

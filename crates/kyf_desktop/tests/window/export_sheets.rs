@@ -257,7 +257,7 @@ fn un_fichier_ouvert_ailleurs_se_reessaie() {
 }
 
 /// Le siège, avec des numéros de série et d'inventaire.
-fn inventory() -> Document {
+pub(in crate::files) fn inventory() -> Document {
     let siege = samples::siege().unwrap();
     let mut devices = siege.devices().to_vec();
     for (rank, own) in devices.iter_mut().take(3).enumerate() {
@@ -311,7 +311,7 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
-    let scenes: [(&str, Act); 7] = [
+    let scenes: [(&str, Act); 8] = [
         ("f1-pdf", |builder| {
             let mut bench = open(builder, &FOUR, PDF);
             sees(&mut bench, "1 sur 4");
@@ -350,6 +350,16 @@ fn les_images_s_ecrivent_si_on_les_demande() {
             begin(&mut bench);
             choose(&mut bench, CSV, "Tableau (.csv)");
             hide(&mut bench, "3 numéros de série et d'inventaire");
+            bench
+        }),
+        ("f9-vlan", |builder| {
+            let mut bench = siege(builder);
+            let vlan = kyf_app::model::VlanId::new(30);
+            bench.window.state_mut().session_mut().follow(vlan);
+            settle(&mut bench.window);
+            begin(&mut bench);
+            choose(&mut bench, PDF, "PDF");
+            sees(&mut bench, "1 sur 1");
             bench
         }),
         ("f7-ouvert-ailleurs", |builder| {

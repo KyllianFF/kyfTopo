@@ -1,5 +1,6 @@
 //! Ce que le tiroir dessine : l'en-tête, les onglets, puis les champs.
 
+use super::cable::Chosen;
 use super::pieces::{Note, Tone, choice, label, steps};
 use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
 use crate::bar::drop_down;
@@ -26,7 +27,7 @@ const TABS: f32 = 32.0;
 const HEAD_PAD: (f32, f32, f32) = (12.0, 8.0, 9.0);
 const BETWEEN: f32 = 10.0;
 /// Côté de l'image de l'équipement, et d'un bouton de l'en-tête.
-const PICTURE: f32 = 40.0;
+pub(super) const PICTURE: f32 = 40.0;
 const SQUARE: f32 = 30.0;
 /// Au bord de la rangée des onglets, puis de chaque côté d'un mot : à l'aise, puis serré.
 const TAB_EDGE: f32 = 6.0;
@@ -35,7 +36,7 @@ const TAB_PAD: (f32, f32) = (6.0, 4.0);
 const COUNT: f32 = 4.0;
 /// Marges du corps, puis entre deux rangées, et entre un libellé et son champ.
 pub(super) const BODY_PAD: Vec2 = vec2(12.0, 11.0);
-const ROWS: f32 = 9.0;
+pub(super) const ROWS: f32 = 9.0;
 pub(super) const UNDER_LABEL: f32 = 3.0;
 /// Un équipement dont la place ne bouge pas.
 const LOCKED: &str = "Verrouillé";
@@ -89,10 +90,12 @@ impl Properties {
             [only] if target.cables == 0 => details::device(document, only).map(|own| (only, own)),
             _ => None,
         };
-        let title = single.as_ref().map_or_else(
-            || details::several(target.devices.len(), target.cables),
-            |(_, own)| own.title.clone(),
-        );
+        let chosen = self.chosen(see, &target.links);
+        let title = match (&single, &chosen) {
+            (Some((_, own)), _) => own.title.clone(),
+            (None, Some(chosen)) => chosen.title(),
+            _ => details::several(target.devices.len(), target.cables),
+        };
         let mut rect = room.rect;
         if room.is_below {
             // Il monte du bas ; d'un coup si les animations sont réduites.
@@ -122,16 +125,31 @@ impl Properties {
                 let radius = if room.is_below { 0 } else { RADIUS_PANEL };
                 ui.painter().rect_filled(rect, radius, see.palette.surface);
                 let head = rect.with_max_y(rect.top() + HEAD);
-                match &single {
-                    Some((device, own)) => {
-                        self.head(ui, see, head, (title.as_str(), Some(own)), &mut asks);
+                match (&single, &chosen) {
+                    (Some((device, own)), _) => {
+                        self.head(ui, see, head, (title.as_str(), Some(own), None), &mut asks);
                         let tabs = Rect::from_min_size(head.left_bottom(), vec2(rect.width(), TABS));
                         self.tabs(ui, see.palette, tabs, own, &mut asks);
                         let body = rect.with_min_y(tabs.bottom());
-                        self.body(ui, see, body, (device, own), &mut asks);
+                        let name = self.tab.name();
+                        self.body(ui, see, body, (Role::TabPanel, name), |own_ui, ui| {
+                            match own_ui.tab {
+                                Tab::Network => own_ui.network(ui, see, (device, own), &mut asks),
+                                Tab::Ports => own_ui.ports(ui, see, device, &mut asks),
+                                _ => own_ui.general(ui, see, (device, own), &mut asks),
+                            }
+                        });
                     }
-                    None => {
-                        self.head(ui, see, head, (title.as_str(), None), &mut asks);
+                    (None, Some(chosen)) => {
+                        self.head(ui, see, head, (title.as_str(), None, Some(chosen)), &mut asks);
+                        let body = rect.with_min_y(head.bottom());
+                        self.body(ui, see, body, (Role::Group, &title), |own_ui, ui| match chosen {
+                            Chosen::One(link, own) => own_ui.cable(ui, see, (link, own), &mut asks),
+                            Chosen::Several(seen) => own_ui.several(ui, see, seen, &mut asks),
+                        });
+                    }
+                    (None, None) => {
+                        self.head(ui, see, head, (title.as_str(), None, None), &mut asks);
                         let body = rect.with_min_y(head.bottom()).shrink2(BODY_PAD);
                         let mut ui = ui.new_child(UiBuilder::new().max_rect(body));
                         Note::new(Tone::Plain, details::CHOOSE_ONE.to_owned()).show(&mut ui, see.palette);
@@ -158,7 +176,7 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         rect: Rect,
-        (title, single): (&str, Option<&DeviceDetails<'_>>),
+        (title, single, cable): (&str, Option<&DeviceDetails<'_>>, Option<&Chosen<'_>>),
         asks: &mut Vec<Ask>,
     ) {
         let palette = see.palette;
@@ -169,12 +187,21 @@ impl Properties {
             x += PICTURE + BETWEEN;
         }
         let middle = rect.top() + top + PICTURE / 2.0;
+        if let Some(chosen) = cable {
+            chosen.trace(ui, see.palette, pos2(x, middle));
+            x += PICTURE + BETWEEN;
+        }
+        let has_more = single.is_some() || matches!(cable, Some(Chosen::One(..)));
         let square =
             |right: f32| Rect::from_center_size(pos2(right - SQUARE / 2.0, middle), Vec2::splat(SQUARE));
         let close = square(rect.right() - right);
         let more = square(close.left() - GAP);
-        let mut end = if single.is_some() { more } else { close }.left() - BETWEEN;
-        let under = single.map_or_else(|| names(see.session), |own| own.kind.to_owned());
+        let mut end = if has_more { more } else { close }.left() - BETWEEN;
+        let under = match (single, cable) {
+            (Some(own), _) => own.kind.to_owned(),
+            (None, Some(chosen)) => chosen.under(),
+            _ => names(see.session),
+        };
         if single.is_some_and(|own| own.locked) {
             let lay = |text: &str, font| ui.painter().layout_no_wrap(text.to_owned(), font, palette.second);
             let word = lay(LOCKED, regular(SMALL));
@@ -222,25 +249,40 @@ impl Properties {
         }
         let line = Stroke::new(1.0, palette.rule);
         ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
-        // Plusieurs objets ne se règlent pas : leurs commandes sont au clic droit.
-        let Some(own) = single else { return };
+        // Les commandes de plusieurs objets sont au clic droit.
+        if !has_more {
+            return;
+        }
+        let name = if single.is_some() {
+            MORE
+        } else {
+            details::CABLE_ACTIONS
+        };
         let mut child = ui.new_child(UiBuilder::new().max_rect(more));
-        let button = Button::glyph(MORE, Glyph::More).height(SQUARE).width(SQUARE);
+        let button = Button::glyph(name, Glyph::More).height(SQUARE).width(SQUARE);
         let button = button.show(&mut child, palette);
         self.own.push(button.id);
-        drop_down(&button, palette, MORE, |ui| {
+        drop_down(&button, palette, name, |ui| {
             let is_ready = see.session.changes();
-            let text = if own.locked {
-                "Déverrouiller sa place"
-            } else {
-                "Verrouiller sa place"
-            };
-            let line = Line::new(Role::MenuItem, text, MENU).enabled(is_ready);
-            if line.show(ui, palette).clicked() {
-                asks.push(Ask::Lock(!own.locked));
+            if let Some(own) = single {
+                let text = if own.locked {
+                    "Déverrouiller sa place"
+                } else {
+                    "Verrouiller sa place"
+                };
+                let line = Line::new(Role::MenuItem, text, MENU).enabled(is_ready);
+                if line.show(ui, palette).clicked() {
+                    asks.push(Ask::Lock(!own.locked));
+                }
+                menu_rule(ui, palette, MENU);
             }
-            menu_rule(ui, palette, MENU);
-            for action in [Action::Copy, Action::Duplicate] {
+            // Un câble seul ne se copie pas.
+            let copies: &[Action] = if single.is_some() {
+                &[Action::Copy, Action::Duplicate]
+            } else {
+                &[]
+            };
+            for &action in copies {
                 let (name, key) =
                     shortcuts::of(action).map_or(("", String::new()), |line| (line.name, line.key()));
                 let line = Line::new(Role::MenuItem, name, MENU).key(&key);
@@ -249,7 +291,9 @@ impl Properties {
                     asks.push(Ask::Do(action));
                 }
             }
-            menu_rule(ui, palette, MENU);
+            if single.is_some() {
+                menu_rule(ui, palette, MENU);
+            }
             let key = crate::bar::key(Action::Delete);
             let line = Line::new(Role::MenuItem, "Retirer", MENU).key(&key).alert();
             if line.enabled(is_ready).show(ui, palette).clicked() {
@@ -383,14 +427,14 @@ impl Properties {
         ui: &mut Ui,
         see: &See<'_>,
         rect: Rect,
-        (device, own): (&ObjectId, &DeviceDetails<'_>),
-        asks: &mut Vec<Ask>,
+        (role, name): (Role, &str),
+        content: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let builder = UiBuilder::new()
             .max_rect(rect.shrink2(vec2(1.0, 1.0)))
             .scope_id(Id::unique("Corps des propriétés"))
-            .accessibility_role(Role::TabPanel)
-            .accessibility_label(self.tab.name());
+            .accessibility_role(role)
+            .accessibility_label(name);
         let mut child = ui.new_child(builder);
         bound_to(&child, rect);
         scroll_style(&mut child, see.palette, 6.0);
@@ -410,11 +454,7 @@ impl Properties {
                     Note::new(Tone::Locked, details::READ_ONLY.to_owned()).show(ui, see.palette);
                     ui.add_space(ROWS);
                 }
-                match self.tab {
-                    Tab::Network => self.network(ui, see, (device, own), asks),
-                    Tab::Ports => self.ports(ui, see, device, asks),
-                    _ => self.general(ui, see, (device, own), asks),
-                }
+                content(self, ui);
             });
         });
         self.offset = out.state.clamped_offset().y;
@@ -489,7 +529,7 @@ impl Properties {
         let enters = match &self.enters {
             Some(Enter::First) => true,
             Some(Enter::Own(own)) => *own == row.field,
-            Some(Enter::Add | Enter::Press(_) | Enter::At(_)) | None => false,
+            Some(Enter::Add | Enter::Press(_) | Enter::At(_) | Enter::Union) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
         if enters {
@@ -547,6 +587,9 @@ impl Properties {
         for note in notes {
             ui.add_space(5.0);
             let response = note.show(ui, palette);
+            if note.tone == Tone::Alert {
+                self.bring(ui, field, response.rect);
+            }
             if let Some(to) = note.to {
                 self.own.push(response.id);
                 if response.clicked() {
@@ -554,6 +597,20 @@ impl Properties {
                 }
             }
         }
+    }
+
+    /// Un champ vient d'être refusé : l'amène sous les yeux avec sa raison, une seule fois.
+    pub(super) fn bring(&mut self, ui: &Ui, field: &Response, why: Rect) {
+        let is_own = self.active.as_ref().is_some_and(|active| active.id() == field.id);
+        if !is_own || ui.is_sizing_pass() || !std::mem::take(&mut self.explains) {
+            return;
+        }
+        // Son libellé aussi, et sous la bande des ports choisis si elle est là.
+        let top = field.rect.top() - SMALL_HEIGHT;
+        let is_in_band = self.bulk_field().is_some();
+        let covered = if is_in_band { 0.0 } else { self.covered() };
+        let whole = field.rect.union(why).with_min_y(top - covered);
+        ui.scroll_to_rect(whole.expand2(vec2(0.0, 6.0)), None);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -640,7 +697,7 @@ impl Properties {
 }
 
 /// Le texte n'est plus celui que l'on tapait : Ctrl+Z ne doit pas rendre l'ancien.
-fn forget(ui: &Ui, id: Id) {
+pub(super) fn forget(ui: &Ui, id: Id) {
     if let Some(mut state) = TextEditState::load(ui.ctx(), id) {
         state.clear_undoer();
         state.store(ui.ctx(), id);

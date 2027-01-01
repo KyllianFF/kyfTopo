@@ -122,9 +122,9 @@ fn le_debit_d_un_cable_vide_est_celui_du_port_le_plus_lent() {
         assert_eq!((shown.speed, shown.shape), (None, None));
         shown.speed_hint()
     };
-    assert_eq!(read(10_000, 10_000), "10000, comme ses ports");
-    assert_eq!(read(10_000, 1_000), "1000, le plus lent de ses ports");
-    assert_eq!(read(0, 1_000), "1000, comme son port");
+    assert_eq!(read(10_000, 10_000), "10\u{202f}000, comme ses ports");
+    assert_eq!(read(10_000, 1_000), "1\u{202f}000, le plus lent de ses ports");
+    assert_eq!(read(0, 1_000), "1\u{202f}000, comme son port");
     assert_eq!(read(0, 0), "Non précisé");
 }
 

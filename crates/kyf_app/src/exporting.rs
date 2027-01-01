@@ -15,7 +15,8 @@ use crate::session::Session;
 use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
 use kyf_exchange::to_visio;
 use kyf_format::{Access, FormatError, Kept};
-use kyf_model::ModelError;
+use kyf_layout::Hints;
+use kyf_model::{Document, ModelError, VlanId};
 use kyf_scene::theme::Theme;
 use kyf_storage::{Cause, Disk, OpenFile, SystemDisk, Versions, Work, safe_stem};
 pub use kyf_storage::{Secrecy, StorageError};
@@ -114,6 +115,8 @@ pub struct Wish {
     pub hidden: Hidden,
     /// Le fond d'une image. Les autres formats n'en tiennent pas compte.
     pub backdrop: Backdrop,
+    /// Le VLAN que suivent une image et un PDF : le reste y pâlit. Les autres formats restent entiers.
+    pub following: Option<VlanId>,
     /// Comment un PDF s'imprime. Les autres formats n'en tiennent pas compte.
     pub sheets: Sheets,
     /// Vrai si les numéros de série et d'inventaire d'un tableau ne doivent pas sortir non plus.
@@ -127,6 +130,7 @@ impl Wish {
             format,
             hidden,
             backdrop: Backdrop::default(),
+            following: None,
             sheets: Sheets::default(),
             hides_numbers: false,
         }
@@ -245,6 +249,24 @@ impl Drop for Making {
     }
 }
 
+/// Une copie masquée, ses étiquettes placées d'après leurs nouveaux textes, qui suit ce VLAN. Par où il passe se relit sur elle : ses
+/// étiquettes nomment des équipements. GARDE : un VLAN d'une page que l'on ne voit pas se suit aussi ; `whole`, le schéma avec toutes
+/// ses pages, ne sert qu'à savoir s'il existe.
+fn redrawn(
+    document: Document,
+    memory: &Hints,
+    whole: Option<Arc<Document>>,
+    following: Option<VlanId>,
+) -> Session {
+    let mut own = Session::reopened(document, memory, Kept::default(), Access::Write);
+    own.whole = whole;
+    own.follow(following);
+    if let Some(draft) = own.draft() {
+        own.receive(draft.compute());
+    }
+    own
+}
+
 /// Prépare un export. Prend du temps : à appeler hors du fil de la fenêtre. `stops` : vrai si l'on y renonce, demandé à chaque étape.
 ///
 /// # Errors
@@ -340,9 +362,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
-            let own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
+            let own = redrawn(
+                document.clone(),
+                &saving.memory,
+                saving.whole.clone(),
+                wish.following,
+            );
             mask.forget();
-            let all = (&**original, &own, &*saving.memory);
+            let all = ((&**whole, &**original), &own, &*saving.memory);
             let drawn = picture::draw(all, &wish, sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             let told = drawn.told;
@@ -384,8 +411,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let hides = !original.labels().addresses && addresses > 0 && !wish.hidden.addresses;
             // Une adresse qui sert de nom, elle, se voit sur le plan.
             let hides = hides && whole.devices().iter().any(|own| own.shown_address().is_some());
-            let all = hides.then_some(texts::HIDDEN).into_iter().chain([texts::LISTED]);
-            (bytes, all.map(str::to_owned).collect())
+            let mut all: Vec<String> = hides.then(|| texts::HIDDEN.to_owned()).into_iter().collect();
+            all.push(texts::LISTED.to_owned());
+            (bytes, all)
         }
     };
     // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
