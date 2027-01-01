@@ -3,8 +3,9 @@
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, World, bytes, ms, s, small};
 use kyf_app::file_texts::{self, Button};
-use kyf_app::files::{Lock, State};
-use kyf_app::tabs::{Choice, Notice, Question};
+use kyf_app::files::{Lock, NotYet, State};
+use kyf_app::tabs::{Choice, Notice, Question, Save};
+use kyf_model::{Area, Device, Document, Extent, Note, NoteKind, ObjectId, Position, Relation, RelationKind};
 use kyf_storage::Disk;
 use std::path::Path;
 
@@ -110,6 +111,88 @@ fn un_schema_plus_recent_se_copie_sans_son_partage() {
     assert_eq!(world.disk.content(A).unwrap(), newer);
     assert_eq!(world.state(), State::ReadOnly(Lock::Newer));
     assert_eq!(world.tabs.shown().unwrap().name(), "a");
+}
+
+/// GARDE : un schéma de plusieurs pages ne se réécrit jamais, et sa copie est le même fichier, à l'octet.
+#[test]
+fn un_schema_de_plusieurs_pages_ne_se_reecrit_pas() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let locked = State::ReadOnly(Lock::NotYet(NotYet::Pages));
+    let mut world = World::new();
+    world.disk.put(FAR, pages);
+    let work = world.open(FAR);
+    assert_eq!(world.state(), locked);
+    assert_eq!(world.tabs.save(work, world.now), Save::ReadOnly);
+    for _ in 0..100 {
+        world.pass(ms(1_000));
+    }
+    assert_eq!(world.disk.content(FAR).unwrap(), pages);
+    world.tabs.save_as(work, Path::new(A), world.now);
+    world.pass(ms(100));
+    assert_eq!(world.disk.content(A).unwrap(), pages);
+    assert_eq!(world.disk.content(FAR).unwrap(), pages);
+    // La copie a les mêmes pages : elle ne se modifie pas mieux.
+    assert_eq!(world.state(), locked);
+}
+
+/// GARDE : sans relation ni deuxième page, des zones et des notes se gardent, et le schéma se modifie. Avec une relation, il se regarde.
+#[test]
+fn des_zones_se_gardent_et_une_relation_verrouille() {
+    let device = |name: &str| Device::new(ObjectId::new(name), "switch", name, Position::default());
+    let size = Extent {
+        width: 50.0,
+        height: 50.0,
+    };
+    let area = Area::new(ObjectId::new("z"), Position::default(), size);
+    let note = Note::new(
+        ObjectId::new("n"),
+        NoteKind::Info,
+        "À garder",
+        Position::default(),
+    );
+    let drawn = Document::new("", vec![device("a"), device("b")], vec![])
+        .and_then(|document| document.with_areas(vec![area]))
+        .and_then(|document| document.with_notes(vec![note]))
+        .unwrap();
+    let (a, b) = (ObjectId::new("a"), ObjectId::new("b"));
+    let relation = Relation::new(ObjectId::new("r"), RelationKind::Hosting, a, b);
+    let related = drawn.clone().with_relations(vec![relation]).unwrap();
+    for (document, lock) in [(drawn, None), (related, Some(Lock::NotYet(NotYet::Relations)))] {
+        let mut world = World::new();
+        world.disk.put(FAR, &bytes(document.clone()));
+        world.open(FAR);
+        assert_eq!(world.state(), lock.map_or(State::Saved, State::ReadOnly));
+        assert_eq!(world.document(), document);
+        let clock = file_texts::Clock {
+            now: file_texts::Moment::default(),
+            local: &|_| file_texts::Moment::default(),
+        };
+        let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock);
+        let says = banner.is_some_and(|banner| banner.text.contains("relations entre équipements"));
+        assert_eq!(says, lock.is_some());
+    }
+}
+
+/// GARDE : plus récent, il ne montre aussi que sa première page, et le dit.
+#[test]
+fn un_schema_plus_recent_dit_les_pages_qui_manquent() {
+    let pages = newer(include_bytes!(
+        "../../../../testdata/format/format-1-pages.kyftopo"
+    ));
+    let mut world = World::new();
+    world.disk.put(FAR, &pages);
+    world.open(FAR);
+    assert_eq!(world.state(), State::ReadOnly(Lock::Newer));
+    let clock = file_texts::Clock {
+        now: file_texts::Moment::default(),
+        local: &|_| file_texts::Moment::default(),
+    };
+    let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock).unwrap();
+    assert!(
+        banner.text.contains("version plus récente") && banner.text.contains("3 pages"),
+        "{}",
+        banner.text
+    );
 }
 
 /// Ce fichier, comme l'écrirait une version plus récente : le numéro de son format change, et sa somme de contrôle avec lui.

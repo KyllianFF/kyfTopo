@@ -41,6 +41,8 @@ impl Native {
 
     /// Écoute la barre de titre, une fois AccessKit posé. Faux si Windows refuse : il montre alors la sienne.
     pub fn listen(&mut self, context: &eframe::CreationContext<'_>) -> bool {
+        // Sans elle, Windows en montre une autre : rien d'autre ne change.
+        let _ = kyf_windows::set_icon(context);
         self.title = TitleBar::install(context);
         if self.title.is_none() {
             context

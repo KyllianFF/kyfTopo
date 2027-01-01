@@ -1,5 +1,7 @@
 use super::*;
-use kyf_model::Position;
+use kyf_model::{
+    Area, Course, ImageName, Medium, Note, NoteKind, Position, Presence, Relation, RelationKind, Trace,
+};
 
 const BOTH: Hidden = Hidden {
     names: true,
@@ -39,6 +41,143 @@ fn un_nom_se_remplace_entier_et_sans_tenir_compte_de_la_casse() {
     ] {
         assert_eq!(mask.text(text), wanted, "{text}");
     }
+}
+
+/// Le nom d'une page est un texte libre, et son identifiant peut porter un nom : ni l'un ni l'autre ne sort.
+#[test]
+fn les_pages_se_masquent_et_restent_les_memes() {
+    let base = plan("", &[("SW-Quokka", "10.77.12.1"), ("PC-Lyrane", "")]);
+    let page = |id: &str, name: &str| Page {
+        id: ObjectId::new(id),
+        name: name.to_owned(),
+    };
+    let pages = vec![
+        page("page quokka", "Autour de SW-Quokka"),
+        page("lyrane", "10.77.12.1"),
+        page("troisième", ""),
+    ];
+    let mut devices = base.devices().to_vec();
+    devices[1].page = Some(ObjectId::new("lyrane"));
+    for (device, page) in devices.iter_mut().zip(["lyrane", "page quokka"]) {
+        device.elsewhere = vec![Presence {
+            page: ObjectId::new(page),
+            position: Position { x: 5.0, y: 6.0 },
+        }];
+    }
+    let mut link = Link::new(
+        ObjectId::new("câble quokka"),
+        devices[0].id.clone(),
+        devices[1].id.clone(),
+        Medium::Copper,
+    );
+    link.page = Some(ObjectId::new("lyrane"));
+    link.elsewhere = vec![Trace {
+        page: ObjectId::new("page quokka"),
+        waypoints: Vec::new(),
+        landing: None,
+        bend: Some(4.0),
+    }];
+    let before = Document::paged("", pages, devices, vec![link]).unwrap();
+    assert_eq!(
+        free_texts(&before)
+            .filter(|(place, _)| *place == Some(Place::PageName))
+            .count(),
+        3
+    );
+    let masked = Mask::new(&before, BOTH).document(&before).unwrap();
+    let renamed = Renamed::new(&masked).unwrap();
+    let after = &renamed.document;
+    let text = format!("{after:?}").to_lowercase();
+    for secret in ["quokka", "lyrane", "10.77", "troisième"] {
+        assert!(!text.contains(secret), "{secret} : {text}");
+    }
+    assert_eq!(after.pages().len(), 3);
+    assert_eq!(after.pages()[0].name, "Autour de Équipement 1");
+    // Chacun est resté sur ses pages, à sa place.
+    for (old, new) in before.devices().iter().zip(after.devices()) {
+        for page in 0..3 {
+            assert_eq!(before.place_on(old, page), after.place_on(new, page));
+        }
+    }
+    let (old, new) = (&before.links()[0], &after.links()[0]);
+    assert_eq!(
+        before.page_rank(old.page.as_ref()),
+        after.page_rank(new.page.as_ref())
+    );
+    assert_eq!(new.elsewhere[0].page, after.pages()[0].id);
+    assert_eq!(new.elsewhere[0].bend, Some(4.0));
+}
+
+/// Les zones, les notes et les relations sont des textes libres comme les autres.
+#[test]
+fn les_zones_les_notes_et_les_relations_se_masquent() {
+    let base = plan("", &[("SW-Quokka", "10.77.12.1"), ("PC-Lyrane", "")]);
+    let secret = |text: &str| ObjectId::new(text);
+    let page = |id: &str| Page {
+        id: secret(id),
+        name: String::new(),
+    };
+    let mut devices = base.devices().to_vec();
+    devices[1].group = Some(secret("lot quokka"));
+    let size = kyf_model::Extent {
+        width: 10.0,
+        height: 10.0,
+    };
+    let area = Area {
+        name: "Baie de SW-Quokka".to_owned(),
+        page: Some(secret("page lyrane")),
+        group: Some(secret("lot quokka")),
+        ..Area::new(secret("zone quokka"), Position::default(), size)
+    };
+    let text = "Accès par 10.77.12.1\n\nvoir pc-lyrane\n  et rien d'autre";
+    let mut note = Note::new(secret("lyrane"), NoteKind::Info, text, Position::default());
+    note.group = Some(secret("autre lot"));
+    note.image = ImageName::parse(&format!("images/{}.png", "ab".repeat(32)));
+    let split = Note::new(secret("n"), NoteKind::Text, "SW\nQuokka", Position::default());
+    let (a, b) = (devices[0].id.clone(), devices[1].id.clone());
+    let mut relation = Relation::new(secret("de quokka"), RelationKind::Hosting, a, b);
+    relation.name = "Quokka héberge PC-Lyrane".to_owned();
+    relation.elsewhere = vec![Course {
+        page: secret("page lyrane"),
+        waypoints: vec![Position { x: 7.0, y: 8.0 }],
+    }];
+    let before = Document::paged("", vec![page("p"), page("page lyrane")], devices, vec![])
+        .and_then(|document| document.with_areas(vec![area]))
+        .and_then(|document| document.with_notes(vec![note, split]))
+        .and_then(|document| document.with_relations(vec![relation]))
+        .unwrap();
+    let mut mask = Mask::new(&before, BOTH);
+    let masked = mask.document(&before).unwrap();
+    assert_eq!(
+        masked.notes()[0].text,
+        "Accès par Adresse 1\n\nvoir Équipement 2\n  et rien d'autre"
+    );
+    // Coupé par une fin de ligne, un nom se reconnaît quand même.
+    assert_eq!(masked.notes()[1].text, "Équipement 1");
+    assert_eq!(masked.areas()[0].name, "Baie de Équipement 1");
+    assert_eq!(masked.relations()[0].name, "Quokka héberge Équipement 2");
+    // « Quokka » seul se voit encore : c'est dit.
+    assert!(mask.left().iter().any(|one| one.text == "Quokka"));
+
+    let mut whole = masked.relations()[0].clone();
+    whole.name = String::new();
+    let masked = masked.with_relations(vec![whole]).unwrap();
+    let after = Renamed::new(&masked).unwrap().document;
+    let text = format!("{after:?}").to_lowercase();
+    for secret in ["quokka", "lyrane", "10.77", "lot", "kind: png"] {
+        assert!(!text.contains(secret), "{secret} : {text}");
+    }
+    // Les mêmes groupes, les mêmes pages et les mêmes bouts.
+    assert_eq!(after.devices()[1].group, after.areas()[0].group);
+    assert_ne!(after.areas()[0].group, after.notes()[0].group);
+    assert!(after.notes()[0].group.is_some() && after.notes()[1].group.is_none());
+    assert_eq!(after.areas()[0].page.as_ref(), Some(&after.pages()[1].id));
+    let relation = &after.relations()[0];
+    assert_eq!(relation.elsewhere[0].page, after.pages()[1].id);
+    assert_eq!(
+        (&relation.a, &relation.b),
+        (&after.devices()[0].id, &after.devices()[1].id)
+    );
 }
 
 #[test]

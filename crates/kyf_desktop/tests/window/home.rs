@@ -682,7 +682,7 @@ fn des_versions_restees_se_disent() {
             assert!(room.shrink(8.0).contains_rect(place), "{what} {place:?}");
             if !by_home {
                 wait(&mut bench.window, 5.5);
-                assert!(message(&bench.window).contains("est enregistré"), "{what}");
+                bench.until(&what, |window| message(window).contains("est enregistré"));
             }
         }
     }

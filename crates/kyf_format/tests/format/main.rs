@@ -3,10 +3,12 @@
 
 mod archive;
 mod limits;
+mod pages;
 mod random;
 mod round;
 mod unknown;
 mod witness;
+mod zones;
 
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -130,6 +132,14 @@ fn save(document: &Document, kept: &Kept, routes: &Routes) -> Vec<u8> {
 
 fn rewrite(opened: &Opened) -> Vec<u8> {
     save(&opened.document, &opened.kept, &opened.routes)
+}
+
+/// Ce que rend un fichier réécrit : dès deux pages, chaque objet y dit la sienne.
+fn said(opened: &Opened) -> Opened {
+    Opened {
+        document: opened.document.explicit().into_owned(),
+        ..opened.clone()
+    }
 }
 
 /// Le contenu d'une entrée d'un fichier que nous avons écrit, lu sans passer par notre lecteur.

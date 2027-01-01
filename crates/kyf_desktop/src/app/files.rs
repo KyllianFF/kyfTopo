@@ -23,7 +23,8 @@ use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::exporting::{Format, Subject, Writer, texts as export_texts};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
-    Folders, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
+    Folders, FormatError, Leaving, LeftoverId, Lock, NotOpened, RecentId, Reply, State, Unopened, Work,
+    shown_path,
 };
 use kyf_app::settings::Change;
 use kyf_app::settings::{Ending, LAST_WAIT};
@@ -153,7 +154,7 @@ pub(super) struct Files {
     /// La place faite aux bandeaux.
     slide: Slide,
     /// Le schéma en lecture seule que l'on vient d'essayer de modifier, et depuis quand son bandeau ressort.
-    recalled: Option<(Work, Option<f64>)>,
+    recalled: Option<(Work, Option<Lock>, Option<f64>)>,
     /// Le titre de la fenêtre.
     title: String,
 }
@@ -191,19 +192,22 @@ impl Files {
     pub(super) fn stands_out(&mut self, ui: &Ui) -> bool {
         let now = ui.input(|input| input.time);
         let shown = self.shown;
-        let since = self.recalled.as_mut().map(|(_, since)| *since.get_or_insert(now));
+        let since = self
+            .recalled
+            .as_mut()
+            .map(|(_, _, since)| *since.get_or_insert(now));
         let left = since.map_or(0.0, |since| since + RECALL - now);
         self.recalled
-            .take_if(|(work, _)| left <= 0.0 || Some(*work) != shown);
+            .take_if(|(work, ..)| left <= 0.0 || Some(*work) != shown);
         let stands_out = self.recalled.is_some();
         if stands_out {
             ui.ctx().request_repaint_after_secs(left as f32);
         }
-        let text = if stands_out {
-            file_texts::read_only().text
-        } else {
-            String::new()
-        };
+        let why = self
+            .recalled
+            .as_ref()
+            .map(|(_, lock, _)| file_texts::read_only(*lock));
+        let text = why.map_or_else(String::new, |why| why.text);
         announce(ui, "lecture seule", ui.max_rect().min, &text);
         stands_out
     }
@@ -1156,11 +1160,11 @@ impl App {
     pub(super) fn stay_locked(&mut self, work: Work, ctx: &Context) {
         let now = self.open.now(ctx);
         let tab = self.open.tabs.get(work);
-        if tab.is_some_and(|tab| matches!(tab.state(now), State::ReadOnly(_))) {
-            self.files.recalled = Some((work, None));
+        if let Some(State::ReadOnly(lock)) = tab.map(|tab| tab.state(now)) {
+            self.files.recalled = Some((work, Some(lock), None));
         } else {
             // Un autre ennui a pris la place du bandeau.
-            self.notices.remind(file_texts::read_only(), work);
+            self.notices.remind(file_texts::read_only(None), work);
         }
     }
 

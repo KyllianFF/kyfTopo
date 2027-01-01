@@ -6,30 +6,36 @@
 mod archive;
 mod error;
 mod forgotten;
+mod images;
 mod json;
 mod kept;
 mod manifest;
 mod read;
+mod routes;
 mod words;
 mod write;
 
 pub use error::{Excess, FormatError, Newer};
 pub use forgotten::Forgotten;
+pub use images::{Image, MAX_IMAGE, MAX_PIXELS, NoImage, measure};
 pub use kept::Kept;
+pub use routes::{Route, RouteShape, Routes};
 pub use write::write;
 
-use kyf_model::{Document, MAX_SIZE, ObjectId};
-use std::collections::HashMap;
+use kyf_model::{Document, MAX_PRESENCES, MAX_SIZE, MAX_TRACES};
 
 /// Le format que cette version écrit, et le plus récent qu'elle sache modifier.
 pub const FORMAT: u64 = 1;
 
 /// Ce qui n'est pas connu dans `document.json`, au plus, en octets. Au-delà, le fichier s'ouvre en lecture seule.
 pub const MAX_KEPT: usize = 8 * 1024 * 1024;
-/// Les entrées inconnues, décompressées, au plus. Au-delà, lecture seule.
+/// Les entrées inconnues et les images, décompressées, au plus. Au-delà, lecture seule.
 pub const MAX_KEPT_ENTRIES: usize = 48 * 1024 * 1024;
 /// Leur nombre, au plus. Au-delà, lecture seule.
 pub const MAX_KEPT_COUNT: usize = 9_000;
+/// Les lignes de tous les `elsewhere` d'un fichier, au plus, celles qui ne disent rien comprises. Au-delà, il est refusé. Ce qui s'écrit
+/// y tient toujours : une ligne n'y est que pour une place, un tracé, une route, ou de l'inconnu, qui compte alors ce qui l'entoure.
+pub const MAX_ELSEWHERE: usize = 1_000_000;
 /// `document.json`, au plus : le plus gros document, avec tout ce qui peut y être gardé.
 pub const MAX_DOCUMENT: usize = MAX_SIZE + MAX_KEPT;
 /// `manifest.json`, au plus.
@@ -46,39 +52,8 @@ pub const MAX_ENTRIES: usize = 10_000;
 pub const MAX_FILE: usize = MAX_UNPACKED + 8 * 1024 * 1024;
 
 const _: () = assert!(MAX_DOCUMENT + MAX_KEPT_ENTRIES + 2 * MAX_MANIFEST + MAX_RECOVERY < MAX_UNPACKED);
+const _: () = assert!(MAX_PRESENCES + 2 * MAX_TRACES + MAX_KEPT / 16 < MAX_ELSEWHERE);
 const _: () = assert!(MAX_ENTRIES * 500 < MAX_FILE - MAX_UNPACKED && MAX_KEPT_COUNT + 4 < MAX_ENTRIES);
-
-/// La forme d'une route : voir [`Route`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RouteShape {
-    /// Vertical, horizontal, vertical.
-    VerticalZ,
-    /// Horizontal, vertical, horizontal.
-    HorizontalZ,
-    /// Vertical, puis horizontal.
-    VerticalL,
-    /// Horizontal, puis vertical.
-    HorizontalL,
-}
-
-/// La route que le plan a trouvée pour un câble à angle, du premier bout au second. Ce n'est qu'un souvenir : sans elle, le
-/// schéma s'ouvre, et le câble en choisit une autre.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Route {
-    /// Sa forme.
-    pub shape: RouteShape,
-    /// Décalage du premier segment, sur le côté de l'équipement.
-    pub start: f64,
-    /// Décalage du dernier.
-    pub end: f64,
-    /// Décalage du segment du milieu.
-    pub middle: f64,
-    /// Place du segment du milieu, si elle est décidée.
-    pub landing: Option<f64>,
-}
-
-/// Les routes connues, par câble.
-pub type Routes = HashMap<ObjectId, Route>;
 
 /// Ce qu'on peut faire d'un fichier ouvert.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +64,18 @@ pub enum Access {
     Newer(Newer),
     /// Le regarder seulement : il contient trop de choses inconnues pour toutes les garder.
     TooMuchUnknown,
+    /// Le regarder seulement : ce crate sait le réécrire, mais le programme qui l'ouvre ne sait pas encore modifier cela. [`read()`] ne le
+    /// rend jamais : c'est à ce programme de le dire, avec [`Kept::lock`].
+    NotYet(NotYet),
+}
+
+/// Ce que le programme ne sait pas encore modifier : voir [`Access::NotYet`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotYet {
+    /// Plusieurs pages.
+    Pages,
+    /// Des relations entre équipements.
+    Relations,
 }
 
 /// Un fichier ouvert.

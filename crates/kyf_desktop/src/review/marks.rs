@@ -215,14 +215,15 @@ impl Marks {
     }
 
     /// Les pose sur le plan. `chosen` : le rang du point choisi. `free` : ce que les barres laissent du plan. `is_busy` : une main tient
-    /// quelque chose, et un clic est pour le plan. Rend le rang du point dont on vient de cliquer le numéro.
+    /// quelque chose, et un clic est pour le plan. `pans` : le plan glisse, et garde son curseur. Rend le rang du point dont on
+    /// vient de cliquer le numéro.
     pub fn show(
         &mut self,
         ui: &Ui,
         palette: &Palette,
         (review, chosen, named): (&Arc<Review>, Option<usize>, &[ObjectId]),
         session: &Session,
-        (free, is_busy): (Rect, bool),
+        (free, is_busy, pans): (Rect, bool, bool),
     ) -> Option<usize> {
         self.suit(review, chosen, session);
         self.places.clear();
@@ -258,7 +259,12 @@ impl Marks {
                 let response = ui.interact(place, id, Sense::CLICK);
                 let spoken = texts::shows(mark.rank, mark.has_more);
                 response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let response = if pans {
+                    response
+                } else {
+                    response.on_hover_cursor(CursorIcon::PointingHand)
+                };
+                if response.clicked() {
                     pressed = Some(mark.rank);
                 }
             }

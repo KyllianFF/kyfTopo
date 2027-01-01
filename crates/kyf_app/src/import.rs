@@ -277,7 +277,8 @@ fn remade(
             device.kind = kind.into();
         }
     }
-    let made = Document::new(title, devices, document.links().to_vec())?;
+    let (pages, links) = (document.pages().to_vec(), document.links().to_vec());
+    let made = Document::paged(title, pages, devices, links)?;
     let made = made.with_aggregates(document.aggregates().to_vec())?;
     let made = made.with_cabling(document.cabling());
     Ok(made

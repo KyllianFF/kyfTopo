@@ -581,7 +581,7 @@ impl App {
         self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
-        self.canvas.taken.extend_from_slice(self.review.places());
+        self.canvas.numbers = self.review.places().to_vec();
         let named = self.review.named();
         self.session_mut().always_name(&named);
         self.tools.show_only(self.is_pointed());

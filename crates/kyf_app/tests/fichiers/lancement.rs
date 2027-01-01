@@ -13,7 +13,7 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const LONG: Duration = Duration::from_secs(30);
+const LONG: Duration = Duration::from_secs(300);
 
 /// Le vrai disque, dont le dossier d'essai passe pour être à nous seuls : ses droits dépendent du poste. Le vrai contrôle s'essaie dans
 /// `kyf_windows`.

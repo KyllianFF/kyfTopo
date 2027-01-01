@@ -17,6 +17,10 @@ mod folders;
 #[cfg(windows)]
 mod front;
 #[cfg(windows)]
+mod icon;
+#[cfg(windows)]
+mod libraries;
+#[cfg(windows)]
 mod motion;
 #[cfg(windows)]
 mod owner;
@@ -28,6 +32,8 @@ mod taskbar;
 mod title_bar;
 #[cfg(windows)]
 mod trash;
+#[cfg(all(windows, feature = "screen"))]
+pub mod watch;
 
 #[cfg(windows)]
 pub use background::set_background;
@@ -46,6 +52,10 @@ pub use files::{
 pub use folders::documents;
 #[cfg(windows)]
 pub use front::{come_front, give_front};
+#[cfg(windows)]
+pub use icon::set_icon;
+#[cfg(windows)]
+pub use libraries::only_system_libraries;
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]
