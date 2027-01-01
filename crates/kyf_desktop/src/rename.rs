@@ -58,6 +58,8 @@ struct Editing {
     device: ObjectId,
     spot: Spot,
     text: String,
+    /// Le nom du schéma.
+    value: String,
     /// Pourquoi le nom est refusé.
     refusal: Option<String>,
     is_new: bool,
@@ -109,6 +111,8 @@ pub struct Named {
 #[derive(Default)]
 pub struct Rename {
     editing: Option<Editing>,
+    /// Le dernier champ quitté avait changé.
+    had_typed: bool,
     /// Où est la petite barre.
     near: Option<Near>,
 }
@@ -136,6 +140,18 @@ impl Rename {
     /// Vrai si l'on écrit un nom.
     pub fn is_open(&self) -> bool {
         self.editing.is_some()
+    }
+
+    /// Vrai si un nom a changé sans être encore écrit.
+    pub fn is_typing(&self) -> bool {
+        self.editing
+            .as_ref()
+            .is_some_and(|editing| editing.text != editing.value)
+    }
+
+    /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
+    pub fn had_typed(&self) -> bool {
+        self.had_typed
     }
 
     /// Vrai si l'on écrit un nom sur le plan.
@@ -180,6 +196,7 @@ impl Rename {
             device: device.clone(),
             spot,
             text: name.to_owned(),
+            value: name.to_owned(),
             refusal: None,
             is_new: true,
             is_typed: false,
@@ -231,6 +248,7 @@ impl Rename {
         let mut editing = self.editing.take()?;
         let events: Vec<Event> = ctx.input(|input| input.events.iter().take(count).cloned().collect());
         editing.catch_up(ctx, &events);
+        self.had_typed = editing.text != editing.value;
         (!editing.text.trim().is_empty()).then_some(Named {
             device: editing.device,
             name: editing.text,

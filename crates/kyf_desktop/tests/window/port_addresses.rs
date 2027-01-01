@@ -240,6 +240,26 @@ fn les_filtres_ont_une_limite() {
         window.run();
         assert_eq!(value(&window, name).chars().count(), 80, "{name}");
     }
+    // Le catalogue, « Insérer un équipement », puis l'accueil.
+    for (keys, name) in [
+        ("a", "Chercher un équipement"),
+        ("/", "Insérer un équipement"),
+        ("", "Chercher un schéma"),
+    ] {
+        let mut window = wide();
+        if keys.is_empty() {
+            window.get_by_label("Accueil").click();
+            window.run();
+            window.get_by_label(name).focus();
+        } else {
+            letters(&mut window, keys);
+        }
+        window.run();
+        assert!(window.ctx.text_edit_focused(), "{name}");
+        window.event(Event::Paste("1".repeat(100_000)));
+        window.run();
+        assert_eq!(value(&window, name).chars().count(), 80, "{name}");
+    }
 }
 
 /// Un signe du fichier qui retournerait le texte ne se voit pas dans une adresse. Entrer dans son champ et en sortir n'écrit rien.
@@ -766,17 +786,48 @@ fn la_liste_se_reduit_sans_bouger_le_filtre() {
             window.ctx.content_rect().contains_rect(whole),
             "{size:?} {whole:?}"
         );
-        if !is_below {
-            assert!(whole.bottom() <= button.top(), "{whole:?} {button:?}");
+        // Le filtre est contre le bouton, et la liste de l'autre côté.
+        if is_below {
+            assert!(place.top() - button.bottom() < 12.0 && place.bottom() < whole.top());
+        } else {
+            assert!(button.top() - place.bottom() < 12.0 && whole.bottom() < place.top());
         }
+        // Le lecteur d'écran lit le filtre d'abord, et le premier port est en haut.
+        let order = |name: &str, role: Role| {
+            let mut nodes = window.root().children_recursive();
+            let is_it = |node: egui_kittest::kittest::AccessKitNode<'_>| {
+                node.role() == role && node.label().as_deref() == Some(name)
+            };
+            nodes.position(|node| is_it(node.accesskit_node())).unwrap()
+        };
+        assert!(order(FILTER, Role::TextInput) < order("Adresses des ports", Role::ListBox));
+        let lines = window.query_all_by_role(Role::ListBoxOption);
+        let tops: Vec<f32> = lines.take(3).map(|line| line.rect().top()).collect();
+        assert!(tops.is_sorted() && tops[0] == whole.top(), "{tops:?}");
+        // Bas et Haut suivent ce que l'on voit.
+        let chosen = |window: &Window| {
+            let mut lines = window.query_all_by_role(Role::ListBoxOption);
+            let line = lines.find(|line| line.accesskit_node().is_selected() == Some(true));
+            line.unwrap().rect().top()
+        };
+        let first = chosen(&window);
+        key(&mut window, Key::ArrowDown);
+        assert_eq!(chosen(&window), first + 30.0);
+        key(&mut window, Key::ArrowUp);
+        assert_eq!(chosen(&window), first);
+        let edge = |rect: egui::Rect| if is_below { rect.top() } else { rect.bottom() };
         for (text, lines) in [("etage", 2.0), ("2", 1.0), ("zzz", 1.0)] {
-            letters(&mut window, text);
+            window.event(Event::Text(text.to_owned()));
+            window.step();
+            // Dès la première image.
+            assert_eq!(filter(&window), place, "{size:?} {text}");
+            assert_eq!(edge(list(&window)), edge(whole), "{size:?} {text}");
             window.run();
             settle(&mut window);
             assert_eq!(filter(&window), place, "{size:?} {text}");
             assert_eq!(window.get_by_role_and_label(Role::Button, ADD).rect(), button);
             assert_eq!(list(&window).height(), lines * 30.0, "{size:?} {text}");
-            assert_eq!(list(&window).top(), whole.top(), "{size:?} {text}");
+            assert_eq!(edge(list(&window)), edge(whole), "{size:?} {text}");
         }
     }
 }

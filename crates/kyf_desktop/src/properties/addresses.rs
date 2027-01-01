@@ -43,6 +43,8 @@ const FEW_LINES: f32 = 4.0;
 const LIST_GAP: f32 = 3.0;
 const LIST_EDGE: f32 = 4.0;
 const LIST_FRAME: f32 = 10.0;
+/// La hauteur de la liste sans ses lignes.
+const HEAD: f32 = LIST_FRAME + SMALL_HEIGHT + UNDER_FILTER;
 /// Sous le champ de la liste. La place et le milieu de sa loupe, comme dans le catalogue.
 const UNDER_FILTER: f32 = 4.0;
 const LOUPE: (f32, f32) = (32.0, 18.0);
@@ -383,8 +385,14 @@ impl Properties {
             // Un lecteur d'écran l'ouvre sans l'avoir sous les yeux : la liste s'ouvre contre lui.
             button.scroll_to_me(None);
         }
-        let (top, most) = lies(ui.ctx().content_rect(), place, bare);
-        // Son coin du haut ne dépend pas de ce que l'on tape : elle se réduit par le bas, et le filtre ne bouge pas.
+        let side = lies(ui.ctx().content_rect(), place, bare);
+        // Le filtre est contre le bouton et ne bouge pas : seul le bord d'en face suit ce que l'on trouve.
+        let top = if side.is_above {
+            let lines = self.network.list.as_ref().map_or(bare, List::lines);
+            place.top() - LIST_GAP - HEAD - side.height(lines)
+        } else {
+            place.bottom() + LIST_GAP
+        };
         let corner = Rect::from_min_size(pos2(place.left(), top), Vec2::ZERO);
         // Une liste, pas un menu : les flèches y sont pour le filtre.
         let shown = Popup::from_toggle_button_response(&button)
@@ -404,7 +412,8 @@ impl Properties {
                 });
                 // Le champ demande que son curseur se voie : sans cette zone, le tiroir défilerait pour lui, et la liste avec.
                 let zone = ScrollArea::neither().id_salt("Liste des ports");
-                zone.show(ui, |ui| list.show(ui, see.palette, is_new, most)).inner
+                zone.show(ui, |ui| list.show(ui, see.palette, is_new, &side))
+                    .inner
             });
         let Some(shown) = shown else {
             self.network.list = None;
@@ -424,8 +433,14 @@ impl Properties {
 }
 
 impl List {
-    /// Le champ, puis les ports qui lui répondent, tant de lignes au plus. Rend celui que l'on prend.
-    fn show(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool, most: f32) -> Option<ObjectId> {
+    /// Combien de lignes il faut pour ce qui répond au filtre. Dire que rien n'y répond en prend une.
+    fn lines(&self) -> usize {
+        let found = self.ports.iter().filter(|port| port.matches(&self.text));
+        found.count().max(1)
+    }
+
+    /// Le champ, et de l'autre côté du bouton les ports qui lui répondent. Rend celui que l'on prend.
+    fn show(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool, side: &Place) -> Option<ObjectId> {
         let id = Id::unique("Filtrer les ports sans adresse");
         let arrives = is_new || !ui.memory(|memory| memory.has_focus(id));
         if arrives {
@@ -440,20 +455,32 @@ impl List {
                 input.consume_key(Modifiers::NONE, Key::Enter) && !is_new,
             )
         });
-        let (_, place) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let (width, lines) = (ui.available_width(), self.lines());
+        // Au-dessus du bouton, le champ est en bas. Il vient quand même en premier pour le lecteur d'écran.
+        let before = if side.is_above {
+            side.height(lines) + UNDER_FILTER
+        } else {
+            0.0
+        };
+        let corner = ui.cursor().min + vec2(0.0, before);
+        let place = Rect::from_min_size(corner, vec2(width, SMALL_HEIGHT));
         let field = Field::new(id, details::FILTER_PORTS)
             .hint(details::FILTER_PORTS)
             .room(LOUPE.0, 8.0)
             .most(MOST_SEARCHED)
             .keeps_tab()
             .arrives(arrives);
-        let response = field.show(ui, palette, place, &mut self.text);
+        let response = field.show(
+            &mut part(ui, place, "Filtre des ports"),
+            palette,
+            place,
+            &mut self.text,
+        );
         let loupe = place.left_center() + vec2(LOUPE.1, 0.0);
         Glyph::Search.paint(ui.painter(), loupe, palette.second);
         if response.changed() {
             self.chosen = 0;
         }
-        ui.add_space(UNDER_FILTER);
 
         let found: Vec<&BarePort> = self
             .ports
@@ -476,9 +503,17 @@ impl List {
             &details::ports_found(found.len(), first),
         );
         let mut taken = first.filter(|_| enter).map(|port| port.id.clone());
-        let height = LINE * (count as f32).min(most);
-        let width = ui.available_width();
-        let (_, whole) = ui.allocate_space(vec2(width, height));
+        if side.is_above && count != lines {
+            // Le champ s'est posé sous l'ancienne hauteur : on recommence avant que cela ne se voie.
+            ui.ctx().request_discard("la liste des ports change de hauteur");
+        }
+        let height = side.height(count);
+        let (_, all) = ui.allocate_space(vec2(width, height + UNDER_FILTER + SMALL_HEIGHT));
+        let whole = if side.is_above {
+            all.with_max_y(all.top() + height)
+        } else {
+            all.with_min_y(all.bottom() - height)
+        };
         let builder = UiBuilder::new()
             .max_rect(whole)
             .accessibility_role(Role::ListBox)
@@ -523,13 +558,24 @@ impl List {
     }
 }
 
-/// Où commence la liste de tant de ports, et combien de lignes s'y voient au plus : sous le bouton dès que quelques-unes y tiennent,
-/// sinon au-dessus, tout contre lui quand elle est entière.
-fn lies(all: Rect, button: Rect, ports: usize) -> (f32, f32) {
-    let head = LIST_FRAME + SMALL_HEIGHT + UNDER_FILTER;
+/// De quel côté du bouton s'ouvre la liste, et combien de lignes s'y voient au plus.
+struct Place {
+    is_above: bool,
+    most: f32,
+}
+
+impl Place {
+    /// La hauteur de tant de lignes, sans le filtre.
+    fn height(&self, lines: usize) -> f32 {
+        LINE * (lines as f32).min(self.most)
+    }
+}
+
+/// Où s'ouvre la liste de tant de ports : sous le bouton dès que quelques-uns y tiennent, sinon au-dessus.
+fn lies(all: Rect, button: Rect, ports: usize) -> Place {
     let whole = (ports as f32).min(MOST_LINES);
     let fits = |room: f32| {
-        let lines = ((room - LIST_GAP - LIST_EDGE - head) / LINE).max(1.0);
+        let lines = ((room - LIST_GAP - LIST_EDGE - HEAD) / LINE).max(1.0);
         if lines >= whole {
             return whole;
         }
@@ -541,11 +587,9 @@ fn lies(all: Rect, button: Rect, ports: usize) -> (f32, f32) {
         fits(all.bottom() - button.bottom()),
         fits(button.top() - all.top()),
     );
-    if below >= whole.min(FEW_LINES) || below >= above {
-        (button.bottom() + LIST_GAP, below)
-    } else {
-        (button.top() - LIST_GAP - head - LINE * above, above)
-    }
+    let is_above = below < whole.min(FEW_LINES) && below < above;
+    let most = if is_above { above } else { below };
+    Place { is_above, most }
 }
 
 /// La largeur de ce nom de port.

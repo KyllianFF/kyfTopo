@@ -76,8 +76,9 @@ impl App {
 
     /// Vrai si « Annuler » n'a qu'à abandonner la saisie en cours, qui n'écrit rien. Un lecteur d'écran appuie sans quitter le champ.
     pub(super) fn gives_up(&mut self, ctx: &Context) -> bool {
-        let (is_typing, before) = (self.properties.is_typing(), self.session().version());
-        self.keep_field(ctx);
+        let is_typing = self.properties.is_typing() || self.rename.is_typing();
+        let before = self.session().version();
+        self.keep_typing(ctx);
         std::mem::take(&mut self.gives_up) || is_typing && self.session().version() == before
     }
 
