@@ -19,8 +19,8 @@ struct Run {
 /// Le calcul en route, s'il y en a un.
 pub struct Worker {
     run: Option<Run>,
-    /// L'état du document dont le calcul a échoué : le recommencer échouerait encore.
-    failed: Option<Version>,
+    /// Les états de document dont le calcul a échoué : le recommencer échouerait encore.
+    failed: Vec<Version>,
     /// Le plan remplacé, tant que quelqu'un s'en sert : son dernier usage ne doit pas être ici.
     old: Option<Arc<Plan>>,
     compute: fn(Draft) -> Plan,
@@ -46,7 +46,7 @@ impl Worker {
     pub fn with(compute: fn(Draft) -> Plan) -> Self {
         Self {
             run: None,
-            failed: None,
+            failed: Vec::new(),
             old: None,
             compute,
         }
@@ -68,7 +68,7 @@ impl Worker {
                 }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    self.failed = Some(run.version);
+                    self.failed.push(run.version);
                     has_failed = run.version == session.version();
                     self.run = None;
                 }
@@ -76,7 +76,7 @@ impl Worker {
         }
         if self.run.is_none()
             && let Some(draft) = session.draft()
-            && self.failed != Some(draft.version())
+            && !self.has_failed(draft.version())
         {
             let version = draft.version();
             let (sender, result) = channel();
@@ -93,7 +93,7 @@ impl Worker {
                 .spawn(work)
                 .is_err()
             {
-                self.failed = Some(version);
+                self.failed.push(version);
                 has_failed = true;
             } else {
                 self.run = Some(Run { version, result });
@@ -107,14 +107,37 @@ impl Worker {
         self.run.is_some()
     }
 
+    /// Vrai si le calcul de cet état a échoué.
+    pub fn has_failed(&self, version: Version) -> bool {
+        self.failed.contains(&version)
+    }
+
+    /// À chaque image où aucun schéma n'attend son plan : ne garde ni l'ancien, ni celui que l'on n'attend plus. Un calcul en route
+    /// finit d'abord, pour qu'un second ne parte pas à côté.
+    pub fn rest(&mut self) {
+        self.bury();
+        let Some(run) = &self.run else { return };
+        match run.result.try_recv() {
+            Ok(plan) => {
+                self.run = None;
+                scrap(plan);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => self.run = None,
+        }
+    }
+
     /// Détruit l'ancien plan ailleurs : à 2 000 équipements, cela prend le temps d'une demi-image.
     fn bury(&mut self) {
         if self.old.as_ref().is_some_and(|old| Arc::strong_count(old) == 1) {
-            let old = self.old.take();
-            // Sans fil, il est détruit ici.
-            let _ = thread::Builder::new().spawn(move || drop(old));
+            scrap(self.old.take());
         }
     }
+}
+
+/// Détruit un plan sur un autre fil. Sans fil, il est détruit ici.
+fn scrap<T: Send + 'static>(plan: T) {
+    let _ = thread::Builder::new().spawn(move || drop(plan));
 }
 
 #[cfg(test)]
@@ -161,6 +184,41 @@ mod tests {
         // L'ancien plan n'est plus gardé par personne : il part.
         worker.update(&Context::default(), &mut session);
         assert!(worker.old.is_none());
+    }
+
+    /// Quand plus aucun schéma n'attend son plan, rien n'en garde un : ni l'ancien, ni celui que l'on n'attend plus.
+    #[test]
+    fn au_repos_aucun_plan_ne_reste() {
+        let rests = |worker: &mut Worker| {
+            let start = Instant::now();
+            while worker.old.is_some() || worker.run.is_some() {
+                worker.rest();
+                assert!(start.elapsed() < Duration::from_secs(20));
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut session = Session::new(samples::siege().unwrap());
+        let mut worker = Worker::default();
+        shift(&mut session);
+        let before = Arc::downgrade(session.plan());
+        settle(&mut worker, &mut session);
+        rests(&mut worker);
+        let start = Instant::now();
+        while before.strong_count() > 0 {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        // Rouvert pendant le calcul. Tant qu'il dure, un second ne part pas à côté.
+        worker.compute = |draft| {
+            thread::sleep(Duration::from_millis(200));
+            draft.compute()
+        };
+        shift(&mut session);
+        worker.update(&Context::default(), &mut session);
+        worker.rest();
+        assert!(worker.is_busy());
+        rests(&mut worker);
     }
 
     #[test]
