@@ -424,7 +424,8 @@ impl Grips {
     }
 
     /// Remet les poignées d'accord avec le survol, le choix et la vue. `at` : le pointeur, s'il est sur le plan.
-    pub fn look(&mut self, at: Option<Point>, session: &Session) {
+    /// `is_shown_only` : ce qui est choisi se montre, sans « + » pour en tirer un câble.
+    pub fn look(&mut self, at: Option<Point>, session: &Session, is_shown_only: bool) {
         // Un câble qui passe entre l'équipement et sa poignée ne la prend pas ; un autre équipement, si.
         let is_held = at.is_some_and(|at| self.holds(at, session) && !session.is_on_icon(at));
         if !is_held {
@@ -439,7 +440,7 @@ impl Grips {
         let mut all = Vec::new();
         if chosen.len() <= MOST_ENDS {
             // Un équipement seul : un câble ne part pas de plusieurs.
-            let is_alone = chosen.len() == 1;
+            let is_alone = chosen.len() == 1 && !is_shown_only;
             for id in chosen {
                 grips(id, is_alone, session, &mut all);
             }

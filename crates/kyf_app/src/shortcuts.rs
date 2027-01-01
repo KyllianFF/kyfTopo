@@ -252,6 +252,22 @@ pub enum Action {
 }
 
 impl Action {
+    /// Vrai pour ce qui change le schéma, ou prend en main de quoi le changer. Annuler et rétablir n'en sont pas.
+    pub fn edits(self) -> bool {
+        matches!(
+            self,
+            Self::Delete
+                | Self::Add
+                | Self::Insert
+                | Self::AddSwitch
+                | Self::AddFirewall
+                | Self::Connect
+                | Self::Paste
+                | Self::Duplicate
+                | Self::Rename
+        )
+    }
+
     /// Vrai pour ce qui se fait des fichiers et des onglets : à la fenêtre, et depuis un champ aussi.
     pub fn is_for_files(self) -> bool {
         matches!(
@@ -632,6 +648,20 @@ mod tests {
 
     fn action(mods: Mods, key: Key) -> Option<Action> {
         find(Chord::new(mods, key)).map(|line| line.action)
+    }
+
+    #[test]
+    fn annuler_et_enregistrer_ne_sont_pas_des_changements() {
+        for key in ['d', 'v'] {
+            assert!(
+                action(Mods::CTRL, Key::Char(key)).is_some_and(Action::edits),
+                "{key}"
+            );
+        }
+        for key in ['z', 'y', 's', 'c', 'f', 'a', '0', '1'] {
+            let action = action(Mods::CTRL, Key::Char(key)).unwrap();
+            assert!(!action.edits(), "{key}");
+        }
     }
 
     #[test]

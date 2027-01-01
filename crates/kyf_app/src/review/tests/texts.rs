@@ -26,9 +26,19 @@ fn une_liste_vide_dit_ce_qui_est_verifie() {
         assert_eq!(all.len(), count);
         assert_eq!(start, format!("kyfTopo vérifie {word} choses :"));
         assert!(all[count - 1].ends_with('.') && all[..count - 1].iter().all(|one| one.ends_with(';')));
-        assert_eq!(super::super::texts::outages(outages).is_none(), is_whole);
-        let said = said(&bare(outages));
-        assert_eq!(said, format!("Rien trouvé parmi les {word} vérifications."));
+        assert_eq!(super::super::texts::outages(&bare(outages)).is_none(), is_whole);
+        let own = bare(outages);
+        let start = format!("Rien trouvé parmi les {word} vérifications.");
+        assert_eq!(said(&own), start);
+        let cites = |review: &Review| foot(review).contains("points uniques de panne");
+        assert_eq!(cites(&own), is_whole);
+        let part = Review { is_part: true, ..own };
+        assert_eq!(said(&part), format!("{start} {PART}"));
+        assert_eq!(cites(&part), is_whole);
+        // Il est peut-être sur l'autre page : rien ne dit de l'ajouter ici.
+        let why = super::super::texts::outages(&part).unwrap_or_default();
+        assert!(!why.contains("Ajoutez"), "{why}");
+        assert_eq!(why.contains("pas sur cette page"), outages == Outages::NoInternet);
     }
 }
 
@@ -69,9 +79,9 @@ fn une_autre_page_se_dit() {
         assert_eq!(review.outages, outages);
         assert_eq!(review.is_part, internet || switch);
         let ends = if review.is_part {
-            "de panne, sur cette page."
+            "d'un câble, sur cette page."
         } else {
-            "de panne."
+            "d'un câble."
         };
         assert!(foot(&review).ends_with(ends));
     }

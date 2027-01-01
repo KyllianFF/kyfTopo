@@ -61,10 +61,17 @@ pub fn checks(outages: Outages) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// Ce que dit en plus la page sans point, quand le schéma renvoie à une autre page.
+pub const PART: &str = "Seule cette page est vérifiée.";
+
 /// Pourquoi les pannes ne sont pas vérifiées. `None` : elles le sont.
-pub fn outages(outages: Outages) -> Option<&'static str> {
-    match outages {
+pub fn outages(review: &Review) -> Option<&'static str> {
+    match review.outages {
         Outages::Checked => None,
+        // Il est peut-être sur l'autre page : l'ajouter ici en ferait deux.
+        Outages::NoInternet if review.is_part => {
+            Some("kyfTopo part de l'équipement « Internet », et il n'y en a pas sur cette page.")
+        }
         Outages::NoInternet => Some(
             "kyfTopo part de l'équipement « Internet », et il n'y en a pas ici. Ajoutez-le et reliez-le pour les vérifier.",
         ),
@@ -75,19 +82,30 @@ pub fn outages(outages: Outages) -> Option<&'static str> {
 
 /// Le pied d'une liste qui a des points.
 pub fn foot(review: &Review) -> String {
+    // Ce qui n'a pas pu être vérifié n'est pas cité : la phrase d'à côté le dit.
+    let outages = match review.outages {
+        Outages::Checked => ", les points uniques de panne",
+        Outages::NoInternet | Outages::Unlinked | Outages::Elsewhere => "",
+    };
     let end = if review.is_part { ", sur cette page." } else { "." };
     format!(
-        "kyfTopo cherche seulement : les adresses en double, les VLAN différents aux deux bouts d'un câble, les points uniques de panne{end}"
+        "kyfTopo cherche seulement : les adresses en double, les VLAN différents aux deux bouts d'un câble{outages}{end}"
     )
 }
 
 /// Ce qu'un lecteur d'écran dit quand le nombre de points a changé.
 pub fn said(review: &Review) -> String {
-    match (review.findings.len(), review.outages) {
-        (0, Outages::Checked) => "Rien trouvé parmi les trois vérifications.".to_owned(),
-        (0, _) => "Rien trouvé parmi les deux vérifications.".to_owned(),
-        (points, _) => format!("{}.", counted(points)),
-    }
+    let count = match (review.findings.len(), review.outages) {
+        (0, Outages::Checked) => "trois",
+        (0, _) => "deux",
+        (points, _) => return format!("{}.", counted(points)),
+    };
+    let part = if review.is_part {
+        format!(" {PART}")
+    } else {
+        String::new()
+    };
+    format!("Rien trouvé parmi les {count} vérifications.{part}")
 }
 
 /// Un point, pour un lecteur d'écran. `rank` part de zéro.

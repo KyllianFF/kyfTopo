@@ -28,6 +28,8 @@ impl App {
         self.keep_typing(ui.ctx());
         self.catalog.close();
         self.insert.close();
+        // Dans une petite fenêtre, une tuile ou un câble en main lui prendrait sa place.
+        self.tools.disarm(self.open.session_mut());
         let by_mouse = ui.input(|input| input.pointer.any_released());
         self.review.open(!by_mouse);
     }
@@ -71,11 +73,13 @@ impl App {
             Ask::Choose(rank) => rank,
         };
         self.keep_typing(ui.ctx());
+        self.review.take_keyboard(ui.ctx());
         let session = self.open.session_mut();
         let [links, devices] = self.review.choose(rank, session.document());
         // Les bouts d'un câble se montrent avec lui, sans être choisis : Suppr les supprimerait aussi.
         let chosen = if links.is_empty() { &devices } else { &links };
         session.select_only(chosen.iter().cloned());
+        self.pointed = session.selection().to_vec();
         let all = [links, devices].concat();
         let to = session.view_of(&all, bars.insets());
         let from = session.view();

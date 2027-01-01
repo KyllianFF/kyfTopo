@@ -170,6 +170,8 @@ pub struct App {
     review: Review,
     /// La vue qui va à ce qu'un point met en cause.
     travel: Option<Travel>,
+    /// Ce que la revue a choisi pour le montrer : ni petite barre ni « + », tant qu'on ne l'a pas choisi sur le plan.
+    pointed: Vec<ObjectId>,
     /// La revue vient de se fermer au clavier : il revient au bouton qui l'ouvre.
     leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
@@ -293,6 +295,7 @@ impl App {
             properties: Properties::default(),
             review: Review::default(),
             travel: None,
+            pointed: Vec::new(),
             leaves_review: false,
             lost: String::new(),
             carries: false,
@@ -533,12 +536,16 @@ impl App {
         self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
+        self.tools.show_only(self.is_pointed());
         let desk = self.open.desk();
         let effects = self
             .canvas
             .show(ui, desk, &mut self.drawings, &mut self.tools, around);
         let rings = self.ports.rings();
         let is_left = asked.is_some() && self.asked().is_none();
+        if self.canvas.pressed || !self.review.is_open() && self.canvas.has_keyboard(ui) {
+            self.pointed.clear();
+        }
         if self.canvas.pressed {
             self.catalog.close();
             self.insert.close();
@@ -1003,6 +1010,11 @@ impl App {
         ui.ctx().request_repaint();
     }
 
+    /// Vrai si ce qui est choisi l'est par la revue.
+    fn is_pointed(&self) -> bool {
+        !self.pointed.is_empty() && self.session().selection() == self.pointed
+    }
+
     /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
@@ -1018,6 +1030,7 @@ impl App {
             || self.catalog.is_open()
             || self.insert.is_open()
             || self.drawer.height() > 0.0
+            || self.is_pointed() && !self.rename.is_open()
             || self.meter.running());
         let small = if self.properties.is_shown() {
             Small::Discreet

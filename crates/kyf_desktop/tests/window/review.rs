@@ -1,17 +1,20 @@
 //! L'écran « Revue » : ce qu'il montre, ce qu'il choisit sur le plan, et tout ce qu'il ne change pas.
 
+use super::legend::{is_folded, open_legend, title};
 use super::modify::{at, click, focused, names_chosen};
 use super::ports::{click_on, id, key};
 use super::properties::{DRAWER, alt_enter, calm, show};
 use super::*;
 use kyf_app::Command;
-use kyf_app::model::{Device, Document, Link, Medium, Position, VlanList};
-use kyf_app::review::{Review, review};
+use kyf_app::model::{Device, Document, Interface, Link, Medium, Position, VlanList};
+use kyf_app::review::{Outages, Review, review, texts};
+use kyf_app::tools::Grip;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const REVIEW: &str = "Revue";
 const CLOSE: &str = "Fermer la revue";
+const LEGEND: &str = "Légende";
 
 /// Le même document, un équipement changé.
 fn changed(document: &Document, name: &str, change: impl Fn(&mut Device)) -> Document {
@@ -242,7 +245,7 @@ fn la_vue_y_va_peu_a_peu() {
     }
 }
 
-/// Un clic sur un point le choisit aussi. Le clavier reste à la liste, et la vue ne bouge pas si tout se voit déjà.
+/// Un clic sur un point le choisit aussi. Le clavier va à la liste, et la vue ne bouge pas si tout se voit déjà.
 #[test]
 fn un_clic_choisit_un_point() {
     let mut window = sized([1280.0, 800.0], planche());
@@ -254,11 +257,156 @@ fn un_clic_choisit_un_point() {
         click(window, place.center(), Modifiers::NONE);
         settle(window);
         assert_eq!(chosen(window).as_ref(), Some(&second));
+        on_list(window);
         assert!(!window.state().session().selection().is_empty());
         window.state().session().view()
     };
     let view = press(&mut window);
     assert_eq!(press(&mut window), view);
+}
+
+/// Un clic n'importe où sur elle lui laisse le clavier : ce qui se tape ensuite ne va pas au plan, où Suppr effacerait SW-Core.
+#[test]
+fn un_clic_ne_donne_pas_le_clavier_au_plan() {
+    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for what in ["un point", "une flèche", "le titre", "le pied", "à côté du titre"] {
+            if what == "une flèche" && size[0] > 620.0 {
+                continue;
+            }
+            let mut window = sized(size, planche());
+            enter(&mut window);
+            key(&mut window, Key::Space);
+            settle(&mut window);
+            let panel = area(&window, REVIEW);
+            let place = match what {
+                "un point" => {
+                    let mut points = window.query_all_by_role(Role::ListBoxOption);
+                    points.next().unwrap().rect().center()
+                }
+                "une flèche" => window.get_by_label("Point suivant").rect().center(),
+                "le titre" => panel.min + vec2(30.0, 22.0),
+                "le pied" => pos2(panel.center().x, panel.bottom() - 12.0),
+                _ => pos2(panel.center().x + 30.0, panel.top() + 22.0),
+            };
+            click(&mut window, place, Modifiers::NONE);
+            settle(&mut window);
+            on_list(&window);
+            let before = document(&window);
+            let rank = |window: &Window| chosen(window).unwrap()[..1].parse::<usize>().unwrap();
+            let start = rank(&window);
+            for press in [Key::Delete, Key::Backspace, Key::A] {
+                window.key_press(press);
+                if press == Key::A {
+                    typed(&window, "a");
+                }
+                window.run();
+                settle(&mut window);
+                assert!(
+                    Arc::ptr_eq(&before, &document(&window)),
+                    "{size:?} {what} {press:?}"
+                );
+                assert_eq!(rank(&window), start, "{size:?} {what} {press:?}");
+                on_list(&window);
+            }
+            key(&mut window, Key::ArrowDown);
+            settle(&mut window);
+            assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?} {what} : Bas");
+            assert_eq!(rank(&window), start + 1, "{size:?} {what} : Bas");
+        }
+        // Sans point, c'est sa croix qui le garde.
+        let mut window = sized(size, fair());
+        enter(&mut window);
+        let core = id(&window, "SW-1");
+        window.state_mut().session_mut().select(Some(core));
+        window.run();
+        let panel = area(&window, REVIEW);
+        click(&mut window, panel.center(), Modifiers::NONE);
+        settle(&mut window);
+        assert_eq!(focused(&window).as_deref(), Some(CLOSE), "{size:?}");
+        let before = document(&window);
+        key(&mut window, Key::Delete);
+        assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?}");
+        // Un clic sur le plan, lui, le lui rend.
+        click_on(&mut window, "FW-1");
+        calm(&mut window);
+        key(&mut window, Key::Delete);
+        assert!(!Arc::ptr_eq(&before, &document(&window)), "{size:?}");
+    }
+}
+
+/// Les raccourcis avec Ctrl non plus : dupliquer, couper, coller. Annuler et rétablir passent.
+#[test]
+fn les_raccourcis_ne_changent_pas_le_schema() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for on_close in [false, true] {
+            let mut window = sized(size, planche());
+            nudge(&mut window);
+            enter(&mut window);
+            key(&mut window, Key::Space);
+            settle(&mut window);
+            assert_eq!(names_chosen(&window), ["SW-Core"]);
+            if on_close {
+                window.get_by_label(CLOSE).focus();
+                window.run();
+            }
+            let before = document(&window);
+            window.event(Event::Copy);
+            window.run();
+            for press in [Key::D, Key::V, Key::X] {
+                window.key_press_modifiers(Modifiers::COMMAND, press);
+                window.run();
+                settle(&mut window);
+                assert!(
+                    Arc::ptr_eq(&before, &document(&window)),
+                    "{size:?} Ctrl+{press:?}"
+                );
+            }
+            for event in [Event::Paste("x".to_owned()), Event::Cut] {
+                window.event(event);
+                window.run();
+                settle(&mut window);
+                assert!(Arc::ptr_eq(&before, &document(&window)), "{size:?}");
+            }
+            key(&mut window, Key::F2);
+            assert!(window.query_by_role(Role::TextInput).is_none(), "{size:?} F2");
+            for press in [Key::Z, Key::Y] {
+                let before = document(&window);
+                window.key_press_modifiers(Modifiers::COMMAND, press);
+                window.run();
+                assert!(
+                    !Arc::ptr_eq(&before, &document(&window)),
+                    "{size:?} Ctrl+{press:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Une tuile ou un câble en main se repose quand elle s'ouvre : dans une petite fenêtre, il lui prendrait sa place.
+#[test]
+fn l_ouvrir_repose_ce_qui_est_en_main() {
+    for size in [[470.0, 540.0], [620.0, 540.0], [1280.0, 800.0]] {
+        for letter in ["c", "s"] {
+            let mut window = sized(size, planche());
+            super::add::letters(&mut window, letter);
+            settle(&mut window);
+            let before = document(&window);
+            let is_held = |window: &Window| {
+                let tools = window.state().tools();
+                tools.cable().is_some() || tools.placing().is_some()
+            };
+            if letter == "c" {
+                assert!(is_held(&window), "{size:?}");
+            }
+            enter(&mut window);
+            assert!(
+                !is_held(&window) && is_shown(&window, REVIEW),
+                "{size:?} {letter}"
+            );
+            assert!(Arc::ptr_eq(&before, &document(&window)));
+            on_list(&window);
+        }
+    }
 }
 
 /// Dans la liste, rien de ce qui se tape ne change le schéma : ni Suppr, ni une lettre, ni une flèche.
@@ -354,6 +502,61 @@ fn etroite_un_point_a_la_fois() {
     let panel = area(&window, REVIEW);
     let all = window.ctx.content_rect();
     assert_eq!((panel.width(), panel.bottom()), (all.width(), all.bottom()));
+}
+
+/// Un réseau juste, relié deux fois à Internet : rien à signaler, et tout est vérifié.
+fn fair() -> Document {
+    let device = |(name, kind, x, y): (&str, &str, f64, f64)| {
+        Device::new(ObjectId::new(name), kind, name, Position { x, y })
+    };
+    let devices = [
+        ("Internet", "internet", 300.0, 0.0),
+        ("FW-1", "pare-feu", 150.0, 160.0),
+        ("FW-2", "pare-feu", 450.0, 160.0),
+        ("SW-1", "switch", 150.0, 320.0),
+        ("SW-2", "switch", 450.0, 320.0),
+        ("PC-1", "pc", 150.0, 480.0),
+        ("PC-2", "pc", 450.0, 480.0),
+    ];
+    let links = [
+        ("Internet", "FW-1"),
+        ("Internet", "FW-2"),
+        ("FW-1", "SW-1"),
+        ("FW-1", "SW-2"),
+        ("FW-2", "SW-1"),
+        ("FW-2", "SW-2"),
+        ("SW-1", "SW-2"),
+        ("SW-1", "PC-1"),
+        ("SW-2", "PC-2"),
+    ];
+    let links = links.iter().enumerate().map(|(rank, (a, b))| {
+        let id = ObjectId::new(format!("l{rank}"));
+        Link::new(id, ObjectId::new(a), ObjectId::new(b), Medium::Copper)
+    });
+    let document = Document::new("Juste", devices.map(device).to_vec(), links.collect()).unwrap();
+    let found = review(&Arc::new(document.clone()));
+    assert_eq!(
+        (found.findings.len(), found.outages),
+        (0, Outages::Checked),
+        "{:?}",
+        found.findings
+    );
+    document
+}
+
+/// La planche, sans « Internet » ni ses câbles.
+fn without_internet() -> Document {
+    let all = planche();
+    let (mut devices, links) = (all.devices().to_vec(), all.links().to_vec());
+    let source = devices
+        .iter()
+        .position(|device| device.name == "Internet")
+        .unwrap();
+    let gone = devices.remove(source).id;
+    let links = links
+        .into_iter()
+        .filter(|link| link.a.device != gone && link.b.device != gone);
+    Document::new("Essai", devices, links.collect()).unwrap()
 }
 
 fn plain(name: &str) -> Device {
@@ -464,7 +667,7 @@ fn un_calcul_qui_echoue_le_dit() {
     assert!(said(&window).is_empty());
     assert_eq!(window.state().review().runs(), 1);
     let all = read(&window);
-    assert!(all.contains(kyf_app::review::texts::FAILED), "{all}");
+    assert!(all.contains(texts::FAILED), "{all}");
     assert!(!all.contains("Rien trouvé"), "{all}");
 }
 
@@ -510,6 +713,31 @@ fn ouvrir_la_revue_garde_la_saisie() {
     let session = window.state().session();
     let mut names = session.document().devices().iter().map(|device| &device.name);
     assert!(names.any(|name| name != "SW-Core" && name.contains("SW-Core")));
+}
+
+/// Au clavier aussi, une saisie en cours est gardée, même inachevée.
+#[test]
+fn l_ouvrir_au_clavier_garde_la_saisie() {
+    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for text in ["10.9.8.7/24", "10.9.8."] {
+            let mut window = sized(size, planche());
+            let core = id(&window, "SW-Core");
+            window.state_mut().session_mut().select(Some(core));
+            window.run();
+            alt_enter(&mut window);
+            super::properties::tab(&mut window, "Réseau");
+            super::properties::enter(&mut window, "Adresse de gestion");
+            window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            window.step();
+            window.key_press(Key::Backspace);
+            window.step();
+            super::add::letters(&mut window, text);
+            enter(&mut window);
+            assert!(is_shown(&window, REVIEW));
+            let kept = super::properties::address(&window, "SW-Core");
+            assert_eq!(kept, text, "{size:?}");
+        }
+    }
 }
 
 /// Un schéma en lecture seule se relit comme un autre.
@@ -587,6 +815,269 @@ fn l_invite_d_un_schema_vide_reste_a_cote() {
     }
 }
 
+/// Ouvre la légende, dépliée même dans une fenêtre étroite.
+fn unfold(window: &mut Window) {
+    open_legend(window);
+    if window.ctx.content_rect().width() < 620.0 {
+        title(window);
+    }
+    assert!(!is_folded(window));
+}
+
+/// Le clavier sur ce qui ouvre ou ferme la revue : il ne manque qu'Entrée.
+fn aim(window: &mut Window, line: &str) {
+    if window.query_by_role_and_label(Role::Button, REVIEW).is_some() {
+        window.get_by_role_and_label(Role::Button, REVIEW).focus();
+    } else {
+        window.get_by_label("Autres commandes").focus();
+        window.run();
+        key(window, Key::Enter);
+        window.get_by_role_and_label(Role::MenuItem, line).focus();
+    }
+    window.run();
+}
+
+/// Presse cette touche, et regarde chacune des images qui suivent. Rend, pour chacune, si la légende est pliée et quel panneau se voit.
+#[track_caller]
+fn watch(window: &mut Window, modifiers: Modifiers, pressed: Key) -> Vec<(bool, [bool; 2])> {
+    window.key_press_modifiers(modifiers, pressed);
+    let (mut seen, mut had_list) = (Vec::new(), !said(window).is_empty());
+    for _ in 0..60 {
+        window.step();
+        let panels = [REVIEW, DRAWER].map(|name| is_shown(window, name));
+        for (name, _) in [REVIEW, DRAWER].iter().zip(panels).filter(|(_, is)| *is) {
+            let (legend, panel) = (area(window, LEGEND), area(window, name));
+            assert!(!legend.intersects(panel), "{name} {legend:?} {panel:?}");
+        }
+        // Une fois là, la liste ne se vide plus avant que le panneau parte.
+        had_list |= !said(window).is_empty();
+        assert!(
+            !panels[0] || !had_list || !said(window).is_empty(),
+            "elle se vide"
+        );
+        seen.push((is_folded(window), panels));
+    }
+    settle(window);
+    seen
+}
+
+/// Ce que l'on a vu, sans les images pareilles à celle d'avant.
+fn changes(mut seen: Vec<(bool, [bool; 2])>) -> Vec<(bool, [bool; 2])> {
+    seen.dedup();
+    seen
+}
+
+/// La légende se plie pour la revue quand la place manque, une seule fois. De la revue aux propriétés et retour, elle ne bouge pas, et
+/// elle se rouvre quand la place revient.
+#[test]
+fn la_legende_lui_laisse_la_place_et_la_reprend() {
+    const NONE: [bool; 2] = [false, false];
+    const OWN: [bool; 2] = [true, false];
+    const OTHER: [bool; 2] = [false, true];
+    for (size, folds) in [
+        ([470.0, 540.0], true),
+        ([620.0, 540.0], true),
+        ([900.0, 700.0], true),
+        ([1280.0, 800.0], false),
+    ] {
+        let mut window = sized(size, planche());
+        unfold(&mut window);
+        aim(&mut window, REVIEW);
+        let seen = changes(watch(&mut window, Modifiers::NONE, Key::Enter));
+        assert_eq!(seen.last(), Some(&(folds, OWN)), "{size:?}");
+        assert!(
+            seen.iter().all(|(folded, own)| *folded == (folds && *own == OWN)),
+            "{size:?} {seen:?}"
+        );
+        wait(&mut window);
+
+        let moves = changes(watch(&mut window, Modifiers::NONE, Key::End));
+        assert_eq!(moves, [(folds, OWN)], "{size:?} : choisir un point");
+        let over = changes(watch(&mut window, Modifiers::ALT, Key::Enter));
+        let over: Vec<_> = over.into_iter().skip_while(|one| one.1 == OWN).collect();
+        assert_eq!(over, [(folds, OTHER)], "{size:?} : vers les propriétés");
+
+        aim(&mut window, REVIEW);
+        let back = changes(watch(&mut window, Modifiers::NONE, Key::Enter));
+        let back: Vec<_> = back.into_iter().skip_while(|one| one.1 == OTHER).collect();
+        assert_eq!(back, [(folds, OWN)], "{size:?} : retour");
+        wait(&mut window);
+
+        // Fermée, elle rend leur place aux propriétés ; fermées aussi, elles la rendent à la légende.
+        let last = changes(watch(&mut window, Modifiers::NONE, Key::Escape));
+        let last: Vec<_> = last.into_iter().skip_while(|one| one.1 == OWN).collect();
+        assert_eq!(last, [(folds, OTHER)], "{size:?} : Échap");
+        // Le clavier est au bouton « Revue » : Échap le lui retire d'abord.
+        let still = changes(watch(&mut window, Modifiers::NONE, Key::Escape));
+        assert_eq!(still, [(folds, OTHER)], "{size:?}");
+        let end = changes(watch(&mut window, Modifiers::NONE, Key::Escape));
+        let end: Vec<_> = end.into_iter().skip_while(|one| one.1 == OTHER).collect();
+        assert_eq!(end, [(false, NONE)], "{size:?} : plus rien à droite");
+    }
+}
+
+/// Le premier point a le cadre sans être choisi : Entrée le choisit, Espace aussi.
+#[test]
+fn le_premier_point_se_choisit_au_clavier() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        for press in [Key::Enter, Key::Space] {
+            let mut window = sized(size, planche());
+            enter(&mut window);
+            assert_eq!(chosen(&window), None);
+            assert!(names_chosen(&window).is_empty());
+            key(&mut window, press);
+            settle(&mut window);
+            assert!(chosen(&window).unwrap().starts_with("1, "), "{size:?} {press:?}");
+            assert_eq!(names_chosen(&window), ["SW-Core"], "{size:?} {press:?}");
+            on_list(&window);
+        }
+    }
+}
+
+/// Choisi depuis la revue, un objet se montre sans petite barre ni « + ». Choisi sur le plan, il les a.
+#[test]
+fn un_point_choisi_n_a_pas_de_petite_barre() {
+    const BARS: [&str; 2] = ["Équipement choisi", "Câble choisi"];
+    let bars = |window: &Window| BARS.map(|name| is_shown(window, name));
+    let plus = |window: &Window| {
+        let mut grips = window.state().tools().grips().iter();
+        grips.any(|(grip, _)| matches!(grip, Grip::Device(_)))
+    };
+    for size in [[900.0, 700.0], [1280.0, 800.0]] {
+        let mut window = sized(size, planche());
+        enter(&mut window);
+        for to in [Key::Home, Key::ArrowDown, Key::ArrowDown] {
+            window.key_press(to);
+            for _ in 0..40 {
+                window.step();
+                assert_eq!(bars(&window), [false, false], "{size:?} {to:?}");
+                assert!(!plus(&window), "{size:?} {to:?}");
+            }
+            settle(&mut window);
+            assert!(!window.state().session().selection().is_empty());
+        }
+        key(&mut window, Key::Home);
+        settle(&mut window);
+        click_on(&mut window, "SW-Core");
+        calm(&mut window);
+        assert_eq!(names_chosen(&window), ["SW-Core"]);
+        assert_eq!(bars(&window), [true, false], "{size:?}");
+        assert!(plus(&window), "{size:?}");
+        window
+            .ctx
+            .memory_mut(|memory| memory.request_focus(egui::Id::unique("Points de la revue")));
+        window.run();
+        key(&mut window, Key::Home);
+        key(&mut window, Key::ArrowDown);
+        settle(&mut window);
+        assert_eq!(bars(&window), [false, false], "{size:?}");
+        let session = window.state().session();
+        let cable = session.selection()[0].clone();
+        let [a, b] = session.ends(&cable).unwrap();
+        let on = pos2(
+            (a.x + (b.x - a.x) * 0.25) as f32,
+            (a.y + (b.y - a.y) * 0.25) as f32,
+        );
+        click(&mut window, on, Modifiers::NONE);
+        assert_eq!(window.state().session().selection(), [cable], "{size:?}");
+        calm(&mut window);
+        assert_eq!(bars(&window), [false, true], "{size:?}");
+    }
+}
+
+/// Après un changement, rien ne reste de ce qui n'est peut-être plus vrai : ni « Rien trouvé », ni le pied.
+#[test]
+fn rien_d_ancien_ne_se_lit() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut window = sized(size, fair());
+        enter(&mut window);
+        assert!(read(&window).contains("trois choses") && !read(&window).contains("pas vérifiées"));
+        let all = |window: &Window| {
+            let nodes = window.root().children_recursive();
+            let texts = nodes.flat_map(|node| {
+                let node = node.accesskit_node();
+                [node.label(), node.value()]
+            });
+            texts.flatten().collect::<Vec<_>>().join(" ")
+        };
+        let internet = id(&window, "Internet");
+        window.state_mut().session_mut().select(Some(internet));
+        window.state_mut().session_mut().delete_selection().unwrap();
+        for _ in 0..12 {
+            window.step();
+            assert!(!all(&window).contains("Rien trouvé"), "{size:?} {}", all(&window));
+            assert!(read(&window).contains(texts::BUSY), "{size:?}");
+        }
+        wait(&mut window);
+        assert!(read(&window).contains("Rien trouvé.") && read(&window).contains("pas vérifiées"));
+
+        // Une liste reste, sans son pied.
+        let mut window = sized(size, without_internet());
+        enter(&mut window);
+        assert!(read(&window).contains("pas vérifiées"));
+        let shown = said(&window);
+        nudge(&mut window);
+        for _ in 0..12 {
+            window.step();
+            assert_eq!(said(&window), shown, "{size:?}");
+            let read = read(&window);
+            assert!(
+                !read.contains("pas vérifiées") && !read.contains("cherche seulement"),
+                "{read}"
+            );
+        }
+        wait(&mut window);
+        assert!(read(&window).contains("pas vérifiées"));
+    }
+}
+
+/// Un schéma dont une partie est sur une autre page : la revue dit qu'elle ne voit que celle-ci.
+#[test]
+fn une_page_parmi_d_autres_se_dit() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut device = plain("SW-1");
+        device.interfaces.push(Interface {
+            wired_elsewhere: true,
+            ..Interface::new(ObjectId::new("p"), "1")
+        });
+        let mut window = sized(size, Document::new("Page", vec![device], Vec::new()).unwrap());
+        enter(&mut window);
+        let read = read(&window);
+        assert!(read.contains(texts::PART), "{size:?} {read}");
+        assert!(
+            read.contains("il n'y en a pas sur cette page.") && !read.contains("Ajoutez-le"),
+            "{read}"
+        );
+    }
+}
+
+/// Elle part avec ce qu'elle montrait : pas une image où la liste est déjà vide.
+#[test]
+fn elle_ne_se_vide_pas_avant_de_partir() {
+    for (modifiers, press) in [(Modifiers::NONE, Key::Escape), (Modifiers::ALT, Key::Enter)] {
+        let mut window = sized([1280.0, 800.0], planche());
+        enter(&mut window);
+        key(&mut window, Key::Space);
+        settle(&mut window);
+        // L'appui seul : chaque événement a son image, et c'est la première qui compte.
+        window.event(Event::Key {
+            key: press,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+        for _ in 0..10 {
+            window.step();
+            assert!(!read(&window).contains(texts::BUSY), "{press:?}");
+            assert!(
+                !is_shown(&window, REVIEW) || !said(&window).is_empty(),
+                "{press:?}"
+            );
+        }
+    }
+}
+
 /// Annuler un changement ne la ferme pas : elle se remet à jour.
 #[test]
 fn annuler_la_remet_a_jour() {
@@ -617,7 +1108,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 5] = [
+        let scenes: [(&str, Act); 7] = [
             ("1-ouverte", enter),
             ("2-choisie", |window| {
                 enter(window);
@@ -633,19 +1124,19 @@ mod images {
                 enter(window);
             }),
             ("5-sans-internet", |window| {
-                let all = document(window);
-                let (mut devices, links) = (all.devices().to_vec(), all.links().to_vec());
-                let source = devices
-                    .iter()
-                    .position(|device| device.name == "Internet")
-                    .unwrap();
-                let gone = devices.remove(source).id;
-                let links = links
-                    .into_iter()
-                    .filter(|link| link.a.device != gone && link.b.device != gone);
-                put(window, Document::new("Essai", devices, links.collect()).unwrap());
+                put(window, without_internet());
                 enter(window);
                 key(window, Key::End);
+            }),
+            ("7-juste", |window| {
+                put(window, fair());
+                window.state_mut().session_mut().fit(Default::default());
+                enter(window);
+            }),
+            ("6-legende", |window| {
+                unfold(window);
+                enter(window);
+                key(window, Key::ArrowDown);
             }),
         ];
         let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();

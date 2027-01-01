@@ -14,7 +14,7 @@ use eframe::egui::{
     text::LayoutJob,
     vec2,
 };
-use kyf_app::review::{self as engine, Finding, Outages, texts};
+use kyf_app::review::{self as engine, Finding, texts};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -204,8 +204,12 @@ fn paragraph(ui: &mut Ui, parts: &[(&str, FontId, Color32)], line: f32, indent: 
 }
 
 /// « Pannes : pas vérifiées. », puis pourquoi. Rien si elles le sont.
-fn outages(outages: Outages, size: f32, color: Color32) -> Option<[(&'static str, FontId, Color32); 3]> {
-    texts::outages(outages).map(|why| {
+fn outages(
+    review: &engine::Review,
+    size: f32,
+    color: Color32,
+) -> Option<[(&'static str, FontId, Color32); 3]> {
+    texts::outages(review).map(|why| {
         let plain = |text| (text, regular(size), color);
         [(texts::OUTAGES, strong(size), color), plain(" "), plain(why)]
     })
@@ -239,7 +243,7 @@ impl Review {
                 let body = rect.with_min_y(head.bottom());
                 match listed {
                     Some(review) => {
-                        let foot = foot(ui, palette, body, review);
+                        let foot = foot(ui, palette, body, review, self.checker.is_stale());
                         let body = body.with_max_y(foot);
                         let chosen = if room.is_below {
                             self.single(ui, palette, body, review)
@@ -268,8 +272,40 @@ impl Review {
                     ui.painter().rect_stroke(rect, radius, line, StrokeKind::Inside);
                 }
                 bound(ui);
+                let is_closing = matches!(ask, Some(Ask::Close { .. }));
+                self.keep_keyboard(ui, rect, listed.is_some(), is_closing);
             });
         ask
+    }
+
+    /// Un clic sur lui, même à côté d'un point, lui garde le clavier. Sans cela il irait au plan, où Suppr efface ce qu'un point vient de
+    /// choisir.
+    fn keep_keyboard(&mut self, ui: &Ui, rect: Rect, has_list: bool, is_closing: bool) {
+        let (is_down, is_up, at) = ui.input(|input| {
+            let pointer = &input.pointer;
+            (
+                pointer.any_pressed(),
+                pointer.any_released(),
+                pointer.latest_pos(),
+            )
+        });
+        if is_down {
+            let is_here = |at| rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id());
+            self.is_pressed = at.is_some_and(is_here);
+        }
+        let takes = self.is_pressed && (is_down || is_up) && !is_closing;
+        let focused = ui.memory(|memory| memory.focused());
+        if !takes || focused.is_some_and(|id| self.holds(id)) {
+            return;
+        }
+        let home = if has_list {
+            Some(list_id())
+        } else {
+            self.own.last().copied()
+        };
+        if let Some(home) = home {
+            ui.memory_mut(|memory| memory.request_focus(home));
+        }
     }
 
     /// Le titre et le compte, les flèches d'une fenêtre étroite, et la croix.
@@ -577,6 +613,9 @@ impl Review {
                     let [first, next] = texts::EMPTY;
                     title(ui, first);
                     plain(ui, next);
+                } else if found.is_some() && self.checker.is_stale() {
+                    // Après un changement, « Rien trouvé » n'est plus sûr, même un instant.
+                    plain(ui, texts::BUSY);
                 } else if let Some(review) = found {
                     title(ui, texts::NOTHING);
                     let (start, all) = texts::checks(review.outages);
@@ -587,8 +626,11 @@ impl Review {
                             paragraph(ui, &[(one, regular(TEXT), palette.ink)], LINES.0, BULLET);
                         }
                     });
-                    if let Some(parts) = outages(review.outages, TEXT, palette.ink) {
+                    if let Some(parts) = outages(review, TEXT, palette.ink) {
                         paragraph(ui, &parts, LINES.0, 0.0);
+                    }
+                    if review.is_part {
+                        plain(ui, texts::PART);
                     }
                     paragraph(
                         ui,
@@ -607,12 +649,13 @@ impl Review {
     }
 }
 
-/// Le pied d'une liste : ce que la revue cherche, et ce qu'elle n'a pas pu vérifier. Toujours visible. Rend où il commence.
-fn foot(ui: &mut Ui, palette: &Palette, rect: Rect, review: &engine::Review) -> f32 {
+/// Le pied d'une liste : ce que la revue cherche, et ce qu'elle n'a pas pu vérifier. Toujours visible. Rend où il commence. `is_stale` :
+/// le schéma vient de changer ; il ne dit alors que le calcul en cours, à la même hauteur, pour que la liste ne bouge pas.
+fn foot(ui: &mut Ui, palette: &Palette, rect: Rect, review: &engine::Review, is_stale: bool) -> f32 {
     let inner = rect.shrink2(FOOT);
     let text = texts::foot(review);
     let last = [(text.as_str(), regular(SMALL), palette.second)];
-    let first = outages(review.outages, SMALL, palette.second);
+    let first = outages(review, SMALL, palette.second);
     let all = first.iter().map(<[_; 3]>::as_slice).chain([last.as_slice()]);
     let heights = all
         .clone()
@@ -625,8 +668,13 @@ fn foot(ui: &mut Ui, palette: &Palette, rect: Rect, review: &engine::Review) -> 
         .scope_id(Id::unique("Pied de la revue"));
     let mut child = ui.new_child(builder);
     child.spacing_mut().item_spacing = vec2(0.0, BESIDE);
-    for parts in all {
-        paragraph(&mut child, parts, LINES.2, 0.0);
+    if is_stale {
+        let busy = [(texts::BUSY, regular(SMALL), palette.second)];
+        paragraph(&mut child, &busy, LINES.2, 0.0);
+    } else {
+        for parts in all {
+            paragraph(&mut child, parts, LINES.2, 0.0);
+        }
     }
     let line = Stroke::new(1.0, palette.outline);
     ui.painter().hline(rect.x_range(), top + 0.5, line);

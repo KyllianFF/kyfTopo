@@ -8,12 +8,14 @@ pub mod panel;
 mod travel;
 
 use crate::drawer::Room;
+use crate::input;
 use check::Checker;
 use eframe::egui::{Context, Event, Id, Key, Modifiers};
 use kyf_app::files::Work;
 use kyf_app::model::{Document, ObjectId};
 use kyf_app::review::{self as engine, texts};
 use kyf_app::session::Session;
+use kyf_app::shortcuts::{self, Chord};
 use panel::List;
 use std::sync::Arc;
 pub use travel::Travel;
@@ -61,6 +63,8 @@ pub struct Review {
     list: List,
     /// Ses boutons, à la dernière image, puis les deux flèches d'une fenêtre étroite.
     own: Vec<Id>,
+    /// Le dernier appui de la souris était sur lui.
+    is_pressed: bool,
     arrows: Vec<Id>,
 }
 
@@ -104,10 +108,9 @@ impl Review {
         (self.is_open, self.enters, self.rings) = (true, true, rings);
     }
 
-    /// Le ferme.
+    /// Le ferme. Il garde ce qu'il montre jusqu'à l'image suivante, où sa place part : il ne se vide pas avant.
     pub fn close(&mut self) {
-        self.forget();
-        self.is_open = false;
+        (self.is_open, self.enters) = (false, false);
     }
 
     /// Un clic ailleurs : le clavier y reste.
@@ -125,6 +128,9 @@ impl Review {
     /// Au début d'une image : décide s'il se voit et où, et fait avancer le calcul. `carries` : une tuile ou un câble est en main, ou le
     /// catalogue est ouvert ; sans la place des deux, il s'efface.
     pub fn settle(&mut self, ctx: &Context, room: Room, seen: Option<(Work, &Session)>, carries: bool) {
+        if !self.is_open {
+            self.forget();
+        }
         let has_room = room.opens_alone || !carries;
         self.room = (self.is_open && has_room && seen.is_some()).then_some(room);
         if self.room.is_none() {
@@ -134,6 +140,10 @@ impl Review {
         let Some((work, session)) = seen else { return };
         if self.checker.turn(ctx, work, session, self.is_open) {
             self.arrive();
+        }
+        if self.checker.is_stale() {
+            // « Rien trouvé » ne se lit plus : ce n'est peut-être plus vrai.
+            self.said.clear();
         }
     }
 
@@ -183,8 +193,16 @@ impl Review {
         [links, devices]
     }
 
-    /// Les touches pour la liste et les flèches, avant que le plan ne les voie. Suppr, Retour arrière et les lettres n'y font rien : elles
-    /// changeraient le schéma.
+    /// Le clavier va à la liste, sauf s'il est déjà à un de ses boutons.
+    pub fn take_keyboard(&self, ctx: &Context) {
+        let focused = ctx.memory(|memory| memory.focused());
+        if !focused.is_some_and(|id| self.holds(id)) {
+            ctx.memory_mut(|memory| memory.request_focus(panel::list_id()));
+        }
+    }
+
+    /// Les touches pour la liste et les flèches, avant que le plan ne les voie. Celles qui changeraient le schéma n'y font rien : Suppr,
+    /// Ctrl+D, Ctrl+V, les lettres. Annuler, enregistrer et les raccourcis de la fenêtre passent.
     pub fn listen(&mut self, ctx: &Context) -> Option<Ask> {
         self.room?;
         let focused = ctx
@@ -220,11 +238,20 @@ impl Review {
         };
         ctx.input_mut(|input| {
             input.events.retain(|event| match event {
-                Event::Text(_) => false,
+                Event::Text(_) | Event::Cut | Event::Paste(_) | Event::PasteImage(_) => false,
+                Event::Key {
+                    key,
+                    physical_key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if edits(*key, *physical_key, *modifiers) => false,
                 Event::Key {
                     key: Key::Delete | Key::Backspace,
                     ..
                 } => false,
+                // V relâchée seule passerait pour un collage : voir [`input::Pasting`].
+                Event::Key { key: Key::V, .. } => false,
                 Event::Key {
                     key,
                     pressed: true,
@@ -243,6 +270,13 @@ impl Review {
         self.rings |= wanted.is_some();
         wanted.map(Ask::Choose)
     }
+}
+
+/// Vrai si ce raccourci changerait le schéma.
+fn edits(key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
+    let key = input::key(key, physical, modifiers);
+    let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(modifiers), key)));
+    line.is_some_and(|line| line.action.edits())
 }
 
 fn at(review: &engine::Review, rank: usize, is_chosen: bool) -> Spot {
