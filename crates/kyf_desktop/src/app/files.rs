@@ -557,9 +557,10 @@ impl App {
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.put_away();
         self.tools.disarm(self.open.session_mut());
-        // Le menu des ports a pu faire glisser le plan.
+        // Le menu des ports et le tiroir ont pu faire glisser le plan.
         let work = self.open.shown();
         self.ports.give_back(work, self.open.session_mut());
+        self.drawer.give_back(work, self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
         self.hide_history(ctx);

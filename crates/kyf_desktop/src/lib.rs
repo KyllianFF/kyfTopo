@@ -10,6 +10,7 @@ pub mod canvas;
 mod catalog;
 pub mod dialogs;
 mod display;
+pub mod drawer;
 pub mod drawings;
 mod echo;
 mod exporting;

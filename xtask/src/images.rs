@@ -54,7 +54,8 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         let mut session = Session::new(document);
         session.resize(f64::from(SIZE.0), f64::from(SIZE.1));
         session.fit(Insets {
-            side: 24.0,
+            left: 24.0,
+            right: 24.0,
             top: 24.0,
             bottom: 24.0,
         });

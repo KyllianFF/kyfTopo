@@ -573,7 +573,8 @@ impl Watch {
             return;
         };
         let insets = Insets {
-            side: 16.0,
+            left: 16.0,
+            right: 16.0,
             top: 16.0,
             bottom: 16.0,
         };
