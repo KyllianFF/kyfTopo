@@ -10,6 +10,7 @@ mod device;
 mod port_list;
 mod ports;
 mod typed;
+mod vlans;
 
 pub use aggregate::port_notes;
 pub use bundle::{
@@ -29,10 +30,15 @@ pub use port_list::{
 };
 pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
+pub use vlans::{
+    ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NUMBER, OPEN_VLANS,
+    REMOVE_VLAN, SCHEMA_VLANS, VLAN_NAME, VlanLine, Vlans, declare_all, new_number, vlan_declared,
+    vlan_place, vlan_removed, vlans, vlans_declared,
+};
 
 use crate::texts::{count, elements, named};
 use kyf_edit::Refusal;
-use kyf_model::{CableShape, DeviceSize, MAX_SHORT_TEXT, PortMode, shorten};
+use kyf_model::{CableShape, DeviceSize, MAX_SHORT_TEXT, MAX_VLANS, PortMode, shorten};
 
 /// Une valeur citée dans une phrase a tant de caractères au plus.
 const MOST_QUOTED: usize = 40;
@@ -178,6 +184,8 @@ pub fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::NoPort { .. } => NO_PORT.to_owned(),
         Refusal::PortInUse { by, .. } => port_list::stays(by),
         Refusal::VlanNameTooLong => format!("Un nom de VLAN a {MAX_SHORT_TEXT} caractères au plus."),
+        Refusal::UnknownVlan(number) => format!("Le VLAN {number} n'est plus dans la liste."),
+        Refusal::TooManyVlans => format!("Un schéma déclare {} VLAN au plus.", count(MAX_VLANS)),
         other => return bundle::refusal(other),
     })
 }

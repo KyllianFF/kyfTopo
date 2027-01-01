@@ -41,7 +41,7 @@ pub use shift::reach;
 
 use kyf_model::{
     CableShape, Color, Device, DeviceSize, Document, LabelSettings, MAX_MEMBERS, MAX_NAME, MAX_SHORT_TEXT,
-    Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -207,6 +207,23 @@ pub enum Command {
         /// Sa couleur.
         color: Option<Color>,
     },
+    /// Ajoute des VLAN sans nom à ceux du schéma, d'un seul pas. Un numéro déjà là ne change pas.
+    DeclareVlans {
+        /// Leurs numéros, et leurs couleurs.
+        vlans: Vec<(VlanId, Option<Color>)>,
+    },
+    /// Change un VLAN déclaré. Son numéro reste : des câbles le portent, parfois dans une plage.
+    SetVlan {
+        /// Son numéro.
+        number: VlanId,
+        /// Ce qui change.
+        change: VlanChange,
+    },
+    /// Retire un VLAN de ceux du schéma. Les câbles et les ports qui le portent ne changent pas.
+    RemoveVlan {
+        /// Son numéro.
+        number: VlanId,
+    },
     /// Règle les VLAN de câbles : ceux des ports, ou de leurs agrégats, aux deux bouts, d'un seul pas.
     SetLinkVlans {
         /// Les objets choisis. Les équipements choisis ne changent pas pour autant.
@@ -241,6 +258,15 @@ pub enum Command {
     },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+}
+
+/// Ce qui change d'un VLAN déclaré.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VlanChange {
+    /// Son nom, qui peut être vide. Il est mis sur une ligne, sans signe invisible.
+    Name(String),
+    /// Sa couleur.
+    Color(Option<Color>),
 }
 
 /// Un réglage du plan.
@@ -474,6 +500,10 @@ pub enum Refusal {
     },
     /// Des câbles à réunir ne relient pas les deux mêmes équipements.
     LinksApart,
+    /// Le schéma ne déclare pas ce VLAN.
+    UnknownVlan(VlanId),
+    /// Un schéma déclare [`kyf_model::MAX_VLANS`] VLAN au plus.
+    TooManyVlans,
     /// Trop peu d'équipements choisis pour les ranger.
     TooFew {
         /// Combien il en faut, au moins.
@@ -540,6 +570,8 @@ impl Refusal {
             Self::BundleNameTaken { .. } => "EDT-036",
             Self::NotBundled { .. } => "EDT-037",
             Self::LinksApart => "EDT-038",
+            Self::UnknownVlan(_) => "EDT-039",
+            Self::TooManyVlans => "EDT-040",
         }
     }
 }
@@ -625,6 +657,8 @@ impl fmt::Display for Refusal {
                 write!(f, "{} : port {port}, hors de tout agrégat", self.code())
             }
             Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
+            Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
+            Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
             Self::VlanNameTooLong => {
                 write!(
                     f,
@@ -688,6 +722,9 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::AddPort { device } => port::add(document, device, ids),
         Command::RemovePort { device, port } => port::remove(document, device, port),
         Command::DeclareVlan { number, name, color } => view::declare(document, *number, name, *color, ids),
+        Command::DeclareVlans { vlans } => view::declare_all(document, vlans, ids),
+        Command::SetVlan { number, change } => view::set_vlan(document, *number, change),
+        Command::RemoveVlan { number } => Ok(view::remove_vlan(document, *number)),
         Command::Bundle { ends } => bundle::create(document, ends, ids),
         Command::RenameBundle { bundle, name } => bundle::rename(document, bundle, name),
         Command::SetMembers { bundle, ports } => bundle::set_members(document, bundle, ports),

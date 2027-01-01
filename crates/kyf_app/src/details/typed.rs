@@ -224,7 +224,7 @@ fn vlan(text: &str, whole: &str) -> Result<VlanId, FieldError> {
 }
 
 /// Un VLAN ; vide : aucun.
-fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
+pub(super) fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
     let line = one_line(text);
     if line.is_empty() {
         return Ok(None);

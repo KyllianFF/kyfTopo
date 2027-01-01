@@ -171,7 +171,9 @@ impl Properties {
         self.pair(inner, see, [name, speed], notes, asks);
 
         inner.add_space(ROWS);
+        let line = inner.cursor().top();
         label(inner, palette, details::MODE);
+        self.vlans_link(inner, palette, line, asks);
         inner.add_space(UNDER_LABEL);
         let chosen = details::MODES.iter().position(|(mode, _)| *mode == now.mode);
         let parts = details::MODES.map(|(_, name)| name);
@@ -492,7 +494,16 @@ impl Properties {
         let button = Button::text(details::DECLARE, Look::Primary).small();
         let wide = button.needs(inner);
         let (_, line) = inner.allocate_space(vec2(inner.available_width(), SMALL_HEIGHT));
-        let has_shade = self.shades(inner, palette, line, &mut form.color);
+        let mut chosen = Some(form.color);
+        let has_shade = shades(
+            inner,
+            palette,
+            line,
+            "Couleur d'un VLAN",
+            &mut chosen,
+            &mut self.own,
+        );
+        form.color = chosen.unwrap_or(form.color);
         let place = line.with_min_x(line.right() - wide);
         let button = self.button(inner, palette, ("Déclarer ce VLAN", button), place);
 
@@ -527,68 +538,78 @@ impl Properties {
         }
         self.ports.form = Some(form);
     }
+}
 
-    /// Les couleurs, en rangée : un seul arrêt du clavier. Vrai si l'une d'elles l'a.
-    fn shades(&mut self, ui: &mut Ui, palette: &Palette, line: Rect, chosen: &mut usize) -> bool {
-        let count = details::COLORS.len();
-        let width = count as f32 * (SHADE + 4.0) - 4.0;
-        let whole = Rect::from_min_size(line.min, vec2(width, line.height()));
-        let builder = UiBuilder::new()
-            .max_rect(whole)
-            .scope_id(Id::unique("Couleur d'un VLAN"))
-            .accessibility_role(Role::RadioGroup)
-            .accessibility_label(details::COLOR);
-        let ui = &mut ui.new_child(builder);
-        bound_to(ui, whole.intersect(ui.clip_rect()));
-        let id = |rank: usize| Id::unique(("Couleur d'un VLAN", rank));
-        let mut has_keyboard = false;
-        let before = *chosen;
-        let mut rings: Option<(Response, Rect)> = None;
-        for (rank, (color, name)) in details::COLORS.iter().enumerate() {
-            let left = whole.left() + rank as f32 * (SHADE + 4.0);
-            let center = pos2(left + SHADE / 2.0, whole.center().y);
-            let rect = Rect::from_center_size(center, Vec2::splat(SHADE));
-            let is_on = rank == before;
-            let is_stop = is_on || ui.memory(|memory| memory.has_focus(id(rank)));
-            let sense = if is_stop { Sense::click() } else { Sense::CLICK };
-            let response = ui.interact(rect, id(rank), sense);
-            self.own.push(response.id);
-            response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, is_on, *name));
-            clip_node(ui, &response);
-            if response.clicked() {
-                *chosen = rank;
-                ui.memory_mut(|memory| memory.request_focus(id(rank)));
-            }
-            if let Some(forward) = super::pieces::steps(ui, &response) {
-                let next = if forward { rank + 1 } else { rank + count - 1 } % count;
-                *chosen = next;
-                ui.memory_mut(|memory| memory.request_focus(id(next)));
-            }
-            has_keyboard |= ui.memory(|memory| memory.has_focus(id(rank)));
-            let shade = details::shade(*color);
-            // La même teinte que l'étiquette du plan.
-            let (fill, edge) = (
-                theme::tint(palette.scene, shade),
-                theme::color(palette.scene, shade),
-            );
-            let mark = rect.shrink(if is_on { 4.0 } else { 2.0 });
-            let line = Stroke::new(2.0, edge);
+/// Les couleurs, en rangée : un seul arrêt du clavier. Vrai si l'une d'elles l'a. `name` : son nom pour egui. `own` reçoit ce qui se
+/// touche.
+pub(super) fn shades(
+    ui: &mut Ui,
+    palette: &Palette,
+    line: Rect,
+    name: &str,
+    chosen: &mut Option<usize>,
+    own: &mut Vec<Id>,
+) -> bool {
+    let count = details::COLORS.len();
+    let width = count as f32 * (SHADE + 4.0) - 4.0;
+    let whole = Rect::from_min_size(line.min, vec2(width, line.height()));
+    let builder = UiBuilder::new()
+        .max_rect(whole)
+        .scope_id(Id::unique(name))
+        .accessibility_role(Role::RadioGroup)
+        .accessibility_label(details::COLOR);
+    let ui = &mut ui.new_child(builder);
+    bound_to(ui, whole.intersect(ui.clip_rect()));
+    let id = |rank: usize| Id::unique((name, rank));
+    let mut has_keyboard = false;
+    let before = *chosen;
+    let mut rings: Option<(Response, Rect)> = None;
+    for (rank, (color, name)) in details::COLORS.iter().enumerate() {
+        let left = whole.left() + rank as f32 * (SHADE + 4.0);
+        let center = pos2(left + SHADE / 2.0, whole.center().y);
+        let rect = Rect::from_center_size(center, Vec2::splat(SHADE));
+        let is_on = before == Some(rank);
+        // Rien de choisi : le clavier s'arrête sur la première.
+        let is_stop =
+            is_on || before.is_none() && rank == 0 || ui.memory(|memory| memory.has_focus(id(rank)));
+        let sense = if is_stop { Sense::click() } else { Sense::CLICK };
+        let response = ui.interact(rect, id(rank), sense);
+        own.push(response.id);
+        response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, is_on, *name));
+        clip_node(ui, &response);
+        if response.clicked() {
+            *chosen = Some(rank);
+            ui.memory_mut(|memory| memory.request_focus(id(rank)));
+        }
+        if let Some(forward) = super::pieces::steps(ui, &response) {
+            let next = if forward { rank + 1 } else { rank + count - 1 } % count;
+            *chosen = Some(next);
+            ui.memory_mut(|memory| memory.request_focus(id(next)));
+        }
+        has_keyboard |= ui.memory(|memory| memory.has_focus(id(rank)));
+        let shade = details::shade(*color);
+        // La même teinte que l'étiquette du plan.
+        let (fill, edge) = (
+            theme::tint(palette.scene, shade),
+            theme::color(palette.scene, shade),
+        );
+        let mark = rect.shrink(if is_on { 4.0 } else { 2.0 });
+        let line = Stroke::new(2.0, edge);
+        ui.painter()
+            .rect(mark, RADIUS_TOUCH, fill, line, StrokeKind::Inside);
+        if is_on {
+            let edge = Stroke::new(2.0, palette.ink);
             ui.painter()
-                .rect(mark, RADIUS_TOUCH, fill, line, StrokeKind::Inside);
-            if is_on {
-                let edge = Stroke::new(2.0, palette.ink);
-                ui.painter()
-                    .rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
-                Glyph::Check.paint_in(ui.painter(), rect.center(), 12.0, palette.ink);
-            }
-            if response.has_focus() {
-                rings = Some((response.clone(), rect));
-            }
-            response.on_hover_text(*name);
+                .rect_stroke(rect, RADIUS_TOUCH, edge, StrokeKind::Inside);
+            Glyph::Check.paint_in(ui.painter(), rect.center(), 12.0, palette.ink);
         }
-        if let Some((response, rect)) = rings {
-            focus_ring(ui, &response, rect, palette);
+        if response.has_focus() {
+            rings = Some((response.clone(), rect));
         }
-        has_keyboard
+        response.on_hover_text(*name);
     }
+    if let Some((response, rect)) = rings {
+        focus_ring(ui, &response, rect, palette);
+    }
+    has_keyboard
 }

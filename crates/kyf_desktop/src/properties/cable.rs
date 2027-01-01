@@ -113,6 +113,10 @@ impl Chosen<'_> {
     }
 }
 
+fn vlans_id() -> Id {
+    Id::unique("Aller aux VLAN du schéma")
+}
+
 /// Un filet sur toute la largeur du tiroir, entre deux rubriques.
 fn section(ui: &mut Ui, palette: &Palette) {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 2.0 * SECTION - 1.0));
@@ -176,6 +180,40 @@ impl Properties {
         true
     }
 
+    /// « VLAN du schéma… », au bout de la ligne qui commence à cette hauteur.
+    pub(super) fn vlans_link(&mut self, ui: &Ui, palette: &Palette, top: f32, asks: &mut Vec<Ask>) {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(details::OPEN_VLANS.to_owned(), strong(TEXT), palette.ink);
+        let right = ui.max_rect().right();
+        let corner = pos2(right - galley.size().x.ceil(), top - 2.0);
+        let rect = Rect::from_min_size(corner, vec2(right - corner.x, 20.0));
+        let name = details::OPEN_VLANS;
+        let response = link(ui, palette, rect, (vlans_id(), name, name));
+        self.own.push(response.id);
+        if self.enters == Some(Enter::At(response.id)) && !ui.is_sizing_pass() {
+            self.enters = None;
+            response.request_focus();
+            ui.scroll_to_rect(rect, None);
+        }
+        if response.clicked() {
+            asks.push(Ask::Vlans);
+        }
+    }
+
+    /// Le clavier revient à « VLAN du schéma… », si le tiroir qui revient le montre. Faux sinon.
+    pub fn back_to_vlans(&mut self) -> bool {
+        let only = self.target.as_ref().filter(|_| self.is_open);
+        let has_link = only.is_some_and(|target| match &*target.links {
+            [_] => target.devices.is_empty(),
+            _ => self.tab == super::Tab::Ports && target.only().is_some() && self.ports.is_unfolded(),
+        });
+        if has_link {
+            self.enters = Some(Enter::At(vlans_id()));
+        }
+        has_link
+    }
+
     /// Le ou les câbles à montrer. `None` s'il y a autre chose.
     pub(super) fn chosen<'a>(&mut self, see: &See<'a>, links: &[ObjectId]) -> Option<Chosen<'a>> {
         match links {
@@ -205,8 +243,9 @@ impl Properties {
         self.both_ends(ui, see, (id, own), asks);
 
         section(ui, palette);
-        // Ici viendra « VLAN du schéma… », au bout de cette ligne.
+        let line = ui.cursor().top();
         heading(ui, palette, details::VLANS);
+        self.vlans_link(ui, palette, line, asks);
         ui.add_space(6.0);
         match &own.vlans {
             None => _ = Note::new(Tone::Plain, details::NO_PORT.to_owned()).show(ui, palette),

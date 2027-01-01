@@ -274,7 +274,7 @@ impl Set {
         set
     }
 
-    fn has(&self, vlan: VlanId) -> bool {
+    pub(crate) fn has(&self, vlan: VlanId) -> bool {
         self.holds(vlan.number())
     }
 
@@ -294,7 +294,12 @@ impl Set {
         Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
     }
 
-    fn add(&mut self, other: &Self) {
+    pub(crate) fn put(&mut self, vlan: VlanId) {
+        let (word, bit) = place(vlan.number());
+        self.0[word] |= bit;
+    }
+
+    pub(crate) fn add(&mut self, other: &Self) {
         for (word, other) in self.0.iter_mut().zip(other.0) {
             *word |= other;
         }

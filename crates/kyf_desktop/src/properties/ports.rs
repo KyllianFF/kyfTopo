@@ -195,6 +195,11 @@ impl Ports {
         (self.open, self.reveals) = (Some(port), true);
     }
 
+    /// Vrai si un port est déplié.
+    pub(super) fn is_unfolded(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Plus aucun port n'est choisi, et la bande se ferme.
     pub(super) fn uncheck(&mut self) {
         self.checked.clear();

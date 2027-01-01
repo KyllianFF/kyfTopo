@@ -18,11 +18,11 @@ const SPEED: &str = "Débit nominal (Mbit/s)";
 const UNITE: &str = "Réunir en agrégat…";
 const NOW: &str = "Réunir";
 
-fn document(window: &Window) -> Document {
+pub(crate) fn document(window: &Window) -> Document {
     window.state().session().document().clone()
 }
 
-fn put(window: &mut Window, document: Document) {
+pub(crate) fn put(window: &mut Window, document: Document) {
     *window.state_mut().session_mut() = Session::new(document);
     settle(window);
     window.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
@@ -30,7 +30,7 @@ fn put(window: &mut Window, document: Document) {
 }
 
 /// Le câble du cœur à cet étage dans le tiroir, clavier au premier bout.
-fn cable(window: &mut Window, to: &str) {
+pub(crate) fn cable(window: &mut Window, to: &str) {
     choose(window, "SW-Core", to);
     alt_enter(window);
     assert!(is_open(window), "{to}");
@@ -99,7 +99,7 @@ fn both(window: &mut Window) -> Vec<ObjectId> {
     links
 }
 
-fn find<'a>(window: &'a Window, role: Role, name: &str) -> Option<egui_kittest::Node<'a>> {
+pub(crate) fn find<'a>(window: &'a Window, role: Role, name: &str) -> Option<egui_kittest::Node<'a>> {
     let mut own = window.query_all_by_role(role);
     own.find(|node| {
         let node = node.accesskit_node();
@@ -113,7 +113,7 @@ fn find<'a>(window: &'a Window, role: Role, name: &str) -> Option<egui_kittest::
 
 /// Appuie dans le tiroir, après l'avoir fait défiler jusque-là.
 #[track_caller]
-fn press(window: &mut Window, role: Role, name: &str) {
+pub(crate) fn press(window: &mut Window, role: Role, name: &str) {
     if find(window, role, name).is_none() {
         // Hors de la vue, il n'a pas de place, mais il se laisse amener.
         {
@@ -138,12 +138,12 @@ fn is_grey(window: &Window, name: &str) -> bool {
         .is_disabled()
 }
 
-fn shown(window: &Window, text: &str) -> bool {
+pub(crate) fn shown(window: &Window, text: &str) -> bool {
     window.query_all_by_label_contains(text).next().is_some()
 }
 
 /// Un libellé entier, et non un nœud qui le contient.
-fn says(window: &Window, text: &str) -> bool {
+pub(crate) fn says(window: &Window, text: &str) -> bool {
     let mut all = window.query_all_by_label(text);
     all.any(|node| node.accesskit_node().role() != Role::TextInput)
 }
@@ -229,7 +229,8 @@ fn le_tiroir_montre_le_cable_entier() {
     assert!(tops.is_sorted(), "{tops:?}");
     assert_eq!(value(&window, TAGGED), "10,30,99");
     assert!(says(&window, "30 Téléphonie") && says(&window, "99 Gestion"));
-    for later in ["Repérage", "VLAN du schéma…", "Négociation", "Voir où il passe"] {
+    assert!(find(&window, Role::Link, "VLAN du schéma…").is_some());
+    for later in ["Repérage", "Négociation", "Voir où il passe"] {
         assert!(!shown(&window, later), "{later}");
     }
 }

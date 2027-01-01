@@ -2,10 +2,10 @@
 
 use crate::{id, list, office, speed, vlan};
 use kyf_edit::{
-    BundleEnd, Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanSetting, bundle_ends,
-    plan, vlan_owner,
+    BundleEnd, Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanChange, VlanSetting,
+    bundle_ends, plan, vlan_owner,
 };
-use kyf_model::{CableShape, DeviceSize, Document, Interface, ObjectId, PortMode, PortVlans};
+use kyf_model::{CableShape, Color, DeviceSize, Document, Interface, ObjectId, PortMode, PortVlans};
 use std::collections::HashSet;
 
 /// Un tirage simple, toujours le même pour une même graine.
@@ -95,6 +95,28 @@ impl Dice {
         }
     }
 
+    /// Un VLAN que l'on déclare, règle ou retire, parfois absent.
+    fn declaring(&mut self, name: String) -> Command {
+        let all = [1, 10, 30].map(|number| vlan(number).unwrap());
+        let number = self.one(&all);
+        let color = self.one(&[None, Some(Color([1, 2, 3]))]);
+        match self.roll(5) {
+            0 => Command::DeclareVlans {
+                vlans: (0..self.roll(4)).map(|_| (self.one(&all), color)).collect(),
+            },
+            1 => Command::SetVlan {
+                number,
+                change: VlanChange::Name(name),
+            },
+            2 => Command::SetVlan {
+                number,
+                change: VlanChange::Color(color),
+            },
+            3 => Command::RemoveVlan { number },
+            _ => Command::DeclareVlan { number, name, color },
+        }
+    }
+
     fn command(&mut self, document: &Document) -> Command {
         if self.roll(4) == 0 {
             return self.bundling(document);
@@ -154,11 +176,7 @@ impl Dice {
                 device,
                 port: self.port(),
             },
-            17 => Command::DeclareVlan {
-                number: self.one(&[1, 10, 30].map(|number| vlan(number).unwrap())),
-                name: text,
-                color: None,
-            },
+            17 => self.declaring(text),
             _ if self.roll(4) == 0 => Command::Delete { objects },
             _ => Command::Rename { device, name: text },
         }

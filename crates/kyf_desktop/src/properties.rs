@@ -11,6 +11,7 @@ mod pieces;
 mod port_fields;
 mod ports;
 mod union;
+pub mod vlans;
 
 pub use cable::Deed;
 
@@ -158,6 +159,8 @@ pub enum Ask {
     Play(Command),
     /// Ce qui touche à un bout de câble, ou à un agrégat.
     Deed(Deed),
+    /// Ouvrir « VLAN du schéma ».
+    Vlans,
 }
 
 /// Le champ où va le clavier.

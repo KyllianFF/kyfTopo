@@ -115,6 +115,12 @@ mod review;
 )]
 #[path = "window/swap.rs"]
 mod swap;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/vlans.rs"]
+mod vlans;
 
 type Window = Harness<'static, App>;
 
