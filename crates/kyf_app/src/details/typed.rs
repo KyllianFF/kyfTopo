@@ -1,7 +1,8 @@
 //! Un champ où l'on tape : ce que vaut son texte.
 
+use super::inventory::{self, Day, NoDay};
 use super::{at_most, quoted};
-use kyf_edit::{Command, LinkSetting, PortSetting, VlanSetting};
+use kyf_edit::{Command, Detail, DeviceText, LinkSetting, PortSetting, VlanSetting};
 use kyf_model::{
     Color, MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line,
 };
@@ -39,6 +40,10 @@ pub enum Field {
     BundleName(ObjectId),
     /// Le nom d'un VLAN que l'on déclare, et sa couleur.
     NewVlan(VlanId, Option<Color>),
+    /// Ce que l'on note de l'équipement : sa description, ou un texte de son inventaire.
+    Detail(DeviceText),
+    /// Le même texte pour tous ces équipements. Il les tient lui-même : changer le choix ne change pas où il s'écrit.
+    Details(DeviceText, Arc<[ObjectId]>),
 }
 
 impl Field {
@@ -59,6 +64,7 @@ impl Field {
             Self::PortsTrunk(_) => "En trunk, avec les VLAN",
             Self::BundleName(_) => super::BUNDLE_NAME,
             Self::NewVlan(..) => "Nom du VLAN",
+            Self::Detail(text) | Self::Details(text, _) => inventory::label(*text),
         }
     }
 
@@ -81,12 +87,44 @@ impl Field {
         }
     }
 
-    /// Vrai si ce texte effacerait les VLAN de plusieurs ports : il n'y a rien à écrire.
+    /// Vrai si ce champ règle plusieurs objets, et que ce texte les effacerait tous : il n'y a rien à écrire. Effacer pour tous se
+    /// demande à part.
     pub fn erases(&self, text: &str) -> bool {
+        (self.is_shared() || self.devices().is_some()) && self.is_bare(text)
+    }
+
+    /// Vrai si quitter ce champ avec ce texte ne change rien. `value` : ce qu'il montrait. Vide parce que deux bouts diffèrent, il le reste
+    /// avec une espace de plus : elle n'efface ni l'un ni l'autre.
+    pub fn keeps(&self, value: &str, text: &str) -> bool {
+        text == value || self.erases(text) || self.is_bare(text) && (self.is_needed() || self.is_bare(value))
+    }
+
+    /// Vrai si ce texte ne dit rien : vide, fait d'espaces, ou, pour une liste de VLAN, de séparateurs.
+    fn is_bare(&self, text: &str) -> bool {
         match self {
-            Self::PortsAccess(_) => untagged(text) == Ok(None),
-            Self::PortsTrunk(_) => tagged(text) == Ok(None),
-            _ => false,
+            Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => tagged(text) == Ok(None),
+            _ => one_line(text).is_empty(),
+        }
+    }
+
+    /// Vrai s'il a plusieurs lignes : Entrée en ajoute une.
+    pub fn is_long(&self) -> bool {
+        matches!(self, Self::Detail(text) | Self::Details(text, _) if text.is_long())
+    }
+
+    /// Un texte collé, sans ses signes cachés. Dans un champ court, il perd aussi ses lignes.
+    pub fn pasted(&self, text: &str) -> String {
+        match self {
+            Self::Detail(own) | Self::Details(own, _) => own.clean(text),
+            _ => one_line(text),
+        }
+    }
+
+    /// Les équipements qu'il règle, s'ils sont plusieurs.
+    pub fn devices(&self) -> Option<&[ObjectId]> {
+        match self {
+            Self::Details(_, devices) => Some(devices),
+            _ => None,
         }
     }
 
@@ -104,6 +142,7 @@ impl Field {
             | Self::PortSpeed(_)
             | Self::PortUntagged(_)
             | Self::PortsAccess(_) => 20,
+            Self::Detail(text) | Self::Details(text, _) => text.most(),
             // Le plus long morceau est « 1000-4094, ».
             Self::Tagged | Self::PortTagged(_) | Self::PortsTrunk(_) => MAX_VLAN_RANGES * 11,
         }
@@ -158,6 +197,17 @@ impl Field {
                 name: text.to_owned(),
                 color: *color,
             },
+            Self::Detail(own) => Command::SetDetail {
+                objects: vec![device],
+                detail: Detail::Text(*own, noted(*own, text)?),
+            },
+            Self::Details(_, devices) if self.erases(text) => {
+                return Err(FieldError::Blank(devices.len()));
+            }
+            Self::Details(own, devices) => Command::SetDetail {
+                objects: devices.to_vec(),
+                detail: Detail::Text(*own, noted(*own, text)?),
+            },
             Self::Name => Command::Rename {
                 device,
                 name: text.to_owned(),
@@ -189,6 +239,12 @@ pub enum FieldError {
     TooManyVlans,
     /// Plus de caractères que le champ n'en prend.
     TooLong(usize),
+    /// Pas une date.
+    NotADay,
+    /// Un jour qui n'existe pas : le 31 février.
+    NoSuchDay(String),
+    /// Rien, pour autant d'équipements : vider se demande à part.
+    Blank(usize),
 }
 
 impl fmt::Display for FieldError {
@@ -201,6 +257,9 @@ impl fmt::Display for FieldError {
             Self::ReversedRange(part) => write!(f, "{part} : la plage est à l'envers."),
             Self::TooManyVlans => write!(f, "{MAX_VLAN_RANGES} numéros ou plages au plus."),
             Self::TooLong(most) => f.write_str(&at_most(*most)),
+            Self::NotADay => f.write_str("Une date : jj/mm/aaaa."),
+            Self::NoSuchDay(day) => write!(f, "Le {day} n'existe pas."),
+            Self::Blank(devices) => write!(f, "Pour effacer : « {} ».", inventory::empty_all(*devices)),
         }
     }
 }
@@ -214,6 +273,9 @@ impl fmt::Debug for FieldError {
             Self::ReversedRange(_) => "ReversedRange",
             Self::TooManyVlans => "TooManyVlans",
             Self::TooLong(_) => "TooLong",
+            Self::NotADay => "NotADay",
+            Self::NoSuchDay(_) => "NoSuchDay",
+            Self::Blank(_) => "Blank",
         })
     }
 }
@@ -222,6 +284,19 @@ impl std::error::Error for FieldError {}
 
 fn is_number(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit())
+}
+
+/// Un texte noté. Une fin de garantie est une date ; vide, elle n'est pas dite.
+fn noted(own: DeviceText, text: &str) -> Result<String, FieldError> {
+    let line = one_line(text);
+    if own != DeviceText::Warranty || line.is_empty() {
+        return Ok(text.to_owned());
+    }
+    match Day::read(&line) {
+        Ok(day) => Ok(day.written()),
+        Err(NoDay::Unread) => Err(FieldError::NotADay),
+        Err(NoDay::Impossible) => Err(FieldError::NoSuchDay(quoted(&line))),
+    }
 }
 
 /// Un débit en Mbit/s ; vide : aucun. Les espaces entre les milliers se lisent.

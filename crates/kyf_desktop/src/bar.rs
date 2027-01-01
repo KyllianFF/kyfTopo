@@ -243,7 +243,10 @@ fn commands<'a>(view: f32, reviews: bool, (name, shown): (&'a str, &'a str)) -> 
     vec![
         Some((soon_list(name).shows(shown).width(view), Does::Views)),
         Some((review, Does::Review)),
-        soon(Button::text("Présenter", Look::Bare)),
+        Some((
+            Button::text("Présenter", Look::Bare).tip("Présenter (P)"),
+            Does::Do(Action::Present),
+        )),
         Some((Button::text(EXPORT, Look::Bare), Does::Export)),
     ]
 }
@@ -665,9 +668,7 @@ pub fn top_menu(
         if Line::new(Role::MenuItem, name, MENU).show(ui, palette).clicked() {
             asks.push(Ask::Review);
         }
-        Line::new(Role::MenuItem, "Présenter", MENU)
-            .soon()
-            .show(ui, palette);
+        entry(ui, palette, Action::Present, asks);
         let export = Line::new(Role::MenuItem, EXPORT, MENU);
         if export.show(ui, palette).clicked() {
             asks.push(Ask::Export);

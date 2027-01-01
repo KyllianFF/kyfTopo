@@ -74,6 +74,34 @@ fn un_schema_neuf_suit_le_reglage() {
     assert_eq!(world.document(), samples::siege().unwrap());
 }
 
+/// Choisir « Non précisé » à la place d'un mot plus récent ne change pas ce que l'on sait du réseau, mais bien le fichier : il s'enregistre,
+/// et « Annuler » rend le mot.
+#[test]
+fn oublier_un_mot_plus_recent_s_enregistre() {
+    let details = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+    let mut world = World::new();
+    world.disk.put(A, details);
+    world.open(A);
+    world.pass(s(60));
+    let has_word = |world: &World| {
+        let opened = kyf_app::files::open(&world.disk.content(A).unwrap()).unwrap();
+        opened
+            .session
+            .has_newer_negotiation(&kyf_app::model::ObjectId::new("p2"))
+    };
+    assert!(has_word(&world));
+    let bundle = kyf_app::model::ObjectId::new("p2");
+    let command = Command::SetLacp { bundle, lacp: None };
+    world.tabs.session_mut().unwrap().play(&command).unwrap();
+    world.pass(s(60));
+    assert_eq!(world.state(), State::Saved);
+    assert!(!has_word(&world));
+    world.undo();
+    world.pass(s(60));
+    assert_eq!(world.state(), State::Saved);
+    assert!(has_word(&world));
+}
+
 #[test]
 fn regarder_n_ecrit_rien() {
     let mut world = opened();

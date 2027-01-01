@@ -5,7 +5,7 @@
 
 mod area;
 
-use crate::pale;
+use crate::{RenderError, font, mark, pale};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
@@ -14,10 +14,13 @@ use kyf_scene::font::Face;
 use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Line, Placed, Written};
 use kyf_scene::pale as kept;
 use kyf_scene::path::{Ellipse, Path, Step};
+use kyf_scene::sign::Sign;
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
+use resvg::usvg::{Options, Resolvers, Tree};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::ops::Range;
 
 /// Comment le SVG s'écrit.
 #[derive(Clone, Copy)]
@@ -41,18 +44,45 @@ impl Look {
     }
 }
 
-/// Le nom d'un dessin pâli, après celui du dessin.
-const PALE: &str = "-pale";
+/// Comment un dessin est dans l'image. Hors service et hors du VLAN suivi, le second l'emporte : il est le plus pâle, ou pareil.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tone {
+    Plain,
+    /// Son équipement est hors service.
+    Down,
+    /// Le VLAN suivi n'y passe pas.
+    Pale,
+}
+
+impl Tone {
+    fn of(is_pale: bool, is_down: bool) -> Self {
+        match (is_pale, is_down) {
+            (true, _) => Self::Pale,
+            (false, true) => Self::Down,
+            (false, false) => Self::Plain,
+        }
+    }
+
+    /// Ce qui suit la clé du dessin dans son nom.
+    fn after(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::Down => "-hors-service",
+            Self::Pale => "-pale",
+        }
+    }
+}
 
 /// Écrit la partie visible de la scène. `pale` : pour chaque élément, s'il pâlit ; vide, rien ne pâlit.
 pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[bool]) -> String {
     let theme = look.theme;
     let mut body = String::new();
-    let mut icons: BTreeMap<(&'static str, bool), &'static DeviceKind> = BTreeMap::new();
+    let mut icons: BTreeMap<(&'static str, Tone), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
     for (item, is_pale) in pale::in_order(&scene.items, pale) {
-        let Some(place) = item.on_screen(view).filter(|place| place.intersects(&screen)) else {
+        let is_near = item.painted(view).is_some_and(|place| place.intersects(&screen));
+        let Some(place) = item.on_screen(view).filter(|_| is_near) else {
             continue;
         };
         // Écrire dans une chaîne n'échoue jamais.
@@ -61,15 +91,21 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 write_path(&mut body, view, &screen, path, stroke, (theme, is_pale))
             }
             Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, (theme, is_pale)),
-            Shape::Icon { kind, rect } => {
+            Shape::Icon { kind, rect, mark } => {
+                let keeps = view.kept(mark.map(|mark| mark.sign), theme);
+                let tone = Tone::of(is_pale, keeps < 1.0);
                 let device = kyf_catalog::find_or_generic(kind);
                 if let Some(side) = view.square_side(rect.width()) {
                     let color = pale::color(theme, device.color, kept::ICON, is_pale);
                     write_square(&mut body, &Rect::square(place.center(), side), color)
                 } else {
-                    icons.insert((device.key, is_pale), device);
-                    write_icon(&mut body, (device.key, is_pale), &place)
+                    icons.insert((device.key, tone), device);
+                    write_icon(&mut body, (device.key, tone), &place)
                 }
+                .and_then(|()| {
+                    let drawn = mark.and_then(|mark| view.mark(&mark, rect));
+                    drawn.map_or(Ok(()), |drawn| mark::write(&mut body, &drawn, (theme, is_pale)))
+                })
             }
             // Une zone est un fond : elle ne pâlit jamais.
             Shape::Area(frame) => area::frame(&mut body, view, frame, theme),
@@ -147,13 +183,14 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
         svg.push_str("</style>\n");
     }
     svg.push_str("<defs>\n");
-    for ((key, is_pale), device) in &icons {
-        let _ = if *is_pale {
-            let own = pale::drawing(theme, &drawing(device, PALE));
-            writeln!(svg, "<g id=\"{key}{PALE}\">{own}</g>")
-        } else {
-            writeln!(svg, "<g id=\"{key}\">{}</g>", drawing(device, ""))
+    for ((key, tone), device) in &icons {
+        let own = drawing(device, tone.after());
+        let own = match tone {
+            Tone::Plain => own,
+            Tone::Down => pale::drawing(theme, &own, view.kept(Some(Sign::Down), theme)),
+            Tone::Pale => pale::drawing(theme, &own, kept::ICON),
         };
+        let _ = writeln!(svg, "<g id=\"{key}{}\">{own}</g>", tone.after());
     }
     svg.push_str("</defs>\n");
     if look.has_ground {
@@ -280,11 +317,11 @@ fn write_square(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 }
 
 /// `xlink:href` plutôt que `href` : des programmes plus anciens ne connaissent que lui, et les autres le lisent encore.
-fn write_icon(out: &mut String, (key, is_pale): (&str, bool), place: &Rect) -> fmt::Result {
-    let after = if is_pale { PALE } else { "" };
+fn write_icon(out: &mut String, (key, tone): (&str, Tone), place: &Rect) -> fmt::Result {
     writeln!(
         out,
-        "<use xlink:href=\"#{key}{after}\" transform=\"translate({} {}) scale({} {})\"/>",
+        "<use xlink:href=\"#{key}{}\" transform=\"translate({} {}) scale({} {})\"/>",
+        tone.after(),
         Number(place.min.x),
         Number(place.min.y),
         place.width() / 64.0,
@@ -403,19 +440,22 @@ fn write_mark(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 
 /// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre. `after` : ce qui suit sa clé dans ce nom.
 fn drawing(device: &DeviceKind, after: &str) -> String {
-    let svg = device.svg;
-    let start = svg.find('>').map_or(0, |end| end + 1);
-    let end = svg.rfind("</svg>").unwrap_or(svg.len());
-    svg.get(start..end)
-        .unwrap_or_default()
+    inside(device.svg)
         .trim()
         .replace("id=\"", &format!("id=\"{}{after}-", device.key))
         .replace("url(#", &format!("url(#{}{after}-", device.key))
 }
 
+/// Ce qui est entre les balises `<svg>` et `</svg>`.
+pub(crate) fn inside(svg: &str) -> &str {
+    let start = svg.find('>').map_or(0, |end| end + 1);
+    let end = svg.rfind("</svg>").unwrap_or(svg.len());
+    svg.get(start..end).unwrap_or_default()
+}
+
 /// Un nombre au centième : assez fin pour l'œil, et court.
 #[derive(Clone, Copy)]
-struct Number(f64);
+pub(crate) struct Number(pub f64);
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -424,7 +464,7 @@ impl fmt::Display for Number {
 }
 
 /// Un point, ses deux nombres séparés par une virgule.
-struct Pair(Point);
+pub struct Pair(pub Point);
 
 impl fmt::Display for Pair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -432,7 +472,7 @@ impl fmt::Display for Pair {
     }
 }
 
-struct Color(Rgb);
+pub(crate) struct Color(pub Rgb);
 
 impl fmt::Display for Color {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -441,23 +481,69 @@ impl fmt::Display for Color {
     }
 }
 
+/// Les signes d'un texte que l'on écrit dans un fichier. Un signe qui inverse le sens d'écriture ferait lire un autre texte que celui du
+/// schéma ; un signe de contrôle ne se voit pas.
+pub(crate) fn seen(text: &str) -> impl Iterator<Item = char> {
+    let own = text
+        .chars()
+        .filter(|sign| !matches!(sign, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
+    own.map(|sign| {
+        let is_hidden = sign.is_control() || matches!(sign, '\u{fffe}' | '\u{ffff}');
+        if is_hidden { ' ' } else { sign }
+    })
+}
+
 /// Un texte sans rien qui puisse passer pour une balise, ni caractère interdit en XML.
-struct Escaped<'a>(&'a str);
+pub(crate) struct Escaped<'a>(pub &'a str);
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for c in self.0.chars() {
+        for c in seen(self.0) {
             match c {
                 '&' => f.write_str("&amp;")?,
                 '<' => f.write_str("&lt;")?,
                 '>' => f.write_str("&gt;")?,
-                // Un signe qui inverse le sens d'écriture ferait lire un autre texte que celui du schéma.
-                '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {}
-                '\u{fffe}' | '\u{ffff}' => f.write_char(' ')?,
-                c if c.is_control() => f.write_char(' ')?,
                 c => f.write_char(c)?,
             }
         }
         Ok(())
     }
+}
+
+/// Ce qui sépare, dans un plan, les dessins du catalogue de ses objets.
+pub(crate) const DRAWN: &str = "</defs>\n";
+/// Les lignes que l'on lit d'un seul tenant : moins de cent millisecondes.
+pub(crate) const LINES: usize = 4_000;
+
+/// Lit un dessin. `usvg` ne s'arrête pas en chemin : les objets, aux lignes `plan`, se lisent `most` lignes à la fois, et `stops` est
+/// demandé entre deux. Les morceaux se posent l'un sur l'autre ; `closed` ferme ceux qui ne sont pas le dernier.
+pub(crate) fn read(
+    svg: &str,
+    plan: Range<usize>,
+    closed: &str,
+    most: usize,
+    stops: &dyn Fn() -> bool,
+) -> Result<Vec<Tree>, RenderError> {
+    let read = |svg: &str| {
+        if stops() {
+            return Err(RenderError::Stopped);
+        }
+        let resolvers = Resolvers {
+            font: &font::Bundled,
+            ..Resolvers::default()
+        };
+        Tree::from_str(svg, &Options::default(), &resolvers).map_err(RenderError::Svg)
+    };
+    let part = |range: Range<usize>| svg.get(range).unwrap_or_default();
+    let (head, rest) = (part(0..plan.start), part(plan.end..svg.len()));
+    let lines: Vec<&str> = part(plan).split_inclusive('\n').collect();
+    if lines.len() <= most {
+        return Ok(vec![read(svg)?]);
+    }
+    let count = lines.len().div_ceil(most);
+    let parts = lines.chunks(most).enumerate().map(|(rank, own)| {
+        let end = if rank + 1 < count { closed } else { rest };
+        read(&format!("{head}{}{end}", own.concat()))
+    });
+    parts.collect()
 }

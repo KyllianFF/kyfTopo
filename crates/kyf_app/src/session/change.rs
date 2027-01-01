@@ -267,7 +267,7 @@ impl Session {
             patch.pages.retain(|change| !is_last(change));
         }
         if patch.is_empty() {
-            return Ok((false, report));
+            return Ok((self.replace_word(command), report));
         }
         let next = self.document.apply(&patch)?;
         // La seule page du document qui n'en écrit aucune, avant ou après.
@@ -342,6 +342,28 @@ impl Session {
             like,
             lone,
         }
+    }
+
+    /// Une commande qui ne change pas le document remplace pourtant une négociation que cette version ne connaît pas : l'écran n'en montrait
+    /// aucune de retenue, et « Non précisé » est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
+    fn replace_word(&mut self, command: &Command) -> bool {
+        let Command::SetLacp { bundle, .. } = command else {
+            return false;
+        };
+        let words = self.kept.unknown_negotiation(bundle);
+        if words.is_empty() {
+            return false;
+        }
+        Arc::make_mut(&mut self.kept).forget(&words);
+        let here = self.pages.here();
+        let aside = Aside {
+            words,
+            pages: Some((here, here)),
+            ..Aside::default()
+        };
+        self.history.push_with(Patch::default(), aside);
+        self.change((*self.document).clone(), Turn::default());
+        true
     }
 
     /// Vrai si ce schéma peut devenir celui-là, une de ses versions : il se modifie, et nous savons la réécrire.

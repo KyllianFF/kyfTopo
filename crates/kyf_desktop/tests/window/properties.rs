@@ -322,17 +322,20 @@ fn un_cable_prend_le_tiroir() {
     assert!(is_open(&window));
 }
 
-/// Plusieurs choisis : leurs noms, et rien à régler. En bas, le plan reste visible.
+/// Des équipements et un câble : leurs noms, et rien à régler. En bas, le plan reste visible.
 #[test]
-fn plusieurs_choisis_ne_se_reglent_pas() {
+fn des_equipements_et_un_cable_ne_se_reglent_pas() {
     for size in [[470.0, 540.0], [1280.0, 800.0]] {
         let mut window = sized(size, Sample::Siege);
         click_on(&mut window, "SW-Core");
         alt_enter(&mut window);
-        let all = ["PC-101", "PC-201", "SW-Core"].map(|name| id(&window, name));
+        let mut all = ["PC-101", "PC-201", "SW-Core"]
+            .map(|name| id(&window, name))
+            .to_vec();
+        all.push(window.state().session().document().links()[0].id.clone());
         window.state_mut().session_mut().select_only(all);
         window.run();
-        assert!(title(&window).contains("3 équipements"), "{}", title(&window));
+        assert!(title(&window).contains("4 éléments"), "{}", title(&window));
         assert!(title(&window).contains("PC-101, PC-201, SW-Core"));
         assert!(
             window
@@ -859,7 +862,7 @@ fn un_nom_aux_signes_caches_se_montre_sans_eux() {
     assert!(title(&window).starts_with("PC-101, "), "{:?}", title(&window));
     window.state_mut().session_mut().select_only(all);
     window.run();
-    assert!(title(&window).ends_with("PC-101, PC-201"), "{:?}", title(&window));
+    assert!(title(&window).contains("PC-101, PC-201"), "{:?}", title(&window));
     assert_eq!(window.state().session().document().devices()[0].name, raw);
 }
 
@@ -907,8 +910,15 @@ fn la_taille_et_le_verrou_s_annulent_d_un_pas() {
     undo(&mut window);
     assert_eq!(*window.state().session().document(), before);
     enter(&mut window, "Nom");
-    key(&mut window, Key::Tab);
-    assert_eq!(focused(&window).as_deref(), Some("Normal"));
+    for own in [
+        "Description",
+        "Statut : En service",
+        "Criticité : Non précisée",
+        "Normal",
+    ] {
+        key(&mut window, Key::Tab);
+        assert_eq!(focused(&window).as_deref(), Some(own));
+    }
     key(&mut window, Key::ArrowRight);
     assert_eq!(focused(&window).as_deref(), Some("Grand"));
     assert!(chosen(&window, "Grand"));
@@ -953,12 +963,18 @@ fn le_clavier_suffit() {
     assert!(focused(&window).unwrap().starts_with("Réseau"));
     assert!(window.query_by_label("Adresse de gestion").is_some());
     key(&mut window, Key::ArrowRight);
-    assert!(focused(&window).unwrap().starts_with("Réseau"));
-    key(&mut window, Key::ArrowLeft);
-    key(&mut window, Key::ArrowLeft);
+    assert_eq!(focused(&window).as_deref(), Some("Inventaire"));
+    assert!(window.query_by_label("Numéro de série").is_some());
+    key(&mut window, Key::ArrowRight);
+    assert_eq!(focused(&window).as_deref(), Some("Inventaire"));
+    for _ in 0..3 {
+        key(&mut window, Key::ArrowLeft);
+    }
     assert_eq!(focused(&window).as_deref(), Some("Général"));
-    key(&mut window, Key::Tab);
-    key(&mut window, Key::Tab);
+    // Le nom, la description, le statut, la criticité, la taille.
+    for _ in 0..5 {
+        key(&mut window, Key::Tab);
+    }
     assert!(
         window
             .query_all_by_role(Role::RadioButton)
@@ -983,7 +999,7 @@ fn le_lecteur_d_ecran_a_tout_ce_qui_se_voit() {
     assert!(window.query_by_label("Propriétés de SW-Core").is_some());
     let tabs = window.get_by_role_and_label(Role::TabList, "Propriétés").rect();
     assert!(tabs.width() > 300.0);
-    let soon = window.get_by_label("Inventaire, pas encore disponible");
+    let soon = window.get_by_label("Configuration, pas encore disponible");
     assert!(soon.accesskit_node().is_disabled());
     let own = window.get_by_role_and_label(Role::Tab, "Général");
     assert_eq!(own.accesskit_node().is_selected(), Some(true));

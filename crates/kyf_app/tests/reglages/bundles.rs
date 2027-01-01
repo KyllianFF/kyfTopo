@@ -2,6 +2,7 @@
 
 use crate::{device, document, id, link, play, port, vlans};
 use kyf_app::details::{self, Field};
+use kyf_app::files;
 use kyf_app::session::{Refused, Session};
 use kyf_app::shortcuts::Action;
 use kyf_app::texts::Notice;
@@ -701,6 +702,83 @@ fn les_bouts_differents_disent_en_quoi() {
     assert!(of(trunk(None, "10"), trunk(None, "10")).is_empty());
 }
 
+/// « Statique » n'est dit que si quelqu'un l'a choisi : un agrégat dont rien n'est su est « Non précisé », à l'écran comme dans le fichier.
+#[test]
+fn un_agregat_dont_rien_n_est_su_n_est_pas_dit_statique() {
+    let names = |all: &[(Option<Lacp>, &'static str)]| all.iter().map(|(_, name)| *name).collect::<Vec<_>>();
+    assert_eq!(
+        names(&details::NEGOTIATIONS),
+        ["LACP actif", "LACP passif", "Statique", "Non précisé"]
+    );
+    assert_eq!(
+        names(&details::NEW_NEGOTIATIONS),
+        ["LACP", "Statique", "Non précisé"]
+    );
+    let name = |lacp| {
+        let mut all = details::NEGOTIATIONS.into_iter();
+        all.find(|(own, _)| *own == lacp).unwrap().1
+    };
+    assert_eq!(
+        (name(None), name(Some(Lacp::Static))),
+        ("Non précisé", "Statique")
+    );
+    let start = with_bundles(&[("Po1", "SW-Core", &["1/3", "1/4"], None)]);
+    let save = |session: &Session| session.saving().bytes(None).unwrap();
+    let mut session = Session::new(start);
+    let bytes = save(&session);
+    let set = |session: &mut Session, lacp| {
+        let bundle = session.document().aggregates()[0].id.clone();
+        play(session, &Command::SetLacp { bundle, lacp });
+    };
+    // Rouvert, il ne dit rien non plus, et se réécrit à l'octet près.
+    let again = files::open(&bytes).unwrap().session;
+    assert_eq!(again.document().aggregates()[0].lacp, None);
+    assert!(save(&again) == bytes);
+    set(&mut session, Some(Lacp::Static));
+    let chosen = save(&session);
+    assert!(chosen != bytes);
+    let again = files::open(&chosen).unwrap().session;
+    assert_eq!(again.document().aggregates()[0].lacp, Some(Lacp::Static));
+    // Revenir à « Non précisé » rend le fichier d'avant.
+    set(&mut session, None);
+    assert!(save(&session) == bytes);
+}
+
+/// Une négociation d'une version plus récente demeure tant que l'on n'en choisit pas une autre, « Non précisé » compris, que le document
+/// disait déjà.
+#[test]
+fn une_negociation_plus_recente_ne_se_remplace_que_par_un_choix() {
+    const DETAILS: &[u8] = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+    let save = |session: &Session| session.saving().bytes(None).unwrap();
+    let choose = |bundle: &str, lacp| Command::SetLacp {
+        bundle: id(bundle),
+        lacp,
+    };
+    let first = save(&files::open(DETAILS).unwrap().session);
+    for lacp in [None, Some(Lacp::Active), Some(Lacp::Passive), Some(Lacp::Static)] {
+        let mut session = files::open(DETAILS).unwrap().session;
+        assert!(session.has_newer_negotiation(&id("p2")));
+        assert!(!session.has_newer_negotiation(&id("p0")) && !session.has_newer_negotiation(&id("absent")));
+        // Ce que l'on fait à côté n'y touche pas.
+        play(&mut session, &choose("p0", None));
+        assert!(session.has_newer_negotiation(&id("p2")));
+        let version = session.version();
+        play(&mut session, &choose("p2", lacp));
+        assert!(!session.has_newer_negotiation(&id("p2")) && session.version() != version);
+        let bytes = save(&session);
+        let again = files::open(&bytes).unwrap().session;
+        assert!(!again.has_newer_negotiation(&id("p2")));
+        assert_eq!(again.document(), session.document());
+        // La même encore ne fait pas un pas de plus.
+        assert_eq!(session.play(&choose("p2", lacp)), Ok(None));
+        assert!(session.undo().unwrap() && session.has_newer_negotiation(&id("p2")));
+        assert!(session.undo().unwrap());
+        assert!(save(&session) == first, "{lacp:?}");
+        assert!(session.redo().unwrap() && session.redo().unwrap());
+        assert!(save(&session) == bytes, "{lacp:?}");
+    }
+}
+
 /// Réunir donne la même négociation aux deux bouts ; la changer ensuite ne vaut que pour celui que l'on règle.
 #[test]
 fn la_negociation_se_choisit_puis_se_regle_bout_par_bout() {
@@ -717,7 +795,7 @@ fn la_negociation_se_choisit_puis_se_regle_bout_par_bout() {
             let mut all = details::NEGOTIATIONS.into_iter();
             (line.id, all.find(|(own, _)| *own == line.lacp).unwrap().1)
         };
-        let wanted = if name == "LACP" { "LACP actif" } else { "Statique" };
+        let wanted = if name == "LACP" { "LACP actif" } else { name };
         let (bundle, here) = said(&session, "SW-Core");
         assert_eq!([here, said(&session, "SW-Etage1").1], [wanted; 2]);
         let passive = Some(Lacp::Passive);

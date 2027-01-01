@@ -248,7 +248,7 @@ fn examples(texts: &[&str]) -> String {
 }
 
 /// Les raisons, dans l'ordre où elles se lisent.
-pub(super) const APPROXIMATED: [Reason; 18] = [
+pub(super) const APPROXIMATED: [Reason; 20] = [
     Reason::TouchingCable,
     Reason::GroupedCable,
     Reason::Arrow,
@@ -263,6 +263,8 @@ pub(super) const APPROXIMATED: [Reason; 18] = [
     Reason::PlacedLabel,
     Reason::PlacedName,
     Reason::ShortenedAggregate,
+    Reason::GuessedNegotiation,
+    Reason::UnsaidNegotiation,
     Reason::UnknownMedium,
     Reason::StrayObject,
     Reason::MergedPage,
@@ -399,6 +401,14 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         Reason::ShortenedAggregate => (
             "agrégat de trop de ports, raccourci",
             "agrégats de trop de ports, raccourcis",
+        ),
+        Reason::GuessedNegotiation => (
+            "agrégat en LACP sans sens précisé\u{a0}: noté actif. À vérifier.",
+            "agrégats en LACP sans sens précisé\u{a0}: notés actifs. À vérifier.",
+        ),
+        Reason::UnsaidNegotiation => (
+            "agrégat «\u{a0}statique\u{a0}», ce que kyfRev écrit d'office\u{a0}: noté «\u{a0}Non précisé\u{a0}»",
+            "agrégats «\u{a0}statiques\u{a0}», ce que kyfRev écrit d'office\u{a0}: notés «\u{a0}Non précisé\u{a0}»",
         ),
         Reason::UnknownMedium => (
             "câble d'un support inconnu, repris en cuivre",

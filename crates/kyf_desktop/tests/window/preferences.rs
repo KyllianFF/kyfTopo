@@ -454,6 +454,61 @@ fn l_export_masque_d_office() {
     }
 }
 
+/// Le masque d'office vaut sur chaque page : l'export compte alors ce qu'elle montre, et le coche.
+#[test]
+fn le_masque_d_office_vaut_pour_chaque_page() {
+    let mut bench = exporting::siege(builder(Theme::Light, [1280.0, 800.0], 1.0));
+    let session = bench.window.state_mut().session_mut();
+    let devices = session.document().devices().iter();
+    let objects = devices.take(3).map(|device| device.id.clone()).collect();
+    let (from, on) = (0, None);
+    let show = kyf_app::PageCommand::Show { objects, from, on };
+    session.play(&kyf_app::Command::Pages(show)).unwrap().unwrap();
+    session.go_to_page(0);
+    settle(&mut bench.window);
+    keep(&mut bench);
+    enter(&mut bench.window);
+    go(&mut bench.window, "Fichiers et sécurité");
+    press(&mut bench.window, Role::CheckBox, "Adresses");
+    bench.window.key_press(Key::Escape);
+    bench.window.run();
+    let mut told = Vec::new();
+    for page in [0, 1] {
+        bench.window.state_mut().session_mut().go_to_page(page);
+        settle(&mut bench.window);
+        exporting::begin(&mut bench);
+        exporting::choose(&mut bench, exporting::SVG, "Image SVG");
+        let label = exporting::to_hide(&bench.window, "adresses IP");
+        assert!(is_on(&bench.window, Role::CheckBox, &label), "{label}");
+        told.push(label);
+        bench.window.key_press(Key::Escape);
+        settle(&mut bench.window);
+    }
+    assert_ne!(told[0], told[1]);
+}
+
+/// Les numéros suivent la même règle : masqués d'office dès que les réglages masquent quelque chose, et décochés pour une fois.
+#[test]
+fn les_numeros_se_masquent_d_office_aussi() {
+    let mut bench = exporting::siege(builder(Theme::Light, [1280.0, 800.0], 1.0));
+    bench.start_from(exporting::inventory());
+    keep(&mut bench);
+    enter(&mut bench.window);
+    go(&mut bench.window, "Fichiers et sécurité");
+    press(&mut bench.window, Role::CheckBox, "Noms");
+    bench.window.key_press(Key::Escape);
+    bench.window.run();
+    for _ in 0..2 {
+        exporting::begin(&mut bench);
+        exporting::choose(&mut bench, exporting::CSV, "Tableau (.csv)");
+        let label = exporting::to_hide(&bench.window, "numéros de série et d'inventaire");
+        assert!(is_on(&bench.window, Role::CheckBox, &label), "{label}");
+        press(&mut bench.window, Role::CheckBox, &label);
+        bench.window.key_press(Key::Escape);
+        settle(&mut bench.window);
+    }
+}
+
 /// Le dossier choisi sert d'abord, et « Documents\Schémas » se retrouve d'un bouton.
 #[test]
 fn le_dossier_par_defaut_se_choisit() {

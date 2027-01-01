@@ -108,6 +108,12 @@ impl Session {
         Some(page_texts::exit_hint(&others(own), &own.1.page.name))
     }
 
+    /// Le rang de la page où mène ce renvoi.
+    pub fn page_past(&self, rank: usize) -> Option<usize> {
+        let (_, lead) = self.plan.lead(rank)?;
+        self.document.page_rank(Some(&lead.page.id))
+    }
+
     /// Où mène ce câble, s'il quitte la page.
     pub fn way(&self, link: &ObjectId) -> Option<Way> {
         let Some(Target::Exit(rank)) = self.plan.target(link.as_str()) else {
@@ -115,7 +121,7 @@ impl Session {
         };
         let (_, lead) = self.plan.lead(rank)?;
         let document = self.document();
-        let page = document.page_rank(Some(&lead.page.id))?;
+        let page = self.page_past(rank)?;
         let start = document.device(&lead.device);
         let start = start.filter(|device| document.place_on(device, page).is_some());
         let objects = match start {

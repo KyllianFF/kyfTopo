@@ -352,6 +352,27 @@ fn un_objet_sans_identifiant_garde_son_inconnu() {
     assert!(text.contains(r#""properties":[{"name":"M1"}]"#), "{text}");
 }
 
+/// Comment un agrégat se négocie : un mot s'il est dit, rien s'il ne l'est pas, et l'un ne devient jamais l'autre.
+#[test]
+fn un_agregat_ne_devient_pas_statique_sans_le_dire() {
+    for (field, wanted) in [
+        ("", None),
+        (r#""lacp":"active""#, Some(Lacp::Active)),
+        (r#""lacp":"passive""#, Some(Lacp::Passive)),
+        (r#""lacp":"static""#, Some(Lacp::Static)),
+    ] {
+        let opened = open_text(&with("aggregate", field)).unwrap();
+        assert_eq!(opened.document.aggregates()[0].lacp, wanted, "{field}");
+        assert!(opened.kept.is_empty());
+        let text = text_of(&rewrite(&opened));
+        assert!(
+            text.contains(field) && text.contains("lacp") == wanted.is_some(),
+            "{text}"
+        );
+        assert_eq!(kyf_format::read(&rewrite(&opened)).unwrap(), opened);
+    }
+}
+
 /// Un mot inconnu part quand on choisit à sa place, et revient si le choix s'annule.
 #[test]
 fn un_choix_oublie_le_mot_inconnu_de_son_detail() {
@@ -442,6 +463,7 @@ fn chaque_detail_compte_dans_la_taille() {
         ("link", r#""status":"maintenance""#),
         ("link", r#""lengthM":0.12345678901234567e-300"#),
         ("aggregate", r#""lacp":"passive""#),
+        ("aggregate", r#""lacp":"static""#),
         ("vlan", r#""usage":"a""#),
         ("vlan", r#""subnets":["a","b"]"#),
         ("root", r#""description":"a""#),

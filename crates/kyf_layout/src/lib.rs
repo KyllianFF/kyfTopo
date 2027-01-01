@@ -27,7 +27,7 @@ mod trace;
 mod tests;
 
 pub use areas::{area_frame, area_token, kind_token};
-pub use body::{DEVICE_SIZE, side};
+pub use body::{DEVICE_SIZE, mark, side, sign};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
@@ -188,12 +188,14 @@ fn scene<'a>(
     for device in devices {
         let center = Point::new(device.position.x, device.position.y);
         let rect = Rect::square(center, side(device.size));
+        let mark = mark(device);
         items.push(Item {
             object: Arc::from(device.id.as_str()),
             bounds: rect,
             shape: Shape::Icon {
                 kind: Arc::clone(&device.kind),
                 rect,
+                mark,
             },
         });
     }

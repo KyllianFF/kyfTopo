@@ -8,6 +8,7 @@ mod bundle;
 mod cable;
 mod device;
 mod front;
+mod inventory;
 mod port_list;
 mod ports;
 mod socket;
@@ -17,14 +18,21 @@ mod vlans;
 pub use aggregate::port_notes;
 pub use bundle::{
     BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NEGOTIATION, NEGOTIATIONS,
-    NEW_NEGOTIATIONS, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United, already, bundles, cables,
-    entry_notice, members, turn_member, unbundled, unite_cables, unite_ports, united,
+    NEW_NEGOTIATIONS, NEWER_NEGOTIATION, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United,
+    already, bundles, cables, entry_notice, members, turn_member, unbundled, unite_cables, unite_ports,
+    united,
 };
 pub use cable::{
     CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,
 };
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
 pub use front::{Column, Front, Series, Socket, front};
+pub use inventory::{
+    CRITICALITIES, CRITICALITY, DIFFERENT, Day, EMPTY, Known, ONE_BY_ONE, PLACE, STATUS, STATUSES, TOGETHER,
+    Together, also_numbered, common, criticality_name, criticality_of, empty_all, ended, for_all, hint,
+    known, proposals_said, proposed, proposes, status_name, status_of, text_of, together,
+};
+pub use kyf_edit::{Detail, DeviceText};
 pub use port_list::{
     ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
     DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
@@ -188,6 +196,7 @@ pub fn not_applied(ports: usize, is_read_only: bool) -> String {
 pub fn refusal(refusal: &Refusal) -> Option<String> {
     Some(match refusal {
         Refusal::AddressTooLong => at_most(MAX_SHORT_TEXT),
+        Refusal::DetailTooLong { most } => at_most(*most),
         Refusal::AddressTaken { port: Some(port) } => {
             format!("Le port {} a déjà une adresse.", port_named(port))
         }

@@ -119,9 +119,29 @@ impl Others {
 }
 
 impl Saving {
+    /// Le dessin de cette page : celui de l'écran, ou celui qu'elle avait quand on l'a quittée. Une page encore jamais vue a celui de
+    /// son fichier. À appeler hors du fil de la fenêtre.
+    pub(crate) fn drawing(&self, page: usize) -> Arc<Hints> {
+        if page == self.page {
+            return Arc::clone(&self.memory);
+        }
+        let own = self.others.pages.iter().find(|(rank, _)| *rank == page);
+        own.map_or_else(Arc::default, |(_, memory)| memory.hints())
+    }
+
     /// Le schéma.
     pub fn document(&self) -> &Arc<Document> {
         &self.document
+    }
+
+    /// Le rang de la page que l'on regardait.
+    pub fn page(&self) -> usize {
+        self.page
+    }
+
+    /// Ce que dit son fichier : le schéma, et ce que cette version n'y connaît pas.
+    pub(crate) fn content(&self) -> (Arc<Document>, Arc<Kept>) {
+        (Arc::clone(&self.document), Arc::clone(&self.kept))
     }
 
     /// Vrai si le réécrire perdrait ce que son fichier a de plus récent : il ne peut que se copier à l'octet.

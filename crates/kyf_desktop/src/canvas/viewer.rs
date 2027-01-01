@@ -73,6 +73,7 @@ impl Viewer {
             moving: false,
             still: true,
             shapes: Vec::new(),
+            signs: Vec::new(),
             quads: Mesh::default(),
             points: Vec::new(),
             steps: Vec::new(),

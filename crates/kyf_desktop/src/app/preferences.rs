@@ -85,6 +85,7 @@ impl App {
         self.open.tabs.set_kept_versions(now.kept_versions);
         self.files.dialogs.set_usual(now.folder.clone());
         self.asking.export.hide_by_default(now.hidden);
+        self.asking.export.print_by_default(&now.sheets);
     }
 
     /// Ce qui se masque d'office a été perdu : l'utilisateur doit le savoir avant d'exporter.
@@ -129,7 +130,7 @@ impl App {
         banner::say(ui, None);
         let is_asking = self.asks();
         let unsaved = self.settings.unsaved();
-        let unsaved: Vec<page::Row> = unsaved.iter().map(page::row_of).collect();
+        let unsaved: Vec<page::Row> = unsaved.iter().filter_map(page::row_of).collect();
         let see = See {
             settings: self.settings.now(),
             fitting: self.settings.fitting(ui.ctx()),

@@ -132,6 +132,12 @@ impl Open {
 }
 
 /// L'heure du calendrier de ce poste.
+/// Ce jour, à l'heure de la machine.
+pub fn today() -> Option<kyf_app::details::Day> {
+    let now = local(SystemTime::now().duration_since(UNIX_EPOCH).ok()?);
+    kyf_app::details::Day::new(now.year, now.month, now.day)
+}
+
 fn local(time: Duration) -> Moment {
     #[cfg(windows)]
     if let Some([year, month, day, hour, minute]) = kyf_windows::local_time(time) {

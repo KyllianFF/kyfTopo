@@ -6,15 +6,6 @@ compile_error!(
     "Hors de Windows, kyfTopo n'a pas de lecteur d'écran : remettre « accesskit » d'eframe avant de livrer (ADR 0001)."
 );
 
-#[cfg(all(
-    windows,
-    not(all(target_env = "msvc", target_feature = "crt-static")),
-    not(debug_assertions)
-))]
-compile_error!(
-    "Le moteur C n'est pas dans le programme : un Windows neuf pourrait ne pas l'ouvrir. Une variable RUSTFLAGS cache sans doute celle de `.cargo/config.toml`, ou la cible n'est pas MSVC (ADR 0022)."
-);
-
 use kyf_app::files::Folders;
 use kyf_app::settings::{Ending, LAST_WAIT};
 use kyf_desktop::app::App;

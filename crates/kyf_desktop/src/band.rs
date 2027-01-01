@@ -196,7 +196,7 @@ fn touch(name: &str, glyph: Glyph) -> Button<'_> {
     Button::glyph(name, glyph).width(TOUCH).height(TOUCH)
 }
 
-fn pill_width(ui: &Ui, vlan: &Known) -> f32 {
+pub fn pill_width(ui: &Ui, vlan: &Known) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         vlan.number.to_string(),
         strong(label::TEXT_SIZE as f32),

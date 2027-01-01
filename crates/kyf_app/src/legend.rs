@@ -1,11 +1,14 @@
 //! La légende du plan : les supports de ses câbles, les VLAN qu'ils portent, et ce que veulent dire « T » et « U ». Aucune bibliothèque
 //! d'interface ici.
 
+use crate::details;
+use crate::following::Passing;
 use crate::review::{VlanSet, voice};
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
 use kyf_model::{
-    Document, End, Medium, ObjectId, PortMode, PortVlans, Vlan, VlanId, VlanLabels, VlanList, one_line,
+    Document, End, Medium, ObjectId, PortMode, PortVlans, Status, Vlan, VlanId, VlanLabels, VlanList,
+    one_line,
 };
 use kyf_scene::Token;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +21,10 @@ pub const LOCKED: &str = "Lecture seule\u{a0}: seule la légende se change.";
 pub const EMPTY: &str = "Aucun câble sur ce plan.";
 /// En face de « T » et de « U ».
 pub const LETTERS: [(&str, &str); 2] = [("T", "VLAN tagués"), ("U", "VLAN non tagué")];
+/// En face d'un câble pâli, quand une feuille suit un VLAN.
+pub fn elsewhere(vlan: VlanId) -> String {
+    format!("Sans le VLAN {vlan}")
+}
 /// Referme la liste complète.
 pub const FEWER: &str = "Voir moins";
 /// Les VLAN que l'on montre d'abord, au plus.
@@ -60,6 +67,8 @@ pub struct Legend {
     pub vlans: Vec<Carried>,
     /// S'il y a des VLAN tagués, puis des non tagués : les lettres à expliquer.
     pub letters: [bool; 2],
+    /// Les statuts que le plan montre, dans l'ordre du choix. « En service » n'y a pas de signe.
+    pub statuses: Vec<Status>,
 }
 
 impl Legend {
@@ -80,6 +89,25 @@ impl Legend {
             media: media.collect(),
             vlans,
             letters,
+            statuses: statuses(document),
+        }
+    }
+
+    /// La même, quand le plan suit un VLAN : il n'écrit plus que celui-là, et elle aussi.
+    #[must_use]
+    pub fn following(self, own: &Passing) -> Self {
+        let letters = own.letters();
+        let vlan = own.vlan.is_shown().then(|| Carried {
+            number: own.vlan.number,
+            name: own.vlan.name.clone(),
+            tint: own.vlan.tint,
+            is_untagged: letters[1],
+            cables: own.vlan.cables + own.vlan.shut,
+        });
+        Self {
+            vlans: vlan.into_iter().collect(),
+            letters,
+            ..self
         }
     }
 
@@ -103,6 +131,14 @@ impl Legend {
             more => Some(format!("et {} autres", count(more))),
         }
     }
+}
+
+/// Les statuts qui ont un signe sur ce plan.
+fn statuses(document: &Document) -> Vec<Status> {
+    let used: HashSet<Status> = document.devices().iter().map(details::status_of).collect();
+    let all = details::STATUSES.iter().map(|(status, _)| *status);
+    all.filter(|status| *status != Status::Active && used.contains(status))
+        .collect()
 }
 
 /// Le nom d'un support dans la légende.

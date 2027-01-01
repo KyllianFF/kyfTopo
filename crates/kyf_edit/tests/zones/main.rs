@@ -300,7 +300,7 @@ fn le_nom_d_une_zone_peut_etre_vide_mais_pas_trop_long() {
     let longest = "é".repeat(MAX_AREA_NAME);
     assert_eq!(find(&done(&start, &rename(&longest)), "salle").name, longest);
     let refused = plan(&start, &rename(&format!("{longest}é")), &mut Ids::seeded(1)).unwrap_err();
-    assert_eq!((&refused, refused.code()), (&Refusal::AreaNameTooLong, "EDT-044"));
+    assert_eq!((&refused, refused.code()), (&Refusal::AreaNameTooLong, "EDT-045"));
     let lost = Command::Areas(AreaCommand::Rename {
         area: id("a"),
         name: "x".to_owned(),

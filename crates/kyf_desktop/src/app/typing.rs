@@ -445,6 +445,10 @@ impl App {
                     Some(one_line(one.address))
                 }),
                 details::Field::Address => own().and_then(|own| own.address.map(one_line)),
+                details::Field::Detail(text) => document
+                    .device(&typed.device)
+                    .map(|device| details::text_of(device, *text)),
+                details::Field::Details(text, devices) => details::common(document, devices, *text),
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),

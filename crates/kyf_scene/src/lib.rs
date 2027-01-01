@@ -9,12 +9,14 @@ pub mod font;
 pub mod label;
 pub mod pale;
 pub mod path;
+pub mod sign;
 pub mod theme;
 
 use area::{AreaFrame, AreaTitle};
 use exit::Exit;
 use label::Label;
 use path::{Ellipse, Path, Pen};
+use sign::Mark;
 use std::sync::Arc;
 
 /// Un point du plan ou de l'écran.
@@ -136,6 +138,10 @@ pub enum Token {
     Console,
     /// Ce qui est choisi. Rien d'autre.
     Selection,
+    /// Ce qui demande que l'on s'y arrête : un équipement en maintenance, le bord d'une étiquette et son triangle.
+    Warning,
+    /// Ne marche pas : hors service.
+    Alert,
     /// VLAN bleu.
     VlanBlue,
     /// VLAN violet.
@@ -152,8 +158,6 @@ pub enum Token {
     VlanPlum,
     /// VLAN gris.
     VlanGray,
-    /// Ce qui demande que l'on s'y arrête : le bord d'une étiquette et son triangle.
-    Warning,
 }
 
 impl Token {
@@ -248,6 +252,8 @@ pub enum Shape {
         kind: Arc<str>,
         /// Où le poser.
         rect: Rect,
+        /// Le signe de son statut, s'il en a un.
+        mark: Option<Mark>,
     },
     /// Un texte et son fond de la couleur du plan : aucun câble ne le traverse.
     Label(Label),
@@ -344,6 +350,21 @@ impl Item {
         }
     }
 
+    /// La même, avec le signe d'un équipement. Un clic ne le compte pas.
+    pub fn painted(&self, view: &View) -> Option<Rect> {
+        let place = self.on_screen(view)?;
+        let Shape::Icon {
+            rect,
+            mark: Some(mark),
+            ..
+        } = &self.shape
+        else {
+            return Some(place);
+        };
+        let mark = view.mark(mark, rect).and_then(|drawn| drawn.bounds());
+        Some(mark.map_or(place, |mark| mark.union(&place)))
+    }
+
     /// La plus grande place que l'élément prend dans le plan, tous zooms confondus.
     pub fn reach(&self) -> Rect {
         match &self.shape {
@@ -377,7 +398,7 @@ impl Scene {
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         self.items
             .iter()
-            .filter_map(|item| item.on_screen(view))
+            .filter_map(|item| item.painted(view))
             .reduce(|all, one| all.union(&one))
     }
 }

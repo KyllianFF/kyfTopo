@@ -416,8 +416,11 @@ fn les_comptes_viennent_des_textes_ecrits() {
             told(parallel(), BOTH),
             format!("{start}, les noms de ports et les numéros de VLAN.")
         );
-        let said = whole.changes.join("\n");
-        assert!(said.contains("ni ports ni débits"), "{said}");
+        let said = &whole.lacks.as_ref().unwrap().whole;
+        assert!(
+            said.starts_with("sans ports") && said.contains("le plan écrit les ports dès 150"),
+            "{said}"
+        );
         // Des adresses que le plan cache ne sont pas dans l'image.
         let quiet = marked().with_labels(LabelSettings {
             ports: false,
@@ -528,9 +531,9 @@ fn une_etiquette_sans_place_se_dit() {
         (1, "1 étiquette sans place sur le plan n'y est pas"),
         (12, "12 étiquettes sans place sur le plan n'y sont pas"),
     ] {
-        assert_eq!(texts::pictured(None, true, false, waiting, 0)[1], wanted);
+        assert_eq!(texts::pictured(None, true, waiting, 0)[1], wanted);
     }
-    assert_eq!(texts::pictured(None, true, false, 0, 0).len(), 1);
+    assert_eq!(texts::pictured(None, true, 0, 0).len(), 1);
 }
 
 /// Une image n'a pas de survol : un nom coupé y est perdu, et se dit. Un dessin l'écrit en entier ; un nom masqué n'a rien à retrouver.
@@ -777,8 +780,9 @@ fn les_fichiers_a_retoucher_restent_entiers_et_le_png_suit() {
             following: VlanId::new(30),
             ..wish(format, NOTHING)
         };
-        let own = make(&subject(followed()), wish).unwrap();
-        assert_eq!(plain.bytes != own.bytes, format.is_picture(), "{format:?}");
+        let own = make(&subject(followed()), wish.clone()).unwrap();
+        let follows = format.is_picture() || format == Format::Pdf;
+        assert_eq!(plain.bytes != own.bytes, follows, "{format:?}");
         // Un VLAN que le schéma n'a pas : l'image est celle de tous les jours.
         let wish = Wish {
             following: VlanId::new(4_001),
@@ -826,4 +830,107 @@ fn un_nom_coupe_puis_masque_ne_laisse_rien() {
     let made = make(&subject(document), asked(ADDRESSES)).unwrap();
     assert!(!text(&made).contains("10.77"));
     assert!(made.left.is_empty(), "{:?}", made.left.len());
+}
+
+/// Deux switchs d'une page, chacun relié à un équipement d'une autre : le 30 passe vers le premier, et n'est noté que là-bas.
+fn followed_away(there: &str) -> Session {
+    let noted = |list: &str| PortVlans {
+        mode: PortMode::Trunk,
+        tagged: VlanList::parse(list),
+        ..PortVlans::default()
+    };
+    let device = |name: &str, x: f64, list: &str, page: Option<&str>| Device {
+        interfaces: vec![Interface {
+            vlans: Some(noted(list)),
+            ..Interface::new(id("p"), "1/1")
+        }],
+        page: page.map(id),
+        ..Device::new(id(name), "switch", name, Position { x, y: 0.0 })
+    };
+    let devices = vec![
+        device("SW-Quokka", 0.0, "20", None),
+        device("SW-Voisin", 700.0, "20", None),
+        device(there, 0.0, "20,30", Some("p2")),
+        device("SW-Autre", 400.0, "20", Some("p3")),
+    ];
+    let end = |device: &str| End {
+        device: id(device),
+        interface: Some(id("p")),
+    };
+    let links = [("l1", "SW-Quokka", there), ("l2", "SW-Voisin", "SW-Autre")];
+    let links = links.map(|(own, a, b)| Link::new(id(own), end(a), end(b), Medium::Copper));
+    let pages = ["p1", "p2", "p3"].map(|name| kyf_model::Page {
+        id: id(name),
+        name: format!("Salle {name}"),
+    });
+    Session::new(Document::paged("", pages.to_vec(), devices, links.to_vec()).unwrap())
+}
+
+/// Dans une image, un renvoi où le VLAN suivi ne passe pas pâlit en entier ; l'autre garde ses couleurs et dit ce qui cloche.
+#[test]
+fn une_image_palit_les_renvois_ou_le_vlan_ne_passe_pas() {
+    let session = followed_away("FW-Lyrane");
+    for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let wish = Wish {
+            backdrop: Backdrop::Screen(theme),
+            following: VlanId::new(30),
+            ..wish(Format::Svg, NOTHING)
+        };
+        let made = make(&subject, wish).unwrap();
+        let svg = text(&made);
+        assert!(svg.contains("T 30, côté FW-Lyrane seulement"), "{svg}");
+        assert!(!svg.contains("T 20"), "le VLAN 20 ne s'écrit plus");
+        let hex = |[red, green, blue]: [u8; 3]| format!("#{red:02x}{green:02x}{blue:02x}");
+        let pale = |token, kept| hex(kyf_scene::pale::mix(theme, theme.color(token), kept));
+        // La couleur de la ligne qui écrit ce nom.
+        let color = |name: &str| {
+            let line = svg.lines().find(|line| line.contains(&format!(">{name}</text>")));
+            let (_, after) = line.unwrap().split_once(" fill=\"").unwrap();
+            after.split_once('"').unwrap().0.to_owned()
+        };
+        let name = kyf_scene::pale::name(theme);
+        assert_eq!(color("FW-Lyrane"), hex(theme.color(Token::Text)), "{theme:?}");
+        assert_eq!(color("SW-Autre"), pale(Token::Text, name), "{theme:?}");
+        assert_eq!(color("Salle p3"), pale(Token::Second, name), "{theme:?}");
+        let cables = [
+            hex(theme.color(Token::Copper)),
+            pale(Token::Copper, kyf_scene::pale::cable(theme)),
+        ];
+        for cable in cables {
+            assert!(svg.contains(&format!("stroke=\"{cable}\"")), "{theme:?} {cable}");
+        }
+        assert!(svg.contains(&hex(theme.color(Token::Warning))), "{theme:?}");
+        roxmltree::Document::parse(svg).unwrap();
+    }
+}
+
+/// L'étiquette d'un renvoi nomme un équipement d'une autre page : masqué, il n'y est plus, même coupé, et rien ne reste à dire.
+#[test]
+fn un_nom_d_une_autre_page_se_masque_dans_l_etiquette_du_vlan_suivi() {
+    for there in ["FW-Lyrane", "FW-Lyrane du bâtiment des archives"] {
+        let session = followed_away(there);
+        for format in [Format::Svg, Format::Png] {
+            for hidden in [NAMES, BOTH] {
+                let subject = Subject {
+                    saving: session.saving(),
+                    name: "Plan".to_owned(),
+                };
+                let wish = Wish {
+                    following: VlanId::new(30),
+                    ..wish(format, hidden)
+                };
+                let made = make(&subject, wish).unwrap();
+                assert!(made.left.is_empty(), "{there} {format:?} : {:?}", made.left);
+                let told = format!("{:?}", made.session.scene());
+                assert!(told.contains("T 30, côté ") && !told.contains("Lyrane"));
+                if format == Format::Svg {
+                    assert!(text(&made).contains("T 30, côté ") && !text(&made).contains("Lyrane"));
+                }
+            }
+        }
+    }
 }

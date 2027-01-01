@@ -30,6 +30,8 @@ mod importing;
 mod kept;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "presenting.rs"]
+pub(super) mod presenting;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]
@@ -764,6 +766,23 @@ fn un_port_change_se_retrouve_dans_le_fichier() {
         ..link.clone()
     };
     assert_eq!(same, before);
+}
+
+/// Enregistrer garde ce qui se tape : une espace dans un champ où les deux bouts diffèrent n'en efface aucun, dans le fichier non plus.
+#[test]
+fn enregistrer_sur_un_champ_vide_garde_les_deux_bouts() {
+    for blank in [" ", ","] {
+        let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+        let path = bench.folder.at("Siege.kyftopo");
+        let window = &mut bench.window;
+        super::blanks::differing(window);
+        let before = window.state().session().document().clone();
+        super::blanks::into(window, "VLAN tagués");
+        letters(window, blank);
+        bench.save_as(&path);
+        assert_eq!(*bench.window.state().session().document(), before, "{blank:?}");
+        assert_eq!(read(&path), before, "{blank:?}");
+    }
 }
 
 /// Critères 22 à 25.

@@ -29,7 +29,7 @@ impl Drawn {
             area.name = shorten(&mask.text(&area.name), MAX_AREA_NAME).0;
         }
         for note in &mut self.notes {
-            note.text = mask.lines(&note.text, MAX_NOTE);
+            note.text = mask.replacing(|own| own.lines(&note.text, MAX_NOTE));
             note.image = None;
         }
         for relation in &mut self.relations {
@@ -104,7 +104,7 @@ impl Mask {
             Some((end, _)) => own.get(..end).unwrap_or_default().to_owned(),
             None => own,
         };
-        if !self.hidden.any() {
+        if !self.works() {
             return text.to_owned();
         }
         if !text.contains('\n') {

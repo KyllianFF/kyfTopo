@@ -76,6 +76,10 @@ pub enum Omission {
     LostMembers,
     /// Agrégats de trop de ports : seuls les premiers sont repris.
     ShortenedAggregates,
+    /// Agrégats en LACP dont le sens ne se lit pas, notés actifs.
+    GuessedNegotiations,
+    /// Agrégats « statiques », ce que kyfRev écrit d'office : leur négociation n'est pas dite.
+    UnsaidNegotiations,
     /// Zones et cadres.
     Zones,
     /// Notes, textes, formes et images.
@@ -134,6 +138,8 @@ impl Report {
     fn add_losses(&mut self, losses: Losses) {
         self.add(Omission::LabelDetails, usize::from(losses.wrong));
         self.add(Omission::ShortenedTexts, losses.cut);
+        self.add(Omission::GuessedNegotiations, usize::from(losses.guessed));
+        self.add(Omission::UnsaidNegotiations, usize::from(losses.unsaid));
     }
 
     fn add(&mut self, omission: Omission, count: usize) {
@@ -481,6 +487,8 @@ fn read_aggregates(
         let name = given(&mut aggregate.nom, is_last).take(&mut losses.wrong);
         let name = losses.line(&name.unwrap_or_default(), MAX_SHORT_TEXT);
         let vlans = losses.port_vlans(given(&mut aggregate.vlan, is_last));
+        let mode = given(&mut aggregate.mode, is_last);
+        let lacp = losses.negotiation(mode, given(&mut aggregate.lacp, is_last));
         report.add_losses(losses);
         aggregates.push(Aggregate {
             id: object_id(aggregate.id.as_deref())?,
@@ -492,7 +500,7 @@ fn read_aggregates(
             },
             members,
             vlans,
-            lacp: None,
+            lacp,
         });
     }
     Ok(aggregates)

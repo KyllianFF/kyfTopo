@@ -41,9 +41,10 @@ impl Theme {
             Token::Wan | Token::VlanOlive => (0x4f_7a_2e, 0x8f_bf_60),
             Token::HighAvailability | Token::VlanPlum => (0x8b_5d_8f, 0xc7_9a_cb),
             Token::Selection => (0xc9_0f_78, 0xf4_37_89),
+            Token::Warning => (0x8a_4b_00, 0xf0_ab_55),
+            Token::Alert => (0xa5_30_1e, 0xf5_a0_90),
             Token::VlanViolet => (0x6d_3f_d0, 0xb7_9c_f5),
             Token::VlanOrange => (0x9a_52_00, 0xf0_ab_55),
-            Token::Warning => (0x8a_4b_00, 0xf0_ab_55),
         };
         let value: u32 = match self {
             Self::Light => light,
@@ -53,6 +54,7 @@ impl Theme {
                 Token::Plan | Token::Grid => 0x00_00_00,
                 Token::Selection => 0xff_7a_d1,
                 Token::Warning => 0xff_e0_66,
+                Token::Alert => 0xff_a8_a0,
                 Token::Text
                 | Token::Second
                 | Token::Copper
@@ -138,11 +140,11 @@ mod tests {
             for token in [Token::Text, Token::Second] {
                 assert!(contrast(theme.color(token), plan) >= 7.0, "{theme:?} {token:?}");
             }
-            for token in Token::CABLES
-                .into_iter()
-                .chain(Token::VLANS)
-                .chain([Token::Selection, Token::Warning])
-            {
+            for token in Token::CABLES.into_iter().chain(Token::VLANS).chain([
+                Token::Selection,
+                Token::Warning,
+                Token::Alert,
+            ]) {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
             }
             for token in Token::VLANS {

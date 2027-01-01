@@ -5,6 +5,7 @@ mod bundles;
 mod content;
 mod files;
 mod front;
+mod inventory;
 mod port_list;
 mod typed;
 

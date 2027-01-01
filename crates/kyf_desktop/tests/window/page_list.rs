@@ -67,7 +67,7 @@ fn pages_button(window: &Window) -> egui::Rect {
     own.unwrap().rect()
 }
 
-fn open_list(window: &mut Window) {
+pub(crate) fn open_list(window: &mut Window) {
     let place = pages_button(window).center();
     click(window, place, Modifiers::NONE);
     window.run();
@@ -85,7 +85,7 @@ fn rows(window: &Window) -> Vec<(String, egui::Rect)> {
         .collect()
 }
 
-fn row(window: &Window, name: &str) -> egui::Rect {
+pub(crate) fn row(window: &Window, name: &str) -> egui::Rect {
     let rows = rows(window);
     let own = rows.iter().find(|(label, _)| label.starts_with(name));
     assert!(own.is_some(), "{name} n'est pas dans {rows:?}");
@@ -977,7 +977,7 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 10] = [
             ("1-liste", |window| {
                 open_list(window);
                 let place = row(window, "Étage 1").center();
@@ -1027,6 +1027,12 @@ mod images {
                 key(window, Key::ArrowDown);
                 key(window, Key::Delete);
                 key(window, Key::Escape);
+            }),
+            ("11-suivi", |window| {
+                let vlan = kyf_app::model::VlanId::new(30);
+                window.state_mut().session_mut().follow(vlan);
+                settle(window);
+                with(window, Modifiers::COMMAND, Key::PageDown);
             }),
             ("9-lecture", |window| {
                 window.state_mut().session_mut().freeze(true);

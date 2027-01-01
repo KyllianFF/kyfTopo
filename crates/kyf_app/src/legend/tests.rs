@@ -274,3 +274,23 @@ fn temps() {
         );
     }
 }
+
+#[test]
+fn la_legende_ne_liste_que_les_statuts_du_plan() {
+    use kyf_model::{DeviceDetails, Status, noted};
+    let of = |statuses: &[Status]| {
+        let devices = statuses.iter().enumerate().map(|(rank, status)| Device {
+            details: noted(DeviceDetails {
+                status: *status,
+                ..DeviceDetails::default()
+            }),
+            ..Device::new(id(&rank.to_string()), "switch", "", Position::default())
+        });
+        Legend::of(&Document::new("", devices.collect(), Vec::new()).unwrap()).statuses
+    };
+    assert_eq!(of(&[Status::Active, Status::Active]), []);
+    assert_eq!(
+        of(&[Status::Down, Status::Active, Status::Planned, Status::Down]),
+        [Status::Planned, Status::Down]
+    );
+}

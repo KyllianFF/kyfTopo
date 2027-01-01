@@ -18,6 +18,7 @@ pub mod launch;
 pub mod legend;
 pub mod page_texts;
 pub mod plan;
+pub mod presenting;
 mod relations;
 pub mod review;
 pub mod samples;
@@ -51,10 +52,10 @@ pub use kyf_layout::Shortcuts;
 pub use kyf_layout::Texts;
 /// Le trait d'un support.
 pub use kyf_layout::medium_stroke;
-/// Côté du dessin d'un équipement, selon sa taille.
-pub use kyf_layout::side as device_side;
 /// Le cadre d'une zone, et sa couleur sur le plan.
 pub use kyf_layout::{area_frame, area_token, kind_token};
+/// Côté du dessin d'un équipement, selon sa taille.
+pub use kyf_layout::{mark as device_mark, side as device_side};
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;
 /// Le même schéma dans un fichier.

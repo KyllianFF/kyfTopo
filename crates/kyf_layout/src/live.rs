@@ -162,6 +162,8 @@ impl Gesture {
                     let mut own =
                         Device::new(device.id.clone(), Arc::clone(&device.kind), "", device.position);
                     own.size = device.size;
+                    // Son signe le suit.
+                    own.details.clone_from(&device.details);
                     (rank, own)
                 })
                 .collect(),

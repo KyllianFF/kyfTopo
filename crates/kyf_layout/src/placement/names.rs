@@ -121,6 +121,8 @@ pub struct Name {
     device: usize,
     /// Son centre.
     center: Point,
+    /// Ce que son signe prend au-dessus de lui.
+    above: f64,
     /// Ses places, dans l'ordre où elles s'essaient.
     seats: &'static [Seat; 8],
     /// Le nom entier, sur une ligne.
@@ -153,6 +155,7 @@ impl Name {
         Some(Self {
             device: rank,
             center: Point::new(device.position.x, device.position.y),
+            above: crate::body::signed(device).1,
             seats: seats(device),
             form: Form::new(
                 entire.into_iter().collect(),
@@ -314,7 +317,7 @@ impl Name {
             Side::Right => Point::new(body.max.x, middle),
             Side::Left => Point::new(body.min.x, middle),
             Side::Below => Point::new(self.center.x, body.max.y),
-            Side::Above => Point::new(self.center.x, body.min.y),
+            Side::Above => Point::new(self.center.x, body.min.y - self.above),
             Side::Center => self.center,
         };
         Label {
