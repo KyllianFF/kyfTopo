@@ -105,7 +105,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             target
-          key: windows-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          # Les options de `.cargo/config.toml` changent toute la compilation : sans elles ici, l'ancien cache ne servirait plus et ne serait
+          # jamais remplacé.
+          key: windows-dependances-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
 
       - name: Rust, à la version de rust-toolchain.toml
         run: rustup toolchain install
@@ -122,7 +124,19 @@ jobs:
         timeout-minutes: 5
         run: cargo test --package kyf_windows --release --locked -- --ignored --exact trash::tests::la_vraie_corbeille
       - name: Exécutable
-        run: cargo build --package kyf_desktop --release --locked
+        shell: bash
+        run: |
+          set -eu
+          cargo build --package kyf_desktop --release --locked
+          cp target/release/kyftopo.exe "$RUNNER_TEMP/"
+      # Celui que l'on livre, et non celui des essais : ils n'ont pas les mêmes options. Puis le voici entouré de bibliothèques témoins :
+      # aucune ne doit se charger.
+      - name: Programme livré, bibliothèques de Windows seules
+        env:
+          KYFTOPO_BUREAU: "1"
+          KYFTOPO_LIVRE: ${{ runner.temp }}\kyftopo.exe
+        timeout-minutes: 10
+        run: cargo test --workspace --release --locked --test programme -- --include-ignored --nocapture
       # Il n'est demandé que pour Windows, sur une seule ligne : l'ôter par erreur ne casserait aucun essai.
       - name: Lecteur d'écran présent
         shell: bash
