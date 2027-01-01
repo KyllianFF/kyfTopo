@@ -17,6 +17,7 @@ use kyf_model::{
 use kyf_scene::{Point, Token};
 use names::{Way, cut, cut_list, ranges, speed, way};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Le signe entre les deux bouts d'un câble : `1/1 — eth0`. kyfRev écrit `↔`, absent de la police livrée.
 pub const BOTH_ENDS: char = '—';
@@ -69,6 +70,8 @@ pub struct VlanLabel {
     pub stacked: Option<usize>,
     /// Les câbles parallèles pour lesquels elle parle, dans [`Layout::cables`]. Vide si elle ne parle que pour le sien.
     pub cables: Vec<usize>,
+    /// Vrai si elle demande que l'on s'y arrête : voir [`Sign::alert`].
+    pub alert: bool,
 }
 
 impl VlanLabel {
@@ -97,6 +100,24 @@ pub struct CableLabels {
     pub says_speed: bool,
 }
 
+/// Ce qu'un câble dit du seul VLAN que l'on suit : « T 30 ».
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Sign {
+    /// De près : « T 30 », ou « T 30, côté SW-Core seulement ».
+    pub text: String,
+    /// De loin.
+    pub short: String,
+    /// Le texte entier, si `text` l'abrège.
+    pub full: Option<String>,
+    /// La teinte du VLAN, s'il en a une.
+    pub color: Option<Token>,
+    /// Vrai s'il ne passe que d'un côté.
+    pub alert: bool,
+}
+
+/// Ce que dit chaque câble du VLAN suivi, par son identifiant. Les autres ne disent rien de leurs VLAN.
+pub type Signs = HashMap<ObjectId, Arc<Sign>>;
+
 /// Ce qu'une étiquette garde d'un texte sur les VLAN, comme `Trunk · U 1 · T 10,20`, et vrai s'il a fallu le couper.
 pub fn cut_vlans(text: String) -> (String, bool) {
     cut_list(text, MAX_VLAN)
@@ -114,7 +135,15 @@ pub fn device_label<'a>(document: &Document, device: &'a Device) -> DeviceLabel<
 /// Les étiquettes de chaque câble, dans l'ordre de [`Layout::cables`]. `layout` est le tracé de ce document : l'ordre où
 /// l'on voit des câbles parallèles décide de leurs textes.
 pub fn cable_labels(document: &Document, layout: &Layout) -> Vec<CableLabels> {
-    let reader = Reader::new(document);
+    cable_labels_of(document, layout, None)
+}
+
+/// Les mêmes, réduites au VLAN que l'on suit s'il y en a un. Les ports et les débits n'y changent pas.
+pub fn cable_labels_of(document: &Document, layout: &Layout, signs: Option<&Signs>) -> Vec<CableLabels> {
+    let reader = Reader {
+        signs,
+        ..Reader::new(document)
+    };
     let links = document.links();
     let cables: Vec<(&Link, &[Point])> = layout
         .cables
@@ -196,6 +225,8 @@ struct VlanText {
     mode: &'static str,
     rest: String,
     color: Option<Token>,
+    /// Ce qu'il dit du VLAN suivi. Il remplace tout le reste.
+    sign: Option<Arc<Sign>>,
 }
 
 impl VlanText {
@@ -204,6 +235,7 @@ impl VlanText {
             mode,
             rest,
             color: None,
+            sign: None,
         }
     }
 
@@ -212,6 +244,19 @@ impl VlanText {
     }
 
     fn finish(self, prefix: Option<String>, stacked: Option<usize>, cables: Vec<usize>) -> VlanLabel {
+        let prefix = prefix.map(|prefix| cut(prefix, MAX_WHOLE).0);
+        if let Some(sign) = self.sign {
+            return VlanLabel {
+                prefix,
+                text: sign.text.clone(),
+                short: sign.short.clone(),
+                full: sign.full.clone(),
+                color: self.color,
+                stacked,
+                cables,
+                alert: sign.alert,
+            };
+        }
         let whole = [self.mode, &self.rest];
         let whole: Vec<&str> = whole.into_iter().filter(|part| !part.is_empty()).collect();
         let (text, was_cut) = cut_vlans(whole.join(" · "));
@@ -221,13 +266,14 @@ impl VlanText {
             cut_vlans(self.rest.clone()).0
         };
         VlanLabel {
-            prefix: prefix.map(|prefix| cut(prefix, MAX_WHOLE).0),
+            prefix,
             full: was_cut.then(|| cut_list(whole.join(" · "), MAX_FULL).0),
             text,
             short,
             color: self.color,
             stacked,
             cables,
+            alert: false,
         }
     }
 }
@@ -285,6 +331,8 @@ struct Reader<'a> {
     owners: HashMap<PortKey<'a>, &'a Aggregate>,
     /// La teinte de chaque VLAN déclaré. Le premier d'un même numéro compte.
     colors: HashMap<VlanId, Option<Token>>,
+    /// Ce que dit chaque câble du VLAN suivi.
+    signs: Option<&'a Signs>,
 }
 
 fn port_key(end: &End) -> Option<PortKey<'_>> {
@@ -316,6 +364,7 @@ impl<'a> Reader<'a> {
             ports: ports.collect(),
             owners,
             colors,
+            signs: None,
         }
     }
 
@@ -385,6 +434,14 @@ impl<'a> Reader<'a> {
 
     /// Ce qu'un câble dit de son mode : les deux bouts sont en trunk, ou aucun ne l'est et l'un a son VLAN d'accès.
     fn mode_text(&self, link: &'a Link) -> Option<VlanText> {
+        if let Some(signs) = self.signs {
+            let sign = signs.get(&link.id)?;
+            return Some(VlanText {
+                color: sign.color,
+                sign: Some(Arc::clone(sign)),
+                ..VlanText::new("", sign.text.clone())
+            });
+        }
         let ends = [self.vlans(&link.a), self.vlans(&link.b)];
         if ends.into_iter().all(is_trunk) {
             let vlans = ends.into_iter().flatten().find_map(|vlans| {
@@ -408,6 +465,10 @@ impl<'a> Reader<'a> {
 
     /// Ce qu'un câble écrit de ses VLAN, si `mode` est ce qu'il dit de son mode, ou ce qu'un voisin dit déjà pour lui.
     fn written_vlan(&self, link: &'a Link, mode: Option<VlanText>) -> Option<VlanText> {
+        // Le VLAN suivi se dit toujours, même sur un plan qui cache les siens.
+        if self.signs.is_some() {
+            return mode;
+        }
         let settings = self.document.labels();
         let mode_shown = settings.vlans != VlanLabels::Hidden;
         if settings.compact {
@@ -443,7 +504,7 @@ impl<'a> Reader<'a> {
 
     /// Ce qu'un câble écrit de ses VLAN, sans regarder ses voisins.
     fn own_vlan(&self, link: &'a Link) -> Option<VlanText> {
-        let shown = self.document.labels().vlans != VlanLabels::Hidden;
+        let shown = self.signs.is_some() || self.document.labels().vlans != VlanLabels::Hidden;
         self.written_vlan(link, shown.then(|| self.mode_text(link)).flatten())
     }
 
@@ -474,7 +535,8 @@ impl<'a> Reader<'a> {
                     .get(&pair(link))
                     .is_some_and(|(first, same)| *same && *first != rank)
             };
-            if settings.vlans == VlanLabels::Hidden || (is_plain(link) && repeats()) {
+            let is_hidden = self.signs.is_none() && settings.vlans == VlanLabels::Hidden;
+            if is_hidden || (is_plain(link) && repeats()) {
                 modes[rank] = None;
             }
         }
@@ -706,8 +768,9 @@ impl<'a> Reader<'a> {
             start.x <= end.x
         };
         let sides = if is_direct { [0, 1] } else { [1, 0] };
-        let several = settings.len() > 1;
         let is_stack = settings.iter().filter(|(text, _)| text.is_some()).count() > 1;
+        // Quand on suit un VLAN, les câbles où il ne passe pas pâlissent : inutile de nommer les autres.
+        let several = settings.len() > 1 && (is_stack || self.signs.is_none());
         let written = settings
             .into_iter()
             .filter_map(|(text, cables)| Some((text?, cables)));

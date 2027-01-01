@@ -424,14 +424,7 @@ fn document_names(window: &Window) -> usize {
 #[test]
 fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
     let mut window = build(builder(Theme::Light, [1440.0, 900.0], 1.0), Sample::Siege);
-    for name in [
-        "Page 1 sur 1",
-        "Vue : Physique",
-        "Présenter",
-        "Relation",
-        "Zone",
-        "Texte",
-    ] {
+    for name in ["Page 1 sur 1", "Présenter", "Relation", "Zone", "Texte"] {
         let node = window.get_by_role_and_label(Role::Button, name);
         let node = node.accesskit_node();
         assert!(node.is_disabled(), "{name}");
@@ -530,7 +523,7 @@ fn ce_que_la_barre_ne_montre_pas_est_dans_son_menu() {
     window.get_by_label("Autres commandes").click();
     window.run();
     for (name, is_soon) in [
-        ("Vue physique", true),
+        ("Vue physique", false),
         ("Revue", false),
         ("Présenter", true),
         ("Exporter…", false),
