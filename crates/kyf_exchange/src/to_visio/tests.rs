@@ -37,9 +37,9 @@ fn export(document: &Document, options: &Options) -> Export {
     write(document, &kyf_layout::layout(document), options).unwrap()
 }
 
-fn read_back(bytes: &[u8]) -> visio::Page {
+fn read_back(bytes: &[u8]) -> crate::drawio::OnePage {
     let import = visio::read(bytes).unwrap_or_else(|error| panic!("{error}"));
-    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    let [page] = <[_; 1]>::try_from(import.split()).unwrap();
     page
 }
 
@@ -458,7 +458,7 @@ fn un_nom_corrige_dans_visio_se_relit() {
 }
 
 /// Deux switchs reliés, et la page de Visio où ils sont, changée par `change`.
-fn changed(change: impl Fn(&str) -> String) -> visio::Page {
+fn changed(change: impl Fn(&str) -> String) -> crate::drawio::OnePage {
     let devices = ["a", "b"].map(|name| {
         Device::new(
             id(name),

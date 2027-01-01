@@ -34,7 +34,7 @@ pub const STOP: &str = "Arrêter";
 /// Le titre du compte rendu.
 pub const REPORT: &str = "Avant de garder";
 /// Au-dessus des pages.
-pub const PAGES: &str = "Chaque page devient un schéma, dans son onglet.";
+pub const PAGES: &str = "Les pages cochées arrivent dans un seul schéma.";
 /// Regarder une ligne sur le plan.
 pub const SEE: &str = "Voir";
 /// Regarder les formes à confirmer.
@@ -81,6 +81,13 @@ fn many(number: usize, one: &str, several: &str) -> String {
 pub fn reading(path: &Path) -> String {
     format!("Lecture de «\u{a0}{}\u{a0}»", file_name(path))
 }
+
+/// Le titre de l'attente, quand le schéma des pages cochées se refait.
+pub fn making(path: &Path) -> String {
+    format!("Préparation de «\u{a0}{}\u{a0}»", file_name(path))
+}
+/// Sous ce titre.
+pub const MAKING: &str = "Les pages cochées se réunissent. «\u{a0}Arrêter\u{a0}» revient au compte rendu.";
 
 /// « Page 2 sur 3 : Étage 1 ». Rien tant que le disque n'a pas répondu.
 pub fn page(progress: Option<&Progress>) -> String {
@@ -132,7 +139,7 @@ pub fn origin(draft: &Draft) -> String {
     format!("«\u{a0}{}\u{a0}» · {pages}", file_name(&draft.path))
 }
 
-/// Ce que contient une page sans équipement : « : 2 textes et 1 zone laissés ». Rien si elle est vide.
+/// Ce qu'une page sans équipement ne donne pas : « 2 textes et 1 zone laissés ». Rien si elle est vide.
 fn left_there(page: &Page) -> String {
     let number = |reason| page.report.note(reason).map_or(0, |note| note.count);
     let (zones, all) = (
@@ -164,7 +171,7 @@ fn left_there(page: &Page) -> String {
         (1, 0) => "laissé",
         _ => "laissés",
     };
-    format!("\u{a0}: {list} {left}")
+    format!("{list} {left}")
 }
 
 /// Des fichiers demandés avec celui que l'on vient d'arrêter.
@@ -179,12 +186,24 @@ pub fn unread(number: usize) -> String {
 /// Les comptes d'une page.
 pub fn holds(page: &Page) -> String {
     let taken = page.report.taken;
-    if taken.devices == 0 {
-        return format!("Aucun équipement{}", left_there(page));
+    let mut parts = if taken.devices == 0 {
+        vec!["Aucun équipement".to_owned()]
+    } else {
+        let devices = many(taken.devices, "équipement", "équipements");
+        vec![devices, many(taken.links, "câble", "câbles")]
+    };
+    for (number, one, several) in [(taken.areas, "zone", "zones"), (taken.notes, "texte", "textes")] {
+        if number > 0 {
+            parts.push(many(number, one, several));
+        }
     }
-    let devices = many(taken.devices, "équipement", "équipements");
-    let links = many(taken.links, "câble", "câbles");
-    format!("{devices}, {links}")
+    let gap = if parts.len() == 1 { "\u{a0}: " } else { "\u{a0}; " };
+    let all = parts.join(", ");
+    let left = left_there(page);
+    if taken.devices > 0 || left.is_empty() {
+        return all;
+    }
+    format!("{all}{gap}{left}")
 }
 
 /// « 24 équipements, 31 câbles, 18 adresses, 12 noms de ports, 4 VLAN. »
@@ -193,6 +212,8 @@ pub fn taken(draft: &Draft) -> String {
     let all = [
         (taken.devices, "équipement", "équipements"),
         (taken.links, "câble", "câbles"),
+        (taken.areas, "zone", "zones"),
+        (taken.notes, "texte", "textes"),
         (taken.addresses, "adresse", "adresses"),
         (taken.ports, "nom de port", "noms de ports"),
         (taken.vlans, "VLAN", "VLAN"),
@@ -248,7 +269,7 @@ fn examples(texts: &[&str]) -> String {
 }
 
 /// Les raisons, dans l'ordre où elles se lisent.
-pub(super) const APPROXIMATED: [Reason; 20] = [
+pub(super) const APPROXIMATED: [Reason; 22] = [
     Reason::TouchingCable,
     Reason::GroupedCable,
     Reason::Arrow,
@@ -258,6 +279,7 @@ pub(super) const APPROXIMATED: [Reason; 20] = [
     Reason::SharedPort,
     Reason::UnnamedDevice,
     Reason::ShortenedText,
+    Reason::ShortenedList,
     Reason::MovedObject,
     Reason::FoldedGroup,
     Reason::PlacedLabel,
@@ -269,15 +291,17 @@ pub(super) const APPROXIMATED: [Reason; 20] = [
     Reason::StrayObject,
     Reason::MergedPage,
     Reason::HalfReadVlan,
+    Reason::OtherVlanName,
 ];
-pub(super) const LEFT_OUT: [Reason; 38] = [
+pub(super) const LEFT_OUT: [Reason; 41] = [
+    Reason::UnreadPage,
     Reason::LooseCable,
     Reason::CableToDrawing,
     Reason::CableToOtherPage,
+    Reason::VlanOfOtherPage,
     Reason::LoopCable,
     Reason::Relation,
     Reason::CableText,
-    Reason::CableName,
     Reason::ExtraPort,
     Reason::EmptyAggregate,
     Reason::LostMember,
@@ -291,6 +315,8 @@ pub(super) const LEFT_OUT: [Reason; 38] = [
     Reason::Details(Detailed::Links),
     Reason::Details(Detailed::Vlans),
     Reason::Details(Detailed::Aggregates),
+    Reason::Details(Detailed::Areas),
+    Reason::Details(Detailed::Notes),
     Reason::Details(Detailed::Pages),
     Reason::Details(Detailed::Schema),
     Reason::HardwareModel,
@@ -385,6 +411,10 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "équipements sans nom, nommés d'après leur type",
         ),
         Reason::ShortenedText => ("texte trop long, raccourci", "textes trop longs, raccourcis"),
+        Reason::ShortenedList => (
+            "liste trop longue, raccourcie",
+            "listes trop longues, raccourcies",
+        ),
         Reason::MovedObject => (
             "objet hors du plan, ramené dedans",
             "objets hors du plan, ramenés dedans",
@@ -430,8 +460,19 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "place ou tracé sans page connue, ou en double",
             "places ou tracés sans page connue, ou en double",
         ),
-        Reason::CableToOtherPage => ("câble d'une page à une autre", "câbles d'une page à une autre"),
-        Reason::CableName => ("nom de câble", "noms de câbles"),
+        Reason::CableToOtherPage => (
+            "câble d'un équipement gardé, sur une page non cochée",
+            "câbles d'équipements gardés, sur une page non cochée",
+        ),
+        Reason::VlanOfOtherPage => (
+            "VLAN qui ne sert qu'à une page non cochée",
+            "VLAN qui ne servent qu'à des pages non cochées",
+        ),
+        Reason::UnreadPage => ("page illisible", "pages illisibles"),
+        Reason::OtherVlanName => (
+            "VLAN nommé autrement sur une autre page, repris sous le premier nom",
+            "VLAN nommés autrement sur une autre page, repris sous leur premier nom",
+        ),
         Reason::EmptyAggregate => (
             "agrégat sans équipement ou sans port connu",
             "agrégats sans équipement ou sans port connu",
@@ -461,6 +502,8 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
                 Detailed::Links => many(number, "câble", "câbles"),
                 Detailed::Vlans => many(number, "VLAN", "VLAN"),
                 Detailed::Aggregates => many(number, "agrégat", "agrégats"),
+                Detailed::Areas => many(number, "zone", "zones"),
+                Detailed::Notes => many(number, "texte", "textes"),
                 Detailed::Pages => many(number, "page", "pages"),
                 Detailed::Schema => "le schéma".to_owned(),
             };
@@ -532,7 +575,12 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         Reason::KyfrevExtra => return "Des repères ajoutés par kyfRev ou kyfTopo".to_owned(),
     };
     let examples = match reason {
-        Reason::Zone | Reason::CableText | Reason::BackgroundPage | Reason::MergedPage => examples(texts),
+        Reason::Zone
+        | Reason::CableText
+        | Reason::BackgroundPage
+        | Reason::MergedPage
+        | Reason::UnreadPage
+        | Reason::OtherVlanName => examples(texts),
         _ => String::new(),
     };
     format!("{}{examples}", many(number, one, several))

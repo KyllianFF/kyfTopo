@@ -62,17 +62,14 @@ fn of(session: &Session, format: Format, hidden: Hidden, apart: &[usize]) -> Mad
 /// Le nom de chaque page d'un dessin, et ses équipements.
 fn read(made: &Made) -> Vec<(String, Vec<String>)> {
     let names = |document: &Document| document.devices().iter().map(|own| own.name.clone()).collect();
-    if made.wish.format == Format::DrawIo {
-        let pages = drawio::read(&made.bytes).unwrap().pages;
-        return pages
-            .iter()
-            .map(|page| (page.name.clone(), names(&page.document)))
-            .collect();
-    }
-    let pages = visio::read(&made.bytes).unwrap().pages;
+    let import = if made.wish.format == Format::DrawIo {
+        drawio::read(&made.bytes).unwrap()
+    } else {
+        visio::read(&made.bytes).unwrap()
+    };
+    let pages = import.pages.iter().enumerate();
     pages
-        .iter()
-        .map(|page| (page.name.clone(), names(&page.document)))
+        .map(|(rank, page)| (page.name.clone(), names(&import.document.on_page(rank))))
         .collect()
 }
 
@@ -146,21 +143,12 @@ fn le_fichier_pour_kyfrev_a_tout_le_schema() {
     let session = three();
     let made = of(&session, Format::KyfRev, NOTHING, &[]);
     assert_eq!(made.changes, [super::super::back::IMPORTED]);
-    let pages = kyfrev::read_with(&made.bytes, |_| true).unwrap().pages;
-    assert_eq!(pages.len(), 3);
-    let places = |document: &Document| -> Vec<_> {
-        let devices = document.devices().iter();
-        devices
-            .map(|own| (own.name.clone(), own.position, own.address.clone()))
-            .collect()
-    };
-    let whole = std::sync::Arc::new(session.document().clone());
-    for (rank, page) in pages.iter().enumerate() {
-        let own = whole.on_page(rank);
-        assert_eq!(places(&page.document), places(&own), "page {rank}");
-        assert_eq!(page.document.links().len(), own.links().len());
-    }
-    assert_eq!((made.names, made.addresses), (4, 4));
+    let import = kyfrev::read_with(&made.bytes, |_| true).unwrap();
+    let (read, own) = (import.document.explicit(), session.document().explicit());
+    assert_eq!((read.devices(), read.links()), (own.devices(), own.links()));
+    // Une page sans nom reçoit celui que l'écran lui donnait.
+    let names: Vec<&str> = read.pages().iter().map(|page| &*page.name).collect();
+    assert_eq!(names, ["Accueil", "Étage de FW-Lyrane", "Page 3"]);
     let text = String::from_utf8(made.bytes.to_vec()).unwrap();
     assert!(text.contains("\"SRV-Ibis\"") && text.contains("\"ailleurs\""));
     // Masqué, tout y est remplacé, identifiants compris.

@@ -93,8 +93,9 @@ fn check_sheets(name: &str, document: &Document, ranks: &[usize]) -> Export {
     let export = write_pages(&sheets, LOOK).unwrap();
     check_syntax(name, &export.text);
     let import = drawio::read(export.text.as_bytes()).unwrap();
-    assert_eq!(import.pages.len(), sheets.len(), "{name}");
-    for (sheet, page) in sheets.iter().zip(&import.pages) {
+    let pages = import.split();
+    assert_eq!(pages.len(), sheets.len(), "{name}");
+    for (sheet, page) in sheets.iter().zip(&pages) {
         assert_eq!(page.name, one_line(sheet.name), "{name}");
         // Seule, la page a le même compte rendu que dans un fichier à elle.
         let alone = write_pages(&[*sheet], LOOK).unwrap();

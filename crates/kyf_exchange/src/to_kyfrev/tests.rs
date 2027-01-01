@@ -303,8 +303,26 @@ fn check_pages(name: &str, document: &Document) {
     let import = kyfrev::read_with(export.text.as_bytes(), |_| true)
         .unwrap_or_else(|error| panic!("{name} : {error}"));
     let document = Arc::new(document.clone());
-    assert_eq!(import.pages.len(), document.page_count(), "{name}");
-    for (rank, page) in import.pages.iter().enumerate() {
+    // Le schéma entier, moins ce que le format ne porte pas.
+    let whole = document.explicit();
+    let notes = whole.notes().iter().filter(|note| has_note(note)).cloned();
+    let carried = (*whole)
+        .clone()
+        .with_relations(Vec::new())
+        .and_then(|own| own.with_ignored(Vec::new()))
+        .and_then(|own| own.with_notes(notes.collect()))
+        .unwrap();
+    let (own, read) = (carried.explicit(), import.document.explicit());
+    assert_eq!(own.devices(), read.devices(), "{name}");
+    assert_eq!(own.links(), read.links(), "{name}");
+    assert_eq!(own.vlans(), read.vlans(), "{name}");
+    assert_eq!(own.aggregates(), read.aggregates(), "{name}");
+    assert_eq!(own.areas(), read.areas(), "{name}");
+    assert_eq!(own.notes(), read.notes(), "{name}");
+    assert_eq!(own, read, "{name}");
+    let pages = import.split();
+    assert_eq!(pages.len(), document.page_count(), "{name}");
+    for (rank, page) in pages.iter().enumerate() {
         if document.pages().len() > 1 {
             assert_eq!(page.name, document.pages()[rank].name, "{name}");
         }

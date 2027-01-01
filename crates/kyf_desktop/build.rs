@@ -23,9 +23,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../kyf_windows/link.rs");
     println!("cargo:rerun-if-changed={ICON}");
-    // Le système visé, pas celui qui compile.
-    let target = |name| std::env::var(name).unwrap_or_default();
-    if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "msvc" {
+    if !link::programs() {
         return Ok(());
     }
     let resources = resources(&std::fs::read(ICON)?)?;
@@ -35,12 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Ce que reçoit l'éditeur de liens. L'essai `programme` joue le programme : il se lie comme lui.
+/// Joint les ressources au programme.
 fn options(resources: &Path) {
-    for option in link::only_system_libraries() {
-        println!("cargo:rustc-link-arg-bins={option}");
-        println!("cargo:rustc-link-arg-tests={option}");
-    }
     println!("cargo:rustc-link-arg-bins={}", resources.display());
     // Le nôtre est dans le fichier `.res`.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");

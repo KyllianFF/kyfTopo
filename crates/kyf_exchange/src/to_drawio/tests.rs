@@ -102,9 +102,9 @@ fn export(document: &Document, options: &Options) -> Export {
     write(document, &kyf_layout::layout(document), options).unwrap()
 }
 
-fn read_back(text: &str) -> drawio::Page {
+fn read_back(text: &str) -> drawio::OnePage {
     let import = drawio::read(text.as_bytes()).unwrap_or_else(|error| panic!("{error}\n{text}"));
-    let [page] = <[_; 1]>::try_from(import.pages).unwrap();
+    let [page] = <[_; 1]>::try_from(import.split()).unwrap();
     page
 }
 
@@ -405,7 +405,7 @@ pub(crate) fn check_read(
     document: &Document,
     options: &Options,
     report: &Report,
-    page: &drawio::Page,
+    page: &drawio::OnePage,
     is_moved: bool,
 ) {
     let shown = page.document.clone().with_labels(all_labels());
@@ -593,7 +593,7 @@ fn un_dessin_draw_io_repris_se_reecrit() {
         include_str!("../../../../testdata/drawio/siege-compresse.drawio"),
         include_str!("../../../../testdata/drawio/rectangles.xml"),
     ] {
-        for page in drawio::read(source.as_bytes()).unwrap().pages {
+        for page in drawio::read(source.as_bytes()).unwrap().split() {
             let document = page.document.with_labels(all_labels());
             check(&page.name, &document, &Options::default());
         }

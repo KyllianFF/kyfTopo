@@ -18,26 +18,20 @@ workspace = true
 [dependencies]
 kyf_app.workspace = true
 kyf_scene.workspace = true
+kyf_ui.workspace = true
 eframe.workspace = true
-resvg.workspace = true
 
-# Un seul moteur de dessin par système : Direct3D 12 sous Windows. Ailleurs, juste de quoi compiler et essayer.
+# Le moteur de dessin et le lecteur d'écran de chaque système sont choisis par `kyf_ui`.
 [target.'cfg(windows)'.dependencies]
-# Le lecteur d'écran. À remettre ailleurs avant d'y livrer kyfTopo : sous Linux, il amène zbus 5, que RUSTSEC-2026-0752 signale.
-eframe = { workspace = true, features = ["accesskit"] }
-wgpu = { workspace = true, features = ["dx12"] }
 kyf_windows.workspace = true
 rfd.workspace = true
-
-[target.'cfg(not(windows))'.dependencies]
-eframe = { workspace = true, features = ["x11"] }
-wgpu = { workspace = true, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
 egui_kittest.workspace = true
 skrifa.workspace = true
 png.workspace = true
 egui-wgpu.workspace = true
+wgpu.workspace = true
 pollster.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]

@@ -11,7 +11,7 @@
   - `/DELAYLOAD`, à l'édition de liens : avant `main`, il n'y a que le cœur de Windows (`kernel32`, `ntdll`). Tout le reste attend son premier appel, donc la protection d'avant.
   - Le moteur C en statique (`crt-static`) : `VCRUNTIME140.dll` n'est plus demandée. Un Windows neuf peut ne pas l'avoir, et kyfTopo ne s'y ouvrirait pas.
 - **Si Windows refuse la deuxième**, kyfTopo ne s'ouvre pas.
-- **Ces options ne se perdent pas en silence.** `crt-static` est dans `.cargo/config.toml`, qu'une variable `RUSTFLAGS` remplace : le programme refuse alors de se compiler pour livrer. Les autres viennent de `crates/kyf_windows/link.rs`, que `build.rs` reprend : l'installateur et le désinstallateur feront de même. L'essai `programme` lit l'exécutable fini, et refuse toute autre bibliothèque au lancement.
+- **Ces options ne se perdent pas en silence.** `crt-static` est dans `.cargo/config.toml`, qu'une variable `RUSTFLAGS` remplace : `kyf_windows`, dont dépend tout programme, refuse alors de se compiler pour livrer. Les autres viennent de `crates/kyf_windows/link.rs`, que `build.rs` reprend. L'installateur et le désinstallateur feront de même : `cargo xtask architecture` refuse un programme qui l'oublie. Le choix du compilateur de dessins est dans `kyf_ui::graphics`, pour toutes nos fenêtres. L'essai `programme` lit l'exécutable fini, et refuse toute autre bibliothèque au lancement.
 - **Icône, version et manifeste** viennent d'un fichier `.res` que `build.rs` écrit lui-même. L'icône se refait avec `cargo xtask icone`, d'après les trois dessins de `assets/app`. La fenêtre prend la même.
 - **Le manifeste** ne demande aucun droit de plus (`asInvoker`) et reprend le réglage des écrans que winit fait déjà.
 

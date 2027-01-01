@@ -10,8 +10,9 @@ fn check_sheets(name: &str, document: &Document, ranks: &[usize]) -> Export {
     let export = write_pages(&sheets, LOOK).unwrap();
     check_syntax(name, &export.bytes);
     let import = visio::read(&export.bytes).unwrap();
-    assert_eq!(import.pages.len(), sheets.len(), "{name}");
-    for (sheet, page) in sheets.iter().zip(&import.pages) {
+    let pages = import.split();
+    assert_eq!(pages.len(), sheets.len(), "{name}");
+    for (sheet, page) in sheets.iter().zip(&pages) {
         let alone = write_pages(&[*sheet], LOOK).unwrap();
         if sheet.document.devices().is_empty() {
             assert!(page.document.devices().is_empty(), "{name}");

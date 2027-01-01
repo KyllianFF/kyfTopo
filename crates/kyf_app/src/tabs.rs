@@ -213,8 +213,6 @@ pub enum Notice {
     Back(String),
     /// Un dessin d'un autre programme est devenu ce schéma.
     Imported(String),
-    /// Un dessin est devenu autant de schémas.
-    AllImported(usize),
     /// Une demande a échoué ; rien n'a changé.
     Failed(String, Failure),
     /// Windows refuse encore d'écrire, alors que l'utilisateur vient de le demander.
@@ -623,31 +621,18 @@ impl Tabs {
         self.add_work(spare.session, &title, spare.secrecy, now)
     }
 
-    /// Des schémas lus dans un dessin, chacun dans son onglet et sans fichier. Le premier se voit ; un schéma vide intact, si c'est lui que
-    /// l'on regarde, leur laisse sa place.
+    /// Un schéma lu dans un dessin, dans son onglet et sans fichier. Il se voit tout de suite ; un schéma vide intact, si c'est lui que l'on
+    /// regarde, lui laisse sa place.
     pub fn import(&mut self, kept: Kept, now: Duration) {
-        let count = kept.schemas.len();
-        if count == 0 {
-            return;
-        }
         let rank = self.make_room();
-        let mut first = None;
-        for (place, (title, mut session)) in kept.schemas.into_iter().enumerate() {
-            session.set_kept(None);
-            let work = Work::start();
-            let title = self.unique(&title);
-            let keeping = Keeping::loose(work, title.clone(), &session, kept.secrecy, now);
-            self.insert(rank + place, Tab::new(session, keeping));
-            first = first.or(Some((work, title)));
-        }
-        let Some((work, title)) = first else { return };
+        let mut session = *kept.session;
+        session.set_kept(None);
+        let work = Work::start();
+        let title = self.unique(&kept.title);
+        let keeping = Keeping::loose(work, title.clone(), &session, kept.secrecy, now);
+        self.insert(rank, Tab::new(session, keeping));
         self.show(work, now);
-        let notice = if count == 1 {
-            Notice::Imported(title)
-        } else {
-            Notice::AllImported(count)
-        };
-        self.events.push_back(Event::Said(work, notice));
+        self.events.push_back(Event::Said(work, Notice::Imported(title)));
     }
 
     /// Un travail qui n'est dans aucun fichier : sa copie de reprise s'écrit tout de suite.

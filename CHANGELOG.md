@@ -74,11 +74,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ports et débits au bout de chaque câble à partir de 150 %.
 - Le survol montre les étiquettes qui attendaient leur place, et une bulle donne la liste entière des VLAN quand elle est abrégée.
 - La recherche trouve aussi un équipement par son adresse. Entrée le choisit et lui donne le clavier : les flèches et Suppr agissent sur lui.
-- Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
+- Lecture des schémas de kyfRev, avec le compte de ce qui n'est pas repris.
 - Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte.
 - Lecture des dessins draw.io, en clair ou compressés, page par page : équipements reconnus à leur icône, câbles, ports, VLAN et adresses quand le dessin les dit sans doute. Tout ce qui est approché ou laissé est compté, avec sa raison.
 - Lecture des dessins Visio (`.vsdx`), avec les mêmes règles et le même compte rendu : équipements reconnus au nom de leur forme, câbles collés ou posés, textes, adresses. Les fichiers avec macros et les anciens `.vsd` sont refusés, avec la marche à suivre. Aucune formule n'est évaluée. Pas encore essayée sur un vrai fichier de Visio.
-- « Importer un schéma… », « Ouvrir… », le dépôt sur la fenêtre et le lancement lisent aussi les schémas de kyfRev (`.json`, export « Modèle complet ») : chaque page devient un schéma. Le compte rendu nomme ce qui n'est pas repris : zones, notes, relations, câbles d'une page à une autre, et les informations comme le fabricant, le site ou les adresses MAC, sans jamais montrer leur valeur. Un câble vers un équipement absent est laissé, un support inconnu devient du cuivre, une page en double est réunie à l'autre : le compte rendu le dit.
+- « Importer un schéma… », « Ouvrir… », le dépôt sur la fenêtre et le lancement lisent aussi les schémas de kyfRev (`.json`, export « Modèle complet »). Le compte rendu nomme ce qui n'est pas repris, sans jamais montrer de valeur. Un câble vers un équipement absent est laissé, un support inconnu devient du cuivre, une page en double est réunie à l'autre : le compte rendu le dit.
 - « Importer un schéma… » lit les dessins draw.io et Visio : on dépose le fichier ou on le choisit, puis un compte rendu dit ce qui est repris, approché et laissé, avec le type de chaque forme inconnue à confirmer. Rien n'est posé avant « Garder », et le fichier d'origine ne change pas. Un fichier Visio à macros, protégé ou trop ancien dit comment en faire un fichier qui se lit.
 - Écriture d'un schéma en dessin draw.io, tel qu'il se voit : icônes, noms, adresses, câbles avec leurs coudes, étiquettes de ports et de VLAN, en clair ou en foncé. Noms et adresses peuvent être masqués, et ce que le schéma cache n'est pas dans le fichier. Pas encore ouvert dans draw.io.
 - Écriture d'un schéma en dessin Visio (`.vsdx`), avec les mêmes règles, le même masquage et le même compte rendu : icônes en tracés nets, câbles collés à leurs équipements, étiquettes, légende, en clair ou en foncé. Expérimental : jamais ouvert dans Visio.
@@ -126,6 +126,12 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
+- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
+- Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
+- Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
+- Exporter plusieurs pages d'un coup vers draw.io et Visio : vous cochez les pages, et les renvois d'une page à l'autre restent des liens.
+- Exporter vers kyfRev (.json), toujours dans un nouveau fichier. Ce que kyfRev ne sait pas garder est dit avant.
 
 ### Corrigé
 
