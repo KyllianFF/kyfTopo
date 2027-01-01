@@ -254,6 +254,12 @@ fn listed(texts: &[&str], others: usize) -> String {
     }
 }
 
+/// « 10, 20 et 30 » : les premiers, et combien d'autres.
+fn first_of(texts: &[&str]) -> String {
+    let shown = &texts[..texts.len().min(NAMED)];
+    listed(shown, texts.len() - shown.len())
+}
+
 /// « : « Étage 1 », « Baie » et 4 autres ».
 fn examples(texts: &[&str]) -> String {
     if texts.is_empty() {
@@ -269,7 +275,7 @@ fn examples(texts: &[&str]) -> String {
 }
 
 /// Les raisons, dans l'ordre où elles se lisent.
-pub(super) const APPROXIMATED: [Reason; 22] = [
+pub(super) const APPROXIMATED: [Reason; 24] = [
     Reason::TouchingCable,
     Reason::GroupedCable,
     Reason::Arrow,
@@ -292,6 +298,8 @@ pub(super) const APPROXIMATED: [Reason; 22] = [
     Reason::MergedPage,
     Reason::HalfReadVlan,
     Reason::OtherVlanName,
+    Reason::TwinVlan,
+    Reason::UnusedVlan,
 ];
 pub(super) const LEFT_OUT: [Reason; 41] = [
     Reason::UnreadPage,
@@ -468,6 +476,22 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
             "VLAN qui ne sert qu'à une page non cochée",
             "VLAN qui ne servent qu'à des pages non cochées",
         ),
+        // Le nom d'un VLAN gardé dans le doute se lira dans le schéma : la phrase le dit.
+        Reason::TwinVlan => {
+            let kept = if number < 2 {
+                "gardé avec tous ses noms"
+            } else {
+                "gardés avec tous leurs noms"
+            };
+            let numbers = first_of(texts);
+            return format!(
+                "VLAN {numbers}, plusieurs fois dans le fichier\u{a0}: {kept}, rien ne dit lequel sert à quelle page"
+            );
+        }
+        Reason::UnusedVlan => (
+            "VLAN sans usage, gardé avec son nom",
+            "VLAN sans usage, gardés avec leurs noms",
+        ),
         Reason::UnreadPage => ("page illisible", "pages illisibles"),
         Reason::OtherVlanName => (
             "VLAN nommé autrement sur une autre page, repris sous le premier nom",
@@ -581,6 +605,7 @@ pub(super) fn line(reason: Reason, number: usize, texts: &[&str]) -> String {
         | Reason::MergedPage
         | Reason::UnreadPage
         | Reason::OtherVlanName => examples(texts),
+        Reason::UnusedVlan => format!("\u{a0}: {}", first_of(texts)),
         _ => String::new(),
     };
     format!("{}{examples}", many(number, one, several))
