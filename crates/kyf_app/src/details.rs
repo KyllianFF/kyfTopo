@@ -143,6 +143,7 @@ fn port_named(name: &str) -> String {
     }
 }
 
-fn device_named(name: &str) -> &str {
-    named(name)
+/// Le nom d'un équipement tel qu'il se montre : sur une ligne, sans signe invisible. Le fichier garde le sien.
+pub fn device_named(name: &str) -> String {
+    named(&kyf_model::one_line(name)).to_owned()
 }

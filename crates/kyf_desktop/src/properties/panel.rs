@@ -19,7 +19,6 @@ use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
-use kyf_app::texts;
 use kyf_scene::font::Face;
 
 /// Hauteur de l'en-tête et de la rangée des onglets, filet compris.
@@ -40,6 +39,8 @@ const COUNT: f32 = 4.0;
 const BODY_PAD: Vec2 = vec2(12.0, 11.0);
 const ROWS: f32 = 9.0;
 const UNDER_LABEL: f32 = 3.0;
+/// Un équipement dont la place ne bouge pas.
+const LOCKED: &str = "Verrouillé";
 /// Le bouton « ··· », et sa liste.
 const MORE: &str = "Actions sur l'équipement";
 const MENU: f32 = 230.0;
@@ -78,6 +79,7 @@ impl Properties {
             ui.max_rect().min,
             refusal.as_deref().unwrap_or_default(),
         );
+        announce(ui, "saisie gardée", ui.max_rect().min, &self.said);
         let Some((room, target)) = self.room.zip(self.target.clone()) else {
             return asks;
         };
@@ -88,7 +90,7 @@ impl Properties {
         };
         let title = single.as_ref().map_or_else(
             || details::several(target.devices.len(), target.cables),
-            |(_, own)| own.title.to_owned(),
+            |(_, own)| own.title.clone(),
         );
         let mut rect = room.rect;
         if room.is_below {
@@ -171,18 +173,24 @@ impl Properties {
         let close = square(rect.right() - right);
         let more = square(close.left() - GAP);
         let mut end = if single.is_some() { more } else { close }.left() - BETWEEN;
+        let under = single.map_or_else(|| names(see.session), |own| own.kind.to_owned());
         if single.is_some_and(|own| own.locked) {
-            let text = "Verrouillé";
-            let galley = ui
-                .painter()
-                .layout_no_wrap(text.to_owned(), regular(SMALL), palette.second);
-            let at = pos2(end - galley.size().x, middle - galley.size().y / 2.0);
-            let sign = pos2(at.x - 12.0, middle);
+            let lay = |text: &str, font| ui.painter().layout_no_wrap(text.to_owned(), font, palette.second);
+            let word = lay(LOCKED, regular(SMALL));
+            let at = pos2(end - word.size().x, middle - word.size().y / 2.0);
+            // Le type passe avant le mot : sans la place des deux, le cadenas reste seul.
+            let fits = x + lay(&under, regular(13.0)).size().x <= at.x - 19.0 - BETWEEN;
+            let sign = pos2(if fits { at.x - 12.0 } else { end - 7.0 }, middle);
             Glyph::Lock.paint_in(ui.painter(), sign, 14.0, palette.second);
-            ui.painter().galley(at, galley, palette.second);
+            if fits {
+                ui.painter().galley(at, word, palette.second);
+            } else {
+                let place = Rect::from_center_size(sign, Vec2::splat(SQUARE - 8.0));
+                let sign = ui.interact(place, ui.scope_id().with("cadenas"), Sense::hover());
+                sign.on_hover_text(LOCKED);
+            }
             end = sign.x - 7.0 - BETWEEN;
         }
-        let under = single.map_or_else(|| names(see.session), |own| own.kind.to_owned());
         let room = (end - x).max(0.0);
         let name = Rect::from_min_size(pos2(x, rect.top() + top - 1.0), vec2(room, 22.0));
         let kind = Rect::from_min_size(name.left_bottom(), vec2(room, 18.0));
@@ -292,7 +300,6 @@ impl Properties {
         let tabs = Tab::ALL.map(|tab| {
             let count = match tab {
                 Tab::Ports => own.ports,
-                Tab::Network => own.addresses,
                 _ => 0,
             };
             let is_on = tab == self.tab;
@@ -675,9 +682,9 @@ fn names(session: &Session) -> String {
         .selection()
         .iter()
         .filter_map(|id| session.document().device(id));
-    let names: Vec<&str> = devices
+    let names: Vec<String> = devices
         .take(MOST_NAMES)
-        .map(|device| texts::named(&device.name))
+        .map(|device| details::device_named(&device.name))
         .collect();
     names.join(", ")
 }

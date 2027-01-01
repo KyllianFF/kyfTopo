@@ -193,7 +193,7 @@ impl App {
                 let renamed = device.filter(|_| report.is_some() && typed.field == details::Field::Name);
                 if let Some(device) = renamed {
                     let notice = texts::renamed(&device.name);
-                    self.say(notice);
+                    self.properties.tell(notice.text);
                 }
                 true
             }
@@ -239,25 +239,33 @@ mod tests {
     #[test]
     fn une_saisie_ne_s_ecrit_que_la_ou_elle_a_commence() {
         let ctx = Context::default();
-        let mut app = App::with(Sample::Siege, String::new());
-        let before = app.session().document().clone();
-        let (own, device) = (app.open.shown().unwrap(), before.devices()[0].id.clone());
-        for (work, device, writes) in [
-            (Work::start(), device.clone(), false),
-            (own, ObjectId::new("parti"), false),
-            (own, device.clone(), true),
-        ] {
+        for (is_there, is_shown) in [(true, false), (false, true), (true, true)] {
+            let mut app = App::with(Sample::Siege, String::new());
+            let before = app.session().document().clone();
+            let writes = is_there && is_shown;
+            let known = before.devices()[0].id.clone();
+            let device = if is_there { known } else { ObjectId::new("parti") };
+            let work = if is_shown {
+                app.open.shown().unwrap()
+            } else {
+                Work::start()
+            };
             let typed = Typed {
                 work,
                 device,
                 field: details::Field::Name,
                 text: "Ailleurs".to_owned(),
             };
-            app.lost.clear();
             assert_eq!(app.write(typed, true, &ctx), writes);
             assert_eq!(*app.session().document() != before, writes);
             assert_eq!(app.lost == "Ailleurs", !writes);
-            assert!(app.notices.is_shown());
+            assert_eq!(app.notices.is_shown(), !writes);
+            app.answer_message(None, &ctx);
+            assert_eq!(app.lost == "Ailleurs", !writes, "le message est encore là");
+            // Un autre message prend sa place : la saisie s'en va avec lui.
+            app.say(texts::renamed("PC-101"));
+            app.answer_message(None, &ctx);
+            assert!(app.lost.is_empty());
         }
     }
 }

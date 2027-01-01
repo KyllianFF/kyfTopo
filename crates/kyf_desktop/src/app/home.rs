@@ -217,6 +217,9 @@ impl App {
             Some(Pressed::CopyLost) => ctx.copy_text(std::mem::take(&mut self.lost)),
             Some(Pressed::Undo) | None => {}
         }
+        if !self.notices.copies_lost() {
+            self.lost.clear();
+        }
         if !self.notices.puts_back() {
             self.let_gone_go();
         }

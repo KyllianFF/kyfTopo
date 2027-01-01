@@ -162,6 +162,12 @@ impl Notices {
         self.put(notice, Some(Pressed::CopyLost), None, Turn::Now, None);
     }
 
+    /// Vrai si son bouton copie encore une saisie perdue.
+    pub fn copies_lost(&self) -> bool {
+        let button = self.shown.as_ref().and_then(|shown| shown.button);
+        button == Some(Pressed::CopyLost)
+    }
+
     /// Dit qu'une ligne est partie de l'accueil. `lingers` : il dure deux fois plus, puis attend encore le prochain geste.
     /// Il remplace celui de la ligne d'avant : il les rend toutes.
     pub fn removed(&mut self, notice: Notice, lingers: bool) {

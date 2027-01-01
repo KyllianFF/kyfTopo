@@ -25,7 +25,7 @@ use crate::open::Open;
 use crate::plug;
 use crate::ports::{self, Ports};
 use crate::properties::Properties;
-use crate::rename::{Named, Rename, Then};
+use crate::rename::{Named, Rename, Small, Then};
 use crate::search::Search;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
@@ -925,7 +925,11 @@ impl App {
     /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
-        let is_free = !(self.tools.is_busy()
+        // Le plan glisse encore pour le tiroir : la petite barre changerait de place en route.
+        let slides =
+            self.properties.is_shown() && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO;
+        let is_free = !(slides
+            || self.tools.is_busy()
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
             || self.rename.is_on_plan()
@@ -933,14 +937,20 @@ impl App {
             || self.insert.is_open()
             || self.drawer.height() > 0.0
             || self.meter.running());
-        let offers = !(self.properties.is_shown() || self.properties.is_coming());
+        let small = if self.properties.is_shown() {
+            Small::Discreet
+        } else if self.properties.is_coming() {
+            Small::Usual
+        } else {
+            Small::Offers
+        };
         let session = self.open.session();
         let (mut asked, mut change) = (None, None);
         let named = if is_free {
             let free = between(all, bars);
             let open = self.tools.swaps().map(|(_, side)| side);
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
-            let bar = self.rename.bar(ui, palette, session, (all.min, free), offers);
+            let bar = self.rename.bar(ui, palette, session, (all.min, free), small);
             bar.and_then(|(named, action)| {
                 asked = action;
                 named

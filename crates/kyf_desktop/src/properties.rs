@@ -230,6 +230,8 @@ pub struct Properties {
     press: Option<Press>,
     /// Avant cette heure, un second clic en ferait un double : le plan ne bouge pas dessous.
     calm: f64,
+    /// Ce que le lecteur d'écran dit de la dernière saisie.
+    said: String,
     /// Un clic l'ouvre une fois ce délai passé.
     waits: bool,
     /// Le plan doit peut-être lui faire place.
@@ -282,6 +284,8 @@ impl Properties {
     pub fn open(&mut self, enters: bool) {
         (self.is_open, self.is_refused, self.waits) = (true, false, false);
         self.enters = enters.then_some(Enter::First);
+        // Demandé : aucun second clic n'est attendu.
+        self.calm = 0.0;
     }
 
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
@@ -310,6 +314,11 @@ impl Properties {
             rect: Rect::NOTHING,
             is_shown: true,
         });
+    }
+
+    /// Fait dire au lecteur d'écran ce que la saisie a changé : à l'écran, cela se voit déjà.
+    pub fn tell(&mut self, said: String) {
+        self.said = said;
     }
 
     /// Le clavier reste dans ce champ, son texte choisi.
@@ -341,6 +350,7 @@ impl Properties {
         if is_elsewhere {
             // Le clic était pour l'autre schéma.
             (self.waits, self.press) = (false, None);
+            self.said.clear();
         }
         let before = self.target.clone().filter(|_| self.room.is_some());
         if !hands.is_busy || is_elsewhere {
@@ -457,6 +467,7 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
+        self.said.clear();
         let id = entry_id(&active.typed.field);
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.

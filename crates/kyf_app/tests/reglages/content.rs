@@ -198,7 +198,7 @@ fn les_vlan_disent_ce_que_les_deux_bouts_ont_de_different() {
 
     let bare = details::cable(&document, &id("nu")).unwrap();
     assert_eq!((bare.vlans, bare.ends[1].port), (None, None));
-    assert_eq!((bare.ends[0].name, bare.ends[0].port), ("a", Some("3")));
+    assert_eq!((&*bare.ends[0].name, bare.ends[0].port), ("a", Some("3")));
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn chaque_objet_des_exemples_a_son_contenu() {
     for document in [samples::siege().unwrap(), samples::bundles().unwrap()] {
         for one in document.devices() {
             let shown = details::device(&document, &one.id).unwrap();
-            assert_eq!((shown.title, shown.ports), (&*one.name, one.interfaces.len()));
+            assert_eq!((&*shown.title, shown.ports), (&*one.name, one.interfaces.len()));
             assert!(!shown.kind.is_empty());
         }
         for one in document.links() {

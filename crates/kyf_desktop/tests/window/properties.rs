@@ -449,7 +449,9 @@ fn le_nom_s_ecrit_et_se_refuse() {
     key(&mut window, Key::Enter);
     assert_eq!(names_chosen(&window), ["PC-Accueil"]);
     assert_eq!(focused(&window).as_deref(), Some("Nom"));
+    // Dit au lecteur d'écran, sans message sur le plan : le nom s'y voit déjà.
     assert!(message(&window).contains("PC-Accueil"), "{}", message(&window));
+    assert!(!is_shown(&window, "Message"));
     // Tout est choisi : ce qui se tape le remplace.
     letters(&mut window, "PC-102bis");
     key(&mut window, Key::Tab);
@@ -530,7 +532,7 @@ fn une_adresse_deja_ailleurs_se_dit_et_s_ecrit() {
     show(&mut window, "Borne-Etage1");
     let tabs = window.query_all_by_role(Role::Tab);
     let tabs: Vec<_> = tabs.filter_map(|tab| tab.accesskit_node().label()).collect();
-    assert!(tabs.contains(&"Réseau 1".to_owned()), "{tabs:?}");
+    assert!(tabs.contains(&"Réseau".to_owned()), "{tabs:?}");
     tab(&mut window, "Réseau");
     assert!(!said(&window, "Adresse de gestion").contains("Aussi sur"));
     // Entier à côté du tiroir.
@@ -649,6 +651,16 @@ fn une_saisie_ne_passe_pas_a_l_autre_onglet() {
     window.run();
     settle(&mut window);
     assert_eq!(address(&window, "PC-101"), "10.0.10.66");
+    // Ce que dit le lecteur d'écran ne passe pas non plus à l'autre schéma.
+    tab(&mut window, "Général");
+    enter(&mut window, "Nom");
+    retype(&mut window, "PC-Accueil");
+    key(&mut window, Key::Tab);
+    assert!(message(&window).contains("PC-Accueil"));
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    window.run();
+    settle(&mut window);
+    assert!(!message(&window).contains("PC-Accueil"), "{}", message(&window));
 }
 
 /// Une touche, un clic et du texte arrivés à la même image ne perdent rien.
@@ -686,6 +698,35 @@ fn une_image_lente_ne_perd_pas_la_saisie() {
     window.step();
     window.run();
     assert_eq!(address(&window, "SW-Core"), "10.0.0.2");
+}
+
+/// Un nom venu d'un fichier perd ses signes cachés à l'écran, jamais dans le schéma.
+#[test]
+fn un_nom_aux_signes_caches_se_montre_sans_eux() {
+    let mut window = wide();
+    let document = window.state().session().document();
+    let mut devices = document.devices().to_vec();
+    let raw = "PC\u{202e}-101\u{200b}";
+    devices.retain(|device| ["PC-101", "PC-201"].contains(&device.name.as_str()));
+    raw.clone_into(&mut devices[0].name);
+    let document = Document::new("Noms", devices, Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(&mut window);
+    let all: Vec<_> = window
+        .state()
+        .session()
+        .document()
+        .devices()
+        .iter()
+        .map(|device| device.id.clone())
+        .collect();
+    window.state_mut().session_mut().select(Some(all[0].clone()));
+    alt_enter(&mut window);
+    assert!(title(&window).starts_with("PC-101, "), "{:?}", title(&window));
+    window.state_mut().session_mut().select_only(all);
+    window.run();
+    assert!(title(&window).ends_with("PC-101, PC-201"), "{:?}", title(&window));
+    assert_eq!(window.state().session().document().devices()[0].name, raw);
 }
 
 /// Un texte collé perd ses lignes et ses signes cachés ; trop long, il est coupé et c'est dit.
@@ -842,6 +883,7 @@ fn proprietes_s_ouvre_de_la_petite_barre_et_du_clic_droit() {
             assert!(now.width() < bar.width() - 50.0, "{bar:?} {now:?}");
             assert!(!now.intersects(area(&window, DRAWER)));
         }
+        assert_bare(&window);
         window.get_by_label(CLOSE).click();
         window.run();
         settle(&mut window);
@@ -866,6 +908,123 @@ fn proprietes_s_ouvre_de_la_petite_barre_et_du_clic_droit() {
     }
 }
 
+/// Le clic droit et Alt+Entrée l'offrent à toutes les tailles.
+#[test]
+fn proprietes_est_au_clic_droit_a_toutes_les_tailles() {
+    for size in [
+        [470.0, 540.0],
+        [620.0, 540.0],
+        [791.0, 600.0],
+        [900.0, 700.0],
+        [3440.0, 1440.0],
+    ] {
+        let mut window = sized(size, Sample::Siege);
+        let core = at(&window, "SW-Core");
+        window.event(Event::PointerMoved(core));
+        for pressed in [true, false] {
+            window.event(button(PointerButton::Secondary, core, pressed));
+            window.step();
+        }
+        window.run();
+        let mut lines = window.query_all_by_role(Role::MenuItem);
+        let line = lines.find(|line| {
+            let label = line.accesskit_node().label().unwrap_or_default();
+            label.starts_with(DRAWER)
+        });
+        line.unwrap().click();
+        drop(lines);
+        window.run();
+        assert!(is_open(&window), "{size:?}");
+    }
+}
+
+/// La petite barre, s'il y en a une, ne cache ni équipement, ni nom, ni adresse.
+#[track_caller]
+fn assert_bare(window: &Window) {
+    if !is_shown(window, SMALL) {
+        return;
+    }
+    let bar = area(window, SMALL);
+    for device in window.state().session().document().devices() {
+        let (icon, text) = places(window, &device.name);
+        assert!(!bar.intersects(icon), "{} {icon:?} {bar:?}", device.name);
+        assert!(
+            !text.is_some_and(|text| bar.intersects(text)),
+            "{} {text:?} {bar:?}",
+            device.name
+        );
+    }
+}
+
+/// Tiroir ouvert, la petite barre ne cache rien : elle se réduit au dessin de « Connecter », ou s'en va.
+#[test]
+fn tiroir_ouvert_la_petite_barre_ne_cache_rien() {
+    let (mut whole, mut sign) = (0, 0);
+    for size in [
+        [620.0, 540.0],
+        [793.0, 600.0],
+        [900.0, 700.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        for name in ["SW-Core", "SW-Etage1", "PC-101", "PC-201", "FW-2", "Internet"] {
+            let mut window = sized(size, Sample::Siege);
+            let own = id(&window, name);
+            window.state_mut().session_mut().select(Some(own));
+            alt_enter(&mut window);
+            assert_bare(&window);
+            if !is_shown(&window, SMALL) {
+                continue;
+            }
+            let bar = area(&window, SMALL);
+            if bar.width() > 100.0 {
+                whole += 1;
+                continue;
+            }
+            sign += 1;
+            click(&mut window, bar.center(), Modifiers::NONE);
+            window.run();
+            assert!(
+                window
+                    .state()
+                    .session()
+                    .document()
+                    .device(&id(&window, name))
+                    .is_some()
+            );
+            assert!(!is_open(&window), "{size:?} {name} : un câble part de lui");
+        }
+    }
+    assert!(whole > 0 && sign > 0, "{whole} {sign}");
+}
+
+/// Verrouillé : le type se lit en entier, et le mot laisse sa place au cadenas.
+#[test]
+fn verrouille_ne_coupe_pas_le_type() {
+    for (name, says) in [("SW-Etage1", false), ("PC-101", true)] {
+        let mut window = wide();
+        show(&mut window, name);
+        window.get_by_label("Actions sur l'équipement").click();
+        window.run();
+        window.get_by_label("Verrouiller sa place").click();
+        window.run();
+        settle(&mut window);
+        assert!(title(&window).ends_with(", verrouillé"), "{}", title(&window));
+        let kind = title(&window).split(", ").nth(1).unwrap().to_owned();
+        let drawn: Vec<String> = window
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(drawn.contains(&kind), "{kind} {drawn:?}");
+        assert_eq!(drawn.contains(&"Verrouillé".to_owned()), says, "{name}");
+    }
+}
+
 /// Étroit, le tiroir s'efface tant que le catalogue est ouvert ou qu'une tuile est en main, et revient.
 #[test]
 fn etroit_le_tiroir_laisse_la_place_au_catalogue() {
@@ -886,23 +1045,7 @@ fn etroit_le_tiroir_laisse_la_place_au_catalogue() {
 #[test]
 fn les_onglets_tiennent_avec_cent_vingt_huit_ports() {
     let mut window = wide();
-    let core = device(&window, "SW-Core");
-    let mut own = core.clone();
-    let port = core.interfaces[0].clone();
-    own.interfaces = (0..128)
-        .map(|rank| {
-            let mut port = port.clone();
-            (port.id, port.name) = (ObjectId::new(format!("p{rank}")), format!("1/{rank}"));
-            port
-        })
-        .collect();
-    own.id = ObjectId::new("seul");
-    let document = Document::new("Beaucoup de ports", vec![own], Vec::new()).unwrap();
-    *window.state_mut().session_mut() = Session::new(document);
-    settle(&mut window);
-    let only = id(&window, "SW-Core");
-    window.state_mut().session_mut().select(Some(only));
-    alt_enter(&mut window);
+    many(&mut window);
     let drawer = area(&window, DRAWER);
     let tabs: Vec<_> = window.query_all_by_role(Role::Tab).collect();
     let tabs: Vec<_> = tabs
@@ -919,6 +1062,27 @@ fn les_onglets_tiennent_avec_cent_vingt_huit_ports() {
         );
         left = place.right();
     }
+}
+
+/// Un équipement de cent vingt-huit ports, tiroir ouvert.
+fn many(window: &mut Window) {
+    let core = device(window, "SW-Core");
+    let mut own = core.clone();
+    let port = core.interfaces[0].clone();
+    own.interfaces = (0..128)
+        .map(|rank| {
+            let mut port = port.clone();
+            (port.id, port.name) = (ObjectId::new(format!("p{rank}")), format!("1/{rank}"));
+            port
+        })
+        .collect();
+    own.id = ObjectId::new("seul");
+    let document = Document::new("Beaucoup de ports", vec![own], Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+    let only = id(window, "SW-Core");
+    window.state_mut().session_mut().select(Some(only));
+    alt_enter(window);
 }
 
 #[cfg(windows)]
@@ -949,7 +1113,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 11] = [
+        let scenes: [(&str, Act); 14] = [
             ("1-general", |window| open_on(window, "SW-Core")),
             ("2-reseau", |window| network(window, "SW-Core")),
             ("3-port", |window| network(window, "PC-101")),
@@ -999,6 +1163,26 @@ mod images {
                 window.run();
                 key(window, Key::Enter);
             }),
+            ("c-petite-barre", |window| {
+                window.state_mut().refuse_properties();
+                let core = id(window, "SW-Core");
+                window.state_mut().session_mut().select(Some(core));
+                window.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
+                window.run();
+                let middle = window.ctx.content_rect().center();
+                put(window, "SW-Core", middle);
+            }),
+            ("d-catalogue", |window| {
+                let core = id(window, "SW-Core");
+                window.state_mut().session_mut().select(Some(core));
+                alt_enter(window);
+                key(window, Key::Escape);
+                alt_enter(window);
+                let blank = area(window, DRAWER).center_bottom() - vec2(0.0, 20.0);
+                click(window, blank, Modifiers::NONE);
+                typed(window, "a");
+            }),
+            ("e-cent-ports", many),
         ];
         let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();
         for (theme, tone) in [

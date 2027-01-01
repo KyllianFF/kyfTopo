@@ -7,7 +7,11 @@ use super::*;
 
 /// Le siège, dans un fichier protégé.
 fn locked() -> Bench {
-    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Empty);
+    locked_in(builder(Theme::Light, [1280.0, 800.0], 1.0))
+}
+
+fn locked_in(builder: HarnessBuilder<App>) -> Bench {
+    let mut bench = Bench::with(builder, Sample::Empty);
     let path = bench.file("Protege.kyftopo", Sample::Siege.document());
     bench.folder.lock("Protege.kyftopo", true);
     bench.open(&[&path]);
@@ -158,4 +162,40 @@ fn une_saisie_rattrapee_par_la_lecture_seule_se_copie() {
     });
     assert!(copied);
     bench.folder.lock("Protege.kyftopo", false);
+}
+
+#[cfg(windows)]
+mod images {
+    use super::*;
+    use std::sync::PoisonError;
+
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_le_tiroir_en_lecture_seule() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (theme, tone) in [
+            (Theme::Light, "clair"),
+            (Theme::Dark, "fonce"),
+            (Theme::Dark, "contraste"),
+        ] {
+            for size in [[470.0, 540.0], [620.0, 540.0], [900.0, 700.0]] {
+                for part in ["Général", "Réseau"] {
+                    let mut bench = locked_in(builder(theme, size, 1.0).wgpu());
+                    let window = &mut bench.window;
+                    window.state_mut().draw_window(true);
+                    theme::set_contrast(&window.ctx, tone == "contraste");
+                    click_on(window, "SW-Core");
+                    alt_enter(window);
+                    tab(window, part);
+                    settle(window);
+                    let name = if part == "Réseau" { "reseau" } else { "general" };
+                    let file = format!("f-lecture-seule-{name}-{tone}-{}x{}.png", size[0], size[1]);
+                    window.render().unwrap().save(folder.join(file)).unwrap();
+                    bench.folder.lock("Protege.kyftopo", false);
+                }
+            }
+        }
+    }
 }
