@@ -11,6 +11,8 @@
 - **Une phrase de fin vient de ce qui a été constaté**, jamais de ce qui a été demandé. Le moteur dit si le programme est là, entier, et si le raccourci y est. Sans réponse, la page ne l'affirme pas.
 - **Réparer remet tout ce que l'installation avait posé**, un raccourci effacé compris. Une mise à jour ne remet pas celui que l'utilisateur a retiré.
 - **Un bouton qui vient d'arriver ne sert pas pendant une demi-seconde**, à la souris comme au clavier, et une touche tenue ne passe pas à la page suivante. Sinon, le second clic d'un double-clic sur « Installer » annulait.
+- **Un geste ne presse qu'une fois**, et kyfTopo ne se lance qu'une fois à la fois. Entrée, tenue une seconde sur « Aller à kyfTopo », en demandait trente.
+- **« Ouvrir mes schémas » passe par Windows** (`ShellExecuteExW`, verbe « explore »), sans ligne de commande. Seul un dossier vérifié s'ouvre. Ce qui ne s'ouvre pas, dossier ou kyfTopo, se dit dans la page.
 - **Un dossier devenu ouvert à un autre compte** arrête tout (`Unfit`) : choisir un autre dossier n'y ferait rien. La page propose de retirer cette installation, comme pour un inventaire illisible.
 - **« Taille du texte » de Windows** agrandit toute la fenêtre, comme un zoom. Le plan, le titre et la barre grandissent moins, pour laisser la place au texte.
 - **Lancé « en tant qu'administrateur », rien ne se fait.** L'installation irait dans le mauvais compte, ou avec des droits inutiles. Un compte dont Windows ne sépare pas les droits n'a pas d'autre façon de le lancer : il passe.

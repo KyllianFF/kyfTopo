@@ -300,6 +300,15 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
         }),
         schemas(),
     ));
+    let mut unseen = removed(true, vec![]);
+    unseen.press(Leave::Folder);
+    unseen.hear(leaving::News::Shown(false));
+    let mut unlaunched = [kept_back(Stop::Open), asked(&[Leave::ToggleKeep])];
+    for leaving in &mut unlaunched {
+        leaving.press(Leave::Open);
+        leaving.hear(leaving::News::Ran(false));
+    }
+    let [behind, not_resumed] = unlaunched;
     let mut stuck = asked(&[Leave::Remove]);
     stuck.hear(leaving::News::Stuck);
     let all = [
@@ -342,6 +351,9 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
             removed(true, vec![Kept::StartMenu, Kept::Desktop]),
         ),
         ("69-sans-fil", stuck),
+        ("70-dossier-ferme", unseen),
+        ("71-ouvert-introuvable", behind),
+        ("72-brouillons-non-repris", not_resumed),
     ];
     all.map(|(name, leaving)| (name, removing::sheet(&leaving, &home())))
         .into()

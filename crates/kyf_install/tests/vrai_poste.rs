@@ -16,10 +16,14 @@ fn main() {
 #[cfg(windows)]
 #[path = "vrai_poste/releve.rs"]
 mod releve;
+#[cfg(windows)]
+#[path = "vrai_poste/temoin.rs"]
+mod temoin;
 
 #[cfg(windows)]
 mod poste {
-    use super::releve::{assert_same, comes, is_allowed, photo, places, reg, start};
+    use super::releve::{assert_same, comes, is_allowed, notes, photo, places, reg, start};
+    use super::temoin::Witness;
     use kyf_install::{
         Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, RELAY, REMOVE, Refusal,
         Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
@@ -79,8 +83,8 @@ mod poste {
         }
     }
 
-    fn engine() -> Engine<'static, SystemDisk, SystemMachine> {
-        Engine::new(&SystemDisk, &SystemMachine)
+    fn engine() -> Engine<'static, SystemDisk, Witness> {
+        Engine::new(&SystemDisk, &Witness)
     }
 
     /// Cet essai sert de programme et de désinstallateur.
@@ -125,7 +129,9 @@ mod poste {
     /// Le désinstallateur installé, lancé comme le fait Windows. Il s'efface lui-même, et sa copie aussi.
     fn leave(folder: &Path) -> String {
         let said = std::env::temp_dir().join("kyftopo-retrait.txt");
-        let _ = std::fs::remove_file(&said);
+        for path in [&said, &notes()] {
+            let _ = std::fs::remove_file(path);
+        }
         let mut uninstaller = start(&folder.join("desinstaller.exe"), &[LEAVE, said.to_str().unwrap()]);
         assert!(uninstaller.wait().unwrap().success());
         assert!(comes(

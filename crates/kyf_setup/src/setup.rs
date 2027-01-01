@@ -116,6 +116,8 @@ pub enum News {
     Moved(Progress),
     /// Elle est finie.
     Installed(Result<Installed, Stop>),
+    /// kyfTopo est lancé, et sa demande finie. Faux : il ne se lance pas.
+    Ran(bool),
     /// kyfTopo est fermé.
     Closed,
     /// Un dossier est choisi, ou non.
@@ -164,8 +166,12 @@ pub struct Setup {
     pub refusal: Option<Refusal>,
     /// « Annuler », ou la croix, est demandé.
     pub is_cancelling: bool,
+    /// Windows n'a pas lancé kyfTopo.
+    pub cannot_run: bool,
     /// La fenêtre peut se fermer.
     pub is_over: bool,
+    /// Un lancement est déjà demandé : un seul à la fois.
+    runs: bool,
     /// Elle se fermera dès que le moteur aura fini.
     leaves: bool,
     /// D'où l'on est venu lire la licence.
@@ -195,7 +201,9 @@ impl Setup {
             progress: START,
             refusal: None,
             is_cancelling: false,
+            cannot_run: false,
             is_over: false,
+            runs: false,
             leaves: false,
             before: None,
             tasks,
@@ -335,6 +343,10 @@ impl Setup {
             (Page::Stopped(Stop::Newer(_)), _, Some(folder)) => Path::new(folder).join(Item::Program.name()),
             _ => return,
         };
+        if self.runs {
+            return;
+        }
+        (self.runs, self.cannot_run) = (true, false);
         self.tasks.push(Task::Run(program));
         self.is_over = self.page != Page::Waiting;
     }
@@ -372,6 +384,7 @@ impl Setup {
                 self.install();
             }
             News::Closed => {}
+            News::Ran(is_done) => (self.runs, self.cannot_run) = (false, !is_done),
             News::Chosen(folder) => {
                 if let (Some(folder), Page::Custom) = (folder, &self.page) {
                     self.order.folder = Some(folder);

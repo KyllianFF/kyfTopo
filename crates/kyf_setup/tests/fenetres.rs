@@ -367,6 +367,65 @@ fn une_touche_tenue_ne_passe_pas_a_la_page_suivante() {
     }
 }
 
+/// Une touche tenue ne vaut qu'une fois, même si la page ne change pas : trente kyfTopo ne se lancent pas. Relâchée puis pressée, elle sert.
+#[test]
+fn une_touche_tenue_ne_presse_qu_une_fois_sur_la_meme_page() {
+    for name in [Key::Enter, Key::Space] {
+        let mut open = scenes::survey(Situation::Same);
+        open.is_open = true;
+        let mut window = live(scenes::found(open));
+        window.state_mut().setup.press(Act::Install);
+        window.state_mut().setup.take_tasks();
+        wait(&mut window, 1.0);
+        for _ in 0..30 {
+            key(&mut window, name, true);
+            wait(&mut window, 0.03);
+        }
+        assert_eq!(window.state().acts, [Act::Open], "{name:?}");
+        key(&mut window, name, false);
+        press(&mut window, name);
+        assert_eq!(window.state().acts, [Act::Open; 2], "{name:?}");
+        // La première demande n'est pas finie.
+        let tasks = window.state_mut().setup.take_tasks();
+        assert_eq!(tasks.len(), 1, "{name:?} {tasks:?}");
+    }
+}
+
+/// Un échec arrivé sous le bas de la page se montre, et le lecteur d'écran le dit, même si la page ne change pas.
+#[test]
+fn un_lancement_rate_vient_sous_les_yeux() {
+    use kyf_setup::leaving::{Act, Leaving, News};
+    let mut window = Harness::builder()
+        .with_size([470.0, 420.0])
+        .with_step_dt(STEP)
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, (view, leaving): &mut (View, Leaving)| {
+                let sheet = kyf_setup::removing::sheet(leaving, &scenes::home());
+                view.show(ui, &sheet);
+            },
+            (View::default(), scenes::asked(&[Act::ToggleKeep])),
+        );
+    for _ in 0..2 {
+        window.state_mut().1.press(Act::Open);
+        window.run_steps(60);
+        window.state_mut().1.hear(News::Ran(false));
+        window.run_steps(60);
+        let said = window
+            .get_all_by_role(Role::Status)
+            .filter_map(|node| node.accesskit_node().label());
+        assert!(
+            said.into_iter()
+                .any(|said| said.contains("pas pu lancer kyfTopo"))
+        );
+        let strip = window.get_all_by_label_contains("pas pu lancer kyfTopo");
+        let lowest = strip.map(|node| node.rect()).filter(|rect| rect.top() > 1.0);
+        let lowest = lowest.map(|rect| rect.bottom()).fold(0.0, f32::max);
+        let foot = window.get_by_label("Désinstaller et supprimer").rect().top();
+        assert!(lowest > 1.0 && lowest < foot, "{lowest} sous {foot}");
+    }
+}
+
 /// Décocher « Garder… » change les boutons : la case se recoche aussitôt, mais « supprimer », qui vient d'arriver, attend.
 #[test]
 fn la_case_des_donnees_se_recoche_aussitot() {

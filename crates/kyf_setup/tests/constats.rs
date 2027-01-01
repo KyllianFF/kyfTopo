@@ -479,3 +479,94 @@ fn une_avancee_seule_ne_finit_rien() {
     }));
     assert_eq!(page(&setup).title, "Installation en cours");
 }
+
+fn opened(mut leaving: Leaving) -> Leaving {
+    leaving.press(leaving::Act::Open);
+    leaving
+}
+
+/// kyfTopo se lance une fois à la fois, et s'il ne se lance pas, la page le dit. Une autre demande est alors possible.
+#[test]
+fn kyftopo_ne_se_lance_qu_une_fois_a_la_fois() {
+    let open = Farewell {
+        is_open: true,
+        ..farewell(Some(THIS))
+    };
+    let mut leaving = asked(open);
+    leaving.press(leaving::Act::Remove);
+    leaving.take_tasks();
+    let mut leaving = opened(opened(leaving));
+    assert_eq!(leaving.take_tasks(), [leaving::Task::Run]);
+    leaving.hear(leaving::News::Ran(false));
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &["pas pu lancer kyfTopo"],
+        &[],
+    );
+    leaving.press(leaving::Act::Open);
+    assert_eq!(leaving.take_tasks(), [leaving::Task::Run]);
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &[],
+        &["pas pu lancer kyfTopo"],
+    );
+    leaving.hear(leaving::News::Ran(true));
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &[],
+        &["pas pu lancer kyfTopo"],
+    );
+
+    let mut setup = start();
+    let open = Survey {
+        is_open: true,
+        ..survey(Situation::Same, true)
+    };
+    setup.hear(News::Surveyed(Ok(open), None));
+    setup.press(Act::Install);
+    setup.take_tasks();
+    setup.press(Act::Open);
+    setup.press(Act::Open);
+    assert!(matches!(setup.take_tasks()[..], [Task::Run(_)]));
+    setup.hear(News::Ran(false));
+    assert_says(&page(&setup), &["pas pu lancer kyfTopo"], &[]);
+    setup.press(Act::Open);
+    assert!(matches!(setup.take_tasks()[..], [Task::Run(_)]));
+}
+
+/// « Ouvrir mes schémas » : une demande à la fois, et un échec donne l'adresse du dossier.
+#[test]
+fn un_dossier_qui_ne_s_ouvre_pas_se_dit() {
+    let path = PathBuf::from(r"D:\Réseaux\Siège.kyftopo");
+    let schemas = Schemas {
+        paths: vec![path.clone()],
+    };
+    let mut leaving = Leaving::new(false);
+    leaving.take_tasks();
+    leaving.hear(leaving::News::Surveyed(Ok(farewell(Some(THIS))), schemas));
+    leaving.press(leaving::Act::Remove);
+    leaving.take_tasks();
+    leaving.hear(leaving::News::Removed(Ok(Removed { kept: vec![] })));
+    leaving.press(leaving::Act::Folder);
+    leaving.press(leaving::Act::Folder);
+    assert_eq!(leaving.take_tasks(), [leaving::Task::Show(path)]);
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &[],
+        &["pas pu ouvrir"],
+    );
+    leaving.hear(leaving::News::Shown(false));
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &["pas pu ouvrir", r"D:\Réseaux"],
+        &[],
+    );
+    leaving.press(leaving::Act::Folder);
+    assert_eq!(leaving.take_tasks().len(), 1);
+    leaving.hear(leaving::News::Shown(true));
+    assert_says(
+        &removing::sheet(&leaving, &Home::default()),
+        &[],
+        &["pas pu ouvrir"],
+    );
+}

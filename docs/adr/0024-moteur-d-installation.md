@@ -40,6 +40,15 @@ L'ouverture doit donc lui survivre.
 
 Les deux programmes viennent de System32 : ni `cmd`, ni PowerShell, ni tâche, ni flux caché.
 
+**Les clés qui en contiennent d'autres.** Sur un compte neuf, `…\Uninstall` et `Software\Classes\Applications` manquent : les créer oblige à les retirer, et seulement elles. L'inventaire note celles qui manquaient. Chaque coupure, annulation et panne est essayée sur un tel compte, avec une clé qui apparaît ou disparaît à chaque opération (`cles`). Deux oublis en sont sortis, corrigés :
+
+- une clé vide qu'un autre programme retirait après le premier regard : elle est maintenant regardée de nouveau juste avant d'être créée, et notée d'abord ;
+- une installation coupée dans un dossier choisi, entre notre clé et sa première valeur, puis refaite ailleurs.
+
+Il reste trois cas où une clé vide, sans danger, demeure. Rien ne peut les voir : elle disparaît entre ce dernier regard et sa création ; le retrait est coupé entre `Uninstall\kyfTopo` et `Uninstall` ; un autre programme occupe la clé à l'instant où nous la retirons. Elle est à lui, et nous ne la retirons plus ensuite.
+
+Un contrôle chez GitHub a montré une fois cette clé déjà là, donc absente de l'inventaire. Le troisième cas donne exactement ce résultat sur le faux registre ; sa cause réelle n'est pas prouvée. `vrai_poste` voit maintenant les clés vides, et note chaque geste du moteur : le prochain échec dira si nous l'avons oubliée, ou si un autre l'occupait ou l'a recréée.
+
 **Écarté.**
 
 - Renommer et effacer au redémarrage : il faut être administrateur.

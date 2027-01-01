@@ -1,6 +1,6 @@
 //! Ce que dit chaque page du désinstallateur.
 
-use crate::installing::{Home, UNBOUND, blame, raised, reasons, steps};
+use crate::installing::{Home, NOT_RUN, UNBOUND, blame, missed, raised, reasons, steps};
 use crate::leaving::{Act, Leaving, Page};
 use crate::sheet::{Block, Check, Plan, Press, Sheet, Tone, Word, plain, size};
 use kyf_install::{Item, Kept, Removed, Step, Stop};
@@ -47,17 +47,20 @@ pub fn sheet(leaving: &Leaving, home: &Home) -> Sheet<Act> {
                 .block(Block::Rule)
                 .text(SAFE)
         }
-        Page::Waiting => page("kyfTopo est ouvert")
-            .with(Glyph::Screen, Tone::Warning)
-            .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
-            .text("Le retrait reprendra tout seul.")
-            .block(Block::Strip(
-                Glyph::Clock,
-                Tone::Plain,
-                plain("En attente de la fermeture"),
-            ))
-            .press(close)
-            .press(Press::main("Aller à kyfTopo", Act::Open)),
+        Page::Waiting => missed(
+            leaving.cannot_run,
+            page("kyfTopo est ouvert")
+                .with(Glyph::Screen, Tone::Warning)
+                .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
+                .text("Le retrait reprendra tout seul.")
+                .block(Block::Strip(
+                    Glyph::Clock,
+                    Tone::Plain,
+                    plain("En attente de la fermeture"),
+                )),
+        )
+        .press(close)
+        .press(Press::main("Aller à kyfTopo", Act::Open)),
         Page::Done(removed) => done(leaving, home, removed, &version),
         Page::Stopped(stop) => stopped(stop, page),
         Page::Stuck => page("Windows n'a pas pu continuer")
@@ -144,6 +147,10 @@ fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
             Tone::Warning,
             vec![Word::Strong(said), Word::Link(link.into(), Act::Open)],
         ));
+    }
+    if leaving.cannot_run {
+        let next = Word::Plain("Cochez la case pour garder vos brouillons.".into());
+        sheet = sheet.trouble(NOT_RUN, next);
     }
     if keeps {
         sheet
@@ -239,6 +246,10 @@ fn done(leaving: &Leaving, home: &Home, removed: &Removed, version: &str) -> She
             let folder = home.shown(&farewell.folder);
             sheet = sheet.block(Block::Rows(vec![("Dossier".into(), vec![Word::Mono(folder)])]));
         }
+    }
+    if let Some(folder) = folder.filter(|_| leaving.cannot_show) {
+        let path = Word::Mono(home.shown(folder));
+        sheet = sheet.trouble("Windows n'a pas pu ouvrir ce dossier.", path);
     }
     if !leaving.schemas.paths.is_empty() {
         sheet = sheet.press(Press::new("Ouvrir mes schémas", Act::Folder).with(Glyph::Folder));

@@ -49,6 +49,8 @@ struct Calm {
     feet: (String, f64),
     /// Le début du dernier geste.
     began: f64,
+    /// Il a déjà servi. Tenue, une touche presse à chaque répétition : un geste ne vaut qu'une fois.
+    is_spent: bool,
 }
 
 impl Calm {
@@ -79,13 +81,14 @@ impl Calm {
             };
             if input.events.iter().any(is_start) {
                 self.began = input.time;
+                self.is_spent = false;
             }
         });
     }
 
-    /// Le geste en cours a commencé assez longtemps après cette arrivée.
+    /// Le geste en cours a commencé assez longtemps après cette arrivée, et n'a pas encore servi.
     fn is_over(&self, since: f64) -> bool {
-        self.began - since >= CALM
+        self.began - since >= CALM && !self.is_spent
     }
 }
 
@@ -96,6 +99,8 @@ pub struct View {
     /// La page de l'image d'avant.
     page: String,
     calm: Calm,
+    /// L'image d'avant disait déjà cet échec.
+    was_troubled: bool,
     /// Rien ne bouge : Windows le demande.
     pub is_still: bool,
     zones: Zones,
@@ -139,7 +144,9 @@ impl View {
         let (pressed, top) = foot(ui, &palette, sheet, page, arrives);
         let found = self.page(ui, &palette, sheet, page.with_max_y(top));
         let pressed = pressed.filter(|_| self.calm.is_over(self.calm.feet.1));
-        pressed.or(found.filter(|_| self.calm.is_over(self.calm.page.1)))
+        let pressed = pressed.or(found.filter(|_| self.calm.is_over(self.calm.page.1)));
+        self.calm.is_spent |= pressed.is_some();
+        pressed
     }
 
     /// Ce que la barre de titre laisse à Windows.
@@ -203,6 +210,7 @@ impl View {
     /// Ce qui est au-dessus des boutons. Trop long, il défile.
     fn page<A: Copy>(&mut self, ui: &mut Ui, palette: &Palette, sheet: &Sheet<A>, place: Rect) -> Option<A> {
         let mut pressed = None;
+        let is_new = !std::mem::replace(&mut self.was_troubled, sheet.trouble.is_some());
         let mut inner = ui.new_child(UiBuilder::new().id_salt("page").max_rect(place));
         scroll_style(&mut inner, palette, 8.0);
         inner.spacing_mut().scroll.bar_outer_margin = 4.0;
@@ -230,9 +238,12 @@ impl View {
                             (Some(Block::Checks(_)), Block::Checks(_)) => ui.add_space(8.0 - GAP),
                             _ => {}
                         }
-                        ui.push_id(rank, |ui| {
+                        let shown = ui.push_id(rank, |ui| {
                             pressed = blocks::show(ui, palette, block).or(pressed);
                         });
+                        if is_new && sheet.trouble == Some(rank) {
+                            shown.response.scroll_to_me(Some(Align::Max));
+                        }
                     }
                 });
                 // La marge du bas défile aussi.

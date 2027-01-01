@@ -13,6 +13,9 @@ $element = [Windows.Automation.AutomationElement]
 $tous = [Windows.Automation.Condition]::TrueCondition
 $nomme = New-Object Windows.Automation.PropertyCondition $element::NameProperty, $Titre
 $presse = [Windows.Automation.InvokePattern]::Pattern
+$coche = [Windows.Automation.TogglePattern]::Pattern
+# Ce qui se presse : un bouton, une case, un lien dans une phrase.
+$sortes = [Windows.Automation.ControlType]::Button, [Windows.Automation.ControlType]::CheckBox, [Windows.Automation.ControlType]::Hyperlink
 $horloge = [Diagnostics.Stopwatch]::StartNew()
 $lu = @()
 while ($horloge.Elapsed.TotalSeconds -lt $Secondes) {
@@ -27,12 +30,14 @@ while ($horloge.Elapsed.TotalSeconds -lt $Secondes) {
                 if (-not $Bouton) { $lu; exit 0 }
                 $trouve = $elements | Where-Object {
                     $_.Current.Name -ceq $Bouton -and $_.Current.IsEnabled -and
-                    $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button
+                    $sortes -contains $_.Current.ControlType
                 } | Select-Object -Last 1
                 if ($trouve) {
                     # Un bouton qui vient d'arriver ne sert pas tout de suite.
                     Start-Sleep -Milliseconds 800
-                    $trouve.GetCurrentPattern($presse).Invoke()
+                    $motif = $null
+                    if ($trouve.TryGetCurrentPattern($coche, [ref]$motif)) { $motif.Toggle() }
+                    else { $trouve.GetCurrentPattern($presse).Invoke() }
                     $lu
                     exit 0
                 }

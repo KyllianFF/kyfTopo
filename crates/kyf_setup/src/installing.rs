@@ -7,6 +7,17 @@ use kyf_storage::Cause;
 use kyf_ui::widgets::Glyph;
 use std::path::{Path, PathBuf};
 
+pub(crate) const NOT_RUN: &str = "Windows n'a pas pu lancer kyfTopo.";
+
+/// kyfTopo est ouvert, et Windows n'a pas pu le faire venir devant.
+pub(crate) fn missed<A>(cannot_run: bool, sheet: Sheet<A>) -> Sheet<A> {
+    if !cannot_run {
+        return sheet;
+    }
+    let next = Word::Plain("Cherchez sa fenêtre dans la barre des tâches.".into());
+    sheet.trouble(NOT_RUN, next)
+}
+
 /// Les dossiers de ce compte, pour les écrire sans son nom.
 #[derive(Clone, Debug, Default)]
 pub struct Home {
@@ -83,7 +94,9 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             .press(Press::new("Annuler", Act::Close))
             .press(Press::main("Reprendre", Act::Install)),
         Page::Working => working(setup),
-        Page::Waiting => page("kyfTopo est ouvert")
+        Page::Waiting => missed(
+            setup.cannot_run,
+            page("kyfTopo est ouvert")
             .with(Glyph::Screen, Tone::Warning)
             .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
             .text(format!("{} reprendra toute seule.", setup.deed().whole))
@@ -91,7 +104,8 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
                 Glyph::Clock,
                 Tone::Plain,
                 plain("En attente de la fermeture"),
-            ))
+            )),
+        )
             .press(Press::new("Annuler", Act::Cancel))
             .press(Press::main("Aller à kyfTopo", Act::Open)),
         Page::Removing => page("Retrait en cours")

@@ -530,6 +530,7 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             entries
                 .iter()
                 .filter(|entry| entry.is_uninstall() && entry.name == LOCATION),
+            &mut inventory,
         )?;
 
         self.tell(Step::Files, 5)?;
@@ -546,7 +547,10 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         for one in &staged {
             match one.item {
                 Item::Program => {
-                    self.register(entries.iter().filter(|entry| entry.is_uninstall()))?;
+                    self.register(
+                        entries.iter().filter(|entry| entry.is_uninstall()),
+                        &mut inventory,
+                    )?;
                     self.tell(Step::Files, 70)?;
                     self.place_program(one)?;
                 }
@@ -568,7 +572,10 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
                 keep(&mut self.kept, kept);
             }
         }
-        self.register(entries.iter().filter(|entry| !entry.is_uninstall()))?;
+        self.register(
+            entries.iter().filter(|entry| !entry.is_uninstall()),
+            &mut inventory,
+        )?;
 
         self.tell(Step::Check, 90)?;
         self.check(&entries)?;
@@ -639,13 +646,19 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             }
         }
         // Installé déjà, mais l'inventaire d'alors est perdu : ces clés sont de nous. Le retrait n'enlève que celles qu'il trouve vides.
-        let was_here = self.noted.as_ref().map(|_| KEYS.to_vec());
-        let mut keys = old.map_or_else(|| was_here.unwrap_or_default(), |old| old.keys.clone());
+        let is_there = |key| {
+            let found = self.engine.machine.has_key(key);
+            found.map_err(failed(Object::Registry, Act::Read))
+        };
+        let mut keys = match (old, &self.noted) {
+            (Some(old), _) => old.keys.clone(),
+            (None, Some(_)) => KEYS.to_vec(),
+            // Coupée dans un autre dossier, entre notre clé et sa première valeur : ce qui la contient est peut-être de nous aussi.
+            (None, None) if is_there(UNINSTALL)? => path_to(UNINSTALL).collect(),
+            (None, None) => Vec::new(),
+        };
         for key in entries.iter().flat_map(|entry| path_to(&entry.key)) {
-            let is_there = || self.engine.machine.has_key(key);
-            if !keys.contains(&key)
-                && (is_named(key) || !is_there().map_err(failed(Object::Registry, Act::Read))?)
-            {
+            if !keys.contains(&key) && (is_named(key) || !is_there(key)?) {
                 keys.push(key);
             }
         }
@@ -854,8 +867,37 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         self.place(staged)
     }
 
+    /// Celles de ces clés qui manquent. Avant d'en créer une, l'inventaire la connaît : un autre programme a pu la retirer depuis le premier
+    /// regard. Le dernier regard est juste avant de la créer.
+    fn missing_keys(&mut self, key: &str, inventory: &mut Inventory) -> Result<Vec<&'static str>, Halt> {
+        loop {
+            let mut missing = Vec::new();
+            for key in path_to(key) {
+                let is_there = self.engine.machine.has_key(key);
+                if !is_there.map_err(failed(Object::Registry, Act::Read))? {
+                    missing.push(key);
+                }
+            }
+            let known = inventory.keys.len();
+            for key in &missing {
+                if !inventory.keys.contains(key) {
+                    inventory.keys.push(key);
+                }
+            }
+            // Chaque tour en note une de plus, d'une liste fermée.
+            if inventory.keys.len() == known {
+                return Ok(missing);
+            }
+            self.write_inventory(inventory, Before::Nothing)?;
+        }
+    }
+
     /// Écrit ces valeurs.
-    fn register<'e>(&mut self, entries: impl Iterator<Item = &'e Entry>) -> Result<(), Halt> {
+    fn register<'e>(
+        &mut self,
+        entries: impl Iterator<Item = &'e Entry>,
+        inventory: &mut Inventory,
+    ) -> Result<(), Halt> {
         let machine = self.engine.machine;
         for Entry {
             key,
@@ -874,14 +916,8 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
                 self.kept.push(Kept::OwnFiles);
                 continue;
             }
-            for key in path_to(key) {
-                let is_there = machine
-                    .has_key(key)
-                    .map_err(failed(Object::Registry, Act::Read))?;
-                if !is_there {
-                    self.journal.push(Undo::Key(key));
-                }
-            }
+            let missing = self.missing_keys(key, inventory)?;
+            self.journal.extend(missing.into_iter().map(Undo::Key));
             self.journal.push(Undo::Value {
                 key: key.clone(),
                 name,

@@ -1,10 +1,10 @@
 //! Ce qu'un installateur pourrait toucher sur un vrai Windows, relevé avant et après. Pour les deux essais qui installent pour de vrai :
 //! le moteur seul, puis les programmes livrés (`kyf_setup`).
 
-use kyf_install::{Machine, Places, SystemMachine};
+use kyf_install::{Machine, Places, REGISTRY_KEYS, SystemMachine};
 use std::collections::BTreeSet;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,12 @@ pub fn photo() -> BTreeSet<String> {
             }
         }
     }
+    // `reg query` n'écrit rien pour une clé vide : chacune de celles où kyfTopo passe se demande par son nom.
+    for key in REGISTRY_KEYS {
+        if SystemMachine.has_key(key).unwrap() {
+            all.insert(format!(r"HKEY_CURRENT_USER\{key}"));
+        }
+    }
     // Ce que l'Explorateur note pour lui-même pendant l'essai.
     all.retain(|line| !line.contains(r"\Local Settings"));
     let places = places();
@@ -87,9 +93,19 @@ pub fn photo() -> BTreeSet<String> {
                 .metadata()
                 .map_or(0, |found| if found.is_file() { found.len() } else { 0 });
             all.insert(format!("{} ({size})", path.display()));
+            // Sa taille ne dirait pas quelle clé lui manque.
+            if path.ends_with("installation.txt") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                all.extend(text.lines().map(|line| format!("{} :: {line}", path.display())));
+            }
         }
     }
     all
+}
+
+/// Ce que le moteur a fait des clés depuis le dernier retrait demandé. Seul `vrai_poste` l'écrit.
+pub fn notes() -> PathBuf {
+    std::env::temp_dir().join("kyftopo-cles.txt")
 }
 
 #[track_caller]
@@ -98,7 +114,8 @@ pub fn assert_same(found: &BTreeSet<String>, expected: &BTreeSet<String>) {
     let less: Vec<_> = expected.difference(found).collect();
     assert!(
         more.is_empty() && less.is_empty(),
-        "en plus : {more:#?}\nen moins : {less:#?}"
+        "en plus : {more:#?}\nen moins : {less:#?}\n{}",
+        std::fs::read_to_string(notes()).unwrap_or_default()
     );
 }
 

@@ -14,10 +14,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Entre deux regards sur kyfTopo ouvert : assez court pour que la suite ait l'air immédiate.
 const GLANCE: Duration = Duration::from_millis(400);
+
+/// Un kyfTopo toujours là après ce temps est bien ouvert.
+const SETTLED: Duration = Duration::from_secs(3);
 
 /// Ce qui relie un fil à la fenêtre.
 struct Line<N> {
@@ -78,11 +81,25 @@ fn line<N>(context: &CreationContext<'_>) -> (Line<N>, Receiver<N>) {
     (Line { ctx, news }, heard)
 }
 
-/// Lance kyfTopo depuis son dossier. Déjà ouvert, il vient devant de lui-même.
-fn run(program: &Path) {
+/// Lance kyfTopo depuis son dossier. Déjà ouvert, il vient devant de lui-même, et le second s'arrête : `news` le dit alors, ou après
+/// [`SETTLED`] s'il reste ouvert. Faux : il ne se lance pas, ou s'arrête sur un échec.
+fn run<N: Send + 'static>(line: &Line<N>, program: &Path, news: fn(bool) -> N) {
     let folder = program.parent().unwrap_or(program);
-    // Il n'y est plus : la fenêtre ne peut rien y faire de mieux.
-    let _ = Command::new(program).current_dir(folder).spawn();
+    // Sur ce fil : la fenêtre se ferme peut-être aussitôt après.
+    let Ok(mut child) = Command::new(program).current_dir(folder).spawn() else {
+        return line.say(news(false));
+    };
+    line.start(news(true), move |line| {
+        let start = Instant::now();
+        let is_done = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if start.elapsed() < SETTLED => std::thread::sleep(GLANCE / 4),
+                _ => break true,
+            }
+        };
+        line.say(news(is_done));
+    });
 }
 
 /// Le moteur de l'installateur.
@@ -173,7 +190,7 @@ impl Installer {
                     line.say(News::Chosen(chosen));
                 });
             }
-            Task::Run(program) => run(&program),
+            Task::Run(program) => run(line, &program, News::Ran),
             Task::Forget(folder) => {
                 line.start(News::Stuck, move |line| {
                     let done = engine().remove(&folder, Fate::Keep, &mut |_| {});
@@ -237,9 +254,10 @@ impl Remover {
             Task::Unwatch => {
                 self.watch.stop();
             }
-            Task::Run => run(&Path::new(&*folder).join(Item::Program.name())),
-            // Sans fil pour le faire, rien ne s'ouvre : le chemin est écrit à l'écran.
-            Task::Show(path) => drop(kyf_windows::show_in_folder(&path)),
+            Task::Run => run(line, &Path::new(&*folder).join(Item::Program.name()), News::Ran),
+            Task::Show(path) => line.start(News::Shown(false), move |line| {
+                line.say(News::Shown(kyf_windows::show_in_folder(&path).is_ok()));
+            }),
             Task::Copy(text) => line.ctx.copy_text(text),
         }
     }

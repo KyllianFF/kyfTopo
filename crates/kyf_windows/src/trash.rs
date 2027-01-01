@@ -5,6 +5,7 @@
 
 mod shell;
 
+use crate::com::Apartment;
 use crate::files::{FIXED, open_file_identity, place_open_file};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
@@ -23,6 +24,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
+
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::w;
 
 /// Le dossier de la Corbeille, à la racine de chaque disque.
 const BIN: &str = "$Recycle.Bin";
@@ -183,13 +190,51 @@ pub fn has_other_name(path: &Path) -> io::Result<bool> {
     Ok(info.NumberOfLinks > 1)
 }
 
-/// Montre un fichier dans l'Explorateur. N'attend pas : un partage muet retient un fil à part.
+/// Ouvre dans l'Explorateur le dossier de ce fichier. Un partage muet peut le faire attendre : à appeler sur un fil à part.
 ///
 /// # Errors
-/// Le système ne donne pas de fil.
-pub fn show_in_folder(path: &Path) -> io::Result<()> {
-    let _ = path;
-    Err(io::ErrorKind::Unsupported.into())
+/// Ce dossier n'est pas là, ou Windows ne l'ouvre pas.
+pub fn show_in_folder(file: &Path) -> io::Result<()> {
+    let folder = folder_to_show(file)?;
+    let _apartment = Apartment::enter();
+    let mut order = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Fini au retour de l'appel, et un échec se dit ici : Windows n'ouvre pas sa propre fenêtre d'erreur.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        // Celui de l'Explorateur : « open » peut lancer un autre programme.
+        lpVerb: w!("explore"),
+        lpFile: folder.as_ptr(),
+        nShow: SW_SHOWNORMAL,
+        ..SHELLEXECUTEINFOW::default()
+    };
+    // SAFETY: la structure a la taille qu'elle dit, et ses deux textes finissent par un zéro ; tout vit pendant l'appel.
+    if unsafe { ShellExecuteExW(&raw mut order) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Le dossier à ouvrir, comme Windows le lit. C'est un dossier, et cela se vérifie : rien d'autre ne se lance. La barre de la fin empêche
+/// Windows d'y voir le programme du même nom, à côté.
+fn folder_to_show(file: &Path) -> io::Result<Vec<u16>> {
+    let is_plain = match file.components().next() {
+        Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..)),
+        _ => false,
+    };
+    let folder = file.parent().filter(|_| is_plain && file.is_absolute());
+    let folder = folder.ok_or(io::ErrorKind::InvalidInput)?;
+    let mut text: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    if text.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    if !std::fs::metadata(folder)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    if text.last() != Some(&u16::from(b'\\')) {
+        text.push(u16::from(b'\\'));
+    }
+    text.push(0);
+    Ok(text)
 }
 
 /// Retire la lecture seule d'un fichier, s'il est encore celui-là : sans cela, [`erase_file`] le refuse. Son contenu et sa date restent.

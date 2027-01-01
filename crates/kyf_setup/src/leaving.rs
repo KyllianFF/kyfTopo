@@ -61,7 +61,7 @@ pub enum Task {
     Unwatch,
     /// Lancer kyfTopo. Ouvert, il vient devant.
     Run,
-    /// Montrer ce fichier dans son dossier.
+    /// Ouvrir le dossier de ce fichier.
     Show(PathBuf),
     /// Copier ce texte.
     Copy(String),
@@ -76,6 +76,10 @@ pub enum News {
     Moved(Progress),
     /// Il est fini.
     Removed(Result<Removed, Stop>),
+    /// Le dossier est ouvert. Faux : il ne s'ouvre pas.
+    Shown(bool),
+    /// kyfTopo est lancé, et sa demande finie. Faux : il ne se lance pas.
+    Ran(bool),
     /// kyfTopo est fermé.
     Closed,
     /// Windows n'a pas donné de fil au moteur : ce que l'on a demandé n'a pas commencé.
@@ -103,8 +107,15 @@ pub struct Leaving {
     pub progress: Progress,
     /// Les brouillons ne sont plus ceux que l'on a montrés : la page le redit.
     pub has_changed: bool,
+    /// Windows n'a pas lancé kyfTopo.
+    pub cannot_run: bool,
+    /// Windows n'a pas ouvert le dossier des schémas.
+    pub cannot_show: bool,
     /// La fenêtre peut se fermer.
     pub is_over: bool,
+    /// Un lancement, ou un dossier, est déjà demandé : un seul à la fois.
+    runs: bool,
+    shows: bool,
     leaves: bool,
     /// kyfTopo vient de se fermer : le retrait demandé reprend dès que tout est relu.
     resumes: bool,
@@ -126,7 +137,11 @@ impl Leaving {
             schemas: Schemas::default(),
             progress: START,
             has_changed: false,
+            cannot_run: false,
+            cannot_show: false,
             is_over: false,
+            runs: false,
+            shows: false,
             leaves: false,
             resumes: false,
             tasks,
@@ -161,10 +176,16 @@ impl Leaving {
                 _ => {}
             },
             Act::Close => self.leave(),
-            Act::Open if matches!(self.page, Page::Ask | Page::Waiting) => self.tasks.push(Task::Run),
-            Act::Folder => self
-                .tasks
-                .extend(self.schemas.paths.first().cloned().map(Task::Show)),
+            Act::Open if matches!(self.page, Page::Ask | Page::Waiting) && !self.runs => {
+                (self.runs, self.cannot_run) = (true, false);
+                self.tasks.push(Task::Run);
+            }
+            Act::Folder if !self.shows => {
+                if let Some(path) = self.schemas.paths.first().cloned() {
+                    (self.shows, self.cannot_show) = (true, false);
+                    self.tasks.push(Task::Show(path));
+                }
+            }
             Act::CopyDetail => {
                 if let Page::Stopped(Stop::Failed(failure)) = &self.page {
                     let detail = format!("kyfTopo {}, retrait. {failure}", env!("CARGO_PKG_VERSION"));
@@ -255,6 +276,8 @@ impl Leaving {
                 self.look();
             }
             News::Closed => {}
+            News::Ran(is_done) => (self.runs, self.cannot_run) = (false, !is_done),
+            News::Shown(is_done) => (self.shows, self.cannot_show) = (false, !is_done),
             News::Stuck => {
                 self.is_over = self.leaves;
                 self.resumes = false;

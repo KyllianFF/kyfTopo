@@ -23,7 +23,8 @@ mod poste {
     use super::releve::{
         ALLOWED, IS_BUILT_THERE, assert_same, comes, is_allowed, is_disposable, photo, places, reg, start,
     };
-    use kyf_storage::Fingerprint;
+    use kyf_install::{Engine, Fate, Stop, SystemMachine};
+    use kyf_storage::{Fingerprint, SystemDisk};
     use kyf_windows::watch::{Watched, watch_family};
     use std::collections::BTreeSet;
     use std::os::windows::process::CommandExt;
@@ -58,6 +59,11 @@ mod poste {
 
     pub fn main() {
         let words: Vec<String> = std::env::args().skip(1).collect();
+        let own = std::env::current_exe().unwrap();
+        // À la place de kyfTopo, et lancé comme lui, sans un mot : par le désinstallateur.
+        if words.is_empty() && own.ends_with("kyftopo.exe") {
+            return wait(&launched());
+        }
         if let [word, note] = &words[..] {
             match word.as_str() {
                 LOWERED => return lowered(Path::new(note)),
@@ -76,6 +82,46 @@ mod poste {
             installer: given("KYFTOPO_INSTALLATEUR"),
             uninstaller: given("KYFTOPO_DESINSTALLER"),
         };
+        or_tidy(&given, || everywhere(&given));
+    }
+
+    /// Fait ce travail. S'il échoue, retire ce qu'il a installé, puis échoue de même.
+    fn or_tidy(given: &Given, work: impl FnOnce()) {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(work)) else {
+            return;
+        };
+        println!("échec : retirer ce qui est installé");
+        // Ce qui tourne encore retiendrait les fichiers.
+        for note in [elsewhere(), launched()] {
+            let _ = std::fs::write(note.with_extension("fin"), "");
+        }
+        let installer = given.installer.file_name().unwrap_or_default().to_string_lossy();
+        for name in [
+            "kyftopo.exe",
+            "desinstaller.exe",
+            "kyfTopo-retrait-*",
+            &*installer,
+        ] {
+            let filter = format!("IMAGENAME eq {name}");
+            let taskkill = places().windows.join(r"System32\taskkill.exe");
+            let _ = Command::new(taskkill).args(["/f", "/fi", &filter]).output();
+        }
+        // Le moteur lui-même : il sait finir ce qui est à moitié fait, et le désinstallateur n'est peut-être pas là.
+        let folder = places().local_data.join(r"Programs\kyfTopo");
+        let engine = Engine::new(&SystemDisk, &SystemMachine);
+        let mut last = None;
+        let is_gone = comes(|| {
+            last = Some(engine.remove(&folder.to_string_lossy(), Fate::Keep, &mut |_| {}));
+            matches!(last, Some(Ok(_) | Err(Stop::NotInstalled)))
+        });
+        println!(
+            "retiré : {is_gone}, {last:?}. Son dossier reste : {}",
+            folder.exists()
+        );
+        resume_unwind(panic);
+    }
+
+    fn everywhere(given: &Given) {
         // D'une autre séance de Windows, et d'un autre compte : celui du système.
         let folder = places().local_data.join(r"Programs\kyfTopo");
         let action = format!(
@@ -89,10 +135,10 @@ mod poste {
                 "::warning::E19 n'est pas prouvé ici : Windows ne sépare pas les droits de ce compte, et rien ne se lance « en tant \
                  qu'administrateur »."
             );
-            return whole(&given, &|| away.start());
+            return whole(given, &|| away.start());
         }
-        raised(&given);
-        lower(&given, &away);
+        raised(given);
+        lower(given, &away);
     }
 
     /// Une tâche de Windows, qui part avec l'essai, même s'il échoue. Elle ne peut naître que sur une machine jetable.
@@ -130,6 +176,11 @@ mod poste {
     /// Où kyfTopo, dans l'autre séance, dit la sienne. Le même nom, en `.fin` : il doit se fermer.
     fn elsewhere() -> PathBuf {
         std::env::temp_dir().join("kyftopo-ailleurs.txt")
+    }
+
+    /// Où le dit celui que lance la fenêtre du désinstallateur.
+    fn launched() -> PathBuf {
+        std::env::temp_dir().join("kyftopo-lance.txt")
     }
 
     /// Il ne fait qu'attendre. Le compte du système n'a pas nos variables.
@@ -223,7 +274,7 @@ mod poste {
                 kyf_windows::session().unwrap().is_some(),
                 "la tâche a gardé les droits d'administrateur"
             );
-            whole(&given, &|| std::fs::write(&asks, "").unwrap());
+            or_tidy(&given, || whole(&given, &|| std::fs::write(&asks, "").unwrap()));
         });
         let before = std::fs::read_to_string(&said).unwrap_or_default();
         let end = if done.is_ok() { "bon" } else { "échec" };
@@ -410,6 +461,7 @@ mod poste {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, b"a garder").unwrap();
         }
+        assert!(!folder.exists(), "kyfTopo est déjà là");
         let before = photo();
         let install = || run(installer, &["--silencieux", "--bureau"]);
 
@@ -562,6 +614,44 @@ mod poste {
         for path in [&note_away, &end] {
             let _ = std::fs::remove_file(path);
         }
+        assert_same(&photo(), &installed);
+
+        println!("kyfTopo lancé par le désinstallateur : la copie part quand même, avant lui");
+        let (note_launched, draft) = (
+            launched(),
+            places.local_data.join(r"kyfTopo\reprise\0123456789abc"),
+        );
+        let end = note_launched.with_extension("fin");
+        for path in [&note_launched, &end] {
+            let _ = std::fs::remove_file(path);
+        }
+        std::fs::create_dir_all(&draft).unwrap();
+        std::fs::write(draft.join("schema-1.kyftopo"), b"un travail").unwrap();
+        replace(
+            &std::fs::read(std::env::current_exe().unwrap()).unwrap(),
+            &version,
+        );
+        assert_eq!(run(&folder.join("desinstaller.exe"), &[]), 0);
+        let keep = "Garder mes réglages, mes versions et mes brouillons";
+        page(REMOVES, "Ce qui part", Some(keep));
+        page(
+            REMOVES,
+            "Un brouillon n'a pas été repris.",
+            Some("Le reprendre d'abord"),
+        );
+        assert!(comes(|| note_launched.exists()), "kyfTopo ne s'est pas lancé");
+        assert!(has_relay(&folder), "la fenêtre est celle de la copie");
+        page(REMOVES, "Ce qui part", Some("Annuler"));
+        assert!(comes(|| !has_relay(&folder)), "kyfTopo ouvert retient la copie");
+        let is_open = || kyf_windows::hold_program(&program).is_ok_and(|held| held.is_none());
+        assert!(is_open() && !end.exists(), "il s'est fermé avant");
+        std::fs::write(&end, "").unwrap();
+        assert!(comes(|| !is_open()));
+        std::fs::remove_dir_all(&draft).unwrap();
+        for path in [&note_launched, &end] {
+            let _ = std::fs::remove_file(path);
+        }
+        assert!(comes(|| install() == 0));
         assert_same(&photo(), &installed);
 
         println!("interrompre une mise à jour : le programme est toujours entier, l'ancien ou le nouveau");

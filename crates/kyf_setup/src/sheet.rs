@@ -25,6 +25,8 @@ pub struct Sheet<A> {
     pub version: String,
     /// Ce que dit le lecteur d'écran quand la page change.
     pub said: String,
+    /// Le rang du bloc qui dit un échec arrivé sans changer de page : il vient sous les yeux.
+    pub trouble: Option<usize>,
 }
 
 /// Une couleur, par son sens.
@@ -139,12 +141,21 @@ impl<A> Sheet<A> {
             glyph: None,
             percent: None,
             said: title.clone(),
+            trouble: None,
             title,
             blocks: Vec::new(),
             presses: Vec::new(),
             plan,
             version: version.to_string(),
         }
+    }
+
+    /// Un échec qui ne change pas la page : il se montre, et il se dit.
+    pub fn trouble(mut self, what: &str, next: Word<A>) -> Self {
+        self.said = format!("{}. {what}", self.title);
+        self.trouble = Some(self.blocks.len());
+        let words = vec![Word::Strong(format!("{what} ")), next];
+        self.block(Block::Strip(Glyph::Warning, Tone::Warning, words))
     }
 
     /// Le signe de kyfTopo au-dessus du titre.

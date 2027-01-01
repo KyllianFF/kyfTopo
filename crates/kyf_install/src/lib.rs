@@ -24,6 +24,8 @@ mod version;
 mod windows;
 
 pub use data::{Drafts, PersonalData};
+/// Toutes les clés du registre où kyfTopo écrit, et celles qui les contiennent et peuvent manquer à un compte neuf.
+pub use entries::KEYS as REGISTRY_KEYS;
 pub use install::{Installed, Order, Situation, Survey};
 pub use inventory::Choices;
 pub use machine::{Data, Machine, Others, Places};
