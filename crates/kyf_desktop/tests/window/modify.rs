@@ -427,7 +427,6 @@ fn un_bouton_a_venir_est_a_sa_place_mais_inactif() {
     for name in [
         "Page 1 sur 1",
         "Vue : Physique",
-        "Revue",
         "Présenter",
         "Relation",
         "Zone",
@@ -532,7 +531,7 @@ fn ce_que_la_barre_ne_montre_pas_est_dans_son_menu() {
     window.run();
     for (name, is_soon) in [
         ("Vue physique", true),
-        ("Revue", true),
+        ("Revue", false),
         ("Présenter", true),
         ("Exporter…", false),
     ] {

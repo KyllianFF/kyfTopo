@@ -1,4 +1,4 @@
-//! Le tiroir des propriétés dans la fenêtre : sa place, et ce qui s'y tape.
+//! Le tiroir dans la fenêtre : qui a sa place, et ce qui se tape dans les propriétés. La revue est dans [`super::review`].
 
 use super::{App, between};
 use crate::bar::Bars;
@@ -15,22 +15,23 @@ use kyf_app::tools::Tool;
 use kyf_app::{Command, DeviceSetting};
 
 impl App {
-    /// Décide s'il se voit, et lui fait sa place. Rend la saisie dont le champ s'en va. `whole` : les barres sans lui.
-    pub(super) fn place_properties(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
+    /// Décide qui occupe la place du tiroir, la revue ou les propriétés, et le lui fait. Passer de l'un à l'autre ne bouge pas le plan.
+    /// Rend la saisie dont le champ s'en va. `whole` : les barres sans lui.
+    pub(super) fn place_drawer(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
         let hands = Hands {
             is_busy: self.tools.is_busy(),
             carries: self.tools.placing().is_some() || self.tools.cable().is_some() || self.catalog.is_open(),
         };
-        let before = self.properties.room();
-        let seen = (self.open.shown(), self.open.session());
-        let typed = self.properties.settle(ui, whole, seen, hands);
-        let now = self.properties.room();
+        let before = self.review.room().or(self.properties.room());
+        let (work, session) = (self.open.shown(), self.open.session());
+        let seen = work.map(|work| (work, session));
+        self.review
+            .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
+        self.properties.step_aside(self.review.is_open());
+        let typed = self.properties.settle(ui, whole, (work, session), hands);
+        let now = self.review.room().or(self.properties.room());
         if before != now {
-            match now {
-                None => self.drawer.close(),
-                Some(room) if room.is_below => self.drawer.open_below(room.rect.height()),
-                Some(_) => self.drawer.open(properties::WIDTH),
-            }
+            self.drawer.fill(now);
         }
         let bars = whole.with_drawer(ui, self.drawer.width());
         let free = between(ui.max_rect(), &bars.with_drawer_below(self.drawer.height()));
@@ -61,8 +62,11 @@ impl App {
         }
     }
 
-    /// Un clic sur un équipement ouvre le tiroir.
+    /// Un clic sur un équipement ouvre le tiroir, sauf si la revue a sa place.
     pub(super) fn follow(&mut self, ui: &Ui, whole: &Bars, before: Version) {
+        if self.review.is_open() {
+            return;
+        }
         let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
         let click = Click {
             pressed: self.canvas.pressed,
@@ -94,6 +98,7 @@ impl App {
                 .events
                 .retain(|event| !matches!(event, Event::Key { key: Key::Enter, .. }));
         });
+        self.review.close();
         self.properties.open(!by_mouse);
         ui.ctx().request_repaint();
     }

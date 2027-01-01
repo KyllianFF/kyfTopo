@@ -3,6 +3,7 @@
 mod files;
 mod home;
 mod past;
+mod review;
 mod typing;
 
 use crate::asking::Asking;
@@ -27,6 +28,7 @@ use crate::plug;
 use crate::ports::{self, Ports};
 use crate::properties::Properties;
 use crate::rename::{Named, Rename, Small, Then};
+use crate::review::{Review, Travel};
 use crate::search::Search;
 use crate::settings::Settings;
 use crate::start::{self, Start};
@@ -163,6 +165,11 @@ pub struct App {
     ports: Ports,
     drawer: Drawer,
     properties: Properties,
+    review: Review,
+    /// La vue qui va à ce qu'un point met en cause.
+    travel: Option<Travel>,
+    /// La revue vient de se fermer au clavier : il revient au bouton qui l'ouvre.
+    leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
     lost: String,
     /// Une tuile glisse depuis le catalogue.
@@ -281,6 +288,9 @@ impl App {
             ports: Ports::default(),
             drawer: Drawer::default(),
             properties: Properties::default(),
+            review: Review::default(),
+            travel: None,
+            leaves_review: false,
             lost: String::new(),
             carries: false,
             menu: Menu::default(),
@@ -420,7 +430,7 @@ impl App {
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
-        let unkept = self.place_properties(ui, &whole);
+        let unkept = self.place_drawer(ui, &whole);
         let bars = whole.with_drawer(ui, self.drawer.width());
         let bars = bars.with_drawer_below(self.drawer.height());
         let is_held = self.tools.is_busy() || self.meter.running();
@@ -450,6 +460,8 @@ impl App {
             }
             None => {}
         }
+        self.travel
+            .take_if(|travel| !travel.turn(ui, shown, self.open.session_mut()));
 
         // Le plan arrivé depuis la dernière image se voit dès celle-ci.
         self.compute(ui.ctx());
@@ -471,6 +483,7 @@ impl App {
         }
         if !is_asking {
             self.type_on(ui);
+            self.review_keys(ui, &bars);
         }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = is_asking || egui::Popup::is_any_open(ui.ctx());
@@ -525,6 +538,7 @@ impl App {
         if self.canvas.pressed {
             self.catalog.close();
             self.insert.close();
+            self.review.stay_out();
         } else if let Some(device) = asked.filter(|_| is_left) {
             // Échap repose le câble, ou ferme le menu qui change un port : le clavier était dedans.
             if let Some((link, side)) = swapped {
@@ -583,8 +597,8 @@ impl App {
             }
         }
         let (file, mut asks) = (self.file_state(ui.ctx()), Vec::new());
-        let is_tight = bars.is_tight();
-        let mut menu = |ui: &mut Ui| bar::top_menu(ui, &palette, &file, is_tight, &mut asks);
+        let holds = (bars.is_tight(), self.review.is_open());
+        let mut menu = |ui: &mut Ui| bar::top_menu(ui, &palette, &file, holds, &mut asks);
         self.show_title(ui, &palette, true, Some(&mut menu));
         if let Some(banner) = banner
             && let Some(button) = banner.show(ui, &palette, bars.banner_top(), self.files.stands_out(ui))
@@ -597,6 +611,8 @@ impl App {
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
+            reviews: self.review.is_open(),
+            leaves_review: std::mem::take(&mut self.leaves_review),
         };
         asks.extend(bars.show(ui, &palette, &state));
         let loupe = self.files.title_bar.loupe();
@@ -616,6 +632,7 @@ impl App {
                 Ask::Import => self.import(ui.ctx()),
                 Ask::Export => self.export(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
+                Ask::Review => self.turn_review(ui),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Cables => {
                     if self.tools.swaps().is_some() {
@@ -641,6 +658,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         self.show_properties(ui, &palette, &bars);
+        self.show_review(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
@@ -885,6 +903,8 @@ impl App {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
+                } else if elsewhere.is_some_and(|(id, _)| self.review.holds(id)) {
+                    self.close_review(ui, true, bars);
                 } else if elsewhere.is_some_and(|(id, _)| self.properties.holds(id)) {
                     if !self.properties.revert() {
                         self.close_properties(ui, true);
@@ -901,7 +921,9 @@ impl App {
                     && !self.tools.disarm(self.open.session_mut())
                     && !self.search.close()
                 {
-                    if self.properties.is_shown() {
+                    if self.review.room().is_some() {
+                        self.close_review(ui, true, bars);
+                    } else if self.properties.is_shown() {
                         self.properties.close();
                         ctx.request_repaint();
                     } else {
@@ -960,9 +982,10 @@ impl App {
     /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
-        // Le plan glisse encore pour le tiroir : la petite barre changerait de place en route.
-        let slides =
-            self.properties.is_shown() && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO;
+        // Le plan glisse encore pour le tiroir ou la revue : la petite barre changerait de place en route.
+        let has_drawer = self.properties.is_shown() || self.review.room().is_some();
+        let slides = (has_drawer && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO)
+            || self.travel.is_some();
         let is_free = !(slides
             || self.tools.is_busy()
             || self.tools.placing().is_some()
@@ -1232,7 +1255,8 @@ impl App {
             return;
         }
         let (width, size, below) = START;
-        let all = ui.max_rect();
+        let mut all = ui.max_rect();
+        all.max.x -= bars.right();
         let width = width.min(all.width() - 4.0 * EDGE);
         let text = Keyed::new(ui.painter(), START_TEXT, size, width, Align::Center);
         let at = pos2(all.center().x, all.top() + bars.top() + below);
@@ -1254,7 +1278,7 @@ impl App {
         }
         let room = (ground.bottom() + 8.0 - all.top(), bars.bottom());
         let start = &mut self.start;
-        let asked = start.show(ui, palette, room);
+        let asked = start.show(ui, palette, all, room);
         let Some(asked) = asked else { return };
         ui.ctx().request_repaint();
         match asked {

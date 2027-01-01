@@ -33,7 +33,7 @@ impl Default for Worker {
 }
 
 /// Réveille la fenêtre quand le fil finit, même s'il s'arrête sur une faute.
-struct Wake(Context);
+pub struct Wake(pub Context);
 
 impl Drop for Wake {
     fn drop(&mut self) {

@@ -99,6 +99,8 @@ pub enum Glyph {
     Folder,
     /// Mène plus loin.
     Next,
+    /// Revient à ce qui est avant.
+    Back,
     /// Un fichier.
     File,
     /// Une question : à choisir.
@@ -369,6 +371,7 @@ impl Glyph {
                 line(&[(16.0, 7.0), (21.0, 12.0), (16.0, 17.0)]);
             }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
+            Self::Back => line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);

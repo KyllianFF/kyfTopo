@@ -6,10 +6,11 @@
 pub mod panel;
 mod pieces;
 
-use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
+use crate::bar::Bars;
+use crate::drawer::Room;
 use crate::drawings::Drawings;
 use crate::widgets::catch_up;
-use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, pos2, vec2};
+use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::details::Field as Entry;
 use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
@@ -17,12 +18,6 @@ use kyf_app::plan::Version;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
 
-/// Sa largeur, de côté.
-pub const WIDTH: f32 = 340.0;
-/// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
-const TALLEST: f32 = 860.0;
-/// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
-const LOW: (f32, f32, f32) = (0.52, 240.0, 420.0);
 /// Sa hauteur, en bas, quand plusieurs objets sont choisis : l'en-tête et une phrase.
 const SHORT: f32 = 98.0;
 /// Entre le tiroir et l'équipement qu'il montre.
@@ -74,47 +69,6 @@ impl Tab {
             ready().take_while(|tab| *tab != self).last()
         };
         found.unwrap_or(self)
-    }
-}
-
-/// Où il tient dans cette fenêtre.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Room {
-    pub rect: Rect,
-    /// En bas, sur toute la largeur.
-    pub is_below: bool,
-    /// Il y a la place du tiroir et de la barre du bas côte à côte : un clic l'ouvre.
-    pub opens_alone: bool,
-}
-
-impl Room {
-    /// `bars` : les barres sans le tiroir, avec leur bandeau.
-    fn new(ui: &Ui, bars: &Bars, is_short: bool) -> Self {
-        let all = ui.max_rect();
-        if all.width() < MEDIUM {
-            let (share, least, most) = LOW;
-            let whole = (share * all.height()).round().clamp(least, most);
-            let height = if is_short { SHORT } else { whole };
-            return Self {
-                rect: all.with_min_y(all.bottom() - height),
-                is_below: true,
-                opens_alone: false,
-            };
-        }
-        let gives_way = bars.with_drawer(ui, WIDTH).gives_way();
-        // Sans la place d'aller à côté, la barre du bas reste au milieu : il s'arrête au-dessus d'elle.
-        let bottom = if gives_way {
-            EDGE
-        } else {
-            bars.bottom() - EDGE + BETWEEN
-        };
-        let (right, top) = (all.right() - EDGE, all.top() + bars.top() - EDGE + BETWEEN);
-        let bottom = (all.bottom() - bottom).min(top + TALLEST);
-        Self {
-            rect: Rect::from_min_max(pos2(right - WIDTH, top), pos2(right, bottom)),
-            is_below: false,
-            opens_alone: gives_way,
-        }
     }
 }
 
@@ -221,6 +175,8 @@ pub struct Properties {
     is_open: bool,
     /// L'utilisateur l'a fermé : un clic ne le rouvre plus.
     is_refused: bool,
+    /// Sa place est prise : il attend, ouvert ou fermé comme il était.
+    is_aside: bool,
     tab: Tab,
     target: Option<Target>,
     /// Sa place, quand il se voit.
@@ -286,6 +242,14 @@ impl Properties {
         self.enters = enters.then_some(Enter::First);
         // Demandé : aucun second clic n'est attendu.
         self.calm = 0.0;
+    }
+
+    /// Sa place est prise, ou lui est rendue. Prise, aucun clic ne l'ouvre.
+    pub fn step_aside(&mut self, is_aside: bool) {
+        self.is_aside = is_aside;
+        if is_aside {
+            (self.waits, self.press) = (false, None);
+        }
     }
 
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
@@ -360,12 +324,14 @@ impl Properties {
             .target
             .as_ref()
             .is_some_and(|target| target.devices.len() + target.cables > 1);
-        let room = Room::new(ui, bars, is_short);
+        let room = Room::new(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
-        if session.selection().is_empty() && !room.opens_alone && !hands.is_busy && !hands.carries {
+        let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
+        if session.selection().is_empty() && !room.opens_alone && is_idle {
             self.is_open = false;
         }
-        let is_shown = self.is_open && self.target.is_some() && (room.opens_alone || !hands.carries);
+        let has_room = !self.is_aside && (room.opens_alone || !hands.carries);
+        let is_shown = self.is_open && self.target.is_some() && has_room;
         let was = std::mem::replace(&mut self.room, is_shown.then_some(room));
         if !is_shown {
             self.opened = None;
@@ -564,7 +530,7 @@ pub struct Click {
 
 /// Où il tiendrait pour un équipement.
 pub fn room(ui: &Ui, bars: &Bars) -> Room {
-    Room::new(ui, bars, false)
+    Room::new(ui, bars, None)
 }
 
 fn is_typed(event: &Event) -> bool {

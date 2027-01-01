@@ -6,6 +6,7 @@
 //! Le calcul relit tout le document : à faire sur un autre fil après un changement, jamais à chaque image.
 
 mod failure;
+pub mod texts;
 mod vlan;
 
 use crate::addresses::{AddressBook, Clash, is_outside};
@@ -97,6 +98,8 @@ pub enum Outages {
     NoInternet,
     /// « Internet » est là, mais ne dessert aucun équipement réseau.
     Unlinked,
+    /// « Internet » n'est relié qu'à une autre page.
+    Elsewhere,
 }
 
 /// La revue d'un schéma.
@@ -106,6 +109,8 @@ pub struct Review {
     pub findings: Vec<Finding>,
     /// Sans `Checked`, l'absence de point unique de panne ne dit rien.
     pub outages: Outages,
+    /// Un câble part vers une autre page, que la revue ne voit pas.
+    pub is_part: bool,
 }
 
 /// La revue d'un schéma. Le même document donne toujours la même liste : par catégorie, puis par règle, puis les pannes
@@ -123,7 +128,12 @@ pub fn review_with(addresses: &AddressBook) -> Review {
     findings.extend(clashes.into_iter().map(|clash| same_address(document, clash)));
     // Le tri garde l'ordre de chaque règle.
     findings.sort_by_key(|finding| (finding.rule.topic(), finding.rule));
-    Review { findings, outages }
+    let mut ports = document.devices().iter().flat_map(|device| &device.interfaces);
+    Review {
+        findings,
+        outages,
+        is_part: ports.any(|port| port.wired_elsewhere),
+    }
 }
 
 fn same_address(document: &Document, clash: Clash) -> Finding {

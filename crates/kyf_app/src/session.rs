@@ -1215,6 +1215,40 @@ mod tests {
         session
     }
 
+    /// La vue d'un point de la revue : celle de maintenant si tout s'y voit, sinon juste ce qu'il faut. La demander ne bouge rien.
+    #[test]
+    fn la_vue_de_quelques_objets_les_montre_tous() {
+        let insets = Insets {
+            left: 12.0,
+            right: 352.0,
+            top: 60.0,
+            bottom: 80.0,
+        };
+        let ids = ["a", "b", "c", "ac"].map(ObjectId::new);
+        let area = Rect::from_points(Point::new(12.0, 60.0), Point::new(448.0, 520.0)).expand(0.1);
+        for chosen in [&ids[..1], &ids[1..2], &ids[2..], &ids] {
+            for (zoom, x, y) in [(1.0, 0.0, 0.0), (3.0, 9_000.0, -9_000.0), (0.2, -500.0, -500.0)] {
+                let mut session = session();
+                let origin = Point::new(x, y);
+                session.set_view(View { origin, zoom });
+                let before = session.view();
+                let found = session.view_of(chosen, insets);
+                assert_eq!(session.view(), before);
+                assert!(found.zoom <= before.zoom);
+                session.set_view(found);
+                for id in chosen {
+                    let place = session.surrounds(id).unwrap();
+                    let is_seen = area.contains(place.min) && area.contains(place.max);
+                    assert!(is_seen, "{id:?} {place:?} {zoom}");
+                }
+                assert_eq!(session.view_of(chosen, insets), found, "{zoom}");
+            }
+        }
+        let mut session = session();
+        let before = session.view();
+        assert_eq!(session.view_of(&[ObjectId::new("parti")], insets), before);
+    }
+
     /// Le dessin dépend de ceux d'avant : revenir à une version, annuler, rétablir, rendent chacun les mêmes octets, quel que soit le
     /// chemin pris entre-temps.
     #[test]

@@ -538,15 +538,23 @@ fn retirer_un_equipement_donne_le_meme_compte() {
             .collect();
         expected.sort_by_key(|(lost, own)| (std::cmp::Reverse(*lost), *own));
         seen[usize::from(!expected.is_empty())] += 1;
-        let links = links.iter().enumerate().map(|(rank, [a, b])| {
+        let cables = links.iter().enumerate().map(|(rank, [a, b])| {
             let (a, b) = (id(&a.to_string()), id(&b.to_string()));
             Link::new(id(&format!("l{rank}")), a, b, Medium::Copper)
         });
-        let found = whole(Document::new("Essai", devices.clone(), links.collect()).unwrap());
+        let found = whole(Document::new("Essai", devices.clone(), cables.collect()).unwrap());
         let serves = (0..count).any(|rank| served[rank] && is_network(rank));
         let outages = match serves {
             true => Outages::Checked,
             false if sources.is_empty() => Outages::NoInternet,
+            false
+                if sources.iter().any(|rank| !devices[*rank].interfaces.is_empty())
+                    && sources
+                        .iter()
+                        .all(|rank| links.iter().all(|link| !link.contains(rank))) =>
+            {
+                Outages::Elsewhere
+            }
             false => Outages::Unlinked,
         };
         assert_eq!(found.outages, outages);

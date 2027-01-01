@@ -11,6 +11,7 @@
 //! Un agrégat a ses propres VLAN, qui remplacent ceux de ses interfaces : ses câbles ne font qu'un point.
 
 use super::{Finding, Part, Rule, is_aside, name, part};
+use kyf_layout::BOTH_ENDS;
 use kyf_model::{
     Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature, PortVlans,
     VlanId, VlanList, one_line,
@@ -347,12 +348,15 @@ fn shortened(list: &str) -> String {
 fn said(a: &Side<'_>, b: &Side<'_>) -> (String, String) {
     let (of_a, of_b) = (name(a.device), name(b.device));
     let (ends, between) = match a.name().zip(b.name()) {
-        None => (format!("{of_a} ↔ {of_b}"), String::new()),
+        None => (format!("{of_a} {BOTH_ENDS} {of_b}"), String::new()),
         // Un câble peut revenir sur le même équipement.
         Some((a_port, b_port)) if a.device.id == b.device.id => {
-            (format!("{a_port} ↔ {b_port}"), format!("Sur {of_a}."))
+            (format!("{a_port} {BOTH_ENDS} {b_port}"), format!("Sur {of_a}."))
         }
-        Some((a_port, b_port)) => (format!("{a_port} ↔ {b_port}"), format!("Entre {of_a} et {of_b}.")),
+        Some((a_port, b_port)) => (
+            format!("{a_port} {BOTH_ENDS} {b_port}"),
+            format!("Entre {of_a} et {of_b}."),
+        ),
     };
     let what = match a.aggregate.and(b.aggregate) {
         Some(_) => "Agrégat",

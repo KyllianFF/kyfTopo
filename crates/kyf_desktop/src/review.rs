@@ -1,0 +1,255 @@
+//! L'écran « Revue » (planches 2D et 2J) : les points à vérifier, à la place du tiroir.
+//!
+//! Il lit, et n'écrit rien : choisir un point ne change que ce qui est choisi sur le plan, et la vue s'il le faut. Il ne connaît pas
+//! [`crate::properties`] : l'application décide qui occupe la place.
+
+mod check;
+pub mod panel;
+mod travel;
+
+use crate::drawer::Room;
+use check::Checker;
+use eframe::egui::{Context, Event, Id, Key, Modifiers};
+use kyf_app::files::Work;
+use kyf_app::model::{Document, ObjectId};
+use kyf_app::review::{self as engine, texts};
+use kyf_app::session::Session;
+use panel::List;
+use std::sync::Arc;
+pub use travel::Travel;
+
+/// Ce que l'écran demande.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// Le fermer.
+    Close {
+        /// Au clavier : il revient au bouton qui l'a ouvert.
+        by_key: bool,
+    },
+    /// Choisir le point de ce rang, et montrer ce qu'il met en cause.
+    Choose(usize),
+    /// Alt+Entrée : les propriétés de ce qui est choisi prennent sa place.
+    Properties,
+}
+
+/// Le point où l'on en est. Il se retrouve par son identifiant : son rang change avec les autres.
+#[derive(Clone, Debug, Default)]
+struct Spot {
+    rank: usize,
+    id: String,
+    /// Faux tant que l'on n'a fait qu'y arriver : ouvrir la revue ne change pas ce qui est choisi sur le plan.
+    is_chosen: bool,
+}
+
+/// L'écran, d'une image à l'autre. Rien n'en est gardé d'un lancement à l'autre.
+#[derive(Default)]
+pub struct Review {
+    is_open: bool,
+    /// Sa place, quand il se voit.
+    room: Option<Room>,
+    checker: Checker,
+    spot: Spot,
+    /// Le clavier va à la liste dès qu'elle est là.
+    enters: bool,
+    /// Le cadre du clavier se montre.
+    rings: bool,
+    /// Le point où l'on en est doit se voir.
+    reveals: bool,
+    /// Les points que l'on a annoncés, et ce qu'un lecteur d'écran en dit.
+    told: Option<usize>,
+    said: String,
+    list: List,
+    /// Ses boutons, à la dernière image, puis les deux flèches d'une fenêtre étroite.
+    own: Vec<Id>,
+    arrows: Vec<Id>,
+}
+
+impl Review {
+    /// Avec un autre calcul, pour les essais.
+    pub fn with(compute: fn(&Arc<Document>) -> engine::Review) -> Self {
+        Self {
+            checker: Checker::with(compute),
+            ..Self::default()
+        }
+    }
+
+    /// Vrai s'il est ouvert, même si une tuile ou un câble en main prend sa place un instant.
+    pub fn is_open(&self) -> bool {
+        self.is_open
+    }
+
+    /// Sa place, s'il se voit.
+    pub fn room(&self) -> Option<Room> {
+        self.room
+    }
+
+    /// Vrai si cet objet d'egui est à lui.
+    pub fn holds(&self, id: Id) -> bool {
+        id == panel::list_id() || self.own.contains(&id)
+    }
+
+    /// Vrai si ce qu'il montre est bien ce document, ou s'il est fermé. Pour les essais.
+    pub fn is_settled(&self, session: &Session) -> bool {
+        !self.is_open || self.checker.is_settled(session)
+    }
+
+    /// Combien de calculs ont été lancés. Pour les essais.
+    pub fn runs(&self) -> usize {
+        self.checker.runs
+    }
+
+    /// L'ouvre. Le clavier va à la liste ; `rings` : on est venu au clavier, et son cadre se montre.
+    pub fn open(&mut self, rings: bool) {
+        self.forget();
+        (self.is_open, self.enters, self.rings) = (true, true, rings);
+    }
+
+    /// Le ferme.
+    pub fn close(&mut self) {
+        self.forget();
+        self.is_open = false;
+    }
+
+    /// Un clic ailleurs : le clavier y reste.
+    pub fn stay_out(&mut self) {
+        self.enters = false;
+    }
+
+    fn forget(&mut self) {
+        self.checker.forget();
+        self.spot = Spot::default();
+        (self.enters, self.reveals, self.told) = (false, false, None);
+        self.said.clear();
+    }
+
+    /// Au début d'une image : décide s'il se voit et où, et fait avancer le calcul. `carries` : une tuile ou un câble est en main, ou le
+    /// catalogue est ouvert ; sans la place des deux, il s'efface.
+    pub fn settle(&mut self, ctx: &Context, room: Room, seen: Option<(Work, &Session)>, carries: bool) {
+        let has_room = room.opens_alone || !carries;
+        self.room = (self.is_open && has_room && seen.is_some()).then_some(room);
+        if self.room.is_none() {
+            self.own.clear();
+            self.arrows.clear();
+        }
+        let Some((work, session)) = seen else { return };
+        if self.checker.turn(ctx, work, session, self.is_open) {
+            self.arrive();
+        }
+    }
+
+    /// Un résultat vient d'arriver, ou de partir avec son schéma : retrouve le point où l'on en était.
+    fn arrive(&mut self) {
+        let Some(review) = self.checker.found() else {
+            self.spot = Spot::default();
+            if self.checker.has_failed() {
+                (self.said, self.told) = (texts::FAILED.to_owned(), None);
+            }
+            return;
+        };
+        let all = &review.findings;
+        let same = all.iter().position(|finding| finding.id == self.spot.id);
+        self.spot = match same {
+            Some(rank) => Spot {
+                rank,
+                ..std::mem::take(&mut self.spot)
+            },
+            None => at(&review, self.spot.rank.min(all.len().saturating_sub(1)), false),
+        };
+        if self.told.replace(all.len()) != Some(all.len()) {
+            // À l'ouverture, le clavier arrive sur la liste, qui dit déjà combien elle en a.
+            let is_first = self.enters && !all.is_empty();
+            self.said = if is_first {
+                String::new()
+            } else {
+                texts::said(&review)
+            };
+        }
+    }
+
+    /// Le point de ce rang est choisi. Rend ce qu'il met en cause : ses câbles, puis ses équipements. Ceux qui ne sont plus là n'y sont
+    /// pas.
+    pub fn choose(&mut self, rank: usize, document: &Document) -> [Vec<ObjectId>; 2] {
+        let Some(review) = self.checker.found() else {
+            return Default::default();
+        };
+        let Some(finding) = review.findings.get(rank) else {
+            return Default::default();
+        };
+        self.spot = at(&review, rank, true);
+        self.reveals = true;
+        let (mut links, mut devices) = (finding.links.clone(), finding.devices.clone());
+        links.retain(|id| document.links().iter().any(|link| link.id == *id));
+        devices.retain(|id| document.device(id).is_some());
+        [links, devices]
+    }
+
+    /// Les touches pour la liste et les flèches, avant que le plan ne les voie. Suppr, Retour arrière et les lettres n'y font rien : elles
+    /// changeraient le schéma.
+    pub fn listen(&mut self, ctx: &Context) -> Option<Ask> {
+        self.room?;
+        let focused = ctx
+            .memory(|memory| memory.focused())
+            .filter(|id| self.holds(*id))?;
+        let asks = |event: &Event| match event {
+            Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } => modifiers.alt && !modifiers.command,
+            _ => false,
+        };
+        if ctx.input(|input| input.events.iter().any(asks)) {
+            return Some(Ask::Properties);
+        }
+        let (in_list, on_arrow) = (focused == panel::list_id(), self.arrows.contains(&focused));
+        // Sans liste, les touches qui changeraient le schéma se retirent aussi.
+        let count = self.checker.found().map_or(0, |review| review.findings.len());
+        let (rank, last) = (self.spot.rank, count.saturating_sub(1));
+        let mut wanted = None;
+        let moved = |key: Key| match key {
+            _ if count == 0 => None,
+            Key::ArrowUp if in_list => Some(rank.saturating_sub(1)),
+            Key::ArrowDown if in_list => Some(rank + 1),
+            Key::ArrowLeft if on_arrow => Some(rank.saturating_sub(1)),
+            Key::ArrowRight if on_arrow => Some(rank + 1),
+            Key::Home if in_list => Some(0),
+            Key::End if in_list => Some(last),
+            Key::Enter | Key::Space if in_list => Some(rank),
+            _ => None,
+        };
+        ctx.input_mut(|input| {
+            input.events.retain(|event| match event {
+                Event::Text(_) => false,
+                Event::Key {
+                    key: Key::Delete | Key::Backspace,
+                    ..
+                } => false,
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                    ..
+                } => match moved(*key) {
+                    Some(to) => {
+                        wanted = Some(to.min(last));
+                        false
+                    }
+                    None => true,
+                },
+                _ => true,
+            });
+        });
+        self.rings |= wanted.is_some();
+        wanted.map(Ask::Choose)
+    }
+}
+
+fn at(review: &engine::Review, rank: usize, is_chosen: bool) -> Spot {
+    let id = review.findings.get(rank).map(|finding| finding.id.clone());
+    Spot {
+        rank,
+        id: id.unwrap_or_default(),
+        is_chosen,
+    }
+}

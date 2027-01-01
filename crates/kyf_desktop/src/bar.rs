@@ -17,6 +17,7 @@ use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::home_texts;
 use kyf_app::model::Medium;
+use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::tools::Tool;
@@ -76,6 +77,8 @@ pub enum Ask {
     Cables,
     /// Régler ce que montre le plan.
     View(ViewSetting),
+    /// Ouvrir la revue, ou la fermer.
+    Review,
 }
 
 /// Ce que fait un bouton.
@@ -85,6 +88,7 @@ enum Does {
     Nothing,
     Do(Action),
     Export,
+    Review,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
     /// Ce que montre le plan.
@@ -119,6 +123,10 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// La revue est ouverte.
+    pub reviews: bool,
+    /// Elle vient de se fermer : le clavier revient à son bouton.
+    pub leaves_review: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -179,10 +187,11 @@ fn steps(can_undo: bool, can_redo: bool) -> Vec<Slot<'static>> {
 }
 
 /// L'îlot du haut, à droite. `view` : la largeur de la liste des vues.
-fn commands(view: f32) -> Vec<Slot<'static>> {
+fn commands(view: f32, reviews: bool) -> Vec<Slot<'static>> {
+    let review = Button::text(REVIEW, Look::Bare).tip(REVIEW_TIP).held(reviews);
     vec![
         soon(soon_list("Vue : Physique").shows("Physique").width(view)),
-        soon(Button::text("Revue", Look::Bare)),
+        Some((review, Does::Review)),
         soon(Button::text("Présenter", Look::Bare)),
         Some((Button::text(EXPORT, Look::Bare), Does::Export)),
     ]
@@ -284,7 +293,7 @@ impl Bars {
             all.into_iter().filter(move |tier| *tier <= widest)
         };
         let left = width(ui, &steps(true, true));
-        let fits_beside = |view: &f32| left + BETWEEN + width(ui, &commands(*view)) <= room;
+        let fits_beside = |view: &f32| left + BETWEEN + width(ui, &commands(*view, false)) <= room;
         let views = [(VIEW.1, Tier::Large), (VIEW.0, Tier::Narrow)];
         let views = views.into_iter().filter(|(_, least)| widest >= *least);
         let view = views.map(|(view, _)| view).find(fits_beside);
@@ -391,12 +400,12 @@ impl Bars {
             anchor,
             EDGE,
             left,
-            session,
+            state,
             &mut asks,
         );
         if let Some(view) = self.view {
-            let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
-            self.island(ui, palette, "Commandes", anchor, -EDGE, right, session, &mut asks);
+            let (anchor, right) = (Align2::RIGHT_TOP, commands(view, state.reviews));
+            self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
         if self.below > 0.0 {
             return asks;
@@ -411,7 +420,7 @@ impl Bars {
         // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
         let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
         let anchor = Align2::LEFT_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, left, bottom, session, &mut asks);
+        self.island(ui, palette, "Outils", anchor, left, bottom, state, &mut asks);
         asks
     }
 
@@ -424,9 +433,10 @@ impl Bars {
         anchor: Align2,
         x: f32,
         slots: Vec<Slot<'_>>,
-        session: &Session,
+        state: &State<'_>,
         asks: &mut Vec<Ask>,
     ) {
+        let session = state.session;
         let y = if anchor == Align2::LEFT_BOTTOM {
             -EDGE
         } else {
@@ -460,6 +470,14 @@ impl Bars {
                                 asks.push(Ask::Export);
                             }
                         }
+                        Does::Review => {
+                            if response.clicked() {
+                                asks.push(Ask::Review);
+                            }
+                            if state.leaves_review {
+                                response.request_focus();
+                            }
+                        }
                         Does::Cables => {
                             if response.clicked() {
                                 asks.push(Ask::Cables);
@@ -483,14 +501,28 @@ impl Bars {
     }
 }
 
-/// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi.
-pub fn top_menu(ui: &mut Ui, palette: &Palette, state: &FileState, is_tight: bool, asks: &mut Vec<Ask>) {
+/// Les lignes de « ··· » dans la barre de titre, quand un schéma se voit. `is_tight` : les commandes du haut y sont aussi. `reviews` : la
+/// revue est ouverte.
+pub fn top_menu(
+    ui: &mut Ui,
+    palette: &Palette,
+    state: &FileState,
+    (is_tight, reviews): (bool, bool),
+    asks: &mut Vec<Ask>,
+) {
     files(ui, palette, state, asks);
     if is_tight {
         menu_rule(ui, palette, MENU);
-        for name in ["Vue physique", "Revue", "Présenter"] {
-            Line::new(Role::MenuItem, name, MENU).soon().show(ui, palette);
+        Line::new(Role::MenuItem, "Vue physique", MENU)
+            .soon()
+            .show(ui, palette);
+        let name = if reviews { CLOSE_REVIEW } else { REVIEW };
+        if Line::new(Role::MenuItem, name, MENU).show(ui, palette).clicked() {
+            asks.push(Ask::Review);
         }
+        Line::new(Role::MenuItem, "Présenter", MENU)
+            .soon()
+            .show(ui, palette);
         let export = Line::new(Role::MenuItem, EXPORT, MENU);
         if export.show(ui, palette).clicked() {
             asks.push(Ask::Export);

@@ -104,17 +104,28 @@ pub struct Start {
 }
 
 impl Start {
-    /// Pose l'invite entre `top` et `bottom`, comptés depuis le haut et le bas de la fenêtre.
-    pub fn show(&mut self, ui: &mut Ui, palette: &Palette, (top, bottom): (f32, f32)) -> Option<Ask> {
+    /// Pose l'invite au milieu de `all`, entre `top` et `bottom`, comptés depuis le haut et le bas de la fenêtre.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        palette: &Palette,
+        all: Rect,
+        (top, bottom): (f32, f32),
+    ) -> Option<Ask> {
         self.places.clear();
-        let all = ui.max_rect();
         let room = all.width() - 2.0 * EDGE;
-        let columns = if room >= 6.0 * CARD.0 + 5.0 * GAP { 6 } else { 3 };
+        let fits = |columns: f32| room >= columns * CARD.0 + (columns - 1.0) * GAP;
+        // Deux, quand la revue laisse peu de place à côté d'elle.
+        let columns = match (fits(6.0), fits(3.0)) {
+            (true, _) => 6,
+            (_, true) => 3,
+            _ => 2,
+        };
         let gaps = (columns - 1) as f32 * GAP;
         let card = ((room - gaps) / columns as f32).min(CARD.1).floor();
         let width = card * columns as f32 + gaps;
         let height = all.height() - top - bottom;
-        let is_small = columns == 3;
+        let is_small = columns < 6;
         let corner = pos2((all.center().x - width / 2.0).round(), all.top() + top);
         // La barre de défilement passe à côté des modèles.
         let place = Rect::from_min_size(corner, vec2(width + EDGE - 2.0, height));
@@ -197,6 +208,17 @@ fn title(ui: &mut Ui, palette: &Palette, text: &str) {
 fn row(ui: &mut Ui, palette: &Palette, buttons: Vec<Button<'_>>, places: &mut Vec<Rect>) -> Option<usize> {
     let widths: Vec<f32> = buttons.iter().map(|button| button.needs(ui)).collect();
     let needs = widths.iter().sum::<f32>() + GAP * (widths.len().max(1) - 1) as f32;
+    if needs > ui.available_width() && widths.len() > 1 {
+        // Trop étroit : l'un sous l'autre.
+        let mut pressed = None;
+        for (rank, button) in buttons.into_iter().enumerate() {
+            if rank > 0 {
+                ui.add_space(GAP);
+            }
+            pressed = pressed.or(row(ui, palette, vec![button], places).map(|_| rank));
+        }
+        return pressed;
+    }
     let size = vec2(ui.available_width(), crate::widgets::HEIGHT);
     let (rect, _) = ui.allocate_exact_size(size, Sense::empty());
     let mut left = rect.center().x - needs / 2.0;

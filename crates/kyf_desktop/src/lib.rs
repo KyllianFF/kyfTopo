@@ -31,6 +31,7 @@ mod properties;
 mod recovery;
 pub mod relief;
 mod rename;
+pub mod review;
 mod search;
 mod settings;
 mod slide;

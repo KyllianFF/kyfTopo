@@ -1,4 +1,5 @@
 mod failure;
+mod texts;
 mod vlan;
 
 use super::*;
@@ -31,7 +32,9 @@ fn whole(document: Document) -> Review {
     let document = Arc::new(document);
     let found = review(&document);
     assert_eq!(review(&document), found, "deux fois la même");
-    let Review { findings, outages } = &found;
+    let Review {
+        findings, outages, ..
+    } = &found;
     let has_outage = findings.iter().any(|finding| finding.rule == Rule::SinglePoint);
     assert!(!has_outage || *outages == Outages::Checked);
     let ids: HashSet<&str> = findings.iter().map(|finding| finding.id.as_str()).collect();
@@ -111,7 +114,7 @@ fn la_revue_dit_ce_que_dit_la_planche() {
             ],
             [
                 "Cohérence",
-                "Câble « 1/5 ↔ 1/25 » : VLAN différents aux extrémités",
+                "Câble « 1/5 — 1/25 » : VLAN différents aux extrémités",
                 "Entre SW-Core et SW-Etage2.",
                 "Tagués 10,30,99 d'un côté, 10,99 de l'autre : le VLAN 30 ne passe pas.",
             ],
