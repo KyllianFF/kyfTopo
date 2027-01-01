@@ -8,6 +8,7 @@ mod review;
 mod typing;
 
 use crate::asking::Asking;
+use crate::band;
 use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
 use crate::cables::{CableBar, Change};
 use crate::calls::Calls;
@@ -38,6 +39,7 @@ use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
 use crate::versions::Versions;
+use crate::views;
 use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
 use eframe::egui::{
@@ -473,6 +475,11 @@ impl App {
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_drawer(ui, &whole);
         let bars = self.with_drawer(ui, &whole);
+        // Le bandeau du VLAN suivi ne déplace rien : la légende lui laisse la place, et ce que l'on cadre ensuite aussi.
+        let followed = self.session().following();
+        let band = followed.map(|own| band::Spot::of(ui, own, &bars));
+        let is_under = band.is_some_and(|band| band.is_under);
+        let (whole, bars) = (whole.with_band(is_under), bars.with_band(is_under));
         // La vue nue ne connaît pas le tiroir : ce qu'il prend à la légende ne la déplace pas.
         let whole = whole.with_legend(self.legend.takes(size.x, 0.0));
         let is_held = self.tools.is_busy() || self.meter.running();
@@ -657,7 +664,7 @@ impl App {
             }
         }
         let (file, mut asks) = (self.file_state(ui.ctx()), Vec::new());
-        let holds = (bars.is_tight(), self.review.is_open());
+        let holds = (bars.is_tight(), self.review.is_open(), self.session().followed());
         let mut menu = |ui: &mut Ui| bar::top_menu(ui, &palette, &file, holds, &mut asks);
         self.show_title(ui, &palette, true, Some(&mut menu));
         if let Some(banner) = banner
@@ -677,8 +684,19 @@ impl App {
             legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));
+        if let Some(band) = band {
+            asks.extend(band::show(ui, &palette, self.open.session(), band));
+        }
+        band::say(ui, self.open.session());
+        if let Some(more) = self.files.title_bar.more(ui.ctx()).filter(|_| bars.is_tight()) {
+            let opens = asks.iter().find_map(|ask| match ask {
+                Ask::Views(by_key) => Some(*by_key),
+                _ => None,
+            });
+            asks.extend(views::low(ui, &more, &palette, self.open.session(), opens));
+        }
         let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
-        let top = bars.top() - EDGE + BETWEEN;
+        let top = bars.under_all() + bars.band();
         let beside = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
         self.legend.give_way(size.x, beside);
         self.legend.show(ui, &palette, self.open.session(), top, bottom);
@@ -711,6 +729,9 @@ impl App {
                 }
                 Ask::Arrange(how) => self.arrange(how, ui.ctx()),
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
+                Ask::Follow(vlan) => self.session_mut().follow(vlan),
+                // Il vient de s'ouvrir.
+                Ask::Views(_) => {}
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
                         self.refuse(&refused, ui.ctx());

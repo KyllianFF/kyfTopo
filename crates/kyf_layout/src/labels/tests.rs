@@ -319,3 +319,116 @@ fn un_trace_d_un_autre_document_ne_fait_pas_paniquer() {
     assert_eq!(cable_labels(&small, &layout(&large)).len(), 2);
     assert_eq!(cable_labels(&large, &layout(&small)).len(), 2);
 }
+
+/// Ce que dirait ce câble d'un VLAN suivi.
+fn sign(text: &str, alert: bool) -> Arc<Sign> {
+    let short = text.split(',').next().unwrap_or_default().to_owned();
+    Arc::new(Sign {
+        text: text.to_owned(),
+        short,
+        full: None,
+        color: Some(Token::VlanOrange),
+        alert,
+    })
+}
+
+#[test]
+fn en_suivant_un_vlan_un_cable_ne_dit_que_lui() {
+    let document = pair(&[
+        ("1/1", "eth0", Some(trunk(0, "20,30,99"))),
+        ("1/2", "eth1", Some(access(10))),
+        ("1/3", "eth2", Some(trunk(0, "30"))),
+    ]);
+    // Même sur un plan qui cache ses VLAN, ou compact.
+    let base = LabelSettings::default();
+    let settings = [
+        base,
+        LabelSettings {
+            vlans: VlanLabels::Hidden,
+            ..base
+        },
+        LabelSettings {
+            vlans: VlanLabels::All,
+            ports: false,
+            ..base
+        },
+        LabelSettings {
+            compact: true,
+            ..base
+        },
+    ];
+    let signs: Signs = [("l0", "T 30"), ("l2", "T 30")]
+        .map(|(id, text)| (ObjectId::new(id), sign(text, false)))
+        .into();
+    for settings in settings {
+        let document = document.clone().with_labels(settings);
+        let layout = layout(&document);
+        let plain = cable_labels(&document, &layout);
+        let found = cable_labels_of(&document, &layout, Some(&signs));
+        let vlans: Vec<&VlanLabel> = found.iter().filter_map(|label| label.vlan.as_ref()).collect();
+        // Les deux disent la même chose : une fois suffit, et sans nommer leurs ports.
+        let lines: Vec<String> = vlans.iter().map(|vlan| vlan.line(false)).collect();
+        assert_eq!(lines, ["T 30"], "{settings:?}");
+        assert_eq!(vlans[0].color, Some(Token::VlanOrange));
+        assert!(!vlans[0].alert);
+        // Les ports et les débits n'y changent pas.
+        for (plain, found) in plain.iter().zip(&found) {
+            assert_eq!(plain.ports, found.ports);
+        }
+    }
+}
+
+#[test]
+fn un_vlan_suivi_d_un_seul_cote_le_dit_de_pres_et_de_loin() {
+    let document = pair(&[
+        ("1/1", "eth0", Some(trunk(0, "30"))),
+        ("1/2", "eth1", Some(trunk(0, "30"))),
+    ]);
+    let text = "T 30, côté Commutateur-du-batiment-A seulement";
+    let signs: Signs = [
+        (ObjectId::new("l0"), sign("T 30", false)),
+        (ObjectId::new("l1"), sign(text, true)),
+    ]
+    .into();
+    let found = cable_labels_of(&document, &layout(&document), Some(&signs));
+    let vlans = found.iter().filter_map(|label| label.vlan.as_ref());
+    let all: Vec<_> = vlans
+        .map(|vlan| (vlan.line(false), vlan.line(true), vlan.alert))
+        .collect();
+    // Trop long pour une liste de VLAN, il ne se coupe pas ici : qui suit le VLAN s'en est chargé.
+    assert_eq!(
+        all,
+        [
+            (
+                "1/1 — eth0 : T 30".to_owned(),
+                "1/1 — eth0 : T 30".to_owned(),
+                false
+            ),
+            (
+                format!("1/2 — eth1 : {text}"),
+                "1/2 — eth1 : T 30".to_owned(),
+                true
+            ),
+        ]
+    );
+}
+
+/// Un câble seul entre deux équipements, sur un plan qui cache ses VLAN.
+#[test]
+fn le_vlan_suivi_se_dit_sur_un_plan_qui_cache_les_siens() {
+    let hidden = LabelSettings {
+        vlans: VlanLabels::Hidden,
+        ..LabelSettings::default()
+    };
+    let document = pair(&[("1/1", "eth0", Some(trunk(0, "20,30")))]).with_labels(hidden);
+    let signs: Signs = [("l0", "T 30")]
+        .map(|(id, text)| (ObjectId::new(id), sign(text, false)))
+        .into();
+    let layout = layout(&document);
+    assert!(cable_labels(&document, &layout)[0].vlan.is_none());
+    let found = cable_labels_of(&document, &layout, Some(&signs));
+    assert_eq!(
+        found[0].vlan.as_ref().map(|vlan| vlan.line(false)),
+        Some("T 30".to_owned())
+    );
+}

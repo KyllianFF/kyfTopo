@@ -1299,6 +1299,7 @@ fn elle_n_entre_pas_dans_l_export() {
             format,
             hidden: Default::default(),
             backdrop: Backdrop::Light,
+            following: None,
         };
         make(&subject, wish, Sight::default(), &|| false).unwrap().bytes
     };
