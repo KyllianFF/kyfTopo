@@ -83,6 +83,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG : le plan entier à 100 %, en clair, dans un autre thème ou sans fond. Le SVG garde ses textes et joint ses polices ; le PNG a deux pixels pour un, 8 000 de côté au plus. Noms et adresses se masquent avant le dessin, et le fichier n'a ni titre, ni date, ni lien.
 - Suivre un VLAN : le menu « Physique » liste les VLAN du schéma. Le plan pâlit là où le VLAN choisi ne passe pas, et un câble où il n'est que d'un côté le dit. Un bandeau mène au précédent et au suivant, et les images exportées suivent la vue.
+- `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
 
 ### Corrigé
 
@@ -110,3 +111,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.
 - En contraste élevé, le cadre de plusieurs équipements choisis ne passe plus sur leur nom.
 - Revue : un double clic sur un numéro du plan n'ouvre plus le nom d'un équipement voisin, et le plan se déplace aussi en partant d'un numéro.
+
+### Sécurité
+
+- kyfTopo ne charge les bibliothèques demandées par leur nom que depuis le dossier système de Windows : une DLL posée à côté d'un schéma reçu ne peut plus être prise à leur place. Il n'a plus besoin de `VCRUNTIME140.dll`.
