@@ -102,6 +102,7 @@ fn press(window: &mut Window, name: &str) {
 }
 
 /// Amène ce champ sous les yeux, et y va.
+#[cfg(windows)]
 fn go(window: &mut Window, name: &str) {
     window.get_by_role_and_label(Role::TextInput, name).scroll_to_me();
     window.run();
