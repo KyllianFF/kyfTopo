@@ -396,7 +396,8 @@ impl Canvas {
                         (last.pos, last.at) = (pos, now);
                     }
                     if is_first && let Some(last) = self.last {
-                        self.is_again |= last.is_again;
+                        // Un relâchement et un appui dans la même image : le premier clic compte encore.
+                        self.is_again |= last.is_again && !pressed;
                         self.repeats_number |= last.is_again && last.owner == Owner::Number;
                     }
                     if !pressed {
