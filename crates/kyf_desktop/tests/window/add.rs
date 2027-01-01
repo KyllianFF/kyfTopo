@@ -1,5 +1,6 @@
 //! Ajouter, copier, coller, dupliquer et renommer, dans l'application entière.
 
+use super::attach::check_alone;
 use super::modify::{ask_to_close, at, click, drag, focused, names_chosen, release, sent, written};
 use super::*;
 
@@ -61,7 +62,7 @@ fn poser_puis_nommer_au_clavier_seul() {
     settle(&mut window);
     assert!(!catalog_is_open(&window));
     assert_eq!(names_chosen(&window), ["IMP 1"]);
-    assert!(message(&window).contains("Imprimante ou multifonction posé au centre du plan : IMP 1."));
+    assert!(message(&window).contains("Imprimante ou multifonction posé sur le plan : IMP 1."));
     assert_eq!(
         focused(&window).as_deref(),
         Some("IMP 1, Imprimante ou multifonction, choisi")
@@ -184,7 +185,9 @@ fn la_ligne_choisit_en_boucle_au_clic_et_se_ferme() {
     assert_eq!(names_chosen(&window), ["FW 1"]);
     letters(&mut window, "/");
     window.run();
-    click(&mut window, pos2(100.0, 500.0), Modifiers::NONE);
+    // À côté de la ligne, où qu'elle se soit ouverte.
+    let elsewhere = area(&window, "Insérer").right_top() + vec2(20.0, 20.0);
+    click(&mut window, elsewhere, Modifiers::NONE);
     window.run();
     assert!(window.query_by_label("Insérer un équipement").is_none());
     assert_eq!(devices(&window).len(), 2);
@@ -208,10 +211,10 @@ fn maj_et_dix_clics_posent_dix_equipements_sans_fermer() {
     }
     let all = devices(&window);
     assert_eq!(all.len(), 10);
-    for (rank, one) in all.iter().enumerate() {
-        for two in &all[rank + 1..] {
-            assert!((one.1 - two.1).abs() >= 100.0 || (one.2 - two.2).abs() >= 90.0);
-        }
+    // Le catalogue ne laisse qu'une bande du plan : ils s'y serrent plutôt que d'en sortir, sans se recouvrir ni cacher un nom.
+    settle(&mut window);
+    for (name, ..) in &all {
+        check_alone(&window, name, "dix de suite");
     }
     window.key_press(Key::Escape);
     window.run();
@@ -655,6 +658,10 @@ fn fermer_pendant_un_renommage_ou_un_glissement_pose_la_question() {
 fn les_lettres_ne_vont_a_aucun_champ_sous_la_question() {
     for open in ["a", "/"] {
         let mut window = window(Sample::Siege);
+        // Dès le début : un plan lent laisserait le temps de garder un brouillon, et kyfTopo se fermerait sans rien demander.
+        window
+            .state_mut()
+            .set_store(Box::new(kyf_desktop::store::Nowhere::new(false)));
         letters(&mut window, "s");
         settle(&mut window);
         letters(&mut window, open);

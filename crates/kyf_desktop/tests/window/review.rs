@@ -986,6 +986,174 @@ fn les_noms_du_point_choisi_s_ecrivent_dans_un_plan_serre() {
     assert_eq!(count(&window), same.len());
 }
 
+/// Cent équipements très serrés, deux par adresse : choisir un point déplace les numéros des autres.
+fn packed() -> Document {
+    let devices = (0..100).map(|rank| {
+        let (id, name) = (ObjectId::new(format!("d{rank}")), format!("Serveur-{rank:03}"));
+        let (x, y) = (f64::from(rank % 10) * 40.0, f64::from(rank / 10) * 40.0);
+        let mut device = Device::new(id, "pc", name, Position { x, y });
+        device.address = Some(format!("10.0.0.{}/24", rank / 2 + 1));
+        device
+    });
+    Document::new("Serré", devices.collect(), Vec::new()).unwrap()
+}
+
+/// Un double clic sur un numéro choisit son point, et rien d'autre : pas le nom d'un voisin, pas un autre point, et la liste garde le
+/// clavier, même quand le premier clic a déplacé les numéros.
+#[test]
+fn un_double_clic_sur_un_numero_ne_touche_pas_au_plan() {
+    let mut window = sized([1280.0, 800.0], packed());
+    enter(&mut window);
+    let (mut seen, mut moved) = (0, 0);
+    for near in [0.36, 0.5] {
+        zoom(&mut window, near);
+        let view = window.state().session().view();
+        for (name, place) in marks(&window).into_iter().step_by(2) {
+            window.state_mut().session_mut().set_view(view);
+            settle(&mut window);
+            let now = marks(&window);
+            if !now.iter().any(|(own, at)| *own == name && *at == place) {
+                continue;
+            }
+            let before = document(&window);
+            click(&mut window, place.center(), Modifiers::NONE);
+            // Deux numéros qui se touchent : celui du dessus.
+            let first = chosen(&window);
+            assert!(first.is_some());
+            moved += usize::from(!marks(&window).iter().any(|(_, at)| at.contains(place.center())));
+            click(&mut window, place.center(), Modifiers::NONE);
+            let told = format!("{near} {name}");
+            assert!(!window.ctx.text_edit_focused(), "{told}");
+            settle(&mut window);
+            assert_eq!(chosen(&window), first, "{told}");
+            on_list(&window);
+            typed(&window, "xyz");
+            key(&mut window, Key::Delete);
+            assert!(Arc::ptr_eq(&before, &document(&window)), "{told}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 20 && moved > 0, "{seen} {moved}");
+}
+
+/// Une image lente reçoit le premier relâchement et le second appui ensemble : le point se choisit quand même.
+#[test]
+fn un_double_clic_dans_une_image_lente_choisit_son_point() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    zoom(&mut window, 0.7);
+    let all = marks(&window);
+    let (_, place) = all.iter().find(|(name, _)| name == "2").unwrap();
+    let pos = place.center();
+    window.event(Event::PointerMoved(pos));
+    window.step();
+    for events in [vec![true], vec![false, true], vec![false]] {
+        for pressed in events {
+            // Directement : `event` donnerait une image à chacun.
+            let event = button(PointerButton::Primary, pos, pressed);
+            window.input_mut().events.push(event);
+        }
+        window.step();
+    }
+    settle(&mut window);
+    assert!(chosen(&window).is_some_and(|point| point.starts_with("2, ")));
+    assert!(!window.ctx.text_edit_focused());
+}
+
+/// Un numéro reste sous le pointeur qui l'atteint : rien ne se survole dessous.
+#[test]
+fn un_numero_reste_sous_le_pointeur() {
+    let mut window = sized([1280.0, 800.0], packed());
+    enter(&mut window);
+    zoom(&mut window, 0.36);
+    let mut seen = 0;
+    for (name, place) in marks(&window) {
+        // D'abord loin de tout.
+        window.event(Event::PointerMoved(pos2(300.0, 600.0)));
+        settle(&mut window);
+        if !marks(&window).contains(&(name.clone(), place)) {
+            continue;
+        }
+        window.event(Event::PointerMoved(place.center()));
+        window.step();
+        settle(&mut window);
+        assert!(marks(&window).contains(&(name.clone(), place)), "{name}");
+        seen += 1;
+    }
+    assert!(seen > 20, "{seen}");
+}
+
+/// Un double clic sur un équipement ouvre toujours son nom, même si un numéro vient sous le pointeur.
+#[test]
+fn un_double_clic_sur_un_equipement_ouvre_son_nom() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    zoom(&mut window, 0.7);
+    let place = at(&window, "FW-1");
+    for _ in 0..2 {
+        click(&mut window, place, Modifiers::NONE);
+    }
+    assert!(window.ctx.text_edit_focused());
+}
+
+/// Le plan glisse d'un numéro comme de partout ailleurs : bouton du milieu, outil main, ou Espace tenue. Un simple clic de la main
+/// choisit encore.
+#[test]
+fn le_plan_glisse_depuis_un_numero() {
+    let by = vec2(60.0, 30.0);
+    for way in ["milieu", "main", "espace"] {
+        let mut window = sized([1280.0, 800.0], planche());
+        enter(&mut window);
+        zoom(&mut window, 0.6);
+        let before = document(&window);
+        let held = match way {
+            "milieu" => PointerButton::Middle,
+            "main" => {
+                click_on(&mut window, "Internet");
+                typed(&window, "h");
+                window.run();
+                PointerButton::Primary
+            }
+            _ => {
+                let empty = at(&window, "Internet") + vec2(150.0, 0.0);
+                click(&mut window, empty, Modifiers::NONE);
+                window.key_down(Key::Space);
+                PointerButton::Primary
+            }
+        };
+        settle(&mut window);
+        let all = marks(&window);
+        let (_, place) = all.iter().find(|(name, _)| name == "1").unwrap();
+        let (from, origin) = (place.center(), window.state().session().view().origin);
+        let told = chosen(&window);
+        window.event(Event::PointerMoved(from));
+        window.event(button(held, from, true));
+        window.step();
+        for part in [0.5, 1.0] {
+            window.event(Event::PointerMoved(from + by * part));
+            window.step();
+        }
+        window.event(button(held, from + by, false));
+        window.step();
+        settle(&mut window);
+        let view = window.state().session().view();
+        let moved = vec2(
+            (origin.x - view.origin.x) as f32,
+            (origin.y - view.origin.y) as f32,
+        ) * view.zoom as f32;
+        assert!((moved - by).length() < 1.0, "{way} {moved:?}");
+        assert_eq!(chosen(&window), told, "{way}");
+        assert!(Arc::ptr_eq(&before, &document(&window)), "{way}");
+        if way == "main" {
+            let (_, place) = marks(&window).into_iter().find(|(name, _)| name == "2").unwrap();
+            click(&mut window, place.center(), Modifiers::NONE);
+            settle(&mut window);
+            assert!(chosen(&window).unwrap().starts_with("2, "));
+            on_list(&window);
+        }
+    }
+}
+
 /// Un schéma en lecture seule se relit comme un autre.
 #[test]
 fn en_lecture_seule_aussi() {

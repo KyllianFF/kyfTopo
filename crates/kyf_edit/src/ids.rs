@@ -20,16 +20,24 @@ impl Ids {
         Self(seed)
     }
 
-    /// Les identifiants que porte un document, VLAN compris. Un nouveau doit les éviter tous.
+    /// Les identifiants que porte un document, des pages aux relations. Un nouveau doit les éviter tous.
     pub fn taken(document: &Document) -> HashSet<ObjectId> {
+        let pages = document.pages().iter().map(|page| &page.id);
         let devices = document.devices().iter().map(|device| &device.id);
         let links = document.links().iter().map(|link| &link.id);
         let aggregates = document.aggregates().iter().map(|aggregate| &aggregate.id);
         let vlans = document.vlans().iter().map(|vlan| &vlan.id);
-        devices
+        let areas = document.areas().iter().map(|area| &area.id);
+        let notes = document.notes().iter().map(|note| &note.id);
+        let relations = document.relations().iter().map(|relation| &relation.id);
+        pages
+            .chain(devices)
             .chain(links)
             .chain(aggregates)
             .chain(vlans)
+            .chain(areas)
+            .chain(notes)
+            .chain(relations)
             .cloned()
             .collect()
     }
