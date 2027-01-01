@@ -74,6 +74,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
+- Un câble en tirets ou en points va jusqu'à l'équipement, comme un câble plein. Il s'arrêtait jusqu'à 24 pixels avant, à 200 %, et ne se voyait parfois plus du tout entre deux équipements très proches. À l'écran, en SVG et en PNG.
 - À l'accueil, une ligne ne change plus de place sous la souris : la liste se range quand elle en sort. Appuyer sur une ligne et relâcher sur une autre n'ouvre rien, un double clic ne traverse plus un menu, un message ou une question (sur « Supprimer pour de bon… », il pouvait y répondre), et le clavier ne passe plus à la ligne voisine quand la sienne s'en va d'elle-même.
 - Un onglet rouvert ou repris dont le fichier est déjà ouvert dans un autre onglet le laisse à celui-ci et devient « A (reprise) ». Le message dit que son brouillon est gardé, quand il l'est, et propose « Enregistrer sous… » au lieu de demander un autre nom.
 - Une question dont une réponse efface, remplace ou jette quelque chose, ou enregistre sans protection, ne répond à aucun clic pendant sa première demi-seconde, le temps de la lire : un clic fait ailleurs quand elle arrive ne fait plus rien.
