@@ -1274,7 +1274,7 @@ impl Tabs {
                 }
             }
             Reply::Recovery(work, RecoveryReply::PutAside(done)) => self.put_aside(work, done),
-            Reply::Recovery(work, RecoveryReply::Erased(left)) => self.cleared(work, left),
+            Reply::Recovery(work, RecoveryReply::Erased(left)) => self.cleared(work, [left, 0]),
             Reply::Recovery(work, reply) => {
                 if let Some(tab) = self.tab(Some(work)) {
                     tab.tell(now);
@@ -1304,7 +1304,7 @@ impl Tabs {
             ShelfReply::Looked(work, id, found) => self.looked(work, id, found),
             ShelfReply::Kept(work, reason, state, kept) => self.kept(work, reason, state, kept, now),
             ShelfReply::Moved(moved) => self.moved(moved),
-            ShelfReply::Erased(work, left) => self.cleared(work, left),
+            ShelfReply::Erased(work, left) => self.cleared(work, [0, left]),
         }
     }
 
