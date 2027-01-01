@@ -52,13 +52,16 @@ impl Known {
 }
 
 /// Les VLAN du schéma, par numéro : ceux qu'il déclare, et ceux qu'un de ses câbles nomme. `sheet` : la page que l'on voit, telle que la
-/// rend [`Document::on_page`] ; on n'y compte que ses câbles. C'est le document lui-même s'il n'a qu'une page.
+/// rend [`Document::on_page`] ; on n'y compte que ses câbles, ceux de ses renvois compris. C'est le document lui-même s'il n'a qu'une page.
 pub fn known(document: &Document, sheet: &Document) -> Vec<Known> {
     let reader = Reader::new(sheet);
+    let beyond = sheet.beyond().map(|beyond| Reader::new(&beyond.document));
     // Beaucoup de câbles disent la même chose : chaque réglage ne se lit qu'une fois.
     let mut settings: HashMap<Case<'_>, usize> = HashMap::new();
-    for link in sheet.links() {
-        *settings.entry(reader.case(link)).or_default() += 1;
+    for reader in [Some(&reader), beyond.as_ref()].into_iter().flatten() {
+        for link in reader.sheet.links() {
+            *settings.entry(reader.case(link)).or_default() += 1;
+        }
     }
     let size = usize::from(VlanId::MAX) + 1;
     let (mut cables, mut shut) = (vec![0_usize; size], vec![0_usize; size]);
@@ -122,7 +125,7 @@ pub fn beside(known: &[Known], from: VlanId, is_back: bool) -> Option<VlanId> {
     all.iter().find(is_after).or(all.first()).copied()
 }
 
-/// Par où passe un VLAN. Ses rangs sont ceux de la page que l'on voit.
+/// Par où passe un VLAN. Ses rangs sont ceux de la page que l'on voit. Un câble qui la quitte y compte : son renvoi le montre.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Passing {
     /// Le VLAN.
@@ -139,6 +142,8 @@ pub struct Passing {
     cables: Vec<bool>,
     /// Pour chaque équipement, s'il est au bout de l'un d'eux.
     reached: Vec<bool>,
+    /// Pour chaque renvoi, si l'un de ses câbles le porte.
+    exits: Vec<bool>,
 }
 
 impl Passing {
@@ -152,71 +157,39 @@ impl Passing {
             return None;
         }
         let color = declared.and_then(|vlan| vlan.color).map(tint);
-        let mut known: HashMap<Case<'_>, Option<Says>> = HashMap::new();
-        let mut cables = vec![false; sheet.links().len()];
-        let mut reached = vec![false; sheet.devices().len()];
-        let (mut signs, mut one_sided, mut mixed) = (Signs::new(), 0, 0);
-        let mut shut = vec![false; sheet.links().len()];
-        let plain: [Arc<Sign>; 2] = ["T", "U"].map(|letter| Arc::new(sign(letter, number, color)));
-        let halts = |plain: &Sign, text: String| {
-            Arc::new(Sign {
-                text,
-                alert: true,
-                ..plain.clone()
-            })
-        };
-        let severed = plain
-            .each_ref()
-            .map(|plain| halts(plain, format!("{}, port coupé", plain.text)));
-        let both = halts(&plain[0], format!("T {number} / U {number}"));
-        for (rank, link) in sheet.links().iter().enumerate() {
-            let case = reader.case(link);
-            let says = known.entry(case).or_insert_with(|| case.road().says(number));
-            let Some(says) = *says else { continue };
-            cables[rank] = true;
-            let letter = usize::from(!says.is_tagged);
-            if !case.is_shut {
-                for end in [&link.a, &link.b] {
-                    if let Some(device) = sheet.rank(&end.device) {
-                        reached[device] = true;
-                    }
-                }
-            }
-            let own = match says.ends {
-                _ if case.is_shut => {
-                    shut[rank] = true;
-                    Arc::clone(&severed[letter])
-                }
-                _ if !says.is_fault => Arc::clone(&plain[letter]),
-                [true, true] => {
-                    mixed += 1;
-                    Arc::clone(&both)
-                }
-                [is_first, _] => {
-                    one_sided += 1;
-                    let side = if is_first { &link.a } else { &link.b };
-                    let device = sheet.device(&side.device).map(name).unwrap_or_default();
-                    Arc::new(lonely(&plain[letter], &device))
-                }
-            };
-            signs.insert(link.id.clone(), own);
+        let mut own = Cables::read(&reader, number, color);
+        let mut exits = Vec::new();
+        if let Some(beyond) = sheet.beyond() {
+            let leaving = Cables::read(&Reader::new(&beyond.document), number, color);
+            let carries = |rank: &usize| leaving.carried.get(*rank).copied().unwrap_or(false);
+            exits = beyond
+                .leads
+                .iter()
+                .map(|lead| lead.links.iter().any(carries))
+                .collect();
+            own.reached.extend(leaving.reached);
+            own.signs.extend(leaving.signs);
+            own.one_sided += leaving.one_sided;
+            own.mixed += leaving.mixed;
+            own.shut += leaving.shut;
         }
-        aggregate::gather(sheet, &mut signs, &shut);
-        let shut = shut.into_iter().filter(|is| *is).count();
+        let devices = sheet.devices().iter();
+        let reached: Vec<bool> = devices.map(|device| own.reached.contains(&device.id)).collect();
         Some(Self {
             vlan: Known {
                 number,
                 name: declared.and_then(|vlan| told(&vlan.name)),
                 tint: color,
-                cables: signs.len() - shut,
-                shut,
+                cables: own.signs.len() - own.shut,
+                shut: own.shut,
             },
             devices: reached.iter().filter(|is| **is).count(),
-            one_sided,
-            mixed,
-            signs: Arc::new(signs),
-            cables,
+            one_sided: own.one_sided,
+            mixed: own.mixed,
+            signs: Arc::new(own.signs),
+            cables: own.carried,
             reached,
+            exits,
         })
     }
 
@@ -265,6 +238,78 @@ impl Passing {
     }
 }
 
+/// Les câbles d'un document qui portent un VLAN : ceux d'une page, ou ceux qui la quittent.
+struct Cables {
+    signs: Signs,
+    /// Pour chaque câble, s'il le porte.
+    carried: Vec<bool>,
+    /// Les équipements au bout de l'un d'eux.
+    reached: HashSet<ObjectId>,
+    one_sided: usize,
+    mixed: usize,
+    shut: usize,
+}
+
+impl Cables {
+    fn read(reader: &Reader<'_>, number: VlanId, color: Option<Token>) -> Self {
+        let sheet = reader.sheet;
+        let mut known: HashMap<Case<'_>, Option<Says>> = HashMap::new();
+        let mut carried = vec![false; sheet.links().len()];
+        let mut reached = HashSet::new();
+        let (mut signs, mut one_sided, mut mixed) = (Signs::new(), 0, 0);
+        let mut shut = vec![false; sheet.links().len()];
+        let plain: [Arc<Sign>; 2] = ["T", "U"].map(|letter| Arc::new(sign(letter, number, color)));
+        let halts = |plain: &Sign, text: String| {
+            Arc::new(Sign {
+                text,
+                alert: true,
+                ..plain.clone()
+            })
+        };
+        let severed = plain
+            .each_ref()
+            .map(|plain| halts(plain, format!("{}, port coupé", plain.text)));
+        let both = halts(&plain[0], format!("T {number} / U {number}"));
+        for (rank, link) in sheet.links().iter().enumerate() {
+            let case = reader.case(link);
+            let says = known.entry(case).or_insert_with(|| case.road().says(number));
+            let Some(says) = *says else { continue };
+            carried[rank] = true;
+            let letter = usize::from(!says.is_tagged);
+            if !case.is_shut {
+                reached.extend([&link.a, &link.b].map(|end| end.device.clone()));
+            }
+            let own = match says.ends {
+                _ if case.is_shut => {
+                    shut[rank] = true;
+                    Arc::clone(&severed[letter])
+                }
+                _ if !says.is_fault => Arc::clone(&plain[letter]),
+                [true, true] => {
+                    mixed += 1;
+                    Arc::clone(&both)
+                }
+                [is_first, _] => {
+                    one_sided += 1;
+                    let side = if is_first { &link.a } else { &link.b };
+                    let device = sheet.device(&side.device).map(name).unwrap_or_default();
+                    Arc::new(lonely(&plain[letter], &device))
+                }
+            };
+            signs.insert(link.id.clone(), own);
+        }
+        aggregate::gather(sheet, &mut signs, &shut);
+        Self {
+            signs,
+            carried,
+            reached,
+            one_sided,
+            mixed,
+            shut: shut.into_iter().filter(|is| *is).count(),
+        }
+    }
+}
+
 /// « 4 câbles ».
 pub fn cables(number: usize) -> String {
     format!("{} câble{}", count(number), plural(number))
@@ -303,6 +348,7 @@ impl Shown {
             Target::Device(rank) => is(&self.passing.reached, rank),
             Target::Cable(rank) => is(&self.bundles, rank),
             Target::Cables(set) => ties.set(set).iter().any(|rank| is(&self.passing.cables, *rank)),
+            Target::Exit(rank) => is(&self.passing.exits, rank),
         }
     }
 }

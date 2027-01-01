@@ -484,9 +484,13 @@ impl Exporting {
             }
             let shot = answer.as_mut().ok().and_then(|made| made.shot.take());
             let own = answer.as_ref().ok();
-            let is_noticed = self
-                .paper
-                .arrives(own.and_then(|made| made.album.as_deref()), is_same);
+            let album = own.and_then(|made| made.album.as_deref());
+            let first = self.subject.as_ref().map_or(0, |(subject, _)| {
+                let apart = &self.wish.sheets.apart;
+                let before = 0..subject.saving.page();
+                before.filter(|page| !apart.contains(page)).count()
+            });
+            let is_noticed = self.paper.arrives(album, is_same, first);
             if is_noticed && is_same {
                 // L'aperçu cède sa place à l'avis, ou la reprend.
                 self.place.preview = None;

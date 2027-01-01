@@ -10,12 +10,12 @@ pub mod file_texts;
 pub mod files;
 pub mod focus;
 pub mod following;
-mod guard;
 pub mod home_texts;
 pub mod import;
 mod index;
 pub mod launch;
 pub mod legend;
+pub mod page_texts;
 pub mod plan;
 pub mod presenting;
 mod relations;
@@ -41,6 +41,8 @@ pub use kyf_edit::{Command, Refusal, Report};
 pub use kyf_edit::{DeviceSetting, PortSetting, VlanChange, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
 pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side};
+/// Ce qui se fait aux pages d'un schéma.
+pub use kyf_edit::{PageCommand, page_name};
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
 /// Les textes à écrire sur le plan en plus des noms.

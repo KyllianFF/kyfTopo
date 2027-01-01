@@ -104,9 +104,9 @@ impl Panel {
         if !self.is_on {
             return;
         }
-        let version = session.version();
+        let version = session.seen();
         if self.known.as_ref().map(|(known, _)| *known) != Some(version) {
-            self.known = Some((version, Legend::of(session.document())));
+            self.known = Some((version, Legend::of(session.sheet())));
         }
         let Some((_, legend)) = self.known.take() else {
             return;

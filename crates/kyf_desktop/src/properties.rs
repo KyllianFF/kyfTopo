@@ -200,6 +200,10 @@ pub enum Ask {
     Clear(ObjectId),
     /// Jouer cette commande, qui règle, ajoute ou retire des ports, ou règle un câble.
     Play(Command),
+    /// Montrer aussi l'équipement sur cette page.
+    Also(crate::also::Page),
+    /// Le retirer de toutes les pages.
+    Erase,
     /// Ce qui touche à un bout de câble, ou à un agrégat.
     Deed(Deed),
     /// Ouvrir « VLAN du schéma ».

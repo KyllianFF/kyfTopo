@@ -87,12 +87,12 @@ pub struct Presenting {
 }
 
 impl Presenting {
-    /// Présente ce schéma, à partir de la page de rang `page`.
-    pub fn new(ctx: &Context, work: Work, session: &Session, page: usize) -> Self {
+    /// Présente ce schéma, à partir de la page que l'on regarde.
+    pub fn new(ctx: &Context, work: Work, session: &Session) -> Self {
         let (now, pointer) = ctx.input(|input| (input.time, input.pointer.latest_pos()));
         Self {
             work,
-            deck: Deck::new(session, page),
+            deck: Deck::new(session),
             run: None,
             stage: Stage::default(),
             legend: Panel::default(),
@@ -212,10 +212,15 @@ impl Presenting {
         self.compute(ctx);
         let all = ui.max_rect();
         self.frame(all.size());
-        let devices = self.deck.session().document().devices();
+        let devices = self.deck.session().sheet().devices();
         drawings.learn(devices.iter().map(|device| &*device.kind));
-        if self.stage.show(ui, all, self.deck.session_mut(), drawings) {
+        let seen = self.stage.show(ui, all, self.deck.session_mut(), drawings);
+        if seen.has_moved {
             self.is_whole = false;
+        }
+        if let Some(page) = seen.page {
+            self.deck.go_to(page);
+            ctx.request_repaint();
         }
         let bottom = all.height() - BELOW;
         self.legend.show(ui, palette, self.deck.session(), EDGE, bottom);

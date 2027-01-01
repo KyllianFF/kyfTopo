@@ -1,7 +1,9 @@
 //! Regarder le même schéma sans y toucher : ce que montre « Présenter ». Une session à part, sans historique ni fichier, où rien ne se
-//! modifie. La première ne sait rien de ce que l'on y fait, et garde sa vue et son choix.
+//! modifie. La première ne sait rien de ce que l'on y fait, et garde sa page, sa vue et son choix.
 
 use super::Session;
+use super::pages::Pages;
+use crate::following::Passing;
 use crate::plan::{Draft, Version};
 use kyf_layout::Hints;
 use kyf_model::{Document, VlanId};
@@ -10,11 +12,8 @@ use std::sync::Arc;
 impl Session {
     /// La page que l'on voit, avec le plan déjà calculé : elle se montre tout de suite, et pareille.
     pub(crate) fn onlooker(&self) -> Self {
-        let plan = Arc::clone(&self.plan);
-        // Le plan peut être en retard d'une action : son document est alors celui d'avant, et les rangs restent les siens.
-        let mut own = Self::with_plan(plan);
-        own.freeze(true);
-        own.whole.clone_from(&self.whole);
+        // Le plan peut être en retard d'une action : la page est alors celle d'avant, et les rangs restent les siens.
+        let mut own = Self::placed(&self.document, self.page(), Arc::clone(&self.plan));
         own.follow(self.followed());
         own
     }
@@ -23,28 +22,28 @@ impl Session {
     pub(crate) fn page_of(
         whole: &Arc<Document>,
         page: usize,
-        memory: &Arc<Hints>,
+        memory: Arc<Hints>,
         vlan: Option<VlanId>,
     ) -> Self {
-        let first = Draft {
+        let sheet = whole.on_page(page);
+        let following = vlan
+            .and_then(|vlan| Passing::of(whole, &sheet, vlan))
+            .map(Arc::new);
+        let draft = Draft {
             version: Version::next(),
-            document: whole.on_page(page),
-            memory: Arc::clone(memory),
-            following: None,
+            document: sheet,
+            memory,
+            following: following.clone(),
         };
-        let mut own = Self::with_plan(Arc::new(first.compute()));
-        own.freeze(true);
-        own.whole = Some(Arc::clone(whole));
-        own.follow(vlan);
-        if let Some(draft) = own.draft() {
-            own.receive(draft.compute());
-        }
+        let mut own = Self::placed(whole, page, Arc::new(draft.compute()));
+        own.following = following;
         own
     }
 
-    /// Le schéma avec toutes ses pages, et les routes que son plan a choisies.
-    pub(crate) fn pages_and_routes(&self) -> (Arc<Document>, Arc<Hints>) {
-        let whole = self.whole.as_ref().unwrap_or(&self.document);
-        (Arc::clone(whole), Arc::clone(&self.memory))
+    /// Ce schéma entier, à cette page et pour de bon : rien ne s'y modifie.
+    fn placed(whole: &Arc<Document>, page: usize, plan: Arc<crate::plan::Plan>) -> Self {
+        let mut own = Self::with_plan(Arc::clone(whole), plan, Pages::only(whole, page));
+        own.freeze(true);
+        own
     }
 }

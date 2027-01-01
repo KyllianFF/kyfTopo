@@ -332,6 +332,18 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: boo
     all
 }
 
+/// Ce qu'un dessin ou une image prend d'un schéma de plusieurs pages.
+pub(super) fn one_page(name: &str) -> String {
+    format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
+}
+
+/// Les renvois d'une page : un dessin ne les a pas.
+pub(super) fn no_exits(number: usize) -> Option<String> {
+    let one = "renvoi vers une autre page n'y est pas";
+    let several = "renvois vers d'autres pages n'y sont pas";
+    (number > 0).then(|| many(number, one, several))
+}
+
 /// Ce qui change dans un dessin, d'après ce qui l'a écrit.
 pub(super) fn changes(report: &Report) -> Vec<String> {
     let mut all = Vec::new();
@@ -657,6 +669,7 @@ pub fn done(path: &Path, done: &Done) -> Phrase {
 /// L'écriture a échoué alors que sa fenêtre était déjà fermée.
 pub fn lost(path: &Path) -> Notice {
     Notice {
+        before: "",
         name: Some(subject(&whole(path))),
         text: " n'a pas pu s'écrire. Votre schéma n'a pas changé.".to_owned(),
         undoes: None,

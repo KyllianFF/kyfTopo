@@ -73,8 +73,6 @@ pub enum Access {
 /// Ce que le programme ne sait pas encore modifier : voir [`Access::NotYet`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotYet {
-    /// Plusieurs pages.
-    Pages,
     /// Des relations entre équipements.
     Relations,
 }

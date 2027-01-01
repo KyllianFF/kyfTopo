@@ -6,7 +6,7 @@ use crate::samples::{bundles, siege};
 use kyf_format::Kept;
 use kyf_model::{
     Criticality, Device, DeviceDetails, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans,
-    Position, Status, Vlan, VlanId, VlanLabels, noted,
+    Position, Presence, Status, Vlan, VlanId, VlanLabels, noted,
 };
 
 const NOTHING: Hidden = Hidden {
@@ -96,7 +96,7 @@ pub fn book(pages: &[(&str, usize)], vlans: u16) -> Document {
         .with_labels(labels)
 }
 
-/// Comme s'il venait d'un fichier : GARDE, l'écran n'en a que la première page.
+/// Comme s'il venait d'un fichier.
 fn subject(document: Document) -> Subject {
     let bytes = kyf_format::write(&document, &Kept::default(), &kyf_format::Routes::new(), None).unwrap();
     let session = crate::files::open(&bytes)
@@ -425,6 +425,91 @@ fn au_hasard_chaque_feuille_dit_ce_qu_elle_doit() {
     }
 }
 
+/// Deux pages reliées : un switch de la première mène à un switch de la seconde, et le premier de tous est sur les deux.
+fn linked() -> Document {
+    let whole = book(&[("Vue d'ensemble", 3), ("Étage de SW-1-1", 3)], 2);
+    let (mut devices, mut links) = (whole.devices().to_vec(), whole.links().to_vec());
+    devices[0].elsewhere = vec![Presence {
+        page: id("p1"),
+        position: Position { x: 0.0, y: 190.0 },
+    }];
+    let end = |device: &str| End {
+        device: id(device),
+        interface: None,
+    };
+    let mut link = Link::new(id("renvoi"), end("d0-2"), end("d1-2"), Medium::Copper);
+    link.page = Some(id("p0"));
+    links.push(link);
+    Document::paged("Réseau d'essai", whole.pages().to_vec(), devices, links)
+        .and_then(|own| own.with_vlans(whole.vlans().to_vec()))
+        .unwrap()
+        .with_labels(whole.labels())
+}
+
+/// Un renvoi s'imprime avec sa page : l'équipement et la page où il mène se lisent, et se masquent, sur les deux feuilles. Un équipement
+/// de deux pages ne compte qu'une fois.
+#[test]
+fn les_renvois_s_impriment_et_se_masquent() {
+    let shown = printed(linked(), wish(|_| {}));
+    let all = texts_of(&shown);
+    assert_eq!(all.len(), 2);
+    let has = |page: usize, text: &str| all[page].iter().any(|own| own.contains(text));
+    assert!(has(0, "SW-2-3") && has(0, "Étage de SW-1-1"), "{:?}", all[0]);
+    assert!(has(1, "SW-1-3") && has(1, "Vue d'ensemble"), "{:?}", all[1]);
+    assert_eq!((shown.names, shown.addresses), (6, 6));
+
+    let mut hides = wish(|_| {});
+    hides.hidden = BOTH;
+    let hidden = printed(linked(), hides);
+    let all = texts_of(&hidden);
+    for text in all.iter().flatten() {
+        assert!(!text.contains("SW-") && !text.contains("10."), "{text}");
+    }
+    let has = |page: usize, text: &str| all[page].iter().any(|own| own.contains(text));
+    // Le même remplaçant d'une feuille à l'autre.
+    assert!(has(0, "Équipement 6") && has(1, "Équipement 6"), "{all:?}");
+    assert!(has(0, "Étage de Équipement 1"), "{:?}", all[0]);
+    assert_eq!(hidden.names, 6);
+}
+
+/// Chaque page s'imprime comme elle se voit : avec les routes que l'écran y a laissées, d'où que l'on exporte.
+#[test]
+fn une_page_s_imprime_comme_elle_se_voit() {
+    let mut session = Session::new(linked());
+    session.resize(1200.0, 800.0);
+    session.go_to_page(1);
+    let first = session.sheet().devices()[1].id.clone();
+    let paths = |session: &Session| {
+        let items = session.scene().items.iter();
+        let paths = items.filter(|item| matches!(item.shape, Shape::Path { .. }));
+        paths.map(|item| format!("{:?}", item.shape)).collect::<Vec<_>>()
+    };
+    let start = paths(&session);
+    let order = kyf_edit::Command::Move {
+        objects: vec![first],
+        by: Position { x: 60.0, y: 330.0 },
+    };
+    session.play(&order).unwrap().unwrap();
+    let draft = session.draft().unwrap();
+    session.receive(draft.compute());
+    let seen = paths(&session);
+    assert_ne!(start, seen);
+    session.go_to_page(0);
+    let saving = session.saving();
+    assert_eq!(saving.page(), 0);
+    for page in 0..2 {
+        session.go_to_page(page);
+        let own = redrawn(
+            &saving.document().on_page(page),
+            &saving.drawing(page),
+            saving.document(),
+            None,
+        );
+        assert_eq!(paths(&own), paths(&session), "page {page}");
+    }
+    assert_eq!(paths(&session), seen);
+}
+
 /// Huit fichiers à ouvrir ailleurs, dans le dossier que dit `KYFTOPO_PDF`. Sans lui, rien ne s'écrit.
 #[test]
 fn les_exemples_s_ecrivent() {
@@ -450,6 +535,8 @@ fn les_exemples_s_ecrivent() {
     let author = |own: &mut Sheets| own.author = "Service réseau".to_owned();
     let mut masked = wish(author);
     masked.hidden = BOTH;
+    let mut veiled = wish(author);
+    veiled.hidden = BOTH;
     let followed = |change: fn(&mut Sheets)| Wish {
         following: VlanId::new(30),
         ..wish(change)
@@ -478,6 +565,12 @@ fn les_exemples_s_ecrivent() {
         ("6-siege-vlan-30", siege().unwrap(), followed(author)),
         ("7-statuts", with_all_statuses(), wish(author)),
         ("8-statuts-vlan-30", with_all_statuses(), followed(author)),
+        (
+            "9-deux-pages-et-leurs-renvois",
+            with_statuses(linked(), &[("SW-1-1", Status::Down), ("SW-2-3", Status::Planned)]),
+            wish(author),
+        ),
+        ("10-les-memes-masquees", linked(), veiled),
     ];
     for (name, document, mut wish) in all {
         if wish.sheets.title == "Réseau d'essai" {
@@ -660,6 +753,11 @@ fn la_legende_imprimee_explique_les_statuts() {
         .collect();
     assert_eq!(order, names);
     assert_eq!(shown(&plans.concat()), [0, 0, 0]);
+    // Un équipement de deux pages a son signe sur les deux ; celui où mène un renvoi n'en a que sur la sienne.
+    let statuses_of_two = [("SW-1-1", Status::Down), ("SW-2-3", Status::Planned)];
+    let sheets = texts_of(&printed(with_statuses(linked(), &statuses_of_two), wish(|_| {})));
+    let all: Vec<_> = sheets.iter().map(|sheet| shown(sheet)).collect();
+    assert_eq!(all, [[0, 0, 1], [1, 0, 1]]);
     let none = wish(|own| own.has_legend = false);
     let sheets = texts_of(&printed(with_statuses(book(&pages, 1), &statuses), none));
     assert_eq!(shown(&sheets.concat()), [0, 0, 0]);

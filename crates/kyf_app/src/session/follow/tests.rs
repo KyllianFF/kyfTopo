@@ -6,8 +6,8 @@ use crate::samples;
 use kyf_edit::{Command, VlanSetting};
 use kyf_format::{Access, Kept};
 use kyf_model::{
-    Aggregate, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, Page, PortVlans, Position,
-    Presence,
+    Aggregate, Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, Page, PortMode,
+    PortVlans, Position, Presence, VlanList,
 };
 use kyf_scene::Shape;
 
@@ -190,14 +190,15 @@ fn le_meme_schema_relu_garde_la_vue() {
     assert_eq!(other.followed(), Some(own));
 }
 
-/// Un fichier à deux pages ne montre que la première. Un VLAN que seule l'autre porte est dans la liste, et se suit : rien ici.
+/// On regarde la première page. Un VLAN que seule une autre porte est dans la liste, et se suit : rien ici. Celui d'un câble qui la quitte
+/// s'y compte : son renvoi le dit.
 #[test]
 fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
-    let mut devices = samples::siege().unwrap().devices()[..3].to_vec();
+    let mut devices = samples::siege().unwrap().devices()[..4].to_vec();
     // Assez loin pour que l'image écrive sur le câble.
     devices[1].position.x = devices[0].position.x + 900.0;
     let mut links = Vec::new();
-    for (rank, (a, b, number)) in [(0, 1, 20), (1, 2, 50)].into_iter().enumerate() {
+    for (rank, (a, b, number)) in [(0, 1, 20), (1, 2, 50), (2, 3, 70)].into_iter().enumerate() {
         let port = ObjectId::new(format!("essai-{rank}"));
         let [a, b] = [a, b].map(|device: usize| {
             let vlans = PortVlans {
@@ -216,7 +217,7 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
         let id = ObjectId::new(format!("l{rank}"));
         links.push(Link::new(id, a, b, Medium::Copper));
     }
-    let pages = ["p1", "p2"].map(|name| Page {
+    let pages = ["p1", "p2", "p3"].map(|name| Page {
         id: ObjectId::new(name),
         name: name.to_owned(),
     });
@@ -225,6 +226,7 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
         position: Position { x: 0.0, y: 0.0 },
     }];
     devices[2].page = Some(pages[1].id.clone());
+    devices[3].page = Some(pages[2].id.clone());
     // Le nom de l'agrégat ressemble à une adresse : le plan ne l'écrit que dans la vue physique.
     let mut group = Aggregate::new(
         ObjectId::new("po"),
@@ -246,14 +248,14 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
         });
     let bytes = Session::new(document).saving().bytes(None).unwrap();
     let mut session = crate::files::open(&bytes).unwrap().session;
-    assert_eq!(session.document().links().len(), 1);
+    assert_eq!(session.plan().document().links().len(), 1);
     let found: Vec<_> = session
         .vlans()
         .iter()
         .map(|one| (one.number.number(), one.cables))
         .collect();
-    assert_eq!(found, [(20, 1), (50, 0)]);
-    session.follow(Some(vlan(50)));
+    assert_eq!(found, [(20, 1), (50, 1), (70, 0)]);
+    session.follow(Some(vlan(70)));
     settle(&mut session);
     let passing = session.following().unwrap();
     assert_eq!(passing.summary(false), "Rien sur cette page");
@@ -261,7 +263,7 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
     // L'image aussi le suit, masquée ou non.
     let addresses = [false, true].map(|is_hidden| {
         let wish = Wish {
-            following: Some(vlan(50)),
+            following: Some(vlan(70)),
             ..Wish::new(
                 Format::Svg,
                 Hidden {
@@ -283,4 +285,166 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
     assert!(!session.vlans().is_empty());
     session.follow(Some(vlan(60)));
     assert_eq!(session.followed(), None, "aucune page ne l'a");
+}
+
+/// Quatre switchs sur trois pages. Le câble du 20 part de la première page, celui du 30 de la deuxième et
+/// n'y est noté que d'un côté.
+fn chained() -> Document {
+    let pages = ["p1", "p2", "p3"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: format!("Étage {name}"),
+    });
+    let mut devices: Vec<Device> = ["SW-A", "SW-B", "SW-C", "SW-D"]
+        .iter()
+        .enumerate()
+        .map(|(rank, name)| {
+            let place = Position {
+                x: 500.0 * rank as f64,
+                y: 0.0,
+            };
+            Device::new(ObjectId::new(*name), "switch", *name, place)
+        })
+        .collect();
+    // A et D sur la première page, B sur la deuxième, C sur la troisième.
+    devices[1].page = Some(pages[1].id.clone());
+    devices[2].page = Some(pages[2].id.clone());
+    let noted = |list: &str| PortVlans {
+        mode: PortMode::Trunk,
+        tagged: VlanList::parse(list),
+        ..PortVlans::default()
+    };
+    let cables = [(0, "20", 1, "20"), (1, "20,30", 2, "20"), (0, "20", 3, "20")];
+    let mut links = Vec::new();
+    for (rank, (a, sent, b, taken)) in cables.into_iter().enumerate() {
+        let [a, b] = [(a, sent, "x"), (b, taken, "y")].map(|(device, list, side)| {
+            let device: &mut Device = &mut devices[device];
+            let port = ObjectId::new(format!("{side}{rank}"));
+            device.interfaces.push(Interface {
+                vlans: Some(noted(list)),
+                ..Interface::new(port.clone(), "essai")
+            });
+            End {
+                device: device.id.clone(),
+                interface: Some(port),
+            }
+        });
+        links.push(Link::new(ObjectId::new(format!("l{rank}")), a, b, Medium::Copper));
+    }
+    Document::paged("Chaîne", pages.to_vec(), devices, links).unwrap()
+}
+
+/// Ce que dit chaque renvoi de la page, et s'il pâlit.
+fn exits(session: &Session) -> Vec<(Option<String>, bool)> {
+    let items = session.scene().items.iter();
+    let exits = items.filter_map(|item| match &item.shape {
+        Shape::Exit(exit) => Some(exit.tag.as_ref().map(|tag| tag.whole.text().to_owned())),
+        _ => None,
+    });
+    let is_pale = |rank: usize| session.is_pale(Some(Target::Exit(rank)));
+    exits
+        .enumerate()
+        .map(|(rank, tag)| (tag, is_pale(rank)))
+        .collect()
+}
+
+/// Le VLAN suivi le reste d'une page à l'autre, et chaque page le montre dès qu'elle paraît : ses renvois aussi.
+#[test]
+fn aller_a_une_autre_page_suit_le_meme_vlan() {
+    let mut session = Session::new(chained());
+    session.resize(1280.0, 800.0);
+    let physical = session.scene().clone();
+    let says = |text: &str, is_pale: bool| (Some(text.to_owned()), is_pale);
+    session.follow(Some(vlan(30)));
+    settle(&mut session);
+    assert_eq!(session.following().unwrap().summary(false), "Rien sur cette page");
+    // Le renvoi de la première page n'a que le 20 : il pâlit, et n'écrit rien.
+    assert_eq!(exits(&session), [(None, true)]);
+    assert!(session.plan().pale().iter().all(|is| *is));
+    for turn in 0..2 {
+        assert!(session.go_to_page(1));
+        assert!(
+            session.draft().is_none(),
+            "tour {turn} : la page se montre déjà ainsi"
+        );
+        assert_eq!(session.followed(), Some(vlan(30)));
+        assert_eq!(
+            session.following().unwrap().summary(false),
+            "1 câble, 1 d'un seul côté"
+        );
+        let found = exits(&session);
+        assert_eq!(found, [(None, true), says("T 30, côté SW-B seulement", false)]);
+        assert!(!session.is_pale(Some(Target::Device(0))));
+        // Les éléments de la scène disent la même chose : c'est ce que lit une image.
+        let pale = session.plan().pale();
+        let items = session.scene().items.iter().zip(&pale);
+        let items = items.filter(|(item, _)| matches!(item.shape, Shape::Exit(_)));
+        assert_eq!(items.map(|(_, is)| *is).collect::<Vec<_>>(), [true, false]);
+        assert!(session.go_to_page(0));
+        assert!(session.draft().is_none());
+    }
+    // Un autre VLAN, choisi ailleurs : aucune page déjà vue ne garde celui d'avant.
+    session.go_to_page(1);
+    session.follow(Some(vlan(20)));
+    settle(&mut session);
+    session.go_to_page(0);
+    assert!(session.draft().is_none());
+    assert_eq!(session.plan().following().unwrap().vlan.number, vlan(20));
+    assert_eq!(exits(&session), [says("T 20", false)]);
+    // Revenu à la vue physique, de même.
+    session.follow(None);
+    settle(&mut session);
+    assert!(session.scene() == &physical);
+    session.go_to_page(1);
+    assert!(session.draft().is_none() && session.plan().following().is_none());
+    assert!(session.plan().pale().is_empty());
+}
+
+/// Une grande page garde son ancien plan à l'écran : il en demande un autre si le VLAN a changé entre-temps.
+#[test]
+fn une_grande_page_refait_son_plan_pour_le_vlan_suivi() {
+    let mut document = chained();
+    let mut devices = document.devices().to_vec();
+    devices.extend((0..1_001).map(|rank| {
+        let place = Position {
+            x: 120.0 * f64::from(rank % 40),
+            y: 400.0 + 120.0 * f64::from(rank / 40),
+        };
+        Device::new(ObjectId::new(format!("n{rank}")), "poste-travail", "PC", place)
+    }));
+    let (pages, links) = (document.pages().to_vec(), document.links().to_vec());
+    document = Document::paged("Grand", pages, devices, links).unwrap();
+    let mut session = Session::new(document);
+    session.go_to_page(1);
+    session.follow(Some(vlan(20)));
+    settle(&mut session);
+    session.go_to_page(0);
+    assert!(session.plan().following().is_none(), "l'ancien, en attendant");
+    let draft = session.draft().unwrap();
+    assert!(session.receive(draft.compute()));
+    assert_eq!(session.plan().following().unwrap().vlan.number, vlan(20));
+    assert!(session.draft().is_none());
+}
+
+/// Annuler mène à une autre page : le VLAN y est suivi aussi, ou plus du tout s'il n'est plus nulle part.
+#[test]
+fn annuler_sur_une_autre_page_garde_le_vlan_suivi() {
+    let mut session = Session::new(chained());
+    let objects = vec![ObjectId::new("SW-A")];
+    let by = Position { x: 40.0, y: 0.0 };
+    session.play(&Command::Move { objects, by }).unwrap();
+    session.go_to_page(1);
+    session.follow(Some(vlan(30)));
+    settle(&mut session);
+    session.undo().unwrap();
+    settle(&mut session);
+    assert_eq!((session.page(), session.followed()), (0, Some(vlan(30))));
+    assert_eq!(session.plan().following().unwrap().vlan.number, vlan(30));
+    assert_eq!(exits(&session), [(None, true)]);
+    // Son dernier câble s'en va avec son équipement.
+    session.go_to_page(1);
+    let objects = vec![ObjectId::new("SW-B")];
+    session.play(&Command::Delete { objects }).unwrap();
+    assert_eq!(session.followed(), None);
+    session.undo().unwrap();
+    assert_eq!(session.followed(), None, "annuler ne le remet pas");
 }

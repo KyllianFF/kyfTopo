@@ -14,23 +14,23 @@ impl Session {
     }
 
     /// Suit ce VLAN, ou revient à la vue physique. Un VLAN que le schéma n'a pas ne se suit pas. Le plan suit un instant plus tard : voir
-    /// [`Session::draft`].
+    /// [`Session::draft`]. Aller à une autre page le garde : on voit alors par où il y passe.
     pub fn follow(&mut self, vlan: Option<VlanId>) {
         if vlan != self.followed() {
-            self.following = vlan
-                .and_then(|vlan| Passing::of(self.all_pages(), &self.document, vlan))
-                .map(Arc::new);
+            let document = Arc::clone(&self.document);
+            self.follow_in(&document, vlan);
         }
     }
 
-    /// Le schéma avec toutes ses pages. GARDE : on n'en voit que la première, mais un VLAN d'une autre se suit aussi.
-    fn all_pages(&self) -> &Document {
-        self.whole.as_deref().unwrap_or(&self.document)
+    /// Comme [`Session::follow`], pour un schéma qui n'est qu'une page de `document` : un VLAN d'une autre page se suit aussi.
+    pub(crate) fn follow_in(&mut self, document: &Document, vlan: Option<VlanId>) {
+        let passing = vlan.and_then(|vlan| Passing::of(document, &self.sheet, vlan));
+        self.following = passing.map(Arc::new);
     }
 
     /// Les VLAN que l'on peut suivre ici : voir [`known`].
     pub fn vlans(&self) -> Vec<Known> {
-        known(self.all_pages(), &self.document)
+        known(&self.document, &self.sheet)
     }
 
     /// Le VLAN suivi.
@@ -38,12 +38,13 @@ impl Session {
         self.following().map(|own| own.vlan.number)
     }
 
-    /// Le document vient de changer : par où passe-t-il maintenant ? S'il n'y est plus, on revient à la vue physique.
+    /// Le document vient de changer, ou la page que l'on regarde : par où passe-t-il maintenant ? S'il n'y est plus, on revient à la vue
+    /// physique.
     pub(super) fn follow_again(&mut self) {
-        let vlan = self.followed();
-        self.following = vlan
-            .and_then(|vlan| Passing::of(self.all_pages(), &self.document, vlan))
-            .map(Arc::new);
+        if let Some(vlan) = self.followed() {
+            let document = Arc::clone(&self.document);
+            self.follow_in(&document, Some(vlan));
+        }
     }
 
     /// Vrai si le plan à l'écran pâlit ceci : le VLAN suivi n'y passe pas. Ce qui ressort parce qu'on le survole ou qu'on l'a choisi ne
@@ -60,6 +61,7 @@ impl Session {
                 Target::Device(rank) => focus.mark(rank).is_some(),
                 // Choisir un équipement épaissit ses câbles : ceux où le VLAN ne passe pas restent pâles.
                 Target::Cable(rank) => focus.is_chosen_cable(rank),
+                Target::Exit(rank) => focus.is_chosen_exit(rank),
                 Target::Cables(set) => {
                     let mut cables = self.plan.ties.set(set).iter();
                     cables.any(|rank| focus.is_chosen_cable(*rank))

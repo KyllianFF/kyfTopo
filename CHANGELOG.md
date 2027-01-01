@@ -90,13 +90,17 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Rendu d'un schéma en SVG et en PNG : le plan entier à 100 %, en clair, dans un autre thème ou sans fond. Le SVG garde ses textes et joint ses polices ; le PNG a deux pixels pour un, 8 000 de côté au plus. Noms et adresses se masquent avant le dessin, et le fichier n'a ni titre, ni date, ni lien.
 - Suivre un VLAN : le menu « Physique » liste les VLAN du schéma. Le plan pâlit là où le VLAN choisi ne passe pas, et un câble où il n'est que d'un côté le dit. Un bandeau mène au précédent et au suivant, et les images exportées suivent la vue. Un port coupé ou un VLAN natif différent se dit aussi.
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
-- Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page. Un bandeau et l'export disent combien il en a, même s'il vient d'une version plus récente. Le fichier ne change pas.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
 - Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo les garde sans les montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
 - Un export dit quand des zones, des notes ou des relations n'y sont pas. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
+- Plusieurs pages par schéma : le bouton en haut à gauche les liste, les ajoute, les renomme, les range, les duplique et les retire. Ctrl+Page préc. et Ctrl+Page suiv. passent de l'une à l'autre.
+- Un câble qui continue sur une autre page finit par un renvoi : un clic y mène. Les images exportées le montrent.
+- « Montrer aussi sur… » pose un équipement sur une autre page sans le copier. « Retirer de cette page » le laisse ailleurs, « Retirer du schéma » l'enlève partout.
+- Dupliquer ou retirer une page emporte ses zones et ses notes. Supprimer un équipement supprime ses relations.
+- Une image exportée garde ses renvois vers les autres pages, même avec les noms masqués. Draw.io et Visio disent combien ils en perdent.
 - Exporter en PDF : une feuille A4 ou A3 par page du schéma, avec le titre, la date, la légende et, si vous l'écrivez, l'auteur. Le texte s'y cherche et s'y copie.
 - Exporter un tableau (.csv) : une ligne par équipement, à ouvrir dans un tableur. Les numéros de série et d'inventaire peuvent y être masqués.
 - Masquer les noms ou les adresses à l'export masque aussi les numéros de série et d'inventaire, membres de pile compris, dans tous les formats. Le fichier de kyfTopo et le tableau ont une case pour les garder. La phrase sous les cases nomme ce qui se lit encore : modèles, systèmes et leurs versions, lieux.

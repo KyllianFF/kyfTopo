@@ -25,6 +25,8 @@ pub const GAP: f32 = 1.0;
 /// Côté d'un petit dessin, et du chevron d'une liste.
 const GLYPH: f32 = 16.0;
 const CHEVRON: f32 = 14.0;
+/// Une flèche dans le nom d'une touche.
+const ARROW: f32 = 12.0;
 /// Entre le dessin, le texte et le chevron d'un bouton.
 const INNER_GAP: f32 = 6.0;
 /// Entre le texte d'un bouton et sa touche.
@@ -91,6 +93,8 @@ pub enum Glyph {
     Right,
     /// Quelque chose ne va pas.
     Warning,
+    /// Six points : ce que l'on tire.
+    Grip,
     /// Ne se modifie pas.
     Lock,
     /// Enregistrer.
@@ -286,6 +290,14 @@ impl Glyph {
             Self::More => {
                 for x in [5.0, 12.0, 19.0] {
                     painter.circle_filled(at((x, 12.0)), 1.9 * scale, color);
+                }
+            }
+            Self::Grip => {
+                for (x, y) in [9.0, 15.0]
+                    .into_iter()
+                    .flat_map(|x| [5.0, 12.0, 19.0].map(|y| (x, y)))
+                {
+                    painter.circle_filled(at((x, y)), 1.9 * scale, color);
                 }
             }
             Self::Trash => {
@@ -559,6 +571,8 @@ pub struct Button<'a> {
     rings: bool,
     strong: bool,
     is_open: bool,
+    note: Option<&'a str>,
+    most: f32,
     indent: f32,
     soft: bool,
 }
@@ -584,6 +598,8 @@ impl<'a> Button<'a> {
             rings: true,
             strong: false,
             is_open: false,
+            note: None,
+            most: f32::INFINITY,
             indent: 0.0,
             soft: false,
         }
@@ -690,6 +706,24 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Dit autre chose après son texte, en plus petit.
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = Some(note);
+        self
+    }
+
+    /// Coupe son texte à cette largeur, par des points.
+    pub fn most(mut self, most: f32) -> Self {
+        self.most = most;
+        self
+    }
+
+    /// Laisse cette place devant son texte, pour un dessin à lui.
+    pub fn indent(mut self, indent: f32) -> Self {
+        self.indent = indent;
+        self
+    }
+
     /// Écrit son texte en gras.
     pub fn strong(mut self) -> Self {
         self.strong = true;
@@ -705,12 +739,6 @@ impl<'a> Button<'a> {
     /// Dit au lecteur d'écran si ce qu'il ouvre est développé ou réduit.
     pub fn expands(mut self, is_open: bool) -> Self {
         self.expands = Some(is_open);
-        self
-    }
-
-    /// Garde de la place avant le texte, pour un dessin.
-    pub fn indent(mut self, indent: f32) -> Self {
-        self.indent = indent;
         self
     }
 
@@ -738,10 +766,21 @@ impl<'a> Button<'a> {
             regular(TEXT)
         };
         let lay = |text: &str| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+            let mut job = LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+            if self.most.is_finite() {
+                job.wrap = TextWrapping::truncate_at_width(self.most);
+            }
+            ui.painter().layout_job(job)
         };
         self.text.map(lay)
+    }
+
+    fn noted(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let lay = |note: &str| {
+            ui.painter()
+                .layout_no_wrap(note.to_owned(), regular(SMALL), Color32::PLACEHOLDER)
+        };
+        self.note.map(lay)
     }
 
     fn key_lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
@@ -754,10 +793,11 @@ impl<'a> Button<'a> {
     }
 
     /// La largeur de ce que le bouton contient, sans ses marges.
-    fn content(&self, text: Option<f32>) -> f32 {
+    fn content(&self, text: Option<f32>, note: Option<f32>) -> f32 {
         let parts = [
             self.glyph.map(|_| GLYPH),
             text,
+            note,
             self.opens_list.then_some(CHEVRON),
         ];
         let count = parts.iter().flatten().count().max(1) as f32;
@@ -768,8 +808,9 @@ impl<'a> Button<'a> {
     pub fn needs(&self, ui: &Ui) -> f32 {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
+            let note = self.noted(ui).map(|galley| galley.size().x);
             let key = self.key_lettering(ui).map(|galley| galley.size().x + KEY_GAP);
-            (self.content(text) + key.unwrap_or_default() + 2.0 * self.pad())
+            (self.content(text, note) + key.unwrap_or_default() + 2.0 * self.pad())
                 .ceil()
                 .max(self.height)
         })
@@ -844,9 +885,9 @@ impl<'a> Button<'a> {
             painter.rect_filled(mark, 0, palette.ink);
         }
         let galley = self.lettering(ui);
-        let key = self.key_lettering(ui);
-        let content = self.content(galley.as_ref().map(|galley| galley.size().x))
-            + key.as_ref().map_or(0.0, |key| key.size().x + KEY_GAP);
+        let (note, key) = (self.noted(ui), self.key_lettering(ui));
+        let [text, noted] = [&galley, &note].map(|galley| galley.as_ref().map(|galley| galley.size().x));
+        let content = self.content(text, noted) + key.as_ref().map_or(0.0, |key| key.size().x + KEY_GAP);
         // Le chevron d'un bouton élargi va au bord, son texte reste à gauche.
         let spread = self.opens_list && self.width.is_some();
         let mut left = if spread {
@@ -858,9 +899,9 @@ impl<'a> Button<'a> {
             glyph.paint(painter, pos2(left + GLYPH / 2.0, rect.center().y), drawn);
             left += GLYPH + INNER_GAP;
         }
-        if let Some(galley) = galley {
+        left += self.indent;
+        for galley in [galley, note].into_iter().flatten() {
             let top = rect.center().y - galley.size().y / 2.0;
-            left += self.indent;
             let next = left + galley.size().x + INNER_GAP;
             let ink = if self.soft && self.enabled && !lit {
                 palette.second
@@ -868,10 +909,13 @@ impl<'a> Button<'a> {
                 ink
             };
             painter.galley(pos2(left, top), galley, ink);
-            if let Some(key) = key {
-                let pale = if lit { ink } else { palette.second };
-                painter.galley(pos2(next - INNER_GAP + KEY_GAP, top), key, pale);
-            }
+            left = next;
+        }
+        if let Some(key) = key {
+            let pale = if lit { ink } else { palette.second };
+            let top = rect.center().y - key.size().y / 2.0;
+            let next = left + KEY_GAP + key.size().x;
+            painter.galley(pos2(left - INNER_GAP + KEY_GAP, top), key, pale);
             left = next;
         }
         if self.opens_list {
@@ -923,6 +967,9 @@ pub struct Line<'a> {
     indent: f32,
     glyph: Option<Glyph>,
     beside: bool,
+    stays: bool,
+    leads: bool,
+    lit: bool,
 }
 
 impl<'a> Line<'a> {
@@ -941,7 +988,28 @@ impl<'a> Line<'a> {
             indent: 0.0,
             glyph: None,
             beside: false,
+            stays: false,
+            leads: false,
+            lit: false,
         }
+    }
+
+    /// Choisie, elle ne ferme pas son menu.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
+    }
+
+    /// Elle mène à une autre liste : un chevron le dit, et son menu reste ouvert.
+    pub fn leads(mut self) -> Self {
+        self.leads = true;
+        self.stays()
+    }
+
+    /// La marque comme sous la souris si c'est vrai : ce qu'elle ouvre est ouvert.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
     }
 
     /// La marque si `on` est vrai : ligne retenue, au gras et au trait.
@@ -1036,7 +1104,7 @@ impl<'a> Line<'a> {
             }
         });
         clip_node(ui, &response);
-        let lit = self.on || self.enabled && (response.hovered() || response.has_focus());
+        let lit = self.on || self.enabled && (self.lit || response.hovered() || response.has_focus());
         let painter = ui.painter();
         if lit {
             painter.rect_filled(rect, CornerRadius::same(RADIUS_TOUCH), palette.active);
@@ -1057,9 +1125,25 @@ impl<'a> Line<'a> {
         let mut end = rect.right() - 8.0;
         if let Some(key) = self.key.or(self.note) {
             let color = if lit || !self.enabled { ink } else { palette.second };
-            let place = pos2(rect.right() - 10.0, rect.center().y);
+            let mut place = pos2(rect.right() - 10.0, rect.center().y);
+            // La police n'a pas de flèches : elles se dessinent.
+            let (mut key, mut arrow) = (key, None);
+            for (sign, glyph) in [("↑", Glyph::Up), ("↓", Glyph::ArrowDown)] {
+                if let Some(before) = key.strip_suffix(sign) {
+                    (key, arrow) = (before, Some(glyph));
+                }
+            }
+            if let Some(arrow) = arrow {
+                place.x -= ARROW;
+                arrow.paint_in(painter, place + vec2(ARROW / 2.0, 0.0), ARROW, color);
+            }
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);
             end = place.left() - 8.0;
+        }
+        if self.leads {
+            let place = pos2(rect.right() - 10.0 - CHEVRON / 2.0, rect.center().y);
+            Glyph::Next.paint_in(painter, place, CHEVRON, ink);
+            end = place.x - CHEVRON / 2.0 - 8.0;
         }
         if let Some(glyph) = self.glyph {
             let place = pos2(rect.left() + 10.0 + GLYPH / 2.0, rect.center().y);
@@ -1077,7 +1161,7 @@ impl<'a> Line<'a> {
         focus_ring(ui, &response, rect, palette);
         if self.enabled {
             // Choisie avec Entrée, une ligne ferme son menu comme au clic.
-            if self.role != Role::ListBoxOption && response.clicked() {
+            if self.role != Role::ListBoxOption && !self.stays && response.clicked() {
                 ui.close();
             }
             response
@@ -1303,12 +1387,17 @@ impl<'a> Field<'a> {
 
 /// Donne le clavier à un champ, le curseur après son texte ; ou tout le texte choisi, si `all` est vrai.
 pub fn enter_field(ui: &Ui, id: Id, text: &str, all: bool) {
+    enter_field_in(ui.ctx(), id, text, all);
+}
+
+/// La même chose, avant que rien ne se dessine.
+pub fn enter_field_in(ctx: &egui::Context, id: Id, text: &str, all: bool) {
     let end = CCursor::new(text.chars().count());
     let start = if all { CCursor::new(0) } else { end };
     let mut state = TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(start, end)));
-    state.store(ui.ctx(), id);
-    ui.memory_mut(|memory| memory.request_focus(id));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
 }
 
 /// Ce que laisse un champ de plusieurs lignes, en haut et en bas.

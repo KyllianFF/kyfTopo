@@ -5,11 +5,11 @@ use super::modify::{at, click, focused, names_chosen};
 use super::ports::{click_on, id, key};
 use super::properties::{DRAWER, alt_enter, calm, show};
 use super::*;
-use kyf_app::Command;
 use kyf_app::exporting::{Backdrop, Format, Sight, Subject, Wish, make};
 use kyf_app::model::{Device, Document, Interface, Link, Medium, Position, VlanList};
 use kyf_app::review::{Outages, Review, review, texts};
 use kyf_app::tools::Grip;
+use kyf_app::{Command, PageCommand};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1614,6 +1614,70 @@ fn une_page_parmi_d_autres_se_dit() {
             read.contains("il n'y en a pas sur cette page.") && !read.contains("Ajoutez-le"),
             "{read}"
         );
+    }
+}
+
+/// La planche, le second étage seul sur sa page : le câble en cause part du cœur par un renvoi, et l'adresse est des deux côtés.
+fn apart(window: &mut Window) {
+    let show = |objects, on| {
+        let from = 0;
+        Command::Pages(PageCommand::Show { objects, from, on })
+    };
+    let objects = ["SW-Etage2", "PC-201"].map(|name| id(window, name)).to_vec();
+    let session = window.state_mut().session_mut();
+    session.play(&show(objects.clone(), None)).unwrap().unwrap();
+    session.go_to_page(0);
+    session.play(&Command::Delete { objects }).unwrap().unwrap();
+    settle(window);
+}
+
+/// D'une page à l'autre, les numéros du plan sont ceux de la liste, posés sur ce que l'on voit : rien ne reste de l'autre page, et un câble
+/// qui en part a le sien sur son renvoi.
+#[test]
+fn les_numeros_suivent_la_page_que_l_on_regarde() {
+    let mut window = sized([1280.0, 800.0], planche());
+    apart(&mut window);
+    enter(&mut window);
+    let points = said(&window);
+    for step in 0..3 {
+        let page = window.state().session().page();
+        let exit = {
+            let session = window.state().session();
+            let mut exits = 0..session.sheet().beyond().unwrap().leads.len();
+            let blamed = exits.find(|rank| {
+                let text = session.exit_hint(*rank).unwrap();
+                text.contains("SW-Etage2") || text.contains("SW-Core")
+            });
+            session.plan().exit(blamed.unwrap()).unwrap().clone()
+        };
+        let session = window.state_mut().session_mut();
+        let size = session.size();
+        session.set_view(View {
+            zoom: 1.0,
+            origin: kyf_scene::Point::new(exit.from.x - size.x / 2.0, exit.from.y - size.y / 2.0),
+        });
+        settle(&mut window);
+        let view = window.state().session().view();
+        let trace = view.exit(&exit, true).path;
+        let trace: Vec<egui::Pos2> = trace
+            .points()
+            .map(|point| view.to_screen(point))
+            .map(|point| egui::pos2(point.x as f32, point.y as f32))
+            .collect();
+        let on_exit = egui::Rect::from_points(&trace).expand(2.0);
+        let found = marks(&window);
+        let case = format!("étape {step}, page {page} : {on_exit:?} {found:?}");
+        assert!(!found.is_empty() && found.len() <= points.len(), "{case}");
+        assert!(
+            found.iter().any(|(_, place)| on_exit.contains(place.center())),
+            "{case}"
+        );
+        assert_eq!(said(&window), points, "{case} : la liste est celle du schéma");
+        let pressed = if page == 0 { Key::PageDown } else { Key::PageUp };
+        window.key_press_modifiers(Modifiers::COMMAND, pressed);
+        wait(&mut window);
+        assert_eq!(window.state().session().page(), 1 - page);
+        assert!(is_shown(&window, REVIEW), "la revue reste ouverte");
     }
 }
 

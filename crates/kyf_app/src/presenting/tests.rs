@@ -87,11 +87,9 @@ fn document(address: &str) -> Document {
         .unwrap()
 }
 
-/// Comme un fichier de plusieurs pages s'ouvre ici : sur la première, avec le schéma entier à côté.
+/// Ce schéma, ouvert sur sa première page.
 fn opened(whole: Document) -> Session {
-    let whole = Arc::new(whole);
-    let mut session = Session::new(Document::clone(&whole.on_page(0)));
-    session.whole = Some(whole);
+    let mut session = Session::new(whole);
     session.resize(900.0, 600.0);
     session
 }
@@ -109,13 +107,19 @@ fn work(deck: &mut Deck) -> Vec<Lost> {
 }
 
 fn names(deck: &Deck) -> Vec<&str> {
-    let devices = deck.session().document().devices().iter();
+    let devices = deck.session().sheet().devices().iter();
     devices.map(|device| &*device.name).collect()
 }
 
-/// Tout ce que le plan écrit, à tous les zooms, et ce qu'une bulle en montrerait.
+/// Tout ce que le plan écrit, à tous les zooms, et ce qu'une bulle en montrerait. Les renvois aussi.
 fn written(session: &Session) -> Vec<String> {
     let items = session.scene().items.iter();
+    let exits = items.clone().filter_map(|item| match &item.shape {
+        Shape::Exit(exit) => Some(format!("{exit:?}")),
+        _ => None,
+    });
+    let hints = (0..exits.clone().count()).filter_map(|rank| session.exit_hint(rank));
+    let exits: Vec<String> = exits.chain(hints).collect();
     let labels = items.filter_map(|item| match &item.shape {
         Shape::Label(label) => Some(label),
         _ => None,
@@ -128,13 +132,66 @@ fn written(session: &Session) -> Vec<String> {
             ]
         })
         .flatten()
+        .chain(exits)
         .collect()
+}
+
+/// On présente la page que l'on regarde, telle qu'on la voit, et un renvoi mène à une autre. L'autre garde les routes de l'écran.
+#[test]
+fn on_part_de_la_page_que_l_on_regarde() {
+    let mut session = opened(document("10.0.99.1/24"));
+    assert!(session.go_to_page(1));
+    let mut deck = Deck::new(&session);
+    assert_eq!((deck.page(), names(&deck)), (1, vec!["SW-Core", "PC-101"]));
+    assert!(Arc::ptr_eq(session.plan(), deck.session().plan()));
+    assert!(deck.has(Step::Previous) && deck.has(Step::Next));
+    // SW-Core mène à la première page, d'où l'on revient par l'autre bout.
+    assert_eq!(deck.session().page_past(0), Some(0));
+    deck.go_to(0);
+    work(&mut deck);
+    assert_eq!((deck.page(), deck.session().page()), (0, 0));
+    assert_eq!(deck.session().page_past(0), Some(1));
+    assert_eq!(deck.session().page_past(1), None);
+    session.go_to_page(0);
+    assert_eq!(deck.session().scene(), session.scene());
+}
+
+/// Une seule page courante : celle que l'on voit, que l'on exporte, que l'on présente et où l'on suit un VLAN. Annuler y ramène partout.
+#[test]
+fn tout_parle_de_la_meme_page() {
+    let check = |session: &Session, page: usize| {
+        let saving = session.saving();
+        let mut deck = Deck::new(session);
+        work(&mut deck);
+        let own = [session.page(), saving.page(), deck.page(), deck.session().page()];
+        assert_eq!(own, [page; 4]);
+        assert_eq!(**deck.session().sheet(), **session.sheet());
+        assert_eq!(saving.sheet, *session.sheet());
+        assert_eq!(deck.session().followed(), session.followed());
+        assert_eq!(session.followed(), VlanId::new(30));
+    };
+    let mut session = opened(document("10.0.99.1/24"));
+    session.follow(VlanId::new(30));
+    session.go_to_page(1);
+    check(&session, 1);
+    let order = crate::Command::Rename {
+        device: id("PC-101"),
+        name: "PC-102".to_owned(),
+    };
+    session.play(&order).unwrap().unwrap();
+    session.go_to_page(0);
+    check(&session, 0);
+    assert!(session.undo().unwrap());
+    check(&session, 1);
+    session.go_to_page(0);
+    assert!(session.redo().unwrap());
+    check(&session, 1);
 }
 
 #[test]
 fn les_pages_se_suivent_et_la_derniere_est_la_derniere() {
     let session = opened(document("10.0.99.1/24"));
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     assert_eq!(
         (deck.count(), deck.page(), &*deck.name()),
         (3, 0, "Vue d'ensemble")
@@ -150,7 +207,7 @@ fn les_pages_se_suivent_et_la_derniere_est_la_derniere() {
     assert_eq!((deck.page(), names(&deck)), (1, vec!["SW-Core", "PC-101"]));
     let places: Vec<f64> = deck
         .session()
-        .document()
+        .sheet()
         .devices()
         .iter()
         .map(|own| own.position.y)
@@ -182,7 +239,7 @@ fn presenter_ne_touche_pas_au_schema_ouvert() {
     session.select(Some(first));
     session.zoom_to(1.7, kyf_scene::Point::new(20.0, 30.0));
     let (version, view, chosen) = (session.version(), session.view(), session.selection().to_vec());
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     assert!(Arc::ptr_eq(session.plan(), deck.session().plan()));
     assert!(deck.session().selection().is_empty());
     for _ in 0..2 {
@@ -206,7 +263,7 @@ fn presenter_ne_touche_pas_au_schema_ouvert() {
 fn aucune_adresse_ne_reste_sur_aucune_page() {
     for address in ["10.0.99.1/24", "2001:db8:77::1/64"] {
         let session = opened(document(address));
-        let mut deck = Deck::new(&session, 0);
+        let mut deck = Deck::new(&session);
         let bare = address.split('/').next().unwrap();
         assert!(written(deck.session()).iter().any(|text| text.contains(bare)));
         let view = deck.session().view();
@@ -224,7 +281,7 @@ fn aucune_adresse_ne_reste_sur_aucune_page() {
             for text in all {
                 assert!(!text.contains(bare) && !text.contains("02:00:5e"), "{text}");
             }
-            let document = deck.session().document();
+            let document = deck.session().sheet();
             assert!(document.devices().iter().all(|device| device.address.is_none()));
         }
         deck.go_to(1);
@@ -242,7 +299,7 @@ fn aucune_adresse_ne_reste_sur_aucune_page() {
 #[test]
 fn cacher_les_adresses_ne_bouge_aucun_cable() {
     let session = Session::new(crate::samples::siege().unwrap());
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     let cables = |deck: &Deck| {
         let items = deck.session().scene().items.iter();
         let cables = items.filter(|item| matches!(item.shape, Shape::Path { .. }));
@@ -261,12 +318,13 @@ fn le_vlan_suivi_reste_d_une_page_a_l_autre() {
     session.follow(VlanId::new(30));
     let draft = session.draft().unwrap();
     session.receive(draft.compute());
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     for page in 0..2 {
         deck.go_to(page);
         work(&mut deck);
         let own = deck.session().following().unwrap();
-        assert_eq!((own.vlan.number.number(), own.vlan.cables), (30, 1));
+        // Un câble de la page, et celui d'un renvoi.
+        assert_eq!((own.vlan.number.number(), own.vlan.cables), (30, 2));
         assert!(deck.session().plan().following().is_some());
     }
     deck.mask(true);
@@ -278,7 +336,7 @@ fn le_vlan_suivi_reste_d_une_page_a_l_autre() {
 #[test]
 fn un_changement_arrive_pendant_que_l_on_presente() {
     let mut session = opened(document("10.0.99.1/24"));
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     deck.mask(true);
     deck.step(Step::Next);
     work(&mut deck);
@@ -315,7 +373,7 @@ fn ce_qui_arrive_dit_s_il_faut_cadrer() {
             assert_eq!(deck.receive(ticket, draft.compute()), None);
         }
     };
-    let mut deck = Deck::new(&opened(document("198.51.100.7")), 0);
+    let mut deck = Deck::new(&opened(document("198.51.100.7")));
     deck.mask(true);
     assert_eq!(next(&mut deck), (false, false));
     deck.step(Step::Next);
@@ -334,7 +392,7 @@ fn ce_qui_arrive_dit_s_il_faut_cadrer() {
 #[test]
 fn ce_qui_echoue_se_dit_et_ne_recommence_pas() {
     let session = opened(document("10.0.99.1/24"));
-    let mut deck = Deck::new(&session, 0);
+    let mut deck = Deck::new(&session);
     deck.mask(true);
     let ticket = deck.draft().unwrap().ticket();
     assert_eq!(deck.receive(ticket, None), Some(Lost::Mask));
@@ -344,4 +402,44 @@ fn ce_qui_echoue_se_dit_et_ne_recommence_pas() {
     assert_eq!(deck.receive(ticket, None), Some(Lost::Page));
     assert_eq!(deck.page(), 0);
     assert!(deck.draft().is_none(), "la même page échouerait encore");
+}
+
+/// Le statut de plusieurs équipements se règle d'un seul pas depuis une page, et se voit sur toutes les leurs, présentées ou non.
+#[test]
+fn un_statut_se_voit_sur_chaque_page() {
+    let marks = |session: &Session| {
+        let items = session.scene().items.iter();
+        let marked = items.filter(|item| matches!(&item.shape, Shape::Icon { mark: Some(_), .. }));
+        let own = marked.map(|item| item.object.to_string());
+        own.collect::<Vec<String>>()
+    };
+    let redraw = |session: &mut Session| {
+        if let Some(draft) = session.draft() {
+            assert!(session.receive(draft.compute()));
+        }
+    };
+    let mut session = opened(document("10.0.99.1/24"));
+    session.go_to_page(1);
+    let before = session.document().clone();
+    let order = crate::Command::SetDetail {
+        objects: ["SW-Core", "PC-101"].map(id).into(),
+        detail: crate::details::Detail::Status(kyf_model::Status::Down),
+    };
+    session.play(&order).unwrap().unwrap();
+    assert_eq!(session.page(), 1);
+    for (page, names) in [(1, &["SW-Core", "PC-101"][..]), (0, &["SW-Core"])] {
+        session.go_to_page(page);
+        redraw(&mut session);
+        assert_eq!(marks(&session), names);
+        let mut deck = Deck::new(&session);
+        assert_eq!(marks(deck.session()), names);
+        deck.go_to(1 - page);
+        work(&mut deck);
+        assert_eq!(marks(deck.session()).len(), 3 - names.len());
+    }
+    // Un seul pas, qui ramène à la page où il a été fait.
+    assert!(session.undo().unwrap());
+    redraw(&mut session);
+    assert_eq!((session.page(), session.document()), (1, &before));
+    assert!(marks(&session).is_empty());
 }

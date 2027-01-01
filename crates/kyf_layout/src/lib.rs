@@ -9,6 +9,7 @@ mod bundles;
 mod cables;
 mod comb;
 mod corners;
+mod exits;
 mod fan;
 mod grid;
 mod groups;
@@ -74,7 +75,7 @@ pub fn build_scene(document: &Document) -> Scene {
 
 /// Un document prêt à se montrer.
 pub struct Drawing {
-    /// Les câbles, les équipements, puis leurs étiquettes.
+    /// Les câbles, les équipements, les renvois dans l'ordre de ceux du document, puis les étiquettes.
     pub scene: Scene,
     /// Ce dont parle chaque étiquette : les derniers éléments de la scène, dans le même ordre.
     pub speakers: Vec<Speaker>,
@@ -92,13 +93,20 @@ impl Layout {
 
     /// Écrit les étiquettes, et rend tout ce qui se dessine. `document` est celui qui a été tracé.
     pub fn write(self, document: &Document, texts: &Texts) -> Drawing {
-        let labels = placement::place(document, &self, texts);
+        let exits = exits::place(document, &self.cables, texts);
+        let labels = placement::place(document, &self, &exits, texts);
         let shortcuts = Shortcuts {
             labels: labels.is_partial(),
             ..self.shortcuts
         };
         let link = |rank: usize| Some(&document.links().get(rank)?.id);
         let mut scene = scene(self.cables, link, document.devices().iter());
+        let leads = document.beyond().map_or(&[][..], |beyond| &beyond.leads);
+        for (lead, exit) in leads.iter().zip(exits) {
+            scene
+                .items
+                .push(Item::exit(Arc::from(lead.device.as_str()), exit));
+        }
         let mut speakers = Vec::new();
         for (speaker, label) in labels.placed() {
             // Une étiquette et ce qu'elle nomme ont le même identifiant.

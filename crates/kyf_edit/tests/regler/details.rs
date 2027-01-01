@@ -100,7 +100,7 @@ fn un_texte_trop_long_est_refuse_entier() {
         let full = done(&start, &text("a b", which, &"é".repeat(most)));
         assert_eq!(which.of(&read(&full, 1)).chars().count(), most);
         let why = refused(&start, &text("a b", which, &"é".repeat(most + 1)));
-        assert_eq!((why.code(), why), ("EDT-041", Refusal::DetailTooLong { most }));
+        assert_eq!((why.code(), why), ("EDT-044", Refusal::DetailTooLong { most }));
     }
 }
 

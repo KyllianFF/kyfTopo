@@ -57,7 +57,7 @@ impl Viewer {
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];
         self.drawings
             .begin(sides.map(|size| device_side(size) * screen.scale), false);
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let mut brush = Brush {
             ctx,
@@ -69,6 +69,7 @@ impl Viewer {
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,
+            exit: None,
             moving: false,
             still: true,
             shapes: Vec::new(),
@@ -91,7 +92,10 @@ impl Viewer {
         let mut cables = Vec::new();
         for one in shown.iter().filter(|one| marked.contains(&*one.item.object)) {
             let (item, id) = (one.item, &*one.item.object);
-            if matches!(item.shape, Shape::Path { .. } | Shape::Ring { .. }) {
+            if matches!(
+                item.shape,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_)
+            ) {
                 cables.push((one, is_now(item)));
             } else if matches!(one.target, Some(Target::Device(_)))
                 && let Some(place) = item.on_screen(&view)

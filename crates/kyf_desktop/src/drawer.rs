@@ -173,6 +173,12 @@ impl Drawer {
         glide::turn(&mut self.glide, ui, work, session)
     }
 
+    /// Le plan montre une autre page : il ne revient pas. Le tiroir peut rester ouvert.
+    pub(crate) fn stay(&mut self) {
+        self.glide = None;
+        self.wants = self.is_open().then_some((Vec2::ZERO, true));
+    }
+
     /// On quitte ce schéma : le plan revient d'un coup. Le tiroir peut rester ouvert, pour le schéma suivant.
     pub(crate) fn give_back(&mut self, work: Option<Work>, session: &mut Session) {
         glide::lift(&mut self.glide, work, session);

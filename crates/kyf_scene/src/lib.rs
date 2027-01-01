@@ -3,6 +3,7 @@
 //! L'écran et les images lisent la même scène avec les mêmes règles de taille et de détail. Elle est exprimée
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
+pub mod exit;
 pub mod font;
 pub mod label;
 pub mod pale;
@@ -10,6 +11,7 @@ pub mod path;
 pub mod sign;
 pub mod theme;
 
+use exit::Exit;
 use label::Label;
 use path::{Ellipse, Path, Pen};
 use sign::Mark;
@@ -253,6 +255,8 @@ pub enum Shape {
     },
     /// Un texte et son fond de la couleur du plan : aucun câble ne le traverse.
     Label(Label),
+    /// Un câble qui continue sur une autre page : son trait, et le cadre qui dit où.
+    Exit(Box<Exit>),
 }
 
 /// Un élément de la scène. L'ordre de la liste est celui du dessin, du fond vers l'avant.
@@ -295,6 +299,15 @@ impl Item {
         }
     }
 
+    /// Un renvoi, et l'équipement d'où il part.
+    pub fn exit(device: Arc<str>, exit: Exit) -> Self {
+        Self {
+            object: device,
+            bounds: View::default().exit(&exit, true).bounds(&View::default()),
+            shape: Shape::Exit(Box::new(exit)),
+        }
+    }
+
     /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         match &self.shape {
@@ -306,6 +319,7 @@ impl Item {
             Shape::Label(label) => view
                 .label(label)
                 .map(|placed| placed.stack.unwrap_or(placed.place)),
+            Shape::Exit(exit) => Some(view.exit(exit, true).bounds(view)),
         }
     }
 
@@ -329,6 +343,7 @@ impl Item {
         match &self.shape {
             // De plus près, elle reste dans la place qu'elle prend au premier zoom où elle s'écrit.
             Shape::Label(label) => label.zone(label.from.max(NAMES_FROM)).union(&self.bounds),
+            Shape::Exit(exit) => exit.reach(0.0).union(&self.bounds),
             Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } => self.bounds,
         }
     }

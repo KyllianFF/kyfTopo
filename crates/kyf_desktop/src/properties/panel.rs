@@ -3,7 +3,8 @@
 use super::cable::Chosen;
 use super::pieces::{Note, Tone, choice, label, steps};
 use super::{Active, Ask, Enter, Entry, Properties, Tab, Typed, entry_id};
-use crate::bar::drop_down;
+use crate::also;
+use crate::bar::drop_down_until;
 use crate::drawings::Drawings;
 use crate::theme::{Palette, RADIUS_PANEL, SMALL, TEXT, regular, strong};
 use crate::widgets::{
@@ -17,6 +18,7 @@ use eframe::egui::{
 use kyf_app::details::{self, DeviceDetails, FieldError};
 use kyf_app::files::Work;
 use kyf_app::model::ObjectId;
+use kyf_app::page_texts;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 
@@ -272,8 +274,15 @@ impl Properties {
         let button = Button::glyph(name, Glyph::More).height(SQUARE).width(SQUARE);
         let button = button.show(&mut child, palette);
         self.own.push(button.id);
-        drop_down(&button, palette, name, |ui| {
+        let target = see.session.selection();
+        drop_down_until(&button, palette, name, also::closes(ui), |ui| {
             let is_ready = see.session.changes();
+            if single.is_some()
+                && let Some(page) = also::inside(ui, palette, see.session, target, MENU)
+            {
+                asks.extend(page.map(Ask::Also));
+                return;
+            }
             if let Some(own) = single {
                 let text = if own.locked {
                     "Déverrouiller sa place"
@@ -285,6 +294,11 @@ impl Properties {
                     asks.push(Ask::Lock(!own.locked));
                 }
                 menu_rule(ui, palette, MENU);
+                if is_ready {
+                    let page = also::line(ui, palette, see.session, target, MENU);
+                    asks.extend(page.map(Ask::Also));
+                    menu_rule(ui, palette, MENU);
+                }
             }
             // Un câble seul ne se copie pas.
             let copies: &[Action] = if single.is_some() {
@@ -305,9 +319,21 @@ impl Properties {
                 menu_rule(ui, palette, MENU);
             }
             let key = crate::bar::key(Action::Delete);
-            let line = Line::new(Role::MenuItem, "Retirer", MENU).key(&key).alert();
+            let is_elsewhere = also::is_elsewhere(see.session, target);
+            let name = if is_elsewhere {
+                page_texts::LEAVE
+            } else {
+                "Retirer"
+            };
+            let line = Line::new(Role::MenuItem, name, MENU).key(&key).alert();
             if line.enabled(is_ready).show(ui, palette).clicked() {
                 asks.push(Ask::Do(Action::Delete));
+            }
+            if is_elsewhere {
+                let line = Line::new(Role::MenuItem, page_texts::ERASE, MENU).alert();
+                if line.enabled(is_ready).show(ui, palette).clicked() {
+                    asks.push(Ask::Erase);
+                }
             }
         });
     }

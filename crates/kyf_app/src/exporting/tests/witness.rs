@@ -4,8 +4,8 @@
 
 use super::*;
 use kyf_model::{
-    Area, AreaKind, AreaShape, Cabling, Extent, Note, NoteKind, Page, Patch, PortKind, PortNature, Relation,
-    RelationKind, Settings,
+    Area, AreaKind, AreaShape, Cabling, Extent, Note, NoteKind, Page, Patch, PortKind, PortNature, Presence,
+    Relation, RelationKind, Settings,
 };
 use std::sync::Arc;
 
@@ -149,27 +149,35 @@ impl Witnesses {
     }
 }
 
-/// Le schéma, et ses témoins.
+/// Le schéma, sur deux pages, et ses témoins. Le premier équipement est sur les deux, le deuxième sur la première seulement, et le
+/// troisième sur la seconde : un câble va de l'un à l'autre, et chaque page a donc un renvoi.
 fn document() -> (Document, Witnesses) {
     let mut own = Witnesses::default();
     let number = VlanId::new(12).unwrap();
-    let page = Page {
+    let pages = [(); 2].map(|()| Page {
         id: own.id(),
         name: own.told(),
+    });
+    let mut devices =
+        [(0, 0.0), (0, 900.0), (1, 900.0)].map(|(page, x)| own.device(&pages[page].id, number, x));
+    devices[0].elsewhere = vec![Presence {
+        page: pages[1].id.clone(),
+        position: Position { x: 0.0, y: 0.0 },
+    }];
+    devices[1].interfaces.push(own.port(number));
+    let end = |device: usize, port: usize| End {
+        device: devices[device].id.clone(),
+        interface: Some(devices[device].interfaces[port].id.clone()),
     };
-    let devices = [0.0, 900.0].map(|x| own.device(&page.id, number, x));
-    let end = |device: &Device| End {
-        device: device.id.clone(),
-        interface: Some(device.interfaces[0].id.clone()),
-    };
-    let link = Link {
+    let links = [(end(0, 0), end(1, 0), 0), (end(1, 1), end(2, 0), 1)];
+    let links = links.map(|(a, b, page)| Link {
         id: own.id(),
-        a: end(&devices[0]),
-        b: end(&devices[1]),
+        a,
+        b,
         medium: Medium::Copper,
         style: None,
         shape: None,
-        page: Some(page.id.clone()),
+        page: Some(pages[page].id.clone()),
         waypoints: Vec::new(),
         landing: None,
         bend: None,
@@ -186,7 +194,7 @@ fn document() -> (Document, Witnesses) {
             status: Status::Maintenance,
             length: Some(3.5),
         }),
-    };
+    });
     let group = Aggregate {
         id: own.id(),
         device: devices[0].id.clone(),
@@ -195,9 +203,9 @@ fn document() -> (Document, Witnesses) {
         vlans: None,
         lacp: None,
     };
-    let area = Area {
+    let areas = [0, 1].map(|page: usize| Area {
         id: own.id(),
-        page: Some(page.id.clone()),
+        page: Some(pages[page].id.clone()),
         kind: AreaKind::default(),
         shape: AreaShape::default(),
         name: own.told(),
@@ -209,10 +217,10 @@ fn document() -> (Document, Witnesses) {
         color: None,
         locked: false,
         group: Some(own.id()),
-    };
-    let note = Note {
+    });
+    let notes = [0, 1].map(|page: usize| Note {
         id: own.id(),
-        page: Some(page.id.clone()),
+        page: Some(pages[page].id.clone()),
         kind: NoteKind::default(),
         text: own.prose(),
         position: Position { x: 0.0, y: 800.0 },
@@ -223,18 +231,18 @@ fn document() -> (Document, Witnesses) {
         // Une image ne suit jamais : voir `ce_qui_ne_se_dessine_pas_encore_se_dit`.
         image: None,
         group: Some(own.id()),
-    };
-    let relation = Relation {
+    });
+    let relations = [(1, 0), (2, 1)].map(|(other, page): (usize, usize)| Relation {
         id: own.id(),
         kind: RelationKind::default(),
         a: devices[0].id.clone(),
-        b: devices[1].id.clone(),
+        b: devices[other].id.clone(),
         name: own.told(),
-        page: Some(page.id.clone()),
+        page: Some(pages[page].id.clone()),
         waypoints: Vec::new(),
         elsewhere: Vec::new(),
         status: Status::Active,
-    };
+    });
     let settings = Settings {
         title: own.told(),
         vlans: vec![Vlan {
@@ -271,12 +279,12 @@ fn document() -> (Document, Witnesses) {
         relations: _,
         settings: _,
     } = Patch::default();
-    let made = Document::paged(settings.title, vec![page], devices.into(), vec![link])
+    let made = Document::paged(settings.title, pages.into(), devices.into(), links.into())
         .and_then(|made| made.with_aggregates(vec![group]))
         .and_then(|made| made.with_vlans(settings.vlans))
-        .and_then(|made| made.with_areas(vec![area]))
-        .and_then(|made| made.with_notes(vec![note]))
-        .and_then(|made| made.with_relations(vec![relation]))
+        .and_then(|made| made.with_areas(areas.into()))
+        .and_then(|made| made.with_notes(notes.into()))
+        .and_then(|made| made.with_relations(relations.into()))
         .and_then(|made| made.with_description(settings.description))
         .and_then(|made| made.with_ignored(settings.ignored))
         .unwrap()
@@ -350,12 +358,24 @@ fn un_temoin_se_trouve_sous_toutes_ses_formes() {
     }
 }
 
-/// Aucune valeur masquée n'est dans aucun format, sous aucune forme, et un numéro qui reste s'annonce.
+/// Aucune valeur masquée n'est dans aucun format, sous aucune forme, et un numéro qui reste s'annonce. Ni la page que l'on regarde, ni
+/// les autres n'y changent rien : un renvoi dit un équipement qui n'est pas sur la sienne.
 #[test]
 fn aucun_temoin_ne_sort_d_aucun_format() {
     let (document, own) = document();
+    let mut session = Session::new(document);
+    for page in 0..2 {
+        session.go_to_page(page);
+        assert_eq!(session.page(), page);
+        let beyond = session.sheet().beyond().unwrap();
+        assert_eq!(beyond.leads.len(), [1, 2][page], "chaque page a ses renvois");
+        nothing_gets_out(&session, &own);
+    }
+}
+
+fn nothing_gets_out(session: &Session, own: &Witnesses) {
     let subject = Subject {
-        saving: Session::new(document).saving(),
+        saving: session.saving(),
         name: "Plan".to_owned(),
     };
     // Sans masque, tout est dans le nôtre : l'essai sait chercher, et n'a oublié personne.
@@ -370,7 +390,7 @@ fn aucun_temoin_ne_sort_d_aucun_format() {
     for format in Format::ALL {
         for hidden in [NAMES, ADDRESSES, BOTH] {
             let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
-            let what = format!("{format:?}, {hidden:?}");
+            let what = format!("page {}, {format:?}, {hidden:?}", session.page());
             let all = parts_of(&made.bytes);
             let absent = |text: &str| assert!(!is_in(&all, text), "{what} : {text}");
             own.ids.iter().for_each(|text| absent(text));
@@ -407,7 +427,7 @@ fn les_numeros_se_masquent_seuls_dans_le_notre_aussi() {
         name: "Plan".to_owned(),
     };
     let made = |wish| make(&subject, wish).unwrap_or_else(|why| panic!("{why:?}"));
-    for (format, count) in [(Format::Kyftopo, 6), (Format::Csv, 4)] {
+    for (format, count) in [(Format::Kyftopo, 9), (Format::Csv, 6)] {
         let all = parts_of(&made(only(format, true)).bytes);
         assert!(!is_in(&all, REPLACED) && !is_in(&all, STACKED), "{format:?}");
         assert!(is_in(&all, &own.names[0]) && is_in(&all, &own.addresses[0]));
@@ -497,6 +517,32 @@ fn ce_qui_reste_lisible_est_vrai_pour_chaque_format() {
         let said = stays(format, BOTH, true);
         for word in ["descriptions", "modèles", "systèmes", "inventaire", "série"] {
             assert!(!said.contains(word), "{format:?} : {said}");
+        }
+    }
+}
+
+/// Ce qui se perd ne se dit qu'une fois, quelle que soit la page : un port dont le câble mène ailleurs n'est pas un port sans câble.
+#[test]
+fn une_perte_ne_se_dit_qu_une_fois() {
+    let (document, _) = document();
+    for page in 0..document.page_count() {
+        for format in Format::ALL {
+            let mut session = Session::new(document.clone());
+            session.go_to_page(page);
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
+            let case = format!("{format:?}, page {page} : {:?}", made.changes);
+            let once: HashSet<&String> = made.changes.iter().collect();
+            assert_eq!(once.len(), made.changes.len(), "{case}");
+            let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+            let count = |text: &str| made.changes.iter().filter(|line| line.contains(text)).count();
+            assert_eq!(count("numéros de série"), usize::from(is_drawing), "{case}");
+            assert_eq!(count("renvoi"), usize::from(is_drawing), "{case}");
+            assert_eq!(count("sans câble"), 0, "{case}");
+            assert!(!(is_drawing && made.lacks.is_some()), "{case}");
         }
     }
 }

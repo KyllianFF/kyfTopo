@@ -7,8 +7,9 @@ use crate::{RenderError, font, mark, pale};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
+use kyf_scene::exit;
 use kyf_scene::font::Face;
-use kyf_scene::label::{Align, FRAME_CORNER, Label, Placed};
+use kyf_scene::label::{Align, FRAME_CORNER, FRAME_LINE, Label, Line, Placed, Written};
 use kyf_scene::pale as kept;
 use kyf_scene::path::{Ellipse, Path, Step};
 use kyf_scene::sign::Sign;
@@ -110,6 +111,41 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 };
                 faces.extend(label.lines.iter().map(|line| line.face()));
                 write_label(&mut body, &placed, label, (look, is_pale))
+            }
+            Shape::Exit(exit) => {
+                // Dans une image, rien ne se clique : pas de flèche.
+                let placed = view.exit(exit, false);
+                let lines = placed.lines(exit);
+                faces.extend(lines.iter().map(|(line, _)| line.face()));
+                let done = write_path(
+                    &mut body,
+                    view,
+                    &screen,
+                    &placed.path,
+                    &exit.stroke,
+                    (theme, is_pale),
+                );
+                let done = done.and_then(|()| match (&exit.tag, &placed.tag) {
+                    (Some(_), Some(tag)) => view.label(tag).map_or(Ok(()), |written| {
+                        faces.extend(tag.lines.iter().map(|line| line.face()));
+                        write_label(&mut body, &written, tag, (look, is_pale))
+                    }),
+                    _ => Ok(()),
+                });
+                done.and_then(|()| match &placed.frame {
+                    Some(frame) => write_frame(
+                        &mut body,
+                        frame,
+                        exit::CORNER,
+                        theme.color(Token::Plan),
+                        (
+                            pale::color(theme, theme.color(Token::Second), kept::cable(theme), is_pale),
+                            FRAME_LINE,
+                        ),
+                    ),
+                    None => Ok(()),
+                })
+                .and_then(|()| write_lines(&mut body, lines, (look, is_pale)))
             }
         };
     }
@@ -299,32 +335,49 @@ fn write_label(
             } else {
                 theme.color(Token::Plan)
             };
-            // Le bord est au-dedans : la moitié du trait de chaque côté.
-            let place = placed.place.expand(-frame.line() / 2.0);
-            writeln!(
-                out,
-                "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
-                 stroke-width=\"{}\"/>",
-                Number(place.min.x),
-                Number(place.min.y),
-                Number(place.width()),
-                Number(place.height()),
-                Number(FRAME_CORNER - frame.line() / 2.0),
-                Color(back),
-                Color(faded(theme.color(if frame.alert {
-                    Token::Warning
-                } else {
-                    frame.token
-                }))),
-                Number(frame.line())
-            )?;
+            let line = faded(theme.color(if frame.alert { Token::Warning } else { frame.token }));
+            write_frame(out, &placed.place, FRAME_CORNER, back, (line, frame.line()))?;
             if let Some(mark) = placed.mark(label) {
                 write_mark(out, &mark, faded(theme.color(Token::Warning)))?;
             }
         }
         None => write_square(out, &placed.place, theme.color(Token::Plan))?,
     }
-    for (line, written) in placed.lines(label) {
+    write_lines(out, placed.lines(label), (look, is_pale))
+}
+
+/// Un cadre. Son bord est au-dedans : la moitié du trait de chaque côté.
+fn write_frame(
+    out: &mut String,
+    place: &Rect,
+    corner: f64,
+    back: Rgb,
+    (line, thick): (Rgb, f64),
+) -> fmt::Result {
+    let place = place.expand(-thick / 2.0);
+    writeln!(
+        out,
+        "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"{}\" fill=\"{}\" stroke=\"{}\" \
+         stroke-width=\"{}\"/>",
+        Number(place.min.x),
+        Number(place.min.y),
+        Number(place.width()),
+        Number(place.height()),
+        Number(corner - thick / 2.0),
+        Color(back),
+        Color(line),
+        Number(thick)
+    )
+}
+
+fn write_lines<'a>(
+    out: &mut String,
+    lines: impl IntoIterator<Item = (&'a Line, Written)>,
+    (look, is_pale): (Look, bool),
+) -> fmt::Result {
+    let theme = look.theme;
+    let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
+    for (line, written) in lines {
         let anchor = match written.align {
             Align::Start => "start",
             Align::Middle => "middle",

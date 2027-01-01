@@ -2,6 +2,7 @@
 
 use crate::arrange;
 use crate::details;
+use crate::page_texts;
 use crate::plan::Version;
 use crate::session::Refused;
 use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side, Unique};
@@ -11,6 +12,8 @@ use std::fmt;
 /// Un message bref, à montrer en bas du plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
+    /// Ce qui se lit avant le nom. Vide, le plus souvent.
+    pub before: &'static str,
     /// Le début, en gras : le nom de l'équipement retiré, s'il est seul.
     pub name: Option<String>,
     /// La suite, telle quelle.
@@ -25,6 +28,7 @@ pub struct Notice {
 impl fmt::Display for Notice {
     /// La phrase entière, pour le lecteur d'écran.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.before)?;
         f.write_str(self.name.as_deref().unwrap_or_default())?;
         f.write_str(&self.text)
     }
@@ -34,6 +38,9 @@ impl fmt::Display for Notice {
 ///
 /// Chaque câble compte une fois, qu'il ait été choisi ou non.
 pub fn removed(report: &Report, now: Version) -> Option<Notice> {
+    if let Some(paged) = &report.paged {
+        return page_texts::left(report, paged, now);
+    }
     let mut name = None;
     let mut text = match (report.devices.as_slice(), report.links.as_slice()) {
         ([], []) => String::new(),
@@ -75,6 +82,7 @@ pub fn removed(report: &Report, now: Version) -> Option<Notice> {
     }
     let removes = undoes.is_some();
     (!text.is_empty()).then_some(Notice {
+        before: "",
         name,
         text,
         undoes,
@@ -124,6 +132,7 @@ pub fn full(what: Counted, most: usize) -> String {
 pub fn attached(name: &str, from: &str, port: Option<&str>, is_added: bool, now: Version) -> Notice {
     let added = if is_added { " ajouté" } else { "" };
     Notice {
+        before: "",
         name: Some(named(name).to_owned()),
         text: format!(
             " posé et relié à {}, port {}{added}.",
@@ -245,6 +254,7 @@ pub fn port_changed(
         Some(name) => format!(" dans l'agrégat {name}"),
     };
     Notice {
+        before: "",
         name: Some(named(device).to_owned()),
         text: format!(" : port {port}{before}{bundle}."),
         undoes: Some(now),
@@ -454,6 +464,7 @@ fn this_port(name: &str) -> &str {
 /// Pourquoi un port d'agrégat ne se change pas : « 1/1 fait partie de l'agrégat Po1. »
 pub fn port_bundled(port: &str, bundle: &str) -> Notice {
     Notice {
+        before: "",
         name: Some(this_port(port).to_owned()),
         ..plain(format!(" {}.", part_of(bundle)))
     }
@@ -467,6 +478,7 @@ pub fn port_taken(port: &PortChoice) -> Option<Notice> {
         Some(PortBlock::Bundled(bundle)) => return Some(port_bundled(name, bundle)),
         Some(PortBlock::OtherEnd) => {
             return Some(Notice {
+                before: "",
                 name: Some(name.to_owned()),
                 ..plain(" est l'autre bout de ce câble.".to_owned())
             });
@@ -475,6 +487,7 @@ pub fn port_taken(port: &PortChoice) -> Option<Notice> {
     }
     let towards = port_towards(port)?;
     Some(Notice {
+        before: "",
         name: Some(format!("{name} est pris")),
         ..plain(format!(
             " par le câble vers {towards}. Déplacez d'abord ce câble."
@@ -535,7 +548,9 @@ pub fn refused(refused: &Refused) -> Notice {
             )
         }
         other => match other {
-            Refused::Command(refusal) => details::refusal(refusal).or_else(|| arrange::refusal(refusal)),
+            Refused::Command(refusal) => details::refusal(refusal)
+                .or_else(|| arrange::refusal(refusal))
+                .or_else(|| page_texts::refusal(refusal)),
             _ => None,
         }
         .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
@@ -560,6 +575,7 @@ fn counted(what: Counted) -> &'static str {
 
 pub(crate) fn plain(text: String) -> Notice {
     Notice {
+        before: "",
         name: None,
         text,
         undoes: None,
@@ -606,6 +622,12 @@ pub(crate) fn spoken_device(device: &Device, chosen: bool) -> String {
     parts.extend(device.locked.then_some("verrouillé"));
     parts.extend(chosen.then_some("choisi"));
     parts.join(", ")
+}
+
+/// La page que l'on regarde, en y arrivant : « Page 3 sur 4 : Étage 1. »
+pub(crate) fn spoken_page(document: &Document, page: usize) -> String {
+    let name = kyf_edit::page_name(document, page);
+    format!("Page {} sur {} : {name}.", page + 1, document.page_count())
 }
 
 /// Un câble : « Câble entre SW-Core (1/1) et SW-Etage2 (1/48), fibre multimode, choisi ». Les interfaces distinguent des câbles

@@ -3,10 +3,10 @@
 //! Ce que l'on montre est à part : des sessions sans historique ni fichier, une par page. Le schéma ouvert garde sa page, sa vue et son
 //! choix, et les rend tels quels à la sortie.
 
+use crate::files::Saving;
 use crate::plan::Version;
 use crate::session::Session;
-use kyf_layout::Hints;
-use kyf_model::{Document, ObjectId, VlanId, one_line};
+use kyf_model::{Document, ObjectId, VlanId};
 use std::sync::{Arc, OnceLock};
 
 pub mod texts;
@@ -24,31 +24,30 @@ struct Want {
 /// Le schéma présenté, avec toutes ses pages.
 #[derive(Clone)]
 struct Source {
-    /// L'état du schéma ouvert dont il vient.
-    version: Version,
-    whole: Arc<Document>,
-    memory: Arc<Hints>,
+    /// Le schéma ouvert dont il vient, et le dessin de chacune de ses pages.
+    saving: Saving,
     /// Le même sans adresses, une fois qu'on l'a demandé. `None` : il n'a pas pu se faire.
     veiled: Arc<OnceLock<Option<Arc<Document>>>>,
 }
 
 impl Source {
     fn of(session: &Session) -> Self {
-        let (whole, memory) = session.pages_and_routes();
         Self {
-            version: session.version(),
-            whole,
-            memory,
+            saving: session.saving(),
             veiled: Arc::default(),
         }
     }
 
+    fn whole(&self) -> &Arc<Document> {
+        self.saving.document()
+    }
+
     fn document(&self, is_masked: bool) -> Option<&Arc<Document>> {
         if !is_masked {
-            return Some(&self.whole);
+            return Some(self.whole());
         }
         let veiled = self.veiled.get_or_init(|| {
-            crate::exporting::mask::without_addresses(&self.whole)
+            crate::exporting::mask::without_addresses(self.whole())
                 .ok()
                 .map(Arc::new)
         });
@@ -74,7 +73,8 @@ impl Draft {
     /// Le calcul, à rendre à [`Deck::receive`]. Rien si les adresses n'ont pas pu s'y cacher.
     pub fn compute(self) -> Option<Sheet> {
         let whole = Arc::clone(self.source.document(self.want.is_masked)?);
-        let session = Session::page_of(&whole, self.want.page, &self.source.memory, self.vlan);
+        let memory = self.source.saving.drawing(self.want.page);
+        let session = Session::page_of(&whole, self.want.page, memory, self.vlan);
         Some(Sheet {
             want: self.want,
             whole,
@@ -86,7 +86,7 @@ impl Draft {
     pub fn ticket(&self) -> Ticket {
         Ticket {
             want: self.want,
-            version: self.source.version,
+            version: self.source.saving.version,
         }
     }
 }
@@ -115,16 +115,16 @@ pub struct Deck {
 }
 
 impl Deck {
-    /// Présente le schéma à partir de la page que l'on regarde, de rang `page`, avec le VLAN suivi.
-    pub fn new(session: &Session, page: usize) -> Self {
+    /// Présente le schéma à partir de la page que l'on regarde, avec le VLAN suivi.
+    pub fn new(session: &Session) -> Self {
         let source = Source::of(session);
         let want = Want {
-            page,
+            page: session.page(),
             is_masked: false,
         };
         let shown = Sheet {
             want,
-            whole: Arc::clone(&source.whole),
+            whole: Arc::clone(source.whole()),
             session: session.onlooker(),
         };
         Self {
@@ -132,7 +132,7 @@ impl Deck {
             source,
             shown,
             is_fresh: session.draft().is_none(),
-            is_other: session.plan().document() != session.shared(),
+            is_other: session.plan().document() != session.sheet(),
             wanted: want,
             ready: Vec::new(),
             failed: Vec::new(),
@@ -161,11 +161,7 @@ impl Deck {
 
     /// Son nom : « Page 2 » si elle n'en a pas. Il peut contenir une adresse, qui s'y cache aussi.
     pub fn name(&self) -> String {
-        let page = self.page();
-        let own = self.shown.whole.pages().get(page);
-        let own = own.map(|page| one_line(&page.name).trim().to_owned());
-        own.filter(|name| !name.is_empty())
-            .unwrap_or_else(|| format!("Page {}", page + 1))
+        kyf_edit::page_name(&self.shown.whole, self.page())
     }
 
     /// Vrai si aucune adresse ne se voit plus : non pas demandé, mais fait.
@@ -179,7 +175,7 @@ impl Deck {
     }
 
     fn rank(&self, step: Step) -> Option<usize> {
-        let (now, last) = (self.wanted.page, self.source.whole.page_count() - 1);
+        let (now, last) = (self.wanted.page, self.source.whole().page_count() - 1);
         let to = match step {
             Step::Next => (now < last).then_some(now + 1),
             // Pas de tour : avant la première, il n'y a rien.
@@ -199,7 +195,7 @@ impl Deck {
 
     /// Va à cette page : un renvoi du plan y mène aussi. Une page qui n'existe pas ne change rien.
     pub fn go_to(&mut self, page: usize) {
-        if page < self.source.whole.page_count() {
+        if page < self.source.whole().page_count() {
             self.wanted.page = page;
         }
     }
@@ -212,16 +208,16 @@ impl Deck {
     /// Le schéma ouvert a pu changer : relu, ou remplacé par celui d'un autre programme. La page reste celle que l'on regardait, si elle
     /// existe encore.
     pub fn follow(&mut self, session: &Session) {
-        if session.version() == self.source.version || session.draft().is_some() {
+        if session.version() == self.source.saving.version || session.draft().is_some() {
             return;
         }
-        let own = self.source.whole.pages().get(self.wanted.page);
+        let own = self.source.whole().pages().get(self.wanted.page);
         let own: Option<ObjectId> = own.map(|page| page.id.clone());
         let before = std::mem::replace(&mut self.source, Source::of(session));
-        self.is_other |= before.whole != self.source.whole;
-        let pages = self.source.whole.pages();
+        self.is_other |= before.whole() != self.source.whole();
+        let pages = self.source.whole().pages();
         let page = own.and_then(|own| pages.iter().position(|page| page.id == own));
-        let last = self.source.whole.page_count() - 1;
+        let last = self.source.whole().page_count() - 1;
         self.wanted.page = page.unwrap_or_else(|| self.wanted.page.min(last));
         self.is_fresh = false;
         self.ready.clear();
@@ -236,7 +232,7 @@ impl Deck {
         };
         let is_missing = |want: &Want| {
             let is_shown = self.is_fresh && self.shown.want == *want;
-            want.page < self.source.whole.page_count()
+            want.page < self.source.whole().page_count()
                 && !is_shown
                 && !self.failed.contains(want)
                 && !self.ready.iter().any(|sheet| sheet.want == *want)
@@ -252,7 +248,7 @@ impl Deck {
     /// Prend une page calculée. Périmée, elle est jetée. `None` : le calcul a échoué. Ce que l'on voit reste alors, et l'on n'attend plus
     /// rien ; la réponse dit ce qui n'a pas pu se faire.
     pub fn receive(&mut self, ticket: Ticket, sheet: Option<Sheet>) -> Option<Lost> {
-        if ticket.version != self.source.version {
+        if ticket.version != self.source.saving.version {
             return None;
         }
         let Some(sheet) = sheet else {

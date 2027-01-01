@@ -1,6 +1,6 @@
 # 23. Plusieurs pages dans un schéma
 
-**Statut :** accepté, 1er janvier 2027. Le modèle et le fichier les portent ; rien à l'écran encore. Les champs sont dans [docs/format](../format/README.md).
+**Statut :** accepté, 1er janvier 2027. Le modèle, le fichier et l'écran les portent. Les champs sont dans [docs/format](../format/README.md).
 
 **Décision.** Un schéma a une liste de pages, et **un équipement est un seul objet, posé à une place sur chaque page où il est**. Son nom, ses ports et ses câbles sont les mêmes partout. L'inventaire, la revue et les agrégats portent sur le schéma entier, sans rien réunir.
 
@@ -20,6 +20,10 @@
 
 **Les images sont hors du document**, comme les routes : une note dit seulement le nom de la sienne, qui est l'empreinte de son contenu. La même image ne s'écrit donc qu'une fois, et copier un schéma dans la mémoire ne la recopie pas. Une image retirée demeure jusqu'à la fermeture, pour qu'« Annuler » la rende.
 
+**Un câble dont un seul bout est ici se montre par un renvoi.** `Document::beyond` les donne, à part de la projection : un renvoi n'est ni un équipement ni un câble, il ne se choisit pas et ne se compte pas. Il dit où le câble continue et y mène.
+
+**Chaque page garde sa vue** le temps que le schéma est ouvert, et le choix se vide quand on en change. Ni l'un ni l'autre n'est un pas d'« Annuler ».
+
 **Une page citée et absente est un refus**, comme un câble sans équipement. La même page deux fois pour un objet aussi : laquelle des deux places croire ?
 
 **L'inconnu d'une autre page** se garde par objet et par page. Il compte avec ce qui l'entoure dans la borne de l'inconnu, pour que tout fichier ouvert en écriture puisse se réécrire.
@@ -35,4 +39,4 @@
 
 **Ce qu'on y perd.** Changer de page recopie ce qui s'y montre. Un champ inconnu porté par une place s'en va si cette page devient la page principale de l'objet : le fichier n'a alors plus de ligne pour lui.
 
-**À revoir** quand l'écran montrera plusieurs pages et des relations : jusque-là, `kyf_app` ouvre un tel schéma en lecture seule.
+**À revoir** quand l'écran montrera des relations : jusque-là, `kyf_app` ouvre un schéma qui en a en lecture seule.

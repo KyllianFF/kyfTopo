@@ -7,6 +7,7 @@ use super::mask::{Hidden, Mask, Reading};
 use super::{Unmade, going};
 use crate::details::{criticality_name, status_name};
 use kyf_model::{Device, Document, one_line};
+use std::collections::BTreeSet;
 
 /// Les titres des colonnes.
 pub const HEAD: [&str; 18] = [
@@ -116,10 +117,10 @@ fn row(document: &Document, device: &Device) -> Row {
     let own = device.details.as_deref().unwrap_or(&empty);
     // Un type inconnu se dit comme le fichier le dit : il n'a pas d'autre nom.
     let kind = kyf_catalog::find(&device.kind).map_or(&*device.kind, |kind| kind.name);
-    let pages: Vec<String> = document
-        .pages_of(device)
-        .map(|page| super::sheets::page_name(document, page))
-        .collect();
+    // Dans l'ordre du schéma : le fichier les a dans celui où l'on y a montré l'équipement.
+    let pages: BTreeSet<usize> = document.pages_of(device).collect();
+    let pages = pages.iter().map(|page| kyf_edit::page_name(document, *page));
+    let pages: Vec<String> = pages.collect();
     // Ce qui n'est pas dit laisse sa cellule vide.
     let criticality = own.criticality.map_or("", |_| criticality_name(own.criticality));
     [

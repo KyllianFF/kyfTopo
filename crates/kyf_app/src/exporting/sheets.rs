@@ -12,7 +12,7 @@ use crate::following::Passing;
 use crate::legend::{self, Carried, Legend};
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
-use kyf_layout::{Hints, medium_stroke, sign};
+use kyf_layout::{medium_stroke, sign};
 use kyf_model::{Document, Medium, Status, VlanId};
 pub use kyf_render::Paper;
 use kyf_render::{About, Blank, Block, Entry, Ground, Ink, Mark, Picture, Sheet};
@@ -169,21 +169,9 @@ pub struct PageLine {
     pub devices: usize,
 }
 
-/// Le nom d'une page, ou « Page 2 » si elle n'en a pas.
-pub(super) fn page_name(document: &Document, page: usize) -> String {
-    let own = document.pages().get(page).map(|page| page.name.trim());
-    own.filter(|name| !name.is_empty())
-        .map_or_else(|| format!("Page {}", page + 1), str::to_owned)
-}
-
-/// Le schéma entier. GARDE : l'écran n'en a peut-être que la première page.
-pub(super) fn whole(saving: &Saving) -> &Arc<Document> {
-    saving.whole.as_ref().unwrap_or(saving.document())
-}
-
 /// Les pages du schéma, pour choisir celles que l'on imprime.
 pub fn pages(subject: &Subject) -> Vec<PageLine> {
-    let whole = whole(&subject.saving);
+    let whole = subject.saving.document();
     let mut devices = vec![0; whole.page_count()];
     for device in whole.devices() {
         for page in whole.pages_of(device) {
@@ -195,19 +183,10 @@ pub fn pages(subject: &Subject) -> Vec<PageLine> {
     let lines = devices.into_iter().enumerate();
     lines
         .map(|(page, devices)| PageLine {
-            name: page_name(whole, page),
+            name: kyf_edit::page_name(whole, page),
             devices,
         })
         .collect()
-}
-
-/// Ce que le dessin d'une page a laissé. GARDE : l'écran n'a dessiné que la première d'un schéma de plusieurs pages.
-fn memory(saving: &Saving, page: usize) -> Arc<Hints> {
-    if page == 0 {
-        Arc::clone(&saving.memory)
-    } else {
-        Arc::default()
-    }
 }
 
 /// Les feuilles écrites, et ce que l'on en dit.
@@ -250,7 +229,7 @@ pub(super) fn print(
     stops: &dyn Fn() -> bool,
 ) -> Result<Printed, Unmade> {
     let asked = &wish.sheets;
-    let whole = whole(saving);
+    let whole = saving.document();
     let chosen = (0..whole.page_count()).filter(|page| !asked.apart.contains(page));
     let mut told = Told::default();
     // Ce que le cartouche et la légende écrivent, tel que c'était.
@@ -259,18 +238,17 @@ pub(super) fn print(
     for page in chosen {
         going(stops)?;
         let (own, before) = (document.on_page(page), whole.on_page(page));
-        let memory = memory(saving, page);
-        let own = Arc::unwrap_or_clone(own);
+        // Chaque page garde le dessin qu'elle a à l'écran, ou celui de son fichier.
+        let memory = saving.drawing(page);
         let legend = Legend::of(&own);
-        let all = (whole.page_count() > 1).then(|| Arc::clone(document));
-        let session = redrawn(own, &memory, all, wish.following);
+        let session = redrawn(&own, &memory, document, wish.following);
         let legend = match session.following() {
             Some(own) => legend.following(own),
             None => legend,
         };
         told.add(((whole, &before), &session, &memory), wish, (mask, probe), stops)?;
         if asked.has_block {
-            written.insert(page_name(whole, page));
+            written.insert(kyf_edit::page_name(whole, page));
         }
         if asked.has_legend {
             let vlans = Legend::of(&before).vlans.into_iter();
@@ -358,7 +336,7 @@ pub(super) fn print(
         .enumerate()
     {
         going(stops)?;
-        let block = filled(rank, quiet.text(&page_name(whole, plan.page)));
+        let block = filled(rank, quiet.text(&kyf_edit::page_name(whole, plan.page)));
         let legend = asked.has_legend.then_some(&**legend);
         sheets.push(Sheet::plan(*blank, picture.as_ref(), block.as_ref(), legend));
     }
@@ -379,7 +357,7 @@ pub(super) fn print(
             told.places.insert(Place::VlanName);
         }
     }
-    let name = |plan: &Plan| page_name(whole, plan.page);
+    let name = |plan: &Plan| kyf_edit::page_name(whole, plan.page);
     let tiny: Vec<usize> = (0..plans.len())
         .filter(|rank| sheets[*rank].name_size().is_some_and(|size| size < READABLE))
         .filter(|rank| !plans[*rank].session.document().devices().is_empty())

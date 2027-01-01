@@ -62,14 +62,18 @@ pub struct Turned {
 }
 
 impl Turned {
-    /// Un export est prêt. Vrai si un avis arrive ou s'en va : la place de l'aperçu change.
-    pub fn arrives(&mut self, album: Option<&Album>, is_same: bool) -> bool {
+    /// Un export est prêt. `first` : la feuille à montrer d'abord, celle de la page que l'on regardait. Vrai si un avis arrive ou s'en
+    /// va : la place de l'aperçu change.
+    pub fn arrives(&mut self, album: Option<&Album>, is_same: bool, first: usize) -> bool {
         let Some(album) = album.filter(|_| is_same || album.is_some()) else {
             *self = Self::default();
             return false;
         };
         if !is_same {
-            *self = Self::default();
+            *self = Self {
+                rank: first,
+                ..Self::default()
+            };
         }
         self.version += 1;
         let said = |notice: &Option<Notice>| notice.as_ref().map(|own| own.text.clone());

@@ -135,6 +135,25 @@ fn on_feuillette_et_on_choisit_les_pages() {
     );
 }
 
+/// Toutes les pages sont cochées, et l'aperçu commence par celle que l'on regardait.
+#[test]
+fn l_apercu_commence_par_la_page_que_l_on_regarde() {
+    let mut bench = siege(small());
+    bench.window.state_mut().set_today(TODAY);
+    let path = bench.file("Reseau du siege.kyftopo", book(&FOUR));
+    bench.open(&[&path]);
+    assert!(bench.window.state_mut().session_mut().go_to_page(2));
+    settle(&mut bench.window);
+    begin(&mut bench);
+    choose(&mut bench, PDF, "PDF");
+    sees(&mut bench, "3 sur 4");
+    assert!(has(&bench.window, "Pages\u{a0}: Les 4 pages"));
+    // La page que l'on regarde reste celle du schéma, quoi que l'on feuillette.
+    press(&mut bench, "Feuille précédente");
+    sees(&mut bench, "2 sur 4");
+    assert_eq!(bench.window.state().session().page(), 2);
+}
+
 /// Le papier, les cases et l'auteur restent pour la fois suivante ; les pages et le titre, non.
 #[test]
 fn ce_qui_s_imprime_se_retient() {
@@ -394,7 +413,19 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
-    let scenes: [(&str, Act); 11] = [
+    let scenes: [(&str, Act); 12] = [
+        ("f0-page-et-renvoi", |builder| {
+            let mut bench = siege(builder);
+            bench.window.state_mut().set_today(TODAY);
+            let path = bench.file("Siege.kyftopo", super::presenting::two_pages());
+            bench.open(&[&path]);
+            bench.window.state_mut().session_mut().go_to_page(1);
+            settle(&mut bench.window);
+            begin(&mut bench);
+            choose(&mut bench, PDF, "PDF");
+            sees(&mut bench, "2 sur 2");
+            bench
+        }),
         ("f1-pdf", |builder| {
             let mut bench = open(builder, &FOUR, PDF);
             sees(&mut bench, "1 sur 4");

@@ -56,9 +56,14 @@ impl Kept {
         self.is_locked
     }
 
-    /// Interdit de réécrire ce fichier : ce qui l'ouvre n'en montre ou n'en garde qu'une partie.
+    /// Interdit de réécrire ce fichier : ce qui l'ouvre ne sait pas modifier tout ce qu'il contient.
     pub fn lock(&mut self) {
         self.is_locked = true;
+    }
+
+    /// Vrai s'il garde quelque chose de cet objet : l'ôter du document l'ôterait aussi du fichier.
+    pub fn knows(&self, id: &ObjectId) -> bool {
+        self.objects.contains_key(id)
     }
 
     /// Mémoire estimée, en octets.

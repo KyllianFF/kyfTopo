@@ -20,7 +20,7 @@ fn id(text: &str) -> ObjectId {
 }
 
 /// Un petit réseau inventé sur deux pages, avec des adresses réservées aux exemples.
-fn two_pages() -> Document {
+pub(crate) fn two_pages() -> Document {
     with_router("RT-Siege")
 }
 
@@ -92,7 +92,7 @@ fn with_router(router: &str) -> Document {
         .unwrap()
 }
 
-/// Le même sur une page : kyfTopo ne modifie pas encore un schéma de plusieurs pages.
+/// Le même sur une page.
 fn one_page() -> Document {
     let first = Arc::new(two_pages()).on_page(0);
     let devices = first.devices().iter().cloned().map(|own| Device {
@@ -117,7 +117,7 @@ fn show_pages(window: &mut Window, document: Document) {
     settle(window);
 }
 
-fn paged(size: [f32; 2]) -> Window {
+pub(crate) fn paged(size: [f32; 2]) -> Window {
     let mut window = plain(size);
     show_pages(&mut window, two_pages());
     window
@@ -193,6 +193,14 @@ fn everything(window: &Window) -> String {
 fn spot(window: &Window, name: &str) -> egui::Pos2 {
     let session = window.state().presenting().unwrap().deck().session();
     let place = session.place(&id(name)).unwrap().center();
+    pos2(place.x as f32, place.y as f32)
+}
+
+/// Le milieu du cadre du premier renvoi dans la présentation.
+fn exit(window: &Window) -> egui::Pos2 {
+    let session = window.state().presenting().unwrap().deck().session();
+    let exit = session.plan().exit(0).unwrap();
+    let place = session.view().exit(exit, true).frame.unwrap().center();
     pos2(place.x as f32, place.y as f32)
 }
 
@@ -364,7 +372,11 @@ fn glisser_et_la_molette_ne_changent_que_la_vue() {
     push(&mut window, "Zoom avant");
     assert!(view(&window).zoom > before.zoom);
     push(&mut window, "Tout voir");
-    assert_eq!(view(&window), before);
+    // Au dernier chiffre près : la place d'avant entre dans le calcul.
+    let after = view(&window);
+    assert_eq!(after.zoom, before.zoom);
+    let by = (after.origin.x - before.origin.x, after.origin.y - before.origin.y);
+    assert!(by.0.abs() < 1e-6 && by.1.abs() < 1e-6, "{by:?}");
 }
 
 /// Un nom en cours d'écriture est gardé, puis le plan se montre avec lui.
@@ -397,6 +409,68 @@ fn p_dans_un_champ_s_ecrit() {
     typed(&window, "p");
     window.step();
     assert!(!is_on(&window));
+}
+
+/// On part de la page que l'on regarde, et on la retrouve en sortant, même si l'on en a présenté une autre.
+#[test]
+fn on_presente_la_page_que_l_on_regarde() {
+    let mut window = paged([1280.0, 800.0]);
+    assert!(window.state_mut().session_mut().go_to_page(1));
+    settle(&mut window);
+    enter(&mut window);
+    assert_eq!(page(&window), 1);
+    assert!(has(&window, "Étage 1, 2/2") && has(&window, "Plan, 3 équipements"));
+    key(&mut window, Key::ArrowLeft);
+    settle(&mut window);
+    assert_eq!(page(&window), 0);
+    key(&mut window, Key::Escape);
+    assert_eq!(window.state().session().page(), 1);
+}
+
+/// Un clic sur un renvoi mène à sa page, cadrée en entier. Le glisser ne fait que bouger le plan, et un clic ailleurs ne fait rien.
+#[test]
+fn un_renvoi_mene_a_sa_page() {
+    let mut window = presented([1280.0, 800.0]);
+    let at = exit(&window);
+    window.event(Event::PointerMoved(at));
+    window.run_steps(60);
+    let cursor = window.output().platform_output.cursor_icon;
+    assert_eq!(cursor, egui::CursorIcon::PointingHand);
+    let hint = window.state().presenting().unwrap().deck().session().exit_hint(0);
+    let hint = hint.unwrap();
+    assert!(hint.contains("SW-Etage1") && hint.contains("Étage 1"), "{hint}");
+    assert!(everything(&window).contains(&hint), "{hint}");
+
+    let before = view(&window);
+    for (to, pressed) in [(at, true), (at + vec2(80.0, 30.0), false)] {
+        window.event(Event::PointerMoved(to));
+        window.step();
+        window.event(Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        window.step();
+    }
+    settle(&mut window);
+    assert_eq!(page(&window), 0);
+    assert!(view(&window) != before, "le plan a glissé");
+    let place = spot(&window, "RT-Siege");
+    click(&mut window, place, Modifiers::NONE);
+    settle(&mut window);
+    assert_eq!(page(&window), 0);
+
+    let place = exit(&window);
+    click(&mut window, place, Modifiers::NONE);
+    settle(&mut window);
+    assert_eq!(page(&window), 1);
+    assert!(has(&window, "Étage 1, 2/2"));
+    let shown = view(&window);
+    push(&mut window, "Tout voir");
+    assert_eq!(view(&window).zoom, shown.zoom);
+    // Le schéma ouvert, lui, n'a pas bougé.
+    assert_eq!(window.state().session().page(), 0);
 }
 
 #[test]
@@ -489,7 +563,7 @@ fn echap_ferme_d_abord_la_legende_qui_a_le_clavier() {
     // Le plan se cadre à côté d'elle.
     assert_ne!(view(&window), wide);
     let own = window.state().presenting().unwrap().deck().session();
-    for device in own.document().devices() {
+    for device in own.sheet().devices() {
         assert!(own.place(&device.id).unwrap().min.x > 256.0);
     }
     let mut tabs = 0;
@@ -581,11 +655,15 @@ fn masquer_les_adresses_les_retire_de_tout_l_ecran() {
         check(&window, "page");
         let session = window.state().presenting().unwrap().deck().session();
         let names: Vec<String> = session
-            .document()
+            .sheet()
             .devices()
             .iter()
             .map(|own| own.id.to_string())
             .collect();
+        let leads = exit(&window);
+        window.event(Event::PointerMoved(leads));
+        window.run_steps(60);
+        check(&window, "renvoi");
         for name in names {
             let place = spot(&window, &name);
             window.event(Event::PointerMoved(place));
@@ -820,7 +898,7 @@ fn la_barre_et_le_plan_tiennent_a_toutes_les_tailles() {
             assert!(bar.contains_rect(quit), "{size:?}");
             let session = window.state().presenting().unwrap().deck().session();
             assert!(session.view().zoom <= 2.0);
-            for device in session.document().devices() {
+            for device in session.sheet().devices() {
                 let place = session.place(&device.id).unwrap();
                 assert!(place.max.y as f32 <= bar.top() && place.min.y >= 0.0, "{size:?}");
             }
@@ -1007,7 +1085,7 @@ mod images {
     fn la_presentation_se_peint_dans_les_trois_themes() {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from);
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        let scenes: [(&str, Act); 4] = [
+        let scenes: [(&str, Act); 5] = [
             ("1-plan", |_| {}),
             ("2-page", |window| {
                 key(window, Key::ArrowRight);
@@ -1026,6 +1104,11 @@ mod images {
                 key(window, Key::L);
                 window.event(Event::PointerGone);
                 settle(window);
+            }),
+            ("6-renvoi", |window| {
+                let at = exit(window);
+                window.event(Event::PointerMoved(at));
+                window.run_steps(60);
             }),
             ("4-clavier", |window| {
                 for _ in 0..3 {

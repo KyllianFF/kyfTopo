@@ -54,8 +54,7 @@ impl App {
             }
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
         }
-        // GARDE : l'écran des pages donnera ici le rang de celle que l'on regarde.
-        let presenting = Presenting::new(ctx, work, self.open.session(), 0);
+        let presenting = Presenting::new(ctx, work, self.open.session());
         self.presented = Some(Box::new(Shown {
             presenting,
             before: Before {

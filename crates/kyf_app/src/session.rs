@@ -6,26 +6,32 @@
 mod beside;
 mod change;
 mod clear;
+mod exits;
 mod follow;
 mod keyboard;
 mod onlooker;
+mod pages;
 mod selection;
 
 pub use beside::Beside;
 pub use change::{Live, Refused};
+pub use exits::Way;
 pub use keyboard::{Spot, Spots};
+pub(crate) use pages::Memory;
 
-use crate::files::Saving;
+use crate::files::{Others, Saving};
 use crate::focus::{Chosen, Focus, Target};
 use crate::following::Passing;
 use crate::plan::{Plan, Version};
 use change::{Aside, Drag};
 use kyf_edit::{History, Ids};
-use kyf_format::{Access, Kept};
+use kyf_format::{Access, Kept, Routes};
 use kyf_layout::{Hints, STRAND_STEP, Shortcuts, Texts, Wanted};
 use kyf_model::{Device, Document, Link, ObjectId, fold};
 use kyf_scene::label::{Label, Owner, Side};
 use kyf_scene::{Item, MAX_ZOOM, MIN_STROKE, MIN_ZOOM, Point, Rect, Scene, Shape, View};
+use pages::Pages;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
@@ -81,6 +87,8 @@ pub struct Found<'a> {
     pub device: &'a Device,
     /// Son adresse qui contient le texte cherché, si ce n'est pas son nom.
     pub address: Option<&'a str>,
+    /// La première page où il est, s'il n'est pas sur celle que l'on regarde.
+    pub page: Option<usize>,
 }
 
 /// Ce que le survol ou le choix ajoute au plan.
@@ -98,11 +106,19 @@ struct Revealed {
 ///
 /// Toutes les mesures d'écran sont en pixels logiques, depuis le coin en haut à gauche de la zone de dessin.
 pub struct Session {
+    /// Le schéma entier, toutes pages comprises.
     document: Arc<Document>,
+    /// Ce que montre la page que l'on regarde : voir [`Session::sheet`].
+    sheet: Arc<Document>,
+    pages: Pages,
+    /// Vrai si cette page attend son tout premier plan.
+    is_undrawn: bool,
     /// Le dernier enregistré ; à défaut, celui qui a été ouvert. `None` pour un travail repris, que son fichier n'a pas encore.
     kept_as: Option<Arc<Document>>,
-    /// L'état du document. Le plan le montre si le sien est le même.
+    /// L'état du document.
     version: Version,
+    /// L'état de ce que montre la page. Le plan le montre si le sien est le même.
+    seen: Version,
     plan: Arc<Plan>,
     /// Ce que le dessin de ce document doit garder. Vaut celui du plan, une fois qu'il le montre.
     memory: Arc<Hints>,
@@ -110,8 +126,6 @@ pub struct Session {
     kept: Arc<Kept>,
     /// Les octets de son fichier, s'il ne peut que se copier.
     original: Option<Arc<[u8]>>,
-    /// GARDE : le schéma entier, si l'on n'en voit que la première page.
-    pub(crate) whole: Option<Arc<Document>>,
     access: Access,
     /// Vrai si rien ne peut l'enregistrer : on regarde seulement.
     frozen: bool,
@@ -158,7 +172,7 @@ struct Frame {
     /// Sa vue, et la taille de la zone de dessin à ce moment-là.
     view: View,
     size: Point,
-    /// Le document que « Tout voir » a cadré, si cette vue est la sienne.
+    /// Ce que « Tout voir » a cadré, si cette vue est la sienne.
     whole: Option<Version>,
     /// La place laissée en bas par ce cadrage, en plus des barres : celle du message de l'ouverture.
     spare: f64,
@@ -202,39 +216,67 @@ impl Session {
     /// premier plan.
     pub fn with_texts(document: Document, texts: &Texts) -> Self {
         let document = Arc::new(document);
-        let version = Version::next();
-        let plan = Plan::new(version, Arc::clone(&document), texts, None);
-        Self::showing(plan)
+        let plan = Plan::new(Version::next(), document.on_page(0), texts, None);
+        let pages = Pages::new(&document, None);
+        Self::showing(document, plan, pages)
     }
 
     /// Un schéma enregistré : `memory` a ses routes, `kept` ce que son fichier dit et qui ne se connaît pas.
     pub(crate) fn reopened(document: Document, memory: &Hints, kept: Kept, access: Access) -> Self {
-        let texts = Texts::of(&document);
-        let plan = Plan::new(Version::next(), Arc::new(document), &texts, Some(memory));
+        Self::read(document, |_| memory.clone(), None, (kept, access))
+    }
+
+    /// La même chose, pour un fichier : `routes` a celles de toutes ses pages.
+    pub(crate) fn from_file(document: Document, routes: Routes, kept: Kept, access: Access) -> Self {
+        let first =
+            |sheet: &Document| Hints::from_routes(sheet, |id| routes.get(0, id).map(crate::files::drawn));
+        Self::read(document, first, Some(&routes), (kept, access))
+    }
+
+    fn read(
+        document: Document,
+        memory: impl FnOnce(&Document) -> Hints,
+        routes: Option<&Routes>,
+        (kept, access): (Kept, Access),
+    ) -> Self {
+        // Tel que nous l'écrirons : une de ses versions, relue, est alors la même.
+        let said = match document.explicit() {
+            Cow::Owned(said) => Some(said),
+            Cow::Borrowed(_) => None,
+        };
+        let document = Arc::new(said.unwrap_or(document));
+        let sheet = document.on_page(0);
+        let memory = memory(&sheet);
+        let texts = Texts::of(&sheet);
+        let plan = Plan::new(Version::next(), sheet, &texts, Some(&memory));
+        let pages = Pages::new(&document, routes);
         Self {
             kept: Arc::new(kept),
             access,
-            ..Self::showing(plan)
+            ..Self::showing(document, plan, pages)
         }
     }
 
-    /// Une session qui commence par ce plan.
-    fn showing(plan: Plan) -> Self {
-        Self::with_plan(Arc::new(plan))
+    /// Une session qui commence par ce plan, celui de la page que l'on regarde.
+    fn showing(document: Arc<Document>, plan: Plan, pages: Pages) -> Self {
+        Self::with_plan(document, Arc::new(plan), pages)
     }
 
     /// La même, avec un plan qu'une autre montre peut-être aussi.
-    fn with_plan(plan: Arc<Plan>) -> Self {
-        let (version, document) = (plan.version(), Arc::clone(plan.document()));
+    fn with_plan(document: Arc<Document>, plan: Arc<Plan>, pages: Pages) -> Self {
+        let version = plan.version();
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
+            sheet: Arc::clone(plan.document()),
+            pages,
+            is_undrawn: false,
             version,
+            seen: version,
             memory: Arc::clone(&plan.memory),
             plan,
             kept: Arc::default(),
             original: None,
-            whole: None,
             access: Access::Write,
             frozen: false,
             history: History::default(),
@@ -287,12 +329,15 @@ impl Session {
 
     /// Ce qu'il faut pour l'enregistrer tel qu'il est maintenant. Pendant un déplacement : comme avant lui.
     pub fn saving(&self) -> Saving {
-        let is_drawn = self.plan.version() == self.version;
+        let is_drawn = self.plan.version() == self.seen;
         let routes = is_drawn.then(|| Arc::clone(&self.memory));
         Saving {
             routes: Arc::new(routes.map_or_else(OnceLock::new, OnceLock::from)),
             version: self.version,
             document: Arc::clone(&self.document),
+            sheet: Arc::clone(&self.sheet),
+            page: self.page(),
+            others: Arc::new(Others::new(self.others())),
             kept: Arc::clone(&self.kept),
             original: self.original.clone(),
             memory: Arc::clone(&self.memory),
@@ -300,7 +345,6 @@ impl Session {
                 Access::NotYet(why) => Some(why),
                 _ => None,
             },
-            whole: self.whole.clone(),
         }
     }
 
@@ -331,14 +375,15 @@ impl Session {
         self.frozen = frozen;
     }
 
-    /// Reprend la vue d'un autre : le même schéma, relu.
+    /// Reprend la vue d'un autre : le même schéma, relu, à la même page.
     pub fn look_like(&mut self, other: &Self) {
         (self.size, self.room) = (other.size, other.room);
+        self.turn_like(other);
         self.set_view(other.view);
         // « Tout voir » le reste : c'est le même schéma.
-        let is_same = |version: &Version| *version == other.version;
+        let is_same = |version: &Version| *version == other.seen;
         self.frame = other.frame.map(|frame| Frame {
-            whole: frame.whole.filter(is_same).map(|_| self.version),
+            whole: frame.whole.filter(is_same).map(|_| self.seen),
             ..frame
         });
         self.follow(other.followed());
@@ -400,7 +445,7 @@ impl Session {
         let is_held = is_held || self.drag.is_some();
         if is_held {
             frame.base = centered(frame.base, before, self.size);
-        } else if frame.whole == Some(self.version) {
+        } else if frame.whole == Some(self.seen) {
             self.fit_above(insets, frame.spare);
             return;
         } else {
@@ -450,7 +495,7 @@ impl Session {
     /// Vrai si tous les équipements se voient en entier entre les barres, et s'il y en a.
     fn shows_all(&self, insets: Insets) -> bool {
         let area = self.between(insets);
-        let devices = self.document.devices();
+        let devices = self.sheet.devices();
         let mut places = devices.iter().map(|device| self.place_of_device(device));
         !devices.is_empty() && places.all(|place| area.contains(place.min) && area.contains(place.max))
     }
@@ -466,7 +511,7 @@ impl Session {
     /// Vrai si un équipement au moins se voit entre les barres, ou s'il n'y en a aucun.
     fn shows_device(&self, insets: Insets) -> bool {
         let area = self.between(insets);
-        let devices = self.document.devices();
+        let devices = self.sheet.devices();
         devices.is_empty()
             || devices
                 .iter()
@@ -532,12 +577,18 @@ impl Session {
             self.frame = Some(Frame {
                 view: self.view,
                 size: self.size,
-                whole: Some(self.version),
+                whole: Some(self.seen),
                 spare,
                 base: self.view,
                 lowered: None,
             });
         }
+    }
+
+    /// Vrai si l'on voit encore ce que vient de montrer [`Session::fit`].
+    pub fn shows_whole(&self) -> bool {
+        let frame = self.frame.as_ref();
+        frame.is_some_and(|frame| frame.whole == Some(self.seen) && frame.shown() == self.view)
     }
 
     /// Cadre tout le plan. Faux s'il est vide.
@@ -653,22 +704,24 @@ impl Session {
         owner.filter(|target| !self.aside.contains(target))
     }
 
-    /// Pendant un déplacement, et jusqu'au plan qui le montre : les noms des équipements déplacés, à écrire décalés de ce vecteur du
-    /// plan.
+    /// Pendant un déplacement, et jusqu'au plan qui le montre : les noms et les renvois des équipements déplacés, à dessiner décalés de
+    /// ce vecteur du plan.
     pub fn carried(&self) -> impl Iterator<Item = (&Item, Target, Point)> {
         let shown = self.plan.document();
         let by = self.dragged().unwrap_or_default();
         self.live().into_iter().flat_map(move |live| {
             let all = self.scene().items.iter().enumerate().rev();
-            let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_)));
+            let labels = all.take_while(|(_, item)| matches!(item.shape, Shape::Label(_) | Shape::Exit(_)));
             let labels = labels.filter(|(rank, _)| !self.revealed.covered.contains(rank));
             labels.filter_map(move |(rank, item)| {
                 let target = self.plan.ties.owner(rank)?;
-                let Target::Device(device) = target else {
-                    return None;
+                let device = match target {
+                    Target::Device(device) => device,
+                    Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
+                    Target::Cable(_) | Target::Cables(_) => return None,
                 };
                 let from = shown.devices().get(device)?;
-                let to = self.document.device(&from.id).filter(|to| live.touches(&to.id))?;
+                let to = self.sheet.device(&from.id).filter(|to| live.touches(&to.id))?;
                 let (from, to) = (from.position, to.position);
                 Some((
                     item,
@@ -717,14 +770,15 @@ impl Session {
             Some(Target::Device(rank)) => rank,
             _ => return None,
         };
-        self.document
-            .device(&self.plan.document().devices().get(rank)?.id)
+        self.sheet.device(&self.plan.document().devices().get(rank)?.id)
     }
 
-    /// L'équipement sous un point, ou l'étiquette d'un câble : ce qui passe avant un trait.
+    /// L'équipement sous un point, l'étiquette d'un câble ou le cadre d'un renvoi : ce qui passe avant un trait.
     fn target_of_device(&self, point: Point) -> Option<Target> {
-        let label = self.label_at(point);
-        label.or_else(|| self.device_rank_at(point).map(Target::Device))
+        let over = self
+            .label_at(point)
+            .or_else(|| self.exit_at(point).map(Target::Exit));
+        over.or_else(|| self.device_rank_at(point).map(Target::Device))
     }
 
     fn device_rank_at(&self, point: Point) -> Option<usize> {
@@ -733,7 +787,7 @@ impl Session {
             let moving = live.moving().items.iter();
             let id = self.icon_at(point, moving.map(|item| (&item.object, item)))?;
             let id = ObjectId::new(&**id);
-            self.document.device(&id).and(self.plan.document().rank(&id))
+            self.sheet.device(&id).and(self.plan.document().rank(&id))
         });
         live.or_else(|| {
             let area = Rect::square(self.view.to_plan(point), MIN_TARGET / self.view.zoom);
@@ -746,7 +800,7 @@ impl Session {
             });
             match self.icon_at(point, near)? {
                 Target::Device(rank) => Some(rank),
-                Target::Cable(_) | Target::Cables(_) => None,
+                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
             }
         })
     }
@@ -760,7 +814,7 @@ impl Session {
                 continue;
             };
             match &item.shape {
-                Shape::Path { .. } | Shape::Ring { .. } => {}
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_) => {}
                 Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
@@ -801,6 +855,10 @@ impl Session {
                     let pen = view.pen(stroke.width);
                     (path.distance(&pen, point), pen.width / 2.0)
                 }
+                Shape::Exit(exit) => {
+                    let pen = view.pen(exit.stroke.width);
+                    (view.exit(exit, true).path.distance(&pen, point), pen.width / 2.0)
+                }
                 Shape::Ring { ellipse, stroke } => {
                     let pen = view.pen(stroke.width);
                     let ellipse = ellipse.on_pixels(pen.scale, pen.offset);
@@ -840,9 +898,13 @@ impl Session {
         }
     }
 
-    /// Un câble du document.
+    /// Un câble du document, avec le tracé qu'il a sur cette page, s'il y est.
     pub fn link(&self, id: &ObjectId) -> Option<&Link> {
-        self.document.links().iter().find(|link| link.id == *id)
+        let find = |document: &'_ Arc<Document>| document.links().iter().position(|link| link.id == *id);
+        match find(&self.sheet) {
+            Some(rank) => self.sheet.links().get(rank),
+            None => self.document.links().get(find(&self.document)?),
+        }
     }
 
     /// Les deux bouts d'un câble là où il se voit, en pixels d'écran, dans son ordre. `None` pendant qu'il change de place, ou s'il
@@ -1015,7 +1077,7 @@ impl Session {
     pub fn name_place(&self, id: &ObjectId) -> Option<(Side, Rect)> {
         let shown = self.plan.document();
         let rank = shown.rank(id)?;
-        let (from, to) = (shown.devices().get(rank)?, self.document.device(id)?);
+        let (from, to) = (shown.devices().get(rank)?, self.sheet.device(id)?);
         let own = Target::Device(rank);
         if self.aside.contains(&own) {
             return None;
@@ -1065,15 +1127,22 @@ impl Session {
                 return None;
             }
         }
-        let links = self.document.links().iter();
-        let links: Vec<&Link> = links.filter(|link| self.selection.contains(&link.id)).collect();
+        let links = self.sheet.links().iter();
+        let mut links: Vec<&Link> = links.filter(|link| self.selection.contains(&link.id)).collect();
+        if links.is_empty() {
+            // Un câble qui mène à une autre page.
+            links.extend(self.link(first));
+        }
         (links.len() == self.selection.len()).then_some(links)
     }
 
-    /// Choisit un équipement et l'amène au centre. Un zoom où son nom ne se lit pas remonte à 100 %, ou plus près s'il
-    /// le faut.
+    /// Choisit un équipement et l'amène au centre, en allant à sa page s'il n'est pas sur celle-ci. Un zoom où son nom ne se lit pas
+    /// remonte à 100 %, ou plus près s'il le faut.
     pub fn reveal(&mut self, id: &ObjectId) {
-        let Some(position) = self.document.device(id).map(|device| device.position) else {
+        if let Some(page) = self.page_with(id).filter(|_| self.sheet.device(id).is_none()) {
+            self.go_to_page(page);
+        }
+        let Some(position) = self.sheet.device(id).map(|device| device.position) else {
             return;
         };
         let from = self.labels_of(id).map(|label| label.from).reduce(f64::min);
@@ -1098,16 +1167,41 @@ impl Session {
             })
     }
 
-    /// Cherche des équipements par leur nom ou par l'une de leurs adresses, sans tenir compte de la casse ni des accents.
+    /// Cherche des équipements par leur nom ou par l'une de leurs adresses, sur toutes les pages, sans tenir compte de la casse ni des
+    /// accents.
     /// Les noms qui commencent par le texte passent devant, puis ceux qui le contiennent, puis les adresses.
     pub fn search(&self, text: &str, limit: usize) -> Vec<Found<'_>> {
         let wanted = fold(text.trim());
         if wanted.is_empty() {
             return Vec::new();
         }
-        let all = || {
-            let shown = self.plan.names.iter().zip(self.plan.document().devices());
-            shown.filter_map(|(name, device)| Some((name, self.document.device(&device.id)?)))
+        // Le plan sait déjà les noms de sa page.
+        let known = self.plan.document();
+        let names: Vec<(Cow<'_, str>, &Device)> = if self.document.page_count() > 1 {
+            let devices = self.document.devices().iter();
+            let name = |device: &Device| match known
+                .rank(&device.id)
+                .filter(|_| self.plan.version() == self.seen)
+            {
+                Some(rank) => self
+                    .plan
+                    .names
+                    .get(rank)
+                    .map_or(Cow::default(), |name| name.as_str().into()),
+                None => fold(&device.name).into(),
+            };
+            devices.map(|device| (name(device), device)).collect()
+        } else {
+            let shown = self.plan.names.iter().zip(known.devices());
+            let shown = shown.filter_map(|(name, device)| Some((name, self.document.device(&device.id)?)));
+            shown
+                .map(|(name, device)| (name.as_str().into(), device))
+                .collect()
+        };
+        let all = || names.iter().map(|(name, device)| (&**name, *device));
+        let page = |device: &Device| match self.sheet.rank(&device.id) {
+            Some(_) => None,
+            None => self.page_with(&device.id),
         };
         let named = |start: bool| {
             let wanted = &wanted;
@@ -1118,6 +1212,7 @@ impl Session {
                 .map(|(_, device)| Found {
                     device,
                     address: None,
+                    page: page(device),
                 })
         };
         let mut addressed: Vec<(bool, Found)> = all()
@@ -1140,7 +1235,15 @@ impl Session {
                 let first = found.next()?;
                 let best = found.find(|(later, _)| first.0 && !later).unwrap_or(first);
                 let address = Some(best.1);
-                Some((best.0, Found { device, address }))
+                let page = page(device);
+                Some((
+                    best.0,
+                    Found {
+                        device,
+                        address,
+                        page,
+                    },
+                ))
             })
             .collect();
         addressed.sort_by_key(|(later, _)| *later);
@@ -1205,6 +1308,11 @@ impl Session {
             let sum = match &item.shape {
                 Shape::Icon { .. } => &mut devices,
                 Shape::Label(_) => &mut labels,
+                Shape::Exit(exit) => {
+                    let frame = self.view.exit(exit, true).frame;
+                    labels += frame.map_or(0.0, area);
+                    continue;
+                }
                 Shape::Path { .. } | Shape::Ring { .. } => continue,
             };
             *sum += item.on_screen(&self.view).map_or(0.0, area);

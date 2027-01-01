@@ -21,7 +21,7 @@ impl Clipboard {
     /// # Errors
     /// Un défaut du programme : la copie d'avant reste.
     pub fn copy(&mut self, session: &Session) -> Result<Option<&Clip>, Refused> {
-        let Some(clip) = Clip::copy(session.document(), session.selection())? else {
+        let Some(clip) = Clip::copy(session.sheet(), &session.selected_here())? else {
             return Ok(None);
         };
         self.pasted = 0;
@@ -65,10 +65,10 @@ impl Clipboard {
 /// # Errors
 /// Le schéma en aurait trop : rien ne change.
 pub(crate) fn duplicate(session: &mut Session) -> Result<Option<Unique>, Refused> {
-    let Some(clip) = Clip::copy(session.document(), session.selection())? else {
+    let Some(clip) = Clip::copy(session.sheet(), &session.selected_here())? else {
         return Ok(None);
     };
-    let by = free_shift(&clip, clip.beside(session.document()), session);
+    let by = free_shift(&clip, clip.beside(session.sheet()), session);
     let left = clip.left();
     let clip = Arc::new(clip);
     let is_done = session.play(&Command::Paste { clip, by })?.is_some();

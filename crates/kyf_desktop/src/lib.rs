@@ -1,5 +1,6 @@
 //! La fenêtre de l'application. Seul crate à connaître la bibliothèque d'interface.
 
+mod also;
 pub mod app;
 mod arrange;
 mod asking;
@@ -28,6 +29,7 @@ pub mod meter;
 pub mod native;
 mod notice;
 mod open;
+mod pages;
 mod plug;
 mod ports;
 mod preferences;

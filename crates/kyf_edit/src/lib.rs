@@ -13,6 +13,7 @@ mod detail;
 mod device;
 mod history;
 mod ids;
+mod pages;
 mod paste;
 mod port;
 mod ports;
@@ -31,6 +32,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
+pub use pages::{PageCommand, Paged, page_name, plan_on};
 pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
 pub use ports::{
@@ -41,7 +43,8 @@ pub use shift::reach;
 
 use kyf_model::{
     CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
-    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, Status, VlanId, VlanList,
+    MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, Status,
+    VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -274,6 +277,8 @@ pub enum Command {
     },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+    /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
+    Pages(PageCommand),
 }
 
 /// Ce qui change d'un VLAN déclaré.
@@ -408,6 +413,8 @@ pub struct Report {
     pub linked: Option<Linked>,
     /// Le port arrivé seul, sans câble.
     pub port: Option<ObjectId>,
+    /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
+    pub paged: Option<Paged>,
 }
 
 /// Ce qui retient un port.
@@ -585,6 +592,12 @@ pub enum Refusal {
         /// Leurs noms.
         devices: Vec<String>,
     },
+    /// Aucune page n'a ce rang.
+    UnknownPage(usize),
+    /// Un schéma garde au moins une page.
+    LastPage,
+    /// Le nom d'une page dépasse [`MAX_PAGE_NAME`] caractères.
+    PageNameTooLong,
 }
 
 impl Refusal {
@@ -631,7 +644,10 @@ impl Refusal {
             Self::LinksApart => "EDT-038",
             Self::UnknownVlan(_) => "EDT-039",
             Self::TooManyVlans => "EDT-040",
-            Self::DetailTooLong { .. } => "EDT-041",
+            Self::UnknownPage(_) => "EDT-041",
+            Self::LastPage => "EDT-042",
+            Self::PageNameTooLong => "EDT-043",
+            Self::DetailTooLong { .. } => "EDT-044",
         }
     }
 }
@@ -729,6 +745,15 @@ impl fmt::Display for Refusal {
                     self.code()
                 )
             }
+            Self::UnknownPage(page) => write!(f, "{} : aucune page de rang {page}", self.code()),
+            Self::LastPage => write!(f, "{} : la dernière page", self.code()),
+            Self::PageNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de page de plus de {MAX_PAGE_NAME} caractères",
+                    self.code()
+                )
+            }
         }
     }
 }
@@ -769,6 +794,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         }
         Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
+        Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {
             device,
             port,

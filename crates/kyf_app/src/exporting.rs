@@ -261,17 +261,10 @@ impl Drop for Making {
 }
 
 /// Une copie masquée, ses étiquettes placées d'après leurs nouveaux textes, qui suit ce VLAN. Par où il passe se relit sur elle : ses
-/// étiquettes nomment des équipements. GARDE : un VLAN d'une page que l'on ne voit pas se suit aussi ; `whole`, le schéma avec toutes
-/// ses pages, ne sert qu'à savoir s'il existe.
-fn redrawn(
-    document: Document,
-    memory: &Hints,
-    whole: Option<Arc<Document>>,
-    following: Option<VlanId>,
-) -> Session {
-    let mut own = Session::reopened(document, memory, Kept::default(), Access::Write);
-    own.whole = whole;
-    own.follow(following);
+/// étiquettes nomment des équipements. `whole` : le même schéma masqué, avec toutes ses pages ; un VLAN d'une autre page se suit aussi.
+fn redrawn(document: &Document, memory: &Hints, whole: &Document, following: Option<VlanId>) -> Session {
+    let mut own = Session::reopened(document.clone(), memory, Kept::default(), Access::Write);
+    own.follow_in(whole, following);
     if let Some(draft) = own.draft() {
         own.receive(draft.compute());
     }
@@ -284,9 +277,11 @@ fn redrawn(
 /// Voir [`Unmade`].
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
-    let original = saving.document();
-    // GARDE : un nom d'une page que l'on ne voit pas peut se lire sur celle-ci. Le masque les connaît donc tous.
-    let whole = saving.whole.as_ref().unwrap_or(original);
+    let whole = saving.document();
+    // Une image ou un dessin n'a que la page que l'on regarde ; le fichier de kyfTopo, le PDF et le tableau les ont toutes.
+    let has_all = matches!(wish.format, Format::Kyftopo | Format::Pdf | Format::Csv);
+    let original = if has_all { whole } else { &saving.sheet };
+    // Un nom d'une autre page peut se lire sur celle-ci, dans une étiquette ou un titre : on masque ceux de tout le schéma.
     let mut mask = Mask::new(whole, wish.hidden);
     let all_numbers = mask::numbers(whole).count();
     if wish.hides_numbers && all_numbers > 0 {
@@ -295,7 +290,17 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     // Sans numéro dans ce schéma, les masquer seuls ne change rien.
     let is_masked = wish.hidden.any() || wish.hides_numbers && all_numbers > 0;
     going(stops)?;
-    let document = mask.document(original, stops)?;
+    // Un renvoi dit un équipement et une page qui ne sont pas sur celle que l'on dessine : tout se masque, puis on prend la page.
+    let entire = if is_masked {
+        Arc::new(mask.document(whole, stops)?)
+    } else {
+        Arc::clone(whole)
+    };
+    let document = if has_all {
+        Arc::clone(&entire)
+    } else {
+        entire.on_page(saving.page)
+    };
 
     let mut names = original.devices().len();
     // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
@@ -379,16 +384,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let newer = original.aggregates().iter();
             let newer = newer.filter(|group| !saving.kept.unknown_negotiation(&group.id).is_empty());
             changes.extend(texts::newer_negotiations(newer.count()));
+            changes.extend(texts::no_exits(
+                original.beyond().map_or(0, |beyond| beyond.leads.len()),
+            ));
             (bytes, changes)
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
-            let own = redrawn(
-                document.clone(),
-                &saving.memory,
-                saving.whole.clone(),
-                wish.following,
-            );
+            let own = redrawn(&document, &saving.memory, &entire, wish.following);
             mask.forget();
             let all = ((&**whole, &**original), &own, &*saving.memory);
             let drawn = picture::draw(all, &wish, sight, (&mut mask, &mut probe), stops)?;
@@ -402,13 +405,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::Pdf => {
             mask.forget();
-            // GARDE : l'écran n'a que la première page, le PDF les a toutes.
-            let all = Arc::new(match &saving.whole {
-                Some(whole) => mask.document(whole, stops)?,
-                None => document.clone(),
-            });
-            mask.forget();
-            let printed = sheets::print(saving, &all, &wish, (&mut mask, &mut probe), stops)?;
+            let printed = sheets::print(saving, &document, &wish, (&mut mask, &mut probe), stops)?;
             let told = printed.told;
             (addresses, names) = (told.addresses(), told.names());
             (has_numbers, places) = (told.has_numbers, told.places);
@@ -417,15 +414,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             (printed.bytes, texts::lacking(told.waiting, told.cut))
         }
         Format::Csv => {
-            let all = match &saving.whole {
-                Some(whole) => &mask.document(whole, stops)?,
-                None => &document,
-            };
             mask.forget();
             let probes = (&mut mask, &mut probe);
             (names, addresses) = table::count(whole, wish.hidden, wish.hides_numbers, probes, stops)?;
             numbers = table::numbers(whole);
-            let own = Table::of(all);
+            let own = Table::of(&document);
             let bytes = own.bytes();
             let risky = texts::risky(own.risky());
             (table, has_numbers, warns) = (Some(Arc::new(own)), false, false);
@@ -446,12 +439,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             (bytes, all)
         }
     };
-    // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
-    let has_all = matches!(wish.format, Format::Pdf | Format::Csv);
-    if !has_all && (wish.format != Format::Kyftopo || is_masked) {
-        changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
+    if !has_all && whole.page_count() > 1 {
+        changes.push(texts::one_page(&kyf_edit::page_name(whole, saving.page)));
     }
-    let lacks = Lacks::of(if has_all { whole } else { original }, wish.format, closer);
+    let lacks = Lacks::of(original, wish.format, closer);
     if matches!(wish.format, Format::DrawIo | Format::Visio) {
         changes.extend(crate::relations::left_out(original));
     }
@@ -497,8 +488,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             say(&details.iter().map(|own| (*own).to_owned()).collect::<Vec<_>>()),
         ),
     };
-    let session = session
-        .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
+    let session = session.unwrap_or_else(|| {
+        // L'aperçu montre la page que l'on regarde.
+        let sheet = Arc::unwrap_or_clone(entire.on_page(saving.page));
+        Session::reopened(sheet, &saving.memory, Kept::default(), Access::Write)
+    });
     Ok(Made {
         wish,
         session,

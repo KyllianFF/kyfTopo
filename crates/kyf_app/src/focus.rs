@@ -14,6 +14,8 @@ pub enum Target {
     Cable(usize),
     /// Des câbles parallèles, par l'étiquette qui parle d'eux tous. Son numéro est celui de [`Speaker::Cables`].
     Cables(usize),
+    /// Un câble, ou plusieurs, qui continuent sur une autre page : par le rang de ce renvoi dans [`kyf_model::Beyond::leads`].
+    Exit(usize),
 }
 
 impl From<Speaker> for Target {
@@ -50,27 +52,31 @@ pub(crate) struct Chosen {
     pub(crate) devices: HashSet<usize>,
     /// Le premier câble de chaque agrégat.
     pub(crate) cables: HashSet<usize>,
+    /// Les renvois dont tous les câbles sont choisis.
+    pub(crate) exits: HashSet<usize>,
 }
 
 impl Chosen {
     /// L'objet choisi, s'il est seul.
     pub(crate) fn alone(&self) -> Option<Target> {
-        let mut all = self.devices.iter().copied().map(Target::Device);
-        let mut cables = self.cables.iter().copied().map(Target::Cable);
-        let first = all.next().or_else(|| cables.next());
-        first.filter(|_| all.next().is_none() && cables.next().is_none())
+        let devices = self.devices.iter().copied().map(Target::Device);
+        let cables = self.cables.iter().copied().map(Target::Cable);
+        let exits = self.exits.iter().copied().map(Target::Exit);
+        let mut all = devices.chain(cables).chain(exits);
+        let first = all.next();
+        first.filter(|_| all.next().is_none())
     }
 
     /// L'équipement choisi, s'il est seul.
     pub(crate) fn device(&self) -> Option<usize> {
         match self.alone()? {
             Target::Device(rank) => Some(rank),
-            Target::Cable(_) | Target::Cables(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.devices.is_empty() && self.cables.is_empty()
+        self.devices.is_empty() && self.cables.is_empty() && self.exits.is_empty()
     }
 }
 
@@ -80,6 +86,9 @@ pub struct Focus {
     devices: HashMap<usize, Mark>,
     cables: HashSet<usize>,
     chosen: HashSet<usize>,
+    /// Les renvois qui ressortent, et ceux qui sont choisis.
+    exits: HashSet<usize>,
+    chosen_exits: HashSet<usize>,
     /// Les étiquettes partagées qui parlent de l'un de ces câbles.
     sets: HashSet<usize>,
     fades: bool,
@@ -111,6 +120,11 @@ impl Focus {
         self.chosen.contains(&cable)
     }
 
+    /// Vrai si ce renvoi est choisi.
+    pub fn is_chosen_exit(&self, exit: usize) -> bool {
+        self.chosen_exits.contains(&exit)
+    }
+
     /// Vrai si le reste du plan pâlit : au survol seulement. Survoler ce qui est déjà choisi n'y change rien, et rien ne pâlit
     /// quand plusieurs objets sont choisis.
     pub fn fades(&self) -> bool {
@@ -123,6 +137,7 @@ impl Focus {
             Target::Device(rank) => self.devices.contains_key(&rank),
             Target::Cable(rank) => self.cables.contains(&rank),
             Target::Cables(set) => self.sets.contains(&set),
+            Target::Exit(rank) => self.exits.contains(&rank),
         }
     }
 
@@ -130,7 +145,9 @@ impl Focus {
     pub fn kept(&self) -> impl Iterator<Item = Target> {
         let devices = self.devices.keys().copied().map(Target::Device);
         let sets = self.sets.iter().copied().map(Target::Cables);
-        devices.chain(self.cables().map(Target::Cable)).chain(sets)
+        let exits = self.exits.iter().copied().map(Target::Exit);
+        let cables = self.cables().map(Target::Cable);
+        devices.chain(cables).chain(sets).chain(exits)
     }
 }
 
@@ -150,6 +167,9 @@ pub(crate) struct Ties {
     sets_of: Vec<(usize, usize)>,
     /// Ce qui s'écrit à côté de chaque équipement, dans la scène.
     written: Vec<Vec<usize>>,
+    /// Pour chaque renvoi, son élément dans la scène et son équipement ; et ceux de chaque équipement.
+    exits: Vec<(usize, usize)>,
+    exits_of: HashMap<usize, Vec<usize>>,
 }
 
 impl Ties {
@@ -190,7 +210,17 @@ impl Ties {
         let items = &drawing.scene.items;
         // Les étiquettes sont à la fin, et disent elles-mêmes de quoi elles parlent.
         let drawn = items.len() - drawing.speakers.len().min(items.len());
-        let owners = items[..drawn].iter().map(|item| match item.shape {
+        let mut exits: Vec<(usize, usize)> = Vec::new();
+        let mut exits_of: HashMap<usize, Vec<usize>> = HashMap::new();
+        let owners = items[..drawn].iter().enumerate();
+        let owners = owners.map(|(place, item)| match item.shape {
+            Shape::Exit(_) => {
+                let rank = exits.len();
+                let device = document.rank(&ObjectId::new(&*item.object))?;
+                exits.push((place, device));
+                exits_of.entry(device).or_default().push(rank);
+                Some(Target::Exit(rank))
+            }
             Shape::Path { .. } | Shape::Ring { .. } => cable(&item.object),
             Shape::Icon { .. } | Shape::Label { .. } => device(&item.object),
         });
@@ -198,7 +228,8 @@ impl Ties {
             .speakers
             .iter()
             .map(|speaker| Some(Target::from(*speaker)));
-        let owners: Vec<Option<Target>> = owners.chain(speakers).collect();
+        let mut owners: Vec<Option<Target>> = owners.collect();
+        owners.extend(speakers);
         let mut written = vec![Vec::new(); document.devices().len()];
         let labels = items.iter().zip(&owners).enumerate().rev();
         for (item, (_, owner)) in labels.take_while(|(_, (item, _))| matches!(item.shape, Shape::Label(_))) {
@@ -223,7 +254,19 @@ impl Ties {
             sets,
             sets_of,
             written,
+            exits,
+            exits_of,
         }
+    }
+
+    /// L'élément d'un renvoi dans la scène, et l'équipement d'où il part.
+    pub(crate) fn exit(&self, rank: usize) -> Option<(usize, usize)> {
+        self.exits.get(rank).copied()
+    }
+
+    /// Les renvois d'un équipement, dans l'ordre.
+    pub(crate) fn exits_of(&self, device: usize) -> &[usize] {
+        self.exits_of.get(&device).map_or(&[], Vec::as_slice)
     }
 
     /// Ce qui s'écrit à côté de cet équipement : ses éléments dans la scène.
@@ -241,7 +284,7 @@ impl Ties {
         let owners = self.owners.iter().flatten();
         let cables = owners.filter_map(|target| match target {
             Target::Cable(rank) => Some(*rank),
-            Target::Device(_) | Target::Cables(_) => None,
+            Target::Device(_) | Target::Cables(_) | Target::Exit(_) => None,
         });
         cables.collect()
     }
@@ -277,17 +320,28 @@ impl Ties {
             fades: hovered.is_some() && !is_several,
             chosen: chosen.cables.clone(),
             cables: chosen.cables.clone(),
+            exits: chosen.exits.clone(),
+            chosen_exits: chosen.exits.clone(),
             ..Focus::default()
         };
         let marked = chosen.devices.iter().map(|rank| (*rank, Mark::Selected));
         focus.devices.extend(marked);
         if let Some(rank) = chosen.device() {
             focus.cables.extend(self.cables_of(rank));
+            focus.exits.extend(self.exits_of(rank));
         }
         let shown = match hovered {
             Some(Target::Device(rank)) => {
                 focus.devices.insert(rank, Mark::Hovered);
+                focus.exits.extend(self.exits_of(rank));
                 self.cables_of(rank)
+            }
+            Some(Target::Exit(rank)) => {
+                focus.exits.insert(rank);
+                if let Some((_, device)) = self.exit(rank) {
+                    focus.devices.entry(device).or_insert(Mark::Neighbour);
+                }
+                &[]
             }
             Some(Target::Cable(ref rank)) => std::slice::from_ref(rank),
             Some(Target::Cables(set)) => self.set(set),
@@ -327,13 +381,14 @@ impl Ties {
             Target::Device(rank) => chosen.devices.contains(&rank),
             Target::Cable(rank) => chosen.cables.contains(&rank),
             Target::Cables(set) => self.set(set).iter().all(|cable| chosen.cables.contains(cable)),
+            Target::Exit(rank) => chosen.exits.contains(&rank),
         }
     }
 
-    /// Les câbles du document que désigne une cible : tous ceux d'un agrégat, tous ceux dont parle une étiquette.
+    /// Les câbles de la page que désigne une cible : tous ceux d'un agrégat, tous ceux dont parle une étiquette.
     pub(crate) fn links_of(&self, target: Target) -> Vec<usize> {
         let firsts = match &target {
-            Target::Device(_) => &[],
+            Target::Device(_) | Target::Exit(_) => &[],
             Target::Cable(rank) => std::slice::from_ref(rank),
             Target::Cables(set) => self.set(*set),
         };
@@ -395,7 +450,7 @@ impl Ties {
             Some(Target::Device(rank)) => self.cables_of(rank).to_vec(),
             Some(Target::Cable(rank)) => vec![rank],
             Some(Target::Cables(set)) => self.set(set).to_vec(),
-            None => Vec::new(),
+            Some(Target::Exit(_)) | None => Vec::new(),
         };
         cables.extend(own);
         cables.sort_unstable();

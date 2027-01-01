@@ -33,6 +33,53 @@ fn listed(devices: Vec<Device>, hidden: Hidden, hides_numbers: bool) -> Made {
     make(&subject, wish, Sight::default(), &|| false).unwrap_or_else(|why| panic!("{why:?}"))
 }
 
+/// La dernière colonne dit toutes les pages d'un équipement, dans leur ordre. Une page sans nom a son rang ; un nom de page masque ce
+/// qu'il cite.
+#[test]
+fn un_equipement_dit_toutes_ses_pages() {
+    let pages = [("p0", "Vue d'ensemble"), ("p1", "Étage de SW-Core"), ("p2", " ")];
+    let pages = pages.map(|(own, name)| kyf_model::Page {
+        id: ObjectId::new(own),
+        name: name.to_owned(),
+    });
+    let on = |page: &str| kyf_model::Presence {
+        page: ObjectId::new(page),
+        position: Position { x: 0.0, y: 300.0 },
+    };
+    let mut devices = ["SW-Core", "SW-Etage", "SRV-Seul"]
+        .iter()
+        .enumerate()
+        .map(|(rank, name)| device(rank, name, DeviceDetails::default()))
+        .collect::<Vec<_>>();
+    // Dans le fichier, ses pages viennent dans un autre ordre.
+    (devices[0].page, devices[0].elsewhere) = (Some(ObjectId::new("p1")), vec![on("p2"), on("p0")]);
+    devices[1].page = Some(ObjectId::new("p1"));
+    let document = Document::paged("Siège", pages.into(), devices, Vec::new()).unwrap();
+    let mut session = Session::new(document);
+    for page in 0..3 {
+        // D'où que l'on exporte, le tableau a tout le schéma.
+        session.go_to_page(page);
+        for (hidden, name) in [(NOTHING, "Étage de SW-Core"), (NAMES, "Étage de Équipement 1")] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Siège".to_owned(),
+            };
+            let made = make(
+                &subject,
+                Wish::new(Format::Csv, hidden),
+                Sight::default(),
+                &|| false,
+            )
+            .unwrap_or_else(|why| panic!("{why:?}"));
+            let rows = read(&made.bytes);
+            assert_eq!(rows.len(), 4);
+            let last: Vec<&str> = rows.iter().map(|row| row.last().unwrap().as_str()).collect();
+            let first = format!("Vue d'ensemble, {name}, Page 3");
+            assert_eq!(last, ["Pages", &first, name, "Vue d'ensemble"]);
+        }
+    }
+}
+
 /// Relit comme un tableur français : des points-virgules, et des guillemets qui protègent tout.
 fn read(bytes: &[u8]) -> Vec<Vec<String>> {
     let text = std::str::from_utf8(bytes)

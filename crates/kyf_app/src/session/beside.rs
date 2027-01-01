@@ -412,9 +412,14 @@ impl Session {
                 Shape::Icon { .. } => &mut solids,
                 Shape::Label(_) if matches!(target, Some(Target::Device(_))) => &mut solids,
                 Shape::Label(_) => &mut labels,
+                Shape::Exit(_) => &mut solids,
                 Shape::Path { .. } | Shape::Ring { .. } => continue,
             };
-            let place = item.on_screen(&self.view).filter(|place| place.intersects(free));
+            let place = match &item.shape {
+                Shape::Exit(exit) => self.view.exit(exit, true).frame,
+                _ => item.on_screen(&self.view),
+            };
+            let place = place.filter(|place| place.intersects(free));
             list.extend(place);
         }
         Some(Around {
