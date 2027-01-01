@@ -235,7 +235,7 @@ pub enum Command {
     Bundle {
         /// Les agrégats à faire : voir [`bundle_ends`], [`bundle_ports`] et [`far_end`].
         ends: Vec<BundleEnd>,
-        /// Comment ils se négocient, le même choix à tous les bouts. `None` : statiques.
+        /// Comment ils se négocient, le même choix à tous les bouts. `None` : ce n'est pas dit.
         lacp: Option<Lacp>,
     },
     /// Change le nom d'un agrégat. Deux agrégats d'un équipement n'ont pas le même.
@@ -256,7 +256,7 @@ pub enum Command {
     SetLacp {
         /// L'agrégat.
         bundle: ObjectId,
-        /// Ce qu'il fait. `None` : il est statique.
+        /// Ce qu'il fait. `None` : ce n'est pas dit.
         lacp: Option<Lacp>,
     },
     /// Défait un agrégat : ses VLAN s'écrivent sur ses ports, qui gardent leurs câbles.

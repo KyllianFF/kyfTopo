@@ -11,6 +11,9 @@ use kyf_app::model::ObjectId;
 /// Le dessin devant une phrase, et ce qu'il prend avant elle.
 const SIGN: (f32, f32) = (14.0, 20.0);
 
+/// Ce qu'une part d'un choix laisse de chaque côté de son texte, au moins.
+const ASIDE: f32 = 4.0;
+
 /// De quoi parle une phrase sous un champ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -142,7 +145,26 @@ pub fn steps(ui: &Ui, response: &Response) -> Option<bool> {
     })
 }
 
-/// Un choix court : des parts égales, une retenue. Un seul arrêt du clavier, sur celle-ci. Rend le rang choisi. `own` reçoit ce qui se
+/// La largeur de chaque part d'un choix : la même, sauf si un texte y toucherait le bord. Chacune a alors celle du sien, en gras comme
+/// quand elle est retenue, et ce qui reste se partage.
+fn shares(ui: &Ui, width: f32, parts: &[&str]) -> Vec<f32> {
+    let count = parts.len() as f32;
+    let needs = parts.iter().map(|part| {
+        let text = (*part).to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, strong(TEXT), Color32::PLACEHOLDER);
+        galley.size().x
+    });
+    let needs: Vec<f32> = needs.collect();
+    if needs.iter().all(|need| need + 2.0 * ASIDE <= width / count) {
+        return vec![width / count; parts.len()];
+    }
+    let spare = (width - needs.iter().sum::<f32>()) / count;
+    needs.iter().map(|need| need + spare).collect()
+}
+
+/// Un choix court : des parts égales si leurs textes y tiennent, une retenue. Un seul arrêt du clavier, sur celle-ci. Rend le rang choisi. `own` reçoit ce qui se
 /// touche.
 pub fn choice(
     ui: &mut Ui,
@@ -168,15 +190,13 @@ pub fn choice(
         (palette.surface, palette.rule)
     };
     ui.painter().rect_filled(whole, corner, fill);
-    let width = whole.width() / parts.len() as f32;
-    let place = |rank: usize| {
-        let left = (whole.left() + width * rank as f32).round();
-        let right = (whole.left() + width * (rank + 1) as f32).round();
-        Rect::from_min_max(pos2(left, whole.top()), pos2(right, whole.bottom()))
-    };
+    let mut left = whole.left();
     let mut asked = None;
     let mut rings = None;
-    for (rank, part) in parts.iter().enumerate() {
+    for (rank, (part, width)) in parts.iter().zip(shares(ui, whole.width(), parts)).enumerate() {
+        let edges = left.round()..=(left + width).round();
+        let rect = Rect::from_x_y_ranges(edges, whole.y_range());
+        left += width;
         let is_on = chosen == Some(rank);
         // Rien de retenu : le clavier s'arrête sur la première part.
         let is_stop = is_on || chosen.is_none() && rank == 0;
@@ -188,7 +208,6 @@ pub fn choice(
             (false, true) => Sense::focusable_noninteractive(),
             (false, false) => Sense::hover(),
         };
-        let rect = place(rank);
         let response = ui.interact(rect, id.with(rank), sense);
         own.push(response.id);
         response.widget_info(|| WidgetInfo::selected(Role::RadioButton, is_ready, is_on, *part));

@@ -72,6 +72,8 @@ pub enum Loss {
     TwinPort,
     /// Agrégats : il en reste l'ellipse et le texte.
     Aggregate,
+    /// Agrégats dont la négociation est dite : elle n'est pas dans le texte.
+    Negotiation,
     /// Étiquettes de câble qui n'ont pas trouvé leur place.
     WaitingLabel,
     /// Types que cette version ne connaît pas : ils ont le dessin du type générique.

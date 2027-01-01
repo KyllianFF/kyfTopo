@@ -123,7 +123,7 @@ words!(Status {
     Down = "down",
 });
 words!(Criticality { Normal = "normal", Important = "important", Critical = "critical" });
-words!(Lacp { Active = "active", Passive = "passive" });
+words!(Lacp { Active = "active", Passive = "passive", Static = "static" });
 words!(View {
     Physical = "physical",
     Logical = "logical",

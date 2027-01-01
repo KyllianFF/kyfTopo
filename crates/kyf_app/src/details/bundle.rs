@@ -31,13 +31,20 @@ pub const UNBUNDLE: &str = "Défaire l'agrégat";
 
 /// Comment un agrégat se négocie.
 pub const NEGOTIATION: &str = "Négociation";
-/// Les choix d'un agrégat à faire : LACP l'écrit « actif » aux deux bouts.
-pub const NEW_NEGOTIATIONS: [(Option<Lacp>, &str); 2] = [(Some(Lacp::Active), "LACP"), (None, "Statique")];
-/// Les choix d'un agrégat fait. Un fichier qui n'en dit rien : statique.
-pub const NEGOTIATIONS: [(Option<Lacp>, &str); 3] = [
+/// Quand personne ne l'a dit : ni le fichier, ni un choix.
+const UNSAID: &str = "Non précisé";
+/// Les choix d'un agrégat à faire : LACP l'écrit « actif » aux deux bouts. Le dernier vaut tant que rien n'est choisi.
+pub const NEW_NEGOTIATIONS: [(Option<Lacp>, &str); 3] = [
+    (Some(Lacp::Active), "LACP"),
+    (Some(Lacp::Static), "Statique"),
+    (None, UNSAID),
+];
+/// Les choix d'un agrégat fait.
+pub const NEGOTIATIONS: [(Option<Lacp>, &str); 4] = [
     (Some(Lacp::Active), "LACP actif"),
     (Some(Lacp::Passive), "LACP passif"),
-    (None, "Statique"),
+    (Some(Lacp::Static), "Statique"),
+    (None, UNSAID),
 ];
 
 /// Un câble parmi ceux que l'on a choisis.

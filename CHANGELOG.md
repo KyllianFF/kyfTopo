@@ -98,10 +98,13 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
 - Un câble choisi s'ouvre dans le tiroir : ses deux bouts, ses VLAN, son support, son débit et son tracé.
-- Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif ou statique. Un port qui change de VLAN en y entrant est annoncé.
+- Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif, statique, ou « Non précisé » tant que personne ne l'a choisi. Un port qui change de VLAN en y entrant est annoncé.
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
+- Un schéma repris de kyfRev garde ses agrégats en LACP, actif ou passif. Le compte rendu les disait perdus.
+- Exporter en draw.io ou en Visio dit combien d'agrégats n'y disent plus s'ils sont en LACP ou statiques.
+- Dans un fichier `.kyftopo`, `docs/format` réserve le nom `network` au réseau à venir, conseille `x-` aux autres programmes, dit où s'écrit le VLAN d'une interface de VLAN ou d'une sous-interface, et qu'un tunnel est une relation, pas un câble. Cette version garde ces réglages sans les montrer.
 
 ### Corrigé
 

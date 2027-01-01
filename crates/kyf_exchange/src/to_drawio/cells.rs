@@ -504,7 +504,10 @@ impl<'a, I: Ink> Writer<'a, I> {
             }
         }
         self.report.add(Loss::TwinPort, twins);
-        self.report.add(Loss::Aggregate, self.document.aggregates().len());
+        let groups = self.document.aggregates();
+        self.report.add(Loss::Aggregate, groups.len());
+        let told = groups.iter().filter(|group| group.lacp.is_some());
+        self.report.add(Loss::Negotiation, told.count());
     }
 
     /// Une étiquette posée près de son câble.

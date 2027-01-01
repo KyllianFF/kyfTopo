@@ -3,7 +3,7 @@ use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
-    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Link,
+    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Lacp, Link,
     LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View, Vlan,
     VlanDetails, VlanId, VlanLabels, noted,
 };
@@ -71,12 +71,13 @@ fn telling() -> Document {
         let own = id(&format!("câble pc_quokka 7 {a}"));
         Link::new(own, end(a, 1), end(b, 0), Medium::Copper)
     });
-    let group = Aggregate::new(
+    let mut group = Aggregate::new(
         id("groupe 10.77.13.254"),
         id("sw-témoin-0"),
         said(1),
         vec![id("port-10-77-12-1-1")],
     );
+    group.lacp = Some(Lacp::Static);
     let vlan = Vlan {
         id: id("vlan r&d <zèbre>"),
         number: VlanId::new(12).unwrap(),
@@ -611,6 +612,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
     for wanted in [
         "les réglages de port et de VLAN deviennent du texte",
         "1 agrégat devient un dessin et du texte",
+        "1 agrégat n'y dit plus s'il est en LACP ou statique",
         "une légende des VLAN s'ajoute sous le plan",
         "adresses de ports n'y sont pas",
     ] {

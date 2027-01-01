@@ -56,6 +56,8 @@ Un lecteur commence par elles, avant de juger le reste. Même devant un contenu 
 | `pages` | Dès deux pages | Toutes les pages se dessineraient l'une sur l'autre |
 | `relations` | Dès une relation | Un lien entre deux équipements manquerait sans que rien ne le dise |
 
+`network` est réservé, comme le champ du même nom : voir « [Réservé](#réservé) ».
+
 Un schéma d'une seule page, sans relation, ne demande rien : une version de kyfTopo d'avant les pages l'ouvre et le modifie. S'il a des zones, des notes ou des images, elle les garde sans les montrer.
 
 
@@ -86,6 +88,7 @@ Un schéma d'une seule page, sans relation, ne demande rien : une version de kyf
 
 - **Un champ absent vaut sa valeur par défaut.** `null` n'est pas une façon de dire « absent » : c'est une erreur dans un champ connu.
 - **Un champ inconnu se garde**, à tous les niveaux, avec l'objet qui le porte. Une entrée inconnue de l'archive aussi. Un autre programme doit faire de même : sinon, il efface ce qu'une version plus récente a ajouté.
+- **Un programme qui ajoute ses propres champs fait commencer leur nom par `x-`** : `x-inventaire`, par exemple. kyfTopo n'emploiera jamais un tel nom. Un autre pourrait un jour prendre un sens ici, et le fichier serait alors refusé.
 - **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne change pas ce champ. Une fois remplacé, il ne revient pas, même si l'utilisateur choisit ensuite la valeur par défaut ; annuler ce choix le rend.
 - **Les objets sans identifiant**, ceux de `members`, `properties` et `reviewIgnored`, ne se reconnaissent qu'à ce qu'ils disent. kyfTopo garde leurs champs inconnus tant qu'ils ne changent pas. Modifié, un tel objet les perd ; annuler la modification les rend.
 - **Une clé en double** dans un objet est une erreur, même dans un champ inconnu.
@@ -196,6 +199,19 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 | `tagged` | | Les VLAN étiquetés, en texte : `"20,30-40"`. De 1 à 500 morceaux, séparés par `,`, `;` ou des espaces ; kyfTopo écrit des virgules. Un texte vide est une erreur : sans VLAN étiqueté, le champ est absent |
 | `voice` | | Le VLAN de la voix, de 1 à 4 094 |
 
+**Une interface de VLAN et une sous-interface** disent leur VLAN au même endroit que les autres :
+
+| `nature` | Son VLAN | Exemple |
+|---|---|---|
+| `vlan` : l'adresse de l'équipement dans un VLAN | `untagged`, et rien d'autre | `{"untagged":10}` |
+| `subInterface` : une part d'un port, avec son étiquette | `tagged`, avec un seul numéro, en mode `trunk` | `{"mode":"trunk","tagged":"20"}` |
+| `subInterface` : la part sans étiquette du port | `untagged` | `{"untagged":1}` |
+
+- Le mode `trunk` compte : en `access`, kyfTopo ne montre pas `tagged`.
+- Le VLAN ne se lit pas dans le nom : `Vlan10` ou `1/0/1.20` ne disent rien à un programme. Une interface sans `vlans` n'a pas de VLAN dit.
+- `parent` nomme le port d'une sous-interface.
+- Ce que le fichier dit autrement s'ouvre et se garde. Un programme n'y devine rien. À l'import, kyfTopo reprend les VLAN de kyfRev tels que le fichier les donne. Il n'en déduit pas d'un dessin draw.io ou Visio.
+
 ### `links[]`
 
 | Champ | Défaut | Sens |
@@ -237,7 +253,7 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `name` | `""` | 80 caractères au plus |
 | `members` | obligatoire | Les identifiants de ses interfaces, de 1 à 64 |
 | `vlans` | | Comme une interface |
-| `lacp` | | `active` ou `passive`. Absent : un agrégat statique |
+| `lacp` | | Comment il se négocie. `active` ou `passive` : en LACP. `static` : sans négociation. **Absent : ce n'est pas dit**, et non « statique » |
 
 ### `vlans[]` à la racine
 
@@ -291,6 +307,8 @@ L'empreinte s'écrit en 64 chiffres hexadécimaux minuscules. Une image absente,
 | `name` | `""` | 120 caractères au plus |
 | `page`, `points`, `elsewhere` | | Comme un câble : `points` vaut sur `page`, et `elsewhere` donne `points` sur d'autres pages |
 | `status` | `active` | Comme un équipement |
+
+**Un tunnel n'est pas un câble.** Un VPN, ou tout ce qui passe par-dessus d'autres liens, s'écrit en relation, `vpn` par exemple, et jamais dans `links`. Écrit en câble, il passerait pour un chemin de secours : la revue ne dirait plus qu'une panne coupe le réseau, alors que le tunnel tombe avec les câbles qui le portent.
 
 Comme un câble, une relation se dessine sur chaque page où ses deux équipements sont. Ses points comptent avec ceux des câbles, et ses tracés hors de sa page aussi : voir les bornes. Dans `elsewhere`, une ligne sans `points` ne dit rien, et ne compte pas comme un tracé.
 
@@ -363,6 +381,22 @@ Le schéma :
 }
 ```
 
-Réservés, et pas encore définis : le dossier `attachments/` et l'entrée `preview.png` de l'archive. Un autre programme n'écrit rien sous ces noms, et n'écrit sous `images/` que les images des notes.
+## Réservé
 
-`testdata/format/format-1.kyftopo` a chaque champ et chaque mot du format de la première version, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `format-1-zones.kyftopo` a des zones, des notes, une image et des relations, avec un mot inconnu dans chacune de leurs listes fermées. `format-1-details.kyftopo` a chaque champ de `details`, des VLAN enrichis et des points de la revue à ne plus dire, avec de l'inconnu à chacun de ces niveaux. `mots-inconnus.kyftopo` a un mot inconnu dans chaque liste fermée de la première version.
+Ces noms sont pris, et pas encore définis. **Un autre programme n'écrit rien dessous**, sinon une version à venir refuserait ses fichiers.
+
+| Nom | Où | Pour quoi |
+|---|---|---|
+| `network` | À la racine, sur un équipement, une interface, un agrégat, un câble, une relation et un VLAN | Le réseau lui-même : protocoles, routes, plateforme. Un objet JSON |
+| `network` | Un mot de `requires` | Le jour où l'ignorer montrerait quelque chose de faux. D'ici là, aucun fichier ne le porte |
+| `attachments/`, `preview.png` | Dans l'archive | |
+
+Un lecteur qui trouve `network` le garde, comme tout champ inconnu. Il ne l'ôte pas, et ne le copie pas sur un autre objet.
+
+**Le champ `vxlan` d'un VLAN n'aura jamais de sens.** Un témoin l'emploie comme champ inconnu : kyfTopo le garde, et n'y lira rien. Le numéro d'un réseau VXLAN (VNI) ira dans le `network` de l'équipement qui le porte, car deux équipements peuvent en donner un différent au même VLAN.
+
+Sous `images/`, un autre programme n'écrit que les images des notes.
+
+## Les témoins
+
+`testdata/format/format-1.kyftopo` a chaque champ et chaque mot du format de la première version, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `format-1-zones.kyftopo` a des zones, des notes, une image et des relations, avec un mot inconnu dans chacune de leurs listes fermées. `format-1-details.kyftopo` a chaque champ de `details`, des VLAN enrichis et des points de la revue à ne plus dire, avec de l'inconnu à chacun de ces niveaux. `format-1-reseau-a-venir.kyftopo` a `network` à chacune de ses places, sauf sur une relation : `format-1-tunnel-a-venir.kyftopo` l'a sur un tunnel. `mots-inconnus.kyftopo` a un mot inconnu dans chaque liste fermée de la première version.

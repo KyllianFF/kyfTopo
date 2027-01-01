@@ -236,6 +236,10 @@ fn said(loss: Loss, number: usize) -> Option<String> {
             "agrégat devient un dessin et du texte",
             "agrégats deviennent un dessin et du texte",
         ),
+        Loss::Negotiation => all(
+            "agrégat n'y dit plus s'il est en LACP ou statique",
+            "agrégats n'y disent plus s'ils sont en LACP ou statiques",
+        ),
         Loss::WaitingLabel => all(
             "étiquette sans place sur le plan ne se voit pas, mais reste dans les données du câble",
             "étiquettes sans place sur le plan ne se voient pas, mais restent dans les données des câbles",

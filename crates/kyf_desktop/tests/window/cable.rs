@@ -396,7 +396,7 @@ fn le_nom_d_un_bout_mene_a_l_equipement() {
 /// Deux câbles se réunissent aux deux bouts, en un seul pas que Ctrl+Z défait. En bas aussi.
 #[test]
 fn deux_cables_se_reunissent_depuis_le_tiroir() {
-    for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+    for size in [[470.0, 540.0], [700.0, 700.0], [900.0, 700.0], [1280.0, 800.0]] {
         let mut window = sized(size, Sample::Siege);
         both(&mut window);
         let before = document(&window);
@@ -425,6 +425,9 @@ fn deux_cables_se_reunissent_depuis_le_tiroir() {
     }
 }
 
+/// Ce que dit un agrégat dont la négociation n'est pas connue.
+const UNSAID: &str = "Non précisé";
+
 fn is_on(window: &Window, name: &str) -> bool {
     let node = find(window, Role::RadioButton, name).unwrap();
     node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
@@ -439,11 +442,15 @@ fn lacps(window: &Window) -> [Option<Lacp>; 2] {
     })
 }
 
-/// LACP est proposé, « actif » aux deux bouts. « Statique » se choisit avant, chaque bout se règle après, un pas chacun.
+/// Rien n'est affirmé d'office. « LACP », actif aux deux bouts, ou « Statique » se choisit avant ; chaque bout se règle après, un pas chacun.
 #[test]
 fn la_negociation_se_choisit_avant_et_se_regle_apres() {
     for size in [[470.0, 540.0], [1280.0, 800.0]] {
-        for (choice, wanted) in [(None, Some(Lacp::Active)), (Some("Statique"), None)] {
+        for (choice, wanted) in [
+            (None, None),
+            (Some("LACP"), Some(Lacp::Active)),
+            (Some("Statique"), Some(Lacp::Static)),
+        ] {
             let mut window = sized(size, Sample::Siege);
             twin(&mut window);
             let start = document(&window);
@@ -451,10 +458,10 @@ fn la_negociation_se_choisit_avant_et_se_regle_apres() {
             pair(&mut window);
             alt_enter(&mut window);
             press(&mut window, Role::Button, UNITE);
-            assert!(is_on(&window, "LACP") && !is_on(&window, "Statique"));
+            assert!(is_on(&window, UNSAID) && !is_on(&window, "LACP") && !is_on(&window, "Statique"));
             if let Some(choice) = choice {
                 press(&mut window, Role::RadioButton, choice);
-                assert!(is_on(&window, choice) && !is_on(&window, "LACP"));
+                assert!(is_on(&window, choice) && !is_on(&window, UNSAID));
                 assert_eq!(document(&window), start, "rien ne se crée encore");
             }
             press(&mut window, Role::Button, NOW);
@@ -469,10 +476,20 @@ fn la_negociation_se_choisit_avant_et_se_regle_apres() {
             }
             press(&mut window, Role::Button, NOW);
             assert_eq!(lacps(&window), [wanted; 2], "{size:?}");
+            let now = match choice {
+                None => UNSAID,
+                Some("LACP") => "LACP actif",
+                Some(choice) => choice,
+            };
+            assert!(is_on(&window, now), "{now}");
             let made = document(&window);
             press(&mut window, Role::RadioButton, "LACP passif");
             assert_eq!(lacps(&window), [Some(Lacp::Passive), wanted], "{size:?}");
             assert!(is_on(&window, "LACP passif"));
+            // On peut aussi revenir à ne rien dire.
+            press(&mut window, Role::RadioButton, UNSAID);
+            assert_eq!(lacps(&window), [None, wanted], "{size:?}");
+            undo(&mut window);
             undo(&mut window);
             assert_eq!(document(&window), made, "{size:?}");
             window.state_mut().session_mut().freeze(true);
@@ -492,8 +509,8 @@ fn la_negociation_se_change_aux_fleches() {
     for _ in 0..2 {
         key(&mut window, Key::Tab);
     }
-    assert_eq!(focused(&window).as_deref(), Some("LACP"));
-    key(&mut window, Key::ArrowRight);
+    assert_eq!(focused(&window).as_deref(), Some(UNSAID));
+    key(&mut window, Key::ArrowLeft);
     assert_eq!(focused(&window).as_deref(), Some("Statique"));
     assert!(is_on(&window, "Statique"));
     key(&mut window, Key::Escape);
@@ -629,6 +646,7 @@ fn reunir_se_lit_dans_la_bande_en_contraste_eleve() {
         (Role::Button, NOW),
         (Role::RadioButton, "LACP"),
         (Role::RadioButton, "Statique"),
+        (Role::RadioButton, UNSAID),
     ] {
         let place = find(&window, role, name).unwrap().rect();
         let mut fill = None;
@@ -913,17 +931,27 @@ fn des_cables_reunis_menent_a_leur_agregat() {
     );
 }
 
-/// À toutes les tailles, rien de ce qui se touche ne sort du tiroir ni ne se recouvre.
+/// La largeur d'un texte en gras, comme celui d'une part retenue.
+fn strong_width(window: &Window, text: &str) -> f32 {
+    window.ctx.fonts_mut(|fonts| {
+        let font = theme::strong(theme::TEXT);
+        let galley = fonts.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE);
+        galley.size().x
+    })
+}
+
+/// À toutes les tailles, rien de ce qui se touche ne sort du tiroir ni ne se recouvre, et chaque choix tient dans sa part.
 #[test]
 fn rien_ne_deborde_du_tiroir() {
     for size in [
         [470.0, 540.0],
         [620.0, 540.0],
+        [700.0, 700.0],
         [900.0, 700.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
     ] {
-        for scene in 0..3 {
+        for scene in 0..4 {
             let mut window = sized(size, Sample::Siege);
             match scene {
                 0 => cable(&mut window, "SW-Etage2"),
@@ -937,6 +965,10 @@ fn rien_ne_deborde_du_tiroir() {
                     chosen_ports(&mut window, &names.iter().map(|name| &**name).collect::<Vec<_>>());
                     press(&mut window, Role::Button, UNITE);
                 }
+            }
+            if scene == 3 {
+                // L'agrégat fait, avec ses quatre négociations.
+                press(&mut window, Role::Button, NOW);
             }
             let drawer = area(&window, DRAWER);
             let inside = window.get_by(|node| {
@@ -958,6 +990,10 @@ fn rien_ne_deborde_du_tiroir() {
                         is_in || !drawer.contains(own.center()),
                         "{size:?} {scene} {name:?} {own:?}"
                     );
+                    if role == Role::RadioButton {
+                        let need = strong_width(&window, &name.unwrap_or_default()) + 6.0;
+                        assert!(own.width() >= need, "{size:?} {scene} {own:?} : il faut {need}");
+                    }
                 }
             }
         }
@@ -1037,7 +1073,13 @@ mod images {
             (Theme::Dark, "fonce"),
             (Theme::Dark, "contraste"),
         ] {
-            for size in [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+            for size in [
+                [470.0, 540.0],
+                [700.0, 700.0],
+                [900.0, 700.0],
+                [1280.0, 800.0],
+                [3440.0, 1440.0],
+            ] {
                 for (name, act) in scenes {
                     let file = format!("{name}-{tone}-{}x{}.png", size[0], size[1]);
                     if !only.split(',').all(|part| file.contains(part)) {

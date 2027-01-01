@@ -410,7 +410,6 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
             "Informations sur 5 ports\u{a0}: description, adresses MAC, autres adresses et VLAN de voix ou PVID",
             "Informations sur 1 câble\u{a0}: longueur",
             "Informations sur 1 VLAN\u{a0}: usage",
-            "Informations sur 1 agrégat\u{a0}: LACP",
             "Informations sur le schéma\u{a0}: description",
             "1 zone\u{a0}: «\u{a0}Local technique\u{a0}»",
             "1 texte libre",

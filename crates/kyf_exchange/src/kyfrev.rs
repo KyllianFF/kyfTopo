@@ -481,6 +481,8 @@ fn read_aggregates(
         let name = given(&mut aggregate.nom, is_last).take(&mut losses.wrong);
         let name = losses.line(&name.unwrap_or_default(), MAX_SHORT_TEXT);
         let vlans = losses.port_vlans(given(&mut aggregate.vlan, is_last));
+        let mode = given(&mut aggregate.mode, is_last);
+        let lacp = losses.negotiation(mode, given(&mut aggregate.lacp, is_last));
         report.add_losses(losses);
         aggregates.push(Aggregate {
             id: object_id(aggregate.id.as_deref())?,
@@ -492,7 +494,7 @@ fn read_aggregates(
             },
             members,
             vlans,
-            lacp: None,
+            lacp,
         });
     }
     Ok(aggregates)

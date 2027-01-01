@@ -167,7 +167,7 @@ impl Dice {
             link.details = self.rarely(Self::link_details);
         }
         for group in groups {
-            group.lacp = self.maybe(|dice| dice.one(&[Lacp::Active, Lacp::Passive]));
+            group.lacp = self.maybe(|dice| dice.one(&[Lacp::Active, Lacp::Passive, Lacp::Static]));
         }
         for vlan in vlans {
             vlan.details = self
