@@ -1443,7 +1443,7 @@ fn la_facade_ne_montre_que_les_prises() {
         let own = cells(&window);
         assert_eq!(own.len(), 24, "{size:?}");
         assert!(own.iter().all(|(name, _)| name.starts_with("1/")));
-        assert!(shown(&window, "37 libres"), "le compte ne change pas");
+        assert!(shown(&window, "24 libres"), "un VLAN n'est pas une prise libre");
         let window = with_ports(size, &vlans);
         assert!(window.query_by_role_and_label(Role::ListBox, "Façade").is_none());
         let list = window.get_by_role_and_label(Role::ListBox, "Ports");

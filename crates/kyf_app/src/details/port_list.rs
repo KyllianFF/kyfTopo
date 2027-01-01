@@ -200,8 +200,11 @@ pub fn port_list(document: &Document, device: &ObjectId) -> PortList {
         .collect();
     let count = |counts: &dyn Fn(&&PortLine) -> bool| lines.iter().filter(counts).count();
     let trunks = count(&|line| line.mode == Some(PortMode::Trunk));
+    // Un VLAN ou une boucle n'est pas une prise libre. Sans aucune prise, comme un nuage, tout compte.
+    let has_sockets = lines.iter().any(|line| line.is_socket);
+    let free = count(&|line| line.is_free && (line.is_socket || !has_sockets));
     PortList {
-        summary: summary(count(&|line| line.is_free), trunks),
+        summary: summary(free, trunks),
         lines,
     }
 }
