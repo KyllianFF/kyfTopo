@@ -60,6 +60,7 @@ impl Tags {
             mode: random.one(&[PortMode::Access, PortMode::Trunk, PortMode::Hybrid]),
             untagged: random.chance(2).then(|| self.vlan()),
             tagged: VlanList::parse(&list.join(",")),
+            voice: None,
         })
     }
 }
@@ -140,6 +141,7 @@ fn document(random: &mut Random) -> Document {
             tags.name("Vlan")
         },
         color: None,
+        details: None,
     });
     let vlans = vlans.collect();
     Document::new("Titre", devices, links)

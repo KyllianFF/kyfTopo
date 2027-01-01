@@ -20,6 +20,7 @@ fn vlans(text: &str) -> Option<PortVlans> {
         mode,
         untagged,
         tagged,
+        voice: None,
     })
 }
 

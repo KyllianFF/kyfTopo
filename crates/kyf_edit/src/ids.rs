@@ -30,6 +30,9 @@ impl Ids {
         let areas = document.areas().iter().map(|area| &area.id);
         let notes = document.notes().iter().map(|note| &note.id);
         let relations = document.relations().iter().map(|relation| &relation.id);
+        // Un point ignoré peut citer un objet parti : il ne doit pas se mettre à parler d'un nouveau.
+        let ignored = document.ignored().iter().flat_map(|own| &own.objects);
+        let ignored = ignored.flat_map(|own| [&own.object].into_iter().chain(&own.port));
         pages
             .chain(devices)
             .chain(links)
@@ -38,6 +41,7 @@ impl Ids {
             .chain(areas)
             .chain(notes)
             .chain(relations)
+            .chain(ignored)
             .cloned()
             .collect()
     }

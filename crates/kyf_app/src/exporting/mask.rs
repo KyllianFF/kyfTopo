@@ -8,12 +8,13 @@
 //! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
 //! collé se lit dans les deux sens : voir `inside`.
 
+pub use details::{addresses, has_unseen_address};
 use drawn::Drawn;
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
-    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE,
-    ModelError, ObjectId, Page, Vlan, one_line, shorten,
+    Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
+    MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
 };
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -21,6 +22,7 @@ use std::net::IpAddr;
 use std::ops::Range;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 
+mod details;
 mod drawn;
 mod inside;
 mod written;
@@ -264,6 +266,7 @@ impl Mask {
                 let rank = *this.names.entry(own.text()).or_insert(next);
                 relief.name(&own, Stand::Device(rank));
             }
+            this.aliases(document, &mut relief);
             // « srv-paie » dit « srv-paie.banque.lan ». Un équipement qui porte ce nom court garde le sien.
             let mut names: Vec<_> = this.names.iter().collect();
             names.sort_by_key(|(_, rank)| **rank);
@@ -279,21 +282,18 @@ impl Mask {
         }
         if hidden.addresses {
             seen.clear();
-            for device in document.devices() {
-                let ports = device.interfaces.iter().map(|port| &port.address);
-                for address in [&device.address].into_iter().chain(ports).flatten() {
-                    let whole = Plain::new(&one_line(address));
-                    if whole.signs.is_empty() || !seen.insert(address) {
-                        continue;
-                    }
-                    let rank = this.address(address);
-                    let (own, around) = read_field(&whole.signs);
-                    if own.is_empty() {
-                        relief.field(&whole, Stand::Address(rank));
-                    }
-                    for range in around.into_iter().filter(|_| !own.is_empty()) {
-                        relief.pieces(&whole, range, true);
-                    }
+            for address in addresses(document) {
+                let whole = Plain::new(&one_line(address));
+                if whole.signs.is_empty() || !seen.insert(address) {
+                    continue;
+                }
+                let rank = this.address(address);
+                let (own, around) = read_field(&whole.signs);
+                if own.is_empty() {
+                    relief.field(&whole, Stand::Address(rank));
+                }
+                for range in around.into_iter().filter(|_| !own.is_empty()) {
+                    relief.pieces(&whole, range, true);
                 }
             }
             for (address, rank) in &this.addresses {
@@ -518,36 +518,97 @@ impl Mask {
             return Ok(document.clone());
         }
         let title = shorten(&self.text(document.title()), MAX_TITLE).0;
+        let description = self.lines(document.description(), MAX_LONG_DETAIL);
+        let mut ignored = document.ignored().to_vec();
+        self.ignored(&mut ignored);
         let mut devices = document.devices().to_vec();
         for device in &mut devices {
             self.device(device);
         }
         let mut groups = document.aggregates().to_vec();
+        // Ici et plus bas, chaque champ est nommé : un nouveau ne se compile pas sans que l'on décide de ce qu'il devient.
         for group in &mut groups {
-            group.name = shorten(&self.text(&group.name), MAX_SHORT_TEXT).0;
+            let Aggregate {
+                name,
+                id: _,
+                device: _,
+                members: _,
+                vlans: _,
+                lacp: _,
+            } = group;
+            *name = shorten(&self.text(name), MAX_SHORT_TEXT).0;
         }
         let mut vlans = document.vlans().to_vec();
         for vlan in &mut vlans {
-            vlan.name = shorten(&self.text(&vlan.name), MAX_SHORT_TEXT).0;
+            let Vlan {
+                name,
+                details,
+                id: _,
+                number: _,
+                color: _,
+            } = vlan;
+            *name = shorten(&self.text(name), MAX_SHORT_TEXT).0;
+            if let Some(details) = details {
+                self.vlan_details(details);
+            }
         }
         let mut pages = document.pages().to_vec();
-        for page in &mut pages {
-            page.name = shorten(&self.text(&page.name), MAX_PAGE_NAME).0;
+        for Page { name, id: _ } in &mut pages {
+            *name = shorten(&self.text(name), MAX_PAGE_NAME).0;
         }
-        let links = document.links().to_vec();
+        let mut links = document.links().to_vec();
+        for link in &mut links {
+            let Link {
+                details,
+                id: _,
+                a: _,
+                b: _,
+                medium: _,
+                style: _,
+                shape: _,
+                page: _,
+                waypoints: _,
+                landing: _,
+                bend: _,
+                elsewhere: _,
+                speed: _,
+                shows_ports: _,
+            } = link;
+            if let Some(details) = details {
+                self.link_details(details);
+            }
+        }
         let drawn = Drawn::of(document).masked(self);
-        made(document, title, pages, (devices, links), groups, vlans, drawn)
+        let about = About {
+            title,
+            description,
+            ignored,
+        };
+        made(document, about, pages, (devices, links), groups, vlans, drawn)
     }
 
     fn device(&mut self, device: &mut Device) {
+        let Device {
+            kind,
+            name,
+            address: own_address,
+            interfaces,
+            details,
+            id: _,
+            position: _,
+            size: _,
+            page: _,
+            elsewhere: _,
+            locked: _,
+            group: _,
+        } = device;
         // Un type que nous ne connaissons pas est un texte libre, venu d'un fichier.
-        if kyf_catalog::find(&device.kind).is_none() {
-            device.kind = shorten(&self.text(&device.kind), MAX_KIND).0.into();
+        if kyf_catalog::find(kind).is_none() {
+            *kind = shorten(&self.text(kind), MAX_KIND).0.into();
         }
-        let name = plain(&device.name);
-        device.name = match self.names.get(&name) {
+        *name = match self.names.get(&plain(name)) {
             Some(rank) => Stand::Device(*rank).text(),
-            None => shorten(&self.text(&device.name), MAX_NAME).0,
+            None => shorten(&self.text(name), MAX_NAME).0,
         };
         let address = |mask: &mut Self, text: &mut Option<String>| {
             let Some(own) = text else { return };
@@ -557,10 +618,30 @@ impl Mask {
                 shorten(&mask.text(own), MAX_SHORT_TEXT).0
             };
         };
-        address(self, &mut device.address);
-        for port in &mut device.interfaces {
-            address(self, &mut port.address);
-            port.name = shorten(&self.text(&port.name), MAX_SHORT_TEXT).0;
+        address(self, own_address);
+        for port in interfaces {
+            let Interface {
+                name,
+                address: own,
+                details,
+                id: _,
+                kind: _,
+                nature: _,
+                role: _,
+                speed: _,
+                shared: _,
+                disabled: _,
+                wired_elsewhere: _,
+                vlans: _,
+            } = port;
+            address(self, own);
+            *name = shorten(&self.text(name), MAX_SHORT_TEXT).0;
+            if let Some(details) = details {
+                self.port_details(details);
+            }
+        }
+        if let Some(details) = details {
+            self.device_details(details);
         }
     }
 
@@ -588,27 +669,48 @@ impl Renamed {
         let (mut groups, mut vlans) = (document.aggregates().to_vec(), document.vlans().to_vec());
         let mut pages = document.pages().to_vec();
         let names = rename_ids(&mut devices, &mut links, &mut groups, &mut vlans);
+        for (rank, (old, new)) in document.devices().iter().zip(&mut devices).enumerate() {
+            details::rename_parents(rank, &old.interfaces, &mut new.interfaces);
+        }
         let sheets = rename_pages(&mut pages, &mut devices, &mut links);
         let drawn = Drawn::of(document).renamed(&names, &sheets, &mut devices);
         let both = document.links().iter().zip(&links);
         let ids = both.map(|(old, new)| (old.id.clone(), new.id.clone())).collect();
-        let title = document.title().to_owned();
-        let document = made(document, title, pages, (devices, links), groups, vlans, drawn)?;
-        Ok(Self { document, links: ids })
+        let about = About {
+            title: document.title().to_owned(),
+            description: document.description().to_owned(),
+            ignored: Vec::new(),
+        };
+        let own = made(document, about, pages, (devices, links), groups, vlans, drawn)?;
+        let ignored = details::rename_cited(document, &own);
+        Ok(Self {
+            document: own.with_ignored(ignored)?,
+            links: ids,
+        })
     }
+}
+
+/// Ce qu'un schéma dit de lui-même.
+struct About {
+    title: String,
+    description: String,
+    ignored: Vec<Ignored>,
 }
 
 /// Le même schéma, avec ces objets.
 fn made(
     document: &Document,
-    title: String,
+    about: About,
     pages: Vec<Page>,
     (devices, links): (Vec<Device>, Vec<Link>),
     groups: Vec<Aggregate>,
     vlans: Vec<Vlan>,
     drawn: Drawn,
 ) -> Result<Document, ModelError> {
-    Ok(Document::paged(title, pages, devices, links)?
+    Ok(Document::paged(about.title, pages, devices, links)?
+        .with_description(about.description)?
+        .with_ignored(about.ignored)?
+        .with_view(document.view())
         .with_aggregates(groups)?
         .with_vlans(vlans)?
         .with_areas(drawn.areas)?
@@ -640,6 +742,7 @@ pub fn free_texts(document: &Document) -> impl Iterator<Item = (Option<Place>, &
         .chain(groups.map(|group| (Some(Place::AggregateName), &*group.name)))
         .chain(vlans.map(|vlan| (Some(Place::VlanName), &*vlan.name)))
         .chain(drawn::texts(document).map(|(place, text)| (Some(place), text)))
+        .chain(details::texts(document).map(|(place, text)| (Some(place), text)))
 }
 
 /// Vrai si un fichier de kyfTopo écrit le numéro d'un VLAN : ceux du schéma, de ses ports et de ses agrégats, montrés par le plan ou non.
@@ -649,7 +752,8 @@ pub fn has_vlan_numbers(document: &Document) -> bool {
     let mut vlans = ports
         .filter_map(|port| port.vlans.as_ref())
         .chain(groups.filter_map(|group| group.vlans.as_ref()));
-    !document.vlans().is_empty() || vlans.any(|own| own.untagged.is_some() || own.tagged.is_some())
+    let is_told = |own: &PortVlans| own.untagged.is_some() || own.tagged.is_some() || own.voice.is_some();
+    !document.vlans().is_empty() || vlans.any(is_told)
 }
 
 /// Des identifiants neufs, qui ne disent rien. Rend ceux des équipements, d'avant à après.

@@ -920,6 +920,7 @@ impl<'a, 'w> Reader<'a, 'w> {
             number,
             name: short,
             color: None,
+            details: None,
         });
         true
     }

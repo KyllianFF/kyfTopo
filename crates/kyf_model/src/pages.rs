@@ -292,6 +292,7 @@ impl Document {
             landing,
             bend,
             elsewhere: Vec::new(),
+            details: link.details.clone(),
             ..*link
         }
     }
@@ -404,6 +405,9 @@ impl Document {
             areas,
             notes,
             relations,
+            description: self.description.clone(),
+            view: self.view,
+            ignored: self.ignored.clone(),
             index,
             sizes,
         })
@@ -494,6 +498,7 @@ mod tests {
             number: VlanId::MIN,
             name: "Voix".to_owned(),
             color: None,
+            details: None,
         };
         let document = document.with_aggregates(aggregates).unwrap();
         let document = document.with_vlans(vec![vlan]).unwrap();
@@ -745,6 +750,7 @@ mod tests {
             number: VlanId::MIN,
             name: String::new(),
             color: None,
+            details: None,
         };
         assert_eq!(document.with_vlans(vec![vlan]).unwrap_err().code(), "MDL-001");
     }

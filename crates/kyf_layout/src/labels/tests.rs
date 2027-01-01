@@ -15,6 +15,7 @@ fn access(number: u16) -> PortVlans {
         mode: PortMode::Access,
         untagged: vlan(number),
         tagged: None,
+        voice: None,
     }
 }
 
@@ -23,6 +24,7 @@ fn trunk(untagged: u16, tagged: &str) -> PortVlans {
         mode: PortMode::Trunk,
         untagged: vlan(untagged),
         tagged: VlanList::parse(tagged),
+        voice: None,
     }
 }
 
@@ -61,6 +63,7 @@ fn pair(cables: &[(&str, &str, Option<PortVlans>)]) -> Document {
         number: vlan(number).unwrap(),
         name: String::new(),
         color: Some(Color(color)),
+        details: None,
     });
     Document::new("Essai", devices, links.collect())
         .unwrap()
@@ -223,6 +226,7 @@ fn un_agregat_garde_ses_ports_sans_nom() {
         name: "Po1".to_owned(),
         members: vec![port_id(0), port_id(1)],
         vlans: None,
+        lacp: None,
     };
     let document = document.with_aggregates(vec![aggregate.clone()]).unwrap();
     // En face, sans agrégat, il n'y a rien à dire.

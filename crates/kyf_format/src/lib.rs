@@ -4,6 +4,7 @@
 //! que cette version ne connaît pas revient dans [`Kept`], et se réécrit.
 
 mod archive;
+mod details;
 mod error;
 mod forgotten;
 mod images;

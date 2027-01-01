@@ -5,12 +5,7 @@ use kyf_model::{Cabling, Document, Patch, Settings};
 
 /// Rien d'autre ne change : ni un équipement, ni un câble qui a sa forme, ni un tracé posé à la main, ni le rangement en peigne.
 pub fn plan(document: &Document, setting: ViewSetting) -> Transaction {
-    let before = Settings {
-        title: document.title().to_owned(),
-        vlans: document.vlans().to_vec(),
-        cabling: document.cabling(),
-        labels: document.labels(),
-    };
+    let before = Settings::of(document);
     let mut after = before.clone();
     match setting {
         ViewSetting::Labels(labels) => after.labels = labels,
