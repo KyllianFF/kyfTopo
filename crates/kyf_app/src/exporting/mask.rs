@@ -11,6 +11,7 @@
 use super::{Unmade, going};
 pub use details::{addresses, has_unseen_address};
 use drawn::Drawn;
+pub use drawn::has_card;
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
@@ -23,6 +24,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::ops::Range;
+use veil::VEIL;
 pub(crate) use veil::without_addresses;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 

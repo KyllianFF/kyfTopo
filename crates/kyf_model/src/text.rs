@@ -114,6 +114,89 @@ pub fn shorten(text: &str, max: usize) -> (String, bool) {
     (line, false)
 }
 
+/// Une colonne plus large que cela n'aligne plus les suivantes.
+const WIDEST_COLUMN: usize = 40;
+
+/// Un texte de plusieurs lignes, tel qu'il se lit sur le plan : sans signe caché ni changement du sens d'écriture, les espaces gardés, et
+/// les tabulations changées en espaces qui alignent leurs colonnes. Ni ligne blanche au début, ni à la fin. Le nettoyer deux fois ne
+/// change rien.
+pub fn many_lines(text: &str) -> String {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    let mut lines: Vec<String> = text.split('\n').map(visible).collect();
+    if text.contains('\t') {
+        lines = aligned(&lines);
+    }
+    let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
+    let first = lines.iter().take_while(|line| line.is_empty()).count();
+    let last = lines.iter().rposition(|line| !line.is_empty());
+    let kept = last.and_then(|last| lines.get(first..=last));
+    kept.unwrap_or_default().join("\n")
+}
+
+/// Une ligne sans signe caché. Ses espaces et ses tabulations restent.
+fn visible(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    let mut last = None;
+    let mut signs = text.chars().peekable();
+    while let Some(one) = signs.next() {
+        if let Some(joined) = last.and_then(|letter| accented(letter, one)) {
+            line.pop();
+            line.push(joined);
+            last = Some(joined);
+            continue;
+        }
+        let is_space = one.is_whitespace();
+        if !is_space && (is_blank(one) || is_hidden(one)) && !holds_emoji(last, one, signs.peek().copied()) {
+            continue;
+        }
+        let one = match one {
+            // Une espace insécable, ou fine, reste telle quelle : l'écriture française en a besoin.
+            '\t' | '\u{a0}' | '\u{2009}' | '\u{202f}' => one,
+            _ if is_space => ' ',
+            _ => one,
+        };
+        line.push(one);
+        last = Some(one);
+    }
+    line
+}
+
+/// Chaque colonne à la largeur de son texte le plus long, et deux espaces entre deux colonnes.
+fn aligned(lines: &[String]) -> Vec<String> {
+    let mut widths: Vec<usize> = Vec::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split('\t').collect();
+        // La dernière ne pousse rien.
+        let pushing = cells.len().saturating_sub(1);
+        for (rank, cell) in cells.iter().take(pushing).enumerate() {
+            let width = cell.trim_end().chars().count().min(WIDEST_COLUMN);
+            match widths.get_mut(rank) {
+                Some(own) => *own = width.max(*own),
+                None => widths.push(width),
+            }
+        }
+    }
+    let line = |line: &String| {
+        let mut out = String::with_capacity(line.len());
+        let mut cells = line.split('\t').enumerate().peekable();
+        while let Some((rank, cell)) = cells.next() {
+            if cells.peek().is_none() {
+                out.push_str(cell);
+                break;
+            }
+            let cell = cell.trim_end();
+            out.push_str(cell);
+            let width = widths.get(rank).copied().unwrap_or_default();
+            let gap = width.saturating_sub(cell.chars().count()) + 2;
+            out.extend(std::iter::repeat_n(' ', gap));
+        }
+        out
+    };
+    lines.iter().map(line).collect()
+}
+
 /// Le texte tel qu'il se cherche : en minuscules, sans accents. Couvre les lettres latines d'Europe de l'Ouest.
 pub fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -249,6 +332,27 @@ mod tests {
         // Une lettre sans forme jointe, ou un accent seul, restent.
         for text in ["x\u{301}", "\u{301}", "e \u{301}"] {
             assert_eq!(one_line(text), text);
+        }
+    }
+
+    #[test]
+    fn un_texte_de_plusieurs_lignes_garde_ses_espaces_et_aligne_ses_colonnes() {
+        for (text, kept) in [
+            (
+                "10.0.10.0/24  SW-Core\n0.0.0.0/0     10.0.99.2",
+                "10.0.10.0/24  SW-Core\n0.0.0.0/0     10.0.99.2",
+            ),
+            (
+                "10.0.10.0/24\tSW-Core\tGi1/0/1\r\n0.0.0.0/0\t10.0.99.2\tGi1",
+                "10.0.10.0/24  SW-Core    Gi1/0/1\n0.0.0.0/0     10.0.99.2  Gi1",
+            ),
+            ("\n \n  a\u{202e}b \n\n c\r\n\u{2067}\n", "  ab\n\n c"),
+            ("Attention\u{a0}: 1\u{202f}000", "Attention\u{a0}: 1\u{202f}000"),
+            ("e\u{301}te\u{301} 👨\u{200d}👩", "été 👨\u{200d}👩"),
+            (" \t\n\u{200b}", ""),
+        ] {
+            assert_eq!(many_lines(text), kept, "{}", text.escape_unicode());
+            assert_eq!(many_lines(kept), kept, "{}", text.escape_unicode());
         }
     }
 

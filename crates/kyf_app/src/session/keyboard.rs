@@ -6,6 +6,7 @@
 use super::{Insets, MIN_TARGET, Session};
 use crate::area_texts;
 use crate::focus::Target;
+use crate::note_texts;
 use crate::texts;
 use kyf_model::{Device, ObjectId};
 use kyf_scene::{Item, MIN_ZOOM, Point, Rect, Shape, View};
@@ -66,7 +67,11 @@ impl Session {
                     Target::Device(_) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Area(_) => false,
+                    Target::Cable(_)
+                    | Target::Cables(_)
+                    | Target::Exit(_)
+                    | Target::Area(_)
+                    | Target::Note(_) => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -105,11 +110,12 @@ impl Session {
                 Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
                 Target::Exit(rank) => self.plan.leaving(*rank).next(),
                 Target::Area(rank) => shown.areas().get(*rank).map(|area| &area.id),
+                Target::Note(rank) => shown.notes().get(*rank).map(|note| &note.id),
                 Target::Cables(_) => None,
             };
             if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
                 all.push((stops.remove(rank), true));
-            } else if matches!(target, Target::Device(_) | Target::Area(_))
+            } else if matches!(target, Target::Device(_) | Target::Area(_) | Target::Note(_))
                 && self
                     .place_of(*target)
                     .is_some_and(|place| screen.intersects(&place))
@@ -151,7 +157,8 @@ impl Session {
             max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
         let fits = place.width() <= area.width() && place.height() <= area.height();
-        if self.sheet.rank(id).is_some() || fits && self.area(id).is_some() {
+        let is_drawn = || self.area(id).is_some() || self.note(id).is_some();
+        if self.sheet.rank(id).is_some() || fits && is_drawn() {
             self.slide_to(&place, insets);
         } else if !area.intersects(&place) {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
@@ -194,12 +201,14 @@ impl Session {
         }
     }
 
-    /// Fait glisser la vue juste assez pour montrer les équipements et les zones choisis entre les barres.
+    /// Fait glisser la vue juste assez pour montrer les équipements, les zones et les notes choisis entre les barres.
     pub(crate) fn show_selection(&mut self) {
         let chosen = self.selection().iter().filter_map(|id| self.sheet.device(id));
         let places = chosen.map(|device| self.place_of_device(device));
         let areas = self.selected_areas().into_iter();
         let places = places.chain(areas.map(|area| self.place_of_area(area)));
+        let notes = self.selected_notes().into_iter();
+        let places = places.chain(notes.filter_map(|note| self.place_of_note(note)));
         if let Some(place) = places.reduce(|all, one| all.union(&one)) {
             self.slide_to(&place, self.room);
         }
@@ -237,9 +246,10 @@ impl Session {
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
         match self.sheet.device(id) {
             Some(device) => Some(self.place_of_device(device)),
-            None => match self.area(id) {
-                Some(area) => Some(self.place_of_area(area)),
-                None => self.place_of(self.target_of(id)?),
+            None => match (self.area(id), self.note(id)) {
+                (Some(area), _) => Some(self.place_of_area(area)),
+                (None, Some(note)) => self.place_of_note(note),
+                (None, None) => self.place_of(self.target_of(id)?),
             },
         }
     }
@@ -278,7 +288,9 @@ impl Session {
         let order = &self.plan.order;
         let device = |target: &Target| match target {
             Target::Device(_) => self.objects(*target).into_iter().next(),
-            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Area(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Area(_) | Target::Note(_) => {
+                None
+            }
         };
         if forward {
             order[place + 1..].iter().find_map(device)
@@ -299,6 +311,9 @@ impl Session {
         if let Some(area) = self.area(id) {
             let inside = self.inside(std::slice::from_ref(id));
             return Some(area_texts::spoken(area, &self.sheet, &inside, chosen));
+        }
+        if let Some(note) = self.note(id) {
+            return Some(note_texts::spoken(note, chosen));
         }
         if let Some(Target::Exit(rank)) = self.target_of(id) {
             return self.spoken_exit(rank, chosen);
@@ -361,6 +376,8 @@ impl Session {
             self.place_of_device(device)
         } else if let Some(area) = self.area(id) {
             self.place_of_area(area)
+        } else if let Some(note) = self.note(id) {
+            self.place_of_note(note)?
         } else {
             let link = self.link(id)?;
             let center = |id| Some(self.place_of_device(self.sheet.device(id)?).center());
@@ -414,6 +431,7 @@ impl Session {
                 let area = self.area(&shown.areas().get(rank)?.id)?;
                 Some(self.place_of_area(area))
             }
+            Target::Note(rank) => self.place_of_note(self.note(&shown.notes().get(rank)?.id)?),
             Target::Cables(_) => None,
         }
     }

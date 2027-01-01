@@ -880,7 +880,16 @@ const OURS: [&str; 11] = [
 ];
 
 /// Les décors que kyfTopo écrit.
-const DECORS: [&str; 6] = ["fond", "etiquette", "cercle", "brin", "zone", "titre"];
+const DECORS: [&str; 8] = [
+    "fond",
+    "etiquette",
+    "cercle",
+    "brin",
+    "zone",
+    "titre",
+    "note",
+    "signe",
+];
 
 /// Vrai si un câble de ce support a cette couleur, dans l'un de nos thèmes.
 fn is_medium_color(support: Option<&str>, color: &str) -> bool {

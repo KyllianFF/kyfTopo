@@ -13,8 +13,11 @@ use kyf_model::{
     VlanId, VlanLabels, VlanList, one_line,
 };
 
+use kyf_scene::font::Face;
 use kyf_scene::label::{Frame, Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
+use kyf_scene::note::Inside;
 use kyf_scene::path::Ellipse;
+use kyf_scene::sign::Drawn;
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Shape, Token, View};
 use std::collections::{HashMap, HashSet};
@@ -213,12 +216,54 @@ pub struct Title<'w> {
     pub text: &'w str,
 }
 
+/// Un texte ou une note, au-dessus des câbles et des titres.
+pub struct Note<'w> {
+    /// À partir de 1, du fond vers l'avant.
+    pub rank: usize,
+    pub place: Rect,
+    /// Le rayon de ses coins.
+    pub corner: f64,
+    pub ground: Option<Token>,
+    pub line: Option<Token>,
+    /// Où va son texte dans son cadre, et sa taille.
+    pub inside: Inside,
+    /// Vrai si ses colonnes s'alignent.
+    pub is_mono: bool,
+    /// Son signe, dans un carré de [`SIGN`].
+    pub sign: Option<Drawn>,
+    /// Ligne par ligne.
+    pub text: &'w str,
+}
+
+/// Le côté du carré où un signe se dessine.
+pub const SIGN: f64 = 24.0;
+
+/// Les lignes d'une note. Une espace de plus que la première deviendrait rien : elle est insécable.
+pub fn note_lines(text: &str) -> impl Iterator<Item = String> {
+    text.lines().map(|line| {
+        let mut signs = line.chars().peekable();
+        let mut is_start = true;
+        let mut own = String::with_capacity(line.len());
+        while let Some(one) = signs.next() {
+            let is_last = signs.peek() != Some(&' ');
+            own.push(if one == ' ' && (is_start || !is_last) {
+                '\u{a0}'
+            } else {
+                one
+            });
+            is_start = is_start && one == ' ';
+        }
+        own
+    })
+}
+
 /// Ce qui dessine dans un format. Il ne reçoit que ce que le plan montre, et ne voit jamais le document.
 pub trait Ink {
     /// Octets déjà écrits.
     fn len(&self) -> usize;
     fn zone(&mut self, zone: &Zone);
     fn title(&mut self, title: &Title);
+    fn note(&mut self, note: &Note);
     /// Vrai si ces dessins de types tiennent dans le fichier.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool;
     fn wire(&mut self, wire: &Wire);
@@ -247,6 +292,7 @@ pub fn draw<I: Ink>(
     writer.zones(drawing);
     writer.cables(layout, drawing);
     writer.titles(drawing);
+    writer.notes(drawing);
     writer.devices(drawing);
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
         writer.legend(&bounds);
@@ -357,6 +403,31 @@ impl<'a, I: Ink> Writer<'a, I> {
                 color: theme.title(title.name.token()),
                 ground: theme.washed(under),
                 text: &text,
+            });
+        }
+    }
+
+    // --- Les textes et les notes.
+
+    fn notes(&mut self, drawing: &Drawing) {
+        let notes = drawing.scene.items.iter().filter_map(|item| match &item.shape {
+            Shape::Note(note) => Some(note),
+            _ => None,
+        });
+        for (rank, note) in notes.enumerate() {
+            if self.is_full() {
+                return;
+            }
+            self.ink.note(&Note {
+                rank: rank + 1,
+                place: note.rect,
+                corner: kyf_scene::note::CORNER,
+                ground: note.look.ground(),
+                line: note.look.line(),
+                inside: note.inside(1.0),
+                is_mono: note.look.face() == Face::Mono,
+                sign: note.look.sign(Point::new(SIGN / 2.0, SIGN / 2.0), SIGN),
+                text: &note.text,
             });
         }
     }

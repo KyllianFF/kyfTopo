@@ -14,6 +14,7 @@ mod detail;
 mod device;
 mod history;
 mod ids;
+mod notes;
 mod pages;
 mod paste;
 mod port;
@@ -34,6 +35,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
+pub use notes::{NOTE_WIDTHS, NoteCommand, is_written};
 pub use pages::{PageCommand, Paged, page_name, plan_on};
 pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
@@ -45,8 +47,8 @@ pub use shift::reach;
 
 use kyf_model::{
     CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_AREA_NAME,
-    MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, Status, VlanId, VlanList,
+    MAX_MEMBERS, MAX_NAME, MAX_NOTE, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch,
+    PortMode, Position, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -280,6 +282,8 @@ pub enum Command {
     },
     /// Pose une zone, ou en règle.
     Areas(AreaCommand),
+    /// Pose un texte ou une note, ou en change.
+    Notes(NoteCommand),
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
     /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
@@ -613,6 +617,11 @@ pub enum Refusal {
     PageNameTooLong,
     /// Le nom d'une zone dépasse [`MAX_AREA_NAME`] caractères.
     AreaNameTooLong,
+    /// Le texte d'une note dépasse [`MAX_NOTE`] caractères.
+    NoteTooLong {
+        /// Combien il en a.
+        count: usize,
+    },
 }
 
 impl Refusal {
@@ -664,6 +673,7 @@ impl Refusal {
             Self::PageNameTooLong => "EDT-043",
             Self::DetailTooLong { .. } => "EDT-044",
             Self::AreaNameTooLong => "EDT-045",
+            Self::NoteTooLong { .. } => "EDT-046",
         }
     }
 }
@@ -777,6 +787,9 @@ impl fmt::Display for Refusal {
                     self.code()
                 )
             }
+            Self::NoteTooLong { .. } => {
+                write!(f, "{} : note de plus de {MAX_NOTE} caractères", self.code())
+            }
         }
     }
 }
@@ -817,6 +830,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         }
         Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::Areas(command) => areas::plan(document, command, ids),
+        Command::Notes(command) => notes::plan(document, command, ids),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {

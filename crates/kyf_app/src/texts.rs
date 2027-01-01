@@ -3,6 +3,7 @@
 use crate::area_texts;
 use crate::arrange;
 use crate::details;
+use crate::note_texts;
 use crate::page_texts;
 use crate::plan::Version;
 use crate::session::Refused;
@@ -574,6 +575,7 @@ pub fn refused(refused: &Refused) -> Notice {
         other => match other {
             Refused::Command(refusal) => details::refusal(refusal)
                 .or_else(|| area_texts::refusal(refusal))
+                .or_else(|| note_texts::refusal(refusal))
                 .or_else(|| arrange::refusal(refusal))
                 .or_else(|| page_texts::refusal(refusal)),
             _ => None,

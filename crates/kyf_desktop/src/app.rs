@@ -4,6 +4,7 @@ mod areas;
 mod cable;
 mod files;
 mod home;
+mod notes;
 mod pages;
 mod past;
 mod preferences;
@@ -49,12 +50,12 @@ use crate::versions::Versions;
 use crate::views;
 use crate::widgets::{Button, Keyed, Look, island};
 use crate::worker::Worker;
+use crate::writing::Writing;
 use eframe::egui::{
     self, Align, Align2, Color32, Context, Frame, Id, LayerId, Margin, Order, Rect, RichText, Sense, Ui,
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use files::Files;
-use kyf_app::area_texts;
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
 use kyf_app::files::{Disks, Folders, Work};
@@ -67,6 +68,7 @@ use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Effect, Input, Tools};
 use kyf_app::{AreaSetting, Command};
 use kyf_app::{Arrange, Side, arrange, samples, trial};
+use kyf_app::{area_texts, note_texts};
 use kyf_scene::Point;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -174,6 +176,7 @@ pub struct App {
     catalog: Catalog,
     insert: Insert,
     rename: Rename,
+    writing: Writing,
     cable_bar: CableBar,
     ports: Ports,
     drawer: Drawer,
@@ -318,6 +321,7 @@ impl App {
             catalog: Catalog::default(),
             insert: Insert::default(),
             rename: Rename::default(),
+            writing: Writing::default(),
             cable_bar: CableBar::default(),
             ports: Ports::default(),
             drawer: Drawer::default(),
@@ -563,6 +567,11 @@ impl App {
         if let Some(named) = named {
             self.name(ui, named, &bars);
         }
+        self.writing.guard(ui.ctx());
+        if let Some(written) = self.writing.left(ui) {
+            self.end_note(written, ui.ctx());
+            self.session_mut().go_to(None, bars.insets());
+        }
         if was_naming && !self.rename.is_open() {
             self.gives_up = self.rename.had_typed() && self.session().version() == before;
         }
@@ -585,8 +594,10 @@ impl App {
         if shows_ports && !asks && !searches {
             self.ports.turn(ui.ctx());
         }
-        let is_writing =
-            self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
+        let is_writing = self.insert.is_open()
+            || self.rename.is_open()
+            || self.writing.is_open()
+            || self.catalog.has_keyboard(ui.ctx());
         // Le menu « Affichage » reste ouvert pour comparer : annuler et rétablir en font partie.
         // Mais pas pendant une saisie, qui défait d'abord ce qui est tapé.
         let compares = !is_asking
@@ -694,7 +705,9 @@ impl App {
                 .tools
                 .tracing()
                 .map(|pattern| area_texts::armed(pattern.kind));
-            let hint = hint.or(traced);
+            let hint = hint
+                .or(traced)
+                .or_else(|| self.tools.writing().map(note_texts::armed));
             // Le menu des ports posé en bas dit déjà où l'on branche : la consigne serait dessous.
             let low = self.ports.low().filter(|_| self.asked().is_some());
             let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
@@ -731,9 +744,14 @@ impl App {
             links: self.tools.cable().is_some(),
             traces: self.tools.tracing().is_some(),
             pattern: self.tools.pattern(),
+            writes: self.tools.writing().is_some(),
+            note: self.tools.note_kind(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
-            types: self.properties.is_typing() || self.vlans.is_typing() || self.rename.is_typing(),
+            types: self.properties.is_typing()
+                || self.vlans.is_typing()
+                || self.rename.is_typing()
+                || self.writing.is_typing(),
             legend: self.legend.is_on(),
             pages: self.pages.is_open(),
             leaves_pages: self.pages.leaves(),
@@ -760,7 +778,7 @@ impl App {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
             self.tools.close_ports();
             self.ports.stay();
-            if !self.go_to_area(&id, ui.ctx()) {
+            if !self.go_to_area(&id, ui.ctx()) && !self.go_to_note(&id, ui.ctx()) {
                 self.page_of(&id, ui.ctx());
                 self.session_mut().reveal(&id);
             }
@@ -781,6 +799,7 @@ impl App {
                 Ask::Review => self.turn_review(ui),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Area(pick) => self.take_area(ui, pick, &bars),
+                Ask::Note(pick) => self.take_note(ui, pick, &bars),
                 Ask::Cables => {
                     if self.tools.swaps().is_some() {
                         self.tools.close_ports();
@@ -826,6 +845,7 @@ impl App {
                 Choice::Erase => self.erase(ui.ctx()),
                 Choice::Content => self.choose_content(ui.ctx()),
                 Choice::LockAreas(locked) => self.set_areas(AreaSetting::Locked(locked), ui.ctx()),
+                Choice::NoteKind(kind) => self.set_note_kind(kind, ui.ctx()),
             }
             self.linking(ui, &palette, &bars);
         }
@@ -859,7 +879,8 @@ impl App {
     fn clear_of_name(&self, ui: &Ui, bars: &Bars, bottom: f32) -> f32 {
         let said = ui.memory(|memory| memory.area_rect(Id::unique("Message")));
         // Celle d'une zone reste là où elle est : c'est le message qui s'écarte.
-        let bar = self.rename.area_place().map(|place| (None, place));
+        let bar = self.writing.place().or_else(|| self.rename.area_place());
+        let bar = bar.map(|place| (None, place));
         let name = self.rename.place().map(|(device, place)| (Some(device), place));
         let Some(((device, name), said)) = bar.or(name).zip(said) else {
             return bottom;
@@ -954,7 +975,8 @@ impl App {
         }
         // Un lecteur d'écran appuie sans quitter le champ.
         self.keep_field(ui.ctx());
-        if matches!(action, Action::Connect | Action::Area) {
+        self.keep_note(ui.ctx());
+        if matches!(action, Action::Connect | Action::Area | Action::Text) {
             self.notices.clear();
         }
         let (session, clipboard) = self.open.desk();
@@ -1053,7 +1075,8 @@ impl App {
                     .open(here, from.or_else(|| self.ringed(ui)), typed(ctx));
                 ctx.request_repaint();
             }
-            Effect::Rename(id) if self.name_area(ui, &id, bars) => {}
+            Effect::Write(pen) => self.begin_note(ctx, pen, String::new()),
+            Effect::Rename(id) if self.name_area(ui, &id, bars) || self.write_note(ctx, &id, bars) => {}
             Effect::Rename(id) => {
                 let device = self.session().document().device(&id);
                 if let Some(name) = device.map(|device| device.name.clone()) {
@@ -1097,7 +1120,9 @@ impl App {
                 let keyboard = self.keyboard.filter(|(id, _)| ctx.read_response(*id).is_some());
                 let elsewhere = keyboard.filter(|(id, _)| !self.catalog.holds(*id));
                 let is_in_field = elsewhere.is_some_and(|(id, is_field)| is_field || self.search.holds(id));
-                if let Some(device) = self.rename.close() {
+                if self.drop_note(ui, bars) {
+                    // Rien d'autre ne se ferme.
+                } else if let Some(device) = self.rename.close() {
                     self.give_keyboard(ui, &device, bars);
                 } else if self.insert.close() {
                     ctx.request_repaint();
@@ -1194,6 +1219,7 @@ impl App {
     /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
+        self.show_note(ui, palette, bars);
         // Le plan glisse encore pour le tiroir ou la revue : la petite barre changerait de place en route.
         let has_drawer = self.side_room().is_some();
         let slides = (has_drawer && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO)
@@ -1203,6 +1229,7 @@ impl App {
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
             || self.rename.is_on_plan()
+            || self.writing.is_open()
             || self.catalog.is_open()
             || self.insert.is_open()
             || self.drawer.height() > 0.0
@@ -1223,8 +1250,13 @@ impl App {
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
         }
         // Un équipement que l'on regarde seulement n'a pas la sienne : tout ce qu'elle a modifie.
-        let is_free = is_free && self.tools.tracing().is_none();
+        let is_free = is_free && self.tools.tracing().is_none() && self.tools.writing().is_none();
         self.rename.hide_area();
+        let note = if is_free && session.changes() {
+            self.rename.note_bar(ui, palette, session, (all.min, free))
+        } else {
+            None
+        };
         let own = if is_free && session.changes() {
             self.rename.area_bar(ui, palette, session, (all.min, free))
         } else {
@@ -1256,6 +1288,9 @@ impl App {
         }
         if let Some(change) = area {
             self.change_area(ui, change, bars);
+        }
+        if let Some(Some(change)) = note {
+            self.change_note(ui, change, bars);
         }
         match change {
             None => {}
@@ -1485,7 +1520,8 @@ impl App {
     /// Ce qui se lit sur un schéma vide.
     fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
         let sheet = self.session().sheet();
-        if !sheet.devices().is_empty() || !sheet.areas().is_empty() || !self.session().changes() {
+        let is_empty = sheet.devices().is_empty() && sheet.areas().is_empty() && sheet.notes().is_empty();
+        if !is_empty || self.writing.is_open() || !self.session().changes() {
             return;
         }
         let (width, size, below) = START;
@@ -1508,6 +1544,7 @@ impl App {
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
             || self.tools.tracing().is_some()
+            || self.tools.writing().is_some()
             || self.catalog.is_open()
             || self.insert.is_open();
         if has_hands {

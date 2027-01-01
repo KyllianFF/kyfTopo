@@ -350,7 +350,7 @@ impl Shown {
             Target::Cables(set) => ties.set(set).iter().any(|rank| is(&self.passing.cables, *rank)),
             Target::Exit(rank) => is(&self.passing.exits, rank),
             // Une zone n'a pas de VLAN : elle reste telle quelle.
-            Target::Area(_) => true,
+            Target::Area(_) | Target::Note(_) => true,
         }
     }
 }

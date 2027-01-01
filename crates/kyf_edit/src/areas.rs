@@ -3,8 +3,8 @@
 use crate::arrange::Arrange;
 use crate::{Counted, Ids, Refusal, Report, Transaction, add, shift};
 use kyf_model::{
-    Area, AreaKind, AreaShape, Change, Color, Document, Extent, MAX_AREA_NAME, MAX_SIDE, Note, ObjectId,
-    Patch, Position, one_line,
+    Area, AreaKind, AreaShape, Change, Color, Document, Extent, MAX_AREA_NAME, MAX_SIDE, NOTE_WIDTH, Note,
+    ObjectId, Patch, Position, one_line,
 };
 use std::collections::HashSet;
 
@@ -88,7 +88,7 @@ pub fn inside(document: &Document, objects: &[ObjectId]) -> Vec<ObjectId> {
 
 /// La taille d'une note qui n'en dit pas, à peu près : une ligne.
 const NOTE: Extent = Extent {
-    width: 250.0,
+    width: NOTE_WIDTH,
     height: 34.0,
 };
 

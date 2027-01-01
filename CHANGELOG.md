@@ -128,6 +128,8 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
 - **Zones.** Tracez un cadre, ou entourez les équipements choisis (Z) : nom, sorte, couleur, coins arrondis, verrou. Une zone se déplace avec son contenu ; avec Alt, elle bouge seule.
 - Les zones se voient dans les exports SVG, PNG, PDF, draw.io et Visio. Leur nom se masque comme le reste, numéros de série compris.
+- **Textes et notes.** « Texte » (T) pose un texte ou une note Info, Attention ou Routage. On écrit sur le plan ; Ctrl+Entrée ou un clic ailleurs termine, Échap renonce. 4 000 signes au plus, jamais coupés en silence.
+- Les notes se déplacent, s'élargissent, se copient, se cherchent, suivent leur zone et sortent dans tous les exports. Le masquage y cache adresses, numéros de série et noms.
 
 ### Corrigé
 

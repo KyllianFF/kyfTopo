@@ -8,7 +8,7 @@ use super::zip;
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
 use crate::to_drawio::cells::{
-    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Title, Wire, Zone, draw,
+    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Note, Tag, Title, Wire, Zone, draw, note_lines,
 };
 use crate::to_drawio::xml::{Color, Escaped};
 use kyf_catalog::DeviceKind;
@@ -65,7 +65,7 @@ const FIXED: [(&str, &str); 3] = [
 ];
 /// Le style de départ : un trait fin, sans flèche ni marge.
 const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" DefaultLineStyle=\"0\" DefaultFillStyle=\"0\"/>\
-    <FaceNames><FaceName NameU=\"Arial\"/></FaceNames><StyleSheets>\
+    <FaceNames><FaceName NameU=\"Arial\"/><FaceName NameU=\"Courier New\"/></FaceNames><StyleSheets>\
     <StyleSheet ID=\"0\" NameU=\"No Style\" Name=\"No Style\"><Cell N=\"EnableLineProps\" V=\"1\"/>\
     <Cell N=\"EnableFillProps\" V=\"1\"/><Cell N=\"EnableTextProps\" V=\"1\"/><Cell N=\"LineWeight\" V=\"0.01\"/>\
     <Cell N=\"LineColor\" V=\"#000000\"/><Cell N=\"LinePattern\" V=\"1\"/><Cell N=\"Rounding\" V=\"0\"/>\
@@ -76,6 +76,9 @@ const STYLES: &str = "<DocumentSettings TopPage=\"0\" DefaultTextStyle=\"0\" Def
     <Cell N=\"TextBkgnd\" V=\"0\"/><Section N=\"Character\"><Row IX=\"0\"><Cell N=\"Font\" V=\"Arial\"/>\
     <Cell N=\"Color\" V=\"#000000\"/><Cell N=\"Style\" V=\"0\"/><Cell N=\"Size\" V=\"0.125\"/></Row></Section>\
     <Section N=\"Paragraph\"><Row IX=\"0\"><Cell N=\"HorzAlign\" V=\"1\"/></Row></Section></StyleSheet></StyleSheets>";
+
+/// La police à chasse fixe de ce style.
+const MONO: &str = "Courier New";
 
 /// Un nombre, assez précis pour retrouver le centième d'unité du plan au bout d'une grande page.
 struct Exact(f64);
@@ -161,10 +164,15 @@ struct Font(f64, Color, bool);
 
 /// Les caractères d'un texte, et de quel côté il s'aligne : 0 à gauche, 1 au milieu, 2 à droite.
 fn fonts(out: &mut String, fonts: &[Font], align: u8) {
+    letters(out, "Arial", fonts, align);
+}
+
+/// La même chose, dans une autre police.
+fn letters(out: &mut String, face: &str, fonts: &[Font], align: u8) {
     out.push_str("<Section N=\"Character\">");
     for (rank, Font(size, color, is_bold)) in fonts.iter().enumerate() {
         let _ = write!(out, "<Row IX=\"{rank}\">");
-        cell(out, "Font", "Arial");
+        cell(out, "Font", face);
         cell(out, "Color", color);
         cell(out, "Style", u8::from(*is_bold));
         cell(out, "Size", inches(*size));
@@ -614,6 +622,79 @@ impl Ink for Shapes {
         frame(&mut out);
         out.push_str("</Shape>");
         self.zones.push_str(&out);
+    }
+
+    /// Son signe est une forme à part, juste au-dessus d'elle.
+    fn note(&mut self, note: &Note) {
+        let (place, inside) = (note.place, note.inside);
+        let size = [place.width(), place.height()];
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        placed(&mut out, self.page.at(place.center()), size);
+        match note.line {
+            Some(line) => {
+                cell(&mut out, "LineWeight", inches(1.0));
+                cell(&mut out, "LineColor", self.color(line));
+                cell(&mut out, "Rounding", inches(note.corner));
+            }
+            None => cell(&mut out, "LinePattern", 0),
+        }
+        match note.ground {
+            Some(ground) => cell(&mut out, "FillForegnd", self.color(ground)),
+            None => cell(&mut out, "FillPattern", 0),
+        }
+        // Le texte commence au même endroit que sur le plan, et va à la ligne dans la même largeur.
+        let high = size[1] - inside.corner.y;
+        cell(&mut out, "TxtPinX", inches(inside.corner.x));
+        cell(&mut out, "TxtPinY", inches(high));
+        cell(&mut out, "TxtWidth", inches(inside.width));
+        cell(&mut out, "TxtHeight", inches(high));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(high));
+        cell(&mut out, "VerticalAlign", 0);
+        let color = self.color(Token::Text);
+        if note.is_mono {
+            letters(&mut out, MONO, &[Font(inside.size, color, false)], 0);
+        } else {
+            fonts(&mut out, &[Font(inside.size, color, false)], 0);
+        }
+        mark(&mut out, "note");
+        frame(&mut out);
+        let lines: Vec<String> = note_lines(note.text)
+            .map(|line| Escaped(&line).to_string())
+            .collect();
+        let _ = write!(out, "<Text>{}</Text></Shape>", lines.join("\n"));
+        if let Some(sign) = &note.sign {
+            let id = self.id();
+            let center = Point::new(place.min.x + inside.center.x, place.min.y + inside.center.y);
+            let _ = write!(
+                out,
+                "<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">"
+            );
+            placed(&mut out, self.page.at(center), [inside.sign; 2]);
+            cell(
+                &mut out,
+                "LineWeight",
+                inches(sign.width * inside.sign / cells::SIGN),
+            );
+            cell(&mut out, "LineColor", self.color(sign.token));
+            mark(&mut out, "signe");
+            let part = |point: &Point| Point::new(point.x / cells::SIGN, 1.0 - point.y / cells::SIGN);
+            // Un arc d'un signe si petit se contente d'un point sur deux : le fichier a deux fois moins de lignes.
+            let steps = sign.strokes.iter().flat_map(|stroke| {
+                let last = stroke.len() - 1;
+                let kept = stroke.iter().enumerate();
+                let kept = kept.filter(move |(rank, _)| last < 6 || rank % 2 == 0 || *rank == last);
+                kept.map(|(rank, point)| match rank {
+                    0 => icon::Step::Move(part(point)),
+                    _ => icon::Step::Line(part(point)),
+                })
+            });
+            geometry(&mut out, &steps.collect::<Vec<_>>(), false);
+            out.push_str("</Shape>");
+        }
+        self.titles.push_str(&out);
     }
 
     fn title(&mut self, title: &Title) {

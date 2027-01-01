@@ -1,7 +1,7 @@
-//! Les notes et les relations, tant qu'aucun écran ne les montre (lots W1 et V3 du plan).
+//! Les formes et les relations, tant qu'aucun écran ne les montre (lot V3 du plan).
 //!
-//! Une note ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elle y demeure. Une relation, elle, part avec ses
-//! équipements : les commandes savent le faire, mais rien à l'écran ne dirait ce qui s'en va. GARDE : un schéma qui en a s'ouvre donc en
+//! Une forme, une flèche ou une image ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elle y demeure. Une relation, elle,
+//! part avec ses équipements : les commandes savent le faire, mais rien à l'écran ne dirait ce qui s'en va. GARDE : un schéma qui en a s'ouvre donc en
 //! lecture seule, jusqu'à ce que l'écran les montre.
 //! Il restera alors à retirer `only_shown`, `unseen` et `NotYet::Relations`.
 
@@ -27,7 +27,10 @@ pub fn unseen(document: &Document) -> Option<String> {
 /// Ce qui manque à un dessin de cette page.
 pub fn left_out(document: &Document) -> Option<String> {
     let all = [
-        (!document.notes().is_empty(), "notes"),
+        (
+            crate::note_texts::are_undrawn(document),
+            crate::note_texts::UNDRAWN,
+        ),
         (!document.relations().is_empty(), "relations entre équipements"),
     ];
     let all: Vec<&str> = all

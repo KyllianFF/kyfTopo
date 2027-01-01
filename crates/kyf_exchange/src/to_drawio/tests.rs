@@ -11,6 +11,7 @@ use kyf_scene::Point;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) mod areas;
+pub(crate) mod notes;
 pub(crate) mod plan;
 pub(crate) mod random;
 pub(crate) mod secrets;

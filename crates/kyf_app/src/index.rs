@@ -15,7 +15,7 @@ pub(crate) struct SpatialIndex {
     len: usize,
     /// Cases encore permises à la construction.
     left: usize,
-    /// Les cadres des zones. Un seul peut couvrir tout le plan : dans les cases, ils en rempliraient des milliers.
+    /// Les cadres des zones et des notes. Un seul peut couvrir tout le plan : dans les cases, ils en rempliraient des milliers.
     areas: Vec<(u32, Rect)>,
 }
 
@@ -83,7 +83,7 @@ impl SpatialIndex {
                 | Shape::Title(_) => {
                     index.insert_rect(rank, &item.reach());
                 }
-                Shape::Area(_) => index.areas.push((rank, item.bounds)),
+                Shape::Area(_) | Shape::Note(_) => index.areas.push((rank, item.bounds)),
             }
             if index.left == 0 {
                 return None;

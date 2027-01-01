@@ -1,6 +1,6 @@
 //! Un schéma que l'on regarde sans pouvoir le modifier, avec des objets entourés.
 
-use super::{Brush, MARGIN, Mesh, Screen, grid, on_window};
+use super::{Brush, MARGIN, Mesh, Screen, grid, notes, on_window};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::settings;
@@ -72,6 +72,7 @@ impl Viewer {
             exit: None,
             moving: false,
             still: true,
+            words: notes::WORDS,
             shapes: Vec::new(),
             signs: Vec::new(),
             quads: Mesh::default(),
@@ -97,8 +98,10 @@ impl Viewer {
                 Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_)
             ) {
                 cables.push((one, is_now(item)));
-            } else if matches!(one.target, Some(Target::Device(_) | Target::Area(_)))
-                && let Some(place) = item.on_screen(&view)
+            } else if matches!(
+                one.target,
+                Some(Target::Device(_) | Target::Area(_) | Target::Note(_))
+            ) && let Some(place) = item.on_screen(&view)
             {
                 let known = places.entry(id).or_insert((place, is_now(item)));
                 known.0 = known.0.union(&place);

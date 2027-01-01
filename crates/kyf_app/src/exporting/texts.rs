@@ -294,6 +294,7 @@ pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told:
         (has_title, "le titre"),
         (has_author, "l'auteur"),
         (!names.is_empty(), &*named),
+        (has(Place::NoteText), "les textes des notes"),
         (told.has_numbers, "les numéros de VLAN"),
     ];
     let all: Vec<&str> = all.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();

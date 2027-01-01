@@ -17,6 +17,7 @@ mod groups;
 mod hints;
 mod labels;
 mod live;
+mod notes;
 mod number;
 mod placement;
 mod routes;
@@ -37,6 +38,7 @@ pub use labels::{
     cable_labels_of, cable_vlans, cut_vlans, device_label, tint,
 };
 pub use live::{Frame, Gesture};
+pub use notes::{note_frame, note_look};
 pub use placement::{Labels, Speaker, Texts, Wanted};
 pub use strokes::medium_stroke;
 pub use trace::{Route, RouteShape};
@@ -77,7 +79,7 @@ pub fn build_scene(document: &Document) -> Scene {
 
 /// Un document prêt à se montrer.
 pub struct Drawing {
-    /// Les cadres des zones, les câbles, les titres des zones, les équipements, les renvois dans l'ordre de ceux du document, puis les
+    /// Les cadres des zones, les câbles, les titres des zones, les notes, les équipements, les renvois dans l'ordre de ceux du document, puis les
     /// étiquettes.
     pub scene: Scene,
     /// Ce dont parle chaque étiquette : les derniers éléments de la scène, dans le même ordre.
@@ -111,19 +113,21 @@ impl Layout {
         let exits = exits::place(document, &self.cables, texts);
         let mut labels = placement::place(document, &self, &exits, texts);
         let (mut areas, mut titles) = areas::draw(document, &mut labels);
+        let mut notes = notes::draw(document);
         let shortcuts = Shortcuts {
             labels: labels.is_partial(),
             ..self.shortcuts
         };
         let link = |rank: usize| Some(&document.links().get(rank)?.id);
         let mut scene = scene(self.cables, link, document.devices().iter());
-        if !areas.is_empty() {
-            // Les câbles passent sous les titres, et ceux-ci sous les équipements.
+        if !areas.is_empty() || !notes.is_empty() {
+            // Les câbles passent sous les titres et les notes, et ceux-ci sous les équipements.
             let is_icon = |item: &Item| matches!(item.shape, Shape::Icon { .. });
             let icons = scene.items.iter().position(is_icon).unwrap_or(scene.items.len());
             let mut icons = scene.items.split_off(icons);
             areas.append(&mut scene.items);
             areas.append(&mut titles);
+            areas.append(&mut notes);
             areas.append(&mut icons);
             scene.items = areas;
         }

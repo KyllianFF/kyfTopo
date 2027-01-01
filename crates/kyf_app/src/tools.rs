@@ -10,6 +10,7 @@ mod connect;
 mod free;
 mod hand;
 mod magnet;
+mod note;
 mod place;
 mod select;
 mod swap;
@@ -25,14 +26,14 @@ pub use select::START;
 use crate::area_texts;
 use crate::clipboard::{self, Clipboard};
 use crate::focus::Target;
-use crate::session::{Handle, Insets, Refused, Session, Way};
+use crate::session::{Handle, Insets, Pen, Refused, Session, Way};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
 use connect::Grips;
 use hand::Pan;
 use kyf_catalog::DeviceKind;
 use kyf_edit::{PlugPort, PortMenu, Refusal, Side};
-use kyf_model::{AreaKind, AreaShape, MAX_COORDINATE, Medium, ObjectId};
+use kyf_model::{AreaKind, AreaShape, MAX_COORDINATE, Medium, NoteKind, ObjectId};
 use kyf_scene::{Point, Rect};
 use place::Placing;
 use select::Hold;
@@ -166,8 +167,10 @@ pub enum Effect {
     },
     /// Ouvrir la ligne qui cherche un équipement à poser.
     Insert(Option<Here>),
-    /// Ouvrir le nom de cet équipement.
+    /// Ouvrir le nom de cet équipement ou de cette zone, ou le texte de cette note.
     Rename(ObjectId),
+    /// Écrire une note neuve à cette place. Rien n'est encore posé.
+    Write(Pen),
     /// Aller à cette page, et y choisir ces objets : un renvoi vient d'être suivi.
     Go(Way),
     /// Donner ce texte au presse-papiers, et montrer ce message.
@@ -210,6 +213,8 @@ pub enum Cursor {
     Point,
     /// Un cadre se trace.
     Cross,
+    /// Un clic écrit sur le plan.
+    Text,
     /// Un bord ou un coin d'une zone se tire, dans le sens de cette poignée.
     Size(Handle),
 }
@@ -233,6 +238,8 @@ enum Hand {
     Pull(Point, bool),
     /// Le cadre d'une zone se trace.
     Trace(area::Trace),
+    /// L'outil Texte appuie : il écrit là où il se relâche.
+    Write,
     /// Un bord ou un coin d'une zone est tenu.
     Size(area::Pull),
     /// L'appui a tout fait.
@@ -244,7 +251,7 @@ enum Hand {
 enum Run {
     /// Elles déplacent ce qui est choisi : un seul pas à annuler, au relâchement.
     Objects,
-    /// Elles changent la taille de la zone choisie : un seul pas aussi.
+    /// Elles changent la taille de la zone choisie, ou la largeur de la note : un seul pas aussi.
     Size,
     /// Elles font glisser le plan.
     Plan,
@@ -253,7 +260,6 @@ enum Run {
 }
 
 /// L'outil en main, et le geste en cours. Il y en a un pour toute la fenêtre.
-#[derive(Default)]
 pub struct Tools {
     tool: Tool,
     /// Le bouton qui a commencé, et ce qu'il fait. Les autres sont ignorés jusqu'à ce qu'il se relâche.
@@ -266,6 +272,10 @@ pub struct Tools {
     traces: bool,
     /// La sorte et la forme qu'il trace : les dernières employées.
     pattern: Pattern,
+    /// L'outil Texte est en main, jusqu'à ce que l'on écrive.
+    writes: bool,
+    /// Ce qu'il pose : la dernière sorte employée.
+    note: NoteKind,
     /// Ce qu'il y a à dire de ce que les flèches viennent de déplacer.
     stayed: Option<Notice>,
     /// Le bout de câble dont un équipement montre les ports. Le câble, lui, n'est pas en main.
@@ -289,6 +299,34 @@ pub struct Tools {
     is_loose: bool,
 }
 
+impl Default for Tools {
+    fn default() -> Self {
+        Self {
+            tool: Tool::default(),
+            hand: None,
+            placing: None,
+            cable: None,
+            traces: false,
+            pattern: Pattern::default(),
+            writes: false,
+            note: NoteKind::Text,
+            stayed: None,
+            swap: None,
+            grips: Grips::default(),
+            is_shown_only: false,
+            has_placed: [false; 2],
+            at: Point::default(),
+            is_over: false,
+            mods: Mods::NONE,
+            arrows: Vec::new(),
+            run: None,
+            space: None,
+            scrolls: false,
+            is_loose: false,
+        }
+    }
+}
+
 impl Tools {
     /// Aligne seul ce que l'on pose et ce que l'on déplace, ou non : le réglage « Aimantation ».
     pub fn set_snap(&mut self, snaps: bool) {
@@ -300,6 +338,7 @@ impl Tools {
         *self = Self {
             is_loose: self.is_loose,
             pattern: self.pattern,
+            note: self.note,
             ..Self::default()
         };
     }
@@ -387,6 +426,37 @@ impl Tools {
         self.traces = !is_same;
         self.grips.hide();
         self.traces
+    }
+
+    /// Ce qu'écrit l'outil Texte. `None` s'il n'est pas en main.
+    pub fn writing(&self) -> Option<NoteKind> {
+        self.writes.then_some(self.note)
+    }
+
+    /// La dernière sorte employée : celle que propose T.
+    pub fn note_kind(&self) -> NoteKind {
+        self.note
+    }
+
+    /// Prend l'outil Texte pour cette sorte. C'était déjà elle : le repose. Vrai s'il est en main.
+    pub fn take_note(&mut self, kind: NoteKind, session: &mut Session) -> bool {
+        let is_same = self.writes && self.note == kind || !session.changes();
+        self.cancel(session);
+        self.disarm(session);
+        self.tool = Tool::Select;
+        self.note = kind;
+        self.writes = !is_same;
+        self.grips.hide();
+        self.writes
+    }
+
+    /// Écrit une note de cette sorte au milieu de ce qui se voit.
+    pub fn write_in_sight(&mut self, kind: NoteKind, session: &mut Session) -> Effect {
+        self.note = kind;
+        match self.settle(session).and_then(|()| session.can_change()) {
+            Ok(()) => Effect::Write(note::in_sight(kind, session)),
+            Err(refused) => Effect::Failed(refused),
+        }
     }
 
     /// Pose une zone de cette sorte, de taille ordinaire, au milieu de ce qui se voit. Son nom est alors à donner.
@@ -581,8 +651,8 @@ impl Tools {
 
     /// Remet les poignées d'accord avec ce qui est survolé et choisi. À appeler à la fin de chaque image.
     pub fn look(&mut self, session: &Session) {
-        let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some() || self.traces;
-        let is_free = self.hand.is_none() && !has_hands;
+        let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some();
+        let is_free = self.hand.is_none() && !has_hands && !self.marks();
         if is_free && !self.is_hand() && self.run.is_none() && session.changes() {
             let at = self.is_over.then_some(self.at);
             self.grips.look(at, session, self.is_shown_only);
@@ -608,17 +678,23 @@ impl Tools {
         self.is_over = false;
     }
 
+    /// Vrai si l'outil Zone ou l'outil Texte est en main.
+    fn marks(&self) -> bool {
+        self.traces || self.writes
+    }
+
     /// Repose la tuile ou le câble en main, ou ferme le menu qui change un port. Faux s'il n'y avait rien.
     pub fn disarm(&mut self, session: &mut Session) -> bool {
         if matches!(
             self.hand,
-            Some((_, Hand::Place | Hand::Pull(..) | Hand::Trace(_)))
+            Some((_, Hand::Place | Hand::Pull(..) | Hand::Trace(_) | Hand::Write))
         ) {
             self.hand = None;
         }
         let had_cable = self.drop_cable(session) || self.swap.take().is_some();
-        let had_area = std::mem::take(&mut self.traces);
-        self.placing.take().is_some() || had_cable || had_area
+        let had_tool = self.marks();
+        (self.traces, self.writes) = (false, false);
+        self.placing.take().is_some() || had_cable || had_tool
     }
 
     /// Repose le câble en main. Faux s'il n'y en avait pas.
@@ -664,13 +740,15 @@ impl Tools {
             Some((_, Hand::Size(pull))) => Cursor::Size(pull.handle()),
             None if self.is_hand() => Cursor::Open,
             None if self.traces => Cursor::Cross,
+            Some((_, Hand::Write)) => Cursor::Text,
+            None if self.writes => Cursor::Text,
             Some((_, Hand::Pull(..) | Hand::Aim { .. })) => Cursor::Plug,
             None if self.cable.is_some() || self.grips.at(self.at, session).is_some() => Cursor::Plug,
             Some((_, Hand::Exit(_))) => Cursor::Point,
             None if self.exit(session).is_some() => Cursor::Point,
             None if self.is_over && self.placing.is_none() => match session.handle_at(self.at) {
                 Some(handle) => Cursor::Size(handle),
-                None if matches!(session.hovered(), Some(Target::Area(_))) => Cursor::Move,
+                None if matches!(session.hovered(), Some(Target::Area(_) | Target::Note(_))) => Cursor::Move,
                 None => Cursor::Arrow,
             },
             _ => Cursor::Arrow,
@@ -679,7 +757,7 @@ impl Tools {
 
     /// Le renvoi qu'un clic suivrait là où est le pointeur.
     pub fn exit(&self, session: &Session) -> Option<usize> {
-        let is_free = self.placing.is_none() && self.cable.is_none() && self.swap.is_none() && !self.traces;
+        let is_free = self.placing.is_none() && self.cable.is_none() && self.swap.is_none() && !self.marks();
         let is_free = is_free && self.is_over && !self.is_hand();
         session.exit_at(self.at).filter(|_| is_free)
     }
@@ -704,7 +782,7 @@ impl Tools {
 
     /// Une tuile en main passe avant l'outil : seule Espace fait alors glisser le plan.
     fn is_hand(&self) -> bool {
-        self.space.is_some() || self.tool == Tool::Hand && self.placing.is_none() && !self.traces
+        self.space.is_some() || self.tool == Tool::Hand && self.placing.is_none() && !self.marks()
     }
 
     /// Prend un événement.
@@ -806,8 +884,9 @@ impl Tools {
             _ if self.swap.take().is_some() => Hand::Nothing,
             Button::Primary if self.placing.is_some() => Hand::Place,
             Button::Primary if self.traces => Hand::Trace(area::Trace::new(at, self.is_free(), session)),
-            // Le bouton droit ne vise rien tant que l'outil Zone est en main.
-            Button::Secondary if self.traces => Hand::Nothing,
+            Button::Primary if self.writes => Hand::Write,
+            // Le bouton droit ne vise rien tant que l'outil Zone ou Texte est en main.
+            Button::Secondary if self.marks() => Hand::Nothing,
             Button::Primary if self.cable.is_some() => {
                 // Ailleurs, le menu ouvert ne sert plus. Sur un équipement, celui du départ dira d'où part le câble.
                 let is_starting = self.cable.as_ref().is_some_and(Cable::is_starting);
@@ -908,7 +987,7 @@ impl Tools {
             Some((_, Hand::Select(hold))) => hold.follow(self.at, (mods, is_alone), session)?,
             Some((_, Hand::Trace(trace))) => trace.follow(at, is_free, session),
             Some((_, Hand::Size(pull))) => pull.follow(at, is_free, session),
-            Some((_, Hand::Menu(_) | Hand::Exit(_) | Hand::Place | Hand::Nothing)) | None => {}
+            Some((_, Hand::Menu(_) | Hand::Exit(_) | Hand::Place | Hand::Write | Hand::Nothing)) | None => {}
         }
         if let Some(placing) = &mut self.placing {
             placing.follow(self.is_over.then_some(self.at), mods, session);
@@ -930,6 +1009,18 @@ impl Tools {
                 self.traces = false;
                 self.has_placed[0] = true;
                 return Ok(named(trace.release(self.pattern, session)));
+            }
+            Some((_, Hand::Write)) => {
+                if self.is_over {
+                    self.writes = false;
+                    self.has_placed[0] = true;
+                    return Ok(Effect::Write(note::at(
+                        self.note,
+                        self.at,
+                        self.is_free(),
+                        session,
+                    )));
+                }
             }
             Some((_, Hand::Size(pull))) => pull.release(session)?,
             Some((_, Hand::Menu(at))) => return Ok(Effect::Menu { at }),
@@ -957,12 +1048,12 @@ impl Tools {
         Ok(Effect::None)
     }
 
-    /// Un double clic sur un équipement ou une zone ouvre son nom.
+    /// Un double clic sur un équipement ou une zone ouvre son nom ; sur une note, son texte.
     fn open_name(&self, at: Point, session: &Session) -> Effect {
         if self.hand.is_some()
             || self.placing.is_some()
             || self.cable.is_some()
-            || self.traces
+            || self.marks()
             || self.has_placed[1]
             || self.is_hand()
             || self.mods.adds()
@@ -970,11 +1061,11 @@ impl Tools {
             return Effect::None;
         }
         let objects = session.target_at(at).map(|target| session.objects(target));
-        let mut devices = objects
-            .into_iter()
-            .flatten()
-            .filter(|id| session.document().rank(id).is_some() || session.area(id).is_some());
-        match devices.next_back() {
+        let mut named = objects.into_iter().flatten().filter(|id| {
+            let is_area = session.area(id).is_some() || session.note(id).is_some();
+            session.document().rank(id).is_some() || is_area
+        });
+        match named.next_back() {
             None => Effect::None,
             Some(id) => session
                 .can_change()
@@ -1092,8 +1183,9 @@ impl Tools {
             Some(run) => run,
             None if mods.ctrl => {
                 session.can_change()?;
-                let is_area = session.selected_area().is_some_and(|area| !area.locked);
-                if is_area { Run::Size } else { Run::Nothing }
+                let has_size = session.selected_area().is_some_and(|area| !area.locked);
+                let has_size = has_size || session.selected_note().is_some();
+                if has_size { Run::Size } else { Run::Nothing }
             }
             None if session.selection().is_empty() => Run::Plan,
             None if session.start_drag(session.with_inside(session.selection()))? => Run::Objects,
@@ -1110,7 +1202,9 @@ impl Tools {
             }
             Run::Size => {
                 let by = pick(STEPS);
-                area::step(Point::new(x * by, y * by), session);
+                if !note::step(x * by, session) {
+                    area::step(Point::new(x * by, y * by), session);
+                }
             }
             Run::Plan => {
                 let by = pick(SLIDES);
@@ -1222,9 +1316,8 @@ impl Tools {
             // Le câble dont un bout était en main n'est pas choisi : une autre action ne vise pas ce qui ne se voyait plus.
             _ => self.cable = None,
         }
-        if self.traces && !matches!(action, Action::Copy | Action::Area) {
-            self.traces = false;
-        }
+        self.traces &= matches!(action, Action::Copy | Action::Area);
+        self.writes &= matches!(action, Action::Copy | Action::Text);
         match action {
             Action::Undo => _ = session.undo()?,
             Action::Redo => _ = session.redo()?,
@@ -1272,7 +1365,8 @@ impl Tools {
             }
             Action::Rename => {
                 let area = session.selected_area().map(|area| &area.id);
-                if let Some(id) = session.selected().map(|device| &device.id).or(area) {
+                let drawn = area.or_else(|| session.selected_note().map(|note| &note.id));
+                if let Some(id) = session.selected().map(|device| &device.id).or(drawn) {
                     return Ok(Effect::Rename(id.clone()));
                 }
             }
@@ -1283,6 +1377,11 @@ impl Tools {
                 }
                 let kind = self.pattern.kind;
                 self.take_area(kind, session);
+                return Ok(Effect::Taken);
+            }
+            Action::Text => {
+                let kind = self.note;
+                self.take_note(kind, session);
                 return Ok(Effect::Taken);
             }
             Action::Connect if self.cable.is_some() => {}

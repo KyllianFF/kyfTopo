@@ -326,7 +326,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let fields = fields.count();
             addresses = fields
                 + mask::free_texts(original)
-                    .filter(|(_, text)| probe.has_address(text))
+                    .filter(|(place, text)| {
+                        probe.has_address(text) || *place == Some(Place::NoteText) && mask::has_card(text)
+                    })
                     .count();
             // Une adresse qui sert de nom, elle, se voit sur le plan.
             let is_unseen = !original.labels().addresses || mask::has_unseen_address(original);
@@ -365,7 +367,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let mut count = 0;
             for (place, text) in to_drawio::texts(original, &layout, &options) {
                 let is_field = place == Place::DeviceAddress;
-                count += usize::from(is_field || probe.has_address(text));
+                let has_card = place == Place::NoteText && mask::has_card(text);
+                count += usize::from(is_field || has_card || probe.has_address(text));
                 if !text.trim().is_empty() {
                     places.insert(place);
                 }
@@ -373,6 +376,8 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                     is_field && wish.hidden.addresses || place == Place::DeviceName && wish.hidden.names;
                 if place == Place::AreaName {
                     mask.replacing(|own| own.text(text));
+                } else if place == Place::NoteText {
+                    mask.replacing(|own| own.note(text));
                 } else if !is_whole {
                     mask.text(text);
                 }

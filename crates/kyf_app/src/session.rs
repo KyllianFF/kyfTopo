@@ -10,6 +10,7 @@ mod clear;
 mod exits;
 mod follow;
 mod keyboard;
+mod notes;
 mod onlooker;
 mod pages;
 mod selection;
@@ -20,6 +21,7 @@ pub use beside::Beside;
 pub use change::{Live, Refused};
 pub use exits::Way;
 pub use keyboard::{Spot, Spots};
+pub use notes::{FoundNote, Pen};
 pub(crate) use pages::Memory;
 
 use crate::files::{Others, Saving};
@@ -504,9 +506,10 @@ impl Session {
         let devices = self.sheet.devices().iter();
         let places = devices.map(|device| self.place_of_device(device));
         let areas = self.sheet.areas().iter();
-        let mut places = places
-            .chain(areas.map(|area| self.place_of_area(area)))
-            .peekable();
+        let areas = areas.map(|area| self.place_of_area(area));
+        let notes = self.sheet.notes().iter();
+        let notes = notes.filter_map(|note| self.place_of_note(note));
+        let mut places = places.chain(areas).chain(notes).peekable();
         places.peek().is_some() && places.all(|place| area.contains(place.min) && area.contains(place.max))
     }
 
@@ -646,9 +649,14 @@ impl Session {
             }
         }
         self.change_zoom(fits);
-        if let Some(place) = self.scene().on_screen(&self.view) {
+        // Depuis l'origine, et non depuis la vue d'avant : deux fois de suite donnent exactement la même vue.
+        let view = View {
+            zoom: self.view.zoom,
+            origin: Point::default(),
+        };
+        if let Some(place) = self.scene().on_screen(&view) {
             self.look_at(
-                self.view.to_plan(place.center()),
+                view.to_plan(place.center()),
                 Point::new(self.across(insets), insets.top + height / 2.0),
             );
         }
@@ -729,7 +737,7 @@ impl Session {
                 let device = match target {
                     Target::Device(device) => device,
                     Target::Exit(exit) => self.plan.ties.exit(exit)?.1,
-                    Target::Cable(_) | Target::Cables(_) | Target::Area(_) => return None,
+                    Target::Cable(_) | Target::Cables(_) | Target::Area(_) | Target::Note(_) => return None,
                 };
                 let from = shown.devices().get(device)?;
                 let to = self.sheet.device(&from.id).filter(|to| live.touches(&to.id))?;
@@ -811,7 +819,11 @@ impl Session {
             });
             match self.icon_at(point, near)? {
                 Target::Device(rank) => Some(rank),
-                Target::Cable(_) | Target::Cables(_) | Target::Exit(_) | Target::Area(_) => None,
+                Target::Cable(_)
+                | Target::Cables(_)
+                | Target::Exit(_)
+                | Target::Area(_)
+                | Target::Note(_) => None,
             }
         })
     }
@@ -829,7 +841,8 @@ impl Session {
                 | Shape::Ring { .. }
                 | Shape::Exit(_)
                 | Shape::Area(_)
-                | Shape::Title(_) => {}
+                | Shape::Title(_)
+                | Shape::Note(_) => {}
                 Shape::Icon { .. } if place.contains(point) => inside = Some(rank),
                 Shape::Icon { .. } if Rect::square(place.center(), MIN_TARGET).contains(point) => {
                     let center = place.center();
@@ -865,7 +878,11 @@ impl Session {
             }
             // L'écart au milieu du trait, et sa demi-épaisseur.
             let (gap, half) = match &item.shape {
-                Shape::Icon { .. } | Shape::Label { .. } | Shape::Area(_) | Shape::Title(_) => continue,
+                Shape::Icon { .. }
+                | Shape::Label { .. }
+                | Shape::Area(_)
+                | Shape::Title(_)
+                | Shape::Note(_) => continue,
                 Shape::Path { path, stroke } => {
                     let pen = view.pen(stroke.width);
                     (path.distance(&pen, point), pen.width / 2.0)
@@ -899,11 +916,12 @@ impl Session {
     }
 
     /// Ce qui se survole en un point de l'écran. Une étiquette passe avant un équipement, et lui avant un câble : aucune
-    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place. Une zone se prend par son titre, avant un câble, ou par
-    /// son bord, après lui.
+    /// n'est sur un équipement, sauf le nom de ce qui est choisi, faute de place. Une note se prend partout, avant un câble ; une zone, par
+    /// son titre, avant un câble, ou par son bord, après lui.
     pub fn target_at(&self, point: Point) -> Option<Target> {
         let device = self.target_of_device(point);
-        let title = device.or_else(|| self.title_at(point));
+        let note = device.or_else(|| self.note_at(point));
+        let title = note.or_else(|| self.title_at(point));
         let cable = title.or_else(|| self.cable_at(point));
         cable.or_else(|| self.edge_at(point))
     }
@@ -1338,7 +1356,7 @@ impl Session {
                     labels += frame.map_or(0.0, area);
                     continue;
                 }
-                Shape::Title(_) => &mut labels,
+                Shape::Title(_) | Shape::Note(_) => &mut labels,
                 Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => continue,
             };
             *sum += item.on_screen(&self.view).map_or(0.0, area);

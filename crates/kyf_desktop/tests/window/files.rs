@@ -28,6 +28,8 @@ mod home;
 mod importing;
 #[path = "kept.rs"]
 mod kept;
+#[path = "kept_notes.rs"]
+mod kept_notes;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "presenting.rs"]

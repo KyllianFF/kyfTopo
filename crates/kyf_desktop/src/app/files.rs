@@ -449,8 +449,10 @@ impl App {
         let holds = self.tools.placing().is_some()
             || self.tools.cable().is_some()
             || self.tools.tracing().is_some()
+            || self.tools.writing().is_some()
             || self.tools.swaps().is_some()
             || self.rename.is_open()
+            || self.writing.is_open()
             || self.properties.is_typing()
             || self.insert.is_open()
             || egui::Popup::is_any_open(ctx);
@@ -662,8 +664,10 @@ impl App {
         let is_fresh = |work: &Work| Some(*work) == shown;
         self.fitted = !self.files.fresh.iter().any(is_fresh);
         self.files.fresh.retain(|work| !is_fresh(work));
-        let has_hands =
-            self.tools.cable().is_some() || self.tools.placing().is_some() || self.tools.tracing().is_some();
+        let has_hands = self.tools.cable().is_some()
+            || self.tools.placing().is_some()
+            || self.tools.tracing().is_some()
+            || self.tools.writing().is_some();
         if self.tools.is_busy() || has_hands || self.tools.swaps().is_some() {
             self.tools.reset();
         }

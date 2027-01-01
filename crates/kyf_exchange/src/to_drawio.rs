@@ -346,6 +346,7 @@ fn masked<'a>(document: &'a Document, options: &Options) -> Result<Cow<'a, Docum
         .with_aggregates(document.aggregates().to_vec())?
         .with_vlans(document.vlans().to_vec())?
         .with_areas(document.areas().to_vec())?
+        .with_notes(document.notes().to_vec())?
         .with_cabling(document.cabling())
         .with_labels(document.labels());
     Ok(Cow::Owned(masked))

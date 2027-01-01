@@ -400,6 +400,33 @@ fn une_saisie_est_gardee_avant_d_entrer() {
     assert_eq!(named(deck.session()), "SW-Coeur");
 }
 
+/// Une note en cours de frappe aussi ; et la présentation montre les notes, sans rien qui les change.
+#[test]
+fn une_note_s_ecrit_jusqu_a_la_presentation_et_s_y_montre() {
+    let mut window = single();
+    for (role, name) in [(Role::Button, "Texte"), (Role::MenuItem, "Info")] {
+        window.get_by_role_and_label(role, name).click_accesskit();
+        settle(&mut window);
+    }
+    letters(&mut window, "Prévenir l'accueil");
+    bar_button(&window, OPEN).unwrap().click_accesskit();
+    window.step();
+    settle(&mut window);
+    assert!(is_on(&window));
+    assert_eq!(
+        window.state().session().document().notes()[0].text,
+        "Prévenir l'accueil"
+    );
+    let shows = |window: &Window, text: &str| {
+        let mut shapes = window.output().shapes.iter();
+        shapes.any(|own| matches!(&own.shape, Shape::Text(own) if own.galley.text() == text))
+    };
+    assert!(shows(&window, "Prévenir l'accueil"));
+    window.key_press(Key::F2);
+    window.run();
+    assert!(window.query_by_role(Role::MultilineTextInput).is_none());
+}
+
 /// Dans un champ, « p » est une lettre.
 #[test]
 fn p_dans_un_champ_s_ecrit() {

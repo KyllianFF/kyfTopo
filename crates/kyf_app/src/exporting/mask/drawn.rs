@@ -1,11 +1,14 @@
 //! Masquer les zones, les notes et les relations.
 
-use super::{Left, Mask};
+use super::cards::card_end;
+use super::written::folded;
+use super::{Left, Mask, VEIL};
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
     Area, Device, Document, MAX_AREA_NAME, MAX_NOTE, MAX_RELATION_NAME, Note, ObjectId, Relation, shorten,
 };
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Ce qui se dessine en plus des équipements et des câbles.
 pub struct Drawn {
@@ -30,7 +33,7 @@ impl Drawn {
             area.name = shorten(&mask.replacing(|own| own.text(&area.name)), MAX_AREA_NAME).0;
         }
         for note in &mut self.notes {
-            note.text = mask.replacing(|own| own.lines(&note.text, MAX_NOTE));
+            note.text = mask.replacing(|own| own.note(&note.text));
             note.image = None;
         }
         for relation in &mut self.relations {
@@ -85,6 +88,45 @@ impl Drawn {
     }
 }
 
+fn shorten_lines(text: &str) -> String {
+    text.chars().take(MAX_NOTE).collect()
+}
+
+/// Les adresses matérielles de cette ligne.
+fn cards(line: &str) -> Vec<Range<usize>> {
+    let (signs, places) = folded(line);
+    let (mut all, mut at) = (Vec::new(), 0);
+    while at < signs.len() {
+        match card_end(&signs, at).filter(|end| *end > at) {
+            Some(end) => {
+                all.push(places[at]..places[end]);
+                at = end;
+            }
+            None => at += 1,
+        }
+    }
+    all
+}
+
+/// Vrai si le texte d'une note a une adresse matérielle.
+pub fn has_card(text: &str) -> bool {
+    text.lines().any(|line| !cards(line).is_empty())
+}
+
+fn without_cards(text: &str) -> String {
+    let lines = text.split('\n').map(|line| {
+        let (mut own, mut from) = (String::with_capacity(line.len()), 0);
+        for card in cards(line) {
+            own.push_str(&line[from..card.start]);
+            own.push_str(VEIL);
+            from = card.end;
+        }
+        own.push_str(&line[from..]);
+        own
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 /// Leurs textes libres, et où ils sont.
 pub fn texts(document: &Document) -> impl Iterator<Item = (Place, &str)> {
     let areas = document.areas().iter();
@@ -97,6 +139,16 @@ pub fn texts(document: &Document) -> impl Iterator<Item = (Place, &str)> {
 }
 
 impl Mask {
+    /// Le texte d'une note. On y recopie des tables entières : avec les adresses IP, les adresses matérielles s'effacent aussi.
+    pub(in crate::exporting) fn note(&mut self, text: &str) -> String {
+        let own = self.lines(text, MAX_NOTE);
+        if self.hidden.addresses {
+            shorten_lines(&without_cards(&own))
+        } else {
+            own
+        }
+    }
+
     /// Comme [`Mask::text`], pour un texte de plusieurs lignes : elles demeurent, sauf si une valeur masquée s'étend sur deux. `max` : ses
     /// caractères, au plus.
     pub(super) fn lines(&mut self, text: &str, max: usize) -> String {

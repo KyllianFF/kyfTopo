@@ -3,7 +3,7 @@
 //! L'image part de la copie masquée, étiquettes replacées d'après leurs nouveaux textes. Ce que l'on en dit se compte sur les étiquettes
 //! qu'elle écrit vraiment.
 
-use super::mask::Mask;
+use super::mask::{self, Mask};
 use super::{Backdrop, Format, Unmade, Wish, going, texts};
 use crate::following::Passing;
 use crate::session::Session;
@@ -100,6 +100,8 @@ struct Written<'a> {
     titles: HashSet<&'a str>,
     /// Ceux qui y sont coupés.
     cut_titles: usize,
+    /// Les notes dont le texte s'y lit : tout entier, son cadre est à sa taille.
+    notes: HashSet<&'a str>,
 }
 
 impl<'a> Written<'a> {
@@ -138,6 +140,12 @@ impl<'a> Written<'a> {
                     if let Some(placed) = view.title(title, false) {
                         own.titles.insert(&item.object);
                         own.cut_titles += usize::from(placed.name.text() != title.name.text());
+                    }
+                    continue;
+                }
+                Shape::Note(note) => {
+                    if !note.text.is_empty() {
+                        own.notes.insert(&item.object);
                     }
                     continue;
                 }
@@ -259,6 +267,13 @@ impl Told {
             self.places.insert(Place::AreaName);
             self.others += usize::from(probe.has_address(&area.name));
             mask.replacing(|own| own.text(&area.name));
+        }
+        let notes = original.notes().iter();
+        for note in notes.filter(|note| written.notes.contains(note.id.as_str())) {
+            going(stops)?;
+            self.places.insert(Place::NoteText);
+            self.others += usize::from(probe.has_address(&note.text) || mask::has_card(&note.text));
+            mask.replacing(|own| own.note(&note.text));
         }
         // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
         let leads = original.beyond().into_iter();

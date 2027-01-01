@@ -66,8 +66,8 @@ impl Session {
                     let mut cables = self.plan.ties.set(set).iter();
                     cables.any(|rank| focus.is_chosen_cable(*rank))
                 }
-                // Le plan la porte toujours : elle n'arrive pas ici.
-                Target::Area(_) => true,
+                // Le plan les porte toujours : elles n'arrivent pas ici.
+                Target::Area(_) | Target::Note(_) => true,
             }
         };
         !stands_out

@@ -42,6 +42,10 @@ pub struct Plan {
     links: HashMap<ObjectId, Target>,
     /// Le rang de chaque zone.
     pub(crate) areas: HashMap<ObjectId, usize>,
+    /// Celui de chaque texte et de chaque note.
+    pub(crate) notes: HashMap<ObjectId, usize>,
+    /// L'élément de la scène qui dessine chacun. Certains ne se dessinent pas.
+    note_items: HashMap<usize, usize>,
     /// Toutes les étiquettes, avec celles qui attendent. En révéler ne change rien pour la fois d'après, mais demande de
     /// quoi écrire : d'où le verrou.
     labels: Mutex<Labels>,
@@ -88,7 +92,14 @@ impl Plan {
         }
         let areas = document.areas().iter().enumerate();
         let areas = areas.map(|(rank, area)| (area.id.clone(), rank)).collect();
+        let notes = document.notes().iter().enumerate();
+        let notes = notes.map(|(rank, note)| (note.id.clone(), rank)).collect();
         let index = SpatialIndex::new(&drawing.scene);
+        let items = (0..drawing.scene.items.len()).filter_map(|item| match ties.owner(item)? {
+            Target::Note(rank) => Some((rank, item)),
+            _ => None,
+        });
+        let note_items = items.collect();
         let names = document
             .devices()
             .iter()
@@ -104,6 +115,8 @@ impl Plan {
             ties,
             links,
             areas,
+            notes,
+            note_items,
             labels: Mutex::new(drawing.labels),
             names,
             order,
@@ -173,6 +186,12 @@ impl Plan {
         rank.map(Target::Device)
             .or_else(|| self.links.get(object).copied())
             .or_else(|| self.areas.get(object).copied().map(Target::Area))
+            .or_else(|| self.notes.get(object).copied().map(Target::Note))
+    }
+
+    /// Le dessin d'une note, par le rang de celle-ci.
+    pub(crate) fn note_item(&self, rank: usize) -> Option<&Item> {
+        self.scene.items.get(*self.note_items.get(&rank)?)
     }
 
     pub(crate) fn labels(&self) -> MutexGuard<'_, Labels> {
@@ -199,6 +218,10 @@ impl Plan {
                 let area = before.document.areas().get(rank)?;
                 self.areas.get(&area.id).copied().map(Target::Area)
             }
+            Target::Note(rank) => {
+                let note = before.document.notes().get(rank)?;
+                self.notes.get(&note.id).copied().map(Target::Note)
+            }
             Target::Exit(rank) => {
                 let beyond = before.document.beyond()?;
                 let first = beyond.leads.get(rank)?.links.first()?;
@@ -211,7 +234,8 @@ impl Plan {
 
 /// Les équipements de haut en bas, rangée par rangée, et de gauche à droite dans chacune. Une rangée va jusqu'à la moitié d'un
 /// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Chacun est suivi de ses renvois. Les câbles
-/// suivent, dans l'ordre de leurs bouts. Les zones sont avant tout le reste, de haut en bas : elles disent où l'on est.
+/// suivent, dans l'ordre de leurs bouts. Les zones sont avant tout le reste, de haut en bas : elles disent où l'on est. Les textes et les
+/// notes les suivent, de haut en bas aussi.
 fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
     let devices = document.devices();
     let height = kyf_layout::side(DeviceSize::Normal) / 2.0;
@@ -246,21 +270,31 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
         let exits = ties.exits_of(rank).iter().copied().map(Target::Exit);
         [Target::Device(rank)].into_iter().chain(exits)
     });
-    let all = document.areas();
-    let mut areas: Vec<usize> = (0..all.len()).collect();
-    let corner = |rank: usize| {
-        let (place, size) = (all[rank].position, all[rank].size);
+    let areas = document.areas().iter().map(|area| {
+        let (place, size) = (area.position, area.size);
         (place.y - size.height / 2.0, place.x - size.width / 2.0)
-    };
-    areas.sort_by(|a, b| {
-        let (one, other) = (corner(*a), corner(*b));
-        one.0.total_cmp(&other.0).then(one.1.total_cmp(&other.1))
     });
-    let areas = areas.into_iter().map(Target::Area);
+    let notes = document.notes().iter();
+    let notes = notes.map(|note| (note.position.y, note.position.x)).collect();
+    let areas = downward(areas.collect()).into_iter().map(Target::Area);
+    // Une forme ou une flèche ne se dessine pas encore : on ne s'y arrête pas.
+    let drawn = |rank: &usize| kyf_layout::note_look(document.notes()[*rank].kind).is_some();
+    let notes = downward(notes).into_iter().filter(drawn).map(Target::Note);
     areas
+        .chain(notes)
         .chain(devices)
         .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
         .collect()
+}
+
+/// Les rangs de ces coins, hauteur d'abord : de haut en bas, puis de gauche à droite.
+fn downward(corners: Vec<(f64, f64)>) -> Vec<usize> {
+    let mut ranks: Vec<usize> = (0..corners.len()).collect();
+    ranks.sort_by(|a, b| {
+        let (one, other) = (corners[*a], corners[*b]);
+        one.0.total_cmp(&other.0).then(one.1.total_cmp(&other.1))
+    });
+    ranks
 }
 
 /// La mémoire que laisserait le plan de ce document, sans le reste du plan : les mêmes routes.

@@ -46,7 +46,7 @@ pub struct Trace {
 }
 
 /// Un point du plan, sur la grille sauf si Alt est tenue.
-fn snapped(point: Point, is_free: bool) -> Point {
+pub(super) fn snapped(point: Point, is_free: bool) -> Point {
     let axis = if is_free { round } else { on_grid };
     Point::new(axis(point.x), axis(point.y))
 }
@@ -178,7 +178,7 @@ pub fn surround(pattern: Pattern, session: &mut Session) -> Result<Option<Object
     }
 }
 
-/// Une zone saisie par son bord ou par son titre, déjà choisie.
+/// Une zone saisie par son bord ou par son titre, ou une note, déjà choisie.
 pub struct Move {
     id: ObjectId,
     /// Où l'on a appuyé, à l'écran.
@@ -193,12 +193,17 @@ pub struct Move {
     is_alone: Option<bool>,
     /// On en tire une verrouillée : rien ne bouge, et cela se dit.
     is_held: bool,
+    /// Une note ne contient rien : Alt n'y change que la grille.
+    is_note: bool,
 }
 
 impl Move {
-    /// `None` si cet objet n'est pas une zone.
+    /// `None` si cet objet n'est ni une zone ni une note.
     pub fn new(id: &ObjectId, at: Point, session: &Session) -> Option<Self> {
-        let area = session.area(id)?;
+        let (corner, is_locked) = match session.area(id) {
+            Some(area) => (session.rect_of_area(area).min, area.locked),
+            None => (session.rect_of_note(session.note(id)?)?.min, false),
+        };
         let chosen = session.selection();
         let free = chosen
             .iter()
@@ -210,10 +215,11 @@ impl Move {
             id: id.clone(),
             pressed: at,
             from: session.view().to_plan(at),
-            corner: session.rect_of_area(area).min,
+            corner,
             inside,
             is_alone: None,
-            is_held: area.locked && chosen.len() == 1,
+            is_held: is_locked && chosen.len() == 1,
+            is_note: session.area(id).is_none(),
         })
     }
 
@@ -239,6 +245,10 @@ impl Move {
         (is_alone, is_free): (bool, bool),
         session: &mut Session,
     ) -> Result<(), Refused> {
+        let (is_alone, is_free) = match self.is_note {
+            true => (false, is_alone || is_free),
+            false => (is_alone, is_free),
+        };
         let is_far = (at.x - self.pressed.x).hypot(at.y - self.pressed.y) > START;
         if self.is_held || self.is_alone.is_none() && !is_far {
             return Ok(());
@@ -316,15 +326,18 @@ impl Pull {
     /// La poignée sous ce point.
     pub fn new(at: Point, session: &Session) -> Option<Self> {
         let handle = session.handle_at(at)?;
-        let area = session.selected_area()?;
+        let (id, start) = match (session.selected_area(), session.selected_note()) {
+            (Some(area), _) => (area.id.clone(), session.rect_of_area(area)),
+            (None, note) => (note?.id.clone(), session.rect_of_note(note?)?),
+        };
         let (_, place) = session.handles().into_iter().find(|(own, _)| *own == handle)?;
         let zoom = session.view().zoom;
         Some(Self {
-            id: area.id.clone(),
+            id,
             handle,
             offset: Point::new((place.x - at.x) / zoom, (place.y - at.y) / zoom),
             pressed: at,
-            start: session.rect_of_area(area),
+            start,
             has_begun: false,
         })
     }
@@ -340,7 +353,10 @@ impl Pull {
         }
         let to = session.view().to_plan(at);
         let to = snapped(Point::new(to.x + self.offset.x, to.y + self.offset.y), is_free);
-        let rect = bounded(self.handle.pull(&self.start, to));
+        let rect = match session.area(&self.id) {
+            Some(_) => bounded(self.handle.pull(&self.start, to)),
+            None => self.handle.widen(&self.start, to),
+        };
         session.reshape(Some((self.id.clone(), rect)));
     }
 
@@ -375,14 +391,17 @@ pub(super) fn step(by: Point, session: &mut Session) -> bool {
     true
 }
 
-/// Donne au schéma la place de la zone dont on tirait un bord : un seul pas à annuler.
+/// Donne au schéma la place de la zone ou de la note dont on tirait un bord : un seul pas à annuler.
 pub(super) fn settle(session: &mut Session) -> Result<(), Refused> {
     let Some((area, rect)) = session.take_reshaped() else {
         return Ok(());
     };
-    let (at, size) = placed(&rect);
-    let done: Result<Option<Report>, Refused> =
-        session.play(&Command::Areas(AreaCommand::Place { area, at, size }));
+    let done: Result<Option<Report>, Refused> = if session.area(&area).is_some() {
+        let (at, size) = placed(&rect);
+        session.play(&Command::Areas(AreaCommand::Place { area, at, size }))
+    } else {
+        session.place_note(&area, &rect)
+    };
     session.reshape(None);
     done.map(|_| ())
 }

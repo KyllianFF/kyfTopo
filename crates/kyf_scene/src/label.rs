@@ -132,6 +132,32 @@ impl Line {
         }
     }
 
+    /// Un texte déjà prêt, espaces compris.
+    pub(crate) fn exact(text: &str, face: Face, size: f64, token: Token) -> Self {
+        Self {
+            text: text.into(),
+            face,
+            size,
+            token,
+            width: font::width(face, text),
+            cut: false,
+        }
+    }
+
+    /// Un texte déjà prêt dont la suite manque : il finit par « … », dans `most` pour une taille de 1.
+    pub(crate) fn unfinished(text: &str, face: Face, size: f64, token: Token, most: f64) -> Self {
+        let mut text = text.trim_end();
+        let dots = font::letter(face, '…');
+        while !text.is_empty() && font::width(face, text) + dots > most {
+            let last = text.char_indices().next_back().map_or(0, |(at, _)| at);
+            text = text[..last].trim_end();
+        }
+        Self {
+            cut: true,
+            ..Self::exact(&format!("{text}…"), face, size, token)
+        }
+    }
+
     /// Un nom, coupé au milieu s'il dépasse `most` pour une taille de 1 : « Switch du…, étage 2 ». Les noms d'un réseau
     /// diffèrent souvent par leur fin, qui reste donc lisible.
     pub fn shortened(text: &str, face: Face, size: f64, token: Token, most: f64) -> Self {

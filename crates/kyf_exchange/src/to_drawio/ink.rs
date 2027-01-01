@@ -1,7 +1,9 @@
 //! Le plan, dessiné en cellules de draw.io.
 
 use super::Options;
-use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Title, Wire, Zone};
+use super::cells::{
+    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Note, SIGN, Tag, Title, Wire, Zone, note_lines,
+};
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Report, cells::draw};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
@@ -12,6 +14,7 @@ use kyf_layout::{Drawing, Layout};
 use kyf_model::{CableShape, Document, one_line};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
+use kyf_scene::sign::Drawn;
 use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Point, Token};
 use std::collections::HashMap;
@@ -60,6 +63,23 @@ fn attributes(data: &Data) -> String {
 impl Cells {
     fn color(&self, token: Token) -> Color {
         Color(self.theme.color(token))
+    }
+
+    /// L'image d'un signe.
+    fn sign(&self, sign: &Drawn) -> String {
+        let mut data = String::new();
+        for stroke in &sign.strokes {
+            for (rank, point) in stroke.iter().enumerate() {
+                let step = if rank == 0 { 'M' } else { 'L' };
+                let _ = write!(data, "{step}{} {}", Number(point.x), Number(point.y));
+            }
+        }
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {SIGN} {SIGN}\"><path d=\"{data}\" fill=\"none\" \
+             stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\"/></svg>",
+            self.color(sign.token),
+            Number(sign.width)
+        )
     }
 
     fn finish(self, title: &str) -> String {
@@ -131,6 +151,59 @@ impl Ink for Cells {
             Number(place.width()),
             Number(place.height())
         );
+    }
+
+    fn note(&mut self, note: &Note) {
+        let inside = note.inside;
+        let mut style = Style::new("html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=0;");
+        style = match (note.line, note.ground) {
+            (Some(line), Some(ground)) => style
+                .with("rounded", 1)
+                .with("absoluteArcSize", 1)
+                .with("arcSize", Number(2.0 * note.corner))
+                .with("strokeColor", self.color(line))
+                .with("fillColor", self.color(ground)),
+            _ => style.with("strokeColor", "none").with("fillColor", "none"),
+        };
+        if note.is_mono {
+            style = style.with("fontFamily", "monospace");
+        }
+        let place = note.place;
+        let right = place.width() - inside.corner.x - inside.width;
+        let style = style
+            .with("spacingLeft", Number(inside.corner.x))
+            .with("spacingTop", Number(inside.corner.y))
+            .with("spacingRight", Number(right))
+            .with("fontSize", Number(inside.size))
+            .with("fontColor", self.color(Token::Text));
+        let lines: Vec<String> = note_lines(note.text)
+            .map(|line| Escaped(&line).to_string().replace('\u{a0}', "&nbsp;"))
+            .collect();
+        let rank = note.rank;
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"n{rank}\" label=\"{}\" decor=\"note\"><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            Escaped(&lines.join("<br>")),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
+        if let Some(sign) = &note.sign {
+            let style = Style::new("shape=image;aspect=fixed;imageAspect=0;pointerEvents=0;")
+                .with("image", image(&self.sign(sign)));
+            let corner = Point::new(
+                inside.center.x - inside.sign / 2.0,
+                inside.center.y - inside.sign / 2.0,
+            );
+            let (corner, side) = (At(corner), Number(inside.sign));
+            let _ = writeln!(
+                self.body,
+                "        <object id=\"n{rank}-signe\" label=\"\" decor=\"signe\"><mxCell style=\"{style}\" vertex=\"1\" \
+                 connectable=\"0\" parent=\"n{rank}\"><mxGeometry {corner} width=\"{side}\" height=\"{side}\" \
+                 as=\"geometry\"/></mxCell></object>"
+            );
+        }
     }
 
     fn wire(&mut self, wire: &Wire) {

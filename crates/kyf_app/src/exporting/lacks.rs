@@ -1,6 +1,7 @@
 //! Ce qu'un fichier ne porte pas, alors que ce schéma l'a. Ce qu'il n'a pas ne se dit pas.
 
 use super::{Format, mask};
+use crate::note_texts;
 use kyf_model::{Device, DeviceDetails, Document, LinkDetails, PortDetails, VlanDetails};
 
 /// Ce que la phrase nomme, au plus : le reste se compte.
@@ -78,7 +79,10 @@ fn on_plan(document: &Document, (has_ports, has_speeds): (bool, bool)) -> Vec<Fo
     let has = |has: fn(&DeviceDetails) -> bool| details(document).any(has);
     let vlans = document.vlans();
     let mut all = vec![(has_ports, "ports"), (has_speeds, "débits")];
-    all.extend(unseen(document));
+    all.extend([
+        (note_texts::are_undrawn(document), note_texts::UNDRAWN),
+        relations(document),
+    ]);
     all.extend([
         (
             document.aggregates().iter().any(|group| group.lacp.is_some()),
@@ -160,17 +164,15 @@ fn in_table(document: &Document) -> Vec<Found> {
     ];
     all.extend(untold(document));
     all.push((!document.areas().is_empty(), "zones"));
-    all.extend(unseen(document));
+    all.push((!document.notes().is_empty(), "notes du plan"));
+    all.push(relations(document));
     all.push((!document.description().trim().is_empty(), "description du schéma"));
     all
 }
 
-/// Ce que le plan ne dessine pas encore, ni aucun de ces formats.
-fn unseen(document: &Document) -> [Found; 2] {
-    [
-        (!document.notes().is_empty(), "notes du plan"),
-        (!document.relations().is_empty(), "relations entre équipements"),
-    ]
+/// Le plan ne les dessine pas encore, ni aucun de ces formats.
+fn relations(document: &Document) -> Found {
+    (!document.relations().is_empty(), "relations entre équipements")
 }
 
 /// Ce que l'on note d'un équipement, et que ni un plan ni un tableau ne portent.

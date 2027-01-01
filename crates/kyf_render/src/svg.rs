@@ -4,6 +4,7 @@
 //! commentaire, ni identifiant du schéma.
 
 mod area;
+mod note;
 
 use crate::{RenderError, font, mark, pale};
 use base64::Engine as _;
@@ -117,6 +118,7 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 faces.insert(placed.name.face());
                 area::title(&mut body, title, &placed, look)
             }
+            Shape::Note(own) => note::write(&mut body, own, &view.note(own), look, &mut faces),
             Shape::Label(label) => {
                 let Some(placed) = view.label(label) else {
                     continue;
@@ -411,9 +413,16 @@ fn write_line(out: &mut String, line: &Line, written: Written, color: Rgb, is_fi
     } else {
         String::new()
     };
+    // Sans cela, plusieurs espaces n'en font qu'une, et les colonnes d'une note ne s'alignent plus.
+    let text = line.text();
+    let keeps = if text.starts_with(' ') || text.contains("  ") {
+        " xml:space=\"preserve\""
+    } else {
+        ""
+    };
     writeln!(
         out,
-        "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width} font-family=\"'{}', sans-serif\" \
+        "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width}{keeps} font-family=\"'{}', sans-serif\" \
          font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
         Number(written.at.x),
         Number(written.at.y),
@@ -421,7 +430,7 @@ fn write_line(out: &mut String, line: &Line, written: Written, color: Rgb, is_fi
         line.face().weight(),
         Number(written.size),
         Color(color),
-        Escaped(line.text())
+        Escaped(text)
     )
 }
 

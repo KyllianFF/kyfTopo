@@ -16,6 +16,7 @@ pub mod import;
 mod index;
 pub mod launch;
 pub mod legend;
+pub mod note_texts;
 pub mod page_texts;
 pub mod plan;
 pub mod presenting;

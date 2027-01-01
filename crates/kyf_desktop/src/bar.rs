@@ -6,6 +6,7 @@ use crate::arrange;
 use crate::band;
 use crate::cables;
 use crate::display;
+use crate::notes;
 use crate::pages::{self, Tag};
 use crate::strip::HEIGHT as TABS;
 use crate::theme::Palette;
@@ -24,7 +25,7 @@ use kyf_app::display::NAME as DISPLAY;
 use kyf_app::file_texts;
 use kyf_app::following::texts as view_texts;
 use kyf_app::home_texts;
-use kyf_app::model::{Medium, VlanId};
+use kyf_app::model::{Medium, NoteKind, VlanId};
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
@@ -84,6 +85,8 @@ pub enum Ask {
     Cable(Option<Medium>),
     /// Tracer une zone, ou entourer ce qui est choisi.
     Area(areas::Pick),
+    /// Écrire un texte ou une note.
+    Note(notes::Pick),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
     /// Ouvrir la liste des pages, ou la fermer.
@@ -118,6 +121,8 @@ enum Does {
     Cables,
     /// Tracer une zone, dans le sien.
     Areas,
+    /// Écrire, dans celui de « Texte ».
+    Texts,
     /// Les pages.
     Pages,
     /// Ce que montre le plan.
@@ -158,6 +163,10 @@ pub struct State<'a> {
     pub traces: bool,
     /// Ce que trace « Zone ».
     pub pattern: Pattern,
+    /// L'outil « Texte » est en main.
+    pub writes: bool,
+    /// Ce qu'il écrit.
+    pub note: NoteKind,
     /// La revue est ouverte.
     pub reviews: bool,
     /// Elle vient de se fermer : le clavier revient à son bouton.
@@ -271,6 +280,9 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let (name, tip) = shortcuts::of(Action::Area).map_or(("", ""), |line| (line.name, line.tip));
     let area = Button::text(name, Look::Bare).opens_list().tip(tip);
     let area = Some((area, Does::Areas));
+    let (name, tip) = shortcuts::of(Action::Text).map_or(("", ""), |line| (line.name, line.tip));
+    let write = Button::text(name, Look::Bare).opens_list().tip(tip);
+    let write = Some((write, Does::Texts));
     let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
@@ -288,7 +300,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 add,
                 connect,
                 area,
-                list("Texte"),
+                write,
                 fit,
                 Some((more, Does::BottomMenu)),
             ];
@@ -302,7 +314,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
             connect,
             list("Relation"),
             area,
-            list("Texte"),
+            write,
             None,
             arrange,
             percent,
@@ -320,7 +332,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 connect,
                 list("Relation"),
                 area,
-                list("Texte"),
+                write,
                 None,
                 arrange,
                 None,
@@ -579,6 +591,10 @@ impl Bars {
                                 button.because(ui, READ_ONLY)
                             }
                             Does::Areas => button.held(state.traces),
+                            Does::Texts if !state.session.allows(Action::Text) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Texts => button.held(state.writes),
                             _ => button,
                         },
                     };
@@ -620,6 +636,9 @@ impl Bars {
                         Does::Areas => {
                             let (session, pattern) = (state.session, state.pattern);
                             asks.extend(areas::menu(&response, palette, session, pattern).map(Ask::Area));
+                        }
+                        Does::Texts => {
+                            asks.extend(notes::menu(&response, palette, state.note).map(Ask::Note));
                         }
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));

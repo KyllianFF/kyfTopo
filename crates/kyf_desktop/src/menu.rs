@@ -11,13 +11,15 @@ use kyf_app::Arrange;
 use kyf_app::area_texts;
 use kyf_app::arrange::devices;
 use kyf_app::details::{self, READ_ONLY};
-use kyf_app::model::ObjectId;
+use kyf_app::model::{NoteKind, ObjectId};
+use kyf_app::note_texts;
 use kyf_app::page_texts;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::{self, Action};
 use kyf_app::texts;
 
 mod areas;
+mod notes;
 
 /// Largeur du menu.
 const WIDTH: f32 = 230.0;
@@ -44,6 +46,8 @@ pub enum Choice {
     Content,
     /// Verrouiller la place des zones choisies, ou la libérer.
     LockAreas(bool),
+    /// Donner cette sorte aux notes choisies.
+    NoteKind(NoteKind),
 }
 
 /// Ferme le menu, s'il est ouvert : on vient de toucher au plan.
@@ -97,9 +101,12 @@ impl Menu {
             menu_title(ui, palette, &title(session, &self.target), width);
             let are_areas = areas::concerns(session, &self.target);
             let moves = devices(session, &self.target);
-            let devices = if are_areas { 0 } else { moves };
+            let are_notes = notes::concerns(session, &self.target);
+            let devices = if are_areas || are_notes { 0 } else { moves };
             if are_areas {
                 asked = areas::lines(ui, palette, session, &self.target, width);
+            } else if are_notes {
+                asked = notes::lines(ui, palette, session, &self.target, width);
             } else if devices == 0 {
                 asked = cables(ui, palette, session, &self.target, width);
             }
@@ -225,8 +232,15 @@ fn title(session: &Session, target: &[ObjectId]) -> String {
             Some(device) => device.name.clone(),
             None => match session.area(id) {
                 Some(area) => area_texts::name(area).to_owned(),
-                None => session.name(id).unwrap_or_default(),
+                None => match session.note(id) {
+                    Some(note) => note_texts::title(note),
+                    None => session.name(id).unwrap_or_default(),
+                },
             },
+        },
+        all if notes::concerns(session, all) => match all.iter().all(|id| session.note(id).is_some()) {
+            true => format!("{} notes", all.len()),
+            false => format!("{} objets", all.len()),
         },
         all if areas::concerns(session, all) => match all.iter().all(|id| session.area(id).is_some()) {
             true => format!("{} zones", all.len()),

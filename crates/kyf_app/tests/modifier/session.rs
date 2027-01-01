@@ -63,6 +63,7 @@ fn name(session: &Session, target: Target) -> ObjectId {
         }
         Target::Cable(rank) => document.links()[rank].id.clone(),
         Target::Area(rank) => document.areas()[rank].id.clone(),
+        Target::Note(rank) => document.notes()[rank].id.clone(),
         Target::Cables(_) => ObjectId::new(SEVERAL),
     }
 }

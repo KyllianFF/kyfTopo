@@ -1,6 +1,6 @@
 //! La petite image d'un schéma : ses câbles et ses équipements, sans leurs noms.
 
-use super::{Brush, Faded, Mesh, Screen};
+use super::{Brush, Faded, Mesh, Screen, notes};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::theme::{Palette, strong};
@@ -121,6 +121,7 @@ impl Miniatures {
             exit: None,
             moving: false,
             still: true,
+            words: notes::WORDS,
             shapes: Vec::new(),
             signs: Vec::new(),
             quads: Mesh::default(),
@@ -143,7 +144,15 @@ impl Miniatures {
         let ground = crate::theme::color(palette.scene, kyf_scene::Token::Plan);
         let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
         painter.rect_filled(rect, 0, ground);
-        if devices.is_empty() && session.sheet().areas().is_empty() {
+        let items = session.scene().items.iter();
+        let notes = items.filter_map(|item| match &item.shape {
+            Shape::Note(note) => Some(note.rect),
+            _ => None,
+        });
+        let frames = session.sheet().areas().iter();
+        let frames = frames.map(|area| kyf_app::area_frame(area).rect);
+        let frames: Vec<_> = frames.chain(notes).collect();
+        if devices.is_empty() && frames.is_empty() {
             return;
         }
         let lay = |name: &str| painter.layout_no_wrap(name.to_owned(), strong(NAME), palette.ink);
@@ -156,8 +165,6 @@ impl Miniatures {
             })
             .collect();
         let room = rect.shrink(PAD + 2.0).size();
-        let frames = session.sheet().areas().iter();
-        let frames: Vec<_> = frames.map(|area| kyf_app::area_frame(area).rect).collect();
         let zoom = fit((&all, &frames), room);
         let side = side(zoom);
         let place = bounds((&all, &frames), zoom);
@@ -175,7 +182,7 @@ impl Miniatures {
         let is_cable = |item: &&kyf_scene::Item| {
             matches!(
                 item.shape,
-                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_)
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) | Shape::Note(_)
             )
         };
         let items = session.scene().items.iter();

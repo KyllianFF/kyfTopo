@@ -6,6 +6,7 @@
 mod areas;
 mod exits;
 pub mod miniature;
+mod notes;
 pub mod signs;
 pub mod stage;
 pub mod viewer;
@@ -224,6 +225,7 @@ impl Canvas {
                     Cursor::Plug => CursorIcon::Crosshair,
                     Cursor::Point => CursorIcon::PointingHand,
                     Cursor::Cross => CursorIcon::Crosshair,
+                    Cursor::Text => CursorIcon::Text,
                     Cursor::Size(handle) => match (handle.x, handle.y) {
                         (0, _) => CursorIcon::ResizeVertical,
                         (_, 0) => CursorIcon::ResizeHorizontal,
@@ -776,6 +778,7 @@ impl Canvas {
             exit,
             moving,
             still,
+            words: notes::WORDS,
             shapes: Vec::new(),
             signs: Vec::new(),
             quads: Mesh::default(),
@@ -852,8 +855,10 @@ impl Canvas {
                     brush.shapes.extend(shapes);
                 }
             }
-            painted += brush.layer(only(|shape| matches!(shape, kyf_scene::Shape::Title(_))));
-            for item in session.late_titles() {
+            painted += brush.layer(only(|shape| {
+                matches!(shape, kyf_scene::Shape::Title(_) | kyf_scene::Shape::Note(_))
+            }));
+            for item in session.late_titles().iter().chain(session.late_notes()) {
                 brush.item(item, late(item), 1.0);
             }
             let items = live.moving().items.iter().filter(is_near);
@@ -872,11 +877,11 @@ impl Canvas {
         } else {
             self.still.forget();
             painted += brush.layer(shown);
-            for item in session.late_titles() {
+            for item in session.late_titles().iter().chain(session.late_notes()) {
                 brush.item(item, late(item), 1.0);
             }
         }
-        painted += session.late_frames().len();
+        painted += session.late_frames().len() + session.late_notes().len();
         // De trop loin pour lire une alerte, son triangle dit au moins où elle est.
         for item in plan.halts() {
             let id = ObjectId::new(&*item.object);
@@ -998,6 +1003,8 @@ struct Brush<'a> {
     moving: bool,
     /// Aucune animation : les icônes ne se soulèvent pas.
     still: bool,
+    /// Ce que les notes de cette image peuvent encore mettre en page.
+    words: usize,
     shapes: Vec<Shape>,
     /// Les signes de ce qui ressort, à repeindre par-dessus le cadre de ce qui est choisi : il les couperait.
     signs: Vec<Shape>,
@@ -1085,6 +1092,7 @@ impl Brush<'_> {
             kyf_scene::Shape::Icon { .. }
             | kyf_scene::Shape::Label { .. }
             | kyf_scene::Shape::Area(_)
+            | kyf_scene::Shape::Note(_)
             | kyf_scene::Shape::Title(_) => {}
         }
     }
@@ -1143,6 +1151,7 @@ impl Brush<'_> {
             kyf_scene::Shape::Exit(exit) => self.exit(exit, target),
             kyf_scene::Shape::Area(frame) => self.area(frame),
             kyf_scene::Shape::Title(title) => self.title(title, share),
+            kyf_scene::Shape::Note(note) => self.note(note),
         }
     }
 
@@ -1772,6 +1781,7 @@ fn selection(
 ) {
     let painter = ui.painter_at(rect);
     let view = session.view();
+    notes::chosen(&painter, rect, session, screen, colors);
     areas::chosen(&painter, rect, session, screen, colors);
     let is_alone = session.selection().len() == 1;
     // En contraste élevé, le relief ne suffit pas : le cadre est toujours là.
@@ -1951,10 +1961,10 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): 
     };
     // L'équipement de départ se voit déjà à son relief : le cadre n'entoure que son étiquette.
     let own_tag = tag.as_ref().filter(|tag| session.current() == Some(&tag.device));
-    // Une zone choisie a déjà son trait et ses poignées : deux cadres l'un dans l'autre ne diraient rien de plus.
-    let is_framed = session
-        .selected_area()
-        .is_some_and(|area| session.current() == Some(&area.id));
+    // Une zone ou une note choisie a déjà son trait et ses poignées : deux cadres l'un dans l'autre ne diraient rien de plus.
+    let area = session.selected_area().map(|area| &area.id);
+    let framed = area.or_else(|| session.selected_note().map(|note| &note.id));
+    let is_framed = framed.is_some() && framed == session.current();
     if let (Some(place), None) = (current.filter(|_| !is_framed), own_tag) {
         ring(place);
     }

@@ -7,6 +7,7 @@ mod attach;
 mod connect;
 mod gestures;
 mod keyboard;
+mod notes;
 mod random;
 mod tight;
 

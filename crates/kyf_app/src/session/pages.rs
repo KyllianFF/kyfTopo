@@ -110,7 +110,7 @@ impl Look {
 
 /// Vrai si cette page montre quelque chose.
 fn is_filled(sheet: &Document) -> bool {
-    !(sheet.devices().is_empty() && sheet.areas().is_empty())
+    !(sheet.devices().is_empty() && sheet.areas().is_empty() && sheet.notes().is_empty())
 }
 
 /// Ce que garde une page que l'on ne regarde pas.
@@ -367,9 +367,11 @@ impl Session {
             return self.selection.clone();
         }
         let links: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
-        let areas: HashSet<&ObjectId> = self.sheet.areas().iter().map(|area| &area.id).collect();
+        let areas = self.sheet.areas().iter().map(|area| &area.id);
+        let notes = self.sheet.notes().iter().map(|note| &note.id);
+        let drawn: HashSet<&ObjectId> = areas.chain(notes).collect();
         let is_here =
-            |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id) || areas.contains(*id);
+            |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id) || drawn.contains(*id);
         self.selection.iter().filter(is_here).cloned().collect()
     }
 

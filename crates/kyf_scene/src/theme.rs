@@ -29,6 +29,9 @@ impl Theme {
     pub const fn color(self, token: Token) -> Rgb {
         let (light, dark) = match token {
             Token::Plan => (0xff_ff_ff, 0x23_23_23),
+            Token::Surface => (0xf0_f0_f0, 0x30_30_30),
+            Token::Border => (0x6b_6b_6b, 0xa3_a3_a3),
+            Token::Notice => (0xf0_e2_cc, 0x44_35_22),
             Token::Grid => (0xf2_f2_f2, 0x2a_2a_2a),
             Token::Text => (0x1a_1a_1a, 0xf0_f0_f0),
             Token::Second | Token::Copper | Token::Radio | Token::Console | Token::VlanGray => {
@@ -51,11 +54,12 @@ impl Theme {
             Self::Dark => dark,
             Self::Contrast => match token {
                 // Le quadrillage ne se voit pas.
-                Token::Plan | Token::Grid => 0x00_00_00,
+                Token::Plan | Token::Grid | Token::Surface | Token::Notice => 0x00_00_00,
                 Token::Selection => 0xff_7a_d1,
                 Token::Warning => 0xff_e0_66,
                 Token::Alert => 0xff_a8_a0,
                 Token::Text
+                | Token::Border
                 | Token::Second
                 | Token::Copper
                 | Token::Radio
@@ -146,6 +150,16 @@ mod tests {
                 Token::Alert,
             ]) {
                 assert!(contrast(theme.color(token), plan) >= 3.0, "{theme:?} {token:?}");
+            }
+            for (ground, line) in [
+                (Token::Surface, Token::Border),
+                (Token::Notice, Token::Warning),
+                (Token::Plan, Token::Second),
+            ] {
+                let [ground, line] = [ground, line].map(|token| theme.color(token));
+                assert!(contrast(theme.color(Token::Text), ground) >= 7.0, "{theme:?}");
+                assert!(contrast(line, ground) >= 3.0, "{theme:?}");
+                assert!(contrast(line, plan) >= 3.0, "{theme:?}");
             }
             for token in Token::VLANS {
                 let back = theme.tint(token);

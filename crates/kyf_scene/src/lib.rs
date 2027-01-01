@@ -7,6 +7,7 @@ pub mod area;
 pub mod exit;
 pub mod font;
 pub mod label;
+pub mod note;
 pub mod pale;
 pub mod path;
 pub mod sign;
@@ -15,6 +16,7 @@ pub mod theme;
 use area::{AreaFrame, AreaTitle};
 use exit::Exit;
 use label::Label;
+use note::NoteFrame;
 use path::{Ellipse, Path, Pen};
 use sign::Mark;
 use std::sync::Arc;
@@ -112,6 +114,12 @@ impl Rect {
 pub enum Token {
     /// Fond du plan.
     Plan,
+    /// Fond d'une note.
+    Surface,
+    /// Son bord.
+    Border,
+    /// Fond d'une note où l'on s'arrête.
+    Notice,
     /// Quadrillage.
     Grid,
     /// Texte principal.
@@ -263,6 +271,8 @@ pub enum Shape {
     Area(AreaFrame),
     /// Le titre d'une zone : aucun câble ne le traverse, et il ne cache aucun nom.
     Title(Box<AreaTitle>),
+    /// Un texte ou une note, au-dessus des câbles et sous les équipements.
+    Note(Box<NoteFrame>),
 }
 
 /// Un élément de la scène. L'ordre de la liste est celui du dessin, du fond vers l'avant.
@@ -333,6 +343,15 @@ impl Item {
         }
     }
 
+    /// Un texte ou une note.
+    pub fn note(object: Arc<str>, note: NoteFrame) -> Self {
+        Self {
+            object,
+            bounds: note.rect,
+            shape: Shape::Note(Box::new(note)),
+        }
+    }
+
     /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         match &self.shape {
@@ -347,6 +366,7 @@ impl Item {
             Shape::Exit(exit) => Some(view.exit(exit, true).bounds(view)),
             Shape::Area(frame) => Some(view.area(frame).0.expand(area::LINE)),
             Shape::Title(title) => view.title(title, true).map(|placed| placed.place),
+            Shape::Note(note) => Some(view.rect_to_screen(&note.rect)),
         }
     }
 
@@ -373,7 +393,11 @@ impl Item {
             Shape::Exit(exit) => exit.reach(0.0).union(&self.bounds),
             Shape::Title(title) => title.reach().union(&self.bounds),
             // De loin, son trait d'un pixel compte davantage dans le plan : les zones se cherchent à part.
-            Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } | Shape::Area(_) => self.bounds,
+            Shape::Path { .. }
+            | Shape::Ring { .. }
+            | Shape::Icon { .. }
+            | Shape::Area(_)
+            | Shape::Note(_) => self.bounds,
         }
     }
 }

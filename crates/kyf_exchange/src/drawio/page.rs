@@ -332,6 +332,9 @@ impl<'a, 'w> Reader<'a, 'w> {
                 // Une zone de kyfTopo : elle n'est pas reprise, et cela se dit. Son titre est une forme à part.
                 let name = || cell.data("nom").unwrap_or_default().to_owned();
                 self.report.add(Reason::Zone, name, None, Some(self.area(rank)));
+            } else if cell.data("decor") == Some("note") {
+                // Un texte ou une note, de même. Son signe est une image à part.
+                self.note(Reason::FreeText, rank);
             } else if is_extra(cell) || leads_to_extra() {
                 self.report.add_count(Reason::KyfrevExtra, 1);
                 if cell.given.is_some() {

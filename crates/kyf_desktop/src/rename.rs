@@ -19,8 +19,10 @@ use kyf_scene::label::{NAME_SIZE, Side, text_size};
 use kyf_scene::{Point, View};
 
 mod area;
+mod note;
 
 pub use area::Change as AreaChange;
+pub use note::Change as NoteChange;
 
 /// Taille du nom dans le champ, au moins : de loin, il reste lisible.
 const SMALLEST: f32 = 12.0;

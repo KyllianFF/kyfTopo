@@ -63,7 +63,9 @@ impl App {
         let is_busy = self.tools.is_busy() && !pans
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
-            || self.tools.tracing().is_some();
+            || self.tools.tracing().is_some()
+            || self.tools.writing().is_some()
+            || self.writing.is_open();
         let session = self.open.session();
         let asked = self.review.mark(ui, palette, session, (free, is_busy, pans));
         if self.canvas.repeats_number {

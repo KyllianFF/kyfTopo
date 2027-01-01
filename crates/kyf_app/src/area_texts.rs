@@ -126,13 +126,17 @@ pub fn following(document: &Document, carried: &[ObjectId]) -> Option<String> {
         .iter()
         .filter(|area| carried.contains(&area.id))
         .count();
-    let what = match (devices, areas) {
-        (0, 0) => return None,
-        (1, 0) => "1 équipement suit".to_owned(),
-        (devices, 0) => format!("{} équipements suivent", count(devices)),
-        (0, 1) => "1 zone suit".to_owned(),
-        (0, areas) => format!("{} zones suivent", count(areas)),
-        (devices, areas) => format!("{} objets suivent", count(devices + areas)),
+    let notes = document.notes().iter();
+    let notes = notes.filter(|note| carried.contains(&note.id)).count();
+    let what = match (devices, areas, notes) {
+        (0, 0, 0) => return None,
+        (1, 0, 0) => "1 équipement suit".to_owned(),
+        (devices, 0, 0) => format!("{} équipements suivent", count(devices)),
+        (0, 1, 0) => "1 zone suit".to_owned(),
+        (0, areas, 0) => format!("{} zones suivent", count(areas)),
+        (0, 0, 1) => "1 note suit".to_owned(),
+        (0, 0, notes) => format!("{} notes suivent", count(notes)),
+        (devices, areas, notes) => format!("{} objets suivent", count(devices + areas + notes)),
     };
     Some(format!("{what}. Alt : la zone seule."))
 }

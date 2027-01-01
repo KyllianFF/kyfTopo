@@ -19,7 +19,7 @@ const SMALL: f64 = 4.0;
 pub enum Hold {
     /// Un équipement. Il ne bouge qu'une fois le pointeur assez loin.
     Device(Grab),
-    /// Une zone, de même.
+    /// Une zone ou une note, de même.
     Area(Move),
     /// Un coin du cadre de sélection.
     Frame(Frame),
@@ -88,9 +88,9 @@ pub fn press(at: Point, mods: Mods, session: &mut Session) -> Option<Hold> {
         session.toggle(&objects);
         return None;
     }
-    // Un équipement ou une zone déjà choisis avec d'autres les emmènent tous : le choix ne change pas.
+    // Un équipement, une zone ou une note déjà choisis avec d'autres les emmènent tous : le choix ne change pas.
     let is_device = matches!(target, Some(Target::Device(_)));
-    let is_area = matches!(target, Some(Target::Area(_)));
+    let is_area = matches!(target, Some(Target::Area(_) | Target::Note(_)));
     if !((is_device || is_area) && session.is_selected(&first)) {
         session.select_only(objects);
     }
@@ -199,6 +199,7 @@ impl Hold {
                 let place = Rect::from_points(frame.from, frame.to);
                 let mut inside = session.devices_in(&place);
                 inside.extend(session.areas_in(&place));
+                inside.extend(session.notes_in(&place));
                 if frame.adds {
                     session.select_also(inside);
                 } else {

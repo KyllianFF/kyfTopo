@@ -714,13 +714,13 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
     }
 }
 
-/// Aucun écran ne montre encore les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un tableau
+/// Aucun écran ne montre encore les formes, les flèches, les images ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a. Un tableau
 /// n'a que les équipements.
 #[test]
 fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
     let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
     let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
-    let missing = "les notes et les relations entre équipements n'y sont pas";
+    let missing = "les formes, flèches et images et les relations entre équipements n'y sont pas";
     for format in Format::ALL {
         let subject = Subject {
             saving: session.saving(),
@@ -733,11 +733,17 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         let is_table = format == Format::Csv;
         let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
         assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
-        for name in ["notes du plan", "relations entre équipements"] {
+        let notes = if is_table {
+            "notes du plan"
+        } else {
+            "formes, flèches et images"
+        };
+        for name in [notes, "relations entre équipements"] {
             let is_told = whole.contains(name) || is_drawing;
             assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
         }
-        // Les zones sont dans chaque plan.
+        // Les zones, les textes et les notes sont dans chaque plan.
+        assert_eq!(whole.contains("notes du plan"), is_table, "{format:?} : {whole}");
         assert_eq!(whole.contains("zones"), is_table, "{format:?} : {whole}");
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
         let is_whole = is_own || is_table || format == Format::Pdf;
@@ -796,6 +802,61 @@ fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
                 let text = String::from_utf8_lossy(&made.bytes);
                 assert!(text.contains("Local de"), "{format:?}");
                 assert_eq!(text.contains("Quokka"), hidden == NOTHING, "{format:?}");
+            }
+        }
+    }
+}
+
+/// Ce que l'on écrit sur le plan peut dire une adresse, un nom ou un numéro : chaque sorte de note se masque dans chaque format, et ce
+/// qui y reste se dit. Une note de routage aussi.
+#[test]
+fn le_texte_d_une_note_se_masque_dans_chaque_format() {
+    use kyf_model::{Note, NoteKind};
+    let text = "Baie 4\nSW-Quokka       192.0.2.77\nGnou7001  52:54:00:12:34:56";
+    let kinds = [
+        NoteKind::Text,
+        NoteKind::Info,
+        NoteKind::Warning,
+        NoteKind::Routing,
+    ];
+    let notes = kinds.iter().enumerate().map(|(rank, kind)| {
+        let y = 200.0 * f64::from(u8::try_from(rank).unwrap());
+        Note::new(id(&format!("n{rank}")), *kind, text, Position { x: 300.0, y })
+    });
+    let mut device = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    device.details = Some(Arc::new(kyf_model::DeviceDetails {
+        serial: "Gnou7001".to_owned(),
+        ..kyf_model::DeviceDetails::default()
+    }));
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    let own = own.with_notes(notes.collect()).unwrap();
+    for format in Format::ALL.into_iter().filter(|own| *own != Format::Csv) {
+        for hidden in [NOTHING, BOTH] {
+            let made = made(own.clone(), format, hidden);
+            let what = format!("{format:?} {hidden:?}");
+            assert!(
+                made.stays.contains("les textes des notes"),
+                "{what} : {:?}",
+                made.stays
+            );
+            let losses = made
+                .changes
+                .iter()
+                .any(|line| line.contains("notes") && line.contains("n'y"));
+            assert!(!losses, "{what} : {:?}", made.changes);
+            assert_eq!(made.addresses, 4, "{what}");
+            assert!(made.left.is_empty(), "{what} : {:?}", made.left);
+            for note in made.session.document().notes() {
+                for word in ["Quokka", "192.0.2.77", "52:54", "Gnou7001"] {
+                    assert_eq!(note.text.contains(word), hidden == NOTHING, "{what} : {word}");
+                }
+                assert!(note.text.starts_with("Baie 4\n"), "{what} : {}", note.text);
+            }
+            if matches!(format, Format::Svg | Format::DrawIo) {
+                let text = String::from_utf8_lossy(&made.bytes);
+                assert!(text.contains("Baie 4"), "{what}");
+                assert_eq!(text.contains("Quokka"), hidden == NOTHING, "{what}");
+                assert_eq!(text.contains("192.0.2.77"), hidden == NOTHING, "{what}");
             }
         }
     }

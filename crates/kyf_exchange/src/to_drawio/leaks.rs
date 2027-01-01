@@ -32,6 +32,9 @@ pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> 
     }
     let areas = document.areas().iter().filter(|area| !area.name.is_empty());
     all.extend(areas.map(|area| (Place::AreaName, &*area.name)));
+    let notes = document.notes().iter();
+    let notes = notes.filter(|note| kyf_layout::note_frame(note).is_some() && !note.text.is_empty());
+    all.extend(notes.map(|note| (Place::NoteText, &*note.text)));
     if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
         all.extend(document.vlans().iter().map(|vlan| (Place::VlanName, &*vlan.name)));
     }

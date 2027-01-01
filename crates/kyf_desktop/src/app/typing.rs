@@ -25,6 +25,7 @@ impl App {
             carries: self.tools.placing().is_some()
                 || self.tools.cable().is_some()
                 || self.tools.tracing().is_some()
+                || self.tools.writing().is_some()
                 || self.catalog.is_open(),
         };
         let before = self.side_room();
@@ -109,7 +110,7 @@ impl App {
         {
             return true;
         }
-        let is_typing = self.properties.is_typing() || self.rename.is_typing();
+        let is_typing = self.properties.is_typing() || self.rename.is_typing() || self.writing.is_typing();
         let before = self.session().version();
         self.keep_typing(ctx);
         std::mem::take(&mut self.gives_up) || is_typing && self.session().version() == before
@@ -120,13 +121,15 @@ impl App {
         if self.review.is_open() || self.vlans.is_open() {
             return;
         }
-        let is_writing = self.rename.is_open() || self.insert.is_open() || self.meter.running();
+        let is_writing =
+            self.rename.is_open() || self.writing.is_open() || self.insert.is_open() || self.meter.running();
         let click = Click {
             pressed: self.canvas.pressed,
             holds: self.tools.tool() != Tool::Select
                 || self.tools.placing().is_some()
                 || self.tools.cable().is_some()
                 || self.tools.tracing().is_some()
+                || self.tools.writing().is_some()
                 || is_writing,
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
@@ -325,6 +328,7 @@ impl App {
             let command = self.naming_of(&device, name);
             let _ = self.session_mut().play(&command);
         }
+        self.keep_note(ctx);
         self.keep_page_name(ctx);
         self.keep_field(ctx);
         self.keep_vlans(ctx, false);

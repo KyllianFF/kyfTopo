@@ -573,7 +573,7 @@ impl Session {
         // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
         let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
         let apart = apart.filter(|target| self.objects(*target).len() == 1);
-        let areas = self.late.aside().map(Target::Area);
+        let areas = self.late.aside();
         if live.is_none() && self.seen == plan.version() {
             return apart.into_iter().chain(areas).collect();
         }

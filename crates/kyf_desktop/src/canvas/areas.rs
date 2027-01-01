@@ -1,6 +1,6 @@
 //! Les zones sur le plan : leur cadre et leur titre, ce qui se voit d'une zone choisie, et le cadre que l'on trace.
 
-use super::{BUBBLE_PAD, Brush, Screen, baseline, bubble, on_window, paint_bubble, rgb};
+use super::{BUBBLE_PAD, Brush, Screen, baseline, bubble, notes, on_window, paint_bubble, rgb};
 use crate::theme::{self, Palette};
 
 use eframe::egui::epaint::RectShape;
@@ -109,11 +109,19 @@ pub(super) fn chosen(painter: &Painter, rect: Rect, session: &Session, screen: &
         let line = Stroke::new(CHOSEN, ink);
         painter.rect_stroke(place, corner, line, StrokeKind::Middle);
     }
+    let is_note = session.selected_note().is_some();
     for (_, at) in session.handles() {
         let at = rect.min + vec2(at.x as f32, at.y as f32);
-        let place = screen.snap(Rect::from_center_size(at, Vec2::splat(HANDLE.0)));
+        let (place, line) = if is_note {
+            notes::handle(screen, at)
+        } else {
+            (
+                screen.snap(Rect::from_center_size(at, Vec2::splat(HANDLE.0))),
+                HANDLE.1,
+            )
+        };
         painter.rect_filled(place, 0, plan);
-        painter.rect_stroke(place, 0, Stroke::new(HANDLE.1, ink), StrokeKind::Inside);
+        painter.rect_stroke(place, 0, Stroke::new(line, ink), StrokeKind::Inside);
     }
 }
 
@@ -142,6 +150,8 @@ pub(super) fn going(painter: &Painter, rect: Rect, session: &Session, tools: &To
         let titles = titles.filter(|title| chosen.iter().any(|area| *title.object == *area.id.as_str()));
         let places = titles.filter_map(|title| title.on_screen(&view));
         let places = places.chain(chosen.iter().map(|area| session.place_of_area(area)));
+        let notes = session.selected_notes();
+        let places = places.chain(notes.iter().filter_map(|note| session.place_of_note(note)));
         let area = places.map(|place| on_window(rect, &place)).reduce(Rect::union);
         let corner = beside(free, (at, area), size, |place| {
             let point = |pos: Pos2| {

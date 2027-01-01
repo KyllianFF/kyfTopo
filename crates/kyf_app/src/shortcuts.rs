@@ -201,7 +201,9 @@ pub enum Action {
     Connect,
     /// Prendre l'outil Zone ; si des équipements sont choisis, les entourer.
     Area,
-    /// Agrandir ou réduire la zone choisie, par son coin du bas à droite.
+    /// Prendre l'outil Texte : le prochain clic écrit sur le plan.
+    Text,
+    /// Agrandir ou réduire la zone choisie, par son coin du bas à droite ; une note, par son côté droit.
     Resize(Arrow),
     /// Copier les équipements choisis et leurs câbles.
     Copy,
@@ -277,6 +279,7 @@ impl Action {
                 | Self::AddFirewall
                 | Self::Connect
                 | Self::Area
+                | Self::Text
                 | Self::Resize(_)
                 | Self::Paste
                 | Self::Duplicate
@@ -484,17 +487,24 @@ pub const ALL: &[Shortcut] = &[
         tip: "Tracer une zone (Z), ou entourer les équipements choisis",
         repeats: false,
     },
+    Shortcut {
+        action: Action::Text,
+        chords: &[sign('t')],
+        name: "Texte",
+        tip: "Écrire sur le plan (T)",
+        repeats: false,
+    },
     resize(
         Arrow::Right,
         &WIDER,
-        "Élargir la zone",
-        "Élargir la zone choisie (Ctrl+→) ; au plus juste avec Maj",
+        "Élargir la zone ou la note",
+        "Élargir la zone ou la note choisie (Ctrl+→) ; au plus juste avec Maj",
     ),
     resize(
         Arrow::Left,
         &NARROWER,
-        "Rétrécir la zone",
-        "Rétrécir la zone choisie (Ctrl+←) ; au plus juste avec Maj",
+        "Rétrécir la zone ou la note",
+        "Rétrécir la zone ou la note choisie (Ctrl+←) ; au plus juste avec Maj",
     ),
     resize(
         Arrow::Down,
@@ -792,6 +802,7 @@ mod tests {
         assert_eq!(action(Mods::SHIFT, Key::Char('V')), Some(Action::PickSelect));
         assert_eq!(action(Mods::SHIFT, Key::Char('+')), Some(Action::ZoomIn));
         assert_eq!(action(Mods::NONE, Key::Char('z')), Some(Action::Area));
+        assert_eq!(action(Mods::NONE, Key::Char('t')), Some(Action::Text));
         assert_eq!(action(Mods::NONE, Key::Char('x')), None);
     }
 

@@ -19,7 +19,7 @@ const REACH: f64 = 12.0;
 /// Un côté plus court à l'écran n'a de poignées qu'à ses deux bouts.
 const ROOM: f64 = 72.0;
 
-/// Une poignée d'une zone choisie : un coin, ou le milieu d'un côté.
+/// Une poignée d'une zone ou d'une note choisie : un coin, ou le milieu d'un côté.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Handle {
     /// -1 à gauche, 1 à droite, 0 au milieu.
@@ -40,6 +40,8 @@ impl Handle {
         Self { x: 0, y: 1 },
         Self { x: 1, y: 1 },
     ];
+    /// Les deux d'une note.
+    pub const SIDES: [Self; 2] = [Self { x: -1, y: 0 }, Self { x: 1, y: 0 }];
     /// Le coin du bas, à droite : celui que poussent les flèches.
     pub const LAST: Self = Self { x: 1, y: 1 };
 
@@ -50,6 +52,17 @@ impl Handle {
             along(self.x, rect.min.x, rect.max.x),
             along(self.y, rect.min.y, rect.max.y),
         )
+    }
+
+    /// Ce rectangle, dont ce côté va à `to` sans sortir des largeurs d'une note : le côté d'en face ne bouge pas.
+    pub(crate) fn widen(self, rect: &Rect, to: Point) -> Rect {
+        let mut own = *rect;
+        if self.x < 0 {
+            own.min.x = own.max.x - super::notes::allowed(own.max.x - to.x);
+        } else {
+            own.max.x = own.min.x + super::notes::allowed(to.x - own.min.x);
+        }
+        own
     }
 
     /// Ce rectangle, dont ce coin ou ce côté va à `to`. Jamais plus petit que permis : le côté d'en face ne bouge pas.
@@ -77,20 +90,26 @@ pub struct FoundArea<'a> {
     pub page: Option<usize>,
 }
 
-/// Ce que le plan ne montre pas encore des zones, ou plus à leur place.
+/// Ce que le plan ne montre pas encore des zones et des notes, ou plus à leur place.
 #[derive(Default)]
 pub(super) struct Late {
     frames: Vec<Item>,
     titles: Vec<Item>,
     /// Leurs rangs dans le plan, et ceux des zones parties.
     aside: Vec<usize>,
-    /// La zone dont on tire un bord, et sa place du moment.
-    reshaped: Option<(ObjectId, Rect)>,
+    /// Les notes, de même.
+    pub(super) notes: Vec<Item>,
+    notes_aside: Vec<usize>,
+    /// La zone ou la note dont on tire un bord, et sa place du moment.
+    pub(super) reshaped: Option<(ObjectId, Rect)>,
+    /// La note qui s'écrit en ce moment, dans le champ.
+    pub(super) hidden: Option<ObjectId>,
 }
 
 impl Late {
-    pub(super) fn aside(&self) -> impl Iterator<Item = usize> {
-        self.aside.iter().copied()
+    pub(super) fn aside(&self) -> impl Iterator<Item = Target> {
+        let areas = self.aside.iter().copied().map(Target::Area);
+        areas.chain(self.notes_aside.iter().copied().map(Target::Note))
     }
 }
 
@@ -199,6 +218,12 @@ impl Session {
         let Some(place) = self.area(id).map(rect) else {
             return;
         };
+        self.look_closer(&place);
+        self.select_only([id.clone()]);
+    }
+
+    /// Met cette place du plan au milieu, assez près pour lire son texte. Plus grande que l'écran, elle se voit en entier.
+    pub(super) fn look_closer(&mut self, place: &Rect) {
         let free = self.free_area();
         let share = (free.width() / place.width()).min(free.height() / place.height()) * 0.9;
         let zoom = self.view.zoom;
@@ -206,7 +231,6 @@ impl Session {
         let wanted = zoom.max(if zoom < kyf_scene::NAMES_FROM { 1.0 } else { zoom });
         self.change_zoom(wanted.min(zoom * share).max(kyf_scene::MIN_ZOOM));
         self.look_at(place.center(), self.middle());
-        self.select_only([id.clone()]);
     }
 
     /// La place d'une zone dans le plan en ce moment : le geste en cours compte.
@@ -262,12 +286,12 @@ impl Session {
         (devices, names)
     }
 
-    /// Vrai si l'on tire un bord d'une zone.
+    /// Vrai si l'on tire un bord d'une zone ou d'une note.
     pub fn is_reshaping(&self) -> bool {
         self.late.reshaped.is_some()
     }
 
-    /// Montre cette zone à cette place, sans rien changer encore. `None` : chacune est où dit le schéma.
+    /// Montre cette zone ou cette note à cette place, sans rien changer encore. `None` : chacune est où dit le schéma.
     pub(crate) fn reshape(&mut self, area: Option<(ObjectId, Rect)>) {
         if self.late.reshaped != area {
             self.late.reshaped = area;
@@ -275,7 +299,7 @@ impl Session {
         }
     }
 
-    /// La zone dont on tire un bord, et sa place.
+    /// La zone ou la note dont on tire un bord, et sa place.
     pub(crate) fn take_reshaped(&self) -> Option<(ObjectId, Rect)> {
         self.late.reshaped.clone()
     }
@@ -290,15 +314,15 @@ impl Session {
         &self.late.titles
     }
 
-    /// Refait la liste de ce que le plan ne montre pas encore des zones.
+    /// Refait la liste de ce que le plan ne montre pas encore des zones et des notes.
     pub(super) fn redraw_areas(&mut self) {
-        let reshaped = self.late.reshaped.take();
         let mut late = Late::default();
-        if self.live().is_some() || reshaped.is_some() || self.seen != self.plan.version() {
-            self.late.reshaped.clone_from(&reshaped);
+        if self.live().is_some() || self.late.reshaped.is_some() || self.seen != self.plan.version() {
             late = self.late_areas();
         }
-        late.reshaped = reshaped;
+        (late.notes, late.notes_aside) = self.redraw_notes();
+        late.reshaped = self.late.reshaped.take();
+        late.hidden = self.late.hidden.take();
         self.late = late;
     }
 
@@ -392,8 +416,16 @@ impl Session {
         found.filter(|target| matches!(target, Target::Area(_))).last()
     }
 
-    /// Les poignées de la zone choisie, et leur place à l'écran : elle est seule à l'être, et n'est pas verrouillée.
+    /// Les poignées de la zone choisie, et leur place à l'écran : elle est seule à l'être, et n'est pas verrouillée. Une note n'en a que
+    /// deux, sur ses côtés : sa hauteur suit son texte.
     pub fn handles(&self) -> Vec<(Handle, Point)> {
+        if let Some(note) = self.selected_note() {
+            let is_free = self.changes() && self.drag.is_none() && self.late.hidden.is_none();
+            let Some(place) = self.place_of_note(note).filter(|_| is_free) else {
+                return Vec::new();
+            };
+            return Handle::SIDES.map(|side| (side, side.place(&place))).to_vec();
+        }
         let area = self.selected_area().filter(|area| !area.locked && self.changes());
         let Some(area) = area.filter(|_| self.drag.is_none()) else {
             return Vec::new();

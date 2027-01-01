@@ -7,9 +7,10 @@ use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, MOST_SEARCHED, announce
 use eframe::egui::{
     self, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
 };
-use kyf_app::area_texts;
 use kyf_app::model::ObjectId;
+use kyf_app::plan::Version;
 use kyf_app::session::Session;
+use kyf_app::{area_texts, note_texts};
 
 /// Résultats montrés.
 const RESULTS: usize = 8;
@@ -38,9 +39,26 @@ pub struct Search {
     place: Option<Rect>,
     /// Ce qui y prend le clavier.
     ids: Vec<Id>,
+    /// Les notes trouvées, pour ce schéma et ce texte : une note est longue, et ne se relit pas à chaque image.
+    notes: Option<(Version, String, Vec<Found>)>,
 }
 
 impl Search {
+    fn notes(&mut self, session: &Session) -> Vec<Found> {
+        let version = session.version();
+        let known = self.notes.take();
+        let known = known.filter(|(own, text, _)| *own == version && *text == self.text);
+        let (_, _, all) = self.notes.insert(known.unwrap_or_else(|| {
+            let found = session.search_notes(&self.text, usize::MAX).into_iter();
+            let found = found.map(|found| {
+                let kind = note_texts::kind_of(found.note.kind);
+                (found.note.id.clone(), found.line, kind)
+            });
+            (version, self.text.clone(), found.collect())
+        }));
+        all.clone()
+    }
+
     /// Le texte cherché.
     pub fn text(&self) -> &str {
         &self.text
@@ -160,21 +178,27 @@ impl Search {
         let place = pos2(rect.left() + 18.0, rect.center().y);
         Glyph::Search.paint(ui.painter(), place, palette.second);
         ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_description("Par son nom ou son adresse. Une zone : par son nom".to_owned());
+            node.set_description(
+                "Par son nom ou son adresse. Une zone : par son nom. Une note : par son texte".to_owned(),
+            );
         });
         if response.changed() {
             self.chosen = 0;
         }
         let found = session.search(&self.text, usize::MAX);
         let areas = session.search_areas(&self.text, usize::MAX);
-        let (devices, total) = (found.len(), found.len() + areas.len());
-        // Les zones gardent leur place au bas d'une longue liste.
-        let kept = areas.len().min(RESULTS.saturating_sub(devices).max(AREAS));
-        let areas = areas.into_iter().take(kept).map(|found| {
+        let notes = self.notes(session);
+        let counts = [found.len(), areas.len(), notes.len()];
+        let others = counts[1] + counts[2];
+        // Les zones et les notes gardent leur place au bas d'une longue liste.
+        let kept = others.min(RESULTS.saturating_sub(counts[0]).max(AREAS));
+        let areas = areas.into_iter().map(|found| {
             let kind = area_texts::kind(found.area.kind).to_owned();
             let name = area_texts::name(found.area).to_owned();
             (found.area.id.clone(), name, kind)
         });
+
+        let areas = areas.chain(notes).take(kept);
         // Le nom, puis l'adresse trouvée, ou sinon la sienne.
         let found: Vec<(ObjectId, String, String)> = found
             .into_iter()
@@ -187,7 +211,7 @@ impl Search {
             .chain(areas)
             .collect();
         let text = if has_text {
-            said(&found, devices, total)
+            said(&found, counts)
         } else {
             String::new()
         };
@@ -248,8 +272,12 @@ impl Search {
     }
 }
 
+/// Un résultat : ce qu'il désigne, son nom, et ce qui le distingue.
+type Found = (ObjectId, String, String);
+
 /// Ce que la recherche a trouvé, en une phrase : le nombre, puis la première ligne.
-fn said(found: &[(ObjectId, String, String)], devices: usize, total: usize) -> String {
+fn said(found: &[(ObjectId, String, String)], counts: [usize; 3]) -> String {
+    let total: usize = counts.iter().sum();
     let Some((_, name, address)) = found.first() else {
         return NOBODY.to_owned();
     };
@@ -258,9 +286,10 @@ fn said(found: &[(ObjectId, String, String)], devices: usize, total: usize) -> S
     } else {
         format!("{name}, {address}")
     };
-    let (one, many) = match devices {
-        0 => ("zone", "zones"),
-        devices if devices == total => ("équipement", "équipements"),
+    let (one, many) = match counts {
+        [_, 0, 0] => ("équipement", "équipements"),
+        [0, _, 0] => ("zone", "zones"),
+        [0, 0, _] => ("note", "notes"),
         _ => ("résultat", "résultats"),
     };
     match found.len() {
