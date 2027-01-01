@@ -101,6 +101,7 @@ impl<I: Ink> Writer<'_, I> {
         };
         let has_number = line.text().contains(|sign: char| sign.is_ascii_digit());
         self.report.shown.numbers += usize::from(has_number);
+        self.report.shown.voices += usize::from(super::ends_with_voice(line.text()));
         self.ink.tag(&Tag {
             owner: super::Owner::Exit(rank),
             route,

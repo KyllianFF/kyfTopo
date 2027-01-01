@@ -11,6 +11,7 @@ use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod apart;
+mod both;
 mod images;
 mod pages;
 /// Le petit lecteur de PDF des essais de `kyf_render`.

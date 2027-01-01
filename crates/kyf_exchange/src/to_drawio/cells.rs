@@ -91,12 +91,14 @@ fn numbers(vlans: &PortVlans) -> Numbers<'_> {
 
 /// Vrai si cette étiquette de câble finit par « voix 30 ». Celles des VLAN ont un cadre, pas celles des ports : un nom n'y trompe pas.
 fn says_voice(label: &Label) -> bool {
+    label.frame.is_some() && label.lines.iter().any(|line| ends_with_voice(line.text()))
+}
+
+/// Vrai si ce texte de VLAN finit par « voix 30 ».
+fn ends_with_voice(text: &str) -> bool {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|sign| sign.is_ascii_digit());
-    let ends = |text: &str| {
-        text.rsplit_once("voix ")
-            .is_some_and(|(_, number)| is_number(number))
-    };
-    label.frame.is_some() && label.lines.iter().any(|line| ends(line.text()))
+    text.rsplit_once("voix ")
+        .is_some_and(|(_, number)| is_number(number))
 }
 
 /// Ce que l'étiquette d'un câble dit de ses VLAN.

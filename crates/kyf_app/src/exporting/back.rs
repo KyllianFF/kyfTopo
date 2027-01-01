@@ -3,6 +3,7 @@
 use super::mask::Renamed;
 use super::texts::{many, quoted};
 use super::{Unmade, texts};
+use crate::review::ignored::standing;
 use crate::texts::count;
 use kyf_exchange::to_kyfrev::{self, Left, MAX_BYTES, Refusal};
 use kyf_model::{Document, ModelError};
@@ -36,11 +37,14 @@ pub(super) fn write(
     if is_masked {
         all.push(texts::REPLACED.to_owned());
     }
-    all.extend(
-        to_kyfrev::left(whole)
-            .into_iter()
-            .map(|(left, number)| said(left, number)),
-    );
+    let lost = to_kyfrev::left(whole)
+        .into_iter()
+        .map(|(left, number)| match left {
+            Left::IgnoredPoint => (left, standing(whole)),
+            _ => (left, number),
+        });
+    let lost = lost.filter(|(_, number)| *number > 0);
+    all.extend(lost.map(|(left, number)| said(left, number)));
     all.push(IMPORTED.to_owned());
     if document.page_count() > 1 {
         all.push(texts::EVERY_PAGE.to_owned());

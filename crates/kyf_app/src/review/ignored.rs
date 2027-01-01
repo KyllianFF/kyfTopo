@@ -11,7 +11,7 @@
 //! Renommer, déplacer, ranger ou changer de page ne le fait pas revenir.
 //!
 //! L'empreinte tient en un nombre : elle ne montre ni nom, ni adresse. Une adresse pourrait pourtant s'y retrouver en les essayant
-//! toutes : un export masqué l'enlève, voir [`bare`], et ses points reviennent.
+//! toutes : un export masqué n'a donc aucun de ces points, et ils reviennent.
 //!
 //! **Ce qui reste.** Un objet supprimé laisse sa ligne, que rien ne montre : l'annuler le rend ignoré comme avant. Le prochain
 //! changement de la liste l'enlève. Les règles que cette version ne connaît pas restent telles quelles.
@@ -97,11 +97,28 @@ impl Print {
     }
 }
 
-/// La règle sans son empreinte, pour un export masqué.
+/// Une règle d'une version plus récente, pour un export masqué : sans ce qui suit les deux-points, peut-être une empreinte.
 pub fn bare(rule: &str) -> &str {
-    match read(rule) {
-        Some((rule, _)) => key(rule),
-        None => rule,
+    rule.split_once(MARK).map_or(rule, |(name, _)| name)
+}
+
+/// Combien de points ce schéma ignore, sans les lignes dont un objet n'est plus là : rien ne les montre.
+pub fn standing(document: &Document) -> usize {
+    let is_there = present(document);
+    let all = document.ignored().iter();
+    all.filter(|own| read(&own.rule).is_none() || own.objects.iter().all(&is_there))
+        .count()
+}
+
+/// Ce qui dit si un objet cité est encore dans ce schéma.
+fn present(document: &Document) -> impl Fn(&Cited) -> bool + '_ {
+    let ids = document.links().iter().map(|own| &own.id);
+    let ids = ids.chain(document.aggregates().iter().map(|own| &own.id));
+    let ids: HashSet<&ObjectId> = ids.collect();
+    move |own: &Cited| match (document.device(&own.object), &own.port) {
+        (Some(device), Some(port)) => device.interfaces.iter().any(|known| known.id == *port),
+        (Some(_), None) => true,
+        (None, _) => ids.contains(&own.object),
     }
 }
 
@@ -216,18 +233,11 @@ pub fn resume(document: &Document, finding: &Finding) -> Command {
 
 /// Les lignes du fichier, sans celle de ce point ni celles dont un objet n'est plus là.
 fn without(document: &Document, finding: &Finding) -> Vec<Ignored> {
-    let ids = document.links().iter().map(|own| &own.id);
-    let ids = ids.chain(document.aggregates().iter().map(|own| &own.id));
-    let ids: HashSet<&ObjectId> = ids.collect();
-    let is_there = |own: &Cited| match (document.device(&own.object), &own.port) {
-        (Some(device), Some(port)) => device.interfaces.iter().any(|known| known.id == *port),
-        (Some(_), None) => true,
-        (None, _) => ids.contains(&own.object),
-    };
+    let is_there = present(document);
     let mut all = document.ignored().to_vec();
     // Une règle inconnue parle peut-être d'objets que cette version ne connaît pas non plus.
     all.retain(|own| {
-        read(&own.rule).is_none() || !is_about(own, &finding.point) && own.objects.iter().all(is_there)
+        read(&own.rule).is_none() || !is_about(own, &finding.point) && own.objects.iter().all(&is_there)
     });
     all
 }
