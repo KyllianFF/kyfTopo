@@ -1,6 +1,7 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
 pub mod addresses;
+pub mod arrange;
 pub mod clipboard;
 pub mod details;
 pub mod display;
@@ -26,6 +27,8 @@ pub mod trial;
 
 /// Les types d'équipement et leurs dessins, tels que la fenêtre les emploie.
 pub use kyf_catalog as catalog;
+/// Comment ranger des équipements choisis.
+pub use kyf_edit::Arrange;
 /// Les réglages du plan.
 pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.

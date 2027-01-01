@@ -41,7 +41,15 @@ pub(super) fn find(document: &Document) -> (Vec<Finding>, Outages) {
         .clone()
         .filter(|rank| served[*rank] && wires.relays[*rank] && parts[*rank] == Part::Network);
     if network.next().is_none() {
-        return (Vec::new(), Outages::Unlinked);
+        let leaves = |rank: &usize| devices[*rank].interfaces.iter().any(|port| port.wired_elsewhere);
+        let is_elsewhere =
+            sources.iter().any(leaves) && sources.iter().all(|rank| wires.all[*rank].is_empty());
+        let outages = if is_elsewhere {
+            Outages::Elsewhere
+        } else {
+            Outages::Unlinked
+        };
+        return (Vec::new(), outages);
     }
     // Ce qui part vers une autre page, ou chez un opérateur, y trouve peut-être Internet.
     let elsewhere = |device: &Device| {

@@ -1,0 +1,582 @@
+//! L'onglet Réseau (planche 2G) : l'adresse de gestion, puis celles des ports, et la liste qui en ajoute une.
+//!
+//! Seuls les ports qui ont une adresse ont une rangée. Celle d'un port qui n'en a pas ne dure que tant qu'elle a le clavier : quittée
+//! vide, elle s'en va sans laisser de pas à annuler.
+
+use super::panel::{Row, See};
+use super::pieces::{Note, Tone};
+use super::{Ask, Enter, Entry, Properties, entry_id};
+use crate::bar::menu_frame;
+use crate::theme::{Palette, TEXT, regular, strong, written as letters};
+use crate::widgets::{
+    Button, Field, Glyph, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound_to, clip_node,
+    enter_field, scroll_edge, scroll_style, written,
+};
+use eframe::egui::{
+    Color32, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
+    Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+};
+use kyf_app::addresses::AddressBook;
+use kyf_app::details::{self, BarePort, DeviceDetails};
+use kyf_app::files::Work;
+use kyf_app::model::{ObjectId, one_line};
+use kyf_app::plan::Version;
+use kyf_scene::font::Face;
+use std::collections::HashMap;
+
+/// Dans une rangée : le nom du port, au moins, puis entre lui et son champ, et le côté de la croix.
+const NAME: f32 = 96.0;
+const AFTER_NAME: f32 = 8.0;
+/// Le champ d'une adresse, au moins : la colonne des noms ne s'élargit qu'avec ce qu'il laisse.
+const ADDRESS: f32 = 178.0;
+const CROSS: f32 = 28.0;
+/// De part et d'autre du filet, sous le titre du groupe, puis entre deux rangées.
+const AROUND_RULE: f32 = 11.0;
+const UNDER_TITLE: f32 = 7.0;
+const BETWEEN: f32 = 6.0;
+/// Une ligne de la liste, et combien s'en voient au plus ; la demie dit qu'il y a une suite.
+const LINE: f32 = 30.0;
+const MOST_LINES: f32 = 6.5;
+/// La liste s'ouvre vers le bas dès que tant de lignes y tiennent.
+const FEW_LINES: f32 = 4.0;
+/// Entre le bouton et la liste, entre elle et le bord de la fenêtre, puis la bordure et la marge de son cadre, des deux côtés.
+const LIST_GAP: f32 = 3.0;
+const LIST_EDGE: f32 = 4.0;
+const LIST_FRAME: f32 = 10.0;
+/// Sous le champ de la liste. La place et le milieu de sa loupe, comme dans le catalogue.
+const UNDER_FILTER: f32 = 4.0;
+const LOUPE: (f32, f32) = (32.0, 18.0);
+
+/// Ce qui reste de la fin d'un nom de port trop long.
+const MOST_END: usize = 7;
+
+/// Ce que l'onglet garde d'une image à l'autre.
+#[derive(Default)]
+pub(super) struct Network {
+    laid: Option<Laid>,
+    doubts: Option<Doubts>,
+    list: Option<List>,
+}
+
+/// Ce qui était posé à l'image d'avant.
+///
+/// Rien n'y change tant qu'un bouton est enfoncé. Un appui ailleurs garde ce qui est tapé, et cela ajoute ou retire une phrase, parfois une
+/// rangée : ce que l'on visait partirait de sous le pointeur avant le relâchement.
+struct Laid {
+    key: (Work, ObjectId),
+    ports: Vec<ObjectId>,
+    /// La croix de chaque rangée.
+    crosses: Vec<(ObjectId, Id)>,
+    notes: HashMap<Entry, Vec<Note>>,
+    /// Sous les rangées.
+    under: Option<&'static str>,
+}
+
+/// Ce qui étonne dans les adresses de l'équipement, relu quand le schéma change.
+struct Doubts {
+    key: (Work, ObjectId, Version),
+    all: HashMap<Entry, Vec<Note>>,
+}
+
+/// La liste ouverte.
+struct List {
+    ports: Vec<BarePort>,
+    text: String,
+    chosen: usize,
+}
+
+/// Une place à part, au même nom quoi qu'il y ait avant elle.
+fn part(ui: &mut Ui, place: Rect, name: impl std::hash::Hash + std::fmt::Debug) -> Ui {
+    ui.new_child(UiBuilder::new().max_rect(place).scope_id(Id::unique(name)))
+}
+
+impl Properties {
+    pub(super) fn network(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        (device, own): (&ObjectId, &DeviceDetails<'_>),
+        asks: &mut Vec<Ask>,
+    ) {
+        self.doubt(see, device, own);
+        // Comme les noms : un signe caché du fichier y retournerait le texte.
+        let address = one_line(own.address.unwrap_or_default());
+        let (ports, under) = self.lay(ui, see, (device, own));
+        let mut notes = self.doubts_of(&Entry::Address);
+        notes.extend(own.address_note.clone().map(|note| Note::new(Tone::Plain, note)));
+        let row = Row {
+            device,
+            field: Entry::Address,
+            name: Entry::Address.label(),
+            value: &address,
+            hint: if see.session.changes() {
+                details::ADDRESS_EXAMPLE
+            } else {
+                details::NO_ADDRESS
+            },
+            font: letters(Face::Mono, TEXT),
+        };
+        self.entry(ui, see, row, notes, asks);
+
+        ui.add_space(AROUND_RULE);
+        let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        let line = Stroke::new(1.0, see.palette.rule);
+        let across = rule.expand2(vec2(super::panel::BODY_PAD.x, 0.0));
+        ui.painter().hline(across.x_range(), rule.center().y, line);
+        ui.add_space(AROUND_RULE - 2.0);
+        title(ui, see.palette, details::PORT_ADDRESSES);
+        ui.add_space(UNDER_TITLE);
+
+        let document = see.session.document();
+        let ports_of = document
+            .device(device)
+            .map_or(&[][..], |device| &device.interfaces);
+        let names = ports_of.iter().filter(|known| ports.contains(&known.id));
+        let names = names.map(|known| details::whole_port_name(&known.name));
+        let widest = names.map(|name| breadth(ui, &name).ceil()).fold(NAME, f32::max);
+        let spare = ui.available_width() - AFTER_NAME - ADDRESS - BETWEEN - CROSS;
+        let column = widest.min(spare.max(NAME));
+        for port in &ports {
+            let Some(known) = ports_of.iter().find(|known| known.id == *port) else {
+                continue;
+            };
+            let address = own.port_addresses.iter().find(|one| one.port == port);
+            let address = address.map(|one| one_line(one.address)).unwrap_or_default();
+            self.port(ui, see, (device, port), (&known.name, &address, column), asks);
+            ui.add_space(BETWEEN);
+        }
+        let empty = match (ports_of.is_empty(), ports.is_empty()) {
+            (true, _) => Some(details::NO_PORTS),
+            (false, true) => Some(details::NO_PORT_ADDRESS),
+            (false, false) => under,
+        };
+        if let Some(text) = empty {
+            Note::new(Tone::Plain, text.to_owned()).show(ui, see.palette);
+            ui.add_space(BETWEEN + 2.0);
+        }
+        if see.session.changes() && !ports_of.is_empty() {
+            let bare = ports_of.len().saturating_sub(own.port_addresses.len());
+            self.add(ui, see, device, bare);
+        } else {
+            self.network.list = None;
+        }
+    }
+
+    /// Les rangées à poser, et la phrase sous elles.
+    fn lay(
+        &mut self,
+        ui: &Ui,
+        see: &See<'_>,
+        (device, own): (&ObjectId, &DeviceDetails<'_>),
+    ) -> (Vec<ObjectId>, Option<&'static str>) {
+        let key = (see.work, device.clone());
+        let before = self.network.laid.take_if(|laid| laid.key == key);
+        if let Some(laid) = before {
+            if ui.input(|input| input.pointer.any_down()) {
+                let same = (laid.ports.clone(), laid.under);
+                self.network.laid = Some(laid);
+                return same;
+            }
+            self.network.laid = Some(laid);
+        }
+        let focused = ui.memory(|memory| memory.focused());
+        let crosses = self.network.laid.as_ref().map(|laid| &laid.crosses);
+        let cross = crosses.and_then(|all| all.iter().find(|(_, id)| Some(*id) == focused));
+        let has_keyboard = |port: &ObjectId| {
+            let field = Entry::PortAddress(port.clone());
+            let comes = matches!(&self.enters, Some(Enter::Own(own)) if *own == field);
+            comes
+                || focused == Some(entry_id(see.work, device, &field))
+                || cross.is_some_and(|(own, _)| own == port)
+        };
+        let has_address = |port: &ObjectId| own.port_addresses.iter().any(|one| one.port == port);
+        let all = see.session.document().device(device);
+        let all = all.map_or(&[][..], |device| &device.interfaces);
+        let shown = all.iter().map(|port| &port.id);
+        let shown = shown.filter(|port| has_address(port) || see.session.changes() && has_keyboard(port));
+        let ports: Vec<ObjectId> = shown.cloned().collect();
+        let (crosses, notes) = self
+            .network
+            .laid
+            .take()
+            .map(|laid| (laid.crosses, laid.notes))
+            .unwrap_or_default();
+        self.network.laid = Some(Laid {
+            key,
+            ports: ports.clone(),
+            crosses,
+            notes,
+            under: own.ports_note,
+        });
+        (ports, own.ports_note)
+    }
+
+    /// Les phrases à montrer sous ce champ de l'onglet Réseau : celles de l'image d'avant tant qu'un bouton est enfoncé.
+    pub(super) fn steady(&mut self, ui: &Ui, field: &Entry, notes: Vec<Note>) -> Vec<Note> {
+        let Some(laid) = self.network.laid.as_mut().filter(|_| *field != Entry::Name) else {
+            return notes;
+        };
+        if ui.input(|input| input.pointer.any_down())
+            && let Some(before) = laid.notes.get(field)
+        {
+            return before.clone();
+        }
+        laid.notes.insert(field.clone(), notes.clone());
+        notes
+    }
+
+    /// Relit ce qui étonne dans chaque adresse, si le schéma a changé.
+    fn doubt(&mut self, see: &See<'_>, device: &ObjectId, own: &DeviceDetails<'_>) {
+        let key = (see.work, device.clone(), see.session.version());
+        if self
+            .network
+            .doubts
+            .as_ref()
+            .is_some_and(|doubts| doubts.key == key)
+        {
+            return;
+        }
+        let document = see.session.shared();
+        let book = AddressBook::new(document);
+        let warn = |text| Note::new(Tone::Warning, text);
+        let gather = |port: Option<&ObjectId>, address: &str| {
+            let mut notes: Vec<Note> = details::address_doubt(address).map(warn).into_iter().collect();
+            let others = book.others(device, port, address);
+            if let Some((first, known)) = others.first().and_then(|id| Some((id, document.device(id)?))) {
+                notes.push(Note {
+                    tone: Tone::Warning,
+                    parts: details::also_on(&known.name, others.len() - 1),
+                    to: Some(first.clone()),
+                });
+            }
+            let other = port.and_then(|port| book.other_port(device, port, address));
+            let other = other.and_then(|id| {
+                let mut all = document.device(device)?.interfaces.iter();
+                all.find(|port| port.id == id)
+            });
+            notes.extend(other.map(|port| warn(details::also_on_port(&port.name))));
+            notes
+        };
+        let mut all = HashMap::new();
+        if let Some(address) = own.address {
+            all.insert(Entry::Address, gather(None, address));
+        }
+        for one in &own.port_addresses {
+            let field = Entry::PortAddress(one.port.clone());
+            all.insert(field, gather(Some(one.port), one.address));
+        }
+        self.network.doubts = Some(Doubts { key, all });
+    }
+
+    fn doubts_of(&self, field: &Entry) -> Vec<Note> {
+        let all = self.network.doubts.as_ref();
+        all.and_then(|doubts| doubts.all.get(field).cloned())
+            .unwrap_or_default()
+    }
+
+    /// La rangée d'un port : son nom, dans une colonne de cette largeur, son adresse, et la croix qui la retire.
+    fn port(
+        &mut self,
+        ui: &mut Ui,
+        see: &See<'_>,
+        (device, port): (&ObjectId, &ObjectId),
+        (name, address, column): (&str, &str, f32),
+        asks: &mut Vec<Ask>,
+    ) {
+        let palette = see.palette;
+        let (_, whole) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let left = whole.left() + column + AFTER_NAME;
+        let place = whole.with_min_x(left).with_max_x(whole.right() - CROSS - BETWEEN);
+        let named = details::whole_port_name(name);
+        let room = Rect::from_min_size(whole.min, vec2(column, whole.height()));
+        let short = shortened(ui, &named, column);
+        let (font, color) = (regular(TEXT), palette.ink);
+        written(
+            ui,
+            short.as_ref().unwrap_or(&named),
+            font,
+            color,
+            room.min,
+            room.size(),
+        );
+        if short.is_some() {
+            let node = ui.interact(
+                room,
+                Id::unique(("Nom du port", see.work, device, port)),
+                Sense::hover(),
+            );
+            node.on_hover_text(&named);
+        }
+        let field = Entry::PortAddress(port.clone());
+        let notes = self.doubts_of(&field);
+        if matches!(&self.enters, Some(Enter::Own(own)) if *own == field) {
+            ui.scroll_to_rect(whole.expand2(vec2(0.0, BETWEEN)), None);
+        }
+        let row = Row {
+            device,
+            name: &details::address_of_port(name),
+            value: address,
+            hint: "",
+            font: letters(Face::Mono, TEXT),
+            field,
+        };
+        let (response, notes) = self.input(ui, see, &row, place, notes, asks);
+        if see.session.changes() {
+            let side = Vec2::splat(CROSS);
+            let place = Rect::from_center_size(pos2(whole.right() - CROSS / 2.0, whole.center().y), side);
+            let mut child = part(ui, place, ("Retirer l'adresse d'un port", see.work, device, port));
+            let text = details::remove_address(name);
+            let button = Button::glyph(&text, Glyph::Close).height(CROSS).width(CROSS);
+            let button = button.show(&mut child, palette);
+            clip_node(ui, &button);
+            self.own.push(button.id);
+            if let Some(laid) = &mut self.network.laid {
+                laid.crosses.retain(|(own, _)| own != port);
+                laid.crosses.push((port.clone(), button.id));
+            }
+            if button.clicked() {
+                if !ui.input(|input| input.pointer.any_released()) {
+                    // La rangée s'en va : le clavier va au bouton qui la rendrait.
+                    self.enters = Some(Enter::Add);
+                }
+                asks.push(Ask::Clear(port.clone()));
+            }
+        }
+        // Les phrases sont sous le champ, pas sous le nom.
+        let under = Rect::from_min_size(pos2(left, whole.bottom()), vec2(whole.right() - left, 1.0));
+        let mut child = part(ui, under, ("Sous l'adresse d'un port", see.work, device, port));
+        let is_bare = notes.is_empty();
+        self.explain(&mut child, palette, &response, notes, asks);
+        if !is_bare {
+            ui.advance_cursor_after_rect(child.min_rect());
+        }
+    }
+
+    /// Le bouton qui donne une adresse à un port, et sa liste. `bare` : combien de ports n'en ont pas.
+    fn add(&mut self, ui: &mut Ui, see: &See<'_>, device: &ObjectId, bare: usize) {
+        let is_full = bare == 0;
+        let (_, place) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let mut child = part(ui, place, ("Donner une adresse à un port", see.work, device));
+        let is_open = self.network.list.is_some();
+        let mut button = Button::text(details::ADD_PORT_ADDRESS, Look::Framed)
+            .small()
+            .width(place.width())
+            .open(is_open)
+            .expands(is_open)
+            .enabled(!is_full);
+        if is_full {
+            button = button.tip(details::ALL_ADDRESSED);
+        }
+        let button = button.show(&mut child, see.palette);
+        clip_node(ui, &button);
+        self.own.push(button.id);
+        if self.enters == Some(Enter::Add) && !ui.is_sizing_pass() {
+            self.enters = None;
+            button.request_focus();
+            button.scroll_to_me(None);
+        }
+        if is_full {
+            self.network.list = None;
+            return;
+        }
+        if button.clicked() {
+            // Un lecteur d'écran l'ouvre sans l'avoir sous les yeux : la liste s'ouvre contre lui.
+            button.scroll_to_me(None);
+        }
+        let (top, most) = lies(ui.ctx().content_rect(), place, bare);
+        // Son coin du haut ne dépend pas de ce que l'on tape : elle se réduit par le bas, et le filtre ne bouge pas.
+        let corner = Rect::from_min_size(pos2(place.left(), top), Vec2::ZERO);
+        // Une liste, pas un menu : les flèches y sont pour le filtre.
+        let shown = Popup::from_toggle_button_response(&button)
+            .accessible_name(details::ADD_PORT_ADDRESS)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .anchor(corner)
+            .align_alternatives(&[])
+            .frame(menu_frame(see.palette))
+            .show(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.set_width(place.width() - LIST_FRAME);
+                let is_new = self.network.list.is_none();
+                let list = self.network.list.get_or_insert_with(|| List {
+                    ports: details::bare_ports(see.session.document(), device),
+                    text: String::new(),
+                    chosen: 0,
+                });
+                // Le champ demande que son curseur se voie : sans cette zone, le tiroir défilerait pour lui, et la liste avec.
+                let zone = ScrollArea::neither().id_salt("Liste des ports");
+                zone.show(ui, |ui| list.show(ui, see.palette, is_new, most)).inner
+            });
+        let Some(shown) = shown else {
+            self.network.list = None;
+            return;
+        };
+        if let Some(port) = shown.inner {
+            self.enters = Some(Enter::Own(Entry::PortAddress(port)));
+            Popup::close_id(ui.ctx(), Popup::default_response_id(&button));
+            self.network.list = None;
+            ui.ctx().request_repaint();
+        } else if ui.input(|input| input.key_pressed(Key::Escape)) {
+            self.enters = Some(Enter::Add);
+            self.network.list = None;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+impl List {
+    /// Le champ, puis les ports qui lui répondent, tant de lignes au plus. Rend celui que l'on prend.
+    fn show(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool, most: f32) -> Option<ObjectId> {
+        let id = Id::unique("Filtrer les ports sans adresse");
+        let arrives = is_new || !ui.memory(|memory| memory.has_focus(id));
+        if arrives {
+            // Tout ce qui se tape dans la liste est pour le filtre.
+            enter_field(ui, id, &self.text, false);
+        }
+        let (down, up, enter) = ui.input_mut(|input| {
+            (
+                input.consume_key(Modifiers::NONE, Key::ArrowDown),
+                input.consume_key(Modifiers::NONE, Key::ArrowUp),
+                // Celle qui ouvre la liste n'y choisit rien.
+                input.consume_key(Modifiers::NONE, Key::Enter) && !is_new,
+            )
+        });
+        let (_, place) = ui.allocate_space(vec2(ui.available_width(), SMALL_HEIGHT));
+        let field = Field::new(id, details::FILTER_PORTS)
+            .hint(details::FILTER_PORTS)
+            .room(LOUPE.0, 8.0)
+            .most(MOST_SEARCHED)
+            .keeps_tab()
+            .arrives(arrives);
+        let response = field.show(ui, palette, place, &mut self.text);
+        let loupe = place.left_center() + vec2(LOUPE.1, 0.0);
+        Glyph::Search.paint(ui.painter(), loupe, palette.second);
+        if response.changed() {
+            self.chosen = 0;
+        }
+        ui.add_space(UNDER_FILTER);
+
+        let found: Vec<&BarePort> = self
+            .ports
+            .iter()
+            .filter(|port| port.matches(&self.text))
+            .collect();
+        let count = found.len().max(1);
+        if down {
+            self.chosen = (self.chosen + 1) % count;
+        }
+        if up {
+            self.chosen = (self.chosen + count - 1) % count;
+        }
+        self.chosen = self.chosen.min(count - 1);
+        let first = found.get(self.chosen).copied();
+        announce(
+            ui,
+            "ports trouvés",
+            place.min,
+            &details::ports_found(found.len(), first),
+        );
+        let mut taken = first.filter(|_| enter).map(|port| port.id.clone());
+        let height = LINE * (count as f32).min(most);
+        let width = ui.available_width();
+        let (_, whole) = ui.allocate_space(vec2(width, height));
+        let builder = UiBuilder::new()
+            .max_rect(whole)
+            .accessibility_role(Role::ListBox)
+            .accessibility_label(details::PORT_ADDRESSES);
+        let mut child = ui.new_child(builder);
+        bound_to(&child, whole);
+        scroll_style(&mut child, palette, 6.0);
+        if found.is_empty() {
+            let at = whole.min + vec2(10.0, 0.0);
+            let color = palette.second;
+            written(
+                ui,
+                details::NO_PORT_FOUND,
+                regular(TEXT),
+                color,
+                at,
+                vec2(width - 20.0, LINE),
+            );
+        }
+        let scroll = ScrollArea::vertical().auto_shrink([false, false]);
+        let out = scroll.show(&mut child, |ui| {
+            for (rank, port) in found.iter().enumerate() {
+                let is_on = rank == self.chosen;
+                let line = Line::new(Role::ListBoxOption, &port.name, ui.available_width());
+                let line = line.note(&port.state).on(is_on).show(ui, palette);
+                if is_on {
+                    // Le clavier reste dans le champ : c'est lui qui désigne la ligne retenue.
+                    ui.ctx().accesskit_node_builder(id, |node| {
+                        node.set_active_descendant(line.id.accesskit_id());
+                    });
+                    if down || up || response.changed() {
+                        line.scroll_to_me(None);
+                    }
+                }
+                if line.clicked() {
+                    taken = Some(port.id.clone());
+                }
+            }
+        });
+        scroll_edge(&child, palette, &out);
+        taken
+    }
+}
+
+/// Où commence la liste de tant de ports, et combien de lignes s'y voient au plus : sous le bouton dès que quelques-unes y tiennent,
+/// sinon au-dessus, tout contre lui quand elle est entière.
+fn lies(all: Rect, button: Rect, ports: usize) -> (f32, f32) {
+    let head = LIST_FRAME + SMALL_HEIGHT + UNDER_FILTER;
+    let whole = (ports as f32).min(MOST_LINES);
+    let fits = |room: f32| {
+        let lines = ((room - LIST_GAP - LIST_EDGE - head) / LINE).max(1.0);
+        if lines >= whole {
+            return whole;
+        }
+        // Coupée au milieu d'une ligne, elle dit qu'il y a une suite.
+        let half = (lines - 0.5).floor() + 0.5;
+        if half < FEW_LINES { lines.floor() } else { half }
+    };
+    let (below, above) = (
+        fits(all.bottom() - button.bottom()),
+        fits(button.top() - all.top()),
+    );
+    if below >= whole.min(FEW_LINES) || below >= above {
+        (button.bottom() + LIST_GAP, below)
+    } else {
+        (button.top() - LIST_GAP - head - LINE * above, above)
+    }
+}
+
+/// La largeur de ce nom de port.
+fn breadth(ui: &Ui, name: &str) -> f32 {
+    let (name, font) = (name.to_owned(), regular(TEXT));
+    let galley = ui.painter().layout_no_wrap(name, font, Color32::PLACEHOLDER);
+    galley.size().x
+}
+
+/// Ce nom de port sans son milieu, s'il est trop long : « GigabitEthernet1/0/24 » et le suivant ne diffèrent que par la fin.
+fn shortened(ui: &Ui, name: &str, width: f32) -> Option<String> {
+    let fits = |text: &str| breadth(ui, text) <= width;
+    if fits(name) {
+        return None;
+    }
+    let signs: Vec<char> = name.chars().collect();
+    let end: String = signs[signs.len().saturating_sub(MOST_END)..].iter().collect();
+    let starts = (1..signs.len().saturating_sub(MOST_END)).rev();
+    let mut starts = starts.map(|count| signs[..count].iter().collect::<String>());
+    // Rien ne va : la fin de la ligne se coupe comme ailleurs.
+    let short = starts.find_map(|start| Some(format!("{start}…{end}")).filter(|text| fits(text)));
+    Some(short.unwrap_or_else(|| name.to_owned()))
+}
+
+/// Le titre d'un groupe de champs.
+fn title(ui: &mut Ui, palette: &Palette, text: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), strong(TEXT), palette.ink);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+    clip_node(ui, &response);
+    ui.painter().galley(rect.min, galley, palette.ink);
+}

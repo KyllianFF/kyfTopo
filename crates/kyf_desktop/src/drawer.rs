@@ -1,14 +1,63 @@
-//! La place du tiroir des propriétés, à droite ou en bas du plan, et le plan qui glisse pour lui. Ce que le tiroir montre est dans
-//! [`crate::properties`].
+//! La place du tiroir, à droite ou en bas du plan, et le plan qui glisse pour lui. Il montre [`crate::properties`] ou [`crate::review`],
+//! jamais les deux : c'est l'application qui décide.
 //!
 //! Trois choses déplacent la vue sans que l'utilisateur l'ait demandé, l'une dans l'autre : le bandeau, puis le tiroir, puis le menu des
 //! ports. Au début de chaque image, on retire les deux dernières, la fenêtre et le bandeau déplacent la vue nue, et on les repose dans
 //! l'autre sens. Chacune revient donc à son départ, quel que soit l'ordre où elles partent.
 
+use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
 use crate::ports::glide::{self, Glide};
-use eframe::egui::{Ui, Vec2};
+use eframe::egui::{Rect, Ui, Vec2, pos2};
 use kyf_app::files::Work;
 use kyf_app::session::Session;
+
+/// Sa largeur, de côté.
+pub const WIDTH: f32 = 340.0;
+/// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
+const TALLEST: f32 = 860.0;
+/// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
+const LOW: (f32, f32, f32) = (0.52, 240.0, 420.0);
+
+/// Où il tient dans cette fenêtre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// Tout ce qu'il couvre.
+    pub rect: Rect,
+    /// En bas, sur toute la largeur.
+    pub is_below: bool,
+    /// Il y a la place du tiroir et de la barre du bas côte à côte : un clic l'ouvre.
+    pub opens_alone: bool,
+}
+
+impl Room {
+    /// `bars` : les barres sans le tiroir, avec leur bandeau. `low` : sa hauteur s'il est en bas, au lieu de celle d'habitude.
+    pub fn new(ui: &Ui, bars: &Bars, low: Option<f32>) -> Self {
+        let all = ui.max_rect();
+        if all.width() < MEDIUM {
+            let (share, least, most) = LOW;
+            let whole = (share * all.height()).round().clamp(least, most);
+            return Self {
+                rect: all.with_min_y(all.bottom() - low.unwrap_or(whole)),
+                is_below: true,
+                opens_alone: false,
+            };
+        }
+        let gives_way = bars.with_drawer(ui, WIDTH).gives_way();
+        // Sans la place d'aller à côté, la barre du bas reste au milieu : il s'arrête au-dessus d'elle.
+        let bottom = if gives_way {
+            EDGE
+        } else {
+            bars.bottom() - EDGE + BETWEEN
+        };
+        let (right, top) = (all.right() - EDGE, all.top() + bars.top() - EDGE + BETWEEN);
+        let bottom = (all.bottom() - bottom).min(top + TALLEST);
+        Self {
+            rect: Rect::from_min_max(pos2(right - WIDTH, top), pos2(right, bottom)),
+            is_below: false,
+            opens_alone: gives_way,
+        }
+    }
+}
 
 /// La place du tiroir. Fermé, il n'en prend pas.
 #[derive(Default)]
@@ -20,6 +69,8 @@ pub struct Drawer {
     wants: Option<(Vec2, bool)>,
     /// Le glissement du plan, même nul : il garde la vue d'avant le tiroir.
     glide: Option<Glide>,
+    /// Quand il a commencé à monter du bas.
+    opened: Option<f64>,
 }
 
 impl Drawer {
@@ -33,8 +84,29 @@ impl Drawer {
         self.place(0.0, height);
     }
 
+    /// L'ouvre à cette place, ou le ferme.
+    pub fn fill(&mut self, room: Option<Room>) {
+        match room {
+            None => self.close(),
+            Some(room) if room.is_below => self.open_below(room.rect.height()),
+            Some(room) => self.open(room.rect.width()),
+        }
+    }
+
+    /// De combien il est encore sous sa place, à cette image : il monte du bas, ou se pose d'un coup si les animations sont réduites.
+    pub fn rises(&mut self, ui: &Ui) -> f32 {
+        let (now, lasts) = (ui.input(|input| input.time), ui.global_style().animation_time);
+        let since = now - *self.opened.get_or_insert(now);
+        if lasts <= 0.0 || since as f32 >= lasts {
+            return 0.0;
+        }
+        ui.ctx().request_repaint();
+        (self.height * (1.0 - since as f32 / lasts).powi(3)).round()
+    }
+
     fn place(&mut self, width: f32, height: f32) {
         if !self.is_open() {
+            self.opened = None;
             // Rouvert pendant que le plan revient : il finit de revenir, sauf si [`Drawer::slide`] demande autre chose.
             self.wants = Some((-self.slid().0, false));
         }

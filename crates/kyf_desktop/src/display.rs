@@ -1,23 +1,18 @@
 //! Le menu « Affichage » (planche 2H) : ce qui s'écrit sur le plan, et la forme des câbles. Il reste ouvert, pour comparer.
 
-use crate::bar::{Ask, BETWEEN, EDGE, ISLAND, State, menu_frame};
-use crate::ports::is_low;
+use crate::bar::{Ask, BETWEEN, EDGE, ISLAND, State};
+use crate::sheet::{Sheet, said};
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
-use crate::widgets::{
-    Button, Glyph, HEIGHT, ISLAND_PAD, announce, clip_node, focus_ring, menu_rule, menu_title,
-};
+use crate::widgets::{Glyph, HEIGHT, announce, clip_node, focus_ring, menu_rule, menu_title};
 use eframe::egui::{
-    self, Align, Color32, Context, EventFilter, FocusDirection, Id, Key, Modifiers, PointerButton, Popup,
-    PopupCloseBehavior, PopupKind, Rect, RectAlign, Response, ScrollArea, Sense, SetOpenCommand, Stroke,
-    StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Color32, Context, EventFilter, FocusDirection, Id, Key, Modifiers, Rect, Response, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::ViewSetting;
 use kyf_app::display::{self as words, Level, SHAPES};
 use kyf_app::legend;
 use kyf_app::model::{CableShape, LabelSettings};
 
-/// Largeur du menu, sans son cadre.
-const WIDTH: f32 = 296.0;
 /// Hauteur d'un niveau, puis celle d'un niveau qui s'explique sur une seconde ligne.
 const ROWS: (f32, f32) = (34.0, 46.0);
 /// Avant la coche, et après elle.
@@ -25,39 +20,34 @@ const MARK: (f32, f32) = (10.0, 8.0);
 /// La taille de la coche, et la place qu'elle a.
 const CHECK: (f32, f32) = (16.0, 18.0);
 
-/// Le nom du menu pour egui : le même, qu'il soit sur son bouton ou en bas.
-fn id() -> Id {
-    Id::unique("Affichage du plan")
+fn sheet() -> Sheet {
+    Sheet {
+        id: Id::unique("Affichage du plan"),
+        name: words::NAME,
+        width: 296.0,
+    }
 }
 
 /// Vrai si le menu est ouvert.
 pub fn is_open(ctx: &Context) -> bool {
-    Popup::is_id_open(ctx, id())
+    sheet().is_open(ctx)
 }
 
-/// Ce que le menu a dit, et où était le clavier, à l'image d'avant.
+/// Ce que le menu a dit, à l'image d'avant.
 #[derive(Clone)]
 struct Last {
     pass: u64,
     labels: LabelSettings,
     shape: CableShape,
     said: String,
-    has_keyboard: bool,
 }
 
 /// Le menu, sur son bouton. Rend ce qui est choisi.
 pub fn menu(button: &Response, palette: &Palette, state: &State<'_>) -> Option<Ask> {
-    let popup = Popup::menu(button)
-        .id(id())
-        .anchor(button.rect.expand(ISLAND_PAD))
-        .gap(3.0);
-    if button.clicked() && !button.clicked_by(PointerButton::Primary) {
-        take_keyboard(&button.ctx);
-    }
-    show(popup, button, palette, |ui| content(ui, palette, state, WIDTH))
+    sheet().on(button, palette, |ui, width| content(ui, palette, state, width))?
 }
 
-/// Le même, quand son bouton n'a pas la place : au-dessus de « ··· », ou en bas d'une petite fenêtre, d'un bord à l'autre. `opens` : on vient de le demander ; vrai si c'est au clavier. `button` : d'où l'on vient.
+/// Le même, par « ··· » : voir [`Sheet::low`].
 pub fn low(
     ui: &Ui,
     button: &Response,
@@ -65,88 +55,13 @@ pub fn low(
     state: &State<'_>,
     opens: Option<bool>,
 ) -> Option<Ask> {
-    let all = ui.ctx().content_rect();
-    let (from, align, width) = if is_low(all.width()) {
-        let corner = pos2(all.left() + EDGE, all.bottom() - EDGE);
-        let width = all.width() - 2.0 * EDGE - 10.0;
-        (
-            Rect::from_min_size(corner, vec2(0.0, 0.0)),
-            RectAlign::TOP_START,
-            width,
-        )
-    } else {
-        let from = button.rect.expand(ISLAND_PAD).translate(vec2(0.0, -3.0));
-        (from, RectAlign::TOP_END, WIDTH)
-    };
-    if opens == Some(true) {
-        take_keyboard(ui.ctx());
-    }
-    let popup = Popup::new(id(), ui.ctx().clone(), from, ui.layer_id())
-        .kind(PopupKind::Menu)
-        .open_memory(opens.map(|_| SetOpenCommand::Bool(true)))
-        .align(align)
-        .align_alternatives(&[]);
-    show(popup, button, palette, |ui| {
-        header(ui, palette, width);
+    sheet().low(ui, button, palette, opens, |ui, width| {
         content(ui, palette, state, width)
-    })
-}
-
-/// Ouvert au clavier, il le prendra sur ce qui est retenu, dès qu'il aura sa place.
-fn take_keyboard(ctx: &Context) {
-    ctx.data_mut(|data| data.insert_temp(id().with("clavier"), true));
-}
-
-fn show(
-    popup: Popup<'_>,
-    button: &Response,
-    palette: &Palette,
-    content: impl FnOnce(&mut Ui) -> Option<Ask>,
-) -> Option<Ask> {
-    let ctx = &button.ctx;
-    // Échap a déjà repris le clavier : il compte tel qu'il était à l'image d'avant.
-    let last: Option<Last> = ctx.data(|data| data.get_temp(id()));
-    let shown = popup
-        .accessible_name(words::NAME)
-        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .frame(menu_frame(palette))
-        .show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            content(ui)
-        })?;
-    let by_mouse = ctx.input(|input| input.pointer.any_click());
-    if shown.response.should_close() && !by_mouse && last.is_some_and(|last| last.has_keyboard) {
-        // Le clavier retourne d'où il vient, pas au plan.
-        button.request_focus();
-    }
-    shown.inner
-}
-
-/// Le nom du menu et sa croix, quand aucun bouton ne dit d'où il sort.
-fn header(ui: &mut Ui, palette: &Palette, width: f32) {
-    let (rect, title) = ui.allocate_exact_size(vec2(width, ROWS.0), Sense::hover());
-    title.widget_info(|| WidgetInfo::labeled(Role::Heading, true, words::NAME));
-    let galley = ui
-        .painter()
-        .layout_no_wrap(words::NAME.to_owned(), strong(15.0), palette.ink);
-    let at = pos2(rect.left() + MARK.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, palette.ink);
-    let cross = Rect::from_center_size(
-        pos2(rect.right() - HEIGHT / 2.0, rect.center().y),
-        vec2(HEIGHT, HEIGHT),
-    );
-    let mut own = ui.new_child(egui::UiBuilder::new().max_rect(cross));
-    if Button::glyph("Fermer", Glyph::Close)
-        .show(&mut own, palette)
-        .clicked()
-    {
-        ui.close();
-    }
+    })?
 }
 
 fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Option<Ask> {
-    let takes = id().with("clavier");
-    let takes = !ui.is_sizing_pass() && ui.data_mut(|data| data.remove_temp::<bool>(takes)).is_some();
+    let takes = sheet().takes(ui);
     // Ce que la barre du bas et les marges laissent de la fenêtre.
     let most = ui.ctx().content_rect().height() - ISLAND - 2.0 * EDGE - 4.0 * BETWEEN;
     let session = state.session;
@@ -218,10 +133,10 @@ fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Opt
     picked
 }
 
-/// Dit ce qui vient de changer, par un choix ou par « Annuler », et retient si le clavier est ici.
+/// Dit ce qui vient de changer, par un choix ou par « Annuler ».
 fn remember(ui: &Ui, labels: LabelSettings, shape: CableShape) {
     let pass = ui.ctx().cumulative_pass_nr();
-    let last: Option<Last> = ui.data(|data| data.get_temp(id()));
+    let last: Option<Last> = ui.data(|data| data.get_temp(sheet().id));
     // Une image sans lui : il vient de s'ouvrir, et n'a rien à dire.
     let last = last.filter(|last| last.pass + 1 >= pass);
     let said = match last {
@@ -231,19 +146,13 @@ fn remember(ui: &Ui, labels: LabelSettings, shape: CableShape) {
         Some(last) => last.said,
     };
     announce(ui, "affichage changé", ui.min_rect().min, &said);
-    let focused = ui.memory(|memory| memory.focused());
-    let layer = ui.layer_id();
-    let has_keyboard = focused
-        .and_then(|focused| ui.ctx().read_response(focused))
-        .is_some_and(|response| response.layer_id == layer);
     let last = Last {
         pass,
         labels,
         shape,
         said,
-        has_keyboard,
     };
-    ui.data_mut(|data| data.insert_temp(id(), last));
+    ui.data_mut(|data| data.insert_temp(sheet().id, last));
 }
 
 /// Un niveau.
@@ -360,28 +269,6 @@ fn tick(ui: &mut Ui, palette: &Palette, name: &str, is_on: bool, width: f32) -> 
     response
 }
 
-/// Une phrase sous un groupe. Trop longue, elle passe à la ligne.
-fn said(ui: &mut Ui, palette: &Palette, text: &str, width: f32, glyph: Option<Glyph>) {
-    let before = MARK.0 + glyph.map_or(0.0, |_| CHECK.0 + 4.0);
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        regular(SMALL),
-        palette.second,
-        width - before - MARK.0,
-    );
-    job.halign = Align::Min;
-    let galley = ui.painter().layout_job(job);
-    let (rect, label) = ui.allocate_exact_size(vec2(width, galley.size().y + 8.0), Sense::hover());
-    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    clip_node(ui, &label);
-    if let Some(glyph) = glyph {
-        let at = pos2(rect.left() + MARK.0 + CHECK.0 / 2.0, rect.center().y);
-        glyph.paint_in(ui.painter(), at, 14.0, palette.second);
-    }
-    let at = pos2(rect.left() + before, rect.top() + 2.0);
-    ui.painter().galley(at, galley, palette.second);
-}
-
 /// Les trois formes, en boutons joints. Gauche et droite vont de l'une à l'autre.
 fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width: f32) -> Option<CableShape> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT + 6.0), Sense::hover());
@@ -397,7 +284,7 @@ fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width:
     for (rank, (shape, name)) in SHAPES.into_iter().enumerate() {
         let left = rect.left() + each * rank as f32;
         let place = Rect::from_min_size(pos2(left, rect.top()), vec2(each, HEIGHT));
-        let response = ui.interact(place, id().with(name), sense);
+        let response = ui.interact(place, sheet().id.with(name), sense);
         let is_on = shape == own;
         response.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, changes, is_on, name));
         ui.ctx().accesskit_node_builder(response.id, |node| {

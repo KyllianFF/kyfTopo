@@ -322,7 +322,7 @@ fn un_agregat_ne_fait_qu_un_point() {
     let found = grouped(["T 10,30", "T 10"], ["", ""], true);
     assert_eq!(
         titles(&found),
-        ["Agrégat « Po1 ↔ Po12 » : VLAN différents aux extrémités"]
+        ["Agrégat « Po1 — Po12 » : VLAN différents aux extrémités"]
     );
     assert_eq!(found[0].between, "Entre A et B.");
     assert_eq!(found[0].links, ["l0", "l1", "l2", "l3"].map(id));
@@ -333,7 +333,7 @@ fn un_agregat_ne_fait_qu_un_point() {
     assert_eq!(found[0].links.len(), 4);
     assert_eq!(
         titles(&found),
-        ["Câble « Po1 ↔ 1/0 » : VLAN différents aux extrémités"]
+        ["Câble « Po1 — 1/0 » : VLAN différents aux extrémités"]
     );
     assert_eq!(found[0].id, "vlan:A/po1+B");
     // Les VLAN de l'agrégat remplacent ceux de ses ports, même s'il n'en a pas.
@@ -366,7 +366,7 @@ fn une_longue_liste_se_coupe() {
     let found = reviewed(devices, vec![link]);
     assert_eq!(
         titles(&found),
-        ["Câble « A ↔ B » : VLAN différents aux extrémités"]
+        ["Câble « A — B » : VLAN différents aux extrémités"]
     );
     assert_eq!(found[0].between, "");
 }
@@ -386,11 +386,11 @@ fn les_deux_noms_suivent_les_deux_ports() {
     let title = |ends: &str| format!("Câble « {ends} » : VLAN différents aux extrémités");
     assert_eq!(
         said(end("A", "1"), end("B", "2")),
-        (title("1 ↔ 2"), "Entre A et B.".to_owned())
+        (title("1 — 2"), "Entre A et B.".to_owned())
     );
     assert_eq!(
         said(end("B", "2"), end("A", "1")),
-        (title("2 ↔ 1"), "Entre B et A.".to_owned())
+        (title("2 — 1"), "Entre B et A.".to_owned())
     );
     // Un câble qui revient sur le même équipement.
     let mut own = with_port("switch", "A", "1", "T 10");
@@ -400,6 +400,6 @@ fn les_deux_noms_suivent_les_deux_ports() {
     let found = reviewed(vec![own], vec![link]);
     assert_eq!(
         (&*found[0].title, &*found[0].between),
-        (&*title("2 ↔ 1"), "Sur A.")
+        (&*title("2 — 1"), "Sur A.")
     );
 }

@@ -3,8 +3,8 @@
 use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, FontId, Frame, Galley,
-    Id, InnerResponse, Key, Margin, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind,
-    SurrenderFocusOn, TextBuffer, Ui, Vec2, WidgetInfo,
+    Id, InnerResponse, Key, Margin, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke,
+    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -31,6 +31,8 @@ const INNER_GAP: f32 = 6.0;
 const FAINT: (f32, f32) = (0.8, 0.55);
 /// Autour du nom d'une touche.
 const KEY_PAD: Vec2 = vec2(4.0, 0.0);
+/// Entre un menu et la bulle d'une de ses lignes.
+const BUBBLE_GAP: f32 = 4.0;
 /// Ce que dit un bouton d'un lot à venir.
 pub const SOON: &str = "Pas encore disponible";
 
@@ -99,6 +101,8 @@ pub enum Glyph {
     Folder,
     /// Mène plus loin.
     Next,
+    /// Revient à ce qui est avant.
+    Back,
     /// Un fichier.
     File,
     /// Une question : à choisir.
@@ -117,6 +121,12 @@ pub enum Glyph {
     Grid,
     /// D'un bout à l'autre.
     Both,
+    /// Sur une même ligne.
+    AlignRow,
+    /// Sur une même colonne.
+    AlignColumn,
+    /// À écarts égaux.
+    Spread,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -144,6 +154,12 @@ impl Glyph {
         let line = |points: &[(f32, f32)]| trace(&mut points.iter().copied());
         let ring = |x: f32, y: f32, radius: f32| {
             painter.circle_stroke(at((x, y)), radius * scale, stroke);
+        };
+        let boxes = |all: &[(f32, f32, f32, f32)]| {
+            for &(x, y, width, height) in all {
+                let place = Rect::from_min_max(at((x, y)), at((x + width, y + height)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+            }
         };
         // Un trait qui continue par un arc : d'un seul tenant, sans joint.
         let mirror = |(x, y): (f32, f32)| (24.0 - x, y);
@@ -217,15 +233,27 @@ impl Glyph {
                 let tip = arc(3.8, 14.6, 2.0, 135.0, 315.0);
                 trace(&mut palm.chain(thumb).chain(tip).chain([(7.0, 15.0)]));
             }
-            Self::Arrange => {
-                for (x, y, width, height) in [
-                    (3.0, 3.0, 7.0, 9.0),
-                    (14.0, 3.0, 7.0, 5.0),
-                    (14.0, 12.0, 7.0, 9.0),
-                    (3.0, 16.0, 7.0, 5.0),
-                ] {
-                    let place = Rect::from_min_max(at((x, y)), at((x + width, y + height)));
-                    painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+            Self::Arrange => boxes(&[
+                (3.0, 3.0, 7.0, 9.0),
+                (14.0, 3.0, 7.0, 5.0),
+                (14.0, 12.0, 7.0, 9.0),
+                (3.0, 16.0, 7.0, 5.0),
+            ]),
+            Self::AlignRow => {
+                line(&[(2.0, 12.0), (5.0, 12.0)]);
+                line(&[(10.0, 12.0), (14.0, 12.0)]);
+                line(&[(19.0, 12.0), (22.0, 12.0)]);
+                boxes(&[(5.0, 4.0, 5.0, 16.0), (14.0, 8.0, 5.0, 8.0)]);
+            }
+            Self::AlignColumn => {
+                line(&[(12.0, 2.0), (12.0, 5.0)]);
+                line(&[(12.0, 10.0), (12.0, 14.0)]);
+                line(&[(12.0, 19.0), (12.0, 22.0)]);
+                boxes(&[(4.0, 5.0, 16.0, 5.0), (8.0, 14.0, 8.0, 5.0)]);
+            }
+            Self::Spread => {
+                for x in [3.0, 12.0, 21.0] {
+                    line(&[(x, 5.0), (x, 19.0)]);
                 }
             }
             Self::Eye => {
@@ -369,6 +397,7 @@ impl Glyph {
                 line(&[(16.0, 7.0), (21.0, 12.0), (16.0, 17.0)]);
             }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
+            Self::Back => line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);
@@ -739,6 +768,7 @@ pub struct Line<'a> {
     width: f32,
     indent: f32,
     glyph: Option<Glyph>,
+    beside: bool,
 }
 
 impl<'a> Line<'a> {
@@ -756,6 +786,7 @@ impl<'a> Line<'a> {
             width,
             indent: 0.0,
             glyph: None,
+            beside: false,
         }
     }
 
@@ -800,6 +831,12 @@ impl<'a> Line<'a> {
     pub fn because(mut self, why: &'a str) -> Self {
         self.enabled = false;
         self.why = Some(why);
+        self
+    }
+
+    /// Sa bulle se pose hors du menu, et non sur la ligne suivante.
+    pub fn beside(mut self) -> Self {
+        self.beside = true;
         self
     }
 
@@ -891,12 +928,52 @@ impl<'a> Line<'a> {
             }
             response
         } else if let Some(why) = self.why {
+            if self.beside {
+                bubble_beside(ui, &response, why);
+                return response;
+            }
             response.on_hover_text(why)
         } else {
             response
         }
     }
 }
+
+/// Une bulle à droite du menu de cette ligne si elle y tient, sinon dessous, ou dessus.
+fn bubble_beside(ui: &Ui, line: &Response, text: &str) {
+    let menu = ui.ctx().memory(|memory| memory.area_rect(ui.layer_id().id));
+    let menu = menu.unwrap_or(line.rect);
+    let style = ui.style();
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::TextStyle::Body.resolve(style),
+        Color32::PLACEHOLDER,
+    );
+    let most = galley.size().x.min(style.spacing.tooltip_width);
+    let frame = Frame::popup(style).total_margin().sum().x;
+    let fits = menu.right() + BUBBLE_GAP + most + frame <= ui.ctx().content_rect().right();
+    let (anchor, align) = if fits {
+        (
+            Rect::from_x_y_ranges(menu.x_range(), line.rect.y_range()),
+            RectAlign::RIGHT,
+        )
+    } else {
+        (menu, RectAlign::BOTTOM_START)
+    };
+    let mut bubble = Tooltip::for_enabled(line).gap(BUBBLE_GAP);
+    bubble.popup = bubble
+        .popup
+        .anchor(anchor)
+        .align(align)
+        .align_alternatives(&[RectAlign::TOP_START]);
+    bubble.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(text);
+    });
+}
+
+/// Les signes que prend le champ d'un filtre, au plus : un texte énorme collé là figerait la fenêtre.
+pub const MOST_SEARCHED: usize = 80;
 
 /// Un champ d'une ligne.
 pub struct Field<'a> {
@@ -1151,6 +1228,19 @@ pub fn menu_title(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
     let mut job = LayoutJob::simple_singleline(text.to_owned(), strong(SMALL), palette.second);
     job.wrap = TextWrapping::truncate_at_width(width - 20.0);
     let galley = ui.painter().layout_job(job);
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(pos2(rect.left() + 10.0, top), galley, palette.second);
+}
+
+/// Une phrase en tête d'un menu. Trop longue, elle passe sur une seconde ligne.
+pub fn menu_state(ui: &mut Ui, palette: &Palette, text: &str, width: f32) {
+    let mut job = LayoutJob::simple(text.to_owned(), strong(SMALL), palette.second, width - 20.0);
+    job.wrap.max_rows = 2;
+    let galley = ui.painter().layout_job(job);
+    let size = vec2(width, (galley.size().y + 8.0).max(24.0));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let top = rect.center().y - galley.size().y / 2.0;
     ui.painter()
         .galley(pos2(rect.left() + 10.0, top), galley, palette.second);

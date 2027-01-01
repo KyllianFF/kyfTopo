@@ -3,13 +3,15 @@
 //! Il est de côté, ou en bas d'une fenêtre étroite. Il ne lit que [`kyf_app::details`] et ne change rien lui-même : l'application joue ce
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
+mod addresses;
 pub mod panel;
 mod pieces;
 
-use crate::bar::{BETWEEN, Bars, EDGE, MEDIUM};
+use crate::bar::Bars;
+use crate::drawer::Room;
 use crate::drawings::Drawings;
 use crate::widgets::catch_up;
-use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, pos2, vec2};
+use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
 use kyf_app::details::Field as Entry;
 use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
@@ -17,12 +19,6 @@ use kyf_app::plan::Version;
 use kyf_app::session::Session;
 use kyf_app::shortcuts::Action;
 
-/// Sa largeur, de côté.
-pub const WIDTH: f32 = 340.0;
-/// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
-const TALLEST: f32 = 860.0;
-/// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
-const LOW: (f32, f32, f32) = (0.52, 240.0, 420.0);
 /// Sa hauteur, en bas, quand plusieurs objets sont choisis : l'en-tête et une phrase.
 const SHORT: f32 = 98.0;
 /// Entre le tiroir et l'équipement qu'il montre.
@@ -77,47 +73,6 @@ impl Tab {
     }
 }
 
-/// Où il tient dans cette fenêtre.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Room {
-    pub rect: Rect,
-    /// En bas, sur toute la largeur.
-    pub is_below: bool,
-    /// Il y a la place du tiroir et de la barre du bas côte à côte : un clic l'ouvre.
-    pub opens_alone: bool,
-}
-
-impl Room {
-    /// `bars` : les barres sans le tiroir, avec leur bandeau.
-    fn new(ui: &Ui, bars: &Bars, is_short: bool) -> Self {
-        let all = ui.max_rect();
-        if all.width() < MEDIUM {
-            let (share, least, most) = LOW;
-            let whole = (share * all.height()).round().clamp(least, most);
-            let height = if is_short { SHORT } else { whole };
-            return Self {
-                rect: all.with_min_y(all.bottom() - height),
-                is_below: true,
-                opens_alone: false,
-            };
-        }
-        let gives_way = bars.with_drawer(ui, WIDTH).gives_way();
-        // Sans la place d'aller à côté, la barre du bas reste au milieu : il s'arrête au-dessus d'elle.
-        let bottom = if gives_way {
-            EDGE
-        } else {
-            bars.bottom() - EDGE + BETWEEN
-        };
-        let (right, top) = (all.right() - EDGE, all.top() + bars.top() - EDGE + BETWEEN);
-        let bottom = (all.bottom() - bottom).min(top + TALLEST);
-        Self {
-            rect: Rect::from_min_max(pos2(right - WIDTH, top), pos2(right, bottom)),
-            is_below: false,
-            opens_alone: gives_way,
-        }
-    }
-}
-
 /// Ce que l'utilisateur a en main.
 #[derive(Clone, Copy, Debug)]
 pub struct Hands {
@@ -151,6 +106,10 @@ struct Active {
 }
 
 impl Active {
+    fn id(&self) -> Id {
+        entry_id(self.typed.work, &self.typed.device, &self.typed.field)
+    }
+
     fn is_intact(&self) -> bool {
         self.typed.text == self.value && self.refusal.is_none()
     }
@@ -185,6 +144,8 @@ pub enum Ask {
     /// Aller à cet autre équipement.
     Go(ObjectId),
     Write(Typed),
+    /// Retirer l'adresse de ce port.
+    Clear(ObjectId),
 }
 
 /// Le champ où va le clavier.
@@ -192,6 +153,8 @@ pub enum Ask {
 enum Enter {
     First,
     Own(Entry),
+    /// Le bouton qui donne une adresse à un port.
+    Add,
 }
 
 /// Ce que le tiroir montre.
@@ -200,12 +163,6 @@ struct Target {
     work: Work,
     devices: Vec<ObjectId>,
     cables: usize,
-}
-
-/// Qui d'autre a l'adresse de l'équipement, relu quand le schéma change.
-struct Others {
-    key: (Work, ObjectId, Version),
-    all: Vec<(ObjectId, String)>,
 }
 
 /// Un appui du bouton gauche sur le plan, avec l'outil Sélection.
@@ -221,17 +178,23 @@ pub struct Properties {
     is_open: bool,
     /// L'utilisateur l'a fermé : un clic ne le rouvre plus.
     is_refused: bool,
+    /// Sa place est prise : il attend, ouvert ou fermé comme il était.
+    is_aside: bool,
     tab: Tab,
     target: Option<Target>,
     /// Sa place, quand il se voit.
     room: Option<Room>,
     active: Option<Active>,
+    /// Le dernier champ quitté avait changé.
+    had_typed: bool,
     enters: Option<Enter>,
     press: Option<Press>,
     /// Avant cette heure, un second clic en ferait un double : le plan ne bouge pas dessous.
     calm: f64,
     /// Ce que le lecteur d'écran dit de la dernière saisie.
     said: String,
+    /// Le schéma dont parle cette phrase, et si elle a déjà été dite tiroir ouvert.
+    told: Option<(Work, bool)>,
     /// Un clic l'ouvre une fois ce délai passé.
     waits: bool,
     /// Le plan doit peut-être lui faire place.
@@ -242,7 +205,7 @@ pub struct Properties {
     resets: bool,
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
-    others: Option<Others>,
+    network: addresses::Network,
     picture: Option<(String, Drawings)>,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
@@ -277,7 +240,12 @@ impl Properties {
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
     pub fn is_intact(&self, ctx: &Context) -> bool {
         let active = self.active.as_ref().filter(|active| active.is_intact());
-        active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(entry_id(&active.typed.field))))
+        active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(active.id())))
+    }
+
+    /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
+    pub fn had_typed(&self) -> bool {
+        self.had_typed
     }
 
     /// L'ouvre, à toute taille. `enters` : le clavier va à son premier champ.
@@ -288,14 +256,31 @@ impl Properties {
         self.calm = 0.0;
     }
 
+    /// Sa place est prise, ou lui est rendue. Prise, aucun clic ne l'ouvre.
+    pub fn step_aside(&mut self, is_aside: bool) {
+        self.is_aside = is_aside;
+        if is_aside {
+            (self.waits, self.press) = (false, None);
+        }
+    }
+
     /// Le ferme : un clic ne le rouvrira plus. La saisie doit être gardée avant.
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters) = (None, None);
     }
 
-    /// Échap : la saisie revient à l'ancienne valeur. Faux si rien n'est tapé.
+    /// Échap : la saisie revient à l'ancienne valeur, et la rangée vide d'un port s'en va. Faux si rien n'est tapé.
     pub fn revert(&mut self) -> bool {
+        let is_bare = |active: &mut Active| {
+            matches!(active.typed.field, Entry::PortAddress(_))
+                && active.value.is_empty()
+                && active.is_intact()
+        };
+        if self.active.take_if(is_bare).is_some() {
+            self.enters = Some(Enter::Add);
+            return true;
+        }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
             return false;
         };
@@ -317,8 +302,22 @@ impl Properties {
     }
 
     /// Fait dire au lecteur d'écran ce que la saisie a changé : à l'écran, cela se voit déjà.
-    pub fn tell(&mut self, said: String) {
-        self.said = said;
+    pub fn tell(&mut self, work: Work, said: String) {
+        (self.said, self.told) = (said, Some((work, false)));
+    }
+
+    /// Oublie la phrase d'un autre schéma, ou d'un tiroir qui s'est fermé depuis. Celle que dit la fermeture elle-même reste.
+    fn hush(&mut self, work: Work) {
+        let is_shown = self.is_shown();
+        let Some((own, is_heard)) = &mut self.told else {
+            return;
+        };
+        if *own != work || *is_heard && !is_shown {
+            self.said.clear();
+            self.told = None;
+        } else {
+            *is_heard |= is_shown;
+        }
     }
 
     /// Le clavier reste dans ce champ, son texte choisi.
@@ -356,16 +355,22 @@ impl Properties {
         if !hands.is_busy || is_elsewhere {
             self.target = work.and_then(|work| target(work, session));
         }
+        if is_elsewhere {
+            // Le clavier allait à un champ de l'autre schéma.
+            self.enters.take_if(|enters| *enters != Enter::First);
+        }
         let is_short = self
             .target
             .as_ref()
             .is_some_and(|target| target.devices.len() + target.cables > 1);
-        let room = Room::new(ui, bars, is_short);
+        let room = Room::new(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
-        if session.selection().is_empty() && !room.opens_alone && !hands.is_busy && !hands.carries {
+        let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
+        if session.selection().is_empty() && !room.opens_alone && is_idle {
             self.is_open = false;
         }
-        let is_shown = self.is_open && self.target.is_some() && (room.opens_alone || !hands.carries);
+        let has_room = !self.is_aside && (room.opens_alone || !hands.carries);
+        let is_shown = self.is_open && self.target.is_some() && has_room;
         let was = std::mem::replace(&mut self.room, is_shown.then_some(room));
         if !is_shown {
             self.opened = None;
@@ -467,8 +472,7 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
-        self.said.clear();
-        let id = entry_id(&active.typed.field);
+        let id = active.id();
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.
             let (mut typed, mut rank) = (Vec::new(), 0);
@@ -485,6 +489,11 @@ impl Properties {
             let most = active.typed.field.most();
             catch_up(ctx, id, &mut active.typed.text, None, most, &typed);
         }
+        self.had_typed = !active.is_intact();
+        if self.had_typed {
+            // Une autre saisie : la phrase de la précédente n'a plus cours.
+            self.said.clear();
+        }
         Some(active)
     }
 
@@ -493,7 +502,7 @@ impl Properties {
     pub fn listen(&mut self, ctx: &Context) -> Option<(Option<Typed>, Option<Entry>, Then)> {
         let focused = ctx.memory(|memory| memory.focused())?;
         let active = self.active.as_mut();
-        let active = active.filter(|active| entry_id(&active.typed.field) == focused);
+        let active = active.filter(|active| active.id() == focused);
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));
         if !is_field && !self.holds(focused) {
             return None;
@@ -564,7 +573,7 @@ pub struct Click {
 
 /// Où il tiendrait pour un équipement.
 pub fn room(ui: &Ui, bars: &Bars) -> Room {
-    Room::new(ui, bars, false)
+    Room::new(ui, bars, None)
 }
 
 fn is_typed(event: &Event) -> bool {
@@ -574,9 +583,10 @@ fn is_typed(event: &Event) -> bool {
     )
 }
 
-/// Le nom d'un champ pour egui. Le même en bas et de côté : une frappe survit au passage de l'un à l'autre.
-fn entry_id(field: &Entry) -> Id {
-    Id::unique(("Propriétés", field))
+/// Le nom d'un champ pour egui. Le même en bas et de côté : une frappe survit au passage de l'un à l'autre. Mais pas au passage à un autre
+/// équipement ou à un autre schéma, même s'il vient du même modèle : elle s'y écrirait.
+fn entry_id(work: Work, device: &ObjectId, field: &Entry) -> Id {
+    Id::unique(("Propriétés", work, device, field))
 }
 
 fn target(work: Work, session: &Session) -> Option<Target> {

@@ -242,6 +242,8 @@ pub struct Tools {
     /// Le bout de câble dont un équipement montre les ports. Le câble, lui, n'est pas en main.
     swap: Option<Swap>,
     grips: Grips,
+    /// Ce qui est choisi l'est pour se montrer : voir [`Self::show_only`].
+    is_shown_only: bool,
     /// Vrai si le dernier clic a posé une tuile, puis celui d'avant : un clic de trop n'en ouvre pas le nom.
     has_placed: [bool; 2],
     /// Où est le pointeur, s'il est sur le plan, et ce qui était tenu avec lui.
@@ -458,12 +460,18 @@ impl Tools {
         self.grips.at(self.at, session).filter(|_| self.is_over)
     }
 
+    /// Vrai : la revue a choisi pour montrer, pas pour modifier. L'équipement choisi n'a pas son « + », jusqu'à ce que l'on revienne à lui.
+    pub fn show_only(&mut self, is_shown_only: bool) {
+        self.is_shown_only = is_shown_only;
+    }
+
     /// Remet les poignées d'accord avec ce qui est survolé et choisi. À appeler à la fin de chaque image.
     pub fn look(&mut self, session: &Session) {
         let has_hands = self.placing.is_some() || self.cable.is_some() || self.swap.is_some();
         let is_free = self.hand.is_none() && !has_hands;
         if is_free && !self.is_hand() && self.run.is_none() {
-            self.grips.look(self.is_over.then_some(self.at), session);
+            let at = self.is_over.then_some(self.at);
+            self.grips.look(at, session, self.is_shown_only);
         } else {
             self.grips.hide();
         }

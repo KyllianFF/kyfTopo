@@ -6,11 +6,13 @@
 mod aggregate;
 mod cable;
 mod device;
+mod ports;
 mod typed;
 
 pub use aggregate::port_notes;
 pub use cable::{CableDetails, CableEnd, CableVlans, PortSpeed, Shared, cable};
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
 
 use crate::texts::{count, elements, named};
@@ -51,10 +53,22 @@ pub const SHAPE: &str = "Tracé";
 pub const MEDIUM: &str = "Support physique";
 /// L'exemple en gris d'une adresse.
 pub const ADDRESS_EXAMPLE: &str = "Exemple : 10.0.99.1/24";
+/// À la place de cet exemple, en lecture seule : rien ne s'y écrira.
+pub const NO_ADDRESS: &str = "Aucune";
 /// Les adresses des ports, sous l'adresse de gestion.
 pub const PORT_ADDRESSES: &str = "Adresses des ports";
 /// Le bouton qui en ajoute une.
 pub const ADD_PORT_ADDRESS: &str = "Donner une adresse à un port…";
+/// À la place des adresses des ports, quand aucun n'en a.
+pub const NO_PORT_ADDRESS: &str = "Aucun port n'a d'adresse.";
+/// La même chose, pour un équipement sans port.
+pub const NO_PORTS: &str = "Cet équipement n'a pas de port.";
+/// Pourquoi le bouton qui ajoute une adresse est éteint.
+pub const ALL_ADDRESSED: &str = "Tous les ports ont déjà une adresse.";
+/// Le champ de la liste des ports.
+pub const FILTER_PORTS: &str = "Filtrer les ports";
+/// Quand rien ne répond au filtre.
+pub const NO_PORT_FOUND: &str = "Aucun port ne correspond.";
 /// Un champ de VLAN vide, en gris.
 pub const NONE: &str = "Aucun";
 /// En tête d'un schéma que l'on ne peut que lire.
@@ -84,6 +98,30 @@ pub fn also_on(first: &str, more: usize) -> [String; 3] {
     ["Aussi sur ".to_owned(), quoted(named(first)), after]
 }
 
+/// Un autre port du même équipement a déjà cette adresse.
+pub fn also_on_port(name: &str) -> String {
+    format!("Aussi sur le port {}.", port_named(name))
+}
+
+/// Le nom du champ où s'écrit l'adresse d'un port, pour le lecteur d'écran.
+pub fn address_of_port(name: &str) -> String {
+    format!("Adresse du port {}", whole_port_name(name))
+}
+
+/// Ce que dit la liste des ports au lecteur d'écran : combien répondent, et celui qu'Entrée prendra.
+pub fn ports_found(found: usize, first: Option<&BarePort>) -> String {
+    match (found, first) {
+        (_, None) => NO_PORT_FOUND.to_owned(),
+        (1, Some(port)) => format!("1 port, {}, {}", port.name, port.state),
+        (found, Some(port)) => format!("{} ports, {}, {}", count(found), port.name, port.state),
+    }
+}
+
+/// Après la croix d'une rangée, pour le lecteur d'écran.
+pub fn address_removed(port: &str) -> String {
+    format!("Adresse du port {} retirée.", port_named(port))
+}
+
 /// Ce que dit le tiroir au lecteur d'écran.
 pub fn properties_of(title: &str) -> String {
     format!("Propriétés de {title}")
@@ -91,7 +129,7 @@ pub fn properties_of(title: &str) -> String {
 
 /// Le nom du bouton qui retire l'adresse d'un port.
 pub fn remove_address(port: &str) -> String {
-    format!("Retirer l'adresse de {}", port_named(port))
+    format!("Retirer l'adresse de {}", whole_port_name(port))
 }
 
 /// Une saisie refusée, quand on quitte son champ.
@@ -124,16 +162,28 @@ fn at_most(characters: usize) -> String {
 }
 
 /// Un texte cité dans une phrase : sur une ligne, sans signe invisible, coupé.
-fn quoted(text: &str) -> String {
-    let (line, is_cut) = shorten(text, MOST_QUOTED);
+pub(crate) fn quoted(text: &str) -> String {
+    cut(text, MOST_QUOTED)
+}
+
+/// La même chose, avec tant de caractères au plus.
+fn cut(text: &str, most: usize) -> String {
+    let (line, is_cut) = shorten(text, most);
     if is_cut {
         // Coupé de nouveau, et non raccourci d'un signe : un emoji en tient parfois plusieurs.
-        shorten(text, MOST_QUOTED - 1).0 + "…"
+        shorten(text, most - 1).0 + "…"
     } else {
         line
     }
 }
 
+/// Le nom entier d'un port, ou ce qui en tient lieu : pour sa rangée et le lecteur d'écran.
+pub fn whole_port_name(name: &str) -> String {
+    let name = kyf_model::one_line(name);
+    if name.is_empty() { port_named("") } else { name }
+}
+
+/// Le nom d'un port cité dans une phrase, ou ce qui en tient lieu.
 fn port_named(name: &str) -> String {
     let name = quoted(name);
     if name.is_empty() {

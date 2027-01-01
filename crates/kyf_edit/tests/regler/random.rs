@@ -5,17 +5,17 @@ use kyf_edit::{Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, V
 use kyf_model::{CableShape, DeviceSize, Document, ObjectId, PortMode};
 
 /// Un tirage simple, toujours le même pour une même graine.
-struct Dice(u64);
+pub(crate) struct Dice(pub(crate) u64);
 
 impl Dice {
-    fn roll(&mut self, sides: usize) -> usize {
+    pub(crate) fn roll(&mut self, sides: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % sides.max(1) as u64) as usize
     }
 
-    fn one<T: Clone>(&mut self, all: &[T]) -> T {
+    pub(crate) fn one<T: Clone>(&mut self, all: &[T]) -> T {
         all[self.roll(all.len())].clone()
     }
 

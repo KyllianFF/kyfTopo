@@ -291,6 +291,9 @@ fn dans_une_petite_fenetre_il_se_pose_en_bas() {
         (place.left(), place.right(), place.bottom()),
         (12.0, 458.0, 528.0)
     );
+    // La première flèche va à la première ligne : la croix vient en dernier.
+    key(&mut window, Key::ArrowDown);
+    assert_eq!(focused(&window).as_deref(), Some("Noms"));
     press(&mut window, "Noms");
     assert_eq!(Level::of(labels(&window)), Some(Level::Names));
     assert!(is_shown(&window, MENU));

@@ -93,6 +93,8 @@ pub struct Title {
     loupe: Option<Rect>,
     /// Alt+Espace demande le menu de la fenêtre.
     wants_menu: bool,
+    /// Le clavier va à « ··· ».
+    pub enters_more: bool,
 }
 
 /// Ce que la disposition a besoin de savoir.
@@ -315,6 +317,9 @@ impl Title {
                 }
                 if let Some((own, menu)) = laid.more.as_ref().zip(menu) {
                     let more = tool(ui, place(own), Button::glyph(MORE, Glyph::More), strip.palette);
+                    if std::mem::take(&mut self.enters_more) {
+                        more.request_focus();
+                    }
                     drop_down(&more, palette, MORE, menu);
                 }
                 bound(ui);

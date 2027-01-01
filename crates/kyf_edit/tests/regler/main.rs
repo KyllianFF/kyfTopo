@@ -1,6 +1,7 @@
 //! Régler un équipement, ses ports et ses câbles, sans fenêtre.
 #![cfg(test)]
 
+mod arrange;
 mod cables;
 mod devices;
 mod ports;
