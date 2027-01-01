@@ -518,3 +518,109 @@ mod images {
         }
     }
 }
+
+/// Presse ce qui a le clavier comme le fait Windows, où Espace écrit aussi sa lettre, puis tape `then` dans la même image.
+fn push_key(window: &mut Window, pressed: Key, then: &str) {
+    let letters = (pressed == Key::Space).then_some(" ").into_iter();
+    let letters = letters.chain((!then.is_empty()).then_some(then));
+    let letters: Vec<Event> = letters.map(|text| Event::Text(text.to_owned())).collect();
+    let events = &mut window.input_mut().events;
+    events.push(Event::Key {
+        key: pressed,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    events.extend(letters);
+    settle(window);
+}
+
+/// Donne le clavier à ce bouton, ou à cette ligne de menu.
+#[track_caller]
+fn give(window: &mut Window, role: Role, name: &str) {
+    find(window, role, name).unwrap().focus();
+    window.step();
+}
+
+/// Le champ qui a le clavier : son nom, et ce qu'il contient.
+fn writing(window: &Window) -> Option<(String, String)> {
+    let mut all = window.root().children_recursive();
+    let field = all.find(|node| node.accesskit_node().is_focused())?;
+    let node = field.accesskit_node();
+    let is_field = node.role() == Role::TextInput;
+    is_field.then(|| (node.label().unwrap_or_default(), node.value().unwrap_or_default()))
+}
+
+/// La touche qui presse un bouton n'est pas pour le champ qu'il ouvre : elle ne le ferme pas et n'y écrit rien. Les lettres qui suivent,
+/// même dans la même image, sont pour lui.
+#[test]
+fn la_touche_qui_ouvre_un_champ_ne_le_referme_pas_et_n_y_ecrit_rien() {
+    type Open = (fn(&mut Window), Role, &'static str, &'static str, &'static str);
+    let menu: fn(&mut Window) = |window| {
+        around(window, "Étage 1");
+        window.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+        settle(window);
+    };
+    let pages: fn(&mut Window) = |window| {
+        point_at(window, Role::Button, "Page Page 1, 1 sur 1, liste");
+        point_at(window, Role::Button, "Actions de la page, Page 1");
+    };
+    let core: fn(&mut Window) = |window| {
+        let core = id(window, "SW-Core");
+        window.state_mut().session_mut().select_only([core]);
+        settle(window);
+    };
+    let zone: fn(&mut Window) = |window| point_at(window, Role::Button, "Zone");
+    let all: [Open; 6] = [
+        (zone, Role::MenuItem, "Salle", "Nom de la zone", "Salle"),
+        (menu, Role::MenuItem, "Renommer", "Nom de la zone", "Étage 1"),
+        (pages, Role::MenuItem, "Renommer", "Nom de la page", "Page 1"),
+        (|_| {}, Role::Button, "Ajouter", "Chercher un équipement", ""),
+        (
+            |_| {},
+            Role::Button,
+            "Chercher un équipement",
+            "Chercher un équipement",
+            "",
+        ),
+        (core, Role::Button, "Propriétés", "Nom", "SW-Core"),
+    ];
+    for (open, role, name, field, before) in all {
+        for pressed in [Key::Enter, Key::Space] {
+            let mut window = sized(Theme::Light, [1280.0, 800.0]);
+            open(&mut window);
+            give(&mut window, role, name);
+            push_key(&mut window, pressed, "");
+            let found = writing(&window);
+            assert_eq!(
+                found,
+                Some((field.to_owned(), before.to_owned())),
+                "{name} {pressed:?}"
+            );
+            letters(&mut window, "Quai");
+            settle(&mut window);
+            let found = writing(&window);
+            assert_eq!(
+                found,
+                Some((field.to_owned(), "Quai".to_owned())),
+                "{name} {pressed:?}"
+            );
+        }
+    }
+    for pressed in [Key::Enter, Key::Space] {
+        let mut window = sized(Theme::Light, [1280.0, 800.0]);
+        zone(&mut window);
+        give(&mut window, Role::MenuItem, "Salle");
+        push_key(&mut window, pressed, "Quai");
+        assert_eq!(
+            writing(&window),
+            Some(("Nom de la zone".to_owned(), "Quai".to_owned()))
+        );
+        window.key_press(Key::Enter);
+        settle(&mut window);
+        assert!(writing(&window).is_none());
+        let areas = window.state().session().document().areas();
+        assert_eq!(areas.last().unwrap().name, "Quai");
+    }
+}

@@ -467,6 +467,9 @@ impl App {
         let (width, height) = (f64::from(size.x), f64::from(size.y));
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
+        if !self.rename.is_open() && !self.canvas.has_keyboard(ui) {
+            input::spend_space(ui.ctx());
+        }
         self.files.title_bar.listen(ui.ctx());
         if self.presents(ui.ctx()) {
             self.show_presenting(ui, &palette);
@@ -819,6 +822,7 @@ impl App {
         if let Some(pick) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
+            input::spend_enter(ui.ctx());
             match pick {
                 Choice::Do(action) => self.act(action, &bars, ui),
                 Choice::Arrange(how) => self.arrange(how, ui.ctx()),

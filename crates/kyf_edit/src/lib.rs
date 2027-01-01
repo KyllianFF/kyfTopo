@@ -23,7 +23,7 @@ mod setting;
 mod shift;
 mod view;
 
-pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, inside, surface};
+pub use areas::{AreaCommand, AreaSetting, SMALLEST_AREA, held, inside, surface};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use bundle::{

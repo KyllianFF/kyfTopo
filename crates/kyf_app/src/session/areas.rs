@@ -109,11 +109,14 @@ pub(crate) fn rect(area: &Area) -> Rect {
 impl Session {
     /// Une zone de la page.
     pub fn area(&self, id: &ObjectId) -> Option<&Area> {
-        let areas = self.sheet.areas();
-        let known = self.plan.areas.get(id).and_then(|rank| areas.get(*rank));
-        known
-            .filter(|area| area.id == *id)
-            .or_else(|| areas.iter().find(|area| area.id == *id))
+        let find = || self.sheet.areas().iter().find(|area| area.id == *id);
+        self.known_area(id).or_else(find)
+    }
+
+    /// La même chose, sans la chercher une par une : `None` aussi si le plan ne la connaît pas encore à ce rang.
+    pub(super) fn known_area(&self, id: &ObjectId) -> Option<&Area> {
+        let area = self.sheet.areas().get(*self.plan.areas.get(id)?)?;
+        (area.id == *id).then_some(area)
     }
 
     /// La zone choisie, si elle est seule.

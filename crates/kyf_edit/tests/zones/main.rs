@@ -462,3 +462,27 @@ fn des_zones_s_alignent_avec_leur_contenu() {
         }
     );
 }
+
+/// Un fichier peut avoir une zone plus étroite que celles que l'on trace : un côté que l'on ne tire pas ne change pas.
+#[test]
+fn un_cote_etroit_reste_tel_quel_quand_l_autre_change() {
+    let narrow = area("fin", at(0.0, 0.0), size(12.345_678_9, 200.0));
+    let start = Document::new("Étroit", Vec::new(), Vec::new()).unwrap();
+    let start = start.with_areas(vec![narrow]).unwrap();
+    let place = |place: Position, size: Extent| {
+        let area = id("fin");
+        done(
+            &start,
+            &Command::Areas(AreaCommand::Place {
+                area,
+                at: place,
+                size,
+            }),
+        )
+    };
+    let taller = place(at(0.0, 50.0), size(12.345_678_9, 300.0));
+    assert_eq!(find(&taller, "fin").size, size(12.345_678_9, 300.0));
+    // Le côté qui change ne descend toujours pas sous quarante, et l'étroit ne descend pas plus bas qu'il n'est.
+    let least = place(at(0.0, 0.0), size(3.0, 3.0));
+    assert_eq!(find(&least, "fin").size, size(12.345_678_9, SMALLEST_AREA));
+}
