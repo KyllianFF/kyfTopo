@@ -25,6 +25,10 @@ fn network(cables: &str) -> (Vec<Device>, Vec<Link>) {
         b'N' => "nas",
         b'H' => "proxmox",
         b'G' => "generique",
+        b'R' => "repartiteur",
+        b'W' => "controleur-wifi",
+        b'V' => "passerelle-vpn",
+        b'X' => "serveur",
         _ => "pc",
     };
     (names.iter().map(|name| device(kind(name), name)).collect(), links)
@@ -98,6 +102,31 @@ fn un_serveur_a_deux_cartes_ne_fait_pas_passer_le_reseau() {
     assert_eq!(counts(&format!("{TWO} B1-S1 B1-S4")), c1(6));
     // Relié à C1 et à C2, il ne l'est pas.
     assert_eq!(counts(&format!("{TWO} N1-C1 N1-C2")), c1(6));
+}
+
+/// Ceux que la règle des VLAN tient pour des bouts le sont aussi ici. Un proxy ou un bastion est un serveur.
+#[test]
+fn un_repartiteur_a_deux_attaches_ne_fait_pas_passer_le_reseau() {
+    let c1 = |count| vec![("C1".to_owned(), count)];
+    for own in ["R1", "W1", "V1", "X1"] {
+        assert_eq!(counts(&format!("{TWO} {own}-S1 {own}-S4")), c1(6), "{own}");
+        // Sur un seul switch, ou sur deux que C1 coupe, il est coupé avec eux. Ce qui est derrière lui aussi.
+        assert_eq!(counts(&format!("{TWO} {own}-S1")), c1(7), "{own}");
+        assert_eq!(
+            counts(&format!("{TWO} {own}-S1 {own}-S2 {own}-e")),
+            c1(8),
+            "{own}"
+        );
+    }
+    // Un répartiteur virtuel ne fait pas un chemin de son hôte ; un pare-feu virtuel, si.
+    let hosted = |own: &str| {
+        let (devices, mut links) = network(&format!("{TWO} H1-{own} H1-S1 H1-S4 S2-S1"));
+        links[13].medium = Medium::Virtual;
+        points_of((devices, links))
+    };
+    assert_eq!(hosted("R1"), ["C1"]);
+    assert_eq!(hosted("X1"), ["C1"]);
+    assert!(hosted("F3").is_empty());
 }
 
 /// Un PC derrière son téléphone, une machine virtuelle sur son hôte.
@@ -178,6 +207,39 @@ fn un_equipement_deja_double_se_tait() {
     devices.swap(0, 1);
     links[0].medium = Medium::HighAvailability;
     assert_eq!(points_of((devices, links)), ["F1", "C"]);
+}
+
+/// Un double qui a ses propres câbles ne répond que de ce qu'ils relient.
+#[test]
+fn un_double_branche_ailleurs_ne_suffit_pas() {
+    let with = |medium: Medium, port: &str, cables: &str| {
+        let (mut devices, mut links) = network(cables);
+        links[0].medium = medium;
+        for device in &mut devices[..2] {
+            device.interfaces.push(Interface::new(id("p"), port));
+        }
+        (links[0].a.interface, links[0].b.interface) = (Some(id("p")), Some(id("p")));
+        points_of((devices, links))
+    };
+    let alone = "C1-C2 I-F1 I-F2 F1-C1 F2-C2 C1-S1 C1-S2 S1-a S2-b";
+    for (medium, port) in [
+        (Medium::HighAvailability, "1"),
+        (Medium::Copper, "HA"),
+        (Medium::Copper, "Stack1"),
+    ] {
+        assert_eq!(with(medium, port, alone), ["C1"], "{port}");
+        // Chaque étage tient aux deux : rien à dire.
+        assert!(with(medium, port, &format!("{alone} C2-S1 C2-S2")).is_empty());
+        // Le double n'est relié qu'à l'autre : il le remplace sans doute.
+        let passive = "C1-C2 I-C1 C1-S1 C1-S2 S1-a S2-b";
+        assert!(with(medium, port, passive).is_empty(), "{port}");
+        // Un second câble entre eux, ou un poste d'administration, n'y change rien.
+        assert!(with(medium, port, &format!("{passive} C1-C2 C2-c")).is_empty());
+    }
+    // Un équipement d'un autre type n'est pas son double, et une boucle sur lui-même non plus.
+    let (medium, port) = (Medium::HighAvailability, "1");
+    assert_eq!(with(medium, port, "C1-S9 I-C1 C1-S1 C1-S2 S1-a S2-b"), ["C1"]);
+    assert_eq!(with(medium, port, "C1-C1 I-C1 C1-S1 C1-S2 S1-a S2-b"), ["C1"]);
 }
 
 /// Sur un petit réseau, tout tient à une box et à un switch : ce n'est pas une nouvelle.
@@ -338,6 +400,7 @@ fn retirer_un_equipement_donne_le_meme_compte() {
         "pc",
         "nas",
         "point-acces",
+        "repartiteur",
         "prise-reseau",
         "reseau-operateur",
     ];
@@ -374,7 +437,7 @@ fn retirer_un_equipement_donne_le_meme_compte() {
         // Deux bornes reliées font un pont.
         let is_end: Vec<bool> = (0..count)
             .map(|own| match kind(own) {
-                "pc" | "nas" => true,
+                "pc" | "nas" | "repartiteur" => true,
                 "point-acces" => !near(own).any(|other| kind(other) == "point-acces"),
                 _ => false,
             })

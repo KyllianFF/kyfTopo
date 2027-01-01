@@ -5,8 +5,10 @@
 //! - ce qui n'est pas l'adresse d'une machine : « DHCP », une plage, un réseau (`10.0.20.0/24`), une diffusion, `0.0.0.0`, `::`, une
 //!   boucle locale, une adresse de lien (`169.254…`, `fe80::…`) ;
 //! - l'équipement lui-même, dont l'adresse de gestion est souvent celle d'un port, et celui dessiné deux fois sous le même nom et le même type ;
-//! - une adresse partagée exprès : deux équipements unis par un lien de haute disponibilité, la passerelle d'un VLAN portée par
-//!   plusieurs switchs, un nom qui dit « VIP » ou « VRRP », un cluster ou un conteneur et leur hôte ;
+//! - une adresse partagée exprès : deux équipements unis par un lien de haute disponibilité ou de pile, la passerelle d'un VLAN portée
+//!   par plusieurs switchs, un nom qui dit « VIP » ou « VRRP », un cluster ou un conteneur et leur hôte ;
+//! - deux équipements du même type qui ont chacun un port de haute disponibilité, et pas encore de double : leur lien passe souvent par
+//!   un switch, et deux pare-feu sans rapport qui auraient la même adresse se taisent alors aussi ;
 //! - la même adresse privée dans deux réseaux que seul l'extérieur relie, ou que rien ne relie : deux sites ;
 //! - une adresse IPv4 publique notée aussi sur la box, le routeur ou le pare-feu qui la porte pour un autre ;
 //! - un port coupé : il ne répond pas ;
@@ -33,7 +35,9 @@ const SHARED: [&str; 9] = [
 /// Ce que dit le nom de plusieurs équipements dessinés en un seul. La panne de l'un n'est pas celle de tous, et leur adresse est à tous.
 const TOGETHER: [&str; 7] = ["pile", "stack", "cluster", "vss", "chassis", "ha", "paire"];
 /// Les ports qui unissent une paire, quand leur câble ne le dit pas.
-const PAIRING: [&str; 3] = ["ha", "heartbeat", "failover"];
+const PAIRING: [&str; 5] = ["ha", "heartbeat", "failover", "sync", "pfsync"];
+/// Ceux qui unissent une pile. Leur câble va toujours droit de l'un à l'autre.
+const STACKING: [&str; 7] = ["stack", "stackport", "stackwise", "pile", "irf", "vsl", "svl"];
 
 /// Une adresse lue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -425,7 +429,7 @@ pub(crate) fn is_together(device: &Device) -> bool {
     says(&device.name, &TOGETHER)
 }
 
-/// Vrai si ce câble unit ses deux bouts en un ensemble de haute disponibilité : par son type, ou par le nom de ses deux ports.
+/// Vrai si ce câble unit ses deux bouts en une paire ou en une pile : par son type, ou par le nom de ses deux ports.
 pub(crate) fn is_pairing(document: &Document, link: &Link) -> bool {
     let says_so = |end: &End| {
         let mut ports = document
@@ -433,7 +437,7 @@ pub(crate) fn is_pairing(document: &Document, link: &Link) -> bool {
             .into_iter()
             .flat_map(|device| &device.interfaces);
         let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
-        port.is_some_and(|port| says(&port.name, &PAIRING))
+        port.is_some_and(|port| says(&port.name, &PAIRING) || says(&port.name, &STACKING))
     };
     link.medium == Medium::HighAvailability || says_so(&link.a) && says_so(&link.b)
 }
@@ -471,9 +475,14 @@ fn is_private(address: IpAddr) -> bool {
 
 /// Vrai si l'un des mots de ce nom est dans `words`, sans casse ni accents : « VIP-1 » et « vip2 » disent « vip ».
 fn says(name: &str, words: &[&str]) -> bool {
-    let name = fold(name);
+    // Un schéma peut avoir un demi-million de ports : les noms sans accent se lisent sans copie.
+    let folded = (!name.is_ascii()).then(|| fold(name));
+    let name = folded.as_deref().unwrap_or(name);
     let mut own = name.split(|sign: char| !sign.is_alphanumeric());
-    own.any(|word| words.contains(&word.trim_end_matches(|sign: char| sign.is_ascii_digit())))
+    own.any(|word| {
+        let word = word.trim_end_matches(|sign: char| sign.is_ascii_digit());
+        words.iter().any(|one| one.eq_ignore_ascii_case(word))
+    })
 }
 
 /// Le réseau de chaque équipement, et son ensemble de haute disponibilité.
@@ -496,9 +505,32 @@ fn ties(document: &Document) -> (Vec<Option<usize>>, Vec<usize>) {
             pairs.join(a, b);
         }
     }
+    pair_apart(devices, &mut pairs);
     let network = |(rank, is_cabled): (usize, bool)| is_cabled.then(|| networks.top(rank));
     let networks = is_cabled.into_iter().enumerate().map(network).collect();
     (networks, (0..devices.len()).map(|rank| pairs.top(rank)).collect())
+}
+
+/// Unit ceux du même type qui ont un port de haute disponibilité, sans qu'aucun câble ne dise qui est leur double.
+fn pair_apart(devices: &[Device], pairs: &mut Groups) {
+    let mut doubles: HashMap<(usize, &str), usize> = HashMap::new();
+    let mut kinds: HashMap<&str, usize> = HashMap::new();
+    for (rank, device) in devices.iter().enumerate() {
+        *doubles.entry((pairs.top(rank), &*device.kind)).or_default() += 1;
+        *kinds.entry(&*device.kind).or_default() += 1;
+    }
+    let is_ready = |port: &Interface| !port.disabled && says(&port.name, &PAIRING);
+    let alone = (0..devices.len()).filter(|rank| {
+        let device = &devices[*rank];
+        kinds[&*device.kind] > 1
+            && doubles[&(pairs.top(*rank), &*device.kind)] == 1
+            && device.interfaces.iter().any(is_ready)
+    });
+    let alone: Vec<usize> = alone.collect();
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for rank in alone {
+        pairs.join(*first.entry(&*devices[rank].kind).or_insert(rank), rank);
+    }
 }
 
 /// Des équipements réunis de proche en proche. Le plus petit rang mène chaque groupe.
