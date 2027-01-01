@@ -1,6 +1,11 @@
 //! Ouvre la fenêtre de kyfTopo.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(not(any(windows, debug_assertions)))]
+compile_error!(
+    "Hors de Windows, kyfTopo n'a pas de lecteur d'écran : remettre « accesskit » d'eframe avant de livrer (ADR 0001)."
+);
+
 use kyf_app::files::Folders;
 use kyf_desktop::app::App;
 use kyf_desktop::calls::Calls;
