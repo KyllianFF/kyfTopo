@@ -95,6 +95,8 @@ pub struct Title {
     zones: Zones,
     /// Où est la loupe : la recherche s'ouvre dessous.
     loupe: Option<Rect>,
+    /// Le bouton « ··· » : un menu qui n'a pas la place du sien en part.
+    more: Option<Id>,
     /// Alt+Espace demande le menu de la fenêtre.
     wants_menu: bool,
     /// Le clavier va à « ··· ».
@@ -229,6 +231,11 @@ impl Title {
         self.loupe
     }
 
+    /// Le bouton « ··· », s'il se voit.
+    pub fn more(&self, ctx: &Context) -> Option<Response> {
+        ctx.read_response(self.more?)
+    }
+
     /// Pose la barre en haut de la fenêtre. `asks` : une question est posée, et seuls les boutons de la fenêtre répondent.
     pub fn show(&mut self, ui: &Ui, see: See<'_, '_>, asks: bool) -> Vec<Ask> {
         let See {
@@ -337,6 +344,7 @@ impl Title {
                 }
                 if let Some((own, menu)) = laid.more.as_ref().zip(menu) {
                     let more = tool(ui, place(own), Button::glyph(MORE, Glyph::More), strip.palette);
+                    self.more = Some(more.id);
                     if std::mem::take(&mut self.enters_more) {
                         more.request_focus();
                     }

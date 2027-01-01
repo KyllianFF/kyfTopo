@@ -3,6 +3,7 @@
 use eframe::egui::epaint::{Mesh, Tessellator};
 use eframe::egui::{Context, Rect, Shape};
 use kyf_app::focus::Focus;
+use kyf_app::model::VlanId;
 use kyf_app::plan::Version;
 use kyf_scene::View;
 use kyf_scene::theme::Theme;
@@ -21,6 +22,8 @@ pub struct Key {
     pub density: f32,
     /// Les couleurs.
     pub theme: Theme,
+    /// Le VLAN suivi : le même état du schéma s'y dessine autrement.
+    pub following: Option<VlanId>,
     /// Ce qui ressort.
     pub focus: Arc<Focus>,
 }
@@ -32,6 +35,7 @@ impl PartialEq for Key {
             && self.rect == other.rect
             && self.density == other.density
             && self.theme == other.theme
+            && self.following == other.following
             && Arc::ptr_eq(&self.focus, &other.focus)
     }
 }

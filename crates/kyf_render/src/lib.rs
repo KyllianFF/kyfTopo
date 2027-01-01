@@ -3,6 +3,7 @@
 //! La seule police employée est livrée avec le programme : une image est la même sur chaque machine.
 
 mod font;
+mod pale;
 mod picture;
 mod svg;
 
@@ -62,7 +63,7 @@ impl std::error::Error for RenderError {}
 
 /// La partie de la scène que montre `view`, en SVG de `size` pixels (largeur, hauteur). La police y est jointe.
 pub fn to_svg(scene: &Scene, view: &View, size: (u32, u32), theme: Theme) -> String {
-    svg::write(scene, view, size, Look::of(theme, true))
+    svg::write(scene, view, size, Look::of(theme, true), &[])
 }
 
 /// La même image, en PNG.
@@ -78,7 +79,7 @@ pub fn to_png(scene: &Scene, view: &View, size: (u32, u32), theme: Theme) -> Res
         font: &font::Bundled,
         ..Resolvers::default()
     };
-    let text = svg::write(scene, view, size, Look::of(theme, false));
+    let text = svg::write(scene, view, size, Look::of(theme, false), &[]);
     let tree = Tree::from_str(&text, &Options::default(), &resolvers).map_err(RenderError::Svg)?;
     resvg::render(&tree, Transform::default(), &mut pixels.as_mut());
     pixels

@@ -9,6 +9,7 @@ pub mod exporting;
 pub mod file_texts;
 pub mod files;
 pub mod focus;
+pub mod following;
 mod guard;
 pub mod home_texts;
 pub mod import;

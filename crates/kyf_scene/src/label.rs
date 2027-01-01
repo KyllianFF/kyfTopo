@@ -31,6 +31,11 @@ const FRAME_BASELINE: f64 = 0.35;
 pub const FRAME_CORNER: f64 = 2.0;
 /// Épaisseur du bord d'un cadre, en pixels d'écran. Il est au-dedans.
 pub const FRAME_LINE: f64 = 1.0;
+/// La même, si l'étiquette demande que l'on s'y arrête.
+const ALERT_LINE: f64 = 1.5;
+/// Côté du triangle devant le texte d'une telle étiquette, puis ce qui les écarte, pour une taille de 1.
+const ALERT_MARK: f64 = 1.0;
+const ALERT_GAP: f64 = 4.0 / 12.0;
 /// Du haut du fond à la première ligne d'écriture, pour une taille de 1 : un « É » y tient.
 const ASCENT: f64 = 0.92;
 /// Sous la dernière ligne d'écriture, pour une taille de 1 : un « g » y tient.
@@ -229,6 +234,20 @@ pub struct Frame {
     pub token: Token,
     /// Vrai si le fond en a une teinte légère ; sinon il est de la couleur du plan.
     pub tinted: bool,
+    /// Vrai si elle demande que l'on s'y arrête : un bord plus épais, et un triangle devant le texte.
+    pub alert: bool,
+}
+
+impl Frame {
+    /// L'épaisseur du bord, en pixels d'écran. Il est au-dedans.
+    pub fn line(self) -> f64 {
+        if self.alert { ALERT_LINE } else { FRAME_LINE }
+    }
+
+    /// Ce que prend le triangle devant le texte, pour une taille de 1.
+    pub fn before(self) -> f64 {
+        if self.alert { ALERT_MARK + ALERT_GAP } else { 0.0 }
+    }
 }
 
 /// La place d'un cadre dans une pile. Tous ont la même largeur.
@@ -368,6 +387,7 @@ impl Label {
         if self.frame.is_some() {
             let size = self.framed_size(zoom);
             let width = self.lines.first().map_or(0.0, |line| line.width);
+            let width = width + self.frame.map_or(0.0, Frame::before);
             let width = (width.max(self.row.width) + 2.0 * FRAME_PAD) * size;
             return (
                 width.max(2.0 * self.cover.x * zoom),
@@ -461,9 +481,27 @@ impl View {
             zoom: self.zoom,
         })
     }
+
+    /// La place du triangle seul, tant que l'on est trop loin pour écrire une étiquette où l'on s'arrête.
+    pub fn lone_mark(&self, label: &Label) -> Option<Rect> {
+        let is_far = self.zoom < label.from.max(NAMES_FROM);
+        let halts = label.frame.is_some_and(|frame| frame.alert);
+        (is_far && halts).then(|| Rect::square(self.to_screen(label.anchor), ALERT_MARK * MIN_TEXT))
+    }
 }
 
 impl Placed {
+    /// La place du triangle, si l'étiquette en a un.
+    pub fn mark(&self, label: &Label) -> Option<Rect> {
+        let before = label.frame.filter(|frame| frame.alert)?.before();
+        let size = label.framed_size(self.zoom);
+        let width = label.lines.first().map_or(0.0, |line| line.width);
+        let center = self.place.center();
+        let left = center.x - (before + width) / 2.0 * size;
+        let middle = Point::new(left + ALERT_MARK / 2.0 * size, center.y);
+        Some(Rect::square(middle, ALERT_MARK * size))
+    }
+
     /// Ses lignes, de haut en bas. `label` : celle qui a été placée.
     pub fn lines<'a>(&self, label: &'a Label) -> impl Iterator<Item = (&'a Line, Written)> {
         let (place, zoom, align) = (self.place, self.zoom, label.align());
@@ -473,6 +511,8 @@ impl Placed {
             Align::End => place.max.x - PAD,
         };
         let framed = label.frame.is_some();
+        // Le triangle et le texte sont centrés ensemble.
+        let x = x + label.frame.map_or(0.0, Frame::before) / 2.0 * label.framed_size(zoom);
         let mut y = if framed { place.center().y } else { place.min.y };
         label.lines.iter().enumerate().map(move |(rank, line)| {
             let size = text_size(line.size, zoom);
@@ -620,6 +660,7 @@ mod tests {
         let frame = Frame {
             token: Token::VlanBlue,
             tinted: true,
+            alert: false,
         };
         (0..of)
             .map(|rank| {
@@ -801,5 +842,67 @@ mod tests {
             Line::new(address, Face::Mono, TEXT_SIZE, Token::Second).text(),
             address
         );
+    }
+
+    #[test]
+    fn un_triangle_tient_devant_son_texte_dans_le_cadre() {
+        let frame = Frame {
+            token: Token::Warning,
+            tinted: true,
+            alert: true,
+        };
+        let line = Line::new(
+            "T 30, côté SW-Core seulement",
+            Face::Strong,
+            TEXT_SIZE,
+            Token::Text,
+        );
+        let label = Label::framed(Point::new(40.0, -25.0), line, frame, Row::ALONE, 0.55);
+        let plain = Label {
+            frame: Some(Frame {
+                alert: false,
+                ..frame
+            }),
+            ..label.clone()
+        };
+        for zoom in zooms().filter(|zoom| *zoom >= 0.55) {
+            let view = View {
+                zoom,
+                origin: Point::default(),
+            };
+            assert!(view.lone_mark(&label).is_none());
+            let (placed, without) = (view.label(&label).unwrap(), view.label(&plain).unwrap());
+            assert!(without.mark(&plain).is_none());
+            let mark = placed.mark(&label).unwrap();
+            let (line, written) = placed.lines(&label).next().unwrap();
+            let k = written.size / 12.0;
+            assert!((placed.place.width() - without.place.width() - 16.0 * k).abs() < 1e-9);
+            let half = line.width() * written.size / 2.0;
+            assert!(
+                (written.at.x - half - mark.max.x - 4.0 * k).abs() < 1e-9,
+                "à {zoom}"
+            );
+            assert!((mark.min.x - placed.place.min.x - 5.0 * k).abs() < 1e-9);
+            assert!((placed.place.max.x - written.at.x - half - 5.0 * k).abs() < 1e-9);
+            assert!((mark.width() - 12.0 * k).abs() < 1e-9);
+        }
+        let plain = Frame {
+            alert: false,
+            ..frame
+        };
+        assert_eq!((frame.line(), plain.line()), (1.5, 1.0));
+        // De plus loin, il reste seul, là où l'étiquette viendra.
+        let far = View {
+            zoom: 0.3,
+            origin: Point::default(),
+        };
+        let mark = far.lone_mark(&label).unwrap();
+        assert!(far.label(&label).is_none() && mark.width() == MIN_TEXT);
+        assert_eq!(mark.center(), far.to_screen(label.anchor));
+        let silent = Label {
+            frame: Some(plain),
+            ..label
+        };
+        assert!(far.lone_mark(&silent).is_none());
     }
 }

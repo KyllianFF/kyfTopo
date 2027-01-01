@@ -61,6 +61,12 @@ mod files;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/follow.rs"]
+mod follow;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/legend.rs"]
 mod legend;
 #[path = "window/link.rs"]
@@ -291,6 +297,7 @@ fn address(window: &mut Window) {
         &Texts {
             addresses,
             cables: true,
+            ..Texts::default()
         },
     );
     session.set_view(view);

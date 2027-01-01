@@ -3,6 +3,7 @@
 pub mod app;
 mod arrange;
 mod asking;
+mod band;
 mod banner;
 mod bar;
 mod cables;
@@ -46,6 +47,7 @@ mod strip;
 pub mod theme;
 pub mod title;
 mod versions;
+mod views;
 pub mod widgets;
 mod worker;
 

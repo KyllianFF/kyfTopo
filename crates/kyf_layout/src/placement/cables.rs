@@ -86,6 +86,7 @@ impl Framed {
             frame: Frame {
                 token: vlan.color.unwrap_or(Token::Second),
                 tinted: vlan.color.is_some(),
+                alert: vlan.alert,
             },
             speaker,
         }
@@ -239,11 +240,8 @@ impl CableText {
         let of = self.rows.len();
         let cover = self.cover(spot);
         let line = move |row: &'_ Framed| {
-            if short {
-                row.short.width()
-            } else {
-                row.whole.width()
-            }
+            let line = if short { &row.short } else { &row.whole };
+            line.width() + row.frame.before()
         };
         let width = self.rows.iter().map(line).fold(0.0, f64::max);
         self.rows.iter().enumerate().map(move |(rank, row)| {
