@@ -16,10 +16,10 @@ use eframe::egui::{
 };
 use kyf_app::catalog::{self, GENERIC};
 use kyf_app::file_texts::Clock;
-use kyf_app::import::{self, Draft, Kept, Program, Reading, Refused, Seen, Source, Stop, texts};
-use kyf_app::session::Insets;
+use kyf_app::import::{self, Draft, Kept, Making, Program, Reading, Refused, Seen, Source, Stop, texts};
+use kyf_app::session::{Insets, Session};
 use std::collections::{HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Une lecture plus courte ne se montre pas.
@@ -53,6 +53,8 @@ enum Step {
     Reading(PathBuf),
     /// Le compte rendu.
     Report(Box<Draft>),
+    /// Le schéma des pages cochées se refait, et cela dure. Le compte rendu attend, pour qui arrête.
+    Making(Box<Draft>),
     /// Ce dessin ne s'importe pas.
     Refused(PathBuf, Box<Refused>),
 }
@@ -74,6 +76,10 @@ pub struct Importing {
     waiting: VecDeque<PathBuf>,
     /// La lecture, et l'heure où elle a commencé.
     reading: Option<(Reading, Duration)>,
+    /// Le schéma des pages cochées qui se refait, et l'heure où cela a commencé. Le compte rendu reste à l'écran, et ne répond plus.
+    making: Option<(Making, Duration)>,
+    /// L'heure de la dernière image.
+    now: Duration,
     step: Option<Step>,
     /// Ce qui attend de ne gêner personne.
     next: Option<Step>,
@@ -98,6 +104,8 @@ impl Default for Importing {
             source: import::disk(),
             waiting: VecDeque::new(),
             reading: None,
+            making: None,
+            now: Duration::ZERO,
             step: None,
             next: None,
             number: 0,
@@ -158,6 +166,7 @@ impl Importing {
 
     /// Avance la lecture. À appeler à chaque image.
     pub fn tick(&mut self, ctx: &Context, now: Duration) {
+        self.now = now;
         if let Some((reading, since)) = &self.reading {
             if let Some(answer) = reading.answer() {
                 let path = reading.path().to_owned();
@@ -174,6 +183,16 @@ impl Importing {
                 } else {
                     ctx.request_repaint_after(until - now);
                 }
+            }
+        }
+        if let Some((_, since)) = &self.making
+            && matches!(self.step, Some(Step::Report(_)))
+        {
+            let until = *since + SHOWN_AFTER;
+            if now < until {
+                ctx.request_repaint_after(until - now);
+            } else if let Some(Step::Report(draft)) = self.step.take() {
+                self.put(Step::Making(draft));
             }
         }
         let is_free = matches!(self.step, None | Some(Step::Choosing));
@@ -202,6 +221,7 @@ impl Importing {
     /// Renonce au dessin en cours. Le suivant, s'il y en a un, se lit.
     fn drop_one(&mut self) {
         (self.reading, self.next, self.step) = (None, None, None);
+        self.making = None;
     }
 
     /// Renonce à tout ce qui était demandé.
@@ -211,8 +231,28 @@ impl Importing {
         (others > 0).then_some(Answer::Stopped(others))
     }
 
+    /// Le schéma refait, s'il l'est : il se pose. Refusé, il le dit.
+    fn made(&mut self) -> Option<Answer> {
+        let answer = self.making.as_ref()?.0.answer()?;
+        let step = self.step.take();
+        self.drop_one();
+        let Some(Step::Report(draft) | Step::Making(draft)) = step else {
+            return None;
+        };
+        match answer {
+            Ok(kept) => Some(Answer::Keep(kept)),
+            Err(refused) => {
+                self.put(Step::Refused(draft.path().to_owned(), Box::new(refused)));
+                None
+            }
+        }
+    }
+
     /// Montre l'étape.
     pub fn show(&mut self, ui: &Ui, palette: &Palette, clock: Clock<'_>, is_new: bool) -> Option<Answer> {
+        if let Some(answer) = self.made() {
+            return Some(answer);
+        }
         match self.step.as_mut()? {
             Step::Choosing => {
                 let is_busy = self.reading.is_some() || !self.waiting.is_empty() || self.next.is_some();
@@ -224,10 +264,36 @@ impl Importing {
             }
             Step::Reading(path) => {
                 let reading = self.reading.as_ref().map(|(reading, _)| reading);
-                if !read(ui, palette, path, reading, is_new) {
+                let progress = reading.and_then(Reading::progress);
+                let progress = progress.as_ref();
+                let wait = Wait {
+                    title: texts::reading(path),
+                    page: Some(texts::page(progress)),
+                    done: progress.map_or(0.0, |now| {
+                        now.page.saturating_sub(1) as f32 / now.pages.max(1) as f32
+                    }),
+                    so_far: texts::so_far(progress),
+                };
+                if !wait.show(ui, palette, is_new) {
                     return None;
                 }
                 self.stop()
+            }
+            Step::Making(draft) => {
+                let wait = Wait {
+                    title: texts::making(draft.path()),
+                    page: None,
+                    done: 0.0,
+                    so_far: texts::MAKING.to_owned(),
+                };
+                if wait.show(ui, palette, is_new)
+                    && let Some(Step::Making(draft)) = self.step.take()
+                {
+                    self.making = None;
+                    self.put(Step::Report(draft));
+                    ui.ctx().request_repaint();
+                }
+                None
             }
             Step::Report(draft) => {
                 if let Some(look) = &mut self.look {
@@ -239,6 +305,7 @@ impl Importing {
                     return None;
                 }
                 let mut report = Report {
+                    is_still: self.making.is_some(),
                     palette,
                     list: &mut self.list,
                     pictures: &mut self.pictures,
@@ -252,12 +319,27 @@ impl Importing {
                     self.look = Some(Watch::new(draft, seen, line));
                     ui.ctx().request_repaint();
                 }
-                let keeps = keeps?;
+                // Un second clic sur « Garder » ne recommence rien ; « Annuler l'import » renonce encore.
+                let keeps = keeps.filter(|keeps| !*keeps || self.making.is_none())?;
+                if keeps && let Some(order) = draft.order() {
+                    let wake = ui.ctx().clone();
+                    let making = Making::start(order, move || wake.request_repaint());
+                    self.making = Some((making, self.now));
+                    ui.ctx().request_repaint_after(SHOWN_AFTER);
+                    return None;
+                }
                 let Some(Step::Report(draft)) = self.step.take() else {
                     return None;
                 };
+                let path = draft.path().to_owned();
                 self.drop_one();
-                keeps.then(|| Answer::Keep(draft.finish()))
+                match keeps.then(|| draft.finish())? {
+                    Ok(kept) => Some(Answer::Keep(kept)),
+                    Err(refused) => {
+                        self.put(Step::Refused(path, Box::new(refused)));
+                        None
+                    }
+                }
             }
             Step::Refused(path, refused) => {
                 let Some(refusal) = texts::refusal(path, refused, clock) else {
@@ -386,48 +468,64 @@ fn chip(ui: &mut Ui, palette: &Palette, text: &str) {
         .galley(rect.min + vec2(7.0, 3.0), galley, palette.ink);
 }
 
-/// La lecture. Vrai si on l'arrête.
-fn read(ui: &Ui, palette: &Palette, path: &Path, reading: Option<&Reading>, is_new: bool) -> bool {
-    let title = texts::reading(path);
-    let progress = reading.and_then(Reading::progress);
-    let progress = progress.as_ref();
-    let size = asking::Size {
-        width: WIDTH.0,
-        is_whole: false,
-        stays: true,
-    };
-    let (stops, escaped) = asking::window_of(ui, palette, &title, size, |ui| {
-        heading(ui, palette, &title, None);
-        ui.add_space(-6.0);
-        let page = texts::page(progress);
-        say(ui, &page, regular(SMALL), palette.second);
-        // Entrée ne fait rien : le clavier est sur l'avancement, pas sur « Arrêter ».
-        let size = vec2(ui.available_width(), 9.0);
-        let (bar, node) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
-        let done = progress.map_or(0.0, |now| {
-            now.page.saturating_sub(1) as f32 / now.pages.max(1) as f32
+/// Ce que l'on attend.
+struct Wait {
+    title: String,
+    /// La page en cours, s'il y en a une.
+    page: Option<String>,
+    /// La part faite.
+    done: f32,
+    so_far: String,
+}
+
+impl Wait {
+    /// Vrai si on l'arrête.
+    fn show(&self, ui: &Ui, palette: &Palette, is_new: bool) -> bool {
+        let Self {
+            title,
+            page,
+            done,
+            so_far,
+        } = self;
+        let size = asking::Size {
+            width: WIDTH.0,
+            is_whole: false,
+            stays: true,
+        };
+        let (stops, escaped) = asking::window_of(ui, palette, title, size, |ui| {
+            heading(ui, palette, title, None);
+            if let Some(page) = page {
+                ui.add_space(-6.0);
+                say(ui, page, regular(SMALL), palette.second);
+            }
+            // Entrée ne fait rien : le clavier est sur l'avancement, pas sur « Arrêter ».
+            let size = vec2(ui.available_width(), 9.0);
+            let (bar, node) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
+            let under = page.as_ref().unwrap_or(so_far);
+            node.widget_info(|| {
+                WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{title}. {under}"))
+            });
+            ui.ctx().accesskit_node_builder(node.id, |node| {
+                node.set_numeric_value(f64::from(done * 100.0).round());
+                node.set_min_numeric_value(0.0);
+                node.set_max_numeric_value(100.0);
+            });
+            if is_new {
+                node.request_focus();
+            }
+            let line = Stroke::new(1.0, palette.border);
+            let painter = ui.painter();
+            painter.rect(bar, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
+            // Un début se voit toujours : la première page peut être longue.
+            let inside = bar.shrink(1.0);
+            let full = inside.with_max_x(inside.left() + inside.width() * done.max(0.04));
+            painter.rect_filled(full, 0, palette.ink);
+            say(ui, so_far, regular(TEXT), palette.ink);
+            let stop = at_right(ui, palette, vec![Button::text(texts::STOP, Look::Framed).small()]);
+            Some(stop.iter().any(Response::clicked))
         });
-        node.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{title}. {page}")));
-        ui.ctx().accesskit_node_builder(node.id, |node| {
-            node.set_numeric_value(f64::from(done * 100.0).round());
-            node.set_min_numeric_value(0.0);
-            node.set_max_numeric_value(100.0);
-        });
-        if is_new {
-            node.request_focus();
-        }
-        let line = Stroke::new(1.0, palette.border);
-        let painter = ui.painter();
-        painter.rect(bar, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
-        // Un début se voit toujours : la première page peut être longue.
-        let inside = bar.shrink(1.0);
-        let full = inside.with_max_x(inside.left() + inside.width() * done.max(0.04));
-        painter.rect_filled(full, 0, palette.ink);
-        say(ui, &texts::so_far(progress), regular(TEXT), palette.ink);
-        let stop = at_right(ui, palette, vec![Button::text(texts::STOP, Look::Framed).small()]);
-        Some(stop.iter().any(Response::clicked))
-    });
-    stops.unwrap_or_default() || escaped
+        stops.unwrap_or_default() || escaped
+    }
 }
 
 /// La réponse à un refus.
@@ -698,9 +796,8 @@ impl Watch {
         };
         let wanted = kyf_scene::Point::new(rect.width().into(), rect.height().into());
         let has_room = draft
-            .pages()
-            .get(page)
-            .is_some_and(|page| page.session().size() == wanted);
+            .session(page)
+            .is_some_and(|session| session.size() == wanted);
         if !is_reached || !has_room {
             self.reach(draft, rect.size());
         }
@@ -732,6 +829,8 @@ fn painter_frame(ui: &Ui, palette: &Palette, rect: Rect) {
 
 /// De quoi peindre le compte rendu.
 struct Report<'a> {
+    /// Vrai si l'on vient de garder : ce que l'on coche ou choisit n'y changerait plus rien.
+    is_still: bool,
     palette: &'a Palette,
     list: &'a mut Option<(usize, u32)>,
     pictures: &'a mut Miniatures,
@@ -925,7 +1024,7 @@ impl Report<'_> {
         if self.back == Some(seen) {
             response.request_focus();
         }
-        if response.clicked() {
+        if response.clicked() && !self.is_still {
             self.sees = Some((seen, line.map(str::to_owned)));
         }
     }
@@ -941,7 +1040,7 @@ impl Report<'_> {
             node.widget_info(|| WidgetInfo::labeled(Role::Image, true, &spoken));
             clip_node(ui, &node);
             if ui.is_rect_visible(rect) {
-                self.pictures.paint(ui.painter(), rect, page.session());
+                self.picture(ui.painter(), rect, draft.session(0));
                 let line = Stroke::new(1.0, palette.border);
                 ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
             }
@@ -955,7 +1054,7 @@ impl Report<'_> {
             if is_new && draft.count() == 0 {
                 all.request_focus();
             }
-            if all.clicked() {
+            if all.clicked() && !self.is_still {
                 draft.keep_all();
             }
         }
@@ -963,35 +1062,34 @@ impl Report<'_> {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (rank, page) in draft.pages().iter().enumerate() {
-                if self.page(ui, page, rank, is_narrow) {
+                if self.page(ui, page, draft.session(rank), rank, is_narrow) {
                     ticked = Some((rank, !page.is_kept()));
                 }
             }
         });
-        if let Some((rank, is_kept)) = ticked {
+        if let Some((rank, is_kept)) = ticked.filter(|_| !self.is_still) {
             draft.keep(rank, is_kept);
         }
     }
 
     /// Une page : sa case, son aperçu, son nom et ses comptes. Vrai si l'on vient de la cocher ou de la décocher.
-    fn page(&mut self, ui: &mut Ui, page: &import::Page, rank: usize, is_narrow: bool) -> bool {
+    fn page(
+        &mut self,
+        ui: &mut Ui,
+        page: &import::Page,
+        session: Option<&Session>,
+        rank: usize,
+        is_narrow: bool,
+    ) -> bool {
         let palette = self.palette;
-        let is_on = page.has_devices();
         let picture = if is_narrow { PICTURE * 0.75 } else { PICTURE };
         let size = vec2(ui.available_width(), picture.y + 2.0 * PAD.y);
-        let sense = if is_on { Sense::click() } else { Sense::hover() };
         // Un nom à elle : le clavier y reste quand « Tout cocher » apparaît au-dessus.
         let (_, rect) = ui.allocate_space(size);
-        let response = ui.interact(rect, ui.scope_id().with(("page", rank)), sense);
+        let response = ui.interact(rect, ui.scope_id().with(("page", rank)), Sense::click());
         let holds = texts::holds(page);
         let spoken = format!("{}, {holds}", page.name);
-        response.widget_info(|| {
-            if is_on {
-                WidgetInfo::selected(Role::CheckBox, true, page.is_kept(), &spoken)
-            } else {
-                WidgetInfo::labeled(Role::Label, true, &spoken)
-            }
-        });
+        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, page.is_kept(), &spoken));
         clip_node(ui, &response);
         into_view(&response);
         if !ui.is_rect_visible(rect) {
@@ -1006,29 +1104,21 @@ impl Report<'_> {
         };
         let border = Stroke::new(1.0, palette.border);
         painter.rect(frame, 0, palette.field, border, StrokeKind::Inside);
-        let (ink, second) = if is_on {
-            (palette.ink, palette.second)
-        } else {
-            (palette.second, palette.second)
-        };
         let middle = rect.center().y;
         let square = Rect::from_center_size(pos2(rect.left() + PAD.x + 9.0, middle), vec2(18.0, 18.0));
-        // Une page sans équipement ne se garde pas : elle n'a pas de case.
-        if is_on {
-            let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, ink);
-            let fill = if page.is_kept() {
-                palette.ink
-            } else {
-                palette.field
-            };
-            painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
-        }
+        let edge = Stroke::new(if response.hovered() { 2.0 } else { 1.0 }, palette.ink);
+        let fill = if page.is_kept() {
+            palette.ink
+        } else {
+            palette.field
+        };
+        painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
         if page.is_kept() {
             Glyph::Check.paint_in(&painter, square.center(), 16.0, palette.on_ink);
         }
         let corner = pos2(square.right() + PAD.x, middle - picture.y / 2.0);
         let place = Rect::from_min_size(corner, picture);
-        self.pictures.paint(&painter, place, page.session());
+        self.picture(&painter, place, session);
         painter.rect_stroke(place, 0, Stroke::new(1.0, palette.rule), StrokeKind::Outside);
         let left = place.right() + PAD.x;
         let room = rect.right() - PAD.x - left;
@@ -1037,14 +1127,25 @@ impl Report<'_> {
             job.wrap = egui::text::TextWrapping::truncate_at_width(room);
             painter.layout_job(job)
         };
-        let name = lay(&page.name, strong(TEXT), ink);
-        let holds = lay(&holds, regular(SMALL), second);
+        let name = lay(&page.name, strong(TEXT), palette.ink);
+        let holds = lay(&holds, regular(SMALL), palette.second);
         let top = middle - (name.size().y + 2.0 + holds.size().y) / 2.0;
         let below = name.size().y + 2.0;
-        painter.galley(pos2(left, top), name, ink);
-        painter.galley(pos2(left, top + below), holds, second);
+        painter.galley(pos2(left, top), name, palette.ink);
+        painter.galley(pos2(left, top + below), holds, palette.second);
         focus_ring(ui, &response, rect.shrink(2.0), palette);
-        response.clicked() && is_on
+        response.clicked()
+    }
+
+    /// L'aperçu d'une page. Le fond du plan seul, si elle n'en a pas.
+    fn picture(&mut self, painter: &egui::Painter, rect: Rect, session: Option<&Session>) {
+        match session {
+            Some(session) => self.pictures.paint(painter, rect, session),
+            None => {
+                let ground = crate::theme::color(self.palette.scene, kyf_scene::Token::Plan);
+                painter.rect_filled(rect, 0, ground);
+            }
+        }
     }
 
     /// Les formes à confirmer : un tableau, ou l'une sous l'autre en fenêtre étroite.
@@ -1056,13 +1157,20 @@ impl Report<'_> {
             if !is_narrow {
                 columns(ui, palette, draft.program());
             }
-            for (rank, shape) in draft.shapes().iter().enumerate() {
-                if let Some(kind) = self.shape(ui, shape, rank, is_narrow) {
+            let (shapes, height) = (draft.shapes(), shape_height(is_narrow));
+            let (first, end) = seen_rows(ui, shapes.len(), height);
+            ui.add_space(first as f32 * height);
+            // Chaque forme garde son nom quand d'autres s'en vont : le clavier y reste.
+            ui.skip_ahead_auto_ids(first);
+            for (rank, shape) in shapes.iter().enumerate().take(end).skip(first) {
+                let row = ui.push_id(rank, |ui| self.shape(ui, shape, rank, is_narrow));
+                if let Some(kind) = row.inner {
                     chosen = Some((rank, kind));
                 }
             }
+            ui.add_space((shapes.len() - end) as f32 * height);
         });
-        if let Some((rank, kind)) = chosen {
+        if let Some((rank, kind)) = chosen.filter(|_| !self.is_still) {
             draft.choose(rank, kind);
         }
     }
@@ -1075,8 +1183,8 @@ impl Report<'_> {
         is_narrow: bool,
     ) -> Option<&'static str> {
         let palette = self.palette;
-        let height = if is_narrow { 92.0 } else { 50.0 };
-        let (rect, node) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let size = vec2(ui.available_width(), shape_height(is_narrow));
+        let (rect, node) = ui.allocate_exact_size(size, Sense::hover());
         let note = if shape.kind == shape.first && shape.first != GENERIC {
             texts::PROPOSED
         } else {
@@ -1145,6 +1253,28 @@ impl Report<'_> {
         }
         picked
     }
+}
+
+/// La hauteur d'une forme à confirmer.
+fn shape_height(is_narrow: bool) -> f32 {
+    if is_narrow { 92.0 } else { 50.0 }
+}
+
+/// Au-delà de ce nombre de formes, seules celles que l'on voit se posent.
+const ALL_POSED: usize = 100;
+/// Combien se posent encore de chaque côté : le clavier y va, et la liste défile jusqu'à elles.
+const BEYOND: usize = 3;
+
+/// Les lignes à poser à partir d'ici : la première, et celle d'après la dernière.
+fn seen_rows(ui: &Ui, count: usize, height: f32) -> (usize, usize) {
+    if count <= ALL_POSED {
+        return (0, count);
+    }
+    let (clip, top) = (ui.clip_rect(), ui.next_widget_position().y);
+    // Un nombre négatif devient zéro.
+    let row = |at: f32| ((at - top) / height) as usize;
+    let first = row(clip.top()).saturating_sub(BEYOND).min(count);
+    (first, (row(clip.bottom()) + 1 + BEYOND).clamp(first, count))
 }
 
 /// La place de chaque chose, pour une forme.

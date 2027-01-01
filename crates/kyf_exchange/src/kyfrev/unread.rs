@@ -1,8 +1,9 @@
-//! Ce qu'un schéma de kyfRev dit et que [`super`] ne reprend pas : les zones, les notes, et ce qui est noté sur chaque objet.
+//! Ce qu'un schéma de kyfRev dit et que [`super`] ne reprend pas : des zones, des notes, et une partie de ce qui est noté sur chaque objet.
 //!
 //! Le fichier est relu d'un bout à l'autre sans rien garder d'autre que des comptes. Une information que ce programme ne connaît pas se
 //! compte aussi. Les noms des informations se disent, jamais leurs valeurs : l'une d'elles peut être un secret.
 
+use super::drawn::Drawn;
 use super::{ImportError, unreadable, without_mark};
 use crate::drawio::{Detailed, Reason, Report};
 use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -98,16 +99,16 @@ const PORT_VLANS: &[Field] = &[
     known("acces"),
     known("natif"),
     known("tagues"),
-    field("voix", ""),
+    known("voix"),
     field("pvid", ""),
 ];
 /// Les groupes de ports ne se comptent pas : les ports qu'ils ont donnés sont repris.
 const MEMBER: &[Field] = &[
     known("numero"),
     known("groupes"),
-    field("nom", ""),
-    field("modele", ""),
-    field("serie", ""),
+    known("nom"),
+    known("modele"),
+    known("serie"),
 ];
 /// Les quatre derniers montrent ou cachent des choses comptées pour elles-mêmes.
 const DISPLAY: &[Field] = &[
@@ -137,35 +138,35 @@ const DEVICE: &[Field] = &[
     known("verrou"),
     whole("ailleurs", PRESENCE),
     field("replie", "hôte replié"),
-    field("description", "description"),
+    known("description"),
     field("detail", "description"),
-    field("nomHote", "nom d'hôte"),
-    field("fabricant", "fabricant"),
-    field("reference", "référence"),
-    field("serie", "numéro de série"),
-    field("inventaire", "numéro d'inventaire"),
-    field("role", "rôle"),
-    field("site", "site"),
-    field("salle", "salle"),
-    field("baie", "baie"),
-    field("positionRack", "place dans la baie"),
-    unless("statut", "actif", "statut"),
-    // Absente, kyfRev la déduit du type : même « normale », c'est un choix.
-    field("criticite", "criticité"),
-    field("systeme", "système"),
-    field("contact", "contact"),
-    field("tags", "étiquettes"),
-    field("notes", "notes"),
-    field("documentation", "documentation"),
-    field("garantie", "garantie"),
+    known("nomHote"),
+    known("fabricant"),
+    known("reference"),
+    known("serie"),
+    known("inventaire"),
+    known("role"),
+    known("site"),
+    known("salle"),
+    known("baie"),
+    known("positionRack"),
+    known("statut"),
+    known("criticite"),
+    known("systeme"),
+    known("contact"),
+    known("tags"),
+    known("notes"),
+    known("documentation"),
+    known("garantie"),
+    // Jamais reprise : le schéma se partage.
     field("referenceSecret", "référence d'un secret"),
     part("gestion", MANAGEMENT, false, "accès de gestion"),
-    field("passerelle", "passerelle"),
-    field("dns", "DNS"),
-    field("vrf", "VRF"),
+    known("passerelle"),
+    known("dns"),
+    known("vrf"),
     field("poeBudgetW", "budget PoE"),
-    field("proprietes", "propriétés ajoutées"),
-    part("membres", MEMBER, true, "membres de la pile"),
+    known("proprietes"),
+    whole("membres", MEMBER),
 ];
 
 const PORT: &[Field] = &[
@@ -183,13 +184,13 @@ const PORT: &[Field] = &[
     known("origine"),
     known("nomAuto"),
     field("module", "module"),
-    field("description", "description"),
-    field("macs", "adresses MAC"),
-    part("adresses", ADDRESS, true, "autres adresses"),
-    part("vlan", PORT_VLANS, false, "VLAN de voix ou PVID"),
+    known("description"),
+    known("macs"),
+    whole("adresses", ADDRESS),
+    part("vlan", PORT_VLANS, false, "PVID"),
     unless("oper", "inconnu", "état"),
-    field("parent", "port parent"),
-    field("poe", "PoE"),
+    known("parent"),
+    known("poe"),
     field("connecteur", "connecteur"),
 ];
 
@@ -218,15 +219,15 @@ const LINK: &[Field] = &[
     known("libelle"),
     whole("coude", POINT),
     field("etiquette", "étiquette"),
-    field("longueurM", "longueur"),
-    field("categorie", "catégorie"),
-    field("technologie", "technologie"),
-    field("supportPerso", "support personnalisé"),
-    field("description", "description"),
-    unless("statut", "actif", "statut"),
+    known("longueurM"),
+    known("categorie"),
+    known("technologie"),
+    known("supportPerso"),
+    known("description"),
+    known("statut"),
     field("optique", "optiques"),
     field("mesure", "mesure"),
-    field("notes", "notes"),
+    known("notes"),
 ];
 
 const VLAN: &[Field] = &[
@@ -234,10 +235,10 @@ const VLAN: &[Field] = &[
     known("numero"),
     known("nom"),
     known("couleur"),
-    field("usage", "usage"),
-    field("sousReseaux", "sous-réseaux"),
+    known("usage"),
+    known("sousReseaux"),
     field("perimetre", "périmètre"),
-    field("description", "description"),
+    known("description"),
 ];
 
 const AGGREGATE: &[Field] = &[
@@ -248,14 +249,23 @@ const AGGREGATE: &[Field] = &[
     field("condense", "représentation condensée"),
     known("mode"),
     known("lacp"),
-    part("vlan", PORT_VLANS, false, "VLAN de voix ou PVID"),
+    part("vlan", PORT_VLANS, false, "PVID"),
 ];
 
-/// Une zone, une note, une forme : seul leur nombre se dit, et le nom d'une zone.
+/// Une zone, une note, une forme. Laissée, seul son nombre se dit, et le nom d'une zone.
 const DRAWN: &[Field] = &[
     special("page", Rule::Page),
     special("forme", Rule::Form),
     special("nom", Rule::Name),
+    known("id"),
+    known("genre"),
+    known("texte"),
+    whole("position", POINT),
+    known("largeur"),
+    known("hauteur"),
+    known("angle"),
+    known("couleur"),
+    known("verrou"),
 ];
 
 /// Le schéma lui-même. Ses listes d'objets sont lues à part.
@@ -274,7 +284,7 @@ const SCHEMA: &[Field] = &[
     known("cablesEnPeigne"),
     // Sa place sur l'accueil de kyfRev.
     known("epingle"),
-    field("description", "description"),
+    known("description"),
     field("etiquettes", "étiquettes"),
     field("revision", "révision"),
     field("marquage", "marquage des fiches"),
@@ -320,30 +330,37 @@ impl Tally {
 /// Où se compte ce qui est lu.
 pub struct Tables<'a> {
     names: &'a HashMap<String, usize>,
-    spots: &'a [Vec<usize>],
-    /// Combien d'équipements sont déjà lus.
+    ranks: &'a [usize],
+    drawn: &'a Drawn,
+    /// Combien d'équipements, de zones et de notes sont déjà lus.
     devices: usize,
-    pages: Vec<&'a mut Report>,
+    areas: usize,
+    notes: usize,
+    reports: &'a mut [Report],
     apart: &'a mut Report,
-    /// Les équipements et les interfaces de chaque page.
-    details: Vec<[Tally; 2]>,
+    /// Ce que perdent les équipements, les interfaces, les zones et les notes de chaque compte rendu.
+    details: Vec<[Tally; 4]>,
 }
 
 impl<'a> Tables<'a> {
-    /// `names` : le rang de chaque page, dont le compte rendu est dans `pages`. `spots` : les pages de chaque équipement, dans l'ordre
-    /// du fichier. `apart` : ce qui n'est à aucune.
+    /// `names` : le rang de chaque page, qui est aussi celui de son compte rendu. `ranks` : le compte rendu de chaque équipement, dans
+    /// l'ordre du fichier. `drawn` : les zones et les notes reprises. `apart` : ce qui n'est à aucune page.
     pub fn new(
         names: &'a HashMap<String, usize>,
-        spots: &'a [Vec<usize>],
-        pages: Vec<&'a mut Report>,
+        ranks: &'a [usize],
+        drawn: &'a Drawn,
+        reports: &'a mut [Report],
         apart: &'a mut Report,
     ) -> Self {
         Self {
             names,
-            spots,
+            ranks,
+            drawn,
             devices: 0,
-            details: vec![<[Tally; 2]>::default(); pages.len()],
-            pages,
+            areas: 0,
+            notes: 0,
+            details: vec![<[Tally; 4]>::default(); reports.len()],
+            reports,
             apart,
         }
     }
@@ -354,20 +371,31 @@ impl<'a> Tables<'a> {
         page.copied().unwrap_or(0)
     }
 
-    /// Dit sur chaque page où il est dessiné : l'une d'elles peut être gardée sans les autres.
     fn device(&mut self, thing: &Thing) {
-        let pages = self.spots.get(self.devices).map_or(&[0][..], |pages| &pages[..]);
+        let rank = self.ranks.get(self.devices).copied().unwrap_or(0);
         self.devices += 1;
-        for page in pages {
-            if let Some([devices, ports]) = self.details.get_mut(*page) {
-                devices.add(thing.lost);
-                ports.join(thing.ports);
-            }
+        if let Some([devices, ports, ..]) = self.details.get_mut(rank) {
+            devices.add(thing.lost);
+            ports.join(thing.ports);
         }
     }
 
     fn drawn(&mut self, thing: Thing, is_zone: bool) {
         let page = self.page(&thing);
+        let (rank, taken) = if is_zone {
+            (&mut self.areas, &self.drawn.areas)
+        } else {
+            (&mut self.notes, &self.drawn.notes)
+        };
+        let is_taken = taken.get(*rank) == Some(&true);
+        *rank += 1;
+        if is_taken {
+            if let Some([.., areas, notes]) = self.details.get_mut(page) {
+                let tally = if is_zone { areas } else { notes };
+                tally.add(thing.lost);
+            }
+            return;
+        }
         let reason = match thing.form.as_deref() {
             _ if is_zone => Reason::Zone,
             Some("rectangle" | "ellipse" | "fleche" | "boite" | "ovale" | "nuage" | "cylindre") => {
@@ -376,7 +404,7 @@ impl<'a> Tables<'a> {
             Some("image") => Reason::Picture,
             _ => Reason::FreeText,
         };
-        if let Some(report) = self.pages.get_mut(page) {
+        if let Some(report) = self.reports.get_mut(page) {
             report.add(
                 reason,
                 || thing.name.map(String::from).unwrap_or_default(),
@@ -393,9 +421,11 @@ pub fn read(bytes: &[u8], mut tables: Tables<'_>) -> Result<(), ImportError> {
     // Le fichier s'est déjà lu une fois : seule une imbrication étrange peut encore échouer.
     let read = Schema(&mut tables).deserialize(&mut json);
     read.map_err(|error| unreadable(&error))?;
-    for (page, [devices, ports]) in tables.pages.iter_mut().zip(&tables.details) {
-        devices.tell(Detailed::Devices, DEVICE, page);
-        ports.tell(Detailed::Ports, PORT, page);
+    for (report, [devices, ports, areas, notes]) in tables.reports.iter_mut().zip(&tables.details) {
+        devices.tell(Detailed::Devices, DEVICE, report);
+        ports.tell(Detailed::Ports, PORT, report);
+        areas.tell(Detailed::Areas, DRAWN, report);
+        notes.tell(Detailed::Notes, DRAWN, report);
     }
     Ok(())
 }

@@ -401,8 +401,15 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
         once_free(|| std::fs::remove_file(path));
     }
     bench.crash(vec![paths[2].clone()]);
+    // Ce qui s'est déjà dit, dès la première image : sur un poste lent, le premier a le temps de passer avant l'accueil.
+    let heard = std::cell::RefCell::new(Vec::new());
     bench.until("ce qui a été interrompu", |window| {
-        message(window).contains("l'effacement a été interrompu") && shown(window) == "Trois"
+        let now = message(window);
+        let is_cut = now.contains("l'effacement a été interrompu");
+        if is_cut && !heard.borrow().contains(&now) {
+            heard.borrow_mut().push(now);
+        }
+        is_cut && shown(window) == "Trois"
     });
     bench.go_home();
     bench.window.run();
@@ -434,7 +441,11 @@ fn un_effacement_fini_ne_se_dit_plus_interrompu() {
     let said = said.into_inner();
     assert!(!said.contains(&cut), "{said:?}");
     let other = cut.replace(first, second);
-    assert!(said.contains(&other), "{said:?}");
+    // L'autre se dit une fois : maintenant, ou avant que l'on arrive à l'accueil.
+    // Sur le plan, le message suit une autre phrase.
+    let heard = heard.into_inner();
+    let has_told = |all: &[String]| all.iter().any(|one| one.ends_with(&other));
+    assert_ne!(has_told(&said), has_told(&heard), "{heard:?} {said:?}");
 }
 
 const LONG: &str =

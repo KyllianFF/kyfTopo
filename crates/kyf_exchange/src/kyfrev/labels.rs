@@ -3,13 +3,17 @@
 //! Rien ici ne fait refuser un fichier. Une valeur illisible manque, et elle est comptée. Une interface est réduite dès
 //! sa lecture à ce que le document en garde : un fichier peut en porter des millions.
 
+use super::details::{self, Said, SaidList};
 use super::raw::{List, Loose, RawPose};
 use super::{Omission, Report, interface_id, round};
+use crate::vlans::Numbers;
 use kyf_model::{
-    Color, Interface, LabelSettings, Lacp, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind,
-    PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
+    Color, Interface, LabelSettings, Lacp, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_PORT_ADDRESSES,
+    MAX_SHORT_TEXT, MAX_SUBNETS, MAX_VLANS, ObjectId, PortKind, PortMode, PortNature, PortRole, PortVlans,
+    Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
 
@@ -25,6 +29,8 @@ pub struct Losses {
     pub wrong: bool,
     /// Textes trop longs, coupés.
     pub cut: usize,
+    /// Listes trop longues, dont seuls les premiers éléments sont repris.
+    pub short_lists: usize,
     /// Un agrégat en LACP, noté actif faute de mieux.
     pub guessed: bool,
     /// Un agrégat « statique », qui ne veut rien dire.
@@ -77,7 +83,7 @@ impl Losses {
     }
 
     /// Le même, pour une valeur lue.
-    fn read_word<T: Copy>(&mut self, word: Loose<Box<str>>, known: &[(&str, T)]) -> Option<T> {
+    pub fn read_word<T: Copy>(&mut self, word: Loose<Box<str>>, known: &[(&str, T)]) -> Option<T> {
         let word = word.take(&mut self.wrong);
         self.word(word.as_deref(), known)
     }
@@ -137,11 +143,12 @@ impl Losses {
         let tagged = tagged.filter(|text| !access_only && !text.trim().is_empty());
         let list = tagged.as_deref().map(VlanList::parse);
         self.wrong |= list == Some(None);
+        let voice = self.vlan(raw.voix);
         Some(PortVlans {
             mode,
             untagged: if access_only { access } else { native.or(access) },
             tagged: list.flatten(),
-            voice: None,
+            voice,
         })
     }
 }
@@ -156,6 +163,25 @@ pub struct RawVlans {
     natif: Loose<f64>,
     #[serde(default)]
     tagues: Loose<Box<str>>,
+    #[serde(default)]
+    voix: Loose<f64>,
+    /// Le schéma ne le porte pas.
+    #[serde(default)]
+    pvid: Loose<f64>,
+}
+
+impl RawVlans {
+    /// Tous les numéros qu'il dit, même ceux que son mode ne regarde pas.
+    pub fn tell(&self, numbers: &mut Numbers) {
+        for value in [self.acces, self.natif, self.voix, self.pvid] {
+            if let Loose::Read(value) = value {
+                numbers.number(value);
+            }
+        }
+        if let Loose::Read(text) = &self.tagues {
+            numbers.read(text);
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -188,6 +214,14 @@ struct RawInterface {
     vlan: Loose<RawVlans>,
     #[serde(default)]
     adresses: Loose<List<Loose<RawAddress>, MAX_ADDRESSES>>,
+    #[serde(default)]
+    description: Said,
+    #[serde(default)]
+    poe: Said,
+    #[serde(default)]
+    parent: Said,
+    #[serde(default)]
+    macs: SaidList<MAX_PORT_ADDRESSES>,
 }
 
 impl RawInterface {
@@ -198,14 +232,17 @@ impl RawInterface {
         let name = losses.short(self.nom);
         let speed = losses.speed(self.vitesse);
         let vlans = losses.port_vlans(self.vlan);
-        let mut address = None;
-        for one in self.adresses.take(&mut losses.wrong).unwrap_or_default().items {
-            if address.is_none()
-                && let Some(one) = one.take(&mut losses.wrong)
-            {
-                address = losses.address(one.adresse, one.prefixe);
+        let addresses = self.adresses.take(&mut losses.wrong).unwrap_or_default();
+        losses.short_lists += usize::from(addresses.total > addresses.items.len());
+        let mut more = Vec::new();
+        for one in addresses.items {
+            if let Some(one) = one.take(&mut losses.wrong) {
+                more.extend(losses.address(one.adresse, one.prefixe));
             }
         }
+        let address = (!more.is_empty()).then(|| more.remove(0));
+        let details = [self.description, self.poe, self.parent];
+        let details = details::of_port(details, self.macs, more, &mut losses);
         let kinds = [
             ("cuivre", PortKind::Copper),
             ("fibre", PortKind::Fiber),
@@ -245,6 +282,7 @@ impl RawInterface {
             speed,
             vlans,
             address,
+            details,
             ..Interface::new(id, name)
         };
         Some((interface, losses))
@@ -262,6 +300,21 @@ pub struct Ports {
     pub wrong: usize,
     /// Textes coupés.
     pub cut: usize,
+    /// Listes coupées.
+    pub short_lists: usize,
+    /// Les VLAN qu'elles disent.
+    pub uses: Option<Box<Numbers>>,
+}
+
+thread_local! {
+    /// Combien d'interfaces le fichier en cours de lecture peut encore garder. Serde n'a pas d'endroit où le tenir, et un fichier de
+    /// 32 Mo en porterait des millions avant que rien ne les compte.
+    static ROOM: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Rend à un fichier que l'on va lire, sur ce fil, toutes ses interfaces.
+pub fn make_room() {
+    ROOM.set(MAX_ALL_INTERFACES);
 }
 
 impl<'de> Deserialize<'de> for Ports {
@@ -277,17 +330,25 @@ impl<'de> Deserialize<'de> for Ports {
             fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Ports, A::Error> {
                 let mut ports = Ports::default();
                 let mut seen = HashSet::new();
-                while ports.kept.len() < MAX_INTERFACES {
+                while ports.kept.len() < MAX_INTERFACES.min(ROOM.get()) {
                     let Some(item) = list.next_element::<Loose<RawInterface>>()? else {
                         break;
                     };
                     ports.total += 1;
+                    if let Loose::Read(RawInterface {
+                        vlan: Loose::Read(vlans),
+                        ..
+                    }) = &item
+                    {
+                        vlans.tell(ports.uses.get_or_insert_default());
+                    }
                     let read = item.take(&mut false).and_then(RawInterface::read);
                     if let Some((interface, losses)) = read
                         && seen.insert(interface.id.clone())
                     {
                         ports.wrong += usize::from(losses.wrong);
                         ports.cut += losses.cut;
+                        ports.short_lists += losses.short_lists;
                         ports.kept.push(interface);
                     }
                 }
@@ -295,6 +356,7 @@ impl<'de> Deserialize<'de> for Ports {
                     ports.total += 1;
                 }
                 ports.kept.shrink_to_fit();
+                ROOM.set(ROOM.get().saturating_sub(ports.kept.len()));
                 Ok(ports)
             }
         }
@@ -312,6 +374,12 @@ pub struct RawVlan {
     nom: Loose<Box<str>>,
     #[serde(default)]
     couleur: Loose<Box<str>>,
+    #[serde(default)]
+    usage: Said,
+    #[serde(default)]
+    description: Said,
+    #[serde(default, rename = "sousReseaux")]
+    subnets: SaidList<MAX_SUBNETS>,
 }
 
 /// Les VLAN déclarés. Un identifiant absent, ou déjà dans `taken`, est remplacé : rien ne le cite.
@@ -338,12 +406,13 @@ pub fn vlans(
             let id = id.filter(|id| !taken.contains(id));
             let id = id.or_else(|| free.find(|id| !taken.contains(id)))?;
             taken.insert(id.clone());
+            let details = details::of_vlan(raw.usage, raw.description, raw.subnets, &mut losses);
             Some(Vlan {
                 id,
                 number,
                 name,
                 color: color.flatten(),
-                details: None,
+                details,
             })
         });
         if vlan.is_none() {
@@ -352,6 +421,7 @@ pub fn vlans(
             report.add(Omission::HalfReadVlans, usize::from(losses.wrong));
         }
         report.add(Omission::ShortenedTexts, losses.cut);
+        report.add(Omission::ShortenedLists, losses.short_lists);
         vlans.extend(vlan);
     }
     vlans
