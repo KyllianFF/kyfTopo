@@ -43,6 +43,8 @@ pub const LINES: [(Tidy, &str, &str); 2] = [
 const WHOLE: [&str; 2] = ["Tout le schéma", "Toute cette page"];
 /// Quand il n'y a rien à ranger.
 const EMPTY: &str = "Ajoutez d'abord un équipement.";
+/// Quand il n'y a pas de quoi ranger dans les zones choisies.
+const BARE: &str = "Ces zones n'ont pas deux équipements à ranger.";
 
 /// Ce qui se lit dans le bandeau et pendant le calcul.
 pub const NAME: &str = "Aperçu";
@@ -65,11 +67,28 @@ pub const WAIT: &str = "Rangement en cours…";
 /// L'arrête.
 pub const STOP: &str = "Arrêter";
 
-/// Ce que le menu concerne, avec tant d'équipements choisis. Un seul ne se range pas par rapport à lui-même : c'est alors toute la page.
+/// Ce que le menu concerne, avec tant d'équipements choisis, ou de zones. Un seul ne se range pas par rapport à lui-même : c'est alors
+/// toute la page.
 pub fn title(session: &Session, devices: usize) -> String {
     let whole = WHOLE[usize::from(session.document().page_count() > 1)];
     let are_areas = arrange::moves_areas(session, session.selection());
     arrange::title(devices, are_areas).unwrap_or_else(|| whole.to_owned())
+}
+
+/// Les équipements à ranger : ceux qui sont choisis ou, si ce sont des zones, ceux qu'elles contiennent. `None` : toute la page, comme le
+/// dit [`title`].
+fn aimed(session: &Session) -> Option<Vec<ObjectId>> {
+    let chosen = session.selection();
+    let are_areas = arrange::moves_areas(session, chosen);
+    arrange::title(arrange::devices(session, chosen), are_areas)?;
+    let inside = if are_areas {
+        session.inside(chosen)
+    } else {
+        Vec::new()
+    };
+    let all = if are_areas { &inside } else { chosen };
+    let is_device = |id: &&ObjectId| session.sheet().rank(id).is_some();
+    Some(all.iter().filter(is_device).cloned().collect())
 }
 
 /// Pourquoi ces deux lignes ne servent pas. `None` : elles servent.
@@ -78,6 +97,8 @@ pub fn why(session: &Session) -> Option<&'static str> {
         Some(READ_ONLY)
     } else if session.sheet().devices().is_empty() {
         Some(EMPTY)
+    } else if aimed(session).is_some_and(|aimed| aimed.len() < 2) {
+        Some(BARE)
     } else {
         None
     }
@@ -117,7 +138,7 @@ enum Still {
     Ordered,
     /// Tous ceux que l'on demandait de ranger sont verrouillés.
     Locked,
-    /// Une zone couvrirait d'autres équipements.
+    /// Une zone ne pourrait pas suivre : elle est verrouillée, elle couvrirait d'autres équipements ou une autre zone.
     Areas,
     /// Le schéma se lirait moins bien. Ce n'est pas dire qu'il est au mieux : on n'a pas tout essayé.
     Unfound,
@@ -136,6 +157,8 @@ pub struct Preview {
     locked: Vec<Fixed>,
     /// Combien de zones il a laissées en place, avec ce qu'elles contiennent.
     areas: usize,
+    /// Combien de zones verrouillées restent en place pendant que des équipements y bougent.
+    fixed: usize,
     retraced: usize,
     /// Combien de câbles y passent sur un équipement qui n'est pas le leur.
     covering: usize,
@@ -190,7 +213,7 @@ impl Preview {
         let said = match (self.still?, self.wish.how) {
             (Still::Unfound, _) => "Rien de mieux trouvé.",
             (Still::Kept, _) => "Rien de mieux trouvé avec cette forme de câbles.",
-            (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone aurait couvert d'autres équipements.",
+            (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone n'aurait pas pu suivre ses équipements.",
             (Still::Locked, _) => "Rien ne peut bouger\u{a0}: tout est verrouillé.",
             (Still::Ordered, Tidy::Straighten) => "Tout est déjà en ligne.",
             (Still::Ordered, Tidy::ByRole) => "Tout est déjà rangé.",
@@ -247,6 +270,11 @@ impl Preview {
                 " {} zones restent en place avec leurs équipements.",
                 count(areas)
             )),
+        }
+        match self.fixed {
+            0 => {}
+            1 => said.push_str(" 1 zone verrouillée ne bouge pas."),
+            areas => said.push_str(&format!(" {} zones verrouillées ne bougent pas.", count(areas))),
         }
         if self.shape.is_some() {
             said.push_str(" Les câbles passent à angle.");

@@ -30,7 +30,7 @@
 
 **Les câbles qui passeront sur des icônes se comptent dans le bandeau.** Si des câbles à angle les évitent tous, il propose d'y passer. C'est un autre aperçu, et toujours un seul Ctrl+Z.
 
-**Une zone n'englobe jamais quelqu'un de plus.** Elle suit ses équipements avec les mêmes marges. Si elle en couvrait un autre, elle reste en place avec les siens, le reste se range à côté, et le bandeau le dit.
+**Une zone n'englobe jamais quelqu'un de plus.** Elle suit ses équipements avec les mêmes marges. Si elle en couvrait un autre, elle reste en place avec les siens, le reste se range à côté, et le bandeau le dit. Il en va de même si elle couvrait une autre zone, ou sortait de celle qui l'entoure. Une zone verrouillée ne bouge jamais, et aucun des siens n'en sort. Quand seules des zones sont choisies, ce sont leurs équipements qui se rangent.
 
 **Une page à la fois.** Seule la page affichée se range : le même équipement garde sa place sur les autres, et le menu dit « Toute cette page ». L'aperçu se ferme si l'on change de page, et un calcul en route s'arrête. La forme des câbles est celle du schéma entier : avec plusieurs pages, l'aperçu ne propose donc pas de passer à angle, ce qui redessinerait les autres. S'il ne trouve rien, il dit donc « Rien de mieux trouvé avec cette forme de câbles. »
 

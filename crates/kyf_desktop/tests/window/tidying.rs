@@ -7,7 +7,7 @@ use super::ports::{id, key};
 use super::*;
 use kyf_app::Command;
 use kyf_app::model::{
-    CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Page, Position, Presence,
+    Area, CableShape, Cabling, Device, Document, Extent, Link, Medium, ObjectId, Page, Position, Presence,
 };
 use kyf_app::plan::Version;
 use kyf_app::session::Refused;
@@ -159,10 +159,24 @@ fn angled() -> Document {
     })
 }
 
-fn open_askew(builder: HarnessBuilder<App>, document: Document, chosen: &[&str]) -> Window {
-    let mut window = build(builder, Sample::Siege);
-    *window.state_mut().session_mut() = Session::new(document);
-    settle(&mut window);
+/// Le même réseau, avec deux zones : l'étage 1 et la salle des serveurs.
+fn zoned(locked: bool) -> Document {
+    let area = |name: &str, x: f64, y: f64, width: f64, height: f64| Area {
+        name: name.to_owned(),
+        locked,
+        ..Area::new(ObjectId::new(name), Position { x, y }, Extent { width, height })
+    };
+    let floor = area("Étage 1", -375.0, 30.0, 560.0, 300.0);
+    let room = area("Salle serveurs", 430.0, -80.0, 400.0, 300.0);
+    let document = askew().with_cabling(Cabling {
+        shape: CableShape::Angled,
+        combed: false,
+    });
+    document.with_areas(vec![floor, room]).unwrap()
+}
+
+/// Cadre le schéma entre les îles.
+fn fit(window: &mut Window) {
     let insets = kyf_app::session::Insets {
         left: 24.0,
         right: 24.0,
@@ -170,6 +184,13 @@ fn open_askew(builder: HarnessBuilder<App>, document: Document, chosen: &[&str])
         bottom: 80.0,
     };
     window.state_mut().session_mut().fit(insets);
+}
+
+fn open_askew(builder: HarnessBuilder<App>, document: Document, chosen: &[&str]) -> Window {
+    let mut window = build(builder, Sample::Siege);
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(&mut window);
+    fit(&mut window);
     let all: Vec<ObjectId> = chosen.iter().map(|name| id(&window, name)).collect();
     window.state_mut().session_mut().select_only(all);
     settle(&mut window);
@@ -378,6 +399,97 @@ fn seuls_les_choisis_bougent_et_le_titre_le_dit() {
         );
     }
     assert_ne!(before, after);
+}
+
+/// Où se lit le nom de cette zone.
+fn title_place(window: &Window, name: &str) -> egui::Pos2 {
+    let places = super::modify::written(window);
+    places.iter().find(|(text, _)| text == name).unwrap().1
+}
+
+/// Où se lisent les noms des deux zones.
+fn titles(window: &Window) -> [egui::Pos2; 2] {
+    ["Étage 1", "Salle serveurs"].map(|name| title_place(window, name))
+}
+
+/// Vrai si ces noms sont l'un par rapport à l'autre comme les coins de leurs zones. L'aperçu a son propre cadrage.
+fn is_drawn(titles: [egui::Pos2; 2], document: &Document) -> bool {
+    let corner = |area: &Area| {
+        let (x, y) = (area.size.width / 2.0, area.size.height / 2.0);
+        egui::pos2((area.position.x - x) as f32, (area.position.y - y) as f32)
+    };
+    let areas = document.areas();
+    let wanted = corner(&areas[1]) - corner(&areas[0]);
+    let drawn = titles[1] - titles[0];
+    // De combien de pixels l'un s'écarte de la ligne attendue.
+    (wanted.x * drawn.y - wanted.y * drawn.x).abs() / wanted.length() < 2.0
+}
+
+/// Dans l'aperçu, les zones sont déjà à leur place future ; « Voir avant » et Annuler les remettent.
+#[test]
+fn les_zones_se_voient_a_leur_place_future() {
+    for how in [BY_ROLE, STRAIGHTEN] {
+        let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), zoned(false), &[]);
+        let before = window.state().session().document().clone();
+        preview(&mut window, how);
+        let next = titles(&window);
+        // Redresser les bouge de trop peu pour que cela se mesure ici.
+        assert!(how == STRAIGHTEN || !is_drawn(next, &before), "{how}");
+        press(&mut window, "Voir avant");
+        window.run_steps(20);
+        assert!(is_drawn(titles(&window), &before), "{how}");
+        press(&mut window, "Voir avant");
+        window.run_steps(20);
+        assert_eq!(titles(&window), next, "{how}");
+        press(&mut window, "Garder");
+        window.run_steps(20);
+        let after = window.state().session().document().clone();
+        assert_ne!(before.areas(), after.areas(), "{how}");
+        assert!(
+            is_drawn(next, &after) && is_drawn(titles(&window), &after),
+            "{how}"
+        );
+        undo(&mut window);
+        fit(&mut window);
+        window.run();
+        assert!(is_drawn(titles(&window), &before), "{how}");
+        assert_eq!(*window.state().session().document(), before, "{how}");
+    }
+}
+
+#[test]
+fn une_zone_verrouillee_reste_et_le_bandeau_le_dit() {
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), zoned(true), &[]);
+    let areas = window.state().session().document().areas().to_vec();
+    preview(&mut window, BY_ROLE);
+    let said = message(&window);
+    assert!(
+        said.contains("2 zones restent en place avec leurs équipements."),
+        "{said}"
+    );
+    press(&mut window, "Garder");
+    assert_eq!(window.state().session().document().areas(), areas);
+}
+
+/// Deux zones choisies : le titre les dit, et seul ce qu'elles contiennent se range.
+#[test]
+fn deux_zones_choisies_rangent_ce_qu_elles_contiennent() {
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), zoned(false), &[]);
+    let before = window.state().session().document().clone();
+    let areas: Vec<ObjectId> = before.areas().iter().map(|area| area.id.clone()).collect();
+    window.state_mut().session_mut().select_only(areas);
+    settle(&mut window);
+    show_menu(&mut window);
+    window.get_by_label("Les 2 zones choisies");
+    key(&mut window, Key::Escape);
+    preview(&mut window, STRAIGHTEN);
+    press(&mut window, "Garder");
+    let after = window.state().session().document().clone();
+    assert_ne!(before, after);
+    for (old, new) in before.devices().iter().zip(after.devices()) {
+        let is_held = before.areas().iter().any(|area| area.holds(old.position));
+        assert!(old.position == new.position || is_held, "{}", old.name);
+    }
 }
 
 #[test]
@@ -885,6 +997,14 @@ mod images {
     use std::path::PathBuf;
     use std::sync::PoisonError;
 
+    /// Le même plan, avec ses deux zones.
+    fn zones(window: &mut Window) {
+        *window.state_mut().session_mut() = Session::new(zoned(false));
+        settle(window);
+        fit(window);
+        settle(window);
+    }
+
     #[test]
     fn ecrire_l_apercu() {
         let Some(folder) = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from) else {
@@ -893,7 +1013,18 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 12] = [
+            ("zones0", |window| zones(window)),
+            ("zones1", |window| {
+                zones(window);
+                preview(window, BY_ROLE);
+            }),
+            ("zones2", |window| {
+                zones(window);
+                preview(window, BY_ROLE);
+                press(window, "Garder");
+                window.event(Event::PointerGone);
+            }),
             ("icones", |window| {
                 *window.state_mut().session_mut() = Session::new(crowded());
                 settle(window);

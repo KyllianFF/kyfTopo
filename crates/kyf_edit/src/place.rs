@@ -1,6 +1,6 @@
 //! Poser des équipements à des places déjà calculées, sur une seule page.
 
-use crate::{Refusal, Report, Transaction, device, shift};
+use crate::{Refusal, Report, Transaction, device, shift, surface};
 use kyf_model::{
     Area, Change, Device, Document, Extent, Link, MAX_COORDINATE, MAX_SIDE, MIN_SIDE, ObjectId, Patch,
     Position, Presence, Relation, Trace,
@@ -157,46 +157,88 @@ impl Page<'_> {
             .collect()
     }
 
-    /// Les zones suivent leurs équipements, avec les mêmes marges autour d'eux. Une zone verrouillée reste, une zone vide aussi.
+    /// Les zones suivent leurs équipements, avec les mêmes marges autour d'eux, et autour des zones qu'elles contiennent. Une zone
+    /// verrouillée reste, une zone vide aussi.
     fn areas(&self, moves: &HashMap<&ObjectId, Move>) -> Vec<Change<Area>> {
         let areas = self.document.areas().iter().enumerate();
-        areas
-            .filter(|(_, area)| !area.locked && self.is_here(area.page.as_ref()))
-            .filter_map(|(rank, area)| {
-                let devices = self.document.devices().iter();
-                let places = devices.filter_map(|device| {
-                    let from = self.document.place_on(device, self.rank)?;
-                    let to = moves.get(&device.id).map_or(from, |(_, to)| *to);
-                    area.holds(from).then_some((from, to))
-                });
-                let places: Vec<Move> = places.collect();
-                if places.iter().all(|(from, to)| from == to) {
-                    return None;
-                }
-                let (x, width) = follow(&places, area.position.x, area.size.width, |at| at.x);
-                let (y, height) = follow(&places, area.position.y, area.size.height, |at| at.y);
-                let after = Area {
+        let mut areas: Vec<(usize, &Area)> = areas
+            .filter(|(_, area)| self.is_here(area.page.as_ref()))
+            .collect();
+        // Les plus petites d'abord : ce qui les contient les suit.
+        areas.sort_by(|(_, one), (_, other)| surface(one).total_cmp(&surface(other)));
+        let devices = self.document.devices().iter().filter_map(|device| {
+            let from = self.document.place_on(device, self.rank)?;
+            let to = moves.get(&device.id).map_or(from, |(_, to)| *to);
+            Some((from, to))
+        });
+        let devices: Vec<Move> = devices.collect();
+        let mut changes = Vec::new();
+        // Celles qui ne sont pas vides, et où elles vont.
+        let mut followed: Vec<(&Area, Area)> = Vec::new();
+        for (rank, area) in areas {
+            let places = devices.iter().filter(|(from, _)| area.holds(*from));
+            let places: Vec<Move> = places.copied().collect();
+            if places.is_empty() {
+                continue;
+            }
+            let stays = area.locked || places.iter().all(|(from, to)| from == to);
+            let after = if stays {
+                area.clone()
+            } else {
+                let inner = followed.iter().filter(|(own, _)| surrounds(area, own));
+                // Deux coins de chacune : elles tiennent encore dedans.
+                let corners = inner
+                    .flat_map(|(from, to)| [-0.5, 0.5].map(|half| (corner(from, half), corner(to, half))));
+                let corners: Vec<Move> = corners.collect();
+                let side = |own: fn(&Position) -> f64, middle: f64, side: f64| {
+                    follow([&places, &corners], middle, side, own)
+                };
+                let (x, width) = side(|at| at.x, area.position.x, area.size.width);
+                let (y, height) = side(|at| at.y, area.position.y, area.size.height);
+                Area {
                     position: Position { x, y },
                     size: Extent { width, height },
                     ..area.clone()
-                };
-                (after != *area).then(|| Change::replaced(rank, area.clone(), after))
-            })
-            .collect()
+                }
+            };
+            if after != *area {
+                changes.push(Change::replaced(rank, area.clone(), after.clone()));
+            }
+            followed.push((area, after));
+        }
+        changes.sort_by_key(|change| change.before.as_ref().map(|(rank, _)| *rank));
+        changes
     }
 }
 
-/// Le nouveau milieu d'une zone et son côté, dans un sens : ce qui la séparait de ses équipements du bord reste.
-fn follow(places: &[Move], middle: f64, side: f64, own: fn(&Position) -> f64) -> (f64, f64) {
-    let bounds = |of: fn(&Move) -> &Position| {
-        let places = places.iter().map(|one| own(of(one)));
-        places.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), place| {
-            (low.min(place), high.max(place))
-        })
-    };
-    let (before, after) = (bounds(|(from, _)| from), bounds(|(_, to)| to));
-    let low = after.0 - (before.0 - (middle - side / 2.0));
-    let high = after.1 + (middle + side / 2.0 - before.1);
+/// Un coin d'une zone : en haut à gauche pour `-0.5`, en bas à droite pour `0.5`.
+fn corner(area: &Area, half: f64) -> Position {
+    Position {
+        x: area.position.x + half * area.size.width,
+        y: area.position.y + half * area.size.height,
+    }
+}
+
+/// Vrai si la seconde zone est tout entière dans la première.
+fn surrounds(outer: &Area, inner: &Area) -> bool {
+    outer.holds(corner(inner, -0.5)) && outer.holds(corner(inner, 0.5))
+}
+
+/// Le nouveau milieu d'une zone et son côté, dans un sens. Ce qui la séparait de ses équipements du bord reste, et ce qui la séparait des
+/// zones qu'elle contient aussi.
+fn follow(held: [&[Move]; 2], middle: f64, side: f64, own: fn(&Position) -> f64) -> (f64, f64) {
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for places in held.into_iter().filter(|places| !places.is_empty()) {
+        let bounds = |of: fn(&Move) -> &Position| {
+            let places = places.iter().map(|one| own(of(one)));
+            places.fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), place| {
+                (low.min(place), high.max(place))
+            })
+        };
+        let (before, after) = (bounds(|(from, _)| from), bounds(|(_, to)| to));
+        low = low.min(after.0 - (before.0 - (middle - side / 2.0)));
+        high = high.max(after.1 + (middle + side / 2.0 - before.1));
+    }
     let exact = |place: f64| (place * 1e6).round() / 1e6 + 0.0;
     (
         exact(f64::midpoint(low, high)).clamp(-MAX_COORDINATE, MAX_COORDINATE),
@@ -380,6 +422,26 @@ mod tests {
             )
         );
         assert_eq!(after.areas()[1..], document.areas()[1..]);
+    }
+
+    /// La salle tient toujours dans le site, à la même distance de son bord, même si ce n'est plus elle qui est au bout.
+    #[test]
+    fn une_zone_suit_aussi_celles_qu_elle_contient() {
+        let area = |name: &str, x, y, width, height| Area::new(id(name), at(x, y), Extent { width, height });
+        let areas = vec![
+            area("site", 100.0, 0.0, 500.0, 300.0),
+            area("salle", 0.0, 0.0, 260.0, 240.0),
+        ];
+        let document = document().with_areas(areas).unwrap();
+        let done = place(&document, None, &[("a", 800.0, 0.0), ("c", 300.0, 0.0)]);
+        let after = document.apply(&done.patch).unwrap();
+        let [site, room] = after.areas() else {
+            panic!("deux zones");
+        };
+        assert_eq!((room.position.x, room.size.width), (400.0, 860.0));
+        assert!(surrounds(site, room));
+        let right = |area: &Area| area.position.x + area.size.width / 2.0;
+        assert_eq!(right(site) - right(room), 220.0);
     }
 
     #[test]

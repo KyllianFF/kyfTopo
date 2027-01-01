@@ -7,6 +7,8 @@ use kyf_model::{
 use kyf_scene::exit::{Exit, Form};
 use kyf_scene::{Rect, Shape, View};
 
+mod zones;
+
 /// Un hasard qui se refait.
 struct Dice(u64);
 
