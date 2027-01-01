@@ -22,6 +22,16 @@ fn leave(mut window: Window) {
     window.state_mut().finish_files();
 }
 
+/// La même chose, quand ce choix doit être écrit : kyfTopo ne laisse que deux secondes au disque, qui peut en vouloir plus.
+fn leave_with(window: Window, folder: &Folder, theme: &str) {
+    leave(window);
+    let (file, start) = (folder.folders().settings.join("reglages.json"), Instant::now());
+    while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains(theme)) {
+        assert!(start.elapsed() < super::PATIENCE, "{theme} : jamais écrit");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Presse cette ligne du menu.
 fn press(window: &mut Window, line: &str) {
     window.get_by_label(MENU).click();
@@ -47,7 +57,7 @@ fn le_theme_choisi_revient_au_lancement_suivant() {
     window.run();
     press(&mut window, "Passer au thème foncé");
     assert_eq!(window.ctx.theme(), Theme::Dark);
-    leave(window);
+    leave_with(window, &folder, "dark");
 
     // Foncé avant même sa première image, et Windows n'y change rien.
     let mut window = launch(&folder, Theme::Light);
@@ -56,13 +66,13 @@ fn le_theme_choisi_revient_au_lancement_suivant() {
     let dark = theme::background(&window.ctx);
     press(&mut window, "Passer au thème clair");
     assert_ne!(theme::background(&window.ctx), dark);
-    leave(window);
+    leave_with(window, &folder, "light");
 
     let mut window = launch(&folder, Theme::Dark);
     assert_eq!(window.ctx.theme(), Theme::Light);
     press(&mut window, FOLLOW);
     assert_eq!(window.ctx.theme(), Theme::Dark);
-    leave(window);
+    leave_with(window, &folder, "system");
     assert_eq!(launch(&folder, Theme::Dark).ctx.theme(), Theme::Dark);
     assert_eq!(launch(&folder, Theme::Light).ctx.theme(), Theme::Light);
 }

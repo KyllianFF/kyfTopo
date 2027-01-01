@@ -655,6 +655,10 @@ fn fermer_pendant_un_renommage_ou_un_glissement_pose_la_question() {
 fn les_lettres_ne_vont_a_aucun_champ_sous_la_question() {
     for open in ["a", "/"] {
         let mut window = window(Sample::Siege);
+        // Dès le début : un plan lent laisserait le temps de garder un brouillon, et kyfTopo se fermerait sans rien demander.
+        window
+            .state_mut()
+            .set_store(Box::new(kyf_desktop::store::Nowhere::new(false)));
         letters(&mut window, "s");
         settle(&mut window);
         letters(&mut window, open);
