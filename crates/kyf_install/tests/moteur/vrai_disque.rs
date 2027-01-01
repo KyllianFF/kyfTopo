@@ -1,7 +1,7 @@
 //! Le vrai disque et les vrais droits, avec un registre en mémoire et des raccourcis qui sont de simples fichiers. Tout est dans un dossier
 //! d'essai : rien ne s'installe sur le poste.
 
-use crate::windows::{Folder, junction};
+use crate::windows::{Folder, comes, junction};
 use crate::{NEW, OLD};
 use kyf_install::{
     Data, Engine, Fate, Flow, Installed, Item, Kept, Machine, Object, Order, Others, Package, Places,
@@ -345,14 +345,15 @@ fn des_donnees_derriere_un_lien_se_disent() {
     desk.install(&OLD).unwrap();
     let (data, real) = (desk.at("local/kyfTopo"), desk.at("ailleurs"));
     desk.draft(1);
-    fs::rename(&data, &real).unwrap();
+    assert!(comes(|| fs::rename(&data, &real).is_ok()));
     junction(&data, &real);
     assert_eq!(desk.remove(desk.seen()).unwrap().kept, [Kept::PersonalData]);
     assert!(real.join(r"reprise\0123456789abc\schema-1.kyftopo").exists());
 }
 
-/// Windows a refusé d'effacer la copie du désinstallateur : un autre tenait son image à sa mort. Elle reste jusqu'au passage suivant, qui
-/// l'emporte, et elle seule. `sort.exe`, copié ici, tient son rôle : il attend la fin d'un tuyau.
+/// Windows n'a pas effacé la copie du désinstallateur : elle est restée, entière et libre (`kyf_windows`,
+/// `un_programme_arrete_net_part_ou_reste_libre`). Le passage suivant l'emporte, et elle seule. `sort.exe`, copié ici, tient son rôle : il
+/// attend la fin d'un tuyau.
 #[test]
 fn une_copie_restee_part_au_passage_suivant() {
     let desk = Desk::new("copie");
@@ -363,24 +364,17 @@ fn une_copie_restee_part_au_passage_suivant() {
     let other = programs.join("kyfTopo-retrait-0123456789abcdef-a1b2c3.exe");
     fs::write(&copy, &bytes).unwrap();
     fs::write(&other, &bytes).unwrap();
-    let start = || {
-        let mut command = std::process::Command::new(&copy);
-        command.stdin(Stdio::piped()).stdout(Stdio::null());
-        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
-        command.spawn().unwrap()
-    };
-    let open = kyf_windows::open_to_vanish(&copy).unwrap();
-    let mut running = start();
-    drop(open);
-    let mut holder = start();
-    drop(running.stdin.take());
-    running.wait().unwrap();
-    // Tant que l'image est tenue, elle reste, et rien n'échoue.
+    let mut command = std::process::Command::new(&copy);
+    command.stdin(Stdio::piped()).stdout(Stdio::null());
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut running = command.spawn().unwrap();
+    // Tant qu'elle tourne, elle reste, et rien n'échoue.
     desk.install(&OLD).unwrap();
     assert!(copy.exists());
-    drop(holder.stdin.take());
-    holder.wait().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    drop(running.stdin.take());
+    running.wait().unwrap();
+    // Windows la tient encore un instant après sa mort.
+    assert!(comes(|| SystemMachine.hold(&copy).unwrap().is_some()));
     desk.install(&OLD).unwrap();
     assert!(!copy.exists());
     assert_eq!(fs::read(&other).unwrap(), bytes);
@@ -616,7 +610,7 @@ fn un_raccourci_mort_et_tenu_se_dit() {
     let mut order = desk.order("choisi/kyfTopo");
     order.choices.desktop = true;
     desk.engine().install(&OLD, &order, &mut |_| Flow::Go).unwrap();
-    fs::remove_dir_all(desk.at("choisi")).unwrap();
+    assert!(comes(|| fs::remove_dir_all(desk.at("choisi")).is_ok()));
     let held = clutch(&desk.at("bureau/kyfTopo.lnk"));
     let done = desk.install(&NEW).unwrap();
     assert_eq!((done.before, done.kept), (Situation::Gone, vec![Kept::Desktop]));
@@ -696,7 +690,7 @@ fn apres_un_inventaire_abime_on_reinstalle_au_meme_endroit() {
 fn un_disque_absent_se_dit() {
     let desk = Desk::new("absent");
     desk.install(&OLD).unwrap();
-    fs::remove_dir_all(desk.usual()).unwrap();
+    assert!(comes(|| fs::remove_dir_all(desk.usual()).is_ok()));
     let letter = ('D'..='Z')
         .rev()
         .find(|one| !Path::new(&format!("{one}:\\")).exists());

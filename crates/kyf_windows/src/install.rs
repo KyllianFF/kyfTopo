@@ -8,7 +8,7 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, GetLastError, HANDLE_FLAG_INHERIT, LocalFree,
@@ -178,8 +178,9 @@ pub fn take_turn(name: &str) -> io::Result<Option<Turn>> {
     Ok((code != ERROR_ALREADY_EXISTS).then_some(turn))
 }
 
-/// Ouvre un programme « à supprimer à la fermeture », avant de le lancer. Il hérite de cette ouverture : Windows l'efface quand lui et
-/// nous l'avons rendue, même s'il s'arrête brutalement. Le programme lancé doit appeler [`vanish_after_exit`].
+/// Ouvre un programme « à supprimer à la fermeture », avant de le lancer. Il hérite de cette ouverture. Quand le dernier la rend, Windows
+/// efface le fichier, sauf si l'image du programme est encore tenue : le fichier reste alors, entier et libre, et personne ne réessaie. Le
+/// programme lancé doit donc appeler [`vanish_after_exit`], puis [`outlast_exit`].
 ///
 /// # Errors
 /// Il ne sera pas supprimé.
@@ -198,22 +199,28 @@ pub fn open_to_vanish(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-/// Combien de programmes de Windows tiennent l'ouverture l'un après l'autre. Avec un seul, il en restait trois sur sept cents.
+/// Combien de programmes de Windows tiennent l'ouverture l'un après l'autre. Plus nombreux, ils ne durent pas plus.
 const WITNESSES: usize = 3;
 
-/// Dans le programme lancé avec [`open_to_vanish`], dès son début : fait tenir cette ouverture un instant de plus que lui. C'est le filet,
-/// s'il est arrêté net ; s'il finit de lui-même, il appelle aussi [`outlast_exit`]. Windows n'efface pas un programme dont l'ouverture se
-/// ferme pendant qu'il s'arrête.
+/// Dans le programme lancé avec [`open_to_vanish`], dès son début : fait tenir cette ouverture un instant de plus que lui. C'est une
+/// chance de partir, et non une promesse, s'il est arrêté net : Windows garde parfois son image plus longtemps qu'eux, et le fichier reste,
+/// entier et libre. S'il finit de lui-même, il appelle aussi [`outlast_exit`].
 ///
 /// C'est `sort.exe`, de System32, qui la tient : sans argument, sans fenêtre, il lit un tuyau où rien ne vient, et s'arrête après nous,
 /// de quelques millisecondes. Un programme qui occupe beaucoup de mémoire met plus longtemps à s'arrêter : celui qui appelle ceci doit
 /// rester léger, et laisser le gros du travail à un programme qu'il attend. `windows` : le dossier de Windows.
 ///
 /// # Errors
-/// Il ne se lance pas. Le programme restera sur le disque.
+/// Il ne se lance pas. Arrêté net, le programme restera sur le disque.
 pub fn vanish_after_exit(windows: &Path) -> io::Result<()> {
+    // Ce bout du premier tuyau se ferme quand nous nous arrêtons, et pas avant. Chacun finit alors après celui d'avant.
+    std::mem::forget(witnesses(windows, Stdio::piped())?);
+    Ok(())
+}
+
+/// Les lance. `pipe` : ce que lit le premier. Rend l'autre bout, s'il est à nous.
+fn witnesses(windows: &Path, mut pipe: Stdio) -> io::Result<Option<ChildStdin>> {
     let system = windows.join("System32");
-    let mut pipe = Stdio::piped();
     let mut ours = None;
     for rank in 1..=WITNESSES {
         let mut witness = Command::new(system.join("sort.exe"))
@@ -230,9 +237,7 @@ pub fn vanish_after_exit(windows: &Path) -> io::Result<()> {
         ours = ours.or(witness.stdin.take());
         pipe = witness.stdout.take().map_or_else(Stdio::null, Stdio::from);
     }
-    // Ce bout du premier tuyau se ferme quand nous nous arrêtons, et pas avant. Chacun finit alors après celui d'avant.
-    std::mem::forget(ours);
-    Ok(())
+    Ok(ours)
 }
 
 /// Dans le même programme, juste avant qu'il s'arrête : fait tenir l'ouverture encore un moment. Windows garde l'image d'un programme un

@@ -30,8 +30,8 @@
 L'ouverture doit donc lui survivre.
 
 - **Il finit de lui-même** : son dernier geste est de lancer `net.exe`, sans argument, qui hérite de l'ouverture, écrit son aide dans le vide et s'arrête. Il vit de 0,3 à 4,4 s, et de 0,5 à 7,4 s sur un poste chargé. Aucune copie n'est restée, sur 260. rustup se désinstalle ainsi ([`complete_windows_uninstall`](https://github.com/rust-lang/rustup/blob/master/src/cli/self_update/windows.rs)).
-- **Il est arrêté net** : trois `sort.exe`, lancés dès son début, la tiennent quelques millisecondes. Cela suffit presque toujours, pas toujours, et moins encore si la copie occupe beaucoup de mémoire : elle ne fait donc qu'attendre un second exemplaire, qui porte la fenêtre.
-- **Une copie peut rester**, s'il est arrêté net ou si un autre tient son image plus longtemps que `net.exe`. C'est rare, et accepté : le passage suivant de l'installateur ou du désinstallateur l'efface. Son nom porte le début de son empreinte ; un fichier d'un autre contenu n'est pas touché. Sans passage suivant, elle reste dans le dossier des programmes, sans danger.
+- **Il est arrêté net** : trois `sort.exe`, lancés dès son début, la tiennent quelques millisecondes. C'est une chance de partir, pas une promesse : sur un poste (Windows 11), 2 copies sont restées sur 210, et 42 sur 42 sans ces témoins ; chez GitHub (Windows Server 2025), au moins 4 sur 5, où ces quelques millisecondes ne suffisent pas. La chance baisse aussi si la copie occupe beaucoup de mémoire : elle ne fait donc qu'attendre un second exemplaire, qui porte la fenêtre. Ce qui est sûr, et essayé pour chaque arrêt : elle part, ou elle reste entière, arrêtée, et ouverte par personne.
+- **Une copie peut rester**, s'il est arrêté net ou si un autre tient son image plus longtemps que `net.exe`. C'est accepté : le passage suivant de l'installateur ou du désinstallateur l'efface. Son nom porte le début de son empreinte ; un fichier d'un autre contenu n'est pas touché. Sans passage suivant, elle reste dans le dossier des programmes, sans danger.
 
 Les deux programmes viennent de System32 : ni `cmd`, ni PowerShell, ni tâche, ni flux caché.
 

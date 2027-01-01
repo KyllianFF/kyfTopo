@@ -4,6 +4,8 @@
 use kyf_install::{Engine, Machine, Refusal, Stop, SystemMachine};
 use kyf_storage::SystemDisk;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 fn engine() -> Engine<'static, SystemDisk, SystemMachine> {
     Engine::new(&SystemDisk, &SystemMachine)
@@ -22,7 +24,10 @@ impl Folder {
         let whole = place.canonicalize().unwrap();
         let whole = whole.to_string_lossy();
         let place = PathBuf::from(whole.strip_prefix(r"\\?\").unwrap_or(&whole));
-        let folder = place.join(format!("kyftopo-{name}-{}", std::process::id()));
+        // Un nom par dossier : le précédent n'est peut-être pas encore parti.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = place.join(format!("kyftopo-{name}-{}-{next}", std::process::id()));
         SystemMachine.make_private_folder(&folder).unwrap();
         Self(folder)
     }
@@ -30,8 +35,20 @@ impl Folder {
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        comes(|| !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok());
     }
+}
+
+/// Attend que ceci soit vrai, vingt secondes au plus : un antivirus lit ce qui vient d'être écrit, et un programme mort se tient encore.
+pub fn comes(mut is_true: impl FnMut() -> bool) -> bool {
+    let start = Instant::now();
+    while !is_true() {
+        if start.elapsed() > Duration::from_secs(20) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 fn system32(program: &str) -> std::process::Command {

@@ -112,9 +112,9 @@ pub const RELAY: &str = "--retrait";
 /// Puis celui que reçoit le programme qu'elle lance, avec la fenêtre. Le dossier à retirer le suit.
 pub const REMOVE: &str = "--retirer";
 
-/// Dans `desinstaller.exe` : un programme qui tourne ne s'efface pas. Il en lance donc une copie, qui s'effacera en s'arrêtant, et doit
-/// s'arrêter aussitôt. La copie est dans le dossier des programmes de ce compte, fermé aux autres, jamais dans `%TEMP%`. Elle reçoit
-/// [`RELAY`], son dossier, puis `more`.
+/// Dans `desinstaller.exe` : un programme qui tourne ne s'efface pas. Il en lance donc une copie, qui s'efface en s'arrêtant, et doit
+/// s'arrêter aussitôt. Arrêtée net, elle peut rester, entière et libre : le passage suivant la retire. La copie est dans le dossier des
+/// programmes de ce compte, fermé aux autres, jamais dans `%TEMP%`. Elle reçoit [`RELAY`], son dossier, puis `more`.
 ///
 /// # Errors
 /// Rien n'est lancé, et il ne reste pas de copie.
@@ -132,7 +132,7 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
         _ => Fault::new(Cause::Refused),
     })?;
     let (bytes, guard) = SystemDisk.read(&own)?;
-    // Une copie d'avant a pu rester, si elle a été arrêtée net.
+    // Une copie d'avant a pu rester, surtout si elle a été arrêtée net.
     engine.sweep_relays(&programs.folder);
     let copy = programs.folder.join(relay_name(&bytes));
     write_new(&engine, &copy, &bytes)?;
@@ -160,11 +160,11 @@ pub fn relay(more: impl IntoIterator<Item = OsString>) -> Result<(), Fault> {
 }
 
 /// Dans la copie, lancée avec [`RELAY`], avant toute fenêtre : elle se relance elle-même avec [`REMOVE`] et les mêmes mots, attend la fin,
-/// et doit s'arrêter aussitôt. Elle ne fait rien d'autre : Windows n'efface un programme que si le dernier à s'arrêter est léger.
+/// et doit s'arrêter aussitôt. Elle ne fait rien d'autre : Windows tient plus longtemps un programme lourd après sa mort.
 /// `words` : ce qu'elle a reçu après [`RELAY`]. Rend le code de sortie de l'autre.
 ///
 /// # Errors
-/// Elle ne se relance pas. Si seuls les témoins manquent, le retrait se fait quand même ; la copie reste alors dans le dossier des
+/// Elle ne se relance pas. Si seuls les témoins manquent, le retrait se fait quand même ; la copie peut alors rester dans le dossier des
 /// programmes, et le prochain passage de l'installateur ou du désinstallateur la retire.
 pub fn stand_guard(words: impl IntoIterator<Item = OsString>) -> Result<Option<i32>, Fault> {
     let places = SystemMachine.places().ok_or(Fault::new(Cause::Missing))?;

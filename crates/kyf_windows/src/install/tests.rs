@@ -1,5 +1,6 @@
 use super::*;
 use crate::owner::{Others, is_private, others};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,10 @@ impl Drop for Folder {
 
 pub(crate) fn folder(name: &str) -> Folder {
     let place = std::env::var_os("KYFTOPO_ESSAI_DISQUE").map_or_else(std::env::temp_dir, PathBuf::from);
+    // Son nom entier : chez GitHub, il arrive en court (« RUNNER~1 »), et un chemin relu ailleurs ne serait plus le même texte.
+    let whole = place.canonicalize().unwrap();
+    let whole = whole.to_string_lossy();
+    let place = Path::new(whole.strip_prefix(r"\\?\").unwrap_or(&whole));
     let folder = place.join(format!("kyftopo-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     Folder(folder)
@@ -121,13 +126,18 @@ fn le_programme_relance() {
         );
         return;
     }
-    if role != "attend" {
+    if role == "temoins" {
+        // Ils attendent la fin de notre entrée, que tient l'essai.
+        witnesses(&crate::folders::windows().unwrap(), Stdio::inherit()).unwrap();
+        std::process::abort();
+    }
+    if role != "attend" && role != "seul" {
         vanish_after_exit(&crate::folders::windows().unwrap()).unwrap();
     }
     // Jusqu'à ce que l'essai ferme le tuyau.
     let _ = io::stdin().read_line(&mut String::new());
     match &*role {
-        "meurt" => std::process::abort(),
+        "meurt" | "seul" => std::process::abort(),
         "finit" => outlast_exit(&crate::folders::windows().unwrap()).unwrap(),
         _ => {}
     }
@@ -142,8 +152,11 @@ fn un_programme_ouvert_ne_se_retient_pas_et_un_retenu_ne_se_lance_pas() {
     drop(running.stdin.take());
     running.wait().unwrap();
     // Un antivirus peut encore le lire.
-    assert!(comes(|| hold_program(&program).unwrap().is_some()));
-    let held = hold_program(&program).unwrap().unwrap();
+    let mut held = None;
+    assert!(comes(|| {
+        held = hold_program(&program).unwrap();
+        held.is_some()
+    }));
     let refused = again(&program, "attend").spawn().unwrap_err();
     assert_eq!(refused.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
     // Il se remplace sans être lâché, et le nouveau se lance.
@@ -198,34 +211,74 @@ fn une_image_tenue_laisse_au_pire_un_programme_libre() {
     let mut other = again(&program, "attend").spawn().unwrap();
     drop(running.stdin.take());
     running.wait().unwrap();
+    // `net.exe` a le plus souvent fini avant lui.
     std::thread::sleep(Duration::from_secs(1));
-    assert!(program.exists());
     drop(other.stdin.take());
     other.wait().unwrap();
-    assert!(comes(
-        || !program.exists() || std::fs::remove_file(&program).is_ok()
-    ));
+    assert_gone_or_free(&program);
 }
 
-/// Arrêté net, il n'a pas pu se faire suivre : il part presque toujours. Sinon il reste seul, libre, et le passage suivant l'efface.
+/// Parti, ou resté : alors entier, arrêté, et ouvert par personne. Le passage suivant l'efface, et il ne revient pas.
+#[track_caller]
+fn assert_gone_or_free(program: &Path) {
+    let whole = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let is_settled = || {
+        // Rien n'est partagé, et l'on demande d'écrire : Windows refuse tant qu'il tourne, ou qu'un autre l'a ouvert.
+        let alone = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(program);
+        match alone {
+            Ok(mut file) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                assert!(bytes == whole, "{} est abîmé", program.display());
+                drop(file);
+                std::fs::remove_file(program).is_ok() && !program.exists()
+            }
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    };
+    assert!(comes(is_settled), "{} est encore tenu", program.display());
+}
+
+/// Arrêté net, il n'a pas pu se faire suivre. Il part si ses témoins durent plus que son image : rien ne l'assure, et chez GitHub la plupart
+/// restent. Ce qui est sûr, pour chacun : il part, ou il reste entier et libre. Le dernier n'a aucun témoin.
 #[test]
 fn un_programme_arrete_net_part_ou_reste_libre() {
     let folder = folder("net");
-    let mut gone = 0;
-    for rank in 0..5 {
+    let roles = ["meurt", "meurt", "meurt", "meurt", "meurt", "seul"];
+    let all = roles.iter().enumerate().map(|(rank, role)| {
         let program = folder.join(format!("{rank}.exe"));
-        let mut running = vanishing(&program, "meurt");
+        let running = vanishing(&program, role);
+        (program, running)
+    });
+    let mut all: Vec<_> = all.collect();
+    for (_, running) in &mut all {
         drop(running.stdin.take());
-        running.wait().unwrap();
-        if comes(|| !program.exists()) {
-            gone += 1;
-        } else {
-            eprintln!("{rank} : Windows l'a laissé");
-            std::fs::remove_file(&program).unwrap();
-        }
     }
-    // Sans les témoins, aucun ne partirait.
-    assert!(gone >= 2, "{gone}");
+    for (program, mut running) in all {
+        assert!(!running.wait().unwrap().success());
+        assert_gone_or_free(&program);
+    }
+}
+
+/// Lui mort, ses témoins tiennent toujours l'ouverture. Ici ils attendent l'essai, et non sa fin : la vitesse du poste n'y change rien.
+#[test]
+fn les_temoins_tiennent_l_ouverture_apres_lui() {
+    let folder = folder("temoins");
+    let program = folder.join("programme.exe");
+    let mut running = vanishing(&program, "temoins");
+    let pipe = running.stdin.take();
+    assert!(!running.wait().unwrap().success());
+    // Assez pour que Windows lâche son image : seuls les témoins le retiennent encore.
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(hold_program(&program).unwrap().is_none());
+    }
+    drop(pipe);
+    assert_gone_or_free(&program);
 }
 
 #[test]
@@ -251,5 +304,6 @@ fn un_programme_s_efface_en_s_arretant() {
     let program = folder.join("jamais.exe");
     std::fs::write(&program, b"rien").unwrap();
     drop(open_to_vanish(&program).unwrap());
-    assert!(!program.exists());
+    // Un programme lancé au même moment par un autre essai a pu hériter de cette ouverture : il la rend en s'arrêtant.
+    assert!(comes(|| !program.exists()));
 }

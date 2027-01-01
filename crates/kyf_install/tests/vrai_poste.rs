@@ -450,7 +450,7 @@ mod poste {
         assert_eq!(install(&old), Err(Stop::Refused(Refusal::Occupied)));
         std::fs::remove_dir(&junction).unwrap();
         for folder in [&folder, &outside] {
-            std::fs::remove_dir_all(folder).unwrap();
+            assert!(comes(|| std::fs::remove_dir_all(folder).is_ok()));
         }
         assert_same(&photo(), &before);
         println!("vrai_poste : tout est bon");
