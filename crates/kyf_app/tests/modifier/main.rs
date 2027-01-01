@@ -5,6 +5,7 @@
 mod commands;
 mod exits;
 mod files;
+mod network;
 mod pages;
 mod session;
 mod skipped;

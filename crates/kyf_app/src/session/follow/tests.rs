@@ -1,6 +1,6 @@
 use super::*;
 use crate::exporting::mask::Hidden;
-use crate::exporting::{Backdrop, Format, Sight, Subject, Wish, make};
+use crate::exporting::{Format, Sight, Subject, Wish, make};
 use crate::following::known;
 use crate::samples;
 use kyf_edit::{Command, VlanSetting};
@@ -263,13 +263,14 @@ fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
     // L'image aussi le suit, masquée ou non.
     let addresses = [false, true].map(|is_hidden| {
         let wish = Wish {
-            format: Format::Svg,
-            backdrop: Backdrop::Light,
-            hidden: Hidden {
-                names: is_hidden,
-                addresses: is_hidden,
-            },
             following: Some(vlan(70)),
+            ..Wish::new(
+                Format::Svg,
+                Hidden {
+                    names: is_hidden,
+                    addresses: is_hidden,
+                },
+            )
         };
         let subject = Subject {
             saving: session.saving(),

@@ -372,7 +372,7 @@ pub struct Aggregate {
     pub members: Vec<ObjectId>,
     /// Ses VLAN. Ils remplacent ceux de ses interfaces, même s'il n'en a pas.
     pub vlans: Option<PortVlans>,
-    /// Comment il se négocie ; `None` : il est statique.
+    /// Comment il se négocie ; `None` : ce n'est pas dit.
     pub lacp: Option<Lacp>,
 }
 

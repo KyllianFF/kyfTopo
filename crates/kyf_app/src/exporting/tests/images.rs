@@ -416,8 +416,11 @@ fn les_comptes_viennent_des_textes_ecrits() {
             told(parallel(), BOTH),
             format!("{start}, les noms de ports et les numéros de VLAN.")
         );
-        let said = whole.changes.join("\n");
-        assert!(said.contains("ni ports ni débits"), "{said}");
+        let said = &whole.lacks.as_ref().unwrap().whole;
+        assert!(
+            said.starts_with("sans ports") && said.contains("le plan écrit les ports dès 150"),
+            "{said}"
+        );
         // Des adresses que le plan cache ne sont pas dans l'image.
         let quiet = marked().with_labels(LabelSettings {
             ports: false,
@@ -528,9 +531,9 @@ fn une_etiquette_sans_place_se_dit() {
         (1, "1 étiquette sans place sur le plan n'y est pas"),
         (12, "12 étiquettes sans place sur le plan n'y sont pas"),
     ] {
-        assert_eq!(texts::pictured(None, true, false, waiting, 0)[1], wanted);
+        assert_eq!(texts::pictured(None, true, waiting, 0)[1], wanted);
     }
-    assert_eq!(texts::pictured(None, true, false, 0, 0).len(), 1);
+    assert_eq!(texts::pictured(None, true, 0, 0).len(), 1);
 }
 
 /// Une image n'a pas de survol : un nom coupé y est perdu, et se dit. Un dessin l'écrit en entier ; un nom masqué n'a rien à retrouver.
@@ -777,8 +780,9 @@ fn les_fichiers_a_retoucher_restent_entiers_et_le_png_suit() {
             following: VlanId::new(30),
             ..wish(format, NOTHING)
         };
-        let own = make(&subject(followed()), wish).unwrap();
-        assert_eq!(plain.bytes != own.bytes, format.is_picture(), "{format:?}");
+        let own = make(&subject(followed()), wish.clone()).unwrap();
+        let follows = format.is_picture() || format == Format::Pdf;
+        assert_eq!(plain.bytes != own.bytes, follows, "{format:?}");
         // Un VLAN que le schéma n'a pas : l'image est celle de tous les jours.
         let wish = Wish {
             following: VlanId::new(4_001),

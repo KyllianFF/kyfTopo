@@ -9,6 +9,7 @@ mod clear;
 mod exits;
 mod follow;
 mod keyboard;
+mod onlooker;
 mod pages;
 mod selection;
 
@@ -256,8 +257,13 @@ impl Session {
         }
     }
 
-    /// Une session qui commence par ce plan, celui de la première page.
+    /// Une session qui commence par ce plan, celui de la page que l'on regarde.
     fn showing(document: Arc<Document>, plan: Plan, pages: Pages) -> Self {
+        Self::with_plan(document, Arc::new(plan), pages)
+    }
+
+    /// La même, avec un plan qu'une autre montre peut-être aussi.
+    fn with_plan(document: Arc<Document>, plan: Arc<Plan>, pages: Pages) -> Self {
         let version = plan.version();
         Self {
             kept_as: Some(Arc::clone(&document)),
@@ -268,7 +274,7 @@ impl Session {
             version,
             seen: version,
             memory: Arc::clone(&plan.memory),
-            plan: Arc::new(plan),
+            plan,
             kept: Arc::default(),
             original: None,
             access: Access::Write,
@@ -352,6 +358,11 @@ impl Session {
     pub fn is_changed(&self) -> bool {
         let is_same = |kept: &Arc<Document>| Arc::ptr_eq(&self.document, kept) || self.document == *kept;
         !self.kept_as.as_ref().is_some_and(is_same)
+    }
+
+    /// Vrai si son fichier dit de cet agrégat une négociation que cette version ne connaît pas. Le document, lui, la dit non précisée.
+    pub fn has_newer_negotiation(&self, bundle: &ObjectId) -> bool {
+        !self.kept.unknown_negotiation(bundle).is_empty()
     }
 
     /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.
@@ -654,7 +665,8 @@ impl Session {
         let area = Rect::from_points(view.to_plan(far.min), view.to_plan(far.max));
         let plan = &self.plan;
         plan.index
-            .candidates(&area.expand(MIN_STROKE / view.zoom))
+            // Le signe d'un équipement dépasse de sa place.
+            .candidates(&area.expand(MIN_STROKE.max(kyf_scene::sign::REACH) / view.zoom))
             .filter_map(|rank| {
                 Some(Shown {
                     item: plan.scene().items.get(rank)?,
@@ -664,7 +676,7 @@ impl Session {
             })
             .filter(|shown| !shown.target.is_some_and(|target| self.aside.contains(&target)))
             .filter(move |shown| {
-                shown.item.on_screen(&view).is_some_and(|place| {
+                shown.item.painted(&view).is_some_and(|place| {
                     place.intersects(&near) || (place.intersects(&far) && raised(shown.target))
                 })
             })
@@ -1361,7 +1373,7 @@ fn leaves(mut path: impl Iterator<Item = Point>, place: &Rect) -> Option<(Point,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyf_model::{Medium, Position};
+    use kyf_model::{DeviceDetails, Medium, Position, Status, noted};
     use kyf_scene::path::{Leg, Path};
 
     fn device(id: &str, name: &str, x: f64, y: f64) -> Device {
@@ -1379,6 +1391,72 @@ mod tests {
         let mut session = Session::new(Document::new("Essai", devices, links).unwrap());
         session.resize(800.0, 600.0);
         session
+    }
+
+    /// Le signe d'un statut dépasse de l'équipement : il se dessine tant qu'il se voit, même quand l'icône vient de sortir de l'écran.
+    #[test]
+    fn un_signe_se_dessine_tant_qu_il_se_voit() {
+        let screen = Rect::from_points(Point::default(), Point::new(800.0, 600.0));
+        for status in [Status::Planned, Status::Maintenance, Status::Down] {
+            let mut device = device("a", "Borne", 0.0, 0.0);
+            device.details = noted(DeviceDetails {
+                status,
+                ..DeviceDetails::default()
+            });
+            let mut session = Session::new(Document::new("Essai", vec![device], Vec::new()).unwrap());
+            session.resize(screen.max.x, screen.max.y);
+            let mut alone = 0;
+            for zoom in [0.3, 1.0, 2.0, 5.0] {
+                let icon = |session: &Session| {
+                    let items = &session.plan().scene().items;
+                    let own = items.iter().find(|item| matches!(item.shape, Shape::Icon { .. }));
+                    own.cloned().unwrap()
+                };
+                let own = icon(&session);
+                // L'icône passe chaque bord, pixel après pixel.
+                for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    for out in -2..40 {
+                        let place = own
+                            .on_screen(&View {
+                                zoom,
+                                origin: Point::default(),
+                            })
+                            .unwrap();
+                        let out = f64::from(out);
+                        // Le bord de l'écran vient à `out` pixels de l'icône.
+                        let start = |way: f64, low: f64, high: f64, size: f64| match way {
+                            1.0 => low - size - out,
+                            -1.0 => high + out,
+                            _ => low - 100.0,
+                        };
+                        let x = start(dx, place.min.x, place.max.x, screen.max.x);
+                        let y = start(dy, place.min.y, place.max.y, screen.max.y);
+                        session.set_view(View {
+                            zoom,
+                            origin: Point::new(x / zoom, y / zoom),
+                        });
+                        let view = session.view();
+                        let (near, whole) = (own.on_screen(&view).unwrap(), own.painted(&view).unwrap());
+                        let is_drawn = session
+                            .visible(0.0)
+                            .any(|item| matches!(item.shape, Shape::Icon { .. }));
+                        assert_eq!(
+                            is_drawn,
+                            whole.intersects(&screen),
+                            "{status:?} {zoom} {dx} {dy} {out}"
+                        );
+                        alone += usize::from(is_drawn && !near.intersects(&screen));
+                        // La place que le plan relit autour de l'écran suffit à tous les signes.
+                        let most = kyf_scene::sign::REACH;
+                        assert!(
+                            near.expand(most).union(&whole) == near.expand(most),
+                            "{status:?} {zoom}"
+                        );
+                    }
+                }
+            }
+            assert!(alone > 0, "{status:?} : aucun signe seul à l'écran");
+        }
     }
 
     /// La vue d'un point de la revue : celle de maintenant si tout s'y voit, sinon juste ce qu'il faut. La demander ne bouge rien.

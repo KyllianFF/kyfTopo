@@ -25,6 +25,9 @@ use std::sync::Arc;
 
 /// Ce que le cadre laisse autour de ses champs.
 const PAD: f32 = 9.0;
+/// Ce que prennent les trois négociations à côté d'un nom, et ce que le nom garde alors, au moins.
+const CHOICES: f32 = 240.0;
+const NAME_LEAST: f32 = 96.0;
 /// Ce qu'une case à cocher prend avant son texte.
 const BOX: f32 = 24.0;
 
@@ -314,7 +317,8 @@ impl Properties {
             of: seen.key.2.clone(),
             names: proposed.clone(),
             proposed,
-            negotiation: 0,
+            // « Non précisé » : ce que personne n'a choisi ne s'affirme pas.
+            negotiation: details::NEW_NEGOTIATIONS.len() - 1,
             both: true,
             had_keyboard: false,
         });
@@ -349,9 +353,14 @@ impl Properties {
             self.enters = None;
         }
         let place = inner.available_rect_before_wrap();
-        // Un nom seul a la négociation à côté de lui ; deux noms l'ont dessous.
-        let columns = 2.0;
-        let width = ((place.width() - (columns - 1.0) * BETWEEN) / columns).floor();
+        // Un nom seul a la négociation à côté de lui, s'il en reste la place ; sinon dessous, comme deux noms.
+        let beside = (place.width() - BETWEEN - CHOICES).floor();
+        let is_beside = is_alone && beside >= NAME_LEAST;
+        let width = match (is_alone, is_beside) {
+            (true, true) => beside,
+            (true, false) => place.width(),
+            (false, _) => ((place.width() - BETWEEN) / 2.0).floor(),
+        };
         let is_held = is_repeated(ui);
         let (mut goes, mut has_keyboard, mut bottom) = (false, false, place.top());
         let is_named = form.is_named();
@@ -396,8 +405,8 @@ impl Properties {
             );
             has_keyboard |= response.has_focus();
         }
-        if is_alone {
-            let own = place.with_min_x(place.right() - width);
+        if is_beside {
+            let own = place.with_min_x(place.left() + width + BETWEEN);
             let mut column = part(inner, own, "Négociation à côté du nom");
             has_keyboard |= self.negotiation(&mut column, palette, &mut form);
             bottom = bottom.max(column.min_rect().bottom());
@@ -416,7 +425,7 @@ impl Properties {
             inner.add_space(5.0);
             alert.show(inner, palette);
         }
-        if !is_alone {
+        if !is_beside {
             inner.add_space(ROWS);
             has_keyboard |= self.negotiation(inner, palette, &mut form);
         }

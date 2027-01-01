@@ -6,6 +6,7 @@ mod home;
 mod pages;
 mod past;
 mod preferences;
+mod presenting;
 mod review;
 mod typing;
 mod vlans;
@@ -212,6 +213,8 @@ pub struct App {
     /// kyfTopo a dit qu'un réglage ne s'écrit pas.
     is_unsaved: bool,
     graphics: String,
+    /// « Présenter » : le plan seul, à la place de tout le reste.
+    presented: Option<Box<presenting::Shown>>,
     fitted: bool,
     /// On vient d'aller à une page que l'on n'avait jamais vue.
     uncovers: bool,
@@ -342,6 +345,7 @@ impl App {
             returns: None,
             is_unsaved: false,
             graphics,
+            presented: None,
             fitted: false,
             uncovers: false,
             keyboard: None,
@@ -394,7 +398,8 @@ impl App {
 
     /// Vrai si le plan à l'écran est celui du document.
     pub fn is_settled(&self) -> bool {
-        !self.worker.is_busy() && self.session().draft().is_none()
+        let is_ready = self.presenting().is_none_or(|own| own.is_settled());
+        !self.worker.is_busy() && self.session().draft().is_none() && is_ready
     }
 
     /// Un bouton de la souris finit l'image où il s'enfonce, et a la sienne quand il se relâche ; la suite attend. egui ne regarde
@@ -461,6 +466,10 @@ impl App {
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
         self.files.title_bar.listen(ui.ctx());
+        if self.presents(ui.ctx()) {
+            self.show_presenting(ui, &palette);
+            return;
+        }
         self.file_keys(ui);
         if !self.asks() {
             let asks = self.files.title_bar.strip.listen(ui.ctx(), &self.open.tabs);
@@ -1061,6 +1070,7 @@ impl App {
             Effect::Window(Action::Bundle) => self.ask_to_unite(ui, bars),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
+            Effect::Window(Action::Present) => self.present(ctx),
             Effect::Window(Action::Measures) if self.asks() => {}
             Effect::Window(Action::Measures) => self.measures = !self.measures,
             Effect::Window(Action::Cancel) if asks => {}

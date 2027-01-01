@@ -1093,7 +1093,9 @@ impl Tools {
                     Tool::Select
                 };
             }
-            Action::Add | Action::Properties | Action::Bundle => return Ok(Effect::Window(action)),
+            Action::Add | Action::Properties | Action::Bundle | Action::Present => {
+                return Ok(Effect::Window(action));
+            }
             Action::Insert => return Ok(Effect::Insert(self.here(session))),
             Action::AddSwitch | Action::AddFirewall if session.selection().is_empty() => {
                 let is_switch = action == Action::AddSwitch;
@@ -1111,12 +1113,12 @@ impl Tools {
             }
             Action::Paste => {
                 if clipboard.paste(session)? {
-                    return Ok(Effect::Say(texts::pasted()));
+                    return Ok(Effect::Say(texts::pasted(clipboard.left())));
                 }
             }
             Action::Duplicate => {
-                if clipboard::duplicate(session)? {
-                    return Ok(Effect::Say(texts::duplicated()));
+                if let Some(left) = clipboard::duplicate(session)? {
+                    return Ok(Effect::Say(texts::duplicated(left)));
                 }
             }
             Action::Rename => {

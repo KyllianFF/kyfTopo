@@ -351,9 +351,9 @@ pub const UNSAVED_NOTICE: &str = "Vos réglages ne s'enregistrent pas encore\u{a
 /// Après [`UNSAVED_NOTICE`], tout est écrit.
 pub const SAVED_NOTICE: &str = "Vos réglages sont enregistrés.";
 
-/// La ligne de ce choix.
-pub fn row_of(change: &Change) -> Row {
-    match change {
+/// La ligne de ce choix. `None` : il se fait ailleurs, dans la fenêtre « Exporter ».
+pub fn row_of(change: &Change) -> Option<Row> {
+    Some(match change {
         Change::Theme(_) => Row::Theme,
         Change::TextSize(_) => Row::TextSize,
         Change::Motion(_) => Row::Motion,
@@ -364,7 +364,8 @@ pub fn row_of(change: &Change) -> Row {
         Change::Folder(_) => Row::Folder,
         Change::KeptVersions(_) => Row::Kept,
         Change::Hidden(_) | Change::Names(_) | Change::Addresses(_) => Row::Hidden,
-    }
+        Change::Sheets(_) => return None,
+    })
 }
 
 /// Le même, au lancement.

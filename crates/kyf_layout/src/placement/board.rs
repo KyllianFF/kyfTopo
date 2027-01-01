@@ -1,7 +1,7 @@
 //! Ce qu'une étiquette ne doit pas toucher : les équipements, les câbles et les étiquettes déjà posées.
 
 use super::curve::Cuts;
-use crate::body::Body;
+use crate::body::signed;
 use crate::cables::Cable;
 use crate::grid::Grid;
 use kyf_model::Document;
@@ -115,11 +115,7 @@ pub struct Board {
 impl Board {
     /// `work` : objets et cases à lire, au plus.
     pub fn new(document: &Document, cables: &[Cable], exits: &[Exit], work: usize) -> Self {
-        let bodies: Vec<Rect> = document
-            .devices()
-            .iter()
-            .map(|device| Body::new(device).extent)
-            .collect();
+        let bodies: Vec<Rect> = document.devices().iter().map(|device| signed(device).0).collect();
         let area = bodies
             .iter()
             .copied()

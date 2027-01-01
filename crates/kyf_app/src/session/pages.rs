@@ -41,6 +41,11 @@ pub(crate) enum Memory {
 }
 
 impl Memory {
+    /// Son dessin seul : de quoi la redessiner pareille.
+    pub(crate) fn hints(&self) -> Arc<Hints> {
+        self.drawn().1
+    }
+
     /// Ce qu'elle montrait, et son dessin.
     fn drawn(&self) -> (Option<Arc<Document>>, Arc<Hints>) {
         match self {
@@ -173,6 +178,17 @@ impl Pages {
             };
             all.left.insert(all.at(document, page), left);
         }
+        all
+    }
+
+    /// Les pages de ce document pour qui ne regarde que celle-ci : les autres ne gardent rien.
+    pub fn only(document: &Document, page: usize) -> Self {
+        let mut all = Self {
+            rank: page,
+            ..Self::default()
+        };
+        all.number(document, true);
+        all.here = all.at(document, page);
         all
     }
 

@@ -171,6 +171,33 @@ fn le_compte_rendu_dit_ce_qui_est_repris_approche_et_laisse() {
     assert!(!format!("{left:?}{:?}", draft.approximate()).contains("2028"));
 }
 
+/// Ce que l'on note à la place de kyfRev se dit, avec le nombre et la raison.
+#[test]
+fn la_negociation_devinee_se_dit() {
+    let groups = ["lacp", "lacp", "lacp", "statique", "statique"]
+        .iter()
+        .enumerate();
+    let groups = groups.map(|(rank, mode)| {
+        format!(r#"{{ "id": "g{rank}", "equipement": "a", "membres": ["{rank}"], "mode": "{mode}" }}"#)
+    });
+    let groups: Vec<_> = groups.collect();
+    let ports: Vec<_> = (0..5).map(|rank| format!(r#"{{ "id": "{rank}" }}"#)).collect();
+    let json = format!(
+        r#"{{ "format": 4, "equipements": [{{ "id": "a", "interfaces": [{}] }}], "agregats": [{}] }}"#,
+        ports.join(","),
+        groups.join(",")
+    );
+    let draft = lire("Plan.json", json.into_bytes()).unwrap();
+    let said: Vec<&str> = draft.approximate().iter().map(|line| &*line.text).collect();
+    assert_eq!(
+        said,
+        [
+            "3 agrégats en LACP sans sens précisé\u{a0}: notés actifs. À vérifier.",
+            "2 agrégats «\u{a0}statiques\u{a0}», ce que kyfRev écrit d'office\u{a0}: notés «\u{a0}Non précisé\u{a0}»",
+        ]
+    );
+}
+
 /// Chaque raison a son singulier et son pluriel, et se trouve dans une seule des deux listes.
 #[test]
 fn chaque_raison_a_sa_phrase() {
@@ -398,7 +425,11 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
     let say = |lines: &[Line]| lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
     assert_eq!(
         say(draft.approximate()),
-        ["1 câble de couleur, repris avec la couleur de son support"]
+        [
+            "1 câble de couleur, repris avec la couleur de son support",
+            // Son équipement est sur deux pages : chacun des deux schémas a le sien.
+            "2 agrégats en LACP sans sens précisé\u{a0}: notés actifs. À vérifier.",
+        ]
     );
     assert_eq!(
         say(draft.left()),
@@ -410,7 +441,6 @@ fn un_schema_de_kyfrev_a_son_compte_rendu() {
             "Informations sur 5 ports\u{a0}: description, adresses MAC, autres adresses et VLAN de voix ou PVID",
             "Informations sur 1 câble\u{a0}: longueur",
             "Informations sur 1 VLAN\u{a0}: usage",
-            "Informations sur 1 agrégat\u{a0}: LACP",
             "Informations sur le schéma\u{a0}: description",
             "1 zone\u{a0}: «\u{a0}Local technique\u{a0}»",
             "1 texte libre",

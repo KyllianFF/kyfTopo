@@ -5,7 +5,7 @@ use crate::details;
 use crate::page_texts;
 use crate::plan::Version;
 use crate::session::Refused;
-use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side};
+use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side, Unique};
 use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium, PortKind};
 use std::fmt;
 
@@ -152,14 +152,34 @@ pub fn copied(devices: usize) -> Notice {
     ))
 }
 
-/// La copie est collée.
-pub fn pasted() -> Notice {
-    plain("Collé.".to_owned())
+/// La copie est collée. `left` : ce que les originaux avaient, et qu'elle n'a pas.
+pub fn pasted(left: Unique) -> Notice {
+    plain(format!("Collé{}.", without(left)))
 }
 
 /// Copié et collé d'un coup.
-pub fn duplicated() -> Notice {
-    plain("Dupliqué.".to_owned())
+pub fn duplicated(left: Unique) -> Notice {
+    plain(format!("Dupliqué{}.", without(left)))
+}
+
+/// « , sans numéro de série ni nom d'hôte ». Rien si la copie a tout repris.
+fn without(left: Unique) -> String {
+    let all = [
+        (left.serial, "numéro de série"),
+        (left.asset_tag, "numéro d'inventaire"),
+        (left.hostname, "nom d'hôte"),
+        (left.mac, "adresse MAC"),
+    ];
+    let all: Vec<&str> = all
+        .into_iter()
+        .filter(|(is, _)| *is)
+        .map(|(_, name)| name)
+        .collect();
+    match all.as_slice() {
+        [] => String::new(),
+        [only] => format!(", sans {only}"),
+        [first @ .., last] => format!(", sans {} ni {last}", first.join(", ")),
+    }
 }
 
 /// Un équipement a un autre nom.

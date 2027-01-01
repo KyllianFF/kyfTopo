@@ -147,6 +147,8 @@ pub(super) struct Files {
     hands: Hands,
     /// Ce que le disque a répondu pendant un geste, et qui montrerait un autre schéma.
     kept: VecDeque<Reply>,
+    /// Les fichiers déposés pendant que l'on présente, à ouvrir ensuite.
+    pub(super) dropped: Vec<PathBuf>,
     /// Ce qui est arrivé, et reste à dire.
     told: Vec<Told>,
     /// Où en étaient les onglets à la dernière image.
@@ -180,6 +182,7 @@ impl Files {
             comes: None,
             hands: Hands::default(),
             kept: VecDeque::new(),
+            dropped: Vec::new(),
             told: Vec::new(),
             looks: Vec::new(),
             slide: Slide::default(),
@@ -338,6 +341,10 @@ impl App {
     /// Pose ce qui est à demander dès que cela ne gêne personne : une touche destinée à autre chose y répondrait. Vrai si une question
     /// vient d'arriver.
     fn seek(&mut self, ctx: &Context) -> bool {
+        // Devant un public, rien ne se demande : la question reste due, et vient à la sortie.
+        if self.presenting().is_some() {
+            return false;
+        }
         let now = self.open.now(ctx);
         let question = self.open.tabs.question(now);
         let waits = self.asking.waits(question.as_ref(), &self.open.tabs);
@@ -367,6 +374,12 @@ impl App {
             }
         }
         is_new
+    }
+
+    /// La barre de titre ne se voit pas : rien n'y est à Windows, et ce qu'elle dirait ne réveille pas la fenêtre.
+    pub(super) fn hide_title(&mut self, ctx: &Context) {
+        self.files.looks = self.looks(self.open.now(ctx));
+        self.files.title_bar.hide();
     }
 
     fn looks(&self, now: Duration) -> Vec<(Work, State, bool)> {
@@ -534,13 +547,18 @@ impl App {
     /// Relève les réponses du disque, et lui envoie ce qui est dû. N'attend rien.
     pub(super) fn exchange(&mut self, ctx: &Context, now: Duration) {
         // Les fichiers confiés par un autre lancement, comme ceux que l'on dépose : une question passe d'abord.
-        if !self.files.is_leaving && !self.files.is_done && !self.meter.running() && !self.asks() {
+        let is_free = !self.meter.running() && !self.asks() && self.presenting().is_none();
+        if !self.files.is_leaving && !self.files.is_done && is_free {
             let called = self.calls.take();
             if !called.is_empty() {
                 // Personne ne vient de les demander ici : un refus attend la fin de la frappe.
                 let demands = self.files.hands.demands;
                 self.open_paths(called);
                 self.files.hands.demands = demands;
+            }
+            let dropped = std::mem::take(&mut self.files.dropped);
+            if !dropped.is_empty() {
+                self.open_paths(dropped);
             }
         }
         let is_free = !self.tools.is_busy();
@@ -923,6 +941,8 @@ impl App {
             saving: tab.session().saving(),
             name: tab.name(),
         };
+        let today = self.open.dated(|clock| export_texts::day(clock.now));
+        self.asking.export.set_day(today);
         let following = tab.session().followed();
         self.asking
             .export
@@ -948,9 +968,13 @@ impl App {
     fn tick_drawings(&mut self, ctx: &Context, now: Duration) {
         self.asking.import.tick(ctx, now);
         match self.asking.export.tick(ctx) {
-            Some(exporting::Told::Written(path, hidden, left)) => {
-                self.notices.exported(export_texts::done(&path, hidden, left));
+            Some(exporting::Told::Written(path, done, kept)) => {
+                self.notices.exported(export_texts::done(&path, &done));
                 self.files.exported = Some(path);
+                // Le papier, le cartouche, la légende et l'auteur valent pour la prochaine fois.
+                if let Some(kept) = kept.filter(|kept| *kept != self.settings.now().sheets) {
+                    self.change(Change::Sheets(kept), ctx);
+                }
             }
             Some(exporting::Told::Lost(path)) => {
                 self.notices.warn(export_texts::lost(&path));

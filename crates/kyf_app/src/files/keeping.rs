@@ -20,6 +20,7 @@ use super::jobs::{
 use super::{Note, RecentId, Saving, Seen};
 use crate::plan::Version;
 use crate::session::Session;
+use kyf_format::Kept;
 use kyf_model::Document;
 use kyf_storage::{Cause, Fingerprint, Outside, Pace, Saved, Secrecy, Work};
 use std::path::{Path, PathBuf};
@@ -313,7 +314,7 @@ pub struct Keeping {
     /// L'état de l'onglet, figé : le même part vers le fichier et vers la copie, donc les mêmes octets.
     current: Saving,
     /// Ce que contient le fichier ; sans fichier, ce qui a été ouvert.
-    base: Option<Arc<Document>>,
+    base: Option<(Arc<Document>, Arc<Kept>)>,
     /// Vrai si l'état de l'onglet n'est pas `base`.
     changed: bool,
     /// Vrai si une écriture sans réponse a peut-être changé le fichier : lui seul sait ce qu'il contient.
@@ -372,7 +373,7 @@ impl Keeping {
             in_clear: false,
             is_exposed: false,
             lock: None,
-            base: Some(Arc::clone(current.document())),
+            base: Some(current.content()),
             current,
             changed: false,
             doubt: false,
@@ -631,8 +632,10 @@ impl Keeping {
     }
 
     fn compare(&mut self) {
-        let now = self.current.document();
-        let is_same = |base: &Arc<Document>| Arc::ptr_eq(base, now) || base == now;
+        let (now, kept) = (&self.current.document, &self.current.kept);
+        let is_same = |(base, words): &(Arc<Document>, Arc<Kept>)| {
+            (Arc::ptr_eq(base, now) || base == now) && (Arc::ptr_eq(words, kept) || words == kept)
+        };
         self.changed = !self.base.as_ref().is_some_and(is_same);
     }
 
@@ -1486,7 +1489,7 @@ impl Keeping {
         let is_chosen = matches!(self.following, Some((.., true)));
         self.lead_versions(is_chosen);
         self.show_file(saving.clone());
-        self.base = Some(Arc::clone(saving.document()));
+        self.base = Some(saving.content());
         self.out.push(Effect::Kept(Some(Arc::clone(saving.document()))));
         self.doubt = false;
         self.alone = false;
@@ -1670,7 +1673,7 @@ impl Keeping {
         self.is_exposed = false;
         self.secrecy = self.secrecy.max(place.secrecy);
         self.current = session.saving();
-        self.base = Some(Arc::clone(self.current.document()));
+        self.base = Some(self.current.content());
         self.known = Some(print.to_string());
         self.changed = false;
         self.doubt = false;
