@@ -1,8 +1,9 @@
 //! Lire un dessin de Visio : un fichier `.vsdx`.
 //!
-//! Chaque page devient un schéma à part, avec le même compte rendu et les mêmes règles que pour draw.io : ce module met les formes à leur
-//! place, avec ce que leur maître leur donne, et [`crate::drawio`] en tire les équipements, les câbles et le reste. Un câble sans
-//! équipement à chaque bout est compté, jamais complété.
+//! Le fichier devient un seul schéma, avec toutes ses pages sauf celles d'arrière-plan, et le même compte rendu et les mêmes règles que pour
+//! draw.io : ce module met les formes à leur place, avec ce que leur maître leur donne, et [`crate::drawio`] en tire les équipements, les
+//! câbles, les zones, les textes et le reste. Un câble sans équipement à chaque bout est compté, jamais complété. Une page qui ne se lit
+//! pas est nommée, et les autres sont reprises.
 //!
 //! Le fichier n'est pas fiable. Il se lit en mémoire, sans rien ouvrir d'autre. Aucune formule n'est regardée ; un fichier qui porte des
 //! macros est refusé ; documents posés, contrôles et connexions à des données sont comptés, jamais ouverts.
@@ -15,9 +16,9 @@ mod shape;
 
 pub use crate::drawio::{Import, MAX_BYTES, MAX_PAGES, Page, Progress, Reason, Report, Taken, UnsureShape};
 
-use crate::drawio::page::{Left, read_cells};
+use crate::drawio::page::{Left, Read, read_cells};
 use crate::drawio::xml::Budget;
-use crate::drawio::{self, MAX_PAGE_NAME};
+use crate::drawio::{self, Gathered, MAX_PAGE_NAME};
 use archive::Archive;
 use kyf_model::shorten;
 use package::{Package, Relation};
@@ -96,7 +97,7 @@ impl std::error::Error for ImportError {}
 /// Lit un fichier Visio.
 ///
 /// # Errors
-/// Un fichier trop gros, illisible, abîmé, piégé, avec des macros, ou qui n'est pas un dessin `.vsdx`.
+/// Un fichier trop gros, illisible, abîmé, piégé, avec des macros, ou qui n'est pas un dessin `.vsdx` ; ou dont aucune page ne se lit.
 pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     read_with(bytes, |_| true)
 }
@@ -208,7 +209,7 @@ impl Reader<'_> {
         apart.add_count(Reason::Unknown, usize::from(file("comments").is_some()));
 
         let mut left = Left::default();
-        let mut pages = Vec::with_capacity(fronts.len());
+        let mut all = Gathered::default();
         let mut copied = page::MAX_COPIED;
         let mut shapes = 0;
         for (rank, listed_page) in fronts.iter().enumerate() {
@@ -221,30 +222,63 @@ impl Reader<'_> {
             if !watch(&progress) {
                 return Err(ImportError::Drawing(drawio::ImportError::Stopped));
             }
-            let sheet = self.sheet(listed_page.file.as_deref(), Some(rank + 1))?;
+            let number = rank + 1;
+            let sheet = match self.front(listed_page, number) {
+                Ok(sheet) => sheet,
+                Err(ImportError::Drawing(error)) => {
+                    let skipped = all.skip(listed_page.name.clone(), error);
+                    skipped.map_err(ImportError::Drawing)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             self.read_masters(&sheet, &mut || watch(&progress))?;
-            let hidden = &listed_page.hidden;
-            let flat = page::flatten(
+            let mut watch = || watch(&progress);
+            let page = self.page(
+                listed_page,
+                number,
                 &sheet,
-                &listed_page.settings,
-                hidden,
-                &self.shared,
-                &mut copied,
-                &mut || watch(&progress),
-            );
-            let flat = flat.map_err(ImportError::Drawing)?;
-            let page = read_cells(
-                flat.cells(),
-                rank + 1,
-                listed_page.name.clone(),
-                |report| flat.tell(report),
+                [&mut copied, &mut shapes],
                 &mut left,
-                &mut shapes,
-                &mut || watch(&progress),
+                &mut watch,
             );
-            pages.push(page.map_err(ImportError::Drawing)?);
+            all.add(number, page.map_err(ImportError::Drawing)?);
         }
-        Ok(Import { pages, apart })
+        all.finish(apart).map_err(ImportError::Drawing)
+    }
+
+    /// Le contenu d'une page ordinaire. Son fichier absent ou abîmé ne condamne qu'elle.
+    fn front(&mut self, page: &Listed, number: usize) -> Result<Sheet, ImportError> {
+        let broken = || ImportError::Drawing(drawio::ImportError::BrokenPage(number));
+        let file = page.file.as_deref().ok_or_else(broken)?;
+        self.sheet(Some(file), Some(number)).map_err(|error| match error {
+            ImportError::Damaged => broken(),
+            error => error,
+        })
+    }
+
+    /// Une page, une fois son contenu et ses maîtres lus.
+    fn page(
+        &self,
+        listed: &Listed,
+        number: usize,
+        sheet: &Sheet,
+        [copied, shapes]: [&mut usize; 2],
+        left: &mut Left,
+        watch: &mut dyn FnMut() -> bool,
+    ) -> Result<Read, drawio::ImportError> {
+        let (settings, hidden) = (&listed.settings, &listed.hidden);
+        let flat = page::flatten(sheet, settings, hidden, &self.shared, copied, watch)?;
+        let name = listed.name.clone();
+        read_cells(
+            flat.cells(),
+            number,
+            name,
+            |report| flat.tell(report),
+            left,
+            shapes,
+            watch,
+        )
     }
 
     /// Le contenu d'une page ou d'un maître. Sans fichier, il est vide.
@@ -349,18 +383,14 @@ impl Reader<'_> {
             let hidden = rows
                 .filter(is_hidden)
                 .filter_map(|row| Some(row.attribute("IX")?.trim().to_owned()));
-            let file = file_of(node, &links);
-            if file.is_none() {
-                // Une page sans contenu n'existe pas : même vide, elle a son fichier.
-                return Err(ImportError::Drawing(drawio::ImportError::BrokenPage(rank + 1)));
-            }
             pages.push(Listed {
                 name: if name.is_empty() {
                     format!("Page {}", rank + 1)
                 } else {
                     name
                 },
-                file,
+                // Une page sans contenu n'existe pas : même vide, elle a son fichier. Sans lui, elle est abîmée.
+                file: file_of(node, &links),
                 is_background: node.attribute("Background") == Some("1"),
                 settings: sheet.map(Cells::read).unwrap_or_default(),
                 hidden: hidden.collect(),
