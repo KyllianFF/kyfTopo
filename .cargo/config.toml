@@ -2,6 +2,6 @@
 xtask = "run --quiet --locked --package xtask --"
 
 # Le moteur C de Microsoft est dans le programme : un Windows neuf peut ne pas avoir VCRUNTIME140.dll (`docs/adr/0022-bibliotheques-de-windows.md`).
-# Une variable RUSTFLAGS remplacerait cette ligne : `kyf_desktop` refuse alors de se compiler pour livrer.
+# Une variable RUSTFLAGS remplacerait cette ligne : `kyf_windows`, donc tout programme, refuse alors de se compiler pour livrer.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
