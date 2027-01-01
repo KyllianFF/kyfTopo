@@ -398,8 +398,9 @@ impl Properties {
         let alert = refusal
             .as_ref()
             .map(|(_, why)| Note::new(Tone::Alert, why.clone()));
+        // Un avis ne parle pas de l'autre bout si sa case est décochée.
         let notes = union
-            .notes
+            .notes(!is_alone || form.both)
             .iter()
             .map(|text| Note::new(Tone::Warning, text.clone()));
         for note in alert.into_iter().chain(notes) {

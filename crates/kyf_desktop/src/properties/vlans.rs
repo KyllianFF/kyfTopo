@@ -103,6 +103,8 @@ struct Form {
     /// Le numéro se juge : on a quitté son champ, ou demandé à déclarer.
     is_judged: bool,
     had_number: bool,
+    /// Ce qu'on lui reproche a déjà été amené sous les yeux.
+    is_told: bool,
 }
 
 impl Form {

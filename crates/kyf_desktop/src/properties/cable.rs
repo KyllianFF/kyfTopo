@@ -459,6 +459,7 @@ impl Properties {
         let width = ((whole.width() - BETWEEN) / 2.0).floor();
         let mut bottom = whole.top();
         let mut said = Vec::new();
+        let mut responses = Vec::new();
         for (rank, (field, value)) in fields.iter().zip(&values).enumerate() {
             let left = whole.left() + rank as f32 * (width + BETWEEN);
             let place = Rect::from_min_max(pos2(left, whole.top()), pos2(left + width, whole.bottom()));
@@ -479,6 +480,7 @@ impl Properties {
             clip_node(&child, &response);
             bottom = bottom.max(rect.bottom());
             said.push(own);
+            responses.push(response);
         }
         ui.advance_cursor_after_rect(Rect::from_min_max(whole.min, pos2(whole.right(), bottom)));
         // Les phrases valent pour les deux champs ; un refus est le premier à se dire.
@@ -508,9 +510,14 @@ impl Properties {
             chips(ui, palette, &names, more);
         }
         self.links.named = Some((id.clone(), (names, more)));
-        for note in said.iter().flatten() {
-            ui.add_space(5.0);
-            note.show(ui, palette);
+        for (own, response) in said.iter().zip(&responses) {
+            for note in own {
+                ui.add_space(5.0);
+                let place = note.show(ui, palette).rect;
+                if note.tone == Tone::Alert {
+                    self.bring(ui, response, place);
+                }
+            }
         }
     }
 

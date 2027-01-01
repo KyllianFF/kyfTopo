@@ -475,6 +475,8 @@ pub enum Refusal {
         port: String,
         /// Le nom de l'agrégat.
         bundle: String,
+        /// Celui de leur équipement.
+        device: String,
     },
     /// Un agrégat a [`MIN_MEMBERS`] ports au moins.
     TooFewMembers,
@@ -635,9 +637,11 @@ impl fmt::Display for Refusal {
                 };
                 write!(f, "{} : port {port}, retenu par {why}", self.code())
             }
-            Self::InBundle { port, bundle } => {
-                write!(f, "{} : port {port}, déjà dans l'agrégat {bundle}", self.code())
-            }
+            Self::InBundle { port, bundle, device } => write!(
+                f,
+                "{} : port {port} de {device}, déjà dans l'agrégat {bundle}",
+                self.code()
+            ),
             Self::TooFewMembers => write!(f, "{} : agrégat de moins de {MIN_MEMBERS} ports", self.code()),
             Self::TooManyMembers => {
                 write!(f, "{} : agrégat de plus de {MAX_MEMBERS} ports", self.code())

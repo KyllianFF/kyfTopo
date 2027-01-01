@@ -1,6 +1,7 @@
 //! Réunir des câbles ou des ports en agrégat, puis le régler : ce que le tiroir en montre et ses phrases.
 
-use super::{device_named, port_named, quoted};
+use super::port_list::signed;
+use super::{cut, device_named, port_named, quoted};
 use crate::plan::Version;
 use crate::texts::{Notice, count, plain};
 use kyf_edit::{
@@ -8,7 +9,8 @@ use kyf_edit::{
     member_choices, plan, port_of, vlan_owner,
 };
 use kyf_model::{
-    Document, End, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId, PortVlans, Speed, one_line,
+    Aggregate, Document, End, Interface, Link, MAX_MEMBERS, MAX_SHORT_TEXT, Medium, ObjectId, PortVlans,
+    Speed, one_line,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -54,8 +56,8 @@ pub struct Cables {
 pub struct Union {
     /// L'agrégat d'un bout, puis celui de l'autre s'il peut se faire aussi.
     pub ends: Vec<UnionEnd>,
-    /// Ce qui se dit sans empêcher.
-    pub notes: Vec<String>,
+    /// Ce qui se dit sans empêcher : pour le premier bout seul, puis pour les deux.
+    notes: [Vec<String>; 2],
 }
 
 /// Un bout de ce que l'on peut réunir.
@@ -99,6 +101,11 @@ impl UnionEnd {
 }
 
 impl Union {
+    /// Ce qui se dit sans empêcher. `both` : l'autre bout se réunit aussi.
+    pub fn notes(&self, both: bool) -> &[String] {
+        &self.notes[usize::from(both)]
+    }
+
     /// La commande qui la fait, avec un nom par bout. Un bout sans nom n'est pas réuni.
     pub fn command(&self, names: &[String]) -> Command {
         let ends = self.ends.iter().zip(names);
@@ -173,7 +180,7 @@ fn vlans_of(document: &Document, link: &Link) -> String {
     let own = |end: &End| {
         let port = port_of(document, end)?;
         let vlans = vlans_on(document, &end.device, &port.id, port.vlans.as_ref());
-        Some(vlans.map(super::port_list::signed).unwrap_or_default())
+        Some(vlans.map(signed).unwrap_or_default())
     };
     match (own(&link.a), own(&link.b)) {
         (Some(a), Some(b)) if a == b => a,
@@ -268,6 +275,21 @@ pub fn unite_ports(document: &Document, device: &ObjectId, ports: &[ObjectId]) -
 }
 
 fn union(document: &Document, ends: Vec<BundleEnd>) -> Union {
+    Union {
+        notes: [1, 2].map(|count| doubts(document, &ends[..count.min(ends.len())])),
+        ends: ends
+            .into_iter()
+            .map(|end| UnionEnd {
+                device: device_of(document, &end.device),
+                ports: names(document, &end.device, &end.ports, " et "),
+                end,
+            })
+            .collect(),
+    }
+}
+
+/// Ce qui diffère entre les ports de ces bouts. Les VLAN qui ne seront pas gardés se disent ici, avant.
+fn doubts(document: &Document, ends: &[BundleEnd]) -> Vec<String> {
     let (mut kept, mut speeds) = (Vec::new(), false);
     for (rank, end) in ends.iter().enumerate() {
         let Some(device) = document.device(&end.device) else {
@@ -298,18 +320,11 @@ fn union(document: &Document, ends: Vec<BundleEnd>) -> Union {
         )),
     };
     let speeds = speeds.then(|| "Débits différents : un agrégat attend des ports pareils.".to_owned());
-    Union {
-        notes: vlans.into_iter().chain(speeds).collect(),
-        ends: ends
-            .into_iter()
-            .map(|end| UnionEnd {
-                device: device_of(document, &end.device),
-                ports: names(document, &end.device, &end.ports, " et "),
-                end,
-            })
-            .collect(),
-    }
+    vlans.into_iter().chain(speeds).collect()
 }
+
+/// Combien de signes d'une liste de VLAN se citent au plus.
+const MOST_LISTED: usize = 30;
 
 /// Combien de ports se nomment au plus dans une phrase.
 const MOST_NAMED: usize = 4;
@@ -447,7 +462,11 @@ pub fn members(document: &Document, bundle: &ObjectId) -> Vec<Member> {
             id: choice.id,
             name: super::whole_port_name(&choice.name),
             is_in: choice.is_in,
-            why: choice.block.as_ref().map(sentence),
+            why: choice.block.as_ref().map(|refused| match refused {
+                // Ils sont tous du même équipement.
+                Refusal::InBundle { port, bundle, .. } => inside(port, bundle, ""),
+                refused => sentence(refused),
+            }),
         })
         .collect()
 }
@@ -461,22 +480,38 @@ pub fn turn_member(bundle: &ObjectId, all: &[Member], port: &ObjectId) -> Comman
     }
 }
 
-/// Un port entre dans l'agrégat avec des VLAN à lui : à dire une fois que c'est fait. `None` : il n'en perd aucun.
+/// Un port entre dans l'agrégat ou en sort avec des VLAN à lui, et le plan en montre d'autres : à dire une fois que c'est fait. `None` :
+/// rien n'est remplacé ni mis de côté.
 pub fn entry_notice(document: &Document, command: &Command) -> Option<Notice> {
     let Command::SetMembers { bundle, ports } = command else {
         return None;
     };
     let own = document.aggregates().iter().find(|one| one.id == *bundle)?;
     let device = document.device(&own.device)?;
-    let mut lost = device.interfaces.iter().filter(|port| {
-        let enters = ports.contains(&port.id) && !own.members.contains(&port.id);
-        enters && port.vlans.is_some() && port.vlans != own.vlans
+    let said = device.interfaces.iter().find_map(|port| {
+        let (was, is_in) = (own.members.contains(&port.id), ports.contains(&port.id));
+        let vlans = port.vlans.as_ref().filter(|_| was != is_in)?;
+        let name = port_named(&port.name);
+        if replaces(document, own, port) {
+            let old = match &*cut(&signed(vlans), MOST_LISTED) {
+                "" => "des siens".to_owned(),
+                old => format!("de {old}"),
+            };
+            return Some(format!(
+                "Le port {name} prend les VLAN de l'agrégat, à la place {old}."
+            ));
+        }
+        (is_in && own.vlans.is_none())
+            .then(|| format!("Le port {name} garde ses VLAN, sans effet dans l'agrégat."))
     });
-    let port = lost.next()?;
-    Some(plain(format!(
-        "Le port {} prend les VLAN de l'agrégat.",
-        port_named(&port.name)
-    )))
+    said.map(plain)
+}
+
+/// Vrai si ce port, en entrant ou en sortant, laisse ses VLAN pour ceux de cet agrégat.
+fn replaces(document: &Document, own: &Aggregate, port: &Interface) -> bool {
+    // Celui qui suit un autre agrégat ne prend pas ceux de celui-ci.
+    let follows = vlan_owner(document, &own.device, &port.id).is_none_or(|one| one.id == own.id);
+    follows && own.vlans.is_some() && port.vlans.is_some() && port.vlans != own.vlans
 }
 
 /// Après « Réunir » : « Agrégat Po1 créé, avec 2 câbles. » `ends` : ce qui a été réuni.
@@ -510,10 +545,23 @@ pub fn united(document: &Document, report: &Report, ends: &[BundleEnd]) -> Notic
 /// Après « Défaire l'agrégat ». `before` : le schéma d'avant ; `now` : l'état d'après, que « Annuler » défait.
 pub fn unbundled(before: &Document, bundle: &ObjectId, now: Version) -> Option<Notice> {
     let own = before.aggregates().iter().find(|one| one.id == *bundle)?;
+    let ports = before
+        .device(&own.device)
+        .into_iter()
+        .flat_map(|device| &device.interfaces);
+    let ports: Vec<_> = ports.filter(|port| own.members.contains(&port.id)).collect();
+    let replaced = ports.iter().any(|port| replaces(before, own, port));
     let kept = match (own.members.len(), &own.vlans) {
-        (_, None) => String::new(),
+        (_, None) if ports.iter().all(|port| port.vlans.is_none()) => String::new(),
+        (1, None) => " Son port garde ses VLAN.".to_owned(),
+        (_, None) => " Ses ports gardent leurs VLAN.".to_owned(),
+        (1, _) if replaced => " Son port prend ses VLAN, à la place des siens.".to_owned(),
         (1, _) => " Son port garde ses VLAN.".to_owned(),
-        (ports, _) => format!(" Ses {} gardent ses VLAN.", ports_count(ports)),
+        (count, _) if replaced => format!(
+            " Ses {} prennent ses VLAN, à la place des leurs.",
+            ports_count(count)
+        ),
+        (count, _) => format!(" Ses {} gardent ses VLAN.", ports_count(count)),
     };
     Some(Notice {
         name: Some(format!("Agrégat {}", quoted(&own.name)).trim_end().to_owned()),
@@ -526,10 +574,10 @@ pub fn unbundled(before: &Document, bundle: &ObjectId, now: Version) -> Option<N
 /// Pourquoi cet agrégat ne se fait pas, ou ne change pas. `None` : ce refus n'est pas d'ici.
 pub(super) fn refusal(refusal: &Refusal) -> Option<String> {
     Some(match refusal {
-        Refusal::InBundle { port, bundle } => match &*quoted(bundle) {
-            "" => format!("Le port {} est déjà dans un agrégat.", port_named(port)),
-            bundle => format!("Le port {} est déjà dans l'agrégat {bundle}.", port_named(port)),
-        },
+        Refusal::InBundle { port, bundle, device } => {
+            let device = format!(" de {}", quoted(&device_named(device)));
+            inside(port, bundle, &device)
+        }
         Refusal::TooFewMembers => "Un agrégat réunit au moins deux ports.".to_owned(),
         Refusal::TooManyMembers => format!("Un agrégat a {MAX_MEMBERS} ports au plus."),
         Refusal::EmptyBundleName => "Un agrégat doit avoir un nom.".to_owned(),
@@ -552,6 +600,15 @@ pub(super) fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::LinksApart => "Ces câbles ne relient pas les deux mêmes équipements.".to_owned(),
         _ => return None,
     })
+}
+
+/// `of` : « de SW-Core », ou rien quand on le sait déjà.
+fn inside(port: &str, bundle: &str, of: &str) -> String {
+    let port = port_named(port);
+    match &*quoted(bundle) {
+        "" => format!("Le port {port}{of} est déjà dans un agrégat."),
+        bundle => format!("Le port {port}{of} est déjà dans l'agrégat {bundle}."),
+    }
 }
 
 /// La phrase d'un refus, quel qu'il soit.

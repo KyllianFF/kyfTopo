@@ -92,7 +92,7 @@ fn pair(window: &mut Window) -> Vec<ObjectId> {
 }
 
 /// Le tiroir des deux câbles.
-fn both(window: &mut Window) -> Vec<ObjectId> {
+pub(crate) fn both(window: &mut Window) -> Vec<ObjectId> {
     twin(window);
     let links = pair(window);
     alt_enter(window);
@@ -662,6 +662,50 @@ fn twins_of_core(window: &Window) -> Vec<String> {
         port.unwrap().name.clone()
     };
     ports.map(name).collect()
+}
+
+/// Décochée, la case retire aussi de l'avis ce qui ne parle que de l'autre bout.
+#[test]
+fn l_avis_ne_parle_que_de_ce_qui_se_reunit() {
+    let mut window = wide();
+    twin(&mut window);
+    let before = document(&window);
+    let mut devices = before.devices().to_vec();
+    let far = id(&window, "SW-Etage1");
+    let double = before
+        .links()
+        .iter()
+        .find(|link| link.id == ObjectId::new("double"))
+        .unwrap();
+    let end = [&double.a, &double.b]
+        .into_iter()
+        .find(|end| end.device == far)
+        .unwrap();
+    let device = devices.iter_mut().find(|device| device.id == far).unwrap();
+    let port = device
+        .interfaces
+        .iter_mut()
+        .find(|port| Some(&port.id) == end.interface.as_ref());
+    port.unwrap().vlans = None;
+    put(
+        &mut window,
+        Document::new("Siège", devices, before.links().to_vec()).unwrap(),
+    );
+    let names = twins_of_core(&window);
+    let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+    chosen_ports(&mut window, &names);
+    press(&mut window, Role::Button, UNITE);
+    assert!(shown(&window, "VLAN différents"));
+    let case = {
+        let all = window.query_all_by_role(Role::CheckBox);
+        let mut all = all.filter_map(|node| node.accesskit_node().label());
+        all.find(|label| label.starts_with("Aussi sur SW-Etage1"))
+            .unwrap()
+    };
+    press(&mut window, Role::CheckBox, &case);
+    assert!(!shown(&window, "VLAN différents"));
+    press(&mut window, Role::CheckBox, &case);
+    assert!(shown(&window, "VLAN différents"));
 }
 
 /// Depuis les ports : un nom, la case de l'autre bout, puis l'agrégat se montre déplié en tête de l'onglet, et se défait.

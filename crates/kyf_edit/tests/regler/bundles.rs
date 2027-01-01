@@ -128,6 +128,7 @@ fn des_cables_qui_ne_vont_pas_ensemble_disent_pourquoi() {
     let inside = Refusal::InBundle {
         port: "p1".to_owned(),
         bundle: "Po1".to_owned(),
+        device: "a".to_owned(),
     };
     assert_eq!(refused(&office, &both), inside);
     // Deux bouts sur le même équipement ne se prennent pas deux fois le même port.
@@ -189,14 +190,33 @@ fn defaire_ecrit_les_vlan_de_l_agregat_sur_ses_ports() {
         bare, start,
         "réunir puis défaire ne change rien entre deux ports pareils"
     );
-    // Un agrégat sans VLAN n'en laisse aucun : le plan n'en montrait pas.
     let office = office();
-    let two = made(&office, &Command::Unbundle { bundle: id("po2") });
-    assert_eq!(port(&two, "a", "p3").vlans, None);
     let one = made(&office, &Command::Unbundle { bundle: id("po1") });
     assert_eq!(port(&one, "a", "p2").vlans, trunk("10,20"));
     let gone = Command::Unbundle { bundle: id("perdu") };
     assert_eq!(refused(&office, &gone), Refusal::UnknownObject(id("perdu")));
+}
+
+/// Un fichier peut laisser des VLAN sous un agrégat qui n'en a pas : ils restent à leurs ports, qu'ils entrent, sortent, ou que l'agrégat
+/// se défasse.
+#[test]
+fn sous_un_agregat_sans_vlan_chaque_port_garde_les_siens() {
+    let own = [("p8", "8"), ("p9", "9"), ("p10", "10,40"), ("p11", "77")];
+    let own = own.map(|(port, list)| ("a", port, trunk(list)));
+    let bare = vec![Aggregate::new(id("po"), id("a"), "Po1", ids("p8 p9 p10"))];
+    let start = with_vlans(&pair(), &own).with_aggregates(bare).unwrap();
+    let kept = |document: &Document| {
+        for (device, name, vlans) in &own {
+            assert_eq!(port(document, device, name).vlans, *vlans, "{name}");
+        }
+    };
+    let more = made(&start, &members("po", "p8 p9 p10 p11"));
+    assert_eq!(more.aggregates()[0].vlans, None);
+    kept(&more);
+    let less = made(&more, &members("po", "p9 p11"));
+    kept(&less);
+    kept(&made(&less, &Command::Unbundle { bundle: id("po") }));
+    kept(&made(&start, &Command::Unbundle { bundle: id("po") }));
 }
 
 #[test]
@@ -235,7 +255,7 @@ fn les_ports_d_un_agregat_changent_et_un_port_qui_sort_garde_ses_vlan() {
     assert_eq!(refused(&start, &members("po1", "p1")), Refusal::TooFewMembers);
     assert!(matches!(
         refused(&start, &members("po1", "p1 p2 p3")),
-        Refusal::InBundle { port, bundle } if port == "p3" && bundle == "Po2"
+        Refusal::InBundle { port, bundle, .. } if port == "p3" && bundle == "Po2"
     ));
     assert!(matches!(
         refused(&start, &members("po1", "p1 p2 p9")),
@@ -353,6 +373,30 @@ fn un_agregat_a_soixante_quatre_ports_au_plus() {
         refused(&next, &members(one.as_str(), &all)),
         Refusal::TooManyMembers
     );
+}
+
+/// Le nombre se voit avant le reste : le menu d'un clic droit le demande à chaque image.
+#[test]
+fn trop_de_cables_se_disent_sans_les_trier() {
+    let names: Vec<String> = (0..=MAX_MEMBERS).map(|rank| format!("p{rank}")).collect();
+    let device = |name: &str| Device::new(id(name), "switch", name, Position { x: 0.0, y: 0.0 });
+    // Leurs ports manquent : ce n'est pas la première chose à dire.
+    let end = |device: &str| End {
+        device: id(device),
+        interface: None,
+    };
+    let links = names
+        .iter()
+        .map(|name| Link::new(id(name), end("a"), end("b"), Medium::Copper));
+    let start = Document::new("Grand", vec![device("a"), device("b")], links.collect()).unwrap();
+    assert_eq!(
+        ends(&start, &names.join(" ")).unwrap_err(),
+        Refusal::TooManyMembers
+    );
+    assert!(matches!(
+        ends(&start, &names[1..].join(" ")),
+        Err(Refusal::NoPort { .. })
+    ));
 }
 
 /// La liste qui change les ports d'un agrégat dit ce que dirait la commande.

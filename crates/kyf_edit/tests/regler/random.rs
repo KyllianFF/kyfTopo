@@ -295,7 +295,16 @@ fn des_agregats_au_hasard_restent_justes() {
                 );
                 for member in &one.members {
                     let port = ports.iter().find(|port| port.id == *member).unwrap();
-                    assert_eq!(port.vlans, None, "{command:?}");
+                    // Il n'a les siens que sous un agrégat qui n'en avait pas quand il est entré.
+                    let had = |document: &Document| {
+                        let device = document.device(&one.device).unwrap();
+                        let port = device.interfaces.iter().find(|port| port.id == *member);
+                        port.unwrap().vlans.clone()
+                    };
+                    assert!(
+                        port.vlans.is_none() || port.vlans == had(&document),
+                        "{command:?}"
+                    );
                     assert!(seen.insert((&one.device, member)), "{command:?}");
                 }
             }
@@ -306,8 +315,9 @@ fn des_agregats_au_hasard_restent_justes() {
                     let is_in = vlan_owner(&next, &after.id, &new.id).is_some();
                     let is_set = matches!(command, Command::SetLinkVlans { .. });
                     if !is_set && !is_in {
-                        let (old, new) = (shown(&document, &before.id, old), shown(&next, &after.id, new));
-                        assert_eq!(old, new, "{command:?}");
+                        // D'un agrégat sans VLAN, il sort avec les siens.
+                        let was = shown(&document, &before.id, old).or_else(|| old.vlans.clone());
+                        assert_eq!(was, shown(&next, &after.id, new), "{command:?}");
                     }
                 }
             }

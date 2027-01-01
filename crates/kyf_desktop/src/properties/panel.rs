@@ -587,6 +587,9 @@ impl Properties {
         for note in notes {
             ui.add_space(5.0);
             let response = note.show(ui, palette);
+            if note.tone == Tone::Alert {
+                self.bring(ui, field, response.rect);
+            }
             if let Some(to) = note.to {
                 self.own.push(response.id);
                 if response.clicked() {
@@ -594,6 +597,20 @@ impl Properties {
                 }
             }
         }
+    }
+
+    /// Un champ vient d'être refusé : l'amène sous les yeux avec sa raison, une seule fois.
+    pub(super) fn bring(&mut self, ui: &Ui, field: &Response, why: Rect) {
+        let is_own = self.active.as_ref().is_some_and(|active| active.id() == field.id);
+        if !is_own || ui.is_sizing_pass() || !std::mem::take(&mut self.explains) {
+            return;
+        }
+        // Son libellé aussi, et sous la bande des ports choisis si elle est là.
+        let top = field.rect.top() - SMALL_HEIGHT;
+        let is_in_band = self.bulk_field().is_some();
+        let covered = if is_in_band { 0.0 } else { self.covered() };
+        let whole = field.rect.union(why).with_min_y(top - covered);
+        ui.scroll_to_rect(whole.expand2(vec2(0.0, 6.0)), None);
     }
 
     #[allow(clippy::too_many_arguments)]

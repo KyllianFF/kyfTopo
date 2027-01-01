@@ -1,7 +1,8 @@
 //! Réunir des ports en agrégat, le régler, le défaire.
 //!
 //! Les VLAN d'un agrégat sont sur lui, pas sur ses ports : en entrant, un port lui laisse les siens ; en sortant, il en prend une copie.
-//! Rien ne change donc sur le plan quand un agrégat se fait ou se défait entre deux ports pareils.
+//! Rien ne change donc sur le plan quand un agrégat se fait ou se défait entre deux ports pareils. Un agrégat sans VLAN n'en donne ni
+//! n'en prend : ses ports gardent les leurs, en entrant comme en sortant.
 
 use crate::port::Edit;
 use crate::ports::{Usage, natural};
@@ -57,6 +58,10 @@ pub fn bundle_ends(document: &Document, links: &HashSet<&ObjectId>) -> Result<[B
         if pair[0].device != a.device || pair[1].device != b.device {
             return Err(Refusal::LinksApart);
         }
+    }
+    // Avant de chercher leurs ports et de les ranger : il peut y en avoir des milliers.
+    if pairs.len() > MAX_MEMBERS {
+        return Err(Refusal::TooManyMembers);
     }
     for (rank, side) in [(0, Side::Source), (1, Side::Destination)] {
         if pairs.iter().any(|pair| port_of(document, pair[rank]).is_none()) {
@@ -143,7 +148,7 @@ pub fn create(document: &Document, ends: &[BundleEnd], ids: &mut Ids) -> Result<
                 .iter()
                 .find(|one| one.device == own.id && one.members.contains(port))
             {
-                return Err(in_bundle(&own.interfaces[which], other));
+                return Err(in_bundle(own, &own.interfaces[which], other));
             }
             let after = edit.devices.entry(rank).or_insert_with(|| own.clone());
             let given = after.interfaces[which].vlans.take();
@@ -192,7 +197,9 @@ pub fn set_members(document: &Document, id: &ObjectId, ports: &[ObjectId]) -> Re
     let gate = Gate::new(document, whose);
     for port in members.iter().filter(|port| !own.members.contains(port)) {
         let which = gate.enter(port)?;
-        after.interfaces[which].vlans = None;
+        if own.vlans.is_some() {
+            after.interfaces[which].vlans = None;
+        }
     }
     let gone: Vec<&ObjectId> = own
         .members
@@ -233,9 +240,12 @@ fn bundle<'a>(document: &'a Document, id: &ObjectId) -> Result<(usize, &'a Aggre
         .ok_or_else(|| Refusal::UnknownObject(id.clone()))
 }
 
-/// Ces ports sortent de cet agrégat : ses VLAN s'écrivent sur eux, même s'il n'en a pas. Ceux d'un port qui suit un autre agrégat ne
-/// venaient pas de celui-ci.
+/// Ces ports sortent de cet agrégat : ses VLAN s'écrivent sur eux. S'il n'en a pas, chacun garde les siens. Ceux d'un port qui suit un
+/// autre agrégat ne venaient pas de celui-ci.
 fn leave(document: &Document, own: &Aggregate, device: &mut Device, ports: &[&ObjectId]) {
+    if own.vlans.is_none() {
+        return;
+    }
     let follows =
         |port: &ObjectId| vlan_owner(document, &own.device, port).is_some_and(|one| one.id == own.id);
     for port in &mut device.interfaces {
@@ -278,7 +288,7 @@ impl<'a> Gate<'a> {
     /// Pourquoi ce port n'entre pas.
     fn stop(&self, port: &Interface) -> Option<Refusal> {
         if let Some(other) = self.owners.get(&port.id) {
-            return Some(in_bundle(port, other));
+            return Some(in_bundle(self.device, port, other));
         }
         let cables = self.usage.cable_count(&port.id) + usize::from(port.wired_elsewhere);
         let block = if port.kind == PortKind::Radio {
@@ -340,8 +350,9 @@ pub fn member_choices(document: &Document, id: &ObjectId) -> Result<Vec<MemberCh
     Ok(ports.map(choice).collect())
 }
 
-fn in_bundle(port: &Interface, bundle: &Aggregate) -> Refusal {
+fn in_bundle(device: &Device, port: &Interface, bundle: &Aggregate) -> Refusal {
     Refusal::InBundle {
+        device: device.name.clone(),
         port: port.name.clone(),
         bundle: bundle.name.clone(),
     }

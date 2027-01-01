@@ -227,6 +227,7 @@ impl Vlans {
             color: details::next_color(see.session.document()),
             is_judged: false,
             had_number: false,
+            is_told: false,
         });
         (self.enters, self.resets) = (Some(Enter::Number), true);
     }
@@ -672,7 +673,13 @@ impl Vlans {
                 node.set_description(why.clone());
             });
             inner.add_space(5.0);
-            Note::new(Tone::Alert, why).show(inner, palette);
+            let place = Note::new(Tone::Alert, why).show(inner, palette).rect;
+            if !std::mem::replace(&mut form.is_told, true) {
+                let whole = Rect::from_min_max(row.min, place.max);
+                inner.scroll_to_rect(whole.expand2(vec2(0.0, 6.0)), None);
+            }
+        } else {
+            form.is_told = false;
         }
 
         inner.add_space(ROWS);
@@ -705,7 +712,7 @@ impl Vlans {
                     return;
                 }
                 Err(why) => {
-                    form.is_judged = true;
+                    (form.is_judged, form.is_told) = (true, false);
                     self.said = why;
                     self.enters = Some(Enter::Number);
                     ui.ctx().request_repaint();

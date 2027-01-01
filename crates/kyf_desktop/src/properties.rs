@@ -227,6 +227,8 @@ pub struct Properties {
     /// Sa place, quand il se voit.
     room: Option<Room>,
     active: Option<Active>,
+    /// Un refus vient d'arriver : son champ et sa raison doivent se voir ensemble.
+    explains: bool,
     /// Le dernier champ quitté avait changé.
     had_typed: bool,
     enters: Option<Enter>,
@@ -382,7 +384,7 @@ impl Properties {
 
     /// La saisie est refusée : le champ la garde, et dit pourquoi.
     pub fn refuse(&mut self, typed: Typed, value: String, why: String) {
-        self.enters = Some(Enter::Own(typed.field.clone()));
+        (self.enters, self.explains) = (Some(Enter::Own(typed.field.clone())), true);
         self.active = Some(Active {
             typed,
             value,

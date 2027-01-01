@@ -103,7 +103,7 @@ fn deux_cables_se_reunissent_aux_deux_bouts_en_un_seul_pas() {
     let start = office();
     let mut session = Session::new(start.clone());
     let union = details::unite_cables(session.document(), &ids(&["l1", "l2"])).unwrap();
-    assert!(union.notes.is_empty());
+    assert!(union.notes(true).is_empty());
     let shown: Vec<_> = union
         .ends
         .iter()
@@ -171,25 +171,37 @@ fn un_nom_different_a_chaque_bout_se_dit() {
 fn ce_qui_differe_se_dit_sans_empecher() {
     let union = details::unite_cables(&office(), &ids(&["l1", "l3"])).unwrap();
     assert_eq!(
-        union.notes,
+        union.notes(true),
         [
             "VLAN différents : ceux des ports 1/3 et 1/1 seront gardés.",
             "Débits différents : un agrégat attend des ports pareils."
         ]
     );
     let union = details::unite_ports(&office(), &id("SW-Core"), &ids(&["SW-Core 1/3", "SW-Core 1/5"]));
+    let union = union.unwrap();
     assert_eq!(
-        union.unwrap().notes[0],
+        union.notes(true)[0],
         "VLAN différents : ceux des ports 1/3 et 1/1 seront gardés."
+    );
+    // « Aussi sur… » décochée : l'avis ne parle plus que de ce bout.
+    assert_eq!(
+        union.notes(false)[0],
+        "VLAN différents : ceux du port 1/3 seront gardés."
     );
     // Seul l'autre bout diffère : il est nommé.
     let mut devices = office().devices().to_vec();
     devices[1].interfaces[1].vlans = None;
     let other = Document::new("Bureau", devices, office().links().to_vec()).unwrap();
     assert_eq!(
-        details::unite_cables(&other, &ids(&["l1", "l2"])).unwrap().notes,
+        details::unite_cables(&other, &ids(&["l1", "l2"]))
+            .unwrap()
+            .notes(true),
         ["VLAN différents : ceux du port 1/1 de SW-Etage1 seront gardés."]
     );
+    let ports = ids(&["SW-Core 1/3", "SW-Core 1/4"]);
+    let union = details::unite_ports(&other, &id("SW-Core"), &ports).unwrap();
+    assert!(union.notes(false).is_empty());
+    assert_eq!(union.notes(true).len(), 1);
 }
 
 #[test]
@@ -208,12 +220,17 @@ fn chaque_refus_a_sa_phrase() {
     let taken = with_bundles(&[("Po1", "SW-Core", &["1/3", "1/6"], None)]);
     assert_eq!(
         no(&taken, &["l1", "l2"]),
-        "Le port 1/3 est déjà dans l'agrégat Po1."
+        "Le port 1/3 de SW-Core est déjà dans l'agrégat Po1."
+    );
+    let far = with_bundles(&[("Po1", "SW-Etage1", &["1/2", "1/8"], None)]);
+    assert_eq!(
+        no(&far, &["l1", "l2"]),
+        "Le port 1/2 de SW-Etage1 est déjà dans l'agrégat Po1."
     );
     let nameless = with_bundles(&[("", "SW-Core", &["1/3", "1/6"], None)]);
     assert_eq!(
         no(&nameless, &["l1", "l2"]),
-        "Le port 1/3 est déjà dans un agrégat."
+        "Le port 1/3 de SW-Core est déjà dans un agrégat."
     );
 
     let mut devices = start.devices().to_vec();
@@ -331,13 +348,39 @@ fn defaire_dit_ce_que_gardent_les_ports_et_s_annule() {
         details::unbundled(&before, &id(name), session.version()).unwrap()
     };
     let said = undo(&mut session, "SW-Core Po1");
-    assert_eq!(text(&said), "Agrégat Po1 défait. Ses 2 ports gardent ses VLAN.");
+    // Ses ports en avaient d'autres dessous : c'est dit.
+    assert_eq!(
+        text(&said),
+        "Agrégat Po1 défait. Ses 2 ports prennent ses VLAN, à la place des leurs."
+    );
     assert_eq!((said.undoes, said.removes), (Some(session.version()), true));
     assert_eq!(session.document().devices()[0].interfaces[0].vlans, trunk);
     let said = undo(&mut session, "SW-Etage1 Po2");
-    assert_eq!(text(&said), "Agrégat Po2 défait.");
+    assert_eq!(text(&said), "Agrégat Po2 défait. Ses ports gardent leurs VLAN.");
     assert!(session.undo().unwrap() && session.undo().unwrap());
     assert_eq!(session.document(), &start);
+
+    // Faits ici, leurs VLAN sont sur l'agrégat : ils les gardent. Sans VLAN, il n'y a rien à en dire.
+    for (has_vlans, wanted) in [
+        (true, "Agrégat Po1 défait. Ses 2 ports gardent ses VLAN."),
+        (false, "Agrégat Po1 défait."),
+    ] {
+        let mut devices = office().devices().to_vec();
+        if !has_vlans {
+            for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+                port.vlans = None;
+            }
+        }
+        let own = Document::new("Bureau", devices, office().links().to_vec()).unwrap();
+        let mut session = Session::new(own);
+        let union = details::unite_cables(session.document(), &ids(&["l1", "l2"])).unwrap();
+        play(
+            &mut session,
+            &union.command(&["Po1".to_owned(), "Po1".to_owned()]),
+        );
+        let made = session.document().aggregates()[0].id.clone();
+        assert_eq!(text(&undo(&mut session, made.as_str())), wanted);
+    }
 }
 
 #[test]
@@ -363,19 +406,143 @@ fn les_ports_d_un_agregat_se_changent_un_a_un() {
     );
     let enter = details::turn_member(&bundle, &all, &id("SW-Core 1/5"));
     let said = details::entry_notice(&start, &enter).unwrap();
-    assert_eq!(text(&said), "Le port 1/5 prend les VLAN de l'agrégat.");
+    assert_eq!(
+        text(&said),
+        "Le port 1/5 prend les VLAN de l'agrégat, à la place de U 10."
+    );
     let mut session = Session::new(start.clone());
     play(&mut session, &enter);
     assert_eq!(session.document().aggregates()[0].members.len(), 3);
     let all = details::members(session.document(), &bundle);
     assert!(all.iter().all(|one| one.why.is_none()));
-    let leave = details::turn_member(&bundle, &all, &id("SW-Core 1/3"));
+    // Il sort avec ceux de l'agrégat, qu'il avait pris en entrant : rien de plus à dire.
+    let leave = details::turn_member(&bundle, &all, &id("SW-Core 1/5"));
     assert_eq!(details::entry_notice(session.document(), &leave), None);
     play(&mut session, &leave);
-    assert_eq!(session.document().devices()[0].interfaces[0].vlans, trunk);
+    assert_eq!(session.document().devices()[0].interfaces[2].vlans, trunk);
     // Un port sans VLAN n'en perd pas.
     let quiet = details::turn_member(&bundle, &details::members(&start, &bundle), &id("SW-Core 1/6"));
     assert_eq!(details::entry_notice(&start, &quiet), None);
+}
+
+/// Un agrégat venu d'un fichier, sans VLAN, sur des ports qui en ont : rien ne s'efface, et ce qui se remplace se dit.
+#[test]
+fn les_vlan_des_ports_ne_se_perdent_pas_en_silence() {
+    let bundle = id("SW-Core Po1");
+    let own = |session: &Session, rank: usize| session.document().devices()[0].interfaces[rank].vlans.clone();
+    let start = with_bundles(&[("Po1", "SW-Core", &["1/3", "1/4"], None)]);
+    let mut session = Session::new(start.clone());
+    let all = details::members(&start, &bundle);
+    let enter = details::turn_member(&bundle, &all, &id("SW-Core 1/5"));
+    assert_eq!(
+        text(&details::entry_notice(&start, &enter).unwrap()),
+        "Le port 1/5 garde ses VLAN, sans effet dans l'agrégat."
+    );
+    play(&mut session, &enter);
+    let before = session.document().clone();
+    play(
+        &mut session,
+        &Command::Unbundle {
+            bundle: bundle.clone(),
+        },
+    );
+    for rank in 0..3 {
+        assert_eq!(own(&session, rank), start.devices()[0].interfaces[rank].vlans);
+    }
+    let said = details::unbundled(&before, &bundle, session.version()).unwrap();
+    assert_eq!(text(&said), "Agrégat Po1 défait. Ses ports gardent leurs VLAN.");
+
+    // Il a des VLAN, et ses ports en avaient d'autres dessous : en sortant, ils prennent les siens.
+    let trunk = vlans(PortMode::Trunk, None, Some("7"));
+    let start = with_bundles(&[("Po1", "SW-Core", &["1/3", "1/4", "1/5"], trunk.clone())]);
+    let mut session = Session::new(start.clone());
+    let all = details::members(&start, &bundle);
+    let leave = details::turn_member(&bundle, &all, &id("SW-Core 1/5"));
+    assert_eq!(
+        text(&details::entry_notice(&start, &leave).unwrap()),
+        "Le port 1/5 prend les VLAN de l'agrégat, à la place de U 10."
+    );
+    play(&mut session, &leave);
+    assert_eq!(own(&session, 2), trunk);
+    let before = session.document().clone();
+    play(
+        &mut session,
+        &Command::Unbundle {
+            bundle: bundle.clone(),
+        },
+    );
+    let said = details::unbundled(&before, &bundle, session.version()).unwrap();
+    assert_eq!(
+        text(&said),
+        "Agrégat Po1 défait. Ses 2 ports prennent ses VLAN, à la place des leurs."
+    );
+}
+
+/// Réunir puis défaire rend les mêmes ports, quand rien n'a été annoncé comme remplacé. Entrer puis sortir aussi, si le port avait des
+/// VLAN et qu'aucune phrase ne l'a dit.
+#[test]
+fn reunir_puis_defaire_rend_les_memes_ports() {
+    let some = [
+        None,
+        vlans(PortMode::Access, Some(10), None),
+        vlans(PortMode::Trunk, None, Some("10,40,99")),
+        vlans(PortMode::Trunk, Some(1), None),
+    ];
+    let mut dice = 0x9e37_79b9_u64;
+    let mut roll = |sides: usize| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        usize::try_from(dice % 1_000).unwrap() % sides
+    };
+    let (mut same, mut told, mut turned) = (0, 0, 0);
+    for _ in 0..1_000 {
+        let base = office();
+        let mut devices = base.devices().to_vec();
+        for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+            port.vlans.clone_from(&some[roll(2) * (1 + roll(3))]);
+        }
+        let start = Document::new("Hasard", devices, base.links().to_vec()).unwrap();
+        let links: &[&str] = [&["l1", "l2"][..], &["l1", "l3"], &["l1", "l2", "l3"]][roll(3)];
+        let union = details::unite_cables(&start, &ids(links)).unwrap();
+        let is_told = union.notes(true).iter().any(|note| note.starts_with("VLAN"));
+        let mut session = Session::new(start.clone());
+        play(
+            &mut session,
+            &union.command(&["Po1".to_owned(), "Po1".to_owned()]),
+        );
+        let bundle = session.document().aggregates()[0].clone();
+        // Un port de plus, puis le même de moins.
+        let free = id("SW-Core 1/7");
+        let all = details::members(session.document(), &bundle.id);
+        let before = session.document().clone();
+        let enter = details::turn_member(&bundle.id, &all, &free);
+        let replaced =
+            details::entry_notice(&before, &enter).is_some_and(|said| text(&said).contains("prend"));
+        play(&mut session, &enter);
+        let all = details::members(session.document(), &bundle.id);
+        play(&mut session, &details::turn_member(&bundle.id, &all, &free));
+        let at = |document: &Document| document.devices()[0].interfaces[4].vlans.clone();
+        if at(&start).is_some() && !replaced {
+            assert_eq!(session.document(), &before);
+            turned += 1;
+        }
+        while let Some(one) = session.document().aggregates().first().map(|one| one.id.clone()) {
+            play(&mut session, &Command::Unbundle { bundle: one });
+        }
+        if is_told {
+            told += 1;
+            continue;
+        }
+        for (now, was) in session.document().devices().iter().zip(start.devices()) {
+            let others = |ports: &[kyf_model::Interface]| -> Vec<_> {
+                ports.iter().filter(|port| port.id != free).cloned().collect()
+            };
+            assert_eq!(others(&now.interfaces), others(&was.interfaces));
+        }
+        same += 1;
+    }
+    assert!(same > 40 && told > 100 && turned > 30, "{same} {told} {turned}");
 }
 
 #[test]
