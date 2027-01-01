@@ -109,6 +109,8 @@ pub struct Session {
     kept: Arc<Kept>,
     /// Les octets de son fichier, s'il ne peut que se copier.
     original: Option<Arc<[u8]>>,
+    /// GARDE : le schéma entier, si l'on n'en voit que la première page.
+    pub(crate) whole: Option<Arc<Document>>,
     access: Access,
     /// Vrai si rien ne peut l'enregistrer : on regarde seulement.
     frozen: bool,
@@ -226,6 +228,7 @@ impl Session {
             plan: Arc::new(plan),
             kept: Arc::default(),
             original: None,
+            whole: None,
             access: Access::Write,
             frozen: false,
             history: History::default(),
@@ -287,6 +290,11 @@ impl Session {
             kept: Arc::clone(&self.kept),
             original: self.original.clone(),
             memory: Arc::clone(&self.memory),
+            not_yet: match self.access {
+                Access::NotYet(why) => Some(why),
+                _ => None,
+            },
+            whole: self.whole.clone(),
         }
     }
 

@@ -2,7 +2,7 @@
 
 use crate::Dice;
 use crate::session::{drawings, picture, settle};
-use kyf_app::files::{self, Access};
+use kyf_app::files::{self, Access, NotYet};
 use kyf_app::samples;
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, LinkSetting};
@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
+const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
 const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
@@ -101,6 +102,7 @@ fn un_schema_travaille_se_rouvre_avec_les_memes_traces() {
 
 #[test]
 fn l_inconnu_survit_a_cent_commandes_puis_a_leur_annulation() {
+    // GARDE : à refaire aussi sur `PAGES` quand un tel schéma se modifiera.
     let first = save(&reopen(WITNESS));
     let mut dice = Dice(0xf11e);
     for _ in 0..20 {
@@ -181,6 +183,44 @@ fn un_schema_plus_recent_ne_change_pas() {
     assert!(session.draft().is_none() && session.live().is_none() && !session.is_changed());
     assert_eq!(session.saving().bytes(None).unwrap_err().code(), "FMT-016");
     assert_eq!(reopen(WITNESS).access(), &Access::Write);
+}
+
+/// GARDE : seule la première page se montre, et rien ne se modifie.
+#[test]
+fn un_schema_de_plusieurs_pages_se_regarde_seulement() {
+    let mut session = reopen(PAGES);
+    assert_eq!(session.access(), &Access::NotYet(NotYet::Pages));
+    let shown = session.document().clone();
+    let names: Vec<&str> = shown.devices().iter().map(|device| &*device.name).collect();
+    assert_eq!(names, ["COEUR", "ETAGE", "ACCUEIL"]);
+    assert!(shown.pages().is_empty());
+    // Chacun à sa place sur cette page, et les seuls câbles qui s'y dessinent.
+    assert_eq!(shown.devices()[1].position, Position { x: 200.0, y: 120.0 });
+    assert_eq!(shown.links().len(), 4);
+
+    session.select_all();
+    let objects = session.selection().to_vec();
+    let by = Position { x: 20.0, y: 0.0 };
+    let commands = [
+        Command::Delete {
+            objects: objects.clone(),
+        },
+        Command::Move {
+            objects: objects.clone(),
+            by,
+        },
+        Command::Rename {
+            device: objects[0].clone(),
+            name: "Autre".to_owned(),
+        },
+    ];
+    for command in commands {
+        assert_eq!(session.play(&command), Err(Refused::ReadOnly));
+    }
+    assert_eq!(session.start_drag(objects), Err(Refused::ReadOnly));
+    assert!(!session.undo().unwrap() && !session.is_changed());
+    assert_eq!(*session.document(), shown);
+    assert_eq!(session.saving().bytes(None).unwrap_err().code(), "FMT-016");
 }
 
 #[test]

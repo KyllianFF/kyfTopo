@@ -14,7 +14,7 @@ use crate::files::{
 };
 use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
-use kyf_model::{Counted, ModelError};
+use kyf_model::{Counted, Document, ModelError};
 use kyf_storage::{Cause, Reason};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -459,7 +459,11 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
                 buttons: buttons.to_vec(),
             });
         }
-        State::ReadOnly(lock) => (Tone::Warning, "Lecture seule.", locked(lock).to_owned(), &[COPY]),
+        State::ReadOnly(lock) => {
+            let session = tab.session();
+            let text = locked(lock, session.whole.as_deref().unwrap_or(session.document()));
+            (Tone::Warning, "Lecture seule.", text, &[COPY])
+        }
         State::Unkept => {
             let is_full = |failure: Option<&Failure>| failure.and_then(Failure::cause) == Some(Cause::Full);
             let is_heavy = exceeds(tab);
@@ -503,14 +507,20 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-fn locked(lock: Lock) -> &'static str {
-    match lock {
+/// `whole` : le schéma entier, même si l'on n'en voit qu'une page.
+fn locked(lock: Lock, whole: &Document) -> String {
+    let text = match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
-    }
+        Lock::NotYet(why) => crate::guard::banner(why),
+    };
+    // GARDE.
+    let unseen = [crate::guard::unseen(whole), crate::relations::unseen(whole)];
+    let all = unseen.into_iter().flatten().chain([text.to_owned()]);
+    all.collect::<Vec<_>>().join(" ")
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».
@@ -533,8 +543,16 @@ pub struct Phrase {
     pub button: Option<Button>,
 }
 
-/// Essayer de modifier un schéma que l'on regarde seulement.
-pub fn read_only() -> Phrase {
+/// Essayer de modifier un schéma que l'on regarde seulement, pour cette raison. Une copie ne se modifierait pas mieux s'il vient d'une autre
+/// version, ou si celle-ci ne sait pas encore faire.
+pub fn read_only(lock: Option<Lock>) -> Phrase {
+    if let Some(Lock::Newer | Lock::NotYet(_)) = lock {
+        return phrase(
+            None,
+            "Lecture seule : cette version de kyfTopo ne peut pas modifier ce schéma.",
+            None,
+        );
+    }
     phrase(
         None,
         "Lecture seule : enregistrez une copie pour la modifier.",
@@ -1308,6 +1326,12 @@ fn limit(error: &FormatError) -> Option<String> {
             Counted::Aggregates => "agrégats",
             Counted::Interfaces => "ports",
             Counted::Waypoints => "points de passage",
+            Counted::Pages => "pages",
+            Counted::Presences => "équipements, comptés sur chaque page,",
+            Counted::Traces => "tracés de câbles hors de leur page",
+            Counted::Areas => "zones",
+            Counted::Notes => "textes et notes",
+            Counted::Relations => "relations",
         };
         format!(
             "Il dépasse ce que kyfTopo accepte : {} {what} au plus.",
@@ -1320,6 +1344,10 @@ fn limit(error: &FormatError) -> Option<String> {
             "devices" => most(Counted::Devices),
             "links" => most(Counted::Links),
             "aggregates" => most(Counted::Aggregates),
+            "pages" => most(Counted::Pages),
+            "areas" => most(Counted::Areas),
+            "notes" => most(Counted::Notes),
+            "relations" => most(Counted::Relations),
             _ => "Il dépasse ce que kyfTopo accepte.".to_owned(),
         }),
         FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge) => Some(TOO_LARGE.to_owned()),
@@ -1494,7 +1522,8 @@ mod tests {
             Trouble::Refused,
         ];
         let others = [State::NoFile, State::Modified, State::Writing, State::Unkept];
-        let locks = [Lock::Attribute, Lock::Right, Lock::Newer].map(State::ReadOnly);
+        let pages = Lock::NotYet(crate::files::NotYet::Pages);
+        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, pages].map(State::ReadOnly);
         assert_eq!(state(State::Saved), "enregistré");
         for one in troubles
             .map(State::Trouble)

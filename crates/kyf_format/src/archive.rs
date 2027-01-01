@@ -48,6 +48,19 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Son contenu, s'il tient en `most` octets.
+    pub fn content(&self, most: usize) -> Option<Vec<u8>> {
+        let found = Found {
+            name: &self.name,
+            method: self.method,
+            crc: self.crc,
+            size: self.size,
+            data: &self.data,
+            fault: None,
+        };
+        found.read("images", most).ok()
+    }
+
     /// Mémoire estimée, en octets.
     pub fn weight(&self) -> usize {
         size_of::<Self>() + self.name.len() + self.data.len()

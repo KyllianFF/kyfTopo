@@ -1036,6 +1036,30 @@ fn un_double_clic_sur_un_numero_ne_touche_pas_au_plan() {
     assert!(seen > 20 && moved > 0, "{seen} {moved}");
 }
 
+/// Une image lente reçoit le premier relâchement et le second appui ensemble : le point se choisit quand même.
+#[test]
+fn un_double_clic_dans_une_image_lente_choisit_son_point() {
+    let mut window = sized([1280.0, 800.0], planche());
+    enter(&mut window);
+    zoom(&mut window, 0.7);
+    let all = marks(&window);
+    let (_, place) = all.iter().find(|(name, _)| name == "2").unwrap();
+    let pos = place.center();
+    window.event(Event::PointerMoved(pos));
+    window.step();
+    for events in [vec![true], vec![false, true], vec![false]] {
+        for pressed in events {
+            // Directement : `event` donnerait une image à chacun.
+            let event = button(PointerButton::Primary, pos, pressed);
+            window.input_mut().events.push(event);
+        }
+        window.step();
+    }
+    settle(&mut window);
+    assert!(chosen(&window).is_some_and(|point| point.starts_with("2, ")));
+    assert!(!window.ctx.text_edit_focused());
+}
+
 /// Un numéro reste sous le pointeur qui l'atteint : rien ne se survole dessous.
 #[test]
 fn un_numero_reste_sous_le_pointeur() {

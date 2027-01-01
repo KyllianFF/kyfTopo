@@ -18,3 +18,5 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 flate2.workspace = true
 crc32fast.workspace = true
+# Le nom d'une image est l'empreinte de son contenu.
+sha2.workspace = true

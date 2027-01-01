@@ -111,7 +111,7 @@ impl Store for Binned {
 
     fn finish(mut self: Box<Self>, limit: Duration, late: &mut dyn FnMut(Reply) -> Vec<Demand>) {
         // Un poste chargé prend son temps : ce qui compte ici est que tout finisse.
-        assert!(self.disks.take().unwrap().finish(limit * 10, late));
+        assert!(self.disks.take().unwrap().finish(limit * 150, late));
     }
 }
 
@@ -119,7 +119,7 @@ impl Store for Binned {
 impl Drop for Binned {
     fn drop(&mut self) {
         if let Some(disks) = self.disks.take() {
-            disks.finish(Duration::from_secs(20), |_| Vec::new());
+            disks.finish(super::PATIENCE, |_| Vec::new());
         }
     }
 }

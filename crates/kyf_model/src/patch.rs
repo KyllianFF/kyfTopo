@@ -1,8 +1,8 @@
 //! Une différence entre deux documents : ce qui part, ce qui arrive, et à quel rang.
 
 use crate::{
-    Aggregate, Cabling, Device, Document, Interface, LabelSettings, Link, ModelError, ObjectId, PortVlans,
-    Vlan,
+    Aggregate, Area, Cabling, Device, Document, Interface, LabelSettings, Link, ModelError, Note, ObjectId,
+    Page, PortVlans, Relation, Vlan,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -82,12 +82,20 @@ impl Settings {
 /// Une différence entière. Elle s'applique avec [`Document::apply`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Patch {
+    /// Les pages qui changent. Changer la première a une suite : voir [`crate::Page`].
+    pub pages: Vec<Change<Page>>,
     /// Les équipements qui changent.
     pub devices: Vec<Change<Device>>,
     /// Les câbles qui changent.
     pub links: Vec<Change<Link>>,
     /// Les agrégats qui changent.
     pub aggregates: Vec<Change<Aggregate>>,
+    /// Les zones qui changent.
+    pub areas: Vec<Change<Area>>,
+    /// Les notes qui changent.
+    pub notes: Vec<Change<Note>>,
+    /// Les relations qui changent. Retirer un équipement demande de retirer les siennes.
+    pub relations: Vec<Change<Relation>>,
     /// Le reste du document, avant et après. `None` : il ne change pas.
     pub settings: Option<Box<(Settings, Settings)>>,
 }
@@ -104,9 +112,13 @@ impl Patch {
             changes.iter().map(turned).collect()
         }
         Self {
+            pages: all(&self.pages),
             devices: all(&self.devices),
             links: all(&self.links),
             aggregates: all(&self.aggregates),
+            areas: all(&self.areas),
+            notes: all(&self.notes),
+            relations: all(&self.relations),
             settings: self
                 .settings
                 .as_deref()
@@ -123,7 +135,14 @@ impl Patch {
             .settings
             .as_deref()
             .is_none_or(|(before, after)| before == after);
-        is_same && none(&self.devices) && none(&self.links) && none(&self.aggregates)
+        is_same
+            && none(&self.pages)
+            && none(&self.devices)
+            && none(&self.links)
+            && none(&self.aggregates)
+            && none(&self.areas)
+            && none(&self.notes)
+            && none(&self.relations)
     }
 
     /// Une estimation de la mémoire qu'elle occupe, en octets.
@@ -139,7 +158,9 @@ impl Patch {
         }
         let settings = self.settings.as_deref();
         let settings = settings.map_or(0, |(before, after)| before.weight() + after.weight());
-        size_of::<Self>() + settings + all(&self.devices) + all(&self.links) + all(&self.aggregates)
+        let objects = all(&self.devices) + all(&self.links) + all(&self.aggregates);
+        let drawn = all(&self.areas) + all(&self.notes) + all(&self.relations);
+        size_of::<Self>() + settings + all(&self.pages) + objects + drawn
     }
 }
 
@@ -149,9 +170,13 @@ impl Document {
     pub fn changes_to(&self, other: &Self) -> Patch {
         let (before, after) = (Settings::of(self), Settings::of(other));
         Patch {
+            pages: between(&self.pages, &other.pages, |page| &page.id),
             devices: between(&self.devices, &other.devices, |device| &device.id),
             links: between(&self.links, &other.links, |link| &link.id),
             aggregates: between(&self.aggregates, &other.aggregates, |aggregate| &aggregate.id),
+            areas: between(&self.areas, &other.areas, |area| &area.id),
+            notes: between(&self.notes, &other.notes, |note| &note.id),
+            relations: between(&self.relations, &other.relations, |relation| &relation.id),
             settings: (before != after).then(|| Box::new((before, after))),
         }
     }
@@ -161,11 +186,15 @@ impl Document {
     /// # Errors
     /// [`ModelError::PatchMismatch`] si un objet d'avant n'est pas à sa place, égal, ou si un rang d'après n'existe pas, ou si le
     /// reste du document n'est pas celui d'avant ;
-    /// sinon ce que [`Document::new`] refuse.
+    /// sinon ce que [`Document::paged`] refuse.
     pub fn apply(&self, patch: &Patch) -> Result<Self, ModelError> {
+        let pages = replaced(&self.pages, &patch.pages, |page| &page.id)?;
         let devices = replaced(&self.devices, &patch.devices, |device| &device.id)?;
         let links = replaced(&self.links, &patch.links, |link| &link.id)?;
         let aggregates = replaced(&self.aggregates, &patch.aggregates, |aggregate| &aggregate.id)?;
+        let areas = replaced(&self.areas, &patch.areas, |area| &area.id)?;
+        let notes = replaced(&self.notes, &patch.notes, |note| &note.id)?;
+        let relations = replaced(&self.relations, &patch.relations, |relation| &relation.id)?;
         let own = Settings::of(self);
         let settings = match patch.settings.as_deref() {
             Some((before, _)) if *before != own => {
@@ -174,9 +203,12 @@ impl Document {
             Some((_, after)) => after.clone(),
             None => own,
         };
-        Ok(Self::new(settings.title, devices, links)?
+        Ok(Self::paged(settings.title, pages, devices, links)?
             .with_aggregates(aggregates)?
             .with_vlans(settings.vlans)?
+            .with_areas(areas)?
+            .with_notes(notes)?
+            .with_relations(relations)?
             .with_cabling(settings.cabling)
             .with_labels(settings.labels))
     }
@@ -276,6 +308,17 @@ fn vlans(vlans: Option<&PortVlans>) -> usize {
         .map_or(0, |list| block(list.size()))
 }
 
+// Les pages que citent un équipement ou un câble partagent le texte de leur identifiant avec celles du document.
+impl Weigh for Page {
+    fn own(&self) -> usize {
+        text(Some(&self.name))
+    }
+
+    fn shared(&self) -> usize {
+        id(&self.id)
+    }
+}
+
 impl Weigh for Device {
     fn own(&self) -> usize {
         let port = |port: &Interface| {
@@ -283,6 +326,8 @@ impl Weigh for Device {
         };
         text(Some(&self.name))
             + text(self.address.as_ref())
+            + self.group.as_ref().map_or(0, id)
+            + block(size_of_val(self.elsewhere.as_slice()))
             + block(size_of_val(self.interfaces.as_slice()))
             + self.interfaces.iter().map(port).sum::<usize>()
     }
@@ -294,7 +339,11 @@ impl Weigh for Device {
 
 impl Weigh for Link {
     fn own(&self) -> usize {
+        let others = self.elsewhere.iter();
+        let others = others.map(|trace| block(size_of_val(trace.waypoints.as_slice())));
         block(size_of_val(self.waypoints.as_slice()))
+            + block(size_of_val(self.elsewhere.as_slice()))
+            + others.sum::<usize>()
     }
 
     // Ses bouts citent les identifiants des équipements : seul le sien compte.
@@ -306,6 +355,42 @@ impl Weigh for Link {
 impl Weigh for Aggregate {
     fn own(&self) -> usize {
         text(Some(&self.name)) + block(size_of_val(self.members.as_slice())) + vlans(self.vlans.as_ref())
+    }
+
+    fn shared(&self) -> usize {
+        id(&self.id)
+    }
+}
+
+// Son groupe n'est partagé avec personne de sûr : il compte pour elle.
+impl Weigh for Area {
+    fn own(&self) -> usize {
+        text(Some(&self.name)) + self.group.as_ref().map_or(0, id)
+    }
+
+    fn shared(&self) -> usize {
+        id(&self.id)
+    }
+}
+
+impl Weigh for Note {
+    fn own(&self) -> usize {
+        text(Some(&self.text)) + self.group.as_ref().map_or(0, id)
+    }
+
+    fn shared(&self) -> usize {
+        id(&self.id)
+    }
+}
+
+impl Weigh for Relation {
+    fn own(&self) -> usize {
+        let others = self.elsewhere.iter();
+        let others = others.map(|course| block(size_of_val(course.waypoints.as_slice())));
+        text(Some(&self.name))
+            + block(size_of_val(self.waypoints.as_slice()))
+            + block(size_of_val(self.elsewhere.as_slice()))
+            + others.sum::<usize>()
     }
 
     fn shared(&self) -> usize {
