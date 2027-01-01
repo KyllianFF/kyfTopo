@@ -104,3 +104,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - L'étiquette « Départ » d'un câble en main ne couvre plus les VLAN écrits sur les câbles voisins.
 - Dans le filtre des ports, Ctrl+Y remet ce que Ctrl+Z vient d'y défaire. S'il est vide et n'a rien à remettre, Ctrl+Y rétablit le dernier changement du schéma.
 - À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.
+- En contraste élevé, le cadre de plusieurs équipements choisis ne passe plus sur leur nom.

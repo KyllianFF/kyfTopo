@@ -387,7 +387,7 @@ fn aucun_cadre_ne_coupe_le_nom() {
                 window.run();
                 window.key_press(Key::Tab);
                 window.run();
-                if window.state().session().name_place().is_none() {
+                if window.state().session().name_place(&device.id).is_none() {
                     continue;
                 }
                 let mut tries = 0;
@@ -511,5 +511,124 @@ fn apres_un_cable_la_fenetre_reduite_montre_tout() {
         window.set_size(vec2(size[0] * 0.7, size[1] * 0.8));
         settle(&mut window);
         assert!(shows_all(&window), "{size:?}");
+    }
+}
+
+/// Un poste entouré de trop près à droite, à gauche et dessous : son nom va au-dessus.
+fn crowd() -> Vec<Device> {
+    let around = [
+        (0.0, 0.0),
+        (60.0, 0.0),
+        (-60.0, 0.0),
+        (0.0, 60.0),
+        (60.0, 60.0),
+        (-60.0, 60.0),
+        (200.0, 0.0),
+    ];
+    let named = around.into_iter().enumerate().map(|(rank, (x, y))| {
+        let id = ObjectId::new(format!("p{rank}"));
+        Device::new(id, "pc", format!("POSTE-{rank}"), Position { x, y })
+    });
+    named.collect()
+}
+
+/// En contraste élevé, chaque équipement choisi a son cadre, seul ou non : il ne passe jamais sur son nom, de quelque côté qu'il soit.
+#[test]
+fn plusieurs_choisis_gardent_leur_nom() {
+    use kyf_scene::label::Side;
+    let ink = theme::color(kyf_scene::theme::Theme::Contrast, kyf_scene::Token::Selection);
+    let mut sides = Vec::new();
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        for document in [
+            Sample::Siege.document(),
+            Sample::Generated(500).document(),
+            Document::new("Serré", crowd(), Vec::new()).unwrap(),
+        ] {
+            let mut window = build(builder(Theme::Light, size, 1.0), Sample::Empty);
+            *window.state_mut().session_mut() = Session::new(document);
+            theme::set_contrast(&window.ctx, true);
+            settle(&mut window);
+            window.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+            window.run();
+            let fitted = window.state().session().view().zoom;
+            for zoom in [fitted, 0.4, 0.6, 1.0, 2.0] {
+                let session = window.state_mut().session_mut();
+                session.zoom_to(
+                    zoom,
+                    Point::new(f64::from(size[0]) / 2.0, f64::from(size[1]) / 2.0),
+                );
+                // Dans la foule, les cadres des voisins se couvriraient : celui du milieu, et un autre au loin.
+                let crowded = ["p0", "p6"].map(ObjectId::new);
+                if session
+                    .document()
+                    .device(&crowded[1])
+                    .is_some_and(|device| device.name == "POSTE-6")
+                {
+                    session.select_only(crowded);
+                } else {
+                    session.select_all();
+                }
+                settle(&mut window);
+                let session = window.state().session();
+                let point = |point: Point| pos2(point.x as f32, point.y as f32);
+                let on_window = |place: Rect| egui::Rect::from_min_max(point(place.min), point(place.max));
+                let (mut inks, mut texts) = (Vec::new(), Vec::new());
+                for clipped in &window.output().shapes {
+                    match &clipped.shape {
+                        // Les quatre côtés du cadre, puis ses coins pleins.
+                        Shape::Rect(own) if own.stroke.color == ink && own.stroke.width == 2.0 => {
+                            let (inner, outer) = (own.rect, own.rect.expand(2.0));
+                            inks.extend([
+                                outer.with_max_x(inner.left()),
+                                outer.with_min_x(inner.right()),
+                                outer.with_max_y(inner.top()),
+                                outer.with_min_y(inner.bottom()),
+                            ]);
+                        }
+                        Shape::Rect(own) if own.fill == ink && own.rect.size() == vec2(7.0, 7.0) => {
+                            inks.push(own.rect);
+                        }
+                        Shape::Text(own) => texts.push(own.visual_bounding_rect()),
+                        _ => {}
+                    }
+                }
+                let screen = window.ctx.content_rect();
+                for device in session
+                    .selection()
+                    .iter()
+                    .filter_map(|id| session.document().device(id))
+                {
+                    let icon = on_window(session.place(&device.id).unwrap());
+                    let (Some(text), true) = (session.text_place(&device.id), screen.contains_rect(icon))
+                    else {
+                        continue;
+                    };
+                    let text = on_window(text);
+                    // Son cadre à lui, et non celui d'un voisin.
+                    let near = inks.iter().filter(|part| icon.expand(10.0).contains_rect(**part));
+                    let near: Vec<_> = near.collect();
+                    assert!(near.len() >= 4, "{size:?} {zoom} {} : sans cadre", device.name);
+                    for letters in texts.iter().filter(|own| text.contains(own.center())) {
+                        let cut = near
+                            .iter()
+                            .find(|part| part.intersect(letters.shrink(1.0)).is_positive());
+                        assert!(
+                            cut.is_none(),
+                            "{size:?} {zoom} {} : {cut:?} {letters:?}",
+                            device.name
+                        );
+                    }
+                    let labels = session.scene().items.iter().filter_map(|item| match &item.shape {
+                        kyf_scene::Shape::Label(label) if *item.object == *device.id.as_str() => Some(label),
+                        _ => None,
+                    });
+                    let shown = labels.filter(|label| session.view().label(label).is_some());
+                    sides.extend(shown.map(|label| label.side));
+                }
+            }
+        }
+    }
+    for side in [Side::Right, Side::Left, Side::Below, Side::Above] {
+        assert!(sides.contains(&side), "{side:?}");
     }
 }

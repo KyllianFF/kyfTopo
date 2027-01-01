@@ -978,24 +978,23 @@ impl Session {
         self.revealed.cut = cut.collect();
     }
 
-    /// Le côté et la place à l'écran du nom de l'équipement choisi, s'il est seul et s'écrit à ce zoom.
-    pub fn name_place(&self) -> Option<(Side, Rect)> {
-        let id = self.alone()?;
+    /// Le côté et la place à l'écran du nom de cet équipement, s'il s'écrit à ce zoom et là où le plan le montre.
+    pub fn name_place(&self, id: &ObjectId) -> Option<(Side, Rect)> {
         let rank = self.plan.document().rank(id)?;
-        if self.aside.contains(&Target::Device(rank)) {
+        let own = Target::Device(rank);
+        if self.aside.contains(&own) {
             return None;
         }
-        let revealed = self
-            .revealed
-            .items
-            .iter()
-            .filter(|(item, _)| *item.object == *id.as_str());
-        let revealed = revealed.filter_map(|(item, target)| match (&item.shape, target) {
-            (Shape::Label(label), Target::Device(_)) => Some(label),
-            _ => None,
-        });
-        revealed
-            .chain(self.labels_of(id))
+        let revealed = self.revealed.items.iter().filter(|(_, target)| *target == own);
+        // Ses éléments à lui, et non toute la scène : des centaines d'équipements choisis le demandent à chaque image.
+        let written = self.plan.ties.written(rank).iter();
+        let written = written.filter_map(|item| self.scene().items.get(*item));
+        let labels = revealed.map(|(item, _)| item).chain(written);
+        labels
+            .filter_map(|item| match &item.shape {
+                Shape::Label(label) => Some(label),
+                _ => None,
+            })
             .find_map(|label| Some((label.side, self.view.label(label)?.place)))
     }
 
@@ -1813,7 +1812,7 @@ mod tests {
             for id in &ids {
                 session.zoom_to(zoom, Point::default());
                 session.reveal(id);
-                let (_, place) = session.name_place().unwrap();
+                let (_, place) = session.name_place(id).unwrap();
                 let screen = Rect::from_points(Point::default(), Point::new(900.0, 700.0));
                 assert!(place.intersects(&screen), "{id:?} à {zoom}");
             }
