@@ -2,12 +2,12 @@
 
 use crate::{at, done, id, ids, refused};
 use kyf_edit::{
-    Command, Counted, Ids, LinkSetting, Plug, PlugPort, PortBlock, Refusal, Side, Transaction, plan, ports,
-    reconnect_ports,
+    Command, Counted, Ids, LinkSetting, Plug, PlugPort, PortBlock, Refusal, Side, Transaction, plan,
+    port_changes, ports, reconnect_ports,
 };
 use kyf_model::{
     Aggregate, CableShape, Cabling, Device, Document, End, Interface, Landing, Link, MAX_INTERFACES, Medium,
-    PortKind, Speed,
+    PortKind, PortMode, PortVlans, Speed,
 };
 
 /// Trois switchs de quatre ports. « ab » est réglé à la main et tient un agrégat de A ; « bc » occupe un port de B et un de C.
@@ -288,4 +288,239 @@ fn le_support_et_le_coude_se_reglent_seuls() {
     let (objects, setting) = (ids("ab z"), LinkSetting::Medium(Medium::Usb));
     let unknown = refused(&start, &Command::SetLink { objects, setting });
     assert_eq!(unknown, Refusal::UnknownObject(id("z")));
+}
+
+/// Le menu dit quel port ce bout occupe déjà. Il se choisit toujours : c'est ne rien changer.
+#[test]
+fn le_menu_montre_le_port_en_place() {
+    let start = net();
+    let own = |document: &Document, device: &str, side: Side| {
+        let menu = reconnect_ports(document, &id(device), &id("ab"), side).unwrap();
+        let own = menu.ports.iter().filter(|port| port.is_own);
+        let own: Vec<_> = own.map(|port| (port.id.clone(), port.block.clone())).collect();
+        (own, menu.free)
+    };
+    assert_eq!(own(&start, "A", Side::Source), (vec![(id("i1"), None)], 4));
+    assert_eq!(own(&start, "B", Side::Destination), (vec![(id("i1"), None)], 3));
+    // Un autre équipement n'en a pas, ni l'autre bout, ni un câble en main.
+    assert!(own(&start, "C", Side::Source).0.is_empty());
+    let menu = ports(&start, &id("A"), None, None).unwrap();
+    assert!(!menu.ports.iter().any(|port| port.is_own));
+    // Même si un autre câble y est aussi, comme un vieux fichier le permet.
+    let mut links = start.links().to_vec();
+    let mut twin = links[0].clone();
+    twin.id = id("twin");
+    links.push(twin);
+    let start = Document::new("", start.devices().to_vec(), links).unwrap();
+    assert_eq!(own(&start, "A", Side::Source).0, [(id("i1"), None)]);
+    let same = elsewhere("ab", Side::Source, on("A", "i1"));
+    let nothing = plan(&start, &same, &mut Ids::seeded(1)).unwrap();
+    assert_eq!(nothing, Transaction::default());
+}
+
+/// Les VLAN d'un câble sont écrits sur ses ports. Sur le même équipement, un port sans réglage prend ceux du port quitté ; un port
+/// réglé garde les siens. Un autre équipement ne reçoit rien.
+#[test]
+fn les_vlan_suivent_le_cable_sur_le_meme_equipement() {
+    let start = net();
+    let vlans = |mode| PortVlans {
+        mode,
+        untagged: None,
+        tagged: None,
+    };
+    let (trunk, access) = (vlans(PortMode::Trunk), vlans(PortMode::Access));
+    let mut devices = start.devices().to_vec();
+    devices[0].interfaces[0].vlans = Some(trunk.clone());
+    devices[0].interfaces[1].vlans = Some(access.clone());
+    let start = Document::new("", devices, start.links().to_vec()).unwrap();
+    let added = Plug {
+        device: id("A"),
+        port: PlugPort::New(PortKind::Fiber),
+    };
+    let unnamed = Plug {
+        device: id("A"),
+        port: PlugPort::Unnamed,
+    };
+    for (to, expected) in [
+        (on("A", "i3"), Some(&trunk)),
+        (added, Some(&trunk)),
+        (on("A", "i2"), Some(&access)),
+        (on("C", "i1"), None),
+        (unnamed, None),
+    ] {
+        let (next, _) = done(
+            &start,
+            &elsewhere("ab", Side::Source, to.clone()),
+            &mut Ids::seeded(1),
+        );
+        let end = &next.links()[0].a;
+        let device = next.device(&end.device).unwrap();
+        let mut ports = device.interfaces.iter();
+        let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
+        let port = port.and_then(|port| port.vlans.as_ref());
+        assert_eq!(port, expected, "{to:?}");
+        // Le port quitté garde les siens, et rien d'autre ne change.
+        let left = &next.device(&id("A")).unwrap().interfaces;
+        assert_eq!(
+            (&left[0], &left[1]),
+            (
+                &start.devices()[0].interfaces[0],
+                &start.devices()[0].interfaces[1]
+            )
+        );
+        assert_eq!(next.devices()[1], start.devices()[1]);
+    }
+}
+
+fn change(link: &str, side: Side, port: PlugPort) -> Command {
+    Command::ChangePort {
+        link: id(link),
+        side,
+        port,
+    }
+}
+
+fn existing(port: &str) -> PlugPort {
+    PlugPort::Existing(id(port))
+}
+
+fn trunk() -> PortVlans {
+    PortVlans {
+        mode: PortMode::Trunk,
+        untagged: None,
+        tagged: None,
+    }
+}
+
+/// Changer un port n'entre pas dans un agrégat et n'en sort pas. Glisser un bout le peut toujours, sans reprendre de VLAN.
+#[test]
+fn un_agregat_ne_change_pas_de_port() {
+    let start = net();
+    let bundled = |side, port: &str, name: &str| Refusal::PortBlocked {
+        side,
+        port: port.to_owned(),
+        block: PortBlock::Bundled(name.to_owned()),
+    };
+    // « ab » part de l'agrégat de A : aucun port ne lui convient, ni ajouté, ni du même agrégat, ni le sien.
+    for port in [
+        existing("i1"),
+        existing("i2"),
+        existing("i3"),
+        PlugPort::New(PortKind::Copper),
+        PlugPort::Unnamed,
+    ] {
+        let refusal = refused(&start, &change("ab", Side::Source, port));
+        assert_eq!(refusal, bundled(Side::Source, "1/1", "Po1"));
+        assert_eq!(refusal.code(), "EDT-015");
+    }
+    let menu = port_changes(&start, &id("ab"), Side::Source);
+    assert_eq!(menu, Err(bundled(Side::Source, "1/1", "Po1")));
+    // Un port d'agrégat se refuse aussi au câble qui n'y est pas, même quand rien n'y est branché.
+    let mut devices = start.devices().to_vec();
+    devices[2].interfaces[0].vlans = Some(trunk());
+    let lone = |members: &str| {
+        let group = Aggregate::new(id("po2"), id("C"), "Po2", ids(members));
+        let links = vec![Link::new(
+            id("bc"),
+            start.links()[1].a.clone(),
+            End {
+                device: id("C"),
+                interface: Some(id("i1")),
+            },
+            Medium::Copper,
+        )];
+        let document = Document::new("", devices.clone(), links).unwrap();
+        document.with_aggregates(vec![group]).unwrap()
+    };
+    let start = lone("i2 i3");
+    let menu = port_changes(&start, &id("bc"), Side::Destination).unwrap();
+    let blocks: Vec<_> = menu.ports.iter().map(|port| port.block.clone()).collect();
+    let held = Some(PortBlock::Bundled("Po2".to_owned()));
+    assert_eq!(blocks, [None, held.clone(), held, None]);
+    assert_eq!((menu.free, menu.proposed), (2, Some(id("i4"))));
+    let refusal = refused(&start, &change("bc", Side::Destination, existing("i3")));
+    assert_eq!(refusal, bundled(Side::Destination, "1/3", "Po2"));
+
+    // À la main, tout reste permis : ni les ports ni les agrégats ne changent.
+    for (start, port) in [(lone("i2 i3"), "i3"), (lone("i1 i2"), "i4")] {
+        let command = elsewhere("bc", Side::Destination, on("C", port));
+        let (next, _) = done(&start, &command, &mut Ids::seeded(1));
+        assert_eq!(next.links()[0].b.interface, Some(id(port)));
+        assert_eq!(
+            (next.devices(), next.aggregates()),
+            (start.devices(), start.aggregates())
+        );
+    }
+}
+
+/// Un autre câble lit les VLAN d'un port partagé : on n'y écrit jamais rien.
+#[test]
+fn un_port_partage_ne_recoit_pas_de_vlan() {
+    for is_elsewhere in [false, true] {
+        let start = net();
+        let mut devices = start.devices().to_vec();
+        devices[1].interfaces[0].vlans = Some(trunk());
+        // Le port 2 de B porte déjà « bc » ; ou un câble d'une autre page.
+        let shared = if is_elsewhere { 2 } else { 1 };
+        devices[1].interfaces[shared].shared = true;
+        devices[1].interfaces[shared].wired_elsewhere = is_elsewhere;
+        // Partagé sans câble, il en attend d'autres.
+        devices[1].interfaces[3].shared = true;
+        let start = Document::new("", devices, start.links().to_vec()).unwrap();
+        for port in [start.devices()[1].interfaces[shared].id.as_str(), "i4"] {
+            for command in [
+                change("ab", Side::Destination, existing(port)),
+                elsewhere("ab", Side::Destination, on("B", port)),
+            ] {
+                let (next, _) = done(&start, &command, &mut Ids::seeded(1));
+                assert_eq!(next.links()[0].b.interface, Some(id(port)));
+                assert_eq!(next.devices(), start.devices());
+            }
+        }
+    }
+}
+
+/// Un câble qui boucle sur son équipement peut changer de port, sauf pour celui de son autre bout.
+#[test]
+fn une_boucle_reste_une_boucle() {
+    let start = net();
+    let mut devices = start.devices().to_vec();
+    devices[0].interfaces[0].vlans = Some(trunk());
+    let mut link = start.links()[0].clone();
+    link.b = End {
+        device: id("A"),
+        interface: Some(id("i2")),
+    };
+    let start = Document::new("", devices, vec![link]).unwrap();
+    for (side, other, name) in [(Side::Source, "i2", "1/2"), (Side::Destination, "i1", "1/1")] {
+        let menu = port_changes(&start, &id("ab"), side).unwrap();
+        let blocked: Vec<_> = menu.ports.iter().filter(|port| port.block.is_some()).collect();
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            (&blocked[0].id, &blocked[0].block),
+            (&id(other), &Some(PortBlock::OtherEnd))
+        );
+        let refusal = refused(&start, &change("ab", side, existing(other)));
+        let block = PortBlock::OtherEnd;
+        let port = name.to_owned();
+        assert_eq!(refusal, Refusal::PortBlocked { side, port, block });
+        assert_eq!(
+            refused(&start, &elsewhere("ab", side, on("A", other))),
+            Refusal::SamePort
+        );
+        for port in [existing("i3"), PlugPort::New(PortKind::Copper)] {
+            let (next, report) = done(&start, &change("ab", side, port), &mut Ids::seeded(1));
+            let (old, new) = (&start.links()[0], &next.links()[0]);
+            let kept = match side {
+                Side::Source => (&old.b, &new.b),
+                Side::Destination => (&old.a, &new.a),
+            };
+            assert_eq!(kept.0, kept.1);
+            assert!(new.a.device == new.b.device && new.a.interface != new.b.interface);
+            assert_eq!(report.linked.unwrap().devices, ["A", "A"]);
+        }
+    }
+    // Une boucle ne se crée toujours pas.
+    let to = elsewhere("ab", Side::Destination, on("A", "i4"));
+    assert_eq!(refused(&net(), &to), Refusal::SameDevice);
 }

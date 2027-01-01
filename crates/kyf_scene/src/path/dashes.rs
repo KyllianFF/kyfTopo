@@ -4,7 +4,8 @@
 //!   tirets, quels que soient leur sens et leur longueur.
 //! - Un pont et un coin sont pleins, avec une amorce de chaque côté. Un motif fin, lui, continue dans un coin.
 //! - Une courbe n'a pas de segment droit : son motif part de son début.
-//! - Un reste trop court rejoint ce qu'il touche, ou disparaît.
+//! - Un câble finit toujours par un plein, qui touche presque l'équipement. Un motif de points finit par un point.
+//! - Un reste trop court rejoint ce qu'il touche.
 //! - Un câble survolé garde les mêmes morceaux : chacun perd en longueur ce que le trait gagne en épaisseur.
 
 use super::{Leg, Path, Pen, Step, distance};
@@ -30,6 +31,11 @@ impl Dashing {
     pub fn is_fine(&self) -> bool {
         let [full, gap, other, last] = self.lengths;
         full.max(other) <= gap.min(last)
+    }
+
+    /// Le motif n'a-t-il que des points ? Ses pleins ne sont pas plus longs que larges.
+    fn is_dotted(&self, width: f64) -> bool {
+        self.lengths[0].max(self.lengths[2]) <= width
     }
 
     /// Ce que les deux bouts ronds prennent sur un vide.
@@ -130,6 +136,7 @@ impl Path {
             period,
             offset: pen.offset,
             lead: pen.width,
+            dotted: dash.is_dotted(pen.width),
             slit: dash.least_gap(pen.width),
             zone: zone.expand(pen.width + pen.extra),
             extra: pen.extra,
@@ -192,12 +199,14 @@ impl Path {
                 Step::Cubic(..) | Step::Arc(_) => runs.push(Run::Solid(from, Some(step))),
             }
         });
-        // Un coin collé à un pont en porte l'amorce : il est plein aussi, même pour un motif fin.
+        // Un coin collé à un pont en porte l'amorce : il est plein aussi, même pour un motif fin. Un coin qui finit le câble
+        // l'est comme tout bout.
         for rank in 0..runs.len() {
+            let is_end = rank == 0 || rank + 1 == runs.len();
             let solid =
                 |rank: Option<usize>| matches!(rank.and_then(|rank| runs.get(rank)), Some(Run::Solid(..)));
             if let Run::Bend(from, step) = runs[rank]
-                && (solid(rank.checked_sub(1)) || solid(Some(rank + 1)))
+                && (is_end || solid(rank.checked_sub(1)) || solid(Some(rank + 1)))
             {
                 runs[rank] = Run::Solid(from, step);
             }
@@ -212,6 +221,8 @@ struct Walk<'a, F> {
     offset: Point,
     /// Longueur d'une amorce.
     lead: f64,
+    /// Le motif n'a-t-il que des points ?
+    dotted: bool,
     slit: f64,
     zone: Rect,
     /// Ce que le survol ajoute à l'épaisseur.
@@ -334,69 +345,39 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
         let (a, b) = (own.from, own.to);
         let length = distance(a, b);
         let at = |t: f64| Point::new(a.x + (b.x - a.x) * t / length, a.y + (b.y - a.y) * t / length);
-        let lead = self.lead.min(length);
-        let mut start = if before == Side::Solid { lead } else { 0.0 };
-        let mut end = if after == Side::Solid {
-            length - lead
-        } else {
-            length
-        };
         let [full, gap, other, last] = self.dash.lengths;
         // Entre deux ponts proches, un bout de motif ne se lirait pas.
         let room = full.max(other) + 2.0 * gap.max(last);
-        if before == Side::Solid && after == Side::Solid && end - start < room - SAME {
+        if before == Side::Solid && after == Side::Solid && length - 2.0 * self.lead < room - SAME {
             self.open(a);
             self.follow(Step::Line(b));
             return;
         }
         let marks = self.marks(own, length);
-        // Un tiret coupé par le bout du câble reste s'il en a au moins la moitié. Un motif fin n'en coupe aucun, et laisse
-        // la place d'un vide autour d'un coin.
-        let fine = self.dash.is_fine();
-        let air = |side: Side| if side == Side::Bend { self.slit / 2.0 } else { 0.0 };
-        let (low, high) = (air(before), length - air(after));
-        let keeps = |from: f64, to: f64| {
-            if fine {
-                from >= low - SAME && to <= high + SAME
-            } else {
-                to.min(length) - from.max(0.0) >= (to - from) / 2.0 - SAME
-            }
-        };
-        if before == Side::Solid {
-            for (from, to) in &marks {
-                if *from < start + self.slit - SAME {
-                    start = start.max(*to);
-                }
-            }
-        }
-        if after == Side::Solid {
-            for (from, to) in marks.iter().rev() {
-                if *to > end - self.slit + SAME {
-                    end = end.min(*from);
-                }
-            }
-        }
-        if before == Side::Solid {
+        // Un bout du câble est plein, comme ce qui touche un pont ou un coin. Seul un coin que le motif suit ne l'est pas.
+        let (starts, ends) = (before != Side::Bend, after != Side::Bend);
+        let Some((start, end)) = self.feet(&marks, length, (before, after)) else {
             self.open(a);
-            // Les deux amorces se touchent presque : tout est plein.
-            if after == Side::Solid && end - start < self.slit - SAME {
-                self.follow(Step::Line(b));
-                return;
-            }
-            self.follow(Step::Line(at(start.min(length))));
+            self.follow(Step::Line(b));
+            return;
+        };
+        if starts {
+            self.open(a);
+            self.follow(Step::Line(at(start)));
             self.close();
             stretch.clear();
-            stretch.push(at(start.min(length)));
-        } else if stretch.is_empty() {
-            stretch.push(a);
+            stretch.push(at(start));
+            // Entre le point du bout et ceux du plan, le vide est trop court ou trop long : il se partage.
+            *bent = self.dotted && before == Side::Free;
         }
+        // Un motif fin laisse la place d'un vide autour d'un coin.
+        let low = start + if starts { self.slit } else { self.slit / 2.0 };
+        let high = end - if ends { self.slit } else { self.slit / 2.0 };
         for (from, to) in marks {
-            let inside =
-                (before != Side::Solid || from >= start - SAME) && (after != Side::Solid || to <= end + SAME);
-            if !inside || !keeps(from, to) {
+            if from < low - SAME || to > high + SAME {
                 continue;
             }
-            let (first, last) = (at(from.max(0.0)), at(to.min(length)));
+            let (first, last) = (at(from), at(to));
             if *bent {
                 stretch.push(first);
                 self.spread(stretch);
@@ -406,9 +387,9 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
             stretch.clear();
             stretch.push(last);
         }
-        if after == Side::Solid {
-            let foot = at(end.max(0.0));
-            if *bent {
+        if ends {
+            let foot = at(end);
+            if *bent || (self.dotted && after == Side::Free) {
                 stretch.push(foot);
                 self.spread(stretch);
                 *bent = false;
@@ -420,21 +401,73 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
         }
     }
 
-    /// Les tirets d'un segment, dans l'ordre où on le suit : d'où à où, comptés depuis `a`. Ils peuvent dépasser. Il n'y
-    /// a que ceux qui se voient, et ceux des deux bouts, qui touchent un coin ou un pont.
+    /// Longueur du plein qui finit le câble. Il se lit seul ; dans un motif de points, c'est un point.
+    fn tip(&self) -> f64 {
+        if self.dotted {
+            self.dash.lengths[0]
+        } else {
+            self.lead.max(self.dash.least_full())
+        }
+    }
+
+    /// Où finit le plein du premier bout, et où commence celui du second. Chacun absorbe le tiret qu'il touche presque,
+    /// sauf un point : il resterait un trait. `None` : tout est plein.
+    fn feet(&self, marks: &[(f64, f64)], length: f64, (before, after): (Side, Side)) -> Option<(f64, f64)> {
+        let foot = |side: Side| match side {
+            Side::Free => self.tip().min(length),
+            Side::Solid => self.lead.min(length),
+            Side::Bend => 0.0,
+        };
+        let (mut start, mut end) = (foot(before), length - foot(after));
+        let absorbs = |side: Side| side == Side::Solid || (side == Side::Free && !self.dotted);
+        if absorbs(before) {
+            for (from, to) in marks {
+                if *from < start + self.slit - SAME {
+                    start = start.max(*to);
+                }
+            }
+        }
+        if absorbs(after) {
+            for (from, to) in marks.iter().rev() {
+                if *to > end - self.slit + SAME {
+                    end = end.min(*from);
+                }
+            }
+        }
+        if before == Side::Bend || after == Side::Bend || end - start >= self.slit - SAME {
+            return Some((start.min(length), end.max(0.0)));
+        }
+        // Les deux pleins se touchent presque : au bout du câble, un vide reste en leur milieu, s'il en a la place. Un câble
+        // très court n'a que lui pour dire son support.
+        let least = match (before, after) {
+            (Side::Free, Side::Free) => self.lead,
+            (Side::Solid, Side::Solid) => return None,
+            _ => self.tip(),
+        };
+        let [_, gap, _, last] = self.dash.lengths;
+        let half = (length - gap.min(last)) / 2.0;
+        (half >= least - SAME).then_some((half, length - half))
+    }
+
+    /// Les tirets d'un segment, dans l'ordre où on le suit : d'où à où, comptés depuis `a`.
     fn marks(&self, own: &Straight, length: f64) -> Vec<(f64, f64)> {
         let (a, b) = (own.from, own.to);
         let line = own.way();
         let ahead = (b.x - a.x) * line.x + (b.y - a.y) * line.y > 0.0;
         let way = if ahead { 1.0 } else { -1.0 };
         let origin = (a.x + self.offset.x) * line.x + (a.y + self.offset.y) * line.y;
-        let near = 2.0 * self.period + self.lead;
         let seen = clip(a, b, &self.zone.expand(self.period));
-        let mut ranges = [(0.0, near), (length - near, length), (0.0, 0.0)];
-        if let Some((enter, leave)) = seen {
-            ranges[2] = (enter * length, leave * length);
-        }
+        let seen = seen.map(|(enter, leave)| (enter * length, leave * length));
+        self.marks_in(origin, way, length, seen.into_iter().collect())
+    }
+
+    /// Les tirets d'une longueur. `origin` : sa place dans le motif ; `way` : le sens où il le suit, 1 ou -1. Ils peuvent
+    /// dépasser. Il n'y a que ceux des parts vues, et ceux des deux bouts, qui touchent un plein.
+    fn marks_in(&self, origin: f64, way: f64, length: f64, mut ranges: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+        let near = 2.0 * self.period + self.lead;
+        ranges.extend([(0.0, near), (length - near, length)]);
         ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let ahead = way > 0.0;
         let [full, gap, other, _] = self.dash.lengths;
         let mut marks = Vec::new();
         let mut done = f64::NEG_INFINITY;
@@ -466,44 +499,55 @@ impl<F: FnMut(Point, &[Step])> Walk<'_, F> {
 
     /// Remplit un passage sans plein, coins compris, d'un motif fin un peu étiré : des tirets égaux, à égale distance.
     fn spread(&mut self, points: &[Point]) {
-        let [full, gap, ..] = self.dash.lengths;
         let course = Course::new(points);
-        let mut count = ((course.length() - gap) / (full + gap)).round().max(0.0);
-        let mut space = (course.length() - count * full) / (count + 1.0);
+        self.fill(&course, 0.0, course.length());
+    }
+
+    /// Le même, sur une part d'une ligne brisée.
+    fn fill(&mut self, course: &Course, from: f64, to: f64) {
+        let [full, gap, ..] = self.dash.lengths;
+        let length = to - from;
+        let mut count = ((length - gap) / (full + gap)).round().max(0.0);
+        let mut space = (length - count * full) / (count + 1.0);
         if count > 0.0 && space < self.slit - SAME {
             count -= 1.0;
-            space = (course.length() - count * full) / (count + 1.0);
+            space = (length - count * full) / (count + 1.0);
         }
         for rank in 0..count as usize {
-            let from = space + rank as f64 * (full + space);
-            self.along(&course, from, from + full);
+            let from = from + space + rank as f64 * (full + space);
+            self.along(course, from, from + full);
         }
     }
 
-    /// Une courbe : le motif part de son début.
+    /// Une courbe : le motif part de son début, et ses deux bouts sont pleins.
     fn curve(&mut self, points: &[Point]) {
         let course = Course::new(points);
+        let length = course.length();
+        if length <= 0.0 {
+            return;
+        }
         let zone = self.zone.expand(self.period);
-        let [full, gap, other, _] = self.dash.lengths;
-        let mut done = 0.0_f64;
-        for (ends, from) in points.windows(2).zip(&course.at) {
-            let Some((enter, leave)) = clip(ends[0], ends[1], &zone) else {
-                continue;
-            };
+        let seen = points.windows(2).zip(&course.at).filter_map(|(ends, from)| {
             let own = distance(ends[0], ends[1]);
-            let mut motif = ((from + enter * own) / self.period).floor().max(done);
-            while motif * self.period < from + leave * own {
-                let base = motif * self.period;
-                for (start, full) in [(base, full), (base + full + gap, other)] {
-                    let end = (start + full).min(course.length());
-                    if end - start >= full / 2.0 - SAME {
-                        self.along(&course, start, end);
-                    }
-                }
-                motif += 1.0;
-                done = motif;
+            clip(ends[0], ends[1], &zone).map(|(enter, leave)| (from + enter * own, from + leave * own))
+        });
+        let marks = self.marks_in(0.0, 1.0, length, seen.collect());
+        let Some((start, end)) = self.feet(&marks, length, (Side::Free, Side::Free)) else {
+            self.along(&course, 0.0, length);
+            return;
+        };
+        self.along(&course, 0.0, start);
+        let mut last = start;
+        for (from, to) in marks {
+            if from >= start + self.slit - SAME && to <= end - self.slit + SAME {
+                self.along(&course, from, to);
+                last = to;
             }
         }
+        if self.dotted {
+            self.fill(&course, last, end);
+        }
+        self.along(&course, end, length);
     }
 
     /// La part d'une ligne brisée, d'une longueur à une autre.
@@ -627,7 +671,7 @@ mod tests {
     use crate::{Stroke, View};
 
     /// Le motif de chaque support en tirets, et l'épaisseur de son trait.
-    const PATTERNS: [([f64; 4], f64); 9] = [
+    const PATTERNS: [([f64; 4], f64); 10] = [
         ([14.0, 3.0, 14.0, 3.0], 3.5),
         ([2.0, 2.0, 10.0, 2.0], 3.5),
         ([1.0, 6.0, 1.0, 6.0], 2.0),
@@ -637,6 +681,7 @@ mod tests {
         ([3.0, 3.0, 3.0, 3.0], 1.5),
         ([8.0, 5.0, 8.0, 5.0], 2.0),
         ([1.0, 5.0, 1.0, 5.0], 2.0),
+        ([8.0, 7.0, 8.0, 7.0], 3.0),
     ];
     const EVERYWHERE: Rect = Rect {
         min: Point::new(-1e9, -1e9),
@@ -986,8 +1031,14 @@ mod tests {
                     let (x, y) = (point.x + pen.offset.x, point.y + pen.offset.y);
                     at(x / pen.scale, y / pen.scale)
                 };
-                let pieces = pieces(&path, &pen, &dash, &EVERYWHERE);
-                let now: Vec<Point> = pieces.iter().map(|(start, _)| plan(*start)).collect();
+                let mut now: Vec<Point> = pieces(&path, &pen, &dash, &EVERYWHERE)
+                    .iter()
+                    .map(|(start, _)| plan(*start))
+                    .collect();
+                // Sauf au bout, où le dernier tiret finit le câble.
+                let end = wave(179);
+                now.retain(|start| distance(*start, end) * view.zoom > 2.0 * dash.period());
+                assert!(now.len() > 5);
                 let period = dash.period() / view.zoom;
                 if let Some((last, then)) = before.replace((period, now))
                     && (last / period - 1.0).abs() < 1e-9
@@ -1258,12 +1309,183 @@ mod tests {
             .iter()
             .map(|piece| length(&flat(piece)))
             .collect();
-        // 400 unités de long, un tiret de 12 toutes les 18.
+        // 400 unités de long, un tiret de 12 toutes les 18. Le dernier, à 378, va jusqu'au bout.
         assert_eq!(lengths.len(), 22);
         assert!(
-            lengths.iter().all(|length| (length - 12.0).abs() < 0.05),
+            lengths[..21].iter().all(|length| (length - 12.0).abs() < 0.05),
             "{lengths:?}"
         );
+        assert!((lengths[21] - 22.0).abs() < 0.1, "{lengths:?}");
+    }
+
+    /// Les bouts du tracé, dessinés.
+    fn tips(path: &Path, pen: &Pen) -> [Point; 2] {
+        let mut end = path.start();
+        let start = path.draw(pen, |step| end = step.end());
+        [start, end]
+    }
+
+    /// Les morceaux d'un tracé, et les vides entre eux, mesurés en ligne droite.
+    fn full_and_empty(pieces: &[Piece]) -> (Vec<f64>, Vec<f64>) {
+        let flats: Vec<_> = pieces.iter().map(flat).collect();
+        let gaps = flats
+            .windows(2)
+            .map(|pair| distance(pair[0][pair[0].len() - 1], pair[1][0]))
+            .collect();
+        (flats.iter().map(|points| length(points)).collect(), gaps)
+    }
+
+    /// Droit, à angle ou en courbe, dans tous les sens : le tracé dessiné va d'un bout à l'autre, comme un câble plein.
+    #[test]
+    fn chaque_bout_est_plein() {
+        let mut dice = Dice(41);
+        for round in 0..600 {
+            let (x, y) = (dice.next(-400.0, 400.0), dice.next(-400.0, 400.0));
+            let path = match round % 4 {
+                0 => winding(&mut dice),
+                1 => Path::smooth(&[at(0.0, 0.0), at(x, y / 2.0), at(x * 1.5, y)]).unwrap(),
+                2 => Path::line(&[at(0.3, 0.0), at(x, 0.0)]).unwrap(),
+                _ => Path::line(&[at(0.0, 0.7), at(x, y)]).unwrap(),
+            };
+            for pattern in PATTERNS {
+                for scale in [0.77, 1.0, 2.0, 4.0] {
+                    let (dash, pen) = (dashing(pattern, scale), pen(scale, at(11.0, -7.0), pattern.1));
+                    let pieces = pieces(&path, &pen, &dash, &EVERYWHERE);
+                    let [start, end] = tips(&path, &pen);
+                    let last = &pieces[pieces.len() - 1].1;
+                    assert!(distance(pieces[0].0, start) < 1e-6, "{pattern:?} à {scale}");
+                    assert!(
+                        distance(last[last.len() - 1].end(), end) < 1e-6,
+                        "{pattern:?} à {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Le plein d'un bout reste de la taille d'un tiret, et le vide qui le suit de celle d'un vide.
+    #[test]
+    fn un_bout_ressemble_au_motif() {
+        for pattern in PATTERNS {
+            let (dash, own) = (dashing(pattern, 1.0), pen(1.0, at(0.0, 0.0), pattern.1));
+            let [full, gap, other, last] = dash.lengths;
+            let slit = dash.least_gap(own.width);
+            for step in 0..400 {
+                let (from, to) = (
+                    at(0.1 * f64::from(step), 0.0),
+                    at(300.0 + 0.13 * f64::from(step), 0.0),
+                );
+                for path in [
+                    Path::line(&[from, to]).unwrap(),
+                    Path::smooth(&[from, at(180.0, 1.0), to]).unwrap(),
+                ] {
+                    let (fulls, gaps) = full_and_empty(&pieces(&path, &own, &dash, &EVERYWHERE));
+                    let (most, wide) = if dash.is_dotted(own.width) {
+                        // Un point reste un point ; ses voisins se partagent un vide de deux points au plus.
+                        (full, gap + (full + gap) / 2.0)
+                    } else {
+                        let tip = own.width.max(dash.least_full());
+                        (tip + slit + full.max(other), gap.max(last))
+                    };
+                    for own in [fulls[0], fulls[fulls.len() - 1]] {
+                        let least = dash.least_full();
+                        assert!(own >= least - 1e-6 && own <= most + 1e-6, "{pattern:?} : {own}");
+                    }
+                    for own in [gaps[0], gaps[gaps.len() - 1]] {
+                        assert!(own >= slit - 1e-2 && own <= wide + 1e-2, "{pattern:?} : {own}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deux équipements presque collés : le câble se voit, et un vide au moins dit qu'il n'est pas continu.
+    #[test]
+    fn un_cable_tres_court_garde_un_vide() {
+        for pattern in PATTERNS {
+            for scale in [1.0, 2.0] {
+                let (dash, pen) = (dashing(pattern, scale), pen(scale, at(0.0, 0.0), pattern.1));
+                let gap = dash.lengths[1].min(dash.lengths[3]);
+                for step in 1..400 {
+                    let long = 0.2 * f64::from(step);
+                    for shift in [0.0, 3.1, 7.7, 12.9] {
+                        let (from, to) = (at(shift, 0.0), at(shift + long, 0.0));
+                        for path in [
+                            Path::line(&[from, to]).unwrap(),
+                            Path::smooth(&[from, at(shift + long / 2.0, 0.0), to]).unwrap(),
+                        ] {
+                            let drawn = distance(tips(&path, &pen)[0], tips(&path, &pen)[1]);
+                            if drawn == 0.0 {
+                                continue;
+                            }
+                            let (fulls, gaps) = full_and_empty(&pieces(&path, &pen, &dash, &EVERYWHERE));
+                            let all: f64 = fulls.iter().chain(&gaps).sum();
+                            assert!((all - drawn).abs() < 1e-6, "{pattern:?} : {all} sur {drawn}");
+                            if drawn >= 2.0 * pen.width + gap {
+                                assert!(!gaps.is_empty(), "{pattern:?} : {drawn} d'un seul trait");
+                            }
+                            let least = dash.least_gap(pen.width);
+                            assert!(
+                                gaps.iter().all(|own| *own >= least - 1e-6),
+                                "{pattern:?} : {gaps:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Un équipement tiré le long de son câble : seuls les tirets du bout changent, et chacun une fois par motif.
+    #[test]
+    fn deplacer_un_bout_ne_bouge_pas_les_autres_tirets() {
+        for pattern in PATTERNS {
+            let (dash, pen) = (dashing(pattern, 1.0), pen(1.0, at(0.0, 0.0), pattern.1));
+            let shown = |long: f64| {
+                let path = Path::line(&[at(0.0, 0.0), at(long, 0.0)]).unwrap();
+                along(&path, &pen, &dash, at(0.0, 0.0), at(1.0, 0.0))
+            };
+            let (from, steps) = (300.0, 20 * dash.period() as usize);
+            let still = shown(from);
+            let mut changes = 0;
+            let mut before = still.len();
+            for step in 0..steps {
+                let now = shown(from + 0.5 * step as f64);
+                changes += usize::from(now.len() != before);
+                before = now.len();
+                let far = |all: &[(f64, f64)]| -> Vec<(f64, f64)> {
+                    let edge = from - 2.0 * dash.period();
+                    all.iter().filter(|(_, end)| *end < edge).copied().collect()
+                };
+                let (still, now) = (far(&still), far(&now));
+                assert_eq!(still.len(), now.len(), "{pattern:?}");
+                for (a, b) in still.iter().zip(&now) {
+                    assert!(
+                        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6,
+                        "{pattern:?}"
+                    );
+                }
+            }
+            // Dix motifs, deux tirets chacun : chaque tiret apparaît une fois.
+            assert!(changes <= 21, "{pattern:?} : {changes} changements");
+        }
+    }
+
+    /// Un coin sans droite avant lui, ou après, finit le câble : il est plein, même pour un motif fin.
+    #[test]
+    fn un_coin_au_bout_est_plein() {
+        let mut path = Path::new(at(0.0, 0.0));
+        path.corner(at(0.0, 0.0), at(8.0, 0.0), at(8.0, 8.0));
+        path.line_to(at(8.0, 100.0));
+        path.corner(at(8.0, 100.0), at(8.0, 108.0), at(16.0, 108.0));
+        for pattern in PATTERNS {
+            let (dash, pen) = (dashing(pattern, 2.0), pen(2.0, at(0.0, 0.0), pattern.1));
+            let pieces = pieces(&path, &pen, &dash, &EVERYWHERE);
+            let [start, end] = tips(&path, &pen);
+            let last = &pieces[pieces.len() - 1].1;
+            assert!(distance(pieces[0].0, start) < 1e-6, "{pattern:?}");
+            assert!(distance(last[last.len() - 1].end(), end) < 1e-6, "{pattern:?}");
+        }
     }
 
     #[test]

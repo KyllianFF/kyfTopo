@@ -378,6 +378,7 @@ pub fn lost(path: &Path) -> Notice {
         name: Some(subject(&whole(path))),
         text: " n'a pas pu s'écrire. Votre schéma n'a pas changé.".to_owned(),
         undoes: None,
+        removes: false,
     }
 }
 

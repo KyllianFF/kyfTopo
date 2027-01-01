@@ -15,24 +15,24 @@ const SIZES: [[f32; 2]; 6] = [
     [3440.0, 1440.0],
 ];
 
-fn key(window: &mut Window, key: Key) {
+pub(crate) fn key(window: &mut Window, key: Key) {
     window.key_press(key);
     window.run();
 }
 
-fn click_on(window: &mut Window, name: &str) {
+pub(crate) fn click_on(window: &mut Window, name: &str) {
     let place = at(window, name);
     click(window, place, Modifiers::NONE);
     window.run();
 }
 
-fn id(window: &Window, name: &str) -> ObjectId {
+pub(crate) fn id(window: &Window, name: &str) -> ObjectId {
     let mut devices = window.state().session().document().devices().iter();
     devices.find(|device| device.name == name).unwrap().id.clone()
 }
 
 /// L'icône d'un équipement, et ce qui s'écrit à côté.
-fn places(window: &Window, name: &str) -> (egui::Rect, Option<egui::Rect>) {
+pub(crate) fn places(window: &Window, name: &str) -> (egui::Rect, Option<egui::Rect>) {
     let (session, id) = (window.state().session(), id(window, name));
     let point = |point: Point| pos2(point.x as f32, point.y as f32);
     let place = |place: Rect| egui::Rect::from_min_max(point(place.min), point(place.max));
@@ -43,7 +43,7 @@ fn places(window: &Window, name: &str) -> (egui::Rect, Option<egui::Rect>) {
 }
 
 /// Les équipements qui ressortent pour le câble en main.
-fn plugged(window: &Window) -> Vec<String> {
+pub(crate) fn plugged(window: &Window) -> Vec<String> {
     let session = window.state().session();
     let marks = session.focus().devices();
     let mut names: Vec<_> = marks
@@ -54,12 +54,12 @@ fn plugged(window: &Window) -> Vec<String> {
     names
 }
 
-fn view(window: &Window) -> View {
+pub(crate) fn view(window: &Window) -> View {
     window.state().session().view()
 }
 
 /// Met cet équipement à cet endroit de la fenêtre.
-fn put(window: &mut Window, name: &str, place: egui::Pos2) {
+pub(crate) fn put(window: &mut Window, name: &str, place: egui::Pos2) {
     let by = place - at(window, name);
     let session = window.state_mut().session_mut();
     session.pan_by(f64::from(by.x), f64::from(by.y));
@@ -87,17 +87,17 @@ fn ask(window: &mut Window, name: &str) -> bool {
     true
 }
 
-fn menu(window: &Window) -> egui::Rect {
+pub(crate) fn menu(window: &Window) -> egui::Rect {
     area(window, "Ports")
 }
 
-fn close(window: &mut Window) {
+pub(crate) fn close(window: &mut Window) {
     window.get_by_label("Fermer le menu des ports").click();
     window.run();
 }
 
 /// Combien de cadres du clavier se dessinent dans le menu.
-fn rings(window: &Window) -> usize {
+pub(crate) fn rings(window: &Window) -> usize {
     let (menu, focus) = (menu(window).expand(4.0), Palette::now(&window.ctx).focus);
     let shapes = window.output().shapes.iter();
     let rings = shapes.filter(|clipped| match &clipped.shape {
@@ -108,12 +108,12 @@ fn rings(window: &Window) -> usize {
 }
 
 /// Les cadres du clavier sur le plan.
-fn plan_rings(window: &Window) -> Vec<egui::Rect> {
+pub(crate) fn plan_rings(window: &Window) -> Vec<egui::Rect> {
     let scene = Palette::now(&window.ctx).scene;
     let focus = theme::color(scene, kyf_scene::Token::Selection);
     let mut others = bars(window);
     // Fermé, le menu laisse sa place dans la mémoire d'egui.
-    let asks = window.state().tools().cable().and_then(|cable| cable.asks());
+    let asks = window.state().tools().asks();
     others.extend(asks.map(|_| menu(window)));
     let shapes = window.output().shapes.iter();
     let rings = shapes.filter_map(|clipped| match &clipped.shape {
@@ -125,7 +125,7 @@ fn plan_rings(window: &Window) -> Vec<egui::Rect> {
 }
 
 /// Les ports qui ont un bord épais à l'encre.
-fn thick(window: &Window) -> Vec<egui::Rect> {
+pub(crate) fn thick(window: &Window) -> Vec<egui::Rect> {
     let (menu, ink) = (menu(window), Palette::now(&window.ctx).ink);
     let shapes = window.output().shapes.iter();
     let thick = shapes.filter_map(|clipped| match &clipped.shape {
