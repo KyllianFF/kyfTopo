@@ -4,18 +4,21 @@
 //! [`crate::properties`] : l'application décide qui occupe la place.
 
 mod check;
+mod marks;
 pub mod panel;
 mod travel;
 
 use crate::drawer::Room;
 use crate::input;
+use crate::theme::Palette;
 use check::Checker;
-use eframe::egui::{Context, Event, Id, Key, Modifiers};
+use eframe::egui::{Context, Event, Id, Key, Modifiers, Rect, Ui};
 use kyf_app::files::Work;
 use kyf_app::model::{Document, ObjectId};
 use kyf_app::review::{self as engine, texts};
 use kyf_app::session::Session;
-use kyf_app::shortcuts::{self, Chord};
+use kyf_app::shortcuts::{self, Action, Chord};
+use marks::Marks;
 use panel::List;
 use std::sync::Arc;
 pub use travel::Travel;
@@ -61,10 +64,14 @@ pub struct Review {
     told: Option<usize>,
     said: String,
     list: List,
+    /// Ses numéros sur le plan.
+    marks: Marks,
     /// Ses boutons, à la dernière image, puis les deux flèches d'une fenêtre étroite.
     own: Vec<Id>,
     /// Le dernier appui de la souris était sur lui.
     is_pressed: bool,
+    /// Un numéro du plan vient d'être cliqué : le clavier lui revient.
+    returns: bool,
     arrows: Vec<Id>,
 }
 
@@ -141,10 +148,6 @@ impl Review {
         if self.checker.turn(ctx, work, session, self.is_open) {
             self.arrive();
         }
-        if self.checker.is_stale() {
-            // « Rien trouvé » ne se lit plus : ce n'est peut-être plus vrai.
-            self.said.clear();
-        }
     }
 
     /// Un résultat vient d'arriver, ou de partir avec son schéma : retrouve le point où l'on en était.
@@ -193,6 +196,45 @@ impl Review {
         [links, devices]
     }
 
+    /// Le rang du point choisi.
+    fn chosen(&self) -> Option<usize> {
+        self.spot.is_chosen.then_some(self.spot.rank)
+    }
+
+    /// Les équipements du point choisi, tant qu'elle se voit : leur nom s'écrit toujours.
+    pub fn named(&self) -> Vec<ObjectId> {
+        let found = self.checker.found().filter(|_| self.room.is_some());
+        let finding = found
+            .as_ref()
+            .zip(self.chosen())
+            .and_then(|(review, rank)| review.findings.get(rank));
+        let devices = finding.into_iter().flat_map(|finding| &finding.devices);
+        devices.take(marks::NAMED).cloned().collect()
+    }
+
+    /// Ce qui se touche de ses numéros, sur le plan.
+    pub fn places(&self) -> &[Rect] {
+        self.marks.places()
+    }
+
+    /// Pose ses numéros sur le plan, seulement quand elle se voit. Voir [`Marks::show`].
+    pub fn mark(&mut self, ui: &Ui, palette: &Palette, session: &Session, free: (Rect, bool)) -> Option<Ask> {
+        let Some(review) = self
+            .checker
+            .found()
+            .filter(|_| self.room.is_some() && self.is_open)
+        else {
+            self.marks.hide();
+            return None;
+        };
+        let chosen = self.chosen();
+        let pressed = self
+            .marks
+            .show(ui, palette, (&review, chosen, &self.named()), session, free);
+        self.returns |= pressed.is_some();
+        pressed.map(Ask::Choose)
+    }
+
     /// Le clavier va à la liste, sauf s'il est déjà à un de ses boutons.
     pub fn take_keyboard(&self, ctx: &Context) {
         let focused = ctx.memory(|memory| memory.focused());
@@ -202,7 +244,7 @@ impl Review {
     }
 
     /// Les touches pour la liste et les flèches, avant que le plan ne les voie. Celles qui changeraient le schéma n'y font rien : Suppr,
-    /// Ctrl+D, Ctrl+V, les lettres. Annuler, enregistrer et les raccourcis de la fenêtre passent.
+    /// Ctrl+D, Ctrl+V, les lettres, et Ctrl+A, qui choisirait tout le plan. Annuler, enregistrer et les raccourcis de la fenêtre passent.
     pub fn listen(&mut self, ctx: &Context) -> Option<Ask> {
         self.room?;
         let focused = ctx
@@ -272,11 +314,12 @@ impl Review {
     }
 }
 
-/// Vrai si ce raccourci changerait le schéma.
+/// Vrai si ce raccourci changerait le schéma, ou tout ce qui est choisi.
 fn edits(key: Key, physical: Option<Key>, modifiers: Modifiers) -> bool {
     let key = input::key(key, physical, modifiers);
     let line = key.and_then(|key| shortcuts::find(Chord::new(input::mods(modifiers), key)));
-    line.is_some_and(|line| line.action.edits())
+    // Tout choisir ne change rien, mais Suppr effacerait tout une fois le clavier revenu au plan.
+    line.is_some_and(|line| line.action.edits() || line.action == Action::SelectAll)
 }
 
 fn at(review: &engine::Review, rank: usize, is_chosen: bool) -> Spot {
