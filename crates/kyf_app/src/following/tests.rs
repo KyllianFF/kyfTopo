@@ -32,6 +32,7 @@ fn noted(text: &str) -> Option<PortVlans> {
         None => PortMode::Access,
     };
     (!text.is_empty()).then(|| PortVlans {
+        voice: None,
         mode,
         untagged: own.trim().parse().ok().and_then(VlanId::new),
         tagged: VlanList::parse(list),
@@ -61,6 +62,7 @@ fn plan(devices: &[(&str, &str)], cables: &[[&str; 4]], declared: &[(u16, &str)]
         links.push(Link::new(id(&format!("l{rank}")), end(a), end(b), Medium::Copper));
     }
     let vlans = declared.iter().enumerate().map(|(rank, (number, name))| Vlan {
+        details: None,
         id: id(&format!("v{rank}")),
         number: vlan(*number),
         name: (*name).to_owned(),
@@ -451,6 +453,7 @@ fn les_vlan_d_un_agregat_remplacent_ceux_de_ses_ports() {
     let cables = [["SW-A", "SW-B", "t 10", "t 10"], ["SW-A", "SW-B", "t 10", "t 10"]];
     let document = plan(&devices, &cables, &[(10, "")]);
     let aggregate = |device: &str, vlans: &str| Aggregate {
+        lacp: None,
         id: id(&format!("po-{device}")),
         device: id(device),
         name: "Po1".to_owned(),

@@ -698,6 +698,7 @@ fn mesurer_deux_mille_equipements() {
 /// Trois équipements nommés : le VLAN 30 passe entre les deux premiers, d'un seul côté.
 fn followed() -> Document {
     let noted = |list: &str| PortVlans {
+        voice: None,
         mode: PortMode::Trunk,
         untagged: None,
         tagged: VlanList::parse(list),

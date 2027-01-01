@@ -86,6 +86,7 @@ fn one_sided() -> Document {
 
 fn trunk(untagged: Option<u16>, tagged: &str) -> Option<PortVlans> {
     Some(PortVlans {
+        voice: None,
         mode: PortMode::Trunk,
         untagged: untagged.and_then(VlanId::new),
         tagged: VlanList::parse(tagged),
@@ -147,6 +148,7 @@ fn many(count: u16) -> Document {
     let id = |text: String| ObjectId::new(text);
     let port = |vlan: u16| Interface {
         vlans: Some(PortVlans {
+            voice: None,
             mode: PortMode::Access,
             untagged: VlanId::new(100 + vlan),
             tagged: None,
@@ -166,6 +168,7 @@ fn many(count: u16) -> Document {
         Link::new(id(format!("l{vlan}")), end("A"), end("B"), Medium::Copper)
     });
     let vlans = (1..=count).map(|vlan| Vlan {
+        details: None,
         id: id(format!("v{vlan}")),
         number: VlanId::new(100 + vlan).unwrap(),
         name: if vlan == 30 {
