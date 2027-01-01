@@ -29,7 +29,7 @@ impl Drawn {
             area.name = shorten(&mask.text(&area.name), MAX_AREA_NAME).0;
         }
         for note in &mut self.notes {
-            note.text = mask.lines(&note.text);
+            note.text = mask.lines(&note.text, MAX_NOTE);
             note.image = None;
         }
         for relation in &mut self.relations {
@@ -96,10 +96,19 @@ pub fn texts(document: &Document) -> impl Iterator<Item = (Place, &str)> {
 }
 
 impl Mask {
-    /// Comme [`Mask::text`], pour un texte de plusieurs lignes : elles demeurent, sauf si une valeur masquée s'étend sur deux.
-    fn lines(&mut self, text: &str) -> String {
+    /// Comme [`Mask::text`], pour un texte de plusieurs lignes : elles demeurent, sauf si une valeur masquée s'étend sur deux. `max` : ses
+    /// caractères, au plus.
+    pub(super) fn lines(&mut self, text: &str, max: usize) -> String {
+        // Un remplaçant peut être plus long que ce qu'il remplace.
+        let cut = |own: String| match own.char_indices().nth(max) {
+            Some((end, _)) => own.get(..end).unwrap_or_default().to_owned(),
+            None => own,
+        };
         if !self.hidden.any() {
             return text.to_owned();
+        }
+        if !text.contains('\n') {
+            return cut(self.text(text));
         }
         let before = std::mem::take(&mut self.left);
         let own: Vec<String> = text.split('\n').map(|line| self.text(line)).collect();
@@ -110,10 +119,6 @@ impl Mask {
             let known = self.left.entry(key).or_insert(Left { count: 0, ..left });
             known.count += 1;
         }
-        // Un remplaçant peut être plus long que ce qu'il remplace.
-        match own.char_indices().nth(MAX_NOTE) {
-            Some((end, _)) => own.get(..end).unwrap_or_default().to_owned(),
-            None => own,
-        }
+        cut(own)
     }
 }

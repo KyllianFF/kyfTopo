@@ -1,8 +1,9 @@
 //! Les interfaces d'un équipement, leur débit et leurs VLAN.
 
-use crate::ObjectId;
+use crate::{ObjectId, PortDetails, VlanDetails};
 use std::fmt;
 use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::Arc;
 
 /// Interfaces d'un équipement, au plus : seize membres de 256 ports.
 pub const MAX_INTERFACES: usize = 4_096;
@@ -130,6 +131,8 @@ pub struct PortVlans {
     pub untagged: Option<VlanId>,
     /// Les VLAN tagués. Ils ne comptent pas en accès.
     pub tagged: Option<VlanList>,
+    /// Le VLAN de la voix.
+    pub voice: Option<VlanId>,
 }
 
 /// Le genre d'une interface : ce qui s'y branche.
@@ -214,6 +217,8 @@ pub struct Interface {
     pub vlans: Option<PortVlans>,
     /// Sa première adresse, avec son préfixe : `10.0.20.11/24`.
     pub address: Option<String>,
+    /// Ce que l'on en note, jamais vide : voir [`crate::noted`].
+    pub details: Option<Arc<PortDetails>>,
 }
 
 impl Interface {
@@ -231,6 +236,7 @@ impl Interface {
             speed: None,
             vlans: None,
             address: None,
+            details: None,
         }
     }
 
@@ -274,6 +280,21 @@ pub struct Vlan {
     pub name: String,
     /// Sa couleur, telle qu'elle a été choisie.
     pub color: Option<Color>,
+    /// Ce que l'on en note, jamais vide : voir [`crate::noted`].
+    pub details: Option<Arc<VlanDetails>>,
+}
+
+impl Vlan {
+    /// Un VLAN sans couleur ni détail.
+    pub fn new(id: ObjectId, number: VlanId, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            number,
+            name: name.into(),
+            color: None,
+            details: None,
+        }
+    }
 }
 
 /// Ce que les câbles disent de leurs VLAN.

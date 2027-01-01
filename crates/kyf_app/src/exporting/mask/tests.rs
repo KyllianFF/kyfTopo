@@ -1,6 +1,7 @@
 use super::*;
 use kyf_model::{
-    Area, Course, ImageName, Medium, Note, NoteKind, Position, Presence, Relation, RelationKind, Trace,
+    Area, Course, DeviceDetails, ImageName, Medium, Note, NoteKind, Position, Presence, Relation,
+    RelationKind, Trace,
 };
 
 const BOTH: Hidden = Hidden {
@@ -670,4 +671,68 @@ fn sans_rien_masquer_le_schema_ne_change_pas() {
     let document = plan("SW  10.0.0.1", &[("SW", "10.0.0.1")]);
     let mut mask = Mask::new(&document, Hidden::default());
     assert_eq!(mask.document(&document).unwrap(), document);
+}
+
+/// Un nom d'hôte ou de membre dit l'équipement : il se reconnaît dans les autres textes, et ses adresses aussi.
+#[test]
+fn un_nom_d_hote_vaut_celui_de_son_equipement() {
+    let base = plan("", &[("SW-Quokka", ""), ("", ""), ("Zorille", "")]);
+    let mut devices = base.devices().to_vec();
+    let details = |hostname: &str, members: &[&str]| DeviceDetails {
+        hostname: hostname.to_owned(),
+        members: members
+            .iter()
+            .map(|name| kyf_model::Member {
+                name: (*name).to_owned(),
+                ..kyf_model::Member::default()
+            })
+            .collect(),
+        notes: "srv-fennec, TAPIR_7, membre 2, zorille".to_owned(),
+        ..DeviceDetails::default()
+    };
+    devices[0].details = kyf_model::noted(details("SRV-Fennec.exemple.lan", &["Tapir 7", "Membre 2", " "]));
+    // Sans nom, il reçoit un rang par son nom d'hôte ; le troisième porte celui d'un autre équipement.
+    devices[1].details = kyf_model::noted(details("hyrax-b", &[]));
+    devices[2].details = kyf_model::noted(details("sw-QUOKKA", &[]));
+    let before = Document::new("", devices, Vec::new()).unwrap();
+    let after = Mask::new(&before, NAMES).document(&before).unwrap();
+    let own = |rank: usize| after.devices()[rank].details.as_deref().unwrap();
+    assert_eq!(own(0).hostname, "Équipement 1");
+    assert_eq!(own(0).notes, "Équipement 1, Équipement 1, membre 2, Équipement 2");
+    let members: Vec<&str> = own(0).members.iter().map(|one| &*one.name).collect();
+    // Un nom blanc n'a rien à cacher.
+    assert_eq!(members, ["Membre 1", "Membre 2", " "]);
+    assert_eq!(own(1).hostname, "Équipement 3");
+    assert_eq!(own(2).hostname, "Équipement 1");
+    // Sans masquer les noms, rien ne change.
+    let same = Mask::new(&before, ADDRESSES).document(&before).unwrap();
+    assert_eq!(same, before);
+}
+
+/// Un remplaçant plus long que la valeur ne fait pas déborder un champ.
+#[test]
+fn un_detail_masque_reste_dans_sa_borne() {
+    let base = plan("", &[("Zéa", "")]);
+    let mut devices = base.devices().to_vec();
+    let mut details = DeviceDetails::default();
+    for (_, most, text) in details.texts_mut() {
+        *text = "Zéa ".repeat(most / 4);
+    }
+    // Ceux-là se remplacent en entier, et se reconnaîtraient dans les autres.
+    for text in [&mut details.hostname, &mut details.gateway, &mut details.dns] {
+        text.clear();
+    }
+    details.tags = vec!["Zéa ".repeat(kyf_model::MAX_TAG / 4)];
+    devices[0].details = kyf_model::noted(details);
+    let before = Document::new("", devices, Vec::new()).unwrap();
+    let after = Mask::new(&before, BOTH).document(&before).unwrap();
+    assert!(!format!("{after:?}").contains("Zéa"));
+    assert!(
+        after.devices()[0]
+            .details
+            .as_ref()
+            .unwrap()
+            .role
+            .starts_with("Équipement 1 Équipement 1")
+    );
 }

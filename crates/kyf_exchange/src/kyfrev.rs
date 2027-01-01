@@ -492,6 +492,7 @@ fn read_aggregates(
             },
             members,
             vlans,
+            lacp: None,
         });
     }
     Ok(aggregates)

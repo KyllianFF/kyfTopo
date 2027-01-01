@@ -1360,6 +1360,7 @@ mod images {
             mode: PortMode::Access,
             untagged: VlanId::new(40),
             tagged: None,
+            voice: None,
         })
     }
 
