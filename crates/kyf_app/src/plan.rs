@@ -80,7 +80,16 @@ impl Plan {
         let links = document.links().iter().enumerate();
         let links =
             links.filter_map(|(rank, link)| Some((link.id.clone(), Target::Cable(ties.bundle(rank)?))));
-        let links = links.collect();
+        let mut links: HashMap<ObjectId, Target> = links.collect();
+        if let Some(beyond) = document.beyond() {
+            for (rank, lead) in beyond.leads.iter().enumerate() {
+                let own = lead
+                    .links
+                    .iter()
+                    .filter_map(|link| beyond.document.links().get(*link));
+                links.extend(own.map(|link| (link.id.clone(), Target::Exit(rank))));
+            }
+        }
         let index = SpatialIndex::new(&drawing.scene);
         let names = document
             .devices()
@@ -103,6 +112,12 @@ impl Plan {
             following: None,
             halts: Vec::new(),
         }
+    }
+
+    /// Un plan vide, en attendant le premier d'une grande page.
+    pub(crate) fn empty() -> Self {
+        let document = Arc::new(Document::default());
+        Self::new(Version::next(), document, &Texts::default(), None)
     }
 
     /// Par où passe le VLAN qu'il suit.
@@ -152,7 +167,8 @@ impl Plan {
         self.shortcuts
     }
 
-    /// Ce que désigne un identifiant dans ce plan. Un câble d'un agrégat y désigne tout l'agrégat.
+    /// Ce que désigne un identifiant dans ce plan. Un câble d'un agrégat y désigne tout l'agrégat ; un câble qui quitte la page, son
+    /// renvoi.
     pub fn target(&self, object: &str) -> Option<Target> {
         let rank = self.document.rank(&ObjectId::new(object));
         rank.map(Target::Device)
@@ -179,13 +195,19 @@ impl Plan {
                 let cables: Vec<usize> = cables.collect::<Option<_>>()?;
                 self.ties.set_of(&cables).map(Target::Cables)
             }
+            Target::Exit(rank) => {
+                let beyond = before.document.beyond()?;
+                let first = beyond.leads.get(rank)?.links.first()?;
+                self.target(beyond.document.links().get(*first)?.id.as_str())
+                    .filter(|target| matches!(target, Target::Exit(_)))
+            }
         }
     }
 }
 
 /// Les équipements de haut en bas, rangée par rangée, et de gauche à droite dans chacune. Une rangée va jusqu'à la moitié d'un
-/// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Les câbles suivent, dans l'ordre de leurs
-/// bouts.
+/// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Chacun est suivi de ses renvois. Les câbles
+/// suivent, dans l'ordre de leurs bouts.
 fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
     let devices = document.devices();
     let height = kyf_layout::side(DeviceSize::Normal) / 2.0;
@@ -216,7 +238,10 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
         })
         .collect();
     cables.sort_unstable();
-    let devices = order.into_iter().map(Target::Device);
+    let devices = order.into_iter().flat_map(|rank| {
+        let exits = ties.exits_of(rank).iter().copied().map(Target::Exit);
+        [Target::Device(rank)].into_iter().chain(exits)
+    });
     devices
         .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
         .collect()

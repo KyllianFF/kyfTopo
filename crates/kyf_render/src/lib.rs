@@ -1,16 +1,21 @@
-//! De la scène à l'image, sans fenêtre : un SVG, ou un PNG.
+//! De la scène à l'image, sans fenêtre : un SVG, un PNG, ou les feuilles d'un PDF.
 //!
 //! La seule police employée est livrée avec le programme : une image est la même sur chaque machine.
 
 mod font;
+mod mark;
 mod pale;
+mod pdf;
 mod picture;
+mod sheet;
 mod svg;
 
 #[cfg(test)]
 mod tests;
 
+pub use pdf::{About, pdf};
 pub use picture::{Ground, Ink, Picture, Pixels};
+pub use sheet::{Blank, Block, Entry, Mark, Paper, Sheet};
 
 use kyf_scene::theme::Theme;
 use kyf_scene::{Scene, View};
@@ -31,6 +36,10 @@ pub enum RenderError {
     Svg(usvg::Error),
     /// L'écriture du PNG a échoué.
     Png(String),
+    /// Une police livrée ne se lit pas : un défaut du programme.
+    Font,
+    /// Un dessin que le PDF ne sait pas encore écrire.
+    Unknown,
     /// On a demandé de s'arrêter.
     Stopped,
 }
@@ -43,6 +52,8 @@ impl RenderError {
             Self::Svg(_) => "RND-002",
             Self::Png(_) => "RND-003",
             Self::Stopped => "RND-004",
+            Self::Font => "RND-005",
+            Self::Unknown => "RND-006",
         }
     }
 }
@@ -55,6 +66,8 @@ impl fmt::Display for RenderError {
             Self::Svg(error) => write!(f, "{code} : dessin illisible ({error})"),
             Self::Png(error) => write!(f, "{code} : écriture impossible ({error})"),
             Self::Stopped => write!(f, "{code} : arrêté"),
+            Self::Font => write!(f, "{code} : police illisible"),
+            Self::Unknown => write!(f, "{code} : dessin inconnu"),
         }
     }
 }

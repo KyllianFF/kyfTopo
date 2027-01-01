@@ -461,7 +461,12 @@ fn chaque_page_s_enregistre_seule() {
             let shown = document.on_page(page);
             let bytes = save(&shown, &Kept::default(), &Routes::new());
             let opened = kyf_format::read(&bytes).unwrap();
-            assert_eq!(opened.document, *shown, "graine {seed}, page {page}");
+            if shown.beyond().is_none() {
+                assert_eq!(opened.document, *shown, "graine {seed}, page {page}");
+            }
+            // Ses renvois ne s'écrivent pas : ils se déduisent des autres pages.
+            let again = save(&opened.document, &Kept::default(), &Routes::new());
+            assert!(again == bytes, "graine {seed}, page {page}");
             assert!(shown.size() <= document.size());
             let drawn = document.links().iter().filter(|link| document.shows(link, page));
             assert_eq!(shown.links().len(), drawn.count(), "graine {seed}, page {page}");

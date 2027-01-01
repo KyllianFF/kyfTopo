@@ -10,6 +10,7 @@ use kyf_app::device_side;
 use kyf_app::focus::{Focus, Target};
 use kyf_app::model::{DeviceSize, ObjectId};
 use kyf_app::session::{Session, Shown};
+use kyf_scene::sign::Mark;
 use kyf_scene::{Item, Point, Shape, Token};
 use std::collections::{HashMap, HashSet};
 
@@ -90,7 +91,7 @@ impl Viewer {
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];
         self.drawings
             .begin(sides.map(|size| device_side(size) * screen.scale), false);
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let mut brush = Brush {
             ctx,
@@ -102,9 +103,11 @@ impl Viewer {
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,
+            exit: None,
             moving: false,
             still: true,
             shapes: Vec::new(),
+            signs: Vec::new(),
             quads: Mesh::default(),
             points: Vec::new(),
             steps: Vec::new(),
@@ -124,7 +127,10 @@ impl Viewer {
         let mut cables = Vec::new();
         for one in shown.iter().filter(|one| marked.contains(&*one.item.object)) {
             let (item, id) = (one.item, &*one.item.object);
-            if matches!(item.shape, Shape::Path { .. } | Shape::Ring { .. }) {
+            if matches!(
+                item.shape,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_)
+            ) {
                 cables.push((one, is_now(item)));
             } else if matches!(one.target, Some(Target::Device(_)))
                 && let Some(place) = item.on_screen(&view)
@@ -179,10 +185,21 @@ impl Brush<'_> {
             let by = glide.from.get(&*one.item.object).copied().unwrap_or_default();
             let by = Point::new(by.x * left, by.y * left);
             match &one.item.shape {
-                Shape::Icon { kind, rect } => {
-                    let moved = |point: Point| Point::new(point.x + by.x, point.y + by.y);
-                    let rect = kyf_scene::Rect::from_points(moved(rect.min), moved(rect.max));
-                    self.icon(kind, &rect, one.target);
+                Shape::Icon { kind, rect, mark } => {
+                    let at = |point: Point| Point::new(point.x + by.x, point.y + by.y);
+                    let moved =
+                        |rect: &kyf_scene::Rect| kyf_scene::Rect::from_points(at(rect.min), at(rect.max));
+                    let mark = mark.map(|mark| Mark {
+                        body: moved(&mark.body),
+                        ..mark
+                    });
+                    self.icon(kind, &moved(rect), mark.as_ref(), one.target);
+                }
+                // Il tient à son équipement, et glisse avec lui.
+                Shape::Exit(exit) => {
+                    if let Some(target) = one.target {
+                        self.carried_exit(exit, target, by);
+                    }
                 }
                 Shape::Label(label) => {
                     let is_name = matches!(one.target, Some(Target::Device(_)));

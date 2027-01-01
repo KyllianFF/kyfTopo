@@ -2,7 +2,7 @@
 
 use super::Session;
 use crate::focus::{Chosen, Target};
-use kyf_model::{Device, Document, ObjectId};
+use kyf_model::{Device, ObjectId};
 use kyf_scene::{Point, Rect};
 use std::collections::HashSet;
 
@@ -67,7 +67,7 @@ impl Session {
 
     /// Choisit ces objets, et eux seuls. Ce que le document n'a pas est laissé de côté.
     pub fn select_only(&mut self, ids: impl IntoIterator<Item = ObjectId>) {
-        let selection = existing(&self.document, ids);
+        let selection = self.existing(ids);
         if self.selection != selection {
             self.chained = None;
             self.selection = selection;
@@ -88,34 +88,34 @@ impl Session {
     /// Ajoute ces objets au choix.
     pub fn select_also(&mut self, ids: impl IntoIterator<Item = ObjectId>) {
         let before = std::mem::take(&mut self.selection);
-        let all = existing(&self.document, before.iter().cloned().chain(ids));
+        let all = self.existing(before.iter().cloned().chain(ids));
         self.selection = before;
         self.select_only(all);
     }
 
     /// Choisit tous les équipements, sans les câbles.
     pub fn select_all(&mut self) {
-        let devices = self.document.devices().iter();
+        let devices = self.sheet.devices().iter();
         self.select_only(devices.map(|device| device.id.clone()).collect::<Vec<_>>());
     }
 
-    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat ou ceux dont parle une étiquette.
+    /// Les objets que désigne une cible : un équipement, un câble, ceux d'un agrégat, d'un renvoi ou ceux dont parle une étiquette.
     pub fn objects(&self, target: Target) -> Vec<ObjectId> {
         let shown = self.plan.document();
         if let Target::Device(rank) = target {
             let id = shown.devices().get(rank).map(|device| device.id.clone());
-            return existing(&self.document, id);
+            return self.existing(id);
+        }
+        if let Target::Exit(rank) = target {
+            return self.existing(self.plan.leaving(rank).cloned());
         }
         let links = self.plan.ties.links_of(target).into_iter();
-        existing(
-            &self.document,
-            links.filter_map(|rank| Some(shown.links().get(rank)?.id.clone())),
-        )
+        self.existing(links.filter_map(|rank| Some(shown.links().get(rank)?.id.clone())))
     }
 
     /// Les équipements dont le centre est dans cette zone du plan, dans l'ordre du document.
     pub fn devices_in(&self, area: &Rect) -> Vec<ObjectId> {
-        let devices = self.document.devices().iter();
+        let devices = self.sheet.devices().iter();
         let inside = devices.filter(|device| area.contains(Point::new(device.position.x, device.position.y)));
         inside.map(|device| device.id.clone()).collect()
     }
@@ -137,21 +137,38 @@ impl Session {
             chosen.cables = links
                 .filter_map(|(rank, _)| self.plan.ties.bundle(rank))
                 .collect();
+            let exits = others
+                .iter()
+                .filter_map(|id| match self.plan.target(id.as_str()) {
+                    Some(Target::Exit(rank)) => Some(rank),
+                    _ => None,
+                });
+            let exits: HashSet<usize> = exits.collect();
+            chosen.exits = exits
+                .into_iter()
+                .filter(|rank| self.plan.leaving(*rank).all(|id| others.contains(id)))
+                .collect();
         }
         chosen
     }
 }
 
-/// Ceux de ces objets que le document a, chacun une fois, dans l'ordre donné.
-pub(super) fn existing(document: &Document, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
-    let mut seen = HashSet::new();
-    let mut known: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
-    seen.retain(|id| document.rank(id).is_none());
-    if !seen.is_empty() {
-        for link in document.links() {
-            seen.remove(&link.id);
+impl Session {
+    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, et tout câble dont un bout au
+    /// moins y est.
+    pub(super) fn existing(&self, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
+        let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
+        let mut seen = HashSet::new();
+        let mut known: Vec<ObjectId> = ids.into_iter().filter(|id| seen.insert(id.clone())).collect();
+        seen.retain(|id| !is_here(id));
+        if !seen.is_empty() {
+            for link in self.document.links() {
+                if seen.contains(&link.id) && (is_here(&link.a.device) || is_here(&link.b.device)) {
+                    seen.remove(&link.id);
+                }
+            }
+            known.retain(|id| !seen.contains(id));
         }
-        known.retain(|id| !seen.contains(id));
+        known
     }
-    known
 }

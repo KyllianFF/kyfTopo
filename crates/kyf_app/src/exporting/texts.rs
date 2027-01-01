@@ -1,12 +1,16 @@
 //! Les phrases de l'export. « Ceci change » vient du compte rendu de ce qui écrit : ce qui n'arrive pas ne se dit pas.
 
-use super::mask::{Hidden, Left};
-use super::{Format, MAX_SIDE, Unmade, Unwritten};
+use super::mask::Left;
+use super::picture::Told;
+use super::sheets::{PageLine, Paper, Remedy};
+use super::{Done, Format, MAX_SIDE, Unmade, Unwritten};
 use crate::file_texts::{self, Asked, Button, Phrase};
 use crate::files::{Failure, shown_name};
 use crate::texts::{Notice, count};
-use kyf_exchange::to_drawio::{Loss, Report, WriteError};
+use kyf_exchange::to_drawio::{Loss, Place, Report, WriteError};
 use kyf_model::VlanId;
+use kyf_storage::Cause;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Le titre.
@@ -40,10 +44,10 @@ pub const LATER: [&str; 2] = ["Cartouche", "Légende"];
 pub const PREPARING: &str = "Préparation…";
 /// Pendant l'écriture.
 pub const WRITING: &str = "Écriture du fichier…";
-/// Le bouton qui montre tout dans l'image.
+/// Le bouton qui montre tout dans l'image ou le PDF.
 pub const WHOLE: &str = "Vue physique";
 
-/// Ce que dit la fenêtre quand l'image suit un VLAN.
+/// Ce que dit la fenêtre quand l'image ou le PDF suit un VLAN.
 pub fn following(vlan: VlanId) -> String {
     format!("Vue VLAN {vlan}\u{a0}: le reste est pâli.")
 }
@@ -54,6 +58,8 @@ pub const PART: &str = "Une partie du plan, à faire glisser";
 pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 /// Dans un dessin d'un autre programme, quand des objets ont des détails.
 pub const NO_DETAILS: &str = "les descriptions, les numéros de série et les autres détails n'y sont pas";
+/// La même chose, pour les ports qui portent la voix.
+pub const NO_VOICE: &str = "les VLAN voix des ports n'y sont pas";
 /// Un autre nom.
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
 /// Les noms que l'on cite, au plus : les autres se comptent.
@@ -61,23 +67,37 @@ pub const CITED: usize = 3;
 /// Longueur d'un nom ou d'un exemple cité, au plus.
 const QUOTED: usize = 40;
 
-/// Un format de la liste : son nom, ce qu'il permet, et lequel c'est. `None` : pas encore.
-pub const FORMATS: [(&str, &str, Option<Format>); 6] = [
+/// Un format de la liste : son nom, ce qu'il permet, et lequel c'est.
+pub const FORMATS: [(&str, &str, Format); 7] = [
     (
         "kyfTopo (.kyftopo)",
         "Tout, pour le rouvrir ici.",
-        Some(Format::Kyftopo),
+        Format::Kyftopo,
     ),
-    ("draw.io", "À retoucher dans draw.io.", Some(Format::DrawIo)),
+    ("draw.io", "À retoucher dans draw.io.", Format::DrawIo),
     (
         "Visio (.vsdx)",
         "Expérimental. À retoucher dans Visio.",
-        Some(Format::Visio),
+        Format::Visio,
     ),
-    ("Image SVG", "Nette à toute taille.", Some(Format::Svg)),
-    ("Image PNG", "Pour un message ou un document.", Some(Format::Png)),
-    ("PDF", "Une page par feuille.", None),
+    ("Image SVG", "Nette à toute taille.", Format::Svg),
+    ("Image PNG", "Pour un message ou un document.", Format::Png),
+    (
+        "PDF",
+        "Une page par feuille. À imprimer, à archiver.",
+        Format::Pdf,
+    ),
+    ("Tableau (.csv)", "Les équipements, pour un tableur.", Format::Csv),
 ];
+
+/// Ce que dit un format dans une colonne étroite, s'il y a plus court.
+pub fn short(format: Format) -> Option<&'static str> {
+    match format {
+        Format::Pdf => Some("Une page par feuille."),
+        Format::Csv => Some("Pour un tableur."),
+        _ => None,
+    }
+}
 
 /// « Dans Visio, ceci change : ».
 pub fn change(format: Format) -> &'static str {
@@ -86,6 +106,8 @@ pub fn change(format: Format) -> &'static str {
         Format::DrawIo => "Dans draw.io, ceci change\u{a0}:",
         Format::Visio => "Dans Visio, ceci change\u{a0}:",
         Format::Svg | Format::Png => "Dans cette image\u{a0}:",
+        Format::Pdf => "Dans ce PDF\u{a0}:",
+        Format::Csv => "Dans ce tableau\u{a0}:",
     }
 }
 
@@ -110,6 +132,182 @@ pub fn names(number: usize) -> String {
     many(number, "nom d'équipement", "noms d'équipements")
 }
 
+/// « 3 numéros de série et d'inventaire ».
+pub fn numbers(number: usize) -> String {
+    many(
+        number,
+        "numéro de série ou d'inventaire",
+        "numéros de série et d'inventaire",
+    )
+}
+
+/// Dans un tableau.
+pub(super) const LISTED: &str = "une ligne par équipement, toutes pages confondues";
+
+/// Ce qu'un tableur changerait dans ces colonnes, et comment l'éviter. `None` s'il n'y a rien à craindre.
+pub(super) fn risky((columns, [cuts, rounds]): (Vec<&'static str>, [bool; 2])) -> Option<String> {
+    let does = match (cuts, rounds) {
+        (true, false) => "enlève les zéros du début",
+        (false, true) => "arrondit les longs numéros",
+        (true, true) => "enlève les zéros du début et arrondit les longs numéros",
+        (false, false) => return None,
+    };
+    let names: Vec<String> = columns
+        .iter()
+        .map(|name| format!("«\u{a0}{name}\u{a0}»"))
+        .collect();
+    Some(format!(
+        "un tableur {does}\u{a0}: importez {} en texte",
+        listed(&names, true)
+    ))
+}
+
+/// Au-dessus d'un tableau : « 8 lignes, 18 colonnes, à faire glisser ».
+pub fn listed_size(rows: usize, columns: usize) -> String {
+    format!(
+        "{}, {}, à faire glisser",
+        many(rows, "ligne", "lignes"),
+        many(columns, "colonne", "colonnes")
+    )
+}
+
+/// Entre les deux flèches de l'aperçu. `rank` : à partir de 0.
+pub fn sheet(rank: usize, count: usize) -> String {
+    format!("Feuille {} sur {}", rank + 1, self::count(count))
+}
+
+/// Les deux flèches, pour le lecteur d'écran.
+pub const TURN: [&str; 2] = ["Feuille précédente", "Feuille suivante"];
+/// Le nom de l'aperçu, une fois la feuille à l'écran.
+pub fn shown_sheet(rank: usize, count: usize) -> String {
+    format!("{PREVIEW}, feuille {} sur {}", rank + 1, self::count(count))
+}
+
+/// À la place de la feuille, quand son dessin a échoué.
+pub const LOST_SHEET: &str = "Cette feuille ne s'affiche pas. Le PDF, lui, est prêt.";
+
+/// Le nombre d'équipements d'une page, à droite de son nom.
+pub fn devices(number: usize) -> String {
+    count(number)
+}
+
+/// Une page de la liste, pour le lecteur d'écran. `devices` : combien d'équipements.
+pub fn page_aloud(name: &str, devices: &str) -> String {
+    let words = if matches!(devices, "0" | "1") {
+        "équipement"
+    } else {
+        "équipements"
+    };
+    format!("{name}, {devices} {words}")
+}
+
+/// Devant les pages que l'on imprime.
+pub const PAGES: &str = "Pages";
+/// La dernière page cochée, quand on la presse.
+pub const LAST_PAGE: &str = "Il faut au moins une page.";
+/// Devant le papier.
+pub const PAPER: &str = "Feuille";
+/// Le papier.
+pub const PAPERS: [(&str, Paper); 2] = [("A4", Paper::A4), ("A3", Paper::A3)];
+/// Le groupe de ces deux cases, pour le lecteur d'écran.
+pub const EACH: &str = "Sur chaque feuille";
+/// Ce que porte chaque feuille.
+pub const PARTS: [&str; 2] = ["Cartouche", "Légende"];
+/// Le jour, tel que le cartouche l'écrit : « 01/01/2027 ».
+pub fn day(now: file_texts::Moment) -> String {
+    format!("{:02}/{:02}/{}", now.day, now.month, now.year)
+}
+
+/// Les champs du cartouche.
+pub const FIELDS: [&str; 3] = ["Titre", "Auteur (facultatif)", "Date"];
+
+/// Toutes les pages : « Les 4 pages ».
+pub fn all_pages(count: usize) -> String {
+    format!("Les {} pages", self::count(count))
+}
+
+/// Ce que dit le bouton des pages : « Les 4 pages », « 3 pages », ou le nom de la seule.
+pub fn chosen_pages(pages: &[PageLine], apart: &BTreeSet<usize>) -> String {
+    let chosen = pages.iter().enumerate().filter(|(rank, _)| !apart.contains(rank));
+    let chosen: Vec<&PageLine> = chosen.map(|(_, page)| page).collect();
+    match chosen[..] {
+        [one] => one.name.clone(),
+        _ if chosen.len() == pages.len() => all_pages(pages.len()),
+        _ => format!("{} pages", count(chosen.len())),
+    }
+}
+
+/// Le bouton d'un avis.
+pub fn remedy(remedy: Remedy) -> &'static str {
+    match remedy {
+        Remedy::Larger => "Passer en A3",
+        Remedy::Leave(_) => "La retirer",
+    }
+}
+
+/// Des noms trop petits. `page` : la seule page en cause ; `None` : il y en a `count`, ou le schéma n'en a qu'une.
+pub(super) fn tiny(page: Option<&str>, count: usize, is_small: bool) -> String {
+    let names = match page {
+        Some(page) => format!("les noms de {}", quoted(page)),
+        None if count > 1 => format!("les noms de {} pages", self::count(count)),
+        None => "les noms".to_owned(),
+    };
+    if is_small {
+        // La phrase commence par là.
+        return format!("L{} seront illisibles en A4.", &names[1..]);
+    }
+    let them = if count > 1 { "les" } else { "le" };
+    format!("Même en A3, {names} seront illisibles. Mieux vaut {them} découper en plusieurs pages.")
+}
+
+/// Une page sans rien.
+pub(super) fn bare(page: &str) -> String {
+    format!("{} est vide\u{a0}: sa feuille le sera aussi.", quoted(page))
+}
+
+/// Une légende trop longue pour la bande. `sheets` : combien de feuilles elle prend.
+pub(super) fn long_legend(lines: usize, sheets: usize) -> String {
+    let lines = many(lines, "ligne", "lignes");
+    if sheets > 1 {
+        return format!(
+            "La légende a {lines}\u{a0}: elle prend {} feuilles à elle, à la fin.",
+            count(sheets)
+        );
+    }
+    format!("La légende a {lines}\u{a0}: elle prend une feuille à elle, à la fin.")
+}
+
+/// Sous les cases d'un PDF, dès que l'une est cochée. `said` : ce que dit le cartouche, le nom des pages, le titre et l'auteur. Ce qui a sa
+/// propre case ne se répète pas.
+pub(super) fn stays_printed([has_pages, has_title, has_author]: [bool; 3], told: &Told) -> String {
+    let has = |place: Place| told.places.contains(&place);
+    let names = [
+        (has(Place::PortName), "de ports"),
+        (has(Place::AggregateName), "d'agrégats"),
+        (has(Place::VlanName), "de VLAN"),
+    ];
+    let names: Vec<&str> = names.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
+    let named = format!("les noms {}", listed(&names, true));
+    let all = [
+        (has_pages, "les noms des pages"),
+        (has_title, "le titre"),
+        (has_author, "l'auteur"),
+        (!names.is_empty(), &*named),
+        (told.has_numbers, "les numéros de VLAN"),
+    ];
+    let all: Vec<&str> = all.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let start = if all.len() > 1 {
+        "Restent lisibles"
+    } else {
+        "Reste lisible"
+    };
+    // Un seul « et » par phrase.
+    format!("{start}\u{a0}: {}.", listed(&all, names.len() < 2))
+}
+
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
 /// `has_images` : ses notes ont des images.
 pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
@@ -132,6 +330,18 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: boo
     }
     all.push("les versions précédentes restent sur ce poste".to_owned());
     all
+}
+
+/// Ce qu'un dessin ou une image prend d'un schéma de plusieurs pages.
+pub(super) fn one_page(name: &str) -> String {
+    format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
+}
+
+/// Les renvois d'une page : un dessin ne les a pas.
+pub(super) fn no_exits(number: usize) -> Option<String> {
+    let one = "renvoi vers une autre page n'y est pas";
+    let several = "renvois vers d'autres pages n'y sont pas";
+    (number > 0).then(|| many(number, one, several))
 }
 
 /// Ce qui change dans un dessin, d'après ce qui l'a écrit.
@@ -170,12 +380,22 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
     all
 }
 
+/// Les agrégats dont la négociation vient d'une version plus récente : un dessin ne la porte pas.
+pub(super) fn newer_negotiations(number: usize) -> Option<String> {
+    (number > 0).then(|| {
+        many(
+            number,
+            "agrégat perd sa négociation, écrite par une version plus récente",
+            "agrégats perdent leur négociation, écrite par une version plus récente",
+        )
+    })
+}
+
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
 /// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
-    has_ports: bool,
     waiting: usize,
     cut: usize,
 ) -> Vec<String> {
@@ -197,9 +417,13 @@ pub(super) fn pictured(
     if !is_readable {
         all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
     }
-    if has_ports {
-        all.push("ni ports ni débits, que le plan écrit dès 150\u{a0}%".to_owned());
-    }
+    all.extend(lacking(waiting, cut));
+    all
+}
+
+/// Ce que le plan n'a pas pu écrire, ou pas en entier.
+pub(super) fn lacking(waiting: usize, cut: usize) -> Vec<String> {
+    let mut all = Vec::new();
     if waiting > 0 {
         all.push(many(
             waiting,
@@ -235,6 +459,10 @@ fn said(loss: Loss, number: usize) -> Option<String> {
         Loss::Aggregate => all(
             "agrégat devient un dessin et du texte",
             "agrégats deviennent un dessin et du texte",
+        ),
+        Loss::Negotiation => all(
+            "agrégat n'y dit plus s'il est en LACP ou statique",
+            "agrégats n'y disent plus s'ils sont en LACP ou statiques",
         ),
         Loss::WaitingLabel => all(
             "étiquette sans place sur le plan ne se voit pas, mais reste dans les données du câble",
@@ -324,11 +552,11 @@ pub fn left_aloud(all: &[Left]) -> String {
 }
 
 /// Sous les cases, dès que l'une est cochée : ce qui n'est pas masqué. `names` : de quoi des noms restent, « de ports ».
-/// `has_notes` et `has_details` : il a des notes ou des détails, dont le texte se lit encore, valeurs masquées à part.
+/// `has_notes` et `details` : il a des notes, et ces sortes de détails, dont le texte se lit encore, valeurs masquées à part.
 pub(super) fn stays(
     title: &str,
     names: &[&str],
-    (has_notes, has_details): (bool, bool),
+    (has_notes, details): (bool, &[String]),
     has_numbers: bool,
     has_addresses: bool,
 ) -> String {
@@ -344,10 +572,7 @@ pub(super) fn stays(
     if has_notes {
         all.push("les textes des notes".to_owned());
     }
-    if has_details {
-        let details = ["les descriptions", "les numéros de série", "les autres détails"];
-        all.extend(details.map(str::to_owned));
-    }
+    all.extend_from_slice(details);
     if has_numbers {
         all.push("les numéros de VLAN".to_owned());
     }
@@ -396,25 +621,47 @@ pub fn unmade(why: &Unmade) -> String {
     format!("Ce schéma ne peut pas s'exporter dans ce format ({code}). Il n'a pas changé.")
 }
 
-/// Le message de la fin. `left` : combien de noms, puis d'adresses, se lisent peut-être encore.
-pub fn done(path: &Path, hidden: Hidden, left: (usize, usize)) -> Phrase {
-    let masked = match (hidden.addresses, hidden.names) {
-        (true, true) => ", adresses IP et noms d'équipements masqués",
-        (true, false) => ", adresses IP masquées",
-        (false, true) => ", noms d'équipements masqués",
-        (false, false) => "",
+/// Le message de la fin.
+pub fn done(path: &Path, done: &Done) -> Phrase {
+    let Done {
+        hidden,
+        hides_numbers,
+        left,
+        sheets,
+    } = *done;
+    let masked = [
+        (hidden.addresses, "adresses IP"),
+        (hidden.names, "noms d'équipements"),
+        (hides_numbers, "numéros de série et d'inventaire"),
+    ];
+    let masked: Vec<&str> = masked.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
+    let masked = match masked[..] {
+        [] => String::new(),
+        ["adresses IP"] => ", adresses IP masquées".to_owned(),
+        _ => format!(", {} masqués", listed(&masked, true)),
     };
-    let names = many(left.0, "nom", "noms");
-    let addresses = many(left.1, "adresse", "adresses");
-    let left = match left {
-        (0, 0) => String::new(),
-        (_, 0) => format!(", sauf {names}"),
-        (0, _) => format!(", sauf {addresses}"),
-        _ => format!(", sauf {names} et {addresses}"),
+    let written = if sheets == 0 {
+        "exporté".to_owned()
+    } else {
+        format!("écrit, {}", many(sheets, "feuille", "feuilles"))
+    };
+    let left = [
+        (left[0], "nom", "noms"),
+        (left[1], "adresse", "adresses"),
+        (left[2], "numéro", "numéros"),
+    ];
+    let left = left.iter().filter(|(count, ..)| *count > 0);
+    let left: Vec<String> = left
+        .map(|(count, one, several)| many(*count, one, several))
+        .collect();
+    let left = if left.is_empty() {
+        String::new()
+    } else {
+        format!(", sauf {}", listed(&left, true))
     };
     Phrase {
         name: Some(subject(&whole(path))),
-        text: format!(" exporté{masked}{left}."),
+        text: format!(" {written}{masked}{left}."),
         button: None,
     }
 }
@@ -422,6 +669,7 @@ pub fn done(path: &Path, hidden: Hidden, left: (usize, usize)) -> Phrase {
 /// L'écriture a échoué alors que sa fenêtre était déjà fermée.
 pub fn lost(path: &Path) -> Notice {
     Notice {
+        before: "",
         name: Some(subject(&whole(path))),
         text: " n'a pas pu s'écrire. Votre schéma n'a pas changé.".to_owned(),
         undoes: None,
@@ -466,6 +714,15 @@ pub fn unwritten(path: &Path, why: &Unwritten) -> Asked {
                 .to_owned(),
             &[Button::InClear, Button::Cancel, OTHER_NAME],
         ),
+        // Un tableur ou un lecteur de PDF garde souvent le fichier que l'on refait.
+        Unwritten::Storage(error) if error.cause == Cause::Held => Asked {
+            keyboard: Button::Retry,
+            ..ask(
+                format!("«\u{a0}{}\u{a0}» est ouvert dans un autre programme", whole(path)),
+                "Rien n'est écrit. Fermez-le dans ce programme, puis réessayez.".to_owned(),
+                &[Button::Cancel, Button::SaveAs("Autre nom…"), Button::Retry],
+            )
+        },
         Unwritten::Storage(error) => ask(
             not_written(),
             file_texts::why(&Failure::Storage(*error)),

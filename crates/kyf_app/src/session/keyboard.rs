@@ -65,7 +65,7 @@ impl Session {
                     Target::Device(_) => self
                         .place_of(*target)
                         .is_some_and(|place| screen.intersects(&place)),
-                    Target::Cable(_) | Target::Cables(_) => false,
+                    Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => false,
                 })
             });
             let first = order[entry.unwrap_or(0).min(order.len())..].iter();
@@ -102,6 +102,7 @@ impl Session {
             let id = match target {
                 Target::Device(rank) => shown.devices().get(*rank).map(|device| &device.id),
                 Target::Cable(rank) => shown.links().get(*rank).map(|link| &link.id),
+                Target::Exit(rank) => self.plan.leaving(*rank).next(),
                 Target::Cables(_) => None,
             };
             if let Some(rank) = stops.iter().position(|stop| Some(&stop.id) == id) {
@@ -147,7 +148,7 @@ impl Session {
             min: Point::new(insets.left, insets.top),
             max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
-        if self.document.rank(id).is_some() {
+        if self.sheet.rank(id).is_some() {
             self.slide_to(&place, insets);
         } else if !area.intersects(&place) {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
@@ -192,7 +193,7 @@ impl Session {
 
     /// Fait glisser la vue juste assez pour montrer les équipements choisis entre les barres.
     pub(crate) fn show_selection(&mut self) {
-        let chosen = self.selection().iter().filter_map(|id| self.document.device(id));
+        let chosen = self.selection().iter().filter_map(|id| self.sheet.device(id));
         let places = chosen.map(|device| self.place_of_device(device));
         if let Some(place) = places.reduce(|all, one| all.union(&one)) {
             self.slide_to(&place, self.room);
@@ -229,7 +230,7 @@ impl Session {
     /// La place d'un objet, en pixels d'écran, là où il se voit : un déplacement en cours compte. `None` pour un câble que le plan ne
     /// montre pas encore.
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
-        match self.document.device(id) {
+        match self.sheet.device(id) {
             Some(device) => Some(self.place_of_device(device)),
             None => self.place_of(self.target_of(id)?),
         }
@@ -269,7 +270,7 @@ impl Session {
         let order = &self.plan.order;
         let device = |target: &Target| match target {
             Target::Device(_) => self.objects(*target).into_iter().next(),
-            Target::Cable(_) | Target::Cables(_) => None,
+            Target::Cable(_) | Target::Cables(_) | Target::Exit(_) => None,
         };
         if forward {
             order[place + 1..].iter().find_map(device)
@@ -284,10 +285,13 @@ impl Session {
     }
 
     fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
-        if let Some(device) = self.document.device(id) {
+        if let Some(device) = self.sheet.device(id) {
             return Some(texts::spoken_device(device, chosen));
         }
-        let link = self.document.links().iter().find(|link| link.id == *id)?;
+        if let Some(Target::Exit(rank)) = self.target_of(id) {
+            return self.spoken_exit(rank, chosen);
+        }
+        let link = self.link(id)?;
         Some(texts::spoken_link(&self.document, link, chosen))
     }
 
@@ -341,11 +345,11 @@ impl Session {
 
     /// La même chose, pour un objet que le plan ne montre pas encore. Un câble est alors à mi-chemin de ses équipements.
     fn late_spot(&self, id: &ObjectId) -> Option<Spot> {
-        let place = if let Some(device) = self.document.device(id) {
+        let place = if let Some(device) = self.sheet.device(id) {
             self.place_of_device(device)
         } else {
             let link = self.link(id)?;
-            let center = |id| Some(self.place_of_device(self.document.device(id)?).center());
+            let center = |id| Some(self.place_of_device(self.sheet.device(id)?).center());
             let (a, b) = (center(&link.a.device)?, center(&link.b.device)?);
             let middle = Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
             Rect::square(middle, MIN_TARGET)
@@ -372,7 +376,7 @@ impl Session {
         let shown = self.plan.document();
         match target {
             Target::Device(rank) => {
-                let device = self.document.device(&shown.devices().get(rank)?.id)?;
+                let device = self.sheet.device(&shown.devices().get(rank)?.id)?;
                 Some(self.place_of_device(device))
             }
             Target::Cable(rank) => {
@@ -391,6 +395,7 @@ impl Session {
                 };
                 place(&mut moving.into_iter()).or_else(|| place(&mut own.into_iter()))
             }
+            Target::Exit(rank) => self.place_of_exit(rank),
             Target::Cables(_) => None,
         }
     }

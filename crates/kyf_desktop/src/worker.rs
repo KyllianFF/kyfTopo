@@ -69,7 +69,7 @@ impl Worker {
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     self.failed.push(run.version);
-                    has_failed = run.version == session.version();
+                    has_failed = run.version == session.seen();
                     self.run = None;
                 }
             }

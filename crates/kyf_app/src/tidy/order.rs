@@ -26,15 +26,28 @@ const AGAIN: usize = 8;
 #[derive(Clone, Debug)]
 pub struct Wish {
     pub(super) how: Tidy,
-    /// Les seuls qui bougent ; vide : tous.
+    /// Les seuls qui bougent ; vide : tous ceux de la page.
     chosen: Vec<ObjectId>,
+    /// La page dont il s'agit : voir [`Session::page_mark`].
+    pub(super) page: u32,
+}
+
+impl Wish {
+    /// Vrai si l'on regarde encore la page dont il s'agit.
+    pub fn is_here(&self, session: &Session) -> bool {
+        self.page == session.page_mark()
+    }
 }
 
 /// Un calcul à faire. Il se suffit à lui-même : un autre fil s'en charge, et le schéma peut changer pendant ce temps.
 pub struct Order {
     wish: Wish,
     version: Version,
+    /// Le schéma entier, et le rang de la page à ranger : rien ne bouge sur les autres.
     document: Arc<Document>,
+    rank: usize,
+    /// Le numéro de ce que montre cette page : celui de son plan, une fois qu'il est là.
+    seen: Version,
     memory: Arc<Hints>,
     /// Le VLAN que l'on suit se suit aussi dans l'aperçu : déplacer ne change pas par où il passe.
     following: Option<Arc<Passing>>,
@@ -42,35 +55,38 @@ pub struct Order {
 }
 
 impl Order {
-    /// Remettre en ordre ce qui est choisi, ou tout le schéma.
+    /// Remettre en ordre ce qui est choisi, ou toute la page que l'on regarde.
     ///
     /// # Errors
     /// Un schéma que l'on ne peut que regarder.
     pub fn new(session: &Session, how: Tidy) -> Result<Self, Refused> {
-        let document = session.document();
+        let sheet = session.sheet();
         let chosen = session.selection().iter();
-        let chosen: Vec<ObjectId> = chosen.filter(|id| document.rank(id).is_some()).cloned().collect();
+        let chosen: Vec<ObjectId> = chosen.filter(|id| sheet.rank(id).is_some()).cloned().collect();
         let limits = arrange::title(chosen.len()).is_some();
         let chosen = if limits { chosen } else { Vec::new() };
-        Self::of(session, Wish { how, chosen })
+        let page = session.page_mark();
+        Self::of(session, Wish { how, chosen, page })
     }
 
-    /// La même demande, sur le schéma tel qu'il est devenu. `None` : rien de ce qu'elle concernait n'y est encore.
+    /// La même demande, sur le schéma tel qu'il est devenu. `None` : rien de ce qu'elle concernait n'y est encore, ou l'on regarde une
+    /// autre page.
     ///
     /// # Errors
     /// Un schéma que l'on ne peut que regarder.
     pub fn again(session: &Session, wish: &Wish) -> Result<Option<Self>, Refused> {
-        let document = session.document();
-        let chosen = wish.chosen.iter().filter(|id| document.rank(id).is_some());
+        let sheet = session.sheet();
+        let chosen = wish.chosen.iter().filter(|id| sheet.rank(id).is_some());
         let chosen: Vec<ObjectId> = chosen.cloned().collect();
-        if document.devices().is_empty() || (chosen.is_empty() && !wish.chosen.is_empty()) {
+        let is_gone = sheet.devices().is_empty() || (chosen.is_empty() && !wish.chosen.is_empty());
+        if is_gone || !wish.is_here(session) {
             return Ok(None);
         }
         Self::of(
             session,
             Wish {
-                how: wish.how,
                 chosen,
+                ..wish.clone()
             },
         )
         .map(Some)
@@ -78,11 +94,13 @@ impl Order {
 
     fn of(session: &Session, wish: Wish) -> Result<Self, Refused> {
         session.can_change()?;
-        let draft = session.as_draft();
+        let draft = session.drafted();
         Ok(Self {
             wish,
             version: session.version(),
             document: Arc::clone(session.shared()),
+            rank: session.page(),
+            seen: draft.version,
             memory: draft.memory,
             following: draft.following,
             plan: Arc::clone(session.plan()),
@@ -127,15 +145,17 @@ impl Order {
         let (before, first, bent) = thread::scope(|scope| {
             let before = scope.spawn(|| {
                 let draft = Draft {
-                    version: self.version,
-                    document: Arc::clone(&self.document),
+                    version: self.seen,
+                    document: Arc::clone(&sheet.page),
                     memory: Arc::clone(&self.memory),
                     following: self.following.clone(),
                 };
                 draft.measure()
             });
             // Presque toujours utile avec des câbles droits ou courbes : autant le faire en même temps.
-            let can_bend = self.document.cabling().shape != CableShape::Angled;
+            // La forme des câbles est celle de tout le schéma : s'il a d'autres pages, elles changeraient aussi.
+            let can_bend =
+                self.document.cabling().shape != CableShape::Angled && self.document.page_count() < 2;
             let bent = can_bend.then(|| scope.spawn(|| self.bent(stop)));
             let first = sheet.draw(first, stop);
             // Un fil qui plante fait planter celui-ci : la fenêtre dit alors que le rangement n'a pas abouti.
@@ -149,7 +169,7 @@ impl Order {
         };
         let (plan, flaws, faults) = before;
         // Le même dessin, mais déjà à l'écran.
-        let before = if self.plan.version() == self.version {
+        let before = if self.plan.version() == self.seen {
             Arc::clone(&self.plan)
         } else {
             Arc::new(plan)
@@ -239,7 +259,7 @@ impl Order {
             if way.is_some() {
                 held.clear();
             } else {
-                let guilty = self.guilty(&faults, &known, &moves);
+                let guilty = guilty(&sheet.page, &faults, &known, &moves);
                 if guilty.is_empty() {
                     continue;
                 }
@@ -273,7 +293,9 @@ impl Order {
             let order = Self {
                 wish: self.wish.clone(),
                 version: self.version,
-                document: Arc::clone(&best.laid.after),
+                document: Arc::clone(&best.laid.whole),
+                rank: self.rank,
+                seen: self.seen,
                 memory: Arc::clone(&best.plan.memory),
                 following: self.following.clone(),
                 plan: Arc::clone(&self.plan),
@@ -303,20 +325,6 @@ impl Order {
         Ok(best)
     }
 
-    /// Ceux qui ont bougé et que cela met sous un câble ; à défaut, ceux dont le câble en couvre un autre.
-    fn guilty(&self, faults: &[Fault], known: &HashSet<Fault>, moves: &[Move]) -> Vec<ObjectId> {
-        let moved: HashSet<&ObjectId> = moves.iter().map(|own| &own.id).collect();
-        let (devices, links) = (self.document.devices(), self.document.links());
-        let new = || faults.iter().filter(|fault| !known.contains(fault));
-        let under = new().map(|(device, _)| &devices[*device].id);
-        let under: Vec<ObjectId> = under.filter(|id| moved.contains(id)).cloned().collect();
-        if !under.is_empty() {
-            return under;
-        }
-        let ends = new().flat_map(|(_, link)| [&links[*link].a.device, &links[*link].b.device]);
-        ends.filter(|id| moved.contains(id)).cloned().collect()
-    }
-
     /// Un aperçu où rien ne bouge.
     fn still(&self, sheet: &Sheet, why: Still) -> Preview {
         let command = Command::Place {
@@ -337,6 +345,8 @@ impl Order {
             shape: None,
             still: Some(why),
             angled: None,
+            page: self.rank,
+            wholes: [&self.document; 2].map(Arc::clone),
             before: Arc::clone(&self.plan),
             after: Arc::clone(&self.plan),
         }
@@ -360,6 +370,8 @@ impl Order {
             shape: sheet.shape,
             still: None,
             angled: None,
+            page: self.rank,
+            wholes: [Arc::clone(&self.document), laid.whole],
             before: Arc::clone(before),
             after: Arc::new(plan),
         }
@@ -371,7 +383,9 @@ struct Laid {
     command: Command,
     moves: Vec<Move>,
     done: Transaction,
+    /// La page, puis le schéma entier.
     after: Arc<Document>,
+    whole: Arc<Document>,
     /// Les zones laissées en place, avec ce qu'elles contiennent.
     areas: usize,
 }
@@ -384,18 +398,17 @@ struct Drawn {
     faults: Vec<Fault>,
 }
 
-/// Le schéma que l'on range, peut-être avec une autre forme de câbles.
+/// La page que l'on range, peut-être avec une autre forme de câbles.
 struct Sheet<'a> {
     order: &'a Order,
     shape: Option<CableShape>,
-    /// Le schéma ouvert n'a qu'une page ; d'un autre, seule la première bougerait.
     page: Arc<Document>,
     texts: Texts,
 }
 
 impl<'a> Sheet<'a> {
     fn new(order: &'a Order, shape: Option<CableShape>) -> Self {
-        let mut page = order.document.on_page(0);
+        let mut page = order.document.on_page(order.rank);
         if let Some(shape) = shape {
             let cabling = Cabling {
                 shape,
@@ -434,7 +447,7 @@ impl<'a> Sheet<'a> {
         still: &HashSet<ObjectId>,
         stop: &AtomicBool,
     ) -> Result<Option<Laid>, Refused> {
-        let Wish { how, chosen } = &self.order.wish;
+        let Wish { how, chosen, .. } = &self.order.wish;
         let (page, areas) = (&self.page, self.page.areas());
         let mut held = Held {
             areas: Vec::new(),
@@ -481,33 +494,35 @@ impl<'a> Sheet<'a> {
         });
         let moves = moves.collect();
         let command = Command::Place {
-            page: None,
+            page: document.pages().get(self.order.rank).map(|page| page.id.clone()),
             places,
             shape: self.shape,
         };
         // Aucun identifiant ne se tire pour déplacer.
         let done = kyf_edit::plan(document, &command, &mut Ids::seeded(0))?;
-        let after = Arc::new(document.apply(&done.patch)?);
+        let whole = Arc::new(document.apply(&done.patch)?);
+        let after = whole.on_page(self.order.rank);
         Ok(Laid {
             command,
             moves,
             done,
             after,
+            whole,
             areas,
         })
     }
 
     /// Dessine ces places : les câbles à angle prennent les couloirs qu'elles leur laissent. `None` : `stop` est passé à vrai.
     fn draw(&self, laid: Laid, stop: &AtomicBool) -> Option<Drawn> {
-        let (page, memory) = (laid.after.on_page(0), &self.order.memory);
+        let (page, memory) = (&laid.after, &self.order.memory);
         let moved = laid.moves.iter().map(|own| &own.id).collect();
-        let kept: HashMap<&ObjectId, _> = memory.routes(&page).collect();
+        let kept: HashMap<&ObjectId, _> = memory.routes(page).collect();
         let before = |id: &ObjectId| kept.get(id).copied();
-        let routes = tiers::routes(&page, &Texts::of(&page), &moved, before, stop)?;
+        let routes = tiers::routes(page, &Texts::of(page), &moved, before, stop)?;
         let draft = Draft {
             version: Version::next(),
-            memory: Arc::new(Hints::from_routes(&laid.after, |id| routes.get(id).copied())),
-            document: Arc::clone(&laid.after),
+            memory: Arc::new(Hints::from_routes(page, |id| routes.get(id).copied())),
+            document: Arc::clone(page),
             following: self.order.following.clone(),
         };
         let (plan, flaws, faults) = draft.measure();
@@ -520,9 +535,22 @@ impl<'a> Sheet<'a> {
     }
 }
 
-/// Les places qui ont changé d'un état à l'autre.
-fn moved(before: &Document, after: &Arc<Document>) -> Vec<(ObjectId, Position)> {
-    let after = after.on_page(0);
+/// Ceux qui ont bougé et que cela met sous un câble ; à défaut, ceux dont le câble en couvre un autre.
+fn guilty(page: &Document, faults: &[Fault], known: &HashSet<Fault>, moves: &[Move]) -> Vec<ObjectId> {
+    let moved: HashSet<&ObjectId> = moves.iter().map(|own| &own.id).collect();
+    let (devices, links) = (page.devices(), page.links());
+    let new = || faults.iter().filter(|fault| !known.contains(fault));
+    let under = new().map(|(device, _)| &devices[*device].id);
+    let under: Vec<ObjectId> = under.filter(|id| moved.contains(id)).cloned().collect();
+    if !under.is_empty() {
+        return under;
+    }
+    let ends = new().flat_map(|(_, link)| [&links[*link].a.device, &links[*link].b.device]);
+    ends.filter(|id| moved.contains(id)).cloned().collect()
+}
+
+/// Les places qui ont changé d'un état de la page à l'autre.
+fn moved(before: &Document, after: &Document) -> Vec<(ObjectId, Position)> {
     let pairs = before.devices().iter().zip(after.devices());
     let moved = pairs.filter(|(old, new)| old.position != new.position);
     moved.map(|(_, new)| (new.id.clone(), new.position)).collect()
@@ -530,7 +558,7 @@ fn moved(before: &Document, after: &Arc<Document>) -> Vec<(ObjectId, Position)> 
 
 /// Les équipements qu'une zone couvrirait alors qu'elle ne les couvre pas : le rang de la zone, et celui de l'équipement.
 fn strangers(page: &Document, laid: &Laid) -> Vec<(usize, usize)> {
-    let after = laid.after.on_page(0);
+    let after = &laid.after;
     let moved: HashSet<&ObjectId> = laid.moves.iter().map(|own| &own.id).collect();
     let mut found = Vec::new();
     for (rank, (old, new)) in page.areas().iter().zip(after.areas()).enumerate() {

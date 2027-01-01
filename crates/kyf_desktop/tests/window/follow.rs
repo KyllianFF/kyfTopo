@@ -560,7 +560,7 @@ fn le_menu_a_les_vlan_des_autres_pages() {
         id: ObjectId::new(name),
         name: name.to_owned(),
     });
-    // A et B sur la première page, B et C sur la seconde, par un VLAN que rien ne déclare.
+    // A et B sur la première page ; B, C et D sur la seconde, C et D par un VLAN que rien ne déclare.
     let mut devices = one.devices().to_vec();
     devices[1].elsewhere = vec![Presence {
         page: pages[1].id.clone(),
@@ -570,12 +570,13 @@ fn le_menu_a_les_vlan_des_autres_pages() {
         vlans: trunk(None, "700"),
         ..Interface::new(ObjectId::new("loin"), "loin")
     };
-    devices[1].interfaces.push(port.clone());
-    devices.push(Device {
-        interfaces: vec![port],
-        page: Some(pages[1].id.clone()),
-        ..Device::new(ObjectId::new("C"), "switch", "C", Position { x: 0.0, y: 400.0 })
-    });
+    for (name, y) in [("C", 400.0), ("D", 800.0)] {
+        devices.push(Device {
+            interfaces: vec![port.clone()],
+            page: Some(pages[1].id.clone()),
+            ..Device::new(ObjectId::new(name), "switch", name, Position { x: 0.0, y })
+        });
+    }
     let end = |device: &str| End {
         device: ObjectId::new(device),
         interface: Some(ObjectId::new("loin")),
@@ -583,8 +584,8 @@ fn le_menu_a_les_vlan_des_autres_pages() {
     let mut links = one.links().to_vec();
     links.push(Link::new(
         ObjectId::new("loin"),
-        end("B"),
         end("C"),
+        end("D"),
         Medium::Copper,
     ));
     let document = Document::paged("Deux pages", pages.into(), devices, links).unwrap();
@@ -596,6 +597,93 @@ fn le_menu_a_les_vlan_des_autres_pages() {
     assert!(says(&window, "VLAN 102, sans nom, 1 câble"));
     let line = window.get_by_label("VLAN 700, sans nom, aucun câble");
     assert!(line.accesskit_node().is_disabled());
+    // Sur l'autre page, le menu compte ses câbles à elle.
+    key(&mut window, Key::Escape);
+    window.key_press_modifiers(Modifiers::COMMAND, Key::PageDown);
+    window.run();
+    show(&mut window);
+    assert!(
+        says(&window, "VLAN 102, sans nom, 1 câble"),
+        "celui de son renvoi"
+    );
+    press(&mut window, "VLAN 700, sans nom, 1 câble");
+    assert_eq!(followed(&window), Some(700));
+}
+
+/// Le siège où un VLAN s'arrête, sur la seconde page ; sur la première, un switch seul.
+fn second_page() -> Document {
+    let siege = one_sided();
+    let pages = ["p1", "p2"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    });
+    let mut devices: Vec<Device> = siege.devices().to_vec();
+    for device in &mut devices {
+        device.page = Some(pages[1].id.clone());
+    }
+    let place = Position { x: 0.0, y: 0.0 };
+    devices.push(Device::new(ObjectId::new("seul"), "switch", "SW-Seul", place));
+    Document::paged("Deux pages", pages.into(), devices, siege.links().to_vec())
+        .unwrap()
+        .with_vlans(siege.vlans().to_vec())
+        .unwrap()
+        .with_labels(siege.labels())
+        .with_cabling(siege.cabling())
+}
+
+/// Le VLAN suivi le reste d'une page à l'autre. Celle que l'on découvre se cadre sous le bandeau, même s'il change de place pour elle ; y
+/// revenir rend la vue que l'on avait laissée.
+#[test]
+fn une_page_decouverte_se_cadre_sous_le_bandeau() {
+    let widths = (0..10).map(|step| [1000.0 + 50.0 * step as f32, 700.0]);
+    let (mut moved, mut kept) = (0, 0);
+    for size in SIZES.into_iter().chain(widths) {
+        let mut window = plain(size);
+        put(&mut window, second_page());
+        window
+            .state_mut()
+            .session_mut()
+            .follow(Some(VlanId::new(30).unwrap()));
+        settle(&mut window);
+        assert!(
+            says(&window, "VLAN 30, Téléphonie, Rien sur cette page"),
+            "{size:?}"
+        );
+        let before = area(&window, BAND).top();
+        window.key_press_modifiers(Modifiers::COMMAND, Key::PageDown);
+        window.run();
+        settle(&mut window);
+        assert_eq!(followed(&window), Some(30), "{size:?}");
+        let band = area(&window, BAND);
+        assert!(
+            says(&window, "VLAN 30, Téléphonie, 4 câbles, 1 d'un seul côté"),
+            "{size:?}"
+        );
+        let session = window.state().session();
+        let places = session.sheet().devices().iter();
+        let top = places.map(|device| session.place(&device.id).unwrap().min.y);
+        let top = top.fold(f64::INFINITY, f64::min);
+        let is_under = band.top() > 60.0;
+        assert!(
+            !is_under || top >= f64::from(band.bottom()),
+            "{size:?} {top} {band:?}"
+        );
+        (moved, kept) = (
+            moved + usize::from(band.top() > before),
+            kept + usize::from(!is_under),
+        );
+        let view = session.view();
+        for pressed in [Key::PageUp, Key::PageDown] {
+            window.key_press_modifiers(Modifiers::COMMAND, pressed);
+            window.run();
+            settle(&mut window);
+        }
+        assert_eq!(window.state().session().view(), view, "{size:?}");
+    }
+    assert!(
+        moved > 0 && kept > 0,
+        "l'essai voit les deux places : {moved} {kept}"
+    );
 }
 
 /// De trop loin pour écrire l'alerte, son triangle reste seul sur le câble en cause.

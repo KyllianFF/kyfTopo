@@ -320,7 +320,7 @@ fn les_noms_sont_par_dessus_les_cables_et_les_dessins() {
             Shape::Path { .. } => 0,
             Shape::Ring { .. } => 1,
             Shape::Icon { .. } => 2,
-            Shape::Label { .. } => 3,
+            Shape::Label { .. } | Shape::Exit(_) => 3,
         })
         .collect();
     // Deux traits pour le premier câble. Le troisième équipement n'a pas de nom : rien n'est écrit pour lui.

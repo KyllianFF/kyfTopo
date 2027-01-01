@@ -3,7 +3,7 @@
 //! Ce qu'elle dit et où chaque réglage se trouve est dans [`kyf_app::settings::page`]. Un réglage prend effet tout de suite.
 
 mod reader;
-mod rows;
+pub mod rows;
 
 use crate::echo;
 use crate::home::{into_view, lay, say};

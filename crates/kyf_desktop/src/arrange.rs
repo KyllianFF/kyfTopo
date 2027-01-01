@@ -45,7 +45,7 @@ pub fn low(
 fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<Ask> {
     let takes = sheet().takes(ui);
     let (devices, changes) = (words::devices(session, session.selection()), session.changes());
-    menu_title(ui, palette, &tidy::title(devices), width);
+    menu_title(ui, palette, &tidy::title(session, devices), width);
     let mut picked = None;
     for (rank, (how, name, does)) in tidy::LINES.into_iter().enumerate() {
         let line = Line::new(Role::MenuItem, name, width).under(does);

@@ -1,7 +1,8 @@
 //! Les zones, les notes et les relations, tant qu'aucun écran ne les montre (lots V2 et V3 du plan).
 //!
-//! Une zone ou une note ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elles y demeurent. Une relation, elle, demande à
-//! partir avec ses équipements. GARDE : un schéma qui en a s'ouvre donc en lecture seule, jusqu'à ce que les commandes les connaissent.
+//! Une zone ou une note ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elles y demeurent. Une relation, elle, part avec ses
+//! équipements : les commandes savent le faire, mais rien à l'écran ne dirait ce qui s'en va. GARDE : un schéma qui en a s'ouvre donc en
+//! lecture seule, jusqu'à ce que l'écran les montre.
 //! Il restera alors à retirer `only_shown`, `unseen` et `NotYet::Relations`.
 
 use kyf_format::{Access, NotYet, Opened};

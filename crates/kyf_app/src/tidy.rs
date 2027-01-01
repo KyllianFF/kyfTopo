@@ -8,7 +8,7 @@ use crate::plan::{Plan, Version};
 use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
 use kyf_edit::Command;
-use kyf_model::{CableShape, ObjectId, Position};
+use kyf_model::{CableShape, Document, ObjectId, Position};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ mod order;
 
 pub use order::{Order, Wish};
 
-/// Une façon de remettre tout un schéma en ordre.
+/// Une façon de remettre toute une page en ordre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tidy {
     /// Mettre en ligne ce qui l'est presque.
@@ -38,8 +38,8 @@ pub const LINES: [(Tidy, &str, &str); 2] = [
         "Internet en haut, les postes en bas",
     ),
 ];
-/// Ce que ces lignes concernent, sans plusieurs équipements choisis.
-const WHOLE: &str = "Tout le schéma";
+/// Ce que ces lignes concernent, sans plusieurs équipements choisis : avec une seule page, puis avec plusieurs.
+const WHOLE: [&str; 2] = ["Tout le schéma", "Toute cette page"];
 /// Quand il n'y a rien à ranger.
 const EMPTY: &str = "Ajoutez d'abord un équipement.";
 
@@ -64,16 +64,17 @@ pub const WAIT: &str = "Rangement en cours…";
 /// L'arrête.
 pub const STOP: &str = "Arrêter";
 
-/// Ce que le menu concerne, avec tant d'équipements choisis. Un seul ne se range pas par rapport à lui-même : c'est alors tout le schéma.
-pub fn title(devices: usize) -> String {
-    arrange::title(devices).unwrap_or_else(|| WHOLE.to_owned())
+/// Ce que le menu concerne, avec tant d'équipements choisis. Un seul ne se range pas par rapport à lui-même : c'est alors toute la page.
+pub fn title(session: &Session, devices: usize) -> String {
+    let whole = WHOLE[usize::from(session.document().page_count() > 1)];
+    arrange::title(devices).unwrap_or_else(|| whole.to_owned())
 }
 
 /// Pourquoi ces deux lignes ne servent pas. `None` : elles servent.
 pub fn why(session: &Session) -> Option<&'static str> {
     if !session.changes() {
         Some(READ_ONLY)
-    } else if session.document().devices().is_empty() {
+    } else if session.sheet().devices().is_empty() {
         Some(EMPTY)
     } else {
         None
@@ -107,7 +108,7 @@ enum Still {
     Unfound,
 }
 
-/// Le schéma remis en ordre, avant que l'on dise « Garder ».
+/// La page remise en ordre, avant que l'on dise « Garder ».
 pub struct Preview {
     wish: Wish,
     of: Version,
@@ -127,14 +128,17 @@ pub struct Preview {
     still: Option<Still>,
     /// Le même avec des câbles à angle, si plus aucun ne passe alors sur un équipement.
     angled: Option<Box<Preview>>,
+    /// Le rang de la page, puis le schéma entier, tel qu'il est et tel qu'il serait.
+    page: usize,
+    wholes: [Arc<Document>; 2],
     before: Arc<Plan>,
     after: Arc<Plan>,
 }
 
 impl Preview {
-    /// L'état du schéma qu'il remet en ordre : d'un autre, il ne vaut plus rien.
-    pub fn of(&self) -> Version {
-        self.of
+    /// Vrai s'il vaut encore : le schéma n'a pas changé depuis, et l'on regarde la page qu'il remet en ordre.
+    pub fn holds(&self, session: &Session) -> bool {
+        self.of == session.version() && self.wish.is_here(session)
     }
 
     /// Ce qui a été demandé.
@@ -159,11 +163,9 @@ impl Preview {
 
     /// De quoi regarder le schéma tel qu'il est, puis tel qu'il serait. Rien ne s'y change.
     pub fn looks(&self) -> [Session; 2] {
-        [&self.before, &self.after].map(|plan| {
-            let mut session = Session::showing(Arc::clone(plan));
-            session.freeze(true);
-            session
-        })
+        let [before, after] = &self.wholes;
+        [(before, &self.before), (after, &self.after)]
+            .map(|(whole, plan)| Session::placed(whole, self.page, Arc::clone(plan)))
     }
 
     /// Ce qui se dit quand rien ne bougerait. `None` : il y a de quoi montrer.
@@ -252,16 +254,23 @@ impl Preview {
     /// # Errors
     /// Un schéma que l'on ne peut que regarder : rien ne change.
     pub fn keep(&self, session: &mut Session) -> Result<Option<Notice>, Refused> {
-        if session.version() != self.of {
+        if !self.holds(session) {
             return Ok(None);
         }
         if session.play(&self.command)?.is_none() {
             return Ok(None);
         }
         session.show_at_once(&self.after);
+        let is_alone = session.document().page_count() < 2;
+        let said = if is_alone {
+            "Schéma réorganisé."
+        } else {
+            "Page réorganisée."
+        };
         Ok(Some(Notice {
+            before: "",
             name: None,
-            text: "Schéma réorganisé.".to_owned(),
+            text: said.to_owned(),
             undoes: Some(session.version()),
             removes: false,
         }))
@@ -453,9 +462,9 @@ mod tests {
             assert!(["SW", "PC-1"].contains(&own.id.as_str()), "{own:?}");
         }
         assert!(made.of_device(&ObjectId::new("RTR")).is_none());
-        assert_eq!(title(2), "Les 2 équipements choisis");
+        assert_eq!(title(&session, 2), "Les 2 équipements choisis");
         for alone in [0, 1] {
-            assert_eq!(title(alone), "Tout le schéma");
+            assert_eq!(title(&session, alone), "Tout le schéma");
         }
         // Un seul choisi : tout le schéma, comme le titre.
         session.select_only([ObjectId::new("SW")]);

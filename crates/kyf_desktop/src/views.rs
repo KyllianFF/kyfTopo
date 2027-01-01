@@ -49,10 +49,11 @@ pub fn is_open(ctx: &Context) -> bool {
     sheet().is_open(ctx)
 }
 
-/// Les VLAN du schéma. Ils ne se relisent que s'il a changé.
+/// Les VLAN du schéma, comptés sur la page que l'on regarde. Ils ne se relisent que s'il a changé, ou que l'on va à une autre page.
 pub fn known(ctx: &Context, session: &Session) -> Arc<Vec<Known>> {
-    let (id, version) = (Id::unique("VLAN du schéma"), session.version());
-    type Kept = (Version, Arc<Vec<Known>>);
+    let id = Id::unique("VLAN du schéma");
+    let version = (session.version(), session.page_mark());
+    type Kept = ((Version, u32), Arc<Vec<Known>>);
     let kept = ctx.data(|data| data.get_temp::<Kept>(id));
     if let Some((_, known)) = kept.filter(|(own, _)| *own == version) {
         return known;

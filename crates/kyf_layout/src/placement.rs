@@ -24,6 +24,7 @@ use board::{Board, MAX_WORK};
 use cables::CableText;
 use kyf_model::Document;
 use kyf_scene::NAMES_FROM;
+use kyf_scene::exit::Exit;
 use kyf_scene::label::{Label, Owner, Side};
 use names::Name;
 use std::sync::Arc;
@@ -207,9 +208,9 @@ fn touches(found: &[(Label, Speaker)], back: &kyf_scene::Rect, zoom: f64) -> boo
     found.iter().any(|(label, _)| label.area(zoom).intersects(&back))
 }
 
-/// Place les étiquettes d'un document tracé.
-pub fn place(document: &Document, layout: &Layout, texts: &Texts) -> Labels {
-    place_with(document, layout, texts, MAX_WORK)
+/// Place les étiquettes d'un document tracé. `exits` : ses renvois, qu'aucune ne touche.
+pub fn place(document: &Document, layout: &Layout, exits: &[Exit], texts: &Texts) -> Labels {
+    place_with(document, layout, exits, texts, MAX_WORK)
 }
 
 /// Câbles à partir desquels les textes se préparent à côté, pendant que les noms trouvent leur place.
@@ -225,9 +226,9 @@ fn together<A: Send, B>(aside: &(impl Fn() -> A + Sync), here: impl FnOnce() -> 
     })
 }
 
-fn place_with(document: &Document, layout: &Layout, texts: &Texts, work: usize) -> Labels {
+fn place_with(document: &Document, layout: &Layout, exits: &[Exit], texts: &Texts, work: usize) -> Labels {
     let names = || {
-        let mut board = Board::new(document, &layout.cables, work);
+        let mut board = Board::new(document, &layout.cables, exits, work);
         (names::place(document, texts, &mut board), board)
     };
     let written = || {

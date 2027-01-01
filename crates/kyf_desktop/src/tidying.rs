@@ -172,8 +172,12 @@ impl Tidying {
         self.run.is_some()
     }
 
-    /// Refait le calcul si le schéma a changé depuis : il ne vaudrait plus rien. Faux si ce n'est plus possible.
+    /// Refait le calcul si le schéma a changé depuis : il ne vaudrait plus rien. Faux si ce n'est plus possible. Sur une autre page, il
+    /// s'arrête.
     pub fn follow(&mut self, ctx: &Context, session: &Session) -> Result<bool, Refused> {
+        if self.run.as_ref().is_some_and(|run| !run.wish.is_here(session)) {
+            self.stop();
+        }
         let Some(run) = self.run.take_if(|run| run.version != session.version()) else {
             return Ok(true);
         };
@@ -246,9 +250,9 @@ impl Tidying {
         }
     }
 
-    /// L'état du schéma que l'aperçu remet en ordre. `None` : il n'y en a pas.
-    pub fn of(&self) -> Option<Version> {
-        self.shown.as_ref().map(|shown| shown.preview.of())
+    /// Vrai si l'aperçu à l'écran vaut encore : voir [`Preview::holds`]. `None` : il n'y en a pas.
+    pub fn holds(&self, session: &Session) -> Option<bool> {
+        self.shown.as_ref().map(|shown| shown.preview.holds(session))
     }
 
     /// Écrit l'aperçu dans ce schéma, à la même vue : l'image ne bouge pas. Voir [`Preview::keep`].
@@ -522,7 +526,7 @@ impl Shown {
             self.preview.spoken(self.is_before)
         };
         announce(ui, "aperçu", ui.max_rect().min, &said);
-        let insets = band.insets(ui);
+        let insets = band.insets(ui, self.look());
         let (is_before, size) = (self.is_before, band.size());
         let all = ui.max_rect();
         let corner = pos2(
@@ -626,7 +630,7 @@ fn buttons<'a>(ui: &Ui, is_before: bool, is_wide: bool) -> [Button<'a>; 3] {
     let refuse = Button::text(tidy::REFUSE, Look::Framed);
     let (keep, refuse) = if is_wide {
         let [escape, enter] = tidy::KEYS;
-        (keep.key(enter), refuse.key(escape))
+        (keep.boxed_key(enter), refuse.boxed_key(escape))
     } else {
         (keep, refuse)
     };
@@ -691,8 +695,8 @@ impl Band {
         self.size
     }
 
-    fn insets(&self, ui: &Ui) -> Insets {
-        insets(&Bars::new(ui), self)
+    fn insets(&self, ui: &Ui, session: &Session) -> Insets {
+        insets(&Bars::new(ui, session), self)
     }
 
     /// Écrit le texte et pose les boutons dans cette place.

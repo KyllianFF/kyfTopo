@@ -1,10 +1,11 @@
 //! Ce qu'une étiquette ne doit pas toucher : les équipements, les câbles et les étiquettes déjà posées.
 
 use super::curve::Cuts;
-use crate::body::Body;
+use crate::body::signed;
 use crate::cables::Cable;
 use crate::grid::Grid;
 use kyf_model::Document;
+use kyf_scene::exit::{Exit, FULL_FROM, Form};
 use kyf_scene::label::Label;
 use kyf_scene::path::Leg;
 use kyf_scene::{MIN_STROKE, Point, Rect};
@@ -56,15 +57,17 @@ pub struct Around<'a> {
     own: Rect,
     /// Ce qu'occupent les autres.
     bodies: Vec<Rect>,
+    exits: Vec<&'a Exit>,
     pieces: Vec<&'a Piece>,
     zoom: f64,
 }
 
 impl Around<'_> {
-    /// Combien de câbles passent dans cette zone ; `None` si elle touche un autre équipement.
+    /// Combien de câbles passent dans cette zone ; `None` si elle touche un autre équipement, ou un renvoi.
     pub fn cables(&self, zone: &Rect) -> Option<usize> {
         let close = |body: &Rect| too_close(zone, self.zoom, &self.own, body);
-        if self.bodies.iter().any(close) {
+        let back = zone.expand(MARGIN / self.zoom);
+        if self.bodies.iter().any(close) || self.exits.iter().any(|exit| covers(exit, &back, self.zoom)) {
             return None;
         }
         let mut crossed: Vec<u32> = Vec::new();
@@ -100,6 +103,9 @@ pub struct Board {
     /// Les étiquettes posées, et le rang de ce qu'elles nomment.
     labels: Vec<(usize, Label)>,
     label_grid: Grid,
+    /// Les renvois : leur cadre ne se couvre pas.
+    exits: Vec<Exit>,
+    exit_grid: Grid,
     /// Les câbles déjà comptés par l'essai en cours.
     crossed: Vec<u32>,
     left: usize,
@@ -108,12 +114,8 @@ pub struct Board {
 
 impl Board {
     /// `work` : objets et cases à lire, au plus.
-    pub fn new(document: &Document, cables: &[Cable], work: usize) -> Self {
-        let bodies: Vec<Rect> = document
-            .devices()
-            .iter()
-            .map(|device| Body::new(device).extent)
-            .collect();
+    pub fn new(document: &Document, cables: &[Cable], exits: &[Exit], work: usize) -> Self {
+        let bodies: Vec<Rect> = document.devices().iter().map(|device| signed(device).0).collect();
         let area = bodies
             .iter()
             .copied()
@@ -169,6 +171,22 @@ impl Board {
                 }
             }
         }
+        // Le trait d'un renvoi compte comme un câble, qui n'est à personne.
+        let mut exit_grid = Grid::new(&area, CELLS);
+        for (rank, exit) in exits.iter().enumerate() {
+            exit_grid.add(&exit.reach(0.0));
+            let trace = exit.trace(Form::Full, 1.0);
+            pieces.extend(trace.windows(2).filter_map(|ends| match ends {
+                [a, b] => Some(Piece {
+                    cable: (cables.len() + rank) as u32,
+                    ring: false,
+                    a: *a,
+                    b: *b,
+                    half: exit.stroke.width / 2.0,
+                }),
+                _ => None,
+            }));
+        }
         let lines = pieces.iter().map(|piece| (piece.a, piece.b));
         let piece_grid = Grid::of_lines(&area, CELLS, lines, CABLE_MARGIN, MAX_ENTRIES);
         Self {
@@ -179,6 +197,8 @@ impl Board {
             family: (0..cables.len() as u32).collect(),
             labels: Vec::new(),
             label_grid: Grid::new(&area, CELLS),
+            exits: exits.to_vec(),
+            exit_grid,
             crossed: Vec::new(),
             left: work,
             skipped: cuts.is_spent(),
@@ -207,8 +227,26 @@ impl Board {
         time
     }
 
-    /// Vrai si cette zone touche un autre équipement que `own` à ce zoom.
+    /// Vrai si cette zone touche un renvoi, à ce zoom ou de plus près.
+    fn on_exit(&mut self, zone: &Rect, zoom: f64) -> bool {
+        if self.exits.is_empty() {
+            return false;
+        }
+        let zone = zone.expand(MARGIN / zoom);
+        let mut hit = false;
+        let work = self.exit_grid.visit(&zone, |rank| {
+            hit = covers(&self.exits[rank], &zone, zoom);
+            !hit
+        });
+        self.left = self.left.saturating_sub(work);
+        hit
+    }
+
+    /// Vrai si cette zone touche un autre équipement que `own`, ou un renvoi, à ce zoom.
     pub fn on_device(&mut self, zone: &Rect, zoom: f64, own: usize) -> bool {
+        if self.on_exit(zone, zoom) {
+            return true;
+        }
         let mut hit = false;
         let work = self.body_grid.visit(&zone.expand(DEVICE_MARGIN / zoom), |rank| {
             hit = rank != own && too_close(zone, zoom, &self.bodies[own], &self.bodies[rank]);
@@ -229,8 +267,11 @@ impl Board {
         hit
     }
 
-    /// Vrai si cette zone touche un équipement, quel qu'il soit, à ce zoom.
+    /// Vrai si cette zone touche un équipement, quel qu'il soit, ou un renvoi, à ce zoom.
     pub fn on_any_device(&mut self, zone: &Rect, zoom: f64) -> bool {
+        if self.on_exit(zone, zoom) {
+            return true;
+        }
         let zone = zone.expand(DEVICE_MARGIN / zoom);
         let mut hit = false;
         let work = self.body_grid.visit(&zone, |rank| {
@@ -329,6 +370,13 @@ impl Board {
             }
             true
         });
+        let mut exits = Vec::new();
+        if !self.exits.is_empty() {
+            work += self.exit_grid.visit(&zone, |rank| {
+                exits.push(&self.exits[rank]);
+                true
+            });
+        }
         let mut pieces = Vec::new();
         work += self.piece_grid.visit(&zone, |rank| {
             let piece = &self.pieces[rank];
@@ -341,6 +389,7 @@ impl Board {
         Around {
             own: self.bodies[own],
             bodies,
+            exits,
             pieces,
             zoom,
         }
@@ -443,6 +492,19 @@ fn too_close(zone: &Rect, zoom: f64, own: &Rect, other: &Rect) -> bool {
     }
 }
 
+/// Vrai si le cadre de ce renvoi, ou son étiquette, touche cette zone à ce zoom ou de plus près. De plus près, la zone et chaque forme ne
+/// font que rétrécir : il suffit de regarder le zoom où chacune commence.
+fn covers(exit: &Exit, zone: &Rect, zoom: f64) -> bool {
+    let nexts = exit.from_zoom.into_iter().skip(1).chain([f64::INFINITY]);
+    let forms = Form::ALL.into_iter().zip(exit.from_zoom).zip(nexts);
+    let mut shown = forms.filter(|((_, from), next)| *next > zoom && from < next);
+    shown.any(|((form, from), _)| exit.area(form, from.max(zoom)).intersects(zone))
+        || exit.tag.as_ref().is_some_and(|tag| {
+            let texts = [FULL_FROM, tag.whole_from].map(|from| exit.tag_area(from.max(zoom)));
+            texts.into_iter().flatten().any(|area| area.intersects(zone))
+        })
+}
+
 /// Le vide entre un segment et un rectangle.
 fn gap(a: Point, b: Point, area: &Rect) -> f64 {
     if crosses(a, b, area) {
@@ -472,7 +534,7 @@ fn gap(a: Point, b: Point, area: &Rect) -> f64 {
 }
 
 /// Vrai si le segment touche le rectangle.
-pub fn crosses(a: Point, b: Point, area: &Rect) -> bool {
+pub(crate) fn crosses(a: Point, b: Point, area: &Rect) -> bool {
     let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
     for (start, step, low, high) in [
         (a.x, b.x - a.x, area.min.x, area.max.x),

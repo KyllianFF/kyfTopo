@@ -72,7 +72,7 @@ impl SpatialIndex {
             let rank = rank as u32;
             match &item.shape {
                 Shape::Path { path, stroke } => index.insert_path(rank, path, stroke.width),
-                Shape::Ring { .. } | Shape::Icon { .. } | Shape::Label { .. } => {
+                Shape::Ring { .. } | Shape::Icon { .. } | Shape::Label { .. } | Shape::Exit(_) => {
                     index.insert_rect(rank, &item.reach());
                 }
             }

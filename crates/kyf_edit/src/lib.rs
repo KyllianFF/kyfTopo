@@ -9,9 +9,11 @@ mod attach;
 mod bundle;
 mod connect;
 mod delete;
+mod detail;
 mod device;
 mod history;
 mod ids;
+mod pages;
 mod paste;
 mod place;
 mod port;
@@ -31,7 +33,8 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
-pub use paste::Clip;
+pub use pages::{PageCommand, Paged, page_name, plan_on};
+pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
@@ -40,8 +43,9 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
-    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
+    MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, Status,
+    VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -160,6 +164,13 @@ pub enum Command {
         /// Le réglage.
         setting: DeviceSetting,
     },
+    /// Écrit ce que l'on note d'équipements, même verrouillés : la même chose pour tous, d'un seul pas.
+    SetDetail {
+        /// Les objets choisis. Les câbles ne changent pas.
+        objects: Vec<ObjectId>,
+        /// Ce qui s'écrit.
+        detail: Detail,
+    },
     /// Écrit une adresse : l'ajoute, la change ou la retire. Son VLAN est celui de son port : voir [`Command::SetPorts`].
     SetAddress {
         /// L'équipement.
@@ -247,7 +258,7 @@ pub enum Command {
     Bundle {
         /// Les agrégats à faire : voir [`bundle_ends`], [`bundle_ports`] et [`far_end`].
         ends: Vec<BundleEnd>,
-        /// Comment ils se négocient, le même choix à tous les bouts. `None` : statiques.
+        /// Comment ils se négocient, le même choix à tous les bouts. `None` : ce n'est pas dit.
         lacp: Option<Lacp>,
     },
     /// Change le nom d'un agrégat. Deux agrégats d'un équipement n'ont pas le même.
@@ -268,7 +279,7 @@ pub enum Command {
     SetLacp {
         /// L'agrégat.
         bundle: ObjectId,
-        /// Ce qu'il fait. `None` : il est statique.
+        /// Ce qu'il fait. `None` : ce n'est pas dit.
         lacp: Option<Lacp>,
     },
     /// Défait un agrégat : ses VLAN s'écrivent sur ses ports, qui gardent leurs câbles.
@@ -278,6 +289,8 @@ pub enum Command {
     },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+    /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
+    Pages(PageCommand),
 }
 
 /// Ce qui change d'un VLAN déclaré.
@@ -305,6 +318,42 @@ pub enum DeviceSetting {
     Size(DeviceSize),
     /// Vrai : il ne se déplace ni ne se supprime plus.
     Locked(bool),
+}
+
+/// Ce qui s'écrit d'un équipement, sans rien changer à son réseau.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Son état.
+    Status(Status),
+    /// Son importance ; `None` : elle n'est plus dite.
+    Criticality(Option<Criticality>),
+    /// Un texte ; vide, il s'en va.
+    Text(DeviceText, String),
+}
+
+/// Un texte que l'on note d'un équipement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceText {
+    /// Ce qu'il est, sur plusieurs lignes.
+    Description,
+    /// Son constructeur.
+    Vendor,
+    /// Son modèle.
+    Model,
+    /// Son numéro de série.
+    Serial,
+    /// Son numéro d'inventaire.
+    AssetTag,
+    /// Son site.
+    Site,
+    /// Sa salle.
+    Room,
+    /// Sa baie.
+    Rack,
+    /// Sa place dans la baie.
+    RackUnit,
+    /// La fin de sa garantie.
+    Warranty,
 }
 
 /// Un réglage d'un port.
@@ -378,6 +427,8 @@ pub struct Report {
     pub port: Option<ObjectId>,
     /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
     pub retraced: usize,
+    /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
+    pub paged: Option<Paged>,
 }
 
 /// Ce qui retient un port.
@@ -486,6 +537,11 @@ pub enum Refusal {
     },
     /// Le nom d'un VLAN dépasse [`MAX_SHORT_TEXT`] caractères.
     VlanNameTooLong,
+    /// Un texte noté d'un équipement dépasse sa borne.
+    DetailTooLong {
+        /// Ses caractères, au plus.
+        most: usize,
+    },
     /// Un bout du câble ne dit pas son port, ou l'a perdu : ses VLAN n'ont pas où s'écrire.
     NoPort {
         /// À quel bout.
@@ -550,6 +606,12 @@ pub enum Refusal {
         /// Leurs noms.
         devices: Vec<String>,
     },
+    /// Aucune page n'a ce rang.
+    UnknownPage(usize),
+    /// Un schéma garde au moins une page.
+    LastPage,
+    /// Le nom d'une page dépasse [`MAX_PAGE_NAME`] caractères.
+    PageNameTooLong,
 }
 
 impl Refusal {
@@ -596,6 +658,10 @@ impl Refusal {
             Self::LinksApart => "EDT-038",
             Self::UnknownVlan(_) => "EDT-039",
             Self::TooManyVlans => "EDT-040",
+            Self::UnknownPage(_) => "EDT-041",
+            Self::LastPage => "EDT-042",
+            Self::PageNameTooLong => "EDT-043",
+            Self::DetailTooLong { .. } => "EDT-044",
         }
     }
 }
@@ -685,10 +751,20 @@ impl fmt::Display for Refusal {
             Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
+            Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
                     f,
                     "{} : nom de VLAN de plus de {MAX_SHORT_TEXT} caractères",
+                    self.code()
+                )
+            }
+            Self::UnknownPage(page) => write!(f, "{} : aucune page de rang {page}", self.code()),
+            Self::LastPage => write!(f, "{} : la dernière page", self.code()),
+            Self::PageNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de page de plus de {MAX_PAGE_NAME} caractères",
                     self.code()
                 )
             }
@@ -737,7 +813,9 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDevice { objects, setting } => {
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
+        Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
+        Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {
             device,
             port,

@@ -202,6 +202,7 @@ impl App {
             }
         };
         Some(Notice {
+            before: "",
             name,
             text,
             undoes: None,

@@ -6,7 +6,7 @@ use crate::{Hints, Route, RouteShape, layout, layout_after, placement};
 /// Comment un schéma se lit à 100 %, tel qu'il s'ouvre.
 fn before(document: &Document) -> Flaws {
     let layout = layout(document);
-    let labels = placement::place(document, &layout, &Texts::of(document));
+    let labels = placement::place(document, &layout, &[], &Texts::of(document));
     flaws(document, &layout, &labels, 1.0)
 }
 
@@ -24,7 +24,7 @@ fn laned(after: &Document) -> Flaws {
     let lanes = routes(after, &texts, &moved, |_| None, &AtomicBool::new(false)).unwrap();
     let hints = Hints::from_routes(after, |id| lanes.get(id).copied());
     let layout = layout_after(after, &hints);
-    let labels = placement::place(after, &layout, &texts);
+    let labels = placement::place(after, &layout, &[], &texts);
     flaws(after, &layout, &labels, 1.0)
 }
 

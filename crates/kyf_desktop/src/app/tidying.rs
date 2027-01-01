@@ -9,7 +9,7 @@ use eframe::egui::{Context, Popup, Ui};
 use kyf_app::tidy::{self, Order, Tidy};
 
 impl App {
-    /// Demande de remettre en ordre ce qui est choisi, ou tout le schéma.
+    /// Demande de remettre en ordre ce qui est choisi, ou toute la page.
     pub(super) fn tidy(&mut self, how: Tidy, ctx: &Context) {
         // Une saisie en cours change le schéma : elle s'écrit d'abord.
         self.keep_typing(ctx);
@@ -49,7 +49,7 @@ impl App {
                 let before = ctx.memory(|memory| memory.focused());
                 Popup::close_all(ctx);
                 self.leave_plan(ctx);
-                if self.session().version() == preview.of() {
+                if preview.holds(self.session()) {
                     self.tidying.open(*preview, before);
                     return;
                 }
@@ -69,12 +69,12 @@ impl App {
     /// Dessine l'aperçu à la place du plan et de ses barres. Faux s'il n'y en a pas : le plan se dessine comme d'habitude.
     pub(super) fn show_tidied(&mut self, ui: &mut Ui, palette: &Palette) -> bool {
         self.take_tidied(ui.ctx());
-        let Some(of) = self.tidying.of() else {
+        let Some(holds) = self.tidying.holds(self.session()) else {
             self.tidying.give_keyboard_back(ui.ctx());
             return false;
         };
-        // Un autre schéma se voit, celui-ci a changé, ou il ne se modifie plus.
-        if of != self.session().version() || !self.session().changes() {
+        // Un autre schéma ou une autre page se voit, celui-ci a changé, ou il ne se modifie plus.
+        if !holds || !self.session().changes() {
             self.tidying.close();
             self.tidying.give_keyboard_back(ui.ctx());
             return false;
@@ -82,7 +82,7 @@ impl App {
         self.compute(ui.ctx());
         banner::say(ui, None);
         let is_asking = self.asks();
-        let bars = Bars::new(ui);
+        let bars = Bars::new(ui, self.open.session());
         let answer = self.tidying.show(ui, palette, &bars, is_asking);
         let state = State {
             session: self.open.session(),
@@ -93,6 +93,8 @@ impl App {
             leaves_review: false,
             types: false,
             legend: false,
+            pages: false,
+            leaves_pages: false,
         };
         bars.show_still(ui, palette, &state);
         if is_asking {

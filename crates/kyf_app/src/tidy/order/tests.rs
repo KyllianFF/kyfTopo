@@ -475,7 +475,8 @@ fn une_demande_se_refait_sur_le_schema_change() {
             &session,
             &Wish {
                 how: Tidy::ByRole,
-                chosen: Vec::new()
+                chosen: Vec::new(),
+                page: session.page_mark(),
             }
         )
         .is_err()

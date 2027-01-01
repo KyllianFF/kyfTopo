@@ -4,9 +4,18 @@ use crate::{Report, Transaction};
 use kyf_model::{Change, Document, ObjectId, Patch};
 use std::collections::HashSet;
 
-/// Un équipement part avec ses câbles et ses agrégats, comme dans kyfRev. Un câble part seul : les interfaces et les
+/// Un équipement part avec ses câbles, ses agrégats et ses relations, comme dans kyfRev. Un câble part seul : les interfaces et les
 /// agrégats de ses deux équipements restent. Un équipement verrouillé reste, avec ses câbles.
 pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
+    removed(document, chosen, true)
+}
+
+/// La même chose, même pour ce qui est verrouillé.
+pub fn erase(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
+    removed(document, chosen, false)
+}
+
+fn removed(document: &Document, chosen: &HashSet<&ObjectId>, keeps_locked: bool) -> Transaction {
     let name = |id: &ObjectId| {
         document
             .device(id)
@@ -19,7 +28,7 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
         if !chosen.contains(&device.id) {
             continue;
         }
-        if device.locked {
+        if device.locked && keeps_locked {
             report.locked.push(device.name.clone());
         } else {
             gone.insert(&device.id);
@@ -38,6 +47,12 @@ pub fn plan(document: &Document, chosen: &HashSet<&ObjectId>) -> Transaction {
         if gone.contains(&aggregate.device) {
             report.aggregates.push(aggregate.name.clone());
             patch.aggregates.push(Change::removed(rank, aggregate.clone()));
+        }
+    }
+    // Une relation ne tient que par ses deux équipements.
+    for (rank, relation) in document.relations().iter().enumerate() {
+        if gone.contains(&relation.a) || gone.contains(&relation.b) {
+            patch.relations.push(Change::removed(rank, relation.clone()));
         }
     }
     Transaction { patch, report }

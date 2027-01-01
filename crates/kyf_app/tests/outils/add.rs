@@ -7,7 +7,9 @@ use kyf_app::session::Session;
 use kyf_app::shortcuts::{Action, Key, Mods};
 use kyf_app::tabs::Tabs;
 use kyf_app::tools::{Button, Cursor, Effect, Input, Tool};
-use kyf_model::{Device, Document, Interface, MAX_ALL_INTERFACES, MAX_INTERFACES, ObjectId};
+use kyf_model::{
+    Device, DeviceDetails, Document, Interface, MAX_ALL_INTERFACES, MAX_INTERFACES, ObjectId, noted,
+};
 use kyf_scene::Point;
 
 fn kind(key: &str) -> &'static DeviceKind {
@@ -255,6 +257,56 @@ fn apres_un_ajout_annule_rien_n_est_choisi() {
 }
 
 /// Critères 7 et 8.
+#[test]
+fn coller_dit_les_numeros_que_la_copie_n_a_pas() {
+    let note = |own: DeviceDetails| {
+        let mut devices = trio().devices().to_vec();
+        devices[0].details = noted(own);
+        document(devices, trio().links().to_vec())
+    };
+    let text = || "RES-1".to_owned();
+    let some = [
+        (DeviceDetails::default(), ""),
+        (
+            DeviceDetails {
+                vendor: text(),
+                room: text(),
+                ..DeviceDetails::default()
+            },
+            "",
+        ),
+        (
+            DeviceDetails {
+                hostname: text(),
+                ..DeviceDetails::default()
+            },
+            ", sans nom d'hôte",
+        ),
+        (
+            DeviceDetails {
+                serial: text(),
+                asset_tag: text(),
+                hostname: text(),
+                ..DeviceDetails::default()
+            },
+            ", sans numéro de série, numéro d'inventaire ni nom d'hôte",
+        ),
+    ];
+    for (own, without) in some {
+        let mut bench = Bench::new(note(own), 1.0);
+        bench.select("a");
+        bench.act(Action::Copy);
+        // Les originaux peuvent changer entre-temps : la phrase parle de la copie.
+        assert_eq!(said(&bench.act(Action::Paste)), format!("Collé{without}."));
+        assert_eq!(said(&bench.act(Action::Paste)), format!("Collé{without}."));
+        bench.select("a");
+        assert_eq!(said(&bench.act(Action::Duplicate)), format!("Dupliqué{without}."));
+        // Un autre équipement n'a rien perdu.
+        bench.select("b");
+        assert_eq!(said(&bench.act(Action::Duplicate)), "Dupliqué.");
+    }
+}
+
 #[test]
 fn copier_coller_garde_les_cables_et_se_decale() {
     let mut bench = Bench::new(trio(), 1.0);

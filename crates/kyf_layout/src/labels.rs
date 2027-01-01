@@ -200,6 +200,21 @@ pub fn cable_vlans(document: &Document, link: &Link) -> CableVlans {
     }
 }
 
+/// Ce qu'écrit de ses VLAN chaque câble de ce document, par son rang, sans regarder ses voisins. `signs` : voir [`cable_labels_of`].
+pub fn leaving_vlans<'a>(
+    document: &'a Document,
+    signs: Option<&'a Signs>,
+) -> impl Fn(usize) -> Option<VlanLabel> {
+    let reader = Reader {
+        signs,
+        ..Reader::new(document)
+    };
+    move |rank| {
+        let text = reader.own_vlan(document.links().get(rank)?)?;
+        Some(text.finish(None, None, Vec::new()))
+    }
+}
+
 /// Les étiquettes d'un câble, avant d'être mises en forme.
 #[derive(Default)]
 struct Draft {

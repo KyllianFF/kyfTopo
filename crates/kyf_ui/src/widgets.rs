@@ -4,7 +4,7 @@ use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, st
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, FontId, Frame, Galley,
     Id, InnerResponse, Key, Margin, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke,
-    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, Vec2, WidgetInfo,
+    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, UiBuilder, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -25,8 +25,12 @@ pub const GAP: f32 = 1.0;
 /// Côté d'un petit dessin, et du chevron d'une liste.
 const GLYPH: f32 = 16.0;
 const CHEVRON: f32 = 14.0;
+/// Une flèche dans le nom d'une touche.
+const ARROW: f32 = 12.0;
 /// Entre le dessin, le texte et le chevron d'un bouton.
 const INNER_GAP: f32 = 6.0;
+/// Entre le texte d'un bouton et sa touche.
+const KEY_GAP: f32 = 5.0;
 /// Ce que gardent de leur encre le texte et le dessin de ce qui est inactif.
 const FAINT: (f32, f32) = (0.8, 0.55);
 /// Autour du nom d'une touche.
@@ -89,6 +93,8 @@ pub enum Glyph {
     Right,
     /// Quelque chose ne va pas.
     Warning,
+    /// Six points : ce que l'on tire.
+    Grip,
     /// Ne se modifie pas.
     Lock,
     /// Enregistrer.
@@ -145,6 +151,8 @@ pub enum Glyph {
     Gear,
     /// Copier.
     Copy,
+    /// Une liste de signes : la légende.
+    List,
 }
 
 /// Les points d'un arc de cercle, en degrés, dans le sens des aiguilles d'une montre.
@@ -284,6 +292,14 @@ impl Glyph {
                     painter.circle_filled(at((x, 12.0)), 1.9 * scale, color);
                 }
             }
+            Self::Grip => {
+                for (x, y) in [9.0, 15.0]
+                    .into_iter()
+                    .flat_map(|x| [5.0, 12.0, 19.0].map(|y| (x, y)))
+                {
+                    painter.circle_filled(at((x, y)), 1.9 * scale, color);
+                }
+            }
             Self::Trash => {
                 line(&[(3.0, 6.0), (21.0, 6.0)]);
                 line(&[(19.0, 6.0), (18.5, 22.0), (5.5, 22.0), (5.0, 6.0)]);
@@ -354,6 +370,12 @@ impl Glyph {
             Self::Copy => {
                 boxes(&[(9.0, 9.0, 12.0, 12.0)]);
                 line(&[(5.5, 15.0), (3.0, 15.0), (3.0, 3.0), (15.0, 3.0), (15.0, 5.5)]);
+            }
+            Self::List => {
+                for y in [6.0, 12.0, 18.0] {
+                    line(&[(9.0, y), (21.0, y)]);
+                    line(&[(3.0, y), (5.5, y)]);
+                }
             }
             Self::ArrowDown => {
                 line(&[(12.0, 4.0), (12.0, 20.0)]);
@@ -549,8 +571,12 @@ pub struct Button<'a> {
     rings: bool,
     strong: bool,
     is_open: bool,
+    boxed: bool,
     dashes: bool,
+    note: Option<&'a str>,
+    most: f32,
     indent: f32,
+    soft: bool,
 }
 
 impl<'a> Button<'a> {
@@ -574,8 +600,12 @@ impl<'a> Button<'a> {
             rings: true,
             strong: false,
             is_open: false,
+            boxed: false,
             dashes: false,
+            note: None,
+            most: f32::INFINITY,
             indent: 0.0,
+            soft: false,
         }
     }
 
@@ -607,10 +637,16 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Montre sa touche, entourée, après le texte.
+    /// Écrit sa touche après le texte, plus pâle.
     pub fn key(mut self, key: &'a str) -> Self {
         self.key = Some(key);
         self
+    }
+
+    /// Écrit sa touche après le texte, entourée.
+    pub fn boxed_key(mut self, key: &'a str) -> Self {
+        self.boxed = true;
+        self.key(key)
     }
 
     /// Inactif, le bouton principal garde un tour en tirets. En contraste élevé, il l'a toujours.
@@ -686,6 +722,18 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Dit autre chose après son texte, en plus petit.
+    pub fn note(mut self, note: &'a str) -> Self {
+        self.note = Some(note);
+        self
+    }
+
+    /// Coupe son texte à cette largeur, par des points.
+    pub fn most(mut self, most: f32) -> Self {
+        self.most = most;
+        self
+    }
+
     /// Laisse cette place devant son texte, pour un dessin à lui.
     pub fn indent(mut self, indent: f32) -> Self {
         self.indent = indent;
@@ -710,6 +758,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Son texte tient lieu d'une valeur qui manque : il se lit comme celui d'un champ vide.
+    pub fn soft(mut self, soft: bool) -> Self {
+        self.soft = soft;
+        self
+    }
+
     /// Un bouton d'un lot à venir : à sa place, mais inactif.
     pub fn soon(mut self) -> Self {
         self.enabled = false;
@@ -728,40 +782,64 @@ impl<'a> Button<'a> {
             regular(TEXT)
         };
         let lay = |text: &str| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER)
+            let mut job = LayoutJob::simple_singleline(text.to_owned(), font, Color32::PLACEHOLDER);
+            if self.most.is_finite() {
+                job.wrap = TextWrapping::truncate_at_width(self.most);
+            }
+            ui.painter().layout_job(job)
         };
         self.text.map(lay)
     }
 
-    /// Sa touche, mise en page.
-    fn stroke(&self, ui: &Ui) -> Option<Arc<Galley>> {
-        let lay = |key: &str| {
-            let font = regular(SMALL);
+    fn noted(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let lay = |note: &str| {
             ui.painter()
-                .layout_no_wrap(key.to_owned(), font, Color32::PLACEHOLDER)
+                .layout_no_wrap(note.to_owned(), regular(SMALL), Color32::PLACEHOLDER)
+        };
+        self.note.map(lay)
+    }
+
+    fn key_lettering(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let size = if self.boxed { SMALL } else { TEXT };
+        let lay = |text: &str| {
+            let text = text.to_owned();
+            ui.painter()
+                .layout_no_wrap(text, regular(size), Color32::PLACEHOLDER)
         };
         self.key.map(lay)
     }
 
     /// La largeur de ce que le bouton contient, sans ses marges.
-    fn content(&self, text: Option<f32>, key: Option<&Arc<Galley>>) -> f32 {
+    fn content(&self, text: Option<f32>, note: Option<f32>) -> f32 {
         let parts = [
             self.glyph.map(|_| GLYPH),
             text,
-            key.map(|key| key.size().x + 2.0 * KEY_PAD.x),
+            note,
             self.opens_list.then_some(CHEVRON),
         ];
         let count = parts.iter().flatten().count().max(1) as f32;
         self.indent + parts.iter().flatten().sum::<f32>() + (count - 1.0) * INNER_GAP
     }
 
+    /// Ce que sa touche prend en plus, avec le vide qui la précède.
+    fn key_room(&self, key: Option<&Arc<Galley>>) -> f32 {
+        let around = if self.boxed {
+            INNER_GAP + 2.0 * KEY_PAD.x
+        } else {
+            KEY_GAP
+        };
+        key.map_or(0.0, |key| key.size().x + around)
+    }
+
     /// La largeur que prendra le bouton.
     pub fn needs(&self, ui: &Ui) -> f32 {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
-            let content = self.content(text, self.stroke(ui).as_ref());
-            (content + 2.0 * self.pad()).ceil().max(self.height)
+            let note = self.noted(ui).map(|galley| galley.size().x);
+            let key = self.key_lettering(ui);
+            (self.content(text, note) + self.key_room(key.as_ref()) + 2.0 * self.pad())
+                .ceil()
+                .max(self.height)
         })
     }
 
@@ -833,8 +911,10 @@ impl<'a> Button<'a> {
             let mark = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
             painter.rect_filled(mark, 0, palette.ink);
         }
-        let (galley, key) = (self.lettering(ui), self.stroke(ui));
-        let content = self.content(galley.as_ref().map(|galley| galley.size().x), key.as_ref());
+        let galley = self.lettering(ui);
+        let (note, key) = (self.noted(ui), self.key_lettering(ui));
+        let [text, noted] = [&galley, &note].map(|galley| galley.as_ref().map(|galley| galley.size().x));
+        let content = self.content(text, noted) + self.key_room(key.as_ref());
         // Le chevron d'un bouton élargi va au bord, son texte reste à gauche.
         let spread = self.opens_list && self.width.is_some();
         let mut left = if spread {
@@ -842,23 +922,36 @@ impl<'a> Button<'a> {
         } else {
             rect.center().x - content / 2.0
         };
-        left += self.indent;
         if let Some(glyph) = self.glyph {
             glyph.paint(painter, pos2(left + GLYPH / 2.0, rect.center().y), drawn);
             left += GLYPH + INNER_GAP;
         }
-        if let Some(galley) = galley {
+        left += self.indent;
+        for galley in [galley, note].into_iter().flatten() {
             let top = rect.center().y - galley.size().y / 2.0;
             let next = left + galley.size().x + INNER_GAP;
+            let ink = if self.soft && self.enabled && !lit {
+                palette.second
+            } else {
+                ink
+            };
             painter.galley(pos2(left, top), galley, ink);
             left = next;
         }
         if let Some(key) = key {
-            let at = pos2(left + KEY_PAD.x, rect.center().y - key.size().y / 2.0);
-            let place = Rect::from_min_size(at, key.size()).expand2(KEY_PAD);
-            painter.rect_stroke(place, RADIUS_TOUCH, Stroke::new(1.0, ink), StrokeKind::Inside);
-            painter.galley(at, key, ink);
-            left = place.right() + INNER_GAP;
+            let middle = rect.center().y - key.size().y / 2.0;
+            if self.boxed {
+                let at = pos2(left + KEY_PAD.x, middle);
+                let place = Rect::from_min_size(at, key.size()).expand2(KEY_PAD);
+                painter.rect_stroke(place, RADIUS_TOUCH, Stroke::new(1.0, ink), StrokeKind::Inside);
+                painter.galley(at, key, ink);
+                left = place.right() + INNER_GAP;
+            } else {
+                let pale = if lit { ink } else { palette.second };
+                let next = left + KEY_GAP + key.size().x;
+                painter.galley(pos2(left - INNER_GAP + KEY_GAP, middle), key, pale);
+                left = next;
+            }
         }
         if self.opens_list {
             let left = if spread {
@@ -910,6 +1003,9 @@ pub struct Line<'a> {
     indent: f32,
     glyph: Option<Glyph>,
     beside: bool,
+    stays: bool,
+    leads: bool,
+    lit: bool,
 }
 
 impl<'a> Line<'a> {
@@ -929,7 +1025,28 @@ impl<'a> Line<'a> {
             indent: 0.0,
             glyph: None,
             beside: false,
+            stays: false,
+            leads: false,
+            lit: false,
         }
+    }
+
+    /// Choisie, elle ne ferme pas son menu.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
+        self
+    }
+
+    /// Elle mène à une autre liste : un chevron le dit, et son menu reste ouvert.
+    pub fn leads(mut self) -> Self {
+        self.leads = true;
+        self.stays()
+    }
+
+    /// La marque comme sous la souris si c'est vrai : ce qu'elle ouvre est ouvert.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
     }
 
     /// La marque si `on` est vrai : ligne retenue, au gras et au trait.
@@ -1031,7 +1148,7 @@ impl<'a> Line<'a> {
             }
         });
         clip_node(ui, &response);
-        let lit = self.on || self.enabled && (response.hovered() || response.has_focus());
+        let lit = self.on || self.enabled && (self.lit || response.hovered() || response.has_focus());
         let painter = ui.painter();
         if lit {
             painter.rect_filled(rect, CornerRadius::same(RADIUS_TOUCH), palette.active);
@@ -1052,9 +1169,25 @@ impl<'a> Line<'a> {
         let mut end = rect.right() - 8.0;
         if let Some(key) = self.key.or(self.note) {
             let color = if lit || !self.enabled { ink } else { palette.second };
-            let place = pos2(rect.right() - 10.0, rect.center().y);
+            let mut place = pos2(rect.right() - 10.0, rect.center().y);
+            // La police n'a pas de flèches : elles se dessinent.
+            let (mut key, mut arrow) = (key, None);
+            for (sign, glyph) in [("↑", Glyph::Up), ("↓", Glyph::ArrowDown)] {
+                if let Some(before) = key.strip_suffix(sign) {
+                    (key, arrow) = (before, Some(glyph));
+                }
+            }
+            if let Some(arrow) = arrow {
+                place.x -= ARROW;
+                arrow.paint_in(painter, place + vec2(ARROW / 2.0, 0.0), ARROW, color);
+            }
             let place = painter.text(place, Align2::RIGHT_CENTER, key, regular(SMALL), color);
             end = place.left() - 8.0;
+        }
+        if self.leads {
+            let place = pos2(rect.right() - 10.0 - CHEVRON / 2.0, rect.center().y);
+            Glyph::Next.paint_in(painter, place, CHEVRON, ink);
+            end = place.x - CHEVRON / 2.0 - 8.0;
         }
         if let Some(glyph) = self.glyph {
             let place = pos2(rect.left() + 10.0 + GLYPH / 2.0, rect.center().y);
@@ -1080,7 +1213,7 @@ impl<'a> Line<'a> {
         focus_ring(ui, &response, rect, palette);
         if self.enabled {
             // Choisie avec Entrée, une ligne ferme son menu comme au clic.
-            if self.role != Role::ListBoxOption && response.clicked() {
+            if self.role != Role::ListBoxOption && !self.stays && response.clicked() {
                 ui.close();
             }
             response
@@ -1144,6 +1277,7 @@ pub struct Field<'a> {
     keeps_tab: bool,
     is_wrong: bool,
     arrives: bool,
+    is_long: bool,
 }
 
 impl<'a> Field<'a> {
@@ -1159,6 +1293,7 @@ impl<'a> Field<'a> {
             keeps_tab: false,
             is_wrong: false,
             arrives: false,
+            is_long: false,
         }
     }
 
@@ -1190,6 +1325,23 @@ impl<'a> Field<'a> {
     pub fn keeps_tab(mut self) -> Self {
         self.keeps_tab = true;
         self
+    }
+
+    /// Plusieurs lignes, qui défilent s'il y en a trop. Entrée en ajoute une.
+    pub fn long(mut self, is_long: bool) -> Self {
+        self.is_long = is_long;
+        self
+    }
+
+    /// La hauteur de ce champ pour ce texte, de `range`, s'il a plusieurs lignes.
+    pub fn height(ui: &Ui, text: &str, width: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
+        let (text, font) = (text.to_owned(), regular(TEXT));
+        let galley = ui
+            .painter()
+            .layout(text, font, Color32::PLACEHOLDER, width - 16.0);
+        (galley.size().y + 2.0 * LONG_PAD)
+            .ceil()
+            .clamp(*range.start(), *range.end())
     }
 
     /// Ce qui est écrit est refusé.
@@ -1228,19 +1380,29 @@ impl<'a> Field<'a> {
         ui.painter().rect(rect, corner, fill, line, StrokeKind::Inside);
         let (left, right) = self.room;
         let inside = Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(right, 0.0));
+        let inside = if self.is_long {
+            inside.shrink2(vec2(0.0, LONG_PAD))
+        } else {
+            inside
+        };
         let filter = EventFilter {
             tab: self.keeps_tab,
             horizontal_arrows: true,
             vertical_arrows: true,
             ..EventFilter::default()
         };
-        let field = egui::TextEdit::singleline(text)
+        let (field, align) = if self.is_long {
+            (egui::TextEdit::multiline(text), Align2::LEFT_TOP)
+        } else {
+            (egui::TextEdit::singleline(text), Align2::LEFT_CENTER)
+        };
+        let field = field
             .id(self.id)
             .hint_text(RichText::new(self.hint).color(palette.second))
             .font(self.font)
             .frame(Frame::NONE)
             .margin(Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
+            .align(align)
             .min_size(inside.size())
             .desired_width(inside.width())
             .char_limit(self.most)
@@ -1255,7 +1417,18 @@ impl<'a> Field<'a> {
         if self.arrives {
             set(ui, SurrenderFocusOn::Never);
         }
-        let response = ui.put(inside, field);
+        let response = if self.is_long {
+            let mut child = ui.new_child(UiBuilder::new().max_rect(inside).id_salt(self.id));
+            let zone = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            let mut response = zone.show(&mut child, |ui| ui.add(field.desired_rows(1))).inner;
+            // Ce qui défile dans le champ n'en agrandit pas la place.
+            response.rect = rect;
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
+            response
+        } else {
+            ui.put(inside, field)
+        };
         set(ui, usual);
         ui.ctx()
             .accesskit_node_builder(self.id, |node| node.set_label(self.name.to_owned()));
@@ -1266,19 +1439,39 @@ impl<'a> Field<'a> {
 
 /// Donne le clavier à un champ, le curseur après son texte ; ou tout le texte choisi, si `all` est vrai.
 pub fn enter_field(ui: &Ui, id: Id, text: &str, all: bool) {
+    enter_field_in(ui.ctx(), id, text, all);
+}
+
+/// La même chose, avant que rien ne se dessine.
+pub fn enter_field_in(ctx: &egui::Context, id: Id, text: &str, all: bool) {
     let end = CCursor::new(text.chars().count());
     let start = if all { CCursor::new(0) } else { end };
     let mut state = TextEditState::default();
     state.cursor.set_char_range(Some(CCursorRange::two(start, end)));
-    state.store(ui.ctx(), id);
-    ui.memory_mut(|memory| memory.request_focus(id));
+    state.store(ctx, id);
+    ctx.memory_mut(|memory| memory.request_focus(id));
 }
+
+/// Ce que laisse un champ de plusieurs lignes, en haut et en bas.
+const LONG_PAD: f32 = 6.0;
 
 /// Écrit dans `text` ce qui est tapé dans ces événements, que le champ ne verra pas. `chosen` : ce qui y est choisi ; `None`, comme à
 /// l'écran. `most` : le nombre de signes, au plus. Vrai si quelque chose est tapé.
 pub fn catch_up(
     ctx: &egui::Context,
     id: Id,
+    text: &mut String,
+    chosen: Option<CCursorRange>,
+    most: usize,
+    events: &[Event],
+) -> bool {
+    catch_up_in(ctx, (id, false), text, chosen, most, events)
+}
+
+/// La même chose. `is_long` : le champ a plusieurs lignes, et les garde.
+pub fn catch_up_in(
+    ctx: &egui::Context,
+    (id, is_long): (Id, bool),
     text: &mut String,
     chosen: Option<CCursorRange>,
     most: usize,
@@ -1294,7 +1487,11 @@ pub fn catch_up(
         let at = match event {
             Event::Text(added) | Event::Paste(added) => {
                 let mut at = text.delete_selected(&chosen);
-                let added = added.replace(['\r', '\n'], " ");
+                let added = if is_long {
+                    added.clone()
+                } else {
+                    added.replace(['\r', '\n'], " ")
+                };
                 text.insert_text_at(&mut at, &added, most);
                 at
             }
@@ -1308,6 +1505,15 @@ pub fn catch_up(
                 pressed: true,
                 ..
             } if !chosen.is_empty() => text.delete_selected(&chosen),
+            Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                ..
+            } if is_long => {
+                let mut at = text.delete_selected(&chosen);
+                text.insert_text_at(&mut at, "\n", most);
+                at
+            }
             _ => continue,
         };
         chosen = CCursorRange::one(at);

@@ -131,6 +131,7 @@ impl Notices {
 
     fn phrase(&mut self, phrase: Phrase, work: Work, turn: Turn, about: Option<RecentId>) {
         let notice = Notice {
+            before: "",
             name: phrase.name,
             text: phrase.text,
             undoes: None,
@@ -143,6 +144,7 @@ impl Notices {
     /// Dit qu'un export est fait.
     pub fn exported(&mut self, phrase: Phrase) {
         let notice = Notice {
+            before: "",
             name: phrase.name,
             text: phrase.text,
             undoes: None,
@@ -154,6 +156,7 @@ impl Notices {
     /// Dit qu'une saisie n'a pas été gardée. Son bouton la copie.
     pub fn lost(&mut self, text: String) {
         let notice = Notice {
+            before: "",
             name: None,
             text,
             undoes: None,
@@ -446,19 +449,26 @@ fn content(
     let removes = does == Some(Pressed::PutBack) || does == Some(Pressed::Undo) && notice.removes;
     let is_done = does == Some(Pressed::Reveal);
     let icon = if removes || is_done { 16.0 + GAP } else { 0.0 };
-    let room = room - 2.0 * EDGE - 26.0 - button - icon;
+    // Le cadre : ses marges et son trait.
+    let frame = if does.is_some() { 19.0 } else { 26.0 };
+    let room = room - 2.0 * EDGE - frame - button - icon;
     let mut job = LayoutJob::default();
     job.wrap.max_width = room.min(WIDTH);
     let mut write = |text: &str, font| {
         job.append(text, 0.0, egui::TextFormat::simple(font, Color32::PLACEHOLDER));
     };
+    if !notice.before.is_empty() {
+        write(notice.before, regular(TEXT));
+    }
     if let Some(name) = &notice.name {
         write(name, strong(TEXT));
     }
     write(&notice.text, regular(TEXT));
     let galley = ui.painter().layout_job(job);
     let height = galley.size().y.max(SMALL_HEIGHT);
-    let width = icon + galley.size().x + button;
+    // Sur deux lignes dans une petite fenêtre, il va d'un bord à l'autre.
+    let is_wide = galley.rows.len() > 1 && room < WIDTH;
+    let width = icon + if is_wide { room } else { galley.size().x } + button;
     let (rect, text) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     text.widget_info(|| WidgetInfo::labeled(Role::Label, true, notice.to_string()));
     if removes || is_done {
@@ -515,6 +525,7 @@ mod tests {
         for step in 0..400 {
             if step % 5 == 0 {
                 let plain = |text: &str| Notice {
+                    before: "",
                     name: None,
                     text: text.to_owned(),
                     undoes: None,
@@ -564,6 +575,7 @@ mod tests {
             if step == 50 || step == 150 {
                 let text = if step == 50 { "retiré" } else { "enlevé" };
                 let notice = Notice {
+                    before: "",
                     name: None,
                     text: text.to_owned(),
                     undoes: None,
