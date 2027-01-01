@@ -76,7 +76,7 @@ pub const NO_PICTURE: [&str; 2] = [
 /// Et quand il n'y en aura jamais.
 pub const PROTECTED: &str = "Pas d'aperçu : ce schéma est protégé.";
 /// Sur « Revenir à cette version », grisé.
-pub const CANNOT_GO_BACK: &str = "Lecture seule : rien ne peut changer ici.";
+pub const CANNOT_GO_BACK: &str = crate::details::READ_ONLY;
 
 /// Les lignes du menu d'un schéma.
 pub mod menu {

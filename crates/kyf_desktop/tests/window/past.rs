@@ -226,7 +226,7 @@ fn en_lecture_seule_on_ne_revient_pas() {
     assert!(!is_grey(&bench.window, "Ouvrir à côté"));
     bench.window.get_by_label(BACK).hover();
     wait(&mut bench.window, 1.0);
-    assert!(shows(&bench.window, "Lecture seule : rien ne peut changer ici."));
+    assert!(shows(&bench.window, "Lecture seule : rien ne se change ici."));
     bench.folder.lock("Siege.kyftopo", false);
 }
 
