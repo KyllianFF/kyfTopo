@@ -29,7 +29,7 @@ pub use disk::{Binned, Disk, Entry, Identity, Kind, Look, Secrecy, Whereabouts};
 pub use drawer::Drawer;
 pub use error::{Cause, Fault, Step, StorageError};
 pub use fingerprint::Fingerprint;
-pub use names::safe_stem;
+pub use names::{is_kept, is_temporary, safe_stem, temporary};
 pub use open::{OpenFile, Outside, Saved, Work, openable};
 pub use pace::Pace;
 pub use post::{Entry as PostEntry, MAX_MESSAGE, Post};

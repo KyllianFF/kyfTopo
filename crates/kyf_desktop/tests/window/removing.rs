@@ -270,7 +270,7 @@ fn un_fichier_parti_ne_laisse_que_ce_que_ce_poste_garde() {
 fn une_absence_douteuse_ne_propose_pas_d_effacer() {
     // Un vrai dossier, sans ce fichier : « C: » ne commence pas un chemin entier ailleurs que sous Windows.
     let place = Folder::new();
-    let mut line = recent(place.0.to_str().unwrap(), "Plan salle B", ago(1, 17, 5), None);
+    let mut line = recent(place.path.to_str().unwrap(), "Plan salle B", ago(1, 17, 5), None);
     line.0.whereabouts = Whereabouts::Here;
     let Hall { mut bench, .. } = Hall::new([960.0, 640.0], vec![line]);
     bench.go_to("Plan salle B");
