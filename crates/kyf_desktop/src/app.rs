@@ -176,6 +176,8 @@ pub struct App {
     leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
     lost: String,
+    /// Le clic en cours a quitté une saisie qui n'a rien écrit.
+    gives_up: bool,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -298,6 +300,7 @@ impl App {
             pointed: Vec::new(),
             leaves_review: false,
             lost: String::new(),
+            gives_up: false,
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -665,6 +668,8 @@ impl App {
         }
         for ask in asks {
             match ask {
+                // Il défait ce qui est tapé, pas le pas d'avant.
+                Ask::Do(Action::Undo) if self.gives_up(ui.ctx()) => {}
                 Ask::Do(action) => self.act(action, &bars, ui),
                 Ask::Import => self.import(ui.ctx()),
                 Ask::Export => self.export(ui.ctx()),

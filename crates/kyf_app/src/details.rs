@@ -53,6 +53,8 @@ pub const SHAPE: &str = "Tracé";
 pub const MEDIUM: &str = "Support physique";
 /// L'exemple en gris d'une adresse.
 pub const ADDRESS_EXAMPLE: &str = "Exemple : 10.0.99.1/24";
+/// À la place de cet exemple, en lecture seule : rien ne s'y écrira.
+pub const NO_ADDRESS: &str = "Aucune";
 /// Les adresses des ports, sous l'adresse de gestion.
 pub const PORT_ADDRESSES: &str = "Adresses des ports";
 /// Le bouton qui en ajoute une.
@@ -103,7 +105,7 @@ pub fn also_on_port(name: &str) -> String {
 
 /// Le nom du champ où s'écrit l'adresse d'un port, pour le lecteur d'écran.
 pub fn address_of_port(name: &str) -> String {
-    format!("Adresse du port {}", port_named(name))
+    format!("Adresse du port {}", whole_port_name(name))
 }
 
 /// Ce que dit la liste des ports au lecteur d'écran : combien répondent, et celui qu'Entrée prendra.
@@ -127,7 +129,7 @@ pub fn properties_of(title: &str) -> String {
 
 /// Le nom du bouton qui retire l'adresse d'un port.
 pub fn remove_address(port: &str) -> String {
-    format!("Retirer l'adresse de {}", port_named(port))
+    format!("Retirer l'adresse de {}", whole_port_name(port))
 }
 
 /// Une saisie refusée, quand on quitte son champ.
@@ -175,8 +177,14 @@ fn cut(text: &str, most: usize) -> String {
     }
 }
 
-/// Le nom d'un port tel qu'il se montre, ou ce qui en tient lieu.
-pub fn port_named(name: &str) -> String {
+/// Le nom entier d'un port, ou ce qui en tient lieu : pour sa rangée et le lecteur d'écran.
+pub fn whole_port_name(name: &str) -> String {
+    let name = kyf_model::one_line(name);
+    if name.is_empty() { port_named("") } else { name }
+}
+
+/// Le nom d'un port cité dans une phrase, ou ce qui en tient lieu.
+fn port_named(name: &str) -> String {
     let name = quoted(name);
     if name.is_empty() {
         "sans nom".to_owned()

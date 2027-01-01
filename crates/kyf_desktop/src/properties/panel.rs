@@ -474,7 +474,7 @@ impl Properties {
         notes: Vec<Note>,
         asks: &mut Vec<Ask>,
     ) -> (Response, Vec<Note>) {
-        let (palette, id) = (see.palette, entry_id(&row.field));
+        let (palette, id) = (see.palette, entry_id(see.work, row.device, &row.field));
         self.own.push(id);
         let field = Field::new(id, row.name)
             .hint(row.hint)
@@ -561,7 +561,7 @@ impl Properties {
         enters: bool,
         asks: &mut Vec<Ask>,
     ) -> Response {
-        let id = entry_id(&row.field);
+        let id = entry_id(see.work, row.device, &row.field);
         let is_own = |active: &Active| {
             let typed = &active.typed;
             typed.work == see.work && typed.device == *row.device && typed.field == row.field

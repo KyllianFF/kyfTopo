@@ -3,7 +3,7 @@
 use crate::bar::{EDGE, menu_frame};
 use crate::strip;
 use crate::theme::Palette;
-use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, announce, bound, enter_field};
+use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, MOST_SEARCHED, announce, bound, enter_field};
 use eframe::egui::{
     self, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
 };
@@ -150,6 +150,7 @@ impl Search {
 
         let field = Field::new(id, NAME)
             .hint(NAME)
+            .most(MOST_SEARCHED)
             .room(32.0, if has_text { HEIGHT } else { 8.0 })
             .arrives(arrives.is_some());
         let response = field.show(ui, palette, rect.shrink(1.0), &mut self.text);
