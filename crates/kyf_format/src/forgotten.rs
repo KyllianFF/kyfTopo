@@ -2,7 +2,7 @@
 //! les reprendre si le choix s'annule.
 
 use crate::kept::{Extra, Kept};
-use kyf_model::{Change, Device, Interface, Link, ObjectId, Patch};
+use kyf_model::{Change, Device, Interface, Link, ObjectId, Patch, Status};
 use std::collections::HashMap;
 
 /// Ce qu'une différence fait oublier : voir [`Kept::replaced_by`].
@@ -23,7 +23,7 @@ struct Lost {
 /// L'objet qui portait un mot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Owner {
-    /// `None` : le document, et `within` dit lequel de ses réglages.
+    /// `None` : le document, et `within` dit lequel de ses réglages ; sans lui, le document même.
     object: Option<ObjectId>,
     /// Une de ses interfaces.
     port: Option<ObjectId>,
@@ -90,6 +90,8 @@ impl Kept {
                 &[("mode", mode(&before.vlans) != mode(&after.vlans))],
                 &mut all,
             );
+            let changes = [("lacp", before.lacp != after.lacp)];
+            self.note(&Owner::of(&before.id), &changes, &mut all);
         }
         for (before, after) in both(&patch.areas) {
             let changes = [
@@ -117,12 +119,17 @@ impl Kept {
                 before.cabling.shape != after.cabling.shape,
                 before.labels.vlans != after.labels.vlans,
             );
-            for (within, change) in [("cabling", ("shape", shape)), ("labels", ("vlans", vlans))] {
+            let view = before.view != after.view;
+            for (within, change) in [
+                (Some("cabling"), ("shape", shape)),
+                (Some("labels"), ("vlans", vlans)),
+                (None, ("view", view)),
+            ] {
                 let owner = Owner {
                     object: None,
                     port: None,
                     page: None,
-                    within: Some(within),
+                    within,
                 };
                 self.note(&owner, &[change], &mut all);
             }
@@ -133,6 +140,17 @@ impl Kept {
     fn device_words(&self, before: &Device, after: &Device, all: &mut Forgotten) {
         let mut owner = Owner::of(&before.id);
         self.note(&owner, &[("size", before.size != after.size)], all);
+        let told = |device: &Device| {
+            let own = device.details.as_deref();
+            own.map_or((Status::default(), None), |own| (own.status, own.criticality))
+        };
+        let (old, new) = (told(before), told(after));
+        owner.within = Some("details");
+        self.note(
+            &owner,
+            &[("status", old.0 != new.0), ("criticality", old.1 != new.1)],
+            all,
+        );
         let Some(ports) = self.ports.get(&before.id) else {
             return;
         };
@@ -168,6 +186,12 @@ impl Kept {
             ("landing", before.landing != after.landing || arrived.is_some()),
         ];
         self.note(&owner, &changes, all);
+        let status = |link: &Link| link.details.as_ref().map_or(Status::default(), |own| own.status);
+        let details = Owner {
+            within: Some("details"),
+            ..owner.clone()
+        };
+        self.note(&details, &[("status", status(before) != status(after))], all);
         if let (Some(value), Some(page)) = (arrived, &after.page) {
             let lost = |owner: Owner| Lost {
                 owner,
@@ -240,6 +264,7 @@ impl Kept {
             return match owner.within {
                 Some("cabling") => Some(&self.cabling),
                 Some("labels") => Some(&self.labels),
+                None => Some(&self.root),
                 _ => None,
             };
         };
@@ -259,6 +284,7 @@ impl Kept {
             return match owner.within {
                 Some("cabling") => Some(&mut self.cabling),
                 Some("labels") => Some(&mut self.labels),
+                None => Some(&mut self.root),
                 _ => None,
             };
         };

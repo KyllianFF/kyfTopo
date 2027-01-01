@@ -1,6 +1,7 @@
 //! Des octets au document.
 
 use crate::archive::{self, Found};
+use crate::details;
 use crate::error::FormatError;
 use crate::images;
 use crate::json::{List, Object, Place};
@@ -166,6 +167,8 @@ impl Reader {
         let mut root = Open::new(Object::entry(entry::DOCUMENT, text)?);
         let title: String = root.object.read("title")?.unwrap_or_default();
         let cabling = self.cabling(&mut root)?;
+        let description: String = root.object.read("description")?.unwrap_or_default();
+        let view = root.word("view")?.unwrap_or_default();
         let labels = self.labels(&mut root)?;
         let vlans = self.all::<_, MAX_VLANS>(&mut root, "vlans", Self::vlan)?;
         let pages = self.all::<_, MAX_PAGES>(&mut root, "pages", Self::page)?;
@@ -177,15 +180,18 @@ impl Reader {
         let areas = self.all::<_, MAX_OBJECTS>(&mut root, "areas", Self::area)?;
         let notes = self.all::<_, MAX_OBJECTS>(&mut root, "notes", Self::note)?;
         let relations = self.all::<_, MAX_OBJECTS>(&mut root, "relations", Self::relation)?;
+        let ignored = details::ignored(&mut root, &mut self.room)?;
         self.kept.root = root.finish(&mut self.room)?;
         let document = Document::paged(title, pages, devices, links)?
             .with_aggregates(aggregates)?
             .with_vlans(vlans)?
             .with_areas(areas)?
             .with_notes(notes)?
-            .with_relations(relations)?;
+            .with_relations(relations)?
+            .with_description(description)?
+            .with_ignored(ignored)?;
         self.forget_lost(&document);
-        Ok(document.with_cabling(cabling).with_labels(labels))
+        Ok(document.with_cabling(cabling).with_labels(labels).with_view(view))
     }
 
     /// Une route hors de la page de son câble ne se retient que s'il y a un tracé, ou s'y dessine : sinon elle ne se réécrirait pas.
@@ -262,6 +268,7 @@ impl Reader {
             number: vlan_id(own, "number")?.ok_or_else(|| own.object.invalid("number"))?,
             name: own.object.read("name")?.unwrap_or_default(),
             color: color(own)?,
+            details: details::vlan(own)?,
         };
         Ok((id, vlan))
     }
@@ -416,6 +423,7 @@ impl Reader {
         device.address = own.object.read("address")?;
         device.locked = own.object.read("locked")?.unwrap_or_default();
         device.group = group(own)?;
+        device.details = details::device(own, &id, &mut self.room)?;
         let raws: Vec<&RawValue> = own.object.list::<_, MAX_INTERFACES>("interfaces")?;
         count(&mut self.ports, raws.len(), Counted::Interfaces)?;
         device.interfaces.reserve_exact(raws.len());
@@ -449,6 +457,7 @@ impl Reader {
             wired_elsewhere: own.object.read("wiredElsewhere")?.unwrap_or_default(),
             address: own.object.read("address")?,
             vlans: self.port_vlans(own, &id)?,
+            details: details::port(own)?,
             ..Interface::new(id, name)
         })
     }
@@ -464,6 +473,7 @@ impl Reader {
             tagged: tagged.transpose()?,
             untagged: vlan_id(&mut own, "untagged")?,
             mode: own.word("mode")?.unwrap_or_default(),
+            voice: vlan_id(&mut own, "voice")?,
         };
         let extra = own.finish(&mut self.room)?;
         owner.nest("vlans", extra);
@@ -481,6 +491,7 @@ impl Reader {
         (link.waypoints, link.landing, link.bend) = self.path(own, &id)?;
         link.speed = speed(own)?;
         link.shows_ports = own.object.read("showsPorts")?;
+        link.details = details::link(own, &id, &mut self.room)?;
         let route = own.object.raw("route").and_then(route);
         if let Some(route) = route.filter(|_| has_route(&link.waypoints, link.landing)) {
             self.routes.set(home, id.clone(), route);
@@ -559,6 +570,7 @@ impl Reader {
             name: own.object.read("name")?.unwrap_or_default(),
             members: members.iter().map(ObjectId::new).collect(),
             vlans: self.port_vlans(own, &id)?,
+            lacp: own.word("lacp")?,
         };
         Ok((id, aggregate))
     }
