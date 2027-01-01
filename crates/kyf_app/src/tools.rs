@@ -460,7 +460,7 @@ impl Tools {
         self.grips.at(self.at, session).filter(|_| self.is_over)
     }
 
-    /// Vrai : la revue a choisi pour montrer, pas pour modifier. L'équipement choisi n'a pas son « + », jusqu'à ce que l'on revienne à lui.
+    /// Vrai : la revue a choisi pour montrer, pas pour modifier. Il n'a aucune poignée, jusqu'à ce que l'on revienne à lui.
     pub fn show_only(&mut self, is_shown_only: bool) {
         self.is_shown_only = is_shown_only;
     }
