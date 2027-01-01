@@ -9,7 +9,6 @@ use kyf_app::model::{
     Vlan, VlanId, VlanList,
 };
 use kyf_app::presenting::texts;
-use kyf_desktop::theme::Palette;
 
 const ADDRESS: &str = "198.51.100.7";
 const CARD: &str = "02:00:5e:10:00:01";
@@ -994,15 +993,16 @@ fn fermer_la_fenetre_rend_d_abord_la_fenetre() {
     assert!(!is_on(&window));
 }
 
+#[cfg(windows)]
 mod images {
     use super::*;
+    use kyf_desktop::theme::Palette;
     use std::sync::PoisonError;
 
     type Act = fn(&mut Window);
 
     /// La barre se peint vraiment, dans chaque thème. Avec `KYFTOPO_CAPTURES`, chaque écran se peint à toutes les tailles, et les images se
     /// gardent pour être regardées : c'est long.
-    #[cfg(windows)]
     #[test]
     fn la_presentation_se_peint_dans_les_trois_themes() {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from);
