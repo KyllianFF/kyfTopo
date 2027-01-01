@@ -34,7 +34,7 @@ pub(crate) use unfinished::Unfinished;
 pub use crate::plan::Version;
 use crate::plan::routes_after;
 use crate::session::Session;
-pub use kyf_format::{Access, FormatError, Newer};
+pub use kyf_format::{Access, FormatError, Newer, NotYet};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
 use kyf_model::Document;
@@ -55,7 +55,7 @@ pub struct Opened {
 /// # Errors
 /// Un fichier abîmé, protégé, trop gros ou trop récent.
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
-    let opened = kyf_format::read(bytes)?;
+    let opened = crate::guard::only_shown(kyf_format::read(bytes)?);
     let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
     let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
     if session.saving().is_locked() {
@@ -80,6 +80,8 @@ pub struct Saving {
     pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
     /// Les octets de son fichier, si nous ne savons pas les réécrire.
     pub(crate) original: Option<Arc<[u8]>>,
+    /// GARDE : ce qu'il a, et que cette version ne modifie pas encore.
+    pub(crate) not_yet: Option<NotYet>,
 }
 
 impl Saving {

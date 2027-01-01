@@ -214,6 +214,8 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 
 Les équipements cités doivent exister. Une interface citée peut manquer : le câble tient alors à l'équipement.
 
+**En déplaçant un objet d'une page à l'autre**, un programme peut perdre les champs inconnus de la place ou du tracé qu'il avait sur sa nouvelle page : ils étaient dans `elsewhere`, et cette ligne n'existe plus. kyfTopo accepte cette perte. Ceux de l'objet lui-même restent.
+
 **Un câble ne dit pas où il se dessine** : ses deux bouts en décident. Sur une page dont il ne parle pas, il choisit son chemin. Un tracé pour une page où il ne se dessine pas est permis, et attend.
 
 ### `route` : un souvenir du dessin

@@ -224,7 +224,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
     let mut session = None;
     let has_numbers;
-    let (bytes, changes) = match wish.format {
+    let (bytes, mut changes) = match wish.format {
         Format::Kyftopo => {
             let fields = original.devices().iter().map(|device| &device.address);
             let fields = fields
@@ -247,7 +247,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             } else {
                 saving.copied().map_err(unmade)?
             };
-            let has_more = *saving.kept != Kept::default();
+            let has_more = match saving.not_yet {
+                // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
+                Some(_) => saving.kept.weight() > Kept::default().weight(),
+                None => !saving.kept.is_empty(),
+            };
             (bytes, texts::kept(wish.hidden.any(), has_more, hides))
         }
         Format::DrawIo | Format::Visio => {
@@ -294,6 +298,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             (drawn.bytes, drawn.changes)
         }
     };
+    // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
+    if wish.format != Format::Kyftopo || wish.hidden.any() {
+        changes.extend(saving.not_yet.map(|why| crate::guard::left_out(why).to_owned()));
+    }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
     let mut left = mask.left();

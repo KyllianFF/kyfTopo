@@ -510,6 +510,7 @@ fn locked(lock: Lock) -> &'static str {
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
+        Lock::NotYet(why) => crate::guard::banner(why),
     }
 }
 
@@ -533,8 +534,16 @@ pub struct Phrase {
     pub button: Option<Button>,
 }
 
-/// Essayer de modifier un schéma que l'on regarde seulement.
-pub fn read_only() -> Phrase {
+/// Essayer de modifier un schéma que l'on regarde seulement, pour cette raison. Une copie ne se modifierait pas mieux s'il vient d'une autre
+/// version, ou si celle-ci ne sait pas encore faire.
+pub fn read_only(lock: Option<Lock>) -> Phrase {
+    if let Some(Lock::Newer | Lock::NotYet(_)) = lock {
+        return phrase(
+            None,
+            "Lecture seule : cette version de kyfTopo ne peut pas modifier ce schéma.",
+            None,
+        );
+    }
     phrase(
         None,
         "Lecture seule : enregistrez une copie pour la modifier.",
@@ -1498,7 +1507,8 @@ mod tests {
             Trouble::Refused,
         ];
         let others = [State::NoFile, State::Modified, State::Writing, State::Unkept];
-        let locks = [Lock::Attribute, Lock::Right, Lock::Newer].map(State::ReadOnly);
+        let pages = Lock::NotYet(crate::files::NotYet::Pages);
+        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, pages].map(State::ReadOnly);
         assert_eq!(state(State::Saved), "enregistré");
         for one in troubles
             .map(State::Trouble)

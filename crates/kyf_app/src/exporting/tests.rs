@@ -264,6 +264,32 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
     assert_eq!(made.changes[0], "rien ne se perd");
 }
 
+/// GARDE : le fichier de kyfTopo sort entier s'il ne masque rien ; tout le reste n'a que la première page, et le dit.
+#[test]
+fn un_schema_de_plusieurs_pages_dit_ce_qui_n_en_sort_pas() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
+    let said = crate::guard::left_out(crate::files::NotYet::Pages);
+    for format in Format::ALL {
+        for hidden in [NOTHING, NAMES] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+            let is_whole = format == Format::Kyftopo && !hidden.any();
+            assert_eq!(
+                made.changes.iter().any(|line| line == said),
+                !is_whole,
+                "{format:?}"
+            );
+            if is_whole {
+                assert_eq!(*made.bytes, *pages);
+            }
+        }
+    }
+}
+
 #[test]
 fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
     let mut session = Session::new(telling());

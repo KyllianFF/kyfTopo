@@ -6,7 +6,7 @@ use super::*;
 use bin::Binned;
 use kyf_app::Command;
 use kyf_app::files::{
-    Demand, FileJob, FileReply, Folders, RecoveryJob, RecoveryReply, Reply, ShelfReply, State,
+    Demand, FileJob, FileReply, Folders, Lock, RecoveryJob, RecoveryReply, Reply, ShelfReply, State,
 };
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
@@ -1569,7 +1569,7 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
     ));
     let document = bench.window.state().session().document().clone();
     let id = document.devices()[0].id.clone();
-    let why = kyf_app::file_texts::read_only().text;
+    let why = kyf_app::file_texts::read_only(Some(Lock::Attribute)).text;
     let answers = |bench: &mut Bench, act: &dyn Fn(&mut Window)| {
         bench.window.state_mut().session_mut().reveal(&id);
         settle(&mut bench.window);
@@ -1629,6 +1629,26 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
     assert_eq!(bench.shown(), "Copie");
     bench.change();
     bench.folder.lock("Protege.kyftopo", false);
+}
+
+/// GARDE : un schéma de plusieurs pages se regarde, et la fenêtre dit pourquoi il ne se modifie pas.
+#[test]
+fn un_schema_de_plusieurs_pages_se_regarde_et_le_dit() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Pages.kyftopo");
+    std::fs::write(&path, pages).unwrap();
+    bench.open(&[&path]);
+    assert!(matches!(state(&bench.window), State::ReadOnly(Lock::NotYet(_))));
+    assert!(shows(&bench.window, "Ce schéma a plusieurs pages."));
+    assert_eq!(bench.window.state().session().document().devices().len(), 3);
+    bench.key(CONTROL, Key::A);
+    bench.key(Modifiers::NONE, Key::Delete);
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(said.contains("cette version de kyfTopo ne peut pas"), "{said}");
+    assert_eq!(bench.window.state().session().document().devices().len(), 3);
+    assert_eq!(std::fs::read(&path).unwrap(), pages);
 }
 
 #[test]

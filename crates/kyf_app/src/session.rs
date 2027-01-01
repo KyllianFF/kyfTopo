@@ -278,6 +278,10 @@ impl Session {
             kept: Arc::clone(&self.kept),
             original: self.original.clone(),
             memory: Arc::clone(&self.memory),
+            not_yet: match self.access {
+                Access::NotYet(why) => Some(why),
+                _ => None,
+            },
         }
     }
 

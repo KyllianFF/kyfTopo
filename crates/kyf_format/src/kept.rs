@@ -38,6 +38,11 @@ impl Kept {
         self.is_locked
     }
 
+    /// Interdit de réécrire ce fichier : ce qui l'ouvre n'en montre ou n'en garde qu'une partie.
+    pub fn lock(&mut self) {
+        self.is_locked = true;
+    }
+
     /// Mémoire estimée, en octets.
     pub fn weight(&self) -> usize {
         let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
