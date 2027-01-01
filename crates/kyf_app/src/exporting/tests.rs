@@ -351,6 +351,11 @@ fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
             for hidden in [NOTHING, ADDRESSES] {
                 let made = made(own.clone(), format, hidden);
                 let is_ours = format == Format::Kyftopo;
+                if format == Format::Png {
+                    // Ses lettres sont des points : on ne peut pas les chercher dans le fichier.
+                    assert!(!says(&made), "{level:?}");
+                    continue;
+                }
                 let holds = holds(&made.bytes, "10.77.12.3");
                 let is_shown = level != Level::Names;
                 assert_eq!(
