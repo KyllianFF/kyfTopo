@@ -4,8 +4,8 @@
 //! n'importe où, l'installateur relancé répare, et le désinstallateur nettoie.
 
 use crate::entries::{DISPLAY_VERSION, Entry, KEYS, LOCATION, Rule, UNINSTALL, entries, is_named};
-use crate::inventory::{INVENTORY, Inventory, aside, is_ours};
-use crate::journal::{Before, Known, Undo};
+use crate::inventory::{INVENTORY, Inventory, aside, aside_object, is_ours};
+use crate::journal::{Before, Known, Undo, Undone};
 use crate::place::{Site, same};
 use crate::{
     Choices, Data, Engine, Failure, Flow, Item, Kept, Machine, NAME, Object, Package, Places, Progress,
@@ -43,12 +43,15 @@ impl Default for Order {
 /// Ce qu'il y a déjà.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Situation {
-    /// Rien : une première installation.
+    /// Rien, et Windows n'en dit rien : une première installation.
     Fresh,
     /// Une version plus ancienne.
     Update(Version),
     /// La même. L'installer répare.
     Same,
+    /// Windows dit que kyfTopo est installé dans un autre dossier ([`crate::Engine::location`], à lire avant d'installer), et il n'y est
+    /// plus : effacé à la main, ou sur un disque dont la lettre sert maintenant à un autre. L'installer ici prend la place de cette entrée.
+    Gone,
     /// Une installation ou un retrait s'est arrêté au milieu. Installer répare.
     Interrupted,
 }
@@ -175,16 +178,17 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             }
             Err(halt) => {
                 // Le dossier est tenu jusque-là : tout ce qui se défait est bien au même endroit.
-                let is_restored = self.undo(&journal);
+                let Undone { is_restored, aside } = self.undo(&journal);
                 drop(anchor);
                 site.anchor = None;
                 let is_restored = self.undo_folders(&journal, is_restored) && is_restored;
                 self.machine.announce();
-                let lost = |object, error| Failure {
+                let lost = move |object, error| Failure {
                     step,
                     object,
                     error,
                     is_restored,
+                    aside,
                 };
                 Err(match halt {
                     Halt::Failed(object, error) => Stop::Failed(lost(object, error)),
@@ -203,6 +207,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 object: Object::Folder,
                 error: fault.at(Act::Lock),
                 is_restored: true,
+                aside: Vec::new(),
             })
         })?;
         turn.ok_or(Stop::Busy)
@@ -236,6 +241,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         // À peine commencée : elle reprend au même endroit.
         let is_begun = |site: &Site<_>| site.is_installed() || (site.exists() && site.is_bare());
+        let was_at = known.as_ref().map(|site| site.folder.clone());
         let site = match known.filter(is_begun) {
             // Relu par la porte commune : ses droits comptent autant.
             Some(site) => self.settle(&site.folder.to_string_lossy(), places)?,
@@ -250,7 +256,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 if let Some(version) = version {
                     return Err(Stop::ForEveryone(version.parse().ok()));
                 }
-                Situation::Fresh
+                // Au même endroit, rien ne reste derrière.
+                match was_at {
+                    Some(folder) if !same(&folder, &site.folder) => Situation::Gone,
+                    _ => Situation::Fresh,
+                }
             }
             Some((found, _)) if found.scope != Scope::Me => return Err(Stop::Refused(Refusal::Occupied)),
             // Une installation coupée avant le programme n'en a pas encore posé.
@@ -289,6 +299,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 object: Object::Folder,
                 error: fault.at(Act::Locate),
                 is_restored: true,
+                aside: Vec::new(),
             })
         })
     }
@@ -304,6 +315,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 object: Object::File(Item::Program),
                 error: fault.at(Act::Lock),
                 is_restored: true,
+                aside: Vec::new(),
             })
         })?;
         Ok(held.is_none())
@@ -431,13 +443,11 @@ struct Staged {
 }
 
 /// L'ancien fichier.
-struct Old {
-    was: Known,
-    /// Sa copie, et ce qu'elle est.
-    copy: PathBuf,
-    known: Known,
-    /// Nous l'avions posé : sa copie ne sert que le temps de réussir. Sinon, elle reste.
-    is_ours: bool,
+enum Old {
+    /// Nous l'avions posé. Sa copie, et ce qu'elle est, ne sert que le temps de réussir.
+    Ours { was: Known, copy: PathBuf, known: Known },
+    /// Il n'est pas à nous : il ira à côté.
+    Other(Known),
 }
 
 impl<D: Disk, M: Machine> Job<'_, D, M> {
@@ -462,6 +472,10 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         let choices = old.map_or(asked, |old| old.choices);
         let entries = entries(&site.folder, self.package.version, self.package.size(), &choices);
         self.tell(Step::Room, 2)?;
+        // Ceux d'avant aussi : coupée, une installation n'a pas pu le dire.
+        for object in site.entries.iter().filter_map(|entry| aside_object(&entry.name)) {
+            self.keep_aside(object);
+        }
         let mut inventory = self.new_inventory(old, choices, &entries)?;
         self.make_folder()?;
         self.sweep(old);
@@ -481,9 +495,11 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             staged.push(self.stage(item)?);
             self.tell(Step::Files, percent)?;
         }
-        let copies = staged.iter().filter_map(|staged| staged.old.as_ref());
-        let copies = copies.filter(|old| old.is_ours);
-        let copies = copies.map(|old| (old.copy.clone(), old.known)).collect();
+        let copies = staged.iter().filter_map(|staged| match &staged.old {
+            Some(Old::Ours { copy, known, .. }) => Some((copy.clone(), *known)),
+            _ => None,
+        });
+        let copies = copies.collect();
         for one in &staged {
             match one.item {
                 Item::Program => {
@@ -601,25 +617,8 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
 
     /// Écrit un fichier neuf à côté de sa place, et le note.
     fn draft(&mut self, bytes: &[u8], object: Object, act: Act) -> Result<(PathBuf, Known), Halt> {
-        self.draft_at(&temporary(), bytes, object, act)
-    }
-
-    /// Garde à côté un fichier qui n'est pas à nous : son nom va servir. Coupée ici, l'installation le laisse en double, jamais perdu.
-    fn set_aside(&mut self, name: &str, bytes: &[u8], object: Object) -> Result<(PathBuf, Known), Halt> {
-        let copy = self.draft_at(&aside(name), bytes, object, Act::Keep)?;
-        self.kept.push(Kept::Aside(object));
-        Ok(copy)
-    }
-
-    fn draft_at(
-        &mut self,
-        name: &str,
-        bytes: &[u8],
-        object: Object,
-        act: Act,
-    ) -> Result<(PathBuf, Known), Halt> {
         let engine = self.engine;
-        let path = self.site.folder.join(name);
+        let path = self.site.folder.join(temporary());
         let file = engine.patiently(|| engine.disk.create(&path, Secrecy::Ordinary));
         let file = file.map_err(failed(object, act))?;
         self.journal.push(Undo::Draft {
@@ -631,6 +630,36 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             *ours = Some(known);
         }
         Ok((path, known))
+    }
+
+    /// Donne un autre nom à un fichier qui n'est pas à nous : le sien va servir. Il n'est ni copié ni relu : une coupure ne peut ni le
+    /// perdre ni le doubler, et il garde tout ce que Windows y a noté.
+    fn set_aside(&mut self, name: &str, was: Known, object: Object) -> Result<(), Halt> {
+        let engine = self.engine;
+        let (path, aside) = (self.site.folder.join(name), self.site.folder.join(aside(name)));
+        let failed = || failed(object, Act::Keep);
+        if engine.known(&path).map_err(failed())? != was {
+            return Err(failed()(Fault::new(Cause::Exists)));
+        }
+        self.journal.push(Undo::Aside {
+            path: path.clone(),
+            aside: aside.clone(),
+            was,
+            object,
+        });
+        engine
+            .patiently(|| engine.disk.place(&path, &aside))
+            .map_err(failed())?;
+        self.keep_aside(object);
+        Ok(())
+    }
+
+    /// Le dit une fois, même s'il y en a plusieurs.
+    fn keep_aside(&mut self, object: Object) {
+        let kept = Kept::Aside(object);
+        if !self.kept.contains(&kept) {
+            self.kept.push(kept);
+        }
     }
 
     /// Met un fichier neuf à sa place. Rien n'y est remplacé que ce que l'on y a vu, ou mis.
@@ -673,12 +702,11 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             return Ok(Before::Nothing);
         }
         let path = site.folder.join(INVENTORY);
-        let read = || Ok((engine.known(&path)?, engine.disk.read(&path)?.0));
-        let (was, bytes) = engine
-            .patiently(read)
+        let was = engine
+            .known(&path)
             .map_err(failed(Object::Inventory, Act::Read))?;
-        let (copy, _) = self.set_aside(INVENTORY, &bytes, Object::Inventory)?;
-        Ok(Before::Copy { was, copy })
+        self.set_aside(INVENTORY, was, Object::Inventory)?;
+        Ok(Before::Nothing)
     }
 
     /// `before` ne compte que la première fois.
@@ -708,16 +736,11 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             let inventory = self.site.inventory.as_ref();
             let is_ours = bytes == self.package.content(item)
                 || inventory.is_some_and(|(inventory, _)| inventory.knows(item, &bytes));
-            let (copy, known) = if is_ours {
-                self.draft(&bytes, object, Act::Keep)?
+            old = Some(if is_ours {
+                let (copy, known) = self.draft(&bytes, object, Act::Keep)?;
+                Old::Ours { was, copy, known }
             } else {
-                self.set_aside(item.name(), &bytes, object)?
-            };
-            old = Some(Old {
-                was,
-                copy,
-                known,
-                is_ours,
+                Old::Other(was)
             });
         }
         Ok(Staged { item, new, ours, old })
@@ -726,10 +749,14 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
     fn place(&mut self, staged: &Staged) -> Result<(), Halt> {
         let path = self.site.folder.join(staged.item.name());
         let before = match &staged.old {
-            Some(old) => Before::Copy {
-                was: old.was,
-                copy: old.copy.clone(),
+            Some(Old::Ours { was, copy, .. }) => Before::Copy {
+                was: *was,
+                copy: copy.clone(),
             },
+            Some(Old::Other(was)) => {
+                self.set_aside(staged.item.name(), *was, Object::File(staged.item))?;
+                Before::Nothing
+            }
             None => Before::Nothing,
         };
         self.settle(&staged.new, staged.ours, path, before)

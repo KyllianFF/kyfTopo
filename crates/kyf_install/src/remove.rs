@@ -121,6 +121,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                     object,
                     error: fault.at(act),
                     is_restored: false,
+                    aside: Vec::new(),
                 })
             }
         };

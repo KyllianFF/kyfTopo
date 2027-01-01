@@ -527,6 +527,88 @@ fn une_mise_a_jour_garde_ce_qui_n_est_pas_a_nous() {
     }
 }
 
+/// Mis de côté puis rendu, ou gardé : c'est toujours le même fichier. Windows y a noté qu'il vient d'Internet, et sa date ne change pas.
+#[test]
+fn un_fichier_mis_de_cote_garde_sa_marque() {
+    const MARK: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    let mark = |path: &Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display())).unwrap();
+    for cancel in [false, true] {
+        let desk = Desk::new("marque");
+        desk.install(&OLD).unwrap();
+        let path = desk.usual().join("desinstaller.exe");
+        fs::write(&path, NOT_OURS).unwrap();
+        fs::write(format!("{}:Zone.Identifier", path.display()), MARK).unwrap();
+        lock_up(&path);
+        let was = SystemDisk.identity(&path).unwrap();
+        let date = fs::metadata(&path).unwrap().modified().unwrap();
+        let done = desk.engine().install(&NEW, &Order::default(), &mut |progress| {
+            if cancel && progress.percent == 70 {
+                Flow::Cancel
+            } else {
+                Flow::Go
+            }
+        });
+        assert_eq!(done.is_err(), cancel, "{done:?}");
+        let files = fs::read_dir(desk.usual())
+            .unwrap()
+            .map(|entry| entry.unwrap().path());
+        let kept: Vec<_> = files.filter(|file| fs::read(file).unwrap() == NOT_OURS).collect();
+        let [kept] = &kept[..] else { panic!("{kept:?}") };
+        assert_eq!(*kept == path, cancel);
+        assert_eq!(
+            (mark(kept), SystemDisk.identity(kept)),
+            (MARK.to_owned(), Ok(was))
+        );
+        let found = fs::metadata(kept).unwrap();
+        assert!(found.permissions().readonly() && found.modified().unwrap() == date);
+        let mut rights = found.permissions();
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "sous Windows, c'est un attribut"
+        )]
+        rights.set_readonly(false);
+        fs::set_permissions(kept, rights).unwrap();
+    }
+}
+
+/// Sondé à l'audit : un fichier d'autrui mis de côté, dont la place est prise ou tenue quand on annule.
+#[test]
+fn un_fichier_mis_de_cote_reste_s_il_ne_peut_pas_revenir() {
+    for is_held in [false, true] {
+        let desk = Desk::new("revient");
+        desk.install(&OLD).unwrap();
+        let path = desk.usual().join("AVIS-DE-LICENCE.txt");
+        fs::write(&path, NOT_OURS).unwrap();
+        let mut held = None;
+        // À 70, les avis neufs sont déjà à leur place.
+        let done = desk.engine().install(&NEW, &Order::default(), &mut |progress| {
+            if progress.percent != 70 {
+                return Flow::Go;
+            }
+            assert_eq!(fs::read(&path).unwrap(), NEW.notices);
+            if is_held {
+                held = Some(clutch(&path));
+            } else {
+                fs::remove_file(&path).unwrap();
+                fs::write(&path, b"nouveau venu").unwrap();
+            }
+            Flow::Cancel
+        });
+        let Err(Stop::Failed(failure)) = done else {
+            panic!("{done:?}")
+        };
+        assert!(!failure.is_restored);
+        assert_eq!(failure.aside, [Object::File(Item::Notices)]);
+        assert!(contents(&desk.usual()).contains(&NOT_OURS.to_vec()));
+        assert!(is_held || fs::read(&path).unwrap() == b"nouveau venu");
+        // Relancé, tout se finit, et il est toujours là.
+        drop(held);
+        let done = desk.install(&NEW).unwrap();
+        assert!(done.kept.contains(&Kept::Aside(Object::File(Item::Notices))));
+        assert!(contents(&desk.usual()).contains(&NOT_OURS.to_vec()));
+    }
+}
+
 /// L'inventaire remplacé par quelqu'un, avant le retrait ou pendant.
 #[test]
 fn le_retrait_laisse_l_inventaire_d_un_autre() {

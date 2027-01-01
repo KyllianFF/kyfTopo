@@ -1,10 +1,10 @@
 //! Une panne ou une coupure à chaque opération, l'une après l'autre.
 
 use crate::faux_disque::{Breakdown, When};
-use crate::faux_systeme::{Photo, World};
-use crate::{NEW, OLD, everything, install, remove};
-use kyf_install::{Fate, Package, Stop};
-use kyf_storage::Disk;
+use crate::faux_systeme::{Photo, World, native};
+use crate::{NEW, OLD, everything, install, remove, usual};
+use kyf_install::{Fate, Flow, Item, Kept, Object, Package, Stop};
+use std::path::{Path, PathBuf};
 
 /// Le poste avant, et ce que l'on y installe.
 fn cases() -> [(bool, &'static Package<'static>); 2] {
@@ -74,7 +74,7 @@ fn une_panne_a_chaque_operation_remet_tout() {
                 // Un raccourci manque, et le dit.
                 Ok(_) => {}
                 Err(stop) => {
-                    if let Stop::Failed(failure) = stop {
+                    if let Stop::Failed(failure) = &stop {
                         assert!(failure.is_restored, "{at} {operation:?} {failure}");
                     }
                     assert_eq!(world.photo(), before, "{at} {operation:?} {stop:?}");
@@ -160,43 +160,216 @@ fn une_coupure_a_chaque_operation_se_repare_ou_se_retire() {
     }
 }
 
-/// Un fichier qui n'est pas à nous porte l'un de nos noms : ni une panne, ni une coupure, ni la reprise ne le perdent.
+/// Les fichiers inconnus d'un essai : où ils étaient, ce qu'ils contiennent, et ce que le rapport en dira.
+struct Strangers(Vec<(PathBuf, Vec<u8>, Option<Object>)>);
+
+/// Le poste avant : rien, l'ancienne version, ou une installation coupée au milieu. Chaque nom de kyfTopo y est pris par un inconnu ; une
+/// fois sur deux, l'inventaire aussi.
+fn crowded(is_update: bool) -> (World, Strangers) {
+    let world = start(is_update);
+    let mut names: Vec<_> = Item::ALL
+        .map(|item| (item.name(), Some(Object::File(item))))
+        .into();
+    if !is_update {
+        names.push(("installation.txt", Some(Object::Inventory)));
+    }
+    let mut strangers: Vec<_> = names
+        .into_iter()
+        .map(|(name, object)| {
+            (
+                usual().join(name),
+                format!("inconnu, {name}").into_bytes(),
+                object,
+            )
+        })
+        .collect();
+    // Gardé à côté par une installation d'avant, et un fichier d'ailleurs.
+    let before = usual().join("mis-de-cote-a1b2c3-kyftopo.exe");
+    strangers.push((before, b"inconnu d'avant".to_vec(), None));
+    let desktop = crate::faux_systeme::places().desktop.join("kyfTopo.lnk");
+    strangers.push((desktop, b"vers C:\\Autre\\autre.exe".to_vec(), None));
+    for (path, bytes, _) in &strangers {
+        world.put(path, bytes);
+    }
+    world.disk.restart();
+    (world, Strangers(strangers))
+}
+
+impl Strangers {
+    /// Chacun existe encore une fois, octet pour octet. S'il n'est plus à sa place, le rapport le nomme. Aucun rapport : le programme a été
+    /// coupé.
+    #[track_caller]
+    fn survive(&self, world: &World, said: Option<&[Object]>, when: &str) {
+        let names: Vec<PathBuf> = world.disk.names().into_iter().map(PathBuf::from).collect();
+        for (path, bytes, object) in &self.0 {
+            let holders: Vec<_> = names
+                .iter()
+                .filter(|name| world.content_of(name).as_ref() == Some(bytes))
+                .collect();
+            assert_eq!(holders.len(), 1, "{when} : {} {holders:?}", path.display());
+            if world.content(path).as_ref() != Some(bytes)
+                && let Some(said) = said
+            {
+                assert!(
+                    said.contains(&object.unwrap()),
+                    "{when} : {} {said:?}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// Ce que dit le rapport de ce qui est gardé à côté.
+fn said(done: &Result<kyf_install::Installed, Stop>) -> Vec<Object> {
+    match done {
+        Ok(done) => {
+            let aside = |kept: &Kept| match kept {
+                Kept::Aside(object) => Some(*object),
+                _ => None,
+            };
+            done.kept.iter().filter_map(aside).collect()
+        }
+        Err(Stop::Failed(failure)) => failure.aside.clone(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn steps(is_update: bool) -> usize {
+    let (world, strangers) = crowded(is_update);
+    let done = install(&world, &NEW, &everything());
+    strangers.survive(&world, Some(&said(&done)), "tout va bien");
+    done.unwrap();
+    world.disk.operations()
+}
+
+/// Rien d'inconnu ne se perd : ni une panne, brève ou qui dure, ni une opération faite et annoncée ratée.
 #[test]
-fn ce_qui_n_est_pas_a_nous_survit_a_chaque_coupure() {
-    let prepare = || {
-        let world = start(true);
-        world.put(&crate::usual().join("AVIS-DE-LICENCE.txt"), b"a quelqu'un");
-        world.disk.restart();
-        world
-    };
-    let is_there = |world: &World| {
-        let folder = crate::usual();
-        let entries = world.disk.list(&folder).unwrap();
-        let mut bytes = entries
-            .iter()
-            .map(|entry| world.content(&folder.join(&entry.name)));
-        bytes.any(|bytes| bytes.as_deref() == Some(b"a quelqu'un"))
-    };
-    let world = prepare();
-    install(&world, &NEW, &everything()).unwrap();
-    for at in 0..world.disk.operations() {
-        let world = prepare();
-        world.disk.break_down(Some(Breakdown {
-            at,
-            code: 112,
-            lasts: false,
-            done_anyway: false,
-        }));
-        let _ = install(&world, &NEW, &everything());
-        assert!(is_there(&world), "{at}");
-        for when in [When::Before(at), When::During(at)] {
-            let world = prepare();
-            world.disk.crash(when);
-            let _ = install(&world, &NEW, &everything());
-            for after in world.after_reboot() {
-                assert!(is_there(&after), "{when:?}");
-                install(&after, &NEW, &everything()).unwrap();
-                assert!(is_there(&after), "{when:?}");
+fn rien_d_inconnu_ne_se_perd_dans_une_panne() {
+    for is_update in [false, true] {
+        for at in 0..steps(is_update) {
+            for (code, lasts, done_anyway) in [
+                (112, false, false),
+                (112, true, false),
+                (5, true, false),
+                (32, true, false),
+                (112, false, true),
+                (112, true, true),
+            ] {
+                let (world, strangers) = crowded(is_update);
+                world.disk.break_down(Some(Breakdown {
+                    at,
+                    code,
+                    lasts,
+                    done_anyway,
+                }));
+                let done = install(&world, &NEW, &everything());
+                let when = format!(
+                    "{is_update} {at} {code} {lasts} {done_anyway} {:?}",
+                    world.disk.trace()[at]
+                );
+                world.disk.break_down(None);
+                strangers.survive(&world, Some(&said(&done)), &when);
+                // Relancé, ou retiré.
+                let other = world.after_reboot().remove(0);
+                let _ = remove(&other, Fate::Keep);
+                strangers.survive(&other, None, &when);
+                let done = install(&world, &NEW, &everything());
+                strangers.survive(&world, Some(&said(&done)), &when);
+                done.unwrap();
+            }
+        }
+    }
+}
+
+/// Ni une coupure, ni une deuxième pendant la reprise. Aucune n'ajoute de copie, et la reprise nomme ce qu'elle trouve gardé à côté.
+#[test]
+fn rien_d_inconnu_ne_se_perd_dans_une_coupure() {
+    for is_update in [false, true] {
+        for at in 0..steps(is_update) {
+            for when in [When::Before(at), When::During(at)] {
+                let (world, strangers) = crowded(is_update);
+                world.disk.crash(when);
+                let _ = install(&world, &NEW, &everything());
+                for after in world.after_reboot() {
+                    strangers.survive(&after, None, &format!("{when:?}"));
+                    for again in [at / 2, at] {
+                        let twice = after.after_reboot().remove(0);
+                        twice.disk.crash(When::During(again));
+                        let _ = install(&twice, &NEW, &everything());
+                        let twice = twice.after_reboot().remove(0);
+                        strangers.survive(&twice, None, &format!("{when:?} {again}"));
+                        let _ = remove(&twice, Fate::Keep);
+                        strangers.survive(&twice, None, &format!("{when:?} {again}, retrait"));
+                    }
+                    let done = install(&after, &NEW, &everything());
+                    strangers.survive(&after, Some(&said(&done)), &format!("{when:?}, repris"));
+                    done.unwrap();
+                }
+            }
+        }
+    }
+}
+
+/// Ni un antivirus qui tient les fichiers, ni quelqu'un qui en remplace un, puis « Annuler ».
+#[test]
+fn rien_d_inconnu_ne_se_perd_si_un_autre_s_en_mele() {
+    for is_update in [false, true] {
+        for at in 0..steps(is_update) {
+            let (world, strangers) = crowded(is_update);
+            world.disk.event(When::After(at), |disk| {
+                for name in disk.names() {
+                    let name = native(Path::new(&name));
+                    if name.starts_with(usual()) {
+                        disk.hold(name.to_str().unwrap(), true);
+                    }
+                }
+            });
+            let done = world.engine().install(&NEW, &everything(), &mut |_| {
+                if world.disk.operations() > at {
+                    Flow::Cancel
+                } else {
+                    Flow::Go
+                }
+            });
+            strangers.survive(&world, Some(&said(&done)), &format!("tenu {at}"));
+            // Lâchés, puis relancé.
+            for name in world.disk.names() {
+                let name = native(Path::new(&name));
+                world.disk.hold(name.to_str().unwrap(), false);
+            }
+            let done = install(&world, &NEW, &everything());
+            strangers.survive(&world, Some(&said(&done)), &format!("lâché {at}"));
+            done.unwrap();
+        }
+        // À chaque avancée, un nouveau venu prend la place du programme.
+        for rank in 0..8 {
+            for cancels in [false, true] {
+                let (world, mut strangers) = crowded(is_update);
+                let (program, mut seen) = (usual().join("kyftopo.exe"), 0);
+                let was = world.content(&program).unwrap();
+                let mut is_replaced = false;
+                let done = world.engine().install(&NEW, &everything(), &mut |_| {
+                    seen += 1;
+                    if seen == rank + 1 {
+                        is_replaced = world.content(&program) == Some(was.clone());
+                        world.disk.other_removes(program.to_str().unwrap());
+                        world.put(&program, b"nouveau venu");
+                    }
+                    if cancels && seen > rank {
+                        Flow::Cancel
+                    } else {
+                        Flow::Go
+                    }
+                });
+                // Le premier a été remplacé là où il était : ce n'est plus à nous de le garder.
+                strangers.0.retain(|(path, ..)| !is_replaced || *path != program);
+                strangers.0.push((
+                    program,
+                    b"nouveau venu".to_vec(),
+                    Some(Object::File(Item::Program)),
+                ));
+                strangers.survive(&world, Some(&said(&done)), &format!("remplacé {rank} {cancels}"));
             }
         }
     }

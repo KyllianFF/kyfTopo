@@ -44,7 +44,7 @@ pub enum Flow {
 }
 
 /// Pourquoi rien n'est installé, ou retiré.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stop {
     /// Ce dossier ne convient pas. Rien n'a changé.
     Refused(Refusal),
@@ -86,7 +86,7 @@ pub enum Stop {
 }
 
 /// Un échec, avec de quoi le comprendre. Aucun chemin : il peut se copier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     /// Pendant quelle étape.
     pub step: Step,
@@ -96,12 +96,19 @@ pub struct Failure {
     pub error: StorageError,
     /// Vrai si tout est comme avant. Sinon, relancer l'installateur répare ; relancer le retrait le finit.
     pub is_restored: bool,
+    /// Les fichiers inconnus qui portaient l'un de nos noms et qui n'ont pas pu y revenir : leur place est prise, ou tenue. Aucun n'est
+    /// perdu : ils sont gardés à côté, comme le dit [`Kept::Aside`].
+    pub aside: Vec<Object>,
 }
 
 /// « STO-003 : accès refusé (remplacement, code 5). kyftopo.exe »
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}. {}", self.error, self.object)
+        write!(f, "{}. {}", self.error, self.object)?;
+        for object in &self.aside {
+            write!(f, ". Gardé à côté : {object}")?;
+        }
+        Ok(())
     }
 }
 
@@ -140,8 +147,8 @@ pub enum Kept {
     Desktop,
     /// Un autre programme ouvre déjà les `.kyftopo`.
     OwnFiles,
-    /// À l'installation, un fichier que nous n'avions pas posé portait ce nom. Il est gardé dans le même dossier, sous son nom précédé de
-    /// `mis-de-cote-` et de six signes.
+    /// Un fichier que nous n'avions pas posé portait ce nom, cette fois ou à une installation d'avant. Il est toujours dans le même dossier,
+    /// sous son nom précédé de `mis-de-cote-` et de six signes. Il peut y en avoir plusieurs.
     Aside(Object),
     /// Au retrait, un fichier de ce nom n'est pas celui que nous avions posé.
     File(Item),

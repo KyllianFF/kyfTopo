@@ -65,6 +65,16 @@ pub fn places() -> Places {
     }
 }
 
+/// Un nom que rend `names`, comme le disque le connaît : là, toutes les barres sont des « / ».
+pub fn native(name: &Path) -> PathBuf {
+    let name = name.to_str().unwrap();
+    PathBuf::from(if cfg!(windows) {
+        name.replace('/', r"\")
+    } else {
+        name.replacen("C:/", "C:\\", 1)
+    })
+}
+
 /// Ce que l'on compare : les fichiers et leur contenu, les dossiers, et le registre.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Photo {
@@ -138,6 +148,11 @@ impl World {
 
     pub fn content(&self, path: &Path) -> Option<Vec<u8>> {
         self.disk.content(path.to_str().unwrap())
+    }
+
+    /// Pareil, par un nom que rend `names`.
+    pub fn content_of(&self, name: &Path) -> Option<Vec<u8>> {
+        self.content(&native(name))
     }
 
     pub fn value(&self, key: &str, name: &str) -> Option<String> {

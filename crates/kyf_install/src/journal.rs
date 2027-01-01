@@ -5,7 +5,7 @@
 use crate::entries::LOCATION;
 use crate::install::{put, swap, write_new};
 use crate::inventory::INVENTORY;
-use crate::{Data, Engine, Machine};
+use crate::{Data, Engine, Machine, Object};
 use kyf_storage::{Cause, Disk, Fault, Identity, Look, temporary};
 use std::path::{Path, PathBuf};
 
@@ -28,6 +28,13 @@ pub(crate) enum Undo {
         before: Before,
         ours: Vec<Known>,
     },
+    /// Rendre son nom à un fichier qui n'est pas à nous. Il n'a pas été copié : c'est lui qui est à côté, et il n'est jamais effacé.
+    Aside {
+        path: PathBuf,
+        aside: PathBuf,
+        was: Known,
+        object: Object,
+    },
     /// Retirer une clé que nous avons créée.
     Key(&'static str),
     /// Remettre une valeur, ou son absence.
@@ -49,6 +56,14 @@ impl Undo {
     }
 }
 
+/// Ce qu'a donné un retour en arrière.
+pub(crate) struct Undone {
+    /// Tout est comme avant.
+    pub is_restored: bool,
+    /// Ceux qui sont restés à côté.
+    pub aside: Vec<Object>,
+}
+
 /// Ce que portait un de nos noms.
 pub(crate) enum Before {
     Nothing,
@@ -65,18 +80,24 @@ pub(crate) enum Before {
 }
 
 impl<D: Disk, M: Machine> Engine<'_, D, M> {
-    /// Défait tout, du dernier au premier, sauf les dossiers ([`Engine::undo_folders`]). Faux si quelque chose a résisté.
+    /// Défait tout, du dernier au premier, sauf les dossiers ([`Engine::undo_folders`]).
     ///
     /// L'inventaire et l'adresse du dossier sont les derniers. Ils restent si quelque chose a résisté, ou si cela s'arrête au milieu :
     /// relancer l'installateur ou le retrait retrouve alors tout, et le finit.
-    pub(crate) fn undo(&self, journal: &[Undo]) -> bool {
-        let mut is_restored = true;
+    pub(crate) fn undo(&self, journal: &[Undo]) -> Undone {
+        let mut undone = Undone {
+            is_restored: true,
+            aside: Vec::new(),
+        };
         for undo in journal.iter().rev() {
-            if is_restored || !undo.is_trace() {
-                is_restored &= self.undo_one(undo).is_ok();
+            if (undone.is_restored || !undo.is_trace()) && self.undo_one(undo).is_err() {
+                undone.is_restored = false;
+                if let Undo::Aside { object, .. } = undo {
+                    undone.aside.push(*object);
+                }
             }
         }
-        is_restored
+        undone
     }
 
     /// Retire les dossiers créés. À part : il faut d'abord les lâcher. Il n'y reste rien à nous si `is_clean` ; ce qu'un autre y a mis les
@@ -101,11 +122,26 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 None => self.clear(path),
             },
             Undo::Placed { path, before, ours } => self.give_back(path, before, ours),
+            Undo::Aside { path, aside, was, .. } => self.bring_back(path, aside, *was),
             Undo::Key(key) => self.machine.remove_empty_key(key).map(|_| ()),
             Undo::Value { key, name, before } => match before {
                 Some(before) => put(self, key, name, before),
                 None => self.machine.remove_value(key, name),
             },
+        }
+    }
+
+    /// Sa place est prise, ou l'on ne sait pas s'il y est : il reste où il est.
+    fn bring_back(&self, path: &Path, aside: &Path, was: Known) -> Result<(), Fault> {
+        let is_there = |path: &Path| self.known(path).is_ok_and(|now| now.identity == was.identity);
+        // Il n'avait pas encore bougé.
+        if is_there(path) {
+            return Ok(());
+        }
+        match self.patiently(|| self.disk.place(aside, path)) {
+            // Un échec annoncé peut s'être fait quand même.
+            Err(_) if is_there(path) => Ok(()),
+            done => done,
         }
     }
 

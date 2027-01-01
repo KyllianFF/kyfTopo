@@ -1,7 +1,7 @@
 //! Ce que fait une installation, et ce qu'elle refuse.
 
 use crate::faux_disque::When;
-use crate::faux_systeme::{World, home, path, places};
+use crate::faux_systeme::{World, home, native, path, places};
 use crate::{NEW, OLD, everything, install, remove, usual};
 use kyf_install::{
     Choices, Data, Fate, Flow, Item, Kept, Machine, Object, Order, Others, Progress, Refusal, Situation,
@@ -394,6 +394,41 @@ fn une_coupure_dans_un_dossier_choisi_ne_laisse_pas_d_orphelin() {
             let done = install(&after, &OLD, &everything()).unwrap();
             assert!(!has_files || done.program.starts_with(&folder), "{at}");
         }
+    }
+}
+
+/// Le disque est là, mais pas le dossier : effacé à la main, ou une autre clé a pris la lettre. On peut réinstaller, et cela se dit avant.
+#[test]
+fn un_dossier_disparu_se_dit_sans_bloquer() {
+    for asks_same in [false, true] {
+        let world = World::new();
+        let (folder, order) = chosen();
+        install(&world, &OLD, &order).unwrap();
+        for name in world.disk.names() {
+            if name.contains("/Outils/kyfTopo/") {
+                world
+                    .disk
+                    .other_removes(native(Path::new(&name)).to_str().unwrap());
+            }
+        }
+        world.disk.remove_folder(&folder).unwrap();
+        let order = if asks_same { order } else { everything() };
+        // Au même endroit, rien n'est laissé derrière.
+        let expected = if asks_same {
+            Situation::Fresh
+        } else {
+            Situation::Gone
+        };
+        let before = world.photo();
+        let survey = world.engine().survey(&NEW, &order).unwrap();
+        assert_eq!(survey.situation, expected);
+        assert_eq!(world.engine().location().unwrap(), folder.to_string_lossy());
+        assert_eq!(world.photo(), before);
+        let done = install(&world, &NEW, &order).unwrap();
+        assert_eq!(done.before, expected);
+        // Une fois dit, c'est fini.
+        let survey = world.engine().survey(&NEW, &order).unwrap();
+        assert_eq!(survey.situation, Situation::Same);
     }
 }
 

@@ -5,7 +5,7 @@
 
 use crate::entries::KEYS;
 use crate::package::Item;
-use crate::{Scope, Version};
+use crate::{Object, Scope, Version};
 use kyf_storage::{Fingerprint, is_temporary, temporary};
 use std::fmt::Write;
 
@@ -28,11 +28,16 @@ pub(crate) fn aside(name: &str) -> String {
     format!("{ASIDE}{}-{name}", drawn())
 }
 
-pub(crate) fn is_aside(name: &str) -> bool {
-    let rest = name.strip_prefix(ASIDE).and_then(|rest| rest.split_once('-'));
-    rest.is_some_and(|(drawn, name)| {
-        drawn.len() == 6 && drawn.bytes().all(|one| one.is_ascii_alphanumeric()) && is_ours(name)
-    })
+/// Ce que gardait ce nom. `None` : ce n'est pas celui d'un fichier gardé à côté.
+pub(crate) fn aside_object(name: &str) -> Option<Object> {
+    let (drawn, name) = name.strip_prefix(ASIDE)?.split_once('-')?;
+    let is_drawn = drawn.len() == 6 && drawn.bytes().all(|one| one.is_ascii_alphanumeric());
+    let item = Item::ALL
+        .into_iter()
+        .find(|item| item.name().eq_ignore_ascii_case(name));
+    let object = item.map(Object::File);
+    let object = object.or_else(|| name.eq_ignore_ascii_case(INVENTORY).then_some(Object::Inventory));
+    object.filter(|_| is_drawn)
 }
 
 /// Six signes tirés au sort.
@@ -210,14 +215,15 @@ mod tests {
     #[test]
     fn un_fichier_garde_a_cote_se_reconnait() {
         let name = aside("kyftopo.exe");
-        assert!(is_aside(&name) && !is_ours(&name) && is_ours("KYFTOPO.exe"));
+        assert_eq!(aside_object(&name), Some(Object::File(Item::Program)));
+        assert!(!is_ours(&name) && is_ours("KYFTOPO.exe"));
         for name in [
             "mis-de-cote-a1b2c3-notes.txt",
             "mis-de-cote-a1b2-kyftopo.exe",
             "kyftopo.exe",
             "mis-de-cote-",
         ] {
-            assert!(!is_aside(name), "{name}");
+            assert_eq!(aside_object(name), None, "{name}");
         }
     }
 

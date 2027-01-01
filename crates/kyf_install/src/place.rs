@@ -1,6 +1,6 @@
 //! Où kyfTopo peut s'installer.
 
-use crate::inventory::{INVENTORY, Inventory, LARGEST, is_aside, is_ours};
+use crate::inventory::{INVENTORY, Inventory, LARGEST, aside_object, is_ours};
 use crate::journal::Known;
 use crate::{Engine, Failure, Item, Machine, NAME, Object, Places, Step, Stop};
 use kyf_storage::{Cause, Disk, Entry, Fault, Kind, Step as Act, Whereabouts, is_kept, is_temporary};
@@ -89,7 +89,7 @@ impl<A> Site<A> {
 
     fn holds_only(&self, also: impl Fn(&str) -> bool) -> bool {
         self.entries.iter().all(|Entry { name, kind, .. }| {
-            *kind == Kind::File && (is_temporary(name) || is_aside(name) || also(name))
+            *kind == Kind::File && (is_temporary(name) || aside_object(name).is_some() || also(name))
         })
     }
 
@@ -346,6 +346,7 @@ fn unreadable(fault: Fault, act: Act) -> Stop {
         object: Object::Folder,
         error: fault.at(act),
         is_restored: true,
+        aside: Vec::new(),
     })
 }
 
