@@ -4,6 +4,7 @@
 //! Tous les rangs d'un plan sont ceux de son propre document : d'un plan à l'autre, on passe par [`Plan::since`].
 
 use crate::focus::{Target, Ties};
+use crate::following::{Passing, Shown};
 use crate::index::SpatialIndex;
 use kyf_layout::{Hints, Labels, Shortcuts, Texts};
 use kyf_model::{DeviceSize, Document, ObjectId, fold};
@@ -48,6 +49,8 @@ pub struct Plan {
     pub(crate) order: Vec<Target>,
     /// Ce que ce dessin laisse au suivant.
     pub(crate) memory: Arc<Hints>,
+    /// Par où passe le VLAN qu'il suit. `None` : il montre tout de la même façon.
+    following: Option<Shown>,
 }
 
 impl Plan {
@@ -89,7 +92,30 @@ impl Plan {
             names,
             order,
             memory: Arc::new(memory),
+            following: None,
         }
+    }
+
+    /// Par où passe le VLAN qu'il suit.
+    pub fn following(&self) -> Option<&Arc<Passing>> {
+        self.following.as_ref().map(Shown::passing)
+    }
+
+    /// Vrai si le VLAN qu'il suit passe par là, ou s'il n'en suit aucun.
+    pub fn carries(&self, target: Target) -> bool {
+        let own = self.following.as_ref();
+        own.is_none_or(|own| own.has(target, &self.ties))
+    }
+
+    /// Pour chaque élément de la scène, s'il pâlit : le VLAN suivi n'y passe pas. Vide si ce plan n'en suit aucun.
+    pub fn pale(&self) -> Vec<bool> {
+        if self.following.is_none() {
+            return Vec::new();
+        }
+        let items = 0..self.scene.items.len();
+        items
+            .map(|item| self.ties.owner(item).is_some_and(|target| !self.carries(target)))
+            .collect()
     }
 
     /// L'état du document qu'il montre.
@@ -192,6 +218,8 @@ pub struct Draft {
     pub(crate) version: Version,
     pub(crate) document: Arc<Document>,
     pub(crate) memory: Arc<Hints>,
+    /// Le VLAN à suivre.
+    pub(crate) following: Option<Arc<Passing>>,
 }
 
 impl Draft {
@@ -202,8 +230,13 @@ impl Draft {
 
     /// Le calcul : quelques dizaines de millisecondes pour 2 000 équipements. Le résultat se rend à la session.
     pub fn compute(self) -> Plan {
-        let texts = Texts::of(&self.document);
-        Plan::new(self.version, self.document, &texts, Some(&self.memory))
+        let texts = Texts {
+            signs: self.following.as_ref().map(|own| Arc::clone(own.signs())),
+            ..Texts::of(&self.document)
+        };
+        let mut plan = Plan::new(self.version, self.document, &texts, Some(&self.memory));
+        plan.following = self.following.map(|own| Shown::new(own, &plan.ties));
+        plan
     }
 }
 

@@ -27,6 +27,7 @@ fn addresses(document: &Document) -> Texts {
     Texts {
         addresses: (0..document.devices().len()).map(address).collect(),
         cables: true,
+        ..Texts::default()
     }
 }
 

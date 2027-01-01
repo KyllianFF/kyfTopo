@@ -3,6 +3,7 @@
 use super::*;
 use crate::exporting::{Backdrop, MAX_SIDE};
 use base64::Engine as _;
+use kyf_model::{PortMode, VlanList};
 use kyf_scene::Token;
 use kyf_scene::label::Owner;
 use kyf_scene::{Point, Shape, View};
@@ -692,4 +693,108 @@ fn mesurer_deux_mille_equipements() {
             made.changes
         );
     }
+}
+
+/// Trois équipements nommés : le VLAN 30 passe entre les deux premiers, d'un seul côté.
+fn followed() -> Document {
+    let noted = |list: &str| PortVlans {
+        mode: PortMode::Trunk,
+        untagged: None,
+        tagged: VlanList::parse(list),
+    };
+    let names = ["SW-Coeur", "SW-Étage", "SRV-Web"];
+    let mut devices: Vec<Device> = names
+        .iter()
+        .enumerate()
+        .map(|(rank, name)| {
+            let kind = if rank == 2 { "serveur" } else { "switch" };
+            let place = Position {
+                x: 420.0 * rank as f64,
+                y: 0.0,
+            };
+            Device::new(id(name), kind, *name, place)
+        })
+        .collect();
+    let mut links = Vec::new();
+    for (rank, lists) in [["20,30", "20"], ["20", "20"]].into_iter().enumerate() {
+        let ends = [0, 1].map(|side| {
+            let port = id(&format!("p{rank}{side}"));
+            let device = &mut devices[rank + side];
+            device.interfaces.push(Interface {
+                vlans: Some(noted(lists[side])),
+                ..Interface::new(port.clone(), format!("1/{rank}"))
+            });
+            End {
+                device: device.id.clone(),
+                interface: Some(port),
+            }
+        });
+        let [a, b] = ends;
+        links.push(Link::new(id(&format!("l{rank}")), a, b, Medium::Copper));
+    }
+    Document::new("Plan", devices, links).unwrap()
+}
+
+#[test]
+fn une_image_suit_un_vlan_et_palit_le_reste() {
+    let following = VlanId::new(30);
+    for (theme, pale_cables) in [(Theme::Light, 1), (Theme::Dark, 1), (Theme::Contrast, 0)] {
+        let wish = Wish {
+            backdrop: Backdrop::Screen(theme),
+            following,
+            ..wish(Format::Svg, NOTHING)
+        };
+        let made = make(&subject(followed()), wish).unwrap();
+        let svg = text(&made);
+        assert!(svg.contains("T 30, côté SW-Coeur seulement") && !svg.contains("Trunk"));
+        let hex = |[red, green, blue]: [u8; 3]| format!("#{red:02x}{green:02x}{blue:02x}");
+        let pale = |token, kept| hex(kyf_scene::pale::mix(theme, theme.color(token), kept));
+        let cable = pale(Token::Copper, kyf_scene::pale::cable(theme));
+        let has = |stroke: &str| {
+            svg.matches(&format!("stroke=\"{stroke}\" stroke-width=\""))
+                .count()
+        };
+        assert_eq!(
+            has(&cable),
+            pale_cables + usize::from(theme == Theme::Contrast) * 2,
+            "{theme:?}"
+        );
+        assert!(svg.contains(&pale(Token::Text, kyf_scene::pale::name(theme))));
+        // Le serveur seul a son dessin pâli, et rien n'est transparent.
+        assert!(svg.contains("id=\"serveur-pale\"") && !svg.contains("id=\"switch-pale\""));
+        assert!(!svg.contains(" opacity="));
+        assert!(svg.contains(&hex(theme.color(Token::Warning))));
+        roxmltree::Document::parse(svg).unwrap();
+    }
+}
+
+#[test]
+fn les_fichiers_a_retoucher_restent_entiers_et_le_png_suit() {
+    for format in Format::ALL {
+        let plain = make(&subject(followed()), wish(format, NOTHING)).unwrap();
+        let wish = Wish {
+            following: VlanId::new(30),
+            ..wish(format, NOTHING)
+        };
+        let own = make(&subject(followed()), wish).unwrap();
+        assert_eq!(plain.bytes != own.bytes, format.is_picture(), "{format:?}");
+        // Un VLAN que le schéma n'a pas : l'image est celle de tous les jours.
+        let wish = Wish {
+            following: VlanId::new(4_001),
+            ..wish
+        };
+        assert!(make(&subject(followed()), wish).unwrap().bytes == plain.bytes);
+    }
+}
+
+#[test]
+fn un_nom_masque_l_est_aussi_dans_l_etiquette_du_vlan_suivi() {
+    let wish = Wish {
+        following: VlanId::new(30),
+        ..wish(Format::Svg, NAMES)
+    };
+    let made = make(&subject(followed()), wish).unwrap();
+    assert!(text(&made).contains("T 30, côté "));
+    assert!(!text(&made).contains("SW-Coeur") && !text(&made).contains("SRV-Web"));
+    assert!(made.left.is_empty(), "{:?}", made.left);
 }

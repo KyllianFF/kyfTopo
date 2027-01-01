@@ -110,6 +110,7 @@ fn wish(format: Format, hidden: Hidden) -> Wish {
         format,
         hidden,
         backdrop: Backdrop::Light,
+        following: None,
     }
 }
 

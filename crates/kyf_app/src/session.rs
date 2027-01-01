@@ -6,6 +6,7 @@
 mod beside;
 mod change;
 mod clear;
+mod follow;
 mod keyboard;
 mod selection;
 
@@ -15,6 +16,7 @@ pub use keyboard::{Spot, Spots};
 
 use crate::files::Saving;
 use crate::focus::{Chosen, Focus, Target};
+use crate::following::Passing;
 use crate::plan::{Plan, Version};
 use change::{Aside, Drag};
 use kyf_edit::{History, Ids};
@@ -142,6 +144,8 @@ pub struct Session {
     named: Vec<ObjectId>,
     /// D'où part la vue quand la fenêtre change de taille. `None` : rien ne l'a encore cadrée.
     frame: Option<Frame>,
+    /// Le VLAN que l'on suit, et par où il passe : voir [`Self::follow`]. Il ne s'enregistre pas.
+    following: Option<Arc<Passing>>,
 }
 
 /// Ce que l'utilisateur a choisi de voir. La vue à une autre taille se calcule toujours de là, jamais d'une image à l'autre : revenir à
@@ -243,6 +247,7 @@ impl Session {
             plugged: None,
             named: Vec::new(),
             frame: None,
+            following: None,
         }
     }
 
@@ -317,6 +322,7 @@ impl Session {
             whole: frame.whole.filter(is_same).map(|_| self.version),
             ..frame
         });
+        self.follow(other.followed());
     }
 
     /// Ce qui est à l'écran. Il peut avoir un peu de retard sur le document : voir [`Session::draft`].

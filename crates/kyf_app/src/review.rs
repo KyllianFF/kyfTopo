@@ -9,7 +9,7 @@ mod failure;
 pub mod texts;
 mod vlan;
 
-pub(crate) use vlan::Set as VlanSet;
+pub(crate) use vlan::{Set as VlanSet, compares, relays};
 
 use crate::addresses::{AddressBook, Clash, is_outside};
 use crate::texts::{count, named};
@@ -193,7 +193,7 @@ fn listed(document: &Document, devices: &[ObjectId]) -> String {
 }
 
 /// Le nom d'un équipement dans une phrase.
-fn name(device: &Device) -> String {
+pub(crate) fn name(device: &Device) -> String {
     one_line(named(&device.name))
 }
 

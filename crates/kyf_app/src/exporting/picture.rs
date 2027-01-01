@@ -5,9 +5,10 @@
 
 use super::mask::Mask;
 use super::{Backdrop, Format, Unmade, Wish, texts};
+use crate::following::Passing;
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
-use kyf_layout::{Hints, cable_labels, device_label};
+use kyf_layout::{Hints, Texts, cable_labels_of, device_label};
 use kyf_model::{Document, ObjectId};
 use kyf_render::{Ground, Picture, Pixels, RenderError};
 use kyf_scene::font::Face;
@@ -15,6 +16,7 @@ use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
 use kyf_scene::{Scene, Shape};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Le plus grand côté d'un PNG, en pixels. Au-delà, des programmes courants ne l'ouvrent plus.
 pub const MAX_SIDE: u32 = 8_000;
@@ -141,13 +143,20 @@ pub(super) fn draw(
     };
     let document = session.document();
     let scene = session.scene();
+    let pale = session.plan().pale();
     let picture = Picture::new(scene, theme, ground).ok_or(Unmade::Empty)?;
+    let picture = picture.paling(&pale);
     going()?;
 
     let written = Written::of(scene);
     // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
     let before = wish.hidden.any().then(|| {
-        kyf_layout::layout_after(original, memory).write(original, &kyf_layout::Texts::of(original))
+        let following = wish.following.and_then(|vlan| Passing::of(original, vlan));
+        let texts = Texts {
+            signs: following.map(|own| Arc::clone(own.signs())),
+            ..Texts::of(original)
+        };
+        kyf_layout::layout_after(original, memory).write(original, &texts)
     });
     let before = before.as_ref().map(|drawing| Written::of(&drawing.scene));
     let cables = &before.as_ref().unwrap_or(&written).cables;
@@ -173,7 +182,11 @@ pub(super) fn draw(
     }
     going()?;
 
-    let labels = cable_labels(document, &kyf_layout::layout_after(document, memory));
+    let signs = session.following().map(|own| &**own.signs());
+    let layout = kyf_layout::layout_after(document, memory);
+    let labels = cable_labels_of(document, &layout, signs);
+    // Un plan compact n'écrit que le nom de ses agrégats, sauf s'il suit un VLAN.
+    let is_compact = document.labels().compact && signs.is_none();
     let mut places = HashSet::new();
     let vlans = labels.iter().filter_map(|own| own.vlan.as_ref());
     let says = |name: &str| !name.is_empty() && written.cables.iter().any(|text| text.contains(name));
@@ -181,11 +194,11 @@ pub(super) fn draw(
     if vlans.clone().any(|vlan| vlan.prefix.as_deref().is_some_and(says)) {
         places.insert(Place::PortName);
     }
-    if document.labels().compact && document.aggregates().iter().any(|group| says(&group.name)) {
+    if is_compact && document.aggregates().iter().any(|group| says(&group.name)) {
         places.insert(Place::AggregateName);
     }
     // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
-    let has_numbers = !document.labels().compact
+    let has_numbers = !is_compact
         && vlans
             .clone()
             .any(|vlan| vlan.text.contains(|sign: char| sign.is_ascii_digit()) && says(&vlan.text));

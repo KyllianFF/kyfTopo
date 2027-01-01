@@ -106,7 +106,7 @@ impl<'a> Side<'a> {
 
     /// Vrai s'il est fait pour passer tout ce qu'il reçoit. Un répartiteur de charge n'en prend que ce qu'il emploie.
     fn relays(&self) -> bool {
-        part(self.device) == Part::Network && !is_aside(self.device)
+        relays(self.device)
     }
 
     /// Ses VLAN tagués. Ils ne comptent pas en accès.
@@ -114,6 +114,20 @@ impl<'a> Side<'a> {
         let tagged = self.vlans.tagged.as_ref();
         tagged.filter(|_| self.vlans.mode != PortMode::Access)
     }
+}
+
+/// Vrai si cet équipement est fait pour passer tout ce qu'il reçoit : voir [`Side::relays`].
+pub(crate) fn relays(device: &Device) -> bool {
+    part(device) == Part::Network && !is_aside(device)
+}
+
+/// Vrai si les VLAN de ce port se comparent à ceux de l'autre bout de ce câble.
+pub(crate) fn compares(link: &Link, port: &Interface) -> bool {
+    let is_plain = matches!(
+        link.medium,
+        Medium::Copper | Medium::SingleModeFiber | Medium::MultiModeFiber | Medium::Dac | Medium::Aoc
+    );
+    is_plain && !port.disabled && !port.shared && port.nature == PortNature::Physical
 }
 
 struct Reader<'a> {
@@ -149,13 +163,9 @@ impl<'a> Reader<'a> {
 
     /// `None` si ce bout n'a rien à comparer, ou une bonne raison d'être différent.
     fn side(&self, link: &Link, end: &'a End) -> Option<Side<'a>> {
-        let is_plain = matches!(
-            link.medium,
-            Medium::Copper | Medium::SingleModeFiber | Medium::MultiModeFiber | Medium::Dac | Medium::Aoc
-        );
         let key = (&end.device, end.interface.as_ref()?);
         let port = *self.ports.get(&key)?;
-        if !is_plain || port.disabled || port.shared || port.nature != PortNature::Physical {
+        if !compares(link, port) {
             return None;
         }
         let aggregate = self.aggregates.get(&key).copied();
@@ -274,7 +284,7 @@ impl Set {
         set
     }
 
-    fn has(&self, vlan: VlanId) -> bool {
+    pub(crate) fn has(&self, vlan: VlanId) -> bool {
         self.holds(vlan.number())
     }
 
@@ -294,7 +304,12 @@ impl Set {
         Self(std::array::from_fn(|word| self.0[word] & !other.0[word]))
     }
 
-    fn add(&mut self, other: &Self) {
+    pub(crate) fn put(&mut self, vlan: VlanId) {
+        let (word, bit) = place(vlan.number());
+        self.0[word] |= bit;
+    }
+
+    pub(crate) fn add(&mut self, other: &Self) {
         for (word, other) in self.0.iter_mut().zip(other.0) {
             *word |= other;
         }
