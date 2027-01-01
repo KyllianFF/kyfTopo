@@ -2,6 +2,7 @@
 //!
 //! Le document ne change qu'au dernier port choisi, d'un seul pas : renoncer avant ne laisse rien, pas même un port ajouté.
 
+use super::swap::replug;
 use crate::focus::Target;
 use crate::session::{Refused, SEEN, Session};
 use crate::texts::{self, Notice};
@@ -41,11 +42,26 @@ struct Plugged {
     kind: Option<PortKind>,
 }
 
-struct Asked {
+/// Un équipement qui montre ses ports.
+pub(super) struct Asked {
     device: ObjectId,
     menu: PortMenu,
     /// Le port en évidence : le proposé, ou celui où les flèches sont allées.
     lit: Option<ObjectId>,
+}
+
+impl Asked {
+    pub(super) fn new(device: &ObjectId, menu: PortMenu) -> Self {
+        Self {
+            device: device.clone(),
+            lit: menu.proposed.clone(),
+            menu,
+        }
+    }
+
+    pub(super) fn asks(&self) -> (&ObjectId, &PortMenu) {
+        (&self.device, &self.menu)
+    }
 }
 
 /// Une poignée.
@@ -104,7 +120,7 @@ impl Cable {
 
     /// L'équipement dont on choisit un port, et ce que montre son menu.
     pub fn asks(&self) -> Option<(&ObjectId, &PortMenu)> {
-        self.asks.as_ref().map(|asked| (&asked.device, &asked.menu))
+        self.asks.as_ref().map(Asked::asks)
     }
 
     /// L'équipement d'où on le tire, tant que le bouton est tenu.
@@ -218,11 +234,7 @@ impl Cable {
                 kyf_edit::ports(document, device, self.medium, other)?
             }
         };
-        self.asks = Some(Asked {
-            device: device.clone(),
-            lit: menu.proposed.clone(),
-            menu,
-        });
+        self.asks = Some(Asked::new(device, menu));
         Ok(())
     }
 
@@ -289,11 +301,14 @@ impl Cable {
                 side: *side,
                 to: plug,
             };
-            let (link, arrival) = (link.clone(), asked.device.clone());
-            let is_moved = session.play(&command)?.is_some();
+            let (link, side, arrival) = (link.clone(), *side, asked.device.clone());
+            let (report, vlans) = replug(&command, &link, side, session)?;
             session.select_only([link]);
             session.move_keyboard(&arrival);
-            return Ok((true, is_moved.then(texts::reconnected)));
+            return Ok((
+                true,
+                report.map(|_| texts::with_vlans(texts::reconnected(), vlans)),
+            ));
         }
         let Some(from) = &self.from else {
             let kind = match &plug.port {
@@ -352,14 +367,14 @@ impl Cable {
     }
 }
 
-fn other(side: Side) -> Side {
+pub(super) fn other(side: Side) -> Side {
     match side {
         Side::Source => Side::Destination,
         Side::Destination => Side::Source,
     }
 }
 
-fn end(link: &Link, side: Side) -> &kyf_model::End {
+pub(super) fn end(link: &Link, side: Side) -> &kyf_model::End {
     match side {
         Side::Source => &link.a,
         Side::Destination => &link.b,
