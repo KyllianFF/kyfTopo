@@ -42,7 +42,8 @@ pub fn low(
 fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<Arrange> {
     let takes = sheet().takes(ui);
     let (devices, changes) = (words::devices(session, session.selection()), session.changes());
-    if let Some(title) = words::title(devices) {
+    let are_areas = words::moves_areas(session, session.selection());
+    if let Some(title) = words::title(devices, are_areas) {
         menu_title(ui, palette, &title, width);
     }
     let mut picked = None;

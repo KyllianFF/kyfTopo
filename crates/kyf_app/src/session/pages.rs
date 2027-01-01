@@ -326,7 +326,9 @@ impl Session {
             return self.selection.clone();
         }
         let links: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
-        let is_here = |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id);
+        let areas: HashSet<&ObjectId> = self.sheet.areas().iter().map(|area| &area.id).collect();
+        let is_here =
+            |id: &&ObjectId| self.sheet.rank(id).is_some() || links.contains(*id) || areas.contains(*id);
         self.selection.iter().filter(is_here).cloned().collect()
     }
 

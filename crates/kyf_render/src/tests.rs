@@ -1,3 +1,5 @@
+mod areas;
+
 use super::*;
 use kyf_scene::exit::{ARROW_FROM, Exit, FULL_FROM, SHORT_FROM};
 use kyf_scene::font::{self, Face};

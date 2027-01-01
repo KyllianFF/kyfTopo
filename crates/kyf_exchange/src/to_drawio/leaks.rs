@@ -30,6 +30,8 @@ pub fn texts<'a>(document: &'a Document, layout: &Layout, options: &Options) -> 
         let ports = ports.filter(|port| said.has_port(&device.id, &port.id));
         all.extend(ports.map(|port| (Place::PortName, &*port.name)));
     }
+    let areas = document.areas().iter().filter(|area| !area.name.is_empty());
+    all.extend(areas.map(|area| (Place::AreaName, &*area.name)));
     if options.legend && settings.vlans != VlanLabels::Hidden && !settings.compact {
         all.extend(document.vlans().iter().map(|vlan| (Place::VlanName, &*vlan.name)));
     }

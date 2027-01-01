@@ -15,6 +15,8 @@ pub(crate) struct SpatialIndex {
     len: usize,
     /// Cases encore permises à la construction.
     left: usize,
+    /// Les cadres des zones. Un seul peut couvrir tout le plan : dans les cases, ils en rempliraient des milliers.
+    areas: Vec<(u32, Rect)>,
 }
 
 impl SpatialIndex {
@@ -51,6 +53,7 @@ impl SpatialIndex {
             cells: vec![(0..scene.items.len()).map(|rank| rank as u32).collect()],
             len: scene.items.len(),
             left: 0,
+            areas: Vec::new(),
         }
     }
 
@@ -67,14 +70,20 @@ impl SpatialIndex {
             cells: vec![Vec::new(); columns * rows],
             len: scene.items.len(),
             left: work,
+            areas: Vec::new(),
         };
         for (rank, item) in scene.items.iter().enumerate() {
             let rank = rank as u32;
             match &item.shape {
                 Shape::Path { path, stroke } => index.insert_path(rank, path, stroke.width),
-                Shape::Ring { .. } | Shape::Icon { .. } | Shape::Label { .. } | Shape::Exit(_) => {
+                Shape::Ring { .. }
+                | Shape::Icon { .. }
+                | Shape::Label { .. }
+                | Shape::Exit(_)
+                | Shape::Title(_) => {
                     index.insert_rect(rank, &item.reach());
                 }
+                Shape::Area(_) => index.areas.push((rank, item.bounds)),
             }
             if index.left == 0 {
                 return None;
@@ -183,7 +192,9 @@ impl SpatialIndex {
     pub(crate) fn candidates(&self, area: &Rect) -> impl Iterator<Item = usize> + use<> {
         // Un bit par élément : l'ordre et l'unicité viennent sans tri.
         let mut marks = vec![0_u64; self.len.div_ceil(64)];
-        for rank in self.slots(area).filter_map(|slot| self.cells.get(slot)).flatten() {
+        let areas = self.areas.iter().filter(|(_, place)| place.intersects(area));
+        let slots = self.slots(area).filter_map(|slot| self.cells.get(slot)).flatten();
+        for rank in slots.chain(areas.map(|(rank, _)| rank)) {
             let rank = *rank as usize;
             if let Some(word) = marks.get_mut(rank / 64) {
                 *word |= 1 << (rank % 64);

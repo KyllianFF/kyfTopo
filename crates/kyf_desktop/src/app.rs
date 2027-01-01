@@ -1,5 +1,6 @@
 //! L'application : les schémas ouverts, le plan, ses barres, et le panneau « Mesures ».
 
+mod areas;
 mod cable;
 mod files;
 mod home;
@@ -52,7 +53,7 @@ use eframe::egui::{
     WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use files::Files;
-use kyf_app::Command;
+use kyf_app::area_texts;
 use kyf_app::catalog::{self, DeviceKind};
 use kyf_app::clipboard::Clipboard;
 use kyf_app::files::{Disks, Folders, Work};
@@ -63,6 +64,7 @@ use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
 use kyf_app::tools::{Buttons, Effect, Input, Tools};
+use kyf_app::{AreaSetting, Command};
 use kyf_app::{Arrange, Side, arrange, samples, trial};
 use kyf_scene::Point;
 use std::path::PathBuf;
@@ -672,6 +674,11 @@ impl App {
                 .placing()
                 .filter(|_| !self.carries && !self.catalog.is_open());
             let hint = armed.map(|kind| texts::armed(kind.name));
+            let traced = self
+                .tools
+                .tracing()
+                .map(|pattern| area_texts::armed(pattern.kind));
+            let hint = hint.or(traced);
             // Le menu des ports posé en bas dit déjà où l'on branche : la consigne serait dessous.
             let low = self.ports.low().filter(|_| self.asked().is_some());
             let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
@@ -706,6 +713,8 @@ impl App {
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
+            traces: self.tools.tracing().is_some(),
+            pattern: self.tools.pattern(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
             types: self.properties.is_typing() || self.vlans.is_typing() || self.rename.is_typing(),
@@ -735,8 +744,10 @@ impl App {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
             self.tools.close_ports();
             self.ports.stay();
-            self.page_of(&id, ui.ctx());
-            self.session_mut().reveal(&id);
+            if !self.go_to_area(&id, ui.ctx()) {
+                self.page_of(&id, ui.ctx());
+                self.session_mut().reveal(&id);
+            }
             self.search.close();
             // Suppr et les flèches agissent sur lui, pas sur ce qui avait le clavier.
             self.give_keyboard(ui, &id, &bars);
@@ -753,6 +764,7 @@ impl App {
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Review => self.turn_review(ui),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
+                Ask::Area(pick) => self.take_area(ui, pick, &bars),
                 Ask::Cables => {
                     if self.tools.swaps().is_some() {
                         self.tools.close_ports();
@@ -796,6 +808,8 @@ impl App {
                 Choice::Arrange(how) => self.arrange(how, ui.ctx()),
                 Choice::Also(on) => self.show_also(on, ui.ctx()),
                 Choice::Erase => self.erase(ui.ctx()),
+                Choice::Content => self.choose_content(ui.ctx()),
+                Choice::LockAreas(locked) => self.set_areas(AreaSetting::Locked(locked), ui.ctx()),
             }
             self.linking(ui, &palette, &bars);
         }
@@ -828,7 +842,10 @@ impl App {
     /// d'habitude, au-dessus du bord.
     fn clear_of_name(&self, ui: &Ui, bars: &Bars, bottom: f32) -> f32 {
         let said = ui.memory(|memory| memory.area_rect(Id::unique("Message")));
-        let Some(((device, name), said)) = self.rename.place().zip(said) else {
+        // Celle d'une zone reste là où elle est : c'est le message qui s'écarte.
+        let bar = self.rename.area_place().map(|place| (None, place));
+        let name = self.rename.place().map(|(device, place)| (Some(device), place));
+        let Some(((device, name), said)) = bar.or(name).zip(said) else {
             return bottom;
         };
         let (all, size) = (ui.max_rect(), said.size());
@@ -839,7 +856,7 @@ impl App {
         if !Rect::from_min_size(corner, size).intersects(name) {
             return bottom;
         }
-        let place = self.session().place(device);
+        let place = device.and_then(|device| self.session().place(device));
         let device = place.map_or(name.top(), |place| all.top() + place.min.y as f32);
         let fits = |top: &f32| top - BETWEEN - size.y >= all.top() + bars.top();
         let top = Some(name.top().min(device)).filter(fits).unwrap_or(name.top());
@@ -921,7 +938,7 @@ impl App {
         }
         // Un lecteur d'écran appuie sans quitter le champ.
         self.keep_field(ui.ctx());
-        if action == Action::Connect {
+        if matches!(action, Action::Connect | Action::Area) {
             self.notices.clear();
         }
         let (session, clipboard) = self.open.desk();
@@ -1020,6 +1037,7 @@ impl App {
                     .open(here, from.or_else(|| self.ringed(ui)), typed(ctx));
                 ctx.request_repaint();
             }
+            Effect::Rename(id) if self.name_area(ui, &id, bars) => {}
             Effect::Rename(id) => {
                 let device = self.session().document().device(&id);
                 if let Some(name) = device.map(|device| device.name.clone()) {
@@ -1114,13 +1132,11 @@ impl App {
     /// Garde un nom, ou dit pourquoi il est refusé.
     fn name(&mut self, ui: &Ui, named: Named, bars: &Bars) {
         let Named { device, name, then } = named;
-        let command = Command::Rename {
-            device: device.clone(),
-            name,
-        };
+        let command = self.naming_of(&device, name);
         match self.session_mut().play(&command) {
             Ok(report) => {
                 self.rename.close();
+                // Le nouveau nom d'une zone se lit sur le plan et dans sa petite barre : un message la couvrirait pour rien.
                 let known = self.session().document().device(&device);
                 if let Some(device) = known.filter(|_| report.is_some()) {
                     let notice = texts::renamed(&device.name);
@@ -1183,14 +1199,24 @@ impl App {
             Small::Offers
         };
         let session = self.open.session();
-        let (mut asked, mut change) = (None, None);
+        let (mut asked, mut change, mut area) = (None, None, None);
         let free = between(all, bars);
         if is_free {
             let open = self.tools.swaps().map(|(_, side)| (side, self.ports.cuts_bar()));
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
         }
         // Un équipement que l'on regarde seulement n'a pas la sienne : tout ce qu'elle a modifie.
-        let named = if is_free && session.changes() {
+        let is_free = is_free && self.tools.tracing().is_none();
+        self.rename.hide_area();
+        let own = if is_free && session.changes() {
+            self.rename.area_bar(ui, palette, session, (all.min, free))
+        } else {
+            None
+        };
+        let named = if let Some((named, change)) = own {
+            area = change;
+            named
+        } else if is_free && session.changes() {
             let bar = self.rename.bar(ui, palette, session, (all.min, free), small);
             bar.and_then(|(named, action)| {
                 asked = action;
@@ -1200,12 +1226,19 @@ impl App {
             self.rename.show(ui, palette, session, all.min)
         };
         // Un lecteur d'écran clique sans toucher au champ : le nom se garde, comme pour un clic ailleurs.
-        let named = named.or_else(|| asked.and_then(|_| self.rename.leave(ui.ctx(), 0)));
+        let presses = asked.is_some() || area.is_some();
+        let named = match named {
+            None if presses => self.rename.leave(ui.ctx(), 0),
+            named => named,
+        };
         if let Some(named) = named.or_else(|| self.rename.sweep(ui.ctx())) {
             self.name(ui, named, bars);
         }
         if let Some(action) = asked {
             self.act(action, bars, ui);
+        }
+        if let Some(change) = area {
+            self.change_area(ui, change, bars);
         }
         match change {
             None => {}
@@ -1434,7 +1467,8 @@ impl App {
 
     /// Ce qui se lit sur un schéma vide.
     fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
-        if !self.session().sheet().devices().is_empty() || !self.session().changes() {
+        let sheet = self.session().sheet();
+        if !sheet.devices().is_empty() || !sheet.areas().is_empty() || !self.session().changes() {
             return;
         }
         let (width, size, below) = START;
@@ -1456,6 +1490,7 @@ impl App {
         let has_hands = self.tools.is_busy()
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
+            || self.tools.tracing().is_some()
             || self.catalog.is_open()
             || self.insert.is_open();
         if has_hands {

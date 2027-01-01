@@ -328,6 +328,10 @@ impl<'a, 'w> Reader<'a, 'w> {
             };
             if placed.is_lost {
                 self.note(Reason::LostShape, rank);
+            } else if cell.data("decor") == Some("zone") {
+                // Une zone de kyfTopo : elle n'est pas reprise, et cela se dit. Son titre est une forme à part.
+                let name = || cell.data("nom").unwrap_or_default().to_owned();
+                self.report.add(Reason::Zone, name, None, Some(self.area(rank)));
             } else if is_extra(cell) || leads_to_extra() {
                 self.report.add_count(Reason::KyfrevExtra, 1);
                 if cell.given.is_some() {

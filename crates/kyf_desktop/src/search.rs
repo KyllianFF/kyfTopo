@@ -7,11 +7,14 @@ use crate::widgets::{Button, Field, Glyph, HEIGHT, Line, MOST_SEARCHED, announce
 use eframe::egui::{
     self, Id, Key, Modifiers, Rect, RichText, Sense, Ui, UiBuilder, accesskit::Role, pos2, vec2,
 };
+use kyf_app::area_texts;
 use kyf_app::model::ObjectId;
 use kyf_app::session::Session;
 
 /// Résultats montrés.
 const RESULTS: usize = 8;
+/// Les zones montrées au moins, s'il y en a autant.
+const AREAS: usize = 3;
 /// Quand rien ne correspond.
 const NOBODY: &str = "Aucun équipement trouvé";
 /// Ce que le champ demande.
@@ -157,25 +160,34 @@ impl Search {
         let place = pos2(rect.left() + 18.0, rect.center().y);
         Glyph::Search.paint(ui.painter(), place, palette.second);
         ui.ctx().accesskit_node_builder(id, |node| {
-            node.set_description("Par son nom ou son adresse".to_owned());
+            node.set_description("Par son nom ou son adresse. Une zone : par son nom".to_owned());
         });
         if response.changed() {
             self.chosen = 0;
         }
         let found = session.search(&self.text, usize::MAX);
-        let total = found.len();
+        let areas = session.search_areas(&self.text, usize::MAX);
+        let (devices, total) = (found.len(), found.len() + areas.len());
+        // Les zones gardent leur place au bas d'une longue liste.
+        let kept = areas.len().min(RESULTS.saturating_sub(devices).max(AREAS));
+        let areas = areas.into_iter().take(kept).map(|found| {
+            let kind = area_texts::kind(found.area.kind).to_owned();
+            let name = area_texts::name(found.area).to_owned();
+            (found.area.id.clone(), name, kind)
+        });
         // Le nom, puis l'adresse trouvée, ou sinon la sienne.
         let found: Vec<(ObjectId, String, String)> = found
             .into_iter()
-            .take(RESULTS)
+            .take(RESULTS - kept)
             .map(|found| {
                 let device = found.device;
                 let address = found.address.or(device.shown_address()).unwrap_or_default();
                 (device.id.clone(), device.name.clone(), address.to_owned())
             })
+            .chain(areas)
             .collect();
         let text = if has_text {
-            said(&found, total)
+            said(&found, devices, total)
         } else {
             String::new()
         };
@@ -237,7 +249,7 @@ impl Search {
 }
 
 /// Ce que la recherche a trouvé, en une phrase : le nombre, puis la première ligne.
-fn said(found: &[(ObjectId, String, String)], total: usize) -> String {
+fn said(found: &[(ObjectId, String, String)], devices: usize, total: usize) -> String {
     let Some((_, name, address)) = found.first() else {
         return NOBODY.to_owned();
     };
@@ -246,9 +258,14 @@ fn said(found: &[(ObjectId, String, String)], total: usize) -> String {
     } else {
         format!("{name}, {address}")
     };
+    let (one, many) = match devices {
+        0 => ("zone", "zones"),
+        devices if devices == total => ("équipement", "équipements"),
+        _ => ("résultat", "résultats"),
+    };
     match found.len() {
-        1 => format!("1 équipement, {first}"),
-        shown if total > shown => format!("{shown} équipements sur {total}, {first}"),
-        _ => format!("{total} équipements, {first}"),
+        1 => format!("1 {one}, {first}"),
+        shown if total > shown => format!("{shown} {many} sur {total}, {first}"),
+        _ => format!("{total} {many}, {first}"),
     }
 }

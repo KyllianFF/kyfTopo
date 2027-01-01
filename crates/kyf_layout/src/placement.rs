@@ -19,18 +19,19 @@ pub(crate) use board::crosses;
 mod tests;
 
 use crate::Layout;
+use crate::areas::Grounds;
 use crate::labels::{Signs, cable_labels_of, device_label};
 use board::{Board, MAX_WORK};
 use cables::CableText;
 use kyf_model::Document;
-use kyf_scene::NAMES_FROM;
 use kyf_scene::exit::Exit;
 use kyf_scene::label::{Label, Owner, Side};
+use kyf_scene::{NAMES_FROM, Token};
 use names::Name;
 use std::sync::Arc;
 
 /// Les zooms où ce qui attend réessaie.
-const STEPS: [f64; 12] = [0.34, 0.40, 0.47, 0.55, 0.64, 0.74, 0.85, 1.0, 1.22, 1.5, 2.0, 2.8];
+pub(crate) const STEPS: [f64; 12] = [0.34, 0.40, 0.47, 0.55, 0.64, 0.74, 0.85, 1.0, 1.22, 1.5, 2.0, 2.8];
 /// Zoom à partir duquel les adresses s'écrivent sans leur masque, et les VLAN sans leur mode.
 pub const ADDRESSES_FROM: f64 = 0.55;
 /// Zoom à partir duquel ils s'écrivent en entier.
@@ -98,9 +99,20 @@ pub struct Labels {
     /// Pour chaque câble, les textes qui parlent de lui : rang du câble dans le document, rang du texte. Triés.
     speaks: Vec<(usize, usize)>,
     sets: Vec<Vec<usize>>,
+    grounds: Grounds,
 }
 
 impl Labels {
+    /// Les zones qui sont dessous.
+    pub(crate) fn lies_on(&mut self, grounds: Grounds) {
+        self.grounds = grounds;
+    }
+
+    /// Les couleurs des zones sous cette étiquette.
+    pub(crate) fn under(&mut self, label: &Label) -> Arc<[Token]> {
+        self.grounds.under(label)
+    }
+
     /// Des câbles parallèles qui partagent une étiquette : leurs rangs dans [`Document::links`]. Voir
     /// [`Speaker::Cables`].
     pub fn sets(&self) -> &[Vec<usize>] {
@@ -115,6 +127,11 @@ impl Labels {
             Speaker::Cable(rank) => cable(rank),
             Speaker::Cables(set) => cable(*self.sets.get(set)?.first()?),
         }
+    }
+
+    /// Vrai si un titre qui prend cette place du plan, à ce zoom, y cacherait un équipement, un renvoi ou une étiquette.
+    pub(crate) fn hides(&mut self, zone: &kyf_scene::Rect, zoom: f64) -> bool {
+        self.board.on_any_device(zone, zoom) || self.board.on_written(zone, zoom, |_, _| true)
     }
 
     /// Vrai si des textes n'ont pas été essayés à tous les zooms, faute de temps : ils ne se lisent qu'au survol.
@@ -182,6 +199,9 @@ impl Labels {
             });
         }
         found.truncate(MAX_REVEALED);
+        for (label, _) in &mut found {
+            label.ground = self.grounds.under(label);
+        }
         found
     }
 
@@ -268,6 +288,7 @@ fn place_with(document: &Document, layout: &Layout, exits: &[Exit], texts: &Text
         texts,
         speaks,
         sets,
+        grounds: Grounds::default(),
     }
 }
 

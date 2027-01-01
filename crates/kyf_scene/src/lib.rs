@@ -3,6 +3,7 @@
 //! L'écran et les images lisent la même scène avec les mêmes règles de taille et de détail. Elle est exprimée
 //! dans l'unité du plan (le pixel à 100 %) et ne dépend pas du zoom : [`View`] fait le passage à l'écran.
 
+pub mod area;
 pub mod exit;
 pub mod font;
 pub mod label;
@@ -10,6 +11,7 @@ pub mod pale;
 pub mod path;
 pub mod theme;
 
+use area::{AreaFrame, AreaTitle};
 use exit::Exit;
 use label::Label;
 use path::{Ellipse, Path, Pen};
@@ -251,6 +253,10 @@ pub enum Shape {
     Label(Label),
     /// Un câble qui continue sur une autre page : son trait, et le cadre qui dit où.
     Exit(Box<Exit>),
+    /// Le cadre d'une zone, derrière tout le reste.
+    Area(AreaFrame),
+    /// Le titre d'une zone : aucun câble ne le traverse, et il ne cache aucun nom.
+    Title(Box<AreaTitle>),
 }
 
 /// Un élément de la scène. L'ordre de la liste est celui du dessin, du fond vers l'avant.
@@ -302,6 +308,25 @@ impl Item {
         }
     }
 
+    /// Le cadre d'une zone.
+    pub fn area(object: Arc<str>, frame: AreaFrame) -> Self {
+        Self {
+            object,
+            bounds: frame.rect.expand(area::LINE / 2.0),
+            shape: Shape::Area(frame),
+        }
+    }
+
+    /// Le titre d'une zone.
+    pub fn title(object: Arc<str>, title: AreaTitle) -> Self {
+        let zoom = title.from.clamp(1.0, MAX_ZOOM);
+        Self {
+            object,
+            bounds: title.zone(zoom, title.is_inside(zoom)),
+            shape: Shape::Title(Box::new(title)),
+        }
+    }
+
     /// Place occupée à l'écran, ou `None` si ce zoom masque l'élément.
     pub fn on_screen(&self, view: &View) -> Option<Rect> {
         match &self.shape {
@@ -314,6 +339,8 @@ impl Item {
                 .label(label)
                 .map(|placed| placed.stack.unwrap_or(placed.place)),
             Shape::Exit(exit) => Some(view.exit(exit, true).bounds(view)),
+            Shape::Area(frame) => Some(view.area(frame).0.expand(area::LINE)),
+            Shape::Title(title) => view.title(title, true).map(|placed| placed.place),
         }
     }
 
@@ -323,7 +350,9 @@ impl Item {
             // De plus près, elle reste dans la place qu'elle prend au premier zoom où elle s'écrit.
             Shape::Label(label) => label.zone(label.from.max(NAMES_FROM)).union(&self.bounds),
             Shape::Exit(exit) => exit.reach(0.0).union(&self.bounds),
-            Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } => self.bounds,
+            Shape::Title(title) => title.reach().union(&self.bounds),
+            // De loin, son trait d'un pixel compte davantage dans le plan : les zones se cherchent à part.
+            Shape::Path { .. } | Shape::Ring { .. } | Shape::Icon { .. } | Shape::Area(_) => self.bounds,
         }
     }
 }

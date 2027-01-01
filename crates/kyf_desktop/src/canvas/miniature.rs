@@ -55,7 +55,7 @@ impl Miniatures {
         painter.rect_filled(rect, 0, crate::theme::color(colors, kyf_scene::Token::Plan));
         let items = || {
             let items = session.scene().items.iter();
-            items.filter(|item| !matches!(item.shape, Shape::Label(_) | Shape::Exit(_)))
+            items.filter(|item| !matches!(item.shape, Shape::Label(_) | Shape::Exit(_) | Shape::Title(_)))
         };
         let whole = View::default();
         let places = items().filter_map(|item| item.on_screen(&whole));
@@ -166,8 +166,12 @@ impl Miniatures {
         self.begin_at(&ctx, LARGE);
         self.drawings.learn(all.iter().map(|one| one.kind));
         let mut brush = self.brush(&ctx, rect, view);
-        let is_cable =
-            |item: &&kyf_scene::Item| matches!(item.shape, Shape::Path { .. } | Shape::Ring { .. });
+        let is_cable = |item: &&kyf_scene::Item| {
+            matches!(
+                item.shape,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_)
+            )
+        };
         let items = session.scene().items.iter();
         brush.layer(items.filter(is_cable).map(|item| (item, None, 1.0)));
         brush.flush();

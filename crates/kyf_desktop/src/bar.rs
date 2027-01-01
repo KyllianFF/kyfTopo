@@ -1,6 +1,7 @@
 //! Les barres posées sur le plan (planches 1A et 1H) : ce qui défait et la page en haut à gauche, les commandes en haut à droite, les
 //! outils en bas. Ce qui n'existe pas encore est à sa place, inactif. Le reste est dans la barre de titre.
 
+use crate::areas;
 use crate::arrange;
 use crate::band;
 use crate::cables;
@@ -27,7 +28,7 @@ use kyf_app::model::{Medium, VlanId};
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
-use kyf_app::tools::Tool;
+use kyf_app::tools::{Pattern, Tool};
 use kyf_app::{Arrange, ViewSetting};
 
 /// Ouvre la fenêtre de l'export.
@@ -81,6 +82,8 @@ pub enum Ask {
     Export,
     /// Prendre un câble en main ; sans support, les ports décideront.
     Cable(Option<Medium>),
+    /// Tracer une zone, ou entourer ce qui est choisi.
+    Area(areas::Pick),
     /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
     Cables,
     /// Ouvrir la liste des pages, ou la fermer.
@@ -113,6 +116,8 @@ enum Does {
     Views,
     /// Prendre un câble, dans le menu des câbles.
     Cables,
+    /// Tracer une zone, dans le sien.
+    Areas,
     /// Les pages.
     Pages,
     /// Ce que montre le plan.
@@ -149,6 +154,10 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// On trace une zone.
+    pub traces: bool,
+    /// Ce que trace « Zone ».
+    pub pattern: Pattern,
     /// La revue est ouverte.
     pub reviews: bool,
     /// Elle vient de se fermer : le clavier revient à son bouton.
@@ -256,6 +265,9 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
     let connect = Button::text(name, Look::Bare).opens_list().tip(tip).held(links);
     let connect = Some((connect, Does::Cables));
     let list = |name| soon(soon_list(name));
+    let (name, tip) = shortcuts::of(Action::Area).map_or(("", ""), |line| (line.name, line.tip));
+    let area = Button::text(name, Look::Bare).opens_list().tip(tip);
+    let area = Some((area, Does::Areas));
     let arrange = Some((Button::glyph(ARRANGE, Glyph::Arrange).opens_list(), Does::Arrange));
     let view = Some((Button::glyph(DISPLAY, Glyph::Eye).opens_list(), Does::View));
     let (name, percent) = zoom;
@@ -272,7 +284,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 select,
                 add,
                 connect,
-                list("Zone"),
+                area,
                 list("Texte"),
                 fit,
                 Some((more, Does::BottomMenu)),
@@ -286,7 +298,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
             add,
             connect,
             list("Relation"),
-            list("Zone"),
+            area,
             list("Texte"),
             None,
             arrange,
@@ -304,7 +316,7 @@ fn tools<'a>(tier: Tier, (held, adds, links): (Tool, bool, bool), zoom: (&'a str
                 add,
                 connect,
                 list("Relation"),
-                list("Zone"),
+                area,
                 list("Texte"),
                 None,
                 arrange,
@@ -560,6 +572,10 @@ impl Bars {
                             Does::Cables if !state.session.allows(Action::Connect) => {
                                 button.because(ui, READ_ONLY)
                             }
+                            Does::Areas if !state.session.allows(Action::Area) => {
+                                button.because(ui, READ_ONLY)
+                            }
+                            Does::Areas => button.held(state.traces),
                             _ => button,
                         },
                     };
@@ -597,6 +613,10 @@ impl Bars {
                                 asks.push(Ask::Cables);
                             }
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
+                        }
+                        Does::Areas => {
+                            let (session, pattern) = (state.session, state.pattern);
+                            asks.extend(areas::menu(&response, palette, session, pattern).map(Ask::Area));
                         }
                         Does::View => {
                             asks.extend(display::menu(&response, palette, state));

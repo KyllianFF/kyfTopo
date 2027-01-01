@@ -1,5 +1,6 @@
 //! Les phrases d'un schéma de plusieurs pages.
 
+use crate::area_texts;
 use crate::plan::Version;
 use crate::texts::{Notice, count, named, removed};
 use kyf_edit::{Paged, Refusal, Report, page_name};
@@ -148,6 +149,7 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
         };
         notice.text += &format!(" {} {leave} le schéma.", cables(report.links.len()));
     }
+    notice.text += &area_texts::also(report);
     add_locked(&mut notice, report, now);
     Some(notice)
 }
@@ -156,6 +158,7 @@ pub(crate) fn left(report: &Report, paged: &Paged, now: Version) -> Option<Notic
 fn add_locked(notice: &mut Notice, report: &Report, now: Version) {
     let locked = Report {
         locked: report.locked.clone(),
+        locked_areas: report.locked_areas,
         ..Report::default()
     };
     if let Some(locked) = removed(&locked, now) {
@@ -209,6 +212,7 @@ pub fn erased(report: &Report, now: Version) -> Option<Notice> {
         links => format!(", avec {}", cables(links)),
     };
     let mut notice = undone(name, format!("{devices} du schéma{with}."), now, true);
+    notice.text += &area_texts::also(report);
     add_locked(&mut notice, report, now);
     Some(notice)
 }

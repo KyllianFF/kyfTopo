@@ -7,14 +7,16 @@ use super::icon::{self, Paint, Piece};
 use super::zip;
 use super::{Loss, Options, Report};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
-use crate::to_drawio::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Wire, draw};
+use crate::to_drawio::cells::{
+    self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Title, Wire, Zone, draw,
+};
 use crate::to_drawio::xml::{Color, Escaped};
 use kyf_catalog::DeviceKind;
 use kyf_layout::{Drawing, Layout, medium_stroke};
 use kyf_model::{CableShape, Document, Medium, one_line, shorten};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Dash, Point, Rect, Token};
 use std::collections::HashMap;
 use std::fmt::{self, Display, Write as _};
@@ -198,6 +200,7 @@ fn properties(out: &mut String, data: &Data) {
             "debit" => "Débit",
             "vlan" => "Numéro",
             "couleur" => "Couleur",
+
             other => other,
         };
         let _ = write!(
@@ -299,8 +302,10 @@ struct Shapes {
     /// Le prochain identifiant. La page de fond a le premier, puis chaque équipement le sien : un câble le cite avant qu'il soit écrit.
     next: usize,
     /// Du fond vers l'avant.
+    zones: String,
     wires: String,
     rings: String,
+    titles: String,
     nodes: String,
     tags: String,
     connects: String,
@@ -319,8 +324,10 @@ impl Shapes {
             page,
             theme,
             next: devices + 2,
+            zones: String::new(),
             wires: String::new(),
             rings: String::new(),
+            titles: String::new(),
             nodes: String::new(),
             tags: String::new(),
             connects: String::new(),
@@ -484,8 +491,8 @@ impl Shapes {
         all.push((
             "visio/pages/page1.xml".to_owned(),
             format!(
-                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}</Shapes>{connects}</PageContents>",
-                self.wires, self.rings, self.nodes, self.tags
+                "{HEAD}<PageContents {SPACE}><Shapes>{back}{}{}{}{}{}{}</Shapes>{connects}</PageContents>",
+                self.zones, self.wires, self.rings, self.titles, self.nodes, self.tags
             ),
         ));
         all.extend(files);
@@ -579,10 +586,57 @@ fn along(from: Point, [a, b, to]: [Point; 3], share: f64) -> Point {
 
 impl Ink for Shapes {
     fn len(&self) -> usize {
-        [&self.wires, &self.rings, &self.nodes, &self.tags, &self.connects]
-            .iter()
-            .map(|text| text.len())
-            .sum()
+        let all = [&self.zones, &self.wires, &self.rings, &self.titles, &self.nodes];
+        let last = [&self.tags, &self.connects];
+        all.iter().chain(&last).map(|text| text.len()).sum()
+    }
+
+    fn zone(&mut self, zone: &Zone) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let place = zone.place;
+        placed(
+            &mut out,
+            self.page.at(place.center()),
+            [place.width(), place.height()],
+        );
+        cell(&mut out, "LineWeight", inches(1.0));
+        cell(&mut out, "LineColor", self.color(zone.token));
+        if zone.is_filled {
+            cell(&mut out, "FillForegnd", self.color(zone.token));
+            cell(&mut out, "FillForegndTrans", Exact(1.0 - WASH));
+        } else {
+            cell(&mut out, "FillPattern", 0);
+        }
+        cell(&mut out, "Rounding", inches(zone.corner));
+        mark(&mut out, "zone");
+        frame(&mut out);
+        out.push_str("</Shape>");
+        self.zones.push_str(&out);
+    }
+
+    fn title(&mut self, title: &Title) {
+        let id = self.id();
+        let mut out =
+            format!("<Shape ID=\"{id}\" Type=\"Shape\" LineStyle=\"0\" FillStyle=\"0\" TextStyle=\"0\">");
+        let size = [title.place.width(), title.place.height()];
+        placed(&mut out, self.page.at(title.place.center()), size);
+        cell(&mut out, "LinePattern", 0);
+        cell(&mut out, "FillPattern", 0);
+        cell(&mut out, "TextBkgnd", Color(title.ground));
+        // Le texte part de la gauche et peut dépasser : notre police n'est pas celle de Visio.
+        cell(&mut out, "TxtPinX", 0);
+        formula(&mut out, "TxtPinY", inches(size[1] / 2.0), "Height*0.5");
+        cell(&mut out, "TxtWidth", inches(size[0] * LOOSE));
+        cell(&mut out, "TxtHeight", inches(size[1]));
+        cell(&mut out, "TxtLocPinX", 0);
+        cell(&mut out, "TxtLocPinY", inches(size[1] / 2.0));
+        fonts(&mut out, &[Font(title.size, Color(title.color), true)], 0);
+        mark(&mut out, "titre");
+        frame(&mut out);
+        let _ = write!(out, "<Text>{}</Text></Shape>", Escaped(title.text));
+        self.titles.push_str(&out);
     }
 
     /// Une icône n'est écrite qu'une fois, dans son maître.
@@ -715,7 +769,7 @@ impl Ink for Shapes {
             }
             None => {
                 cell(&mut out, "LinePattern", 0);
-                cell(&mut out, "FillForegnd", self.color(Token::Plan));
+                cell(&mut out, "FillForegnd", Color(tag.ground));
             }
         }
         // Le texte peut dépasser de son cadre, mais pas aller à la ligne.
@@ -799,7 +853,7 @@ impl Ink for Shapes {
         cell(&mut out, "TxtLocPinX", inches(width * shares[0]));
         cell(&mut out, "TxtLocPinY", inches(height * shares[1]));
         cell(&mut out, "VerticalAlign", vertical);
-        cell(&mut out, "TextBkgnd", self.color(Token::Plan));
+        cell(&mut out, "TextBkgnd", Color(node.ground));
         let [size, small] = node.sizes;
         let all = [
             Font(size, self.color(Token::Text), true),

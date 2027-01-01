@@ -1,7 +1,7 @@
 //! Le plan, dessiné en cellules de draw.io.
 
 use super::Options;
-use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Wire};
+use super::cells::{self, Data, Entry, Ink, LEGEND_LINE, LEGEND_WIDTH, Node, Tag, Title, Wire, Zone};
 use super::xml::{At, Color, Escaped, Number, Style, attribute};
 use super::{Report, cells::draw};
 use crate::drawio::{MAX_BYTES, MAX_ELEMENTS};
@@ -12,7 +12,7 @@ use kyf_layout::{Drawing, Layout};
 use kyf_model::{CableShape, Document, one_line};
 use kyf_scene::label::{Side, TEXT_SIZE};
 use kyf_scene::path::Ellipse;
-use kyf_scene::theme::Theme;
+use kyf_scene::theme::{Theme, WASH};
 use kyf_scene::{Point, Token};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -84,6 +84,53 @@ impl Ink for Cells {
 
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool {
         kinds.map(|kind| kind.svg.len() * 4 / 3).sum::<usize>() <= MAX_IMAGES
+    }
+
+    fn zone(&mut self, zone: &Zone) {
+        let style = Style::new("rounded=1;absoluteArcSize=1;html=1;")
+            // draw.io prend le double du rayon.
+            .with("arcSize", Number(2.0 * zone.corner))
+            .with("strokeColor", self.color(zone.token));
+        let style = if zone.is_filled {
+            style
+                .with("fillColor", self.color(zone.token))
+                .with("fillOpacity", Number(100.0 * WASH))
+        } else {
+            style.with("fillColor", "none")
+        };
+        let place = zone.place;
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"z{}\" label=\"\" decor=\"zone\" nom=\"{}\"><mxCell style=\"{style}\" vertex=\"1\" parent=\"1\">\
+             <mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            zone.rank,
+            Escaped(zone.name),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
+    }
+
+    /// Un texte à part : dans le cadre, il serait sous les câbles.
+    fn title(&mut self, title: &Title) {
+        let style = Style::new(
+            "text;html=1;align=left;verticalAlign=middle;whiteSpace=nowrap;spacing=0;strokeColor=none;fillColor=none;\
+             fontStyle=1;",
+        )
+        .with("fontSize", Number(title.size))
+        .with("fontColor", Color(title.color))
+        .with("labelBackgroundColor", Color(title.ground));
+        let place = title.place;
+        let _ = writeln!(
+            self.body,
+            "        <object id=\"z{}-titre\" label=\"{}\" decor=\"titre\"><mxCell style=\"{style}\" vertex=\"1\" \
+             parent=\"1\"><mxGeometry {} width=\"{}\" height=\"{}\" as=\"geometry\"/></mxCell></object>",
+            title.rank,
+            Escaped(&Escaped(title.text).to_string()),
+            At(place.min),
+            Number(place.width()),
+            Number(place.height())
+        );
     }
 
     fn wire(&mut self, wire: &Wire) {
@@ -163,7 +210,7 @@ impl Ink for Cells {
             Some(frame) => style
                 .with("labelBackgroundColor", Color(cells::back(self.theme, frame)))
                 .with("labelBorderColor", self.color(frame.token)),
-            None => style.with("labelBackgroundColor", self.color(Token::Plan)),
+            None => style.with("labelBackgroundColor", Color(tag.ground)),
         };
         let lines = tag.lines.iter().map(|line| Escaped(line).to_string());
         let lines = lines.collect::<Vec<String>>().join("<br>");
@@ -250,7 +297,7 @@ impl Ink for Cells {
             attributes(node.data),
             Number(size),
             self.color(Token::Text),
-            self.color(Token::Plan),
+            Color(node.ground),
             At(square.min),
             Number(square.width()),
             Number(square.height()),

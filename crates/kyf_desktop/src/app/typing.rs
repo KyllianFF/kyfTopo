@@ -22,7 +22,10 @@ impl App {
     pub(super) fn place_drawer(&mut self, ui: &Ui, whole: &Bars) -> Option<Typed> {
         let hands = Hands {
             is_busy: self.tools.is_busy(),
-            carries: self.tools.placing().is_some() || self.tools.cable().is_some() || self.catalog.is_open(),
+            carries: self.tools.placing().is_some()
+                || self.tools.cable().is_some()
+                || self.tools.tracing().is_some()
+                || self.catalog.is_open(),
         };
         let before = self.side_room();
         let (work, session) = (self.open.shown(), self.open.session());
@@ -123,6 +126,7 @@ impl App {
             holds: self.tools.tool() != Tool::Select
                 || self.tools.placing().is_some()
                 || self.tools.cable().is_some()
+                || self.tools.tracing().is_some()
                 || is_writing,
             moves: self.session().dragged().is_some() || self.tools.frame().is_some(),
             is_busy: self.tools.is_busy(),
@@ -318,7 +322,8 @@ impl App {
     /// change de schéma, l'enregistre ou le ferme. Un nom refusé laisse l'ancien.
     pub(super) fn keep_typing(&mut self, ctx: &Context) {
         if let Some(Named { device, name, .. }) = self.rename.leave(ctx, usize::MAX) {
-            let _ = self.session_mut().play(&Command::Rename { device, name });
+            let command = self.naming_of(&device, name);
+            let _ = self.session_mut().play(&command);
         }
         self.keep_page_name(ctx);
         self.keep_field(ctx);

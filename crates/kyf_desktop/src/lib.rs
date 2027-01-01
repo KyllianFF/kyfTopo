@@ -2,6 +2,7 @@
 
 mod also;
 pub mod app;
+mod areas;
 mod arrange;
 mod asking;
 mod band;

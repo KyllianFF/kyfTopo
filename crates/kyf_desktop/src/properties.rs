@@ -8,7 +8,7 @@ mod bundles;
 mod cable;
 mod front;
 pub mod panel;
-mod pieces;
+pub(crate) mod pieces;
 mod port_fields;
 mod ports;
 mod union;
@@ -775,9 +775,11 @@ fn entry_id(work: Work, device: &ObjectId, field: &Entry) -> Id {
 }
 
 fn target(work: Work, session: &Session) -> Option<Target> {
-    let all = session.selection();
+    // Une zone n'a pas de tiroir : tout ce qui s'en règle est dans sa petite barre.
+    let all = session.selection().iter().filter(|id| session.area(id).is_none());
+    let all: Vec<&ObjectId> = all.collect();
     let is_device = |id: &&ObjectId| session.document().rank(id).is_some();
-    let devices: Vec<ObjectId> = all.iter().filter(is_device).cloned().collect();
+    let devices: Vec<ObjectId> = all.iter().copied().filter(is_device).cloned().collect();
     let cables = all.len() - devices.len();
     let links = if devices.is_empty() {
         session.only_cables()

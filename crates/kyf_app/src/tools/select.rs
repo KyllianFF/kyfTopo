@@ -1,9 +1,11 @@
 //! L'outil Sélection : choisir d'un clic ou d'un cadre, et déplacer ce qui est choisi.
 
+use super::area::Move;
 use super::magnet::{MAGNET, Magnets, round};
 use crate::focus::Target;
 use crate::session::{Refused, Session};
 use crate::shortcuts::Mods;
+use crate::texts::Notice;
 use kyf_model::{Device, ObjectId};
 use kyf_scene::{Point, Rect};
 use std::collections::HashSet;
@@ -17,6 +19,8 @@ const SMALL: f64 = 4.0;
 pub enum Hold {
     /// Un équipement. Il ne bouge qu'une fois le pointeur assez loin.
     Device(Grab),
+    /// Une zone, de même.
+    Area(Move),
     /// Un coin du cadre de sélection.
     Frame(Frame),
 }
@@ -84,10 +88,14 @@ pub fn press(at: Point, mods: Mods, session: &mut Session) -> Option<Hold> {
         session.toggle(&objects);
         return None;
     }
-    // Un équipement déjà choisi avec d'autres les emmène tous : le choix ne change pas.
+    // Un équipement ou une zone déjà choisis avec d'autres les emmènent tous : le choix ne change pas.
     let is_device = matches!(target, Some(Target::Device(_)));
-    if !(is_device && session.is_selected(&first)) {
+    let is_area = matches!(target, Some(Target::Area(_)));
+    if !((is_device || is_area) && session.is_selected(&first)) {
         session.select_only(objects);
+    }
+    if is_area {
+        return Move::new(&first, at, session).map(Hold::Area);
     }
     is_device.then_some(Hold::Device(Grab {
         id: first,
@@ -113,14 +121,26 @@ pub fn pick(at: Point, session: &mut Session) -> bool {
 impl Hold {
     /// Vrai si des équipements bougent.
     pub fn moves(&self) -> bool {
-        matches!(self, Self::Device(Grab { course: Some(_), .. }))
+        match self {
+            Self::Device(grab) => grab.course.is_some(),
+            Self::Area(own) => own.moves(),
+            Self::Frame(_) => false,
+        }
+    }
+
+    /// Ce qu'emporte la zone saisie.
+    pub fn carried(&self) -> &[ObjectId] {
+        match self {
+            Self::Area(own) => own.carried(),
+            Self::Device(_) | Self::Frame(_) => &[],
+        }
     }
 
     /// Le cadre, une fois assez grand.
     pub fn frame(&self) -> Option<Rect> {
         match self {
             Self::Frame(frame) => frame.is_open.then(|| Rect::from_points(frame.from, frame.to)),
-            Self::Device(_) => None,
+            Self::Device(_) | Self::Area(_) => None,
         }
     }
 
@@ -136,8 +156,14 @@ impl Hold {
     }
 
     /// Suit le pointeur. Le geste commence quand il est assez loin de l'appui, à l'écran. Ensuite tout part de l'appui : le plan peut
-    /// avoir bougé ou changé de zoom entre-temps, l'objet reste dessous.
-    pub fn follow(&mut self, at: Point, mods: Mods, session: &mut Session) -> Result<(), Refused> {
+    /// avoir bougé ou changé de zoom entre-temps, l'objet reste dessous. `is_alone` : Alt est vraiment tenue, une zone bouge sans son
+    /// contenu.
+    pub fn follow(
+        &mut self,
+        at: Point,
+        (mods, is_alone): (Mods, bool),
+        session: &mut Session,
+    ) -> Result<(), Refused> {
         let view = session.view();
         let to = view.to_plan(at);
         match self {
@@ -148,6 +174,7 @@ impl Hold {
                 }
                 grab.follow(to, mods, session)
             }
+            Self::Area(own) => own.follow(at, (is_alone, mods.alt && !is_alone), session),
             Self::Frame(frame) => {
                 frame.to = to;
                 let size = Rect::from_points(frame.from, to);
@@ -159,16 +186,19 @@ impl Hold {
         }
     }
 
-    /// Le bouton se relâche.
-    pub fn release(self, session: &mut Session) -> Result<(), Refused> {
+    /// Le bouton se relâche. Rend ce qu'il y a à dire.
+    pub fn release(self, session: &mut Session) -> Result<Option<Notice>, Refused> {
         match self {
+            Self::Area(own) => return own.release(session),
             Self::Device(grab) => {
                 if grab.course.is_some() {
                     session.end_drag()?;
                 }
             }
             Self::Frame(frame) if frame.is_open => {
-                let inside = session.devices_in(&Rect::from_points(frame.from, frame.to));
+                let place = Rect::from_points(frame.from, frame.to);
+                let mut inside = session.devices_in(&place);
+                inside.extend(session.areas_in(&place));
                 if frame.adds {
                     session.select_also(inside);
                 } else {
@@ -178,7 +208,7 @@ impl Hold {
             // Un clic dans le vide : l'appui a déjà tout lâché.
             Self::Frame(_) => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Abandonne. La session annule elle-même le déplacement.
@@ -231,7 +261,7 @@ impl Grab {
         let start = place(lead);
         let ids: HashSet<&ObjectId> = moving.iter().map(|device| &device.id).collect();
         let magnets = Magnets::new(document, &ids);
-        if !session.start_drag(session.selection().to_vec())? {
+        if !session.start_drag(session.with_inside(session.selection()))? {
             return Ok(None);
         }
         Ok(Some(Course {

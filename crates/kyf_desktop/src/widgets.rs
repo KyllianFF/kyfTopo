@@ -95,6 +95,10 @@ pub enum Glyph {
     Grip,
     /// Ne se modifie pas.
     Lock,
+    /// Se déplace : le même cadenas, ouvert.
+    Unlock,
+    /// Un cadre en tirets, autour de ce qui est choisi.
+    Frame,
     /// Enregistrer.
     Save,
     /// Écrire.
@@ -382,6 +386,17 @@ impl Glyph {
                 painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
                 let bow = arc(12.0, 7.5, 4.5, 180.0, 360.0);
                 trace(&mut [(7.5, 11.0)].into_iter().chain(bow).chain([(16.5, 11.0)]));
+            }
+            Self::Unlock => {
+                let place = Rect::from_min_max(at((4.5, 11.0)), at((19.5, 21.0)));
+                painter.rect_stroke(place, 0, stroke, StrokeKind::Middle);
+                let bow = arc(12.0, 7.5, 4.5, 180.0, 340.0);
+                trace(&mut [(7.5, 11.0)].into_iter().chain(bow));
+            }
+            Self::Frame => {
+                let edge = [(3.0, 3.0), (21.0, 3.0), (21.0, 21.0), (3.0, 21.0), (3.0, 3.0)];
+                let (full, hole) = (3.6 * scale, 2.4 * scale);
+                painter.extend(Shape::dashed_line(&edge.map(at), stroke, full, hole));
             }
             Self::Save => {
                 let edge = [(4.0, 4.0), (16.0, 4.0), (20.0, 8.0), (20.0, 20.0), (4.0, 20.0)];

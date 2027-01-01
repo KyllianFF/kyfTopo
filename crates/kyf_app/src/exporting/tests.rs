@@ -496,12 +496,12 @@ fn une_page_seule_se_dit_meme_dans_un_fichier_plus_recent() {
     }
 }
 
-/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a.
+/// Aucun écran ne montre encore les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a.
 #[test]
 fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
     let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
     let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
-    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    let missing = "les notes et les relations entre équipements n'y sont pas";
     for format in Format::ALL {
         let subject = Subject {
             saving: session.saving(),
@@ -521,6 +521,46 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
             };
             assert_eq!(counts(&again.document), counts(session.document()));
             assert!(!again.kept.has_unknown());
+        }
+    }
+}
+
+/// Le nom d'une zone est un texte libre de plus : il se masque partout, et ce qui y reste se dit.
+#[test]
+fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
+    use kyf_model::{Area, Extent};
+    let size = Extent {
+        width: 400.0,
+        height: 300.0,
+    };
+    let mut area = Area::new(id("z"), Position::default(), size);
+    area.name = "Local de SW-Quokka, 10.77.12.3".to_owned();
+    let mut device = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    device.address = Some("10.77.12.3".to_owned());
+    let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
+    let own = own.with_areas(vec![area]).unwrap();
+    for format in Format::ALL {
+        for hidden in [NOTHING, BOTH] {
+            let made = made(own.clone(), format, hidden);
+            assert!(
+                made.stays.contains("de zones"),
+                "{format:?} {hidden:?} : {:?}",
+                made.stays
+            );
+            assert!(
+                !made.changes.iter().any(|line| line.contains("zones")),
+                "{:?}",
+                made.changes
+            );
+            assert_eq!(made.addresses, 2, "{format:?} {hidden:?}");
+            let drawn = made.session.document().areas()[0].name.clone();
+            assert_eq!(drawn.contains("Quokka"), hidden == NOTHING, "{drawn}");
+            assert_eq!(drawn.contains("10.77"), hidden == NOTHING, "{drawn}");
+            if matches!(format, Format::Svg | Format::DrawIo) {
+                let text = String::from_utf8_lossy(&made.bytes);
+                assert!(text.contains("Local de"), "{format:?}");
+                assert_eq!(text.contains("Quokka"), hidden == NOTHING, "{format:?}");
+            }
         }
     }
 }

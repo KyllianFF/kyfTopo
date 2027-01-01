@@ -96,7 +96,7 @@ impl Viewer {
                 Shape::Path { .. } | Shape::Ring { .. } | Shape::Exit(_)
             ) {
                 cables.push((one, is_now(item)));
-            } else if matches!(one.target, Some(Target::Device(_)))
+            } else if matches!(one.target, Some(Target::Device(_) | Target::Area(_)))
                 && let Some(place) = item.on_screen(&view)
             {
                 let known = places.entry(id).or_insert((place, is_now(item)));

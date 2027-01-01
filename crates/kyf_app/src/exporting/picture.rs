@@ -15,7 +15,7 @@ use kyf_scene::exit::{FULL_FROM, Form};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
-use kyf_scene::{Scene, Shape};
+use kyf_scene::{Point, Scene, Shape, View};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -100,6 +100,10 @@ struct Written<'a> {
     exits: Vec<Option<Form>>,
     /// Les VLAN écrits sur leurs traits.
     tags: Vec<Cow<'a, str>>,
+    /// Les zones dont le titre s'y lit.
+    titles: HashSet<&'a str>,
+    /// Ceux qui y sont coupés.
+    cut_titles: usize,
 }
 
 impl<'a> Written<'a> {
@@ -128,6 +132,17 @@ impl<'a> Written<'a> {
                         let line = if is_whole { &tag.whole } else { &tag.short };
                         whole(line.text(), cable, signs)
                     }));
+                    continue;
+                }
+                Shape::Title(title) => {
+                    let view = View {
+                        zoom: ZOOM,
+                        origin: Point::default(),
+                    };
+                    if let Some(placed) = view.title(title, false) {
+                        own.titles.insert(&item.object);
+                        own.cut_titles += usize::from(placed.name.text() != title.name.text());
+                    }
                     continue;
                 }
                 _ => continue,
@@ -224,6 +239,12 @@ pub(super) fn draw(
         mask.text(text);
     }
     let mut places = HashSet::new();
+    let titles = original.areas().iter();
+    for area in titles.filter(|area| written.titles.contains(area.id.as_str())) {
+        places.insert(Place::AreaName);
+        addresses += usize::from(probe.has_address(&area.name));
+        mask.text(&area.name);
+    }
     // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
     let leads = original.beyond().into_iter();
     let leads = leads.flat_map(|beyond| beyond.leads.iter().map(move |lead| (beyond, lead)));
@@ -279,7 +300,7 @@ pub(super) fn draw(
     });
     let waiting = missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
     // Un nom masqué n'a rien à retrouver ailleurs.
-    let cut = if wish.hidden.names { 0 } else { written.cut.len() };
+    let cut = if wish.hidden.names { 0 } else { written.cut.len() } + written.cut_titles;
     let has_ports = labels.iter().any(|own| own.ports.iter().any(Option::is_some));
 
     let size = picture.size();

@@ -60,8 +60,10 @@ impl App {
             [insets.left, insets.right, insets.top, insets.bottom].map(|inset| inset as f32);
         let free = Rect::from_min_max(all.min + vec2(left, top), all.max - vec2(right, bottom));
         let pans = self.tools.is_panning();
-        let is_busy =
-            self.tools.is_busy() && !pans || self.tools.placing().is_some() || self.tools.cable().is_some();
+        let is_busy = self.tools.is_busy() && !pans
+            || self.tools.placing().is_some()
+            || self.tools.cable().is_some()
+            || self.tools.tracing().is_some();
         let session = self.open.session();
         let asked = self.review.mark(ui, palette, session, (free, is_busy, pans));
         if self.canvas.repeats_number {

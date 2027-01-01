@@ -3,6 +3,7 @@
 //! La scène est peinte telle quelle à chaque image, à la taille finale en pixels physiques : le texte est mis en
 //! page à cette taille, jamais agrandi. Rien n'est repeint tant que rien ne bouge.
 
+mod areas;
 mod exits;
 pub mod miniature;
 pub mod viewer;
@@ -217,6 +218,13 @@ impl Canvas {
                     Cursor::Move => CursorIcon::Move,
                     Cursor::Plug => CursorIcon::Crosshair,
                     Cursor::Point => CursorIcon::PointingHand,
+                    Cursor::Cross => CursorIcon::Crosshair,
+                    Cursor::Size(handle) => match (handle.x, handle.y) {
+                        (0, _) => CursorIcon::ResizeVertical,
+                        (_, 0) => CursorIcon::ResizeHorizontal,
+                        (x, y) if x == y => CursorIcon::ResizeNwSe,
+                        _ => CursorIcon::ResizeNeSw,
+                    },
                 });
             }
             if tools.scrolls() {
@@ -233,7 +241,11 @@ impl Canvas {
             push(&mut effects, tools.act(Action::Choose, session, clipboard));
         }
         let moving = self.zooming(ui, session.view().zoom);
-        let busy = moving || around.locked || tools.is_busy() || tools.placing().is_some();
+        let busy = moving
+            || around.locked
+            || tools.is_busy()
+            || tools.placing().is_some()
+            || tools.tracing().is_some();
         self.hover(&response, rect, session, busy, tools.cable().is_some());
         // Sur la pastille d'un équipement, c'est lui qui ressort, pas le câble qui passe dessous.
         if let Some(Grip::Device(id)) = tools.grip(session)
@@ -785,7 +797,23 @@ impl Canvas {
             let share = if covered { uncovered } else { 1.0 };
             (item, target, share * relief.written(target))
         });
+        // Une zone dont le plan ne sait pas encore la place passe sous tout le reste, comme les autres.
+        let late = |item: &'_ Item| plan.target(&item.object);
+        for item in session.late_frames() {
+            brush.item(item, late(item), 1.0);
+        }
         if let Some(live) = session.live() {
+            let shown: Vec<_> = shown.collect();
+            let only = |wanted: fn(&kyf_scene::Shape) -> bool| {
+                shown
+                    .iter()
+                    .filter(move |(item, ..)| wanted(&item.shape))
+                    .copied()
+            };
+            painted += brush.layer(only(|shape| matches!(shape, kyf_scene::Shape::Area(_))));
+            brush.flush();
+            // La couche gardée d'une image à l'autre commence après elles.
+            painter.extend(std::mem::take(&mut brush.shapes));
             // Rien ne vient du plan que ses étiquettes : le reste est dans la couche vivante, sans elles.
             let area = kyf_scene::Rect::from_points(Point::default(), session.size());
             let is_near = |item: &&Item| {
@@ -818,12 +846,15 @@ impl Canvas {
                     brush.shapes.extend(shapes);
                 }
             }
+            painted += brush.layer(only(|shape| matches!(shape, kyf_scene::Shape::Title(_))));
+            for item in session.late_titles() {
+                brush.item(item, late(item), 1.0);
+            }
             let items = live.moving().items.iter().filter(is_near);
             painted += brush.layer(items.map(|item| (item, of(item), 1.0)));
-            let is_written =
-                |item: &Item| matches!(item.shape, kyf_scene::Shape::Label(_) | kyf_scene::Shape::Exit(_));
-            let labels = shown.filter(|(item, ..)| is_written(item));
-            painted += brush.layer(labels);
+            painted += brush.layer(only(|shape| {
+                matches!(shape, kyf_scene::Shape::Label(_) | kyf_scene::Shape::Exit(_))
+            }));
             for (item, target, by) in session.carried() {
                 painted += 1;
                 match &item.shape {
@@ -835,7 +866,11 @@ impl Canvas {
         } else {
             self.still.forget();
             painted += brush.layer(shown);
+            for item in session.late_titles() {
+                brush.item(item, late(item), 1.0);
+            }
         }
+        painted += session.late_frames().len();
         // De trop loin pour lire une alerte, son triangle dit au moins où elle est.
         for item in plan.halts() {
             let id = ObjectId::new(&*item.object);
@@ -1021,7 +1056,10 @@ impl Brush<'_> {
                 self.shapes.push(Shape::closed_line(outline, line));
             }
             kyf_scene::Shape::Exit(exit) => self.exit_outline(exit, target, more, color),
-            kyf_scene::Shape::Icon { .. } | kyf_scene::Shape::Label { .. } => {}
+            kyf_scene::Shape::Icon { .. }
+            | kyf_scene::Shape::Label { .. }
+            | kyf_scene::Shape::Area(_)
+            | kyf_scene::Shape::Title(_) => {}
         }
     }
 
@@ -1077,6 +1115,8 @@ impl Brush<'_> {
             kyf_scene::Shape::Icon { kind, rect } => self.icon(kind, rect, target),
             kyf_scene::Shape::Label(label) => self.label(label, target, share, Point::default()),
             kyf_scene::Shape::Exit(exit) => self.exit(exit, target),
+            kyf_scene::Shape::Area(frame) => self.area(frame),
+            kyf_scene::Shape::Title(title) => self.title(title, share),
         }
     }
 
@@ -1317,10 +1357,11 @@ impl Brush<'_> {
         let back = self.screen.place(&self.view, &placed.place).translate(moved);
         let shift = back.min.to_vec2() - vec2(placed.place.min.x as f32, placed.place.min.y as f32);
         let plan = self.color(Token::Plan).gamma_multiply(share);
+        let ground = rgb(self.colors.washed(&label.ground)).gamma_multiply(share);
         if let Some(stack) = &placed.stack {
             let stack = self.screen.place(&self.view, stack).translate(moved);
             let stack = self.screen.snap(stack);
-            self.shapes.push(Shape::rect_filled(stack, 0, plan));
+            self.shapes.push(Shape::rect_filled(stack, 0, ground));
         }
         let back = self.screen.snap(back);
         let names = (kept::NAME, pale::name(self.colors));
@@ -1350,7 +1391,7 @@ impl Brush<'_> {
                 self.warning(corner, (mark.width() / 24.0) as f32, warning);
             }
         } else {
-            self.shapes.push(Shape::rect_filled(back, 0, plan));
+            self.shapes.push(Shape::rect_filled(back, 0, ground));
         }
         self.lines(placed.lines(label), shift, target, share);
     }
@@ -1649,6 +1690,7 @@ fn selection(
 ) {
     let painter = ui.painter_at(rect);
     let view = session.view();
+    areas::chosen(&painter, rect, session, screen, colors);
     let is_alone = session.selection().len() == 1;
     // En contraste élevé, le relief ne suffit pas : le cadre est toujours là.
     let always = colors == kyf_scene::theme::Theme::Contrast;
@@ -1728,7 +1770,7 @@ fn selection(
     let label = match (session.selected(), session.selection()) {
         (_, []) => "Aucun équipement choisi".to_owned(),
         (Some(device), _) => format!("Équipement choisi : {}", device.name),
-        (None, [cable]) => session.name(cable).unwrap_or_default(),
+        (None, [other]) => session.name(other).unwrap_or_default(),
         (None, all) => format!("{} choisis", texts::elements(all.len())),
     };
     node.widget_info(|| WidgetInfo::labeled(accesskit::Role::Status, true, &label));
@@ -1815,6 +1857,7 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): 
             StrokeKind::Inside,
         );
     }
+    areas::going(&painter, rect, session, tools);
     let palette = Palette::now(ui.ctx());
     let below = rect.with_min_y(rect.top() + top);
     let tag = plug::Tag::of(ui, below, session, tools);
@@ -1826,7 +1869,11 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): 
     };
     // L'équipement de départ se voit déjà à son relief : le cadre n'entoure que son étiquette.
     let own_tag = tag.as_ref().filter(|tag| session.current() == Some(&tag.device));
-    if let (Some(place), None) = (current, own_tag) {
+    // Une zone choisie a déjà son trait et ses poignées : deux cadres l'un dans l'autre ne diraient rien de plus.
+    let is_framed = session
+        .selected_area()
+        .is_some_and(|area| session.current() == Some(&area.id));
+    if let (Some(place), None) = (current.filter(|_| !is_framed), own_tag) {
         ring(place);
     }
     plug::corners(&painter, rect, session, &palette);

@@ -40,6 +40,8 @@ pub struct Plan {
     pub(crate) ties: Ties,
     /// Ce que désigne l'identifiant de chaque câble.
     links: HashMap<ObjectId, Target>,
+    /// Le rang de chaque zone.
+    pub(crate) areas: HashMap<ObjectId, usize>,
     /// Toutes les étiquettes, avec celles qui attendent. En révéler ne change rien pour la fois d'après, mais demande de
     /// quoi écrire : d'où le verrou.
     labels: Mutex<Labels>,
@@ -84,6 +86,8 @@ impl Plan {
                 links.extend(own.map(|link| (link.id.clone(), Target::Exit(rank))));
             }
         }
+        let areas = document.areas().iter().enumerate();
+        let areas = areas.map(|(rank, area)| (area.id.clone(), rank)).collect();
         let index = SpatialIndex::new(&drawing.scene);
         let names = document
             .devices()
@@ -99,6 +103,7 @@ impl Plan {
             index,
             ties,
             links,
+            areas,
             labels: Mutex::new(drawing.labels),
             names,
             order,
@@ -167,6 +172,7 @@ impl Plan {
         let rank = self.document.rank(&ObjectId::new(object));
         rank.map(Target::Device)
             .or_else(|| self.links.get(object).copied())
+            .or_else(|| self.areas.get(object).copied().map(Target::Area))
     }
 
     pub(crate) fn labels(&self) -> MutexGuard<'_, Labels> {
@@ -189,6 +195,10 @@ impl Plan {
                 let cables: Vec<usize> = cables.collect::<Option<_>>()?;
                 self.ties.set_of(&cables).map(Target::Cables)
             }
+            Target::Area(rank) => {
+                let area = before.document.areas().get(rank)?;
+                self.areas.get(&area.id).copied().map(Target::Area)
+            }
             Target::Exit(rank) => {
                 let beyond = before.document.beyond()?;
                 let first = beyond.leads.get(rank)?.links.first()?;
@@ -201,7 +211,7 @@ impl Plan {
 
 /// Les équipements de haut en bas, rangée par rangée, et de gauche à droite dans chacune. Une rangée va jusqu'à la moitié d'un
 /// dessin sous son premier équipement : un petit écart à la main n'en fait pas deux. Chacun est suivi de ses renvois. Les câbles
-/// suivent, dans l'ordre de leurs bouts.
+/// suivent, dans l'ordre de leurs bouts. Les zones sont avant tout le reste, de haut en bas : elles disent où l'on est.
 fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
     let devices = document.devices();
     let height = kyf_layout::side(DeviceSize::Normal) / 2.0;
@@ -236,7 +246,19 @@ fn reading_order(document: &Document, ties: &Ties) -> Vec<Target> {
         let exits = ties.exits_of(rank).iter().copied().map(Target::Exit);
         [Target::Device(rank)].into_iter().chain(exits)
     });
-    devices
+    let all = document.areas();
+    let mut areas: Vec<usize> = (0..all.len()).collect();
+    let corner = |rank: usize| {
+        let (place, size) = (all[rank].position, all[rank].size);
+        (place.y - size.height / 2.0, place.x - size.width / 2.0)
+    };
+    areas.sort_by(|a, b| {
+        let (one, other) = (corner(*a), corner(*b));
+        one.0.total_cmp(&other.0).then(one.1.total_cmp(&other.1))
+    });
+    let areas = areas.into_iter().map(Target::Area);
+    areas
+        .chain(devices)
         .chain(cables.into_iter().map(|(_, cable)| Target::Cable(cable)))
         .collect()
 }

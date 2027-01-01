@@ -1,6 +1,6 @@
-//! Les zones, les notes et les relations, tant qu'aucun écran ne les montre (lots V2 et V3 du plan).
+//! Les notes et les relations, tant qu'aucun écran ne les montre (lots W1 et V3 du plan).
 //!
-//! Une zone ou une note ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elles y demeurent. Une relation, elle, part avec ses
+//! Une note ne gêne pas ce que l'on fait à côté : le fichier se modifie, et elle y demeure. Une relation, elle, part avec ses
 //! équipements : les commandes savent le faire, mais rien à l'écran ne dirait ce qui s'en va. GARDE : un schéma qui en a s'ouvre donc en
 //! lecture seule, jusqu'à ce que l'écran les montre.
 //! Il restera alors à retirer `only_shown`, `unseen` et `NotYet::Relations`.
@@ -27,7 +27,6 @@ pub fn unseen(document: &Document) -> Option<String> {
 /// Ce qui manque à un dessin de cette page.
 pub fn left_out(document: &Document) -> Option<String> {
     let all = [
-        (!document.areas().is_empty(), "zones"),
         (!document.notes().is_empty(), "notes"),
         (!document.relations().is_empty(), "relations entre équipements"),
     ];

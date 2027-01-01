@@ -1,6 +1,7 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
 pub mod addresses;
+pub mod area_texts;
 pub mod arrange;
 pub mod clipboard;
 pub mod details;
@@ -34,6 +35,8 @@ pub use kyf_catalog as catalog;
 pub use kyf_edit::Arrange;
 /// Les réglages du plan.
 pub use kyf_edit::ViewSetting;
+/// Ce qui se fait à une zone.
+pub use kyf_edit::{AreaCommand, AreaSetting};
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
 /// Les réglages d'un équipement, d'un port et des VLAN.
@@ -50,6 +53,8 @@ pub use kyf_layout::Texts;
 pub use kyf_layout::medium_stroke;
 /// Côté du dessin d'un équipement, selon sa taille.
 pub use kyf_layout::side as device_side;
+/// Le cadre d'une zone, et sa couleur sur le plan.
+pub use kyf_layout::{area_frame, area_token, kind_token};
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;
 /// Le même schéma dans un fichier.

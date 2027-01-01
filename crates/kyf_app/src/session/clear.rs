@@ -22,7 +22,8 @@ impl Session {
                 Shape::Label(_) => true,
                 Shape::Icon { .. } => false,
                 Shape::Exit(exit) => return Some((view.exit(exit, true).frame?, true)),
-                Shape::Path { .. } | Shape::Ring { .. } => return None,
+                Shape::Title(_) => true,
+                Shape::Path { .. } | Shape::Ring { .. } | Shape::Area(_) => return None,
             };
             Some((item.on_screen(&view)?, is_text))
         })

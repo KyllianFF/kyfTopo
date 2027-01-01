@@ -156,7 +156,13 @@ impl Live {
         self.by
     }
 
-    /// Vrai pour un équipement déplacé, ou un câble qui en touche un : ses étiquettes ne sont plus à leur place dans le plan.
+    /// Ce qui bouge, câbles compris.
+    pub(super) fn moved(&self) -> impl Iterator<Item = &ObjectId> {
+        self.touched.iter()
+    }
+
+    /// Vrai pour un équipement ou une zone que l'on déplace, ou un câble qui en touche un : ses étiquettes ne sont plus à leur place dans
+    /// le plan.
     pub fn touches(&self, id: &ObjectId) -> bool {
         self.touched.contains(id)
     }
@@ -300,10 +306,12 @@ impl Session {
                 (step.pages, step.lone) = (Some((before, after)), lone);
             }
         });
-        if let Some(first) = report.added.first() {
-            self.move_keyboard(&first.id);
-            self.select_only(report.added.iter().map(|added| added.id.clone()));
-            self.chained = from.map(|from| (first.id.clone(), from));
+        let arrived = report.added.iter().map(|added| &added.id).chain(&report.drawn);
+        let arrived: Vec<ObjectId> = arrived.cloned().collect();
+        if let Some(first) = arrived.first() {
+            self.move_keyboard(first);
+            self.select_only(arrived.iter().cloned());
+            self.chained = from.map(|from| (first.clone(), from));
         } else if let Some(linked) = &report.linked {
             self.move_keyboard(&linked.id);
             self.select_only([linked.id.clone()]);
@@ -530,6 +538,7 @@ impl Session {
 
     /// Remet d'accord le survol et le relief avec le plan et le document.
     pub(super) fn look_again(&mut self) {
+        self.redraw_areas();
         self.aside = Arc::new(self.set_aside());
         self.hovered = self.hovered.filter(|target| !self.aside.contains(target));
         self.refocus();
@@ -542,8 +551,9 @@ impl Session {
         // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
         let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
         let apart = apart.filter(|target| self.objects(*target).len() == 1);
+        let areas = self.late.aside().map(Target::Area);
         if live.is_none() && self.seen == plan.version() {
-            return apart.into_iter().collect();
+            return apart.into_iter().chain(areas).collect();
         }
         let own: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
         let is_touched = |id: &ObjectId| live.is_some_and(|live| live.touches(id));
@@ -568,6 +578,7 @@ impl Session {
             .chain(sets)
             .chain(apart)
             .chain(exits)
+            .chain(areas)
             .collect()
     }
 
@@ -643,15 +654,24 @@ impl Session {
         });
     }
 
-    /// Commence à déplacer des équipements. Une sélection se donne telle quelle, câbles et équipements verrouillés
-    /// compris : ils restent. Faux s'il n'y a rien à déplacer, ou si un déplacement est déjà en cours.
+    /// Commence à déplacer des équipements, des zones et des notes. Une sélection se donne telle quelle, câbles et objets verrouillés
+    /// compris : ils restent. Une zone n'emporte pas d'elle-même ce qu'elle contient : voir [`Session::with_inside`]. Faux s'il n'y a rien
+    /// à déplacer, ou si un déplacement est déjà en cours.
     ///
     /// # Errors
     /// Un objet inconnu, ou un schéma en lecture seule : rien ne commence.
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
         self.can_change()?;
         kyf_edit::reach(&self.document, &objects, Position::default())?;
-        let can_move = |id: &ObjectId| self.sheet.device(id).is_some_and(|device| !device.locked);
+        let areas = self.sheet.areas().iter().filter(|area| !area.locked);
+        let drawn: HashSet<&ObjectId> = areas
+            .map(|area| &area.id)
+            .chain(self.sheet.notes().iter().map(|note| &note.id))
+            .collect();
+        let can_move = |id: &ObjectId| match self.sheet.device(id) {
+            Some(device) => !device.locked,
+            None => drawn.contains(id),
+        };
         let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();
         let mut touched: HashSet<ObjectId> = objects.iter().cloned().collect();
         if touched.is_empty() || self.drag.is_some() {
@@ -696,6 +716,7 @@ impl Session {
         let frame = drag.gesture.frame(by);
         drag.live.moving = drag.gesture.scene(frame, by);
         drag.live.by = by;
+        self.redraw_areas();
         Ok(true)
     }
 

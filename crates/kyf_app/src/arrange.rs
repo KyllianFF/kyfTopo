@@ -5,6 +5,7 @@ use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
 use kyf_edit::{Arrange, Command, Refusal};
 use kyf_model::ObjectId;
+use std::collections::HashSet;
 
 /// Le nom du menu.
 pub const NAME: &str = "Réorganiser";
@@ -21,15 +22,34 @@ const PAIR: &str = "Choisissez un troisième équipement pour espacer.";
 /// Combien de noms une phrase cite, au plus.
 const MOST: usize = 3;
 
-/// Combien d'équipements il y a dans ce qui est choisi. Les câbles ne comptent pas.
+/// Combien d'équipements il y a dans ce qui est choisi, ou de zones s'il n'y a pas d'équipement. Les câbles ne comptent pas.
 pub fn devices(session: &Session, chosen: &[ObjectId]) -> usize {
     let document = session.document();
-    chosen.iter().filter(|id| document.rank(id).is_some()).count()
+    match chosen.iter().filter(|id| document.rank(id).is_some()).count() {
+        0 => areas(session, chosen),
+        devices => devices,
+    }
 }
 
-/// Ce que le menu concerne. `None` : il n'y a pas de quoi ranger.
-pub fn title(devices: usize) -> Option<String> {
-    (devices >= Arrange::Row.least()).then(|| format!("Les {} équipements choisis", count(devices)))
+fn areas(session: &Session, chosen: &[ObjectId]) -> usize {
+    let chosen: HashSet<&ObjectId> = chosen.iter().collect();
+    let areas = session.sheet().areas().iter();
+    areas.filter(|area| chosen.contains(&area.id)).count()
+}
+
+/// Vrai si ce sont des zones que l'on range, chacune avec ce qu'elle contient.
+pub fn moves_areas(session: &Session, chosen: &[ObjectId]) -> bool {
+    let document = session.document();
+    chosen.iter().all(|id| document.rank(id).is_none()) && areas(session, chosen) > 0
+}
+
+/// Ce que le menu concerne : tant d'équipements, ou de zones. `None` : il n'y a pas de quoi ranger.
+pub fn title(devices: usize, are_areas: bool) -> Option<String> {
+    let all = match are_areas {
+        true => "zones choisies",
+        false => "équipements choisis",
+    };
+    (devices >= Arrange::Row.least()).then(|| format!("Les {} {all}", count(devices)))
 }
 
 /// Pourquoi cette ligne ne sert pas, avec tant d'équipements choisis. `None` : elle sert.
@@ -47,8 +67,12 @@ pub fn why(how: Arrange, devices: usize, changes: bool) -> Option<&'static str> 
 
 /// Range ces objets, en un seul pas. Rend ce qui s'en dit ; déjà rangés, rien ne change.
 pub fn play(session: &mut Session, objects: Vec<ObjectId>, how: Arrange) -> Result<Notice, Refused> {
+    let are_areas = moves_areas(session, &objects);
     let is_done = session.play(&Command::Arrange { objects, how })?.is_none();
     let said = match (how, is_done) {
+        (Arrange::Row, false) if are_areas => "Zones alignées en ligne.",
+        (Arrange::Column, false) if are_areas => "Zones alignées en colonne.",
+        (Arrange::Spread, false) if are_areas => "Zones espacées à égale distance.",
         (Arrange::Row | Arrange::Column, true) => "Déjà aligné.",
         (Arrange::Spread, true) => "Déjà espacé.",
         (Arrange::Row, false) => "Équipements alignés en ligne.",
@@ -226,8 +250,8 @@ mod tests {
             assert_eq!(why(Arrange::Spread, devices, true), spread);
             assert_eq!(why(Arrange::Spread, devices, false), Some(READ_ONLY));
         }
-        assert_eq!(title(1), None);
-        assert_eq!(title(3).unwrap(), "Les 3 équipements choisis");
+        assert_eq!(title(1, false), None);
+        assert_eq!(title(3, false).unwrap(), "Les 3 équipements choisis");
     }
 
     /// « Se toucher » se mesure sur ce qui se dessine.

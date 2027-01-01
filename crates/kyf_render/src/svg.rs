@@ -3,6 +3,8 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
+mod area;
+
 use crate::pale;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -68,6 +70,16 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                     icons.insert((device.key, is_pale), device);
                     write_icon(&mut body, (device.key, is_pale), &place)
                 }
+            }
+            // Une zone est un fond : elle ne pâlit jamais.
+            Shape::Area(frame) => area::frame(&mut body, view, frame, theme),
+            Shape::Title(title) => {
+                // Dans une image, rien ne se verrouille : pas de cadenas.
+                let Some(placed) = view.title(title, false) else {
+                    continue;
+                };
+                faces.insert(placed.name.face());
+                area::title(&mut body, title, &placed, look)
             }
             Shape::Label(label) => {
                 let Some(placed) = view.label(label) else {
@@ -288,8 +300,9 @@ fn write_label(
 ) -> fmt::Result {
     let theme = look.theme;
     let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
+    let ground = theme.washed(&label.ground);
     if let Some(stack) = &placed.stack {
-        write_square(out, stack, theme.color(Token::Plan))?;
+        write_square(out, stack, ground)?;
     }
     match label.frame {
         Some(frame) => {
@@ -304,7 +317,7 @@ fn write_label(
                 write_mark(out, &mark, faded(theme.color(Token::Warning)))?;
             }
         }
-        None => write_square(out, &placed.place, theme.color(Token::Plan))?,
+        None => write_square(out, &placed.place, ground)?,
     }
     write_lines(out, placed.lines(label), (look, is_pale))
 }
@@ -341,34 +354,38 @@ fn write_lines<'a>(
     let theme = look.theme;
     let faded = |color| pale::color(theme, color, kept::name(theme), is_pale);
     for (line, written) in lines {
-        let anchor = match written.align {
-            Align::Start => "start",
-            Align::Middle => "middle",
-            Align::End => "end",
-        };
-        // Un programme qui n'emploie pas la police jointe resserre la sienne : le texte tient toujours sur son fond.
-        let width = if look.is_file {
-            format!(
-                " textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"",
-                Number(line.width() * written.size)
-            )
-        } else {
-            String::new()
-        };
-        writeln!(
-            out,
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width} font-family=\"'{}', sans-serif\" \
-             font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
-            Number(written.at.x),
-            Number(written.at.y),
-            line.face().family(),
-            line.face().weight(),
-            Number(written.size),
-            Color(faded(theme.color(line.token()))),
-            Escaped(line.text())
-        )?;
+        write_line(out, line, written, faded(theme.color(line.token())), look.is_file)?;
     }
     Ok(())
+}
+
+fn write_line(out: &mut String, line: &Line, written: Written, color: Rgb, is_file: bool) -> fmt::Result {
+    let anchor = match written.align {
+        Align::Start => "start",
+        Align::Middle => "middle",
+        Align::End => "end",
+    };
+    // Un programme qui n'emploie pas la police jointe resserre la sienne : le texte tient toujours sur son fond.
+    let width = if is_file {
+        format!(
+            " textLength=\"{}\" lengthAdjust=\"spacingAndGlyphs\"",
+            Number(line.width() * written.size)
+        )
+    } else {
+        String::new()
+    };
+    writeln!(
+        out,
+        "<text x=\"{}\" y=\"{}\" text-anchor=\"{anchor}\"{width} font-family=\"'{}', sans-serif\" \
+         font-weight=\"{}\" font-size=\"{}\" fill=\"{}\">{}</text>",
+        Number(written.at.x),
+        Number(written.at.y),
+        line.face().family(),
+        line.face().weight(),
+        Number(written.size),
+        Color(color),
+        Escaped(line.text())
+    )
 }
 
 /// Le triangle d'une étiquette où l'on s'arrête : le même qu'à l'écran.

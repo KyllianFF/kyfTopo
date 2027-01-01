@@ -9,13 +9,14 @@ use kyf_layout::{
     tint,
 };
 use kyf_model::{
-    CableShape, Device, Document, Interface, Link, Medium, PortKind, PortMode, PortNature, PortVlans, VlanId,
-    VlanLabels, VlanList, one_line,
+    Area, CableShape, Device, Document, Interface, Link, Medium, PortKind, PortMode, PortNature, PortVlans,
+    VlanId, VlanLabels, VlanList, one_line,
 };
+
 use kyf_scene::label::{Frame, Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
 use kyf_scene::path::Ellipse;
 use kyf_scene::theme::{Rgb, Theme};
-use kyf_scene::{Point, Rect, Token, View};
+use kyf_scene::{Point, Rect, Shape, Token, View};
 use std::collections::{HashMap, HashSet};
 
 /// Le plan s'écrit comme on le voit à ce zoom : les ports y sont, et aucun texte n'en touche un autre. Les textes sont donc un peu plus
@@ -154,6 +155,8 @@ pub struct Tag<'w> {
     pub token: Token,
     pub is_bold: bool,
     pub frame: Option<Frame>,
+    /// Ce qui est derrière lui, sans cadre : le plan, ou les zones où il est.
+    pub ground: Rgb,
     pub lines: Vec<String>,
 }
 
@@ -170,6 +173,8 @@ pub struct Node<'w> {
     pub sizes: [f64; 2],
     /// Où est son nom. `None` : sans place à lui, il va dessous.
     pub place: Option<(Side, Rect)>,
+    /// Ce qui est derrière son nom.
+    pub ground: Rgb,
     pub data: &'w Data,
 }
 
@@ -183,10 +188,37 @@ pub struct Entry<'w> {
     pub data: &'w Data,
 }
 
+/// Le cadre d'une zone, sous tout le reste.
+pub struct Zone<'w> {
+    /// À partir de 1, du fond vers l'avant.
+    pub rank: usize,
+    pub place: Rect,
+    /// Le rayon de ses coins.
+    pub corner: f64,
+    pub token: Token,
+    /// Vrai si son fond a une teinte légère de sa couleur. En contraste élevé, elle n'a que son trait.
+    pub is_filled: bool,
+    /// Sur une ligne.
+    pub name: &'w str,
+}
+
+/// Le titre d'une zone, au-dessus des câbles.
+pub struct Title<'w> {
+    pub rank: usize,
+    pub place: Rect,
+    pub size: f64,
+    pub color: Rgb,
+    pub ground: Rgb,
+    /// Entier, même si le plan le coupe.
+    pub text: &'w str,
+}
+
 /// Ce qui dessine dans un format. Il ne reçoit que ce que le plan montre, et ne voit jamais le document.
 pub trait Ink {
     /// Octets déjà écrits.
     fn len(&self) -> usize;
+    fn zone(&mut self, zone: &Zone);
+    fn title(&mut self, title: &Title);
     /// Vrai si ces dessins de types tiennent dans le fichier.
     fn has_room(&self, kinds: &mut dyn Iterator<Item = &'static DeviceKind>) -> bool;
     fn wire(&mut self, wire: &Wire);
@@ -212,7 +244,9 @@ pub fn draw<I: Ink>(
         ink,
         report: Report::default(),
     };
+    writer.zones(drawing);
     writer.cables(layout, drawing);
+    writer.titles(drawing);
     writer.devices(drawing);
     if let Some(bounds) = drawing.scene.on_screen(&writer.view) {
         writer.legend(&bounds);
@@ -267,6 +301,64 @@ impl<'a, I: Ink> Writer<'a, I> {
     /// Un rectangle de l'écran, sur le plan.
     fn on_plan(&self, rect: &Rect) -> Rect {
         Rect::from_points(self.view.to_plan(rect.min), self.view.to_plan(rect.max))
+    }
+
+    // --- Les zones.
+
+    /// Leurs cadres, de la plus grande à la plus petite, comme sur le plan.
+    fn zones(&mut self, drawing: &Drawing) {
+        let areas = self.document.areas();
+        if areas.is_empty() {
+            return;
+        }
+        let known: HashMap<&str, &Area> = areas.iter().map(|area| (area.id.as_str(), area)).collect();
+        let items = drawing.scene.items.iter();
+        let frames = items.filter_map(|item| match &item.shape {
+            Shape::Area(frame) => Some((&*item.object, frame)),
+            _ => None,
+        });
+        for (rank, (id, frame)) in frames.enumerate() {
+            if self.is_full() {
+                return;
+            }
+            let Some(area) = known.get(id) else { continue };
+            self.ink.zone(&Zone {
+                rank: rank + 1,
+                place: frame.rect,
+                corner: frame.corner(),
+                token: frame.token,
+                is_filled: self.options.theme != Theme::Contrast,
+                name: &one_line(&area.name),
+            });
+        }
+    }
+
+    fn titles(&mut self, drawing: &Drawing) {
+        let titles = drawing.scene.items.iter().filter_map(|item| match &item.shape {
+            Shape::Title(title) => Some(title),
+            _ => None,
+        });
+        for (rank, title) in titles.enumerate() {
+            // Un dessin n'a pas de cadenas.
+            let Some(placed) = self.view.title(title, false) else {
+                continue;
+            };
+            let theme = self.options.theme;
+            let under = if placed.is_inside {
+                &title.inside
+            } else {
+                &title.above
+            };
+            let text = one_line(title.name.text());
+            self.ink.title(&Title {
+                rank: rank + 1,
+                place: self.on_plan(&placed.place),
+                size: placed.written.size / ZOOM,
+                color: theme.title(title.name.token()),
+                ground: theme.washed(under),
+                text: &text,
+            });
+        }
     }
 
     // --- Les câbles.
@@ -352,7 +444,7 @@ impl<'a, I: Ink> Writer<'a, I> {
     ) -> HashMap<usize, Vec<&'d Label>> {
         let mut labels: HashMap<usize, Vec<&Label>> = HashMap::new();
         let mut written = 0;
-        for (speaker, label) in drawing.labels.placed().filter(|(_, label)| label.shows(ZOOM)) {
+        for (speaker, label) in drawing.written().filter(|(_, label)| label.shows(ZOOM)) {
             let cable = match speaker {
                 Speaker::Device(_) => continue,
                 Speaker::Cable(cable) => Some(cable),
@@ -527,6 +619,7 @@ impl<'a, I: Ink> Writer<'a, I> {
             token,
             is_bold: first.is_some_and(|line| line.face().weight() > 400),
             frame: label.frame,
+            ground: self.options.theme.washed(&label.ground),
             lines: label.lines.iter().map(|line| one_line(line.text())).collect(),
         });
     }
@@ -535,7 +628,7 @@ impl<'a, I: Ink> Writer<'a, I> {
 
     fn devices(&mut self, drawing: &Drawing) {
         let mut labels: HashMap<usize, &Label> = HashMap::new();
-        for (speaker, label) in drawing.labels.placed().filter(|(_, label)| label.shows(ZOOM)) {
+        for (speaker, label) in drawing.written().filter(|(_, label)| label.shows(ZOOM)) {
             if let Speaker::Device(rank) = speaker {
                 labels.insert(rank, label);
             }
@@ -591,6 +684,10 @@ impl<'a, I: Ink> Writer<'a, I> {
             address: address.as_deref(),
             sizes: [NAME_SIZE, TEXT_SIZE].map(|size| text_size(size, ZOOM) / ZOOM),
             place,
+            ground: self
+                .options
+                .theme
+                .washed(label.map_or(&[], |label| &label.ground)),
             data: &data,
         });
     }

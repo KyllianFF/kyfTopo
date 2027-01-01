@@ -199,6 +199,10 @@ pub enum Action {
     AddFirewall,
     /// Prendre un câble en main ; si un équipement est choisi, il en part.
     Connect,
+    /// Prendre l'outil Zone ; si des équipements sont choisis, les entourer.
+    Area,
+    /// Agrandir ou réduire la zone choisie, par son coin du bas à droite.
+    Resize(Arrow),
     /// Copier les équipements choisis et leurs câbles.
     Copy,
     /// Coller la copie.
@@ -270,6 +274,8 @@ impl Action {
                 | Self::AddSwitch
                 | Self::AddFirewall
                 | Self::Connect
+                | Self::Area
+                | Self::Resize(_)
                 | Self::Paste
                 | Self::Duplicate
                 | Self::Rename
@@ -335,6 +341,28 @@ const CTRL_SHIFT: Mods = Mods {
     shift: true,
     ..Mods::CTRL
 };
+/// Une flèche avec Ctrl, et avec Maj en plus.
+const fn ctrl_arrow(arrow: Arrow) -> [Chord; 2] {
+    let key = Key::Arrow(arrow);
+    [Chord::new(Mods::CTRL, key), Chord::new(CTRL_SHIFT, key)]
+}
+
+const WIDER: [Chord; 2] = ctrl_arrow(Arrow::Right);
+const NARROWER: [Chord; 2] = ctrl_arrow(Arrow::Left);
+const TALLER: [Chord; 2] = ctrl_arrow(Arrow::Down);
+const LOWER: [Chord; 2] = ctrl_arrow(Arrow::Up);
+
+/// Une flèche qui change la taille de la zone choisie.
+const fn resize(arrow: Arrow, chords: &'static [Chord], name: &'static str, tip: &'static str) -> Shortcut {
+    Shortcut {
+        action: Action::Resize(arrow),
+        chords,
+        name,
+        tip,
+        repeats: true,
+    }
+}
+
 const LEFT: [Chord; 2] = arrow(Arrow::Left);
 const RIGHT: [Chord; 2] = arrow(Arrow::Right);
 const UP: [Chord; 2] = arrow(Arrow::Up);
@@ -447,6 +475,37 @@ pub const ALL: &[Shortcut] = &[
         tip: "Connecter : prendre un câble en main, puis cliquer les deux équipements et choisir leurs ports (C, quand rien n'est choisi)",
         repeats: false,
     },
+    Shortcut {
+        action: Action::Area,
+        chords: &[sign('z')],
+        name: "Zone",
+        tip: "Tracer une zone (Z), ou entourer les équipements choisis",
+        repeats: false,
+    },
+    resize(
+        Arrow::Right,
+        &WIDER,
+        "Élargir la zone",
+        "Élargir la zone choisie (Ctrl+→) ; au plus juste avec Maj",
+    ),
+    resize(
+        Arrow::Left,
+        &NARROWER,
+        "Rétrécir la zone",
+        "Rétrécir la zone choisie (Ctrl+←) ; au plus juste avec Maj",
+    ),
+    resize(
+        Arrow::Down,
+        &TALLER,
+        "Agrandir la zone en hauteur",
+        "Agrandir la zone choisie en hauteur (Ctrl+↓) ; au plus juste avec Maj",
+    ),
+    resize(
+        Arrow::Up,
+        &LOWER,
+        "Réduire la zone en hauteur",
+        "Réduire la zone choisie en hauteur (Ctrl+↑) ; au plus juste avec Maj",
+    ),
     Shortcut {
         action: Action::Copy,
         chords: &[ctrl('c')],
@@ -723,7 +782,8 @@ mod tests {
         assert_eq!(action(Mods::NONE, Key::Char('v')), Some(Action::PickSelect));
         assert_eq!(action(Mods::SHIFT, Key::Char('V')), Some(Action::PickSelect));
         assert_eq!(action(Mods::SHIFT, Key::Char('+')), Some(Action::ZoomIn));
-        assert_eq!(action(Mods::NONE, Key::Char('z')), None);
+        assert_eq!(action(Mods::NONE, Key::Char('z')), Some(Action::Area));
+        assert_eq!(action(Mods::NONE, Key::Char('x')), None);
     }
 
     #[test]

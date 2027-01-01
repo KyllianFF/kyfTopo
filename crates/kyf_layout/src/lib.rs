@@ -3,6 +3,7 @@
 //! Chaque sujet a son module : le trait d'un support, la place d'un équipement, le tracé, l'éventail, les faisceaux,
 //! les routes, les coins et les ponts, les textes des étiquettes. Les tracés sont ceux de kyfRev au centième près ; `testdata/temoins` le vérifie.
 
+mod areas;
 mod body;
 mod budget;
 mod bundles;
@@ -25,6 +26,7 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
+pub use areas::{area_frame, area_token, kind_token};
 pub use body::{DEVICE_SIZE, side};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
@@ -75,7 +77,8 @@ pub fn build_scene(document: &Document) -> Scene {
 
 /// Un document prêt à se montrer.
 pub struct Drawing {
-    /// Les câbles, les équipements, les renvois dans l'ordre de ceux du document, puis les étiquettes.
+    /// Les cadres des zones, les câbles, les titres des zones, les équipements, les renvois dans l'ordre de ceux du document, puis les
+    /// étiquettes.
     pub scene: Scene,
     /// Ce dont parle chaque étiquette : les derniers éléments de la scène, dans le même ordre.
     pub speakers: Vec<Speaker>,
@@ -83,6 +86,18 @@ pub struct Drawing {
     pub labels: Labels,
     /// Tout ce qui a été simplifié.
     pub shortcuts: Shortcuts,
+}
+
+impl Drawing {
+    /// Les étiquettes de la scène, et ce dont parle chacune. Leur fond est celui des zones où elles sont.
+    pub fn written(&self) -> impl Iterator<Item = (Speaker, &kyf_scene::label::Label)> {
+        let first = self.scene.items.len().saturating_sub(self.speakers.len());
+        let items = self.scene.items.iter().skip(first).zip(&self.speakers);
+        items.filter_map(|(item, speaker)| match &item.shape {
+            Shape::Label(label) => Some((*speaker, label)),
+            _ => None,
+        })
+    }
 }
 
 impl Layout {
@@ -94,13 +109,24 @@ impl Layout {
     /// Écrit les étiquettes, et rend tout ce qui se dessine. `document` est celui qui a été tracé.
     pub fn write(self, document: &Document, texts: &Texts) -> Drawing {
         let exits = exits::place(document, &self.cables, texts);
-        let labels = placement::place(document, &self, &exits, texts);
+        let mut labels = placement::place(document, &self, &exits, texts);
+        let (mut areas, mut titles) = areas::draw(document, &mut labels);
         let shortcuts = Shortcuts {
             labels: labels.is_partial(),
             ..self.shortcuts
         };
         let link = |rank: usize| Some(&document.links().get(rank)?.id);
         let mut scene = scene(self.cables, link, document.devices().iter());
+        if !areas.is_empty() {
+            // Les câbles passent sous les titres, et ceux-ci sous les équipements.
+            let is_icon = |item: &Item| matches!(item.shape, Shape::Icon { .. });
+            let icons = scene.items.iter().position(is_icon).unwrap_or(scene.items.len());
+            let mut icons = scene.items.split_off(icons);
+            areas.append(&mut scene.items);
+            areas.append(&mut titles);
+            areas.append(&mut icons);
+            scene.items = areas;
+        }
         let leads = document.beyond().map_or(&[][..], |beyond| &beyond.leads);
         for (lead, exit) in leads.iter().zip(exits) {
             scene
@@ -115,6 +141,13 @@ impl Layout {
             };
             scene.items.push(Item::label(Arc::from(object), label.clone()));
             speakers.push(speaker);
+        }
+        if !document.areas().is_empty() {
+            for item in &mut scene.items {
+                if let Shape::Label(label) = &mut item.shape {
+                    label.ground = labels.under(label);
+                }
+            }
         }
         Drawing {
             scene,
