@@ -22,6 +22,9 @@ fn network(cables: &str) -> (Vec<Device>, Vec<Link>) {
         b'P' => "panneau-brassage",
         b'O' => "reseau-operateur",
         b'T' => "telephone-ip",
+        b'N' => "nas",
+        b'H' => "proxmox",
+        b'G' => "generique",
         _ => "pc",
     };
     (names.iter().map(|name| device(kind(name), name)).collect(), links)
@@ -66,6 +69,115 @@ fn un_autre_chemin_suffit() {
     assert_eq!(points(&format!("{STAR} F1-S1 S1-S2")), ["F1"]);
     // Plusieurs câbles vers le même équipement ne le doublent pas.
     assert_eq!(points(&format!("{STAR} F1-C C-S1")), ["F1", "C"]);
+}
+
+/// Le compte de la phrase de chaque point.
+fn counts(cables: &str) -> Vec<(String, usize)> {
+    let (devices, links) = network(cables);
+    let found = reviewed(devices, links);
+    let count = |finding: &Finding| {
+        let words: Vec<&str> = finding.reason.split(' ').collect();
+        (finding.devices[0].to_string(), words[3].parse().unwrap())
+    };
+    found.iter().map(count).collect()
+}
+
+/// Deux arrivées, deux cœurs reliés, trois switchs sur le premier et un sur le second.
+const TWO: &str = "I-F1 F1-C1 I-F2 F2-C2 C1-C2 C1-S1 C1-S2 C1-S3 C2-S4 S1-a S2-b S3-c S4-d";
+
+/// Un serveur à deux cartes n'est pas un chemin : il garde le réseau, il ne le rend pas aux autres.
+#[test]
+fn un_serveur_a_deux_cartes_ne_fait_pas_passer_le_reseau() {
+    let c1 = |count| vec![("C1".to_owned(), count)];
+    assert_eq!(counts(TWO), c1(6));
+    assert_eq!(counts(&format!("{TWO} N1-S1 N1-S4")), c1(6));
+    assert_eq!(counts(&format!("{TWO} H1-S2 H1-S4")), c1(6));
+    assert_eq!(counts(&format!("{TWO} N1-S1 N1-S4 H1-S2 H1-S4 N1-H1")), c1(6));
+    // Relié à deux switchs que C1 coupe tous les deux, il est coupé avec eux. Une borne aussi.
+    assert_eq!(counts(&format!("{TWO} N1-S1 N1-S2")), c1(7));
+    assert_eq!(counts(&format!("{TWO} B1-S1 B1-S4")), c1(6));
+    // Relié à C1 et à C2, il ne l'est pas.
+    assert_eq!(counts(&format!("{TWO} N1-C1 N1-C2")), c1(6));
+}
+
+/// Un PC derrière son téléphone, une machine virtuelle sur son hôte.
+#[test]
+fn un_bout_passe_par_un_autre_s_il_n_a_que_lui() {
+    let c1 = |count| vec![("C1".to_owned(), count)];
+    assert_eq!(counts(&format!("{TWO} S1-T1 T1-e e-f")), c1(9));
+    // Le PC a aussi son câble ailleurs : le téléphone ne lui sert à rien.
+    assert_eq!(counts(&format!("{TWO} S1-T1 T1-e e-S4")), c1(7));
+    // Son hôte tient aux deux côtés : rien ne coupe la machine.
+    assert_eq!(counts(&format!("{TWO} H1-S1 H1-S4 H1-v v-w")), c1(6));
+    // Deux bouts entre deux hôtes, un de chaque côté.
+    assert_eq!(counts(&format!("{TWO} H1-S1 H2-S4 H1-v v-w w-H2")), c1(7));
+}
+
+/// Deux bornes qui se parlent, une borne qui répète le Wi-Fi d'une box, un hyperviseur qui héberge un pare-feu, et un équipement dont
+/// on ne sait rien : le réseau passe.
+#[test]
+fn ce_qui_fait_passer_le_reseau_reste_un_chemin() {
+    assert_eq!(points(TWO), ["C1"]);
+    let with = |cables: &str, medium: Medium| {
+        let (devices, mut links) = network(&format!("{TWO} {cables}"));
+        links[13].medium = medium;
+        points_of((devices, links))
+    };
+    for (cables, medium) in [
+        ("B1-B2 S1-B1 B2-S4 S2-S1", Medium::Radio),
+        ("B1-S1 B1-S4 S2-S1", Medium::Radio),
+        ("H1-S1 H1-S4 S2-S1", Medium::Virtual),
+        ("G1-S1 G1-S4 S2-S1", Medium::Copper),
+    ] {
+        assert!(with(cables, medium).is_empty(), "{cables}");
+    }
+    // La même borne, branchée par deux câbles, n'est pas un pont.
+    assert_eq!(with("B1-S1 B1-S4 S2-S1", Medium::Copper), ["C1"]);
+    // Le réseau qui suit un pont se compte.
+    let (devices, mut links) = network("I-C C-B1 B1-B2 B2-S1 S1-a C-S2 S2-b");
+    links[2].medium = Medium::Radio;
+    let found = reviewed(devices, links);
+    assert!(
+        found[0].reason.starts_with("Sa panne coupe 6 équipements"),
+        "{found:?}"
+    );
+}
+
+/// Un secours chez un opérateur ou dans un nuage mène peut-être à Internet.
+#[test]
+fn un_secours_par_un_operateur_est_un_autre_chemin() {
+    assert_eq!(points("I-F1 F1-S1 F1-S2 S1-a S2-b"), ["F1"]);
+    assert!(points("I-F1 F1-S1 F1-S2 S1-a S2-b S1-O1").is_empty());
+    let (mut devices, links) = network("I-F1 F1-S1 F1-S2 S1-a S2-b S1-O1");
+    devices.last_mut().unwrap().kind = "cloud".into();
+    assert!(points_of((devices, links)).is_empty());
+    // Sur le seul chemin d'Internet, il ne change rien.
+    assert_eq!(points("I-O1 O1-F1 F1-S1 F1-S2 S1-a S2-b"), ["F1"]);
+}
+
+/// Le pare-feu passif n'a souvent que son lien vers l'actif : le second est déjà là.
+#[test]
+fn un_equipement_deja_double_se_tait() {
+    let with = |medium: Medium, ports: [&str; 2], cables: &str| {
+        let (mut devices, mut links) = network(cables);
+        links[0].medium = medium;
+        for (name, port) in ["F1", "F2"].into_iter().zip(ports) {
+            let own = devices.iter_mut().find(|device| device.name == name).unwrap();
+            own.interfaces.push(Interface::new(id("ha"), port));
+        }
+        links[0].a.interface = Some(id("ha"));
+        links[0].b.interface = Some(id("ha"));
+        points_of((devices, links))
+    };
+    let passive = &format!("F1-F2 {STAR}");
+    assert_eq!(with(Medium::HighAvailability, ["1", "1"], passive), ["C"]);
+    assert_eq!(with(Medium::Copper, ["HA", "ha1"], passive), ["C"]);
+    assert_eq!(with(Medium::Copper, ["port1", "port2"], passive), ["F1", "C"]);
+    // Uni à un serveur, il n'est pas doublé.
+    let (mut devices, mut links) = network(&format!("F1-N1 {STAR}"));
+    devices.swap(0, 1);
+    links[0].medium = Medium::HighAvailability;
+    assert_eq!(points_of((devices, links)), ["F1", "C"]);
 }
 
 /// Sur un petit réseau, tout tient à une box et à un switch : ce n'est pas une nouvelle.
@@ -183,6 +295,8 @@ fn une_pile_est_deja_double() {
         ("SW-Core", &["1/1", "1/2"][..]),
         ("SW-Core", &["Gi1/0/1", "Te1/1/1", "MGMT"]),
         ("SW-Core", &["LAN1", "LAN2"]),
+        // Le port de gestion d'un switch seul.
+        ("SW-Core", &["Gi0/0", "Gi1/0/1", "Gi1/0/2"]),
         ("SW-Harfang", &[]),
         ("SW-Empile", &[]),
     ] {
@@ -192,6 +306,8 @@ fn une_pile_est_deja_double() {
         ("SW-Core", &["1/1", "2/1"][..]),
         ("SW-Core", &["Gi1/0/1", "Gi2/0/1"]),
         ("SW-Core", &["1/1", "MGMT", "Te12/1"]),
+        ("SW-Core", &["ge-0/0/1", "ge-1/0/1"]),
+        ("SW-Core", &["Gi0/0", "Gi1/0/1", "Gi2/0/1"]),
         ("Pile cœur", &[]),
         ("core-stack2", &[]),
         ("SW-Core (châssis)", &[]),
@@ -200,7 +316,8 @@ fn une_pile_est_deja_double() {
     }
 }
 
-/// Au hasard : le parcours unique dit la même chose que retirer chaque équipement et recommencer.
+/// Au hasard : le parcours unique dit la même chose que retirer chaque équipement et recommencer. Un bout ne donne le réseau qu'à un
+/// bout qui n'a que d'autres bouts autour de lui.
 #[test]
 fn retirer_un_equipement_donne_le_meme_compte() {
     let mut seed = 11_u64;
@@ -213,13 +330,19 @@ fn retirer_un_equipement_donne_le_meme_compte() {
         "switch",
         "switch",
         "switch",
+        "switch",
+        "switch",
+        "switch",
+        "switch",
         "pare-feu",
         "pc",
+        "nas",
+        "point-acces",
         "prise-reseau",
         "reseau-operateur",
     ];
     let mut seen = [0; 2];
-    for _ in 0..3_000 {
+    for _ in 0..6_000 {
         let count = 6 + roll(16);
         let mut devices: Vec<Device> = (0..count)
             .map(|rank| device(kinds[roll(kinds.len())], &rank.to_string()))
@@ -241,15 +364,32 @@ fn retirer_un_equipement_donne_le_meme_compte() {
         if roll(4) == 0 {
             links.swap_remove(roll(count - 1));
         }
+        let kind = |rank: usize| &*devices[rank].kind;
+        let near = |own: usize| {
+            let links = links
+                .iter()
+                .filter(move |[a, b]| a != b && (*a == own || *b == own));
+            links.map(move |[a, b]| if *a == own { *b } else { *a })
+        };
+        // Deux bornes reliées font un pont.
+        let is_end: Vec<bool> = (0..count)
+            .map(|own| match kind(own) {
+                "pc" | "nas" => true,
+                "point-acces" => !near(own).any(|other| kind(other) == "point-acces"),
+                _ => false,
+            })
+            .collect();
+        let gives =
+            |from: usize, to: usize| !is_end[from] || is_end[to] && near(to).all(|other| is_end[other]);
         let reach = |starts: &[usize], without: Option<usize>| -> Vec<bool> {
             let mut reached = vec![false; count];
             for start in starts {
                 reached[*start] = Some(*start) != without;
             }
             for _ in 0..count {
-                for [a, b] in &links {
-                    if Some(*a) != without && Some(*b) != without && (reached[*a] || reached[*b]) {
-                        (reached[*a], reached[*b]) = (true, true);
+                for (a, b) in links.iter().flat_map(|[a, b]| [(*a, *b), (*b, *a)]) {
+                    if Some(a) != without && Some(b) != without && reached[a] && gives(a, b) {
+                        reached[b] = true;
                     }
                 }
             }
@@ -257,7 +397,8 @@ fn retirer_un_equipement_donne_le_meme_compte() {
         };
         let is = |rank: usize, kind: &str| &*devices[rank].kind == kind;
         let sources: Vec<usize> = (0..count).filter(|rank| is(*rank, "internet")).collect();
-        let elsewhere = (0..count).filter(|rank| !devices[*rank].interfaces.is_empty());
+        let elsewhere =
+            (0..count).filter(|rank| !devices[*rank].interfaces.is_empty() || is(*rank, "reseau-operateur"));
         let starts: Vec<usize> = sources.iter().copied().chain(elsewhere).collect();
         let served = reach(&sources, None);
         // Ceux que chacun coupe.

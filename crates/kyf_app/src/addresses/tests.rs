@@ -222,6 +222,20 @@ fn une_adresse_partagee_expres_ne_compte_pas() {
     };
     assert_eq!((pair(Medium::HighAvailability), pair(Medium::Copper)), (0, 1));
 
+    // Un câble ordinaire entre deux ports qui le disent.
+    let named = |a: &str, b: &str| {
+        let devices = [("FW-1", a), ("FW-2", b)].map(|(own, port)| {
+            let mut own = device("pare-feu", own, "10.0.0.1");
+            own.interfaces.push(Interface::new(id("p"), port));
+            own
+        });
+        let mut cable = cable("FW-1", "FW-2");
+        (cable.a.interface, cable.b.interface) = (Some(id("p")), Some(id("p")));
+        clashes(&book(devices.into(), vec![cable])).len()
+    };
+    assert_eq!((named("HA", "HA"), named("ha1", "HA-A")), (0, 0));
+    assert_eq!((named("HA", "port2"), named("LAN", "port2")), (1, 1));
+
     let gateways = |nature, name: &str| {
         let devices = ["SW-1", "SW-2"]
             .map(|own| with_port(device("switch-coeur", own, ""), name, nature, "10.0.10.1/24"));
@@ -246,6 +260,9 @@ fn une_adresse_partagee_expres_ne_compte_pas() {
         ("cluster-virtualisation", "Ensemble"),
         ("cluster-kubernetes", "K8s"),
         ("serveur", "Cluster SQL"),
+        ("serveur", "Virtual IP"),
+        ("switch", "Pile étage 1"),
+        ("switch", "SW-Stack2"),
         ("internet", "Internet"),
         ("reseau-distant", "Siège"),
     ] {
@@ -275,6 +292,90 @@ fn un_poste_a_pris_l_adresse_d_une_passerelle() {
         book.others(&id("SW-1"), Some(&id("Vlan10")), "10.0.10.1/24"),
         [id("PC-1")]
     );
+}
+
+/// Un switch se gère par l'adresse de son VLAN, que son voisin porte aussi.
+#[test]
+fn l_adresse_de_gestion_peut_etre_une_passerelle() {
+    let switch = |name, managed: &str| {
+        let own = device("switch-coeur", name, managed);
+        with_port(own, "Vlan10", PortNature::Vlan, "10.0.10.1/24")
+    };
+    let with = |first: Device, other: Device| {
+        let links = vec![cable(&first.name, &other.name)];
+        book(vec![first, other], links)
+    };
+    assert!(clashes(&with(switch("C1", "10.0.10.1"), switch("C2", ""))).is_empty());
+    assert!(clashes(&with(switch("C1", "10.0.10.1"), switch("C2", "10.0.10.1/24"))).is_empty());
+    // Avant d'être écrite, elle se juge pareil.
+    let typing = with(switch("C1", ""), switch("C2", ""));
+    assert!(typing.others(&id("C1"), None, "10.0.10.1").is_empty());
+    // Une autre adresse de gestion ne l'est pas, et un poste n'a rien à y faire.
+    let plain = with(switch("C1", "10.0.10.2"), switch("C2", "10.0.10.2"));
+    assert_eq!(clashes(&plain), [["C1", "C2"]]);
+    let taken = with(switch("C1", "10.0.10.1"), device("pc", "PC-1", "10.0.10.1"));
+    assert_eq!(clashes(&taken), [["C1", "PC-1"]]);
+}
+
+#[test]
+fn un_port_coupe_ne_repond_pas() {
+    let with = |disabled| {
+        let mut old = with_port(
+            device("serveur", "Ancien", ""),
+            "eth0",
+            PortNature::Physical,
+            "10.0.0.5",
+        );
+        old.interfaces[0].disabled = disabled;
+        let book = book(vec![old, device("serveur", "Neuf", "10.0.0.5")], Vec::new());
+        assert_eq!(
+            book.others(&id("Ancien"), Some(&id("eth0")), "10.0.0.5")
+                .is_empty(),
+            disabled
+        );
+        clashes(&book).len()
+    };
+    assert_eq!((with(false), with(true)), (1, 0));
+}
+
+/// « Aussi sur le port 1/2. »
+#[test]
+fn un_autre_port_du_meme_equipement_a_deja_l_adresse() {
+    let with = |change: fn(&mut Device), bundled: bool| {
+        let mut own = device("routeur", "R-1", "10.0.0.1");
+        for (port, address) in [
+            ("1/1", "10.0.0.1/24"),
+            ("1/2", "10.0.0.1/24"),
+            ("1/3", "10.0.1.1/24"),
+        ] {
+            own = with_port(own, port, PortNature::Physical, address);
+        }
+        change(&mut own);
+        let members = vec![id("1/1"), id("1/2")];
+        let group = kyf_model::Aggregate::new(id("po"), id("R-1"), "Po1", members);
+        let document = Document::new("Essai", vec![own], Vec::new()).unwrap();
+        let groups = if bundled { vec![group] } else { Vec::new() };
+        AddressBook::new(&Arc::new(document.with_aggregates(groups).unwrap()))
+    };
+    let same = with(|_| (), false);
+    assert_eq!(
+        same.other_port(&id("R-1"), &id("1/1"), "10.0.0.1"),
+        Some(id("1/2"))
+    );
+    assert_eq!(
+        same.other_port(&id("R-1"), &id("1/3"), "10.0.0.1/8"),
+        Some(id("1/1"))
+    );
+    for text in ["10.0.1.1", "10.0.9.9", "DHCP", ""] {
+        assert_eq!(same.other_port(&id("R-1"), &id("1/3"), text), None, "{text}");
+    }
+    assert_eq!(same.other_port(&id("R-1"), &id("1/9"), "10.0.0.1"), None);
+    // Ce n'est pas un doublon entre deux équipements.
+    assert!(same.others(&id("R-1"), Some(&id("1/1")), "10.0.0.1").is_empty());
+    let cut = with(|own| own.interfaces[1].disabled = true, false);
+    assert_eq!(cut.other_port(&id("R-1"), &id("1/1"), "10.0.0.1"), None);
+    let bundled = with(|_| (), true);
+    assert_eq!(bundled.other_port(&id("R-1"), &id("1/1"), "10.0.0.1"), None);
 }
 
 #[test]

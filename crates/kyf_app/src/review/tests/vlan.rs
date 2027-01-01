@@ -71,13 +71,19 @@ fn switches(a: &str, b: &str) -> Option<String> {
 fn deux_switchs_n_ont_pas_les_memes_vlan() {
     let lost = |a: &str, b: &str, end: &str| {
         let (of_a, of_b) = (a.trim_start_matches("T "), b.trim_start_matches("T "));
-        let said = format!("Tagués {of_a} d'un côté, {of_b} de l'autre : le trafic {end} se perd.");
+        let word = if of_a.contains([',', '-']) {
+            "Tagués"
+        } else {
+            "Tagué"
+        };
+        let said = format!("{word} {of_a} d'un côté, {of_b} de l'autre : le trafic {end} se perd.");
         assert_eq!(switches(a, b), Some(said));
     };
     lost("T 10,30,99", "T 10,99", "du VLAN 30");
     lost("T 10,99", "T 10,30,99", "du VLAN 30");
     lost("T 10,20", "T 10,30", "des VLAN 20,30");
     lost("T 10-20", "T 10-15", "des VLAN 16-20");
+    lost("T 2-1000", "T 2-999", "du VLAN 1000");
     lost("T 4094", "T 1", "des VLAN 1,4094");
     assert_eq!(
         switches("U 1 T 10", "U 99 T 10").as_deref(),
@@ -111,6 +117,8 @@ fn deux_switchs_disent_la_meme_chose_autrement() {
         ("U 99", "T 10"),
         ("T 1-4094", "T 10"),
         ("T 2-4094", "U 1 T 10"),
+        ("T 2-1001", "T 10,2000"),
+        ("T 1-3967,4048-4093", "T 10"),
         // Le VLAN non tagué, noté aussi dans la liste ou d'un seul côté.
         ("U 99 T 10,99", "U 99 T 10"),
         ("U 99 T 10", "T 10"),
@@ -210,6 +218,67 @@ fn ce_qui_ne_porte_pas_de_vlan_se_tait() {
     }
 }
 
+/// Un serveur sur le mauvais port n'est pas une fuite entre deux réseaux.
+#[test]
+fn un_bout_dans_le_mauvais_vlan_y_est_seul() {
+    let strays = Some("Non tagué 10 sur A, 20 en face : il se retrouve dans le VLAN 20.".to_owned());
+    let ends = [
+        "serveur",
+        "pc",
+        "repartiteur",
+        "controleur-wifi",
+        "passerelle-vpn",
+    ];
+    for kind in ends {
+        assert_eq!(pair((kind, "A 10"), ("switch", "A 20")), strays, "{kind}");
+        // Un bout reçoit plus de VLAN qu'il n'en emploie, et rien ne sépare deux bouts.
+        assert_eq!(pair((kind, "T 20"), ("switch", "T 10,20")), None, "{kind}");
+        assert_eq!(pair((kind, "A 10"), ("serveur", "A 20")), None, "{kind}");
+    }
+    let back = pair(("switch", "A 20"), ("serveur", "A 10"));
+    let said = "Non tagué 10 sur B, 20 en face : il se retrouve dans le VLAN 20.";
+    assert_eq!(back.as_deref(), Some(said));
+}
+
+/// Un agrégat en face de ports seuls, qui n'ont pas tous les mêmes VLAN : deux points, deux identifiants.
+#[test]
+fn un_agregat_garde_son_identifiant_quand_un_cable_s_en_va() {
+    let found = |links: std::ops::Range<usize>| {
+        let port = |rank: usize, own: &str| Interface {
+            vlans: vlans(own),
+            ..Interface::new(id(&format!("p{rank}")), format!("1/{rank}"))
+        };
+        let (mut a, mut b) = (device("switch", "A"), device("switch", "B"));
+        a.interfaces = (0..4).map(|rank| port(rank, "")).collect();
+        b.interfaces = (0..4)
+            .map(|rank| port(rank, if rank < 2 { "T 20" } else { "T 30" }))
+            .collect();
+        let links = links.map(|rank| {
+            let port = format!("p{rank}");
+            Link::new(
+                id(&format!("l{rank}")),
+                end("A", &port),
+                end("B", &port),
+                Medium::Copper,
+            )
+        });
+        let document = Document::new("Essai", vec![a, b], links.collect()).unwrap();
+        let group = Aggregate {
+            vlans: vlans("T 10"),
+            ..Aggregate::new(
+                id("po1"),
+                id("A"),
+                "Po1",
+                (0..4).map(|rank| id(&format!("p{rank}"))).collect(),
+            )
+        };
+        let found = checked(document.with_aggregates(vec![group]).unwrap());
+        found.into_iter().map(|finding| finding.id).collect::<Vec<_>>()
+    };
+    assert_eq!(found(0..4), ["vlan:A/po1+B", "vlan:A/po1+B+l2"]);
+    assert_eq!(found(1..2), ["vlan:A/po1+B"]);
+}
+
 /// Quatre câbles, le troisième tiré dans l'autre sens. `own` : les VLAN de chaque agrégat ; ceux des ports sont `ports`.
 fn grouped(own: [&str; 2], ports: [&str; 2], both: bool) -> Vec<Finding> {
     let device = |name: &str, own: &str| {
@@ -256,11 +325,12 @@ fn un_agregat_ne_fait_qu_un_point() {
         ["Lien « Po1 ↔ Po12 » : VLAN différents aux extrémités"]
     );
     assert_eq!(found[0].links, ["l0", "l1", "l2", "l3"].map(id));
-    assert_eq!(found[0].id, "vlan:l0");
+    assert_eq!(found[0].id, "vlan:A/po1+B/po2");
     // Un seul bout en agrégat.
     let found = grouped(["T 10,30", ""], ["", "T 10"], false);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].links.len(), 4);
+    assert_eq!(found[0].id, "vlan:A/po1+B");
     // Les VLAN de l'agrégat remplacent ceux de ses ports, même s'il n'en a pas.
     assert!(grouped(["T 10", "T 10"], ["T 10", "T 20"], true).is_empty());
     assert!(grouped(["", ""], ["T 10", "T 20"], true).is_empty());
