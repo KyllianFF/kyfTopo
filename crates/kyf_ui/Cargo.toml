@@ -1,0 +1,28 @@
+[package]
+name = "kyf_ui"
+description = "L'apparence de kyfTopo : thème, boutons, dessins et barre de titre, pour l'application et son installateur."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kyf_catalog.workspace = true
+kyf_scene.workspace = true
+eframe.workspace = true
+resvg.workspace = true
+
+# Un seul moteur de dessin par système : Direct3D 12 sous Windows. Ailleurs, juste de quoi compiler et essayer.
+[target.'cfg(windows)'.dependencies]
+# Le lecteur d'écran. À remettre ailleurs avant d'y livrer kyfTopo : sous Linux, il amène zbus 5, que RUSTSEC-2026-0752 signale.
+eframe = { workspace = true, features = ["accesskit"] }
+wgpu = { workspace = true, features = ["dx12"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { workspace = true, features = ["x11"] }
+wgpu = { workspace = true, features = ["vulkan", "gles"] }
