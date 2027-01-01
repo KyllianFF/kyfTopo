@@ -779,3 +779,19 @@ fn la_plupart_des_noms_et_des_adresses_s_ecrivent() {
         }
     }
 }
+
+#[test]
+fn le_milieu_reste_a_l_ecran_meme_sans_place() {
+    let mut session = open(samples::siege().unwrap());
+    session.resize(470.0, 540.0);
+    for (right, x) in [(0.0, 235.0), (460.0, 5.0), (472.0, 0.0), (2_000.0, 0.0)] {
+        session.set_room(Insets {
+            right,
+            ..Insets::default()
+        });
+        assert!(
+            (session.view().to_screen(session.center()).x - x).abs() < 1e-6,
+            "{right}"
+        );
+    }
+}

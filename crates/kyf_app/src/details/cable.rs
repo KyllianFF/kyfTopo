@@ -27,12 +27,12 @@ pub struct CableDetails<'a> {
 }
 
 /// Un bout de câble : « SW-Core · 1/5 ».
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CableEnd<'a> {
     /// L'équipement.
     pub device: &'a ObjectId,
     /// Son nom, ou ce qui en tient lieu.
-    pub name: &'a str,
+    pub name: String,
     /// Le nom du port, peut-être vide. `None` : aucun port, ou un port perdu.
     pub port: Option<&'a str>,
 }

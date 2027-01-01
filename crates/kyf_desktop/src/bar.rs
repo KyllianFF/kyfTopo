@@ -34,7 +34,7 @@ pub const ISLAND: f32 = HEIGHT + 2.0 * ISLAND_PAD;
 /// En dessous, les barres se serrent.
 const LARGE: f32 = 980.0;
 /// En dessous, il ne reste que l'essentiel.
-const MEDIUM: f32 = 620.0;
+pub const MEDIUM: f32 = 620.0;
 /// Largeur de la liste des vues : serrée, puis à l'aise.
 const VIEW: (f32, f32) = (120.0, 172.0);
 /// Largeur d'un menu.
@@ -133,6 +133,8 @@ pub struct Bars {
     right: f32,
     /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
     aside: f32,
+    /// Ce que le tiroir prend en bas, sur toute la largeur. La barre du bas est dessous : elle ne se pose pas.
+    below: f32,
 }
 
 fn tool(action: Action, glyph: Glyph) -> Button<'static> {
@@ -294,6 +296,7 @@ impl Bars {
             banner: None,
             right: 0.0,
             aside: 0.0,
+            below: 0.0,
         }
     }
 
@@ -320,6 +323,17 @@ impl Bars {
         self
     }
 
+    /// La même chose, pour un tiroir de cette hauteur posé en bas.
+    pub fn with_drawer_below(mut self, height: f32) -> Self {
+        self.below = height;
+        self
+    }
+
+    /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
+    pub fn gives_way(&self) -> bool {
+        self.aside > 0.0
+    }
+
     /// Ce que le tiroir prend à droite, avec sa marge.
     pub fn right(&self) -> f32 {
         self.right
@@ -341,8 +355,11 @@ impl Bars {
         TABS + EDGE + ISLAND
     }
 
-    /// Ce que prend la barre du bas, avec ses marges.
+    /// Ce que prend la barre du bas, avec ses marges ; ou le tiroir qui la couvre.
     pub fn bottom(&self) -> f32 {
+        if self.below > 0.0 {
+            return self.below + EDGE;
+        }
         ISLAND + 2.0 * EDGE
     }
 
@@ -380,6 +397,9 @@ impl Bars {
         if let Some(view) = self.view {
             let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
             self.island(ui, palette, "Commandes", anchor, -EDGE, right, session, &mut asks);
+        }
+        if self.below > 0.0 {
+            return asks;
         }
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
