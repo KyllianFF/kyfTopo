@@ -5,7 +5,8 @@
 
 use super::mask::{Hidden, Mask, Reading};
 use super::{Unmade, going};
-use kyf_model::{Criticality, Device, Document, Status, one_line};
+use crate::details::{criticality_name, status_name};
+use kyf_model::{Device, Document, one_line};
 
 /// Les titres des colonnes.
 pub const HEAD: [&str; 18] = [
@@ -119,17 +120,13 @@ fn row(document: &Document, device: &Device) -> Row {
         .pages_of(device)
         .map(|page| super::sheets::page_name(document, page))
         .collect();
-    let criticality = match own.criticality {
-        None => "",
-        Some(Criticality::Normal) => "Normale",
-        Some(Criticality::Important) => "Importante",
-        Some(Criticality::Critical) => "Critique",
-    };
+    // Ce qui n'est pas dit laisse sa cellule vide.
+    let criticality = own.criticality.map_or("", |_| criticality_name(own.criticality));
     [
         &*device.name,
         kind,
         device.shown_address().unwrap_or_default(),
-        status(own.status),
+        status_name(own.status),
         &own.vendor,
         &own.model,
         &own.serial,
@@ -146,15 +143,6 @@ fn row(document: &Document, device: &Device) -> Row {
         &pages.join(", "),
     ]
     .map(|text| text.trim().to_owned())
-}
-
-fn status(status: Status) -> &'static str {
-    match status {
-        Status::Active => "En service",
-        Status::Planned => "Prévu",
-        Status::Maintenance => "En maintenance",
-        Status::Down => "Hors service",
-    }
 }
 
 /// Une cellule : sûre, et entre guillemets si elle contient ce qui sépare.

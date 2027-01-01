@@ -115,6 +115,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Coller et dupliquer disent quand le numéro de série et le nom d'hôte n'ont pas été repris. L'export cite les statuts et les criticités que le format choisi ne garde pas.
 - Entrée sur un champ vide n'efface plus les VLAN des deux bouts d'un câble quand ils diffèrent.
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
+- La légende du PDF explique les statuts.
 
 ### Corrigé
 

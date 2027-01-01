@@ -4,10 +4,11 @@
 //! Une feuille est blanche et en couleurs claires, quel que soit le thème : elle s'imprime.
 
 use crate::svg::{self, Color, Escaped, Look, Number};
-use crate::{Ink, Picture, RenderError, picture};
+use crate::{Ink, Picture, RenderError, mark, picture};
 use kyf_scene::font::{Face, letter, width};
 use kyf_scene::label::{Frame, Label, Line, NAME_SIZE, Row, TEXT_SIZE};
 use kyf_scene::path::Path;
+use kyf_scene::sign::Sign;
 use kyf_scene::theme::Theme;
 use kyf_scene::{Item, Point, Scene, Stroke, Token, View};
 use resvg::usvg::Tree;
@@ -53,6 +54,8 @@ const BETWEEN: f64 = 26.0;
 const SAMPLE: f64 = 36.0;
 const LEAST: f64 = 32.0;
 const LONGEST: f64 = 230.0;
+/// Côté du signe d'un statut.
+const SIDE: f64 = 15.0;
 
 /// Le papier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -150,6 +153,8 @@ pub enum Mark {
     Label(String, Option<Token>),
     /// Une lettre des étiquettes, seule.
     Letter(String),
+    /// Le signe d'un statut.
+    Status(Sign),
 }
 
 /// Une ligne de la légende.
@@ -173,6 +178,7 @@ impl<'a> Column<'a> {
         let sign = |entry: &&Entry| match &entry.mark {
             Mark::Cable(_) | Mark::Pale(_) => SAMPLE,
             Mark::Letter(text) => width(Face::Strong, text) * ENTRY,
+            Mark::Status(_) => SIDE,
             Mark::Label(text, _) => label(text, None, 0.0).area(1.0).width().max(LEAST),
         };
         let text = |entry: &&Entry| (width(Face::Regular, &entry.text) * ENTRY).min(LONGEST);
@@ -399,6 +405,13 @@ impl Sheet {
                     }
                     Mark::Letter(text) => {
                         self.text(text, (left, base), Face::Strong, ENTRY, Token::Text);
+                        None
+                    }
+                    Mark::Status(sign) => {
+                        // Au milieu des traits ou des étiquettes de sa colonne, s'il y en a.
+                        let drawn = sign.alone(Point::new(left + column.signs / 2.0, middle), SIDE);
+                        // Écrire dans une chaîne n'échoue jamais.
+                        let _ = mark::write(&mut self.svg, &drawn, (Theme::Light, false));
                         None
                     }
                     Mark::Label(text, tint) => {

@@ -52,16 +52,20 @@ impl Body {
     }
 }
 
-/// Le signe de son statut. En service, il n'en a pas.
+/// Le signe d'un statut. « En service » n'en a pas.
+pub fn sign(status: Status) -> Option<Sign> {
+    match status {
+        Status::Active => None,
+        Status::Planned => Some(Sign::Planned),
+        Status::Maintenance => Some(Sign::Maintenance),
+        Status::Down => Some(Sign::Down),
+    }
+}
+
+/// Celui de cet équipement.
 pub fn mark(device: &Device) -> Option<Mark> {
-    let sign = match device.details.as_ref()?.status {
-        Status::Active => return None,
-        Status::Planned => Sign::Planned,
-        Status::Maintenance => Sign::Maintenance,
-        Status::Down => Sign::Down,
-    };
     Some(Mark {
-        sign,
+        sign: sign(device.details.as_ref()?.status)?,
         body: Body::new(device).extent,
     })
 }

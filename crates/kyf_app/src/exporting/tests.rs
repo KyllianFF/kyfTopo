@@ -466,6 +466,25 @@ fn ce_qui_reste_lisible_se_nomme() {
     assert_eq!(short, "Reste lisible\u{a0}: le nom du fichier.");
 }
 
+/// Celui d'une relation aussi.
+#[test]
+fn l_etat_d_une_relation_se_nomme() {
+    let whole = telling();
+    let [a, b] = [0, 1].map(|rank| whole.devices()[rank].id.clone());
+    for status in [Status::Active, Status::Down] {
+        let mut own = kyf_model::Relation::new(
+            id("relation"),
+            kyf_model::RelationKind::default(),
+            a.clone(),
+            b.clone(),
+        );
+        own.status = status;
+        let document = whole.clone().with_relations(vec![own]).unwrap();
+        let said = made(document, Format::Kyftopo, BOTH).stays_whole;
+        assert_eq!(said.contains("les statuts"), status == Status::Down, "{said}");
+    }
+}
+
 /// L'état et la longueur d'un câble se lisent aussi dans le fichier : même seuls, ils se disent.
 #[test]
 fn l_etat_et_la_longueur_d_un_cable_se_nomment() {

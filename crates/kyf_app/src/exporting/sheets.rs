@@ -6,12 +6,13 @@
 use super::mask::Mask;
 use super::picture::{Told, failed};
 use super::{Shot, Sight, Subject, Unmade, Wish, going, redrawn, texts};
+use crate::details;
 use crate::files::Saving;
 use crate::following::Passing;
 use crate::legend::{self, Carried, Legend};
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
-use kyf_layout::{Hints, medium_stroke};
+use kyf_layout::{Hints, medium_stroke, sign};
 use kyf_model::{Document, Medium, Status, VlanId};
 pub use kyf_render::Paper;
 use kyf_render::{About, Blank, Block, Entry, Ground, Ink, Mark, Picture, Sheet};
@@ -425,8 +426,8 @@ pub(super) fn print(
     })
 }
 
-/// Les lignes d'une légende : les supports, les VLAN, puis les lettres de leurs étiquettes. `elsewhere` : le VLAN suivi, si des câbles où
-/// il ne passe pas sont pâles.
+/// Les lignes d'une légende : les supports, les VLAN, les lettres de leurs étiquettes, puis les statuts.
+/// `elsewhere` : le VLAN suivi, si des câbles où il ne passe pas sont pâles.
 fn entries(legend: &Legend, elsewhere: Option<VlanId>) -> Vec<Vec<Entry>> {
     let pale = elsewhere.map(|vlan| Entry {
         mark: Mark::Pale(medium_stroke(legend.media.first().copied())),
@@ -445,10 +446,17 @@ fn entries(legend: &Legend, elsewhere: Option<VlanId>) -> Vec<Vec<Entry>> {
         mark: Mark::Letter((*letter).to_owned()),
         text: (*text).to_owned(),
     });
+    let statuses = legend.statuses.iter().filter_map(|status| {
+        sign(*status).map(|sign| Entry {
+            mark: Mark::Status(sign),
+            text: details::status_name(*status).to_owned(),
+        })
+    });
     let all = [
         media.chain(pale).collect::<Vec<_>>(),
         vlans.collect(),
         letters.collect(),
+        statuses.collect(),
     ];
     all.into_iter().filter(|sort| !sort.is_empty()).collect()
 }
@@ -477,17 +485,25 @@ impl Union {
             own.is_untagged |= vlan.is_untagged;
             own.tint = own.tint.or(vlan.tint);
         }
+        for status in &legend.statuses {
+            if !self.statuses.contains(status) {
+                self.statuses.push(*status);
+            }
+        }
         for (own, has) in self.letters.iter_mut().zip(legend.letters) {
             *own |= has;
         }
     }
 
     fn legend(self) -> Legend {
+        // Dans l'ordre du choix, quelle que soit la page où chacun se voit d'abord.
+        let all = details::STATUSES.iter().map(|(status, _)| *status);
+        let statuses = all.filter(|status| self.statuses.contains(status)).collect();
         Legend {
             media: self.media,
             vlans: self.vlans.into_values().collect(),
             letters: self.letters,
-            statuses: self.statuses,
+            statuses,
         }
     }
 }

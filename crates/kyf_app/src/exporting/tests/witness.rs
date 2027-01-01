@@ -73,7 +73,7 @@ impl Witnesses {
             hostname: self.name(),
             role: self.told(),
             status: Status::Planned,
-            criticality: None,
+            criticality: Some(Criticality::Critical),
             vendor: self.told(),
             model: self.told(),
             serial: REPLACED.to_owned(),
@@ -183,8 +183,8 @@ fn document() -> (Document, Witnesses) {
             medium: own.told(),
             description: own.prose(),
             notes: own.prose(),
-            status: Status::Active,
-            length: None,
+            status: Status::Maintenance,
+            length: Some(3.5),
         }),
     };
     let group = Aggregate {
@@ -475,14 +475,14 @@ fn ce_qui_reste_lisible_est_vrai_pour_chaque_format() {
         let said = stays(Format::Kyftopo, BOTH, hides);
         let end = format!(
             "les textes des notes, les contacts, les lieux, les liens, {shown}les notes d'équipements et de câbles, les descriptions, les \
-             fabricants et modèles, les systèmes et leurs versions, les étiquettes d'équipements, les statuts, les champs ajoutés, les \
-             autres détails, les numéros de VLAN."
+             fabricants et modèles, les systèmes et leurs versions, les étiquettes d'équipements, les statuts, les criticités, les \
+             longueurs de câbles, les champs ajoutés, les autres détails, les numéros de VLAN."
         );
         assert!(said.ends_with(&end), "{said}");
         let said = stays(Format::Csv, BOTH, hides);
         let end = format!(
             "Restent lisibles\u{a0}: le nom du fichier, les noms de pages et de types inconnus, les lieux, {shown}les \
-             descriptions, les fabricants et modèles, les statuts, les autres détails."
+             descriptions, les fabricants et modèles, les statuts, les criticités, les autres détails."
         );
         assert_eq!(said, end);
     }

@@ -4,7 +4,7 @@ use crate::exporting::{Made, Sight, Subject, Wish, make};
 use crate::session::Session;
 use kyf_model::{
     Aggregate, Area, Criticality, End, Extent, Interface, LabelSettings, Lacp, Link, Medium, Member, Note,
-    NoteKind, ObjectId, Position, Property, noted,
+    NoteKind, ObjectId, Position, Property, Status, noted,
 };
 
 fn id(text: &str) -> ObjectId {
@@ -138,7 +138,7 @@ fn un_plan_dit_ce_qu_il_tait() {
     let whole = Lacks::of(&wired(full()), Format::Pdf, (false, false)).unwrap();
     assert_eq!(
         whole.line,
-        "sans modes LACP, noms d'hôte, rôles ni 19 autres informations"
+        "sans modes LACP, noms d'hôte, rôles ni 18 autres informations"
     );
     for name in [
         "criticités",
@@ -150,6 +150,8 @@ fn un_plan_dit_ce_qu_il_tait() {
         assert!(whole.whole.contains(name), "{name}");
     }
     assert!(!whole.whole.contains("zones"));
+    // Son signe les montre : ils n'y manquent pas.
+    assert!(!whole.whole.contains("statuts"), "{}", whole.whole);
 }
 
 /// Un tableau dit ce qu'il laisse, zones et notes du plan comprises.
@@ -193,4 +195,36 @@ fn un_tableau_dit_ce_qu_il_laisse() {
         Lacks::of(&document, Format::Csv, (false, false)).unwrap().line,
         "sans contacts"
     );
+}
+
+/// Ce que l'on note d'un câble, même sa longueur ou son état seuls, manque à un plan et se dit ; un tableau n'a aucun câble.
+#[test]
+fn les_notes_d_un_cable_manquent_et_se_disent() {
+    let text = || "zorille".to_owned();
+    let all = [
+        LinkDetails {
+            notes: text(),
+            ..LinkDetails::default()
+        },
+        LinkDetails {
+            length: Some(3.5),
+            ..LinkDetails::default()
+        },
+        LinkDetails {
+            status: Status::Down,
+            ..LinkDetails::default()
+        },
+    ];
+    for own in all {
+        let plain = wired(DeviceDetails::default());
+        let mut links = plain.links().to_vec();
+        links[0].details = noted(own);
+        let document = Document::new("Siège", plain.devices().to_vec(), links).unwrap();
+        for format in [Format::Svg, Format::Png, Format::Pdf] {
+            let lacks = Lacks::of(&document, format, (false, false)).unwrap();
+            assert_eq!(lacks.whole, "sans détails des câbles");
+        }
+        let lacks = Lacks::of(&document, Format::Csv, (false, false)).unwrap();
+        assert_eq!(lacks.whole, "sans câbles ni ports");
+    }
 }

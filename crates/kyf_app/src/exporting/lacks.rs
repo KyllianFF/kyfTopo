@@ -1,7 +1,7 @@
 //! Ce qu'un fichier ne porte pas, alors que ce schéma l'a. Ce qu'il n'a pas ne se dit pas.
 
 use super::{Format, mask};
-use kyf_model::{Device, DeviceDetails, Document, LinkDetails, PortDetails, Status, VlanDetails};
+use kyf_model::{Device, DeviceDetails, Document, LinkDetails, PortDetails, VlanDetails};
 
 /// Ce que la phrase nomme, au plus : le reste se compte.
 const NAMED: usize = 3;
@@ -86,7 +86,7 @@ fn on_plan(document: &Document, (has_ports, has_speeds): (bool, bool)) -> Vec<Fo
         ),
         (has(|own| !own.hostname.is_empty()), "noms d'hôte"),
         (has(|own| !own.role.is_empty()), "rôles"),
-        (has(|own| own.status != Status::Active), "statuts"),
+        // Les statuts, eux, ont leur signe sur le plan.
         (has(|own| own.criticality.is_some()), "criticités"),
         (has(|own| !own.vendor.is_empty()), "fabricants"),
         (has(|own| !own.model.is_empty()), "modèles"),

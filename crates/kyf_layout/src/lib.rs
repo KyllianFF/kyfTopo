@@ -24,7 +24,7 @@ mod trace;
 #[cfg(test)]
 mod tests;
 
-pub use body::{DEVICE_SIZE, mark, side};
+pub use body::{DEVICE_SIZE, mark, side, sign};
 pub use budget::Shortcuts;
 pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};

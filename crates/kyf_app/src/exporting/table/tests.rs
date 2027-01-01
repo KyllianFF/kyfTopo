@@ -1,7 +1,7 @@
 use super::*;
 use crate::exporting::{Format, Made, Sight, Subject, Wish, make};
 use crate::session::Session;
-use kyf_model::{DeviceDetails, ObjectId, Position, noted};
+use kyf_model::{Criticality, DeviceDetails, ObjectId, Position, Status, noted};
 
 const NOTHING: Hidden = Hidden {
     names: false,
@@ -517,5 +517,43 @@ fn un_signe_cache_ne_cache_pas_une_formule() {
             );
         }
         assert!(!cell(&format!("{hidden}-40")).starts_with('\''), "{hidden:?}");
+    }
+}
+
+/// Le tableau dit le statut, l'importance, la garantie et l'emplacement avec les titres et les mots du tiroir.
+#[test]
+fn les_colonnes_ont_les_mots_du_tiroir() {
+    use crate::details::{CRITICALITIES, CRITICALITY, STATUS, STATUSES};
+    let all = STATUSES.iter().zip(&CRITICALITIES).enumerate();
+    let devices = all.map(|(rank, ((status, _), (criticality, _)))| {
+        let own = DeviceDetails {
+            status: *status,
+            criticality: *criticality,
+            warranty: "31/12/2028".to_owned(),
+            site: "Siège".to_owned(),
+            room: "Local nord".to_owned(),
+            rack: "B2".to_owned(),
+            rack_unit: "U12".to_owned(),
+            ..DeviceDetails::default()
+        };
+        device(rank, &format!("SW-{rank}"), own)
+    });
+    let rows = read(&listed(devices.collect(), NOTHING, false).bytes);
+    let column = |name: &str| rows[0].iter().position(|own| own == name).unwrap();
+    for (rank, ((_, status), (criticality, name))) in STATUSES.iter().zip(&CRITICALITIES).enumerate() {
+        let row = &rows[rank + 1];
+        assert_eq!(row[column(STATUS)], *status);
+        // « Non précisée » n'est pas une valeur : la cellule reste vide.
+        let wanted = if criticality.is_some() { *name } else { "" };
+        assert_eq!(row[column(CRITICALITY)], wanted);
+        for (name, value) in [
+            ("Fin de garantie", "31/12/2028"),
+            ("Site", "Siège"),
+            ("Salle", "Local nord"),
+            ("Baie", "B2"),
+            ("Place dans la baie", "U12"),
+        ] {
+            assert_eq!(row[column(name)], value);
+        }
     }
 }
