@@ -55,6 +55,64 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         mode: PortMode::Hybrid,
         untagged: VlanId::new(4_094),
         tagged: VlanList::parse(&"4093-4094,".repeat(MAX_VLAN_RANGES)),
+        voice: VlanId::new(4_094),
+    };
+    let lines = |count: usize, most: usize| vec![hard(most); count];
+    let port_details = noted(PortDetails {
+        description: hard(MAX_DETAIL),
+        poe: hard(MAX_SHORT_TEXT),
+        macs: lines(MAX_PORT_ADDRESSES, MAX_SHORT_TEXT),
+        more_addresses: lines(MAX_PORT_ADDRESSES, MAX_SHORT_TEXT),
+        parent: Some(id(100)),
+    });
+    let mut details = DeviceDetails {
+        status: Status::Maintenance,
+        criticality: Some(Criticality::Important),
+        tags: lines(MAX_TAGS, MAX_TAG),
+        members: vec![
+            Member {
+                name: hard(MAX_DETAIL),
+                model: hard(MAX_DETAIL),
+                serial: hard(MAX_DETAIL),
+            };
+            MAX_STACK
+        ],
+        properties: vec![
+            Property {
+                name: hard(MAX_PROPERTY_NAME),
+                value: hard(MAX_DETAIL),
+            };
+            MAX_PROPERTIES
+        ],
+        ..DeviceDetails::default()
+    };
+    for (_, most, text) in details.texts_mut() {
+        *text = hard(most);
+    }
+    let details = noted(details);
+    let mut link_details = LinkDetails {
+        status: Status::Maintenance,
+        length: Some(1.234_567_890_123_456_7e-300),
+        ..LinkDetails::default()
+    };
+    for (_, most, text) in link_details.texts_mut() {
+        *text = hard(most);
+    }
+    let link_details = noted(link_details);
+    let vlan_details = noted(VlanDetails {
+        usage: hard(MAX_USAGE),
+        description: hard(MAX_DETAIL),
+        subnets: lines(MAX_SUBNETS, MAX_SHORT_TEXT),
+    });
+    let ignored = Ignored {
+        rule: hard(MAX_RULE),
+        objects: vec![
+            Cited {
+                object: id(0),
+                port: Some(id(100)),
+            };
+            MAX_CITED
+        ],
     };
     let port = |rank: usize| Interface {
         kind: PortKind::Console,
@@ -66,6 +124,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         speed: Speed::from_mbits(Speed::MAX),
         vlans: Some(vlans.clone()),
         address: Some(hard(MAX_SHORT_TEXT)),
+        details: port_details.clone(),
         ..Interface::new(id(rank), hard(MAX_SHORT_TEXT))
     };
     let place = Position { x: long, y: long };
@@ -87,6 +146,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         interfaces: (100..120).map(port).collect(),
         locked: true,
         group: Some(id(0)),
+        details: details.clone(),
         ..Device::new(id(rank), hard(MAX_KIND), hard(MAX_NAME), place)
     };
     let end = |rank: usize| End {
@@ -99,6 +159,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         bend: Some(long),
         speed: Speed::from_mbits(Speed::MAX),
         shows_ports: Some(false),
+        details: link_details.clone(),
         page: Some(id(80)),
         elsewhere: vec![
             trace(81, 0, false),
@@ -134,6 +195,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
     let pages = (80..90).map(page).collect();
     let aggregate = |rank: usize| Aggregate {
         vlans: Some(vlans.clone()),
+        lacp: Some(Lacp::Passive),
         ..Aggregate::new(
             id(rank),
             id(0),
@@ -146,6 +208,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         number: VlanId::new(4_094).unwrap(),
         name: hard(MAX_SHORT_TEXT),
         color: Some(Color([255; 3])),
+        details: vlan_details.clone(),
     };
     let document = Document::paged(hard(MAX_TITLE), pages, vec![device(0), device(1)], links)
         .unwrap()
@@ -211,7 +274,12 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         .with_notes((220..240).map(note).collect())
         .unwrap()
         .with_relations((240..260).map(relation).collect())
-        .unwrap();
+        .unwrap()
+        .with_description(hard(MAX_LONG_DETAIL))
+        .unwrap()
+        .with_ignored(vec![ignored; MAX_IGNORED])
+        .unwrap()
+        .with_view(View::Virtualization);
     let bytes = save(&document, &Kept::default(), &routes);
     let written = text_of(&bytes).len();
     assert!(document.size() >= written, "{} < {written}", document.size());

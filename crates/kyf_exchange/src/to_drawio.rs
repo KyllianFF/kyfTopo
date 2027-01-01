@@ -136,6 +136,8 @@ pub enum Place {
     NoteText,
     /// Le nom d'une relation.
     RelationName,
+    /// Ce que l'on note d'un objet ou du schéma. Un dessin n'en porte pas.
+    Details,
 }
 
 /// Un texte resté en clair. Il est là pour l'écran d'export seulement : ni journal, ni erreur. `Debug` ne le montre donc pas.

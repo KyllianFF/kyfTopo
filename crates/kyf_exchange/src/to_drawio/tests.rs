@@ -197,6 +197,7 @@ fn said(document: &Document, legend: bool, is_read: bool) -> Said {
             mode: mode.unwrap_or(guess),
             untagged,
             tagged,
+            voice: None,
         }
     };
     let own_label = |link: &Link| {
@@ -870,6 +871,7 @@ fn ce_qui_ne_passe_pas_est_dit() {
         number: VlanId::MIN,
         name: key.to_owned(),
         color: None,
+        details: None,
     };
     let document = Document::new("T", vec![a, b], links)
         .unwrap()
@@ -918,6 +920,7 @@ fn un_vlan_que_le_plan_ne_montre_pas_n_est_pas_dans_le_fichier() {
             mode: PortMode::Trunk,
             untagged: None,
             tagged: VlanList::parse(tagged),
+            voice: None,
         });
         let mut device = Device::new(
             id(&format!("d{rank}")),
@@ -981,6 +984,7 @@ fn port_with(rank: usize, mode: PortMode, untagged: Option<u16>, tagged: &str) -
         mode,
         untagged: untagged.and_then(VlanId::new),
         tagged: VlanList::parse(tagged),
+        voice: None,
     });
     port
 }

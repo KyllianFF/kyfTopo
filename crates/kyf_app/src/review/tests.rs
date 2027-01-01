@@ -276,6 +276,7 @@ fn la_revue_est_rapide() {
                 mode: PortMode::Trunk,
                 untagged: None,
                 tagged: tagged[port % 2].clone(),
+                voice: None,
             }),
             address: Some(format!("10.{}.{}.{port}/8", rank / 250, rank % 250)),
             ..Interface::new(id(&port.to_string()), port.to_string())

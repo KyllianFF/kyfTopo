@@ -40,6 +40,7 @@ fn core() -> Document {
         number: VlanId::new(number).unwrap(),
         name: String::new(),
         color: None,
+        details: None,
     });
     let document = document(devices, links, vec![bundle]);
     document.with_vlans(declared.to_vec()).unwrap()
@@ -296,6 +297,7 @@ fn la_couleur_proposee_est_la_moins_prise() {
             number: VlanId::new(number as u16 + 1).unwrap(),
             name: String::new(),
             color: Some(details::COLORS[*rank].0),
+            details: None,
         });
         let document = document(vec![device("core", Vec::new())], Vec::new(), Vec::new());
         details::next_color(&document.with_vlans(own.collect()).unwrap())
