@@ -615,6 +615,52 @@ fn seule_la_page_montree_bouge_et_annuler_y_ramene() {
     assert!(shown > 30 && shared > 10, "{shown} {shared}");
 }
 
+/// À plusieurs pages, l'angle n'est pas essayé : la phrase le laisse comprendre, sans dire qu'il serait mieux.
+#[test]
+fn a_plusieurs_pages_la_phrase_dit_que_la_forme_des_cables_reste() {
+    let (mut kept, mut others) = (0, 0);
+    for seed in 0..60 {
+        for shape in SHAPES {
+            // Un tiers d'un réseau en grille, sur la première de deux pages.
+            let whole = site(seed, shape, true);
+            let pages = ["p1", "p2"].map(|name| Page {
+                id: id(name),
+                name: name.to_owned(),
+            });
+            let devices = whole.devices().iter().map(|device| Device {
+                page: Some(id("p1")),
+                ..device.clone()
+            });
+            let links = whole.links().iter().map(|link| Link {
+                page: Some(id("p1")),
+                ..link.clone()
+            });
+            let document = Document::paged("Grille", pages.to_vec(), devices.collect(), links.collect());
+            let mut session = looking(document.unwrap().with_cabling(whole.cabling()), 0);
+            let mut dice = Dice::new(seed + 3);
+            let chosen = whole.devices().iter().filter(|_| dice.next(3) == 0);
+            let chosen: Vec<ObjectId> = chosen.map(|device| device.id.clone()).collect();
+            session.select_only(chosen);
+            for how in [Tidy::ByRole, Tidy::Straighten] {
+                let said = go(&session, how).nothing().map(|said| said.to_string());
+                let Some(said) = said.filter(|said| said.starts_with("Rien de mieux")) else {
+                    continue;
+                };
+                // Déjà à angle, ou pour redresser, l'angle ne s'essaie pas non plus sur une seule page.
+                let expected = if how == Tidy::ByRole && shape != CableShape::Angled {
+                    kept += 1;
+                    "Rien de mieux trouvé avec cette forme de câbles."
+                } else {
+                    others += 1;
+                    "Rien de mieux trouvé."
+                };
+                assert_eq!(said, expected, "tirage {seed}, {shape:?}, {how:?}");
+            }
+        }
+    }
+    assert!(kept > 5 && others > 1, "{kept} {others}");
+}
+
 /// Un renvoi n'est pas un équipement : il ne se compte pas, et ne se range pas. Une fois la page rangée, il a la place de dire où il mène.
 #[test]
 fn les_renvois_se_lisent_et_ne_comptent_pas() {

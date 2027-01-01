@@ -8,7 +8,7 @@ use crate::session::{Refused, Session};
 use kyf_edit::{Command, Ids, Transaction};
 use kyf_layout::tiers::{self, Along, Fault, Flaws, Held};
 use kyf_layout::{Hints, Texts};
-use kyf_model::{CableShape, Cabling, Document, ObjectId, Position};
+use kyf_model::{CableShape, Cabling, Device, Document, ObjectId, Position};
 use std::collections::{HashMap, HashSet};
 use std::panic::resume_unwind;
 use std::sync::Arc;
@@ -129,6 +129,8 @@ impl Order {
         if first.moves.is_empty() {
             let still = if first.areas > 0 {
                 Still::Areas
+            } else if sheet.is_locked() {
+                Still::Locked
             } else {
                 Still::Ordered
             };
@@ -154,9 +156,8 @@ impl Order {
             });
             // Presque toujours utile avec des câbles droits ou courbes : autant le faire en même temps.
             // La forme des câbles est celle de tout le schéma : s'il a d'autres pages, elles changeraient aussi.
-            let can_bend =
-                self.document.cabling().shape != CableShape::Angled && self.document.page_count() < 2;
-            let bent = can_bend.then(|| scope.spawn(|| self.bent(stop)));
+            let bent = (self.is_bendable() && self.document.page_count() < 2)
+                .then(|| scope.spawn(|| self.bent(stop)));
             let first = sheet.draw(first, stop);
             // Un fil qui plante fait planter celui-ci : la fenêtre dit alors que le rangement n'a pas abouti.
             let before = before.join().unwrap_or_else(|panic| resume_unwind(panic));
@@ -197,8 +198,19 @@ impl Order {
                 ..self.preview(&sheet, best, &before)
             },
             (None, Some(angled)) => angled,
+            // Redresser n'essaie jamais l'angle : rien à en dire.
+            (None, None)
+                if self.wish.how == Tidy::ByRole && self.is_bendable() && self.document.page_count() > 1 =>
+            {
+                self.still(&sheet, Still::Kept)
+            }
             (None, None) => self.still(&sheet, Still::Unfound),
         }))
+    }
+
+    /// Vrai si les câbles ne sont pas déjà à angle.
+    fn is_bendable(&self) -> bool {
+        self.document.cabling().shape != CableShape::Angled
     }
 
     /// Le même rangement avec des câbles à angle. `None` : `stop` est passé à vrai.
@@ -425,11 +437,22 @@ impl<'a> Sheet<'a> {
         }
     }
 
-    /// Les verrouillés que l'on demandait de ranger.
-    fn locked(&self) -> Vec<Fixed> {
+    /// Ceux que l'on demandait de ranger.
+    fn aimed(&self) -> impl Iterator<Item = &Device> {
         let chosen: HashSet<&ObjectId> = self.order.wish.chosen.iter().collect();
-        let locked = self.page.devices().iter().filter(|device| device.locked);
-        let locked = locked.filter(|device| chosen.is_empty() || chosen.contains(&device.id));
+        let all = self.page.devices().iter();
+        all.filter(move |device| chosen.is_empty() || chosen.contains(&device.id))
+    }
+
+    /// Vrai si tous ceux-là sont verrouillés. Une page vidée pendant le calcul n'a rien de verrouillé.
+    fn is_locked(&self) -> bool {
+        let mut aimed = self.aimed().peekable();
+        aimed.peek().is_some() && aimed.all(|device| device.locked)
+    }
+
+    /// Ceux d'entre eux qui sont verrouillés.
+    fn locked(&self) -> Vec<Fixed> {
+        let locked = self.aimed().filter(|device| device.locked);
         let locked = locked.map(|device| Fixed {
             at: device.position,
             side: kyf_layout::side(device.size),

@@ -684,6 +684,80 @@ fn changer_de_page_ferme_l_apercu_et_arrete_le_calcul() {
     assert_eq!(*window.state().session().document(), before);
 }
 
+/// Ctrl+Page suiv. pendant le calcul : la page tourne, et rien n'arrive ensuite.
+#[test]
+fn ctrl_page_suivante_arrete_le_calcul() {
+    let mut window = paged();
+    window.state_mut().session_mut().go_to_page(0);
+    settle(&mut window);
+    window.state_mut().tidy_with(slow);
+    let before = Arc::clone(window.state().session().shared());
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.step();
+    window.key_press_modifiers(Modifiers::COMMAND, Key::PageDown);
+    window.step();
+    assert_eq!(window.state().session().page(), 1);
+    std::thread::sleep(Duration::from_millis(400));
+    window.run_steps(20);
+    for page in [1, 0] {
+        window.state_mut().session_mut().go_to_page(page);
+        settle(&mut window);
+        assert!(!is_shown(&window, BAND) && !message(&window).contains("Rangement"));
+        assert!(bar_button(&window, "Ajouter").is_some());
+    }
+    assert_eq!(*window.state().session().shared(), before);
+}
+
+/// À plusieurs pages, la forme des câbles ne change pas : la phrase le dit, et tient dans la plus petite fenêtre.
+#[test]
+fn rien_de_mieux_a_plusieurs_pages_se_lit_a_toutes_les_tailles() {
+    const UNFOUND: &str = "Rien de mieux trouvé avec cette forme de câbles.";
+    for size in [[470.0, 540.0], [620.0, 540.0], [1280.0, 800.0]] {
+        let whole = gridded();
+        let pages = [("p1", "Ensemble"), ("p2", "Étage")].map(|(id, name)| Page {
+            id: ObjectId::new(id),
+            name: name.to_owned(),
+        });
+        let first = Some(ObjectId::new("p1"));
+        let devices = whole.devices().iter().map(|device| Device {
+            page: first.clone(),
+            ..device.clone()
+        });
+        let links = whole.links().iter().map(|link| Link {
+            page: first.clone(),
+            ..link.clone()
+        });
+        let document = Document::paged("Grille", pages.to_vec(), devices.collect(), links.collect());
+        let document = document.unwrap().with_cabling(whole.cabling());
+        let mut window = open_askew(
+            builder(Theme::Light, size, 1.0),
+            document,
+            &["FW-0-0", "SRV-0-1", "SRV-0-3", "SW-0-0"],
+        );
+        let before = kept(&window);
+        show_menu(&mut window);
+        press(&mut window, BY_ROLE);
+        assert!(!is_shown(&window, BAND));
+        assert!(message(&window).contains(UNFOUND), "{}", message(&window));
+        let said = window.get_by_role_and_label(Role::Label, UNFOUND).rect();
+        assert!(
+            window.ctx.content_rect().shrink(11.0).contains_rect(said),
+            "{size:?} {said:?}"
+        );
+        // Une seule ligne.
+        assert!(said.height() < 34.0, "{size:?} {said:?}");
+        for island in ISLANDS {
+            assert!(
+                !said.intersects(area(&window, island)),
+                "{size:?} {island} {said:?}"
+            );
+        }
+        assert_eq!(kept(&window), before);
+    }
+}
+
 fn slow(order: Order, stop: &std::sync::atomic::AtomicBool) -> Result<Option<Preview>, Refused> {
     std::thread::sleep(Duration::from_millis(200));
     order.compute(stop)

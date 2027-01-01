@@ -112,12 +112,16 @@ pub struct Fixed {
 /// Pourquoi rien ne bougerait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Still {
-    /// Tout est en ordre, ou verrouillé.
+    /// Tout est en ordre, aux verrouillés près.
     Ordered,
+    /// Tous ceux que l'on demandait de ranger sont verrouillés.
+    Locked,
     /// Une zone couvrirait d'autres équipements.
     Areas,
     /// Le schéma se lirait moins bien. Ce n'est pas dire qu'il est au mieux : on n'a pas tout essayé.
     Unfound,
+    /// De même, mais sans avoir essayé des câbles à angle : d'autres pages changeraient aussi.
+    Kept,
 }
 
 /// La page remise en ordre, avant que l'on dise « Garder ».
@@ -184,12 +188,27 @@ impl Preview {
     pub fn nothing(&self) -> Option<Notice> {
         let said = match (self.still?, self.wish.how) {
             (Still::Unfound, _) => "Rien de mieux trouvé.",
+            (Still::Kept, _) => "Rien de mieux trouvé avec cette forme de câbles.",
             (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone aurait couvert d'autres équipements.",
-            _ if !self.locked.is_empty() => "Rien d'autre ne peut bouger\u{a0}: le reste est verrouillé.",
+            (Still::Locked, _) => "Rien ne peut bouger\u{a0}: tout est verrouillé.",
             (Still::Ordered, Tidy::Straighten) => "Tout est déjà en ligne.",
             (Still::Ordered, Tidy::ByRole) => "Tout est déjà rangé.",
         };
-        Some(texts::plain(said.to_owned()))
+        let mut said = said.to_owned();
+        // L'un d'eux peut être hors de sa rangée : on dit pourquoi il y est encore.
+        if let (Some(Still::Ordered), Some(stay)) = (self.still, self.stay()) {
+            said.push_str(&format!(" {stay}."));
+        }
+        Some(texts::plain(said))
+    }
+
+    /// Les verrouillés, en quelques mots. `None` : il n'y en a pas.
+    fn stay(&self) -> Option<String> {
+        match self.locked.len() {
+            0 => None,
+            1 => Some("1 verrouillé reste en place".to_owned()),
+            locked => Some(format!("{} verrouillés restent en place", count(locked))),
+        }
     }
 
     /// Le même aperçu avec des câbles à angle. `None` : ils n'y gagnent rien, ou le sont déjà.
@@ -216,10 +235,8 @@ impl Preview {
             1 => format!("1 équipement {done}"),
             _ => format!("{} équipements {done}s", count(moved)),
         };
-        match self.locked.len() {
-            0 => {}
-            1 => said.push_str(", 1 verrouillé reste en place"),
-            locked => said.push_str(&format!(", {} verrouillés restent en place", count(locked))),
+        if let Some(stay) = self.stay() {
+            said.push_str(&format!(", {stay}"));
         }
         said.push('.');
         match self.areas {
@@ -508,6 +525,41 @@ mod tests {
             assert_eq!(made.nothing().unwrap().to_string(), said, "{:?}", made.moves());
         }
         assert_eq!(why(&Session::new(Document::default())), Some(EMPTY));
+    }
+
+    /// Un verrouillé parmi d'autres n'empêche pas les autres de bouger : on ne dit pas que tout l'est.
+    #[test]
+    fn un_verrouille_parmi_d_autres_ne_fait_pas_dire_que_tout_l_est() {
+        let mut session = askew(true);
+        preview(&session, Tidy::ByRole).keep(&mut session).unwrap();
+        let said = |session: &Session, how| preview(session, how).nothing().unwrap().to_string();
+        assert_eq!(
+            said(&session, Tidy::ByRole),
+            "Tout est déjà rangé. 1 verrouillé reste en place."
+        );
+        assert_eq!(
+            said(&session, Tidy::Straighten),
+            "Tout est déjà en ligne. 1 verrouillé reste en place."
+        );
+
+        let locking = |names: &[&str]| {
+            let whole = session.document();
+            let devices = whole.devices().iter().map(|device| Device {
+                locked: names.contains(&device.id.as_str()),
+                ..device.clone()
+            });
+            let links = whole.links().to_vec();
+            Session::new(Document::new("Étoile", devices.collect(), links).unwrap())
+        };
+        let all = "Rien ne peut bouger\u{a0}: tout est verrouillé.";
+        for how in [Tidy::ByRole, Tidy::Straighten] {
+            assert_eq!(said(&locking(&["SW", "PC-1", "PC-2", "RTR"]), how), all);
+            // Seuls comptent ceux que l'on demande de ranger.
+            let mut some = locking(&["SW", "PC-2"]);
+            assert!(said(&some, how).ends_with(" 2 verrouillés restent en place."));
+            some.select_only(["SW", "PC-2"].map(ObjectId::new));
+            assert_eq!(said(&some, how), all);
+        }
     }
 
     #[test]
