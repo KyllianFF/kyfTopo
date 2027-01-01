@@ -74,11 +74,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ports et débits au bout de chaque câble à partir de 150 %.
 - Le survol montre les étiquettes qui attendaient leur place, et une bulle donne la liste entière des VLAN quand elle est abrégée.
 - La recherche trouve aussi un équipement par son adresse. Entrée le choisit et lui donne le clavier : les flèches et Suppr agissent sur lui.
-- Lecture des schémas de kyfRev (équipements et câbles de la première page), avec le compte de ce qui n'est pas repris.
+- Lecture des schémas de kyfRev, avec le compte de ce qui n'est pas repris.
 - Lecture des interfaces, débits, VLAN et adresses d'un schéma, et textes de ses étiquettes comme dans kyfRev : plages d'interfaces, agrégats, câbles parallèles, VLAN en version entière et courte.
 - Lecture des dessins draw.io, en clair ou compressés, page par page : équipements reconnus à leur icône, câbles, ports, VLAN et adresses quand le dessin les dit sans doute. Tout ce qui est approché ou laissé est compté, avec sa raison.
 - Lecture des dessins Visio (`.vsdx`), avec les mêmes règles et le même compte rendu : équipements reconnus au nom de leur forme, câbles collés ou posés, textes, adresses. Les fichiers avec macros et les anciens `.vsd` sont refusés, avec la marche à suivre. Aucune formule n'est évaluée. Pas encore essayée sur un vrai fichier de Visio.
-- « Importer un schéma… », « Ouvrir… », le dépôt sur la fenêtre et le lancement lisent aussi les schémas de kyfRev (`.json`, export « Modèle complet ») : chaque page devient un schéma. Le compte rendu nomme ce qui n'est pas repris : zones, notes, relations, câbles d'une page à une autre, et les informations comme le fabricant, le site ou les adresses MAC, sans jamais montrer leur valeur. Un câble vers un équipement absent est laissé, un support inconnu devient du cuivre, une page en double est réunie à l'autre : le compte rendu le dit.
+- « Importer un schéma… », « Ouvrir… », le dépôt sur la fenêtre et le lancement lisent aussi les schémas de kyfRev (`.json`, export « Modèle complet »). Le compte rendu nomme ce qui n'est pas repris, sans jamais montrer de valeur. Un câble vers un équipement absent est laissé, un support inconnu devient du cuivre, une page en double est réunie à l'autre : le compte rendu le dit.
 - « Importer un schéma… » lit les dessins draw.io et Visio : on dépose le fichier ou on le choisit, puis un compte rendu dit ce qui est repris, approché et laissé, avec le type de chaque forme inconnue à confirmer. Rien n'est posé avant « Garder », et le fichier d'origine ne change pas. Un fichier Visio à macros, protégé ou trop ancien dit comment en faire un fichier qui se lit.
 - Écriture d'un schéma en dessin draw.io, tel qu'il se voit : icônes, noms, adresses, câbles avec leurs coudes, étiquettes de ports et de VLAN, en clair ou en foncé. Noms et adresses peuvent être masqués, et ce que le schéma cache n'est pas dans le fichier. Pas encore ouvert dans draw.io.
 - Écriture d'un schéma en dessin Visio (`.vsdx`), avec les mêmes règles, le même masquage et le même compte rendu : icônes en tracés nets, câbles collés à leurs équipements, étiquettes, légende, en clair ou en foncé. Expérimental : jamais ouvert dans Visio.
@@ -96,6 +96,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Le format `.kyftopo` garde les détails des équipements, des ports, des câbles et des VLAN, la description du schéma et les points de la Revue ignorés. Rien ne les montre encore.
 - Masquer les noms ou les adresses à l'export vaut aussi pour ces détails.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
+- « Réorganiser » propose « Ranger par rôle… » : Internet en haut, puis les pare-feu et les routeurs, le cœur, les switchs, et enfin les serveurs, les postes, les bornes et les téléphones. Les câbles à angle passent par des couloirs, entre les rangées. L'aperçu compte les câbles qui passeront sur des icônes, et propose des câbles à angle s'ils les évitent. Une zone qui couvrirait d'autres équipements reste en place avec les siens. Des équipements remis en rangée valent quelques câbles de plus près d'une icône, mais jamais un nom caché ni un équipement sur un autre. Si le rangement n'y gagne qu'avec des câbles à angle, l'aperçu les montre ainsi et le dit avant « Garder ». Sinon : « Rien de mieux trouvé. » Avec plusieurs pages, la forme des câbles reste la même, et la phrase le dit.
+- « Redresser… » aligne ce qui est presque droit, sans changer la forme du schéma. Un plan déjà rangé n'y bouge pas.
+- Avant de ranger, un aperçu montre le résultat et les anciennes places. Rien ne change avant « Garder », et un seul Ctrl+Z rend tout. Un équipement verrouillé ne bouge pas ; si plusieurs équipements sont choisis, seuls eux bougent. Un câble plié à la main qui serait retracé est annoncé.
+- Ranger et redresser ne touchent que la page affichée : le même équipement garde sa place sur les autres. Un renvoi vers une autre page garde la place de dire où il mène.
 - Plusieurs pages par schéma : le bouton en haut à gauche les liste, les ajoute, les renomme, les range, les duplique et les retire. Ctrl+Page préc. et Ctrl+Page suiv. passent de l'une à l'autre.
 - Un câble qui continue sur une autre page finit par un renvoi : un clic y mène. Les images exportées le montrent.
 - « Montrer aussi sur… » pose un équipement sur une autre page sans le copier. « Retirer de cette page » le laisse ailleurs, « Retirer du schéma » l'enlève partout.
@@ -130,6 +134,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - En présentant, les listes de VLAN et de ports ne sont plus effacées à tort.
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 - Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
+- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- Importer un fichier de plusieurs pages donne un seul schéma avec toutes ses pages, depuis kyfRev, draw.io ou Visio. On choisit celles que l'on garde.
+- Un schéma repris de kyfRev garde les équipements présents sur plusieurs pages, les câbles d'une page à une autre, ses zones, ses notes et son inventaire. Les zones et les notes ne se voient pas encore.
+- Une page illisible n'arrête plus l'import : le compte rendu la nomme, et les autres arrivent.
+- Les relations d'un schéma de kyfRev sont comptées et restent dans son fichier d'origine.
 
 ### Corrigé
 
