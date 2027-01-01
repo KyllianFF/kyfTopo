@@ -191,12 +191,19 @@ impl Disk for SystemDisk {
     }
 
     fn lock(&self, path: &Path, make: bool) -> Result<Option<File>, Fault> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(make)
-            .truncate(false)
-            .open(path)?;
+        let open = |write| {
+            OpenOptions::new()
+                .read(true)
+                .write(write)
+                .create(make && write)
+                .truncate(false)
+                .open(path)
+        };
+        // On n'y écrit jamais : un verrou en lecture seule se prend aussi.
+        let file = open(true).or_else(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => open(false).map_err(|_| error),
+            _ => Err(error),
+        })?;
         match file.try_lock() {
             Ok(()) => Ok(Some(file)),
             Err(TryLockError::WouldBlock) => Ok(None),

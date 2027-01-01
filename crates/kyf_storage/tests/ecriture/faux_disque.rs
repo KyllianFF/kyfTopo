@@ -442,11 +442,8 @@ impl State {
 
     fn file(&self, path: &Path) -> Result<File, Fault> {
         let file = self.names.get(path).cloned();
-        file.ok_or(Fault::windows(if self.folders.contains(path.parent().unwrap()) {
-            2
-        } else {
-            3
-        }))
+        let is_near = path.parent().is_some_and(|folder| self.folders.contains(folder));
+        file.ok_or(Fault::windows(if is_near { 2 } else { 3 }))
     }
 
     /// Le fichier, s'il est celui-là et que rien ne le tient. Un autre a pu prendre son nom.
