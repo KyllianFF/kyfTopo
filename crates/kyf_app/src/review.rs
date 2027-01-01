@@ -8,6 +8,8 @@
 mod failure;
 mod vlan;
 
+pub(crate) use vlan::Set as VlanSet;
+
 use crate::addresses::{AddressBook, Clash, is_outside};
 use crate::texts::{count, named};
 use kyf_model::{Device, Document, ObjectId, one_line};
