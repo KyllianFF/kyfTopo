@@ -298,7 +298,7 @@ Comme un câble, une relation se dessine sur chaque page où ses deux équipemen
 | Champ | Défaut | Sens |
 |---|---|---|
 | `rule` | obligatoire | La règle de la revue, de 1 à 64 caractères. Une règle inconnue est gardée |
-| `objects` | `[]` | Ce dont elle parle, 64 au plus : `[objet]`, ou `[équipement, interface]` pour un port, comme le bout d'un câble |
+| `objects` | `[]` | Ce dont elle parle, 64 au plus : `[objet]`, ou `[équipement, interface]` pour un port, comme le bout d'un câble. Exemple : `[["d1"], ["d2", "i1"]]` |
 
 Un objet ou un port absent est permis : le point ne s'applique plus.
 
