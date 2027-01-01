@@ -14,6 +14,7 @@ pub fn plan(
     document: &Document,
     page: Option<&ObjectId>,
     places: &[(ObjectId, Position)],
+    frames: &[(ObjectId, Position, Extent)],
 ) -> Result<Transaction, Refusal> {
     let Some(rank) = document.page_rank(page) else {
         // Sans page dite, c'est la première : il y en a toujours une.
@@ -38,6 +39,14 @@ pub fn plan(
             moves.insert(&device.id, (from, to));
         }
     }
+    let mut framed: HashMap<&ObjectId, (Position, Extent)> = HashMap::with_capacity(frames.len());
+    for (id, at, size) in frames {
+        if !document.areas().iter().any(|area| area.id == *id) {
+            return Err(Refusal::UnknownObject(id.clone()));
+        }
+        shift::readable(*at)?;
+        framed.insert(id, (*at, *size));
+    }
     let page = Page { document, rank };
     let links = page.links(&moves);
     let retraced = links.iter().filter(|(_, is_lost)| *is_lost).count();
@@ -45,7 +54,7 @@ pub fn plan(
         patch: Patch {
             devices: page.devices(&moves),
             links: links.into_iter().map(|(change, _)| change).collect(),
-            areas: page.areas(&moves),
+            areas: page.areas(&moves, &framed),
             relations: page.relations(&moves),
             ..Patch::default()
         },
@@ -159,7 +168,11 @@ impl Page<'_> {
 
     /// Les zones suivent leurs équipements, avec les mêmes marges autour d'eux, et autour des zones qu'elles contiennent. Une zone
     /// verrouillée reste, une zone vide aussi.
-    fn areas(&self, moves: &HashMap<&ObjectId, Move>) -> Vec<Change<Area>> {
+    fn areas(
+        &self,
+        moves: &HashMap<&ObjectId, Move>,
+        framed: &HashMap<&ObjectId, (Position, Extent)>,
+    ) -> Vec<Change<Area>> {
         let areas = self.document.areas().iter().enumerate();
         let mut areas: Vec<(usize, &Area)> = areas
             .filter(|(_, area)| self.is_here(area.page.as_ref()))
@@ -182,7 +195,9 @@ impl Page<'_> {
                 continue;
             }
             let stays = area.locked || places.iter().all(|(from, to)| from == to);
-            let after = if stays {
+            let after = if let Some((at, size)) = framed.get(&area.id).filter(|_| !area.locked) {
+                framed_as(area, *at, *size)
+            } else if stays {
                 area.clone()
             } else {
                 let inner = followed.iter().filter(|(own, _)| surrounds(area, own));
@@ -208,6 +223,30 @@ impl Page<'_> {
         }
         changes.sort_by_key(|change| change.before.as_ref().map(|(rank, _)| *rank));
         changes
+    }
+}
+
+/// Cette zone, avec ce cadre ramené dans les bornes du plan.
+fn framed_as(area: &Area, at: Position, size: Extent) -> Area {
+    let exact = |value: f64| (value * 1e6).round() / 1e6 + 0.0;
+    let place = |value: f64| exact(value).clamp(-MAX_COORDINATE, MAX_COORDINATE);
+    let side = |value: f64, old: f64| {
+        if value.is_finite() {
+            exact(value).clamp(MIN_SIDE, MAX_SIDE)
+        } else {
+            old
+        }
+    };
+    Area {
+        position: Position {
+            x: place(at.x),
+            y: place(at.y),
+        },
+        size: Extent {
+            width: side(size.width, area.size.width),
+            height: side(size.height, area.size.height),
+        },
+        ..area.clone()
     }
 }
 
@@ -325,6 +364,7 @@ mod tests {
         let command = Command::Place {
             page: page.map(id),
             places: places.iter().map(|(name, x, y)| (id(name), at(*x, *y))).collect(),
+            areas: Vec::new(),
             shape: None,
         };
         planned(document, &command, &mut Ids::seeded(1)).unwrap()
@@ -355,6 +395,7 @@ mod tests {
         let command = Command::Place {
             page: None,
             places: vec![(id("loin"), at(500.0, 0.0))],
+            areas: Vec::new(),
             shape: Some(CableShape::Angled),
         };
         let done = planned(&document, &command, &mut Ids::seeded(1)).unwrap();
@@ -382,6 +423,7 @@ mod tests {
             let command = Command::Place {
                 page: page.map(id),
                 places: vec![(id(name), at(x, 0.0))],
+                areas: Vec::new(),
                 shape: None,
             };
             planned(&document(), &command, &mut Ids::seeded(1)).unwrap_err()

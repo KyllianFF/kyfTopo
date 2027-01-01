@@ -4,10 +4,11 @@
 //! colonnes. Deux lignes restent ensuite à cette distance au moins : le même plan, redressé encore, ne bouge plus.
 
 use super::place::{Boxes, area, point};
-use super::{Foot, Held, Scope, is_stopped};
+use super::zones::Zones;
+use super::{Foot, Held, Places, Scope, is_stopped};
 use crate::Texts;
 use crate::body::side;
-use kyf_model::{Document, ObjectId, Position};
+use kyf_model::{Document, ObjectId};
 use kyf_scene::Point;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::AtomicBool;
@@ -47,7 +48,7 @@ pub fn straighten(
     held: &Held,
     along: Along,
     stop: &AtomicBool,
-) -> Option<Vec<(ObjectId, Position)>> {
+) -> Option<Places> {
     let scope = Scope::new(document, &Texts::default(), chosen, held);
     let mut places: Vec<Point> = document
         .devices()
@@ -70,8 +71,11 @@ pub fn straighten(
             break;
         }
     }
-    let places: Vec<Option<Point>> = places.into_iter().map(Some).collect();
-    Some(scope.moved(&places))
+    let mut places: Vec<Option<Point>> = places.into_iter().map(Some).collect();
+    if !document.areas().is_empty() {
+        Zones::new(&scope).part(&mut places, |rank| !scope.yields[rank], false, stop)?;
+    }
+    Some(scope.placed(&places))
 }
 
 /// Au millionième, comme à la lecture d'un fichier.

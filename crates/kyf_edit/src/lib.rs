@@ -45,7 +45,7 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_AREA_NAME,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, Extent, LabelSettings, Lacp, MAX_AREA_NAME,
     MAX_MEMBERS, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode,
     Position, Speed, Status, VlanId, VlanList,
 };
@@ -80,6 +80,8 @@ pub enum Command {
         page: Option<ObjectId>,
         /// La nouvelle place de chacun. Hors du plan, elle est ramenée au bord.
         places: Vec<(ObjectId, Position)>,
+        /// Le milieu et les côtés de zones de cette page, déjà calculés. Une verrouillée reste ; les autres suivent ce qu'elles contiennent.
+        areas: Vec<(ObjectId, Position, Extent)>,
         /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
         shape: Option<CableShape>,
     },
@@ -805,8 +807,13 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
-        Command::Place { page, places, shape } => {
-            let mut done = place::plan(document, page.as_ref(), places)?;
+        Command::Place {
+            page,
+            places,
+            areas,
+            shape,
+        } => {
+            let mut done = place::plan(document, page.as_ref(), places, areas)?;
             if let Some(shape) = shape {
                 done.patch.settings = view::plan(document, ViewSetting::Shape(*shape)).patch.settings;
             }

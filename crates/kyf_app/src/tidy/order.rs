@@ -5,9 +5,9 @@ use crate::following::Passing;
 use crate::plan::{Draft, Plan, Version};
 use crate::session::{Refused, Session};
 use kyf_edit::{Command, Ids, Transaction};
-use kyf_layout::tiers::{self, Along, Fault, Flaws, Held};
+use kyf_layout::tiers::{self, Along, Fault, Flaws, Held, Places};
 use kyf_layout::{Hints, Texts, area_frame};
-use kyf_model::{Area, CableShape, Cabling, Device, Document, ObjectId, Position};
+use kyf_model::{Area, CableShape, Cabling, Device, Document, Extent, ObjectId, Position};
 use kyf_scene::{Point, Rect};
 use std::collections::{HashMap, HashSet};
 use std::panic::resume_unwind;
@@ -16,11 +16,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 /// Essais pour que les zones ne couvrent personne de plus. D'ordinaire, un ou deux suffisent ; au-delà, rien ne bouge.
-const TRIES: usize = 16;
+const TRIES: usize = 22;
+/// Les derniers d'entre eux ne rangent plus rien : ils ne font que tenir les noms dans leurs zones.
+const LAST: usize = 6;
 /// Essais pour redresser sans ceux que cela mettrait sous un câble, avant d'y renoncer.
 const MENDS: usize = 6;
 /// Combien de fois reprendre le résultat, pour que la même demande n'y trouve plus rien à faire.
 const AGAIN: usize = 8;
+
+/// Dessins essayés pour que les noms tiennent dans leurs zones : un nom change parfois de côté quand la place change.
+const DRAWINGS: usize = 6;
 
 /// Ce qui a été demandé, sans le schéma : de quoi le redemander si celui-ci change.
 #[derive(Clone, Debug)]
@@ -122,7 +127,7 @@ impl Order {
         let Some(first) = sheet.lay(Along::Both, &HashSet::new(), stop)? else {
             return Ok(None);
         };
-        if first.moves.is_empty() {
+        if first.is_idle() {
             let still = if first.is_held {
                 Still::Areas
             } else if sheet.is_locked() {
@@ -132,8 +137,8 @@ impl Order {
             };
             return Ok(Some(self.still(&sheet, still)));
         }
-        if self.wish.how == Tidy::Straighten {
-            let Some(is_ranged) = sheet.is_ranged(stop) else {
+        if self.wish.how == Tidy::Straighten && !first.is_resized {
+            let Some(is_ranged) = sheet.is_ranged(stop)? else {
                 return Ok(None);
             };
             if is_ranged {
@@ -172,7 +177,7 @@ impl Order {
             Arc::new(plan)
         };
         let best = match self.best(&sheet, first, (&flaws, faults), stop)? {
-            Some(best) => Some(self.settled(&sheet, best, stop)?).filter(|best| !best.laid.moves.is_empty()),
+            Some(best) => Some(self.settled(&sheet, best, stop)?).filter(|best| !best.laid.is_idle()),
             None => None,
         };
         let bent = bent.filter(|bent| match &best {
@@ -226,7 +231,7 @@ impl Order {
     ) -> Result<Option<Preview>, Refused> {
         // Tous les câbles changent d'allure : il faut y gagner.
         let is_better = bent.flaws.gains_on(before) && self.is_worth(&bent.flaws, before);
-        if bent.laid.moves.is_empty() || !is_better {
+        if bent.laid.is_idle() || !is_better {
             return Ok(None);
         }
         let sheet = Sheet::new(self, Some(CableShape::Angled));
@@ -234,7 +239,8 @@ impl Order {
         Ok(Some(self.preview(&sheet, bent, plan)))
     }
 
-    /// Vrai si ce plan se propose à la place de l'autre. Redresser retouche un plan qui convient : il ne l'abîme en rien. Ranger le refait :
+    /// Vrai si ce plan se propose à la place de l'autre. Redresser retouche un plan qui convient : il ne l'abîme en rien, sauf pour
+    /// faire tenir un nom dans sa zone : voir [`Self::best`]. Ranger le refait :
     /// l'aperçu compte ce qu'il en coûte, et c'est à l'utilisateur d'en juger.
     fn is_worth(&self, after: &Flaws, before: &Flaws) -> bool {
         match self.wish.how {
@@ -260,11 +266,28 @@ impl Order {
         }
         let known: HashSet<Fault> = known.into_iter().collect();
         let mut held: HashSet<ObjectId> = HashSet::new();
-        let mut faults = first.faults;
-        let mut moves = first.laid.moves;
-        let ways = std::iter::repeat_n(None, MENDS).chain([Some(Along::Rows), Some(Along::Columns)]);
+        let mut faults = first.faults.clone();
+        let mut moves = first.laid.moves.clone();
+        let ways = std::iter::repeat_n(None, MENDS);
+        let mut ways: Vec<Option<Along>> = ways.chain([Some(Along::Rows), Some(Along::Columns)]).collect();
+        if !sheet.page.areas().is_empty() {
+            // Enfin sans rien aligner : au moins, les noms tiennent dans leurs zones.
+            ways.push(Some(Along::Both));
+        }
+        // Un câble de plus sur un nom se rachète par un nom de moins qui déborde, mais seulement faute de mieux.
+        let clears = |flaws: &Flaws| flaws.spilled < before.spilled && flaws.gains_on(before);
+        let mut fallback: Option<Drawn> = None;
+        let mut keep = |drawn: Drawn| {
+            let least = fallback.as_ref().map_or(before.spilled, |own| own.flaws.spilled);
+            if clears(&drawn.flaws) && drawn.flaws.spilled < least {
+                fallback = Some(drawn);
+            }
+        };
+        keep(first);
         for way in ways {
-            if way.is_some() {
+            if way == Some(Along::Both) {
+                held = sheet.page.devices().iter().map(|own| own.id.clone()).collect();
+            } else if way.is_some() {
                 held.clear();
             } else {
                 let guilty = guilty(&sheet.page, &faults, &known, &moves);
@@ -276,7 +299,7 @@ impl Order {
             let Some(laid) = sheet.lay(way.unwrap_or(Along::Both), &held, stop)? else {
                 return Ok(None);
             };
-            if laid.moves.is_empty() {
+            if laid.is_idle() {
                 faults.clear();
                 continue;
             }
@@ -286,9 +309,10 @@ impl Order {
             if self.is_worth(&drawn.flaws, before) {
                 return Ok(Some(drawn));
             }
-            (faults, moves) = (drawn.faults, drawn.laid.moves);
+            (faults, moves) = (drawn.faults.clone(), drawn.laid.moves.clone());
+            keep(drawn);
         }
-        Ok(None)
+        Ok(fallback)
     }
 
     /// Le même, repris jusqu'à ce que la demande, refaite sur lui, n'y change plus rien : un seul passage suffit.
@@ -312,7 +336,7 @@ impl Order {
             let Some(laid) = next.lay(Along::Both, &HashSet::new(), stop)? else {
                 break;
             };
-            if laid.moves.is_empty() {
+            if laid.is_idle() {
                 break;
             }
             let Some(drawn) = next.draw(laid, stop) else {
@@ -325,7 +349,8 @@ impl Order {
             let places = moved(&sheet.page, &drawn.laid.after);
             let (one, other) = (&best.laid, &drawn.laid);
             let held = (one.areas.max(other.areas), one.is_held || other.is_held);
-            let laid = sheet.place(places, held)?;
+            let areas = resized(&sheet.page, &drawn.laid.after);
+            let laid = sheet.place(places, areas, held)?;
             if laid.after != drawn.laid.after {
                 break;
             }
@@ -339,6 +364,7 @@ impl Order {
         let command = Command::Place {
             page: None,
             places: Vec::new(),
+            areas: Vec::new(),
             shape: None,
         };
         Preview {
@@ -406,6 +432,17 @@ struct Laid {
     areas: usize,
     /// Vrai s'il y en a, même vides.
     is_held: bool,
+    /// Vrai si le cadre d'une zone change.
+    is_resized: bool,
+    /// Son dessin, s'il a fallu le faire pour trouver ces places.
+    drawn: Option<(Plan, Flaws, Vec<Fault>)>,
+}
+
+impl Laid {
+    /// Vrai si rien n'y change.
+    fn is_idle(&self) -> bool {
+        self.moves.is_empty() && !self.is_resized
+    }
 }
 
 /// Les mêmes, dessinées.
@@ -468,13 +505,16 @@ impl<'a> Sheet<'a> {
     }
 
     /// Vrai si « Ranger par rôle » laisserait tout le schéma comme il est. `None` : `stop` est passé à vrai.
-    fn is_ranged(&self, stop: &AtomicBool) -> Option<bool> {
-        let places = tiers::by_role(&self.page, &self.texts, &[], &Held::default(), stop)?;
-        Some(places.is_empty())
+    fn is_ranged(&self, stop: &AtomicBool) -> Result<Option<bool>, Refused> {
+        if self.page.areas().is_empty() {
+            let places = tiers::by_role(&self.page, &self.texts, &[], &Held::default(), stop);
+            return Ok(places.map(|places| places.devices.is_empty()));
+        }
+        let laid = self.lay_as((Tidy::ByRole, &[], Along::Both), &HashSet::new(), stop)?;
+        Ok(laid.map(|laid| laid.moves.is_empty() && !laid.is_held))
     }
 
-    /// Cherche des places. Une zone suit ses équipements ; si elle ne le peut pas, elle reste en place avec les siens, et l'on
-    /// recommence sans eux. `still` : d'autres équipements qui restent. `None` : `stop` est passé à vrai.
+    /// Cherche des places. `still` : d'autres équipements qui restent. `None` : `stop` est passé à vrai.
     fn lay(
         &self,
         along: Along,
@@ -482,18 +522,98 @@ impl<'a> Sheet<'a> {
         stop: &AtomicBool,
     ) -> Result<Option<Laid>, Refused> {
         let Wish { how, chosen, .. } = &self.order.wish;
+        self.lay_as((*how, chosen, along), still, stop)
+    }
+
+    /// Les mêmes, pour cette demande. Avec des zones, les noms se mesurent tels que dessinés, et l'on recommence si l'un d'eux déborde.
+    fn lay_as(
+        &self,
+        ask: (Tidy, &[ObjectId], Along),
+        still: &HashSet<ObjectId>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Laid>, Refused> {
+        if self.page.areas().is_empty() {
+            return self.seek(ask, still, &[], stop);
+        }
+        let mut rooms: Vec<Rect> = Vec::new();
+        let mut best: Option<(usize, Laid)> = None;
+        for turn in 0..DRAWINGS {
+            let Some(laid) = self.seek(ask, still, &rooms, stop)? else {
+                return Ok(None);
+            };
+            let Some(drawn) = self.draw(laid, stop) else {
+                return Ok(None);
+            };
+            let Drawn {
+                laid,
+                plan,
+                flaws,
+                faults,
+            } = drawn;
+            let mut seen = tiers::occupied(&laid.after, &plan.labels(), plan.scene());
+            let spilled = flaws.spilled;
+            if best.as_ref().is_none_or(|(least, _)| spilled < *least) {
+                let drawn = Some((plan, flaws, faults));
+                best = Some((spilled, Laid { drawn, ..laid }));
+            }
+            if spilled == 0 {
+                break;
+            }
+            // Un nom qui va d'un côté à l'autre finit par garder la place des deux.
+            if turn > 1 {
+                let wider = seen.iter().zip(&rooms).map(|(one, other)| one.union(other));
+                seen = wider.collect();
+            }
+            if seen == rooms {
+                break;
+            }
+            rooms = seen;
+        }
+        Ok(best.map(|(_, laid)| laid))
+    }
+
+    /// Une zone suit ses équipements ; si elle ne le peut pas, elle reste en place avec les siens, et l'on recommence sans eux.
+    /// `rooms` : ce qu'occupe chaque équipement, s'il est déjà mesuré.
+    fn seek(
+        &self,
+        (how, chosen, along): (Tidy, &[ObjectId], Along),
+        still: &HashSet<ObjectId>,
+        rooms: &[Rect],
+        stop: &AtomicBool,
+    ) -> Result<Option<Laid>, Refused> {
         let (page, areas) = (&self.page, self.page.areas());
         let mut held = Held {
             areas: Vec::new(),
             devices: still.iter().collect(),
+            frozen: Vec::new(),
+            rooms,
         };
         let mut kept: HashSet<usize> = HashSet::new();
+        let mut frozen: HashSet<usize> = HashSet::new();
+        if how == Tidy::ByRole {
+            // Ce qui est dans une zone verrouillée n'en sort pas. Celles qui ont des équipements en commun avec elle restent donc aussi.
+            let stuck = page.devices().iter().filter(|own| {
+                let mut areas = areas.iter();
+                areas.any(|area| area.locked && area.holds(own.position))
+            });
+            let stuck: Vec<Position> = stuck.map(|own| own.position).collect();
+            let all = areas.iter().enumerate();
+            for (rank, area) in all.filter(|(_, area)| stuck.iter().any(|at| area.holds(*at))) {
+                kept.insert(rank);
+                held.areas.push(area);
+            }
+        }
         // Une zone vide est en place de toute façon : elle ne se compte pas.
         let is_full = |area: &usize| page.devices().iter().any(|own| areas[*area].holds(own.position));
-        for turn in 0..=TRIES {
+        let (mut turn, mut is_last) = (0, false);
+        while turn <= TRIES {
             let places = if turn == TRIES {
-                Some(Vec::new())
-            } else if *how == Tidy::Straighten {
+                Some(Places::default())
+            } else if is_last {
+                // Faute de mieux, sans rien ranger : ce qui s'écrit tient dans sa zone.
+                held.devices = page.devices().iter().map(|own| &own.id).collect();
+                tiers::straighten(page, chosen, &held, along, stop)
+            } else if how == Tidy::Straighten {
                 tiers::straighten(page, chosen, &held, along, stop)
             } else {
                 tiers::by_role(page, &self.texts, chosen, &held, stop)
@@ -501,20 +621,47 @@ impl<'a> Sheet<'a> {
             let Some(places) = places else {
                 return Ok(None);
             };
-            let full = kept.iter().filter(|area| is_full(area)).count();
-            let laid = self.place(places, (full, !kept.is_empty()))?;
+
+            let frames = places.areas.iter().map(|(rank, frame)| {
+                let size = Extent {
+                    width: frame.width(),
+                    height: frame.height(),
+                };
+                let middle = frame.center();
+                let at = Position {
+                    x: middle.x,
+                    y: middle.y,
+                };
+                (areas[*rank].id.clone(), at, size)
+            });
+            let mut laid = self.place(places.devices, frames.collect(), (0, !kept.is_empty()))?;
+            let is_still = |area: &&usize| {
+                let mut moves = laid.moves.iter();
+                is_full(area) && !moves.any(|own| areas[**area].holds(own.from))
+            };
+            laid.areas = kept.iter().filter(is_still).count();
             let astray = astray(page, &laid);
             if astray.is_empty() {
                 return Ok(Some(laid));
             }
+            let mut is_new = false;
             for (area, device) in astray {
                 // Redresser ne contourne pas une zone : c'est alors celui qui y entrerait qui reste aussi.
+                let device = device.map(|device| &page.devices()[device].id);
                 if kept.insert(area) {
                     held.areas.push(&areas[area]);
-                } else if let Some(device) = device {
-                    held.devices.insert(&page.devices()[device].id);
+                } else if device.is_some_and(|device| held.devices.insert(device)) {
+                    // Il reste, et sa zone aussi.
+                } else if frozen.insert(area) {
+                    held.frozen.push(&areas[area]);
+                } else {
+                    continue;
                 }
+                is_new = true;
             }
+            // Sans rien de plus à laisser, le même essai donnerait la même chose.
+            turn = if is_new || !is_last { turn + 1 } else { TRIES };
+            is_last |= !is_new || turn + LAST >= TRIES;
         }
         Ok(None)
     }
@@ -523,6 +670,7 @@ impl<'a> Sheet<'a> {
     fn place(
         &self,
         places: Vec<(ObjectId, Position)>,
+        frames: Vec<(ObjectId, Position, Extent)>,
         (areas, is_held): (usize, bool),
     ) -> Result<Laid, Refused> {
         let document = &self.order.document;
@@ -537,6 +685,7 @@ impl<'a> Sheet<'a> {
         let command = Command::Place {
             page: document.pages().get(self.order.rank).map(|page| page.id.clone()),
             places,
+            areas: frames,
             shape: self.shape,
         };
         // Aucun identifiant ne se tire pour déplacer.
@@ -547,15 +696,25 @@ impl<'a> Sheet<'a> {
             command,
             moves,
             done,
+            is_resized: after.areas() != self.page.areas(),
             after,
             whole,
             areas,
             is_held,
+            drawn: None,
         })
     }
 
     /// Dessine ces places : les câbles à angle prennent les couloirs qu'elles leur laissent. `None` : `stop` est passé à vrai.
-    fn draw(&self, laid: Laid, stop: &AtomicBool) -> Option<Drawn> {
+    fn draw(&self, mut laid: Laid, stop: &AtomicBool) -> Option<Drawn> {
+        if let Some((plan, flaws, faults)) = laid.drawn.take() {
+            return Some(Drawn {
+                laid,
+                plan,
+                flaws,
+                faults,
+            });
+        }
         let (page, memory) = (&laid.after, &self.order.memory);
         let moved = laid.moves.iter().map(|own| &own.id).collect();
         let kept: HashMap<&ObjectId, _> = memory.routes(page).collect();
@@ -596,6 +755,15 @@ fn moved(before: &Document, after: &Document) -> Vec<(ObjectId, Position)> {
     let pairs = before.devices().iter().zip(after.devices());
     let moved = pairs.filter(|(old, new)| old.position != new.position);
     moved.map(|(_, new)| (new.id.clone(), new.position)).collect()
+}
+
+/// Les zones dont le cadre a changé d'un état de la page à l'autre.
+fn resized(before: &Document, after: &Document) -> Vec<(ObjectId, Position, Extent)> {
+    let pairs = before.areas().iter().zip(after.areas());
+    let changed = pairs.filter(|(old, new)| old != new);
+    changed
+        .map(|(_, new)| (new.id.clone(), new.position, new.size))
+        .collect()
 }
 
 /// Les zones qui ne peuvent pas suivre : le rang de chacune, et celui de l'équipement en cause, s'il y en a un.

@@ -443,7 +443,12 @@ pub(crate) fn check_read(
     ];
     for note in page.report.notes() {
         let is_odd = note.reason == drawio::Reason::CableText && note.count == odd;
-        assert!(is_odd || sure.contains(&note.reason), "{name} : {note:?}");
+        // Une zone ne se relit pas encore de draw.io ni de Visio : chacune se dit.
+        let is_zone = note.reason == drawio::Reason::Zone && note.count == document.areas().len();
+        assert!(
+            is_odd || is_zone || sure.contains(&note.reason),
+            "{name} : {note:?}"
+        );
     }
     assert_eq!(shown.devices, before.devices.len());
     assert_eq!(shown.links, before.links.len());

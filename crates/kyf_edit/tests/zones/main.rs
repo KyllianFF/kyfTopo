@@ -238,6 +238,48 @@ fn une_zone_verrouillee_garde_sa_place_et_ne_se_retire_pas() {
     assert!(!find(&done(&start, &lock(false)), "salle").locked);
 }
 
+/// Ranger calcule lui-même le cadre de ses zones : il s'applique tel quel, sauf à une verrouillée, et Annuler le remet.
+#[test]
+fn une_zone_prend_le_cadre_calcule_avec_ses_equipements() {
+    let start = document();
+    let place = |areas: Vec<(ObjectId, Position, Extent)>| Command::Place {
+        page: None,
+        places: vec![(id("a"), at(-70.0, 0.0))],
+        areas,
+        shape: None,
+    };
+    let framed = (id("salle"), at(-10.0, 15.0), size(320.0, 210.0));
+    let command = place(vec![framed.clone()]);
+    let after = done(&start, &command);
+    let room = find(&after, "salle");
+    assert_eq!((room.position, room.size), (framed.1, framed.2));
+    // Le site n'a pas de cadre calculé : il suit ce qu'il contient, comme avant.
+    assert!(find(&after, "site").size.width > 600.0);
+    let undo = planned(&start, &command).patch.reversed();
+    assert_eq!(after.apply(&undo).unwrap(), start);
+    // Sans que personne ne bouge, le cadre change aussi.
+    let mut alone = command.clone();
+    if let Command::Place { places, .. } = &mut alone {
+        places.clear();
+    }
+    assert_eq!(find(&done(&start, &alone), "salle").size, framed.2);
+    // Hors du plan, il est ramené au bord ; une zone inconnue se refuse.
+    let huge = place(vec![(id("salle"), at(1e12, 0.0), size(1e12, 1.0))]);
+    let room = find(&done(&start, &huge), "salle").clone();
+    assert_eq!((room.position.x, room.size.width), (MAX_COORDINATE, MAX_SIDE));
+    let unknown = place(vec![(id("nulle"), at(0.0, 0.0), size(80.0, 80.0))]);
+    assert_eq!(
+        plan(&start, &unknown, &mut Ids::seeded(1)).unwrap_err(),
+        Refusal::UnknownObject(id("nulle"))
+    );
+    let lock = Command::Areas(AreaCommand::Set {
+        objects: ids("salle"),
+        setting: AreaSetting::Locked(true),
+    });
+    let locked = done(&start, &lock);
+    assert_eq!(find(&done(&locked, &command), "salle"), find(&locked, "salle"));
+}
+
 #[test]
 fn retirer_une_zone_ne_retire_rien_d_autre() {
     let start = document();

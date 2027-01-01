@@ -302,7 +302,11 @@ impl Draft {
         let plan = self.drawn(layout.clone());
         let labels = plan.labels();
         let written = Written::new(&labels, &plan.scene);
-        let (flaws, faults) = tiers::examine(&document, &layout, written, 1.0);
+        let (mut flaws, faults) = tiers::examine(&document, &layout, written, 1.0);
+        if !document.areas().is_empty() {
+            let occupied = tiers::occupied(&document, &labels, &plan.scene);
+            flaws.spilled = tiers::spills(&document, &occupied);
+        }
         drop(labels);
         (plan, flaws, faults)
     }

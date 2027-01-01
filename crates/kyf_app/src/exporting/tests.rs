@@ -801,6 +801,68 @@ fn le_titre_d_une_zone_se_masque_dans_chaque_format() {
     }
 }
 
+/// Un schéma de kyfRev avec une salle dans un site : les deux zones se voient où kyfRev les mettait, autour des mêmes équipements, et
+/// sortent dans chaque dessin.
+#[test]
+fn les_zones_reprises_de_kyfrev_se_voient_et_s_exportent() {
+    use kyf_scene::{Point, Rect, Shape};
+    let source = r##"{ "format": 4, "pages": [{ "id": "p1", "nom": "Plan" }],
+        "equipements": [
+            { "id": "a", "page": "p1", "type": "switch", "nom": "SW-Quokka", "position": { "x": 100, "y": 100 } },
+            { "id": "b", "page": "p1", "type": "serveur", "nom": "SRV-Gnou", "position": { "x": 500, "y": 120 } },
+            { "id": "c", "page": "p1", "type": "internet", "nom": "Internet", "position": { "x": 100, "y": -300 } }],
+        "liens": [{ "id": "l", "de": "a", "vers": "b" }, { "id": "m", "de": "c", "vers": "a" }],
+        "groupes": [
+            { "id": "s", "page": "p1", "genre": "site", "nom": "Site de Lyrane", "position": { "x": -40, "y": -20 },
+              "largeur": 760, "hauteur": 320, "couleur": "#a04020" },
+            { "id": "z", "page": "p1", "genre": "salle", "nom": "Salle B12", "position": { "x": 400, "y": 20 },
+              "largeur": 260, "hauteur": 220, "forme": "arrondi" }] }"##;
+    let read = kyf_exchange::kyfrev::read_with(source.as_bytes(), |_| true).unwrap();
+    let document = Document::clone(&read.document);
+    let session = Session::new(document.clone());
+    let frames = [
+        ("Site de Lyrane", [-40.0, -20.0, 720.0, 300.0], "ab"),
+        ("Salle B12", [400.0, 20.0, 660.0, 240.0], "b"),
+    ];
+    for (name, [left, top, right, bottom], held) in frames {
+        let area = document.areas().iter().find(|area| area.name == name).unwrap();
+        let items = session.plan().scene().items.iter();
+        let own: Vec<&Shape> = items
+            .filter(|item| *item.object == *area.id.as_str())
+            .map(|item| &item.shape)
+            .collect();
+        let frame = own.iter().find_map(|shape| match shape {
+            Shape::Area(frame) => Some(frame.rect),
+            _ => None,
+        });
+        let wanted = Rect::from_points(Point::new(left, top), Point::new(right, bottom));
+        assert_eq!(frame, Some(wanted), "{name}");
+        assert!(own.iter().any(|shape| matches!(shape, Shape::Title(_))), "{name}");
+        let inside = document.devices().iter().filter(|own| area.holds(own.position));
+        let inside: String = inside.map(|own| own.id.as_str()).collect();
+        assert_eq!(inside, held, "{name}");
+    }
+    let bare = document.clone().with_areas(Vec::new()).unwrap();
+    for format in Format::ALL.into_iter().filter(|own| *own != Format::Csv) {
+        let file = made(document.clone(), format, NOTHING);
+        assert!(
+            !file.changes.iter().any(|line| line.contains("zones")),
+            "{format:?}"
+        );
+        assert_ne!(
+            file.bytes,
+            made(bare.clone(), format, NOTHING).bytes,
+            "{format:?}"
+        );
+        if format != Format::Png {
+            let texts = all_of(&file.bytes).concat();
+            for (name, ..) in frames {
+                assert!(texts.contains(name), "{format:?} : {name}");
+            }
+        }
+    }
+}
+
 /// Un nom ou une adresse de la deuxième page, répété sur la première : il ne sort d'aucun export, et rien ne reste à dire.
 #[test]
 fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {

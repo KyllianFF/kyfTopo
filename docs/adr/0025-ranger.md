@@ -26,11 +26,15 @@
 
 **Sinon des câbles à angle, sinon rien.** Si le rangement n'y gagne pas avec la forme actuelle des câbles, mais y gagne à angle, l'aperçu les montre à angle et le bandeau le dit avant « Garder ». Sinon : « Rien de mieux trouvé. » On n'a pas tout essayé, et on ne dit donc pas que c'est au mieux. « Tout est déjà rangé. » ne se dit que d'un plan que Ranger laisserait exactement comme il est ; s'il a des verrouillés, la phrase ajoute qu'ils restent en place.
 
-**Redresser n'abîme rien.** Il retouche un plan qui convient : jamais un câble de plus sur une icône, ni plus de gêne en tout. Il laisse donc en place ceux qui se retrouveraient sous un câble, et ne change pas la forme des câbles. Au-delà de cent mille passages, le compte exact s'arrête.
+**Redresser n'abîme rien.** Il retouche un plan qui convient : jamais un câble de plus sur une icône, ni plus de gêne en tout. Il laisse donc en place ceux qui se retrouveraient sous un câble, et ne change pas la forme des câbles. Seule exception, faute de mieux : un nom qui ne déborde plus de sa zone vaut un câble de plus sur un nom. Au-delà de cent mille passages, le compte exact s'arrête.
 
 **Les câbles qui passeront sur des icônes se comptent dans le bandeau.** Si des câbles à angle les évitent tous, il propose d'y passer. C'est un autre aperçu, et toujours un seul Ctrl+Z.
 
 **Une zone n'englobe jamais quelqu'un de plus.** Elle suit ses équipements avec les mêmes marges. Si elle en couvrait un autre, elle reste en place avec les siens, le reste se range à côté, et le bandeau le dit. Il en va de même si elle couvrait une autre zone, ou sortait de celle qui l'entoure. Une zone verrouillée ne bouge jamais, et aucun des siens n'en sort. Quand seules des zones sont choisies, ce sont leurs équipements qui se rangent.
+
+**Une zone contient les siens avec leurs noms et leurs adresses, et aucun autre nom n'y entre** ni n'en touche le titre, à partir de 55 % de zoom. Les places se mesurent sur le plan dessiné, et le calcul recommence tant qu'un nom déborde, six fois au plus. Pour écarter, une bande s'ouvre entre deux colonnes ou deux rangées : tout ce qui est après recule d'autant, et ce qui était aligné le reste. Une zone dont les équipements seraient mêlés aux autres se range à part, puis se pose à côté. De plus loin que 55 %, un texte garde sa taille à l'écran et prend trop de place dans le plan. Une zone verrouillée ne grandit pas et n'avance pas : un nom coincé contre elle peut encore déborder, jamais plus qu'avant.
+
+**Un câble ne longe ni le titre ni le bord d'une zone** s'il a un autre couloir. Il coupe le bord tout droit, à côté du titre : le cadre s'élargit un peu à gauche s'il le faut.
 
 **Une page à la fois.** Seule la page affichée se range : le même équipement garde sa place sur les autres, et le menu dit « Toute cette page ». L'aperçu se ferme si l'on change de page, et un calcul en route s'arrête. La forme des câbles est celle du schéma entier : avec plusieurs pages, l'aperçu ne propose donc pas de passer à angle, ce qui redessinerait les autres. S'il ne trouve rien, il dit donc « Rien de mieux trouvé avec cette forme de câbles. »
 
@@ -46,4 +50,4 @@
 - Deux petites images, avant et après : dès trente équipements, aucun nom ne s'y lit.
 - Un placement par forces ou par recuit : il éparpille les équipements et change d'une fois à l'autre.
 
-**Ce qu'on y perd.** Une zone qui réunit des équipements de rôles éloignés, la sécurité et les serveurs par exemple, reste souvent où elle est : le plan n'est alors pas rangé jusqu'au bout. Un câble entre deux équipements d'une même rangée va tout droit, et passe donc sur ceux qui sont entre eux : le câble qui ferme la boucle d'une pile, ou des sites reliés chacun à tous les autres. Avec des câbles droits, une centaine de postes sur un seul switch se cachent encore les uns les autres. Un plan très large, vu en entier, n'a plus la place d'écrire tous ses noms.
+**Ce qu'on y perd.** Une zone qui réunit des équipements de rôles éloignés, la sécurité et les serveurs par exemple, se range à part : ses étages ne sont plus ceux du reste. Avec des zones et des noms longs, le plan s'élargit, d'un sixième le plus souvent, du double au pire. Un câble entre deux équipements d'une même rangée va tout droit, et passe donc sur ceux qui sont entre eux : le câble qui ferme la boucle d'une pile, ou des sites reliés chacun à tous les autres. Avec des câbles droits, une centaine de postes sur un seul switch se cachent encore les uns les autres. Un plan très large, vu en entier, n'a plus la place d'écrire tous ses noms.

@@ -115,7 +115,8 @@ fn une_zone_relue_n_est_pas_un_equipement_et_cela_se_dit() {
     let bytes = to_visio::write(&document, &layout, &Options::default())
         .unwrap()
         .bytes;
-    let pages = [read_back(&text), visio::read(&bytes).unwrap().pages.remove(0)];
+    let [visio] = <[_; 1]>::try_from(visio::read(&bytes).unwrap().split()).unwrap();
+    let pages = [read_back(&text), visio];
     for (page, names) in pages
         .iter()
         .zip([["Site de Lyrane", "Salle <serveurs> & co", ""], [""; 3]])

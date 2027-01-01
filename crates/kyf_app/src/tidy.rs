@@ -256,6 +256,7 @@ impl Preview {
         };
         let moved = self.moves.len();
         let mut said = match moved {
+            0 if self.still.is_none() => "Les zones s'ajustent autour des noms".to_owned(),
             1 => format!("1 équipement {done}"),
             _ => format!("{} équipements {done}s", count(moved)),
         };

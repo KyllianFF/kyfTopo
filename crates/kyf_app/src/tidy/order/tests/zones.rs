@@ -36,7 +36,9 @@ fn rooms(seed: u64, shape: CableShape) -> Document {
         }
     };
     let mut names: Vec<String> = whole.devices().iter().map(room).collect();
-    names.sort();
+    // Un site après l'autre : deux zones se contiennent, ou ne se touchent pas.
+    let site = |name: &String| name.chars().find(char::is_ascii_digit);
+    names.sort_by_key(|name| (site(name), name.clone()));
     names.dedup();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut devices = whole.devices().to_vec();
@@ -114,6 +116,238 @@ fn bad_titles(plan: &Plan) -> HashSet<String> {
         .iter()
         .map(|area| area.id.as_str().to_owned());
     bad.chain(missing.filter(|id| !drawn.contains(id))).collect()
+}
+
+/// Les mêmes salles, avec des noms courts ou longs, et des adresses montrées une fois sur deux. Le contenu des zones ne change pas.
+fn written_rooms(seed: u64, shape: CableShape, has_locks: bool) -> Document {
+    const LONG: [&str; 4] = [
+        "",
+        " du bâtiment principal",
+        "-réserve",
+        " (ancien modèle, étage)",
+    ];
+    let document = rooms(seed, shape);
+    let mut dice = Dice::new(seed + 303);
+    let devices = document.devices().iter().enumerate().map(|(rank, device)| {
+        let long = LONG[if dice.next(3) == 0 { dice.next(4) } else { 0 }];
+        Device {
+            name: format!("{}{long}", device.name),
+            address: (dice.next(3) > 0).then(|| format!("192.0.2.{}/24", rank % 250 + 1)),
+            ..device.clone()
+        }
+    });
+    let areas = document.areas().iter().map(|area| Area {
+        locked: has_locks && area.locked,
+        ..area.clone()
+    });
+    let labels = kyf_model::LabelSettings {
+        addresses: seed % 2 == 0,
+        ..document.labels()
+    };
+    Document::new("Salles", devices.collect(), document.links().to_vec())
+        .unwrap()
+        .with_cabling(document.cabling())
+        .with_labels(labels)
+        .with_areas(areas.collect())
+        .unwrap()
+}
+
+/// Ce qui déborde à ce zoom : un nom ou une adresse qui sort de sa zone, qui entre dans celle d'un autre, ou qui touche un titre.
+/// Une zone verrouillée ne grandit pas : les noms des siens peuvent en sortir.
+fn spilled(plan: &Plan, zoom: f64) -> Vec<String> {
+    let view = View {
+        zoom,
+        ..View::default()
+    };
+    let document = plan.document();
+    let items = &plan.scene().items;
+    let titles: Vec<Rect> = items
+        .iter()
+        .filter_map(|item| match &item.shape {
+            Shape::Title(title) => Some(view.title(title, true)?.place),
+            _ => None,
+        })
+        .collect();
+    let mut found = Vec::new();
+    for item in items {
+        let place = match &item.shape {
+            Shape::Label(label) if label.shows(zoom) => label.area(zoom),
+            Shape::Icon { rect, .. } => *rect,
+            _ => continue,
+        };
+        let Some(device) = document.device(&id(&*item.object)) else {
+            continue;
+        };
+        for area in document.areas() {
+            let frame = rect(area);
+            let is_out = if area.holds(device.position) {
+                !area.locked && !holds(&frame.expand(1e-3), &place)
+            } else {
+                frame.intersects(&place)
+            };
+            if is_out {
+                found.push(format!("{} / {}", device.name, area.name));
+            }
+        }
+        let on_screen = view.rect_to_screen(&place);
+        if titles.iter().any(|title| title.intersects(&on_screen)) {
+            found.push(format!("{} sur un titre", device.name));
+        }
+    }
+    found
+}
+
+/// Les zooms où tout doit tenir.
+const ZOOMS: [f64; 7] = [tiers::TIDY_FROM, 0.64, 0.74, 0.8, 1.0, 1.5, 2.5];
+
+/// Range puis redresse ces tirages, et compte ce qui déborde à tous ces zooms : avant, et après.
+fn count_spills(seeds: std::ops::Range<u64>, has_locks: bool) -> [usize; 2] {
+    let mut all = [0, 0];
+    for (seed, shape) in seeds.flat_map(|seed| SHAPES.map(|shape| (seed, shape))) {
+        let session = Session::new(written_rooms(seed, shape, has_locks));
+        for how in [Tidy::ByRole, Tidy::Straighten] {
+            let made = go(&session, how);
+            let found =
+                [&made.before, &made.after].map(|plan| ZOOMS.map(|zoom| spilled(plan, zoom)).concat());
+            let [before, after] = [0, 1].map(|at| found[at].len());
+            assert!(
+                after == 0 || has_locks && after <= before,
+                "tirage {seed}, {shape:?}, {how:?}, {:?} : {before} avant, {:?}",
+                made.still,
+                found[1]
+            );
+            all = [all[0] + before, all[1] + after];
+        }
+    }
+    all
+}
+
+/// Des noms courts ou longs, des adresses, des zones voisines et des zones imbriquées : une fois rangés ou redressés, aucun nom ne sort de
+/// sa zone, n'entre dans celle d'un autre ni ne touche un titre.
+#[test]
+fn aucun_nom_ne_deborde_d_une_zone() {
+    let [before, _] = count_spills(0..20, false);
+    assert!(before > 2_000, "{before}");
+}
+
+/// Le réseau de la planche 2I, avec ses deux zones : « SW-Etage2 » mordait sur la salle, d'où « SW-Serveurs » sortait, et un câble longeait
+/// le titre de l'étage.
+fn atelier() -> Document {
+    let devices = [
+        ("Internet", "internet", -420.0, -330.0),
+        ("FW-1", "pare-feu", -130.0, -250.0),
+        ("FW-2", "pare-feu", 250.0, -290.0),
+        ("SW-Core", "switch-coeur", 20.0, -110.0),
+        ("SW-Etage1", "switch", -340.0, -40.0),
+        ("SW-Etage2", "switch", 190.0, 130.0),
+        ("SW-Serveurs", "switch", 330.0, -10.0),
+        ("PC-101", "pc", -560.0, 70.0),
+        ("Borne-Etage1", "point-acces", -190.0, 100.0),
+        ("SRV-Web", "serveur", 530.0, -150.0),
+        ("Tel-201", "telephone-ip", 20.0, 280.0),
+        ("PC-201", "pc", 320.0, 270.0),
+    ];
+    let devices = devices.map(|(name, kind, x, y)| Device {
+        locked: name == "PC-201",
+        ..Device::new(id(name), kind, name, at(x, y))
+    });
+    let ends = [
+        ("Internet", "FW-1"),
+        ("Internet", "FW-2"),
+        ("FW-1", "FW-2"),
+        ("FW-1", "SW-Core"),
+        ("FW-2", "SW-Core"),
+        ("SW-Core", "SW-Etage1"),
+        ("SW-Core", "SW-Etage2"),
+        ("SW-Core", "SW-Serveurs"),
+        ("SW-Etage1", "PC-101"),
+        ("SW-Etage1", "Borne-Etage1"),
+        ("SW-Serveurs", "SRV-Web"),
+        ("SW-Etage2", "Tel-201"),
+        ("SW-Etage2", "PC-201"),
+    ];
+    let links = ends.iter().enumerate();
+    let links = links.map(|(rank, (a, b))| Link::new(id(format!("c{rank}")), id(*a), id(*b), Medium::Copper));
+    let area = |name: &str, place: Position, width: f64| Area {
+        name: name.to_owned(),
+        ..Area::new(id(name), place, Extent { width, height: 300.0 })
+    };
+    let areas = vec![
+        area("Étage 1", at(-375.0, 30.0), 560.0),
+        area("Salle serveurs", at(430.0, -80.0), 400.0),
+    ];
+    let document = Document::new("Atelier", devices.to_vec(), links.collect()).unwrap();
+    let cabling = Cabling {
+        shape: CableShape::Angled,
+        combed: false,
+    };
+    document.with_cabling(cabling).with_areas(areas).unwrap()
+}
+
+/// Les câbles couchés trop près du bord haut d'une zone, et ceux qui passent sous un titre à 80 %.
+fn skimming(plan: &Plan) -> Vec<String> {
+    let mut found = Vec::new();
+    let view = View {
+        zoom: 0.8,
+        ..View::default()
+    };
+    let titles = plan.scene().items.iter().filter_map(|item| match &item.shape {
+        Shape::Title(title) => Some(view.title(title, true)?.place),
+        _ => None,
+    });
+    let titles: Vec<Rect> = titles.collect();
+    for item in &plan.scene().items {
+        let Shape::Path { path, .. } = &item.shape else {
+            continue;
+        };
+        for (a, b) in path.segments() {
+            let on_screen = view.rect_to_screen(&Rect::from_points(a, b));
+            if titles.iter().any(|title| title.intersects(&on_screen)) {
+                found.push(format!("{} sous un titre", item.object));
+            }
+        }
+        for (a, b) in path.segments().filter(|(a, b)| a.y == b.y) {
+            let piece = Rect::from_points(a, b);
+            for area in plan.document().areas() {
+                let frame = rect(area);
+                let title = Rect {
+                    min: Point::new(frame.min.x, frame.min.y - 8.0),
+                    max: Point::new(frame.max.x, frame.min.y + 28.0),
+                };
+                if title.intersects(&piece) {
+                    found.push(format!("{} / {}", item.object, area.name));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn les_zones_de_la_planche_contiennent_les_noms_et_rien_d_autre() {
+    let mut session = Session::new(atelier());
+    for how in [Tidy::ByRole, Tidy::Straighten] {
+        let made = go(&session, how);
+        for zoom in ZOOMS {
+            let found = spilled(&made.after, zoom);
+            assert!(found.is_empty(), "{how:?}, zoom {zoom} : {found:?}");
+        }
+        let skimming = skimming(&made.after);
+        assert!(skimming.is_empty(), "{how:?} : {skimming:?}");
+        if made.still.is_none() {
+            made.keep(&mut session).unwrap();
+        }
+    }
+    // Redresser seul, de même.
+    let made = go(&Session::new(atelier()), Tidy::Straighten);
+    assert!(spilled(&made.after, 0.8).is_empty());
+}
+
+/// Une zone verrouillée ne grandit pas et n'avance pas : coincé contre elle, un nom peut encore déborder, mais jamais plus qu'avant.
+#[test]
+fn une_zone_verrouillee_ne_fait_deborder_personne_de_plus() {
+    let [before, after] = count_spills(0..13, true);
+    assert!(before > 2_000 && after * 10 < before, "{before} {after}");
 }
 
 /// Vrai si rien de tout cela n'arrive à cette zone, d'un état de la page à l'autre : se couvrir d'un équipement ou d'une zone de plus, perdre
