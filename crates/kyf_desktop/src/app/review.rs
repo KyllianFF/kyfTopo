@@ -58,9 +58,18 @@ impl App {
         let [left, right, top, bottom] =
             [insets.left, insets.right, insets.top, insets.bottom].map(|inset| inset as f32);
         let free = Rect::from_min_max(all.min + vec2(left, top), all.max - vec2(right, bottom));
-        let is_busy = self.tools.is_busy() || self.tools.placing().is_some() || self.tools.cable().is_some();
+        let pans = self.tools.is_panning();
+        let is_busy =
+            self.tools.is_busy() && !pans || self.tools.placing().is_some() || self.tools.cable().is_some();
         let session = self.open.session();
-        if let Some(ask) = self.review.mark(ui, palette, session, (free, is_busy)) {
+        let asked = self.review.mark(ui, palette, session, (free, is_busy, pans));
+        if self.canvas.repeats_number {
+            // Le premier clic a choisi, et peut-être déplacé les numéros : le deuxième n'en choisit pas un autre, et la liste garde le
+            // clavier.
+            self.review.hold_keyboard();
+        }
+        if let Some(ask) = asked.filter(|_| !self.canvas.is_again) {
+            self.review.hold_keyboard();
             self.do_review(ui, ask, bars);
         }
     }
