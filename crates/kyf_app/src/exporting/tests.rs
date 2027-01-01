@@ -330,6 +330,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
 #[test]
 fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
     use crate::display::Level;
+    let says = |made: &Made| made.changes.iter().any(|line| line == texts::HIDDEN);
     let mut device = Device::new(id("a"), "switch", "SW", Position::default());
     device.address = Some("10.77.12.3".to_owned());
     let own = Document::new("Plan", vec![device], Vec::new()).unwrap();
@@ -346,20 +347,22 @@ fn ce_que_le_plan_cache_reste_dans_le_fichier_et_se_dit() {
                     !hidden.addresses && (is_ours || is_shown),
                     "{format:?} {level:?}"
                 );
-                assert_eq!(made.hides, holds && !is_shown, "{format:?} {level:?}");
+                assert_eq!(says(&made), holds && !is_shown, "{format:?} {level:?}");
             }
         }
     }
-    // Un dessin n'écrit que ce que le plan montre : une adresse qui sert de nom s'y voit, et rien n'y est caché.
+    // Une adresse qui sert de nom se voit sur le plan : rien n'est caché.
     let named = Device::new(id("b"), "switch", "10.77.12.4", Position::default());
     let named = Document::new("Plan", vec![named], Vec::new()).unwrap();
     let named = named.with_labels(Level::Names.over(LabelSettings::default()));
-    let drawn = made(named, Format::DrawIo, NOTHING);
-    assert!(drawn.addresses > 0 && !drawn.hides);
+    for format in Format::ALL {
+        let made = made(named.clone(), format, NOTHING);
+        assert!(made.addresses > 0 && !says(&made), "{format:?}");
+    }
     // Sans adresse, il n'y a rien à dire.
     let bare = Document::new("Vide", Vec::new(), Vec::new()).unwrap();
     let bare = bare.with_labels(Level::Names.over(LabelSettings::default()));
-    assert!(!made(bare, Format::Kyftopo, NOTHING).hides);
+    assert!(!says(&made(bare, Format::Kyftopo, NOTHING)));
 }
 
 /// Ce qui n'est pas remplacé se dit, dans le texte comme dans le nom proposé, et seulement s'il s'écrit.

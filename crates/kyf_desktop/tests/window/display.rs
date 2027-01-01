@@ -120,6 +120,13 @@ fn un_schema_s_ouvre_a_tout_et_chaque_niveau_change_le_plan() {
         assert!(is_shown(&window, MENU));
     }
     assert!(!window.state().session().can_undo());
+    // Rétablir marche aussi, menu ouvert.
+    for level in [Level::Names, Level::Addresses, Level::All] {
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+        settle(&mut window);
+        assert_eq!(Level::of(labels(&window)), Some(level));
+        assert!(is_shown(&window, MENU));
+    }
 }
 
 #[test]

@@ -686,9 +686,6 @@ impl Exporting {
     fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::shows(made.wish.format), "");
-        if made.hides {
-            say(ui, texts::HIDDEN, regular(SMALL), palette.second);
-        }
         let mut wish = self.wish;
         let rows = [
             (

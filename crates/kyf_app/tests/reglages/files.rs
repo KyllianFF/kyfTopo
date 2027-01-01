@@ -168,6 +168,22 @@ fn un_mot_inconnu_part_avec_le_choix_et_revient_en_annulant() {
         assert!(session.undo().unwrap());
         assert!(save(&session) == first, "{word}");
     }
+    // Passer par un autre choix, puis revenir à la valeur habituelle : le mot ne revient pas avec elle.
+    let shape = |shape| Command::SetView(ViewSetting::Shape(shape));
+    let labels = |labels| Command::SetView(ViewSetting::Labels(labels));
+    for (word, [other, usual]) in [
+        ("spline", [CableShape::Curved, CableShape::Straight].map(shape)),
+        ("colors", [NOTHING, LabelSettings::default()].map(labels)),
+    ] {
+        let mut session = reopen(WORDS);
+        let start = session.document().clone();
+        play(&mut session, &other);
+        play(&mut session, &usual);
+        assert_eq!(*session.document(), start, "{word}");
+        assert_eq!(count(&session, word), 0, "{word}");
+        assert!(session.undo().unwrap() && session.undo().unwrap());
+        assert!(save(&session) == first, "{word}");
+    }
     // Un mot inconnu se lit comme la valeur habituelle : la choisir ne change rien, et le mot reste.
     let mut session = reopen(WORDS);
     assert_eq!(session.play(&size(DeviceSize::Normal)), Ok(None));

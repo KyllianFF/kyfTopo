@@ -101,8 +101,6 @@ pub struct Made {
     pub name: String,
     /// Combien d'adresses le fichier montre, ou montrerait sans masque.
     pub addresses: usize,
-    /// Vrai si le plan de ce fichier les cache, et qu'elles y sont.
-    pub hides: bool,
     /// Combien de noms d'équipement.
     pub names: usize,
     /// Ce qui change dans ce format, en phrases.
@@ -178,10 +176,13 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
             let fields = fields
                 .chain(ports.map(|port| &port.address))
                 .filter(|address| own(address));
-            addresses = fields.count()
+            let fields = fields.count();
+            addresses = fields
                 + mask::free_texts(original)
                     .filter(|(_, text)| probe.has_address(text))
                     .count();
+            // Une adresse qui sert de nom, elle, se voit sur le plan.
+            let hides = fields > 0 && !wish.hidden.addresses && !original.labels().addresses;
             for (place, _) in mask::free_texts(original).filter(|(_, text)| !text.trim().is_empty()) {
                 has_types |= place.is_none();
                 places.extend(place);
@@ -192,7 +193,7 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
                 saving.copied().map_err(unmade)?
             };
             let has_more = *saving.kept != Kept::default();
-            (bytes, texts::kept(wish.hidden.any(), has_more))
+            (bytes, texts::kept(wish.hidden.any(), has_more, hides))
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);
@@ -245,10 +246,8 @@ pub fn make(subject: &Subject, wish: Wish) -> Result<Made, Unmade> {
     let has_addresses = addresses > 0 && !wish.hidden.addresses;
     let stays = texts::stays(document.title(), &names_left, has_addresses);
     let session = Session::reopened(document, &saving.memory, Kept::default(), Access::Write);
-    let hides = wish.format == Format::Kyftopo && has_addresses && !original.labels().addresses;
     Ok(Made {
         wish,
-        hides,
         session,
         bytes: bytes.into(),
         name,

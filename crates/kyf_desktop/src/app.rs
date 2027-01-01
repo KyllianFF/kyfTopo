@@ -442,6 +442,8 @@ impl App {
         }
         let is_writing =
             self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
+        // Le menu « Affichage » reste ouvert pour comparer : annuler et rétablir en font partie.
+        let compares = !is_asking && display::is_open(ui.ctx());
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
@@ -455,8 +457,8 @@ impl App {
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
-            // Le menu « Affichage » reste ouvert pour comparer : revenir en arrière en fait partie.
-            undoes: !is_asking && display::is_open(ui.ctx()) || !asks && self.ports.is_blank(ui.ctx()),
+            undoes: compares || !asks && self.ports.is_blank(ui.ctx()),
+            redoes: compares,
             veiled: is_asking,
         };
         let asked = self.asked().cloned();
