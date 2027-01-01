@@ -400,7 +400,8 @@ fn tout_voir_montre_le_nom_long_de_chaque_equipement() {
             let mut session = Session::new(renamed(&samples::siege().unwrap(), *naming).unwrap());
             session.resize(width, height);
             session.fit(Insets {
-                side: 24.0,
+                left: 24.0,
+                right: 24.0,
                 top: 64.0,
                 bottom: 64.0,
             });
