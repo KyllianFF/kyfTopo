@@ -20,9 +20,11 @@
 - Livrer `dxcompiler.dll` avec kyfTopo : une DLL de plus à suivre et à mettre à jour.
 - Un paquet ou un outil de ressources : deux cents lignes simples le remplacent.
 
-**Contrôlé** par l'essai `programme`. Des copies de bibliothèques de Windows sont posées à côté du programme, dans le dossier courant et dans le PATH, et l'on suit tout ce qui se charge. Une copie de l'essai, sans fenêtre, les charge avant la protection et plus après. kyfTopo lui-même, fenêtre ouverte, n'est essayé que chez GitHub.
+**Contrôlé** par l'essai `programme`. Des copies de bibliothèques de Windows sont posées à côté du programme, dans le dossier courant et dans le PATH, et l'on suit tout ce qui se charge. Une copie de l'essai, sans fenêtre, les charge avant la protection et plus après. kyfTopo lui-même, fenêtre ouverte, n'est essayé que chez GitHub, et c'est l'exécutable livré : celui que les essais compilent n'a pas les mêmes options de ses paquets.
 
 **Ce qu'on y perd.**
 
 - Une faille du moteur C se corrige en publiant kyfTopo, plus par Windows Update.
-- Une extension de l'Explorateur qui cherche ses propres bibliothèques par leur seul nom peut manquer dans les fenêtres « Ouvrir » et « Enregistrer sous ».
+- Une extension de l'Explorateur qui cherche ses propres bibliothèques par leur seul nom peut manquer dans les fenêtres « Ouvrir » et « Enregistrer sous ». De même pour un clavier ou un lecteur d'écran d'un autre éditeur.
+
+**Ce que cela ne ferme pas.** Une bibliothèque qu'un autre programme installé désigne par son chemin complet se charge toujours, comme dans toute application Windows.

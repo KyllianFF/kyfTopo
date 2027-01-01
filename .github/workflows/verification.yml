@@ -119,18 +119,24 @@ jobs:
           KYFTOPO_BUREAU: "1"
         timeout-minutes: 5
         run: cargo test --workspace --release --locked --test bureau -- --ignored
-      # Le programme lui-même, entouré de bibliothèques témoins : aucune ne doit se charger.
-      - name: Vrai programme, bibliothèques de Windows seules
-        env:
-          KYFTOPO_BUREAU: "1"
-        timeout-minutes: 5
-        run: cargo test --workspace --release --locked --test programme -- --ignored --exact --nocapture le_vrai_programme
       # La vraie Corbeille de Windows : sur cette machine jetable, jamais sur le poste de quelqu'un.
       - name: Vraie Corbeille
         timeout-minutes: 5
         run: cargo test --package kyf_windows --release --locked -- --ignored --exact trash::tests::la_vraie_corbeille
       - name: Exécutable
-        run: cargo build --package kyf_desktop --release --locked
+        shell: bash
+        run: |
+          set -eu
+          cargo build --package kyf_desktop --release --locked
+          cp target/release/kyftopo.exe "$RUNNER_TEMP/"
+      # Celui que l'on livre, et non celui des essais : ils n'ont pas les mêmes options. Puis le voici entouré de bibliothèques témoins :
+      # aucune ne doit se charger.
+      - name: Programme livré, bibliothèques de Windows seules
+        env:
+          KYFTOPO_BUREAU: "1"
+          KYFTOPO_LIVRE: ${{ runner.temp }}\kyftopo.exe
+        timeout-minutes: 10
+        run: cargo test --workspace --release --locked --test programme -- --include-ignored --nocapture
       # Il n'est demandé que pour Windows, sur une seule ligne : l'ôter par erreur ne casserait aucun essai.
       - name: Lecteur d'écran présent
         shell: bash

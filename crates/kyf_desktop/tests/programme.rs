@@ -35,8 +35,9 @@ const ABSENT: [&str; 4] = [
     "vcruntime140_1.dll",
 ];
 
-fn kyftopo() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_kyftopo"))
+/// Le programme à contrôler. La CI donne celui qu'elle livre : celui que les essais compilent n'a pas les mêmes options de ses paquets.
+fn kyftopo() -> PathBuf {
+    std::env::var_os("KYFTOPO_LIVRE").map_or_else(|| env!("CARGO_BIN_EXE_kyftopo").into(), PathBuf::from)
 }
 
 fn windows() -> PathBuf {
@@ -94,7 +95,11 @@ impl Places {
             .args(["--exact", "joue_le_programme", "--ignored"])
             .env(ROLE, role);
         let watched = watch(&mut command, Duration::from_secs(60)).unwrap();
-        assert!(watched.ended, "{role} : arrêté après une minute");
+        assert_eq!(
+            watched.code,
+            Some(0),
+            "{role} : il échoue, ou dure plus d'une minute"
+        );
         watched
     }
 
@@ -131,7 +136,7 @@ fn strangers(watched: &Watched) -> Vec<&PathBuf> {
 
 #[test]
 fn kyftopo_ne_cherche_ses_bibliotheques_que_dans_system32() {
-    let program = Program::read(kyftopo());
+    let program = Program::read(&kyftopo());
     assert_eq!(program.search(), 0x800);
     let imports = program.imports();
     println!("{imports:#?}");
@@ -151,7 +156,7 @@ fn kyftopo_ne_cherche_ses_bibliotheques_que_dans_system32() {
 
 #[test]
 fn kyftopo_a_son_icone_sa_version_et_son_manifeste() {
-    let program = Program::read(kyftopo());
+    let program = Program::read(&kyftopo());
     let resources = program.resources();
     let find = |kind: usize| {
         let mut all = resources.iter().filter(move |(own, ..)| *own == kind);
@@ -287,7 +292,7 @@ fn le_vrai_programme() {
     places.plant(names.into_iter().chain(ABSENT.map(str::to_owned)));
     let surrounded = watch(&mut places.command(), quiet).unwrap();
     for (watched, when) in [(&alone, "seul"), (&surrounded, "entouré")] {
-        assert!(!watched.ended, "{when} : kyfTopo s'est fermé tout seul");
+        assert_eq!(watched.code, None, "{when} : kyfTopo s'est fermé tout seul");
         assert!(watched.icon, "{when} : pas de fenêtre, ou pas l'icône de kyfTopo");
         let names: BTreeSet<_> = watched.libraries.iter().map(|path| name(path)).collect();
         // Il a bien dessiné.
