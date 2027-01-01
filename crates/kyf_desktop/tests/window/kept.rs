@@ -69,6 +69,37 @@ fn une_adresse_tapee_puis_la_croix_est_dans_le_fichier() {
     assert_eq!(own.address.as_deref(), Some("10.0.10.45"));
 }
 
+/// L'adresse d'un port aussi : tapée puis Ctrl+S, elle est dans le fichier, et se relit dans sa rangée.
+#[test]
+fn l_adresse_d_un_port_est_dans_le_fichier() {
+    let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+    let path = bench.folder.at("Siege.kyftopo");
+    bench.save_as(&path);
+    click_on(&mut bench.window, "PC-101");
+    alt_enter(&mut bench.window);
+    tab(&mut bench.window, "Réseau");
+    enter(&mut bench.window, "Adresse du port Ethernet");
+    bench.window.key_press_modifiers(CONTROL, Key::A);
+    bench.window.step();
+    letters(&mut bench.window, "10.0.10.46/24");
+    bench.key(CONTROL, Key::S);
+    bench.until("enregistrer", |window| {
+        message(window).contains("est enregistré.")
+    });
+    let saved = read(&path);
+    let own = saved.devices().iter().find(|device| device.name == "PC-101");
+    let port = own
+        .unwrap()
+        .interfaces
+        .iter()
+        .find(|port| port.name == "Ethernet");
+    assert_eq!(port.unwrap().address.as_deref(), Some("10.0.10.46/24"));
+    assert_eq!(
+        focused(&bench.window).as_deref(),
+        Some("Adresse du port Ethernet")
+    );
+}
+
 /// En lecture seule, tout se lit et se copie, rien ne change.
 #[test]
 fn en_lecture_seule_rien_ne_change() {
@@ -126,6 +157,18 @@ fn en_lecture_seule_rien_ne_change() {
     key(window, Key::Enter);
     assert_eq!(*window.state().session().document(), before);
     assert!(!window.state().session().can_undo());
+    // Les adresses des ports se lisent, sans croix ni bouton.
+    click_on(window, "PC-101");
+    window.run();
+    let address = value(window, "Adresse du port Ethernet");
+    assert_eq!(address, "10.0.10.101/24");
+    enter(window, "Adresse du port Ethernet");
+    typed(window, "1");
+    key(window, Key::Enter);
+    assert_eq!(value(window, "Adresse du port Ethernet"), address);
+    assert!(window.query_by_label("Retirer l'adresse de Ethernet").is_none());
+    assert!(window.query_by_label("Donner une adresse à un port…").is_none());
+    assert_eq!(*window.state().session().document(), before);
     bench.folder.lock("Protege.kyftopo", false);
 }
 
@@ -186,7 +229,7 @@ mod images {
                     let window = &mut bench.window;
                     window.state_mut().draw_window(true);
                     theme::set_contrast(&window.ctx, tone == "contraste");
-                    click_on(window, "SW-Core");
+                    click_on(window, "PC-101");
                     alt_enter(window);
                     tab(window, part);
                     settle(window);

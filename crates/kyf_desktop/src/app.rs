@@ -486,7 +486,8 @@ impl App {
         let is_writing =
             self.insert.is_open() || self.rename.is_open() || self.catalog.has_keyboard(ui.ctx());
         // Le menu « Affichage » reste ouvert pour comparer : annuler et rétablir en font partie.
-        let compares = !is_asking && display::is_open(ui.ctx());
+        // Mais pas pendant une saisie, qui défait d'abord ce qui est tapé.
+        let compares = !is_asking && display::is_open(ui.ctx()) && !self.properties.is_typing();
         let around = Around {
             insets: bars.insets(),
             locked: self.meter.running(),
@@ -502,7 +503,8 @@ impl App {
             ports: shows_ports,
             undoes: compares
                 || !asks && (self.ports.is_blank(ui.ctx()) || self.properties.is_intact(ui.ctx())),
-            redoes: compares,
+            redoes: compares || !asks && self.properties.is_intact(ui.ctx()),
+            spares: self.keyboard.is_some_and(|(id, _)| self.properties.holds(id)),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
         };
@@ -597,6 +599,7 @@ impl App {
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
+            types: self.properties.is_typing(),
         };
         asks.extend(bars.show(ui, &palette, &state));
         let loupe = self.files.title_bar.loupe();

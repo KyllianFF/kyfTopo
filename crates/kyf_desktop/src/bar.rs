@@ -119,6 +119,8 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// Une saisie n'est pas encore écrite : le clic sur « Annuler » la garde, puis la défait.
+    pub types: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -382,7 +384,7 @@ impl Bars {
     pub fn show(&self, ui: &Ui, palette: &Palette, state: &State<'_>) -> Vec<Ask> {
         let mut asks = Vec::new();
         let session = state.session;
-        let left = steps(session.can_undo(), session.can_redo());
+        let left = steps(session.can_undo() || state.types, session.can_redo());
         let anchor = Align2::LEFT_TOP;
         self.island(
             ui,
