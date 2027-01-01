@@ -2,8 +2,11 @@
 //!
 //! Sont repris : le titre, les équipements (type, nom, place, taille, adresse, interfaces), les câbles (bouts, support,
 //! tracé, débit), les agrégats, les VLAN et ce qui s'écrit sur le plan. Le reste est compté dans un [`Report`]. D'un
-//! schéma à plusieurs pages, [`read`] ne reprend que la première ; [`read_with`] les reprend toutes, pour l'import.
+//! schéma à plusieurs pages, [`read`] ne reprend que la première, sans ce qui y est noté ; [`read_with`] les reprend toutes, avec
+//! l'inventaire, les zones et les notes, pour l'import.
 
+mod details;
+mod drawn;
 mod labels;
 mod pages;
 mod raw;
@@ -13,12 +16,15 @@ use kyf_model::{
     Aggregate, CableShape, Cabling, Device, DeviceSize, Document, End, Interface, LabelSettings, Landing,
     LineStyle, Link, MAX_ALL_INTERFACES, MAX_ALL_WAYPOINTS, MAX_BEND, MAX_ID, MAX_INTERFACES, MAX_KIND,
     MAX_LANDING, MAX_NAME, MAX_OBJECTS, MAX_SHORT_TEXT, MAX_TITLE, Medium, ModelError, ObjectId, PortKind,
-    PortNature, Position, Vlan,
+    PortNature, PortVlans, Position, Vlan,
 };
 use labels::{Losses, Ports};
 use pages::Plan;
 pub use pages::read_with;
-use raw::{Loose, Probe, Raw, RawAxis, RawDevice, RawEnd, RawLanding, RawPoint, RawPoints};
+use raw::{
+    Loose, Probe, Raw, RawAggregate, RawAxis, RawDevice, RawEnd, RawLanding, RawLink, RawPoint, RawPoints,
+    RawTrace,
+};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -104,6 +110,8 @@ pub enum Omission {
     Nameless,
     /// Textes raccourcis, parce que trop longs.
     ShortenedTexts,
+    /// Listes trop longues, dont seuls les premiers éléments sont repris.
+    ShortenedLists,
     /// Positions trop lointaines, ramenées au bord.
     ClampedPositions,
 }
@@ -138,6 +146,7 @@ impl Report {
     fn add_losses(&mut self, losses: Losses) {
         self.add(Omission::LabelDetails, usize::from(losses.wrong));
         self.add(Omission::ShortenedTexts, losses.cut);
+        self.add(Omission::ShortenedLists, losses.short_lists);
         self.add(Omission::GuessedNegotiations, usize::from(losses.guessed));
         self.add(Omission::UnsaidNegotiations, usize::from(losses.unsaid));
     }
@@ -238,6 +247,7 @@ fn parse(bytes: &[u8]) -> Result<(Raw, bool), ImportError> {
         return Err(ImportError::TooLarge);
     }
     let bytes = without_mark(bytes);
+    labels::make_room();
     let raw: Raw = serde_json::from_slice(bytes).map_err(|error| refused(bytes, &error))?;
     let first_format = match (raw.format, raw.version) {
         // « version » 1, sans un objet : c'est le réglage d'un autre programme.
@@ -304,43 +314,37 @@ pub fn read(bytes: &[u8]) -> Result<Import, ImportError> {
     for (omission, count) in [
         (Omission::Pages, raw.pages.total.saturating_sub(1)),
         (Omission::Relations, raw.relations.0),
-        (Omission::Zones, raw.groupes.0 + raw.zones.0),
-        (Omission::Annotations, raw.annotations.0 + raw.notes.0),
+        (Omission::Zones, drawn::count(&raw.groupes) + raw.zones.0),
+        (
+            Omission::Annotations,
+            drawn::count(&raw.annotations) + raw.notes.0,
+        ),
         (Omission::HardwareModels, raw.modeles.0),
         (Omission::Groupings, raw.ensembles.0),
     ] {
         report.add(omission, count);
     }
 
+    let mut left = Left::default();
     if first_format {
-        let (devices, links) = read_format_1(&mut raw, &mut report)?;
+        let (devices, links) = read_format_1(&mut raw, &mut left, &mut report)?;
         let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
         return Ok(Import { document, report });
     }
     let plan = Plan::of(&mut raw)?;
-    let count = |page: Option<usize>, all: usize| all - page.unwrap_or(0);
-    let mut left = Left::default();
-    let document = read_page(&mut raw, &plan, 0, title, &mut left, &mut report)?;
+    let document = read_first(&mut raw, &plan, title, &mut left, &mut report)?;
     report.join(&plan.report);
-    report.add(Omission::Aggregates, left.empty.len());
-    let first = plan.pages.first();
     report.add(
         Omission::DevicesOnOtherPages,
-        count(first.map(|page| page.devices.len()), raw.equipements.items.len()),
+        plan.places.len() - document.devices().len(),
     );
+    let drawn = plan.links.iter().filter(|link| link.pages.contains(&0)).count();
     report.add(
         Omission::LinksToOtherPages,
-        count(first.map(|page| page.links.len()), raw.liens.items.len())
-            - plan.report.count(Omission::BrokenLinks),
+        plan.links.len() - drawn - plan.report.count(Omission::BrokenLinks),
     );
-    let aggregates = raw.agregats.items.iter();
-    let elsewhere = aggregates.filter(|aggregate| {
-        let device = aggregate.equipement.as_deref().map(ObjectId::new);
-        device.is_none_or(|device| document.device(&device).is_none())
-    });
-    report.add(Omission::Aggregates, elsewhere.count());
     let ids = object_ids(&document);
-    let shared = Shared::read(&mut raw, ids, &mut report);
+    let shared = Shared::read(&mut raw, ids, left.with_details, &mut report);
     let document = shared.put_on(document)?;
     Ok(Import { document, report })
 }
@@ -361,10 +365,13 @@ struct Shared {
 
 impl Shared {
     /// `ids` : les identifiants déjà pris.
-    fn read(raw: &mut Raw, ids: HashSet<ObjectId>, report: &mut Report) -> Self {
+    fn read(raw: &mut Raw, ids: HashSet<ObjectId>, with_details: bool, report: &mut Report) -> Self {
         let mut wrong = false;
         let vlans = std::mem::take(&mut raw.vlans);
-        let vlans = labels::vlans(vlans.take(&mut wrong).unwrap_or_default(), ids, report);
+        let mut vlans = labels::vlans(vlans.take(&mut wrong).unwrap_or_default(), ids, report);
+        if !with_details {
+            vlans.iter_mut().for_each(|vlan| vlan.details = None);
+        }
         report.add(Omission::Vlans, usize::from(wrong));
         let mut wrong = false;
         let labels = labels::settings(
@@ -391,21 +398,18 @@ impl Shared {
         }
     }
 
-    fn put_on(&self, document: Document) -> Result<Document, ImportError> {
-        let document = document
-            .with_vlans(self.vlans.clone())
-            .map_err(ImportError::Model)?;
+    fn put_on(self, document: Document) -> Result<Document, ImportError> {
+        let document = document.with_vlans(self.vlans).map_err(ImportError::Model)?;
         Ok(document.with_cabling(self.cabling).with_labels(self.labels))
     }
 }
 
-/// Ce que les pages peuvent encore prendre, à elles toutes, et ce qui n'est sur aucune.
+/// Ce que le schéma peut encore prendre, toutes pages réunies.
 struct Left {
     ports: usize,
     points: usize,
-    /// Les agrégats dont aucun port n'existe, par leur rang : chacun est sur toutes les pages de son équipement, et ne se compte qu'une
-    /// fois.
-    empty: HashSet<usize>,
+    /// Vrai pour reprendre aussi ce qui est noté sur chaque objet, et le VLAN de voix.
+    with_details: bool,
 }
 
 impl Default for Left {
@@ -413,131 +417,176 @@ impl Default for Left {
         Self {
             ports: MAX_ALL_INTERFACES,
             points: MAX_ALL_WAYPOINTS,
-            empty: HashSet::new(),
+            with_details: false,
         }
     }
 }
 
-/// Une page des formats 2 à 4, sans ce qui vaut pour toutes. Les pages se lisent dans l'ordre : ce qui ne sert plus est rendu.
-fn read_page(
+impl Left {
+    /// L'équipement, avec ce qui est noté dessus. `raw` : ce qu'il en reste à lire.
+    fn noted_device(&self, mut device: Device, raw: RawDevice, report: &mut Report) -> Device {
+        if self.with_details {
+            let mut losses = Losses::default();
+            device.details = details::of_device(raw, &mut losses);
+            report.add_losses(losses);
+        } else {
+            for port in &mut device.interfaces {
+                port.details = None;
+                self.without_voice(&mut port.vlans);
+            }
+        }
+        device
+    }
+
+    fn noted_link(&self, mut link: Link, raw: RawLink, report: &mut Report) -> Link {
+        if self.with_details {
+            let mut losses = Losses::default();
+            link.details = details::of_link(raw, &mut losses);
+            report.add_losses(losses);
+        } else {
+            let names = [&raw.nom, &raw.libelle];
+            report.add(Omission::CableNames, usize::from(names.into_iter().any(is_named)));
+        }
+        link
+    }
+
+    fn without_voice(&self, vlans: &mut Option<PortVlans>) {
+        if let Some(vlans) = vlans.as_mut().filter(|_| !self.with_details) {
+            vlans.voice = None;
+        }
+    }
+}
+
+/// La première page des formats 2 à 4.
+fn read_first(
     raw: &mut Raw,
     plan: &Plan,
-    here: usize,
     title: String,
     left: &mut Left,
     report: &mut Report,
 ) -> Result<Document, ImportError> {
-    let (devices, links) = read_formats_2_to_4(raw, plan, here, left, report)?;
+    let mut devices = Vec::new();
+    for (places, device) in plan.places.iter().zip(&mut raw.equipements.items) {
+        if let Some((_, position)) = places.iter().find(|(page, _)| *page == 0) {
+            devices.push(read_device(device, *position, left, report)?);
+        }
+    }
+    let mut links = Vec::new();
+    let mut wired: HashMap<Box<str>, HashSet<Box<str>>> = HashMap::new();
+    let known = known_ports(&devices);
+    for (drawn, link) in plan.links.iter().zip(&mut raw.liens.items) {
+        if drawn.pages.contains(&0) {
+            let mut routes = drawn.take_routes(link, plan).into_iter();
+            let routes = [routes.find_map(|(page, route)| (page == 0).then_some(route))];
+            let read = read_link(link, &routes, &known, left, report)?;
+            links.extend(read.map(|(made, _)| made));
+        } else if !drawn.is_broken {
+            // Les ports des câbles qui ne sont pas d'ici restent pris.
+            for end in [&link.a, &link.b].into_iter().flatten() {
+                if let (Some(device), Loose::Read(port)) = (&end.equipement, &end.interface) {
+                    wired
+                        .entry(device.as_str().into())
+                        .or_default()
+                        .insert(port.clone());
+                }
+            }
+        }
+    }
+    drop(known);
+    for device in &mut devices {
+        if let Some(wired) = wired.get(device.id.as_str()) {
+            for port in &mut device.interfaces {
+                port.wired_elsewhere = wired.contains(port.id.as_str());
+            }
+        }
+    }
     let document = Document::new(title, devices, links).map_err(ImportError::Model)?;
-    let aggregates = read_aggregates(raw, plan, here, &document, &mut left.empty, report)?;
+    let mut aggregates = Vec::new();
+    let known = known_ports(document.devices());
+    for aggregate in std::mem::take(&mut raw.agregats.items) {
+        let device = aggregate.equipement.as_deref().and_then(interface_id);
+        let device = device.filter(|device| document.device(device).is_some());
+        let read = device.and_then(|device| read_aggregate(aggregate, &device, &known, left));
+        match read {
+            Some((aggregate, lost)) => {
+                report.join(&lost);
+                aggregates.push(aggregate);
+            }
+            None => report.add(Omission::Aggregates, 1),
+        }
+    }
+    drop(known);
     document.with_aggregates(aggregates).map_err(ImportError::Model)
 }
 
-/// Les agrégats d'une page. Comme dans kyfRev, un agrégat sans équipement ou sans interface ne compte pas.
-/// Celui dont l'équipement n'est pas ici n'est pas compté ; le rang de celui dont aucun port n'existe va dans `empty`.
-fn read_aggregates(
-    raw: &mut Raw,
-    plan: &Plan,
-    here: usize,
-    document: &Document,
-    empty: &mut HashSet<usize>,
-    report: &mut Report,
-) -> Result<Vec<Aggregate>, ImportError> {
-    let mut aggregates = Vec::new();
-    // Les interfaces des équipements qui ont un agrégat, et d'eux seulement.
-    let mut ports: HashMap<ObjectId, HashSet<&ObjectId>> = HashMap::new();
-    for (own_rank, aggregate) in raw.agregats.items.iter_mut().enumerate() {
-        // Son équipement n'a pas plus de ports ici que sur les pages d'avant : inutile d'y rechercher les siens.
-        if empty.contains(&own_rank) {
-            continue;
-        }
-        let device = aggregate.equipement.as_deref().map(ObjectId::new);
-        let rank = device.as_ref().and_then(|device| plan.ranks.get(device)).copied();
-        let Some(device) = device.and_then(|device| document.device(&device)) else {
-            continue;
-        };
-        let listed = &aggregate.membres;
-        let mut members: Vec<ObjectId> = Vec::new();
-        let ports = ports
-            .entry(device.id.clone())
-            .or_insert_with(|| device.interfaces.iter().map(|port| &port.id).collect());
-        for member in &listed.items {
-            // Comme dans kyfRev, un port que l'équipement n'a pas ou plus ne compte pas. Ici, cela se dit.
-            if let Loose::Read(member) = member
-                && let Some(id) = interface_id(member)
-                && ports.contains(&id)
-                && !members.contains(&id)
-            {
-                members.push(id);
-            }
-        }
-        if members.is_empty() {
-            empty.insert(own_rank);
-            continue;
-        }
-        // Un agrégat est sur toutes les pages de son équipement : la place prise en trop le serait autant de fois.
-        members.shrink_to_fit();
-        report.add(Omission::LostMembers, listed.items.len() - members.len());
-        report.add(
-            Omission::ShortenedAggregates,
-            usize::from(listed.total > listed.items.len()),
-        );
-        let mut losses = Losses::default();
-        let is_last = rank.is_none_or(|rank| plan.is_last(rank, here));
-        let name = given(&mut aggregate.nom, is_last).take(&mut losses.wrong);
-        let name = losses.line(&name.unwrap_or_default(), MAX_SHORT_TEXT);
-        let vlans = losses.port_vlans(given(&mut aggregate.vlan, is_last));
-        let mode = given(&mut aggregate.mode, is_last);
-        let lacp = losses.negotiation(mode, given(&mut aggregate.lacp, is_last));
-        report.add_losses(losses);
-        aggregates.push(Aggregate {
-            id: object_id(aggregate.id.as_deref())?,
-            device: device.id.clone(),
-            name: if name.is_empty() {
-                "Agrégat".to_owned()
-            } else {
-                name
-            },
-            members,
-            vlans,
-            lacp,
-        });
+/// Un agrégat, et ce qu'il perd. Comme dans kyfRev, `None` si aucun de ses ports n'existe. `known` : les interfaces de tous les
+/// équipements.
+fn read_aggregate(
+    raw: RawAggregate,
+    device: &ObjectId,
+    known: &HashSet<(&ObjectId, &ObjectId)>,
+    left: &Left,
+) -> Option<(Aggregate, Report)> {
+    let mut report = Report::default();
+    let listed = raw.membres;
+    let mut members: Vec<ObjectId> = Vec::new();
+    for member in listed.items.iter().filter_map(read_text) {
+        // Comme dans kyfRev, un port que l'équipement n'a pas ou plus ne compte pas. Ici, cela se dit.
+        let member = interface_id(member).filter(|member| known.contains(&(device, member)));
+        members.extend(member.filter(|member| !members.contains(member)));
     }
-    Ok(aggregates)
+    if members.is_empty() {
+        return None;
+    }
+    members.shrink_to_fit();
+    report.add(Omission::LostMembers, listed.items.len() - members.len());
+    report.add(
+        Omission::ShortenedAggregates,
+        usize::from(listed.total > listed.items.len()),
+    );
+    let mut losses = Losses::default();
+    let name = raw.nom.take(&mut losses.wrong).unwrap_or_default();
+    let name = losses.line(&name, MAX_SHORT_TEXT);
+    let mut vlans = losses.port_vlans(raw.vlan);
+    left.without_voice(&mut vlans);
+    let lacp = losses.negotiation(raw.mode, raw.lacp);
+    report.add_losses(losses);
+    let aggregate = Aggregate {
+        // Contrôlé en rangeant les pages.
+        id: raw.id.as_deref().and_then(interface_id)?,
+        device: device.clone(),
+        name: if name.is_empty() {
+            "Agrégat".to_owned()
+        } else {
+            name
+        },
+        members,
+        vlans,
+        lacp,
+    };
+    Some((aggregate, report))
 }
 
-/// Une valeur du fichier : elle-même pour la dernière page qui s'en sert, sinon une copie.
-fn given<T: Clone + Default>(value: &mut T, is_last: bool) -> T {
-    if is_last {
-        std::mem::take(value)
-    } else {
-        value.clone()
+fn read_text(value: &Loose<Box<str>>) -> Option<&str> {
+    match value {
+        Loose::Read(text) => Some(text),
+        _ => None,
     }
 }
 
-/// Ce qu'un équipement garde de ses interfaces. `left` : combien les pages peuvent encore en prendre. Seules celles-là sont copiées : sur
-/// deux cents pages, celles de trop prendraient des gigaoctets.
-fn read_ports(
-    ports: &mut Loose<Ports>,
-    is_last: bool,
-    left: &mut usize,
-    report: &mut Report,
-) -> Vec<Interface> {
+/// Ce qu'un équipement garde de ses interfaces. `left` : combien le schéma peut encore en prendre.
+fn read_ports(ports: Loose<Ports>, left: &mut usize, report: &mut Report) -> Vec<Interface> {
     report.add(Omission::LabelDetails, usize::from(matches!(ports, Loose::Wrong)));
     let Loose::Read(ports) = ports else {
         return Vec::new();
     };
     let count = ports.kept.len().min(*left);
-    let kept = if is_last {
-        first(std::mem::take(&mut ports.kept), count)
-    } else {
-        ports.kept.iter().take(count).cloned().collect()
-    };
     *left -= count;
     report.add(Omission::Ports, ports.total - count);
     report.add(Omission::LabelDetails, ports.wrong);
     report.add(Omission::ShortenedTexts, ports.cut);
-    kept
+    report.add(Omission::ShortenedLists, ports.short_lists);
+    first(ports.kept, count)
 }
 
 /// Les premières interfaces. La place des autres est rendue.
@@ -547,161 +596,181 @@ fn first(mut ports: Vec<Interface>, count: usize) -> Vec<Interface> {
     ports
 }
 
-fn read_formats_2_to_4(
-    raw: &mut Raw,
-    plan: &Plan,
-    here: usize,
+/// Un équipement des formats 2 à 4, à cette place. Ce qui en est lu quitte `device`.
+fn read_device(
+    device: &mut RawDevice,
+    position: RawPoint,
     left: &mut Left,
     report: &mut Report,
-) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
-    let Some(page) = plan.pages.get(here) else {
-        return Ok((Vec::new(), Vec::new()));
+) -> Result<Device, ImportError> {
+    let id = object_id(device.id.as_deref())?;
+    let interfaces = read_ports(std::mem::take(&mut device.interfaces), &mut left.ports, report);
+    let mut losses = Losses::default();
+    let sizes = [
+        ("petit", DeviceSize::Small),
+        ("normal", DeviceSize::Normal),
+        ("grand", DeviceSize::Large),
+    ];
+    let size = losses.word(device.taille.as_deref(), &sizes);
+    let management = std::mem::take(&mut device.gestion).take(&mut losses.wrong);
+    let address = management.and_then(|management| losses.address(management.adresse, Loose::Missing));
+    report.add_losses(losses);
+    report.add(Omission::PlacedNames, usize::from(device.pose.is_set(false)));
+    let kind = device.kind.as_deref().unwrap_or_default();
+    let position = position_of(&position, 1e6, report);
+    let made = Device {
+        address,
+        interfaces,
+        locked: matches!(device.verrou, Loose::Read(true)),
+        size: size.unwrap_or_default(),
+        ..new_device(id, kind, device, position, report)
     };
-    let mut devices = Vec::with_capacity(page.devices.len());
-    for (rank, position) in &page.devices {
-        let Some(device) = raw.equipements.items.get_mut(*rank) else {
-            continue;
-        };
-        let id = object_id(device.id.as_deref())?;
-        let is_last = plan.is_last(*rank, here);
-        let interfaces = read_ports(&mut device.interfaces, is_last, &mut left.ports, report);
-        let mut losses = Losses::default();
-        let sizes = [
-            ("petit", DeviceSize::Small),
-            ("normal", DeviceSize::Normal),
-            ("grand", DeviceSize::Large),
-        ];
-        let size = losses.word(device.taille.as_deref(), &sizes);
-        let management = given(&mut device.gestion, is_last).take(&mut losses.wrong);
-        let address = management.and_then(|management| losses.address(management.adresse, Loose::Missing));
-        report.add_losses(losses);
-        report.add(Omission::PlacedNames, usize::from(device.pose.is_set(false)));
-        let kind = device.kind.as_deref().unwrap_or_default();
-        let position = position_of(position, 1e6, report);
-        devices.push(Device {
-            address,
-            interfaces,
-            locked: matches!(device.verrou, Loose::Read(true)),
-            size: size.unwrap_or_default(),
-            ..new_device(id, kind, device, position, report)
-        });
-    }
-    let known: HashSet<(&ObjectId, &ObjectId)> = devices
+    Ok(left.noted_device(made, std::mem::take(device), report))
+}
+
+/// Les interfaces de ces équipements.
+fn known_ports(devices: &[Device]) -> HashSet<(&ObjectId, &ObjectId)> {
+    let ports = devices
         .iter()
-        .flat_map(|device| device.interfaces.iter().map(move |port| (&device.id, &port.id)))
-        .collect();
-    let mut links = Vec::with_capacity(page.links.len());
-    for (rank, is_own) in &page.links {
-        let Some(link) = raw.liens.items.get(*rank) else {
-            continue;
+        .flat_map(|device| device.interfaces.iter().map(move |port| (&device.id, &port.id)));
+    ports.collect()
+}
+
+/// Le tracé d'un câble sur une page, tel que le fichier le dit.
+struct RawRoute {
+    points: RawPoints,
+    landing: Loose<RawLanding>,
+    bend: Loose<f64>,
+    /// Combien de ses étiquettes y sont placées à la main.
+    placed: u8,
+}
+
+impl From<RawTrace> for RawRoute {
+    fn from(trace: RawTrace) -> Self {
+        Self {
+            points: trace.points,
+            landing: trace.palier,
+            bend: trace.courbure,
+            placed: trace.poses,
+        }
+    }
+}
+
+/// Le même, lu.
+#[derive(Default)]
+struct Route {
+    waypoints: Vec<Position>,
+    landing: Option<Landing>,
+    bend: Option<f64>,
+}
+
+impl Route {
+    fn read(raw: &RawRoute, left: &mut usize, altered: &mut bool) -> Self {
+        let mut route = Self {
+            waypoints: read_points(&raw.points, altered),
+            landing: read_landing(raw.landing, altered),
+            bend: raw
+                .bend
+                .take(altered)
+                .map(|bend| round(bounded(bend, MAX_BEND, altered), 10.0)),
         };
-        let id = object_id(link.id.as_deref())?;
-        let (a, b) = (end(&link.a)?, end(&link.b)?);
-        // Le tracé noté dans le câble peut être celui d'une autre page : celui d'ici est alors rangé à part.
-        let trace = if *is_own {
-            Some((&link.points, link.palier, link.courbure, link.poses))
-        } else {
-            let mut elsewhere = link.ailleurs.items.iter();
-            elsewhere
-                .find(|trace| trace.page.as_deref().and_then(|page| plan.page(page)) == Some(here))
-                .map(|trace| (&trace.points, trace.palier, trace.courbure, trace.poses))
-        };
-        let placed = trace.map_or(0, |(.., placed)| placed);
-        let mut altered = false;
-        let (mut points, landing, bend) =
-            trace.map_or((Vec::new(), None, None), |(points, landing, bend, _)| {
-                (
-                    read_points(points, &mut altered),
-                    read_landing(landing, &mut altered),
-                    bend.take(&mut altered)
-                        .map(|bend| round(bounded(bend, MAX_BEND, &mut altered), 10.0)),
-                )
-            });
         // Trop de points en tout : ce câble prend la route que le plan lui trouve.
-        if points.len() > left.points {
-            points = Vec::new();
-            altered = true;
+        if route.waypoints.len() > *left {
+            route.waypoints = Vec::new();
+            *altered = true;
         }
-        left.points -= points.len();
-        // kyfRev accepte un câble entre deux ports du même équipement : sans point de passage, il serait invisible.
-        if a.device == b.device && points.is_empty() {
-            report.add(Omission::LoopLinks, 1);
-            continue;
-        }
-        let line = link.line.as_ref().take(&mut altered);
-        let shape = link.forme.as_ref().take(&mut altered);
-        report.add(Omission::ShortenedRoutes, usize::from(altered));
-        report.add(Omission::CableColors, usize::from(is_filled(&link.couleur)));
-        report.add(Omission::PlacedLabels, usize::from(placed));
-        report.add(Omission::CableNames, usize::from(is_named(&link.nom)));
-        let support = link.support.as_deref().unwrap_or_default();
-        let medium = known_medium(support);
-        report.add(
-            Omission::UnknownMedia,
-            usize::from(medium.is_none() && !support.trim().is_empty()),
-        );
-        let mut losses = Losses::default();
-        let lines = [
-            ("plein", None),
-            ("tirets", Some(LineStyle::Dashed)),
-            ("points", Some(LineStyle::Dotted)),
-        ];
-        let style = losses.word(line.map(String::as_str), &lines).flatten();
-        let shapes = [
-            ("droite", CableShape::Straight),
-            ("coudee", CableShape::Angled),
-            ("courbe", CableShape::Curved),
-        ];
-        let shape = losses.word(shape.map(String::as_str), &shapes);
-        let speed = losses.speed(link.debit);
-        let choice = link.libelles.as_ref().take(&mut losses.wrong);
-        let choices = [("ports", true), ("tout", true), ("aucun", false), ("nom", false)];
-        let shows_ports = losses.word(choice.map(|choice| &**choice), &choices);
-        for (raw, end) in [(&link.a, &a), (&link.b, &b)] {
-            let named = |raw: &RawEnd| match &raw.interface {
-                Loose::Read(interface) => !interface.is_empty(),
-                Loose::Wrong => true,
-                Loose::Missing => false,
-            };
-            // Illisible, d'un identifiant trop long, ou absente de son équipement.
-            let found = end
-                .interface
-                .as_ref()
-                .is_some_and(|port| known.contains(&(&end.device, port)));
-            losses.wrong |= raw.as_ref().is_some_and(named) && !found;
-        }
-        report.add_losses(losses);
-        links.push(Link {
-            style,
-            shape,
-            waypoints: points,
-            landing,
-            bend,
-            speed,
-            shows_ports,
-            ..Link::new(id, a, b, medium.unwrap_or_default())
-        });
+        *left -= route.waypoints.len();
+        route
     }
-    // Les ports des câbles qui ne sont pas d'ici : ils restent pris.
-    let mut wired: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for link in plan.links_elsewhere(here) {
-        let Some(link) = raw.liens.items.get(link) else {
-            continue;
+}
+
+/// Un câble des formats 2 à 4, avec le premier de ces tracés, et les suivants. `None` s'il serait invisible. Ce qui en est lu quitte
+/// `link`.
+fn read_link(
+    link: &mut RawLink,
+    routes: &[Option<RawRoute>],
+    known: &HashSet<(&ObjectId, &ObjectId)>,
+    left: &mut Left,
+    report: &mut Report,
+) -> Result<Option<(Link, Vec<Route>)>, ImportError> {
+    let id = object_id(link.id.as_deref())?;
+    let (a, b) = (end(&link.a)?, end(&link.b)?);
+    let mut altered = false;
+    let placed = routes
+        .iter()
+        .flatten()
+        .map(|route| usize::from(route.placed))
+        .sum();
+    let mut read = routes.iter().map(|route| {
+        let route = route.as_ref();
+        route.map_or_else(Route::default, |route| {
+            Route::read(route, &mut left.points, &mut altered)
+        })
+    });
+    let own = read.next().unwrap_or_default();
+    let others: Vec<Route> = read.collect();
+    // kyfRev accepte un câble entre deux ports du même équipement : sans point de passage, il serait invisible.
+    let is_bent = |route: &Route| !route.waypoints.is_empty();
+    if a.device == b.device && !is_bent(&own) && !others.iter().any(is_bent) {
+        report.add(Omission::LoopLinks, 1);
+        return Ok(None);
+    }
+    let line = link.line.as_ref().take(&mut altered);
+    let shape = link.forme.as_ref().take(&mut altered);
+    report.add(Omission::ShortenedRoutes, usize::from(altered));
+    report.add(Omission::CableColors, usize::from(is_filled(&link.couleur)));
+    report.add(Omission::PlacedLabels, placed);
+    let support = link.support.as_deref().unwrap_or_default();
+    let medium = known_medium(support);
+    report.add(
+        Omission::UnknownMedia,
+        usize::from(medium.is_none() && !support.trim().is_empty()),
+    );
+    let mut losses = Losses::default();
+    let lines = [
+        ("plein", None),
+        ("tirets", Some(LineStyle::Dashed)),
+        ("points", Some(LineStyle::Dotted)),
+    ];
+    let style = losses.word(line.map(String::as_str), &lines).flatten();
+    let shapes = [
+        ("droite", CableShape::Straight),
+        ("coudee", CableShape::Angled),
+        ("courbe", CableShape::Curved),
+    ];
+    let shape = losses.word(shape.map(String::as_str), &shapes);
+    let speed = losses.speed(link.debit);
+    let choice = link.libelles.as_ref().take(&mut losses.wrong);
+    let choices = [("ports", true), ("tout", true), ("aucun", false), ("nom", false)];
+    let shows_ports = losses.word(choice.map(|choice| &**choice), &choices);
+    for (raw, end) in [(&link.a, &a), (&link.b, &b)] {
+        let named = |raw: &RawEnd| match &raw.interface {
+            Loose::Read(interface) => !interface.is_empty(),
+            Loose::Wrong => true,
+            Loose::Missing => false,
         };
-        for end in [&link.a, &link.b].into_iter().flatten() {
-            if let (Some(device), Loose::Read(port)) = (&end.equipement, &end.interface) {
-                wired.entry(device).or_default().insert(port);
-            }
-        }
+        // Illisible, d'un identifiant trop long, ou absente de son équipement.
+        let found = end
+            .interface
+            .as_ref()
+            .is_some_and(|port| known.contains(&(&end.device, port)));
+        losses.wrong |= raw.as_ref().is_some_and(named) && !found;
     }
-    for device in &mut devices {
-        if let Some(wired) = wired.get(device.id.as_str()) {
-            for port in &mut device.interfaces {
-                port.wired_elsewhere = wired.contains(port.id.as_str());
-            }
-        }
-    }
-    Ok((devices, links))
+    report.add_losses(losses);
+    let made = Link {
+        style,
+        shape,
+        waypoints: own.waypoints,
+        landing: own.landing,
+        bend: own.bend,
+        speed,
+        shows_ports,
+        ..Link::new(id, a, b, medium.unwrap_or_default())
+    };
+    Ok(Some((
+        left.noted_link(made, std::mem::take(link), report),
+        others,
+    )))
 }
 
 /// Vrai si un câble porte un nom.
@@ -816,12 +885,15 @@ impl Holder {
 }
 
 /// Le format 1 vient des fiches : ses équipements portent leur place, ses câbles n'ont pas d'identifiant et ne nomment que leurs ports.
-fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
+fn read_format_1(
+    raw: &mut Raw,
+    left: &mut Left,
+    report: &mut Report,
+) -> Result<(Vec<Device>, Vec<Link>), ImportError> {
     let mut devices = Vec::with_capacity(raw.equipements.items.len());
     let mut places = HashMap::with_capacity(raw.equipements.items.len());
     let mut holders = Vec::with_capacity(raw.equipements.items.len());
-    let mut ports_left = MAX_ALL_INTERFACES;
-    for (rank, device) in raw.equipements.items.iter().enumerate() {
+    for (rank, device) in raw.equipements.items.iter_mut().enumerate() {
         let id = match device.id.as_deref() {
             Some(text) => object_id(Some(text))?,
             None => ObjectId::new(format!("equipement-{rank}")),
@@ -844,22 +916,23 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             ObjectId::new(format!("port-{port}"))
         });
         let count = ports.len();
-        if count > ports_left {
-            ports = first(ports, ports_left);
+        if count > left.ports {
+            ports = first(ports, left.ports);
         }
-        ports_left -= ports.len();
+        left.ports -= ports.len();
         report.add(Omission::Ports, count - ports.len());
         holders.push(Holder {
             taken: vec![false; ports.len()],
             ports,
         });
-        devices.push(new_device(id, kind, device, position, report));
+        let made = new_device(id, kind, device, position, report);
+        devices.push(left.noted_device(made, std::mem::take(device), report));
     }
 
     let mut links = Vec::with_capacity(raw.liens.items.len());
     // kyfRev compte aussi les liaisons qui deviennent des relations.
     let mut number = 0;
-    for (rank, link) in raw.liens.items.iter().enumerate() {
+    for (rank, link) in raw.liens.items.iter_mut().enumerate() {
         let ends = link.de.as_deref().zip(link.vers.as_deref());
         let Some((a, b)) = ends.map(|(a, b)| (ObjectId::new(a), ObjectId::new(b))) else {
             report.add(Omission::BrokenLinks, 1);
@@ -892,7 +965,6 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
                 Medium::Copper
             }
         };
-        report.add(Omission::CableNames, usize::from(is_named(&link.libelle)));
         // Comme dans kyfRev, le genre d'un port suit son câble.
         let (kind, nature) = match medium {
             Medium::MultiModeFiber => (PortKind::Fiber, PortNature::Physical),
@@ -912,7 +984,7 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
                 )
             };
             let holder: Option<&mut Holder> = holders.get_mut(holder);
-            let interface = holder.and_then(|holder| holder.plug(new, number, &mut ports_left));
+            let interface = holder.and_then(|holder| holder.plug(new, number, &mut left.ports));
             dropped += usize::from(interface.is_none());
             End {
                 device: device.clone(),
@@ -943,10 +1015,11 @@ fn read_format_1(raw: &mut Raw, report: &mut Report) -> Result<(Vec<Device>, Vec
             }
         });
         report.add(Omission::ShortenedRoutes, usize::from(altered));
-        links.push(Link {
+        let made = Link {
             waypoints: waypoint.into_iter().collect(),
             ..Link::new(ObjectId::new(format!("lien-{rank}")), ends.0, ends.1, medium)
-        });
+        };
+        links.push(left.noted_link(made, std::mem::take(link), report));
     }
     for (device, holder) in devices.iter_mut().zip(holders) {
         device.interfaces = holder.ports;
