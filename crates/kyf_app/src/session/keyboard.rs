@@ -263,6 +263,7 @@ impl Session {
             return;
         };
         let objects = self.objects(target);
+        self.forget_start();
         if also {
             self.toggle(&objects);
         } else {

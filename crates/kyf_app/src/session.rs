@@ -127,6 +127,9 @@ pub struct Session {
     selection: Vec<ObjectId>,
     /// Les mêmes, par leurs rangs dans le plan.
     chosen: Chosen,
+    /// L'équipement que l'on vient de poser déjà relié, puis celui d'où part son câble. Oublié dès que l'on choisit : voir
+    /// [`Session::start`].
+    chained: Option<(ObjectId, ObjectId)>,
     focus: Arc<Focus>,
     /// L'objet qui a le clavier.
     current: Option<ObjectId>,
@@ -230,6 +233,7 @@ impl Session {
             hovered: None,
             selection: Vec::new(),
             chosen: Chosen::default(),
+            chained: None,
             focus: Arc::default(),
             current: None,
             apart: None,

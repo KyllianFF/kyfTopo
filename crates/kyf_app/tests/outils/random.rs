@@ -113,7 +113,10 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
         11 => {
             let kinds = catalog::all();
             let kind = &kinds[dice.roll(kinds.len())];
-            if dice.roll(2) == 0 {
+            let from = bench.session.start().map(|device| device.id.clone());
+            if let Some(from) = from.filter(|_| dice.roll(2) == 0) {
+                bench.tools.attach(kind, None, &from, &mut bench.session);
+            } else if dice.roll(2) == 0 {
                 bench.tools.arm(kind, &mut bench.session);
             } else {
                 bench.tools.carry(kind, &mut bench.session);

@@ -77,6 +77,8 @@ pub(super) struct Aside {
     words: Forgotten,
     /// Tout ce que le fichier dit et qui ne se connaît pas, avant et après : un retour à une version le change en entier.
     kept: Option<(Arc<Kept>, Arc<Kept>)>,
+    /// L'équipement à qui ce pas en a relié un neuf : annuler le choisit de nouveau.
+    from: Option<ObjectId>,
 }
 
 impl Aside {
@@ -182,9 +184,14 @@ impl Session {
         }
         // Un nouveau pas commence sans routes perdues : le document d'après a la même mémoire que celui d'avant.
         self.history.push(patch);
+        let from = match command {
+            Command::Attach { from, .. } => Some(from.clone()),
+            _ => None,
+        };
         self.history.revise(|done, _| {
             if let Some(step) = done {
                 step.words = words;
+                step.from.clone_from(&from);
             }
         });
         if let Some(memory) = self.memory.unseen() {
@@ -195,8 +202,8 @@ impl Session {
         if let Some(first) = report.added.first() {
             self.move_keyboard(&first.id);
             self.select_only(report.added.iter().map(|added| added.id.clone()));
-        }
-        if let Some(linked) = &report.linked {
+            self.chained = from.map(|from| (first.id.clone(), from));
+        } else if let Some(linked) = &report.linked {
             self.move_keyboard(&linked.id);
             self.select_only([linked.id.clone()]);
         }
@@ -260,8 +267,8 @@ impl Session {
         self.history.shed(wanted)
     }
 
-    /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. Faux s'il n'y en a pas, ou pendant un
-    /// déplacement.
+    /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. S'il n'en reste rien et que ce pas avait posé un
+    /// équipement déjà relié, celui d'où partait son câble redevient choisi. Faux s'il n'y en a pas, ou pendant un déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -281,7 +288,13 @@ impl Session {
         {
             self.kept = Arc::clone(before);
         }
-        Ok(self.restore(restored, memory))
+        let from = undone.and_then(|step| step.from.clone());
+        let is_done = self.restore(restored, memory);
+        if let Some(from) = from.filter(|_| is_done && self.selection.is_empty()) {
+            self.move_keyboard(&from);
+            self.select_only([from]);
+        }
+        Ok(is_done)
     }
 
     /// Refait le premier pas annulé. Le choix suit la même règle. Faux s'il n'y en a pas, ou pendant un déplacement.

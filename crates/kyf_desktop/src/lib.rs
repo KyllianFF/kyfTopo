@@ -13,6 +13,7 @@ pub mod drawer;
 pub mod drawings;
 mod echo;
 mod exporting;
+mod ghost;
 pub mod home;
 mod importing;
 mod input;
