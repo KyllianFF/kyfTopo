@@ -5,6 +5,7 @@ use crate::{Ground, Picture};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Frame, Label, Line, NAME_SIZE, Owner, Row, Side, TEXT_SIZE};
 use kyf_scene::path::Path;
+use kyf_scene::sign::{self, Sign};
 use kyf_scene::theme::Theme;
 use kyf_scene::{Item, NAMES_FROM, Point, Rect, Scene, Shape, Stroke, Token};
 use std::cell::Cell;
@@ -65,6 +66,7 @@ fn icon(kind: &str, at: Point) -> Item {
         shape: Shape::Icon {
             kind: kind.into(),
             rect,
+            mark: None,
         },
     }
 }
@@ -453,4 +455,86 @@ fn les_proprietes_n_ont_aucun_signe_cache() {
         author: " ",
     };
     assert!(read(&sheets, about).about().is_empty());
+}
+
+/// Combien de dessins ce fichier tient à part.
+fn forms(own: &Reader) -> usize {
+    let is_form =
+        |value: &super::reader::Value| *value.get("Subtype") == super::reader::Value::Name("Form".into());
+    own.objects.iter().filter(|(value, _)| is_form(value)).count()
+}
+
+/// Cette couleur du plan, comme le fichier l'écrit.
+fn ink(color: kyf_scene::theme::Rgb) -> String {
+    color
+        .map(|part| Number(f64::from(part) / 255.0).to_string())
+        .join(" ")
+}
+
+/// Hors service, un équipement s'imprime pâle, et chaque statut a son signe : hors du VLAN suivi, le signe pâlit aussi.
+#[test]
+fn les_statuts_s_impriment_comme_sur_le_plan() {
+    let light = |token| Theme::Light.color(token);
+    let marked = |sign: Option<Sign>, x: f64| {
+        let mut own = icon("serveur", Point::new(x, 0.0));
+        if let Shape::Icon { rect, mark, .. } = &mut own.shape {
+            *mark = sign.map(|sign| sign::Mark { sign, body: *rect });
+        }
+        own
+    };
+    let printed = |mut items: Vec<Item>, pale: &[bool]| {
+        // Un groupe sans aucun texte s'écrirait lui aussi à part, et fausserait le compte.
+        items.push(name("SW", Point::new(100.0, 80.0)));
+        let scene = Scene { items };
+        let plan = Picture::new(&scene, Theme::Light, Ground::Nothing)
+            .unwrap()
+            .paling(pale);
+        let sheet = Sheet::plan(Blank::of(Paper::A4, Some(&plan)), Some(&plan), None, None);
+        let own = read(&[sheet], About::default());
+        let text = String::from_utf8_lossy(&own.everything()).into_owned();
+        (forms(&own), text)
+    };
+    let (plain, text) = printed(vec![marked(None, 0.0), marked(None, 200.0)], &[]);
+    let (warning, alert) = (ink(light(Token::Warning)), ink(light(Token::Alert)));
+    assert!(!text.contains(&alert) && !text.contains(&warning));
+    // Le même dessin que les autres, et sa pastille.
+    let (repaired, text) = printed(
+        vec![marked(None, 0.0), marked(Some(Sign::Maintenance), 200.0)],
+        &[],
+    );
+    assert_eq!(repaired, plain);
+    assert!(text.contains(&warning));
+    let (down, text) = printed(vec![marked(None, 0.0), marked(Some(Sign::Down), 200.0)], &[]);
+    assert!(down > plain, "le dessin pâle n'est pas celui des autres");
+    assert!(text.contains(&alert));
+    let two = || vec![marked(Some(Sign::Down), 0.0), marked(Some(Sign::Down), 200.0)];
+    // En clair, les deux pâleurs du dessin sont la même : seul le signe les distingue.
+    let (_, text) = printed(two(), &[false, true]);
+    let paler = kyf_scene::pale::mix(
+        Theme::Light,
+        light(Token::Alert),
+        kyf_scene::pale::name(Theme::Light),
+    );
+    assert!(text.contains(&alert) && text.contains(&ink(paler)));
+    // Prévu : des tirets tout autour, sans pastille.
+    let (_, text) = printed(vec![marked(Some(Sign::Planned), 0.0)], &[]);
+    assert!(!text.contains(&alert) && !text.contains(&warning));
+    let count = |text: &str| text.matches(" l ").count();
+    assert!(count(&text) > count(&printed(vec![marked(None, 0.0)], &[]).1) + 20);
+    // Dans la légende, les mêmes signes.
+    let entries = |signs: &[Sign]| {
+        let all = signs.iter().map(|sign| Entry {
+            mark: Mark::Status(*sign),
+            text: "un statut".into(),
+        });
+        let own = read(
+            &[Sheet::legend(Paper::A4, &[all.collect()], None)],
+            About::default(),
+        );
+        String::from_utf8_lossy(&own.everything()).into_owned()
+    };
+    let all = entries(&Sign::ALL);
+    assert!(all.contains(&alert) && all.contains(&warning));
+    let planned = entries(&[Sign::Planned]);
+    assert!(!planned.contains(&alert) && !planned.contains(&warning) && count(&planned) > 10);
 }

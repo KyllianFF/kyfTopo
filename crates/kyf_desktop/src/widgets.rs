@@ -4,7 +4,7 @@ use crate::theme::{Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, st
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Event, EventFilter, FocusDirection, FontId, Frame, Galley,
     Id, InnerResponse, Key, Margin, Pos2, Rect, RectAlign, Response, RichText, Sense, Shape, Stroke,
-    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, Vec2, WidgetInfo,
+    StrokeKind, SurrenderFocusOn, TextBuffer, Tooltip, Ui, UiBuilder, Vec2, WidgetInfo,
     accesskit::{self, Live, Role},
     pos2,
     text::{CCursor, CCursorRange, LayoutJob, TextFormat, TextWrapping},
@@ -560,6 +560,7 @@ pub struct Button<'a> {
     strong: bool,
     is_open: bool,
     indent: f32,
+    soft: bool,
 }
 
 impl<'a> Button<'a> {
@@ -584,6 +585,7 @@ impl<'a> Button<'a> {
             strong: false,
             is_open: false,
             indent: 0.0,
+            soft: false,
         }
     }
 
@@ -688,12 +690,6 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// Laisse cette place devant son texte, pour un dessin à lui.
-    pub fn indent(mut self, indent: f32) -> Self {
-        self.indent = indent;
-        self
-    }
-
     /// Écrit son texte en gras.
     pub fn strong(mut self) -> Self {
         self.strong = true;
@@ -709,6 +705,18 @@ impl<'a> Button<'a> {
     /// Dit au lecteur d'écran si ce qu'il ouvre est développé ou réduit.
     pub fn expands(mut self, is_open: bool) -> Self {
         self.expands = Some(is_open);
+        self
+    }
+
+    /// Garde de la place avant le texte, pour un dessin.
+    pub fn indent(mut self, indent: f32) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// Son texte tient lieu d'une valeur qui manque : il se lit comme celui d'un champ vide.
+    pub fn soft(mut self, soft: bool) -> Self {
+        self.soft = soft;
         self
     }
 
@@ -846,14 +854,19 @@ impl<'a> Button<'a> {
         } else {
             rect.center().x - content / 2.0
         };
-        left += self.indent;
         if let Some(glyph) = self.glyph {
             glyph.paint(painter, pos2(left + GLYPH / 2.0, rect.center().y), drawn);
             left += GLYPH + INNER_GAP;
         }
         if let Some(galley) = galley {
             let top = rect.center().y - galley.size().y / 2.0;
+            left += self.indent;
             let next = left + galley.size().x + INNER_GAP;
+            let ink = if self.soft && self.enabled && !lit {
+                palette.second
+            } else {
+                ink
+            };
             painter.galley(pos2(left, top), galley, ink);
             if let Some(key) = key {
                 let pale = if lit { ink } else { palette.second };
@@ -1128,6 +1141,7 @@ pub struct Field<'a> {
     keeps_tab: bool,
     is_wrong: bool,
     arrives: bool,
+    is_long: bool,
 }
 
 impl<'a> Field<'a> {
@@ -1143,6 +1157,7 @@ impl<'a> Field<'a> {
             keeps_tab: false,
             is_wrong: false,
             arrives: false,
+            is_long: false,
         }
     }
 
@@ -1174,6 +1189,23 @@ impl<'a> Field<'a> {
     pub fn keeps_tab(mut self) -> Self {
         self.keeps_tab = true;
         self
+    }
+
+    /// Plusieurs lignes, qui défilent s'il y en a trop. Entrée en ajoute une.
+    pub fn long(mut self, is_long: bool) -> Self {
+        self.is_long = is_long;
+        self
+    }
+
+    /// La hauteur de ce champ pour ce texte, de `range`, s'il a plusieurs lignes.
+    pub fn height(ui: &Ui, text: &str, width: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
+        let (text, font) = (text.to_owned(), regular(TEXT));
+        let galley = ui
+            .painter()
+            .layout(text, font, Color32::PLACEHOLDER, width - 16.0);
+        (galley.size().y + 2.0 * LONG_PAD)
+            .ceil()
+            .clamp(*range.start(), *range.end())
     }
 
     /// Ce qui est écrit est refusé.
@@ -1212,19 +1244,29 @@ impl<'a> Field<'a> {
         ui.painter().rect(rect, corner, fill, line, StrokeKind::Inside);
         let (left, right) = self.room;
         let inside = Rect::from_min_max(rect.min + vec2(left, 0.0), rect.max - vec2(right, 0.0));
+        let inside = if self.is_long {
+            inside.shrink2(vec2(0.0, LONG_PAD))
+        } else {
+            inside
+        };
         let filter = EventFilter {
             tab: self.keeps_tab,
             horizontal_arrows: true,
             vertical_arrows: true,
             ..EventFilter::default()
         };
-        let field = egui::TextEdit::singleline(text)
+        let (field, align) = if self.is_long {
+            (egui::TextEdit::multiline(text), Align2::LEFT_TOP)
+        } else {
+            (egui::TextEdit::singleline(text), Align2::LEFT_CENTER)
+        };
+        let field = field
             .id(self.id)
             .hint_text(RichText::new(self.hint).color(palette.second))
             .font(self.font)
             .frame(Frame::NONE)
             .margin(Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
+            .align(align)
             .min_size(inside.size())
             .desired_width(inside.width())
             .char_limit(self.most)
@@ -1239,7 +1281,18 @@ impl<'a> Field<'a> {
         if self.arrives {
             set(ui, SurrenderFocusOn::Never);
         }
-        let response = ui.put(inside, field);
+        let response = if self.is_long {
+            let mut child = ui.new_child(UiBuilder::new().max_rect(inside).id_salt(self.id));
+            let zone = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            let mut response = zone.show(&mut child, |ui| ui.add(field.desired_rows(1))).inner;
+            // Ce qui défile dans le champ n'en agrandit pas la place.
+            response.rect = rect;
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_bounds(bounds(rect)));
+            response
+        } else {
+            ui.put(inside, field)
+        };
         set(ui, usual);
         ui.ctx()
             .accesskit_node_builder(self.id, |node| node.set_label(self.name.to_owned()));
@@ -1258,11 +1311,26 @@ pub fn enter_field(ui: &Ui, id: Id, text: &str, all: bool) {
     ui.memory_mut(|memory| memory.request_focus(id));
 }
 
+/// Ce que laisse un champ de plusieurs lignes, en haut et en bas.
+const LONG_PAD: f32 = 6.0;
+
 /// Écrit dans `text` ce qui est tapé dans ces événements, que le champ ne verra pas. `chosen` : ce qui y est choisi ; `None`, comme à
 /// l'écran. `most` : le nombre de signes, au plus. Vrai si quelque chose est tapé.
 pub fn catch_up(
     ctx: &egui::Context,
     id: Id,
+    text: &mut String,
+    chosen: Option<CCursorRange>,
+    most: usize,
+    events: &[Event],
+) -> bool {
+    catch_up_in(ctx, (id, false), text, chosen, most, events)
+}
+
+/// La même chose. `is_long` : le champ a plusieurs lignes, et les garde.
+pub fn catch_up_in(
+    ctx: &egui::Context,
+    (id, is_long): (Id, bool),
     text: &mut String,
     chosen: Option<CCursorRange>,
     most: usize,
@@ -1278,7 +1346,11 @@ pub fn catch_up(
         let at = match event {
             Event::Text(added) | Event::Paste(added) => {
                 let mut at = text.delete_selected(&chosen);
-                let added = added.replace(['\r', '\n'], " ");
+                let added = if is_long {
+                    added.clone()
+                } else {
+                    added.replace(['\r', '\n'], " ")
+                };
                 text.insert_text_at(&mut at, &added, most);
                 at
             }
@@ -1292,6 +1364,15 @@ pub fn catch_up(
                 pressed: true,
                 ..
             } if !chosen.is_empty() => text.delete_selected(&chosen),
+            Event::Key {
+                key: Key::Enter,
+                pressed: true,
+                ..
+            } if is_long => {
+                let mut at = text.delete_selected(&chosen);
+                text.insert_text_at(&mut at, "\n", most);
+                at
+            }
             _ => continue,
         };
         chosen = CCursorRange::one(at);

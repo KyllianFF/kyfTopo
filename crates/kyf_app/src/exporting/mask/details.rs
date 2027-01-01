@@ -111,7 +111,10 @@ impl Mask {
                     let word = word.trim_end_matches(|sign: char| sign.is_ascii_digit());
                     word.is_empty() || STACK.contains(&word) || relief.common.contains(word)
                 });
-                if !is_dull {
+                if is_dull {
+                    // Un long nombre, lui, dit de qui l'on parle : trop courant pour être remplacé ailleurs, il se signale.
+                    relief.numbers_of(&text);
+                } else {
                     relief.name(&member, Stand::Device(rank));
                 }
             }

@@ -3,6 +3,7 @@
 //! La seule police employée est livrée avec le programme : une image est la même sur chaque machine.
 
 mod font;
+mod mark;
 mod pale;
 mod pdf;
 mod picture;

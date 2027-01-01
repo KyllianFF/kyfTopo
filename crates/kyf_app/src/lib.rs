@@ -48,7 +48,7 @@ pub use kyf_layout::Texts;
 /// Le trait d'un support.
 pub use kyf_layout::medium_stroke;
 /// Côté du dessin d'un équipement, selon sa taille.
-pub use kyf_layout::side as device_side;
+pub use kyf_layout::{mark as device_mark, side as device_side};
 /// Le document, tel que la fenêtre le lit.
 pub use kyf_model as model;
 /// Le même schéma dans un fichier.

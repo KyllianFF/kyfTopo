@@ -217,6 +217,7 @@ impl Properties {
     pub(super) fn steady(&mut self, ui: &Ui, field: &Entry, notes: Vec<Note>) -> Vec<Note> {
         let kept = match field {
             Entry::Name => None,
+            Entry::Detail(_) | Entry::Details(..) => Some(&mut self.inventory.notes),
             Entry::Address | Entry::PortAddress(_) => {
                 let laid = self.network.laid.as_mut();
                 laid.map(|laid| &mut laid.notes)
@@ -635,7 +636,7 @@ pub(super) fn shortened(ui: &Ui, name: &str, width: f32, font: &FontId) -> Optio
 }
 
 /// Le titre d'un groupe de champs.
-fn title(ui: &mut Ui, palette: &Palette, text: &str) {
+pub(super) fn title(ui: &mut Ui, palette: &Palette, text: &str) {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), strong(TEXT), palette.ink);

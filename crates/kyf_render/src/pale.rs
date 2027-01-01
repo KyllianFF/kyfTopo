@@ -27,8 +27,8 @@ pub fn color(theme: Theme, color: Rgb, kept: f64, is_pale: bool) -> Rgb {
     }
 }
 
-/// Un dessin du catalogue, chacune de ses couleurs mêlée à celle du plan. Il reste opaque : un câble ne se voit pas au travers.
-pub fn drawing(theme: Theme, svg: &str) -> String {
+/// Un dessin du catalogue, dont chaque couleur garde `kept` d'elle-même, mêlée à celle du plan. Il reste opaque : un câble ne se voit pas au travers.
+pub fn drawing(theme: Theme, svg: &str, kept: f64) -> String {
     let mut out = String::with_capacity(svg.len());
     let mut rest = svg;
     while let Some(at) = rest.find('#') {
@@ -40,7 +40,7 @@ pub fn drawing(theme: Theme, svg: &str) -> String {
         let value = after.get(..6).filter(|_| digits == 6);
         if let Some(value) = value.and_then(|value| u32::from_str_radix(value, 16).ok()) {
             let [_, red, green, blue] = value.to_be_bytes();
-            let [red, green, blue] = pale::mix(theme, [red, green, blue], pale::ICON);
+            let [red, green, blue] = pale::mix(theme, [red, green, blue], kept);
             out.push_str(&format!("{red:02x}{green:02x}{blue:02x}"));
             rest = &after[6..];
         }
@@ -57,16 +57,24 @@ mod tests {
     fn un_dessin_pali_garde_ses_formes_et_change_toutes_ses_couleurs() {
         let plain =
             "<stop stop-color=\"#102030\"/><path fill=\"url(#dalle)\" stroke=\"#ffffff\" d=\"M0 0\"/>";
-        let pale = drawing(Theme::Light, plain);
+        let pale = drawing(Theme::Light, plain, pale::ICON);
         assert_eq!(
             pale,
             "<stop stop-color=\"#abb1b7\"/><path fill=\"url(#dalle)\" stroke=\"#ffffff\" d=\"M0 0\"/>"
         );
         // Aucun dessin du catalogue n'écrit une couleur autrement.
         for device in kyf_catalog::all() {
-            let pale = drawing(Theme::Dark, device.svg);
+            let pale = drawing(Theme::Dark, device.svg, pale::ICON);
             assert_eq!(pale.len(), device.svg.len());
             assert_ne!(pale, device.svg, "{}", device.key);
+            // Aucune couleur n'échappe : tout est blanc si rien n'en reste.
+            let gone = drawing(Theme::Light, device.svg, 0.0);
+            for color in gone.split("=\"#").skip(1).filter_map(|part| part.get(..6)) {
+                assert_eq!(color, "ffffff", "{}", device.key);
+            }
+            for name in ["hsl", "black", "currentColor"] {
+                assert!(!device.svg.contains(name), "{} {name}", device.key);
+            }
             assert!(
                 !device.svg.contains("rgb(") && !device.svg.contains("style="),
                 "{}",

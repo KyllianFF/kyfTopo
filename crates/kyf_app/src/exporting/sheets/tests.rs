@@ -5,8 +5,8 @@ use crate::exporting::{Format, Made, Shot, Sight, make};
 use crate::samples::{bundles, siege};
 use kyf_format::Kept;
 use kyf_model::{
-    Device, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans, Position, Vlan, VlanId,
-    VlanLabels,
+    Criticality, Device, DeviceDetails, End, Interface, LabelSettings, Link, ObjectId, Page, PortVlans,
+    Position, Status, Vlan, VlanId, VlanLabels, noted,
 };
 
 const NOTHING: Hidden = Hidden {
@@ -425,7 +425,7 @@ fn au_hasard_chaque_feuille_dit_ce_qu_elle_doit() {
     }
 }
 
-/// Six fichiers à ouvrir ailleurs, dans le dossier que dit `KYFTOPO_PDF`. Sans lui, rien ne s'écrit.
+/// Huit fichiers à ouvrir ailleurs, dans le dossier que dit `KYFTOPO_PDF`. Sans lui, rien ne s'écrit.
 #[test]
 fn les_exemples_s_ecrivent() {
     let long = "Interconnexion des sites de production, des agences et du centre de secours de la région, version de travail";
@@ -476,6 +476,8 @@ fn les_exemples_s_ecrivent() {
         ),
         ("5-siege-masque", siege().unwrap(), masked),
         ("6-siege-vlan-30", siege().unwrap(), followed(author)),
+        ("7-statuts", with_all_statuses(), wish(author)),
+        ("8-statuts-vlan-30", with_all_statuses(), followed(author)),
     ];
     for (name, document, mut wish) in all {
         if wish.sheets.title == "Réseau d'essai" {
@@ -589,4 +591,76 @@ fn chaque_page_suit_le_meme_vlan() {
         "{:?}",
         said[1]
     );
+}
+
+/// Le même schéma, où ces équipements ont ce statut.
+fn with_statuses(document: Document, statuses: &[(&str, Status)]) -> Document {
+    let mut devices = document.devices().to_vec();
+    for device in &mut devices {
+        if let Some((_, status)) = statuses.iter().find(|(name, _)| *name == &*device.name) {
+            device.details = noted(DeviceDetails {
+                status: *status,
+                criticality: Some(Criticality::Critical),
+                ..DeviceDetails::default()
+            });
+        }
+    }
+    let pages = document.pages().to_vec();
+    Document::paged(document.title(), pages, devices, document.links().to_vec())
+        .and_then(|own| own.with_vlans(document.vlans().to_vec()))
+        .unwrap()
+        .with_labels(document.labels())
+}
+
+/// Le siège, avec chaque statut au moins une fois.
+fn with_all_statuses() -> Document {
+    let siege = siege().unwrap();
+    let all = [
+        Status::Down,
+        Status::Maintenance,
+        Status::Planned,
+        Status::Active,
+        Status::Down,
+    ];
+    let names: Vec<&str> = siege.devices().iter().map(|own| &*own.name).collect();
+    let statuses: Vec<_> = names.into_iter().zip(all.into_iter().cycle()).collect();
+    with_statuses(siege.clone(), &statuses)
+}
+
+/// Chaque signe du plan s'explique à côté de lui, et seulement sur la feuille qui le montre. Trop longue, la légende les a tous, une fois.
+#[test]
+fn la_legende_imprimee_explique_les_statuts() {
+    let statuses = [
+        ("SW-1-1", Status::Down),
+        ("SW-1-2", Status::Maintenance),
+        ("SW-2-1", Status::Planned),
+        ("SW-2-2", Status::Down),
+    ];
+    let names = ["Prévu", "En maintenance", "Hors service"];
+    let shown = |sheet: &[String]| names.map(|name| sheet.iter().filter(|own| *own == name).count());
+    let pages = [("Une", 2), ("Deux", 2), ("Trois", 2)];
+    let sheets = texts_of(&printed(with_statuses(book(&pages, 1), &statuses), wish(|_| {})));
+    let all: Vec<_> = sheets.iter().map(|sheet| shown(sheet)).collect();
+    assert_eq!(all, [[0, 1, 1], [1, 0, 1], [0, 0, 0]]);
+    // « En service » n'a pas de signe, et l'importance n'est pas sur le plan.
+    assert!(
+        !sheets
+            .concat()
+            .iter()
+            .any(|text| text == "En service" || text.contains("Critique"))
+    );
+    let sheets = texts_of(&printed(with_statuses(book(&pages, 60), &statuses), wish(|_| {})));
+    assert!(sheets.len() > pages.len());
+    let (plans, legends) = sheets.split_at(pages.len());
+    assert_eq!(shown(&legends.concat()), [1, 1, 1]);
+    let order: Vec<String> = legends
+        .concat()
+        .into_iter()
+        .filter(|own| names.contains(&&**own))
+        .collect();
+    assert_eq!(order, names);
+    assert_eq!(shown(&plans.concat()), [0, 0, 0]);
+    let none = wish(|own| own.has_legend = false);
+    let sheets = texts_of(&printed(with_statuses(book(&pages, 1), &statuses), none));
+    assert_eq!(shown(&sheets.concat()), [0, 0, 0]);
 }

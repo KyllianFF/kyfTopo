@@ -1,11 +1,15 @@
 //! Des suites de réglages au hasard, à graine fixe, mêlés à des suppressions et des copies.
 
+use crate::details::TEXTS;
 use crate::{id, list, office, speed, vlan};
 use kyf_edit::{
-    BundleEnd, Command, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanChange, VlanSetting,
-    bundle_ends, plan, vlan_owner,
+    BundleEnd, Command, Detail, DeviceSetting, History, Ids, LinkSetting, PortSetting, VlanChange,
+    VlanSetting, bundle_ends, plan, vlan_owner,
 };
-use kyf_model::{CableShape, Color, DeviceSize, Document, Interface, Lacp, ObjectId, PortMode, PortVlans};
+use kyf_model::{
+    CableShape, Color, Criticality, DeviceSize, Document, Interface, Lacp, ObjectId, PortMode, PortVlans,
+    Status,
+};
 use std::collections::HashSet;
 
 /// Un tirage simple, toujours le même pour une même graine.
@@ -132,7 +136,7 @@ impl Dice {
         let texts = ["", "10.0.0.1/24", " DHCP ", "\u{202e}", "é", &"n".repeat(81)];
         let text = self.one(&texts).to_owned();
         let holder = |dice: &mut Self| (dice.roll(3) > 0).then(|| dice.port());
-        match self.roll(19) {
+        match self.roll(22) {
             0 | 1 => Command::SetDevice {
                 objects,
                 setting: match self.roll(3) {
@@ -183,6 +187,17 @@ impl Dice {
                 port: self.port(),
             },
             17 => self.declaring(text),
+            18..=20 => Command::SetDetail {
+                objects,
+                detail: match self.roll(5) {
+                    0 => Detail::Status(self.one(&[Status::Active, Status::Planned, Status::Down])),
+                    1 => Detail::Criticality(self.one(&[None, Some(Criticality::Critical)])),
+                    _ => Detail::Text(
+                        self.one(&TEXTS),
+                        if self.roll(9) == 0 { text.repeat(51) } else { text },
+                    ),
+                },
+            },
             _ if self.roll(4) == 0 => Command::Delete { objects },
             _ => Command::Rename { device, name: text },
         }

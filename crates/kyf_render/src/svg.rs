@@ -3,7 +3,7 @@
 //! Il s'ouvre partout : aucun script, aucun lien vers le dehors, et des formes simples. Il ne contient que ce qui se voit : ni titre, ni
 //! commentaire, ni identifiant du schéma.
 
-use crate::{RenderError, font, pale};
+use crate::{RenderError, font, mark, pale};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use kyf_catalog::DeviceKind;
@@ -11,6 +11,7 @@ use kyf_scene::font::Face;
 use kyf_scene::label::{Align, FRAME_CORNER, Label, Placed};
 use kyf_scene::pale as kept;
 use kyf_scene::path::{Ellipse, Path, Step};
+use kyf_scene::sign::Sign;
 use kyf_scene::theme::{Rgb, Theme};
 use kyf_scene::{Point, Rect, Scene, Shape, Stroke, Token, View};
 use resvg::usvg::{Options, Resolvers, Tree};
@@ -40,18 +41,45 @@ impl Look {
     }
 }
 
-/// Le nom d'un dessin pâli, après celui du dessin.
-const PALE: &str = "-pale";
+/// Comment un dessin est dans l'image. Hors service et hors du VLAN suivi, le second l'emporte : il est le plus pâle, ou pareil.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tone {
+    Plain,
+    /// Son équipement est hors service.
+    Down,
+    /// Le VLAN suivi n'y passe pas.
+    Pale,
+}
+
+impl Tone {
+    fn of(is_pale: bool, is_down: bool) -> Self {
+        match (is_pale, is_down) {
+            (true, _) => Self::Pale,
+            (false, true) => Self::Down,
+            (false, false) => Self::Plain,
+        }
+    }
+
+    /// Ce qui suit la clé du dessin dans son nom.
+    fn after(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::Down => "-hors-service",
+            Self::Pale => "-pale",
+        }
+    }
+}
 
 /// Écrit la partie visible de la scène. `pale` : pour chaque élément, s'il pâlit ; vide, rien ne pâlit.
 pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[bool]) -> String {
     let theme = look.theme;
     let mut body = String::new();
-    let mut icons: BTreeMap<(&'static str, bool), &'static DeviceKind> = BTreeMap::new();
+    let mut icons: BTreeMap<(&'static str, Tone), &'static DeviceKind> = BTreeMap::new();
     let mut faces: BTreeSet<Face> = BTreeSet::new();
     let screen = Rect::from_points(Point::default(), Point::new(f64::from(size.0), f64::from(size.1)));
     for (item, is_pale) in pale::in_order(&scene.items, pale) {
-        let Some(place) = item.on_screen(view).filter(|place| place.intersects(&screen)) else {
+        let is_near = item.painted(view).is_some_and(|place| place.intersects(&screen));
+        let Some(place) = item.on_screen(view).filter(|_| is_near) else {
             continue;
         };
         // Écrire dans une chaîne n'échoue jamais.
@@ -60,15 +88,21 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
                 write_path(&mut body, view, &screen, path, stroke, (theme, is_pale))
             }
             Shape::Ring { ellipse, stroke } => write_ring(&mut body, view, ellipse, stroke, (theme, is_pale)),
-            Shape::Icon { kind, rect } => {
+            Shape::Icon { kind, rect, mark } => {
+                let keeps = view.kept(mark.map(|mark| mark.sign), theme);
+                let tone = Tone::of(is_pale, keeps < 1.0);
                 let device = kyf_catalog::find_or_generic(kind);
                 if let Some(side) = view.square_side(rect.width()) {
                     let color = pale::color(theme, device.color, kept::ICON, is_pale);
                     write_square(&mut body, &Rect::square(place.center(), side), color)
                 } else {
-                    icons.insert((device.key, is_pale), device);
-                    write_icon(&mut body, (device.key, is_pale), &place)
+                    icons.insert((device.key, tone), device);
+                    write_icon(&mut body, (device.key, tone), &place)
                 }
+                .and_then(|()| {
+                    let drawn = mark.and_then(|mark| view.mark(&mark, rect));
+                    drawn.map_or(Ok(()), |drawn| mark::write(&mut body, &drawn, (theme, is_pale)))
+                })
             }
             Shape::Label(label) => {
                 let Some(placed) = view.label(label) else {
@@ -101,13 +135,14 @@ pub fn write(scene: &Scene, view: &View, size: (u32, u32), look: Look, pale: &[b
         svg.push_str("</style>\n");
     }
     svg.push_str("<defs>\n");
-    for ((key, is_pale), device) in &icons {
-        let _ = if *is_pale {
-            let own = pale::drawing(theme, &drawing(device, PALE));
-            writeln!(svg, "<g id=\"{key}{PALE}\">{own}</g>")
-        } else {
-            writeln!(svg, "<g id=\"{key}\">{}</g>", drawing(device, ""))
+    for ((key, tone), device) in &icons {
+        let own = drawing(device, tone.after());
+        let own = match tone {
+            Tone::Plain => own,
+            Tone::Down => pale::drawing(theme, &own, view.kept(Some(Sign::Down), theme)),
+            Tone::Pale => pale::drawing(theme, &own, kept::ICON),
         };
+        let _ = writeln!(svg, "<g id=\"{key}{}\">{own}</g>", tone.after());
     }
     svg.push_str("</defs>\n");
     if look.has_ground {
@@ -234,11 +269,11 @@ fn write_square(out: &mut String, place: &Rect, color: Rgb) -> fmt::Result {
 }
 
 /// `xlink:href` plutôt que `href` : des programmes plus anciens ne connaissent que lui, et les autres le lisent encore.
-fn write_icon(out: &mut String, (key, is_pale): (&str, bool), place: &Rect) -> fmt::Result {
-    let after = if is_pale { PALE } else { "" };
+fn write_icon(out: &mut String, (key, tone): (&str, Tone), place: &Rect) -> fmt::Result {
     writeln!(
         out,
-        "<use xlink:href=\"#{key}{after}\" transform=\"translate({} {}) scale({} {})\"/>",
+        "<use xlink:href=\"#{key}{}\" transform=\"translate({} {}) scale({} {})\"/>",
+        tone.after(),
         Number(place.min.x),
         Number(place.min.y),
         place.width() / 64.0,
@@ -359,7 +394,7 @@ impl fmt::Display for Number {
 }
 
 /// Un point, ses deux nombres séparés par une virgule.
-struct Pair(Point);
+pub struct Pair(pub Point);
 
 impl fmt::Display for Pair {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

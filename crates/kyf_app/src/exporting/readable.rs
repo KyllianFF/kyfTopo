@@ -1,18 +1,62 @@
 //! Ce que l'on note des objets, et qui se lit encore dans un fichier masqué. La phrase sous les cases ne nomme que ce que ce schéma a et que
 //! ce format écrit.
 
-use kyf_model::{DeviceDetails, Document, Ignored, LinkDetails, Member, PortDetails, Property, VlanDetails};
+use crate::texts::count;
+use kyf_model::{
+    Criticality, DeviceDetails, Document, Ignored, LinkDetails, Member, PortDetails, Property, Status,
+    VlanDetails,
+};
+use std::collections::BTreeSet;
+
+/// Les sortes que la phrase cite d'abord, au plus. Le reste se compte, et se lit en entier au survol.
+const MOST: usize = 4;
+
+/// Une sorte de détail. Dans l'ordre : ce qui dit le plus de chez qui l'on est passe en premier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Sort {
+    Contact,
+    Place,
+    Link,
+    Serial,
+    AssetTag,
+    Notes,
+    Description,
+    Model,
+    System,
+    Tags,
+    Status,
+    Criticality,
+    Length,
+    Own,
+    Other,
+}
+
+impl Sort {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Contact => "les contacts",
+            Self::Place => "les lieux",
+            Self::Link => "les liens",
+            Self::Serial => "les numéros de série",
+            Self::AssetTag => "les numéros d'inventaire",
+            Self::Notes => "les notes d'équipements et de câbles",
+            Self::Description => "les descriptions",
+            Self::Model => "les fabricants et modèles",
+            Self::System => "les systèmes et leurs versions",
+            Self::Tags => "les étiquettes d'équipements",
+            Self::Status => "les statuts",
+            Self::Criticality => "les criticités",
+            Self::Length => "les longueurs de câbles",
+            Self::Own => "les champs ajoutés",
+            Self::Other => "les autres détails",
+        }
+    }
+}
 
 /// Ce qui s'y lit, sorte par sorte.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Readable {
-    descriptions: bool,
-    places: bool,
-    models: bool,
-    systems: bool,
-    serials: bool,
-    asset_tags: bool,
-    others: bool,
+    sorts: BTreeSet<Sort>,
     /// Vrai si les numéros de série et d'inventaire sont masqués.
     pub hides_numbers: bool,
 }
@@ -20,10 +64,8 @@ pub(super) struct Readable {
 impl Readable {
     /// Ce que porte un fichier de kyfTopo : tout.
     pub fn in_file(document: &Document) -> Self {
-        let mut own = Self {
-            descriptions: has([document.description()]),
-            ..Self::default()
-        };
+        let mut own = Self::default();
+        own.add(Sort::Description, [document.description()]);
         for device in document.devices() {
             if let Some(details) = device.details.as_deref() {
                 own.device(details);
@@ -42,8 +84,8 @@ impl Readable {
                     more_addresses: _,
                     parent: _,
                 } = port;
-                own.descriptions |= has([description]);
-                own.others |= has([poe]);
+                own.add(Sort::Description, [description]);
+                own.add(Sort::Other, [poe]);
             }
         }
         for link in document.links().iter().filter_map(|link| link.details.as_deref()) {
@@ -54,11 +96,17 @@ impl Readable {
                 medium,
                 description,
                 notes,
-                status: _,
-                length: _,
+                status,
+                length,
             } = link;
-            own.descriptions |= has([description]);
-            own.others |= has([name, category, technology, medium, notes]);
+            own.add(Sort::Description, [description]);
+            own.add(Sort::Notes, [notes]);
+            own.add(Sort::Other, [name, category, technology, medium]);
+            own.status(*status);
+            own.sorts.extend(length.map(|_| Sort::Length));
+        }
+        for relation in document.relations() {
+            own.status(relation.status);
         }
         for vlan in document.vlans().iter().filter_map(|vlan| vlan.details.as_deref()) {
             let VlanDetails {
@@ -66,23 +114,38 @@ impl Readable {
                 description,
                 subnets: _,
             } = vlan;
-            own.descriptions |= has([description]);
-            own.others |= has([usage]);
+            own.add(Sort::Description, [description]);
+            own.add(Sort::Other, [usage]);
         }
-        let mut ignored = document.ignored().iter();
-        own.others |= ignored.any(|Ignored { rule, objects: _ }| has([rule]));
+        for Ignored { rule, objects: _ } in document.ignored() {
+            own.add(Sort::Other, [rule]);
+        }
         own
     }
 
     /// Ce qu'écrivent les colonnes d'un tableau.
     pub fn in_table(document: &Document) -> Self {
         let mut own = Self::default();
-        let mut devices = document.devices().iter();
-        devices
-            .by_ref()
-            .filter_map(|device| device.details.as_deref())
-            .for_each(|details| own.device(details));
+        let details = document
+            .devices()
+            .iter()
+            .filter_map(|device| device.details.as_deref());
+        details.for_each(|details| own.device(details));
         own
+    }
+
+    /// Cette sorte, si l'un de ces textes dit quelque chose.
+    fn add(&mut self, sort: Sort, texts: impl IntoIterator<Item = impl AsRef<str>>) {
+        if texts.into_iter().any(|text| !text.as_ref().trim().is_empty()) {
+            self.sorts.insert(sort);
+        }
+    }
+
+    /// « En service » est ce que tout est sans qu'on le dise.
+    fn status(&mut self, status: Status) {
+        if status != Status::Active {
+            self.sorts.insert(Sort::Status);
+        }
     }
 
     /// Ce que les deux portent d'un équipement. Chaque champ est nommé : un nouveau ne se compile pas sans que l'on dise où il va.
@@ -93,8 +156,8 @@ impl Readable {
             gateway: _,
             dns: _,
             role,
-            status: _,
-            criticality: _,
+            status,
+            criticality,
             vendor,
             model,
             serial,
@@ -115,58 +178,54 @@ impl Readable {
             members: _,
             properties: _,
         } = details;
-        self.descriptions |= has([description]);
-        self.places |= has([site, room, rack, rack_unit]);
-        self.models |= has([vendor, model]);
-        self.serials |= has([serial]);
-        self.asset_tags |= has([asset_tag]);
-        self.others |= has([role, warranty]);
+        self.add(Sort::Description, [description]);
+        self.add(Sort::Place, [site, room, rack, rack_unit]);
+        self.add(Sort::Model, [vendor, model]);
+        self.add(Sort::Serial, [serial]);
+        self.add(Sort::AssetTag, [asset_tag]);
+        self.add(Sort::Other, [role, warranty]);
+        self.status(*status);
+        self.sorts
+            .extend(criticality.map(|_: Criticality| Sort::Criticality));
     }
 
     /// Ce que le tableau ne porte pas.
     fn device_more(&mut self, details: &DeviceDetails) {
-        self.systems |= has([&details.system]);
-        self.others |= has([
-            &details.contact,
-            &details.documentation,
-            &details.vrf,
-            &details.notes,
-        ]);
-        self.others |= has(&details.tags);
+        self.add(Sort::System, [&details.system]);
+        self.add(Sort::Contact, [&details.contact]);
+        self.add(Sort::Link, [&details.documentation]);
+        self.add(Sort::Notes, [&details.notes]);
+        self.add(Sort::Tags, &details.tags);
+        self.add(Sort::Other, [&details.vrf]);
         for Member {
+            // Son nom vaut celui d'un équipement.
             name: _,
             model,
             serial,
         } in &details.members
         {
-            self.models |= has([model]);
-            self.serials |= has([serial]);
+            self.add(Sort::Model, [model]);
+            self.add(Sort::Serial, [serial]);
         }
         for Property { name, value } in &details.properties {
-            self.others |= has([name, value]);
+            self.add(Sort::Own, [name, value]);
         }
     }
 
-    /// « les descriptions », « les lieux »…
-    pub fn said(&self) -> impl Iterator<Item = &'static str> {
-        let shows_numbers = !self.hides_numbers;
-        [
-            (self.descriptions, "les descriptions"),
-            (self.places, "les lieux"),
-            (self.models, "les modèles"),
-            (self.systems, "les systèmes"),
-            (self.systems, "leurs versions"),
-            (self.serials && shows_numbers, "les numéros de série"),
-            (self.asset_tags && shows_numbers, "les numéros d'inventaire"),
-            (self.others, "les autres détails"),
-        ]
-        .into_iter()
-        .filter(|(is, _)| *is)
-        .map(|(_, name)| name)
+    /// « les contacts », « les lieux »…
+    pub fn said(&self) -> Vec<&'static str> {
+        let is_hidden = |sort: &Sort| self.hides_numbers && matches!(sort, Sort::Serial | Sort::AssetTag);
+        let shown = self.sorts.iter().filter(|sort| !is_hidden(sort));
+        shown.map(|sort| sort.name()).collect()
     }
 }
 
-/// Vrai si l'un de ces textes dit quelque chose.
-fn has(texts: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
-    texts.into_iter().any(|text| !text.as_ref().trim().is_empty())
+/// Les mêmes, en plus court s'il y en a trop : « 3 autres sortes de détails » pour finir.
+pub(super) fn shortened(all: &[&str]) -> Vec<String> {
+    let most = if all.len() > MOST + 1 { MOST } else { all.len() };
+    let mut short: Vec<String> = all.iter().take(most).map(|one| (*one).to_owned()).collect();
+    if most < all.len() {
+        short.push(format!("{} autres sortes de détails", count(all.len() - most)));
+    }
+    short
 }

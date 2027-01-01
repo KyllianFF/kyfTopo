@@ -10,6 +10,7 @@ mod readable;
 pub mod sheets;
 pub mod table;
 pub mod texts;
+mod told;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
 use crate::session::Session;
@@ -205,6 +206,8 @@ pub struct Made {
     pub left: Vec<Left>,
     /// Ce que l'on ne masque pas, en une phrase. À ne montrer que si l'on masque quelque chose.
     pub stays: String,
+    /// La même, sans rien abréger : pour le survol et le lecteur d'écran.
+    pub stays_whole: String,
 }
 
 /// Un export en préparation, sur son fil.
@@ -371,11 +374,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
             let mut changes = texts::changes(&report);
+            changes.extend(told::missing(original));
             // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
             let newer = original.aggregates().iter();
             let newer = newer.filter(|group| !saving.kept.unknown_negotiation(&group.id).is_empty());
             changes.extend(texts::newer_negotiations(newer.count()));
-            changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
             (bytes, changes)
         }
         Format::Svg | Format::Png => {
@@ -481,16 +484,19 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     };
     let has_notes = places.contains(&Place::NoteText);
     readable.hides_numbers = wish.hides_numbers;
-    let stays = said.unwrap_or_else(|| {
-        texts::stays(
-            title,
-            &names_left,
-            has_notes,
-            &readable,
-            has_numbers,
-            has_addresses,
-        )
-    });
+    let details = readable.said();
+    let say = |details: &[String]| {
+        let notes = (has_notes, details);
+        texts::stays(title, &names_left, notes, has_numbers, has_addresses)
+    };
+    // Un PDF a déjà la sienne, entière : son cartouche et sa légende n'écrivent aucun de ces détails.
+    let (stays, stays_whole) = match said {
+        Some(said) => (said.clone(), said),
+        None => (
+            say(&readable::shortened(&details)),
+            say(&details.iter().map(|own| (*own).to_owned()).collect::<Vec<_>>()),
+        ),
+    };
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {
@@ -509,22 +515,13 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         numbers,
         left,
         stays,
+        stays_whole,
     })
 }
 
 /// Arrête tout si l'on y a renoncé.
 fn going(stops: &dyn Fn() -> bool) -> Result<(), Unmade> {
     if stops() { Err(Unmade::Stopped) } else { Ok(()) }
-}
-
-/// Vrai si le schéma dit d'un objet ce qu'aucun dessin ne porte.
-fn has_details(document: &kyf_model::Document) -> bool {
-    let has_ports = |device: &kyf_model::Device| device.interfaces.iter().any(|port| port.details.is_some());
-    let mut devices = document.devices().iter();
-    devices.any(|device| device.details.is_some() || has_ports(device))
-        || document.links().iter().any(|link| link.details.is_some())
-        || document.vlans().iter().any(|vlan| vlan.details.is_some())
-        || !document.description().is_empty()
 }
 
 fn unmade(error: FormatError) -> Unmade {

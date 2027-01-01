@@ -1,6 +1,6 @@
 //! La petite image d'un schéma : ses câbles et ses équipements, sans leurs noms.
 
-use super::{Brush, Mesh, Screen, WHOLE};
+use super::{Brush, Faded, Mesh, Screen};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::theme::{Palette, strong};
@@ -82,13 +82,16 @@ impl Miniatures {
         let is_cable = |item: &&kyf_scene::Item| !matches!(item.shape, Shape::Icon { .. });
         brush.layer(items().filter(is_cable).map(|item| (item, None, 1.0)));
         for item in items() {
-            let Shape::Icon { kind, rect: place } = &item.shape else {
+            let Shape::Icon {
+                kind, rect: place, ..
+            } = &item.shape
+            else {
                 continue;
             };
             let side = (place.width() * zoom) as f32;
             let side = SIDES.into_iter().find(|one| *one >= side).unwrap_or(SIDES[2]);
             if !is_drawn {
-                brush.drawing(kind, place, None, WHOLE);
+                brush.drawing(kind, place, None, None, Faded::NOT);
                 continue;
             }
             brush.flush();
@@ -118,6 +121,7 @@ impl Miniatures {
             moving: false,
             still: true,
             shapes: Vec::new(),
+            signs: Vec::new(),
             quads: Mesh::default(),
             points: Vec::new(),
             steps: Vec::new(),

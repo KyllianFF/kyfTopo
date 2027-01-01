@@ -3,9 +3,9 @@ use crate::files::open;
 use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
-    Aggregate, Cited, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings, Lacp, Link,
-    LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View, Vlan,
-    VlanDetails, VlanId, VlanLabels, noted,
+    Aggregate, Cited, Criticality, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings,
+    Lacp, Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status,
+    View, Vlan, VlanDetails, VlanId, VlanLabels, noted,
 };
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -362,8 +362,18 @@ fn les_details_qui_manquent_ou_qui_restent_se_disent() {
         let says = made.changes.iter().any(|line| line == texts::NO_DETAILS);
         let is_ours = format == Format::Kyftopo;
         assert_eq!(says, !is_ours, "{format:?}");
-        assert!(!made.stays.contains("les numéros de série"), "{}", made.stays);
-        assert_eq!(made.stays.contains("leurs versions"), is_ours, "{}", made.stays);
+        // Masqués avec les noms, les numéros ne se lisent plus.
+        assert!(
+            !made.stays_whole.contains("les numéros de série"),
+            "{}",
+            made.stays
+        );
+        assert_eq!(
+            made.stays_whole.contains("leurs versions"),
+            is_ours,
+            "{}",
+            made.stays_whole
+        );
         // Le plan montre toutes les adresses d'équipement, mais pas une passerelle ni un sous-réseau.
         let made = self::made(whole.clone(), format, NOTHING);
         assert_eq!(
@@ -380,6 +390,167 @@ fn les_details_qui_manquent_ou_qui_restent_se_disent() {
         );
         assert!(!is_ours || made.addresses > bare.addresses);
     }
+}
+
+/// Ne se nomme que ce que ce schéma contient vraiment ; trop long, le reste se compte, et la phrase entière est à part.
+#[test]
+fn ce_qui_reste_lisible_se_nomme() {
+    let of = |own: DeviceDetails, hides_numbers: bool| {
+        let mut devices = telling().devices()[..1].to_vec();
+        devices[0].details = noted(own);
+        devices[0].interfaces.clear();
+        let document = Document::new("", devices, Vec::new()).unwrap();
+        let wish = Wish {
+            hides_numbers,
+            ..wish(Format::Kyftopo, BOTH)
+        };
+        let made = make(&subject(document), wish).unwrap_or_else(|why| panic!("{why:?}"));
+        (made.stays, made.stays_whole)
+    };
+    let text = || "zorille".to_owned();
+    let start = "Restent lisibles\u{a0}: le nom du fichier";
+    let (short, whole) = of(
+        DeviceDetails {
+            room: text(),
+            contact: text(),
+            ..DeviceDetails::default()
+        },
+        true,
+    );
+    assert_eq!(short, format!("{start}, les contacts et les lieux."));
+    assert_eq!(whole, short);
+    let many = DeviceDetails {
+        contact: text(),
+        rack: text(),
+        documentation: text(),
+        serial: text(),
+        asset_tag: text(),
+        notes: text(),
+        vendor: text(),
+        warranty: text(),
+        ..DeviceDetails::default()
+    };
+    let (_, whole) = of(many.clone(), true);
+    assert!(!whole.contains("numéros"), "masqués : {whole}");
+    let (short, whole) = of(many, false);
+    assert_eq!(
+        short,
+        format!(
+            "{start}, les contacts, les lieux, les liens, les numéros de série et 4 autres sortes de détails."
+        )
+    );
+    assert_eq!(
+        whole,
+        format!(
+            "{start}, les contacts, les lieux, les liens, les numéros de série, les numéros d'inventaire, les notes d'équipements et de câbles, les fabricants et modèles et les autres détails."
+        )
+    );
+    // Ce qu'il vaut, et s'il est en panne, en disent long aussi.
+    let (short, _) = of(
+        DeviceDetails {
+            status: Status::Down,
+            criticality: Some(Criticality::Critical),
+            ..DeviceDetails::default()
+        },
+        true,
+    );
+    assert_eq!(short, format!("{start}, les statuts et les criticités."));
+    // Masqués ou comptés ailleurs.
+    let (short, _) = of(
+        DeviceDetails {
+            hostname: text(),
+            gateway: "10.1.1.1".to_owned(),
+            ..DeviceDetails::default()
+        },
+        true,
+    );
+    assert_eq!(short, "Reste lisible\u{a0}: le nom du fichier.");
+}
+
+/// Celui d'une relation aussi.
+#[test]
+fn l_etat_d_une_relation_se_nomme() {
+    let whole = telling();
+    let [a, b] = [0, 1].map(|rank| whole.devices()[rank].id.clone());
+    for status in [Status::Active, Status::Down] {
+        let mut own = kyf_model::Relation::new(
+            id("relation"),
+            kyf_model::RelationKind::default(),
+            a.clone(),
+            b.clone(),
+        );
+        own.status = status;
+        let document = whole.clone().with_relations(vec![own]).unwrap();
+        let said = made(document, Format::Kyftopo, BOTH).stays_whole;
+        assert_eq!(said.contains("les statuts"), status == Status::Down, "{said}");
+    }
+}
+
+/// L'état et la longueur d'un câble se lisent aussi dans le fichier : même seuls, ils se disent.
+#[test]
+fn l_etat_et_la_longueur_d_un_cable_se_nomment() {
+    let of = |own: LinkDetails| {
+        let whole = telling();
+        let mut links = whole.links().to_vec();
+        links[0].details = noted(own);
+        let document = Document::new("", whole.devices().to_vec(), links).unwrap();
+        made(document, Format::Kyftopo, BOTH).stays_whole
+    };
+    let none = of(LinkDetails::default());
+    assert!(!none.contains("statuts") && !none.contains("longueurs"), "{none}");
+    let status = of(LinkDetails {
+        status: Status::Down,
+        ..LinkDetails::default()
+    });
+    assert!(
+        status.contains("les statuts") && !status.contains("longueurs"),
+        "{status}"
+    );
+    let length = of(LinkDetails {
+        length: Some(3.5),
+        ..LinkDetails::default()
+    });
+    assert!(
+        length.contains("les longueurs de câbles") && !length.contains("statuts"),
+        "{length}"
+    );
+}
+
+/// Le VLAN voix d'un port et la négociation d'un agrégat n'ont pas de place dans un dessin, même quand il n'y a rien d'autre à dire.
+#[test]
+fn le_vlan_voix_et_le_lacp_perdus_se_disent() {
+    let plain = telling();
+    // L'exemple a un agrégat statique : ici, rien n'est encore choisi.
+    let mut groups = plain.aggregates().to_vec();
+    groups[0].lacp = None;
+    let plain = plain.with_aggregates(groups).unwrap();
+    let voice = PortVlans {
+        voice: VlanId::new(40),
+        ..PortVlans::default()
+    };
+    let mut devices = plain.devices().to_vec();
+    devices[0].interfaces[0].vlans = Some(voice.clone());
+    let with_voice = Document::new("", devices, plain.links().to_vec()).unwrap();
+    let mut groups = plain.aggregates().to_vec();
+    groups[0].lacp = Some(kyf_model::Lacp::Active);
+    let with_lacp = plain.clone().with_aggregates(groups.clone()).unwrap();
+    groups[0].lacp = None;
+    groups[0].vlans = Some(voice);
+    let bundled = plain.clone().with_aggregates(groups).unwrap();
+    for format in [Format::DrawIo, Format::Visio] {
+        let says = |document: &Document| {
+            let made = made(document.clone(), format, NOTHING);
+            let lacp = made.changes.iter().filter(|line| line.contains("LACP")).count();
+            (made.changes.iter().any(|line| line == texts::NO_VOICE), lacp)
+        };
+        assert_eq!(says(&plain), (false, 0), "{format:?}");
+        assert_eq!(says(&with_voice), (true, 0), "{format:?}");
+        assert_eq!(says(&bundled), (true, 0), "{format:?}");
+        // Une seule phrase le dit.
+        assert_eq!(says(&with_lacp), (false, 1), "{format:?}");
+    }
+    let ours = made(with_lacp, Format::Kyftopo, NOTHING);
+    assert!(!ours.changes.iter().any(|line| line.contains("LACP")));
 }
 
 /// Un très grand schéma se masque sans faire attendre.

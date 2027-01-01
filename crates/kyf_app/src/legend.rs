@@ -1,12 +1,14 @@
 //! La légende du plan : les supports de ses câbles, les VLAN qu'ils portent, et ce que veulent dire « T » et « U ». Aucune bibliothèque
 //! d'interface ici.
 
+use crate::details;
 use crate::following::Passing;
 use crate::review::{VlanSet, voice};
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
 use kyf_model::{
-    Document, End, Medium, ObjectId, PortMode, PortVlans, Vlan, VlanId, VlanLabels, VlanList, one_line,
+    Document, End, Medium, ObjectId, PortMode, PortVlans, Status, Vlan, VlanId, VlanLabels, VlanList,
+    one_line,
 };
 use kyf_scene::Token;
 use std::collections::{HashMap, HashSet};
@@ -65,6 +67,8 @@ pub struct Legend {
     pub vlans: Vec<Carried>,
     /// S'il y a des VLAN tagués, puis des non tagués : les lettres à expliquer.
     pub letters: [bool; 2],
+    /// Les statuts que le plan montre, dans l'ordre du choix. « En service » n'y a pas de signe.
+    pub statuses: Vec<Status>,
 }
 
 impl Legend {
@@ -85,6 +89,7 @@ impl Legend {
             media: media.collect(),
             vlans,
             letters,
+            statuses: statuses(document),
         }
     }
 
@@ -126,6 +131,14 @@ impl Legend {
             more => Some(format!("et {} autres", count(more))),
         }
     }
+}
+
+/// Les statuts qui ont un signe sur ce plan.
+fn statuses(document: &Document) -> Vec<Status> {
+    let used: HashSet<Status> = document.devices().iter().map(details::status_of).collect();
+    let all = details::STATUSES.iter().map(|(status, _)| *status);
+    all.filter(|status| *status != Status::Active && used.contains(status))
+        .collect()
 }
 
 /// Le nom d'un support dans la légende.

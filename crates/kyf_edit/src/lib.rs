@@ -9,6 +9,7 @@ mod attach;
 mod bundle;
 mod connect;
 mod delete;
+mod detail;
 mod device;
 mod history;
 mod ids;
@@ -30,7 +31,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
-pub use paste::Clip;
+pub use paste::{Clip, Unique};
 pub use port::{port_use, vlan_owner};
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, port_of, ports,
@@ -39,8 +40,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Color, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
-    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Color, Criticality, Device, DeviceSize, Document, LabelSettings, Lacp, MAX_MEMBERS, MAX_NAME,
+    MAX_SHORT_TEXT, MAX_VLANS, Medium, ObjectId, Patch, PortMode, Position, Speed, Status, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -147,6 +148,13 @@ pub enum Command {
         objects: Vec<ObjectId>,
         /// Le réglage.
         setting: DeviceSetting,
+    },
+    /// Écrit ce que l'on note d'équipements, même verrouillés : la même chose pour tous, d'un seul pas.
+    SetDetail {
+        /// Les objets choisis. Les câbles ne changent pas.
+        objects: Vec<ObjectId>,
+        /// Ce qui s'écrit.
+        detail: Detail,
     },
     /// Écrit une adresse : l'ajoute, la change ou la retire. Son VLAN est celui de son port : voir [`Command::SetPorts`].
     SetAddress {
@@ -293,6 +301,42 @@ pub enum DeviceSetting {
     Size(DeviceSize),
     /// Vrai : il ne se déplace ni ne se supprime plus.
     Locked(bool),
+}
+
+/// Ce qui s'écrit d'un équipement, sans rien changer à son réseau.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Detail {
+    /// Son état.
+    Status(Status),
+    /// Son importance ; `None` : elle n'est plus dite.
+    Criticality(Option<Criticality>),
+    /// Un texte ; vide, il s'en va.
+    Text(DeviceText, String),
+}
+
+/// Un texte que l'on note d'un équipement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceText {
+    /// Ce qu'il est, sur plusieurs lignes.
+    Description,
+    /// Son constructeur.
+    Vendor,
+    /// Son modèle.
+    Model,
+    /// Son numéro de série.
+    Serial,
+    /// Son numéro d'inventaire.
+    AssetTag,
+    /// Son site.
+    Site,
+    /// Sa salle.
+    Room,
+    /// Sa baie.
+    Rack,
+    /// Sa place dans la baie.
+    RackUnit,
+    /// La fin de sa garantie.
+    Warranty,
 }
 
 /// Un réglage d'un port.
@@ -472,6 +516,11 @@ pub enum Refusal {
     },
     /// Le nom d'un VLAN dépasse [`MAX_SHORT_TEXT`] caractères.
     VlanNameTooLong,
+    /// Un texte noté d'un équipement dépasse sa borne.
+    DetailTooLong {
+        /// Ses caractères, au plus.
+        most: usize,
+    },
     /// Un bout du câble ne dit pas son port, ou l'a perdu : ses VLAN n'ont pas où s'écrire.
     NoPort {
         /// À quel bout.
@@ -582,6 +631,7 @@ impl Refusal {
             Self::LinksApart => "EDT-038",
             Self::UnknownVlan(_) => "EDT-039",
             Self::TooManyVlans => "EDT-040",
+            Self::DetailTooLong { .. } => "EDT-041",
         }
     }
 }
@@ -671,6 +721,7 @@ impl fmt::Display for Refusal {
             Self::LinksApart => write!(f, "{} : câbles entre des équipements différents", self.code()),
             Self::UnknownVlan(number) => write!(f, "{} : VLAN {number} pas déclaré", self.code()),
             Self::TooManyVlans => write!(f, "{} : plus de {MAX_VLANS} VLAN", self.code()),
+            Self::DetailTooLong { most } => write!(f, "{} : texte de plus de {most} caractères", self.code()),
             Self::VlanNameTooLong => {
                 write!(
                     f,
@@ -716,6 +767,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDevice { objects, setting } => {
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
+        Command::SetDetail { objects, detail } => detail::plan(document, &chosen(document, objects)?, detail),
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetAddress {
             device,

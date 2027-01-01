@@ -106,6 +106,15 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
+- Un équipement a une description, un statut et une criticité, dans l'onglet « Général ». Le statut se voit sur le plan et dans la légende : prévu, en maintenance, hors service.
+- L'onglet « Inventaire » : fabricant, modèle, numéros de série et d'inventaire, emplacement, fin de garantie. Il propose les valeurs déjà écrites, et signale un numéro en double ou une garantie terminée.
+- Plusieurs équipements se règlent ensemble, en un seul pas d'annulation.
+- Une copie ne reprend ni les numéros, ni le nom d'hôte, ni les adresses MAC de l'original.
+- L'export nomme les détails qui restent lisibles, et dit quand le VLAN voix ou la négociation d'un agrégat manquent dans draw.io et Visio.
+- Plusieurs équipements choisis : un champ laissé vide ne change rien ; « Vider pour les N » efface. Au clavier, le champ actif vient à la vue.
+- Coller et dupliquer disent quand le numéro de série et le nom d'hôte n'ont pas été repris. L'export cite les statuts et les criticités que le format choisi ne garde pas.
+- Entrée sur un champ vide n'efface plus les VLAN des deux bouts d'un câble quand ils diffèrent.
+- La légende du PDF explique les statuts.
 - Un schéma repris de kyfRev garde ses agrégats en LACP, actif ou passif. Le compte rendu les disait perdus. Il dit maintenant combien ont été notés actifs faute de précision, et combien kyfRev disait statiques d'office.
 - Une négociation écrite par une version plus récente de kyfTopo se dit, et demeure tant que l'on n'en choisit pas une autre. Un export qui la perd le dit.
 - Exporter en draw.io ou en Visio dit combien d'agrégats n'y disent plus s'ils sont en LACP ou statiques.

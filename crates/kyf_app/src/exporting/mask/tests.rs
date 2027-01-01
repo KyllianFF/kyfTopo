@@ -711,6 +711,38 @@ fn un_nom_d_hote_vaut_celui_de_son_equipement() {
     assert_eq!(same, before);
 }
 
+/// Un membre de pile nommé par un long nombre : trop courant pour être remplacé partout, mais s'il reste ailleurs, cela se dit.
+#[test]
+fn un_membre_nomme_par_un_nombre_se_signale_ailleurs() {
+    let said = |member: &str, notes: &str| {
+        let base = plan("", &[("SW-Quokka", "")]);
+        let mut devices = base.devices().to_vec();
+        devices[0].details = kyf_model::noted(DeviceDetails {
+            members: vec![kyf_model::Member {
+                name: member.to_owned(),
+                ..kyf_model::Member::default()
+            }],
+            notes: notes.to_owned(),
+            ..DeviceDetails::default()
+        });
+        let before = Document::new("", devices, Vec::new()).unwrap();
+        let mut mask = Mask::new(&before, NAMES);
+        let after = mask.document(&before, &|| false).unwrap();
+        let own = after.devices()[0].details.as_deref().unwrap();
+        assert_eq!(own.members[0].name, "Membre 1", "{member}");
+        let left: Vec<String> = mask.left().into_iter().map(|left| left.text).collect();
+        (own.notes.clone(), left)
+    };
+    for member in ["88412", "Membre 88412", "stack-88412"] {
+        let (notes, left) = said(member, "contrat 88412, renouvelé");
+        assert_eq!(notes, "contrat 88412, renouvelé");
+        assert_eq!(left, ["88412"], "{member}");
+    }
+    // « Membre 2 » se lit dans bien des textes.
+    assert_eq!(said("Membre 2", "voir membre 2, 2 alimentations").1, [""; 0]);
+    assert_eq!(said("88412", "contrat 188412").1, [""; 0]);
+}
+
 /// Un remplaçant plus long que la valeur ne fait pas déborder un champ.
 #[test]
 fn un_detail_masque_reste_dans_sa_borne() {

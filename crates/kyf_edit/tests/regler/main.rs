@@ -4,6 +4,7 @@
 mod arrange;
 mod bundles;
 mod cables;
+mod details;
 mod devices;
 mod port_list;
 mod ports;

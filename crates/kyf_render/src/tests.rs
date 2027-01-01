@@ -2,6 +2,7 @@ use super::*;
 use kyf_scene::font::{self, Face};
 use kyf_scene::label::{Label, Line, NAME_SIZE, Owner, Side, TEXT_SIZE};
 use kyf_scene::path::{Ellipse, Path};
+use kyf_scene::sign::{Mark, Sign};
 use kyf_scene::{Item, NAMES_FROM, Point, Rect, Shape, Stroke, Token};
 use resvg::tiny_skia::Pixmap;
 
@@ -346,6 +347,7 @@ fn chaque_dessin_du_catalogue_laisse_une_trace() {
                 items: vec![item(Shape::Icon {
                     kind: device.key.into(),
                     rect: Rect::square(Point::new(200.0, 100.0), 64.0),
+                    mark: None,
                 })],
             };
             let image = pixels(&scene, &view(1.0), theme);
@@ -355,6 +357,79 @@ fn chaque_dessin_du_catalogue_laisse_une_trace() {
                 .filter(|(x, y)| pixel(&image, *x, *y) != plan)
                 .count();
             assert!(drawn > 400, "{} : {drawn} pixels", device.key);
+        }
+    }
+}
+
+/// Le statut se voit aussi dans une image, dans chaque thème ; un équipement pâle cache encore le câble derrière lui.
+#[test]
+fn une_image_montre_les_statuts() {
+    let rect = Rect::square(Point::new(200.0, 100.0), 56.0);
+    let with = |sign: Option<Sign>, under: bool| Scene {
+        items: under
+            .then(|| line(Token::Wan, 100.0, 4.0))
+            .into_iter()
+            .chain([item(Shape::Icon {
+                kind: "serveur".into(),
+                rect,
+                mark: sign.map(|sign| Mark { sign, body: rect }),
+            })])
+            .collect(),
+    };
+    for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
+        let plain = pixels(&with(None, false), &view(1.0), theme);
+        let [planned, repair, down] =
+            Sign::ALL.map(|sign| pixels(&with(Some(sign), false), &view(1.0), theme));
+        // Le cadre est loin du dessin, qui n'a pas changé.
+        assert_eq!(pixel(&planned, 200, 100), pixel(&plain, 200, 100));
+        let edge = (170..230).filter(|x| pixel(&planned, *x, 67) != theme.color(Token::Plan));
+        assert!((20..50).contains(&edge.count()), "{theme:?}");
+        // Le bord gauche de la pastille, hors de sa clé et de sa croix.
+        assert_eq!(pixel(&repair, 217, 72), theme.color(Token::Warning), "{theme:?}");
+        assert_eq!(pixel(&down, 217, 72), theme.color(Token::Alert), "{theme:?}");
+        assert_ne!(pixel(&down, 200, 100), pixel(&plain, 200, 100), "{theme:?}");
+        let over = pixels(&with(Some(Sign::Down), true), &view(1.0), theme);
+        assert_eq!(pixel(&over, 200, 100), pixel(&down, 200, 100), "{theme:?}");
+        // De trop loin, rien ne se voit plus.
+        let far = |sign| to_svg(&with(sign, false), &view(0.33), SIZE, theme);
+        assert!(Sign::ALL.into_iter().all(|sign| far(Some(sign)) == far(None)));
+    }
+}
+
+/// Hors service et hors du VLAN suivi : chaque pâleur a son dessin, la plus forte l'emporte, et le signe pâlit comme un nom.
+#[test]
+fn hors_service_et_hors_du_vlan_suivi_sont_deux_dessins() {
+    let down = |x: f64| {
+        let rect = Rect::square(Point::new(x, 100.0), 56.0);
+        item(Shape::Icon {
+            kind: "serveur".into(),
+            rect,
+            mark: Some(Mark {
+                sign: Sign::Down,
+                body: rect,
+            }),
+        })
+    };
+    let scene = Scene {
+        items: vec![down(100.0), down(300.0)],
+    };
+    for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
+        let look = crate::svg::Look::of(theme, false);
+        let svg = crate::svg::write(&scene, &view(1.0), SIZE, look, &[false, true]);
+        for name in ["serveur-hors-service", "serveur-pale"] {
+            for (text, count) in [
+                (format!("<g id=\"{name}\">"), 1),
+                (format!("href=\"#{name}\""), 1),
+            ] {
+                assert_eq!(svg.matches(&text).count(), count, "{theme:?} {text}");
+            }
+        }
+        let alert = theme.color(Token::Alert);
+        let kept = kyf_scene::pale::name(theme);
+        for color in [alert, kyf_scene::pale::mix(theme, alert, kept)] {
+            let [red, green, blue] = color;
+            let fill = format!("fill=\"#{red:02x}{green:02x}{blue:02x}\"");
+            assert!(svg.contains(&fill), "{theme:?} {fill}");
         }
     }
 }
@@ -393,6 +468,7 @@ fn de_loin_l_image_montre_des_carres_comme_l_ecran() {
         items: vec![item(Shape::Icon {
             kind: device.key.into(),
             rect: Rect::square(Point::new(1000.0, 500.0), 64.0),
+            mark: None,
         })],
     };
     assert!(to_svg(&scene, &view(0.25), SIZE, Theme::Light).contains("<use"));

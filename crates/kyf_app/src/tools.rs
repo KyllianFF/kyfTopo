@@ -1077,12 +1077,12 @@ impl Tools {
             }
             Action::Paste => {
                 if clipboard.paste(session)? {
-                    return Ok(Effect::Say(texts::pasted()));
+                    return Ok(Effect::Say(texts::pasted(clipboard.left())));
                 }
             }
             Action::Duplicate => {
-                if clipboard::duplicate(session)? {
-                    return Ok(Effect::Say(texts::duplicated()));
+                if let Some(left) = clipboard::duplicate(session)? {
+                    return Ok(Effect::Say(texts::duplicated(left)));
                 }
             }
             Action::Rename => {

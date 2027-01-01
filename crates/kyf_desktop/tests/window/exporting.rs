@@ -465,6 +465,54 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
     }
 }
 
+/// Un schéma plein de détails : la phrase reste courte à l'écran, et se lit entière au survol et par le lecteur d'écran.
+#[test]
+fn les_details_qui_restent_lisibles_se_nomment() {
+    for size in [[470.0, 540.0], [1280.0, 800.0]] {
+        let mut bench = siege(builder(Theme::Light, size, 1.0));
+        let own = bench.window.state().session().document().clone();
+        let mut devices = own.devices().to_vec();
+        let mut details = kyf_app::model::DeviceDetails::default();
+        for (_, _, text) in details.texts_mut() {
+            *text = "zorille".to_owned();
+        }
+        devices[0].details = kyf_app::model::noted(details);
+        bench.start_from(Document::new("", devices, own.links().to_vec()).unwrap());
+        begin(&mut bench);
+        // Les numéros se masquent avec les noms : elle ne les cite pas.
+        hide(&mut bench, "noms d'équipements");
+        let said = |node: &egui_kittest::Node<'_>| {
+            let node = node.accesskit_node();
+            node.value().or_else(|| node.label()).unwrap_or_default()
+        };
+        let whole = |window: &Window| -> Vec<eframe::egui::Rect> {
+            let nodes = window.root().children_recursive();
+            let ends = |text: &str| {
+                text.starts_with("Restent lisibles") && text.contains("systèmes et leurs versions")
+            };
+            nodes
+                .filter(|node| ends(&said(node)))
+                .map(|node| node.rect())
+                .collect()
+        };
+        let [place] = whole(&bench.window)[..] else {
+            panic!("{size:?}");
+        };
+        // Trois lignes au plus, là où la phrase entière en prendrait cinq.
+        assert!(place.height() < 60.0, "{size:?} {place:?}");
+        bench.window.hover_at(place.center());
+        wait(&mut bench.window, 1.0);
+        let places = whole(&bench.window);
+        assert_eq!(places.len(), 2, "{size:?}");
+        let is_in = |place: &eframe::egui::Rect| place.min.x >= 0.0 && place.max.x <= size[0];
+        assert!(places.iter().all(is_in), "{size:?} {places:?}");
+        if let Some(folder) = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from) {
+            let name = format!("10-export-{}x{}.png", size[0], size[1]);
+            bench.window.render().unwrap().save(folder.join(name)).unwrap();
+        }
+    }
+}
+
 /// Tant que tout tient, cocher les cases ne coupe rien en haut, et elles ne bougent pas : c'est l'aperçu qui cède la place.
 #[test]
 fn rien_ne_defile_tant_que_tout_tient() {
