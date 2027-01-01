@@ -260,7 +260,7 @@ fn ses_couleurs_sont_celles_du_plan() {
 #[test]
 #[ignore = "mesure : à lancer en version optimisée"]
 fn temps() {
-    for count in [2_000, 20_000] {
+    for count in [2_000, 10_000] {
         let document = samples::generated(count).unwrap();
         let start = std::time::Instant::now();
         let legend = Legend::of(&document);

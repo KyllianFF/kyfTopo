@@ -18,6 +18,7 @@ use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::{Insert, Wanted};
+use crate::legend::Panel as Legend;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
@@ -160,6 +161,7 @@ pub struct App {
     cable_bar: CableBar,
     ports: Ports,
     drawer: Drawer,
+    legend: Legend,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -275,6 +277,7 @@ impl App {
             cable_bar: CableBar::default(),
             ports: Ports::default(),
             drawer: Drawer::default(),
+            legend: Legend::default(),
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -407,7 +410,11 @@ impl App {
         self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
-        let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
+        let aside = bare.with_drawer(ui, self.drawer.width()).right();
+        let legend = self.legend.takes(size.x, aside);
+        let whole = bare
+            .with_banner(banner.as_ref().map(|banner| banner.height))
+            .with_legend(legend);
         let bars = whole.with_drawer(ui, self.drawer.width());
         let is_held = self.tools.is_busy() || self.meter.running();
         // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
@@ -575,8 +582,12 @@ impl App {
             tool: self.tools.tool(),
             adds: self.catalog.is_open() || self.tools.placing().is_some(),
             links: self.tools.cable().is_some(),
+            legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));
+        let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
+        let top = bars.top() - EDGE + BETWEEN;
+        self.legend.show(ui, &palette, self.open.session(), top, bottom);
         let loupe = self.files.title_bar.loupe();
         if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
@@ -597,6 +608,7 @@ impl App {
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
                 Ask::Cables if self.tools.swaps().is_some() => self.tools.close_ports(),
                 Ask::Cables => {}
+                Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
                         self.refuse(&refused, ui.ctx());
@@ -679,7 +691,7 @@ impl App {
     fn room(&self, bars: &Bars, stays: bool) -> Insets {
         let above = NOTICE + BETWEEN / 2.0;
         Insets {
-            left: f64::from(EDGE),
+            left: f64::from(EDGE + bars.left()),
             right: f64::from(EDGE + bars.right()),
             top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
             bottom: f64::from(self.message_bottom(bars, stays) + above),
@@ -764,7 +776,7 @@ impl App {
         // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
         let edge = f64::from(EDGE);
         let seen = Insets {
-            left: 0.0,
+            left: insets.left - 2.0 * edge,
             right: insets.right - 2.0 * edge,
             top: insets.top - edge,
             bottom: insets.bottom - edge,
@@ -1363,7 +1375,7 @@ impl App {
 /// Ce que les barres laissent du plan.
 fn between(all: Rect, bars: &Bars) -> Rect {
     Rect::from_min_max(
-        pos2(all.left() + EDGE, all.top() + bars.top()),
+        pos2(all.left() + EDGE + bars.left(), all.top() + bars.top()),
         pos2(all.right() - EDGE - bars.right(), all.bottom() - bars.bottom()),
     )
 }

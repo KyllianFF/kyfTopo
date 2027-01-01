@@ -76,6 +76,8 @@ pub enum Ask {
     Cables,
     /// Régler ce que montre le plan.
     View(ViewSetting),
+    /// Montrer la légende, ou la retirer.
+    Legend(bool),
 }
 
 /// Ce que fait un bouton.
@@ -119,6 +121,8 @@ pub struct State<'a> {
     pub adds: bool,
     /// Un câble est en main.
     pub links: bool,
+    /// La légende se montre.
+    pub legend: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -129,6 +133,8 @@ pub struct Bars {
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
+    /// Ce que la légende prend à gauche, avec sa marge. Zéro : elle est fermée, ou pliée.
+    left: f32,
     /// Ce que le tiroir prend à droite, avec sa marge. Zéro : il est fermé.
     right: f32,
     /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
@@ -292,6 +298,7 @@ impl Bars {
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
             banner: None,
+            left: 0.0,
             right: 0.0,
             aside: 0.0,
         }
@@ -300,6 +307,12 @@ impl Bars {
     /// Laisse la place d'un bandeau de cette hauteur sous les barres du haut.
     pub fn with_banner(mut self, height: Option<f32>) -> Self {
         self.banner = height;
+        self
+    }
+
+    /// Laisse à gauche la place de la légende. Les barres ne bougent pas : elle ne couvre que le plan.
+    pub fn with_legend(mut self, width: f32) -> Self {
+        self.left = width;
         self
     }
 
@@ -318,6 +331,11 @@ impl Bars {
             (self.bottom, self.aside) = (tier, self.right / 2.0);
         }
         self
+    }
+
+    /// Ce que la légende prend à gauche, avec sa marge.
+    pub fn left(&self) -> f32 {
+        self.left
     }
 
     /// Ce que le tiroir prend à droite, avec sa marge.
@@ -354,7 +372,7 @@ impl Bars {
     /// La place que prennent les barres.
     pub fn insets(&self) -> Insets {
         Insets {
-            left: f64::from(EDGE) * 2.0,
+            left: f64::from(EDGE) * 2.0 + f64::from(self.left),
             right: f64::from(EDGE) * 2.0 + f64::from(self.right),
             top: f64::from(self.top()),
             bottom: f64::from(self.bottom()),
@@ -374,12 +392,12 @@ impl Bars {
             anchor,
             EDGE,
             left,
-            session,
+            state,
             &mut asks,
         );
         if let Some(view) = self.view {
             let (anchor, right) = (Align2::RIGHT_TOP, commands(view));
-            self.island(ui, palette, "Commandes", anchor, -EDGE, right, session, &mut asks);
+            self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut asks);
         }
         let percent = format!("{:.0} %", session.view().zoom * 100.0);
         let name = format!("Zoom : {percent}. Revenir à 100 %");
@@ -391,7 +409,7 @@ impl Bars {
         // Posée d'après sa largeur, et non d'après celle qu'elle avait : elle est au milieu dès l'image où elle change.
         let left = (ui.max_rect().width() - self.bottom.needs(ui)) / 2.0 - self.aside;
         let anchor = Align2::LEFT_BOTTOM;
-        self.island(ui, palette, "Outils", anchor, left, bottom, session, &mut asks);
+        self.island(ui, palette, "Outils", anchor, left, bottom, state, &mut asks);
         asks
     }
 
@@ -404,7 +422,7 @@ impl Bars {
         anchor: Align2,
         x: f32,
         slots: Vec<Slot<'_>>,
-        session: &Session,
+        state: &State<'_>,
         asks: &mut Vec<Ask>,
     ) {
         let y = if anchor == Align2::LEFT_BOTTOM {
@@ -447,14 +465,13 @@ impl Bars {
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
                         }
                         Does::View => {
-                            asks.extend(display::menu(&response, palette, session).map(Ask::View));
+                            asks.extend(display::menu(&response, palette, state));
                         }
                         Does::BottomMenu => {
                             let mut opens = None;
                             let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
-                            let low = display::low(ui, &response, palette, session, opens);
-                            asks.extend(low.map(Ask::View));
+                            asks.extend(display::low(ui, &response, palette, state, opens));
                         }
                     }
                 }

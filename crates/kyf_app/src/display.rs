@@ -16,8 +16,6 @@ pub const PLAN_ONLY: &str = "Change le plan, pas ce que le fichier contient.";
 pub const SHAPE: &str = "Forme des câbles";
 /// Sous les formes.
 pub const OWN_SHAPE: &str = "Un câble réglé à part garde la sienne.";
-/// Quand le schéma ne se modifie pas.
-pub const LOCKED: &str = "Lecture seule\u{a0}: ces réglages ne changent pas.";
 /// Les formes, dans l'ordre.
 pub const SHAPES: [(CableShape, &str); 3] = [
     (CableShape::Straight, "Droits"),
