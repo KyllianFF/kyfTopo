@@ -9,6 +9,7 @@ mod past;
 mod preferences;
 mod presenting;
 mod review;
+mod tidying;
 mod typing;
 mod vlans;
 
@@ -45,6 +46,7 @@ use crate::settings::Settings;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
+use crate::tidying::{Compute, Tidying};
 use crate::versions::Versions;
 use crate::views;
 use crate::widgets::{Button, Keyed, Look, island};
@@ -194,6 +196,7 @@ pub struct App {
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
+    tidying: Tidying,
     /// La liste des pages.
     pages: Pages,
     /// La page de la dernière image, et le schéma dont elle est.
@@ -332,6 +335,7 @@ impl App {
             gives_up: false,
             carries: false,
             menu: Menu::default(),
+            tidying: Tidying::default(),
             pages: Pages::default(),
             page: (None, 0),
             arrived: String::new(),
@@ -361,6 +365,11 @@ impl App {
     pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
         self.worker = Worker::with(compute);
         self.behind = Worker::with(compute);
+    }
+
+    /// Remplace le calcul d'un rangement, pour les essais.
+    pub fn tidy_with(&mut self, compute: Compute) {
+        self.tidying = Tidying::with(compute);
     }
 
     /// Le schéma ouvert, pour changer sa vue.
@@ -401,7 +410,8 @@ impl App {
     /// Vrai si le plan à l'écran est celui du document.
     pub fn is_settled(&self) -> bool {
         let is_ready = self.presenting().is_none_or(|own| own.is_settled());
-        !self.worker.is_busy() && self.session().draft().is_none() && is_ready
+        let is_idle = !self.worker.is_busy() && !self.tidying.is_busy();
+        is_idle && self.session().draft().is_none() && is_ready
     }
 
     /// Un bouton de la souris finit l'image où il s'enfonce, et a la sienne quand il se relâche ; la suite attend. egui ne regarde
@@ -502,6 +512,9 @@ impl App {
             return;
         }
         self.give_view_back();
+        if self.show_tidied(ui, &palette) {
+            return;
+        }
         self.lock_up();
         self.settle_page(ui);
         let banner = self.banner(ui);
@@ -791,6 +804,7 @@ impl App {
                     self.cable_bar.close_list(ui.ctx(), None);
                 }
                 Ask::Arrange(how) => self.arrange(how, ui.ctx()),
+                Ask::Tidy(how) => self.tidy(how, ui.ctx()),
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::Follow(vlan) => self.session_mut().follow(vlan),
                 Ask::Vlans => self.open_vlans(ui),
@@ -833,6 +847,7 @@ impl App {
             }
             self.linking(ui, &palette, &bars);
         }
+        self.wait_for_tidying(ui, &palette, &bars);
         self.show_asking(ui, &palette);
         let focused = ui.memory(|memory| memory.focused());
         let focused = focused.filter(|_| !self.canvas.has_keyboard(ui));

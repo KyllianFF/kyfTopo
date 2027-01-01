@@ -161,6 +161,12 @@ mod swap;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/tidying.rs"]
+mod tidying;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/vlans.rs"]
 mod vlans;
 

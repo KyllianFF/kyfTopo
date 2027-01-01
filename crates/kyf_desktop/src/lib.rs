@@ -46,6 +46,7 @@ mod start;
 mod still;
 pub mod store;
 mod strip;
+pub mod tidying;
 pub mod title;
 mod versions;
 mod views;
