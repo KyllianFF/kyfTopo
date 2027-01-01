@@ -25,6 +25,7 @@ use crate::plug;
 use crate::ports::{self, Ports};
 use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
+use crate::settings::Settings;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
@@ -145,6 +146,8 @@ pub struct App {
     canvas: Canvas,
     tools: Tools,
     worker: Worker,
+    /// Le même, pour les schémas fermés que l'accueil montre.
+    behind: Worker,
     search: Search,
     /// Ce qui attend l'image suivante, voir [`App::pace`].
     late: Vec<egui::Event>,
@@ -167,6 +170,7 @@ pub struct App {
     notices: Notices,
     meter: Meter,
     measures: bool,
+    settings: Settings,
     graphics: String,
     fitted: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
@@ -206,6 +210,9 @@ impl App {
             app.draw_window(is_ours);
         }
         app.set_exports(kyf_app::exporting::writer(Folders::local()));
+        if let Some(folders) = Folders::local() {
+            app.set_settings(&folders, &context.egui_ctx);
+        }
         app.open.start = Some(Instant::now());
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
@@ -257,6 +264,7 @@ impl App {
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
+            behind: Worker::default(),
             search: Search::default(),
             late: Vec::new(),
             given: 0,
@@ -275,6 +283,7 @@ impl App {
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
+            settings: Settings::default(),
             graphics,
             fitted: false,
             keyboard: None,
@@ -287,6 +296,7 @@ impl App {
     /// Remplace le calcul du plan, pour les essais.
     pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
         self.worker = Worker::with(compute);
+        self.behind = Worker::with(compute);
     }
 
     /// Le schéma ouvert, pour changer sa vue.
@@ -680,6 +690,10 @@ impl App {
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
+        }
+        // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
+        if let Some(closed) = self.open.tabs.closed_undrawn() {
+            self.behind.update(ctx, closed);
         }
     }
 

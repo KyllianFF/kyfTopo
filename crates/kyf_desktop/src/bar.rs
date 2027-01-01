@@ -8,7 +8,9 @@ use crate::widgets::{
     Button, Glyph, HEIGHT, ISLAND_PAD, Line, Look, island, menu_rule, menu_title, panel_frame, rule, strip,
     strip_width,
 };
-use eframe::egui::{self, Align2, Popup, Response, Stroke, Theme, Ui, accesskit::Role, vec2};
+use eframe::egui::{
+    self, Align2, Popup, Response, Stroke, Theme, ThemePreference, Ui, accesskit::Role, vec2,
+};
 use kyf_app::file_texts;
 use kyf_app::home_texts;
 use kyf_app::model::Medium;
@@ -18,6 +20,8 @@ use kyf_app::tools::Tool;
 
 /// Ouvre la fenêtre de l'export.
 const EXPORT: &str = "Exporter…";
+/// Revient au thème de Windows.
+const FOLLOW: &str = "Suivre le thème de Windows";
 /// Écart entre un îlot et le bord de la fenêtre.
 pub const EDGE: f32 = 12.0;
 /// Écart entre deux îlots.
@@ -444,7 +448,8 @@ pub fn top_menu(ui: &mut Ui, palette: &Palette, state: &FileState, is_tight: boo
     dress(ui, palette, MENU);
 }
 
-/// La ligne qui change de thème, sous son trait. En contraste élevé, ni l'un ni l'autre : les couleurs viennent du réglage de Windows.
+/// Ce qui change de thème, sous son trait : l'autre thème, et Windows s'il n'est pas déjà suivi. En contraste élevé,
+/// ni l'un ni l'autre : les couleurs viennent du réglage de Windows.
 pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
     let (name, theme) = match palette.scene {
         kyf_scene::theme::Theme::Light => ("Passer au thème foncé", Theme::Dark),
@@ -452,9 +457,13 @@ pub fn dress(ui: &mut Ui, palette: &Palette, width: f32) {
         kyf_scene::theme::Theme::Contrast => return,
     };
     menu_rule(ui, palette, width);
-    if Line::new(Role::MenuItem, name, width).show(ui, palette).clicked() {
-        ui.ctx().set_theme(theme);
-        ui.ctx().request_repaint();
+    let is_chosen = ui.ctx().options(|options| options.theme_preference) != ThemePreference::System;
+    let back = is_chosen.then_some((FOLLOW, ThemePreference::System));
+    for (name, theme) in [(name, theme.into())].into_iter().chain(back) {
+        if Line::new(Role::MenuItem, name, width).show(ui, palette).clicked() {
+            ui.ctx().set_theme(theme);
+            ui.ctx().request_repaint();
+        }
     }
 }
 
