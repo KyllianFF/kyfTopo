@@ -520,7 +520,7 @@ fn les_noms_coupes_se_disent_sans_faire_defiler() {
     let said = "2 noms coupés, entiers dans draw.io et Visio";
     let ends = ["adresses IP", "noms d'équipements"];
     let rows = |window: &Window| ends.map(|end| window.get_by_label(&to_hide(window, end)).rect());
-    for size in [[900.0, 700.0], [1280.0, 800.0]] {
+    for size in [[900.0, 660.0], [900.0, 700.0], [1280.0, 800.0]] {
         for (card, name) in [(SVG, "Image SVG"), (PNG, "Image PNG")] {
             let open = |is_long: bool| {
                 let mut bench = siege(builder(Theme::Light, size, 1.0));
