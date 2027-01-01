@@ -2059,7 +2059,7 @@ mod images {
     }
 }
 
-/// Le cadre du clavier se montre après une touche, et s'en va au premier clic. Le clavier, lui, reste où il est.
+/// Le cadre du clavier se montre après une touche, et s'en va au premier clic. Un menu refermé laisse le clavier où il était.
 #[test]
 fn un_clic_efface_le_cadre_du_clavier() {
     let rings = |window: &Window| {
@@ -2089,13 +2089,17 @@ fn un_clic_efface_le_cadre_du_clavier() {
                 bench.click(dots.center());
                 bench.window.run();
                 assert_eq!(menu(bench).len(), 7, "{size:?}");
-                bench.click(pos2(size[0] / 2.0, size[1] - 3.0));
-            } else {
-                bench.click(own.center());
             }
+            // À côté des lignes : en cliquer une l'ouvrirait, et la réponse du disque viendrait quand elle veut.
+            bench.click(pos2(size[0] / 2.0, size[1] - 3.0));
             bench.window.run();
-            assert!(focused(&bench.window).is_some_and(|name| name.starts_with("Étage type")));
+            assert!(!asked(bench).contains(&"ouvrir"), "{size:?} {with_menu}");
+            let keeps = focused(&bench.window).is_some_and(|name| name.starts_with("Étage type"));
+            assert_eq!(keeps, with_menu, "{size:?}");
             assert_eq!(rings(&bench.window), 0, "{size:?} {with_menu}");
+            if !with_menu {
+                continue;
+            }
             // Une flèche repart de là, et le cadre revient.
             bench.key(Modifiers::NONE, Key::ArrowDown);
             bench.window.run();
