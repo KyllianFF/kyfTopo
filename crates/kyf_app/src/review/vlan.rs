@@ -48,6 +48,7 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             }
             known.insert(key, found.len());
         }
+        let (title, between) = said(&a, &b);
         let mut devices = vec![a.device, b.device];
         devices.sort_by_key(|device| document.rank(&device.id));
         devices.dedup_by_key(|device| &device.id);
@@ -63,10 +64,12 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
         found.push(Finding {
             id,
             rule: Rule::VlanMismatch,
-            title: format!("Lien « {} » : VLAN différents aux extrémités", ends(&a, &b)),
+            title,
+            between,
             reason,
             devices: devices.into_iter().map(|device| device.id.clone()).collect(),
             links: vec![link.id.clone()],
+            places: Vec::new(),
         });
     }
     found
@@ -178,7 +181,7 @@ fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
         let lost = lost(a, b, &Set::new(of_a), &Set::new(of_b)).ranges();
         if !lost.is_empty() {
             faults.push(format!(
-                "{} {} d'un côté, {} de l'autre : le trafic {} se perd.",
+                "{} {} d'un côté, {} de l'autre : {}.",
                 if of_a.to_string().contains([',', '-']) {
                     "Tagués"
                 } else {
@@ -186,7 +189,7 @@ fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
                 },
                 shortened(&of_a.to_string()),
                 shortened(&of_b.to_string()),
-                of_vlans(&lost)
+                stopped(&lost)
             ));
         }
     }
@@ -197,7 +200,7 @@ fn compare(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
     {
         match (a.relays(), b.relays()) {
             (true, true) => faults.push(format!(
-                "Non tagué {of_a} d'un côté, {of_b} de l'autre : les deux VLAN se mélangent."
+                "Non tagué {of_a} d'un côté, {of_b} de l'autre : les deux VLAN peuvent se mélanger, ou être bloqués."
             )),
             (false, true) => faults.push(stray(a, of_a, of_b)),
             (true, false) => faults.push(stray(b, of_b, of_a)),
@@ -319,16 +322,16 @@ fn place(vlan: u16) -> (usize, u64) {
     (usize::from(vlan / 64) % WORDS, 1 << (vlan % 64))
 }
 
-/// « du VLAN 30 », « des VLAN 30,40-42 ».
-fn of_vlans(ranges: &[(u16, u16)]) -> String {
+/// « le VLAN 30 ne passe pas », « les VLAN 30,40-42 ne passent pas ».
+fn stopped(ranges: &[(u16, u16)]) -> String {
     let parts = ranges.iter().map(|(first, last)| match first == last {
         true => first.to_string(),
         false => format!("{first}-{last}"),
     });
     let list = parts.collect::<Vec<_>>().join(",");
     match ranges {
-        [(first, last)] if first == last => format!("du VLAN {list}"),
-        _ => format!("des VLAN {}", shortened(&list)),
+        [(first, last)] if first == last => format!("le VLAN {list} ne passe pas"),
+        _ => format!("les VLAN {} ne passent pas", shortened(&list)),
     }
 }
 
@@ -340,10 +343,23 @@ fn shortened(list: &str) -> String {
     }
 }
 
-/// « 1/5 ↔ 1/25 », ou les équipements si une interface n'a pas de nom.
-fn ends(a: &Side<'_>, b: &Side<'_>) -> String {
-    match a.name().zip(b.name()) {
-        Some((a, b)) => format!("{a} ↔ {b}"),
-        None => format!("{} ↔ {}", name(a.device), name(b.device)),
-    }
+/// Le titre, puis « Entre A et B. », dans le même ordre. Si une interface n'a pas de nom, le titre nomme les équipements, et cela suffit.
+fn said(a: &Side<'_>, b: &Side<'_>) -> (String, String) {
+    let (of_a, of_b) = (name(a.device), name(b.device));
+    let (ends, between) = match a.name().zip(b.name()) {
+        None => (format!("{of_a} ↔ {of_b}"), String::new()),
+        // Un câble peut revenir sur le même équipement.
+        Some((a_port, b_port)) if a.device.id == b.device.id => {
+            (format!("{a_port} ↔ {b_port}"), format!("Sur {of_a}."))
+        }
+        Some((a_port, b_port)) => (format!("{a_port} ↔ {b_port}"), format!("Entre {of_a} et {of_b}.")),
+    };
+    let what = match a.aggregate.and(b.aggregate) {
+        Some(_) => "Agrégat",
+        None => "Câble",
+    };
+    (
+        format!("{what} « {ends} » : VLAN différents aux extrémités"),
+        between,
+    )
 }
