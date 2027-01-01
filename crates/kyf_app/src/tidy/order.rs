@@ -1,0 +1,513 @@
+//! Le calcul d'un rangement : chercher des places, les dessiner, et ne rien proposer de pire que ce que l'on a.
+
+use super::{Move, Preview, Still, Tidy};
+use crate::arrange;
+use crate::following::Passing;
+use crate::plan::{Draft, Plan, Version};
+use crate::session::{Refused, Session};
+use kyf_edit::{Command, Ids, Transaction};
+use kyf_layout::tiers::{self, Along, Fault, Flaws, Held};
+use kyf_layout::{Hints, Texts};
+use kyf_model::{CableShape, Cabling, Document, ObjectId, Position};
+use std::collections::{HashMap, HashSet};
+use std::panic::resume_unwind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+/// Essais pour que les zones ne couvrent personne de plus. D'ordinaire, un ou deux suffisent ; au-delà, rien ne bouge.
+const TRIES: usize = 16;
+/// Essais pour redresser sans ceux que cela mettrait sous un câble, avant d'y renoncer.
+const MENDS: usize = 6;
+/// Combien de fois reprendre le résultat, pour que la même demande n'y trouve plus rien à faire.
+const AGAIN: usize = 8;
+
+/// Ce qui a été demandé, sans le schéma : de quoi le redemander si celui-ci change.
+#[derive(Clone, Debug)]
+pub struct Wish {
+    pub(super) how: Tidy,
+    /// Les seuls qui bougent ; vide : tous.
+    chosen: Vec<ObjectId>,
+}
+
+/// Un calcul à faire. Il se suffit à lui-même : un autre fil s'en charge, et le schéma peut changer pendant ce temps.
+pub struct Order {
+    wish: Wish,
+    version: Version,
+    document: Arc<Document>,
+    memory: Arc<Hints>,
+    /// Le VLAN que l'on suit se suit aussi dans l'aperçu : déplacer ne change pas par où il passe.
+    following: Option<Arc<Passing>>,
+    plan: Arc<Plan>,
+}
+
+impl Order {
+    /// Remettre en ordre ce qui est choisi, ou tout le schéma.
+    ///
+    /// # Errors
+    /// Un schéma que l'on ne peut que regarder.
+    pub fn new(session: &Session, how: Tidy) -> Result<Self, Refused> {
+        let document = session.document();
+        let chosen = session.selection().iter();
+        let chosen: Vec<ObjectId> = chosen.filter(|id| document.rank(id).is_some()).cloned().collect();
+        let limits = arrange::title(chosen.len()).is_some();
+        let chosen = if limits { chosen } else { Vec::new() };
+        Self::of(session, Wish { how, chosen })
+    }
+
+    /// La même demande, sur le schéma tel qu'il est devenu. `None` : rien de ce qu'elle concernait n'y est encore.
+    ///
+    /// # Errors
+    /// Un schéma que l'on ne peut que regarder.
+    pub fn again(session: &Session, wish: &Wish) -> Result<Option<Self>, Refused> {
+        let document = session.document();
+        let chosen = wish.chosen.iter().filter(|id| document.rank(id).is_some());
+        let chosen: Vec<ObjectId> = chosen.cloned().collect();
+        if document.devices().is_empty() || (chosen.is_empty() && !wish.chosen.is_empty()) {
+            return Ok(None);
+        }
+        Self::of(
+            session,
+            Wish {
+                how: wish.how,
+                chosen,
+            },
+        )
+        .map(Some)
+    }
+
+    fn of(session: &Session, wish: Wish) -> Result<Self, Refused> {
+        session.can_change()?;
+        let draft = session.as_draft();
+        Ok(Self {
+            wish,
+            version: session.version(),
+            document: Arc::clone(session.shared()),
+            memory: draft.memory,
+            following: draft.following,
+            plan: Arc::clone(session.plan()),
+        })
+    }
+
+    /// L'état du schéma dont il part.
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
+    /// Ce qui a été demandé.
+    pub fn wish(&self) -> &Wish {
+        &self.wish
+    }
+
+    /// Le calcul. `None` : `stop` l'a arrêté.
+    ///
+    /// # Errors
+    /// Un schéma qui ne tiendrait plus dans un fichier. Tout autre refus est un défaut du programme.
+    pub fn compute(self, stop: &AtomicBool) -> Result<Option<Preview>, Refused> {
+        let sheet = Sheet::new(&self, None);
+        let Some(first) = sheet.lay(Along::Both, &HashSet::new(), stop)? else {
+            return Ok(None);
+        };
+        if first.moves.is_empty() {
+            let still = if first.areas > 0 {
+                Still::Areas
+            } else {
+                Still::Ordered
+            };
+            return Ok(Some(self.still(&sheet, still)));
+        }
+        let Some(is_ranged) = sheet.is_ranged(stop) else {
+            return Ok(None);
+        };
+        if self.wish.how == Tidy::Straighten && is_ranged {
+            return Ok(Some(self.still(&sheet, Still::Ordered)));
+        }
+        let (before, first) = thread::scope(|scope| {
+            let before = scope.spawn(|| {
+                let draft = Draft {
+                    version: self.version,
+                    document: Arc::clone(&self.document),
+                    memory: Arc::clone(&self.memory),
+                    following: self.following.clone(),
+                };
+                draft.measure()
+            });
+            let first = sheet.draw(first, stop);
+            // Un fil qui plante fait planter celui-ci : la fenêtre dit alors que le rangement n'a pas abouti.
+            let before = before.join().unwrap_or_else(|panic| resume_unwind(panic));
+            (before, first)
+        });
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let (plan, flaws, faults) = before;
+        // Le même dessin, mais déjà à l'écran.
+        let before = if self.plan.version() == self.version {
+            Arc::clone(&self.plan)
+        } else {
+            Arc::new(plan)
+        };
+        let Some(best) = self.best(&sheet, first, (&flaws, faults), stop)? else {
+            return Ok((!stop.load(Ordering::Relaxed)).then(|| self.still(&sheet, Still::Best)));
+        };
+        let best = self.settled(&sheet, best, stop)?;
+        if best.laid.moves.is_empty() {
+            return Ok(Some(self.still(&sheet, Still::Best)));
+        }
+        let is_angled = self.document.cabling().shape == CableShape::Angled;
+        let angled = if is_angled || best.flaws.covered == 0 {
+            None
+        } else {
+            let sheet = Sheet::new(&self, Some(CableShape::Angled));
+            let Some(laid) = sheet.lay(Along::Both, &HashSet::new(), stop)? else {
+                return Ok(None);
+            };
+            let Some(drawn) = sheet.draw(laid, stop) else {
+                return Ok(None);
+            };
+            if drawn.flaws.covered == 0 && !drawn.flaws.is_worse_than(&flaws) {
+                let drawn = self.settled(&sheet, drawn, stop)?;
+                Some(Box::new(self.preview(&sheet, drawn, &before)))
+            } else {
+                None
+            }
+        };
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        Ok(Some(Preview {
+            angled,
+            ..self.preview(&sheet, best, &before)
+        }))
+    }
+
+    /// Le premier essai s'il n'est pas pire que ce que l'on a. Sinon, pour redresser, le même sans ceux que cela mettrait sous un câble, puis
+    /// les rangées seules, puis les colonnes seules. `None` : rien ne vaut mieux, ou `stop` est passé à vrai.
+    fn best(
+        &self,
+        sheet: &Sheet,
+        first: Drawn,
+        (before, known): (&Flaws, Vec<Fault>),
+        stop: &AtomicBool,
+    ) -> Result<Option<Drawn>, Refused> {
+        if !first.flaws.is_worse_than(before) {
+            return Ok(Some(first));
+        }
+        if self.wish.how == Tidy::ByRole {
+            return Ok(None);
+        }
+        let known: HashSet<Fault> = known.into_iter().collect();
+        let mut held: HashSet<ObjectId> = HashSet::new();
+        let mut faults = first.faults;
+        let mut moves = first.laid.moves;
+        let ways = std::iter::repeat_n(None, MENDS).chain([Some(Along::Rows), Some(Along::Columns)]);
+        for way in ways {
+            if way.is_some() {
+                held.clear();
+            } else {
+                let guilty = self.guilty(&faults, &known, &moves);
+                if guilty.is_empty() {
+                    continue;
+                }
+                held.extend(guilty);
+            }
+            let Some(laid) = sheet.lay(way.unwrap_or(Along::Both), &held, stop)? else {
+                return Ok(None);
+            };
+            if laid.moves.is_empty() {
+                faults.clear();
+                continue;
+            }
+            let Some(drawn) = sheet.draw(laid, stop) else {
+                return Ok(None);
+            };
+            if !drawn.flaws.is_worse_than(before) {
+                return Ok(Some(drawn));
+            }
+            (faults, moves) = (drawn.faults, drawn.laid.moves);
+        }
+        Ok(None)
+    }
+
+    /// Le même, repris jusqu'à ce que la demande, refaite sur lui, n'y change plus rien : un seul passage suffit.
+    fn settled(&self, sheet: &Sheet, mut best: Drawn, stop: &AtomicBool) -> Result<Drawn, Refused> {
+        // Sans zone laissée en place, le rangement par rôle ne bouge déjà plus.
+        if self.wish.how == Tidy::ByRole && best.laid.areas == 0 {
+            return Ok(best);
+        }
+        for _ in 0..AGAIN {
+            let order = Self {
+                wish: self.wish.clone(),
+                version: self.version,
+                document: Arc::clone(&best.laid.after),
+                memory: Arc::clone(&best.plan.memory),
+                following: self.following.clone(),
+                plan: Arc::clone(&self.plan),
+            };
+            let next = Sheet::new(&order, None);
+            let Some(laid) = next.lay(Along::Both, &HashSet::new(), stop)? else {
+                break;
+            };
+            if laid.moves.is_empty() {
+                break;
+            }
+            let Some(drawn) = next.draw(laid, stop) else {
+                break;
+            };
+            let Some(drawn) = order.best(&next, drawn, (&best.flaws, best.faults.clone()), stop)? else {
+                break;
+            };
+            // Les deux pas en un seul. S'ils ne se valent pas, pour un câble plié à la main par exemple, on en reste au premier.
+            let places = moved(&sheet.page, &drawn.laid.after);
+            let areas = best.laid.areas.max(drawn.laid.areas);
+            let laid = sheet.place(places, areas)?;
+            if laid.after != drawn.laid.after {
+                break;
+            }
+            best = Drawn { laid, ..drawn };
+        }
+        Ok(best)
+    }
+
+    /// Ceux qui ont bougé et que cela met sous un câble ; à défaut, ceux dont le câble en couvre un autre.
+    fn guilty(&self, faults: &[Fault], known: &HashSet<Fault>, moves: &[Move]) -> Vec<ObjectId> {
+        let moved: HashSet<&ObjectId> = moves.iter().map(|own| &own.id).collect();
+        let (devices, links) = (self.document.devices(), self.document.links());
+        let new = || faults.iter().filter(|fault| !known.contains(fault));
+        let under = new().map(|(device, _)| &devices[*device].id);
+        let under: Vec<ObjectId> = under.filter(|id| moved.contains(id)).cloned().collect();
+        if !under.is_empty() {
+            return under;
+        }
+        let ends = new().flat_map(|(_, link)| [&links[*link].a.device, &links[*link].b.device]);
+        ends.filter(|id| moved.contains(id)).cloned().collect()
+    }
+
+    /// Un aperçu où rien ne bouge.
+    fn still(&self, sheet: &Sheet, why: Still) -> Preview {
+        let command = Command::Place {
+            page: None,
+            places: Vec::new(),
+            shape: None,
+        };
+        Preview {
+            wish: self.wish.clone(),
+            of: self.version,
+            command,
+            moves: Vec::new(),
+            sides: HashMap::new(),
+            locked: sheet.locked(),
+            areas: 0,
+            retraced: 0,
+            covering: 0,
+            shape: None,
+            still: Some(why),
+            angled: None,
+            before: Arc::clone(&self.plan),
+            after: Arc::clone(&self.plan),
+        }
+    }
+
+    fn preview(&self, sheet: &Sheet, drawn: Drawn, before: &Arc<Plan>) -> Preview {
+        let Drawn {
+            laid, plan, flaws, ..
+        } = drawn;
+        let sides = laid.moves.iter().enumerate();
+        Preview {
+            wish: self.wish.clone(),
+            of: self.version,
+            command: laid.command,
+            sides: sides.map(|(rank, own)| (own.id.clone(), rank)).collect(),
+            moves: laid.moves,
+            locked: sheet.locked(),
+            areas: laid.areas,
+            retraced: laid.done.report.retraced,
+            covering: flaws.covering,
+            shape: sheet.shape,
+            still: None,
+            angled: None,
+            before: Arc::clone(before),
+            after: Arc::new(plan),
+        }
+    }
+}
+
+/// De nouvelles places, sans leur dessin.
+struct Laid {
+    command: Command,
+    moves: Vec<Move>,
+    done: Transaction,
+    after: Arc<Document>,
+    /// Les zones laissées en place, avec ce qu'elles contiennent.
+    areas: usize,
+}
+
+/// Les mêmes, dessinées.
+struct Drawn {
+    laid: Laid,
+    plan: Plan,
+    flaws: Flaws,
+    faults: Vec<Fault>,
+}
+
+/// Le schéma que l'on range, peut-être avec une autre forme de câbles.
+struct Sheet<'a> {
+    order: &'a Order,
+    shape: Option<CableShape>,
+    /// Le schéma ouvert n'a qu'une page ; d'un autre, seule la première bougerait.
+    page: Arc<Document>,
+    texts: Texts,
+}
+
+impl<'a> Sheet<'a> {
+    fn new(order: &'a Order, shape: Option<CableShape>) -> Self {
+        let mut page = order.document.on_page(0);
+        if let Some(shape) = shape {
+            let cabling = Cabling {
+                shape,
+                ..page.cabling()
+            };
+            page = Arc::new(Document::clone(&page).with_cabling(cabling));
+        }
+        let texts = Texts::of(&page);
+        Self {
+            order,
+            shape,
+            page,
+            texts,
+        }
+    }
+
+    /// Où sont les verrouillés que l'on demandait de ranger.
+    fn locked(&self) -> Vec<Position> {
+        let chosen: HashSet<&ObjectId> = self.order.wish.chosen.iter().collect();
+        let locked = self.page.devices().iter().filter(|device| device.locked);
+        let locked = locked.filter(|device| chosen.is_empty() || chosen.contains(&device.id));
+        locked.map(|device| device.position).collect()
+    }
+
+    /// Vrai si « Ranger par rôle » laisserait tout le schéma comme il est. `None` : `stop` est passé à vrai.
+    fn is_ranged(&self, stop: &AtomicBool) -> Option<bool> {
+        let places = tiers::by_role(&self.page, &self.texts, &[], &Held::default(), stop)?;
+        Some(places.is_empty())
+    }
+
+    /// Cherche des places. Une zone suit ses équipements ; si elle en couvrait un de plus, elle reste en place avec les siens, et l'on
+    /// recommence sans eux. `still` : d'autres équipements qui restent. `None` : `stop` est passé à vrai.
+    fn lay(
+        &self,
+        along: Along,
+        still: &HashSet<ObjectId>,
+        stop: &AtomicBool,
+    ) -> Result<Option<Laid>, Refused> {
+        let Wish { how, chosen } = &self.order.wish;
+        let (page, areas) = (&self.page, self.page.areas());
+        let mut held = Held {
+            areas: Vec::new(),
+            devices: still.iter().collect(),
+        };
+        let mut kept: HashSet<usize> = HashSet::new();
+        for turn in 0..=TRIES {
+            let places = if turn == TRIES {
+                Some(Vec::new())
+            } else if *how == Tidy::Straighten {
+                tiers::straighten(page, chosen, &held, along, stop)
+            } else {
+                tiers::by_role(page, &self.texts, chosen, &held, stop)
+            };
+            let Some(places) = places else {
+                return Ok(None);
+            };
+            let laid = self.place(places, kept.len())?;
+            let strangers = strangers(page, &laid);
+            if strangers.is_empty() {
+                return Ok(Some(laid));
+            }
+            for (area, device) in strangers {
+                // Redresser ne contourne pas une zone : c'est alors celui qui y entrerait qui reste aussi.
+                if kept.insert(area) {
+                    held.areas.push(&areas[area]);
+                } else {
+                    held.devices.insert(&page.devices()[device].id);
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ce que deviendrait le schéma.
+    fn place(&self, places: Vec<(ObjectId, Position)>, areas: usize) -> Result<Laid, Refused> {
+        let document = &self.order.document;
+        let moves = places.iter().filter_map(|(id, to)| {
+            Some(Move {
+                id: id.clone(),
+                from: self.page.device(id)?.position,
+                to: *to,
+            })
+        });
+        let moves = moves.collect();
+        let command = Command::Place {
+            page: None,
+            places,
+            shape: self.shape,
+        };
+        // Aucun identifiant ne se tire pour déplacer.
+        let done = kyf_edit::plan(document, &command, &mut Ids::seeded(0))?;
+        let after = Arc::new(document.apply(&done.patch)?);
+        Ok(Laid {
+            command,
+            moves,
+            done,
+            after,
+            areas,
+        })
+    }
+
+    /// Dessine ces places : les câbles à angle prennent les couloirs qu'elles leur laissent. `None` : `stop` est passé à vrai.
+    fn draw(&self, laid: Laid, stop: &AtomicBool) -> Option<Drawn> {
+        let (page, memory) = (laid.after.on_page(0), &self.order.memory);
+        let moved = laid.moves.iter().map(|own| &own.id).collect();
+        let kept: HashMap<&ObjectId, _> = memory.routes(&page).collect();
+        let before = |id: &ObjectId| kept.get(id).copied();
+        let routes = tiers::routes(&page, &Texts::of(&page), &moved, before, stop)?;
+        let draft = Draft {
+            version: Version::next(),
+            memory: Arc::new(Hints::from_routes(&laid.after, |id| routes.get(id).copied())),
+            document: Arc::clone(&laid.after),
+            following: self.order.following.clone(),
+        };
+        let (plan, flaws, faults) = draft.measure();
+        (!stop.load(Ordering::Relaxed)).then_some(Drawn {
+            laid,
+            plan,
+            flaws,
+            faults,
+        })
+    }
+}
+
+/// Les places qui ont changé d'un état à l'autre.
+fn moved(before: &Document, after: &Arc<Document>) -> Vec<(ObjectId, Position)> {
+    let after = after.on_page(0);
+    let pairs = before.devices().iter().zip(after.devices());
+    let moved = pairs.filter(|(old, new)| old.position != new.position);
+    moved.map(|(_, new)| (new.id.clone(), new.position)).collect()
+}
+
+/// Les équipements qu'une zone couvrirait alors qu'elle ne les couvre pas : le rang de la zone, et celui de l'équipement.
+fn strangers(page: &Document, laid: &Laid) -> Vec<(usize, usize)> {
+    let after = laid.after.on_page(0);
+    let moved: HashSet<&ObjectId> = laid.moves.iter().map(|own| &own.id).collect();
+    let mut found = Vec::new();
+    for (rank, (old, new)) in page.areas().iter().zip(after.areas()).enumerate() {
+        let devices = page.devices().iter().zip(after.devices()).enumerate();
+        // Sans que l'un ou l'autre bouge, rien n'y change.
+        let devices = devices.filter(|(_, (device, _))| old != new || moved.contains(&device.id));
+        let entered = devices.filter(|(_, (from, to))| new.holds(to.position) && !old.holds(from.position));
+        found.extend(entered.map(|(device, _)| (rank, device)));
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests;

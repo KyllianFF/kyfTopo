@@ -58,14 +58,28 @@ impl Net {
 }
 
 fn ranged(document: &Document, chosen: &[ObjectId]) -> Document {
-    let places = by_role(document, &Texts::of(document), chosen, &AtomicBool::new(false)).unwrap();
+    let places = by_role(
+        document,
+        &Texts::of(document),
+        chosen,
+        &Held::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     with(document, places)
 }
 
 fn straight(document: &Document, chosen: &[ObjectId]) -> Document {
     with(
         document,
-        straighten(document, chosen, &AtomicBool::new(false)).unwrap(),
+        straighten(
+            document,
+            chosen,
+            &Held::default(),
+            Along::Both,
+            &AtomicBool::new(false),
+        )
+        .unwrap(),
     )
 }
 
@@ -86,7 +100,7 @@ fn at(document: &Document, id: &ObjectId) -> Point {
 /// Le premier équipement qui en touche un autre, noms compris. Un nom a deux places possibles : la sienne, ou à côté de
 /// l'équipement quand un câble descend de lui.
 fn overlap(document: &Document, moved: impl Fn(&Device) -> bool) -> Option<String> {
-    let scope = Scope::new(document, &Texts::of(document), &[]);
+    let scope = Scope::new(document, &Texts::of(document), &[], &Held::default());
     let devices = document.devices();
     let mut feet = scope.feet.clone();
     let place = |rank: usize, foot: Foot| area(foot, point(devices[rank].position), 0.0);
@@ -655,6 +669,62 @@ fn tout_reseau_se_redresse_une_fois_pour_toutes() {
     }
 }
 
+/// Le même document, écrit dans un autre ordre.
+fn shuffled(document: &Document, seed: u64) -> Document {
+    let mut dice = Net::new(seed).dice;
+    let (mut devices, mut links) = (document.devices().to_vec(), document.links().to_vec());
+    for rank in (1..devices.len()).rev() {
+        devices.swap(rank, dice.next(rank + 1));
+    }
+    for rank in (1..links.len()).rev() {
+        links.swap(rank, dice.next(rank + 1));
+    }
+    let other = Document::new(document.title(), devices, links).unwrap();
+    other.with_cabling(document.cabling())
+}
+
+/// Ce réseau, ses équipements posés en quelques piles.
+fn stacked(document: &Document, piles: usize) -> Document {
+    let places = document.devices().iter().enumerate().map(|(rank, device)| {
+        let x = 70.0 * (rank % piles) as f64;
+        (device.id.clone(), Position { x, y: 0.0 })
+    });
+    with(document, places.collect())
+}
+
+#[test]
+fn des_equipements_empiles_s_ecartent_d_un_seul_coup_dans_n_importe_quel_ordre() {
+    for seed in 0..200 {
+        let document = any_net(seed);
+        for document in [stacked(&document, 1), stacked(&document, 3), document] {
+            let after = straight(&document, &[]);
+            assert_eq!(touching(&after), None, "tirage {seed}");
+            assert_eq!(straight(&after, &[]), after, "tirage {seed} : redressé encore");
+            let other = straight(&shuffled(&document, seed), &[]);
+            for device in after.devices() {
+                assert_eq!(at(&other, &device.id), at(&after, &device.id), "tirage {seed}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cinq_mille_equipements_empiles_s_ecartent_vite() {
+    let mut net = Net::new(3);
+    for rank in 0..5_000 {
+        net.add("pc", &format!("PC {rank}"));
+    }
+    let document = stacked(&net.build(), 1);
+    let start = Instant::now();
+    let after = straight(&document, &[]);
+    let time = start.elapsed();
+    assert_eq!(touching(&after), None);
+    assert_eq!(straight(&after, &[]), after);
+    println!("5 000 empilés : {time:?}");
+    // Large : ce poste et celui de la CI sont lents, et rien n'est optimisé ici.
+    assert!(time.as_secs() < 20, "{time:?}");
+}
+
 #[test]
 fn un_equipement_bien_pose_va_au_plus_pres() {
     for seed in 0..200 {
@@ -704,8 +774,14 @@ fn le_resultat_ne_depend_pas_des_places_de_depart() {
 fn arreter_ne_rend_rien() {
     let document = any_net(3);
     let stop = AtomicBool::new(true);
-    assert_eq!(by_role(&document, &Texts::default(), &[], &stop), None);
-    assert_eq!(straighten(&document, &[], &stop), None);
+    assert_eq!(
+        by_role(&document, &Texts::default(), &[], &Held::default(), &stop),
+        None
+    );
+    assert_eq!(
+        straighten(&document, &[], &Held::default(), Along::Both, &stop),
+        None
+    );
 }
 
 #[test]

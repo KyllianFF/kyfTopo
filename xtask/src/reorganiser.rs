@@ -3,7 +3,8 @@
 use kyf_app::samples::{self, Template};
 use kyf_app::session::{Insets, Session};
 use kyf_app::tidy::{Order, Tidy};
-use kyf_layout::{Hints, Texts, tiers};
+use kyf_layout::tiers::{self, Held};
+use kyf_layout::{Hints, Texts};
 use kyf_model::{CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Position};
 use kyf_scene::theme::Theme;
 use std::collections::HashMap;
@@ -270,36 +271,34 @@ pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
         let stop = AtomicBool::new(false);
         let texts = Texts::of(&document);
         let start = Instant::now();
-        let ranged = tiers::by_role(&document, &texts, &[], &stop).unwrap_or_default();
+        let ranged = tiers::by_role(&document, &texts, &[], &Held::default(), &stop).unwrap_or_default();
         let (time, count) = (start.elapsed(), ranged.len());
         let start = Instant::now();
-        let straight = tiers::straighten(&document, &[], &stop).unwrap_or_default();
+        let order = Order::new(&Session::new(document.clone()), Tidy::Straighten)?;
+        let straight = order.compute(&stop)?.ok_or("arrêté")?;
         let straightened = start.elapsed();
         // Tout ce que l'aperçu demande : les places, puis le plan et ses câbles.
         let order = Order::new(&Session::new(document.clone()), Tidy::ByRole)?;
         let start = Instant::now();
         let preview = order.compute(&stop)?.ok_or("arrêté")?;
         println!(
-            "{name} : {} équipements ; rangés {count} en {:.1} ms, redressés {} en {:.1} ms ; aperçu prêt en {:.1} ms",
+            "{name} : {} équipements ; rangés {count} en {:.1} ms ; aperçu prêt en {:.1} ms, ou en {:.1} ms pour en redresser {}",
             document.devices().len(),
             time.as_secs_f64() * 1e3,
-            straight.len(),
-            straightened.as_secs_f64() * 1e3,
             start.elapsed().as_secs_f64() * 1e3,
+            straightened.as_secs_f64() * 1e3,
+            straight.moves().len(),
         );
+        println!("    {}", preview.said(false).1);
         let after = placed(&document, ranged)?;
-        let straight = placed(&document, straight)?;
         let moved = document.devices().iter().map(|device| &device.id).collect();
         let routes = tiers::routes(&after, &texts, &moved, |_| None, &stop).unwrap_or_default();
         let memory = Hints::from_routes(&after, |id| routes.get(id).copied());
         println!("{}", said(&document, None));
         println!("{}", said(&after, Some(&memory)));
+        let [_, straight] = straight.looks();
         let [before, ranged] = preview.looks();
-        for (state, session) in [
-            ("avant", before),
-            ("apres", ranged),
-            ("redresse", Session::new(straight)),
-        ] {
+        for (state, session) in [("avant", before), ("apres", ranged), ("redresse", straight)] {
             write(&folder.join(format!("{name}-{state}.png")), session)?;
         }
     }

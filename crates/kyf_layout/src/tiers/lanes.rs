@@ -5,7 +5,7 @@
 //!
 //! Le routeur de l'ouverture n'en sait rien et n'en dépend pas : ces routes se retiennent avec le schéma, comme celles qu'il choisit.
 
-use super::{Foot, Role, Scope, is_stopped, role};
+use super::{Foot, Held, Role, Scope, is_stopped, role};
 use crate::body::Body;
 use crate::cables::Wiring;
 use crate::grid::Grid;
@@ -351,7 +351,7 @@ struct Field<'a> {
 
 impl<'a> Field<'a> {
     fn new(document: &Document, texts: &Texts, bodies: &'a [Body]) -> Self {
-        let scope = Scope::new(document, texts, &[]);
+        let scope = Scope::new(document, texts, &[], &Held::default());
         let all = bodies
             .iter()
             .map(|body| body.extent)

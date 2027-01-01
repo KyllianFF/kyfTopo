@@ -6,7 +6,7 @@ use super::modify::focused;
 use super::ports::{id, key};
 use super::*;
 use kyf_app::Command;
-use kyf_app::model::{Device, Document, Link, Medium, ObjectId, Position};
+use kyf_app::model::{CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Position};
 use kyf_app::plan::Version;
 use kyf_app::tidy::Order;
 
@@ -14,6 +14,7 @@ const BAND: &str = "Aperçu du rangement";
 const STRAIGHTEN: &str = "Redresser…";
 const BY_ROLE: &str = "Ranger par rôle…";
 const BUTTONS: [&str; 3] = ["Garder", "Voir avant", "Refuser"];
+const ANGLED: &str = "Passer aux câbles à angle";
 const SAID: &str =
     "Aperçu. 11 équipements déplacés, 1 verrouillé reste en place. 1 câble plié à la main sera retracé.";
 
@@ -66,6 +67,47 @@ fn askew() -> Document {
     };
     let links = ends.iter().enumerate().map(link).collect();
     Document::new("Atelier", devices.map(device).to_vec(), links).unwrap()
+}
+
+/// Deux étages de postes sous un cœur, aux câbles courbes : rangés, des câbles passent sur des postes.
+fn crowded() -> Document {
+    let mut devices = vec![("SW-Core".to_owned(), "switch-coeur")];
+    let mut ends = Vec::new();
+    for floor in 1..=2 {
+        let switch = format!("SW-Etage{floor}");
+        ends.push(("SW-Core".to_owned(), switch.clone()));
+        devices.push((switch.clone(), "switch"));
+        for rank in 1..=16 {
+            let host = format!("PC-{floor}{rank:02}");
+            ends.push((switch.clone(), host.clone()));
+            devices.push((host, "pc"));
+        }
+    }
+    let devices = devices.iter().enumerate().map(|(rank, (name, kind))| {
+        let place = Position {
+            x: (rank * 7 % 11) as f64 * 90.0,
+            y: (rank * 5 % 13) as f64 * 70.0,
+        };
+        Device::new(ObjectId::new(&**name), *kind, name.as_str(), place)
+    });
+    let links = ends.iter().enumerate().map(|(rank, (a, b))| {
+        let [a, b] = [a, b].map(|own| ObjectId::new(&**own));
+        Link::new(ObjectId::new(format!("c{rank}")), a, b, Medium::Copper)
+    });
+    let (devices, links) = (devices.collect(), links.collect());
+    let document = Document::new("Étages", devices, links).unwrap();
+    document.with_cabling(Cabling {
+        shape: CableShape::Curved,
+        combed: false,
+    })
+}
+
+/// Le réseau de la planche, aux câbles à angle.
+fn angled() -> Document {
+    askew().with_cabling(Cabling {
+        shape: CableShape::Angled,
+        combed: false,
+    })
 }
 
 fn open_askew(builder: HarnessBuilder<App>, document: Document, chosen: &[&str]) -> Window {
@@ -271,7 +313,7 @@ fn une_touche_tenue_ne_repond_pas() {
 #[test]
 fn seuls_les_choisis_bougent_et_le_titre_le_dit() {
     let chosen = ["SW-Serveurs", "SRV-Web", "SW-Etage2"];
-    let mut window = plain(&chosen);
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), angled(), &chosen);
     let before = window.state().session().document().clone();
     show_menu(&mut window);
     window.get_by_label("Les 3 équipements choisis");
@@ -357,6 +399,86 @@ fn l_apercu_tombe_si_le_schema_change() {
         act(&mut window);
         settle(&mut window);
         assert!(!is_shown(&window, BAND));
+    }
+}
+
+/// Le schéma change pendant le calcul : il se refait, et l'aperçu est celui du schéma d'aujourd'hui.
+#[test]
+fn un_schema_modifie_pendant_le_calcul_se_range_quand_meme() {
+    let chosen = ["SW-Serveurs", "SRV-Web", "SW-Etage2"];
+    let mut window = open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), angled(), &chosen);
+    window.state_mut().tidy_with(|order: Order, stop| {
+        std::thread::sleep(Duration::from_millis(200));
+        order.compute(stop)
+    });
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.step();
+    let session = window.state_mut().session_mut();
+    session
+        .play(&Command::Move {
+            objects: vec![ObjectId::new("FW-1")],
+            by: Position { x: 7.0, y: 0.0 },
+        })
+        .unwrap()
+        .unwrap();
+    session.select_only([ObjectId::new("FW-1")]);
+    let changed = session.document().clone();
+    settle(&mut window);
+    window.run_steps(5);
+    assert!(is_shown(&window, BAND), "{}", message(&window));
+    press(&mut window, "Garder");
+    let after = window.state().session().document().clone();
+    assert_ne!(after, changed);
+    // Toujours ceux que l'on avait choisis.
+    for name in ["FW-1", "FW-2", "SW-Core", "PC-101"] {
+        let own = |document: &Document| document.device(&ObjectId::new(name)).unwrap().position;
+        assert_eq!(own(&after), own(&changed), "{name}");
+    }
+}
+
+/// Des câbles passeraient sur des icônes : le bandeau les compte, et propose des câbles à angle. C'est le même aperçu, et le même Ctrl+Z.
+#[test]
+fn des_cables_sur_des_icones_se_disent_et_s_evitent() {
+    for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+        let mut window = open_askew(builder(Theme::Light, size, 1.0), crowded(), &[]);
+        let before = kept(&window);
+        preview(&mut window, BY_ROLE);
+        assert!(
+            message(&window).contains("passeront sur des icônes."),
+            "{}",
+            message(&window)
+        );
+        let band = area(&window, BAND);
+        let more = window.get_by_label(ANGLED).rect();
+        assert!(band.shrink(4.0).contains_rect(more), "{size:?} {band:?} {more:?}");
+        assert!(
+            window.ctx.content_rect().shrink(11.0).contains_rect(band),
+            "{size:?}"
+        );
+        for name in BUTTONS {
+            assert!(
+                !window.get_by_label(name).rect().intersects(more),
+                "{size:?} {name}"
+            );
+        }
+        press(&mut window, ANGLED);
+        window.run_steps(5);
+        assert!(is_shown(&window, BAND));
+        assert!(window.query_by_label(ANGLED).is_none());
+        let said = message(&window);
+        assert!(said.contains("Les câbles passent à angle."), "{said}");
+        assert!(!said.contains("icône"), "{said}");
+        assert_eq!(focused(&window).as_deref(), Some("Garder"));
+        assert_eq!(kept(&window), before);
+        press(&mut window, "Garder");
+        settle(&mut window);
+        let shape = window.state().session().document().cabling().shape;
+        assert_eq!(shape, CableShape::Angled);
+        undo(&mut window);
+        assert_eq!(*window.state().session().document(), before.0);
+        assert!(!window.state().session().can_undo());
     }
 }
 
@@ -492,7 +614,19 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 7] = [
+        let scenes: [(&str, Act); 9] = [
+            ("icones", |window| {
+                *window.state_mut().session_mut() = Session::new(crowded());
+                settle(window);
+                preview(window, BY_ROLE);
+            }),
+            ("angle", |window| {
+                *window.state_mut().session_mut() = Session::new(crowded());
+                settle(window);
+                preview(window, BY_ROLE);
+                press(window, ANGLED);
+                window.event(Event::PointerGone);
+            }),
             ("menu", |window| {
                 show_menu(window);
                 window.event(Event::PointerGone);

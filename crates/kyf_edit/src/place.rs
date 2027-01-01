@@ -248,7 +248,7 @@ fn retrace(link: &Link, by: Option<Position>) -> Option<(Link, bool)> {
 mod tests {
     use super::*;
     use crate::{Command, History, Ids, plan as planned};
-    use kyf_model::{Landing, Medium, Page as Sheet, RelationKind};
+    use kyf_model::{CableShape, Landing, Medium, Page as Sheet, RelationKind};
     use std::sync::Arc;
 
     fn id(text: &str) -> ObjectId {
@@ -283,6 +283,7 @@ mod tests {
         let command = Command::Place {
             page: page.map(id),
             places: places.iter().map(|(name, x, y)| (id(name), at(*x, *y))).collect(),
+            shape: None,
         };
         planned(document, &command, &mut Ids::seeded(1)).unwrap()
     }
@@ -305,6 +306,25 @@ mod tests {
         assert_eq!(history.undo(&after).unwrap().unwrap().document, document);
     }
 
+    /// Les places et la forme des câbles, d'un seul pas.
+    #[test]
+    fn la_forme_des_cables_change_du_meme_pas() {
+        let document = document();
+        let command = Command::Place {
+            page: None,
+            places: vec![(id("loin"), at(500.0, 0.0))],
+            shape: Some(CableShape::Angled),
+        };
+        let done = planned(&document, &command, &mut Ids::seeded(1)).unwrap();
+        let after = document.apply(&done.patch).unwrap();
+        assert_eq!(after.cabling().shape, CableShape::Angled);
+        assert_eq!(after.device(&id("loin")).unwrap().position, at(500.0, 0.0));
+        let mut history: History = History::default();
+        history.push(done.patch);
+        assert_eq!(history.undo(&after).unwrap().unwrap().document, document);
+        assert!(!history.can_undo());
+    }
+
     #[test]
     fn un_verrouille_ou_une_meme_place_ne_change_rien() {
         let mut devices = document().devices().to_vec();
@@ -320,6 +340,7 @@ mod tests {
             let command = Command::Place {
                 page: page.map(id),
                 places: vec![(id(name), at(x, 0.0))],
+                shape: None,
             };
             planned(&document(), &command, &mut Ids::seeded(1)).unwrap_err()
         };

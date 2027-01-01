@@ -17,7 +17,7 @@ use kyf_app::model::Position;
 use kyf_app::plan::Version;
 use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{self, Action, Chord};
-use kyf_app::tidy::{self, Move, Order as Job, Preview};
+use kyf_app::tidy::{self, Move, Order as Job, Preview, Wish};
 use kyf_app::{device_side, model::DeviceSize};
 use kyf_scene::{Point, Token};
 use std::collections::HashMap;
@@ -64,6 +64,8 @@ pub enum Answer {
     Keep,
     /// Ne rien changer.
     Refuse,
+    /// Regarder plutôt le même avec des câbles à angle.
+    Angled,
 }
 
 /// Comment un calcul finit.
@@ -82,6 +84,8 @@ pub type Compute = fn(Job, &AtomicBool) -> Result<Option<Preview>, Refused>;
 /// Un calcul en route.
 struct Run {
     version: Version,
+    /// De quoi le refaire.
+    wish: Wish,
     stop: Arc<AtomicBool>,
     result: Receiver<Result<Option<Preview>, Refused>>,
     since: f64,
@@ -137,7 +141,8 @@ impl Tidying {
     /// Lance ce calcul, à la place d'un autre. Faux si aucun fil ne peut le faire.
     pub fn start(&mut self, ctx: &Context, job: Job) -> bool {
         self.close();
-        let (version, stop) = (job.version(), Arc::new(AtomicBool::new(false)));
+        let (version, wish) = (job.version(), job.wish().clone());
+        let stop = Arc::new(AtomicBool::new(false));
         let (sender, result) = channel();
         let (compute, own, wake) = (self.compute, Arc::clone(&stop), ctx.clone());
         let work = move || {
@@ -154,6 +159,7 @@ impl Tidying {
         let since = ctx.input(|input| input.time);
         self.run = is_started.then_some(Run {
             version,
+            wish,
             stop,
             result,
             since,
@@ -166,13 +172,26 @@ impl Tidying {
         self.run.is_some()
     }
 
-    /// Ce que rend le calcul, s'il vient de finir. Un autre état du schéma l'arrête : il ne vaudrait plus rien.
-    pub fn poll(&mut self, version: Version) -> Option<End> {
-        let run = self.run.as_ref()?;
-        if run.version != version {
-            self.stop();
-            return None;
+    /// Refait le calcul si le schéma a changé depuis : il ne vaudrait plus rien. Faux si ce n'est plus possible.
+    pub fn follow(&mut self, ctx: &Context, session: &Session) -> Result<bool, Refused> {
+        let Some(run) = self.run.take_if(|run| run.version != session.version()) else {
+            return Ok(true);
+        };
+        run.stop.store(true, Ordering::Relaxed);
+        let Some(job) = Job::again(session, &run.wish)? else {
+            return Ok(false);
+        };
+        let is_started = self.start(ctx, job);
+        if let Some(own) = &mut self.run {
+            // L'attente a commencé avec le premier.
+            own.since = run.since;
         }
+        Ok(is_started)
+    }
+
+    /// Ce que rend le calcul, s'il vient de finir.
+    pub fn poll(&mut self) -> Option<End> {
+        let run = self.run.as_ref()?;
         let end = match run.result.try_recv() {
             Ok(Ok(Some(preview))) => Some(End::Ready(Box::new(preview))),
             Ok(Ok(None)) => None,
@@ -209,6 +228,22 @@ impl Tidying {
             before,
             preview,
         }));
+    }
+
+    /// Montre à sa place le même aperçu, avec des câbles à angle.
+    pub fn show_angled(&mut self) {
+        if let Some(shown) = self.shown.take() {
+            let Shown {
+                preview,
+                looks,
+                before,
+                ..
+            } = *shown;
+            scrap(looks);
+            if let Some(angled) = preview.into_angled() {
+                self.open(angled, before);
+            }
+        }
     }
 
     /// L'état du schéma que l'aperçu remet en ordre. `None` : il n'y en a pas.
@@ -508,7 +543,7 @@ impl Shown {
                 bound(ui);
                 asked
             });
-        let [keep, turn, refuse] = area.inner;
+        let ([keep, turn, refuse], angled) = area.inner;
         if std::mem::take(&mut self.takes) && !is_asking {
             keep.request_focus();
             ui.ctx().request_repaint();
@@ -519,6 +554,8 @@ impl Shown {
         }
         if refuse.clicked() {
             Some(Answer::Refuse)
+        } else if angled.is_some_and(|angled| angled.clicked()) {
+            Some(Answer::Angled)
         } else {
             (keep.clicked() && !is_before).then_some(Answer::Keep)
         }
@@ -567,12 +604,17 @@ fn write(ui: &Ui, galley: Arc<Galley>, place: Rect, ink: Color32) {
     ui.painter().galley(at, galley, ink);
 }
 
+/// « Garder », « Voir avant » et « Refuser », puis « Passer aux câbles à angle » s'il sert.
+type Responses = ([Response; 3], Option<Response>);
+
 /// Le bandeau, mesuré avant de se poser : le plan se cadre au-dessus.
 struct Band {
     text: Arc<Galley>,
     said: String,
     /// La largeur des boutons. `None` : ils sont sous le texte, à parts égales.
     beside: Option<[f32; 3]>,
+    /// La largeur de « Passer aux câbles à angle », s'il sert. Sous le texte, il a sa propre rangée.
+    angled: Option<f32>,
     size: Vec2,
 }
 
@@ -597,6 +639,11 @@ fn buttons<'a>(ui: &Ui, is_before: bool, is_wide: bool) -> [Button<'a>; 3] {
     [keep, turn, refuse]
 }
 
+/// « Passer aux câbles à angle ».
+fn angled(is_wide: bool) -> Button<'static> {
+    Button::text(tidy::ANGLED, if is_wide { Look::Bare } else { Look::Framed })
+}
+
 impl Band {
     fn new(ui: &Ui, shown: &Shown) -> Self {
         let room = ui.max_rect().width() - 2.0 * EDGE;
@@ -608,13 +655,16 @@ impl Band {
         let longest = lay(ui, first, &longest, f32::INFINITY).size();
         // La même largeur, que « Garder » soit grisé ou non.
         let widths = buttons(ui, false, true).map(|button| button.needs(ui));
+        let more = shown.preview.angled().map(|_| angled(true).needs(ui));
         let taken = 2.0 * SIDE + 1.0 + widths.iter().sum::<f32>() + 2.0 * GAP + SIDE;
+        let taken = taken + more.map_or(0.0, |width| width + GAP);
         let needed = pad + longest.x + taken;
         if ui.max_rect().width() >= MEDIUM && needed <= room {
             return Self {
                 text: lay(ui, start, &said, f32::INFINITY),
                 said: whole,
                 beside: Some(widths),
+                angled: more,
                 size: vec2(needed.ceil(), HEIGHT + pad),
             };
         }
@@ -629,7 +679,11 @@ impl Band {
             text,
             said: whole,
             beside: None,
-            size: vec2(width, SIDE + height + GAP + HEIGHT + SIDE),
+            angled: more,
+            size: vec2(
+                width,
+                SIDE + height + more.map_or(0.0, |_| GAP + HEIGHT) + GAP + HEIGHT + SIDE,
+            ),
         }
     }
 
@@ -642,8 +696,8 @@ impl Band {
     }
 
     /// Écrit le texte et pose les boutons dans cette place.
-    fn fill(self, ui: &mut Ui, palette: &Palette, rect: Rect, is_before: bool) -> [Response; 3] {
-        let (text, places) = match self.beside {
+    fn fill(self, ui: &mut Ui, palette: &Palette, rect: Rect, is_before: bool) -> Responses {
+        let (text, places, more) = match self.beside {
             Some([keep, turn, refuse]) => {
                 let row = rect.shrink(ISLAND_PAD);
                 let mut right = row.right();
@@ -655,11 +709,12 @@ impl Band {
                 let keep = next(keep);
                 let refuse = next(refuse);
                 let turn = next(turn);
-                let line = turn.left() - SIDE;
+                let more = self.angled.map(next);
+                let line = more.unwrap_or(turn).left() - SIDE;
                 let span = egui::Rangef::new(row.top() + 2.0, row.bottom() - 2.0);
                 ui.painter().vline(line, span, Stroke::new(1.0, palette.rule));
                 let text = row.with_min_x(row.left() + SIDE).with_max_x(line - SIDE);
-                (text, [keep, turn, refuse])
+                (text, [keep, turn, refuse], more)
             }
             None => {
                 let inner = rect.shrink(SIDE);
@@ -669,19 +724,28 @@ impl Band {
                     let left = inner.left() + rank * (width + GAP);
                     Rect::from_min_size(pos2(left, top), vec2(width, HEIGHT))
                 };
-                (inner.with_max_y(top - GAP), [place(2.0), place(0.0), place(1.0)])
+                let row = Rect::from_min_size(
+                    pos2(inner.left(), top - GAP - HEIGHT),
+                    vec2(inner.width(), HEIGHT),
+                );
+                let more = self.angled.map(|_| row);
+                let text = inner.with_max_y(more.map_or(top, |more| more.top()) - GAP);
+                (text, [place(2.0), place(0.0), place(1.0)], more)
             }
         };
         let label = ui.interact(text, ui.scope_id().with("texte"), Sense::hover());
         label.widget_info(|| WidgetInfo::labeled(Role::Label, true, &self.said));
         write(ui, self.text, text, palette.ink);
-        let buttons = buttons(ui, is_before, self.beside.is_some());
-        let mut buttons = buttons.into_iter().zip(places).map(|(button, place)| {
+        let is_wide = self.beside.is_some();
+        let buttons = buttons(ui, is_before, is_wide);
+        let mut put = |(button, place): (Button, Rect)| {
             let mut own = ui.new_child(UiBuilder::new().max_rect(place));
             button.width(place.width()).show(&mut own, palette)
-        });
+        };
+        let mut shown = buttons.into_iter().zip(places).map(&mut put);
         // Trois boutons, trois places.
-        std::array::from_fn(|_| buttons.next().unwrap_or_else(|| label.clone()))
+        let three = std::array::from_fn(|_| shown.next().unwrap_or_else(|| label.clone()));
+        (three, more.map(|place| put((angled(is_wide), place))))
     }
 }
 

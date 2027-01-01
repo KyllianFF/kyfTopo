@@ -74,6 +74,8 @@ pub enum Command {
         page: Option<ObjectId>,
         /// La nouvelle place de chacun. Hors du plan, elle est ramenée au bord.
         places: Vec<(ObjectId, Position)>,
+        /// La forme des câbles du plan, changée du même pas ; `None` : elle reste.
+        shape: Option<CableShape>,
     },
     /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
     Delete {
@@ -704,7 +706,13 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
-        Command::Place { page, places } => place::plan(document, page.as_ref(), places),
+        Command::Place { page, places, shape } => {
+            let mut done = place::plan(document, page.as_ref(), places)?;
+            if let Some(shape) = shape {
+                done.patch.settings = view::plan(document, ViewSetting::Shape(*shape)).patch.settings;
+            }
+            Ok(done)
+        }
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
         Command::Attach { kind, at, from } => attach::plan(document, kind, *at, from, ids),

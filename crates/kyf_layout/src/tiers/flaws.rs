@@ -12,14 +12,19 @@ const INSIDE: f64 = 1.0;
 /// Deux câbles plus proches que cela se confondent, s'ils se suivent plus longtemps que cela.
 const SAME_LINE: f64 = 3.0;
 const TOGETHER: f64 = 40.0;
+/// Au-delà d'autant de passages, le plan est illisible de toute façon : la suite ne se compte plus, sauf les câbles. Cinq mille équipements
+/// empilés en feraient vingt-cinq millions.
+const ENOUGH: usize = 100_000;
 /// Cases par côté.
 const CELLS: f64 = 128.0;
 
 /// Ce qui gêne la lecture d'un plan.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flaws {
-    /// Passages d'un câble sur un équipement qui n'est à aucun de ses bouts.
+    /// Passages d'un câble sur un équipement qui n'est à aucun de ses bouts. Après cent mille, chaque câble ne compte plus que pour un.
     pub covered: usize,
+    /// Câbles qui font au moins un de ces passages.
+    pub covering: usize,
     /// Noms qui ne s'écrivent pas à ce zoom.
     pub hidden: usize,
     /// Noms écrits, mais coupés.
@@ -30,14 +35,31 @@ pub struct Flaws {
     pub merged: usize,
 }
 
+impl Flaws {
+    /// Vrai si l'on y perd : un câble de plus sur un équipement, un nom de moins, ou plus de gêne en tout. Un nom traversé de plus se
+    /// rachète donc par un câble qui ne passe plus sur un équipement, jamais l'inverse.
+    pub fn is_worse_than(&self, other: &Self) -> bool {
+        let all = |flaws: &Self| flaws.covered + flaws.hidden + flaws.crossed;
+        self.covered > other.covered || self.hidden > other.hidden || all(self) > all(other)
+    }
+}
+
 /// Compte ce qui gêne la lecture de ce document à ce zoom. `labels` sont les étiquettes de ce tracé.
 pub fn flaws(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -> Flaws {
+    examine(document, layout, labels, zoom).0
+}
+
+/// Un équipement dont l'icône ou le nom est sous un câble, et ce câble : leurs rangs dans le document.
+pub type Fault = (usize, usize);
+
+/// Le même compte, et chaque équipement gêné par un câble.
+pub fn examine(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -> (Flaws, Vec<Fault>) {
     let devices = document.devices();
     let bodies: Vec<Rect> = devices.iter().map(|device| Body::new(device).extent).collect();
     let Some(area) = bodies.iter().copied().reduce(|all, one| all.union(&one)) else {
-        return Flaws::default();
+        return <(Flaws, Vec<Fault>)>::default();
     };
-    let mut flaws = Flaws::default();
+    let (mut flaws, mut faults) = (Flaws::default(), Vec::new());
 
     let mut icons = Grid::new(&area, CELLS);
     for body in &bodies {
@@ -46,23 +68,29 @@ pub fn flaws(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -
     // Chaque segment, et les deux équipements de son câble.
     let mut lines: Vec<(Point, Point, [usize; 2], usize)> = Vec::new();
     let mut field = Grid::new(&area, CELLS);
+    // Le dernier câble qui a couvert chaque équipement : un câble n'y passe qu'une fois.
+    let mut covered_by = vec![usize::MAX; devices.len()];
     for (rank, cable) in layout.cables.iter().enumerate() {
         let link = &document.links()[cable.link];
         let ends = [&link.a.device, &link.b.device].map(|id| document.rank(id).unwrap_or(usize::MAX));
         let mut on: Vec<usize> = Vec::new();
+        let most = ENOUGH.saturating_sub(flaws.covered).max(1);
         for pair in cable.trace.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             icons.visit(&Rect::from_points(a, b), |device| {
-                let is_other = !ends.contains(&device) && !on.contains(&device);
-                if is_other && crosses(a, b, &bodies[device].expand(-INSIDE)) {
+                let is_other = !ends.contains(&device) && covered_by[device] != rank;
+                if on.len() < most && is_other && crosses(a, b, &bodies[device].expand(-INSIDE)) {
+                    covered_by[device] = rank;
                     on.push(device);
                 }
-                true
+                on.len() < most
             });
             field.add_line(a, b, SAME_LINE);
             lines.push((a, b, ends, rank));
         }
         flaws.covered += on.len();
+        faults.extend(on.iter().map(|device| (*device, cable.link)));
+        flaws.covering += usize::from(!on.is_empty());
     }
 
     let mut named = vec![false; devices.len()];
@@ -73,13 +101,14 @@ pub fn flaws(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -
         named[device] = true;
         flaws.shortened += usize::from(label.full.is_some());
         let zone = label.area(zoom);
-        let mut is_crossed = false;
+        let mut crossing = None;
         field.visit(&zone, |rank| {
-            let (a, b, ..) = lines[rank];
-            is_crossed |= crosses(a, b, &zone);
-            !is_crossed
+            let (a, b, _, cable) = lines[rank];
+            crossing = crosses(a, b, &zone).then_some(layout.cables[cable].link);
+            crossing.is_none()
         });
-        flaws.crossed += usize::from(is_crossed);
+        flaws.crossed += usize::from(crossing.is_some());
+        faults.extend(crossing.map(|link| (device, link)));
     }
     let names = devices.iter().zip(named);
     flaws.hidden = names
@@ -103,7 +132,7 @@ pub fn flaws(document: &Document, layout: &Layout, labels: &Labels, zoom: f64) -
     merged.sort_unstable();
     merged.dedup();
     flaws.merged = merged.len();
-    flaws
+    (flaws, faults)
 }
 
 /// Longueur sur laquelle deux segments horizontaux, ou verticaux, se suivent au même endroit.

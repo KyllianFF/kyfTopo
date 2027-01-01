@@ -20,16 +20,16 @@ mod tests;
 
 use crate::Texts;
 use crate::body::side;
-use kyf_model::{Device, Document, MAX_COORDINATE, ObjectId, Position};
+use kyf_model::{Area, Device, Document, MAX_COORDINATE, ObjectId, Position};
 use kyf_scene::font::Face;
 use kyf_scene::label::{GAP, Line, NAME_SIZE, TEXT_SIZE, text_size};
-use kyf_scene::{Point, Token};
+use kyf_scene::{Point, Rect, Token};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub use flaws::{Flaws, flaws};
+pub use flaws::{Fault, Flaws, examine, flaws};
 pub use lanes::routes;
-pub use straight::straighten;
+pub use straight::{Along, straighten};
 
 /// Le pas des places trouvées. C'est celui de la grille du plan.
 const GRID: f64 = 24.0;
@@ -230,26 +230,48 @@ fn glance(width: f64, height: f64) -> f64 {
     (width / 1.6).max(height).max(SMALL)
 }
 
+/// Ce que l'on laisse en place, en plus des verrouillés. Le reste se range à part, et se pose à côté.
+#[derive(Clone, Debug, Default)]
+pub struct Held<'a> {
+    /// Des zones, avec les équipements qu'elles contiennent : [`by_role`] ne pose rien dessus.
+    pub areas: Vec<&'a Area>,
+    /// D'autres équipements.
+    pub devices: HashSet<&'a ObjectId>,
+}
+
 /// Ce qui est demandé : un document d'une seule page, et ceux qui bougent.
 struct Scope<'a> {
     document: &'a Document,
-    /// Vrai pour chaque équipement à ranger, verrouillé ou non.
+    /// Vrai pour chaque équipement à ranger, verrouillé ou non. Ce que l'on laisse en place n'en est pas.
     chosen: Vec<bool>,
     /// Vrai si tout le schéma est rangé.
     is_whole: bool,
     feet: Vec<Foot>,
     /// Les mêmes, avec leur nom à droite.
     aside: Vec<Foot>,
+    /// Les zones laissées en place.
+    walls: Vec<Rect>,
 }
 
 impl<'a> Scope<'a> {
-    fn new(document: &'a Document, texts: &Texts, chosen: &[ObjectId]) -> Self {
+    fn new(document: &'a Document, texts: &Texts, chosen: &[ObjectId], held: &Held) -> Self {
         let wanted: HashSet<&ObjectId> = chosen.iter().collect();
         let devices = document.devices().iter();
         let chosen: Vec<bool> = devices
             .clone()
-            .map(|device| wanted.is_empty() || wanted.contains(&device.id))
+            .map(|device| {
+                (wanted.is_empty() || wanted.contains(&device.id))
+                    && !held.devices.contains(&device.id)
+                    && !held.areas.iter().any(|area| area.holds(device.position))
+            })
             .collect();
+        let walls = held.areas.iter().map(|area| {
+            let (at, x, y) = (area.position, area.size.width / 2.0, area.size.height / 2.0);
+            Rect {
+                min: Point::new(at.x - x, at.y - y),
+                max: Point::new(at.x + x, at.y + y),
+            }
+        });
         let feet = |aside: bool| {
             let address = |rank: usize| texts.addresses.get(rank).and_then(Option::as_deref);
             let devices = devices.clone().enumerate();
@@ -263,6 +285,7 @@ impl<'a> Scope<'a> {
             chosen,
             feet: feet(false),
             aside: feet(true),
+            walls: walls.collect(),
         }
     }
 
@@ -298,16 +321,17 @@ fn is_stopped(stop: &AtomicBool) -> bool {
 }
 
 /// Range un schéma par rôle, du haut vers le bas, et rend la nouvelle place de ce qui bouge. Sans rien de choisi, tout se range. Un
-/// équipement verrouillé garde sa place, et les autres se posent autour de lui.
+/// équipement verrouillé garde sa place, et les autres se posent autour de lui. `held` : ce que l'on laisse en place aussi.
 ///
 /// `document` n'a qu'une page : voir [`Document::on_page`]. `None` : `stop` est passé à vrai avant la fin.
 pub fn by_role(
     document: &Document,
     texts: &Texts,
     chosen: &[ObjectId],
+    held: &Held,
     stop: &AtomicBool,
 ) -> Option<Vec<(ObjectId, Position)>> {
-    let scope = Scope::new(document, texts, chosen);
+    let scope = Scope::new(document, texts, chosen, held);
     let graph = graph::Graph::new(&scope);
     let tile = sites::page(&graph, stop)?;
     let places = place::settle(&scope, &graph, &tile, stop)?;

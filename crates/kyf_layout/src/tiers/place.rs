@@ -77,6 +77,9 @@ pub fn settle(scope: &Scope, graph: &Graph, tile: &Tile, stop: &AtomicBool) -> O
     for (rank, device) in devices.iter().enumerate().filter(|(rank, _)| !scope.moves(*rank)) {
         taken.add(area(scope.feet[rank], point(device.position), 0.0));
     }
+    for wall in &scope.walls {
+        taken.add(*wall);
+    }
     let by = shift(scope, graph, tile);
     let moving = tile
         .places

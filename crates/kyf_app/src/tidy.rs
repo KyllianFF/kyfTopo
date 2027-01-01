@@ -4,16 +4,17 @@
 
 use crate::arrange;
 use crate::details::READ_ONLY;
-use crate::following::Passing;
-use crate::plan::{Draft, Plan, Version};
+use crate::plan::{Plan, Version};
 use crate::session::{Refused, Session};
 use crate::texts::{self, Notice, count};
-use kyf_edit::{Command, Ids, Transaction};
-use kyf_layout::{Hints, tiers};
-use kyf_model::{Document, ObjectId, Position};
+use kyf_edit::Command;
+use kyf_model::{CableShape, ObjectId, Position};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+
+mod order;
+
+pub use order::{Order, Wish};
 
 /// Une façon de remettre tout un schéma en ordre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub const NAME: &str = "Aperçu";
 pub const BEFORE: &str = "Voir avant";
 /// Ferme l'aperçu : rien n'a changé.
 pub const REFUSE: &str = "Refuser";
+/// Passe aux câbles à angle, quand d'autres passeraient sur des icônes.
+pub const ANGLED: &str = "Passer aux câbles à angle";
 /// Écrit les nouvelles places.
 pub const KEEP: &str = "Garder";
 /// Ce qui ferme l'aperçu et ce qui le garde, au clavier.
@@ -93,145 +96,37 @@ pub struct Move {
     pub to: Position,
 }
 
-/// Un calcul à faire. Il se suffit à lui-même : un autre fil s'en charge, et le schéma peut changer pendant ce temps.
-pub struct Order {
-    how: Tidy,
-    /// Les seuls qui bougent ; vide : tous.
-    chosen: Vec<ObjectId>,
-    version: Version,
-    document: Arc<Document>,
-    memory: Arc<Hints>,
-    /// Le VLAN que l'on suit se suit aussi dans l'aperçu : déplacer ne change pas par où il passe.
-    following: Option<Arc<Passing>>,
-    plan: Arc<Plan>,
-}
-
-impl Order {
-    /// Remettre en ordre ce qui est choisi, ou tout le schéma.
-    ///
-    /// # Errors
-    /// Un schéma que l'on ne peut que regarder.
-    pub fn new(session: &Session, how: Tidy) -> Result<Self, Refused> {
-        session.can_change()?;
-        let document = session.shared();
-        let chosen = session.selection().iter();
-        let chosen: Vec<ObjectId> = chosen.filter(|id| document.rank(id).is_some()).cloned().collect();
-        let limits = arrange::title(chosen.len()).is_some();
-        let draft = session.as_draft();
-        Ok(Self {
-            how,
-            chosen: if limits { chosen } else { Vec::new() },
-            version: session.version(),
-            document: Arc::clone(document),
-            memory: draft.memory,
-            following: draft.following,
-            plan: Arc::clone(session.plan()),
-        })
-    }
-
-    /// L'état du schéma dont il part.
-    pub fn version(&self) -> Version {
-        self.version
-    }
-
-    /// Le calcul. `None` : `stop` l'a arrêté.
-    ///
-    /// # Errors
-    /// Un schéma qui ne tiendrait plus dans un fichier. Tout autre refus est un défaut du programme.
-    pub fn compute(self, stop: &AtomicBool) -> Result<Option<Preview>, Refused> {
-        // Le schéma ouvert n'a qu'une page ; d'un autre, seule la première bougerait.
-        let page = self.document.on_page(0);
-        let texts = kyf_layout::Texts::of(&page);
-        let places = match self.how {
-            Tidy::Straighten => tiers::straighten(&page, &self.chosen, stop),
-            Tidy::ByRole => tiers::by_role(&page, &texts, &self.chosen, stop),
-        };
-        let Some(places) = places else {
-            return Ok(None);
-        };
-        let moves = places.iter().filter_map(|(id, to)| {
-            Some(Move {
-                id: id.clone(),
-                from: page.device(id)?.position,
-                to: *to,
-            })
-        });
-        let moves: Vec<Move> = moves.collect();
-        let chosen: std::collections::HashSet<&ObjectId> = self.chosen.iter().collect();
-        let locked = page.devices().iter().filter(|device| device.locked);
-        let locked = locked.filter(|device| chosen.is_empty() || chosen.contains(&device.id));
-        let locked: Vec<Position> = locked.map(|device| device.position).collect();
-        let command = Command::Place { page: None, places };
-        // Aucun identifiant ne se tire pour déplacer.
-        let Transaction { patch, report } = kyf_edit::plan(&self.document, &command, &mut Ids::seeded(0))?;
-        let after = Arc::new(self.document.apply(&patch)?);
-        let before = if self.plan.version() == self.version {
-            Arc::clone(&self.plan)
-        } else {
-            let draft = Draft {
-                version: self.version,
-                document: Arc::clone(&self.document),
-                memory: Arc::clone(&self.memory),
-                following: self.following.clone(),
-            };
-            Arc::new(draft.compute())
-        };
-        let Some(memory) = self.lanes(&after, &moves, stop) else {
-            return Ok(None);
-        };
-        let after = Arc::new(
-            Draft {
-                version: Version::next(),
-                document: after,
-                memory,
-                following: self.following.clone(),
-            }
-            .compute(),
-        );
-        if stop.load(Ordering::Relaxed) {
-            return Ok(None);
-        }
-        Ok(Some(Preview {
-            how: self.how,
-            of: self.version,
-            command,
-            sides: moves
-                .iter()
-                .enumerate()
-                .map(|(rank, own)| (own.id.clone(), rank))
-                .collect(),
-            moves,
-            locked,
-            retraced: report.retraced,
-            before,
-            after,
-        }))
-    }
-
-    /// Les routes du schéma remis en ordre : ses câbles prennent les couloirs que le rangement leur a laissés. `None` : `stop` l'a arrêté.
-    fn lanes(&self, after: &Arc<Document>, moves: &[Move], stop: &AtomicBool) -> Option<Arc<Hints>> {
-        if self.how == Tidy::Straighten || moves.is_empty() {
-            return Some(Arc::clone(&self.memory));
-        }
-        let page = after.on_page(0);
-        let moved = moves.iter().map(|own| &own.id).collect();
-        let kept: HashMap<&ObjectId, _> = self.memory.routes(&page).collect();
-        let before = |id: &ObjectId| kept.get(id).copied();
-        let routes = tiers::routes(&page, &kyf_layout::Texts::of(&page), &moved, before, stop)?;
-        Some(Arc::new(Hints::from_routes(after, |id| routes.get(id).copied())))
-    }
+/// Pourquoi rien ne bougerait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Still {
+    /// Tout est en ordre, ou verrouillé.
+    Ordered,
+    /// Une zone couvrirait d'autres équipements.
+    Areas,
+    /// Le schéma se lirait moins bien.
+    Best,
 }
 
 /// Le schéma remis en ordre, avant que l'on dise « Garder ».
 pub struct Preview {
-    how: Tidy,
+    wish: Wish,
     of: Version,
     command: Command,
     moves: Vec<Move>,
     /// Le rang de chacun dans `moves`.
     sides: HashMap<ObjectId, usize>,
     locked: Vec<Position>,
+    /// Combien de zones il a laissées en place, avec ce qu'elles contiennent.
+    areas: usize,
     retraced: usize,
+    /// Combien de câbles y passent sur un équipement qui n'est pas le leur.
+    covering: usize,
+    /// La nouvelle forme des câbles, s'il la change.
+    shape: Option<CableShape>,
+    /// Pourquoi rien ne bouge. `None` : il y a de quoi montrer.
+    still: Option<Still>,
+    /// Le même avec des câbles à angle, si plus aucun ne passe alors sur un équipement.
+    angled: Option<Box<Preview>>,
     before: Arc<Plan>,
     after: Arc<Plan>,
 }
@@ -240,6 +135,11 @@ impl Preview {
     /// L'état du schéma qu'il remet en ordre : d'un autre, il ne vaut plus rien.
     pub fn of(&self) -> Version {
         self.of
+    }
+
+    /// Ce qui a été demandé.
+    pub fn wish(&self) -> &Wish {
+        &self.wish
     }
 
     /// Ceux qui bougent. Vide : tout est déjà en ordre.
@@ -268,13 +168,24 @@ impl Preview {
 
     /// Ce qui se dit quand rien ne bougerait. `None` : il y a de quoi montrer.
     pub fn nothing(&self) -> Option<Notice> {
-        let said = match (self.moves.is_empty(), self.how) {
-            (false, _) => return None,
+        let said = match (self.still?, self.wish.how) {
+            (Still::Best, _) => "C'est déjà au mieux.",
+            (Still::Areas, _) => "Rien n'a bougé\u{a0}: une zone aurait couvert d'autres équipements.",
             _ if !self.locked.is_empty() => "Rien d'autre ne peut bouger\u{a0}: le reste est verrouillé.",
-            (true, Tidy::Straighten) => "Tout est déjà en ligne.",
-            (true, Tidy::ByRole) => "Tout est déjà rangé.",
+            (Still::Ordered, Tidy::Straighten) => "Tout est déjà en ligne.",
+            (Still::Ordered, Tidy::ByRole) => "Tout est déjà rangé.",
         };
         Some(texts::plain(said.to_owned()))
+    }
+
+    /// Le même aperçu avec des câbles à angle. `None` : ils n'y gagnent rien, ou le sont déjà.
+    pub fn angled(&self) -> Option<&Preview> {
+        self.angled.as_deref()
+    }
+
+    /// Passe à celui-ci.
+    pub fn into_angled(self) -> Option<Preview> {
+        self.angled.map(|angled| *angled)
     }
 
     /// Le bandeau : son début en gras, puis la suite. `is_before` : on regarde l'ancien plan.
@@ -282,7 +193,7 @@ impl Preview {
         if is_before {
             return ("Avant.", "Rien n'est changé.".to_owned());
         }
-        let done = match self.how {
+        let done = match self.wish.how {
             Tidy::Straighten => "redressé",
             Tidy::ByRole => "déplacé",
         };
@@ -297,6 +208,17 @@ impl Preview {
             locked => said.push_str(&format!(", {} verrouillés restent en place", count(locked))),
         }
         said.push('.');
+        match self.areas {
+            0 => {}
+            1 => said.push_str(" 1 zone reste en place avec ses équipements."),
+            areas => said.push_str(&format!(
+                " {} zones restent en place avec leurs équipements.",
+                count(areas)
+            )),
+        }
+        if self.shape.is_some() {
+            said.push_str(" Les câbles passent à angle.");
+        }
         match self.retraced {
             0 => {}
             1 => said.push_str(" 1 câble plié à la main sera retracé."),
@@ -304,6 +226,11 @@ impl Preview {
                 " {} câbles pliés à la main seront retracés.",
                 count(cables)
             )),
+        }
+        match self.covering {
+            0 => {}
+            1 => said.push_str(" 1 câble passera sur une icône."),
+            cables => said.push_str(&format!(" {} câbles passeront sur des icônes.", count(cables))),
         }
         ("Aperçu.", said)
     }
@@ -344,7 +271,8 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kyf_model::{Device, Link, Medium};
+    use kyf_model::{Device, Document, Link, Medium};
+    use std::sync::atomic::AtomicBool;
 
     /// Une étoile de travers, avec un câble plié à la main.
     fn askew(locked: bool) -> Session {

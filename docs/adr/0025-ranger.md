@@ -18,11 +18,17 @@
 
 **Le même schéma donne toujours le même résultat.** Rien n'est tiré au hasard, et l'ordre de départ est celui des rôles, des noms et des identifiants. Seul le milieu de l'ancien plan compte encore, pour que l'aperçu tombe au même endroit.
 
-**Redresser garde la forme.** Seuls bougent les équipements à moins de 32 unités d'une même ligne ou colonne, et ceux qui se couvrent.
+**Redresser garde la forme.** Seuls bougent les équipements à moins de 32 unités d'une même ligne ou colonne, et ceux qui se couvrent. À la même place, le nom puis l'identifiant départagent, jamais l'ordre du fichier. Un passage suffit, et un plan déjà rangé par rôle ne bouge pas.
 
-**Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant. Une zone garde les mêmes marges autour de ce qu'elle contenait. Un texte libre ne bouge pas.
+**Jamais pire qu'avant.** L'aperçu compare les deux plans à 100 % : les câbles qui passent sur une icône, les noms cachés, les noms traversés. Il n'y a jamais plus des deux premiers, ni plus de gêne en tout. Redresser laisse donc en place ceux qui se retrouveraient sous un câble. Si rien ne convient, rien n'est proposé : « C'est déjà au mieux. » Au-delà de cent mille passages, le compte exact s'arrête.
 
-**Le calcul est sur un autre fil**, dans `kyf_layout::tiers`, sans bibliothèque de plus. Il s'arrête sur demande, et de lui-même si le schéma change.
+**Les câbles qui passeront sur des icônes se comptent dans le bandeau.** Si des câbles à angle les évitent tous, il propose d'y passer. C'est un autre aperçu, et toujours un seul Ctrl+Z.
+
+**Une zone n'englobe jamais quelqu'un de plus.** Elle suit ses équipements avec les mêmes marges. Si elle en couvrait un autre, elle reste en place avec les siens, le reste se range à côté, et le bandeau le dit.
+
+**Ce qui suit.** Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le bandeau le dit avant. Un texte libre ne bouge pas.
+
+**Le calcul est sur un autre fil**, dans `kyf_layout::tiers`, sans bibliothèque de plus. Il s'arrête sur demande. Si le schéma change pendant ce temps, il repart de ce qu'il est devenu, avec les mêmes équipements choisis.
 
 **Écarté.**
 
@@ -30,4 +36,4 @@
 - Deux petites images, avant et après : dès trente équipements, aucun nom ne s'y lit.
 - Un placement par forces ou par recuit : il éparpille les équipements et change d'une fois à l'autre.
 
-**Ce qu'on y perd.** Une zone dont les équipements s'éloignent s'agrandit, et peut en couvrir d'autres. Un câble entre deux équipements d'une même rangée va tout droit, et passe donc sur ceux qui sont entre eux : le câble qui ferme la boucle d'une pile, ou des sites reliés chacun à tous les autres. Avec des câbles droits, une centaine de postes sur un seul switch se cachent encore les uns les autres. Un plan très large, vu en entier, n'a plus la place d'écrire tous ses noms.
+**Ce qu'on y perd.** Une zone qui réunit des équipements de rôles éloignés, la sécurité et les serveurs par exemple, reste souvent où elle est : le plan n'est alors pas rangé jusqu'au bout. Un câble entre deux équipements d'une même rangée va tout droit, et passe donc sur ceux qui sont entre eux : le câble qui ferme la boucle d'une pile, ou des sites reliés chacun à tous les autres. Avec des câbles droits, une centaine de postes sur un seul switch se cachent encore les uns les autres. Un plan très large, vu en entier, n'a plus la place d'écrire tous ses noms.

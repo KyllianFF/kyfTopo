@@ -31,8 +31,13 @@ impl App {
         if self.asks() || self.tools.is_busy() {
             return;
         }
-        let version = self.session().version();
-        match self.tidying.poll(version) {
+        // Le schéma a changé pendant le calcul : il reprend sur ce qu'il est devenu.
+        match self.tidying.follow(ctx, self.open.session()) {
+            Ok(true) => {}
+            Ok(false) => self.say(tidy::failed()),
+            Err(refused) => self.refuse(&refused, ctx),
+        }
+        match self.tidying.poll() {
             None => {}
             Some(End::Failed) => self.say(tidy::failed()),
             Some(End::Refused(refused)) => self.refuse(&refused, ctx),
@@ -44,9 +49,18 @@ impl App {
                 let before = ctx.memory(|memory| memory.focused());
                 Popup::close_all(ctx);
                 self.leave_plan(ctx);
-                // Ce qui s'écrivait encore vient peut-être de changer le schéma.
                 if self.session().version() == preview.of() {
                     self.tidying.open(*preview, before);
+                    return;
+                }
+                // Ce qui s'écrivait encore vient de changer le schéma.
+                match Order::again(self.session(), preview.wish()) {
+                    Ok(order) => {
+                        if !order.is_some_and(|order| self.tidying.start(ctx, order)) {
+                            self.say(tidy::failed());
+                        }
+                    }
+                    Err(refused) => self.refuse(&refused, ctx),
                 }
             }
         }
@@ -103,6 +117,10 @@ impl App {
             }
             Some(Answer::Refuse) => {
                 self.tidying.close();
+                ui.ctx().request_repaint();
+            }
+            Some(Answer::Angled) => {
+                self.tidying.show_angled();
                 ui.ctx().request_repaint();
             }
             None => {}
