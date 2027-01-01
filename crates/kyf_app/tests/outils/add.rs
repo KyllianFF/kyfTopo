@@ -154,10 +154,7 @@ fn les_52_types_se_posent_avec_leur_nom() {
 fn sans_pointeur_chacun_trouve_sa_place() {
     let mut bench = Bench::new(empty(), 1.0);
     let effect = bench.tools.pose(kind("switch"), None, &mut bench.session);
-    assert_eq!(
-        said(&effect),
-        "Switch administrable posé au centre du plan : SW 1."
-    );
+    assert_eq!(said(&effect), "Switch administrable posé sur le plan : SW 1.");
     assert_eq!(bench.places(), [(0.0, 0.0)]);
     for _ in 0..9 {
         bench.tools.pose(kind("switch"), None, &mut bench.session);
@@ -199,10 +196,7 @@ fn les_touches_posent_sous_le_pointeur() {
     bench.give(Input::Leave);
     assert_eq!(bench.key(Mods::NONE, Key::Char('/')), Effect::Insert(None));
     let effect = bench.key(Mods::NONE, Key::Char('s'));
-    assert_eq!(
-        said(&effect),
-        "Switch administrable posé au centre du plan : SW 2."
-    );
+    assert_eq!(said(&effect), "Switch administrable posé sur le plan : SW 2.");
 }
 
 /// Annuler puis Suppr ne vise jamais autre chose.

@@ -62,7 +62,7 @@ fn poser_puis_nommer_au_clavier_seul() {
     settle(&mut window);
     assert!(!catalog_is_open(&window));
     assert_eq!(names_chosen(&window), ["IMP 1"]);
-    assert!(message(&window).contains("Imprimante ou multifonction posé au centre du plan : IMP 1."));
+    assert!(message(&window).contains("Imprimante ou multifonction posé sur le plan : IMP 1."));
     assert_eq!(
         focused(&window).as_deref(),
         Some("IMP 1, Imprimante ou multifonction, choisi")

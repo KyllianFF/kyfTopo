@@ -547,7 +547,7 @@ fn tout_se_fait_au_clavier_seul() {
     open_line(&mut window, "sw");
     assert_eq!(
         described(&window),
-        "Flèches haut et bas : choisir. Entrée : poser au centre du plan. Ctrl+Entrée : poser et relier à \
+        "Flèches haut et bas : choisir. Entrée : poser sur le plan. Ctrl+Entrée : poser et relier à \
          SW-Core. Port 1/6, vers le port 1/25"
     );
     window.event(Event::ModifiersChanged(Modifiers::COMMAND));

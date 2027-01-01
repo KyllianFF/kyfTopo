@@ -445,7 +445,7 @@ impl Open {
         let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), FOOT), Sense::hover());
         let place = pos2(foot.left() + 10.0, foot.center().y);
         let pose = match (&offer, self.here) {
-            (_, None) => "Entrée : poser au centre du plan",
+            (_, None) => "Entrée : poser sur le plan",
             (Some(_), _) => "Entrée : poser seul",
             (None, Some(_)) => "Entrée : poser sous le pointeur",
         };
