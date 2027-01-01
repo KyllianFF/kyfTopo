@@ -382,7 +382,7 @@ fn ce_qui_reste_lisible_se_dit() {
     assert_eq!(
         of(&whole, Format::Kyftopo, BOTH),
         format!(
-            "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats, de VLAN et de types inconnus."
+            "Restent lisibles\u{a0}: {title}, le nom du fichier, les noms de ports, d'agrégats, de VLAN et de types inconnus, les numéros de VLAN."
         )
     );
     for format in [Format::DrawIo, Format::Visio] {
@@ -425,6 +425,29 @@ fn ce_qui_reste_lisible_se_dit() {
         "{said}"
     );
     assert!(of(&quiet, Format::Kyftopo, NAMES).contains("de ports"));
+    // Un fichier de kyfTopo garde les numéros des ports, même sans VLAN nommé et même si le plan les cache.
+    let unnamed = quiet.clone().with_vlans(Vec::new()).unwrap();
+    let said = of(&unnamed, Format::Kyftopo, BOTH);
+    assert!(said.contains("les numéros de VLAN"), "{said}");
+    // Un agrégat peut être seul à en avoir ; sans aucun, rien à dire.
+    let alone = |vlans: Option<PortVlans>, named: &[Vlan]| {
+        let mut devices = unnamed.devices().to_vec();
+        for port in devices.iter_mut().flat_map(|device| &mut device.interfaces) {
+            port.vlans = Some(PortVlans::default());
+        }
+        let mut groups = unnamed.aggregates().to_vec();
+        groups[0].vlans = vlans;
+        let made = Document::new("Plan", devices, Vec::new()).unwrap();
+        let made = made.with_aggregates(groups).unwrap().with_vlans(named.to_vec());
+        of(&made.unwrap(), Format::Kyftopo, BOTH)
+    };
+    let tagged = PortVlans {
+        tagged: kyf_model::VlanList::parse("10,20"),
+        ..PortVlans::default()
+    };
+    assert!(alone(Some(tagged), &[]).contains("les numéros de VLAN"));
+    assert!(alone(None, whole.vlans()).contains("les numéros de VLAN"));
+    assert!(!alone(None, &[]).contains("numéros"));
     // Le strict nécessaire, puis un long titre.
     let device = Device::new(id("a"), "switch", "SW-1", Position::default());
     let bare = |title: &str| Document::new(title, vec![device.clone()], Vec::new()).unwrap();

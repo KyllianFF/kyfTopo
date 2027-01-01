@@ -146,12 +146,13 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
 }
 
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
-/// trouvé leur place.
+/// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
     has_ports: bool,
     waiting: usize,
+    cut: usize,
 ) -> Vec<String> {
     let mut all = Vec::new();
     match pixels {
@@ -182,6 +183,13 @@ pub(super) fn pictured(
             waiting,
             "étiquette sans place sur le plan n'y est pas",
             "étiquettes sans place sur le plan n'y sont pas",
+        ));
+    }
+    if cut > 0 {
+        all.push(many(
+            cut,
+            "nom est coupé sur l'image. draw.io et Visio l'écrivent en entier.",
+            "noms sont coupés sur l'image. draw.io et Visio les écrivent en entier.",
         ));
     }
     all
