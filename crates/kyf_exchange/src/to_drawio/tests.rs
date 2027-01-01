@@ -3,7 +3,7 @@ use super::*;
 use crate::{drawio, kyfrev};
 use kyf_layout::GroupKind;
 use kyf_model::{
-    Aggregate, CableShape, Cabling, Color, Device, DeviceSize, End, Interface, LabelSettings, Landing,
+    Aggregate, CableShape, Cabling, Color, Device, DeviceSize, End, Interface, LabelSettings, Lacp, Landing,
     LineStyle, Link, Medium, ObjectId, PortKind, PortMode, PortRole, PortVlans, Position, Speed, Vlan,
     VlanId, VlanLabels, VlanList, one_line,
 };
@@ -885,6 +885,15 @@ fn ce_qui_ne_passe_pas_est_dit() {
         .with_vlans(vec![vlan("v"), vlan("w")])
         .unwrap();
     let report = export(&document, &Options::default()).report;
+    // Rien n'est dit de sa négociation : rien ne s'en perd.
+    assert_eq!(report.count(Loss::Negotiation), 0);
+    for lacp in [Lacp::Active, Lacp::Passive, Lacp::Static] {
+        let mut groups = document.aggregates().to_vec();
+        groups[0].lacp = Some(lacp);
+        let told = document.clone().with_aggregates(groups).unwrap();
+        let told = export(&told, &Options::default()).report;
+        assert_eq!(told.count(Loss::Negotiation), 1, "{lacp:?}");
+    }
     for loss in [
         Loss::UnknownKind,
         Loss::Lock,

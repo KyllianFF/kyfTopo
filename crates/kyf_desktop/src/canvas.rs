@@ -5,6 +5,7 @@
 
 pub mod miniature;
 pub mod signs;
+pub mod stage;
 pub mod viewer;
 
 use crate::drawings::{Drawings, WHITE, push_quad};
@@ -114,6 +115,8 @@ pub struct Canvas {
     pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
     pub painted: usize,
+    /// Le plan que l'on présente : sans quadrillage, quel que soit le réglage, et sans rien à dire d'un choix.
+    is_bare: bool,
 }
 
 /// Un appui du premier bouton.
@@ -754,7 +757,7 @@ impl Canvas {
             steps: Vec::new(),
         };
         let painter = ui.painter_at(rect);
-        if settings::has_grid(ctx) {
+        if settings::has_grid(ctx) && !self.is_bare {
             painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
         }
         let relief = &self.relief;
@@ -863,7 +866,9 @@ impl Canvas {
             Some(_) => ctx.request_repaint(),
             None => {}
         }
-        selection(ui, rect, session, drawings, &screen, colors);
+        if !self.is_bare {
+            selection(ui, rect, session, drawings, &screen, colors);
+        }
         painter.extend(signs);
     }
 }

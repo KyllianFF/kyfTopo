@@ -8,6 +8,7 @@ mod change;
 mod clear;
 mod follow;
 mod keyboard;
+mod onlooker;
 mod selection;
 
 pub use beside::Beside;
@@ -219,13 +220,18 @@ impl Session {
 
     /// Une session qui commence par ce plan.
     fn showing(plan: Plan) -> Self {
+        Self::with_plan(Arc::new(plan))
+    }
+
+    /// La même, avec un plan qu'une autre montre peut-être aussi.
+    fn with_plan(plan: Arc<Plan>) -> Self {
         let (version, document) = (plan.version(), Arc::clone(plan.document()));
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
             version,
             memory: Arc::clone(&plan.memory),
-            plan: Arc::new(plan),
+            plan,
             kept: Arc::default(),
             original: None,
             whole: None,
@@ -308,6 +314,11 @@ impl Session {
     pub fn is_changed(&self) -> bool {
         let is_same = |kept: &Arc<Document>| Arc::ptr_eq(&self.document, kept) || self.document == *kept;
         !self.kept_as.as_ref().is_some_and(is_same)
+    }
+
+    /// Vrai si son fichier dit de cet agrégat une négociation que cette version ne connaît pas. Le document, lui, la dit non précisée.
+    pub fn has_newer_negotiation(&self, bundle: &ObjectId) -> bool {
+        !self.kept.unknown_negotiation(bundle).is_empty()
     }
 
     /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.

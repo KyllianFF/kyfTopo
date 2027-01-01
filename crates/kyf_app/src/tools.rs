@@ -1057,7 +1057,9 @@ impl Tools {
                     Tool::Select
                 };
             }
-            Action::Add | Action::Properties | Action::Bundle => return Ok(Effect::Window(action)),
+            Action::Add | Action::Properties | Action::Bundle | Action::Present => {
+                return Ok(Effect::Window(action));
+            }
             Action::Insert => return Ok(Effect::Insert(self.here(session))),
             Action::AddSwitch | Action::AddFirewall if session.selection().is_empty() => {
                 let is_switch = action == Action::AddSwitch;

@@ -82,7 +82,7 @@ impl Kept {
 }
 
 /// Ce qui est inconnu dans un objet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct Extra {
     /// Les champs inconnus et leur valeur, dans l'ordre du fichier.
     fields: Vec<(String, String)>,
@@ -101,6 +101,24 @@ struct Item {
     /// Ses champs connus, tels qu'ils s'écrivent.
     known: String,
     extra: Extra,
+}
+
+/// Les mots remplacés puis rendus reviennent à la fin de leur liste. Leur ordre ne s'écrit pas : il ne compte pas.
+impl PartialEq for Extra {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            fields,
+            unknown,
+            nested,
+            items,
+        } = self;
+        let has_same = |(key, value): &(&'static str, String)| other.unknown(key) == Some(value);
+        *fields == other.fields
+            && unknown.len() == other.unknown.len()
+            && unknown.iter().all(has_same)
+            && *nested == other.nested
+            && *items == other.items
+    }
 }
 
 impl Extra {

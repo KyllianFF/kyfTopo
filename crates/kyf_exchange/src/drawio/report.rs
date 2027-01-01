@@ -93,6 +93,10 @@ pub enum Reason {
     PlacedName,
     /// Agrégat de trop de ports : seuls les premiers sont repris.
     ShortenedAggregate,
+    /// Agrégat de kyfRev en LACP dont le sens ne se lit pas : noté actif.
+    GuessedNegotiation,
+    /// Agrégat « statique » de kyfRev, qui l'écrit d'office : sa négociation n'est pas dite.
+    UnsaidNegotiation,
     /// Câble de kyfRev d'un support inconnu, repris en cuivre.
     UnknownMedium,
     /// Objet d'une page que le schéma de kyfRev n'a pas, posé sur la première.
@@ -162,6 +166,8 @@ impl Reason {
             | Self::PlacedLabel
             | Self::PlacedName
             | Self::ShortenedAggregate
+            | Self::GuessedNegotiation
+            | Self::UnsaidNegotiation
             | Self::UnknownMedium
             | Self::StrayObject
             | Self::MergedPage

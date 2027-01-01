@@ -15,12 +15,7 @@ pub(super) fn missing(document: &Document) -> Vec<String> {
     let bundled = document.aggregates().iter().filter_map(|own| own.vlans.as_ref());
     let vlans = ports.filter_map(|port| port.vlans.as_ref()).chain(bundled);
     let has_voice = vlans.into_iter().any(|own: &PortVlans| own.voice.is_some());
-    let has_lacp = document.aggregates().iter().any(|own| own.lacp.is_some());
-    let all = [
-        (has_details, texts::NO_DETAILS),
-        (has_voice, texts::NO_VOICE),
-        (has_lacp, texts::NO_LACP),
-    ];
+    let all = [(has_details, texts::NO_DETAILS), (has_voice, texts::NO_VOICE)];
     all.into_iter()
         .filter(|(is, _)| *is)
         .map(|(_, text)| text.to_owned())

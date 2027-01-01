@@ -272,6 +272,7 @@ pub(in crate::files) fn inventory() -> Document {
 }
 
 /// Le même, avec de tout dans ses détails.
+#[cfg(windows)]
 fn detailed() -> Document {
     let own = inventory();
     let mut devices = own.devices().to_vec();

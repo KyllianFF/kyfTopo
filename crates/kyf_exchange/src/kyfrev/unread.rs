@@ -246,8 +246,8 @@ const AGGREGATE: &[Field] = &[
     known("nom"),
     known("membres"),
     field("condense", "représentation condensée"),
-    unless("mode", "statique", "LACP"),
-    field("lacp", "LACP"),
+    known("mode"),
+    known("lacp"),
     part("vlan", PORT_VLANS, false, "VLAN de voix ou PVID"),
 ];
 

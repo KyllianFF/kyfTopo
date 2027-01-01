@@ -6,8 +6,8 @@
 use super::raw::{List, Loose, RawPose};
 use super::{Omission, Report, interface_id, round};
 use kyf_model::{
-    Color, Interface, LabelSettings, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind, PortMode,
-    PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
+    Color, Interface, LabelSettings, Lacp, MAX_INTERFACES, MAX_SHORT_TEXT, MAX_VLANS, ObjectId, PortKind,
+    PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels, VlanList, shorten,
 };
 use serde::de::{Deserialize, Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::HashSet;
@@ -25,6 +25,10 @@ pub struct Losses {
     pub wrong: bool,
     /// Textes trop longs, coupés.
     pub cut: usize,
+    /// Un agrégat en LACP, noté actif faute de mieux.
+    pub guessed: bool,
+    /// Un agrégat « statique », qui ne veut rien dire.
+    pub unsaid: bool,
 }
 
 impl Losses {
@@ -93,6 +97,28 @@ impl Losses {
         let id = VlanId::new(value as u16).filter(|_| value.fract() == 0.0);
         self.wrong |= id.is_none();
         id
+    }
+
+    /// Comment un agrégat se négocie, si le fichier le dit. kyfRev écrit « statique » d'office : ce n'est pas un choix, et rien ne s'en
+    /// déduit. « lacp » sans son sens vaut actif, comme pour un agrégat que l'on fait ici : l'essentiel, LACP, est gardé. Les deux se
+    /// disent.
+    pub fn negotiation(&mut self, mode: Loose<Box<str>>, lacp: Loose<Box<str>>) -> Option<Lacp> {
+        let way = self.read_word(lacp, &[("actif", Lacp::Active), ("passif", Lacp::Passive)]);
+        match mode.take(&mut self.wrong).as_deref() {
+            Some("lacp") => {
+                self.guessed = way.is_none();
+                way.or(Some(Lacp::Active))
+            }
+            Some("statique") => {
+                self.unsaid = true;
+                None
+            }
+            Some(other) if !other.trim().is_empty() => {
+                self.wrong = true;
+                None
+            }
+            _ => way,
+        }
     }
 
     /// Les VLAN d'une interface ou d'un agrégat.

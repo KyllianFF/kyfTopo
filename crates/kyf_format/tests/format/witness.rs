@@ -9,6 +9,8 @@ const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyft
 const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
 const ZONES: &[u8] = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
 const DETAILS: &[u8] = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+const NETWORK: &[u8] = include_bytes!("../../../../testdata/format/format-1-reseau-a-venir.kyftopo");
+const TUNNEL: &[u8] = include_bytes!("../../../../testdata/format/format-1-tunnel-a-venir.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
 fn id(text: impl AsRef<str>) -> ObjectId {
@@ -660,6 +662,73 @@ fn le_temoin_des_details_s_ouvre_toujours() {
     // Aucun de ces champs ne demande de les connaître.
     let manifest = String::from_utf8(entry(&again, "manifest.json")).unwrap();
     assert!(manifest.contains(r#""requires":[],"#), "{manifest}");
+}
+
+/// Un fichier qui règle déjà le réseau s'ouvre et se modifie. Ce que cette version n'en comprend pas se réécrit tel quel.
+#[test]
+fn le_temoin_du_reseau_a_venir_se_garde() {
+    let opened = kyf_format::read(NETWORK).unwrap();
+    assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
+    let again = rewrite(&opened);
+    assert_eq!(text_of(&again), text_of(NETWORK));
+    assert_eq!(kyf_format::read(&again).unwrap(), opened);
+    // À la racine, sur deux équipements, six interfaces, deux agrégats, un VLAN et un câble.
+    let text = text_of(&again);
+    assert_eq!(text.matches(r#""network":{"#).count(), 13, "{text}");
+    for part in [
+        r#""x-mesure":1.50,"x-grand":12345678901234567890,"x-rien":null"#,
+        r#""suivis":[{"port":"p3","baisse":20}]"#,
+        r#"{"name":"Membre 2","x-numero":2}"#,
+        r#""network":{"x-arbre":{"racine":"d1","secours":"d2"},"x-isole":false}"#,
+        r#""network":{"x-role":"entre-les-deux","x-delai":0.50}"#,
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let document = &opened.document;
+    let lacp: Vec<_> = document.aggregates().iter().map(|one| one.lacp).collect();
+    assert_eq!(lacp, [Some(Lacp::Static), None]);
+    // La convention des VLAN : une interface de VLAN, et une sous-interface.
+    let core = &document.devices()[0].interfaces;
+    let vlans = |rank: usize| core[rank].vlans.clone().unwrap();
+    assert_eq!(core[4].nature, PortNature::Vlan);
+    assert_eq!((vlans(4).untagged, vlans(4).tagged), (VlanId::new(10), None));
+    assert_eq!(core[3].nature, PortNature::SubInterface);
+    assert_eq!(
+        (vlans(3).mode, vlans(3).tagged),
+        (PortMode::Trunk, VlanList::parse("20"))
+    );
+}
+
+/// Un tunnel est une relation. Ses réglages se gardent quand elle change, et quand ce qui l'entoure change.
+#[test]
+fn le_temoin_du_tunnel_a_venir_se_garde() {
+    let opened = kyf_format::read(TUNNEL).unwrap();
+    assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
+    assert!(rewrite(&opened) == TUNNEL);
+    let network = r#""network":{"x-tunnel":{"sorte":"inventée","bouts":[{"equipement":"d1","port":"p1"},{"equipement":"d2","port":"p1"}],"reseaux":["198.51.100.0/24"],"delai":0.50}}"#;
+    assert!(text_of(TUNNEL).contains(network), "{}", text_of(TUNNEL));
+    let document = &opened.document;
+    let mut relation = document.relations()[0].clone();
+    assert_eq!(relation.kind, RelationKind::Vpn);
+    (relation.kind, relation.name) = (RelationKind::Carrier, "Autre nom".to_owned());
+    (relation.status, relation.waypoints) = (Status::Planned, Vec::new());
+    let mut devices = document.devices().to_vec();
+    devices[0].name = "RT-CENTRE".to_owned();
+    let changed = Document::new("Autre titre", devices, document.links().to_vec()).unwrap();
+    let changed = changed.with_relations(vec![relation]).unwrap();
+    let bytes = save(&changed, &opened.kept, &opened.routes);
+    assert!(text_of(&bytes).contains(network), "{}", text_of(&bytes));
+    let again = kyf_format::read(&bytes).unwrap();
+    assert_eq!((&again.document, &again.kept), (&changed, &opened.kept));
+}
+
+/// `network` est aussi un mot réservé de `requires` : le jour où un fichier le demande, il se regarde sans se modifier.
+#[test]
+fn un_fichier_qui_demande_le_reseau_se_regarde() {
+    let manifest = r#"{"format":1,"requires":["network"],"writer":"9"}"#;
+    let opened = kyf_format::read(&file(manifest, &text_of(NETWORK), &[])).unwrap();
+    assert!(matches!(opened.access, Access::Newer(_)), "{:?}", opened.access);
+    assert_eq!(opened.document, kyf_format::read(NETWORK).unwrap().document);
 }
 
 #[test]

@@ -4,8 +4,8 @@ use crate::samples::{Template, bundles, generated, siege, template};
 use kyf_edit::Command;
 use kyf_model::{
     Aggregate, Cited, Criticality, Device, DeviceDetails, Document, End, Ignored, Interface, LabelSettings,
-    Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status, View,
-    Vlan, VlanDetails, VlanId, VlanLabels, noted,
+    Lacp, Link, LinkDetails, Medium, Member, ObjectId, PortDetails, PortVlans, Position, Property, Status,
+    View, Vlan, VlanDetails, VlanId, VlanLabels, noted,
 };
 use std::io::Read as _;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,12 +75,13 @@ fn telling() -> Document {
         let own = id(&format!("câble pc_quokka 7 {a}"));
         Link::new(own, end(a, 1), end(b, 0), Medium::Copper)
     });
-    let group = Aggregate::new(
+    let mut group = Aggregate::new(
         id("groupe 10.77.13.254"),
         id("sw-témoin-0"),
         said(1),
         vec![id("port-10-77-12-1-1")],
     );
+    group.lacp = Some(Lacp::Static);
     let vlan = Vlan {
         id: id("vlan r&d <zèbre>"),
         number: VlanId::new(12).unwrap(),
@@ -535,15 +536,17 @@ fn le_vlan_voix_et_le_lacp_perdus_se_disent() {
     for format in [Format::DrawIo, Format::Visio] {
         let says = |document: &Document| {
             let made = made(document.clone(), format, NOTHING);
-            [texts::NO_VOICE, texts::NO_LACP].map(|text| made.changes.iter().any(|line| line == text))
+            let lacp = made.changes.iter().filter(|line| line.contains("LACP")).count();
+            (made.changes.iter().any(|line| line == texts::NO_VOICE), lacp)
         };
-        assert_eq!(says(&plain), [false, false], "{format:?}");
-        assert_eq!(says(&with_voice), [true, false], "{format:?}");
-        assert_eq!(says(&bundled), [true, false], "{format:?}");
-        assert_eq!(says(&with_lacp), [false, true], "{format:?}");
+        assert_eq!(says(&plain), (false, 0), "{format:?}");
+        assert_eq!(says(&with_voice), (true, 0), "{format:?}");
+        assert_eq!(says(&bundled), (true, 0), "{format:?}");
+        // Une seule phrase le dit.
+        assert_eq!(says(&with_lacp), (false, 1), "{format:?}");
     }
     let ours = made(with_lacp, Format::Kyftopo, NOTHING);
-    assert!(!ours.changes.iter().any(|line| line == texts::NO_LACP));
+    assert!(!ours.changes.iter().any(|line| line.contains("LACP")));
 }
 
 /// Un très grand schéma se masque sans faire attendre.
@@ -623,6 +626,35 @@ fn un_schema_de_plusieurs_pages_dit_ce_qui_n_en_sort_pas() {
                 assert_eq!(*made.bytes, *pages);
             }
         }
+    }
+}
+
+/// Une négociation qu'une version plus récente a écrite : un dessin et une copie masquée la perdent, et le disent. Choisie ici, il n'y a
+/// plus rien à en dire.
+#[test]
+fn une_negociation_plus_recente_qui_se_perd_se_dit() {
+    let details = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+    let mut session = open(details).unwrap_or_else(|_| panic!("illisible")).session;
+    let lost = "1 agrégat perd sa négociation, écrite par une version plus récente".to_owned();
+    let newer = "ce qu'une version plus récente de kyfTopo y a ajouté n'est pas repris".to_owned();
+    let said = |session: &Session, format, hidden| {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        make(&subject, wish(format, hidden))
+            .unwrap_or_else(|why| panic!("{why:?}"))
+            .changes
+    };
+    for format in [Format::DrawIo, Format::Visio] {
+        assert!(said(&session, format, NOTHING).contains(&lost), "{format:?}");
+    }
+    assert!(said(&session, Format::Kyftopo, NAMES).contains(&newer));
+    assert!(said(&session, Format::Kyftopo, NOTHING).contains(&"rien ne se perd".to_owned()));
+    let (bundle, lacp) = (id("p2"), None);
+    session.play(&Command::SetLacp { bundle, lacp }).unwrap().unwrap();
+    for format in [Format::DrawIo, Format::Visio] {
+        assert!(!said(&session, format, NOTHING).contains(&lost), "{format:?}");
     }
 }
 
@@ -797,6 +829,7 @@ fn les_comptes_disent_ce_que_le_fichier_montre() {
     for wanted in [
         "les réglages de port et de VLAN deviennent du texte",
         "1 agrégat devient un dessin et du texte",
+        "1 agrégat n'y dit plus s'il est en LACP ou statique",
         "une légende des VLAN s'ajoute sous le plan",
         "adresses de ports n'y sont pas",
     ] {

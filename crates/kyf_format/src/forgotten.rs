@@ -137,6 +137,14 @@ impl Kept {
         all
     }
 
+    /// La négociation inconnue de cet agrégat, s'il en a une : choisir « pas dit » la remplace sans changer le document, qui la lisait déjà
+    /// ainsi.
+    pub fn unknown_negotiation(&self, bundle: &ObjectId) -> Forgotten {
+        let mut all = Forgotten::default();
+        self.note(&Owner::of(bundle), &[("lacp", true)], &mut all);
+        all
+    }
+
     fn device_words(&self, before: &Device, after: &Device, all: &mut Forgotten) {
         let mut owner = Owner::of(&before.id);
         self.note(&owner, &[("size", before.size != after.size)], all);
