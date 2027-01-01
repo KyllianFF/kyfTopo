@@ -85,8 +85,7 @@ fn la_liste_dit_le_nom_le_lien_l_etat_le_mode_les_vlan_et_le_debit() {
     );
     assert_eq!(spoken[1], "Port 1/2, relié à pc, désactivé, Accès, VLAN 10, 2,5G");
     assert_eq!(spoken[4], "Port 1/10, libre, 1G");
-    assert_eq!(list.lines[4].short(), "10");
-    assert_eq!(list.lines[5].short(), "w");
+
     assert_eq!(port_list(&core(), &id("parti")), details::PortList::default());
 }
 

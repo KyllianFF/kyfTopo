@@ -30,6 +30,16 @@ impl App {
             .settle(ui.ctx(), properties::room(ui, whole), seen, hands.carries);
         self.properties.step_aside(self.review.is_open());
         let typed = self.properties.settle(ui, whole, (work, session), hands);
+        let changes = session.changes();
+        // En fermant kyfTopo, plus rien ne se dit : la sortie n'attend pas. Et un schéma qui vient de changer efface les messages à l'image
+        // suivante : celui-ci l'attend.
+        if !self.leaves()
+            && self.is_same_plan()
+            && let Some((ports, typed)) = self.properties.lose_shared(changes)
+        {
+            let is_read_only = work == Some(typed.work) && !changes;
+            self.lose(details::not_applied(ports, is_read_only), typed);
+        }
         let now = self.review.room().or(self.properties.room());
         if before != now {
             self.drawer.fill(now);

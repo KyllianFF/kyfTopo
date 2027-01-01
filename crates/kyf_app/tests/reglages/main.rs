@@ -3,6 +3,7 @@
 
 mod content;
 mod files;
+mod front;
 mod port_list;
 mod typed;
 

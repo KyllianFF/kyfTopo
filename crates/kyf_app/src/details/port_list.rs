@@ -113,12 +113,6 @@ impl PortLine {
         mode_name(self.mode)
     }
 
-    /// Ce que porte sa case de la façade : le dernier numéro de « 1/12 », ou son nom.
-    pub fn short(&self) -> &str {
-        let last = self.name.rsplit('/').next().unwrap_or_default();
-        if last.is_empty() { &self.name } else { last }
-    }
-
     /// Ce qu'en dit le lecteur d'écran : « Port 1/1, relié à FW-1 · x1, Trunk, VLAN 10,20, 10G ».
     pub fn spoken(&self) -> String {
         let link = match &*self.towards {

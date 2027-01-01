@@ -4,6 +4,7 @@
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
 mod addresses;
+mod front;
 pub mod panel;
 mod pieces;
 mod port_fields;
@@ -295,6 +296,25 @@ impl Properties {
         let is_typed = |active: &mut Active| active.typed.field.is_shared() && !active.is_intact();
         let active = self.active.take_if(is_typed);
         active.is_some() || is_left && self.ports.draft.take_if(is_typed).is_some()
+    }
+
+    /// Perd ce qui est tapé pour les ports choisis si l'on est passé à autre chose, ou si le schéma ne change plus (`changes`). Rend combien de
+    /// ports c'était, et la saisie. Après [`Self::settle`].
+    pub fn lose_shared(&mut self, changes: bool) -> Option<(usize, Typed)> {
+        let target = self.target.as_ref().filter(|_| changes);
+        let is_lost = |active: &mut Active| {
+            let Typed {
+                work, device, field, ..
+            } = &active.typed;
+            let is_here =
+                target.is_some_and(|own| own.work == *work && own.devices == std::slice::from_ref(device));
+            field.is_shared() && !is_here
+        };
+        let active = self.active.take_if(is_lost);
+        let typed = active.or_else(|| self.ports.draft.take_if(is_lost))?.typed;
+        self.ports.bulk = None;
+        let count = self.ports.checked.len();
+        (count > 0 && !typed.field.erases(&typed.text)).then_some((count, typed))
     }
 
     /// Ce qui est tapé pour les ports choisis attend sous eux : changer le choix ne l'écrit pas. Toute autre saisie est rendue.

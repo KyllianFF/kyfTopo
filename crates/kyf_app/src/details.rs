@@ -6,6 +6,7 @@
 mod aggregate;
 mod cable;
 mod device;
+mod front;
 mod port_list;
 mod ports;
 mod typed;
@@ -13,6 +14,7 @@ mod typed;
 pub use aggregate::port_notes;
 pub use cable::{CableDetails, CableEnd, CableVlans, PortSpeed, Shared, cable};
 pub use device::{DeviceDetails, PortAddress, address_doubt, device};
+pub use front::{Column, Front, Series, Socket, front};
 pub use port_list::{
     ABSENT, ACCESS_EXAMPLE, ACCESS_FOR, ADD_PORT, ALL_PORTS, APPLY, COLOR, COLORS, COLUMNS, DECLARE, DISABLE,
     DISABLED, ENABLE, FRONT, MODE, PortDetails, PortLine, PortList, REMOVE_PORT, TAGGED_EXAMPLE,
@@ -147,6 +149,16 @@ pub fn not_kept(text: &str) -> String {
 /// Une saisie faite pendant que le schéma passait en lecture seule.
 pub fn not_kept_read_only(text: &str) -> String {
     format!("« {} » n'a pas été gardé : lecture seule.", quoted(text))
+}
+
+/// Un réglage tapé pour plusieurs ports, et jamais validé : on est allé ailleurs, ou le schéma est passé en lecture seule.
+pub fn not_applied(ports: usize, is_read_only: bool) -> String {
+    let what = match ports {
+        1 => "d'un port".to_owned(),
+        ports => format!("de {} ports", crate::texts::count(ports)),
+    };
+    let why = if is_read_only { " : lecture seule" } else { "" };
+    format!("Le réglage {what} n'a pas été appliqué{why}.")
 }
 
 /// Pourquoi un réglage est refusé. `None` : ce refus n'est pas d'ici.

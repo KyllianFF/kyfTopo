@@ -790,6 +790,61 @@ fn le_champ_de_plusieurs_ports_n_ecrit_pas_en_partant() {
     assert_eq!(value(&window, ACCESS), "10");
 }
 
+/// Abandonné sans l'avoir voulu, le réglage de plusieurs ports se dit. Jamais quand on y renonce soi-même, ni à la fermeture.
+#[test]
+fn un_reglage_perdu_sans_le_vouloir_se_dit() {
+    let lost = "Le réglage de 2 ports n'a pas été appliqué";
+    let other_tab: Act = |window| {
+        window.key_press_modifiers(Modifiers::COMMAND, Key::N);
+        window.run();
+    };
+    let freeze: Act = |window| window.state_mut().session_mut().freeze(true);
+    let twice: Act = |window| {
+        for _ in 0..2 {
+            key(window, Key::Escape);
+            settle(window);
+        }
+    };
+    let cases: [(&str, Act, bool); 9] = [
+        ("équipement", |window| click_on(window, "FW-1"), true),
+        ("schéma", other_tab, true),
+        ("lecture seule", freeze, true),
+        ("croix", |window| press(window, CROSS), false),
+        ("Échap", twice, false),
+        ("Trunk", |window| press(window, "Trunk…"), false),
+        ("Annuler", |window| press(window, "Annuler"), false),
+        ("fermeture", ask_to_close, false),
+        ("valider", |window| press(window, "Appliquer"), false),
+    ];
+    for (name, act, is_said) in cases {
+        // Le clavier dans le champ, puis ailleurs : la saisie attend alors sous les ports.
+        for is_waiting in [false, true] {
+            let mut window = typed_for_two("Accès VLAN…", "10");
+            if is_waiting {
+                if name == "Échap" {
+                    continue;
+                }
+                for _ in 0..2 {
+                    check(&mut window, "1/8");
+                }
+            }
+            act(&mut window);
+            window.run();
+            settle(&mut window);
+            let said = message(&window);
+            assert_eq!(said.contains(lost), is_said, "{name} {is_waiting} : {said}");
+            assert_eq!(has_button(&window, "Copier"), is_said, "{name} {is_waiting}");
+            let why = said.contains("appliqué : lecture seule.");
+            assert_eq!(why, name == "lecture seule", "{said}");
+        }
+    }
+    // Rien de tapé : rien de perdu.
+    let mut window = typed_for_two("Accès VLAN…", " ");
+    click_on(&mut window, "FW-1");
+    settle(&mut window);
+    assert!(!message(&window).contains("appliqué"));
+}
+
 /// Un champ blanc n'efface pas les VLAN de tous les ports choisis.
 #[test]
 fn un_champ_blanc_ne_change_aucun_port() {
@@ -1073,9 +1128,323 @@ fn tout_se_fait_au_clavier() {
     assert!(at(&window).starts_with("Port 1/1,"), "{}", at(&window));
     key(&mut window, Key::ArrowDown);
     key(&mut window, Key::ArrowRight);
-    assert!(at(&window).starts_with("Port 1/16,"), "{}", at(&window));
+    assert!(at(&window).starts_with("Port 1/4,"), "{}", at(&window));
     key(&mut window, Key::Space);
     assert!(shown(&window, "1 port choisi"));
+}
+
+/// SW-Core avec des ports de ces noms, dans une fenêtre de cette taille.
+fn with_ports(size: [f32; 2], names: &[String]) -> Window {
+    let mut window = sized(size, Sample::Siege);
+    give_ports(&mut window, names);
+    window
+}
+
+fn give_ports(window: &mut Window, names: &[String]) {
+    let mut own = device(window, "SW-Core");
+    let names = names.iter().enumerate();
+    own.interfaces = names
+        .map(|(rank, name)| Interface::new(ObjectId::new(format!("p{rank}")), name))
+        .collect();
+    let document = Document::new("Des ports", vec![own], Vec::new()).unwrap();
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(window);
+    ports(window, "SW-Core");
+}
+
+/// « 1/0/1 » à « 1/0/48 ».
+fn series(start: &str, numbers: std::ops::RangeInclusive<usize>) -> Vec<String> {
+    numbers.map(|number| format!("{start}{number}")).collect()
+}
+
+/// Les cases de la façade, dans l'ordre où le lecteur d'écran les lit : le nom du port, et sa place.
+fn cells(window: &Window) -> Vec<(String, egui::Rect)> {
+    let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+    let all = front.query_all_by_role(Role::ListBoxOption);
+    all.filter_map(|node| {
+        let label = node.accesskit_node().label()?;
+        let name = label.strip_prefix("Port ")?.split(',').next()?;
+        Some((name.to_owned(), node.rect()))
+    })
+    .collect()
+}
+
+#[track_caller]
+fn place_of(cells: &[(String, egui::Rect)], name: &str) -> egui::Rect {
+    cells.iter().find(|(own, _)| own == name).unwrap().1
+}
+
+/// Une fenêtre assez haute pour que toute la façade se voie.
+const TALL: [[f32; 2]; 3] = [[470.0, 1600.0], [620.0, 1600.0], [1280.0, 1600.0]];
+
+/// Comme sur l'appareil : les impairs en haut, les pairs dessous, un petit espace tous les douze ports, et jamais une paire coupée.
+#[test]
+fn la_facade_met_les_pairs_sous_les_impairs() {
+    for count in [24, 28, 48] {
+        for size in TALL {
+            let window = with_ports(size, &series("1/", 1..=count));
+            let cells = cells(&window);
+            assert_eq!(cells.len(), count, "{size:?}");
+            for (rank, (name, place)) in cells.iter().enumerate() {
+                let number = rank + 1;
+                assert_eq!(*name, format!("1/{number}"), "lus dans l'ordre des numéros");
+                if number % 2 == 0 {
+                    let above = cells[rank - 1].1;
+                    assert_eq!(place.left(), above.left(), "{name}");
+                    assert_eq!(place.top(), above.bottom() + 3.0, "{name}");
+                }
+            }
+            let apart = |a: usize, b: usize| cells[b - 1].1.left() - cells[a - 1].1.right();
+            assert_eq!(cells[0].1.top(), cells[22].1.top(), "1 et 23, {size:?}");
+            assert!(apart(11, 13) > apart(1, 3), "{size:?}");
+            assert_eq!(apart(13, 15), apart(1, 3), "{size:?}");
+            if count == 48 {
+                let (first, next) = (cells[0].1, cells[24].1);
+                assert_eq!(next.left(), first.left(), "25 commence le bloc suivant");
+                assert!(next.top() > cells[1].1.bottom() + 3.0, "{size:?}");
+            }
+        }
+    }
+}
+
+/// Le numéro donne la place : un port absent laisse la sienne, et 0 passe au-dessus de 1.
+#[test]
+fn un_port_absent_laisse_sa_place_et_zero_est_en_haut() {
+    let mut names = series("1/", 1..=24);
+    names.retain(|name| !["1/2", "1/5", "1/9", "1/10"].contains(&name.as_str()));
+    let window = with_ports(TALL[2], &names);
+    let own = cells(&window);
+    let place = |name| place_of(&own, name);
+    let step = place("1/3").left() - place("1/1").left();
+    for (name, column) in [
+        ("1/3", 1.0),
+        ("1/4", 1.0),
+        ("1/6", 2.0),
+        ("1/7", 3.0),
+        ("1/11", 5.0),
+    ] {
+        assert_eq!(place(name).left(), place("1/1").left() + column * step, "{name}");
+    }
+    assert_eq!(place("1/6").top(), place("1/4").top());
+    let window = with_ports(TALL[2], &series("0/0/", 0..=23));
+    let own = cells(&window);
+    let (zero, one, two) = (
+        place_of(&own, "0/0/0"),
+        place_of(&own, "0/0/1"),
+        place_of(&own, "0/0/2"),
+    );
+    assert!(one.left() == zero.left() && one.top() > zero.bottom());
+    assert!(two.top() == zero.top() && two.left() > zero.right());
+}
+
+/// Une pile, ou deux sortes de prises : un bloc chacune, sous son préfixe. Tout y est, et rien ne se marche dessus.
+#[test]
+fn chaque_serie_a_son_bloc_et_aucun_port_ne_manque() {
+    let text = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let pile = [series("1/0/", 1..=48), series("2/0/", 1..=48)].concat();
+    let mixed = [
+        series("Gi1/0/", 1..=24),
+        series("Te1/0/", 1..=4),
+        text(&["mgmt0"]),
+    ]
+    .concat();
+    let wall = [
+        series("lan", 1..=8),
+        series("x", 1..=2),
+        text(&["wan", "dmz", "mgmt", "console"]),
+    ]
+    .concat();
+    let twins = [
+        series("", 1..=12),
+        text(&["1", "01", "", "Port sans numéro au bout"]),
+    ]
+    .concat();
+    let cases: [(&[String], &[&str]); 7] = [
+        (&pile, &["1/0", "2/0"]),
+        (&mixed, &["Gi1/0", "Te1/0"]),
+        (&wall, &["lan", "x"]),
+        (&twins, &["Ports"]),
+        (&text(&["wan", "lan1", "lan2", "x1", "mgmt"]), &[]),
+        (&series("1/", 1..=8), &[]),
+        (&text(&["eno1"]), &[]),
+    ];
+    for (names, labels) in cases {
+        for size in TALL {
+            let window = with_ports(size, names);
+            let cells = cells(&window);
+            assert_eq!(cells.len(), names.len(), "{names:?}");
+            let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            for (rank, (name, place)) in cells.iter().enumerate() {
+                assert!(front.contains_rect(*place), "{name} {size:?}");
+                assert!(place.width() >= 20.0, "{name} {size:?}");
+                let others = &cells[rank + 1..];
+                assert!(
+                    others.iter().all(|(_, other)| !other.intersects(*place)),
+                    "{name} {size:?}"
+                );
+            }
+            let drawn = super::port_addresses::drawn(&window);
+            for label in labels {
+                assert!(drawn.iter().any(|text| text == label), "{label} {size:?}");
+            }
+        }
+    }
+    let window = with_ports(TALL[2], &pile);
+    let own = cells(&window);
+    assert!(place_of(&own, "2/0/1").top() > place_of(&own, "1/0/48").bottom() + 10.0);
+    // Huit prises ou moins tiennent sur une rangée, comme sur un petit appareil.
+    for names in [series("1/", 1..=8), text(&["wan", "lan1", "lan2", "x1", "mgmt"])] {
+        let window = with_ports(TALL[2], &names);
+        let own = cells(&window);
+        assert!(own.iter().all(|(_, place)| place.top() == own[0].1.top()));
+    }
+}
+
+/// Jusqu'à huit, une rangée ; au-delà, deux. Chaque série compte pour elle, d'après son plus grand numéro.
+#[test]
+fn une_serie_de_huit_tient_sur_une_rangee() {
+    let tops = |window: &Window, start: &str| {
+        let cells = cells(window);
+        let own = cells.iter().filter(|(name, _)| name.starts_with(start));
+        let mut tops: Vec<i32> = own.map(|(_, place)| place.top() as i32).collect();
+        tops.dedup();
+        tops.sort_unstable();
+        tops.dedup();
+        tops.len()
+    };
+    let switch = [series("Gi1/0/", 1..=24), series("Te1/0/", 1..=4)].concat();
+    let left = [series("Gi1/0/", 1..=4), series("Gi1/0/", 23..=24)].concat();
+    for size in TALL {
+        let window = with_ports(size, &series("Gi1/0/", 1..=8));
+        assert_eq!(tops(&window, "Gi"), 1, "{size:?}");
+        let window = with_ports(size, &switch);
+        assert_eq!((tops(&window, "Gi"), tops(&window, "Te")), (2, 1), "{size:?}");
+        let window = with_ports(size, &left);
+        assert_eq!(tops(&window, "Gi"), 2, "{size:?}");
+    }
+    // Trop large, la rangée se coupe, et rien ne se recouvre.
+    let wide: Vec<String> = (1..=8).map(|number| format!("1/{number:09}")).collect();
+    for size in TALL {
+        let window = with_ports(size, &wide);
+        let (cells, drawer) = (cells(&window), area(&window, DRAWER));
+        assert!(tops(&window, "1/") > 1, "{size:?}");
+        for (rank, (name, place)) in cells.iter().enumerate() {
+            assert!(drawer.contains_rect(*place), "{name} {size:?}");
+            let mut others = cells[rank + 1..].iter();
+            assert!(others.all(|(_, other)| !other.intersects(*place)), "{name}");
+        }
+    }
+    // Au clavier, haut et bas vont au bloc voisin.
+    let mut window = with_ports(TALL[2], &switch);
+    let first = place_of(&cells(&window), "Te1/0/3").center();
+    press_at(&mut window, first);
+    for (pressed, name) in [
+        (Key::ArrowLeft, "Te1/0/2"),
+        (Key::ArrowUp, "Gi1/0/4"),
+        (Key::ArrowDown, "Te1/0/2"),
+        (Key::ArrowDown, "Te1/0/2"),
+        (Key::ArrowRight, "Te1/0/3"),
+    ] {
+        key(&mut window, pressed);
+        let own = focused(&window).unwrap_or_default();
+        assert!(own.starts_with(&format!("Port {name},")), "{name} : {own}");
+    }
+}
+
+/// Le neuvième port fait passer à deux rangées : ni le clavier ni le choix ne changent de port.
+#[test]
+fn le_neuvieme_port_garde_le_choix_et_le_clavier() {
+    let mut window = with_ports(TALL[2], &series("1/", 1..=8));
+    let place = place_of(&cells(&window), "1/4");
+    press_at(&mut window, place.center());
+    let core = device(&window, "SW-Core").id;
+    let add = kyf_app::Command::AddPort { device: core };
+    window.state_mut().session_mut().play(&add).unwrap();
+    settle(&mut window);
+    for count in [9, 8] {
+        let own = cells(&window);
+        assert_eq!(own.len(), count);
+        let is_below = place_of(&own, "1/4").top() > place_of(&own, "1/1").top();
+        assert_eq!(is_below, count == 9);
+        let at = focused(&window).unwrap_or_default();
+        assert!(at.starts_with("Port 1/4,"), "{at}");
+        let front = window.get_by_role_and_label(Role::ListBox, "Façade");
+        let chosen: Vec<String> = front
+            .query_all_by_role(Role::ListBoxOption)
+            .filter(|node| node.accesskit_node().is_selected() == Some(true))
+            .filter_map(|node| node.accesskit_node().label())
+            .collect();
+        assert!(
+            matches!(&*chosen, [one] if one.starts_with("Port 1/4,")),
+            "{chosen:?}"
+        );
+        undo(&mut window);
+        settle(&mut window);
+    }
+}
+
+/// Des numéros très éloignés se rapprochent : pas de place vide par milliers.
+#[test]
+fn des_numeros_eloignes_ne_font_pas_une_facade_vide() {
+    let far = [series("1/", 1..=12), series("1/", 4_000..=4_001)].concat();
+    let thin: Vec<String> = (0..20).map(|rank| format!("1/{}", 1 + 13 * rank)).collect();
+    // Vingt colonnes, par six au plus étroit : quatre blocs.
+    for (names, most) in [(&far, 130.0), (&thin, 220.0)] {
+        for size in TALL {
+            let window = with_ports(size, names);
+            let front = window.get_by_role_and_label(Role::ListBox, "Façade").rect();
+            assert_eq!(cells(&window).len(), names.len());
+            assert!(front.height() <= most, "{size:?} {front:?}");
+        }
+    }
+    let window = with_ports(TALL[2], &far);
+    let own = cells(&window);
+    // 4000 reste en bas, et 4001 en haut, dans la colonne suivante.
+    assert_eq!(place_of(&own, "1/4000").top(), place_of(&own, "1/2").top());
+    assert_eq!(place_of(&own, "1/4001").top(), place_of(&own, "1/1").top());
+}
+
+/// Gauche et droite dans la rangée, haut et bas dans la paire puis d'un bloc à l'autre. La liste, elle, reste dans l'ordre.
+#[test]
+fn les_fleches_suivent_la_facade() {
+    let mut names = series("1/0/", 1..=48);
+    names.extend(series("2/0/", 1..=48));
+    names.retain(|name| name != "1/0/6");
+    let mut window = with_ports(TALL[2], &names);
+    let first = place_of(&cells(&window), "1/0/1").center();
+    press_at(&mut window, first);
+    let steps = [
+        (Key::ArrowDown, "1/0/2"),
+        (Key::ArrowRight, "1/0/4"),
+        // 6 manque : la rangée continue après sa place.
+        (Key::ArrowRight, "1/0/8"),
+        (Key::ArrowLeft, "1/0/4"),
+        (Key::ArrowUp, "1/0/3"),
+        (Key::ArrowRight, "1/0/5"),
+        (Key::ArrowDown, "1/0/29"),
+        (Key::ArrowDown, "1/0/30"),
+        (Key::ArrowDown, "2/0/5"),
+        (Key::ArrowUp, "1/0/30"),
+        (Key::ArrowLeft, "1/0/28"),
+        (Key::ArrowLeft, "1/0/26"),
+        (Key::ArrowLeft, "1/0/26"),
+        (Key::End, "2/0/48"),
+        (Key::ArrowDown, "2/0/48"),
+        (Key::ArrowRight, "2/0/48"),
+        (Key::Home, "1/0/1"),
+        (Key::ArrowUp, "1/0/1"),
+    ];
+    for (pressed, name) in steps {
+        key(&mut window, pressed);
+        let own = focused(&window).unwrap_or_default();
+        assert!(own.starts_with(&format!("Port {name},")), "{name} : {own}");
+    }
+    let list = window.get_by_role_and_label(Role::ListBox, "Ports");
+    let own = list.query_all_by_role(Role::ListBoxOption);
+    let own: Vec<String> = own.filter_map(|node| node.accesskit_node().label()).collect();
+    for (rank, label) in own.iter().take(5).enumerate() {
+        assert!(label.starts_with(&format!("Port 1/0/{},", rank + 1)), "{label}");
+    }
 }
 
 /// En lecture seule, tout se lit et rien ne se change.
@@ -1220,7 +1589,7 @@ mod images {
         let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
-        let scenes: [(&str, Act); 12] = [
+        let scenes: [(&str, Act); 18] = [
             ("01-liste", |window| ports(window, "SW-Core")),
             ("02-relie", |window| {
                 ports(window, "SW-Core");
@@ -1260,6 +1629,23 @@ mod images {
             ("12-acces-vide", |window| {
                 two(window);
                 press(window, "Accès VLAN…");
+            }),
+            ("18-facade-8", |window| give_ports(window, &series("1/", 1..=8))),
+            ("13-facade-24", |window| give_ports(window, &series("1/", 1..=24))),
+            ("14-facade-48", |window| give_ports(window, &series("1/", 1..=48))),
+            ("15-facade-pile", |window| {
+                let all = [series("1/0/", 1..=48), series("2/0/", 1..=48)].concat();
+                give_ports(window, &all);
+            }),
+            ("16-facade-pare-feu", |window| {
+                let names = ["wan", "dmz", "mgmt", "console"].map(ToOwned::to_owned);
+                let all = [series("lan", 1..=8), series("x", 1..=2), names.to_vec()].concat();
+                give_ports(window, &all);
+            }),
+            ("17-facade-montants", |window| {
+                let mut all = [series("Gi1/0/", 1..=24), series("Te1/0/", 1..=4)].concat();
+                all.retain(|name| name != "Gi1/0/6");
+                give_ports(window, &all);
             }),
         ];
         let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();

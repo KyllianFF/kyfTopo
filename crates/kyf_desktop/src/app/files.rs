@@ -382,6 +382,16 @@ impl App {
         self.asking.is_open()
     }
 
+    /// Vrai si kyfTopo se ferme, ou l'est déjà.
+    pub(super) fn leaves(&self) -> bool {
+        self.files.is_leaving || self.files.is_done
+    }
+
+    /// Vrai si le schéma que l'on voit est celui de l'image d'avant.
+    pub(super) fn is_same_plan(&self) -> bool {
+        self.files.shown == self.open.shown()
+    }
+
     /// Vrai si aucun geste n'est en cours, et si rien d'autre n'a la parole.
     fn is_still(&self, ctx: &Context) -> bool {
         let has_hands = self.tools.is_busy() || ctx.input(|input| input.pointer.any_down());
