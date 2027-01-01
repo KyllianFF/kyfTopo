@@ -492,3 +492,24 @@ fn un_message_ne_fait_pas_sauter_le_plan() {
     window.step();
     assert_eq!(window.state().session().view(), first);
 }
+
+/// Un câble posé après « Tout voir » : la fenêtre réduite montre encore tout le plan.
+#[test]
+fn apres_un_cable_la_fenetre_reduite_montre_tout() {
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+        let links = |window: &Window| window.state().session().document().links().len();
+        let before = links(&window);
+        letters(&mut window, "c");
+        for name in ["PC-101", "SW-Etage2"] {
+            let place = at(&window, name);
+            click(&mut window, place, Modifiers::NONE);
+            window.key_press(Key::Enter);
+            settle(&mut window);
+        }
+        assert_eq!(links(&window), before + 1, "{size:?}");
+        window.set_size(vec2(size[0] * 0.7, size[1] * 0.8));
+        settle(&mut window);
+        assert!(shows_all(&window), "{size:?}");
+    }
+}

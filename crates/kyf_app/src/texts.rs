@@ -174,9 +174,19 @@ pub fn starts_at(port: Option<&str>) -> String {
     port.map_or_else(|| "Départ".to_owned(), |port| format!("Départ {port}"))
 }
 
-/// Un câble est arrivé.
-pub fn connected() -> Notice {
-    plain("Câble branché.".to_owned())
+/// Un câble est arrivé. `joined` : l'agrégat où il entre à chaque bout, s'il y en a un.
+pub fn connected(joined: [Option<&str>; 2]) -> Notice {
+    let named = |bundle: &str| match bundle.trim() {
+        "" => "dans un agrégat".to_owned(),
+        name => format!("dans l'agrégat {name}"),
+    };
+    let way = match joined.map(|bundle| bundle.map(named)) {
+        [None, None] => String::new(),
+        [Some(one), None] | [None, Some(one)] => format!(" : il entre {one}"),
+        [Some(one), Some(other)] if one == other => format!(" : il entre {one} aux deux bouts"),
+        [Some(one), Some(other)] => format!(" : il entre {one} et {other}"),
+    };
+    plain(format!("Câble branché{way}."))
 }
 
 /// Un bout de câble a changé de port. `left` et `joined` : l'agrégat qu'il quitte et celui où il entre, s'il a changé d'agrégat.
@@ -352,15 +362,23 @@ pub fn port_towards(port: &PortChoice) -> Option<&str> {
     port.towards.first().filter(|_| is_taken).map(|name| named(name))
 }
 
-/// Ce que le menu écrit sous un port : libre, ou vers qui il va. La flèche qui précède ce nom se dessine : la police ne l'a pas.
+/// Ce que le menu écrit sous un port : libre, l'agrégat où entrerait le câble, ou vers qui il va. La flèche qui précède ce nom se
+/// dessine : la police ne l'a pas.
 pub fn port_state(port: &PortChoice) -> &str {
+    let bundle = |name| {
+        if str::trim(name).is_empty() {
+            "agrégat"
+        } else {
+            name
+        }
+    };
     match (port_towards(port), &port.block) {
         (Some(other), _) => other,
-        (None, Some(PortBlock::Bundled(name))) if name.trim().is_empty() => "agrégat",
-        (None, Some(PortBlock::Bundled(name))) => name,
+        (None, Some(PortBlock::Bundled(name))) => bundle(name),
         (None, Some(PortBlock::OtherEnd)) => "autre bout",
         (None, Some(_)) => "indisponible",
         (None, None) if port.is_own => "ce câble",
+        (None, None) if let Some(name) = &port.joins => bundle(name),
         (None, None) if port.kind == PortKind::Fiber => "fibre",
         (None, None) => "libre",
     }
@@ -374,8 +392,15 @@ pub fn spoken_port(port: &PortChoice) -> String {
     };
     match &port.block {
         None if port.is_own => format!("Port {name}, ce câble"),
-        None if port.kind == PortKind::Fiber => format!("Port {name}, libre, fibre"),
-        None => format!("Port {name}, libre"),
+        None => {
+            let fiber = if port.kind == PortKind::Fiber {
+                ", fibre"
+            } else {
+                ""
+            };
+            let bundle = port.joins.as_deref().map(|name| format!(", {}", part_of(name)));
+            format!("Port {name}, libre{fiber}{}", bundle.unwrap_or_default())
+        }
         Some(PortBlock::Bundled(bundle)) => format!("Port {name}, {}", part_of(bundle)),
         Some(PortBlock::OtherEnd) => format!("Port {name}, ce câble, autre bout"),
         Some(block) => {
@@ -574,6 +599,13 @@ pub(crate) fn spoken_link(document: &Document, link: &Link, chosen: bool) -> Str
     let (a, b) = (end(&link.a), end(&link.b));
     let chosen = if chosen { ", choisi" } else { "" };
     format!("Câble entre {a} et {b}, {}{chosen}", medium(link.medium))
+}
+
+/// Le nom court d'un support, seul sur sa ligne : « Fibre multimode ».
+pub fn short_medium(own: Medium) -> String {
+    let mut letters = medium(own).chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 /// Le support d'un câble, dans une phrase.

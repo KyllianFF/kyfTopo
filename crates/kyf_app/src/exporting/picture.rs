@@ -81,6 +81,8 @@ struct Written<'a> {
     devices: HashMap<&'a str, (bool, bool)>,
     /// Les lignes posées sur les câbles.
     cables: Vec<&'a str>,
+    /// Les équipements dont le nom y est coupé.
+    cut: HashSet<&'a str>,
 }
 
 impl<'a> Written<'a> {
@@ -92,6 +94,9 @@ impl<'a> Written<'a> {
             };
             if !label.shows(ZOOM) {
                 continue;
+            }
+            if label.owner == Owner::Device && label.full.is_some() {
+                own.cut.insert(&item.object);
             }
             for line in label.lines.iter() {
                 match label.owner {
@@ -192,6 +197,8 @@ pub(super) fn draw(
         usize::from(name) + usize::from(address)
     });
     let waiting = missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
+    // Un nom masqué n'a rien à retrouver ailleurs.
+    let cut = if wish.hidden.names { 0 } else { written.cut.len() };
     let has_ports = labels.iter().any(|own| own.ports.iter().any(Option::is_some));
 
     let size = picture.size();
@@ -228,7 +235,7 @@ pub(super) fn draw(
         shot,
         addresses,
         names,
-        changes: texts::pictured(pixels, is_readable, has_ports, waiting),
+        changes: texts::pictured(pixels, is_readable, has_ports, waiting, cut),
         warns: waiting > 0 || !is_readable,
         places,
         has_numbers,

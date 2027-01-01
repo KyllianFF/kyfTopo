@@ -13,7 +13,7 @@
 //! tiennent à tout ce qui les relie ; sans câble vers le réseau, au poste d'à côté : un PC derrière son téléphone. Voir [`relays`] pour
 //! les exceptions.
 
-use super::{Finding, Part, Rule, is_aside, name, part};
+use super::{Finding, Outages, Part, Rule, is_aside, name, part};
 use crate::addresses::{is_pairing, is_together};
 use crate::texts::count;
 use kyf_model::{Device, Document, Medium, ObjectId};
@@ -23,7 +23,8 @@ use std::collections::{HashMap, HashSet};
 /// Parties du réseau à couper pour en parler.
 const LEAST: usize = 2;
 
-pub(super) fn find(document: &Document) -> Vec<Finding> {
+/// Les points, et si la règle a pu les chercher.
+pub(super) fn find(document: &Document) -> (Vec<Finding>, Outages) {
     let devices = document.devices();
     let ranks = 0..devices.len();
     let sources: Vec<usize> = ranks
@@ -31,11 +32,17 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
         .filter(|rank| &*devices[*rank].kind == "internet")
         .collect();
     if sources.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Outages::NoInternet);
     }
     let parts: Vec<Part> = devices.iter().map(part).collect();
     let wires = Wires::new(document, &parts);
     let served = wires.served(&sources);
+    let mut network = ranks
+        .clone()
+        .filter(|rank| served[*rank] && wires.relays[*rank] && parts[*rank] == Part::Network);
+    if network.next().is_none() {
+        return (Vec::new(), Outages::Unlinked);
+    }
     // Ce qui part vers une autre page, ou chez un opérateur, y trouve peut-être Internet.
     let elsewhere = |device: &Device| {
         matches!(&*device.kind, "reseau-operateur" | "cloud")
@@ -60,26 +67,29 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             id: format!("panne:{}", device.id),
             rule: Rule::SinglePoint,
             title: format!("« {} » est un point unique de panne", name(device)),
+            between: String::new(),
+            // Deux parties du réseau au moins, et ce qu'elles desservent : toujours plusieurs équipements.
             reason: format!(
-                "Sa panne coupe {} équipements d'Internet. {}, relié aux mêmes voisins, l'évite.",
+                "Sur ce schéma, sa panne coupe {} équipements d'Internet. Pour l'éviter : un second {} relié aux mêmes voisins, et la bascule réglée entre les deux.",
                 count(losses[rank].devices),
                 second(device)
             ),
             devices: vec![device.id.clone()],
             links: Vec::new(),
+            places: Vec::new(),
         }
     };
-    found.into_iter().map(finding).collect()
+    (found.into_iter().map(finding).collect(), Outages::Checked)
 }
 
-/// De quoi le doubler.
+/// De quoi le doubler : « un second … ».
 fn second(device: &Device) -> &'static str {
     match &*device.kind {
-        "switch-coeur" => "Un second cœur",
-        "pare-feu" => "Un second pare-feu",
-        "routeur" => "Un second routeur",
-        kind if kind.starts_with("switch") => "Un second switch",
-        _ => "Un second équipement",
+        "switch-coeur" => "cœur",
+        "pare-feu" => "pare-feu",
+        "routeur" => "routeur",
+        kind if kind.starts_with("switch") => "switch",
+        _ => "équipement",
     }
 }
 

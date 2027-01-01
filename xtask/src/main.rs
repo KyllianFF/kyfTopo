@@ -1,8 +1,9 @@
-//! Les tâches du dépôt : `cargo xtask architecture`, `cargo xtask images`, `cargo xtask etiquettes` et `cargo xtask temoins`.
+//! Les tâches du dépôt : `cargo xtask architecture`, `cargo xtask images`, `cargo xtask etiquettes`, `cargo xtask licences` et `cargo xtask temoins`.
 
 mod architecture;
 mod etiquettes;
 mod images;
+mod licences;
 mod temoins;
 
 use std::error::Error;
@@ -14,9 +15,11 @@ fn main() -> ExitCode {
         "architecture" => architecture::run(),
         "images" => images::run(std::env::args().nth(2)),
         "etiquettes" => etiquettes::run(std::env::args().nth(2)),
+        "licences" => licences::run(std::env::args().nth(2)),
         "temoins" => temoins::run(std::env::args().nth(2)),
         _ => Err(
-            "tâches : architecture (règles des couches), images et etiquettes [sous-dossier] (PNG d'exemple dans artifacts/), temoins <dossier de \
+            "tâches : architecture (règles des couches), images et etiquettes [sous-dossier] (PNG d'exemple dans artifacts/), licences [--verifier] (les avis de \
+             licence du programme, dans docs/), temoins <dossier de \
              kyfRev> (ce que kyfRev calcule, dans testdata/temoins/)"
                 .into(),
         ),

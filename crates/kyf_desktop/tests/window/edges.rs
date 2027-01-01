@@ -307,7 +307,7 @@ fn echap_rend_d_abord_le_clavier() {
         window.run();
         assert!(names_chosen(&window).is_empty(), "{name}");
     }
-    // Sur un bouton, le texte cherché reste aussi.
+    // Sur un bouton, la recherche encore ouverte se ferme d'abord, et le clavier reste sur le bouton.
     let mut window = window(Sample::Siege);
     seek(&mut window);
     typed(&window, "sw");
@@ -316,10 +316,11 @@ fn echap_rend_d_abord_le_clavier() {
     window.run();
     window.key_press(Key::Escape);
     window.run();
-    assert_eq!(window.state().searched(), "sw");
+    assert_eq!(window.state().searched(), "");
+    assert_eq!(focused(&window).as_deref(), Some("Tout voir"));
     window.key_press(Key::Escape);
     window.run();
-    assert_eq!(window.state().searched(), "");
+    assert_ne!(focused(&window).as_deref(), Some("Tout voir"));
 }
 
 #[test]

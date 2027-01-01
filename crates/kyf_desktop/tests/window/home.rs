@@ -1842,9 +1842,12 @@ fn quitter_les_versions_autrement() {
 /// Fermé avant que son plan n'arrive, un schéma le reçoit derrière l'accueil : son aperçu a ses câbles à leur place.
 #[test]
 fn un_schema_ferme_trop_vite_recoit_son_plan() {
+    static IS_HELD: AtomicBool = AtomicBool::new(true);
     let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
     bench.window.state_mut().compute_with(|draft| {
-        std::thread::sleep(Duration::from_millis(300));
+        while IS_HELD.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         draft.compute()
     });
     // Deux à la suite, pour un seul calcul à la fois.
@@ -1859,15 +1862,59 @@ fn un_schema_ferme_trop_vite_recoit_son_plan() {
         let closed = window.state().tabs().closed_drafts();
         closed.filter(|tab| tab.session().draft().is_some()).count()
     };
-    assert!(
-        late(&bench.window) > 0,
-        "le calcul doit arriver après la fermeture"
-    );
+    assert_eq!(late(&bench.window), 2);
+    let closed = bench.window.state().tabs().closed_drafts();
+    let old: Vec<_> = closed
+        .filter(|tab| tab.session().draft().is_some())
+        .map(|tab| Arc::downgrade(tab.session().plan()))
+        .collect();
+    IS_HELD.store(false, Ordering::Relaxed);
     bench.until("leurs plans", |window| late(window) == 0);
+    bench.until("rendre les anciens", |_| {
+        old.iter().all(|plan| plan.strong_count() == 0)
+    });
     for tab in bench.window.state().tabs().closed_drafts() {
         let session = tab.session();
         assert_eq!(**session.plan().document(), *session.document());
     }
+}
+
+/// Un calcul qui échoue ne prive que son schéma : ceux fermés avant lui reçoivent leur plan, et rien ne se recalcule sans fin.
+#[test]
+fn un_calcul_qui_echoue_laisse_leur_plan_aux_autres() {
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
+    // Trop lent pour arriver pendant l'essai : les trois sont fermés sans leur plan.
+    bench.window.state_mut().compute_with(|draft| {
+        std::thread::sleep(Duration::from_secs(60));
+        draft.compute()
+    });
+    for _ in 0..3 {
+        bench.key(CONTROL, Key::N);
+        bench.start_from(kyf_app::samples::template(Template::DataCenter).unwrap());
+        bench.change();
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+    }
+    let late = |window: &Window| {
+        let closed = window.state().tabs().closed_drafts();
+        closed
+            .map(|tab| tab.session().draft().is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(late(&bench.window), [true; 3]);
+    // Le dernier fermé se calcule d'abord : lui et le suivant échouent.
+    bench.window.state_mut().compute_with(|draft| {
+        assert!(RUNS.fetch_add(1, Ordering::Relaxed) >= 2, "panne voulue");
+        draft.compute()
+    });
+    bench.until("le plan du premier", |window| !late(window)[2]);
+    for _ in 0..50 {
+        bench.window.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(late(&bench.window), [true, true, false]);
+    assert_eq!(RUNS.load(Ordering::Relaxed), 3);
 }
 
 #[cfg(windows)]
@@ -2008,6 +2055,52 @@ mod images {
                 let image = bench.window.render().unwrap();
                 image.save(folder.join(format!("{file}.png"))).unwrap();
             }
+        }
+    }
+}
+
+/// Le cadre du clavier se montre après une touche, et s'en va au premier clic. Le clavier, lui, reste où il est.
+#[test]
+fn un_clic_efface_le_cadre_du_clavier() {
+    let rings = |window: &Window| {
+        let magenta = kyf_desktop::theme::Palette::now(&window.ctx).focus;
+        let shapes = window.output().shapes.iter();
+        let rings = shapes.filter(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) => rect.stroke.color == magenta && rect.stroke.width == 2.0,
+            _ => false,
+        });
+        rings.count()
+    };
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        for with_menu in [false, true] {
+            let mut hall = Hall::new(size, lines());
+            let bench = &mut hall.bench;
+            bench.go_to("Étage type");
+            bench.window.run();
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
+            let own = row(&bench.window, "Étage type");
+            // La souris qui bouge n'efface rien.
+            bench.window.event(Event::PointerMoved(own.center()));
+            bench.window.run();
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
+            if with_menu {
+                let dots = "Autres actions sur «\u{a0}Étage type\u{a0}»";
+                let dots = bench.window.get_by_role_and_label(Role::Button, dots).rect();
+                bench.click(dots.center());
+                bench.window.run();
+                assert_eq!(menu(bench).len(), 7, "{size:?}");
+                bench.click(pos2(size[0] / 2.0, size[1] - 3.0));
+            } else {
+                bench.click(own.center());
+            }
+            bench.window.run();
+            assert!(focused(&bench.window).is_some_and(|name| name.starts_with("Étage type")));
+            assert_eq!(rings(&bench.window), 0, "{size:?} {with_menu}");
+            // Une flèche repart de là, et le cadre revient.
+            bench.key(Modifiers::NONE, Key::ArrowDown);
+            bench.window.run();
+            assert!(focused(&bench.window).is_some_and(|name| name.starts_with("Atelier")));
+            assert_eq!(rings(&bench.window), 1, "{size:?}");
         }
     }
 }

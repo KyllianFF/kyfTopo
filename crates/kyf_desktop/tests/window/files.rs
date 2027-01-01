@@ -1247,6 +1247,74 @@ fn un_bandeau_ne_cache_pas_un_equipement() {
     assert_eq!(top(&bench), after);
 }
 
+/// Un bandeau en haut, le catalogue ou le tiroir en bas : la légende n'a plus de place. Son titre se grise, et un clic dessus ne compte
+/// pas : elle revient comme elle était.
+#[test]
+fn sans_hauteur_la_legende_ne_s_ouvre_pas_plus_tard() {
+    use super::legend::{is_folded, open_legend, title};
+    use super::properties::alt_enter;
+    for (below, is_open) in [
+        ("Catalogue", false),
+        ("Catalogue", true),
+        ("Propriétés", false),
+        ("Propriétés", true),
+    ] {
+        let mut bench = Bench::with(builder(Theme::Light, [470.0, 540.0], 1.0), Sample::Empty);
+        let path = bench.file("Siege.kyftopo", template(0));
+        bench.open(&[&path]);
+        bench.cut.store(true, Ordering::Relaxed);
+        bench.change();
+        bench.key(CONTROL, Key::S);
+        bench.until("le bandeau", |window| {
+            shows(window, "Non enregistré") || shows(window, "gardé nulle part")
+        });
+        let window = &mut bench.window;
+        open_legend(window);
+        if is_open {
+            title(window);
+        }
+        assert_eq!(is_folded(window), !is_open);
+        if below == "Catalogue" {
+            window.get_by_label("Ajouter").click();
+        } else {
+            let first = window.state().session().document().devices()[0].id.clone();
+            window.state_mut().session_mut().select(Some(first));
+            alt_enter(window);
+        }
+        settle(window);
+        let what = format!(
+            "{below} {is_open} {:?} {:?}",
+            area(window, "Légende"),
+            area(window, below)
+        );
+        assert!(is_shown(window, below) && is_folded(window), "{what}");
+        let node = window.get_by_role_and_label(Role::Button, "Légende");
+        assert!(node.accesskit_node().is_disabled(), "{what}");
+        for _ in 0..3 {
+            title(window);
+            assert!(is_folded(window), "{what}");
+        }
+        window.get_by_role_and_label(Role::Button, "Légende").focus();
+        window.run();
+        super::ports::key(window, Key::Enter);
+        if below == "Catalogue" {
+            window.get_by_label("Ajouter").click();
+        } else {
+            window.get_by_label("Fermer les propriétés").click();
+        }
+        window.run();
+        settle(window);
+        assert!(!is_shown(window, below), "{what}");
+        assert_eq!(is_folded(window), !is_open, "{what} : comme avant");
+        assert!(
+            !window
+                .get_by_role_and_label(Role::Button, "Légende")
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+}
+
 /// Le schéma vide propose ses modèles, et ce qui a été fermé sans fichier.
 #[test]
 fn un_schema_vide_propose_par_ou_commencer() {
@@ -2708,7 +2776,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 27] = [
+        let scenes: [(&str, Act); 28] = [
             ("01-onglets", three),
             ("02-enregistre", |bench| {
                 three(bench);
@@ -2725,6 +2793,12 @@ mod images {
                 bench.window.key_press_modifiers(CONTROL, Key::S);
             }),
             ("04-non-garde", unkept),
+            ("28-legende-sans-hauteur", |bench| {
+                unkept(bench);
+                crate::legend::open_legend(&mut bench.window);
+                bench.window.get_by_label("Ajouter").click();
+                bench.window.run();
+            }),
             ("05-fermer", |bench| {
                 unkept(bench);
                 close(&mut bench.window);
@@ -3127,4 +3201,30 @@ fn bandeau_tiroir_et_ports_dans_tous_les_ordres_rendent_la_vue() {
     }
     // Chacun des trois a vraiment déplacé le plan.
     assert!(moves.iter().all(|count| *count > 30), "{moves:?}");
+}
+
+/// La première ligne de « ··· » dit où en est le fichier : elle se lit en entier, sur deux lignes s'il le faut.
+#[test]
+fn l_etat_du_fichier_se_lit_en_entier() {
+    for size in [[470.0, 540.0], [900.0, 700.0]] {
+        let mut bench = Bench::with(builder(Theme::Light, size, 1.0), Sample::Siege);
+        bench.change();
+        bench.until("le brouillon", |window| {
+            window.state().tabs().shown().unwrap().keeping().has_copy()
+        });
+        bench.window.get_by_label("Autres commandes").click();
+        bench.window.run();
+        let said = "Pas encore de fichier, brouillon gardé";
+        let row = bench.window.get_by_label(said).rect();
+        let shapes = bench.window.output().shapes.iter();
+        let mut text = shapes.filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) if text.galley.text() == said => Some(text),
+            _ => None,
+        });
+        let text = text.next_back().unwrap();
+        assert!(!text.galley.elided, "{size:?}");
+        assert!(row.contains_rect(text.visual_bounding_rect()), "{size:?} {row:?}");
+        let open = bench.window.get_by_label("Ouvrir…").rect();
+        assert!(row.bottom() <= open.top(), "{size:?} {row:?} {open:?}");
+    }
 }

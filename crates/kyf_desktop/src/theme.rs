@@ -169,6 +169,12 @@ pub fn color(theme: Scene, token: kyf_scene::Token) -> Color32 {
     Color32::from_rgb(red, green, blue)
 }
 
+/// Le fond d'une étiquette du plan qui a cette couleur.
+pub fn tint(theme: Scene, token: kyf_scene::Token) -> Color32 {
+    let [red, green, blue] = theme.tint(token);
+    Color32::from_rgb(red, green, blue)
+}
+
 /// Texte courant.
 pub fn regular(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
