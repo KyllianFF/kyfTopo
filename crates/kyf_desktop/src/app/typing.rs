@@ -32,8 +32,7 @@ impl App {
                 Some(_) => self.drawer.open(properties::WIDTH),
             }
         }
-        let bars = whole.with_drawer(ui, self.drawer.width());
-        let free = between(ui.max_rect(), &bars.with_drawer_below(self.drawer.height()));
+        let free = between(ui.max_rect(), &self.with_drawer(ui, whole));
         // Le menu des ports a aussi pu le faire glisser, et le rendra.
         let ports = self.ports.slid(self.open.shown(), self.open.session().view());
         let left = self.drawer.slid().1 - ports.0;

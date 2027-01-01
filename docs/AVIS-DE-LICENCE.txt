@@ -380,6 +380,11 @@ harfrust 0.15.0
   Auteurs et droits : Copyright (c) HarfBuzz developers, Copyright (c) 2020 Yevhenii Reizner
   Texte : 50
 
+harfrust 0.16.2
+  Licence : MIT
+  Auteurs et droits : Copyright (c) HarfBuzz developers, Copyright (c) 2020 Yevhenii Reizner
+  Texte : 50
+
 hashbrown 0.16.1
   Licence : MIT (annoncée : MIT OR Apache-2.0)
   Auteurs et droits : Amanieu d'Antras
@@ -768,6 +773,11 @@ typenum 1.20.1
   Auteurs et droits : Copyright (c) 2014 Paho Lurie-Gregg
   Texte : 88
 
+unicode-bidi 0.3.18
+  Licence : MIT (annoncée : MIT OR Apache-2.0)
+  Auteurs et droits : The Servo Project Developers
+  Texte : 89
+
 unicode-general-category 1.1.0
   Licence : Apache-2.0
   Auteurs et droits : YesLogic Pty. Ltd.
@@ -776,22 +786,32 @@ unicode-general-category 1.1.0
 unicode-ident 1.0.27
   Licence : MIT AND Unicode-3.0 (annoncée : (MIT OR Apache-2.0) AND Unicode-3.0)
   Auteurs et droits : David Tolnay
-  Textes : 15, 89
+  Textes : 15, 90
 
 unicode-properties 0.1.5
   Licence : MIT AND Unicode-3.0 (annoncée : (MIT OR Apache-2.0) AND Unicode-3.0)
   Auteurs et droits : Charles Lew, Manish Goregaokar
-  Textes : 90, 91
+  Textes : 89, 91
+
+unicode-script 0.5.9
+  Licence : MIT (annoncée : MIT OR Apache-2.0)
+  Auteurs et droits : Manish Goregaokar
+  Texte : 92
 
 unicode-segmentation 1.14.0
   Licence : MIT (annoncée : MIT OR Apache-2.0)
   Auteurs et droits : kwantam, Manish Goregaokar
-  Texte : 90
+  Texte : 89
+
+unicode-vo 0.1.0
+  Licence : MIT (annoncée : MIT/Apache-2.0)
+  Auteurs et droits : Evgeniy Reizner
+  Texte : 77
 
 unicode-width 0.2.3
   Licence : MIT (annoncée : MIT OR Apache-2.0)
   Auteurs et droits : kwantam, Manish Goregaokar
-  Texte : 90
+  Texte : 89
 
 usvg 0.51.0
   Licence : MIT (annoncée : Apache-2.0 OR MIT)
@@ -801,22 +821,22 @@ usvg 0.51.0
 uuid 1.30.0
   Licence : MIT (annoncée : Apache-2.0 OR MIT)
   Auteurs et droits : Copyright (c) 2014 The Rust Project Developers, Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
-  Texte : 92
+  Texte : 93
 
 vello_common 0.4.0
   Licence : MIT (annoncée : Apache-2.0 OR MIT)
   Auteurs et droits : Copyright 2020 the Vello Authors
-  Texte : 93
+  Texte : 94
 
 vello_cpu 0.4.0
   Licence : MIT (annoncée : Apache-2.0 OR MIT)
   Auteurs et droits : Copyright 2020 the Vello Authors
-  Texte : 93
+  Texte : 94
 
 web-time 1.1.0
   Licence : MIT (annoncée : MIT OR Apache-2.0)
   Auteurs et droits : Copyright (c) 2023 dAxpeDDa
-  Texte : 94
+  Texte : 95
 
 wgpu 30.0.2
   Licence : MIT (annoncée : MIT OR Apache-2.0)
@@ -928,35 +948,40 @@ winit 0.30.13
   Auteurs et droits : The winit contributors, Pierre Krieger
   Texte : 36
 
+xmlwriter 0.1.0
+  Licence : MIT
+  Auteurs et droits : Evgeniy Reizner
+  Texte : 96
+
 yoke 0.8.4
   Licence : Unicode-3.0
   Auteurs et droits : Manish Goregaokar
-  Texte : 95
+  Texte : 97
 
 yoke-derive 0.8.4
   Licence : Unicode-3.0
   Auteurs et droits : Manish Goregaokar
-  Texte : 95
+  Texte : 97
 
 zerocopy 0.8.66
   Licence : MIT (annoncée : BSD-2-Clause OR Apache-2.0 OR MIT)
   Auteurs et droits : Copyright 2023 The Fuchsia Authors
-  Texte : 96
+  Texte : 98
 
 zerocopy-derive 0.8.66
   Licence : MIT (annoncée : BSD-2-Clause OR Apache-2.0 OR MIT)
   Auteurs et droits : Copyright 2023 The Fuchsia Authors
-  Texte : 96
+  Texte : 98
 
 zerofrom 0.1.8
   Licence : Unicode-3.0
   Auteurs et droits : The ICU4X Project Developers
-  Texte : 95
+  Texte : 97
 
 zerofrom-derive 0.1.8
   Licence : Unicode-3.0
   Auteurs et droits : Manish Goregaokar
-  Texte : 95
+  Texte : 97
 
 zmij 1.0.23
   Licence : MIT
@@ -3112,7 +3137,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 50, pour : harfrust 0.15.0
+Texte 50, pour : harfrust 0.15.0, harfrust 0.16.2
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -3861,7 +3886,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 77, pour : simplecss 0.2.2
+Texte 77, pour : simplecss 0.2.2, unicode-vo 0.1.0
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
@@ -4234,7 +4259,37 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 89, pour : unicode-ident 1.0.27
+Texte 89, pour : unicode-bidi 0.3.18, unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
+--------------------------------------------------------------------------------
+
+Copyright (c) 2015 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+Texte 90, pour : unicode-ident 1.0.27
 --------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -4276,36 +4331,6 @@ Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
-
---------------------------------------------------------------------------------
-Texte 90, pour : unicode-properties 0.1.5, unicode-segmentation 1.14.0, unicode-width 0.2.3
---------------------------------------------------------------------------------
-
-Copyright (c) 2015 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
 Texte 91, pour : unicode-properties 0.1.5
@@ -4352,7 +4377,39 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 --------------------------------------------------------------------------------
-Texte 92, pour : uuid 1.30.0
+Texte 92, pour : unicode-script 0.5.9
+--------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2019 Manish Goregaokar
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+Texte 93, pour : uuid 1.30.0
 --------------------------------------------------------------------------------
 
 Copyright (c) 2014 The Rust Project Developers
@@ -4383,7 +4440,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 93, pour : vello_common 0.4.0, vello_cpu 0.4.0
+Texte 94, pour : vello_common 0.4.0, vello_cpu 0.4.0
 --------------------------------------------------------------------------------
 
 Copyright 2020 the Vello Authors
@@ -4413,7 +4470,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 94, pour : web-time 1.1.0
+Texte 95, pour : web-time 1.1.0
 --------------------------------------------------------------------------------
 
 MIT License
@@ -4439,7 +4496,33 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 --------------------------------------------------------------------------------
-Texte 95, pour : yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8
+Texte 96, pour : xmlwriter 0.1.0
+--------------------------------------------------------------------------------
+
+The MIT License (MIT)
+
+Copyright (c) 2019 Reizner Evgeniy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+Texte 97, pour : yoke 0.8.4, yoke-derive 0.8.4, zerofrom 0.1.8, zerofrom-derive 0.1.8
 --------------------------------------------------------------------------------
 
 UNICODE LICENSE V3
@@ -4490,7 +4573,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 --------------------------------------------------------------------------------
-Texte 96, pour : zerocopy 0.8.66, zerocopy-derive 0.8.66
+Texte 98, pour : zerocopy 0.8.66, zerocopy-derive 0.8.66
 --------------------------------------------------------------------------------
 
 Copyright 2023 The Fuchsia Authors

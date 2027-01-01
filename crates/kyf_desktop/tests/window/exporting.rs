@@ -70,6 +70,17 @@ fn press(bench: &mut Bench, label: &str) {
     bench.window.run();
 }
 
+/// Choisit un format : sa carte, ou `line` dans la liste d'une fenêtre étroite.
+fn choose(bench: &mut Bench, card: &str, line: &str) {
+    if has(&bench.window, card) {
+        press(bench, card);
+    } else {
+        press(bench, &format!("Format\u{a0}: {KYFTOPO}"));
+        press(bench, line);
+    }
+    ready(bench);
+}
+
 /// Le nom entier de la case qui commence par « Masquer » et finit ainsi.
 fn to_hide(window: &Window, end: &str) -> String {
     let nodes = window.root().children_recursive();
@@ -488,6 +499,62 @@ fn rien_ne_defile_tant_que_tout_tient() {
             }
         }
     }
+}
+
+/// Le siège, dont deux noms sont trop longs pour le plan.
+fn long_names(bench: &mut Bench) {
+    let own = bench.window.state().session().document().clone();
+    let mut devices = own.devices().to_vec();
+    for (rank, device) in devices.iter_mut().take(2).enumerate() {
+        device.name =
+            format!("Commutateur de la salle des machines du bâtiment nord, deuxième étage, baie {rank}");
+    }
+    let document = Document::new("Nouveau schéma", devices, own.links().to_vec()).unwrap();
+    let document = document.with_vlans(own.vlans().to_vec()).unwrap();
+    bench.start_from(document.with_cabling(own.cabling()).with_labels(own.labels()));
+}
+
+/// La ligne sur les noms coupés ne fait rien défiler : l'aperçu lui cède sa place. Masquer les noms l'enlève, et la case ne bouge pas.
+#[test]
+fn les_noms_coupes_se_disent_sans_faire_defiler() {
+    let said = "2 noms coupés, entiers dans draw.io et Visio";
+    let ends = ["adresses IP", "noms d'équipements"];
+    let rows = |window: &Window| ends.map(|end| window.get_by_label(&to_hide(window, end)).rect());
+    for size in [[900.0, 660.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for (card, name) in [(SVG, "Image SVG"), (PNG, "Image PNG")] {
+            let open = |is_long: bool| {
+                let mut bench = siege(builder(Theme::Light, size, 1.0));
+                if is_long {
+                    long_names(&mut bench);
+                }
+                begin(&mut bench);
+                choose(&mut bench, card, name);
+                assert_eq!(has(&bench.window, said), is_long, "{size:?} {card}");
+                bench
+            };
+            open(false);
+            let mut bench = open(true);
+            // Coupé en haut ou en bas, l'un d'eux serait moins haut, ou contre le bord.
+            let title = last(&bench.window, texts::change(Format::Png)).rect();
+            let top = last(&bench.window, "Format").rect().min.y;
+            let now = rows(&bench.window);
+            assert!(
+                title.height() > 17.0 && title.min.y > top + 5.0 && now.iter().all(|row| row.height() > 30.0),
+                "{size:?} {card} {title:?} {now:?}"
+            );
+            let note = last(&bench.window, said).rect();
+            assert!(note.height() > 17.0 && note.max.y < now[0].min.y, "{note:?}");
+            hide(&mut bench, ends[1]);
+            assert!(!has(&bench.window, said));
+            assert!((rows(&bench.window)[1].min - now[1].min).length() < 1.0);
+        }
+    }
+    // Étroite, la partie droite défile déjà : la ligne y est aussi.
+    let mut bench = siege(builder(Theme::Light, [470.0, 540.0], 1.0));
+    long_names(&mut bench);
+    begin(&mut bench);
+    choose(&mut bench, PNG, "Image PNG");
+    assert!(has(&bench.window, said));
 }
 
 /// Un schéma dont deux noms masqués se lisent encore dans le titre.
@@ -1179,7 +1246,7 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 15] = [
+        let scenes: [(&str, Act); 16] = [
             ("i1-svg", |bench| {
                 begin(bench);
                 choose(bench, SVG, "Image SVG");
@@ -1268,6 +1335,11 @@ mod images {
                 press(bench, CHOOSE);
                 bench.until("le refus", |window| has(window, "Choisir un autre nom…"));
             }),
+            ("i6-noms-coupes", |bench| {
+                long_names(bench);
+                begin(bench);
+                choose(bench, PNG, "Image PNG");
+            }),
             ("e7-ambigu", |bench| {
                 ambiguous(bench);
                 begin(bench);
@@ -1297,18 +1369,5 @@ mod images {
                 }
             }
         }
-    }
-
-    fn choose(bench: &mut Bench, card: &str, line: &str) {
-        if has(&bench.window, card) {
-            press(bench, card);
-        } else {
-            press(
-                bench,
-                "Format\u{a0}: kyfTopo (.kyftopo). Tout, pour le rouvrir ici.",
-            );
-            press(bench, line);
-        }
-        ready(bench);
     }
 }

@@ -601,6 +601,13 @@ pub(crate) fn spoken_link(document: &Document, link: &Link, chosen: bool) -> Str
     format!("Câble entre {a} et {b}, {}{chosen}", medium(link.medium))
 }
 
+/// Le nom court d'un support, seul sur sa ligne : « Fibre multimode ».
+pub fn short_medium(own: Medium) -> String {
+    let mut letters = medium(own).chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
 /// Le support d'un câble, dans une phrase.
 fn medium(medium: Medium) -> &'static str {
     match medium {

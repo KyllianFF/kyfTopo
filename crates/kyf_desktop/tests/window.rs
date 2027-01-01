@@ -45,6 +45,12 @@ mod drawer;
 )]
 #[path = "window/files.rs"]
 mod files;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/legend.rs"]
+mod legend;
 #[path = "window/link.rs"]
 mod link;
 #[path = "window/modify.rs"]
