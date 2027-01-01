@@ -199,7 +199,7 @@ impl Session {
         let document = Arc::new(document);
         let version = Version::next();
         let plan = Plan::new(version, Arc::clone(&document), texts, None);
-        Self::showing(plan)
+        Self::showing(Arc::new(plan))
     }
 
     /// Un schéma enregistré : `memory` a ses routes, `kept` ce que son fichier dit et qui ne se connaît pas.
@@ -209,19 +209,19 @@ impl Session {
         Self {
             kept: Arc::new(kept),
             access,
-            ..Self::showing(plan)
+            ..Self::showing(Arc::new(plan))
         }
     }
 
     /// Une session qui commence par ce plan.
-    fn showing(plan: Plan) -> Self {
+    pub(crate) fn showing(plan: Arc<Plan>) -> Self {
         let (version, document) = (plan.version(), Arc::clone(plan.document()));
         Self {
             kept_as: Some(Arc::clone(&document)),
             document,
             version,
             memory: Arc::clone(&plan.memory),
-            plan: Arc::new(plan),
+            plan,
             kept: Arc::default(),
             original: None,
             whole: None,

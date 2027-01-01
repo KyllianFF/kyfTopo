@@ -431,11 +431,24 @@ impl Session {
     /// Le plan à calculer, si celui à l'écran n'est plus celui du document. Un seul calcul à la fois suffit : la session n'en
     /// lance aucun et ne sait pas s'il y en a un en route.
     pub fn draft(&self) -> Option<Draft> {
-        (self.version != self.plan.version()).then(|| Draft {
+        (self.version != self.plan.version()).then(|| self.as_draft())
+    }
+
+    /// Ce document et la mémoire de son dessin, même si son plan est déjà là.
+    pub(crate) fn as_draft(&self) -> Draft {
+        Draft {
             version: self.version,
             document: Arc::clone(&self.document),
             memory: Arc::clone(&self.memory),
-        })
+        }
+    }
+
+    /// Montre tout de suite ce plan, déjà calculé ailleurs, s'il est celui de ce document.
+    pub(crate) fn show_at_once(&mut self, plan: &Arc<Plan>) {
+        if self.document == *plan.document() {
+            self.version = plan.version();
+            self.take_plan(Arc::clone(plan));
+        }
     }
 
     /// Prend un plan calculé, qui remplace l'ancien d'un coup. Faux s'il est périmé, ou déjà là : il est jeté, et

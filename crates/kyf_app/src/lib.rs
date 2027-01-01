@@ -24,6 +24,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod tabs;
 pub mod texts;
+pub mod tidy;
 pub mod tools;
 pub mod trial;
 

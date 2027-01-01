@@ -19,6 +19,7 @@ mod number;
 mod placement;
 mod routes;
 mod strokes;
+pub mod tiers;
 mod trace;
 
 #[cfg(test)]

@@ -520,6 +520,7 @@ pub struct Button<'a> {
     glyph: Option<Glyph>,
     look: Look,
     tip: Option<&'a str>,
+    key: Option<&'a str>,
     opens_list: bool,
     held: Option<bool>,
     width: Option<f32>,
@@ -530,6 +531,7 @@ pub struct Button<'a> {
     rings: bool,
     strong: bool,
     is_open: bool,
+    dashes: bool,
 }
 
 impl<'a> Button<'a> {
@@ -542,6 +544,7 @@ impl<'a> Button<'a> {
             glyph: None,
             look,
             tip: None,
+            key: None,
             opens_list: false,
             held: None,
             width: None,
@@ -552,6 +555,7 @@ impl<'a> Button<'a> {
             rings: true,
             strong: false,
             is_open: false,
+            dashes: false,
         }
     }
 
@@ -580,6 +584,18 @@ impl<'a> Button<'a> {
     /// La bulle : montrée au survol, et quand le clavier s'arrête dessus.
     pub fn tip(mut self, tip: &'a str) -> Self {
         self.tip = Some(tip);
+        self
+    }
+
+    /// Montre sa touche, entourée, après le texte.
+    pub fn key(mut self, key: &'a str) -> Self {
+        self.key = Some(key);
+        self
+    }
+
+    /// Inactif, le bouton principal garde un tour en tirets. En contraste élevé, il l'a toujours.
+    pub fn dashes(mut self) -> Self {
+        self.dashes = true;
         self
     }
 
@@ -692,11 +708,22 @@ impl<'a> Button<'a> {
         self.text.map(lay)
     }
 
+    /// Sa touche, mise en page.
+    fn stroke(&self, ui: &Ui) -> Option<Arc<Galley>> {
+        let lay = |key: &str| {
+            let font = regular(SMALL);
+            ui.painter()
+                .layout_no_wrap(key.to_owned(), font, Color32::PLACEHOLDER)
+        };
+        self.key.map(lay)
+    }
+
     /// La largeur de ce que le bouton contient, sans ses marges.
-    fn content(&self, text: Option<f32>) -> f32 {
+    fn content(&self, text: Option<f32>, key: Option<&Arc<Galley>>) -> f32 {
         let parts = [
             self.glyph.map(|_| GLYPH),
             text,
+            key.map(|key| key.size().x + 2.0 * KEY_PAD.x),
             self.opens_list.then_some(CHEVRON),
         ];
         let count = parts.iter().flatten().count().max(1) as f32;
@@ -707,7 +734,8 @@ impl<'a> Button<'a> {
     pub fn needs(&self, ui: &Ui) -> f32 {
         self.width.unwrap_or_else(|| {
             let text = self.lettering(ui).map(|galley| galley.size().x);
-            (self.content(text) + 2.0 * self.pad()).ceil().max(self.height)
+            let content = self.content(text, self.stroke(ui).as_ref());
+            (content + 2.0 * self.pad()).ceil().max(self.height)
         })
     }
 
@@ -763,7 +791,7 @@ impl<'a> Button<'a> {
                 (false, false) => 1.0,
             };
             painter.rect_stroke(rect, corner, Stroke::new(width, edge), StrokeKind::Inside);
-        } else if is_contrast && self.look == Look::Primary && !self.enabled {
+        } else if (is_contrast || self.dashes) && self.look == Look::Primary && !self.enabled {
             // Grisé, il n'a plus son fond : des pointillés gardent sa place.
             let edge = rect.shrink(0.5);
             let corners = [
@@ -779,8 +807,8 @@ impl<'a> Button<'a> {
             let mark = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max);
             painter.rect_filled(mark, 0, palette.ink);
         }
-        let galley = self.lettering(ui);
-        let content = self.content(galley.as_ref().map(|galley| galley.size().x));
+        let (galley, key) = (self.lettering(ui), self.stroke(ui));
+        let content = self.content(galley.as_ref().map(|galley| galley.size().x), key.as_ref());
         // Le chevron d'un bouton élargi va au bord, son texte reste à gauche.
         let spread = self.opens_list && self.width.is_some();
         let mut left = if spread {
@@ -797,6 +825,13 @@ impl<'a> Button<'a> {
             let next = left + galley.size().x + INNER_GAP;
             painter.galley(pos2(left, top), galley, ink);
             left = next;
+        }
+        if let Some(key) = key {
+            let at = pos2(left + KEY_PAD.x, rect.center().y - key.size().y / 2.0);
+            let place = Rect::from_min_size(at, key.size()).expand2(KEY_PAD);
+            painter.rect_stroke(place, RADIUS_TOUCH, Stroke::new(1.0, ink), StrokeKind::Inside);
+            painter.galley(at, key, ink);
+            left = place.right() + INNER_GAP;
         }
         if self.opens_list {
             let left = if spread {
@@ -839,6 +874,7 @@ pub struct Line<'a> {
     text: &'a str,
     key: Option<&'a str>,
     note: Option<&'a str>,
+    under: Option<&'a str>,
     on: bool,
     enabled: bool,
     why: Option<&'a str>,
@@ -857,6 +893,7 @@ impl<'a> Line<'a> {
             text,
             key: None,
             note: None,
+            under: None,
             on: false,
             enabled: true,
             why: None,
@@ -883,6 +920,12 @@ impl<'a> Line<'a> {
     /// Dit autre chose à droite, lu après le texte.
     pub fn note(mut self, note: &'a str) -> Self {
         self.note = Some(note);
+        self
+    }
+
+    /// Dit dessous ce qu'elle fait : la ligne est plus haute.
+    pub fn under(mut self, under: &'a str) -> Self {
+        self.under = Some(under);
         self
     }
 
@@ -937,7 +980,8 @@ impl<'a> Line<'a> {
         } else {
             Sense::focusable_noninteractive()
         };
-        let (rect, response) = ui.allocate_exact_size(vec2(self.width, 30.0), sense);
+        let height = if self.under.is_some() { 46.0 } else { 30.0 };
+        let (rect, response) = ui.allocate_exact_size(vec2(self.width, height), sense);
         let spoken = match self.note {
             Some(note) => format!("{}, {note}", self.text),
             None => self.text.to_owned(),
@@ -955,7 +999,7 @@ impl<'a> Line<'a> {
             if let Some(key) = self.key {
                 node.set_keyboard_shortcut(key.to_owned());
             }
-            if let Some(why) = self.why {
+            if let Some(why) = self.why.or(self.under) {
                 node.set_description(why.to_owned());
             }
         });
@@ -991,13 +1035,21 @@ impl<'a> Line<'a> {
         }
         // Un nom trop long est coupé au bord de la ligne.
         let room = Rect::from_min_max(rect.min + vec2(8.0 + self.indent, 0.0), pos2(end, rect.bottom()));
-        painter.with_clip_rect(room.intersect(ui.clip_rect())).text(
-            pos2(rect.left() + 10.0 + self.indent, rect.center().y),
-            Align2::LEFT_CENTER,
-            self.text,
-            font,
-            ink,
-        );
+        let painter = painter.with_clip_rect(room.intersect(ui.clip_rect()));
+        let at = pos2(rect.left() + 10.0 + self.indent, rect.center().y);
+        let Some(under) = self.under else {
+            painter.text(at, Align2::LEFT_CENTER, self.text, font, ink);
+            return self.answer(ui, palette, response, rect);
+        };
+        painter.text(at - vec2(0.0, 9.0), Align2::LEFT_CENTER, self.text, font, ink);
+        let second = if lit || !self.enabled { ink } else { palette.second };
+        let place = at + vec2(0.0, 10.0);
+        painter.text(place, Align2::LEFT_CENTER, under, regular(SMALL), second);
+        self.answer(ui, palette, response, rect)
+    }
+
+    /// Ce que la ligne répond, une fois peinte.
+    fn answer(self, ui: &Ui, palette: &Palette, response: Response, rect: Rect) -> Response {
         focus_ring(ui, &response, rect, palette);
         if self.enabled {
             // Choisie avec Entrée, une ligne ferme son menu comme au clic.

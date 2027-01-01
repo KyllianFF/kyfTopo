@@ -22,6 +22,7 @@ use kyf_app::model::Medium;
 use kyf_app::review::texts::{CLOSE as CLOSE_REVIEW, NAME as REVIEW, TIP as REVIEW_TIP};
 use kyf_app::session::{Insets, Session};
 use kyf_app::shortcuts::{self, Action};
+use kyf_app::tidy::{self, Tidy};
 use kyf_app::tools::Tool;
 use kyf_app::{Arrange, ViewSetting};
 
@@ -84,6 +85,8 @@ pub enum Ask {
     Review,
     /// Ranger les équipements choisis.
     Arrange(Arrange),
+    /// Remettre le schéma en ordre, avec un aperçu.
+    Tidy(Tidy),
     /// Montrer la légende, ou la retirer.
     Legend(bool),
 }
@@ -451,6 +454,31 @@ impl Bars {
         asks
     }
 
+    /// Pose les barres du haut, toutes grisées : un aperçu attend sa réponse.
+    pub fn show_still(&self, ui: &Ui, palette: &Palette, state: &State<'_>) {
+        let still = |slots: Vec<Slot<'static>>| -> Vec<Slot<'static>> {
+            let quiet =
+                |(button, _): (Button<'static>, Does)| (button.because(ui, tidy::BUSY), Does::Nothing);
+            slots.into_iter().map(|slot| slot.map(quiet)).collect()
+        };
+        let mut none = Vec::new();
+        let (left, anchor) = (still(steps(false, false)), Align2::LEFT_TOP);
+        self.island(
+            ui,
+            palette,
+            "Étapes et page",
+            anchor,
+            EDGE,
+            left,
+            state,
+            &mut none,
+        );
+        if let Some(view) = self.view {
+            let (right, anchor) = (still(commands(view, false)), Align2::RIGHT_TOP);
+            self.island(ui, palette, "Commandes", anchor, -EDGE, right, state, &mut none);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn island(
         &self,
@@ -524,7 +552,7 @@ impl Bars {
                             asks.extend(display::menu(&response, palette, state));
                         }
                         Does::Arrange => {
-                            asks.extend(arrange::menu(&response, palette, state.session).map(Ask::Arrange));
+                            asks.extend(arrange::menu(&response, palette, state.session));
                         }
                         Does::BottomMenu => {
                             let mut opens = None;
@@ -534,7 +562,7 @@ impl Bars {
                             let asked = |low| opens.filter(|(own, _)| *own == low).map(|(_, by_key)| by_key);
                             let picked =
                                 arrange::low(ui, &response, palette, state.session, asked(Low::Arrange));
-                            asks.extend(picked.map(Ask::Arrange));
+                            asks.extend(picked);
                             asks.extend(display::low(ui, &response, palette, state, asked(Low::View)));
                         }
                     }

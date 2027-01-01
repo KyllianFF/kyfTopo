@@ -1,0 +1,249 @@
+//! Des réseaux inventés avant et après « Ranger par rôle » et « Redresser », et le temps du calcul. Aucune fenêtre.
+
+use kyf_app::samples::{self, Template};
+use kyf_app::session::{Insets, Session};
+use kyf_app::tidy::{Order, Tidy};
+use kyf_layout::{Texts, tiers};
+use kyf_model::{CableShape, Cabling, Device, Document, Link, Medium, ObjectId, Position};
+use kyf_scene::theme::Theme;
+use std::collections::HashMap;
+use std::error::Error;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+const SIZE: (u32, u32) = (1600, 1000);
+
+/// Un réseau qui se décrit en quelques lignes, posé n'importe comment.
+struct Sketch {
+    devices: Vec<Device>,
+    links: Vec<Link>,
+    dice: u64,
+}
+
+impl Sketch {
+    fn new() -> Self {
+        Self {
+            devices: Vec::new(),
+            links: Vec::new(),
+            dice: 0x9e37_79b9_7f4a_7c15,
+        }
+    }
+
+    fn roll(&mut self, count: u64) -> f64 {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        (self.dice % count) as f64
+    }
+
+    fn add(&mut self, kind: &str, name: &str) -> ObjectId {
+        let id = ObjectId::new(format!("d{}", self.devices.len()));
+        let width = 1_400;
+        let place = Position {
+            x: self.roll(width),
+            y: self.roll(width * 2 / 3),
+        };
+        self.devices.push(Device::new(id.clone(), kind, name, place));
+        id
+    }
+
+    fn link(&mut self, a: &ObjectId, b: &ObjectId, medium: Medium) {
+        let id = ObjectId::new(format!("l{}", self.links.len()));
+        self.links.push(Link::new(id, a.clone(), b.clone(), medium));
+    }
+
+    fn hosts(&mut self, kind: &str, prefix: &str, count: usize, above: &[&ObjectId]) -> Vec<ObjectId> {
+        (1..=count)
+            .map(|rank| {
+                let host = self.add(kind, &format!("{prefix}-{rank:02}"));
+                for one in above {
+                    self.link(one, &host, Medium::Copper);
+                }
+                host
+            })
+            .collect()
+    }
+
+    fn build(self, title: &str, shape: CableShape) -> Result<Document, Box<dyn Error>> {
+        let document = Document::new(title, self.devices, self.links)?;
+        Ok(document.with_cabling(Cabling { shape, combed: false }))
+    }
+}
+
+fn star() -> Sketch {
+    let mut net = Sketch::new();
+    let internet = net.add("internet", "Internet");
+    let wall = net.add("pare-feu", "FW-01");
+    let switch = net.add("switch", "SW-01");
+    net.link(&internet, &wall, Medium::Wan);
+    net.link(&wall, &switch, Medium::Copper);
+    net.hosts("pc", "PC", 7, &[&switch]);
+    net.hosts("imprimante", "IMP", 2, &[&switch]);
+    net.hosts("nas", "NAS", 1, &[&switch]);
+    net.hosts("point-acces", "WIFI", 2, &[&switch]);
+    net
+}
+
+fn double_core() -> Sketch {
+    let mut net = Sketch::new();
+    let internet = net.add("internet", "Internet");
+    let walls = net.hosts("pare-feu", "FW", 2, &[&internet]);
+    net.link(&walls[0], &walls[1], Medium::HighAvailability);
+    let cores = net.hosts("switch-coeur", "COEUR", 2, &[&walls[0], &walls[1]]);
+    net.link(&cores[0], &cores[1], Medium::Dac);
+    for floor in 1..=5 {
+        let switch = net.add("switch", &format!("SW-ETAGE-{floor}"));
+        net.link(&cores[0], &switch, Medium::MultiModeFiber);
+        net.link(&cores[1], &switch, Medium::MultiModeFiber);
+        net.hosts("pc", &format!("PC-{floor}"), 4, &[&switch]);
+        net.hosts("telephone-ip", &format!("TEL-{floor}"), 2, &[&switch]);
+    }
+    net.hosts("serveur", "SRV", 4, &[&cores[0], &cores[1]]);
+    net
+}
+
+fn ring() -> Sketch {
+    let mut net = Sketch::new();
+    let router = net.add("routeur", "RTR-01");
+    let core = net.add("switch-coeur", "COEUR-01");
+    net.link(&router, &core, Medium::Copper);
+    let mut last = core.clone();
+    for rank in 1..=6 {
+        let switch = net.add("switch", &format!("SW-{rank}"));
+        net.link(&last, &switch, Medium::SingleModeFiber);
+        net.hosts("pc", &format!("PC-{rank}"), 3, &[&switch]);
+        last = switch;
+    }
+    net.link(&last, &core, Medium::SingleModeFiber);
+    net
+}
+
+fn stack() -> Sketch {
+    let mut net = Sketch::new();
+    let wall = net.add("pare-feu", "FW-01");
+    let core = net.add("switch-coeur", "COEUR-01");
+    net.link(&wall, &core, Medium::Copper);
+    let switches = net.hosts("switch", "PILE", 4, &[&core]);
+    for pair in switches.windows(2) {
+        net.link(&pair[0], &pair[1], Medium::Dac);
+    }
+    for (rank, switch) in switches.iter().enumerate() {
+        net.hosts("pc", &format!("PC-{}", rank + 1), 6, &[switch]);
+    }
+    net
+}
+
+fn two_sites() -> Sketch {
+    let mut net = Sketch::new();
+    let internet = net.add("internet", "Internet");
+    for (site, floors) in [("LYON", 3), ("NANTES", 2)] {
+        let wall = net.add("pare-feu", &format!("FW-{site}"));
+        net.link(&internet, &wall, Medium::Wan);
+        let core = net.add("switch-coeur", &format!("COEUR-{site}"));
+        net.link(&wall, &core, Medium::Copper);
+        net.hosts("serveur", &format!("SRV-{site}"), 2, &[&core]);
+        for floor in 1..=floors {
+            let switch = net.add("switch", &format!("SW-{site}-{floor}"));
+            net.link(&core, &switch, Medium::MultiModeFiber);
+            net.hosts("pc", &format!("PC-{site}-{floor}"), 4, &[&switch]);
+            net.hosts("point-acces", &format!("AP-{site}-{floor}"), 1, &[&switch]);
+        }
+    }
+    net
+}
+
+fn crowd() -> Sketch {
+    let mut net = Sketch::new();
+    let wall = net.add("pare-feu", "FW-01");
+    let switch = net.add("switch", "SW-01");
+    net.link(&wall, &switch, Medium::Copper);
+    net.hosts("pc", "POSTE", 200, &[&switch]);
+    net
+}
+
+/// Une copie aux places changées.
+fn placed(document: &Document, places: Vec<(ObjectId, Position)>) -> Result<Document, Box<dyn Error>> {
+    let places: HashMap<ObjectId, Position> = places.into_iter().collect();
+    let devices = document.devices().iter().map(|device| Device {
+        position: places.get(&device.id).copied().unwrap_or(device.position),
+        ..device.clone()
+    });
+    let plain = |link: &Link| Link {
+        waypoints: Vec::new(),
+        landing: None,
+        bend: None,
+        ..link.clone()
+    };
+    let links = document.links().iter().map(plain).collect();
+    Ok(Document::new(document.title(), devices.collect(), links)?.with_cabling(document.cabling()))
+}
+
+/// Écrit les images dans ce dossier : un chemin entier, ou un sous-dossier de `artifacts`.
+pub fn run(folder: Option<String>) -> Result<(), Box<dyn Error>> {
+    let folder = crate::images::root()
+        .join("artifacts")
+        .join(folder.unwrap_or_default());
+    std::fs::create_dir_all(&folder)?;
+    let angled = CableShape::Angled;
+    let mut all = vec![
+        ("etoile", star().build("Étoile", angled)?),
+        ("etoile-droite", star().build("Étoile", CableShape::Straight)?),
+        ("double-coeur", double_core().build("Double cœur", angled)?),
+        (
+            "double-coeur-droit",
+            double_core().build("Double cœur", CableShape::Straight)?,
+        ),
+        ("anneau", ring().build("Anneau", angled)?),
+        ("pile", stack().build("Pile", angled)?),
+        ("deux-sites", two_sites().build("Deux sites", angled)?),
+        ("foule", crowd().build("200 postes", angled)?),
+        ("siege", samples::siege()?),
+        ("datacenter", samples::template(Template::DataCenter)?),
+        ("site-distant", samples::template(Template::RemoteSite)?),
+    ];
+    for (name, count) in [("500", 500), ("2000", 2_000)] {
+        all.push((name, samples::generated(count)?));
+    }
+    for (name, document) in all {
+        let stop = AtomicBool::new(false);
+        let texts = Texts::of(&document);
+        let start = Instant::now();
+        let ranged = tiers::by_role(&document, &texts, &[], &stop).unwrap_or_default();
+        let (time, count) = (start.elapsed(), ranged.len());
+        let start = Instant::now();
+        let straight = tiers::straighten(&document, &[], &stop).unwrap_or_default();
+        let straightened = start.elapsed();
+        // Tout ce que l'aperçu demande : les places, puis le plan et ses câbles.
+        let order = Order::new(&Session::new(document.clone()), Tidy::ByRole)?;
+        let start = Instant::now();
+        order.compute(&stop)?;
+        println!(
+            "{name} : {} équipements ; rangés {count} en {:.1} ms, redressés {} en {:.1} ms ; aperçu prêt en {:.1} ms",
+            document.devices().len(),
+            time.as_secs_f64() * 1e3,
+            straight.len(),
+            straightened.as_secs_f64() * 1e3,
+            start.elapsed().as_secs_f64() * 1e3,
+        );
+        let after = placed(&document, ranged)?;
+        let straight = placed(&document, straight)?;
+        for (state, document) in [("avant", document), ("apres", after), ("redresse", straight)] {
+            write(&folder.join(format!("{name}-{state}.png")), document)?;
+        }
+    }
+    Ok(())
+}
+
+fn write(path: &Path, document: Document) -> Result<(), Box<dyn Error>> {
+    let mut session = Session::new(document);
+    session.resize(f64::from(SIZE.0), f64::from(SIZE.1));
+    session.fit(Insets {
+        left: 24.0,
+        right: 24.0,
+        top: 24.0,
+        bottom: 24.0,
+    });
+    let png = kyf_render::to_png(session.scene(), &session.view(), SIZE, Theme::Light)?;
+    Ok(std::fs::write(path, png)?)
+}

@@ -1,0 +1,553 @@
+//! « Redresser… » et « Ranger par rôle… » (planche 2I) : le menu, l'aperçu et son bandeau, dans l'application entière.
+
+use super::add::message;
+use super::display::{bar_button, press};
+use super::modify::focused;
+use super::ports::{id, key};
+use super::*;
+use kyf_app::Command;
+use kyf_app::model::{Device, Document, Link, Medium, ObjectId, Position};
+use kyf_app::plan::Version;
+use kyf_app::tidy::Order;
+
+const BAND: &str = "Aperçu du rangement";
+const STRAIGHTEN: &str = "Redresser…";
+const BY_ROLE: &str = "Ranger par rôle…";
+const BUTTONS: [&str; 3] = ["Garder", "Voir avant", "Refuser"];
+const SAID: &str =
+    "Aperçu. 11 équipements déplacés, 1 verrouillé reste en place. 1 câble plié à la main sera retracé.";
+
+/// Le réseau de la planche, de travers : douze équipements, dont un verrouillé, et un câble plié à la main.
+fn askew() -> Document {
+    let device = |(name, kind, x, y): (&str, &str, f64, f64)| Device {
+        locked: name == "PC-201",
+        ..Device::new(ObjectId::new(name), kind, name, Position { x, y })
+    };
+    let devices = [
+        ("Internet", "internet", -420.0, -330.0),
+        ("FW-1", "pare-feu", -130.0, -250.0),
+        ("FW-2", "pare-feu", 250.0, -290.0),
+        ("SW-Core", "switch-coeur", 20.0, -110.0),
+        ("SW-Etage1", "switch", -340.0, -40.0),
+        ("SW-Etage2", "switch", 190.0, 130.0),
+        ("SW-Serveurs", "switch", 330.0, -10.0),
+        ("PC-101", "pc", -560.0, 70.0),
+        ("Borne-Etage1", "point-acces", -190.0, 100.0),
+        ("SRV-Web", "serveur", 530.0, -150.0),
+        ("Tel-201", "telephone-ip", 20.0, 280.0),
+        ("PC-201", "pc", 320.0, 270.0),
+    ];
+    let ends = [
+        ("Internet", "FW-1"),
+        ("Internet", "FW-2"),
+        ("FW-1", "FW-2"),
+        ("FW-1", "SW-Core"),
+        ("FW-2", "SW-Core"),
+        ("SW-Core", "SW-Etage1"),
+        ("SW-Core", "SW-Etage2"),
+        ("SW-Core", "SW-Serveurs"),
+        ("SW-Etage1", "PC-101"),
+        ("SW-Etage1", "Borne-Etage1"),
+        ("SW-Serveurs", "SRV-Web"),
+        ("SW-Etage2", "Tel-201"),
+        ("SW-Etage2", "PC-201"),
+    ];
+    let link = |(rank, (a, b)): (usize, &(&str, &str))| Link {
+        waypoints: match rank {
+            8 => vec![Position { x: -500.0, y: -60.0 }],
+            _ => Vec::new(),
+        },
+        ..Link::new(
+            ObjectId::new(format!("c{rank}")),
+            ObjectId::new(*a),
+            ObjectId::new(*b),
+            Medium::Copper,
+        )
+    };
+    let links = ends.iter().enumerate().map(link).collect();
+    Document::new("Atelier", devices.map(device).to_vec(), links).unwrap()
+}
+
+fn open_askew(builder: HarnessBuilder<App>, document: Document, chosen: &[&str]) -> Window {
+    let mut window = build(builder, Sample::Siege);
+    *window.state_mut().session_mut() = Session::new(document);
+    settle(&mut window);
+    let insets = kyf_app::session::Insets {
+        left: 24.0,
+        right: 24.0,
+        top: 120.0,
+        bottom: 80.0,
+    };
+    window.state_mut().session_mut().fit(insets);
+    let all: Vec<ObjectId> = chosen.iter().map(|name| id(&window, name)).collect();
+    window.state_mut().session_mut().select_only(all);
+    settle(&mut window);
+    window
+}
+
+fn plain(chosen: &[&str]) -> Window {
+    open_askew(builder(Theme::Light, [1280.0, 800.0], 1.0), askew(), chosen)
+}
+
+fn show_menu(window: &mut Window) {
+    if bar_button(window, "Réorganiser").is_none() {
+        press(window, "Autres commandes du plan");
+    }
+    press(window, "Réorganiser");
+}
+
+/// Choisit cette ligne, à la souris, et attend l'aperçu.
+fn preview(window: &mut Window, name: &str) {
+    show_menu(window);
+    press(window, name);
+    window.event(Event::PointerGone);
+    settle(window);
+    window.run_steps(20);
+    assert!(is_shown(window, BAND), "{}", message(window));
+}
+
+/// Tout ce que l'aperçu ne doit pas toucher : le document, son état, son historique et la vue.
+fn kept(window: &Window) -> (Document, Version, bool, View) {
+    let session = window.state().session();
+    (
+        session.document().clone(),
+        session.version(),
+        session.can_undo(),
+        session.view(),
+    )
+}
+
+fn undo(window: &mut Window) {
+    window.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    settle(window);
+}
+
+fn y(window: &Window, name: &str) -> f64 {
+    let document = window.state().session().document();
+    document.device(&ObjectId::new(name)).unwrap().position.y
+}
+
+#[test]
+fn rien_ne_s_ecrit_avant_garder_puis_un_seul_ctrl_z_rend_tout() {
+    for (name, said) in [
+        (BY_ROLE, SAID),
+        (STRAIGHTEN, "équipements redressés, 1 verrouillé reste en place."),
+    ] {
+        let mut window = plain(&[]);
+        let before = kept(&window);
+        show_menu(&mut window);
+        window.get_by_label("Tout le schéma");
+        key(&mut window, Key::Escape);
+        preview(&mut window, name);
+        assert_eq!(kept(&window), before);
+        assert!(message(&window).contains(said), "{}", message(&window));
+        assert!(message(&window).contains("Entrée pour garder, Échap pour refuser."));
+        // La barre du bas laisse la place au bandeau, et Ctrl+Z n'a rien à défaire.
+        assert!(bar_button(&window, "Ajouter").is_none());
+        undo(&mut window);
+        assert_eq!(kept(&window), before);
+
+        key(&mut window, Key::Enter);
+        settle(&mut window);
+        assert!(!is_shown(&window, BAND));
+        assert!(message(&window).contains("Schéma réorganisé."));
+        assert_ne!(*window.state().session().document(), before.0);
+        assert_eq!(y(&window, "PC-201"), 270.0);
+        undo(&mut window);
+        assert_eq!(*window.state().session().document(), before.0);
+        assert!(!window.state().session().can_undo());
+    }
+}
+
+#[test]
+fn refuser_rend_le_schema_et_son_cadrage() {
+    for by_key in [true, false] {
+        let mut window = plain(&[]);
+        let view = View {
+            zoom: 1.5,
+            ..window.state().session().view()
+        };
+        window.state_mut().session_mut().set_view(view);
+        settle(&mut window);
+        let before = kept(&window);
+        preview(&mut window, BY_ROLE);
+        // On s'y déplace et on y zoome : le schéma, derrière, ne bouge pas.
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+        window.run();
+        if by_key {
+            key(&mut window, Key::Escape);
+        } else {
+            press(&mut window, "Refuser");
+        }
+        settle(&mut window);
+        assert!(!is_shown(&window, BAND));
+        assert_eq!(kept(&window), before);
+        assert!(bar_button(&window, "Ajouter").is_some());
+    }
+}
+
+#[test]
+fn voir_avant_montre_l_ancien_plan_et_garder_attend() {
+    let mut window = plain(&[]);
+    let before = kept(&window);
+    preview(&mut window, BY_ROLE);
+    press(&mut window, "Voir avant");
+    assert!(message(&window).contains("Avant. Rien n'est changé."));
+    let keep = window.get_by_label("Garder");
+    assert!(keep.accesskit_node().is_disabled());
+    let place = keep.rect();
+    // Ni Entrée ni un clic ne gardent ce que l'on ne voit pas.
+    window.ctx.memory_mut(|memory| {
+        if let Some(own) = memory.focused() {
+            memory.surrender_focus(own);
+        }
+    });
+    key(&mut window, Key::Enter);
+    press(&mut window, "Garder");
+    assert!(is_shown(&window, BAND));
+    assert_eq!(kept(&window), before);
+    press(&mut window, "Voir avant");
+    assert!(message(&window).contains(SAID));
+    assert_eq!(window.get_by_label("Garder").rect(), place);
+    press(&mut window, "Garder");
+    assert!(!is_shown(&window, BAND));
+    assert_ne!(*window.state().session().document(), before.0);
+}
+
+/// Le clavier commence sur « Garder » ; Tab va aux deux autres, et rend la main d'où l'on venait.
+#[test]
+fn l_apercu_se_suit_au_clavier() {
+    let mut window = plain(&[]);
+    window.get_by_label("Réorganiser").focus();
+    window.run();
+    key(&mut window, Key::Enter);
+    key(&mut window, Key::ArrowDown);
+    assert_eq!(focused(&window).as_deref(), Some(BY_ROLE));
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    for (rank, name) in BUTTONS.into_iter().enumerate() {
+        if rank > 0 {
+            key(&mut window, Key::Tab);
+        }
+        assert_eq!(focused(&window).as_deref(), Some(name));
+    }
+    key(&mut window, Key::Enter);
+    settle(&mut window);
+    assert!(!is_shown(&window, BAND));
+    assert!(!window.state().session().can_undo());
+    assert_eq!(focused(&window).as_deref(), Some("Réorganiser"));
+}
+
+/// Entrée, encore enfoncée depuis le menu, ne garde pas l'aperçu à peine arrivé.
+#[test]
+fn une_touche_tenue_ne_repond_pas() {
+    let mut window = plain(&[]);
+    let enter = |window: &mut Window, pressed| {
+        window.event(Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        window.run();
+    };
+    show_menu(&mut window);
+    window.get_by_label(BY_ROLE).focus();
+    window.run();
+    // Enfoncée, sans jamais se relâcher : egui dit lui-même que les suivantes se répètent.
+    enter(&mut window, true);
+    settle(&mut window);
+    for _ in 0..3 {
+        enter(&mut window, true);
+        assert!(is_shown(&window, BAND));
+    }
+    enter(&mut window, false);
+    enter(&mut window, true);
+    assert!(!is_shown(&window, BAND));
+    assert!(window.state().session().can_undo());
+}
+
+#[test]
+fn seuls_les_choisis_bougent_et_le_titre_le_dit() {
+    let chosen = ["SW-Serveurs", "SRV-Web", "SW-Etage2"];
+    let mut window = plain(&chosen);
+    let before = window.state().session().document().clone();
+    show_menu(&mut window);
+    window.get_by_label("Les 3 équipements choisis");
+    key(&mut window, Key::Escape);
+    preview(&mut window, BY_ROLE);
+    press(&mut window, "Garder");
+    let after = window.state().session().document().clone();
+    for (old, new) in before.devices().iter().zip(after.devices()) {
+        assert!(
+            old.position == new.position || chosen.contains(&&*old.name),
+            "{}",
+            old.name
+        );
+    }
+    assert_ne!(before, after);
+}
+
+#[test]
+fn en_lecture_seule_ou_vide_les_lignes_disent_pourquoi() {
+    let locked = "Lecture seule : rien ne se change ici.";
+    for (is_empty, why) in [(false, locked), (true, "Ajoutez d'abord un équipement.")] {
+        let mut window = plain(&[]);
+        if is_empty {
+            *window.state_mut().session_mut() = Session::new(Document::default());
+        } else {
+            window.state_mut().session_mut().freeze(true);
+        }
+        settle(&mut window);
+        show_menu(&mut window);
+        for name in [STRAIGHTEN, BY_ROLE] {
+            let line = window.get_by_role_and_label(Role::MenuItem, name);
+            let line = line.accesskit_node();
+            assert!(line.is_disabled());
+            assert_eq!(line.description().as_deref(), Some(why));
+        }
+        press(&mut window, BY_ROLE);
+        assert!(!is_shown(&window, BAND));
+    }
+}
+
+#[test]
+fn deja_en_ordre_un_message_le_dit() {
+    let mut window = plain(&[]);
+    *window.state_mut().session_mut() = Session::new(
+        Document::new(
+            "Seul",
+            vec![Device::new(ObjectId::new("a"), "pc", "PC", Position::default())],
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    settle(&mut window);
+    let before = kept(&window);
+    for (name, said) in [
+        (STRAIGHTEN, "Tout est déjà en ligne."),
+        (BY_ROLE, "Tout est déjà rangé."),
+    ] {
+        show_menu(&mut window);
+        press(&mut window, name);
+        assert!(!is_shown(&window, BAND));
+        assert!(message(&window).contains(said), "{}", message(&window));
+        assert_eq!(kept(&window), before);
+    }
+}
+
+/// Le schéma change, se ferme à la modification, ou un autre se montre : l'aperçu n'a plus lieu d'être.
+#[test]
+fn l_apercu_tombe_si_le_schema_change() {
+    type Act = fn(&mut Window);
+    let acts: [Act; 3] = [
+        |window| {
+            let objects = vec![ObjectId::new("FW-1")];
+            let by = Position { x: 7.0, y: 0.0 };
+            let moved = Command::Move { objects, by };
+            window.state_mut().session_mut().play(&moved).unwrap().unwrap();
+        },
+        |window| window.state_mut().session_mut().freeze(true),
+        |window| window.key_press_modifiers(Modifiers::COMMAND, Key::N),
+    ];
+    for act in acts {
+        let mut window = plain(&[]);
+        preview(&mut window, BY_ROLE);
+        act(&mut window);
+        settle(&mut window);
+        assert!(!is_shown(&window, BAND));
+    }
+}
+
+/// Un long calcul se dit au bout d'une seconde, et s'arrête.
+#[test]
+fn un_long_calcul_se_dit_puis_s_arrete() {
+    let mut window = plain(&[]);
+    window.state_mut().tidy_with(|order: Order, stop| {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        order.compute(stop)
+    });
+    let before = kept(&window);
+    show_menu(&mut window);
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    super::modify::click(&mut window, place, Modifiers::NONE);
+    window.run_steps(30);
+    assert!(!message(&window).contains("Rangement en cours…"));
+    window.run_steps(60);
+    assert!(message(&window).contains("Rangement en cours…"));
+    // Le plan répond toujours.
+    assert!(bar_button(&window, "Ajouter").is_some());
+    press(&mut window, "Arrêter");
+    assert!(window.query_by_label("Arrêter").is_none());
+    assert!(!is_shown(&window, BAND));
+    assert_eq!(kept(&window), before);
+}
+
+#[test]
+fn un_calcul_qui_plante_ne_change_rien() {
+    let mut window = plain(&[]);
+    window.state_mut().tidy_with(|_, _| panic!("panne voulue"));
+    let before = kept(&window);
+    show_menu(&mut window);
+    press(&mut window, BY_ROLE);
+    assert!(message(&window).contains("Le rangement n'a pas abouti. Rien n'a changé."));
+    assert_eq!(kept(&window), before);
+}
+
+/// Choisit « Ranger par rôle… » dans le menu ouvert, et s'arrête au milieu du glissement.
+fn halfway(window: &mut Window) {
+    let place = window.get_by_label(BY_ROLE).rect().center();
+    window.event(Event::PointerMoved(place));
+    for pressed in [true, false] {
+        window.event(button(PointerButton::Primary, place, pressed));
+        window.step();
+    }
+    let start = Instant::now();
+    while !is_shown(window, BAND) {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(1));
+        window.step();
+    }
+    window.run_steps(3);
+}
+
+/// Où s'écrit ce nom, sur le plan.
+fn written_at(window: &Window, name: &str) -> egui::Pos2 {
+    let places = super::modify::written(window);
+    places.iter().find(|(text, _)| text == name).unwrap().1
+}
+
+/// Les équipements glissent vers leur place ; animations réduites, ils y sont d'un coup.
+#[test]
+fn ils_glissent_sauf_si_les_animations_sont_reduites() {
+    for is_still in [false, true] {
+        let mut window = plain(&[]);
+        // Le banc les coupe de lui-même.
+        let lasts = if is_still { 0.0 } else { 0.1 };
+        window.ctx.all_styles_mut(|style| style.animation_time = lasts);
+        show_menu(&mut window);
+        halfway(&mut window);
+        let on_the_way = written_at(&window, "SRV-Web");
+        window.run_steps(30);
+        let there = written_at(&window, "SRV-Web");
+        assert_eq!(
+            (on_the_way - there).length() < 1.0,
+            is_still,
+            "{on_the_way:?} {there:?}"
+        );
+    }
+}
+
+/// Le bandeau tient dans la fenêtre, ses boutons ne se couvrent pas, et le schéma se voit en entier au-dessus.
+#[test]
+fn le_bandeau_tient_a_toutes_les_tailles() {
+    for size in [
+        [470.0, 540.0],
+        [619.0, 540.0],
+        [620.0, 540.0],
+        [900.0, 590.0],
+        [1280.0, 800.0],
+        [3440.0, 1440.0],
+    ] {
+        let mut window = open_askew(builder(Theme::Dark, size, 1.0), askew(), &[]);
+        preview(&mut window, BY_ROLE);
+        for is_before in [false, true] {
+            let all = window.ctx.content_rect();
+            let band = area(&window, BAND);
+            assert!(all.shrink(11.0).contains_rect(band), "{size:?} {band:?}");
+            let places = BUTTONS.map(|name| window.get_by_label(name).rect());
+            for (rank, place) in places.iter().enumerate() {
+                assert!(band.shrink(4.0).contains_rect(*place), "{size:?} {place:?}");
+                let mut others = places[rank + 1..].iter();
+                assert!(others.all(|other| !place.intersects(*other)), "{size:?}");
+            }
+            let said = if is_before {
+                "Avant. Rien n'est changé."
+            } else {
+                SAID
+            };
+            let text = window.get_by_label(said).rect();
+            assert!(band.contains_rect(text), "{size:?} {text:?}");
+            assert!(places.iter().all(|place| !place.intersects(text)), "{size:?}");
+            press(&mut window, "Voir avant");
+        }
+    }
+}
+
+/// Les images de l'aperçu, si `KYFTOPO_CAPTURES` dit où les écrire. Aucune fenêtre ne s'ouvre.
+#[cfg(windows)]
+mod images {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::PoisonError;
+
+    #[test]
+    fn ecrire_l_apercu() {
+        let Some(folder) = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from) else {
+            return;
+        };
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        type Act = fn(&mut Window);
+        let scenes: [(&str, Act); 7] = [
+            ("menu", |window| {
+                show_menu(window);
+                window.event(Event::PointerGone);
+            }),
+            ("apercu", |window| preview(window, BY_ROLE)),
+            ("fleche", |window| {
+                preview(window, BY_ROLE);
+                // Le serveur est tout à droite, ou presque : on cherche son nom.
+                let places = super::super::modify::written(window);
+                let (_, at) = places.iter().find(|(text, _)| text == "SRV-Web").unwrap();
+                window.event(Event::PointerMoved(*at + vec2(20.0, -16.0)));
+                window.run();
+            }),
+            ("redresser", |window| preview(window, STRAIGHTEN)),
+            ("avant", |window| {
+                preview(window, BY_ROLE);
+                press(window, "Voir avant");
+                window.event(Event::PointerGone);
+            }),
+            ("garde", |window| {
+                preview(window, BY_ROLE);
+                press(window, "Garder");
+                window.event(Event::PointerGone);
+            }),
+            ("glisse", |window| {
+                window.ctx.all_styles_mut(|style| style.animation_time = 0.1);
+                show_menu(window);
+                halfway(window);
+            }),
+        ];
+        let only = std::env::var("KYFTOPO_SCENE").unwrap_or_default();
+        for (theme, tone) in [
+            (Theme::Light, "clair"),
+            (Theme::Dark, "fonce"),
+            (Theme::Dark, "contraste"),
+        ] {
+            for size in [[470.0, 540.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+                for (name, act) in scenes {
+                    let file = format!("{name}-{tone}-{}.png", size[0]);
+                    if !only.split(',').all(|part| file.contains(part)) {
+                        continue;
+                    }
+                    let mut window = open_askew(builder(theme, size, 1.0).wgpu(), askew(), &[]);
+                    window.state_mut().draw_window(true);
+                    if tone == "contraste" {
+                        theme::set_contrast(&window.ctx, true);
+                    }
+                    settle(&mut window);
+                    act(&mut window);
+                    if name != "glisse" {
+                        settle(&mut window);
+                    }
+                    window.render().unwrap().save(folder.join(file)).unwrap();
+                }
+            }
+        }
+    }
+}

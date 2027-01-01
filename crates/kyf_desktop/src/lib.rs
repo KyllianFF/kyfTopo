@@ -44,6 +44,7 @@ mod still;
 pub mod store;
 mod strip;
 pub mod theme;
+pub mod tidying;
 pub mod title;
 mod versions;
 pub mod widgets;

@@ -12,6 +12,7 @@ mod device;
 mod history;
 mod ids;
 mod paste;
+mod place;
 mod port;
 mod ports;
 mod rename;
@@ -59,6 +60,15 @@ pub enum Command {
         objects: Vec<ObjectId>,
         /// Comment.
         how: Arrange,
+    },
+    /// Pose des équipements à des places déjà calculées, sur une seule page : rien ne bouge ailleurs. Un verrouillé reste où il est, et une
+    /// zone suit ce qu'elle contient. Un câble plié à la main suit si ses deux bouts bougent d'autant ; sinon il se retrace, et le compte
+    /// rendu le compte.
+    Place {
+        /// La page ; `None` : la première.
+        page: Option<ObjectId>,
+        /// La nouvelle place de chacun. Hors du plan, elle est ramenée au bord.
+        places: Vec<(ObjectId, Position)>,
     },
     /// Retire des équipements, avec leurs câbles et leurs agrégats, et des câbles. Un équipement verrouillé reste.
     Delete {
@@ -299,6 +309,8 @@ pub struct Report {
     pub linked: Option<Linked>,
     /// Le port arrivé seul, sans câble.
     pub port: Option<ObjectId>,
+    /// Câbles pliés à la main qui ont perdu leurs coudes : voir [`Command::Place`].
+    pub retraced: usize,
 }
 
 /// Ce qui retient un port.
@@ -554,6 +566,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
     match command {
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Arrange { objects, how } => arrange::plan(document, &chosen(document, objects)?, *how),
+        Command::Place { page, places } => place::plan(document, page.as_ref(), places),
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
         Command::Attach { kind, at, from } => attach::plan(document, kind, *at, from, ids),
