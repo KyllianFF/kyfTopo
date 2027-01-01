@@ -109,26 +109,49 @@ fn refusing(refusal: Refusal) -> Setup {
     setup
 }
 
-/// Chaque page de l'installateur, dans l'ordre des planches, puis ses imprévus.
-pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
+/// kyfTopo est ouvert : on attend qu'il se ferme.
+pub fn waiting() -> Setup {
     let mut open = survey(Situation::Update(OLD));
     open.is_open = true;
     let mut waiting = found(open);
     waiting.press(Act::Install);
+    waiting
+}
+
+/// kyfTopo vient d'être installé, avec plusieurs choses à en dire.
+pub fn installed() -> Setup {
+    done(
+        Situation::Fresh,
+        vec![Kept::StartMenu, Kept::Desktop, Kept::OwnFiles],
+    )
+}
+
+/// kyfTopo ne se lance pas depuis cette page.
+fn unlaunched(mut setup: Setup) -> Setup {
+    setup.press(Act::Open);
+    setup.hear(News::Ran(false));
+    setup
+}
+
+/// Chaque page de l'installateur, dans l'ordre des planches, puis ses imprévus.
+pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
+    let waiting = waiting();
     let mut cancelling = moved(Situation::Fresh, Step::Files, 62, true);
     cancelling.press(Act::Cancel);
     let mut broken = start();
     broken.hear(News::Broken);
-    let removing = |answer: Option<Result<(), Stop>>| {
+    let removing = |answer: Option<Result<Vec<Kept>, Stop>>| {
         let mut setup = refused_at_start(Stop::Damaged);
         setup.press(Act::Forget);
         if let Some(answer) = answer {
-            setup.hear(News::Forgotten(answer));
+            setup.hear(News::Forgotten(answer.map(|kept| Removed { kept })));
         }
         setup
     };
-    let mut removed = removing(Some(Ok(())));
+    let mut removed = removing(Some(Ok(vec![])));
     removed.hear(News::Surveyed(Ok(survey(Situation::Fresh)), None));
+    let mut partly = removing(Some(Ok(vec![Kept::Desktop, Kept::File(Item::Program)])));
+    partly.hear(News::Surveyed(Ok(survey(Situation::Fresh)), None));
     let mut broken_program = survey(Situation::Same);
     broken_program.has_program = false;
     let mut stuck = at(Situation::Fresh, &[Act::Install]);
@@ -215,6 +238,9 @@ pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
             refused_at_start(Stop::Refused(Refusal::Programs)),
         ),
         ("37-accueil-apres-retrait", removed),
+        ("38-lancement-rate", unlaunched(installed())),
+        ("39-lancement-rate-deja-la", unlaunched(at(Situation::Same, &[]))),
+        ("40-accueil-apres-retrait-partiel", partly),
     ];
     all.map(|(name, setup)| (name, installing::sheet(&setup, &home())))
         .into()

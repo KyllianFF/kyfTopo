@@ -8,14 +8,16 @@ use kyf_ui::widgets::Glyph;
 use std::path::{Path, PathBuf};
 
 pub(crate) const NOT_RUN: &str = "Windows n'a pas pu lancer kyfTopo.";
+/// Il est déjà ouvert, et n'a pas pu venir devant.
+pub(crate) const LOOK_FOR_IT: &str = "Cherchez sa fenêtre dans la barre des tâches.";
 
-/// kyfTopo est ouvert, et Windows n'a pas pu le faire venir devant.
-pub(crate) fn missed<A>(cannot_run: bool, sheet: Sheet<A>) -> Sheet<A> {
-    if !cannot_run {
-        return sheet;
+/// Si kyfTopo ne s'est pas lancé, le dit avec ce qu'il reste à faire.
+pub(crate) fn missed<A>(cannot_run: bool, next: &str, sheet: Sheet<A>) -> Sheet<A> {
+    if cannot_run {
+        sheet.trouble(NOT_RUN, Word::Plain(next.into()))
+    } else {
+        sheet
     }
-    let next = Word::Plain("Cherchez sa fenêtre dans la barre des tâches.".into());
-    sheet.trouble(NOT_RUN, next)
 }
 
 /// Les dossiers de ce compte, pour les écrire sans son nom.
@@ -75,7 +77,10 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             .text("Vos schémas et vos réglages ne changent pas.")
             .press(close)
             .press(Press::main("Réparer", Act::Install)),
-        Page::Repair => page("kyfTopo est déjà là")
+        Page::Repair => missed(
+            setup.cannot_run,
+            "Réessayez, ou réparez l'installation.",
+            page("kyfTopo est déjà là")
             .block(Block::Rows(vec![(
                 "Installée".into(),
                 vec![Word::Strong(setup.version.to_string())],
@@ -83,7 +88,8 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             .text(
                 "C'est la même version. La réparer remet tout ce que l'installation avait posé. Vos schémas et vos réglages ne \
                  changent pas.",
-            )
+            ),
+        )
             .press(close)
             .press(Press::new("Réparer", Act::Install))
             .press(Press::main("Ouvrir kyfTopo", Act::Open)),
@@ -96,6 +102,7 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
         Page::Working => working(setup),
         Page::Waiting => missed(
             setup.cannot_run,
+            LOOK_FOR_IT,
             page("kyfTopo est ouvert")
             .with(Glyph::Screen, Tone::Warning)
             .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
@@ -150,12 +157,31 @@ pub(crate) fn raised<A>(page: impl FnOnce(&str) -> Sheet<A>, who: &str, why: &st
         .text(NOTHING_CHANGED)
 }
 
+/// L'installation d'avant est retirée, et ce que le moteur en a laissé. Ses fichiers inconnus restent toujours.
+fn removed(setup: &Setup) -> Option<String> {
+    let kept = &setup.removed.as_ref()?.kept;
+    let has_shortcut = kept
+        .iter()
+        .any(|kept| matches!(kept, Kept::StartMenu | Kept::Desktop));
+    let has_file = kept
+        .iter()
+        .any(|kept| matches!(kept, Kept::File(_) | Kept::Folder));
+    let rest = match (has_shortcut, has_file) {
+        (false, false) => "",
+        (true, false) => " Un raccourci reste : Windows refuse de l'effacer.",
+        (false, true) => " Des fichiers restent dans son dossier.",
+        (true, true) => {
+            " Un raccourci reste, que Windows refuse d'effacer, et des fichiers restent dans son dossier."
+        }
+    };
+    Some(format!("{REMOVED}{rest}"))
+}
+
 /// Ce qui n'a pas changé. Une installation retirée juste avant ne se tait pas.
 fn unchanged(setup: &Setup) -> String {
-    if setup.has_removed {
-        format!("{REMOVED} Rien d'autre n'a été modifié.")
-    } else {
-        NOTHING_CHANGED.to_owned()
+    match removed(setup) {
+        Some(removed) => format!("{removed} Rien d'autre n'a été modifié."),
+        None => NOTHING_CHANGED.to_owned(),
     }
 }
 
@@ -256,10 +282,9 @@ fn versions(
 
 fn first(setup: &Setup, sheet: Sheet<Act>) -> Sheet<Act> {
     let survey = setup.survey.as_ref();
-    let sheet = if setup.has_removed {
-        sheet.text(REMOVED)
-    } else {
-        sheet
+    let sheet = match removed(setup) {
+        Some(removed) => sheet.text(removed),
+        None => sheet,
     };
     let mut sheet = sheet
         .text("Dessinez vos schémas réseau. Chacun est un fichier à vous, dans le dossier de votre choix.");
@@ -456,7 +481,12 @@ fn done(setup: &Setup, installed: &Installed) -> Sheet<Act> {
         };
         sheet = sheet.block(Block::Strip(Glyph::Info, Tone::Plain, plain(said)));
     }
-    sheet
+    let next = if *is_in_start_menu {
+        "Réessayez, ou ouvrez-le depuis le menu Démarrer."
+    } else {
+        "Réessayez, ou relancez cet installateur pour le réparer."
+    };
+    missed(setup.cannot_run, next, sheet)
         .block(Block::Rule)
         .block(Block::Soft(plain(
             "Pour le retirer un jour : Paramètres de Windows, « Applications installées ».",
@@ -475,14 +505,18 @@ fn stopped(setup: &Setup, home: &Home, stop: &Stop, page: impl Fn(&str) -> Sheet
         Some(Block::Rows(vec![("Dossier".into(), vec![Word::Mono(shown)])]))
     };
     match stop {
-        Stop::Newer(newer) => page("Une version plus récente est déjà là")
-            .block(versions("Installée", newer, "Ce fichier", &setup.version, true))
-            .text(format!(
-                "Une version plus ancienne ne remplace pas une plus récente. {}",
-                unchanged(setup)
-            ))
-            .press(close)
-            .press(Press::main("Ouvrir kyfTopo", Act::Open)),
+        Stop::Newer(newer) => missed(
+            setup.cannot_run,
+            "Réessayez, ou réparez-le avec l'installateur de sa version.",
+            page("Une version plus récente est déjà là")
+                .block(versions("Installée", newer, "Ce fichier", &setup.version, true))
+                .text(format!(
+                    "Une version plus ancienne ne remplace pas une plus récente. {}",
+                    unchanged(setup)
+                )),
+        )
+        .press(close)
+        .press(Press::main("Ouvrir kyfTopo", Act::Open)),
         Stop::ForEveryone(version) => {
             let said = version.map_or_else(String::new, |version| format!(", en version {version}"));
             page("kyfTopo est déjà installé pour tous")

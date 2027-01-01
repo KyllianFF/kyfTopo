@@ -1,7 +1,7 @@
 //! L'installateur, sans fenêtre ni disque : où l'on en est, ce que chaque bouton demande, et ce que chaque réponse change.
 
 use kyf_install::{
-    Failure, Installed, Item, Order, Progress, Refusal, Situation, Step, Stop, Survey, Version,
+    Failure, Installed, Item, Order, Progress, Refusal, Removed, Situation, Step, Stop, Survey, Version,
 };
 use std::path::{Path, PathBuf};
 
@@ -123,7 +123,7 @@ pub enum News {
     /// Un dossier est choisi, ou non.
     Chosen(Option<String>),
     /// Le retrait d'une installation illisible est fini.
-    Forgotten(Result<(), Stop>),
+    Forgotten(Result<Removed, Stop>),
     /// Le contenu de l'installateur ne s'ouvre pas.
     Broken,
     /// Windows n'a pas donné de fil au moteur : ce que l'on a demandé n'a pas commencé.
@@ -156,8 +156,8 @@ pub struct Setup {
     pub order: Order,
     /// Ce qu'il y a déjà. Vide : on n'a pas pu le savoir, et rien ne s'affirme.
     pub survey: Option<Survey>,
-    /// L'installation d'avant vient d'être retirée d'ici.
-    pub has_removed: bool,
+    /// L'installation d'avant vient d'être retirée d'ici, et voici ce qui en reste.
+    pub removed: Option<Removed>,
     /// Le dossier que Windows note.
     pub location: Option<String>,
     /// Où en est l'installation.
@@ -170,8 +170,8 @@ pub struct Setup {
     pub cannot_run: bool,
     /// La fenêtre peut se fermer.
     pub is_over: bool,
-    /// Un lancement est déjà demandé : un seul à la fois.
-    runs: bool,
+    /// La page d'où un lancement est demandé : un seul à la fois.
+    runs: Option<Page>,
     /// Elle se fermera dès que le moteur aura fini.
     leaves: bool,
     /// D'où l'on est venu lire la licence.
@@ -196,14 +196,14 @@ impl Setup {
             page,
             order: Order::default(),
             survey: None,
-            has_removed: false,
+            removed: None,
             location: None,
             progress: START,
             refusal: None,
             is_cancelling: false,
             cannot_run: false,
             is_over: false,
-            runs: false,
+            runs: None,
             leaves: false,
             before: None,
             tasks,
@@ -304,6 +304,7 @@ impl Setup {
     }
 
     fn install(&mut self) {
+        self.cannot_run = false;
         match &self.survey {
             // Rien ne s'installe sans avoir vu, et montré, ce qu'il y a déjà.
             None => self.look(),
@@ -343,12 +344,11 @@ impl Setup {
             (Page::Stopped(Stop::Newer(_)), _, Some(folder)) => Path::new(folder).join(Item::Program.name()),
             _ => return,
         };
-        if self.runs {
+        if self.runs.is_some() {
             return;
         }
-        (self.runs, self.cannot_run) = (true, false);
+        (self.runs, self.cannot_run) = (Some(self.page.clone()), false);
         self.tasks.push(Task::Run(program));
-        self.is_over = self.page != Page::Waiting;
     }
 
     /// Une réponse arrive. En retard sur la fermeture, elle ne lance plus rien.
@@ -384,7 +384,13 @@ impl Setup {
                 self.install();
             }
             News::Closed => {}
-            News::Ran(is_done) => (self.runs, self.cannot_run) = (false, !is_done),
+            News::Ran(is_done) => {
+                // Partie ailleurs entre-temps, la fenêtre garde sa nouvelle page.
+                if self.runs.take().as_ref() == Some(&self.page) {
+                    self.cannot_run = !is_done;
+                    self.is_over = is_done && self.page != Page::Waiting;
+                }
+            }
             News::Chosen(folder) => {
                 if let (Some(folder), Page::Custom) = (folder, &self.page) {
                     self.order.folder = Some(folder);
@@ -395,11 +401,14 @@ impl Setup {
             News::Forgotten(_) if self.page != Page::Removing => {}
             News::Forgotten(result) => {
                 let leaves = std::mem::take(&mut self.leaves);
-                self.has_removed |= result.is_ok();
                 match result {
-                    Ok(()) | Err(Stop::Open | Stop::Busy) if leaves => self.is_over = true,
+                    Ok(_) | Err(Stop::Open | Stop::Busy) if leaves => self.is_over = true,
+                    Ok(removed) => {
+                        self.removed = Some(removed);
+                        self.look();
+                    }
                     // Quelqu'un l'a retirée entre-temps.
-                    Ok(()) | Err(Stop::NotInstalled) => self.look(),
+                    Err(Stop::NotInstalled) => self.look(),
                     Err(stop) => self.page = Page::NotRemoved(stop),
                 }
             }
@@ -607,6 +616,7 @@ mod tests {
         assert_eq!(setup.installed(), Some(THIS));
         setup.press(Act::Open);
         assert_eq!(setup.take_tasks(), [Task::Run(done().program)]);
+        setup.hear(News::Ran(true));
         assert!(setup.is_over);
     }
 
@@ -780,6 +790,7 @@ mod tests {
         setup.press(Act::Open);
         let program = Path::new(r"C:\Essai\kyfTopo").join("kyftopo.exe");
         assert_eq!(setup.take_tasks(), [Task::Run(program)]);
+        setup.hear(News::Ran(true));
         assert!(setup.is_over);
     }
 
@@ -829,7 +840,7 @@ mod tests {
             assert_eq!(setup.page, Page::NotRemoved(Stop::Open));
             setup.press(Act::Forget);
             assert_eq!(setup.take_tasks(), [Task::Forget(r"E:\kyfTopo".to_owned())]);
-            setup.hear(News::Forgotten(Ok(())));
+            setup.hear(News::Forgotten(Ok(Removed { kept: vec![] })));
             assert_eq!(setup.take_tasks(), [Task::Survey(Order::default())]);
         }
     }

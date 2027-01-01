@@ -35,7 +35,7 @@ impl<N: Send + 'static> Line<N> {
         self.ctx.request_repaint();
     }
 
-    /// Fait ce travail ailleurs. Sans fil, `failed` le dit.
+    /// Fait ce travail ailleurs, sur un fil que personne n'attend : il dit lui-même sa fin. Sans fil, `failed` le dit.
     fn start(&self, failed: N, work: impl FnOnce(&Self) + Send + 'static) {
         let own = Self {
             ctx: self.ctx.clone(),
@@ -82,19 +82,22 @@ fn line<N>(context: &CreationContext<'_>) -> (Line<N>, Receiver<N>) {
 }
 
 /// Lance kyfTopo depuis son dossier. Déjà ouvert, il vient devant de lui-même, et le second s'arrête : `news` le dit alors, ou après
-/// [`SETTLED`] s'il reste ouvert. Faux : il ne se lance pas, ou s'arrête sur un échec.
+/// [`SETTLED`] s'il reste ouvert. Faux : il ne se lance pas, ou s'arrête sur un échec. La fenêtre qui se ferme ensuite attend cette
+/// réponse : sinon, un échec ne se verrait pas.
 fn run<N: Send + 'static>(line: &Line<N>, program: &Path, news: fn(bool) -> N) {
     let folder = program.parent().unwrap_or(program);
     // Sur ce fil : la fenêtre se ferme peut-être aussitôt après.
     let Ok(mut child) = Command::new(program).current_dir(folder).spawn() else {
         return line.say(news(false));
     };
+    // Sans fil pour le suivre, il est lancé quand même : rien ne dit qu'il échoue.
     line.start(news(true), move |line| {
         let start = Instant::now();
         let is_done = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status.success(),
                 Ok(None) if start.elapsed() < SETTLED => std::thread::sleep(GLANCE / 4),
+                // Toujours là, ou Windows ne sait plus le dire : il s'est lancé.
                 _ => break true,
             }
         };
@@ -184,7 +187,8 @@ impl Installer {
             }
             Task::ChooseFolder => {
                 let dialog = self.dialog.clone();
-                line.start(News::Chosen(None), move |line| {
+                line.start(News::Stuck, move |line| {
+                    // « Annuler » et un échec se ressemblent ici : rfd ne les sépare pas. Le dossier écrit reste, et le bouton aussi.
                     let chosen = dialog.pick_folder();
                     let chosen = chosen.map(|folder| folder.to_string_lossy().into_owned());
                     line.say(News::Chosen(chosen));
@@ -194,9 +198,11 @@ impl Installer {
             Task::Forget(folder) => {
                 line.start(News::Stuck, move |line| {
                     let done = engine().remove(&folder, Fate::Keep, &mut |_| {});
-                    line.say(News::Forgotten(done.map(|_| ())));
+                    line.say(News::Forgotten(done));
                 });
             }
+            // Le presse-papiers peut être pris par un autre programme, et egui n'en dit rien. Le silence convient : la cause est
+            // écrite sur la page, et le bouton sert encore.
             Task::Copy(text) => line.ctx.copy_text(text),
         }
     }
@@ -258,6 +264,8 @@ impl Remover {
             Task::Show(path) => line.start(News::Shown(false), move |line| {
                 line.say(News::Shown(kyf_windows::show_in_folder(&path).is_ok()));
             }),
+            // Le presse-papiers peut être pris par un autre programme, et egui n'en dit rien. Le silence convient : la cause est
+            // écrite sur la page, et le bouton sert encore.
             Task::Copy(text) => line.ctx.copy_text(text),
         }
     }

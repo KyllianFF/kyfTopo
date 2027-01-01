@@ -14,7 +14,7 @@ use kyf_install::{
     Engine, Fate, Flow, Order, RELAY, REMOVE, Refusal, Stop, SystemMachine, keep_own_program, relay,
     stand_guard,
 };
-use kyf_storage::SystemDisk;
+use kyf_storage::{Fault, SystemDisk};
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
@@ -50,9 +50,21 @@ fn misunderstood(Unknown(word): &Unknown) -> ExitCode {
 
 /// `installateur.exe`.
 pub fn installer(words: &[OsString]) -> ExitCode {
-    // Tenu jusqu'au bout : personne ne change le fichier d'où sort kyfTopo.
-    let own = keep_own_program();
-    match words::installer(words) {
+    play(words, keep_own_program(), |setup, is_held| {
+        shell::open("Installer kyfTopo", move |context| {
+            shell::Installing::new(setup, work::Installer::new(context, is_held), home())
+        })
+    })
+}
+
+/// `own` : le fichier de l'installateur, tenu jusqu'au bout ; personne ne change celui d'où sort kyfTopo. `open` ouvre la fenêtre et attend
+/// qu'elle se ferme. Il sait seulement si ce fichier est tenu : avec la garde, il pourrait la lâcher trop tôt.
+fn play<G>(
+    words: &[OsString],
+    own: Result<G, Fault>,
+    open: impl FnOnce(Setup, bool) -> ExitCode,
+) -> ExitCode {
+    let code = match words::installer(words) {
         Err(unknown) => misunderstood(&unknown),
         Ok(Wanted::Silent(order)) => silently(&order, own.is_ok()).into(),
         Ok(Wanted::Window) => {
@@ -60,12 +72,11 @@ pub fn installer(words: &[OsString]) -> ExitCode {
                 is_full: parcel::is_here(),
                 is_raised: is_raised(),
             };
-            let setup = Setup::new(version(), start);
-            shell::open("Installer kyfTopo", move |context| {
-                shell::Installing::new(setup, work::Installer::new(context, own.is_ok()), home())
-            })
+            open(Setup::new(version(), start), own.is_ok())
         }
-    }
+    };
+    drop(own);
+    code
 }
 
 fn silently(order: &Order, is_held: bool) -> Outcome {
@@ -152,4 +163,39 @@ fn window(leaving: Leaving, folder: String) -> ExitCode {
     shell::open("Désinstaller kyfTopo", move |context| {
         shell::Removing::new(leaving, work::Remover::new(context, folder), home())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kyf_storage::Cause;
+    use std::cell::Cell;
+
+    /// Dit quand on le lâche.
+    struct Witness<'a>(&'a Cell<bool>);
+
+    impl Drop for Witness<'_> {
+        fn drop(&mut self) {
+            self.0.set(true);
+        }
+    }
+
+    /// Lâché dès la fenêtre créée, l'installateur se laissait remplacer pendant qu'on le lisait.
+    #[test]
+    fn l_installateur_tient_son_fichier_jusqu_a_la_fin_de_sa_fenetre() {
+        let (is_dropped, has_opened) = (Cell::new(false), Cell::new(false));
+        let code = play(&[], Ok(Witness(&is_dropped)), |_, is_held| {
+            assert!(is_held && !is_dropped.get());
+            has_opened.set(true);
+            ExitCode::from(42)
+        });
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(42)));
+        assert!(has_opened.get() && is_dropped.get());
+        let is_told = Cell::new(false);
+        let code = play(&[], Err::<(), _>(Fault::new(Cause::Refused)), |_, is_held| {
+            is_told.set(!is_held);
+            ExitCode::SUCCESS
+        });
+        assert!(is_told.get(), "{code:?}");
+    }
 }

@@ -6,13 +6,18 @@
 
 use kyf_windows::watch::{Watched, watch};
 use pe::Program;
+use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use suite::Suite;
 
 #[path = "../../kyf_desktop/tests/programme/pe.rs"]
 mod pe;
+#[path = "vrai_installateur/suite.rs"]
+mod suite;
 
 /// Le cœur de Windows, déjà là dans tout programme. La même liste que pour kyfTopo.
 const CORE: [&str; 4] = [
@@ -46,6 +51,32 @@ fn programs() -> [(&'static str, PathBuf); 2] {
 
 fn system() -> PathBuf {
     PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32")
+}
+
+/// Le vrai essai ne tourne que chez GitHub : ce qui le mène se contrôle ici.
+#[test]
+fn une_partie_en_echec_n_arrete_pas_les_autres_et_se_redit_a_la_fin() {
+    let (tidied, played) = (Cell::new(0), Cell::new(0));
+    let tidy = || tidied.set(tidied.get() + 1);
+    let suite = Suite::new(&tidy);
+    suite.part("une", || played.set(played.get() + 1));
+    suite.part("deux", || assert_eq!(1, 2, "pas égaux"));
+    suite.skip("trois", "rien n'est installé");
+    suite.part("quatre", || played.set(played.get() + 1));
+    assert_eq!((played.get(), tidied.get()), (2, 1));
+    let end = catch_unwind(AssertUnwindSafe(|| suite.end())).unwrap_err();
+    let said = end.downcast_ref::<String>().unwrap();
+    for text in ["2 en échec", "deux : ", "pas égaux", "trois : pas essayé"] {
+        assert!(said.contains(text), "{said}");
+    }
+    assert!(!said.contains("quatre"), "{said}");
+
+    let broken = || panic!("plus de place");
+    let suite = Suite::new(&broken);
+    suite.part("cinq", || panic!("non"));
+    let end = catch_unwind(AssertUnwindSafe(|| suite.end())).unwrap_err();
+    assert!(end.downcast_ref::<String>().unwrap().contains("plus de place"));
+    Suite::new(&tidy).end();
 }
 
 #[test]

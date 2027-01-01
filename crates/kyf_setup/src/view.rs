@@ -242,7 +242,10 @@ impl View {
                             pressed = blocks::show(ui, palette, block).or(pressed);
                         });
                         if is_new && sheet.trouble == Some(rank) {
-                            shown.response.scroll_to_me(Some(Align::Max));
+                            // Plus haut que la place, il se lit depuis son début.
+                            let is_tall = shown.response.rect.height() > place.height();
+                            let side = if is_tall { Align::Min } else { Align::Max };
+                            shown.response.scroll_to_me(Some(side));
                         }
                     }
                 });

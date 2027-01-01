@@ -1,6 +1,7 @@
 //! Ce que montre une page, sans dire comment : un titre, des blocs, des boutons, et l'état du plan à gauche. Les deux programmes remplissent
 //! la même feuille ; `view` la dessine.
 
+use crate::trail::below;
 use kyf_ui::widgets::{Glyph, Look};
 use std::path::Path;
 
@@ -254,14 +255,16 @@ pub fn size(bytes: u64) -> String {
 
 /// Un dossier sans le nom du compte : ce qui se montre peut se photographier. `local` et `profile` : ceux de Windows.
 pub fn shown(folder: &Path, local: Option<&Path>, profile: Option<&Path>) -> String {
+    let text = folder.to_string_lossy();
     let known = [(local, r"%LOCALAPPDATA%"), (profile, r"%USERPROFILE%")];
     for (place, name) in known {
-        let rest = place.and_then(|place| folder.strip_prefix(place).ok());
-        if let Some(rest) = rest {
-            return Path::new(name).join(rest).display().to_string();
+        match place.and_then(|place| below(&text, &place.to_string_lossy())) {
+            Some("") => return name.to_owned(),
+            Some(rest) => return format!(r"{name}\{rest}"),
+            None => {}
         }
     }
-    folder.display().to_string()
+    text.into_owned()
 }
 
 /// « Installation » : la première lettre d'une phrase.
@@ -291,7 +294,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn un_dossier_se_montre_sans_le_nom_du_compte() {
         let (local, profile) = (
@@ -305,6 +307,12 @@ mod tests {
             ),
             (r"C:\Users\Compte\Outils", r"%USERPROFILE%\Outils"),
             (r"D:\Outils", r"D:\Outils"),
+            (r"C:\Users\Compte", "%USERPROFILE%"),
+            // Windows ne distingue ni les barres, ni les majuscules.
+            (r"c:/users/COMPTE/Outils\été", r"%USERPROFILE%\Outils\été"),
+            (r"\\?\C:\Users\Compte\Outils", r"%USERPROFILE%\Outils"),
+            // Un autre dossier, dont le nom commence pareil.
+            (r"C:\Users\Compte2\Outils", r"C:\Users\Compte2\Outils"),
         ] {
             assert_eq!(shown(Path::new(folder), Some(local), Some(profile)), text);
         }

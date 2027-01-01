@@ -1,5 +1,6 @@
 //! Où sont les schémas de l'utilisateur, d'après la liste des récents de kyfTopo. Aucun dossier n'est fouillé, aucun schéma n'est ouvert.
 
+use crate::trail;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
@@ -48,7 +49,7 @@ impl Schemas {
     /// Les dossiers, sans répétition, dans le même ordre.
     pub fn folders(&self) -> Vec<&Path> {
         let mut all = Vec::new();
-        for folder in self.paths.iter().filter_map(|path| path.parent()) {
+        for folder in self.paths.iter().filter_map(|path| trail::folder(path)) {
             if !all.contains(&folder) {
                 all.push(folder);
             }

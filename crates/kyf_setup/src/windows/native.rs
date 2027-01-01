@@ -1,7 +1,7 @@
 //! Ce que la fenêtre demande à Windows : la taille de son texte, ses animations, son contraste, et les gestes de sa barre de titre.
 
 use crate::view::View;
-use eframe::egui::{Color32, Context, Rect, ViewportCommand};
+use eframe::egui::{Color32, Context, Rect, UserAttentionType, ViewportCommand};
 use kyf_ui::theme;
 use kyf_windows::{Area, Hive, TitleBar, Zones};
 
@@ -21,6 +21,7 @@ impl Native {
     /// Écoute la barre de titre. Si Windows refuse, il montre la sienne.
     pub fn new(context: &eframe::CreationContext<'_>) -> Self {
         let ctx = &context.egui_ctx;
+        // Sans elle, Windows montre la sienne : rien à faire, donc rien à dire.
         let _ = kyf_windows::set_icon(context);
         let title = TitleBar::install(context);
         if title.is_none() {
@@ -45,10 +46,15 @@ impl Native {
         }
         if self.ground.is_none() {
             // Le désinstallateur est lancé par sa copie, que personne n'a touchée : sa fenêtre s'ouvrirait derrière les autres.
-            let _ = kyf_windows::come_front(frame);
+            if !kyf_windows::come_front(frame) {
+                // Elle se signale alors dans la barre des tâches.
+                let attention = UserAttentionType::Informational;
+                ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(attention));
+            }
         }
         let ground = theme::background(ctx);
         if self.ground.replace(ground) != Some(ground) {
+            // Refusé, un bord d'une autre couleur se voit un instant en agrandissant la fenêtre.
             let _ = kyf_windows::set_background(frame, [ground.r(), ground.g(), ground.b()]);
         }
     }

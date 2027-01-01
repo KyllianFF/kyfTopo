@@ -15,6 +15,7 @@ pub mod recents;
 pub mod removing;
 pub mod setup;
 pub mod sheet;
+mod trail;
 pub mod view;
 #[cfg(windows)]
 mod windows;

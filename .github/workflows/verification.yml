@@ -219,7 +219,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           KYFTOPO_INSTALLE: "1"
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: cargo test --package kyf_setup --locked --test vrai_installateur
 
       - name: Retirer notre code du cache

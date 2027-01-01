@@ -129,12 +129,12 @@ fn retirer_l_ancienne_se_dit_et_va_au_bout() {
         // Une réponse du premier regard, en retard, n'y change rien.
         setup.hear(News::Surveyed(Ok(survey(Situation::Fresh, false)), None));
         assert_says(&page(&setup), &["Retrait en cours"], &[]);
-        setup.hear(News::Forgotten(Ok(())));
+        setup.hear(News::Forgotten(Ok(Removed { kept: vec![] })));
         assert!(setup.is_over, "la croix vaut à la fin du retrait");
 
         // Sans la croix, tout se revoit, et la suite dit que l'ancienne est partie.
         let mut setup = begin();
-        setup.hear(News::Forgotten(Ok(())));
+        setup.hear(News::Forgotten(Ok(Removed { kept: vec![] })));
         assert!(!setup.is_over);
         assert!(matches!(setup.take_tasks()[..], [Task::Survey(_)]));
         setup.hear(News::Surveyed(Ok(survey(Situation::Fresh, false)), None));
@@ -145,6 +145,28 @@ fn retirer_l_ancienne_se_dit_et_va_au_bout() {
             &["L'installation d'avant est retirée"],
             &["Rien n'a été modifié"],
         );
+    }
+}
+
+/// Ce que Windows a refusé d'effacer se dit, au lieu de tout dire parti.
+#[test]
+fn ce_qui_reste_de_l_ancienne_se_dit() {
+    for (kept, yes, no) in [
+        (vec![], "", "reste"),
+        (vec![Kept::Desktop], "Un raccourci reste", "fichiers restent"),
+        (
+            vec![Kept::File(Item::Program)],
+            "fichiers restent",
+            "raccourci reste",
+        ),
+        (vec![Kept::Folder], "fichiers restent", "raccourci reste"),
+    ] {
+        let mut setup = start();
+        setup.hear(News::Surveyed(Err(Stop::Damaged), Some(FOLDER.to_owned())));
+        setup.press(Act::Forget);
+        setup.hear(News::Forgotten(Ok(Removed { kept })));
+        setup.hear(News::Surveyed(Ok(survey(Situation::Fresh, false)), None));
+        assert_says(&page(&setup), &["L'installation d'avant est retirée", yes], &[no]);
     }
 }
 
@@ -452,7 +474,7 @@ fn ferme_l_installateur_ne_demande_plus_rien() {
     setup.hear(News::Surveyed(Ok(survey(Situation::Fresh, false)), None));
     setup.press(Act::Install);
     setup.hear(News::Closed);
-    setup.hear(News::Forgotten(Ok(())));
+    setup.hear(News::Forgotten(Ok(Removed { kept: vec![] })));
     assert_eq!(setup.take_tasks(), []);
 }
 
@@ -532,6 +554,62 @@ fn kyftopo_ne_se_lance_qu_une_fois_a_la_fois() {
     assert_says(&page(&setup), &["pas pu lancer kyfTopo"], &[]);
     setup.press(Act::Open);
     assert!(matches!(setup.take_tasks()[..], [Task::Run(_)]));
+}
+
+/// « Ouvrir kyfTopo » : la fenêtre ne se ferme que s'il est ouvert. Sinon elle le dit, et le bouton sert encore.
+#[test]
+fn ouvrir_kyftopo_ne_ferme_la_fenetre_que_s_il_s_ouvre() {
+    let mut newer = start();
+    newer.hear(News::Surveyed(
+        Err(Stop::Newer(Version(1, 0, 0))),
+        Some(FOLDER.to_owned()),
+    ));
+    let installed = Ok(done(Situation::Fresh, true, vec![]));
+    for mut setup in [
+        after(found(Situation::Fresh, false), installed),
+        found(Situation::Same, true),
+        newer,
+    ] {
+        let title = page(&setup).title;
+        setup.press(Act::Open);
+        setup.press(Act::Open);
+        assert!(matches!(setup.take_tasks()[..], [Task::Run(_)]), "{title}");
+        assert!(!setup.is_over, "{title}");
+        setup.hear(News::Ran(false));
+        assert!(!setup.is_over, "{title}");
+        let sheet = page(&setup);
+        assert_says(&sheet, &["pas pu lancer kyfTopo"], &[]);
+        assert!(sheet.trouble.is_some() && sheet.said.contains("pas pu lancer kyfTopo"));
+        assert_eq!(sheet.title, title);
+        setup.press(Act::Open);
+        assert!(matches!(setup.take_tasks()[..], [Task::Run(_)]), "{title}");
+        assert_says(&page(&setup), &[], &["pas pu lancer kyfTopo"]);
+        setup.hear(News::Ran(true));
+        assert!(setup.is_over, "{title}");
+    }
+}
+
+/// Une réponse en retard, ou un échec d'avant, ne dit rien de la page suivante et ne la ferme pas.
+#[test]
+fn un_lancement_d_avant_ne_change_rien_a_la_suite() {
+    for is_done in [true, false] {
+        for is_late in [true, false] {
+            let mut setup = found(Situation::Same, true);
+            setup.press(Act::Open);
+            if !is_late && !is_done {
+                setup.hear(News::Ran(is_done));
+            }
+            setup.press(Act::Install);
+            assert!(matches!(setup.take_tasks()[..], [Task::Run(_), Task::Install(_)]));
+            if is_late {
+                setup.hear(News::Ran(is_done));
+            }
+            assert!(!setup.is_over);
+            setup.hear(News::Installed(Ok(done(Situation::Same, true, vec![]))));
+            assert!(!setup.is_over);
+            assert_says(&page(&setup), &[], &["pas pu lancer kyfTopo"]);
+        }
+    }
 }
 
 /// « Ouvrir mes schémas » : une demande à la fois, et un échec donne l'adresse du dossier.

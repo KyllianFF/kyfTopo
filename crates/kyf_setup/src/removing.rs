@@ -1,8 +1,9 @@
 //! Ce que dit chaque page du désinstallateur.
 
-use crate::installing::{Home, NOT_RUN, UNBOUND, blame, missed, raised, reasons, steps};
+use crate::installing::{Home, LOOK_FOR_IT, UNBOUND, blame, missed, raised, reasons, steps};
 use crate::leaving::{Act, Leaving, Page};
 use crate::sheet::{Block, Check, Plan, Press, Sheet, Tone, Word, plain, size};
+use crate::trail;
 use kyf_install::{Item, Kept, Removed, Step, Stop};
 use kyf_ui::widgets::{Glyph, Look};
 use std::path::Path;
@@ -49,6 +50,7 @@ pub fn sheet(leaving: &Leaving, home: &Home) -> Sheet<Act> {
         }
         Page::Waiting => missed(
             leaving.cannot_run,
+            LOOK_FOR_IT,
             page("kyfTopo est ouvert")
                 .with(Glyph::Screen, Tone::Warning)
                 .text("Fermez-le quand vous voulez : il vous proposera d'enregistrer ce qui ne l'est pas.")
@@ -79,12 +81,14 @@ pub fn sheet(leaving: &Leaving, home: &Home) -> Sheet<Act> {
 
 /// `Documents\Schémas` : les deux derniers noms suffisent à le retrouver.
 pub(crate) fn near(folder: &Path, home: &Home) -> String {
-    let inside = home
-        .profile
-        .as_ref()
-        .and_then(|profile| folder.strip_prefix(profile).ok())
-        .filter(|inside| !inside.as_os_str().is_empty());
-    inside.unwrap_or(folder).display().to_string()
+    let text = folder.to_string_lossy();
+    let profile = home.profile.as_ref().map(|profile| profile.to_string_lossy());
+    let inside = profile.and_then(|profile| trail::below(&text, &profile));
+    match inside {
+        // Le dossier du compte lui-même : pas de nom à dire.
+        Some("") => home.shown(folder),
+        inside => inside.unwrap_or(&text).to_owned(),
+    }
 }
 
 fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
@@ -148,10 +152,11 @@ fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
             vec![Word::Strong(said), Word::Link(link.into(), Act::Open)],
         ));
     }
-    if leaving.cannot_run {
-        let next = Word::Plain("Cochez la case pour garder vos brouillons.".into());
-        sheet = sheet.trouble(NOT_RUN, next);
-    }
+    sheet = missed(
+        leaving.cannot_run,
+        "Cochez la case pour garder vos brouillons.",
+        sheet,
+    );
     if keeps {
         sheet
             .press(Press::new("Annuler", Act::Close))
@@ -187,10 +192,10 @@ fn schemas(leaving: &Leaving, home: &Home) -> Vec<Word<Act>> {
 
 fn done(leaving: &Leaving, home: &Home, removed: &Removed, version: &str) -> Sheet<Act> {
     let paths = &leaving.schemas.paths;
-    let folder = paths.first().and_then(|path| path.parent());
+    let folder = paths.first().and_then(|path| trail::folder(path));
     // Ceux du même dossier : son nom est écrit dessous.
-    let beside = paths.iter().filter(|path| path.parent() == folder);
-    let names = beside.filter_map(|path| Some(path.file_name()?.to_string_lossy().into_owned()));
+    let beside = paths.iter().filter(|path| trail::folder(path) == folder);
+    let names = beside.filter_map(|path| Some(trail::name(path)?.to_owned()));
     let plan = Plan::Files(
         names.take(3).collect(),
         folder.map_or_else(String::new, |folder| near(folder, home)),

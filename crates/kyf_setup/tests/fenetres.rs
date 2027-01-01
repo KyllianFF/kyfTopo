@@ -4,9 +4,9 @@
 #[path = "fenetres/scenes.rs"]
 mod scenes;
 
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Theme, accesskit::Role};
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Theme, accesskit::Role};
 use egui_kittest::{Harness, HarnessBuilder, kittest::NodeT, kittest::Queryable};
-use kyf_install::{Situation, Stop, Version};
+use kyf_install::{Removed, Situation, Stop, Version};
 use kyf_setup::setup::{Act, News, Page, Setup};
 use kyf_setup::sheet::Sheet;
 use kyf_setup::view::View;
@@ -317,7 +317,10 @@ fn un_clic_ne_vaut_que_pour_sa_page() {
     wait(&mut window, 1.0);
     let pos = button(&window, "Annuler");
     mouse(&mut window, pos, true);
-    window.state_mut().setup.hear(News::Forgotten(Ok(())));
+    window
+        .state_mut()
+        .setup
+        .hear(News::Forgotten(Ok(Removed { kept: vec![] })));
     window.state_mut().setup.page = Page::Update(Version(0, 1, 0));
     wait(&mut window, 1.0);
     let pos = button(&window, "Annuler");
@@ -423,6 +426,62 @@ fn un_lancement_rate_vient_sous_les_yeux() {
         let lowest = lowest.map(|rect| rect.bottom()).fold(0.0, f32::max);
         let foot = window.get_by_label("Désinstaller et supprimer").rect().top();
         assert!(lowest > 1.0 && lowest < foot, "{lowest} sous {foot}");
+    }
+}
+
+/// Le même échec à la fin d'une installation, dans la plus petite fenêtre : il se voit, il se dit, et le bouton sert encore.
+#[test]
+fn un_lancement_rate_se_voit_a_la_fin_de_l_installation() {
+    let mut window = live(scenes::installed());
+    window.set_size(egui::vec2(470.0, 420.0));
+    window.state_mut().setup.take_tasks();
+    window.run_steps(60);
+    for times in 1..3 {
+        window.get_by_label("Ouvrir kyfTopo").click();
+        window.run_steps(60);
+        let tasks = window.state_mut().setup.take_tasks();
+        assert_eq!(tasks.len(), 1, "{times} {tasks:?}");
+        window.state_mut().setup.hear(News::Ran(false));
+        window.run_steps(60);
+        let said = window
+            .get_all_by_role(Role::Status)
+            .filter_map(|node| node.accesskit_node().label());
+        assert!(
+            said.into_iter()
+                .any(|said| said.contains("pas pu lancer kyfTopo"))
+        );
+        let strip = window.get_all_by_label_contains("pas pu lancer kyfTopo");
+        let lowest = strip.map(|node| node.rect()).filter(|rect| rect.top() > 1.0);
+        let lowest = lowest.map(|rect| rect.bottom()).fold(0.0, f32::max);
+        let foot = window.get_by_label("Ouvrir kyfTopo").rect().top();
+        assert!(lowest > 1.0 && lowest < foot, "{lowest} sous {foot}");
+    }
+}
+
+/// Avec le texte à 200 %, le bandeau est plus haut que la place : c'est son début qui se voit.
+#[test]
+fn un_lancement_rate_se_voit_aussi_en_grand() {
+    let same = scenes::found(scenes::survey(Situation::Same));
+    let waiting = scenes::waiting();
+    for (setup, name) in [
+        (scenes::installed(), "Ouvrir kyfTopo"),
+        (same, "Ouvrir kyfTopo"),
+        (waiting, "Aller à kyfTopo"),
+    ] {
+        let mut window = live(setup);
+        window.set_size(egui::vec2(470.0, 540.0));
+        window.run_steps(2);
+        window.ctx.set_zoom_factor(2.0);
+        window.run_steps(60);
+        assert_eq!(window.ctx.content_rect().width(), 235.0);
+        window.get_by_label(name).click();
+        window.run_steps(60);
+        window.state_mut().setup.hear(News::Ran(false));
+        window.run_steps(60);
+        let strips = window.get_all_by_label_contains("pas pu lancer kyfTopo");
+        let tops: Vec<f32> = strips.map(|node| node.rect().top()).collect();
+        // Sous le plan, au-dessus des boutons. Le lecteur d'écran a le sien, hors de la page : tout en haut.
+        assert!(tops.iter().any(|top| (59.0..150.0).contains(top)), "{tops:?}");
     }
 }
 
@@ -576,8 +635,13 @@ mod images {
                 ([470.0, 540.0], 1.0, "petite"),
                 ([470.0, 540.0], 2.0, "texte-200"),
             ] {
-                let mut window = open(builder(theme, size, scale).wgpu(), sheet.clone());
+                // Comme pour de vrai, un échec arrive sur une page déjà là.
+                let mut calm = sheet.clone();
+                calm.trouble = None;
+                let mut window = open(builder(theme, size, scale).wgpu(), calm);
                 theme::set_contrast(&window.ctx, is_contrast);
+                window.run();
+                window.state_mut().sheet.trouble = sheet.trouble;
                 window.run();
                 let image = window.render().unwrap();
                 image
