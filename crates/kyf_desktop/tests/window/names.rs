@@ -52,6 +52,7 @@ fn written(window: &Window) -> Vec<(String, String, bool)> {
 }
 
 const LONG: Naming = |name, _| format!("{name} du bâtiment des archives, au fond");
+#[cfg(windows)]
 const FLOORS: Naming = |_, rank| format!("Commutateur du bâtiment A, étage {rank}");
 
 /// Un nom coupé se lit en entier quand on survole l'équipement : sur le plan s'il a la place, sinon dans une bulle. Le lecteur
