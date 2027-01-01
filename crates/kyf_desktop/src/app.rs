@@ -606,8 +606,8 @@ impl App {
         asks.extend(bars.show(ui, &palette, &state));
         let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
         let top = bars.top() - EDGE + BETWEEN;
-        let drawer = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
-        self.legend.give_way(size.x, drawer);
+        let beside = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
+        self.legend.give_way(size.x, beside);
         self.legend.show(ui, &palette, self.open.session(), top, bottom);
         let loupe = self.files.title_bar.loupe();
         if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {

@@ -25,14 +25,14 @@ const SIZES: [[f32; 2]; 5] = [
 ];
 
 /// La coche dans le menu, puis ferme le menu.
-fn open_legend(window: &mut Window) {
+pub(crate) fn open_legend(window: &mut Window) {
     show(window);
     press(window, NAME);
     key(window, Key::Escape);
     settle(window);
 }
 
-fn title(window: &mut Window) {
+pub(crate) fn title(window: &mut Window) {
     let place = bar_button(window, NAME).unwrap().rect().center();
     click(window, place, Modifiers::NONE);
     settle(window);
@@ -342,7 +342,7 @@ fn le_tiroir_et_la_legende_tiennent_ensemble() {
                 assert!(!legend.intersects(area(&window, "Outils")), "{what}");
             }
             // Sans la place pour les deux, elle se plie : l'équipement se voit toujours.
-            assert_eq!(legend.width() < 110.0, size[0] < 900.0, "{what}");
+            assert_eq!(legend.width() < 110.0, size[0] < 1280.0, "{what}");
             let small = area(&window, "Équipement choisi");
             assert!(
                 !is_shown(&window, "Équipement choisi") || !small.intersects(legend),
@@ -365,18 +365,140 @@ fn le_tiroir_et_la_legende_tiennent_ensemble() {
     }
 }
 
-/// Pliée pour le tiroir, un clic sur son titre la déplie, et un autre la plie pour de bon.
+pub(crate) fn is_folded(window: &Window) -> bool {
+    assert!(is_shown(window, NAME));
+    area(window, NAME).width() < 110.0
+}
+
+/// Ferme le tiroir.
+fn leave(window: &mut Window) {
+    window.get_by_label("Fermer les propriétés").click();
+    window.run();
+    settle(window);
+    assert!(!is_shown(window, DRAWER));
+}
+
+fn resize(window: &mut Window, size: [f32; 2]) {
+    window.set_size(size.into());
+    window.run();
+    settle(window);
+}
+
+/// Elle se plie dès l'image où le tiroir arrive, s'il reste moins de 320 au plan. D'un équipement à l'autre, elle ne bouge pas.
 #[test]
-fn pliee_pour_le_tiroir_elle_s_ouvre_d_un_clic() {
-    let mut window = plain([620.0, 540.0]);
+fn elle_se_plie_avec_le_tiroir_et_n_en_bouge_plus() {
+    // 320 au plan, la légende, le tiroir et leurs marges : 964.
+    for (width, folds) in [(900.0, true), (963.0, true), (964.0, false), (1280.0, false)] {
+        let mut window = plain([width, 700.0]);
+        open_legend(&mut window);
+        let own = id(&window, "SW-Core");
+        window.state_mut().session_mut().select(Some(own));
+        window.key_press_modifiers(Modifiers::ALT, Key::Enter);
+        let mut count = 0;
+        while !is_shown(&window, DRAWER) {
+            assert!(!is_folded(&window), "{width}");
+            window.step();
+            count += 1;
+            assert!(count < 20);
+        }
+        assert_eq!(is_folded(&window), folds, "{width} : à la même image");
+        for name in ["PC-101", "SW-Etage1", "SW-Core"] {
+            let own = id(&window, name);
+            window.state_mut().session_mut().select(Some(own));
+            for _ in 0..40 {
+                window.step();
+                assert!(is_shown(&window, DRAWER), "{width} {name}");
+                assert_eq!(is_folded(&window), folds, "{width} {name}");
+            }
+        }
+    }
+}
+
+/// Seul le tiroir fait glisser le plan : il va au même endroit avec ou sans elle, et rien ne bouge quand on la plie ou la déplie.
+#[test]
+fn elle_ne_deplace_jamais_le_plan() {
+    for size in [[620.0, 540.0], [900.0, 700.0], [1280.0, 800.0]] {
+        for name in ["SW-Core", "Tel-201"] {
+            let slid = [false, true].map(|has_legend| {
+                let mut window = plain(size);
+                if has_legend {
+                    open_legend(&mut window);
+                }
+                let own = id(&window, name);
+                window.state_mut().session_mut().select(Some(own));
+                alt_enter(&mut window);
+                settle(&mut window);
+                let there = view(&window);
+                if has_legend {
+                    for _ in 0..2 {
+                        title(&mut window);
+                        assert_eq!(view(&window), there, "{size:?} {name} : au clic");
+                    }
+                }
+                there
+            });
+            assert_eq!(slid[0], slid[1], "{size:?} {name}");
+        }
+    }
+}
+
+/// Rouverte à la main, elle le reste jusqu'à la fermeture du tiroir, même si la fenêtre change de taille. Au suivant, elle se plie encore.
+#[test]
+fn rouverte_a_la_main_elle_le_reste_avec_le_tiroir() {
+    let mut window = plain([900.0, 700.0]);
     open_both(&mut window, "SW-Core");
+    assert!(is_folded(&window));
     title(&mut window);
-    assert!(is_shown(&window, DRAWER) && area(&window, NAME).width() > 200.0);
-    title(&mut window);
-    assert!(area(&window, NAME).width() < 110.0);
-    window.state_mut().session_mut().select(None);
-    settle(&mut window);
-    assert!(!is_shown(&window, DRAWER) && area(&window, NAME).width() < 110.0);
+    assert!(!is_folded(&window) && is_shown(&window, DRAWER));
+    for name in ["PC-101", "SW-Core"] {
+        let own = id(&window, name);
+        window.state_mut().session_mut().select(Some(own));
+        settle(&mut window);
+        assert!(!is_folded(&window), "{name}");
+    }
+    for width in [1280.0, 900.0] {
+        resize(&mut window, [width, 700.0]);
+        assert!(is_shown(&window, DRAWER) && !is_folded(&window), "{width}");
+    }
+    leave(&mut window);
+    assert!(!is_folded(&window));
+    open_both(&mut window, "SW-Core");
+    assert!(is_folded(&window), "au tiroir suivant");
+}
+
+/// Elle ne se rouvre seule que si c'est l'application qui l'a pliée, et le lecteur d'écran n'en dit rien.
+#[test]
+fn elle_ne_se_rouvre_que_si_l_application_l_a_pliee() {
+    let said = |window: &Window| {
+        let nodes = window.root().children_recursive();
+        let live = nodes.filter(|node| node.accesskit_node().live() != egui::accesskit::Live::Off);
+        let texts = live.filter_map(|node| node.accesskit_node().label().or(node.accesskit_node().value()));
+        texts.filter(|text| text.contains(NAME)).count()
+    };
+    // Pliée avant le tiroir, ou pendant.
+    for before in [true, false] {
+        let mut window = plain([900.0, 700.0]);
+        open_legend(&mut window);
+        if before {
+            title(&mut window);
+        }
+        open_both(&mut window, "SW-Core");
+        assert!(is_folded(&window));
+        assert_eq!(said(&window), 0);
+        if !before {
+            title(&mut window);
+            title(&mut window);
+            assert!(is_folded(&window));
+        }
+        leave(&mut window);
+        assert!(is_folded(&window), "{before} : pliée à la main");
+        title(&mut window);
+        open_both(&mut window, "SW-Core");
+        assert!(is_folded(&window));
+        leave(&mut window);
+        assert!(!is_folded(&window), "{before} : pliée par l'application");
+        assert_eq!(said(&window), 0);
+    }
 }
 
 /// Le plan glisse pour le tiroir, mais ne pousse pas l'équipement sous la légende, même si son texte est trop long pour la place.
@@ -443,7 +565,7 @@ fn tout_voir_laisse_la_place_a_la_legende_et_au_tiroir() {
             let (icon, text) = places(&window, &name);
             let whole = text.map_or(icon, |text| icon.union(text));
             assert!(
-                whole.left() >= legend.right() && whole.right() <= drawer.left(),
+                !whole.intersects(legend) && whole.right() <= drawer.left(),
                 "{size:?} {name} {whole:?} {legend:?} {drawer:?}"
             );
         }

@@ -5,7 +5,7 @@ use crate::bar::EDGE;
 use crate::cables::sample;
 use crate::ports::is_low;
 use crate::theme::{self, Palette, RADIUS_TOUCH, TEXT, regular, strong};
-use crate::widgets::{Button, Look, clip_node, focus_ring, island, menu_rule, scroll_style, written};
+use crate::widgets::{Button, Look, clip_node, faint, focus_ring, island, menu_rule, scroll_style, written};
 use eframe::egui::{
     self, Align2, CornerRadius, EventFilter, Key, Modifiers, PointerButton, Rect, Response, ScrollArea,
     Sense, Stroke, StrokeKind, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -20,7 +20,7 @@ pub const WIDTH: f32 = 232.0;
 /// Ce que son cadre et sa marge prennent de chaque côté.
 const FRAME: f32 = 5.0;
 /// La place du plan, au moins, pour que « Tout voir » se fasse à côté d'elle. En dessous, elle en couvre un coin.
-const ROOM: f32 = 240.0;
+const ROOM: f32 = 320.0;
 /// Hauteur de son titre, et d'une ligne.
 const TITLE: f32 = 24.0;
 const ROW: f32 = 23.0;
@@ -38,10 +38,12 @@ const CHEVRON: f32 = 14.0;
 pub struct Panel {
     is_on: bool,
     is_folded: bool,
-    /// Le tiroir est ouvert et ne lui laisse pas sa place.
+    /// Le panneau de droite ne lui laisse pas sa place.
     is_squeezed: bool,
-    /// Pliée pour cela : elle cacherait l'équipement que le tiroir montre. Un clic sur son titre la déplie quand même.
+    /// Pliée pour cela, par l'application : elle se rouvre quand ce panneau s'en va. Ce n'est pas un choix de l'utilisateur.
     gives_way: bool,
+    /// Ouverte à la main à côté de ce panneau : elle le reste tant qu'il est là.
+    is_kept: bool,
     /// Tous les VLAN se montrent, même au-delà de [`words::MOST`].
     is_whole: bool,
     /// Le bouton qui vient de remplacer un autre prend le clavier.
@@ -63,11 +65,12 @@ impl Panel {
         *self = Self {
             is_on,
             is_folded: is_low(window),
+            is_kept: true,
             ..Self::default()
         };
     }
 
-    /// Ce qu'elle prend au plan à gauche, avec sa marge. `right` : ce que le tiroir prend déjà à droite. Zéro si elle est fermée ou pliée,
+    /// Ce qu'elle prend au plan à gauche, avec sa marge. `right` : ce qui est déjà pris à droite. Zéro si elle est fermée ou pliée,
     /// ou s'il ne resterait pas assez de plan à côté d'elle.
     pub fn takes(&self, window: f32, right: f32) -> f32 {
         let opens = self.is_on && !self.is_folded;
@@ -78,12 +81,14 @@ impl Panel {
         }
     }
 
-    /// Le tiroir vient de s'ouvrir, de se fermer ou de changer de taille : elle se plie s'il ne lui laisse pas sa place, puis se rouvre.
-    /// `drawer` : ce qu'il prend à droite, s'il est ouvert.
-    pub fn give_way(&mut self, window: f32, drawer: Option<f32>) {
-        let is_squeezed = drawer.is_some_and(|right| !has_room(window, right));
+    /// À chaque image, avant de la poser. `beside` : ce que prend à droite le panneau ouvert à côté du plan, quel qu'il soit ; zéro s'il est
+    /// en bas. Elle se plie avec lui s'il ne lui laisse pas sa place, et se rouvre quand il s'en va.
+    pub fn give_way(&mut self, window: f32, beside: Option<f32>) {
+        let is_squeezed = beside.is_some_and(|right| !has_room(window, right));
+        self.is_kept &= beside.is_some();
         if is_squeezed != self.is_squeezed {
-            (self.is_squeezed, self.gives_way) = (is_squeezed, is_squeezed);
+            self.is_squeezed = is_squeezed;
+            self.gives_way = is_squeezed && !self.is_kept;
         }
     }
 
@@ -101,7 +106,8 @@ impl Panel {
         };
         // Trop longue, elle défile à partir de la moitié de la fenêtre.
         let tall = (ui.max_rect().height() / 2.0).min(bottom - top) - TITLE - 2.0 * FRAME;
-        let is_shut = self.is_folded || self.gives_way || tall < LEAST;
+        let is_stuck = tall < LEAST;
+        let is_shut = self.is_folded || self.gives_way || is_stuck;
         island(
             ui,
             palette,
@@ -111,9 +117,9 @@ impl Panel {
             |ui| {
                 ui.set_max_width(WIDTH - 2.0 * FRAME);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                let title = self.title(ui, palette, is_shut);
+                let title = self.title(ui, palette, is_shut, is_stuck);
                 if title.clicked() {
-                    (self.is_folded, self.gives_way) = (!is_shut, false);
+                    (self.is_folded, self.gives_way, self.is_kept) = (!is_shut, false, is_shut);
                     ui.ctx().request_repaint();
                 }
                 if is_shut {
@@ -137,18 +143,23 @@ impl Panel {
         self.known = Some((version, legend));
     }
 
-    /// Le titre, qui la plie et la déplie. Pliée, elle n'a que sa largeur.
-    fn title(&self, ui: &mut Ui, palette: &Palette, is_shut: bool) -> Response {
+    /// Le titre, qui la plie et la déplie. Pliée, elle n'a que sa largeur. `is_stuck` : rien ne tiendrait dessous, il ne fait rien.
+    fn title(&self, ui: &mut Ui, palette: &Palette, is_shut: bool, is_stuck: bool) -> Response {
         let galley = ui
             .painter()
             .layout_no_wrap(words::NAME.to_owned(), strong(TEXT), palette.ink);
         let least = SIGN.0 + galley.size().x + 8.0 + CHEVRON + 4.0;
         let width = if is_shut { least } else { WIDTH - 2.0 * FRAME };
-        let (rect, response) = ui.allocate_exact_size(vec2(width, TITLE), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words::NAME));
+        let sense = if is_stuck {
+            Sense::focusable_noninteractive()
+        } else {
+            Sense::click()
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, TITLE), sense);
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, !is_stuck, words::NAME));
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_expanded(!is_shut));
-        let ink = if response.hovered() {
+        let ink = if response.hovered() && !is_stuck {
             ui.painter().rect_filled(rect, RADIUS_TOUCH, palette.active);
             palette.on_active
         } else {
@@ -159,7 +170,7 @@ impl Panel {
         let middle = pos2(rect.right() - 4.0 - CHEVRON / 2.0, rect.center().y);
         // La flèche dit ce que fera le clic : vers le bas, elle se déplie.
         let (side, tip) = if is_shut { (-1.75, 1.75) } else { (1.75, -1.75) };
-        let line = Stroke::new(1.5, ink);
+        let line = Stroke::new(1.5, if is_stuck { faint(palette).1 } else { ink });
         for across in [-3.5, 3.5] {
             let ends = [middle + vec2(across, side), middle + vec2(0.0, tip)];
             ui.painter().line_segment(ends, line);
@@ -256,7 +267,7 @@ impl Panel {
     }
 }
 
-/// Vrai s'il reste assez de plan à côté d'elle. `right` : ce que le tiroir prend à droite.
+/// Vrai s'il reste assez de plan à côté d'elle. `right` : ce qui est pris à droite.
 fn has_room(window: f32, right: f32) -> bool {
     window - 4.0 * EDGE - right - WIDTH - EDGE >= ROOM
 }
