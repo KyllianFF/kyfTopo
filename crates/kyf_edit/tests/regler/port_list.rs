@@ -140,7 +140,7 @@ fn une_declaration_se_joint_au_pas_du_port() {
     history.push(patch.clone());
     assert_eq!(
         history.join(patch.clone()),
-        Err(patch),
+        Err(Box::new(patch)),
         "un objet ne se joint pas"
     );
     let (one, patch) = apply(&wired, &declare(42, "Vidéo"));
