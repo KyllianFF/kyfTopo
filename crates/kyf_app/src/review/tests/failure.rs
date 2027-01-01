@@ -58,10 +58,53 @@ fn un_coeur_sans_double_est_un_point_unique_de_panne() {
     assert_eq!(
         [&*found[0].reason, &*found[1].reason],
         [
-            "Sa panne coupe 5 équipements d'Internet. Un second pare-feu, relié aux mêmes voisins, l'évite.",
-            "Sa panne coupe 4 équipements d'Internet. Un second cœur, relié aux mêmes voisins, l'évite.",
+            "Sur ce schéma, sa panne coupe 5 équipements d'Internet. Pour l'éviter : un second pare-feu relié aux mêmes voisins, et la bascule réglée entre les deux.",
+            "Sur ce schéma, sa panne coupe 4 équipements d'Internet. Pour l'éviter : un second cœur relié aux mêmes voisins, et la bascule réglée entre les deux.",
         ]
     );
+    for (kind, second) in [
+        ("routeur", "un second routeur relié"),
+        ("switch", "un second switch relié"),
+        ("switch-distribution", "un second switch relié"),
+        ("modem", "un second équipement relié"),
+    ] {
+        let (mut devices, links) = network("I-C C-S1 C-S2 S1-a S2-b");
+        devices[1].kind = device(kind, "C").kind;
+        let found = reviewed(devices, links);
+        assert!(found[0].reason.contains(second), "{kind} : {found:?}");
+    }
+}
+
+/// L'écran dit « pas vérifiées » sans rien deviner.
+#[test]
+fn la_revue_dit_si_les_pannes_sont_verifiees() {
+    let outages = |(devices, links): (Vec<Device>, Vec<Link>)| {
+        whole(Document::new("Essai", devices, links).unwrap()).outages
+    };
+    let of = |cables: &str| outages(network(cables));
+    assert_eq!(of(STAR), Outages::Checked);
+    // Rien à redire, mais tout est vu. Un panneau, ou un opérateur, mène au pare-feu.
+    for cables in ["I-F1 F1-a", "I-P1 P1-F1", "I-O1 O1-F1", "I-a I2-F1"] {
+        assert_eq!(of(cables), Outages::Checked, "{cables}");
+    }
+    for cables in ["F1-S1 S1-a", "O1-F1 F1-S1"] {
+        assert_eq!(of(cables), Outages::NoInternet, "{cables}");
+    }
+    // Seul, relié à un poste, ou à côté du réseau.
+    let alone = (vec![device("internet", "I"), device("switch", "S")], Vec::new());
+    assert_eq!(outages(alone), Outages::Unlinked);
+    for cables in ["I-a", "I-O1", "I-a F1-S1 S1-b"] {
+        assert_eq!(of(cables), Outages::Unlinked, "{cables}");
+    }
+    // Un répartiteur, une passerelle ou un contrôleur ne fait pas passer le réseau : rien derrière n'est examiné.
+    for own in ["R1", "V1", "W1"] {
+        let cables = format!("I-{own} {own}-C1 C1-S1 C1-S2");
+        assert_eq!(of(&cables), Outages::Unlinked, "{cables}");
+    }
+    // Une console ne porte pas le réseau.
+    let (devices, mut links) = network(STAR);
+    links[0].medium = Medium::Console;
+    assert_eq!(outages((devices, links)), Outages::Unlinked);
 }
 
 #[test]
@@ -81,7 +124,7 @@ fn counts(cables: &str) -> Vec<(String, usize)> {
     let found = reviewed(devices, links);
     let count = |finding: &Finding| {
         let words: Vec<&str> = finding.reason.split(' ').collect();
-        (finding.devices[0].to_string(), words[3].parse().unwrap())
+        (finding.devices[0].to_string(), words[6].parse().unwrap())
     };
     found.iter().map(count).collect()
 }
@@ -167,7 +210,9 @@ fn ce_qui_fait_passer_le_reseau_reste_un_chemin() {
     links[2].medium = Medium::Radio;
     let found = reviewed(devices, links);
     assert!(
-        found[0].reason.starts_with("Sa panne coupe 6 équipements"),
+        found[0]
+            .reason
+            .starts_with("Sur ce schéma, sa panne coupe 6 équipements"),
         "{found:?}"
     );
 }
@@ -278,7 +323,9 @@ fn ce_qui_n_est_pas_un_equipement_reseau_ne_tombe_pas_en_panne() {
     let (devices, links) = network("I-C C-P1 P1-S1 C-S2 S1-a S2-b C-O1");
     let found = reviewed(devices, links);
     assert!(
-        found[0].reason.starts_with("Sa panne coupe 4 équipements"),
+        found[0]
+            .reason
+            .starts_with("Sur ce schéma, sa panne coupe 4 équipements"),
         "{found:?}"
     );
 }
@@ -317,7 +364,7 @@ fn un_chemin_de_secours_se_respecte() {
     };
     let count = |count| {
         format!(
-            "Sa panne coupe {count} équipements d'Internet. Un second cœur, relié aux mêmes voisins, l'évite."
+            "Sur ce schéma, sa panne coupe {count} équipements d'Internet. Pour l'éviter : un second cœur relié aux mêmes voisins, et la bascule réglée entre les deux."
         )
     };
     assert_eq!(hanging(Medium::Copper, false), count(6));
@@ -495,12 +542,20 @@ fn retirer_un_equipement_donne_le_meme_compte() {
             let (a, b) = (id(&a.to_string()), id(&b.to_string()));
             Link::new(id(&format!("l{rank}")), a, b, Medium::Copper)
         });
-        let found = reviewed(devices.clone(), links.collect());
+        let found = whole(Document::new("Essai", devices.clone(), links.collect()).unwrap());
+        let serves = (0..count).any(|rank| served[rank] && is_network(rank));
+        let outages = match serves {
+            true => Outages::Checked,
+            false if sources.is_empty() => Outages::NoInternet,
+            false => Outages::Unlinked,
+        };
+        assert_eq!(found.outages, outages);
+        let found = found.findings;
         let found: Vec<(String, bool)> = found
             .iter()
             .zip(&expected)
             .map(|(finding, (lost, _))| {
-                let start = format!("Sa panne coupe {lost} équipements");
+                let start = format!("Sur ce schéma, sa panne coupe {lost} équipements");
                 (finding.id.clone(), finding.reason.starts_with(&start))
             })
             .chain(

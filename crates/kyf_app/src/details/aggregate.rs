@@ -26,7 +26,7 @@ pub(super) fn cable_notes(document: &Document, link: &Link, owners: [Option<&Agg
         let device = document.device(device).map_or("", |device| &device.name);
         let whose = match &*quoted(device) {
             "" => "d'un équipement sans nom".to_owned(),
-            _ => format!("de {}", quoted(device_named(device))),
+            _ => format!("de {}", quoted(&device_named(device))),
         };
         format!("{} {whose}", quoted(&one.name)).trim_start().to_owned()
     };

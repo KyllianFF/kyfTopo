@@ -128,6 +128,10 @@ jobs:
         shell: bash
         run: cargo tree --package kyf_desktop --locked --invert accesskit_windows | grep accesskit_windows
 
-      # Pas de programme à télécharger ici : il lui faut d'abord les avis de licence de toutes ses dépendances (lot 7).
+      # Sous Windows : les avis de la bibliothèque standard viennent de ce Rust-là, et tous les paquets du programme sont déjà ici.
+      - name: Avis de licence à jour
+        run: cargo xtask licences --verifier
+
+      # Pas encore de programme à télécharger (lot 7). Il partira avec docs/AVIS-DE-LICENCE.txt.
       - name: Retirer notre code du cache
         run: cargo clean --workspace

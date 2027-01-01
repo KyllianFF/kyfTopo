@@ -9,7 +9,7 @@ use std::net::IpAddr;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceDetails<'a> {
     /// Son nom, ou ce qui en tient lieu : pour l'en-tête. Le champ prend [`Device::name`].
-    pub title: &'a str,
+    pub title: String,
     /// Le nom de son type.
     pub kind: &'static str,
     /// Il est verrouillé. Tous ses champs se règlent quand même.
