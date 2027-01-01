@@ -22,6 +22,20 @@ impl Session {
         self.document.device(self.alone()?)
     }
 
+    /// L'équipement à qui « Poser et relier » propose de se relier : celui qui est choisi, s'il est seul. Juste après une pose reliée,
+    /// c'est encore celui d'où elle partait, pour en relier plusieurs de suite.
+    pub fn start(&self) -> Option<&Device> {
+        let own = self.selected()?;
+        let from = self.chained.as_ref().filter(|(posed, _)| *posed == own.id);
+        from.and_then(|(_, from)| self.document.device(from))
+            .or(Some(own))
+    }
+
+    /// L'utilisateur désigne lui-même ce qui est choisi, même s'il l'était déjà : le prochain câble partira de là.
+    pub(crate) fn forget_start(&mut self) {
+        self.chained = None;
+    }
+
     /// L'objet choisi, s'il est seul.
     pub(super) fn alone(&self) -> Option<&ObjectId> {
         match self.selection.as_slice() {
@@ -39,6 +53,7 @@ impl Session {
     pub fn select_only(&mut self, ids: impl IntoIterator<Item = ObjectId>) {
         let selection = existing(&self.document, ids);
         if self.selection != selection {
+            self.chained = None;
             self.selection = selection;
             self.refocus();
         }

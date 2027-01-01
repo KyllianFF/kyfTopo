@@ -12,6 +12,7 @@ pub mod dialogs;
 pub mod drawings;
 mod echo;
 mod exporting;
+mod ghost;
 pub mod home;
 mod importing;
 mod input;
