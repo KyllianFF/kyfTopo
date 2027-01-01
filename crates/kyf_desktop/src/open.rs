@@ -160,7 +160,7 @@ mod tests {
         open.tabs.seek_recents();
         let mut demands = open.tabs.tick(Duration::ZERO).into_iter();
         let given = demands.find_map(|demand| match demand {
-            Demand::Shelf(ShelfJob::Trim(given)) => Some(given),
+            Demand::Shelf(ShelfJob::Trim(_, given)) => Some(given),
             _ => None,
         });
         let own: fn(Duration) -> Moment = local;

@@ -3,6 +3,7 @@
 mod files;
 mod home;
 mod past;
+mod preferences;
 mod review;
 mod typing;
 
@@ -28,6 +29,7 @@ use crate::notice::{Notices, Pressed};
 use crate::open::Open;
 use crate::plug;
 use crate::ports::{self, Ports};
+use crate::preferences::{self as page, Preferences};
 use crate::properties::Properties;
 use crate::rename::{Named, Rename, Small, Then};
 use crate::review::{Review, Travel};
@@ -192,6 +194,11 @@ pub struct App {
     meter: Meter,
     measures: bool,
     settings: Settings,
+    /// La page « Paramètres », et où le clavier revient ensuite.
+    preferences: Preferences,
+    returns: Option<preferences::Return>,
+    /// kyfTopo a dit qu'un réglage ne s'écrit pas.
+    is_unsaved: bool,
     graphics: String,
     fitted: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
@@ -313,6 +320,9 @@ impl App {
             meter: Meter::default(),
             measures: false,
             settings: Settings::default(),
+            preferences: Preferences::default(),
+            returns: None,
+            is_unsaved: false,
             graphics,
             fitted: false,
             keyboard: None,
@@ -438,8 +448,18 @@ impl App {
             self.act_on_tabs(asks, ui.ctx());
         }
         self.files.title_bar.strip.is_home = self.home.is_open();
-        let page = ui.layer_id().id;
-        echo::shows(ui.ctx(), page, self.home.is_open().then(|| page.with("Accueil")));
+        self.files.title_bar.is_covered = self.preferences.is_open();
+        let layer = ui.layer_id().id;
+        if self.preferences.is_open() {
+            page::shows(ui.ctx(), layer);
+            self.show_settings(ui, &palette);
+            return;
+        }
+        echo::shows(
+            ui.ctx(),
+            layer,
+            self.home.is_open().then(|| layer.with("Accueil")),
+        );
         if self.home.is_open() {
             self.show_home(ui, &palette);
             return;
@@ -632,7 +652,7 @@ impl App {
             let room = ui.max_rect().with_max_x(ui.max_rect().right() - bars.right());
             let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
-            let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
+            let (pressed, has_keyboard) = self.notices.show(ui, &palette, Some(version), hint, room);
             self.answer_message(pressed, ui.ctx());
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);
@@ -1656,6 +1676,6 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         #[cfg(windows)]
         self.native.leave();
-        self.finish_files();
+        self.leave_files();
     }
 }

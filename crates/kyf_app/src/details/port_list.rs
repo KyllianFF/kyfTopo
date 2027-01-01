@@ -1,0 +1,553 @@
+//! L'onglet « Ports » : la liste des ports d'un équipement, et celui que l'on y déplie.
+
+use super::aggregate::port_notes;
+use super::socket::{is_socket, plain_name};
+use super::{MODES, device_named, port_named, quoted, whole_port_name};
+use crate::texts::{Notice, count, plain};
+use kyf_edit::{PortBlock, PortChoice, PortUse, port_use, vlan_owner};
+use kyf_layout::tint;
+use kyf_model::{
+    Aggregate, Color, Document, Interface, ObjectId, PortMode, PortVlans, Speed, VlanId, VlanList, fold,
+    one_line,
+};
+use kyf_scene::Token;
+use std::collections::{HashMap, HashSet};
+
+/// À la place d'une valeur absente.
+pub const ABSENT: &str = "—";
+/// Les titres des colonnes.
+pub const COLUMNS: [&str; 5] = ["Port", "Mode", "VLAN", "Débit", "Relié à"];
+/// La case d'en-tête.
+pub const ALL_PORTS: &str = "Tous les ports";
+/// La façade, pour le lecteur d'écran.
+pub const FRONT: &str = "Façade";
+/// Le bouton qui ajoute un port.
+pub const ADD_PORT: &str = "Ajouter un port";
+/// Pourquoi il est gris.
+pub const TOO_MANY_PORTS: &str = "Un équipement a 4\u{202f}096 ports au plus.";
+/// Celui qui en retire un.
+pub const REMOVE_PORT: &str = "Retirer le port";
+/// Les boutons des ports choisis, et leur croix.
+pub const ACCESS_FOR: &str = "Accès VLAN…";
+/// Voir [`ACCESS_FOR`].
+pub const TRUNK_FOR: &str = "Trunk…";
+/// Voir [`ACCESS_FOR`].
+pub const UNCHECK: &str = "Ne plus choisir ces ports";
+/// Écrit ce qui est tapé pour les ports choisis.
+pub const APPLY: &str = "Appliquer";
+/// Coupe un port, ou le rétablit.
+pub const DISABLE: &str = "Désactiver";
+/// Voir [`DISABLE`].
+pub const ENABLE: &str = "Activer";
+/// Le choix du mode.
+pub const MODE: &str = "Mode";
+/// Un port coupé.
+pub const DISABLED: &str = "désactivé";
+/// L'exemple en gris d'une liste de VLAN.
+pub const TAGGED_EXAMPLE: &str = "Exemple : 10,20,30-40";
+/// L'exemple en gris d'un VLAN.
+pub const ACCESS_EXAMPLE: &str = "Exemple : 10";
+/// Le bouton qui déclare un VLAN, et le choix de sa couleur.
+pub const DECLARE: &str = "Déclarer";
+/// Voir [`DECLARE`].
+pub const COLOR: &str = "Couleur";
+/// Les couleurs proposées pour un VLAN, et leur nom.
+pub const COLORS: [(Color, &str); 7] = [
+    (Color([0x1f, 0x62, 0xb0]), "Bleu"),
+    (Color([0x6a, 0x3f, 0xb0]), "Violet"),
+    (Color([0xa3, 0x5a, 0x00]), "Orange"),
+    (Color([0x16, 0x7a, 0x5a]), "Vert"),
+    (Color([0xc0, 0x39, 0x2b]), "Rouge"),
+    (Color([0xb7, 0x95, 0x0b]), "Olive"),
+    (Color([0x4b, 0x55, 0x63]), "Gris"),
+];
+
+/// Un autre bout de câble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Towards {
+    /// Son équipement.
+    pub device: ObjectId,
+    /// « FW-1 · x1 ».
+    pub text: String,
+}
+
+/// Un port dans la liste.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortLine {
+    /// Le port.
+    pub id: ObjectId,
+    /// Son nom, entier.
+    pub name: String,
+    /// Le mode qui compte : celui de son agrégat s'il en a un.
+    pub mode: Option<PortMode>,
+    /// Ses VLAN, comme sur le plan : « 10 », « 10,20 », ou « U 99 · T 10,20 ». Vide sans VLAN.
+    pub vlans: String,
+    /// Son débit, en court : « 10G ». Vide s'il n'est pas dit.
+    pub speed: String,
+    /// Les autres bouts de ses câbles.
+    pub towards: Vec<Towards>,
+    /// Ce qu'il est : « libre », « relié », « agrégat Po1 »…
+    pub state: String,
+    /// Un câble y est, ici ou sur une autre page.
+    pub is_wired: bool,
+    /// Ni câble, ni agrégat : il se branche à ce que l'on veut.
+    pub is_free: bool,
+    /// Il est coupé.
+    pub is_disabled: bool,
+    /// Il a une prise sur l'appareil : sa place est sur la façade. Un VLAN, une boucle ou un tunnel n'en a pas.
+    pub is_socket: bool,
+    /// Ce que le filtre cherche dans ses mots, puis dans ses VLAN.
+    words: Vec<String>,
+    ranges: Vec<(u16, u16)>,
+}
+
+impl PortLine {
+    /// Ce qui s'écrit sous « Relié à » : l'autre bout, ou ce qui tient lieu de câble. Le nombre : combien d'autres bouts en plus.
+    pub fn link(&self) -> (&str, usize) {
+        match &*self.towards {
+            [first, more @ ..] => (&first.text, more.len()),
+            [] if self.is_free => (ABSENT, 0),
+            [] => (&self.state, 0),
+        }
+    }
+
+    /// Le nom de son mode, vide s'il n'en a pas.
+    pub fn mode_name(&self) -> &'static str {
+        mode_name(self.mode)
+    }
+
+    /// Ce qu'en dit le lecteur d'écran : « Port 1/1, relié à FW-1 · x1, Trunk, VLAN 10,20, 10G ».
+    pub fn spoken(&self) -> String {
+        let link = match &*self.towards {
+            [] => self.state.clone(),
+            [first] => format!("relié à {}", first.text),
+            [first, more @ ..] => format!("relié à {} et {}", first.text, count(more.len())),
+        };
+        let off = if self.is_disabled { DISABLED } else { "" };
+        let vlans = match &*self.vlans {
+            "" => String::new(),
+            vlans => format!("VLAN {vlans}"),
+        };
+        let parts = [&*link, off, self.mode_name(), &*vlans, &*self.speed];
+        let parts = parts.into_iter().filter(|part| !part.is_empty());
+        let mut text = format!("Port {}", self.name);
+        for part in parts {
+            text.push_str(", ");
+            text.push_str(part);
+        }
+        text
+    }
+
+    /// Vrai si ce que l'on tape est dans son nom, son mode, son état ou l'autre bout de son câble ; ou si c'est un VLAN qu'il porte.
+    /// « vlan 10 » ne cherche que les VLAN.
+    pub fn matches(&self, text: &str) -> bool {
+        let text = fold(text.trim());
+        let carries = |text: &str| {
+            let number: Option<u16> = text.parse().ok();
+            number.is_some_and(|number| {
+                let mut ranges = self.ranges.iter();
+                ranges.any(|(first, last)| (*first..=*last).contains(&number))
+            })
+        };
+        match text.strip_prefix("vlan").map(str::trim_start) {
+            Some("") => !self.ranges.is_empty(),
+            Some(number) => carries(number),
+            None => carries(&text) || self.words.iter().any(|word| word.contains(&text)),
+        }
+    }
+}
+
+/// Les ports d'un équipement.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortList {
+    /// Dans l'ordre du menu des ports : 1/2 vient avant 1/10.
+    pub lines: Vec<PortLine>,
+    /// « 23 libres · 5 trunks ».
+    pub summary: String,
+}
+
+/// La liste des ports de cet équipement. Elle parcourt le schéma une fois, quel que soit leur nombre.
+pub fn port_list(document: &Document, device: &ObjectId) -> PortList {
+    let Ok(menu) = kyf_edit::ports(document, device, None, None) else {
+        return PortList::default();
+    };
+    let owner = document.device(device);
+    let own: HashMap<&ObjectId, &Interface> = owner
+        .into_iter()
+        .flat_map(|device| &device.interfaces)
+        .map(|port| (&port.id, port))
+        .collect();
+    let mut bundles: HashMap<&ObjectId, &Aggregate> = HashMap::new();
+    for bundle in document.aggregates().iter().filter(|one| one.device == *device) {
+        for port in &bundle.members {
+            bundles.entry(port).or_insert(bundle);
+        }
+    }
+    let mut ends = far_ends(document, device);
+    let names: HashSet<String> = own.values().map(|port| plain_name(port)).collect();
+    let lines: Vec<PortLine> = menu
+        .ports
+        .into_iter()
+        .filter_map(|choice| {
+            let port = own.get(&choice.id)?;
+            let towards = ends.remove(&choice.id).unwrap_or_default();
+            let bundle = bundles.get(&choice.id).copied();
+            Some(PortLine {
+                is_socket: is_socket(port, &names),
+                ..line(&choice, port, bundle, towards)
+            })
+        })
+        .collect();
+    let count = |counts: &dyn Fn(&&PortLine) -> bool| lines.iter().filter(counts).count();
+    let trunks = count(&|line| line.mode == Some(PortMode::Trunk));
+    // Un VLAN ou une boucle n'est pas une prise libre. Sans aucune prise, comme un nuage, tout compte.
+    let has_sockets = lines.iter().any(|line| line.is_socket);
+    let free = count(&|line| line.is_free && (line.is_socket || !has_sockets));
+    PortList {
+        summary: summary(free, trunks),
+        lines,
+    }
+}
+
+/// Les autres bouts des câbles de cet équipement, port par port.
+fn far_ends(document: &Document, device: &ObjectId) -> HashMap<ObjectId, Vec<Towards>> {
+    let mut ends: HashMap<ObjectId, Vec<Towards>> = HashMap::new();
+    // Deux grands switchs se touchent par des centaines de câbles : les ports d'en face ne se cherchent pas un par un.
+    let mut others: HashMap<&ObjectId, HashMap<&ObjectId, &str>> = HashMap::new();
+    let sides = document
+        .links()
+        .iter()
+        .flat_map(|link| [(&link.a, &link.b), (&link.b, &link.a)]);
+    for (near, far) in sides.filter(|(near, _)| near.device == *device) {
+        let Some(port) = &near.interface else { continue };
+        let other = document.device(&far.device);
+        let ports = others.entry(&far.device).or_insert_with(|| {
+            let ports = other.into_iter().flat_map(|other| &other.interfaces);
+            ports.map(|port| (&port.id, &*port.name)).collect()
+        });
+        let name = device_named(other.map_or("", |other| &other.name));
+        let text = match far.interface.as_ref().and_then(|port| ports.get(port)) {
+            Some(far_port) => format!("{name} · {}", port_named(far_port)),
+            None => name,
+        };
+        ends.entry(port.clone()).or_default().push(Towards {
+            device: far.device.clone(),
+            text,
+        });
+    }
+    ends
+}
+
+fn line(
+    choice: &PortChoice,
+    port: &Interface,
+    bundle: Option<&Aggregate>,
+    towards: Vec<Towards>,
+) -> PortLine {
+    let is_wired = !towards.is_empty() || port.wired_elsewhere;
+    let state = match (bundle, &choice.block) {
+        _ if !towards.is_empty() => "relié".to_owned(),
+        (_, Some(PortBlock::OnOtherPage)) => "vers une autre page".to_owned(),
+        _ if port.wired_elsewhere => "vers une autre page".to_owned(),
+        (Some(bundle), _) => format!("agrégat {}", quoted(&bundle.name)).trim_end().to_owned(),
+        (None, Some(PortBlock::Radio)) => "Wi-Fi".to_owned(),
+        (None, Some(PortBlock::Logical)) => "logique".to_owned(),
+        (None, Some(_)) => "indisponible".to_owned(),
+        (None, None) => "libre".to_owned(),
+    };
+    let vlans = bundle.map_or(port.vlans.as_ref(), |bundle| bundle.vlans.as_ref());
+    let name = whole_port_name(&port.name);
+    let mode = vlans.map(|own| own.mode);
+    let is_bundled = bundle.is_some();
+    let bundle = bundle.map(|bundle| one_line(&bundle.name));
+    let off = port.disabled.then(|| DISABLED.to_owned());
+    let words = towards.iter().map(|end| one_line(&end.text));
+    let words = words.chain([name.clone(), state.clone(), mode_name(mode).to_owned()]);
+    let words = words.chain(bundle).chain(off);
+    PortLine {
+        words: words
+            .map(|word| fold(&word))
+            .filter(|word| !word.is_empty())
+            .collect(),
+        ranges: vlans.map(ranges).unwrap_or_default(),
+        vlans: vlans.map(written).unwrap_or_default(),
+        speed: port.speed.map(short_speed).unwrap_or_default(),
+        is_free: choice.block.is_none() && !is_wired && !is_bundled,
+        is_disabled: port.disabled,
+        is_socket: true,
+        id: port.id.clone(),
+        name,
+        mode,
+        towards,
+        state,
+        is_wired,
+    }
+}
+
+fn summary(free: usize, trunks: usize) -> String {
+    let free = match free {
+        0 => "Aucun port libre".to_owned(),
+        1 => "1 libre".to_owned(),
+        free => format!("{} libres", count(free)),
+    };
+    match trunks {
+        0 => free,
+        1 => format!("{free} · 1 trunk"),
+        trunks => format!("{free} · {} trunks", count(trunks)),
+    }
+}
+
+fn mode_name(mode: Option<PortMode>) -> &'static str {
+    let mut all = MODES.iter();
+    mode.and_then(|_| all.find(|(one, _)| *one == mode))
+        .map_or("", |(_, name)| name)
+}
+
+/// Les VLAN tagués qui comptent : aucun en accès.
+fn tagged(vlans: &PortVlans) -> Option<&VlanList> {
+    vlans.tagged.as_ref().filter(|_| vlans.mode != PortMode::Access)
+}
+
+fn written(vlans: &PortVlans) -> String {
+    match (vlans.untagged, tagged(vlans)) {
+        (None, None) => String::new(),
+        (Some(untagged), None) if vlans.mode == PortMode::Access => untagged.to_string(),
+        (Some(untagged), None) => format!("U {untagged}"),
+        (None, Some(tagged)) => tagged.to_string(),
+        (Some(untagged), Some(tagged)) => format!("U {untagged} · T {tagged}"),
+    }
+}
+
+/// Le premier et le dernier numéro de chaque morceau de ce qui compte.
+fn ranges(vlans: &PortVlans) -> Vec<(u16, u16)> {
+    let own = vlans.untagged.map(|own| (own.number(), own.number()));
+    // Le modèle ne donne ses plages que par écrit : « 10,20,30-40 ».
+    let list = tagged(vlans).map(ToString::to_string).unwrap_or_default();
+    let parts = list.split(',').filter_map(|part| {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        Some((first.parse().ok()?, last.parse().ok()?))
+    });
+    own.into_iter().chain(parts).collect()
+}
+
+/// « 100M », « 2,5G », « 10G » : comme sur le plan.
+fn short_speed(speed: Speed) -> String {
+    let mbits = speed.mbits();
+    if mbits < 1_000 {
+        return format!("{mbits}M");
+    }
+    let tenths = (mbits + 50) / 100;
+    let units = count((tenths / 10) as usize);
+    match tenths % 10 {
+        0 => format!("{units}G"),
+        rest => format!("{units},{rest}G"),
+    }
+}
+
+/// Un port déplié : ce qu'écrivent ses champs, et ce qu'il faut en dire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortDetails {
+    /// Son nom, tel que le champ l'écrit.
+    pub name: String,
+    /// Un autre port de l'équipement a le même.
+    pub name_note: Option<String>,
+    /// Son débit en Mbit/s, ou rien.
+    pub speed: String,
+    /// Le mode qui compte.
+    pub mode: Option<PortMode>,
+    /// Le VLAN non tagué, ou rien.
+    pub untagged: String,
+    /// Les VLAN tagués, ou rien.
+    pub tagged: String,
+    /// À dire avant la frappe, s'il est dans un agrégat : ses VLAN sont ceux de tout l'agrégat.
+    pub bundle_notes: Vec<String>,
+    /// Une liste taguée qui ne compte pas en accès.
+    pub tagged_note: Option<String>,
+    /// Les VLAN qu'il porte et que le schéma ne déclare pas.
+    pub unknown: Option<UnknownVlans>,
+    /// Il est coupé.
+    pub is_disabled: bool,
+    /// Pourquoi il ne se retire pas ; `None` : il se retire.
+    pub stays: Option<String>,
+}
+
+/// Des VLAN qu'un port porte et que le schéma ne déclare pas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownVlans {
+    /// Le premier : celui que l'on propose de déclarer.
+    pub first: VlanId,
+    /// Combien il y en a.
+    pub count: usize,
+}
+
+impl UnknownVlans {
+    /// « VLAN 42 : pas déclaré dans ce schéma. »
+    pub fn note(&self) -> String {
+        match self.count {
+            0 | 1 => format!("VLAN {} : pas déclaré dans ce schéma.", self.first),
+            2 => format!("VLAN {} et 1 autre : pas déclarés dans ce schéma.", self.first),
+            count => format!(
+                "VLAN {} et {} autres : pas déclarés dans ce schéma.",
+                self.first,
+                crate::texts::count(count - 1)
+            ),
+        }
+    }
+
+    /// Le bouton : « Déclarer le VLAN 42… ».
+    pub fn offer(&self) -> String {
+        format!("Déclarer le VLAN {}…", self.first)
+    }
+}
+
+/// Ce que montre ce port, déplié. `None` s'il n'est plus là.
+pub fn port_details(document: &Document, device: &ObjectId, id: &ObjectId) -> Option<PortDetails> {
+    let ports = &document.device(device)?.interfaces;
+    let port = ports.iter().find(|port| port.id == *id)?;
+    let owner = vlan_owner(document, device, id);
+    let vlans = owner.map_or(port.vlans.as_ref(), |owner| owner.vlans.as_ref());
+    let name = one_line(&port.name);
+    let same = fold(&name);
+    let is_twice = !name.is_empty()
+        && ports
+            .iter()
+            .any(|other| other.id != port.id && fold(&one_line(&other.name)) == same);
+    let waits = vlans.filter(|own| own.mode == PortMode::Access);
+    let waits = waits.and_then(|own| own.tagged.as_ref());
+    Some(PortDetails {
+        name_note: is_twice.then(|| "Un autre port a déjà ce nom.".to_owned()),
+        name,
+        speed: port
+            .speed
+            .map(|speed| speed.mbits().to_string())
+            .unwrap_or_default(),
+        mode: vlans.map(|own| own.mode),
+        untagged: text(vlans.and_then(|own| own.untagged)),
+        tagged: text(vlans.and_then(|own| own.tagged.as_ref())),
+        bundle_notes: port_notes(document, device, std::slice::from_ref(id)),
+        tagged_note: waits.map(|list| format!("{} : ne compte pas en accès.", quoted(&list.to_string()))),
+        unknown: vlans.and_then(|own| unknown(document, own)),
+        is_disabled: port.disabled,
+        stays: port_use(document, device, port).map(|by| stays(&by)),
+    })
+}
+
+fn text(value: Option<impl ToString>) -> String {
+    value.map(|value| value.to_string()).unwrap_or_default()
+}
+
+/// Pourquoi un port ne se retire pas.
+pub(super) fn stays(by: &PortUse) -> String {
+    match by {
+        PortUse::Cable(other) => format!(
+            "Relié à {} : retirez d'abord le câble.",
+            quoted(&device_named(other))
+        ),
+        PortUse::OtherPage => "Relié à une autre page : il ne se retire pas d'ici.".to_owned(),
+        PortUse::Bundle(name) => match &*quoted(name) {
+            "" => "Il est dans un agrégat : il ne se retire pas.".to_owned(),
+            name => format!("Il est dans l'agrégat {name} : il ne se retire pas."),
+        },
+    }
+}
+
+/// Une liste qui dit « tous » ne nomme aucun VLAN : rien n'est à déclarer.
+fn unknown(document: &Document, vlans: &PortVlans) -> Option<UnknownVlans> {
+    let ranges = ranges(vlans);
+    let says_all = |(first, last): &(u16, u16)| *first <= 2 && *last >= 1_001;
+    let ranges = ranges.iter().filter(|range| !says_all(range));
+    let declared: HashSet<u16> = document.vlans().iter().map(|vlan| vlan.number.number()).collect();
+    let mut own: Vec<u16> = ranges.flat_map(|(first, last)| *first..=*last).collect();
+    own.retain(|number| !declared.contains(number));
+    own.sort_unstable();
+    own.dedup();
+    let first = own.first().copied().and_then(VlanId::new)?;
+    Some(UnknownVlans {
+        first,
+        count: own.len(),
+    })
+}
+
+/// Le rang de la couleur à proposer pour un VLAN de plus : la première dont aucun autre n'a la teinte, sinon la moins prise.
+pub fn next_color(document: &Document) -> usize {
+    let used: Vec<Token> = document
+        .vlans()
+        .iter()
+        .filter_map(|vlan| vlan.color)
+        .map(tint)
+        .collect();
+    let count = |color: Color| used.iter().filter(|one| **one == tint(color)).count();
+    let ranks = COLORS.iter().enumerate();
+    ranks
+        .min_by_key(|(_, (color, _))| count(*color))
+        .map_or(0, |(rank, _)| rank)
+}
+
+/// La teinte que le plan donne à cette couleur : le choix la montre telle quelle.
+pub fn shade(color: Color) -> Token {
+    tint(color)
+}
+
+/// « 2 ports choisis », et combien le filtre en cache.
+pub fn checked(chosen: usize, hidden: usize) -> String {
+    let text = match chosen {
+        1 => "1 port choisi".to_owned(),
+        _ => format!("{} ports choisis", count(chosen)),
+    };
+    match hidden {
+        0 => text,
+        hidden => format!("{text}, {} hors du filtre", count(hidden)),
+    }
+}
+
+/// Après « Retirer le port », pour le lecteur d'écran.
+pub fn port_removed(name: &str) -> String {
+    format!("Port {} retiré.", port_named(name))
+}
+
+/// Après « Ajouter un port ».
+pub fn port_added(name: &str) -> String {
+    format!("Port {} ajouté.", port_named(name))
+}
+
+/// Après « Déclarer ».
+pub fn declared(number: VlanId) -> String {
+    format!("VLAN {number} déclaré.")
+}
+
+/// Le port, ou son agrégat, a changé de mode parce que l'on y a écrit des VLAN. `None` : le mode est resté.
+pub fn mode_notice(before: &PortDetails, after: &PortDetails) -> Option<String> {
+    let what = if before.bundle_notes.is_empty() {
+        "Le port"
+    } else {
+        "L'agrégat"
+    };
+    let mode = after.mode.filter(|_| before.mode != after.mode)?;
+    Some(format!("{what} passe en {}.", fold_mode(mode)))
+}
+
+/// Ces ports viennent de passer en trunk : le VLAN non tagué qu'ils avaient reste, c'est celui du trunk. `None` s'ils n'en avaient pas.
+pub fn untagged_notice(document: &Document, device: &ObjectId, ports: &[ObjectId]) -> Option<Notice> {
+    let ports: HashSet<&ObjectId> = ports.iter().collect();
+    let own = document.device(device)?.interfaces.iter();
+    let own = own.filter(|port| ports.contains(&port.id)).filter_map(|port| {
+        let owner = vlan_owner(document, device, &port.id);
+        let vlans = owner.map_or(port.vlans.as_ref(), |owner| owner.vlans.as_ref());
+        vlans?.untagged
+    });
+    let all: HashSet<VlanId> = own.collect();
+    let first = all.iter().next()?;
+    Some(plain(if all.len() == 1 {
+        format!("Le VLAN {first} reste non tagué.")
+    } else {
+        "Chaque port garde son VLAN non tagué.".to_owned()
+    }))
+}
+
+fn fold_mode(mode: PortMode) -> &'static str {
+    match mode {
+        PortMode::Access => "accès",
+        PortMode::Trunk => "trunk",
+        PortMode::Hybrid => "hybride",
+    }
+}

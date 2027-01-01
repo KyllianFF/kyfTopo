@@ -212,6 +212,8 @@ pub struct Exporting {
     subject: Option<(Subject, Secrecy)>,
     /// Les choix. Ils restent d'un export à l'autre, tant que kyfTopo est ouvert.
     wish: Wish,
+    /// Ce que les réglages masquent d'office : chaque export recommence au moins par là.
+    usual: Hidden,
     making: Option<Making>,
     /// Depuis quand elle se prépare.
     since: f64,
@@ -242,6 +244,7 @@ impl Default for Exporting {
                 backdrop: Backdrop::default(),
                 following: None,
             },
+            usual: Hidden::default(),
             making: None,
             since: 0.0,
             made: None,
@@ -262,12 +265,21 @@ impl Exporting {
         self.writer = writer;
     }
 
+    /// Ce qui se masque d'office, selon les réglages. Le prochain export commence ainsi.
+    pub fn hide_by_default(&mut self, hidden: Hidden) {
+        if self.usual != hidden {
+            (self.usual, self.wish.hidden) = (hidden, hidden);
+        }
+    }
+
     /// « Exporter… », pour ce schéma tel qu'il est maintenant. `following` : le VLAN que l'on y suit.
     pub fn begin(&mut self, subject: Subject, secrecy: Secrecy, following: Option<VlanId>) {
         if self.step.is_some() || self.writing.is_some() {
             return;
         }
         self.subject = Some((subject, secrecy));
+        self.wish.hidden.names |= self.usual.names;
+        self.wish.hidden.addresses |= self.usual.addresses;
         (self.making, self.made, self.picture) = (None, None, None);
         self.place = Place::default();
         self.wish.following = following;
@@ -371,6 +383,9 @@ impl Exporting {
         if let Backdrop::Screen(theme) = &mut self.wish.backdrop {
             *theme = Palette::now(ctx).scene;
         }
+        // On en est revenu : arrivé après, il prendrait la place de ce qui est prêt.
+        let asked = self.asked();
+        self.making.take_if(|making| making.wish() != asked);
         if let Some(mut answer) = self.making.as_ref().and_then(Making::answer) {
             self.making = None;
             let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
@@ -398,12 +413,11 @@ impl Exporting {
             self.made = Some(answer);
             ctx.request_repaint();
         }
-        let (made, asked) = (self.made.as_ref(), self.asked());
+        let made = self.made.as_ref();
         let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == asked));
-        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == asked);
         if let Some((subject, _)) = &self.subject
             && !has_it
-            && !makes_it
+            && self.making.is_none()
         {
             let wake = ctx.clone();
             let own = subject.clone();
@@ -1436,6 +1450,36 @@ mod tests {
         assert_eq!(at(large, egui::Vec2::ZERO), vec2(-100.0, 0.0));
         assert_eq!(at(large, vec2(900.0, 900.0)), vec2(0.0, 0.0));
         assert_eq!(at(large, vec2(-900.0, -900.0)), vec2(-200.0, -300.0));
+    }
+
+    /// On passe à un autre format, puis on revient à celui qui est prêt, avant que l'autre le soit : il le reste. Sinon, le bouton se grise
+    /// sous le clic, ou la place que Windows vient de donner ne sert à rien, sans un mot.
+    #[test]
+    fn revenir_a_un_format_pret_le_laisse_pret() {
+        let ctx = Context::default();
+        let mut own = Exporting::default();
+        own.set_writer(Arc::new(|_| Ok(())));
+        let subject = Subject {
+            saving: Session::new(siege().unwrap()).saving(),
+            name: "Plan".to_owned(),
+        };
+        own.begin(subject, Secrecy::Ordinary, None);
+        until(&mut own, &ctx, |own| own.ready().is_some());
+        let before = own.wish;
+        own.wants(Wish {
+            format: Format::Visio,
+            ..before
+        });
+        own.tick(&ctx);
+        assert!(own.making.is_some() && own.ready().is_none());
+        own.wants(before);
+        until(&mut own, &ctx, |own| {
+            assert!(own.ready().is_some(), "l'autre format a pris sa place");
+            own.making.is_none()
+        });
+        own.place(&ctx, Path::new("Copie"), Vec::new());
+        let told = until(&mut own, &ctx, |_| false);
+        assert!(matches!(told, Some(Told::Written(..))));
     }
 
     /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.

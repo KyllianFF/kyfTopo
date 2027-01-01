@@ -4,7 +4,7 @@ use crate::{device, document, id, link, play, port};
 use kyf_app::details::{self, Field};
 use kyf_app::session::{Refused, Session};
 use kyf_app::texts;
-use kyf_edit::{Command, Refusal};
+use kyf_edit::{Command, Refusal, VlanSetting};
 use kyf_model::{MAX_SHORT_TEXT, MAX_VLAN_RANGES};
 
 fn office() -> Session {
@@ -108,6 +108,27 @@ fn chaque_champ_ecrit_une_fois_puis_plus_rien() {
     }
 }
 
+/// Le même numéro deux fois, ou une plage dans une autre : la liste s'écrit rangée. Une liste sans répétition reste telle quelle.
+#[test]
+fn une_liste_qui_se_repete_se_range() {
+    for (text, written) in [
+        ("10,10,9-11", "9-11"),
+        ("20;10 10", "10,20"),
+        ("1-5,3-8,8-9,30", "1-9,30"),
+        ("10,11,12", "10,11,12"),
+        ("30,10-20", "30,10-20"),
+    ] {
+        let Command::SetLinkVlans {
+            setting: VlanSetting::Tagged(Some(list)),
+            ..
+        } = Field::Tagged.command(&id("l"), text).unwrap()
+        else {
+            unreachable!("{text}");
+        };
+        assert_eq!(list.to_string(), written, "{text}");
+    }
+}
+
 #[test]
 fn chaque_refus_a_sa_phrase() {
     let mut session = office();
@@ -129,6 +150,16 @@ fn chaque_refus_a_sa_phrase() {
     assert_eq!(refused(&rename("")), "Un port doit avoir un nom.");
     assert_eq!(refused(&rename(&long)), "Un nom de port a 80 caractères au plus.");
     assert_eq!(refused(&vlans), details::NO_PORT);
+    let remove = Command::RemovePort {
+        device: id("a"),
+        port: id("1"),
+    };
+    assert_eq!(refused(&remove), "Relié à b : retirez d'abord le câble.");
+    let named = Field::NewVlan(kyf_model::VlanId::MIN, None).command(&id("a"), &long);
+    assert_eq!(
+        refused(&named.unwrap()),
+        "Un nom de VLAN a 80 caractères au plus."
+    );
     let taken = |port: Option<&str>| {
         let port = port.map(str::to_owned);
         details::refusal(&Refusal::AddressTaken { port }).unwrap()

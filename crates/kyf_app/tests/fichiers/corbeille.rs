@@ -72,6 +72,12 @@ fn erase(world: &mut World) {
     world.pass(s(1));
 }
 
+/// De même, quand une copie résiste : kyfTopo insiste plus de deux secondes, puis le dit.
+fn erase_held(world: &mut World) {
+    erase(world);
+    world.pass(s(4));
+}
+
 fn binned(world: &World) -> Vec<String> {
     world.under("/corbeille")
 }
@@ -543,10 +549,63 @@ fn ce_qui_resiste_est_dit() {
     world.disk.hold(&version, true);
     ask(&mut world, line(T));
     world.said();
-    erase(&mut world);
+    erase_held(&mut world);
     assert_eq!(world.said(), [Notice::PartlyErased("temoin-7f3".into(), 1, true)]);
     assert_eq!(world.read(T), None);
     assert_eq!(world.local("versions"), [version]);
+}
+
+/// Un antivirus tient un instant un de nos fichiers, n'importe lequel, au moment de l'effacer : il part quand il est rendu, et rien ne se dit
+/// resté.
+#[test]
+fn ce_qui_n_est_tenu_qu_un_instant_s_efface() {
+    let asked = || {
+        let mut world = with_a_leftover(T);
+        world.disk.other_removes(T);
+        ask(&mut world, line(T));
+        world.said();
+        world.disk.restart();
+        world
+    };
+    let mut world = asked();
+    erase(&mut world);
+    let all = world.disk.trace().into_iter().enumerate();
+    let all: Vec<_> = all.filter(|(_, (what, _))| *what == "remove").collect();
+    assert!(all.len() > 3, "{all:?}");
+    for (rank, (_, path)) in all {
+        let mut world = asked();
+        let own = path.to_str().unwrap().replace('\\', "/");
+        world.disk.event(When::Before(rank), move |disk| {
+            // Déjà parti : il n'y a rien à tenir.
+            if disk.content(&own).is_some() {
+                disk.hold(&own, true);
+                let free = move |disk: &FakeDisk| disk.hold(&own, false);
+                disk.event(When::Wait(disk.waits() + 6), free);
+            }
+        });
+        erase(&mut world);
+        world.pass(s(5));
+        assert_eq!(world.said(), [Notice::Cleared("temoin-7f3".into())], "{path:?}");
+        assert_eq!(traces(&world), [""; 0], "{path:?}");
+    }
+}
+
+/// Un des deux fils compte une version restée, puis elle s'en va avant que l'autre ait fini : on ne dit que ce qui reste à la fin.
+#[test]
+fn ce_qui_part_apres_le_premier_compte_ne_se_dit_pas_reste() {
+    let mut world = with_a_version(T);
+    world.disk.other_removes(T);
+    let version = world.local("versions")[0].clone();
+    ask(&mut world, line(T));
+    world.said();
+    world.slow(Duration::ZERO, s(3));
+    world.disk.hold(&version, true);
+    erase(&mut world);
+    assert!(world.said().is_empty(), "l'autre fil n'a pas fini");
+    world.disk.hold(&version, false);
+    world.pass(s(5));
+    assert_eq!(world.said(), [Notice::Cleared("temoin-7f3".into())]);
+    assert_eq!(traces(&world), [""; 0]);
 }
 
 /// kyfTopo se ferme avant que le fichier parte : il reste.
@@ -983,7 +1042,7 @@ fn un_fichier_revenu_garde_ses_versions() {
         world.disk.hold(&version, true);
         ask(&mut world, line(T));
         world.said();
-        erase(&mut world);
+        erase_held(&mut world);
         assert_eq!(world.said(), [Notice::PartlyErased("temoin-7f3".into(), 1, true)]);
         world.disk.hold(&version, false);
         world.disk.put(T, &bytes(small(4)));
@@ -1075,7 +1134,7 @@ fn ce_qui_resistait_s_efface_au_lancement_suivant() {
         world.disk.hold(&version, true);
         ask(&mut world, line(path));
         world.said();
-        erase(&mut world);
+        erase_held(&mut world);
         assert!(matches!(&world.said()[..], [Notice::PartlyErased(_, 1, _)]));
         world.disk.hold(&version, false);
         world.disk.restart();
@@ -1520,7 +1579,7 @@ fn ce_qui_reste_ne_promet_que_ce_qui_se_fera() {
         world.disk.hold(&version, true);
         let name = ask(&mut world, line(path)).name();
         world.said();
-        erase(&mut world);
+        erase_held(&mut world);
         let start = format!("« {name} » est effacé, mais une copie gardée par kyfTopo reste sur ce poste.");
         let is_retried = path == T;
         let end = if is_retried {

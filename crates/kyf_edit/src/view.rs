@@ -1,7 +1,7 @@
-//! Régler ce que montre le plan : ce qui s'y écrit, et la forme de ses câbles.
+//! Régler ce que montre le plan : ce qui s'y écrit, la forme de ses câbles, et les VLAN qu'il déclare.
 
-use crate::{Transaction, ViewSetting};
-use kyf_model::{Cabling, Document, Patch, Settings};
+use crate::{Ids, Refusal, Transaction, ViewSetting};
+use kyf_model::{Cabling, Color, Document, MAX_SHORT_TEXT, Patch, Settings, Vlan, VlanId, one_line};
 
 /// Rien d'autre ne change : ni un équipement, ni un câble qui a sa forme, ni un tracé posé à la main, ni le rangement en peigne.
 pub fn plan(document: &Document, setting: ViewSetting) -> Transaction {
@@ -16,6 +16,37 @@ pub fn plan(document: &Document, setting: ViewSetting) -> Transaction {
             };
         }
     }
+    replaced(before, after)
+}
+
+/// Un VLAN de plus. Son numéro déjà là, rien ne change : il garde son nom et sa couleur.
+pub fn declare(
+    document: &Document,
+    number: VlanId,
+    name: &str,
+    color: Option<Color>,
+    ids: &mut Ids,
+) -> Result<Transaction, Refusal> {
+    if document.vlans().iter().any(|vlan| vlan.number == number) {
+        return Ok(Transaction::default());
+    }
+    let name = one_line(name);
+    if name.chars().nth(MAX_SHORT_TEXT).is_some() {
+        return Err(Refusal::VlanNameTooLong);
+    }
+    let before = Settings::of(document);
+    let mut after = before.clone();
+    after.vlans.push(Vlan {
+        id: ids.draw("v", &mut Ids::taken(document)),
+        number,
+        name,
+        color,
+        details: None,
+    });
+    Ok(replaced(before, after))
+}
+
+fn replaced(before: Settings, after: Settings) -> Transaction {
     Transaction {
         patch: Patch {
             settings: (before != after).then(|| Box::new((before, after))),

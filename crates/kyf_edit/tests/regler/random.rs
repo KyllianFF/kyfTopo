@@ -57,7 +57,7 @@ impl Dice {
         let texts = ["", "10.0.0.1/24", " DHCP ", "\u{202e}", "é", &"n".repeat(81)];
         let text = self.one(&texts).to_owned();
         let holder = |dice: &mut Self| (dice.roll(3) > 0).then(|| dice.port());
-        match self.roll(16) {
+        match self.roll(19) {
             0 | 1 => Command::SetDevice {
                 objects,
                 setting: match self.roll(3) {
@@ -102,6 +102,16 @@ impl Dice {
                 },
             },
             14 => Command::Duplicate { objects },
+            15 => Command::AddPort { device },
+            16 => Command::RemovePort {
+                device,
+                port: self.port(),
+            },
+            17 => Command::DeclareVlan {
+                number: self.one(&[1, 10, 30].map(|number| vlan(number).unwrap())),
+                name: text,
+                color: None,
+            },
             _ if self.roll(4) == 0 => Command::Delete { objects },
             _ => Command::Rename { device, name: text },
         }

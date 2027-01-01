@@ -353,7 +353,7 @@ fn le_lancement_montre_l_accueil() {
 fn le_tour_au_clavier() {
     let Hall { mut bench, .. } = hall();
     let mut seen = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..17 {
         seen.extend(focused(&bench.window));
         bench.key(Modifiers::NONE, Key::Tab);
     }
@@ -367,9 +367,9 @@ fn le_tour_au_clavier() {
     assert!(seen[10].starts_with("Réseau du siège, épinglé"), "{seen:?}");
     assert_eq!(seen[11], "Autres actions sur «\u{a0}Réseau du siège\u{a0}»");
     // Puis la barre de titre, et l'on recommence.
-    let bar = ["Accueil", "Nouveau schéma", "Autres commandes"];
-    assert_eq!(seen[12..15], bar, "{seen:?}");
-    assert_eq!(seen[15], start[0], "{seen:?}");
+    let bar = ["Accueil", "Nouveau schéma", "Paramètres", "Autres commandes"];
+    assert_eq!(seen[12..16], bar, "{seen:?}");
+    assert_eq!(seen[16], start[0], "{seen:?}");
 }
 
 /// Une demi-seconde sur une ligne ouvre l'aperçu ; de l'une à l'autre, il suit sans attendre. Il est lu sur ce poste, une fois.

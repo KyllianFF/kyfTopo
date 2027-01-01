@@ -8,7 +8,7 @@ use crate::file_texts::Moment;
 use crate::files::{Demand, Failure, Moved, Past, Proof, RecentId, Seen, ShelfJob, VersionId, Work};
 use crate::plan::Version;
 use crate::session::Session;
-use kyf_storage::{Reason, Secrecy};
+use kyf_storage::{Erased, Reason, Secrecy, Weight};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -392,7 +392,44 @@ impl Tabs {
 
     pub(super) fn trim_versions(&mut self) {
         let local = self.local.unwrap_or(Moment::utc);
-        self.out.push(Demand::Shelf(ShelfJob::Trim(local)));
+        self.out
+            .push(Demand::Shelf(ShelfJob::Trim(self.kept_versions, local)));
+    }
+
+    /// Combien de versions de chaque schéma se gardent : le réglage. Jamais moins de 50. Rien ne s'efface avant le prochain ménage.
+    pub fn set_kept_versions(&mut self, count: usize) {
+        self.kept_versions = count;
+    }
+
+    /// Le même. Sans réglage, 50.
+    pub fn kept_versions(&self) -> usize {
+        self.kept_versions.max(kyf_storage::LAST_VERSIONS)
+    }
+
+    /// Pèse les versions de ce poste : voir [`Tabs::weight`].
+    pub fn weigh_versions(&mut self) {
+        self.weight = None;
+        self.out.push(Demand::Shelf(ShelfJob::Weigh));
+    }
+
+    /// Ce que pèsent les versions de ce poste. `None` : elles se pèsent encore, ou personne ne l'a demandé.
+    pub fn weight(&self) -> Option<Weight> {
+        self.weight
+    }
+
+    /// « Effacer des versions… », une fois confirmé : chaque schéma ne garde que sa dernière. [`Notice::Thinned`] dit ce qui est parti.
+    pub fn thin_versions(&mut self) {
+        self.weight = None;
+        self.out.push(Demand::Shelf(ShelfJob::Thin));
+    }
+
+    pub(super) fn weighed(&mut self, weight: Weight, erased: Option<Erased>) {
+        self.weight = Some(weight);
+        if let Some(erased) = erased {
+            self.say(Work::start(), Notice::Thinned(erased));
+            // Le panneau des versions est peut-être ouvert dessous.
+            self.seek_versions();
+        }
     }
 
     fn gone_back(&mut self, work: Work, state: Version, kept: Result<(), Failure>, now: Duration) {

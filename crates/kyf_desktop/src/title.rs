@@ -44,6 +44,8 @@ pub enum Ask {
     Home,
     /// Ouvrir la recherche, ou la fermer.
     Find,
+    /// Ouvrir les paramètres.
+    Settings,
     /// Ce que demandent les onglets.
     Tab(strip::Ask),
 }
@@ -75,6 +77,8 @@ pub struct See<'a, 'm> {
     pub strip: strip::See<'a>,
     /// La recherche est ouverte. `None` : pas de loupe ici.
     pub finds: Option<bool>,
+    /// La roue des paramètres prend la place de la loupe.
+    pub has_gear: bool,
     /// Les lignes de « ··· ». `None` : pas ce bouton.
     pub menu: Option<&'m mut dyn FnMut(&mut Ui)>,
 }
@@ -97,6 +101,8 @@ pub struct Title {
     wants_menu: bool,
     /// Le clavier va à « ··· ».
     pub enters_more: bool,
+    /// Une page couvre l'accueil : son bouton y ramène, même s'il est marqué.
+    pub is_covered: bool,
 }
 
 /// Ce que la disposition a besoin de savoir.
@@ -232,7 +238,12 @@ impl Title {
 
     /// Pose la barre en haut de la fenêtre. `asks` : une question est posée, et seuls les boutons de la fenêtre répondent.
     pub fn show(&mut self, ui: &Ui, see: See<'_, '_>, asks: bool) -> Vec<Ask> {
-        let See { strip, finds, menu } = see;
+        let See {
+            strip,
+            finds,
+            has_gear,
+            menu,
+        } = see;
         let palette = strip.palette;
         // Une autre fenêtre est devant : les textes pâlissent.
         let pale = Palette {
@@ -266,7 +277,7 @@ impl Title {
                 natural: &natural,
                 shown,
                 others,
-                has_loupe: finds.is_some(),
+                has_loupe: finds.is_some() || has_gear,
                 has_more: menu.is_some(),
                 is_ours: self.is_ours,
             },
@@ -275,7 +286,8 @@ impl Title {
             Rect::from_x_y_ranges(all.left() + own.start..=all.left() + own.end, all.y_range())
         };
         let window = laid.window.as_ref().map(|all| all.each_ref().map(place));
-        self.loupe = laid.loupe.as_ref().map(place);
+        let gear = laid.loupe.as_ref().filter(|_| finds.is_none()).map(place);
+        self.loupe = laid.loupe.as_ref().filter(|_| finds.is_some()).map(place);
 
         let (mut said, mut pressed) = (Vec::new(), Vec::new());
         let row = all.with_max_x(window.map_or(all.right(), |[first, ..]| first.left()));
@@ -320,6 +332,14 @@ impl Title {
                     let loupe = Button::glyph(name, Glyph::Search).tip(tip).held(is_open);
                     if tool(ui, place, loupe, strip.palette).clicked() {
                         said.push(Ask::Find);
+                    }
+                }
+                if let Some(place) = gear {
+                    let line = shortcuts::of(Action::Settings);
+                    let (name, tip) = line.map_or(("", ""), |line| (line.name, line.tip));
+                    let gear = Button::glyph(name, Glyph::Gear).tip(tip);
+                    if tool(ui, place, gear, strip.palette).clicked() {
+                        said.push(Ask::Settings);
                     }
                 }
                 if let Some((own, menu)) = laid.more.as_ref().zip(menu) {
@@ -376,8 +396,9 @@ impl Title {
             painter.text(at, Align2::LEFT_CENTER, HOME, font, ink);
         }
         focus_ring(ui, &response, place.shrink(3.0), palette);
-        let is_clicked = response.clicked() && !is_shown;
-        if !is_shown {
+        let leads = !is_shown || self.is_covered;
+        let is_clicked = response.clicked() && leads;
+        if leads {
             tip(ui, response, home_texts::BACK);
         }
         is_clicked

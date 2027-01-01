@@ -3,8 +3,10 @@
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, FOLDER, World, bytes, ms, s, small};
 use crate::reprise::restarted;
+use kyf_app::display::Level;
 use kyf_app::files::{Leaving, Lock, State, Trouble, Unopened, Work};
-use kyf_app::model::{Document, Position};
+use kyf_app::model::{CableShape, Document, Position};
+use kyf_app::settings::NewLook;
 use kyf_app::tabs::{Choice, Event, Notice, Question, Save};
 use kyf_app::{Command, file_texts, samples};
 use std::path::{Path, PathBuf};
@@ -37,6 +39,39 @@ fn un_schema_neuf_non_modifie_n_ecrit_rien() {
     world.pass(s(5));
     assert!(world.tabs.all().is_empty() && !world.tabs.can_reopen());
     assert!(world.sent.is_empty() && world.disk.names().is_empty());
+}
+
+/// Le réglage vaut pour les schémas vides, à partir du suivant. Un schéma touché, un fichier et un modèle gardent ce qu'ils montrent.
+#[test]
+fn un_schema_neuf_suit_le_reglage() {
+    let look = |world: &World| {
+        let document = world.document();
+        (document.cabling().shape, Level::of(document.labels()))
+    };
+    let mut world = World::new();
+    let first = world.tabs.add(world.now);
+    assert_eq!(look(&world), (CableShape::Straight, Some(Level::All)));
+    world.tabs.set_look(NewLook {
+        shape: CableShape::Curved,
+        level: Level::Names,
+    });
+    assert_eq!(look(&world), (CableShape::Straight, Some(Level::All)));
+    // Personne n'y avait touché : le neuf prend sa place et son nom, et rien ne s'écrit.
+    let name = world.tabs.shown().unwrap().name();
+    let second = world.tabs.add(world.now);
+    assert_ne!(first, second);
+    assert_eq!(look(&world), (CableShape::Curved, Some(Level::Names)));
+    assert_eq!(
+        (world.tabs.all().len(), world.tabs.shown().unwrap().name()),
+        (1, name)
+    );
+    assert!(world.tabs.shown().unwrap().is_blank());
+    assert_eq!(world.tabs.add(world.now), second);
+    world.pass(s(60));
+    assert!(world.sent.is_empty() && !world.tabs.can_reopen());
+
+    world.tabs.add_from(samples::siege().unwrap(), world.now);
+    assert_eq!(world.document(), samples::siege().unwrap());
 }
 
 #[test]

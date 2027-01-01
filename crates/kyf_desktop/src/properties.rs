@@ -4,15 +4,19 @@
 //! qu'il demande. Une saisie est liée à son schéma, à son équipement et à son champ : elle ne s'écrit nulle part ailleurs.
 
 mod addresses;
+mod front;
 pub mod panel;
 mod pieces;
+mod port_fields;
+mod ports;
 
 use crate::bar::Bars;
-use crate::drawer::Room;
+use crate::drawer::{self, Room};
 use crate::drawings::Drawings;
 use crate::widgets::catch_up;
 use eframe::egui::{Context, Event, Id, Key, Pos2, Rect, Ui, Vec2, vec2};
-use kyf_app::details::Field as Entry;
+use kyf_app::Command;
+use kyf_app::details::{ACCESS_FOR, Field as Entry, TRUNK_FOR};
 use kyf_app::files::Work;
 use kyf_app::model::{DeviceSize, ObjectId, one_line};
 use kyf_app::plan::Version;
@@ -58,7 +62,7 @@ impl Tab {
 
     /// Faux pour un onglet d'un lot à venir.
     fn is_ready(self) -> bool {
-        matches!(self, Self::General | Self::Network)
+        matches!(self, Self::General | Self::Ports | Self::Network)
     }
 
     /// Le suivant que l'on peut montrer, ou le précédent. Lui-même s'il n'y en a pas.
@@ -116,7 +120,7 @@ impl Active {
 
     /// Ce qu'il faut écrire. Un nom vide reprend l'ancien.
     fn done(self) -> Option<Typed> {
-        let is_blank = self.typed.field == Entry::Name && one_line(&self.typed.text).is_empty();
+        let is_blank = self.typed.field.is_needed() && one_line(&self.typed.text).is_empty();
         (self.typed.text != self.value && !is_blank).then_some(self.typed)
     }
 }
@@ -146,6 +150,8 @@ pub enum Ask {
     Write(Typed),
     /// Retirer l'adresse de ce port.
     Clear(ObjectId),
+    /// Jouer cette commande, qui règle, ajoute ou retire des ports.
+    Play(Command),
 }
 
 /// Le champ où va le clavier.
@@ -155,6 +161,10 @@ enum Enter {
     Own(Entry),
     /// Le bouton qui donne une adresse à un port.
     Add,
+    /// Ce bouton de l'onglet Ports.
+    Press(&'static str),
+    /// Cet objet d'egui.
+    At(Id),
 }
 
 /// Ce que le tiroir montre.
@@ -203,9 +213,12 @@ pub struct Properties {
     is_new: bool,
     /// Le corps repart du haut.
     resets: bool,
+    /// De combien il a défilé.
+    offset: f32,
     /// Quand il a commencé à monter du bas.
     opened: Option<f64>,
     network: addresses::Network,
+    ports: ports::Ports,
     picture: Option<(String, Drawings)>,
     /// Ses boutons, ses onglets et ses champs, à la dernière image.
     own: Vec<Id>,
@@ -234,13 +247,14 @@ impl Properties {
 
     /// Vrai si une saisie n'est pas encore écrite.
     pub fn is_typing(&self) -> bool {
-        self.active.as_ref().is_some_and(|active| !active.is_intact())
+        self.active.as_ref().is_some_and(|active| !active.is_intact()) || self.ports.is_naming()
     }
 
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
     pub fn is_intact(&self, ctx: &Context) -> bool {
         let active = self.active.as_ref().filter(|active| active.is_intact());
         active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(active.id())))
+            || self.ports.rests(ctx)
     }
 
     /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
@@ -268,9 +282,78 @@ impl Properties {
     pub fn close(&mut self) {
         (self.is_open, self.is_refused, self.waits) = (false, true, false);
         (self.active, self.enters) = (None, None);
+        self.ports.form = None;
     }
 
-    /// Échap : la saisie revient à l'ancienne valeur, et la rangée vide d'un port s'en va. Faux si rien n'est tapé.
+    /// Abandonne le nom d'un VLAN que l'on déclare. Faux si rien n'y est tapé.
+    pub fn give_up_form(&mut self) -> bool {
+        self.ports.form.take_if(|form| form.is_named()).is_some()
+    }
+
+    /// Abandonne ce qui est tapé pour les ports choisis. `is_left` : l'appui qui vient d'avoir lieu a quitté un champ. Faux s'il n'y a rien,
+    /// ou si l'on a fait autre chose depuis.
+    pub fn give_up_shared(&mut self, is_left: bool) -> bool {
+        let is_typed = |active: &mut Active| active.typed.field.is_shared() && !active.is_intact();
+        let active = self.active.take_if(is_typed);
+        active.is_some() || is_left && self.ports.draft.take_if(is_typed).is_some()
+    }
+
+    /// Perd ce qui est tapé pour les ports choisis si l'on est passé à autre chose, ou si le schéma ne change plus (`changes`). Rend combien de
+    /// ports c'était, et la saisie. Après [`Self::settle`].
+    pub fn lose_shared(&mut self, changes: bool) -> Option<(usize, Typed)> {
+        let target = self.target.as_ref().filter(|_| changes);
+        let is_lost = |active: &mut Active| {
+            let Typed {
+                work, device, field, ..
+            } = &active.typed;
+            let is_here =
+                target.is_some_and(|own| own.work == *work && own.devices == std::slice::from_ref(device));
+            field.is_shared() && !is_here
+        };
+        let active = self.active.take_if(is_lost);
+        let typed = active.or_else(|| self.ports.draft.take_if(is_lost))?.typed;
+        self.ports.bulk = None;
+        let count = self.ports.checked.len();
+        (count > 0 && !typed.field.erases(&typed.text)).then_some((count, typed))
+    }
+
+    /// Ce qui est tapé pour les ports choisis attend sous eux : changer le choix ne l'écrit pas. Toute autre saisie est rendue.
+    fn set_aside(&mut self, active: Active) -> Option<Active> {
+        if active.typed.field.is_shared() {
+            self.ports.draft = Some(active);
+            return None;
+        }
+        Some(active)
+    }
+
+    /// Des VLAN viennent de s'écrire, ou de se déclarer : une déclaration de plus s'y joint tant que le schéma ne change pas. `field` : le
+    /// champ d'où ils viennent.
+    pub fn wrote(&mut self, version: Version, field: Option<&Entry>) {
+        self.ports.since = Some(version);
+        let is_bulk = matches!(field, Some(Entry::PortsAccess(_) | Entry::PortsTrunk(_)));
+        self.ports.is_done |= is_bulk;
+        // Déclarer le premier VLAN d'une liste laisse la place au suivant, là où il s'est écrit.
+        self.ports.offers = is_bulk || self.ports.offers && matches!(field, Some(Entry::NewVlan(..)));
+    }
+
+    /// L'état du schéma juste après les derniers VLAN écrits.
+    pub fn since(&self) -> Option<Version> {
+        self.ports.since
+    }
+
+    /// Un port vient d'arriver : il se déplie, et le clavier va à son nom.
+    pub fn welcome(&mut self, port: ObjectId) {
+        self.enters = Some(Enter::Own(Entry::PortName(port.clone())));
+        self.ports.unfold(port);
+    }
+
+    /// Un port vient de partir : le clavier va à la liste.
+    pub fn goes_to_list(&mut self) {
+        self.enters = Some(Enter::First);
+    }
+
+    /// Échap : la saisie revient à l'ancienne valeur, et la rangée vide d'un port s'en va. Dans l'onglet Ports, ce qui est ouvert sous le
+    /// clavier se referme, et le filtre se vide. Faux s'il n'y a rien de tout cela.
     pub fn revert(&mut self) -> bool {
         let is_bare = |active: &mut Active| {
             matches!(active.typed.field, Entry::PortAddress(_))
@@ -282,6 +365,11 @@ impl Properties {
             return true;
         }
         let Some(active) = self.active.take_if(|active| !active.is_intact()) else {
+            let back = (self.tab == Tab::Ports).then(|| self.ports.escape()).flatten();
+            if back.is_some() {
+                (self.active, self.enters) = (None, back);
+                return true;
+            }
             return false;
         };
         self.enters = Some(Enter::Own(active.typed.field));
@@ -289,7 +377,9 @@ impl Properties {
     }
 
     /// La saisie est refusée : le champ la garde, et dit pourquoi.
-    pub fn refuse(&mut self, typed: Typed, value: String, why: String) {
+    pub fn refuse(&mut self, mut typed: Typed, value: String, why: String) {
+        // Le choix des ports peut encore changer.
+        typed.field = typed.field.with_ports(&[]);
         self.enters = Some(Enter::Own(typed.field.clone()));
         self.active = Some(Active {
             typed,
@@ -320,9 +410,30 @@ impl Properties {
         }
     }
 
-    /// Le clavier reste dans ce champ, son texte choisi.
+    /// Le clavier reste dans ce champ, son texte choisi. Le champ des ports choisis se referme : c'est fait.
     pub fn stay(&mut self, field: Entry) {
-        self.enters = Some(Enter::Own(field));
+        self.enters = Some(match field {
+            Entry::PortsAccess(_) | Entry::PortsTrunk(_) => {
+                (self.ports.bulk, self.ports.is_done) = (None, false);
+                let is_trunk = matches!(field, Entry::PortsTrunk(_));
+                Enter::Press(if is_trunk { TRUNK_FOR } else { ACCESS_FOR })
+            }
+            field => Enter::Own(field),
+        });
+    }
+
+    /// Où il tiendrait pour ce qui est choisi : l'onglet Ports est plus large.
+    pub fn place(&self, ui: &Ui, bars: &Bars) -> Room {
+        self.room_for(ui, bars, None)
+    }
+
+    fn room_for(&self, ui: &Ui, bars: &Bars, low: Option<f32>) -> Room {
+        let width = if self.tab == Tab::Ports && low.is_none() {
+            drawer::wide(ui.max_rect().width())
+        } else {
+            drawer::WIDTH
+        };
+        Room::new(ui, bars, width, low)
     }
 
     /// Au début d'une image : décide s'il se voit, où, et ce qu'il montre. Rend la saisie à écrire si son champ s'en va.
@@ -363,7 +474,7 @@ impl Properties {
             .target
             .as_ref()
             .is_some_and(|target| target.devices.len() + target.cables > 1);
-        let room = Room::new(ui, bars, is_short.then_some(SHORT));
+        let room = self.room_for(ui, bars, is_short.then_some(SHORT));
         // Étroite, la fenêtre serait à moitié couverte à chaque clic : sans rien de choisi, il se ferme.
         let is_idle = !hands.is_busy && !hands.carries && !self.is_aside;
         if session.selection().is_empty() && !room.opens_alone && is_idle {
@@ -379,12 +490,16 @@ impl Properties {
             (self.slides, self.is_new) = (true, was != self.room);
             self.resets |= before != self.target;
         }
-        let goes = self.active.as_ref().is_some_and(|active| {
+        let is_gone = |work: Work, device: &ObjectId| {
             let own = self.target.as_ref().filter(|_| is_shown);
-            own.is_none_or(|own| {
-                own.work != active.typed.work || own.devices != [active.typed.device.clone()]
-            })
-        });
+            own.is_none_or(|own| own.work != work || own.devices != [device.clone()])
+        };
+        let active = self.active.as_ref().map(|active| &active.typed);
+        let goes = active.is_some_and(|typed| is_gone(typed.work, &typed.device))
+            || self
+                .ports
+                .naming()
+                .is_some_and(|(work, device)| is_gone(*work, device));
         if goes { self.leave(ui.ctx(), 0) } else { None }
     }
 
@@ -465,9 +580,18 @@ impl Properties {
         ui.ctx().request_repaint();
     }
 
-    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend la saisie à écrire.
+    /// Ferme le champ, avec ce qui est tapé dans les `count` premiers événements de cette image. Rend la saisie à écrire. Celle de plusieurs
+    /// ports n'en est pas : elle attend qu'on la valide.
     pub fn leave(&mut self, ctx: &Context, count: usize) -> Option<Typed> {
-        self.take(ctx, count)?.done()
+        let active = self.take(ctx, count);
+        let typed = active
+            .and_then(|active| self.set_aside(active))
+            .and_then(Active::done);
+        typed.or_else(|| {
+            let typed = self.ports.named(ctx, count)?;
+            self.had_typed = true;
+            Some(typed)
+        })
     }
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
@@ -551,11 +675,19 @@ impl Properties {
         }
         let active = if is_field { self.take(ctx, rank) } else { None };
         let typed = if then == Then::Stay {
+            let is_blank = |active: &Active| active.typed.field.erases(&active.typed.text);
+            if active.as_ref().is_some_and(is_blank) {
+                // Rien n'est tapé pour les ports choisis : le champ attend toujours.
+                self.active = active;
+                return None;
+            }
             // Entrée sur un nom vide : il est refusé, et non remplacé par l'ancien.
             let changed = active.filter(|active| active.typed.text != active.value);
-            changed.map(|active| active.typed)
+            changed.map(|active| self.ports.for_chosen(active.typed))
         } else {
-            active.and_then(Active::done)
+            active
+                .and_then(|active| self.set_aside(active))
+                .and_then(Active::done)
         };
         Some((typed, field, then))
     }
@@ -571,9 +703,9 @@ pub struct Click {
     pub room: Room,
 }
 
-/// Où il tiendrait pour un équipement.
+/// Où tiendrait un tiroir de la largeur d'habitude : celui de la revue.
 pub fn room(ui: &Ui, bars: &Bars) -> Room {
-    Room::new(ui, bars, None)
+    Room::new(ui, bars, drawer::WIDTH, None)
 }
 
 fn is_typed(event: &Event) -> bool {

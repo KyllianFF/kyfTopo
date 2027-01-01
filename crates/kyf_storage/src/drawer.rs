@@ -1,7 +1,7 @@
 //! Un dossier de petits fichiers à nous, dans les données locales : la liste des récents, leurs aperçus, les réglages. Plusieurs
 //! fenêtres le partagent.
 
-use crate::write::{Patience, clear, put};
+use crate::write::{Patience, erase, put};
 use crate::{Cause, Disk, Fault, Kind, Secrecy, Step, StorageError};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -62,15 +62,6 @@ impl Drawer {
         }
     }
 
-    /// Donne un autre nom à un fichier, libre : celui qu'il quitte peut être repris.
-    ///
-    /// # Errors
-    /// [`Cause::Exists`] si ce nom est pris. Rien n'a bougé.
-    pub fn set_aside<D: Disk>(&self, disk: &D, name: &str, other: &str) -> Result<(), StorageError> {
-        let (from, to) = (self.path(name, Step::Keep)?, self.path(other, Step::Keep)?);
-        Patience::without_absence().insist(disk, Step::Keep, || disk.place(&from, &to))
-    }
-
     /// Le temps de lire puis d'écrire, une seule fenêtre à la fois. `None` si une autre ne le rend pas, ou si ce disque n'a pas de
     /// verrou : mieux vaut alors écrire quand même, au risque de perdre une ligne, que ne plus rien garder. Une fenêtre morte n'en
     /// retient jamais.
@@ -104,7 +95,8 @@ impl Drawer {
 
     /// Retire un fichier. Vrai s'il n'y est plus.
     pub fn remove<D: Disk>(&self, disk: &D, name: &str) -> bool {
-        self.path(name, Step::Remove).is_ok_and(|path| clear(disk, &path))
+        self.path(name, Step::Remove)
+            .is_ok_and(|path| erase(disk, &path, &mut Patience::without_absence()))
     }
 
     /// Le nom de ses fichiers : ni les dossiers, ni les liens. Vide s'il n'existe pas encore. Les temporaires oubliés s'en vont d'abord.

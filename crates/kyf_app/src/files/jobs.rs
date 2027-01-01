@@ -476,7 +476,10 @@ impl Reply {
             Self::File(errand, _) => Some(errand.work()),
             Self::Recovery(work, _) => Some(*work),
             Self::Shelf(reply) => match reply {
-                ShelfReply::Recents(_) | ShelfReply::Finished(..) | ShelfReply::Preview(..) => None,
+                ShelfReply::Recents(_)
+                | ShelfReply::Finished(..)
+                | ShelfReply::Preview(..)
+                | ShelfReply::Weighed(..) => None,
                 ShelfReply::Versions(work, _)
                 | ShelfReply::Looked(work, ..)
                 | ShelfReply::Counted(work, _)
