@@ -551,8 +551,8 @@ fn les_noms_coupes_sur_une_image_se_disent() {
         let device = |rank| Device::new(id(&format!("d{rank}")), "switch", name(rank), place(rank));
         Document::new("Plan", (0..3).map(device).collect(), Vec::new()).unwrap()
     };
-    let one = "1 nom est coupé sur l'image. draw.io et Visio l'écrivent en entier.";
-    let two = "2 noms sont coupés sur l'image. draw.io et Visio les écrivent en entier.";
+    let one = "1 nom coupé, entier dans draw.io et Visio";
+    let two = "2 noms coupés, entiers dans draw.io et Visio";
     for format in PICTURES {
         for (count, wanted) in [(0, None), (1, Some(one)), (2, Some(two))] {
             for hidden in [NOTHING, ADDRESSES, NAMES, BOTH] {

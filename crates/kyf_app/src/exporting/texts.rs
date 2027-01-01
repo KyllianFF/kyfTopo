@@ -183,10 +183,7 @@ pub(super) fn pictured(
         all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
     }
     if has_ports {
-        all.push(
-            "ni ports ni débits au bout des câbles\u{a0}: le plan ne les écrit qu'à partir de 150\u{a0}%"
-                .to_owned(),
-        );
+        all.push("ni ports ni débits, que le plan écrit dès 150\u{a0}%".to_owned());
     }
     if waiting > 0 {
         all.push(many(
@@ -198,8 +195,8 @@ pub(super) fn pictured(
     if cut > 0 {
         all.push(many(
             cut,
-            "nom est coupé sur l'image. draw.io et Visio l'écrivent en entier.",
-            "noms sont coupés sur l'image. draw.io et Visio les écrivent en entier.",
+            "nom coupé, entier dans draw.io et Visio",
+            "noms coupés, entiers dans draw.io et Visio",
         ));
     }
     all

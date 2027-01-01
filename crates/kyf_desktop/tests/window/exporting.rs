@@ -517,7 +517,7 @@ fn long_names(bench: &mut Bench) {
 /// La ligne sur les noms coupés ne fait rien défiler : l'aperçu lui cède sa place. Masquer les noms l'enlève, et la case ne bouge pas.
 #[test]
 fn les_noms_coupes_se_disent_sans_faire_defiler() {
-    let said = "2 noms sont coupés sur l'image. draw.io et Visio les écrivent en entier.";
+    let said = "2 noms coupés, entiers dans draw.io et Visio";
     let ends = ["adresses IP", "noms d'équipements"];
     let rows = |window: &Window| ends.map(|end| window.get_by_label(&to_hide(window, end)).rect());
     for size in [[900.0, 700.0], [1280.0, 800.0]] {
