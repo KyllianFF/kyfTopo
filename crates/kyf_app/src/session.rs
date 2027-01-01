@@ -574,6 +574,12 @@ impl Session {
         }
     }
 
+    /// Vrai si l'on voit encore ce que vient de montrer [`Session::fit`].
+    pub fn shows_whole(&self) -> bool {
+        let frame = self.frame.as_ref();
+        frame.is_some_and(|frame| frame.whole == Some(self.seen) && frame.shown() == self.view)
+    }
+
     /// Cadre tout le plan. Faux s'il est vide.
     fn show_all(&mut self, insets: Insets) -> bool {
         let width = (self.size.x - (insets.left + insets.right)).max(1.0);

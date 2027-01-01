@@ -213,6 +213,8 @@ pub struct App {
     is_unsaved: bool,
     graphics: String,
     fitted: bool,
+    /// On vient d'aller à une page que l'on n'avait jamais vue.
+    uncovers: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
     keyboard: Option<(egui::Id, bool)>,
     /// La couleur du plan à la dernière image.
@@ -341,6 +343,7 @@ impl App {
             is_unsaved: false,
             graphics,
             fitted: false,
+            uncovers: false,
             keyboard: None,
             ground: Color32::BLACK,
             #[cfg(windows)]
@@ -511,6 +514,10 @@ impl App {
             let room = f64::from(NOTICE + BETWEEN);
             let spare = if self.notices.is_shown() { room } else { 0.0 };
             self.session_mut().fit_above(insets, spare);
+        }
+        // La page découverte a été cadrée avant que le bandeau du VLAN suivi y ait sa place : il en cacherait le haut.
+        if std::mem::take(&mut self.uncovers) && is_under && self.session().shows_whole() {
+            self.session_mut().fit(insets);
         }
         let shakes = self.slide(ui, &bars, &bare);
         let shakes = self.drawer.lay(ui, shown, self.open.session_mut()) || shakes;

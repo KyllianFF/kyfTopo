@@ -2,6 +2,7 @@
 
 use super::add::{letters, message};
 use super::modify::{click, focused, names_chosen};
+use super::page_list::{open_list, row};
 use super::ports::{click_on, id, key};
 use super::properties::{
     DRAWER, alt_enter, calm, enter, is_open, retype, said, sized, tab, title, undo, value, wide,
@@ -11,6 +12,7 @@ use super::*;
 use kyf_app::focus::Target;
 use kyf_app::model::{Document, Lacp, Medium, PortMode};
 use kyf_app::session::Session;
+use kyf_app::{Command, PageCommand};
 
 const UNTAGGED: &str = "VLAN non tagué";
 const TAGGED: &str = "VLAN tagués";
@@ -1057,4 +1059,91 @@ mod images {
             }
         }
     }
+}
+
+/// Le cœur seul sur la première page ; lui et le premier étage sur la seconde, reliés par deux câbles.
+fn on_two_pages(window: &mut Window) {
+    twin(window);
+    let show = |objects, on| {
+        let from = 0;
+        Command::Pages(PageCommand::Show { objects, from, on })
+    };
+    let floor = id(window, "SW-Etage1");
+    let both = vec![id(window, "SW-Core"), floor.clone()];
+    let session = window.state_mut().session_mut();
+    session.play(&show(both, None)).unwrap().unwrap();
+    session.go_to_page(0);
+    let objects = vec![floor];
+    session.play(&Command::Delete { objects }).unwrap().unwrap();
+    settle(window);
+}
+
+fn turn(window: &mut Window, pressed: Key) {
+    window.key_press_modifiers(Modifiers::COMMAND, pressed);
+    window.run();
+    settle(window);
+}
+
+/// Changer de page : le tiroir ne parle plus du câble que l'on a quitté, et ce qui s'y tapait est gardé. Réunir, aller ailleurs puis
+/// annuler ramène à la page où l'on avait réuni.
+#[test]
+fn le_tiroir_d_un_cable_et_la_reunion_suivent_la_page() {
+    let mut window = wide();
+    on_two_pages(&mut window);
+    turn(&mut window, Key::PageDown);
+    assert_eq!(window.state().session().page(), 1);
+    let links = pair(&mut window);
+    window.state_mut().session_mut().select(Some(links[0].clone()));
+    settle(&mut window);
+    alt_enter(&mut window);
+    let about = title(&window);
+    enter(&mut window, SPEED);
+    retype(&mut window, "2500");
+    open_list(&mut window);
+    let place = row(&window, "Page 1").center();
+    click(&mut window, place, Modifiers::NONE);
+    window.run();
+    settle(&mut window);
+    assert_eq!(window.state().session().page(), 0);
+    assert!(window.state().session().selection().is_empty());
+    assert!(!is_open(&window) || title(&window) != about, "{about}");
+    let kept = document(&window);
+    let own = kept.links().iter().find(|link| link.id == links[0]).unwrap();
+    assert_eq!(own.speed.map(kyf_app::model::Speed::mbits), Some(2_500));
+    // Réunir sur la seconde page.
+    turn(&mut window, Key::PageDown);
+    pair(&mut window);
+    if !is_open(&window) {
+        alt_enter(&mut window);
+    }
+    press(&mut window, Role::Button, UNITE);
+    press(&mut window, Role::Button, NOW);
+    let united = document(&window);
+    assert_eq!(united.aggregates().len(), kept.aggregates().len() + 2);
+    turn(&mut window, Key::PageUp);
+    undo(&mut window);
+    settle(&mut window);
+    assert_eq!(window.state().session().page(), 1, "là où il a été fait");
+    assert!(document(&window) == kept);
+}
+
+/// Un câble qui quitte la page a son agrégat à l'autre bout sur une autre : « Régler » y mène.
+#[test]
+fn regler_l_agregat_de_l_autre_bout_mene_a_sa_page() {
+    let mut window = wide();
+    on_two_pages(&mut window);
+    turn(&mut window, Key::PageDown);
+    pair(&mut window);
+    alt_enter(&mut window);
+    press(&mut window, Role::Button, UNITE);
+    press(&mut window, Role::Button, NOW);
+    turn(&mut window, Key::PageUp);
+    let links = pair(&mut window);
+    assert_eq!(links.len(), 2);
+    if !is_open(&window) {
+        alt_enter(&mut window);
+    }
+    press(&mut window, Role::Link, "Réunis dans Po1 de SW-Etage1.");
+    assert_eq!(window.state().session().page(), 1);
+    assert_eq!(names_chosen(&window), ["SW-Etage1"]);
 }

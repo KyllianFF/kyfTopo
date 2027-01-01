@@ -32,6 +32,8 @@ impl App {
                 self.properties.goes_to_list();
             }
             Deed::Settle { device, bundle } => {
+                // L'autre bout d'un câble qui quitte la page est sur la sienne.
+                self.page_of(&device, ui.ctx());
                 self.session_mut().reveal(&device);
                 self.properties.show_bundle(bundle);
             }

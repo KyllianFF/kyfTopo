@@ -20,6 +20,7 @@ impl App {
             return;
         }
         self.leave_plan(ctx);
+        self.uncovers = !self.session().has_seen(page);
         self.session_mut().go_to_page(page);
         self.arrive_page(ctx);
         ctx.request_repaint();

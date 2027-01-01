@@ -278,6 +278,12 @@ impl Session {
         texts::spoken_page(&self.document, self.pages.rank)
     }
 
+    /// Vrai si l'on a déjà regardé cette page : y revenir rend la vue que l'on avait laissée.
+    pub fn has_seen(&self, page: usize) -> bool {
+        let left = self.pages.left.get(&self.pages.at(&self.document, page));
+        page == self.pages.rank || left.is_some_and(|left| left.look.is_some())
+    }
+
     /// Une page où cet objet se voit : celle que l'on regarde d'abord, puis la première. Un câble dont les deux bouts ne sont jamais
     /// ensemble se voit sur la page de son premier bout.
     pub fn page_with(&self, id: &ObjectId) -> Option<usize> {

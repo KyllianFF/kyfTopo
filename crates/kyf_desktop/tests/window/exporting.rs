@@ -13,7 +13,7 @@ const CANCEL: &str = "Annuler";
 const TITLE: &str = "Exporter le schéma";
 const DRAWIO: &str = "draw.io. À retoucher dans draw.io.";
 const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
-const SVG: &str = "Image SVG. Nette à toute taille.";
+pub(super) const SVG: &str = "Image SVG. Nette à toute taille.";
 const PNG: &str = "Image PNG. Pour un message ou un document.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
@@ -71,7 +71,7 @@ fn press(bench: &mut Bench, label: &str) {
 }
 
 /// Choisit un format : sa carte, ou `line` dans la liste d'une fenêtre étroite.
-fn choose(bench: &mut Bench, card: &str, line: &str) {
+pub(super) fn choose(bench: &mut Bench, card: &str, line: &str) {
     if has(&bench.window, card) {
         press(bench, card);
     } else {

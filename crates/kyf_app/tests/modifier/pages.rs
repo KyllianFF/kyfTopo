@@ -9,11 +9,14 @@ use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::Action;
 use kyf_app::texts;
 use kyf_app::tools::{Effect, Tools, landing};
-use kyf_edit::{Command, PageCommand, Plug, PlugPort};
-use kyf_model::{Area, Document, Extent, Note, NoteKind, ObjectId, Position};
+use kyf_edit::{BundleEnd, Command, PageCommand, Plug, PlugPort, ViewSetting, VlanChange};
+use kyf_model::{
+    Area, CableShape, Device, Document, End, Extent, Interface, LabelSettings, Link, Medium, Note, NoteKind,
+    ObjectId, Page, Position, Presence, Settings, VlanId,
+};
 use kyf_scene::{Point, Scene, View};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
@@ -762,4 +765,145 @@ fn reopens_the_same(session: &mut Session) {
     settle(&mut again);
     settle(session);
     assert!(again.scene() == session.scene(), "la page {}", session.page());
+}
+
+/// A et B sur deux pages, reliés par deux câbles ; C, sur la seconde seulement, relié deux fois à A.
+fn twinned() -> Session {
+    let port = |name: &str| Interface::new(ObjectId::new(name), name);
+    let device = |name: &str, x: f64, ports: &[&str]| Device {
+        interfaces: ports.iter().map(|name| port(name)).collect(),
+        ..Device::new(ObjectId::new(name), "switch", name, Position { x, y: 0.0 })
+    };
+    let mut devices = vec![
+        device("A", 0.0, &["a1", "a2", "a3", "a4"]),
+        device("B", 400.0, &["b1", "b2"]),
+        device("C", 200.0, &["c1", "c2"]),
+    ];
+    let pages = ["p1", "p2"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    });
+    devices[1].elsewhere = vec![Presence {
+        page: pages[1].id.clone(),
+        position: Position { x: 0.0, y: 300.0 },
+    }];
+    devices[0].elsewhere = vec![Presence {
+        page: pages[1].id.clone(),
+        position: Position { x: 0.0, y: 0.0 },
+    }];
+    devices[2].page = Some(pages[1].id.clone());
+    let end = |device: &str, port: &str| End {
+        device: ObjectId::new(device),
+        interface: Some(ObjectId::new(port)),
+    };
+    let links = [
+        ("l1", "a1", "B", "b1"),
+        ("l2", "a2", "B", "b2"),
+        ("l3", "a3", "C", "c1"),
+        ("l4", "a4", "C", "c2"),
+    ];
+    let links = links.map(|(id, from, to, port)| {
+        Link::new(ObjectId::new(id), end("A", from), end(to, port), Medium::Copper)
+    });
+    open(Document::paged("Jumeaux", pages.to_vec(), devices, links.to_vec()).unwrap())
+}
+
+fn unite(ends: [(&str, [&str; 2]); 2]) -> Command {
+    let ends = ends.map(|(device, ports)| BundleEnd {
+        device: ObjectId::new(device),
+        ports: ports.map(ObjectId::new).to_vec(),
+        name: "Po1".to_owned(),
+    });
+    Command::Bundle {
+        ends: ends.to_vec(),
+        lacp: None,
+    }
+}
+
+/// « Annuler » ramène à la page où l'on avait réuni, et défait l'agrégat sur toutes.
+#[test]
+fn annuler_une_reunion_de_ports_depuis_une_autre_page() {
+    // Combien de câbles dessine cette page : un agrégat n'en est qu'un.
+    let drawn = |session: &Session| {
+        let links = session.sheet().links().iter();
+        let targets = links.filter_map(|link| session.plan().target(link.id.as_str()));
+        targets.collect::<HashSet<_>>().len()
+    };
+    for ends in [
+        [("A", ["a1", "a2"]), ("B", ["b1", "b2"])],
+        // L'autre bout n'est pas sur la page où l'on réunit : il n'y a là qu'un renvoi.
+        [("A", ["a3", "a4"]), ("C", ["c1", "c2"])],
+    ] {
+        let mut session = twinned();
+        session.go_to_page(1);
+        settle(&mut session);
+        assert_eq!(drawn(&session), 4);
+        session.go_to_page(0);
+        let before = session.document().clone();
+        session.play(&unite(ends)).unwrap().unwrap();
+        settle(&mut session);
+        assert_eq!(session.document().aggregates().len(), 2);
+        assert_eq!(session.page(), 0, "réunir ne change pas de page");
+        let after = session.document().clone();
+        // La page d'à côté le montre aussi, sans attendre.
+        session.go_to_page(1);
+        assert!(session.draft().is_none());
+        assert_eq!(drawn(&session), 3);
+        session.undo().unwrap();
+        assert_eq!((session.page(), session.document() == &before), (0, true));
+        session.go_to_page(1);
+        settle(&mut session);
+        assert_eq!(drawn(&session), 4);
+        session.redo().unwrap();
+        assert_eq!((session.page(), session.document() == &after), (0, true));
+        session.go_to_page(1);
+        settle(&mut session);
+        assert_eq!(drawn(&session), 3);
+    }
+}
+
+/// Le titre, les VLAN, les textes et la forme des câbles sont au schéma : les régler depuis une page les change pour toutes.
+#[test]
+fn les_reglages_du_schema_valent_pour_toutes_ses_pages() {
+    let vlan = VlanId::new(30).unwrap();
+    let labels = LabelSettings {
+        addresses: false,
+        ..LabelSettings::default()
+    };
+    let commands = [
+        Command::DeclareVlan {
+            number: vlan,
+            name: "Voix".to_owned(),
+            color: None,
+        },
+        Command::SetVlan {
+            number: vlan,
+            change: VlanChange::Name("Téléphonie".to_owned()),
+        },
+        Command::SetView(ViewSetting::Labels(labels)),
+        Command::SetView(ViewSetting::Shape(CableShape::Angled)),
+        Command::RemoveVlan { number: vlan },
+    ];
+    let mut session = twinned();
+    session.go_to_page(1);
+    let first = Settings::of(session.document());
+    for command in &commands {
+        let before = Settings::of(session.document());
+        session.play(command).unwrap().unwrap();
+        settle(&mut session);
+        let own = Settings::of(session.document());
+        assert!(own != before, "{command:?}");
+        for page in [0, 1] {
+            session.go_to_page(page);
+            settle(&mut session);
+            assert!(Settings::of(session.sheet()) == own, "{command:?}, page {page}");
+            assert!(Settings::of(session.plan().document()) == own, "{command:?}");
+        }
+    }
+    while session.undo().unwrap() {
+        settle(&mut session);
+        assert_eq!(session.page(), 1, "on revient où il a été fait");
+        assert!(Settings::of(session.sheet()) == Settings::of(session.document()));
+    }
+    assert!(Settings::of(session.document()) == first);
 }
