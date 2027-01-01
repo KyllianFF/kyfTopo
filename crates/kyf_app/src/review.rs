@@ -77,33 +77,58 @@ pub struct Finding {
     pub rule: Rule,
     /// Le fait, en une phrase courte, sans point final.
     pub title: String,
+    /// « Entre SW-Core et SW-Etage2. », dans l'ordre du titre. Vide quand le titre nomme déjà les équipements.
+    pub between: String,
     /// Pourquoi c'est à vérifier.
     pub reason: String,
     /// Les équipements concernés, dans l'ordre du document.
     pub devices: Vec<ObjectId>,
     /// Les câbles concernés, dans l'ordre du document.
     pub links: Vec<ObjectId>,
+    /// Où une adresse en double est écrite : l'équipement, et son interface, ou `None` pour son adresse de gestion. Dans l'ordre du
+    /// document ; vide pour les autres règles.
+    pub places: Vec<(ObjectId, Option<ObjectId>)>,
 }
 
-/// Les points à vérifier d'un schéma. Le même document donne toujours la même liste : par catégorie, puis par règle, puis les pannes
+/// Ce que la revue a pu vérifier des pannes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Outages {
+    /// Elles le sont.
+    Checked,
+    /// Aucun « Internet » sur le plan : rien ne dit ce qui serait coupé de quoi.
+    NoInternet,
+    /// « Internet » est là, mais ne dessert aucun équipement réseau.
+    Unlinked,
+}
+
+/// La revue d'un schéma.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    /// Les points à vérifier.
+    pub findings: Vec<Finding>,
+    /// Sans `Checked`, l'absence de point unique de panne ne dit rien.
+    pub outages: Outages,
+}
+
+/// La revue d'un schéma. Le même document donne toujours la même liste : par catégorie, puis par règle, puis les pannes
 /// les plus larges d'abord, et le reste dans l'ordre du document.
-pub fn review(document: &Arc<Document>) -> Vec<Finding> {
+pub fn review(document: &Arc<Document>) -> Review {
     review_with(&AddressBook::new(document))
 }
 
 /// La même, quand la table des adresses de ce document est déjà faite.
-pub fn review_with(addresses: &AddressBook) -> Vec<Finding> {
+pub fn review_with(addresses: &AddressBook) -> Review {
     let document = addresses.document();
     let clashes = addresses.clashes();
-    let mut findings = failure::find(document);
+    let (mut findings, outages) = failure::find(document);
     findings.extend(vlan::find(document));
-    findings.extend(clashes.iter().map(|clash| same_address(document, clash)));
+    findings.extend(clashes.into_iter().map(|clash| same_address(document, clash)));
     // Le tri garde l'ordre de chaque règle.
     findings.sort_by_key(|finding| (finding.rule.topic(), finding.rule));
-    findings
+    Review { findings, outages }
 }
 
-fn same_address(document: &Document, clash: &Clash) -> Finding {
+fn same_address(document: &Document, clash: Clash) -> Finding {
     let mut devices: Vec<ObjectId> = clash.places.iter().map(|(device, _)| device.clone()).collect();
     // Les endroits d'un même équipement se suivent.
     devices.dedup();
@@ -127,9 +152,12 @@ fn same_address(document: &Document, clash: &Clash) -> Finding {
             clash.address,
             listed(document, &devices)
         ),
-        reason: "Deux équipements ne peuvent pas répondre à la même adresse.".to_owned(),
+        between: String::new(),
+        reason: "Deux équipements avec la même adresse se gênent, sauf si elle est partagée exprès (VRRP, cluster, anycast)."
+            .to_owned(),
         devices,
         links: Vec::new(),
+        places: clash.places,
     }
 }
 
