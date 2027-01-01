@@ -7,7 +7,7 @@ use crate::session::{Refused, Session};
 use crate::shortcuts::Mods;
 use crate::texts::{self, Notice};
 use kyf_catalog::DeviceKind;
-use kyf_edit::{Command, Refusal};
+use kyf_edit::{Added, Command, Refusal};
 use kyf_model::{Device, DeviceSize, MAX_COORDINATE, ObjectId, Position};
 use kyf_scene::{Point, Rect, View};
 use std::collections::HashSet;
@@ -39,6 +39,19 @@ impl Placing {
     /// Où elle tomberait.
     pub fn spot(&self) -> Option<Point> {
         self.landing.as_ref().map(|landing| landing.at)
+    }
+
+    /// La pose là où l'aperçu la montrait : voir [`pose`]. Faux si le pointeur n'est pas sur le plan.
+    ///
+    /// # Errors
+    /// Voir [`Session::play`].
+    pub fn pose(self, session: &mut Session) -> Result<bool, Refused> {
+        let Some(landing) = self.landing else {
+            return Ok(false);
+        };
+        let wanted = self.found.map(|(wanted, ..)| wanted);
+        drop_at(self.kind, landing.at, wanted, session)?;
+        Ok(true)
     }
 
     /// Les alignements, comme ceux d'un déplacement.
@@ -244,6 +257,18 @@ pub fn attach(
 /// au milieu de ce qui se voit, et un message le dit.
 pub fn pose(kind: &DeviceKind, at: Option<Point>, session: &mut Session) -> Result<Option<Notice>, Refused> {
     let place = landing(at, None, session);
+    let added = drop_at(kind, place, at, session)?;
+    let added = added.filter(|_| at.is_none());
+    Ok(added.map(|added| texts::placed(kind.name, &added.name)))
+}
+
+/// Pose un équipement à cette place, déjà libre. `wanted` : celle que l'on visait ; si c'en est une autre, la vue suit.
+fn drop_at(
+    kind: &DeviceKind,
+    place: Point,
+    wanted: Option<Point>,
+    session: &mut Session,
+) -> Result<Option<Added>, Refused> {
     let command = Command::Add {
         kind: kind.key.to_owned(),
         at: Position {
@@ -252,8 +277,6 @@ pub fn pose(kind: &DeviceKind, at: Option<Point>, session: &mut Session) -> Resu
         },
     };
     let report = session.play(&command)?;
-    follow(at, place, session);
-    let added = report.and_then(|report| report.added.into_iter().next());
-    let added = added.filter(|_| at.is_none());
-    Ok(added.map(|added| texts::placed(kind.name, &added.name)))
+    follow(wanted, place, session);
+    Ok(report.and_then(|report| report.added.into_iter().next()))
 }

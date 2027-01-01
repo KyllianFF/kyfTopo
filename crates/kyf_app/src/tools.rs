@@ -778,10 +778,8 @@ impl Tools {
             Some((_, Hand::Select(hold))) => hold.release(session)?,
             Some((_, Hand::Menu(at))) => return Ok(Effect::Menu { at }),
             Some((_, Hand::Place)) => {
-                let placing = self.placing.take();
-                if let Some((kind, at)) = placing.and_then(|placing| Some((placing.kind, placing.spot()?))) {
-                    place::pose(kind, Some(at), session)?;
-                    self.has_placed[0] = true;
+                if let Some(placing) = self.placing.take() {
+                    self.has_placed[0] |= placing.pose(session)?;
                 }
             }
             Some((_, Hand::Aim { pan: None, .. })) => {

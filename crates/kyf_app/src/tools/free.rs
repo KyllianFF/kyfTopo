@@ -24,8 +24,13 @@ const CROSSED: f64 = 120.0;
 const ASKEW: f64 = 24.0;
 /// D'un point d'un câble au suivant : un équipement ne passe pas entre deux.
 const PACE: f64 = 24.0;
-/// Places essayées, au plus, chacune comptée autant de fois qu'il y a d'équipements à poser. Après, tout va à côté du schéma.
+/// Comparaisons faites, au plus, en cherchant case par case : une par équipement regardé. Après, un groupe se pose comme un seul
+/// rectangle.
 const TRIES: usize = 300_000;
+/// La même chose pour un groupe : le rectangle prend la suite.
+const TRIES_GROUP: usize = 80_000;
+/// Un groupe plus large que cela se cherche par colonnes plus espacées, d'autant.
+const WIDE: f64 = 2560.0;
 /// Côté d'une case du rangement.
 const CELL: f64 = 128.0;
 
@@ -43,8 +48,7 @@ struct Solid {
 pub(crate) struct Taken {
     /// Les équipements seuls, avec leur centre exact.
     icons: Vec<(Rect, Point)>,
-    /// Le rectangle qui les contient toutes.
-    whole: Option<Rect>,
+    solids: Vec<Solid>,
     cells: HashMap<(i64, i64), Vec<Solid>>,
     /// Des points des câbles qui se voient, et les textes de ces câbles.
     crossings: HashMap<(i64, i64), Vec<Rect>>,
@@ -56,7 +60,7 @@ impl Taken {
     pub fn new(session: &Session, from: Option<&ObjectId>) -> Self {
         let mut taken = Self {
             icons: Vec::new(),
-            whole: None,
+            solids: Vec::new(),
             cells: HashMap::new(),
             crossings: HashMap::new(),
         };
@@ -132,10 +136,11 @@ impl Taken {
     }
 
     fn add(&mut self, place: Rect, ease: f64) {
+        let solid = Solid { place, ease };
         for cell in cells(&place.expand(ease)) {
-            self.cells.entry(cell).or_default().push(Solid { place, ease });
+            self.cells.entry(cell).or_default().push(solid);
         }
-        self.whole = Some(self.whole.map_or(place, |whole| whole.union(&place)));
+        self.solids.push(solid);
     }
 
     /// Ce qui manque à cette place pour être à l'aise. `None` si elle touche quelque chose.
@@ -185,7 +190,9 @@ impl Taken {
             0.0
         };
         let (mut best, mut aside): (Found, Found) = (None, None);
-        let mut tries = TRIES / bodies.len();
+        let mut tries = if bodies.len() == 1 { TRIES } else { TRIES_GROUP };
+        // D'une case à la suivante, c'est souvent le même équipement qui gêne : il se regarde d'abord.
+        let mut first = 0;
         for turn in 0_i32.. {
             let away = f64::from(turn) * GRID;
             // Plus loin, rien ne peut être meilleur.
@@ -204,39 +211,120 @@ impl Taken {
                 if found.is_some_and(|(cost, _)| cost <= distance) {
                     continue;
                 }
-                let places = || bodies.iter().map(|body| moved(body, by));
-                let squeeze = places()
-                    .map(|body| self.squeeze(&body))
-                    .try_fold(0.0_f64, |most, one| Some(most.max(one?)));
-                let cost = squeeze.map(|squeeze| {
-                    let is_crossed = places().any(|body| self.is_crossed(&body));
-                    let is_askew = right != 0 && down != 0;
-                    let worse = if is_crossed { CROSSED } else { 0.0 } + if is_askew { ASKEW } else { 0.0 };
-                    distance + squeeze * squeeze / SQUEEZE + worse
-                });
-                if let Some(cost) = cost
-                    && found.is_none_or(|(known, _)| cost < known)
+                self.weigh(bodies, by, found, &mut first, &mut tries);
+            }
+        }
+        if tries == 0 {
+            // Visé loin de l'écran, il n'y revient pas.
+            if fits && seen.intersects(&whole) {
+                let seen = Rect { min: low, max: high };
+                self.weigh_whole(bodies, &whole, &both(range, &seen), &mut best);
+            }
+            if best.is_none() {
+                self.weigh_whole(bodies, &whole, range, &mut aside);
+            }
+        }
+        best.or(aside).map(|(_, by)| by)
+    }
+
+    /// Garde ce décalage s'il ne touche rien et coûte moins que `found`.
+    fn weigh(&self, bodies: &[Rect], by: Point, found: &mut Found, first: &mut usize, tries: &mut usize) {
+        let mut squeeze = 0.0_f64;
+        for rank in std::iter::once(*first).chain(0..bodies.len()) {
+            let Some(body) = bodies.get(rank) else {
+                continue;
+            };
+            *tries = tries.saturating_sub(1);
+            let Some(own) = self.squeeze(&moved(body, by)) else {
+                *first = rank;
+                return;
+            };
+            squeeze = squeeze.max(own);
+        }
+        let is_askew = by.x != 0.0 && by.y != 0.0;
+        let cost = by.x.hypot(by.y) + squeeze * squeeze / SQUEEZE + if is_askew { ASKEW } else { 0.0 };
+        if found.is_some_and(|(known, _)| known <= cost) {
+            return;
+        }
+        *tries = tries.saturating_sub(bodies.len());
+        let is_crossed = bodies.iter().any(|body| self.is_crossed(&moved(body, by)));
+        let cost = cost + if is_crossed { CROSSED } else { 0.0 };
+        if found.is_none_or(|(known, _)| cost < known) {
+            *found = Some((cost, by));
+        }
+    }
+
+    /// Essaie les décalages les plus courts qui sortent le groupe entier, comme un seul rectangle, de tout ce qui est pris : à l'aise,
+    /// puis serré.
+    fn weigh_whole(&self, bodies: &[Rect], whole: &Rect, range: &Rect, found: &mut Found) {
+        for by in [true, false]
+            .into_iter()
+            .filter_map(|eased| self.clear(whole, range, eased))
+        {
+            self.weigh(bodies, by, found, &mut 0, &mut 0);
+        }
+    }
+
+    /// Le décalage le plus court, d'un nombre entier de cases, où ce rectangle ne touche rien ; à un centième près de sa largeur, s'il
+    /// est grand.
+    fn clear(&self, whole: &Rect, range: &Rect, is_eased: bool) -> Option<Point> {
+        // Les décalages que chaque place prise interdit, de haut en bas.
+        let barred = self.solids.iter().map(|solid| {
+            let around = solid.place.expand(if is_eased { solid.ease } else { GAP } + 1e-6);
+            Rect {
+                min: Point::new(around.min.x - whole.max.x, around.min.y - whole.max.y),
+                max: Point::new(around.max.x - whole.min.x, around.max.y - whole.min.y),
+            }
+        });
+        let mut barred: Vec<Rect> = barred.filter(|barred| barred.intersects(range)).collect();
+        barred.sort_by(|one, two| one.min.y.total_cmp(&two.min.y));
+        let (floor, ceil) = (
+            |value: f64| (value / GRID).floor() * GRID,
+            |value: f64| (value / GRID).ceil() * GRID,
+        );
+        // Dans cette colonne, le plus près de zéro, entre les places interdites.
+        let nearest = |x: f64| {
+            let (mut free, mut best) = (ceil(range.min.y), None::<f64>);
+            let last = Rect {
+                min: Point::new(x, range.max.y),
+                max: Point::new(x, f64::INFINITY),
+            };
+            for barred in barred.iter().chain([&last]) {
+                if x < barred.min.x || x > barred.max.x {
+                    continue;
+                }
+                let end = floor(barred.min.y.min(range.max.y));
+                if free <= end {
+                    let y = 0.0_f64.clamp(free, end);
+                    if best.is_none_or(|known| y.abs() < known.abs()) {
+                        best = Some(y);
+                    }
+                    if end >= 0.0 {
+                        break;
+                    }
+                }
+                free = free.max(ceil(barred.max.y));
+            }
+            best
+        };
+        let pace = GRID * ((whole.max.x - whole.min.x) / WIDE).ceil().max(1.0);
+        let mut best: Found = None;
+        for turn in 0_i32.. {
+            let away = f64::from(turn) * pace;
+            let is_out = away > range.max.x && -away < range.min.x;
+            if is_out || best.is_some_and(|(cost, _)| cost <= away) {
+                break;
+            }
+            for x in [away, -away] {
+                let y = (range.min.x..=range.max.x).contains(&x).then(|| nearest(x));
+                if let Some(y) = y.flatten()
+                    && best.is_none_or(|(known, _)| x.hypot(y) < known)
                 {
-                    *found = Some((cost, by));
+                    best = Some((x.hypot(y), Point::new(x, y)));
                 }
             }
         }
-        let found = best.or(aside).map(|(_, by)| by);
-        found.or_else(|| self.outside(&whole, range))
-    }
-
-    /// Le plus petit décalage qui sort du rectangle de tout le schéma, d'un seul côté.
-    fn outside(&self, whole: &Rect, range: &Rect) -> Option<Point> {
-        let all = self.whole?.expand(EASE);
-        let steps = |away: f64| (away / GRID).ceil() * GRID;
-        let ways = [
-            Point::new(steps(all.max.x - whole.min.x), 0.0),
-            Point::new(0.0, steps(all.max.y - whole.min.y)),
-            Point::new(-steps(whole.max.x - all.min.x), 0.0),
-            Point::new(0.0, -steps(whole.max.y - all.min.y)),
-        ];
-        let ways = ways.into_iter().filter(|by| range.contains(*by));
-        ways.min_by(|one, two| one.x.hypot(one.y).total_cmp(&two.x.hypot(two.y)))
+        best.map(|(_, by)| by)
     }
 }
 
@@ -264,6 +352,14 @@ fn gap(one: &Rect, other: &Rect) -> f64 {
     let across = (other.min.x - one.max.x).max(one.min.x - other.max.x);
     let along = (other.min.y - one.max.y).max(one.min.y - other.max.y);
     across.max(along)
+}
+
+/// Ce que ces deux rectangles ont en commun.
+fn both(one: &Rect, other: &Rect) -> Rect {
+    Rect {
+        min: Point::new(one.min.x.max(other.min.x), one.min.y.max(other.min.y)),
+        max: Point::new(one.max.x.min(other.max.x), one.max.y.min(other.max.y)),
+    }
 }
 
 fn moved(place: &Rect, by: Point) -> Rect {

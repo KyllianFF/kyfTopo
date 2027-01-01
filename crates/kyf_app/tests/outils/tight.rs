@@ -254,3 +254,110 @@ fn une_place_libre_se_prend_telle_quelle() {
     );
     assert!(bench.session.document().device(&id("a")).is_some());
 }
+
+/// Un groupe de `side` × `side`, tous les 120, et quatre équipements au loin.
+fn crowd(side: usize) -> Document {
+    let middle = (side as f64 - 1.0) * 60.0;
+    let place = |rank: usize| (rank as f64).mul_add(120.0, -middle);
+    let all = (0..side * side).map(|rank| (format!("g{rank}"), place(rank % side), place(rank / side)));
+    let far = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+    let far = far.into_iter().enumerate();
+    let far = far.map(|(rank, (x, y))| (format!("f{rank}"), 9000.0 * x, 9000.0 * y));
+    let devices = all.chain(far).enumerate().map(|(rank, (name, x, y))| {
+        let mut one = device(&name, x, y);
+        one.name = format!("SW-Salle-{rank}");
+        one.address = Some(format!("10.0.{}.{}/24", rank / 250, rank % 250 + 1));
+        one
+    });
+    document(devices.collect(), Vec::new())
+}
+
+/// Colle ou double le groupe, et rend le décalage de son premier équipement.
+fn shifted(bench: &mut Bench, side: usize, action: Action) -> Point {
+    let all = bench.session.document().devices();
+    let (old, first) = (all.len(), all[0].position);
+    bench
+        .session
+        .select_only((0..side * side).map(|rank| id(&format!("g{rank}"))));
+    bench.act(Action::Copy);
+    bench.act(action);
+    let all = bench.session.document().devices();
+    let (here, new) = all.split_at(old);
+    assert_eq!(new.len(), side * side);
+    for one in new {
+        assert!(
+            !here.iter().any(|other| covers(&icon(one), &icon(other))),
+            "{side}"
+        );
+    }
+    Point::new(new[0].position.x - first.x, new[0].position.y - first.y)
+}
+
+/// Un groupe collé va à la place la plus proche, qu'il compte quatre équipements ou deux mille : il ne part pas au bout du schéma.
+#[test]
+fn un_groupe_colle_reste_tout_pres_a_toute_taille() {
+    for side in [2, 5, 6, 7, 8, 10, 15, 20, 30, 45] {
+        for action in [Action::Paste, Action::Duplicate] {
+            let mut bench = Bench::new(crowd(side), 0.3);
+            let (view, size) = (bench.session.view(), side as f64 * 120.0);
+            let by = shifted(&mut bench, side, action);
+            // Sa largeur, et de quoi laisser les noms se lire.
+            let away = by.x.hypot(by.y);
+            assert!(away <= size + 200.0, "{side} {action:?} : {by:?}");
+            // L'écran montre 4 000 sur 3 333 : à droite, il y tient encore.
+            if side <= 10 {
+                assert_eq!(bench.session.view(), view, "{side} {action:?} : {by:?}");
+            }
+        }
+    }
+}
+
+/// L'écran et ses alentours sont pleins : le groupe va juste après, pas au bout du schéma.
+#[test]
+fn un_groupe_colle_dans_un_plan_plein_va_juste_apres() {
+    for side in [1, 4, 8, 12] {
+        let mut all = crowd(side).devices().to_vec();
+        let wall =
+            (-12..=12).flat_map(|x| (-12..=12).map(move |y| (80.0 * f64::from(x), 80.0 * f64::from(y))));
+        for (rank, (x, y)) in wall.enumerate() {
+            let one = device(&format!("w{rank}"), x, y);
+            if !all.iter().any(|other| covers(&icon(other), &icon(&one))) {
+                all.push(one);
+            }
+        }
+        let mut bench = Bench::new(document(all, Vec::new()), 1.0);
+        let by = shifted(&mut bench, side, Action::Paste);
+        let away = by.x.hypot(by.y);
+        assert!(away <= 960.0 + side as f64 * 60.0 + 240.0, "{side} : {by:?}");
+    }
+}
+
+/// Une tuile en main, quand l'écran est plein : elle se pose où l'aperçu le disait, et la vue l'y suit. S'il reste une place à l'écran,
+/// la vue ne bouge pas.
+#[test]
+fn une_tuile_posee_hors_de_l_ecran_se_montre() {
+    for hole in [false, true] {
+        let all =
+            (-22..=22).flat_map(|x| (-12..=12).map(move |y| (80.0 * f64::from(x), 80.0 * f64::from(y))));
+        let all = all.filter(|(x, y)| !hole || (x - 400.0).abs() > 80.0 || (y + 240.0).abs() > 80.0);
+        let devices = all
+            .enumerate()
+            .map(|(rank, (x, y))| device(&format!("d{rank}"), x, y));
+        let mut bench = Bench::new(document(devices.collect(), Vec::new()), 1.0);
+        bench.session.resize(1280.0, 800.0);
+        let before = bench.session.view();
+        bench.tools.arm(catalog::find("nas").unwrap(), &mut bench.session);
+        bench.move_to(0.0, 0.0);
+        let told = bench.tools.preview().unwrap().1;
+        bench.click(0.0, 0.0);
+        let new = bench.session.selected().unwrap().clone();
+        assert_eq!(new.position, Position { x: told.x, y: told.y });
+        let seen = bench.session.view().rect_to_screen(&icon(&new));
+        let screen = Rect::from_points(Point::default(), Point::new(1280.0, 800.0));
+        assert!(
+            screen.contains(seen.min) && screen.contains(seen.max),
+            "{hole} {seen:?}"
+        );
+        assert_eq!(bench.session.view() == before, hole);
+    }
+}
