@@ -3,7 +3,7 @@
 use crate::details;
 use crate::plan::Version;
 use crate::session::Refused;
-use kyf_edit::{Counted, PortBlock, PortChoice, Refusal, Report, Side};
+use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side};
 use kyf_model::{Device, Document, End, Link, MAX_NAME, Medium, PortKind};
 use std::fmt;
 
@@ -86,6 +86,54 @@ pub fn placed(kind: &str, name: &str) -> Notice {
     plain(format!("{kind} posé au centre du plan : {name}."))
 }
 
+/// La dernière ligne de « / » : ce que fait Ctrl+Entrée. `from` : le nom de l'équipement de départ.
+pub fn attach_to(from: &str) -> String {
+    format!("Poser et relier à {}", named(from))
+}
+
+/// Dessous, les ports qu'elle prendrait. `has_ports` : l'équipement de départ en a, libres ou non.
+pub fn junction(junction: &Junction, has_ports: bool) -> String {
+    let [own, far] = junction.ports.each_ref().map(|port| port_name(Some(port)));
+    match (junction.is_added, has_ports) {
+        (false, _) => {
+            let known = match (junction.is_shared, junction.has_vlans) {
+                (false, false) => "",
+                (true, false) => " (partagé)",
+                (false, true) => " (VLAN déjà réglé)",
+                (true, true) => " (partagé, VLAN déjà réglé)",
+            };
+            format!("Port {own}{known}, vers le port {far}")
+        }
+        (true, true) => format!("Plus de port libre : {own} sera ajouté"),
+        (true, false) => format!("Aucun port : {own} sera ajouté"),
+    }
+}
+
+/// Le type n'a pas de port, ou pas de prise : la ligne est grisée, et dit pourquoi.
+pub const NO_PORT: &str = "Aucun port : se pose sans câble";
+/// La même chose, pour un type qui n'a que du Wi-Fi.
+pub const WIRELESS: &str = "Sans fil : se pose sans câble";
+
+/// Le schéma, ou l'équipement de départ, est plein.
+pub fn full(what: Counted, most: usize) -> String {
+    format!("Pas plus de {} {}", count(most), counted(what))
+}
+
+/// Un équipement posé déjà relié, à `now`, l'état du document qui en vient. `port` : celui de l'équipement de départ.
+pub fn attached(name: &str, from: &str, port: Option<&str>, is_added: bool, now: Version) -> Notice {
+    let added = if is_added { " ajouté" } else { "" };
+    Notice {
+        name: Some(named(name).to_owned()),
+        text: format!(
+            " posé et relié à {}, port {}{added}.",
+            named(from),
+            port_name(port)
+        ),
+        undoes: Some(now),
+        removes: false,
+    }
+}
+
 /// Des équipements copiés.
 pub fn copied(devices: usize) -> Notice {
     let devices = count(devices);
@@ -131,21 +179,43 @@ pub fn connected() -> Notice {
     plain("Câble branché.".to_owned())
 }
 
-/// Un bout de câble a changé de port.
-pub fn reconnected() -> Notice {
-    plain("Câble rebranché.".to_owned())
+/// Un bout de câble a changé de port. `left` et `joined` : l'agrégat qu'il quitte et celui où il entre, s'il a changé d'agrégat.
+pub fn reconnected(left: Option<&str>, joined: Option<&str>) -> Notice {
+    let named = |bundle: &str, known: &str, unknown: &str| match bundle.trim() {
+        "" => format!("{unknown} agrégat"),
+        name => format!("{known}agrégat {name}"),
+    };
+    let way = match (left, joined) {
+        (None, None) => String::new(),
+        (None, Some(joined)) => format!(" : il entre dans {}", named(joined, "l'", "un")),
+        (Some(left), None) => format!(" : il sort {}", named(left, "de l'", "d'un")),
+        (Some(left), Some(joined)) => {
+            let (left, joined) = (named(left, "de l'", "d'un"), named(joined, "à l'", "à un"));
+            format!(" : il passe {left} {joined}")
+        }
+    };
+    plain(format!("Câble rebranché{way}."))
 }
 
 /// Un bout d'un câble a changé de port sur son équipement, à `now`, l'état du document qui en vient. `port` : le nouveau ; `before` :
-/// l'ancien, s'il en avait un.
-pub fn port_changed(device: &str, port: Option<&str>, before: Option<&str>, now: Version) -> Notice {
+/// l'ancien, s'il en avait un ; `bundle` : l'agrégat où l'un a pris la place de l'autre.
+pub fn port_changed(
+    device: &str,
+    (port, before, bundle): (Option<&str>, Option<&str>, Option<&str>),
+    now: Version,
+) -> Notice {
     let port = port_name(port);
     // Un port sans nom ne dirait rien de plus.
     let before = before.filter(|before| !before.trim().is_empty());
     let before = before.map_or_else(String::new, |before| format!(" au lieu de {before}"));
+    let bundle = match bundle.map(str::trim) {
+        None => String::new(),
+        Some("") => " dans l'agrégat".to_owned(),
+        Some(name) => format!(" dans l'agrégat {name}"),
+    };
     Notice {
         name: Some(named(device).to_owned()),
-        text: format!(" : port {port}{before}."),
+        text: format!(" : port {port}{before}{bundle}."),
         undoes: Some(now),
         removes: false,
     }
@@ -185,6 +255,11 @@ pub fn port_name(port: Option<&str>) -> &str {
 /// Le bouton de ce port, tel que le dit le lecteur d'écran : « Port de SW-Core : 1/5 ».
 pub fn port_of(device: &str, port: Option<&str>) -> String {
     format!("Port de {} : {}", named(device), port_name(port))
+}
+
+/// Le bouton qui montre les ports d'un faisceau : « 2 câbles ».
+pub fn cables(links: usize) -> String {
+    format!("{} câbles", count(links))
 }
 
 /// Le titre du menu des ports, pour un câble en main.
@@ -293,7 +368,10 @@ pub fn port_state(port: &PortChoice) -> &str {
 
 /// Un port, tel que le dit le lecteur d'écran : « Port 1/3, occupé, va vers Tel-201 ».
 pub fn spoken_port(port: &PortChoice) -> String {
-    let name = &port.name;
+    let name = match port.name.trim() {
+        "" => "sans nom",
+        _ => &*port.name,
+    };
     match &port.block {
         None if port.is_own => format!("Port {name}, ce câble"),
         None if port.kind == PortKind::Fiber => format!("Port {name}, libre, fibre"),
@@ -358,29 +436,26 @@ pub fn port_taken(port: &PortChoice) -> Option<Notice> {
     })
 }
 
-/// Combien de ports sont libres : « 26 interfaces libres sur 28 ».
+/// Combien de ports sont libres : « 26 ports libres sur 28 ».
 pub fn free_ports(free: usize, all: usize) -> String {
-    let some = if free > 1 {
-        "interfaces libres"
-    } else {
-        "interface libre"
-    };
+    let all = count(all);
     match free {
-        0 => format!("Aucune {some} sur {}", count(all)),
-        _ => format!("{} {some} sur {}", count(free), count(all)),
+        0 => format!("Aucun port libre sur {all}"),
+        1 => format!("1 port libre sur {all}"),
+        _ => format!("{} ports libres sur {all}", count(free)),
     }
 }
 
 /// Pourquoi un port ne prend pas de câble.
 pub fn blocked(block: &PortBlock) -> String {
     match block {
-        PortBlock::Taken => "déjà occupée par un câble.".to_owned(),
+        PortBlock::Taken => "déjà occupé par un câble.".to_owned(),
         PortBlock::InAggregate(name) => format!("membre de l'agrégat « {name} », déjà câblé."),
         PortBlock::Bundled(name) => format!("{}.", part_of(name)),
         PortBlock::OtherEnd => "déjà l'autre bout de ce câble.".to_owned(),
-        PortBlock::OnOtherPage => "déjà occupée par un câble, sur une autre page.".to_owned(),
-        PortBlock::Radio => "une interface radio se relie par une association, pas par un câble.".to_owned(),
-        PortBlock::Logical => "interface logique : pas de câble.".to_owned(),
+        PortBlock::OnOtherPage => "déjà occupé par un câble, sur une autre page.".to_owned(),
+        PortBlock::Radio => "un port radio se relie par une association, pas par un câble.".to_owned(),
+        PortBlock::Logical => "port logique : pas de câble.".to_owned(),
     }
 }
 
@@ -395,30 +470,22 @@ pub fn refused(refused: &Refused) -> Notice {
         return port_bundled(port, bundle);
     }
     plain(match refused {
-        Refused::Command(Refusal::SamePort) => {
-            "Une interface ne peut pas être reliée à elle-même.".to_owned()
-        }
+        Refused::Command(Refusal::SamePort) => "Un port ne peut pas être relié à lui-même.".to_owned(),
         Refused::Command(Refusal::SameDevice) => "Un câble relie deux équipements différents.".to_owned(),
         Refused::Command(Refusal::PortBlocked { side, port, block }) => {
             let side = match side {
                 Side::Source => "source",
                 Side::Destination => "destination",
             };
-            format!("Interface {side} « {port} » : {}", blocked(block))
+            format!("Port {side} « {port} » : {}", blocked(block))
         }
         Refused::Command(Refusal::EmptyName) => "Un équipement doit avoir un nom.".to_owned(),
         Refused::Command(Refusal::NameTooLong) => format!("Un nom a {MAX_NAME} caractères au plus."),
         Refused::Command(Refusal::TooMany { what, most }) => {
-            let what = match what {
-                Counted::Devices => "équipements",
-                Counted::Links => "câbles",
-                Counted::Aggregates => "agrégats",
-                Counted::Interfaces => "interfaces",
-                Counted::Waypoints => "points de passage",
-            };
             format!(
-                "Rien n'a été ajouté : un schéma a {} {what} au plus.",
-                count(*most)
+                "Rien n'a été ajouté : un schéma a {} {} au plus.",
+                count(*most),
+                counted(*what)
             )
         }
         other => match other {
@@ -427,6 +494,16 @@ pub fn refused(refused: &Refused) -> Notice {
         }
         .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
     })
+}
+
+fn counted(what: Counted) -> &'static str {
+    match what {
+        Counted::Devices => "équipements",
+        Counted::Links => "câbles",
+        Counted::Aggregates => "agrégats",
+        Counted::Interfaces => "ports",
+        Counted::Waypoints => "points de passage",
+    }
 }
 
 fn plain(text: String) -> Notice {

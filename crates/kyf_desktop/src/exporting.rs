@@ -845,7 +845,8 @@ impl Exporting {
             let wanted = kyf_scene::Point::new(whole.into(), height.into());
             if session.size() != wanted {
                 let insets = Insets {
-                    side: 12.0,
+                    left: 12.0,
+                    right: 12.0,
                     top: 12.0,
                     bottom: 12.0,
                 };
@@ -881,7 +882,7 @@ impl Exporting {
     /// `top` : le haut de la partie droite.
     fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
         let Some(Ok(made)) = &self.made else { return };
-        title(ui, palette, texts::SHOWS, "");
+        title(ui, palette, texts::shows(made.wish.format), "");
         let mut wish = self.wish;
         let rows = [
             (

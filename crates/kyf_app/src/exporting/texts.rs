@@ -14,8 +14,15 @@ pub const TITLE: &str = "Exporter le schéma";
 pub const FORMAT: &str = "Format";
 /// Au-dessus de l'image.
 pub const PREVIEW: &str = "Aperçu";
-/// Au-dessus des valeurs que l'on peut masquer.
-pub const SHOWS: &str = "Ce fichier montre";
+/// Au-dessus des valeurs que l'on peut masquer. Un fichier de kyfTopo a aussi ce que son plan ne montre pas.
+pub fn shows(format: Format) -> &'static str {
+    match format {
+        Format::Kyftopo => "Ce fichier contient",
+        _ => "Ce fichier montre",
+    }
+}
+/// Dans « Dans ce fichier », en premier, quand son plan cache des adresses.
+pub const HIDDEN: &str = "les adresses, que le plan ne montre pas";
 /// La case de chacune.
 pub const HIDE: &str = "Masquer";
 /// Continuer.
@@ -92,9 +99,12 @@ pub fn names(number: usize) -> String {
     many(number, "nom d'équipement", "noms d'équipements")
 }
 
-/// Ce qu'il faut savoir d'un fichier de kyfTopo.
-pub(super) fn kept(is_masked: bool, has_more: bool) -> Vec<String> {
+/// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
+pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> {
     let mut all = Vec::new();
+    if hides {
+        all.push(HIDDEN.to_owned());
+    }
     if is_masked {
         all.push(
             "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas".to_owned(),

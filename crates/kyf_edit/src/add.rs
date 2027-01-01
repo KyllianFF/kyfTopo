@@ -12,6 +12,12 @@ pub(crate) const STEP: f64 = 120.0;
 const TURNS: i32 = 6;
 
 pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Result<Transaction, Refusal> {
+    let device = device(document, kind, at, ids)?;
+    Ok(arrive(document, vec![device], Vec::new(), Vec::new()))
+}
+
+/// Un équipement neuf de ce type, à cette place. Le document a la place de le recevoir. Un refus ne tire aucun identifiant.
+pub fn device(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Result<Device, Refusal> {
     let Some(model) = kyf_catalog::find(kind) else {
         return Err(Refusal::UnknownKind(kind.to_owned()));
     };
@@ -34,7 +40,7 @@ pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Res
         rank += 1;
     };
     let mut taken = Ids::taken(document);
-    let device = Device {
+    Ok(Device {
         interfaces: model.interfaces(|| ids.draw("i", &mut taken)),
         ..Device::new(
             ids.draw("d", &mut taken),
@@ -42,8 +48,7 @@ pub fn plan(document: &Document, kind: &str, at: Position, ids: &mut Ids) -> Res
             name,
             shift::place(Position::default(), at),
         )
-    };
-    Ok(arrive(document, vec![device], Vec::new(), Vec::new()))
+    })
 }
 
 /// Tout ce qui arrive, à la suite de ce qui est déjà là. La place est à vérifier avant : voir [`room`].

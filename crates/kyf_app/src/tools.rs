@@ -14,6 +14,7 @@ mod swap;
 
 pub use connect::{Cable, Grip, Tip};
 pub use magnet::{GRID, MAGNET};
+pub use place::{Offer, landing, offer};
 pub use select::START;
 
 use crate::clipboard::Clipboard;
@@ -345,9 +346,6 @@ impl Tools {
                 self.grips.hide();
                 Effect::None
             }
-            Err(refused @ Refused::Command(Refusal::PortBlocked { .. })) => {
-                Effect::Say(texts::refused(&refused))
-            }
             Err(refused) => Effect::Failed(refused),
         }
     }
@@ -511,6 +509,21 @@ impl Tools {
     pub fn pose(&mut self, kind: &DeviceKind, at: Option<Point>, session: &mut Session) -> Effect {
         let done = self.settle(session).and_then(|()| place::pose(kind, at, session));
         match done {
+            Ok(notice) => notice.map_or(Effect::None, Effect::Say),
+            Err(refused) => Effect::Failed(refused),
+        }
+    }
+
+    /// La même chose, déjà relié à l'équipement `from`, sur les ports que dit [`offer`].
+    pub fn attach(
+        &mut self,
+        kind: &DeviceKind,
+        at: Option<Point>,
+        from: &ObjectId,
+        session: &mut Session,
+    ) -> Effect {
+        let done = self.settle(session);
+        match done.and_then(|()| place::attach(kind, at, from, session)) {
             Ok(notice) => notice.map_or(Effect::None, Effect::Say),
             Err(refused) => Effect::Failed(refused),
         }

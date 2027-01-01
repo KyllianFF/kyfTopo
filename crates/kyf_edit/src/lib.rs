@@ -4,6 +4,7 @@
 //! rendu des noms à compter.
 
 mod add;
+mod attach;
 mod connect;
 mod delete;
 mod device;
@@ -15,8 +16,10 @@ mod ports;
 mod rename;
 mod setting;
 mod shift;
+mod view;
 
 pub use add::{free_place, free_place_in};
+pub use attach::{Junction, junction};
 pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
@@ -24,13 +27,14 @@ pub use kyf_model::Counted;
 pub use paste::Clip;
 pub use port::vlan_owner;
 pub use ports::{
-    PortBlock, PortChoice, PortMenu, bundle_of, medium_between, port_changes, ports, reconnect_ports,
+    PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, ports,
+    reconnect_ports,
 };
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Device, DeviceSize, Document, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId, Patch, PortMode,
-    Position, Speed, VlanId, VlanList,
+    CableShape, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId,
+    Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -58,6 +62,16 @@ pub enum Command {
         kind: String,
         /// Son centre. Hors du plan, il est ramené au bord.
         at: Position,
+    },
+    /// Pose un équipement neuf et le relie à un autre, d'un seul pas. Les ports sont ceux que dit [`junction`] : si celui de départ
+    /// manque, il arrive avec le reste.
+    Attach {
+        /// La clé de son type dans le catalogue.
+        kind: String,
+        /// Son centre. Hors du plan, il est ramené au bord.
+        at: Position,
+        /// L'équipement à qui le relier.
+        from: ObjectId,
     },
     /// Colle une copie, d'ici ou d'un autre schéma. Au bord du plan, elle s'arrête d'un bloc.
     Paste {
@@ -96,8 +110,8 @@ pub enum Command {
         /// Où le brancher.
         to: Plug,
     },
-    /// Change le port d'un bout de câble, sur le même équipement. On n'entre pas dans un agrégat et on n'en sort pas : ses câbles vont
-    /// ensemble.
+    /// Change le port d'un bout de câble, sur le même équipement. Un câble n'entre pas dans un agrégat et n'en sort pas : si son port est
+    /// dans un agrégat, le nouveau y prend sa place, en un seul pas.
     ChangePort {
         /// Le câble.
         link: ObjectId,
@@ -163,6 +177,17 @@ pub enum Command {
         /// Le réglage.
         setting: VlanSetting,
     },
+    /// Règle le plan entier, d'un seul pas.
+    SetView(ViewSetting),
+}
+
+/// Un réglage du plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSetting {
+    /// Ce qui s'y écrit. Un câble qui a son propre réglage le garde.
+    Labels(LabelSettings),
+    /// La forme des câbles qui n'ont pas la leur.
+    Shape(CableShape),
 }
 
 /// Un réglage d'un équipement.
@@ -239,7 +264,7 @@ pub struct Report {
     pub added: Vec<Added>,
     /// Le nouveau nom d'un équipement, tel qu'il est gardé.
     pub renamed: Option<String>,
-    /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite.
+    /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite, sauf si un équipement est arrivé avec lui.
     pub linked: Option<Linked>,
 }
 
@@ -307,6 +332,8 @@ pub enum Refusal {
         /// Le port.
         port: ObjectId,
     },
+    /// Aucun câble ne se branche sur ce type d'équipement.
+    NoPlug,
     /// Ce port ne prend pas de câble de plus.
     PortBlocked {
         /// À quel bout.
@@ -356,6 +383,7 @@ impl Refusal {
                 PortBlock::Bundled(_) => "EDT-015",
                 PortBlock::OtherEnd => "EDT-016",
             },
+            Self::NoPlug => "EDT-017",
             Self::AddressTooLong => "EDT-020",
             Self::AddressTaken { .. } => "EDT-021",
             Self::EmptyPortName => "EDT-022",
@@ -379,6 +407,7 @@ impl fmt::Display for Refusal {
             Self::UnknownPort { device, port } => {
                 write!(f, "{} : {device} n'a pas de port {port}", self.code())
             }
+            Self::NoPlug => write!(f, "{} : type sans port à brancher", self.code()),
             Self::PortBlocked { port, block, .. } => {
                 let why = match block {
                     PortBlock::Taken => "déjà un câble",
@@ -426,6 +455,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::Move { objects, by } => shift::plan(document, &chosen(document, objects)?, *by),
         Command::Delete { objects } => Ok(delete::plan(document, &chosen(document, objects)?)),
         Command::Add { kind, at } => add::plan(document, kind, *at, ids),
+        Command::Attach { kind, at, from } => attach::plan(document, kind, *at, from, ids),
         Command::Paste { clip, by } => paste::plan(document, clip, *by, ids),
         Command::Duplicate { objects } => {
             // Compté avant de copier : un refus ne coûte rien.
@@ -447,6 +477,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::SetDevice { objects, setting } => {
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
+        Command::SetView(setting) => Ok(view::plan(document, *setting)),
         Command::SetAddress {
             device,
             port,

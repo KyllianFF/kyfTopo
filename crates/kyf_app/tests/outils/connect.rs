@@ -224,11 +224,11 @@ fn chaque_refus_se_dit_et_laisse_le_cable_en_main() {
         // Un port pris dit la phrase de sa bulle : elle ne parle pas du bout.
         ("1", ""),
         ("3", "membre de l'agrégat « Po12 », déjà câblé."),
-        ("4", "déjà occupée par un câble, sur une autre page."),
-        ("5", "interface logique : pas de câble."),
+        ("4", "déjà occupé par un câble, sur une autre page."),
+        ("5", "port logique : pas de câble."),
         (
             "6",
-            "une interface radio se relie par une association, pas par un câble.",
+            "un port radio se relie par une association, pas par un câble.",
         ),
     ] {
         let mut bench = Bench::new(start.clone(), 1.0);
@@ -238,7 +238,7 @@ fn chaque_refus_se_dit_et_laisse_le_cable_en_main() {
             if why.is_empty() {
                 format!("{name} est pris par le câble vers PC. Déplacez d'abord ce câble.")
             } else {
-                format!("Interface {end} « {name} » : {why}")
+                format!("Port {end} « {name} » : {why}")
             }
         };
         assert_eq!(said(bench.plug(name)), refusal("source"));
@@ -512,10 +512,10 @@ fn chaque_port_se_dit_et_se_compte() {
     assert_eq!(texts::spoken_port(&menu.ports[1]), "Port 2, libre");
     assert_eq!(
         texts::free_ports(menu.free, menu.ports.len()),
-        "7 interfaces libres sur 8"
+        "7 ports libres sur 8"
     );
-    assert_eq!(texts::free_ports(1, 2), "1 interface libre sur 2");
-    assert_eq!(texts::free_ports(0, 2), "Aucune interface libre sur 2");
+    assert_eq!(texts::free_ports(1, 2), "1 port libre sur 2");
+    assert_eq!(texts::free_ports(0, 2), "Aucun port libre sur 2");
 }
 
 /// Le commutateur et le portable reliés, le câble choisi, à ce zoom. Rend le câble.
@@ -1129,30 +1129,32 @@ fn un_port_quitte_sans_nom_ne_se_dit_pas() {
         let start = wires(|devices, _| name.clone_into(&mut devices[0].interfaces[0].name));
         let mut bench = Bench::new(start, 1.0);
         assert_eq!(moved(&mut bench, 2, false), "SW : port 3.");
+        let mut bench = Bench::new(
+            wires(|devices, _| name.clone_into(&mut devices[0].interfaces[0].name)),
+            1.0,
+        );
+        let own = ObjectId::new("own");
+        bench.tools.swap_port(&own, Side::Source, &mut bench.session);
+        let port = &bench.tools.asks().unwrap().1.ports[0];
+        assert_eq!(texts::spoken_port(port), "Port sans nom, ce câble");
     }
 }
 
-/// L'outil refuse lui-même les agrégats : le bout qui y est ne montre pas ses ports, et un autre n'y entre pas.
+fn group(ports: &[usize], name: &str) -> Aggregate {
+    let ports = ports.iter().map(|rank| ObjectId::new(format!("p{rank}")));
+    Aggregate::new(ObjectId::new("g"), ObjectId::new("sw"), name, ports.collect())
+}
+
+/// Un câble seul n'entre pas dans un agrégat, et la phrase dit pourquoi. En le glissant, il y entre toujours.
 #[test]
-fn un_agregat_se_refuse_et_se_dit() {
-    let group = |ports: [usize; 2], name: &str| {
-        let ports = ports.map(|rank| ObjectId::new(format!("p{rank}")));
-        Aggregate::new(ObjectId::new("g"), ObjectId::new("sw"), name, ports.to_vec())
-    };
-    let own = ObjectId::new("own");
+fn un_cable_seul_n_entre_pas_dans_un_agregat() {
     for (name, why) in [
         ("Po1", "fait partie de l'agrégat Po1."),
         (" ", "fait partie d'un agrégat."),
     ] {
         let start = wires(|_, _| ());
-        let inside = start.clone().with_aggregates(vec![group([0, 2], name)]).unwrap();
-        let mut bench = Bench::new(inside.clone(), 1.0);
-        let effect = bench.tools.swap_port(&own, Side::Source, &mut bench.session);
-        assert_eq!(said(effect), format!("1 {why}"));
-        assert!(bench.tools.asks().is_none());
-
-        let outside = start.with_aggregates(vec![group([2, 3], name)]).unwrap();
-        let mut bench = Bench::new(outside.clone(), 1.0);
+        let start = start.with_aggregates(vec![group(&[2, 3], name)]).unwrap();
+        let mut bench = Bench::new(start.clone(), 1.0);
         assert_eq!(moved(&mut bench, 2, false), format!("3 {why}"));
         let (_, menu) = bench.tools.asks().expect("le menu reste ouvert");
         let port = &menu.ports[2];
@@ -1163,10 +1165,69 @@ fn un_agregat_se_refuse_et_se_dit() {
         let state = if name == "Po1" { name } else { "agrégat" };
         assert_eq!(texts::port_state(port), state);
         assert_eq!(texts::port_taken(port).unwrap().to_string(), format!("3 {why}"));
-        assert_eq!(*bench.session.document(), outside);
-        // En le glissant, il y entre toujours.
-        let mut bench = Bench::new(outside, 1.0);
-        assert_eq!(moved(&mut bench, 2, true), "Câble rebranché.");
+        assert_eq!(*bench.session.document(), start);
+    }
+}
+
+/// Glisser un bout dit l'agrégat que le câble rejoint, celui qu'il quitte, ou les deux ; et rien s'il reste dans le même.
+#[test]
+fn glisser_un_bout_dit_l_agregat_rejoint_ou_quitte() {
+    let named = |id: &str, ports: &[usize], name: &str| {
+        let mut group = group(ports, name);
+        group.id = ObjectId::new(id);
+        group
+    };
+    for (own, other, rank, way) in [
+        (&[2][..], &[3][..], 4, ""),
+        (&[2], &[3], 2, " : il entre dans l'agrégat Po1"),
+        (&[2], &[3], 3, " : il entre dans un agrégat"),
+        (&[0, 2], &[3], 2, ""),
+        (&[0, 2], &[3], 4, " : il sort de l'agrégat Po1"),
+        (&[2], &[0, 3], 4, " : il sort d'un agrégat"),
+        (&[0], &[3], 3, " : il passe de l'agrégat Po1 à un agrégat"),
+        (&[2], &[0], 2, " : il passe d'un agrégat à l'agrégat Po1"),
+    ] {
+        let groups = vec![named("g1", own, "Po1"), named("g2", other, " ")];
+        let start = wires(|_, _| ()).with_aggregates(groups).unwrap();
+        let mut bench = Bench::new(start, 1.0);
+        let said = moved(&mut bench, rank, true);
+        assert_eq!(said, format!("Câble rebranché{way}."), "{own:?} {other:?} {rank}");
+    }
+    // Deux agrégats du même nom restent deux agrégats.
+    let groups = vec![named("g1", &[0], "Po1"), named("g2", &[3], "Po1")];
+    let start = wires(|_, _| ()).with_aggregates(groups).unwrap();
+    let mut bench = Bench::new(start, 1.0);
+    assert_eq!(
+        moved(&mut bench, 3, true),
+        "Câble rebranché : il passe de l'agrégat Po1 à l'agrégat Po1."
+    );
+}
+
+/// Le nouveau port entre dans l'agrégat, l'ancien en sort : le message le dit, et un seul Ctrl+Z défait tout. Les VLAN du câble sont
+/// ceux de l'agrégat, avant comme après : rien ne s'en dit.
+#[test]
+fn le_nouveau_port_entre_dans_l_agregat() {
+    for (name, end, vlan) in [
+        ("Po1", " dans l'agrégat Po1.", Some(10)),
+        (" ", " dans l'agrégat.", None),
+    ] {
+        for (members, after) in [(&[0][..], &[4][..]), (&[3, 0], &[3, 4])] {
+            let start = wires(|devices, _| {
+                devices[0].interfaces[0].vlans = access(20);
+                devices[0].interfaces[4].vlans = access(30);
+            });
+            let mut own = group(members, name);
+            own.vlans = vlan.and_then(access);
+            let start = start.with_aggregates(vec![own.clone()]).unwrap();
+            let mut bench = Bench::new(start.clone(), 1.0);
+            let said = moved(&mut bench, 4, false);
+            assert_eq!(said, format!("SW : port 5 au lieu de 1{end}"));
+            own.members = group(after, name).members;
+            assert_eq!(bench.session.document().aggregates(), [own]);
+            assert_eq!(bench.session.document().devices(), start.devices());
+            bench.act(Action::Undo);
+            assert_eq!(*bench.session.document(), start);
+        }
     }
 }
 

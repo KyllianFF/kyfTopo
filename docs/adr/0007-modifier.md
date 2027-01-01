@@ -42,9 +42,11 @@ La mémoire d'un état dit aussi où étaient les équipements quand ses routes 
 - **« Automatique » propose toujours un port libre** s'il en reste un à proposer, même d'un genre qui ne va pas avec le premier. C'est un écart à la règle 5 de la partie 4.2 de la spécification, et à kyfRev, qui ajouteraient un port : d'un switch vers un cœur tout en fibre, un port de plus serait faux, et changer le premier port, déjà choisi, se ferait dans le dos de l'utilisateur.
 - **Un schéma du format 1** ne dit pas ses interfaces : elles viennent du catalogue, comme dans kyfRev. Un câble y prend le port qu'il nomme, sinon le premier libre du bon genre, sinon un port ajouté.
 - **Rebrancher un bout** ne touche ni à l'autre, ni au support, ni au débit, ni au tracé, ni aux agrégats, comme dans kyfRev. Les ports du câble en main sont libres pour lui.
+- **Changer le port d'un bout** depuis la barre, sur le même équipement, garde le câble dans son agrégat : le nouveau port y prend la place de l'ancien, dans le même pas. L'agrégat ne se vide donc jamais et garde ses VLAN. Un port partagé où passe un autre câble n'y entre pas, et n'en sort pas : cet autre câble changerait de VLAN.
 - **Régler des câbles** se fait d'un pas pour toute une sélection : un agrégat de quatre câbles se choisit d'un clic. Un câble qui a déjà la forme voulue par le schéma continue de le suivre.
 - **Un support qui ne va pas au port** est accepté, comme dans kyfRev : la revue le dira. Le refuser empêcherait de dessiner un réseau tel qu'il est.
 - **Un équipement relié à lui-même** est refusé : la lecture écarte déjà ces câbles.
+- **Poser et relier** est une seule commande : l'équipement, son câble et le port ajouté arrivent en un pas, ou rien n'arrive. Les ports sont ceux que « Connecter » proposerait, et la ligne « / » les demande à la même fonction que la commande : elle n'annonce rien d'autre que ce qui se fera. Seule différence avec « Connecter », qui montre tous les ports : un port d'agrégat n'est jamais pris, même sans câble. S'il ne reste que ceux-là, un port s'ajoute.
 - **L'ordre du menu** : les séries de ports gardent l'ordre de l'équipement ; dans chacune, 1/2 vient avant 1/10.
 - **Un mot inconnu** dans le genre, la nature ou le rôle d'une interface vaut un mot absent, comme dans kyfRev : le fichier s'ouvre.
 

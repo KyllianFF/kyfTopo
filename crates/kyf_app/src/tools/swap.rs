@@ -45,22 +45,30 @@ impl Swap {
         Some(&end(session.link(&self.link)?, other(self.side)).device)
     }
 
-    /// Rebranche ce bout : un seul pas, port ajouté compris. Le même port ne fait aucun pas, et ne dit rien.
+    /// Rebranche ce bout : un seul pas, port ajouté et agrégat compris. Le même port ne fait aucun pas, et ne dit rien.
     pub fn plug(&self, port: PlugPort, session: &mut Session) -> Result<Option<Notice>, Refused> {
         let (_, menu) = self.asks();
         let before = menu.ports.iter().find(|port| port.is_own);
+        let bundle = session.link(&self.link).and_then(|link| {
+            let bundle = kyf_edit::bundle_of(session.document(), end(link, self.side));
+            bundle.map(str::to_owned)
+        });
         let command = Command::ChangePort {
             link: self.link.clone(),
             side: self.side,
             port,
         };
+        let chosen = session.selection().to_vec();
         let (report, vlans) = replug(&command, &self.link, self.side, session)?;
+        // Les autres câbles du faisceau restent choisis.
+        session.select_only(chosen);
         let linked = report.and_then(|report| report.linked);
         Ok(linked.map(|linked| {
             let rank = usize::from(self.side == Side::Destination);
             let now = linked.ports[rank].as_deref();
             let before = before.map(|port| &*port.name);
-            let notice = texts::port_changed(&linked.devices[rank], now, before, session.version());
+            let ports = (now, before, bundle.as_deref());
+            let notice = texts::port_changed(&linked.devices[rank], ports, session.version());
             texts::with_vlans(notice, vlans)
         }))
     }

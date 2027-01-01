@@ -6,8 +6,8 @@ use crate::session::{Refused, Session};
 use crate::shortcuts::Mods;
 use crate::texts::{self, Notice};
 use kyf_catalog::DeviceKind;
-use kyf_edit::Command;
-use kyf_model::{DeviceSize, Position};
+use kyf_edit::{Command, Refusal};
+use kyf_model::{Device, DeviceSize, ObjectId, Position};
 use kyf_scene::Point;
 use std::collections::HashSet;
 
@@ -96,6 +96,70 @@ fn free_spot(session: &Session) -> Position {
     let fits = |place: &Position| inside.contains(Point::new(place.x, place.y));
     let document = session.document();
     kyf_edit::free_place_in(document, near, fits).unwrap_or_else(|| kyf_edit::free_place(document, near))
+}
+
+/// Où tombe un équipement posé sans la souris : sous le pointeur, sinon à la place libre la plus proche du milieu.
+pub fn landing(at: Option<Point>, session: &Session) -> Point {
+    at.unwrap_or_else(|| {
+        let spot = free_spot(session);
+        Point::new(spot.x, spot.y)
+    })
+}
+
+/// Ce que « Poser et relier » ferait d'un type, dit avant de le faire (planche 2F).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// Ce que l'on propose, ou le nom du type s'il ne se relie pas.
+    pub title: String,
+    /// Les deux ports, ou pourquoi il ne se relie pas.
+    pub detail: String,
+    /// Le port de l'équipement de départ, puis celui du neuf. `None` : il ne se relie pas.
+    pub ports: Option<[String; 2]>,
+}
+
+/// Ce que ferait [`attach`] de ce type, relié à cet équipement.
+pub fn offer(kind: &DeviceKind, from: &Device, session: &Session) -> Offer {
+    match kyf_edit::junction(session.document(), kind.key, &from.id) {
+        Ok(junction) => Offer {
+            title: texts::attach_to(&from.name),
+            detail: texts::junction(&junction, !from.interfaces.is_empty()),
+            ports: Some(junction.ports),
+        },
+        Err(refusal) => Offer {
+            title: kind.name.to_owned(),
+            detail: match refusal {
+                Refusal::NoPlug if kind.port_count() == 0 => texts::NO_PORT.to_owned(),
+                Refusal::NoPlug => texts::WIRELESS.to_owned(),
+                Refusal::TooMany { what, most } => texts::full(what, most),
+                other => texts::refused(&Refused::Command(other)).to_string(),
+            },
+            ports: None,
+        },
+    }
+}
+
+/// Pose un équipement déjà relié à `from` : un seul pas à annuler. C'est l'équipement posé qui est choisi, pas son câble.
+pub fn attach(
+    kind: &DeviceKind,
+    at: Option<Point>,
+    from: &ObjectId,
+    session: &mut Session,
+) -> Result<Option<Notice>, Refused> {
+    let at = landing(at, session);
+    let owner = session.document().device(from);
+    let before = owner.map_or(0, |device| device.interfaces.len());
+    let command = Command::Attach {
+        kind: kind.key.to_owned(),
+        at: Position { x: at.x, y: at.y },
+        from: from.clone(),
+    };
+    let linked = session.play(&command)?.and_then(|report| report.linked);
+    let owner = session.document().device(from);
+    let is_added = owner.is_some_and(|device| device.interfaces.len() > before);
+    Ok(linked.map(|linked| {
+        let ([from, name], [port, _]) = (linked.devices, linked.ports);
+        texts::attached(&name, &from, port.as_deref(), is_added, session.version())
+    }))
 }
 
 /// Pose un équipement : un pas à annuler, et lui seul est choisi. Sans place, il va au milieu de ce qui se voit, ou près de là si

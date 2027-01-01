@@ -458,6 +458,11 @@ fn un_choix_oublie_le_mot_inconnu_de_son_champ() {
         aggregates: vec![Change::replaced(0, document.aggregates()[0].clone(), set)],
         ..Patch::default()
     };
+    let settings = |change: fn(&mut Document)| {
+        let mut after = document.clone();
+        change(&mut after);
+        document.changes_to(&after)
+    };
     let changes = [
         ("huge", device(|device| device.size = DeviceSize::Large)),
         (
@@ -490,6 +495,26 @@ fn un_choix_oublie_le_mot_inconnu_de_son_champ() {
             cable(1, landing, |link| link.landing = Some(Landing::Vertical(3.0))),
         ),
         ("auto", set),
+        (
+            "spline",
+            settings(|document| {
+                let cabling = Cabling {
+                    shape: CableShape::Curved,
+                    ..document.cabling()
+                };
+                *document = document.clone().with_cabling(cabling);
+            }),
+        ),
+        (
+            "colors",
+            settings(|document| {
+                let labels = LabelSettings {
+                    vlans: VlanLabels::Hidden,
+                    ..document.labels()
+                };
+                *document = document.clone().with_labels(labels);
+            }),
+        ),
     ];
     let words = [
         "spline", "colors", "huge", "quantum", "ghost", "spy", "dynamic", "wavy", "spiral", "diagonal",
