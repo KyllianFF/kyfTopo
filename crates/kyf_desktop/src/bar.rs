@@ -65,6 +65,8 @@ pub enum Ask {
     Export,
     /// Prendre un câble en main ; sans support, les ports décideront.
     Cable(Option<Medium>),
+    /// La liste des câbles s'ouvre : le menu des ports d'un câble branché lui laisse la place.
+    Cables,
 }
 
 /// Ce que fait un bouton.
@@ -409,7 +411,12 @@ impl Bars {
                                 asks.push(Ask::Export);
                             }
                         }
-                        Does::Cables => asks.extend(cables::menu(&response, palette).map(Ask::Cable)),
+                        Does::Cables => {
+                            if response.clicked() {
+                                asks.push(Ask::Cables);
+                            }
+                            asks.extend(cables::menu(&response, palette).map(Ask::Cable));
+                        }
                         Does::BottomMenu => {
                             let menu = |ui: &mut Ui| bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);

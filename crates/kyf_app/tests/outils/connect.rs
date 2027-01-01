@@ -6,7 +6,10 @@ use kyf_app::shortcuts::{Action, Key, Mods};
 use kyf_app::tools::{Button, Cursor, Effect, Grip, Input, Tip, Tool};
 use kyf_app::{PlugPort, catalog, texts};
 use kyf_edit::Side;
-use kyf_model::{Aggregate, Device, Document, Interface, Link, Medium, ObjectId, PortKind, Position};
+use kyf_model::{
+    Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortKind, PortMode, PortVlans,
+    Position, VlanId,
+};
 use kyf_scene::Point;
 
 const SAME_DEVICE: &str = "Un câble relie deux équipements différents.";
@@ -218,7 +221,8 @@ fn chaque_refus_se_dit_et_laisse_le_cable_en_main() {
     start = document(devices, links).with_aggregates(vec![group]).unwrap();
 
     for (name, why) in [
-        ("1", "déjà occupée par un câble."),
+        // Un port pris dit la phrase de sa bulle : elle ne parle pas du bout.
+        ("1", ""),
         ("3", "membre de l'agrégat « Po12 », déjà câblé."),
         ("4", "déjà occupée par un câble, sur une autre page."),
         ("5", "interface logique : pas de câble."),
@@ -230,16 +234,21 @@ fn chaque_refus_se_dit_et_laisse_le_cable_en_main() {
         let mut bench = Bench::new(start.clone(), 1.0);
         bench.key(Mods::NONE, Key::Char('c'));
         bench.click(0.0, 0.0);
-        let source = format!("Interface source « {name} » : {why}");
-        assert_eq!(said(bench.plug(name)), source);
+        let refusal = |end: &str| {
+            if why.is_empty() {
+                format!("{name} est pris par le câble vers PC. Déplacez d'abord ce câble.")
+            } else {
+                format!("Interface {end} « {name} » : {why}")
+            }
+        };
+        assert_eq!(said(bench.plug(name)), refusal("source"));
         assert_eq!(bench.asks(), Some("sw"));
         // Au second bout.
         bench.tools.close_ports();
         bench.click(-300.0, 300.0);
         bench.accept();
         bench.click(0.0, 0.0);
-        let destination = format!("Interface destination « {name} » : {why}");
-        assert_eq!(said(bench.plug(name)), destination);
+        assert_eq!(said(bench.plug(name)), refusal("destination"));
         assert_eq!(*bench.session.document(), start);
         assert!(bench.tools.cable().is_some() && !bench.session.can_undo());
         // Le même équipement se refuse dès le clic, sans montrer ses ports.
@@ -971,7 +980,11 @@ fn le_menu_d_un_bout_se_ferme_avec_le_geste_suivant() {
         .id
         .clone();
     let effect = bench.tools.plug(PlugPort::Existing(taken), &mut bench.session);
-    assert!(said(effect).contains("déjà occupé"));
+    let taken = said(effect);
+    assert!(
+        taken.ends_with(" est pris par le câble vers TV. Déplacez d'abord ce câble."),
+        "{taken}"
+    );
     assert!(bench.tools.asks().is_some());
     // Le plan se déplace sous le menu.
     let middle = bench.screen(200.0, 200.0);
@@ -993,5 +1006,200 @@ fn le_menu_d_un_bout_se_ferme_avec_le_geste_suivant() {
     bench.act(Action::Connect);
     assert!(bench.tools.swaps().is_none());
     bench.act(Action::Cancel);
+    // Le même bout, pris à la souris : la même phrase.
+    bench.session.select_only([link.clone()]);
+    bench.tools.look(&bench.session);
+    let end = bench.tools.grips().iter().find_map(|(grip, place)| match grip {
+        Grip::End(id, Side::Source) if *id == link => Some(*place),
+        _ => None,
+    });
+    let end = end.expect("la poignée du bout");
+    bench.press_at(end, Button::Primary);
+    bench.release_at(end, Button::Primary);
+    bench.click(0.0, 0.0);
+    assert!(bench.tools.cable().is_some() && bench.asks() == Some("sw"));
+    let (_, menu) = bench.tools.asks().unwrap();
+    let port = menu
+        .ports
+        .iter()
+        .find(|port| port.block.is_some())
+        .unwrap()
+        .id
+        .clone();
+    let effect = bench.tools.plug(PlugPort::Existing(port), &mut bench.session);
+    assert_eq!(said(effect), taken);
+    bench.act(Action::Cancel);
     assert_eq!(*bench.session.document(), start);
+}
+
+/// Le switch relié au portable par ses ports 1, et à la box par son port 2, partagé.
+fn wires(change: impl FnOnce(&mut Vec<Device>, &mut Vec<Link>)) -> Document {
+    let mut devices = house().devices().to_vec();
+    devices[0].interfaces[1].shared = true;
+    let end = |device: &str, rank: usize| End {
+        device: ObjectId::new(device),
+        interface: Some(ObjectId::new(format!("p{rank}"))),
+    };
+    let link = |id: &str, a, b| Link::new(ObjectId::new(id), a, b, Medium::Copper);
+    let mut links = vec![
+        link("own", end("sw", 0), end("pc", 0)),
+        link("other", end("sw", 1), end("tv", 0)),
+    ];
+    change(&mut devices, &mut links);
+    document(devices, links)
+}
+
+fn access(vlan: u16) -> Option<PortVlans> {
+    Some(PortVlans {
+        mode: PortMode::Access,
+        untagged: VlanId::new(vlan),
+        tagged: None,
+    })
+}
+
+/// Change le port du bout de « own » qui est sur le switch, par la barre ou en le glissant. Rend ce qui se dit.
+fn moved(bench: &mut Bench, rank: usize, by_hand: bool) -> String {
+    let own = ObjectId::new("own");
+    bench.settle();
+    bench.session.select_only([own.clone()]);
+    if by_hand {
+        bench.tools.look(&bench.session);
+        let end = bench.tools.grips().iter().find_map(|(grip, place)| match grip {
+            Grip::End(id, Side::Source) if *id == own => Some(*place),
+            _ => None,
+        });
+        let end = end.expect("la poignée du bout");
+        bench.press_at(end, Button::Primary);
+        bench.release_at(end, Button::Primary);
+        bench.click(0.0, 0.0);
+    } else {
+        let effect = bench.tools.swap_port(&own, Side::Source, &mut bench.session);
+        assert_eq!(effect, Effect::None);
+    }
+    let port = PlugPort::Existing(ObjectId::new(format!("p{rank}")));
+    said(bench.tools.plug(port, &mut bench.session))
+}
+
+/// Le message dit que les VLAN du câble ont changé, et d'où ils viennent. Ceux d'un autre câble ne changent jamais.
+#[test]
+fn le_message_dit_que_les_vlan_ont_change() {
+    let of_this = " Ses VLAN sont maintenant ceux de ce port.";
+    let of_other = " Ses VLAN sont maintenant ceux de l'autre bout.";
+    let none = " Il n'a plus de VLAN.";
+    // Les VLAN des ports 1, 2 et 3 du switch, puis du portable ; le nouveau port ; ce qui s'ajoute.
+    for (vlans, rank, added) in [
+        ([Some(10), None, None, None], 2, ""),
+        ([Some(10), None, Some(20), None], 2, of_this),
+        ([Some(10), None, Some(10), None], 2, ""),
+        ([None, None, Some(20), None], 2, of_this),
+        ([Some(10), None, None, None], 1, none),
+        ([Some(10), Some(30), None, None], 1, of_this),
+        ([Some(10), None, None, Some(40)], 1, of_other),
+        ([None, None, None, None], 1, ""),
+    ] {
+        for by_hand in [false, true] {
+            let start = wires(|devices, _| {
+                for (rank, vlan) in vlans[..3].iter().enumerate() {
+                    devices[0].interfaces[rank].vlans = vlan.and_then(access);
+                }
+                devices[1].interfaces[0].vlans = vlans[3].and_then(access);
+            });
+            let other = |document: &Document| kyf_layout::cable_vlans(document, &document.links()[1]);
+            let before = other(&start);
+            let mut bench = Bench::new(start.clone(), 1.0);
+            let said = moved(&mut bench, rank, by_hand);
+            let plain = if by_hand {
+                "Câble rebranché.".to_owned()
+            } else {
+                format!("SW : port {} au lieu de 1.", rank + 1)
+            };
+            assert_eq!(said, plain + added, "{vlans:?} {rank}");
+            assert_eq!(other(bench.session.document()), before);
+            assert_eq!(bench.session.document().links()[1], start.links()[1]);
+            bench.act(Action::Undo);
+            assert_eq!(*bench.session.document(), start);
+        }
+    }
+}
+
+/// Un port sans nom n'est pas dit : « au lieu de Sans nom » n'apprend rien.
+#[test]
+fn un_port_quitte_sans_nom_ne_se_dit_pas() {
+    for name in ["", "  "] {
+        let start = wires(|devices, _| name.clone_into(&mut devices[0].interfaces[0].name));
+        let mut bench = Bench::new(start, 1.0);
+        assert_eq!(moved(&mut bench, 2, false), "SW : port 3.");
+    }
+}
+
+/// L'outil refuse lui-même les agrégats : le bout qui y est ne montre pas ses ports, et un autre n'y entre pas.
+#[test]
+fn un_agregat_se_refuse_et_se_dit() {
+    let group = |ports: [usize; 2], name: &str| {
+        let ports = ports.map(|rank| ObjectId::new(format!("p{rank}")));
+        Aggregate::new(ObjectId::new("g"), ObjectId::new("sw"), name, ports.to_vec())
+    };
+    let own = ObjectId::new("own");
+    for (name, why) in [
+        ("Po1", "fait partie de l'agrégat Po1."),
+        (" ", "fait partie d'un agrégat."),
+    ] {
+        let start = wires(|_, _| ());
+        let inside = start.clone().with_aggregates(vec![group([0, 2], name)]).unwrap();
+        let mut bench = Bench::new(inside.clone(), 1.0);
+        let effect = bench.tools.swap_port(&own, Side::Source, &mut bench.session);
+        assert_eq!(said(effect), format!("1 {why}"));
+        assert!(bench.tools.asks().is_none());
+
+        let outside = start.with_aggregates(vec![group([2, 3], name)]).unwrap();
+        let mut bench = Bench::new(outside.clone(), 1.0);
+        assert_eq!(moved(&mut bench, 2, false), format!("3 {why}"));
+        let (_, menu) = bench.tools.asks().expect("le menu reste ouvert");
+        let port = &menu.ports[2];
+        assert_eq!(
+            texts::spoken_port(port),
+            format!("Port 3, {}", why.trim_end_matches('.'))
+        );
+        let state = if name == "Po1" { name } else { "agrégat" };
+        assert_eq!(texts::port_state(port), state);
+        assert_eq!(texts::port_taken(port).unwrap().to_string(), format!("3 {why}"));
+        assert_eq!(*bench.session.document(), outside);
+        // En le glissant, il y entre toujours.
+        let mut bench = Bench::new(outside, 1.0);
+        assert_eq!(moved(&mut bench, 2, true), "Câble rebranché.");
+    }
+}
+
+/// Un câble qui boucle change de port ; celui de son autre bout se montre pris.
+#[test]
+fn une_boucle_change_de_port() {
+    let start = wires(|_, links| {
+        links[0].b = End {
+            device: ObjectId::new("sw"),
+            interface: Some(ObjectId::new("p4")),
+        };
+    });
+    let mut bench = Bench::new(start.clone(), 1.0);
+    assert_eq!(moved(&mut bench, 4, false), "5 est l'autre bout de ce câble.");
+    let port = &bench.tools.asks().unwrap().1.ports[4];
+    assert_eq!(texts::spoken_port(port), "Port 5, ce câble, autre bout");
+    assert_eq!(texts::port_state(port), "autre bout");
+    assert_eq!(*bench.session.document(), start);
+    bench.act(Action::Cancel);
+    assert_eq!(moved(&mut bench, 2, false), "SW : port 3 au lieu de 1.");
+}
+
+/// En lecture seule, aucun port ne se montre.
+#[test]
+fn en_lecture_seule_un_port_ne_se_change_pas() {
+    use kyf_app::session::Refused;
+    let mut bench = Bench::new(wires(|_, _| ()), 1.0);
+    bench.session.freeze(true);
+    for side in [Side::Source, Side::Destination] {
+        let effect = bench
+            .tools
+            .swap_port(&ObjectId::new("own"), side, &mut bench.session);
+        assert_eq!(effect, Effect::Failed(Refused::ReadOnly));
+        assert!(bench.tools.asks().is_none() && bench.tools.swaps().is_none());
+    }
 }

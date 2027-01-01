@@ -810,14 +810,15 @@ fn port_at(
     if is_free {
         response
     } else {
-        let Some((start, end)) = texts::port_taken(port) else {
+        let Some(taken) = texts::port_taken(port) else {
             return response.on_hover_text(name);
         };
         response.on_hover_ui(|ui| {
             let mut job = LayoutJob::default();
             job.wrap.max_width = TAKEN;
-            for (text, font) in [(start, strong(TEXT)), (end, regular(TEXT))] {
-                job.append(&text, 0.0, TextFormat::simple(font, palette.ink));
+            let start = taken.name.as_deref().unwrap_or_default();
+            for (text, font) in [(start, strong(TEXT)), (&*taken.text, regular(TEXT))] {
+                job.append(text, 0.0, TextFormat::simple(font, palette.ink));
             }
             ui.label(job);
         })

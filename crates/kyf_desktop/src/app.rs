@@ -579,6 +579,8 @@ impl App {
                 Ask::Export => self.export(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
+                Ask::Cables if self.tools.swaps().is_some() => self.tools.close_ports(),
+                Ask::Cables => {}
             }
             ui.ctx().request_repaint();
         }

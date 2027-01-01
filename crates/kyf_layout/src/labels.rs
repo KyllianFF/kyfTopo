@@ -148,6 +148,29 @@ pub fn cable_labels(document: &Document, layout: &Layout) -> Vec<CableLabels> {
     drafts.into_iter().map(Draft::finish).collect()
 }
 
+/// Ce qu'un câble dit de ses VLAN, même quand les réglages du schéma le cachent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CableVlans {
+    /// Son étiquette la plus complète : `Trunk · U 99 · T 10,20`. `None` sans aucun VLAN.
+    pub text: Option<String>,
+    /// Vrai pour chaque bout dont le port, ou l'agrégat, a des VLAN.
+    pub ends: [bool; 2],
+}
+
+/// Les VLAN de ce câble.
+pub fn cable_vlans(document: &Document, link: &Link) -> CableVlans {
+    let reader = Reader::new(document);
+    let ends = [&link.a, &link.b].map(|end| reader.vlan_text(reader.vlans(end)?));
+    let has = ends.each_ref().map(Option::is_some);
+    let text = reader
+        .mode_text(link)
+        .or_else(|| ends.into_iter().flatten().next());
+    CableVlans {
+        text: text.map(|text| format!("{} {}", text.mode, text.rest)),
+        ends: has,
+    }
+}
+
 /// Les étiquettes d'un câble, avant d'être mises en forme.
 #[derive(Default)]
 struct Draft {

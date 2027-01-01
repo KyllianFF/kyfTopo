@@ -128,7 +128,8 @@ fn step(bench: &mut Bench, dice: &mut Dice) {
                 let link = links[dice.roll(links.len())].id.clone();
                 let side = [Side::Source, Side::Destination][dice.roll(2)];
                 let effect = bench.tools.swap_port(&link, side, &mut bench.session);
-                assert_eq!(effect, Effect::None);
+                // Dans un agrégat, il ne change pas de port, et le dit.
+                assert!(matches!(effect, Effect::None | Effect::Say(_)), "{effect:?}");
             }
             if dice.roll(4) == 0 {
                 bench.settle();
@@ -246,6 +247,24 @@ fn chaque_etape_de_chaque_geste_s_abandonne() {
     }
 }
 
+/// Un équipement verrouillé n'a ni bougé ni disparu. Il prend des câbles : il n'a pu gagner que des ports, à la suite des siens, et des
+/// VLAN sur un port qui n'en avait pas.
+fn only_gained(before: &Device, last: &Document) -> bool {
+    let Some(mut own) = last.device(&before.id).cloned() else {
+        return false;
+    };
+    if own.interfaces.len() < before.interfaces.len() {
+        return false;
+    }
+    own.interfaces.truncate(before.interfaces.len());
+    for (port, old) in own.interfaces.iter_mut().zip(&before.interfaces) {
+        if old.vlans.is_none() {
+            port.vlans = None;
+        }
+    }
+    own == *before
+}
+
 /// Critère 10, et l'historique : quoi qu'il se passe, tout annuler rend le document de départ, et tout rétablir le dernier. Aucun
 /// câble ni agrégat ne désigne un absent.
 #[test]
@@ -267,18 +286,7 @@ fn tout_s_annule_et_se_retablit() {
             bench.act(Action::Cancel);
             let last = bench.session.document().clone();
             assert!(last.dangling().len() <= start.dangling().len());
-            // Un équipement verrouillé n'a ni bougé ni disparu. Il prend des câbles, donc des ports.
-            let is_same = |device: &Device| {
-                let own = last.device(&device.id).cloned();
-                own.is_some_and(|own| {
-                    *device
-                        == Device {
-                            interfaces: device.interfaces.clone(),
-                            ..own
-                        }
-                })
-            };
-            assert!(locked.iter().all(is_same));
+            assert!(locked.iter().all(|device| only_gained(device, &last)));
             deleted += missing(&start, &last);
             added += missing(&last, &start);
             let known = |id: &ObjectId| start.links().iter().any(|link| link.id == *id);

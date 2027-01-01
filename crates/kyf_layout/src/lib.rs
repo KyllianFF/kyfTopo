@@ -30,7 +30,8 @@ pub use bundles::STRAND_STEP;
 pub use cables::{Cable, CableGroup, GroupKind};
 pub use hints::{Hints, Lost};
 pub use labels::{
-    BOTH_ENDS, CableLabels, DeviceLabel, PortLabel, VlanLabel, cable_labels, cut_vlans, device_label, tint,
+    BOTH_ENDS, CableLabels, CableVlans, DeviceLabel, PortLabel, VlanLabel, cable_labels, cable_vlans,
+    cut_vlans, device_label, tint,
 };
 pub use live::{Frame, Gesture};
 pub use placement::{Labels, Speaker, Texts, Wanted};
