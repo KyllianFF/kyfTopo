@@ -1,5 +1,6 @@
 //! Des suites de commandes au hasard sur plusieurs pages, à graine fixe.
 
+use crate::drawn::furnished;
 use crate::{at, id, one, three};
 use kyf_edit::{Arrange, Clip, Command, History, Ids, PageCommand, Plug, PlugPort, plan, plan_on};
 use kyf_model::{Document, ObjectId, Page, PortKind, Position};
@@ -103,8 +104,11 @@ fn sheets(document: &Document) -> HashMap<ObjectId, Document> {
     let sheets = pages.map(|(rank, page)| {
         let sheet = whole.on_page(rank);
         let (devices, links) = (sheet.devices().to_vec(), sheet.links().to_vec());
-        let bare = Document::new(sheet.title(), devices, links).unwrap();
-        (page.id.clone(), bare)
+        let bare = Document::new(sheet.title(), devices, links)
+            .and_then(|bare| bare.with_areas(sheet.areas().to_vec()))
+            .and_then(|bare| bare.with_notes(sheet.notes().to_vec()))
+            .and_then(|bare| bare.with_relations(sheet.relations().to_vec()));
+        (page.id.clone(), bare.unwrap())
     });
     sheets.collect()
 }
@@ -162,7 +166,12 @@ fn check_pages(document: &Document) {
         assert!(page.is_some() == is_paged && (is_paged || others == 0));
     }
     let links = document.links().iter();
-    for (page, others) in links.map(|own| (&own.page, own.elsewhere.len())) {
+    let links = links.map(|own| (&own.page, own.elsewhere.len()));
+    let areas = document.areas().iter().map(|own| (&own.page, 0));
+    let notes = document.notes().iter().map(|own| (&own.page, 0));
+    let relations = document.relations().iter();
+    let relations = relations.map(|own| (&own.page, own.elsewhere.len()));
+    for (page, others) in links.chain(areas).chain(notes).chain(relations) {
         assert!(page.is_some() == is_paged && (is_paged || others == 0));
     }
 }
@@ -172,7 +181,15 @@ fn des_commandes_au_hasard_sur_plusieurs_pages_s_annulent() {
     let mut dice = Dice(0x2f01);
     let (mut steps, mut refusals, mut most, mut alone) = (0, 0, 0, 0);
     for round in 0..40 {
-        let start = if round % 2 == 0 { one() } else { three() };
+        // « three » ne dit pas toutes ses pages : un fichier ouvert, lui, les dit.
+        let start = match round % 5 {
+            0 => one(),
+            1 => three(),
+            2 => furnished(one(), false),
+            3 => furnished(three(), true),
+            _ => furnished(three(), true).explicit().into_owned(),
+        };
+        let says = !matches!(round % 5, 1 | 3);
         let mut draw = Ids::seeded(round);
         let mut history: History = History::default();
         let mut states = vec![start.clone()];
@@ -205,7 +222,7 @@ fn des_commandes_au_hasard_sur_plusieurs_pages_s_annulent() {
                     let next = document.apply(&done.patch).unwrap();
                     assert_eq!(next.apply(&done.patch.reversed()).unwrap(), document);
                     check(&document, &next, page, &command);
-                    if round % 2 == 0 {
+                    if says {
                         check_pages(&next);
                     }
                     if done.patch.is_empty() {

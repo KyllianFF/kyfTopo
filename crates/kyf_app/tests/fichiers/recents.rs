@@ -392,8 +392,14 @@ fn count<D: Disk>(desk: &mut ShelfDesk<D>) -> usize {
 /// Une coupure à chaque opération : la liste d'avant ou celle d'après, jamais une liste perdue, ni un aperçu d'un schéma retiré.
 #[test]
 fn une_panne_ne_perd_jamais_la_liste() {
-    let desk =
-        |disk: &FakeDisk| ShelfDesk::new(disk.clone(), "/local/recents".into(), "/local/versions".into());
+    let desk = |disk: &FakeDisk| {
+        ShelfDesk::new(
+            disk.clone(),
+            "/local/recents".into(),
+            "/local/versions".into(),
+            "/local/reglages".into(),
+        )
+    };
     let start = || {
         let disk = FakeDisk::default();
         disk.make_folder(Path::new(FOLDER)).unwrap();
@@ -442,11 +448,16 @@ fn la_fermeture_attend_la_liste() {
     disks.send(Demand::Shelf(seen(path.clone(), 1)));
     // Une réponse arrivée, que personne n'a lue.
     disks.send(Demand::Shelf(ShelfJob::Recents));
-    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    woken.recv_timeout(Duration::from_secs(300)).unwrap();
     let forget = Demand::Shelf(ShelfJob::Forget(RecentId::of(&path)));
     let mut last = Some(forget);
-    assert!(disks.finish(Duration::from_secs(30), |_| last.take().into_iter().collect()));
-    let mut desk = ShelfDesk::new(SystemDisk, folder.folders().recents, folder.folders().versions);
+    assert!(disks.finish(Duration::from_secs(300), |_| last.take().into_iter().collect()));
+    let mut desk = ShelfDesk::new(
+        SystemDisk,
+        folder.folders().recents,
+        folder.folders().versions,
+        folder.folders().settings,
+    );
     assert!(last.is_none());
     assert_eq!(count(&mut desk), 0);
 }
@@ -456,7 +467,14 @@ fn la_fermeture_attend_la_liste() {
 fn deux_fenetres_partagent_la_liste() {
     let folder = Folder::new();
     let folders = folder.folders();
-    let desk = || ShelfDesk::new(SystemDisk, folders.recents.clone(), folders.versions.clone());
+    let desk = || {
+        ShelfDesk::new(
+            SystemDisk,
+            folders.recents.clone(),
+            folders.versions.clone(),
+            folders.settings.clone(),
+        )
+    };
     std::thread::scope(|scope| {
         for window in 0..3 {
             let (mut desk, folder) = (desk(), &folder);

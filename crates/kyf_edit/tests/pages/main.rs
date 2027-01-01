@@ -1,6 +1,7 @@
 //! Les pages : chaque commande, puis des suites au hasard, sans fenêtre.
 #![cfg(test)]
 
+mod drawn;
 mod random;
 
 use kyf_edit::{

@@ -22,6 +22,7 @@ impl App {
 
     /// Mène à l'accueil. Les schémas restent ouverts, chacun au même endroit de son plan.
     pub fn go_home(&mut self, ctx: &Context) {
+        self.drop_settings();
         self.leave_plan(ctx);
         eframe::egui::Popup::close_all(ctx);
         self.arrive_home(true);
@@ -42,7 +43,6 @@ impl App {
         self.compute(ui.ctx());
         banner::say(ui, None);
         let is_asking = self.asks();
-        let version = self.session().version();
         let (open, home) = (&self.open, &mut self.home);
         let models = &mut self.start.models;
         let gone: Vec<Key> = self.gone.iter().map(|(key, _)| *key).collect();
@@ -67,7 +67,7 @@ impl App {
         } else {
             let room = ui.max_rect();
             let room = room.with_max_y(room.bottom() - EDGE);
-            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
+            let (pressed, _) = self.notices.show(ui, palette, None, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         let mut chosen = Vec::new();
@@ -91,6 +91,7 @@ impl App {
             Ask::New => self.act_on_files(Action::New, ctx),
             Ask::Open => self.act_on_files(Action::Open, ctx),
             Ask::Import => self.import(ctx),
+            Ask::Settings => self.turn_settings(ctx),
             Ask::Model(sample) => {
                 self.start_from(sample, ctx);
                 self.home.close();

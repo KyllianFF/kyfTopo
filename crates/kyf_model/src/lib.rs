@@ -2,12 +2,17 @@
 //!
 //! Ce crate ne connaît ni fichier, ni dessin, ni interface.
 
+mod areas;
+mod notes;
 mod pages;
 mod patch;
 mod ports;
+mod relations;
 mod size;
 mod text;
 
+pub use areas::{Area, AreaKind, AreaShape, Extent, MAX_AREA_NAME, MAX_SIDE, MIN_SIDE};
+pub use notes::{ImageKind, ImageName, MAX_ANGLE, MAX_NOTE, Note, NoteKind};
 pub use pages::{MAX_PAGE_NAME, MAX_PAGES, MAX_PRESENCES, MAX_TRACES, Page, Presence, Trace};
 pub use patch::{Change, Patch, Settings};
 pub use ports::{
@@ -15,6 +20,7 @@ pub use ports::{
     MAX_VLANS, PortKind, PortMode, PortNature, PortRole, PortVlans, Speed, Vlan, VlanId, VlanLabels,
     VlanList,
 };
+pub use relations::{Course, MAX_RELATION_NAME, Relation, RelationKind, Status};
 pub use text::{fold, one_line, shorten};
 
 use pages::Recalled;
@@ -126,6 +132,8 @@ pub struct Device {
     pub interfaces: Vec<Interface>,
     /// Vrai s'il ne se déplace ni ne se supprime.
     pub locked: bool,
+    /// Ce qui porte le même groupe se choisit ensemble : des équipements, des zones et des notes. De la forme d'un identifiant.
+    pub group: Option<ObjectId>,
 }
 
 impl Device {
@@ -142,6 +150,7 @@ impl Device {
             address: None,
             interfaces: Vec::new(),
             locked: false,
+            group: None,
         }
     }
 
@@ -227,8 +236,8 @@ pub enum Landing {
     Vertical(f64),
 }
 
-/// Équipements d'un document, au plus ; autant de câbles, et autant d'agrégats. C'est la limite de kyfRev. Au-delà, un fichier ne
-/// s'ouvre pas : aucune commande ne doit y mener.
+/// Équipements d'un document, au plus ; autant de câbles, d'agrégats, de zones, de notes et de relations. C'est la limite de kyfRev.
+/// Au-delà, un fichier ne s'ouvre pas : aucune commande ne doit y mener.
 pub const MAX_OBJECTS: usize = 20_000;
 /// Points de passage d'un document, au plus.
 pub const MAX_ALL_WAYPOINTS: usize = 200_000;
@@ -375,7 +384,7 @@ pub enum Counted {
     Aggregates,
     /// Des interfaces : tous équipements réunis, ou dans un seul si la borne est la sienne.
     Interfaces,
-    /// Des points de passage, tous câbles et toutes pages réunis.
+    /// Des points de passage, toutes pages réunies : ceux des câbles et des relations.
     Waypoints,
     /// Des pages.
     Pages,
@@ -383,13 +392,21 @@ pub enum Counted {
     Presences,
     /// Des tracés de câbles hors de leur propre page.
     Traces,
+    /// Des zones.
+    Areas,
+    /// Des notes.
+    Notes,
+    /// Des relations.
+    Relations,
 }
 
 impl Counted {
     /// Combien un document peut en avoir.
     pub const fn most(self) -> usize {
         match self {
-            Self::Devices | Self::Links | Self::Aggregates => MAX_OBJECTS,
+            Self::Devices | Self::Links | Self::Aggregates | Self::Areas | Self::Notes | Self::Relations => {
+                MAX_OBJECTS
+            }
             Self::Interfaces => MAX_ALL_INTERFACES,
             Self::Waypoints => MAX_ALL_WAYPOINTS,
             Self::Pages => MAX_PAGES,
@@ -417,6 +434,9 @@ impl fmt::Display for Counted {
             Self::Pages => "pages",
             Self::Presences => "places d'équipements, toutes pages réunies",
             Self::Traces => "tracés de câbles sur d'autres pages",
+            Self::Areas => "zones",
+            Self::Notes => "notes",
+            Self::Relations => "relations",
         })
     }
 }
@@ -426,16 +446,16 @@ impl fmt::Display for Counted {
 pub enum ModelError {
     /// Deux objets portent le même identifiant.
     DuplicateId(ObjectId),
-    /// Un câble mène à un équipement absent.
+    /// Un câble ou une relation mène à un équipement absent.
     MissingDevice {
-        /// Le câble fautif.
+        /// Le câble ou la relation.
         link: ObjectId,
         /// L'équipement introuvable.
         device: ObjectId,
     },
     /// Une position n'est pas un nombre fini, ou est hors du plan.
     InvalidPosition(ObjectId),
-    /// Le tracé d'un câble dépasse les bornes, ou contient un nombre illisible.
+    /// Le tracé d'un câble ou d'une relation dépasse les bornes, ou contient un nombre illisible.
     InvalidRoute(ObjectId),
     /// Un agrégat n'a pas d'équipement, pas d'interface, ou en a trop.
     InvalidAggregate(ObjectId),
@@ -457,9 +477,9 @@ pub enum ModelError {
     InvalidTitle,
     /// Une fois écrit, le document dépasserait [`MAX_SIZE`].
     TooLarge,
-    /// Un équipement ou un câble cite une page absente.
+    /// Un objet cite une page absente.
     MissingPage {
-        /// L'équipement ou le câble.
+        /// L'objet.
         object: ObjectId,
         /// La page introuvable.
         page: ObjectId,
@@ -468,6 +488,14 @@ pub enum ModelError {
     InvalidPageName(ObjectId),
     /// Cet équipement ou ce câble est deux fois sur la même page, ou un des tracés de ce câble est vide.
     InvalidPresence(ObjectId),
+    /// Le nom de cette zone dépasse [`MAX_AREA_NAME`], ou un de ses côtés sort de ses bornes.
+    InvalidArea(ObjectId),
+    /// Le texte de cette note dépasse [`MAX_NOTE`], ou un de ses côtés ou son angle sort de ses bornes.
+    InvalidNote(ObjectId),
+    /// Le nom de cette relation dépasse [`MAX_RELATION_NAME`].
+    InvalidRelation(ObjectId),
+    /// Le groupe de cet objet n'a pas la forme d'un identifiant.
+    InvalidGroup(ObjectId),
 }
 
 impl ModelError {
@@ -491,6 +519,10 @@ impl ModelError {
             Self::MissingPage { .. } => "MDL-015",
             Self::InvalidPageName(_) => "MDL-016",
             Self::InvalidPresence(_) => "MDL-017",
+            Self::InvalidArea(_) => "MDL-018",
+            Self::InvalidNote(_) => "MDL-019",
+            Self::InvalidRelation(_) => "MDL-020",
+            Self::InvalidGroup(_) => "MDL-021",
         }
     }
 }
@@ -503,7 +535,7 @@ impl fmt::Display for ModelError {
         match self {
             Self::DuplicateId(id) => write!(f, "identifiant en double, {}", plain(id)),
             Self::MissingDevice { link, device } => {
-                write!(f, "le câble {} mène à {}, absent", plain(link), plain(device))
+                write!(f, "{} mène à {}, absent", plain(link), plain(device))
             }
             Self::InvalidPosition(id) => write!(f, "position illisible pour {}", plain(id)),
             Self::InvalidRoute(id) => write!(f, "tracé illisible pour {}", plain(id)),
@@ -537,6 +569,24 @@ impl fmt::Display for ModelError {
                     plain(id)
                 )
             }
+            Self::InvalidArea(id) => {
+                write!(
+                    f,
+                    "zone {} au nom trop long, ou trop petite ou trop grande",
+                    plain(id)
+                )
+            }
+            Self::InvalidNote(id) => {
+                write!(
+                    f,
+                    "note {} au texte trop long, ou aux mesures hors des bornes",
+                    plain(id)
+                )
+            }
+            Self::InvalidRelation(id) => write!(f, "nom trop long pour la relation {}", plain(id)),
+            Self::InvalidGroup(id) => {
+                write!(f, "groupe vide, trop long ou illisible pour {}", plain(id))
+            }
         }
     }
 }
@@ -568,6 +618,9 @@ pub struct Document {
     cabling: Cabling,
     vlans: Vec<Vlan>,
     labels: LabelSettings,
+    areas: Vec<Area>,
+    notes: Vec<Note>,
+    relations: Vec<Relation>,
     index: HashMap<ObjectId, usize>,
     sizes: Sizes,
 }
@@ -579,6 +632,19 @@ struct Sizes {
     objects: usize,
     aggregates: usize,
     vlans: usize,
+    areas: usize,
+    notes: usize,
+    relations: usize,
+}
+
+/// Une liste dont les identifiants se contrôlent quand on la remplace.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Aggregates,
+    Vlans,
+    Areas,
+    Notes,
+    Relations,
 }
 
 /// Vrai pour un texte de `max` caractères au plus.
@@ -591,6 +657,15 @@ fn has_valid_id(id: &ObjectId) -> Result<(), ModelError> {
         Ok(())
     } else {
         Err(ModelError::InvalidId(id.clone()))
+    }
+}
+
+/// Un groupe a la forme d'un identifiant.
+fn has_valid_group(object: &ObjectId, group: Option<&ObjectId>) -> Result<(), ModelError> {
+    if group.is_none_or(ObjectId::is_valid) {
+        Ok(())
+    } else {
+        Err(ModelError::InvalidGroup(object.clone()))
     }
 }
 
@@ -648,6 +723,7 @@ impl Document {
             if !device.has_valid_interfaces() {
                 return Err(ModelError::InvalidInterfaces(device.id.clone()));
             }
+            has_valid_group(&device.id, device.group.as_ref())?;
             let own = pages::of_device(&page_index, device)?;
             if has_pages {
                 recalled.device(own);
@@ -694,6 +770,9 @@ impl Document {
             cabling: Cabling::default(),
             vlans: Vec::new(),
             labels: LabelSettings::default(),
+            areas: Vec::new(),
+            notes: Vec::new(),
+            relations: Vec::new(),
             index,
             sizes: Sizes {
                 objects: size,
@@ -714,14 +793,33 @@ impl Document {
     /// Ce que le document prend une fois écrit dans un fichier, en octets : jamais moins que la réalité, un peu plus en général.
     /// Au-delà de [`MAX_SIZE`], il ne peut pas exister : tout schéma ouvert s'enregistre et se rouvre donc.
     pub fn size(&self) -> usize {
-        size::FRAME + self.sizes.objects + self.sizes.aggregates + self.sizes.vlans
+        let Sizes {
+            objects,
+            aggregates,
+            vlans,
+            areas,
+            notes,
+            relations,
+        } = self.sizes;
+        size::FRAME + objects + aggregates + vlans + areas + notes + relations
     }
 
-    /// Refuse un identifiant déjà porté par une page, un équipement, un câble, ou l'un de ces `others`.
+    /// Refuse une page absente.
+    fn has_page(&self, object: &ObjectId, page: Option<&ObjectId>) -> Result<(), ModelError> {
+        match page {
+            Some(page) if !self.page_index.contains_key(page) => Err(ModelError::MissingPage {
+                object: object.clone(),
+                page: page.clone(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Refuse un identifiant déjà porté par un autre objet du document, ou deux fois dans `new`, qui remplace la liste `own`.
     fn has_new_ids<'a>(
         &'a self,
         new: impl Iterator<Item = &'a ObjectId>,
-        others: impl Iterator<Item = &'a ObjectId>,
+        own: Listed,
     ) -> Result<(), ModelError> {
         let mut seen: HashSet<&ObjectId> = HashSet::new();
         for id in new {
@@ -735,7 +833,18 @@ impl Document {
             return Ok(());
         }
         let links = self.links.iter().map(|link| &link.id);
-        match others.chain(links).find(|id| seen.contains(*id)) {
+        let aggregates = self.aggregates.iter().map(|aggregate| &aggregate.id);
+        let vlans = self.vlans.iter().map(|vlan| &vlan.id);
+        let areas = self.areas.iter().map(|area| &area.id);
+        let notes = self.notes.iter().map(|note| &note.id);
+        let relations = self.relations.iter().map(|relation| &relation.id);
+        let mut others = links
+            .chain(aggregates.filter(|_| own != Listed::Aggregates))
+            .chain(vlans.filter(|_| own != Listed::Vlans))
+            .chain(areas.filter(|_| own != Listed::Areas))
+            .chain(notes.filter(|_| own != Listed::Notes))
+            .chain(relations.filter(|_| own != Listed::Relations));
+        match others.find(|id| seen.contains(*id)) {
             Some(id) => Err(ModelError::DuplicateId(id.clone())),
             None => Ok(()),
         }
@@ -748,8 +857,8 @@ impl Document {
     /// [`MAX_MEMBERS`] ; ou un document trop gros.
     pub fn with_aggregates(mut self, aggregates: Vec<Aggregate>) -> Result<Self, ModelError> {
         Counted::Aggregates.allows(aggregates.len())?;
-        let vlans = self.vlans.iter().map(|vlan| &vlan.id);
-        self.has_new_ids(aggregates.iter().map(|aggregate| &aggregate.id), vlans)?;
+        let ids = aggregates.iter().map(|aggregate| &aggregate.id);
+        self.has_new_ids(ids, Listed::Aggregates)?;
         for aggregate in &aggregates {
             if !self.index.contains_key(&aggregate.device)
                 || !(1..=MAX_MEMBERS).contains(&aggregate.members.len())
@@ -779,8 +888,7 @@ impl Document {
         if vlans.len() > MAX_VLANS || !vlans.iter().all(|vlan| is_short(&vlan.name)) {
             return Err(ModelError::InvalidVlans);
         }
-        let aggregates = self.aggregates.iter().map(|aggregate| &aggregate.id);
-        self.has_new_ids(vlans.iter().map(|vlan| &vlan.id), aggregates)?;
+        self.has_new_ids(vlans.iter().map(|vlan| &vlan.id), Listed::Vlans)?;
         self.sizes.vlans = vlans.iter().map(size::vlan).sum();
         self.vlans = vlans;
         self.within_size()

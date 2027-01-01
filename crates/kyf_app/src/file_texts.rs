@@ -9,12 +9,12 @@
 //! 4. Un bouton qui ne peut pas réussir n'est pas montré.
 
 use crate::files::{
-    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, Past, State, Trouble, Unopened,
+    Doomed, Failure, Foreign, FormatError, Leftover, Lock, NotOpened, NotYet, Past, State, Trouble, Unopened,
     shown_name,
 };
 use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
-use kyf_model::{Counted, ModelError};
+use kyf_model::{Counted, Document, ModelError};
 use kyf_storage::{Cause, Reason};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -267,6 +267,10 @@ pub enum Button {
     GoBack,
     /// [`crate::tabs::Tabs::forget_recent`].
     Forget,
+    /// Effacer les versions anciennes de tous les schémas : [`crate::tabs::Tabs::thin_versions`].
+    EraseVersions,
+    /// Ne garder que tant de versions de chaque schéma.
+    KeepFewer(usize),
 }
 
 const ELSEWHERE: Button = Button::SaveAs("Enregistrer ailleurs…");
@@ -310,6 +314,8 @@ impl Button {
             Self::OpenBeside => "Ouvrir à côté",
             Self::GoBack => "Revenir à cette version",
             Self::Forget => "Retirer de la liste",
+            Self::EraseVersions => "Effacer",
+            Self::KeepFewer(_) => "En garder moins",
         }
     }
 
@@ -327,7 +333,14 @@ impl Button {
     pub fn is_dangerous(self) -> bool {
         matches!(
             self,
-            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseKept | Self::EraseFile
+            Self::Replace
+                | Self::InClear
+                | Self::Lose
+                | Self::Erase
+                | Self::EraseKept
+                | Self::EraseFile
+                | Self::EraseVersions
+                | Self::KeepFewer(_)
         )
     }
 }
@@ -460,7 +473,7 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
             });
         }
         State::ReadOnly(lock) => {
-            let text = locked(lock).to_owned();
+            let text = locked(lock, tab.session().document());
             (Tone::Warning, "Lecture seule.", text, &[COPY])
         }
         State::Unkept => {
@@ -506,14 +519,20 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-fn locked(lock: Lock) -> &'static str {
-    match lock {
+fn locked(lock: Lock, document: &Document) -> String {
+    let text = match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
-    }
+        Lock::NotYet(NotYet::Relations) => {
+            "Cette version de kyfTopo ne sait pas encore modifier un tel schéma."
+        }
+    };
+    // GARDE : rien à l'écran ne montre les relations.
+    let unseen = crate::relations::unseen(document);
+    unseen.map_or_else(|| text.to_owned(), |unseen| format!("{unseen} {text}"))
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».
@@ -537,9 +556,9 @@ pub struct Phrase {
 }
 
 /// Essayer de modifier un schéma que l'on regarde seulement, pour cette raison. Une copie ne se modifierait pas mieux s'il vient d'une autre
-/// version.
+/// version, ou si celle-ci ne sait pas encore faire.
 pub fn read_only(lock: Option<Lock>) -> Phrase {
-    if lock == Some(Lock::Newer) {
+    if let Some(Lock::Newer | Lock::NotYet(_)) = lock {
         return phrase(
             None,
             "Lecture seule : cette version de kyfTopo ne peut pas modifier ce schéma.",
@@ -563,6 +582,7 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
         Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
         Notice::AlreadyOpen(name) => bold(name, ALREADY_OPEN, None),
+        Notice::Thinned(erased) => crate::settings::page::erased(*erased),
         Notice::VersionsStayed(name, was_open, _) => {
             let found = if *was_open {
                 ALREADY_OPEN
@@ -770,6 +790,11 @@ pub struct Asked {
     pub keyboard: Button,
     /// Une ligne dessous.
     pub help: Option<String>,
+}
+
+/// Une question d'une autre page.
+pub(crate) fn question(title: &str, text: &str, buttons: &[Button], keyboard: Button) -> Asked {
+    asked(title, text, buttons, keyboard)
 }
 
 fn asked(title: &str, text: &str, buttons: &[Button], keyboard: Button) -> Asked {
@@ -1047,9 +1072,18 @@ pub fn version_line(version: &Past) -> String {
     why.to_owned()
 }
 
-/// Au pied du panneau des versions.
-pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. Environ \
-     500\u{a0}Mo au plus, tous schémas réunis.";
+/// Au pied du panneau des versions. `count` : combien s'en gardent.
+pub fn kept_versions(count: usize) -> String {
+    if count == crate::settings::ALL_KEPT {
+        return spaced(
+            "Gardées sur ce poste, même sans le fichier : toutes, tant que leur nombre n'est pas choisi dans les paramètres.",
+        );
+    }
+    spaced(&format!(
+        "Gardées sur ce poste, même sans le fichier : les {count} dernières, puis une par jour pendant 30 jours. Environ 500\u{a0}Mo au \
+         plus, tous schémas réunis."
+    ))
+}
 
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1322,6 +1356,9 @@ fn limit(error: &FormatError) -> Option<String> {
             Counted::Pages => "pages",
             Counted::Presences => "équipements, comptés sur chaque page,",
             Counted::Traces => "tracés de câbles hors de leur page",
+            Counted::Areas => "zones",
+            Counted::Notes => "textes et notes",
+            Counted::Relations => "relations",
         };
         format!(
             "Il dépasse ce que kyfTopo accepte : {} {what} au plus.",
@@ -1335,6 +1372,9 @@ fn limit(error: &FormatError) -> Option<String> {
             "links" => most(Counted::Links),
             "aggregates" => most(Counted::Aggregates),
             "pages" => most(Counted::Pages),
+            "areas" => most(Counted::Areas),
+            "notes" => most(Counted::Notes),
+            "relations" => most(Counted::Relations),
             _ => "Il dépasse ce que kyfTopo accepte.".to_owned(),
         }),
         FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge) => Some(TOO_LARGE.to_owned()),
@@ -1509,7 +1549,8 @@ mod tests {
             Trouble::Refused,
         ];
         let others = [State::NoFile, State::Modified, State::Writing, State::Unkept];
-        let locks = [Lock::Attribute, Lock::Right, Lock::Newer].map(State::ReadOnly);
+        let relations = Lock::NotYet(NotYet::Relations);
+        let locks = [Lock::Attribute, Lock::Right, Lock::Newer, relations].map(State::ReadOnly);
         assert_eq!(state(State::Saved), "enregistré");
         for one in troubles
             .map(State::Trouble)

@@ -3,8 +3,9 @@
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, World, bytes, ms, s, small};
 use kyf_app::file_texts::{self, Button};
-use kyf_app::files::{Lock, State};
+use kyf_app::files::{Lock, NotYet, State};
 use kyf_app::tabs::{Choice, Notice, Question};
+use kyf_model::{Area, Device, Document, Extent, Note, NoteKind, ObjectId, Position, Relation, RelationKind};
 use kyf_storage::Disk;
 use std::path::Path;
 
@@ -131,6 +132,44 @@ fn un_schema_de_plusieurs_pages_s_enregistre_en_entier() {
     assert_eq!(saved, world.document());
     assert_eq!(saved.pages(), before.pages());
     assert!(saved != before);
+}
+
+/// GARDE : sans relation, des zones et des notes se gardent, et le schéma se modifie. Avec une relation, il se regarde.
+#[test]
+fn des_zones_se_gardent_et_une_relation_verrouille() {
+    let device = |name: &str| Device::new(ObjectId::new(name), "switch", name, Position::default());
+    let size = Extent {
+        width: 50.0,
+        height: 50.0,
+    };
+    let area = Area::new(ObjectId::new("z"), Position::default(), size);
+    let note = Note::new(
+        ObjectId::new("n"),
+        NoteKind::Info,
+        "À garder",
+        Position::default(),
+    );
+    let drawn = Document::new("", vec![device("a"), device("b")], vec![])
+        .and_then(|document| document.with_areas(vec![area]))
+        .and_then(|document| document.with_notes(vec![note]))
+        .unwrap();
+    let (a, b) = (ObjectId::new("a"), ObjectId::new("b"));
+    let relation = Relation::new(ObjectId::new("r"), RelationKind::Hosting, a, b);
+    let related = drawn.clone().with_relations(vec![relation]).unwrap();
+    for (document, lock) in [(drawn, None), (related, Some(Lock::NotYet(NotYet::Relations)))] {
+        let mut world = World::new();
+        world.disk.put(FAR, &bytes(document.clone()));
+        world.open(FAR);
+        assert_eq!(world.state(), lock.map_or(State::Saved, State::ReadOnly));
+        assert_eq!(world.document(), document);
+        let clock = file_texts::Clock {
+            now: file_texts::Moment::default(),
+            local: &|_| file_texts::Moment::default(),
+        };
+        let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock);
+        let says = banner.is_some_and(|banner| banner.text.contains("relations entre équipements"));
+        assert_eq!(says, lock.is_some());
+    }
 }
 
 /// Plus récent, il se regarde seulement, et toutes ses pages se voient.

@@ -326,7 +326,7 @@ fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width:
     picked
 }
 
-fn walk(ui: &Ui, all: &[(Response, Rect)]) {
+pub(crate) fn walk(ui: &Ui, all: &[(Response, Rect)]) {
     let Some(own) = all.iter().position(|(response, _)| response.has_focus()) else {
         return;
     };

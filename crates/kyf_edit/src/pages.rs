@@ -6,8 +6,8 @@
 use crate::paste::Taken;
 use crate::{Arrange, Clip, Command, Counted, Ids, Refusal, Report, Transaction, add, delete, paste, shift};
 use kyf_model::{
-    Change, Device, Document, Landing, Link, MAX_PAGE_NAME, ObjectId, Page, Patch, Position, Presence, Trace,
-    one_line, shorten,
+    Area, Change, Course, Device, Document, Landing, Link, MAX_PAGE_NAME, Note, ObjectId, Page, Patch,
+    Position, Presence, Relation, Trace, one_line, shorten,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -36,12 +36,14 @@ pub enum PageCommand {
         /// Son rang ensuite. Après la dernière, c'est le dernier.
         to: usize,
     },
-    /// Ajoute après cette page une autre qui montre les mêmes équipements, aux mêmes places, sans les copier.
+    /// Ajoute après cette page une autre qui montre les mêmes équipements, aux mêmes places, sans les copier. Une zone ou une note n'est que
+    /// sur une page : la nouvelle a les siennes, pareilles.
     Duplicate {
         /// La page.
         page: usize,
     },
-    /// Retire une page. Un équipement qui n'est que là quitte le schéma avec ses câbles, même verrouillé : c'est la page entière qui part.
+    /// Retire une page, avec ses zones et ses notes. Un équipement qui n'est que là quitte le schéma avec ses câbles et ses relations, même
+    /// verrouillé : c'est la page entière qui part.
     Remove {
         /// La page. La dernière qui reste ne se retire pas.
         page: usize,
@@ -150,7 +152,8 @@ pub(crate) fn plan(
         PageCommand::Add { after } => {
             known(document, *after)?;
             let mut edit = Edit::new(document);
-            let (mut pages, page) = new_page(&mut edit, *after, free_name(document), ids)?;
+            let taken = &mut Ids::taken(document);
+            let (mut pages, page) = new_page(&mut edit, *after, free_name(document), ids, taken)?;
             pages.push(Change::added(after + 1, page.clone()));
             Ok(Transaction {
                 patch: Patch {
@@ -210,6 +213,15 @@ fn arrived(here: &Page, mut done: Transaction) -> Transaction {
     for (_, link) in new_in(&mut done.patch.links) {
         link.page = Some(here.id.clone());
     }
+    for (_, area) in new_in(&mut done.patch.areas) {
+        area.page = Some(here.id.clone());
+    }
+    for (_, note) in new_in(&mut done.patch.notes) {
+        note.page = Some(here.id.clone());
+    }
+    for (_, relation) in new_in(&mut done.patch.relations) {
+        relation.page = Some(here.id.clone());
+    }
     done
 }
 
@@ -230,11 +242,35 @@ fn told(page: String, new: Option<ObjectId>, devices: Vec<String>) -> Report {
     }
 }
 
-/// Des équipements et des câbles qui changent, chacun à son rang.
+/// Un objet qui dit sa page.
+trait Placed {
+    fn page(&mut self) -> &mut Option<ObjectId>;
+}
+
+macro_rules! placed {
+    ($($kind:ty),*) => {$(
+        impl Placed for $kind {
+            fn page(&mut self) -> &mut Option<ObjectId> {
+                &mut self.page
+            }
+        }
+    )*};
+}
+placed!(Device, Link, Area, Note, Relation);
+
+/// Des objets qui changent sans partir, chacun à son rang.
 struct Edit<'a> {
     document: &'a Document,
     devices: BTreeMap<usize, Device>,
     links: BTreeMap<usize, Link>,
+    areas: BTreeMap<usize, Area>,
+    notes: BTreeMap<usize, Note>,
+    relations: BTreeMap<usize, Relation>,
+}
+
+/// Cet objet, prêt à changer.
+fn entry<'m, T: Clone>(all: &'m mut BTreeMap<usize, T>, rank: usize, object: &T) -> &'m mut T {
+    all.entry(rank).or_insert_with(|| object.clone())
 }
 
 impl<'a> Edit<'a> {
@@ -243,45 +279,59 @@ impl<'a> Edit<'a> {
             document,
             devices: BTreeMap::new(),
             links: BTreeMap::new(),
+            areas: BTreeMap::new(),
+            notes: BTreeMap::new(),
+            relations: BTreeMap::new(),
         }
     }
 
     fn device(&mut self, rank: usize, device: &Device) -> &mut Device {
-        self.devices.entry(rank).or_insert_with(|| device.clone())
+        entry(&mut self.devices, rank, device)
     }
 
     fn link(&mut self, rank: usize, link: &Link) -> &mut Link {
-        self.links.entry(rank).or_insert_with(|| link.clone())
+        entry(&mut self.links, rank, link)
     }
 
     /// Écrit la première page dans ce qui n'en dit pas. Dès deux pages, chaque objet dit la sienne : la première peut changer de rang.
     fn name_first(&mut self, first: &ObjectId) {
-        let document = self.document;
-        for (rank, device) in document.devices().iter().enumerate() {
-            if device.page.is_none() {
-                self.device(rank, device).page = Some(first.clone());
+        fn all<T: Clone + Placed>(
+            list: &[T],
+            says: fn(&T) -> bool,
+            first: &ObjectId,
+            into: &mut BTreeMap<usize, T>,
+        ) {
+            for (rank, object) in list.iter().enumerate().filter(|(_, object)| !says(object)) {
+                *entry(into, rank, object).page() = Some(first.clone());
             }
         }
-        for (rank, link) in document.links().iter().enumerate() {
-            if link.page.is_none() {
-                self.link(rank, link).page = Some(first.clone());
-            }
-        }
+        let own = self.document;
+        all(own.devices(), |one| one.page.is_some(), first, &mut self.devices);
+        all(own.links(), |one| one.page.is_some(), first, &mut self.links);
+        all(own.areas(), |one| one.page.is_some(), first, &mut self.areas);
+        all(own.notes(), |one| one.page.is_some(), first, &mut self.notes);
+        all(
+            own.relations(),
+            |one| one.page.is_some(),
+            first,
+            &mut self.relations,
+        );
     }
 
-    /// Ne dit plus aucune page : il n'en reste qu'une.
-    fn forget_pages(&mut self, gone: &HashSet<&ObjectId>) {
-        let document = self.document;
-        for (rank, device) in document.devices().iter().enumerate() {
-            if !gone.contains(&device.id) {
-                self.device(rank, device).page = None;
+    /// Ne dit plus aucune page : il n'en reste qu'une. `gone` : ce qui part, et ne change donc pas.
+    fn forget_pages(&mut self, gone: &Patch) {
+        fn all<T: Clone + Placed>(list: &[T], gone: &[Change<T>], into: &mut BTreeMap<usize, T>) {
+            let gone: HashSet<usize> = gone.iter().filter_map(rank_before).collect();
+            for (rank, object) in list.iter().enumerate().filter(|(rank, _)| !gone.contains(rank)) {
+                *entry(into, rank, object).page() = None;
             }
         }
-        for (rank, link) in document.links().iter().enumerate() {
-            if !gone.contains(&link.a.device) && !gone.contains(&link.b.device) {
-                self.link(rank, link).page = None;
-            }
-        }
+        let own = self.document;
+        all(own.devices(), &gone.devices, &mut self.devices);
+        all(own.links(), &gone.links, &mut self.links);
+        all(own.areas(), &gone.areas, &mut self.areas);
+        all(own.notes(), &gone.notes, &mut self.notes);
+        all(own.relations(), &gone.relations, &mut self.relations);
     }
 
     fn finish(self) -> Patch {
@@ -295,6 +345,9 @@ impl<'a> Edit<'a> {
         Patch {
             devices: all(self.document.devices(), self.devices),
             links: all(self.document.links(), self.links),
+            areas: all(self.document.areas(), self.areas),
+            notes: all(self.document.notes(), self.notes),
+            relations: all(self.document.relations(), self.relations),
             ..Patch::default()
         }
     }
@@ -340,12 +393,15 @@ fn lifted(document: &Document, page: usize, moved: &Transaction) -> Transaction 
     }
 }
 
-/// Ajoute à ce qui part ce qui change sans partir : le rang de chacun baisse d'autant.
-fn add_to<T>(gone: &mut Vec<Change<T>>, changed: Vec<Change<T>>) {
-    let ranks: Vec<usize> = gone
-        .iter()
-        .filter_map(|change| Some(change.before.as_ref()?.0))
-        .collect();
+fn rank_before<T>(change: &Change<T>) -> Option<usize> {
+    Some(change.before.as_ref()?.0)
+}
+
+/// Ajoute à ce qui part, rangé, ce qui change sans partir : le rang de chacun baisse d'autant.
+fn add_to<T>(gone: &mut Vec<Change<T>>, mut changed: Vec<Change<T>>) {
+    let ranks: Vec<usize> = gone.iter().filter_map(rank_before).collect();
+    // Ce qui part ne change pas.
+    changed.retain(|change| rank_before(change).is_none_or(|rank| ranks.binary_search(&rank).is_err()));
     gone.extend(changed.into_iter().map(|mut change| {
         if let Some((rank, _)) = &mut change.after {
             *rank -= ranks.partition_point(|gone| gone < rank);
@@ -402,6 +458,16 @@ fn trace_of(
     let id = &document.pages().get(page)?.id;
     let trace = link.elsewhere.iter().find(|trace| trace.page == *id)?;
     Some((trace.waypoints.clone(), trace.landing, trace.bend))
+}
+
+/// Les points à la main de cette relation sur cette page, s'il y en a.
+fn course_of(document: &Document, relation: &Relation, page: usize) -> Option<Vec<Position>> {
+    if is_own(document, relation.page.as_ref(), page) {
+        return (!relation.waypoints.is_empty()).then(|| relation.waypoints.clone());
+    }
+    let id = &document.pages().get(page)?.id;
+    let course = relation.elsewhere.iter().find(|course| course.page == *id)?;
+    Some(course.waypoints.clone())
 }
 
 /// L'équipement, sans sa place sur cette page. `None` s'il n'était que là.
@@ -465,24 +531,24 @@ fn new_page(
     after: usize,
     name: String,
     ids: &mut Ids,
+    taken: &mut HashSet<ObjectId>,
 ) -> Result<(Vec<Change<Page>>, Page), Refusal> {
     let document = edit.document;
     known(document, after)?;
     add::room(document, &[(Counted::Pages, 1)])?;
-    let mut taken = Ids::taken(document);
     let mut first = Vec::new();
     match document.pages().first() {
         Some(page) => edit.name_first(&page.id),
         None => {
             let page = Page {
-                id: ids.draw("p", &mut taken),
+                id: ids.draw("p", taken),
                 name: page_name(document, 0),
             };
             edit.name_first(&page.id);
             first.push(Change::added(0, page));
         }
     }
-    let id = ids.draw("p", &mut taken);
+    let id = ids.draw("p", taken);
     Ok((first, Page { id, name }))
 }
 
@@ -558,7 +624,8 @@ fn move_to(document: &Document, page: usize, to: usize) -> Result<Transaction, R
 fn duplicate(document: &Document, page: usize, ids: &mut Ids) -> Result<Transaction, Refusal> {
     known(document, page)?;
     let mut edit = Edit::new(document);
-    let (mut pages, new) = new_page(&mut edit, page, copied_name(document, page), ids)?;
+    let mut taken = Ids::taken(document);
+    let (mut pages, new) = new_page(&mut edit, page, copied_name(document, page), ids, &mut taken)?;
     let mut places = 0;
     for (rank, device) in document.devices().iter().enumerate() {
         if let Some(position) = document.place_on(device, page) {
@@ -583,20 +650,55 @@ fn duplicate(document: &Document, page: usize, ids: &mut Ids) -> Result<Transact
             });
         }
     }
+    let own = new.id.clone();
+    for (rank, relation) in document.relations().iter().enumerate() {
+        // Elle se montre où sont ses deux équipements, comme un câble.
+        let is_shown = [&relation.a, &relation.b].into_iter().all(|id| {
+            let device = document.device(id);
+            device.is_some_and(|device| document.place_on(device, page).is_some())
+        });
+        let course = course_of(document, relation, page).filter(|_| is_shown);
+        if let Some(waypoints) = course {
+            traces += 1;
+            points += waypoints.len();
+            let after = entry(&mut edit.relations, rank, relation);
+            after.elsewhere.push(Course {
+                page: own.clone(),
+                waypoints,
+            });
+        }
+    }
+    let here = |home: Option<&ObjectId>| is_own(document, home, page);
+    let areas = document.areas().iter().filter(|area| here(area.page.as_ref()));
+    let areas = areas.map(|area| Area {
+        id: ids.draw("z", &mut taken),
+        page: Some(own.clone()),
+        ..area.clone()
+    });
+    let areas: Vec<Area> = areas.collect();
+    let notes = document.notes().iter().filter(|note| here(note.page.as_ref()));
+    let notes = notes.map(|note| Note {
+        id: ids.draw("n", &mut taken),
+        page: Some(own.clone()),
+        ..note.clone()
+    });
+    let notes: Vec<Note> = notes.collect();
     add::room(
         document,
         &[
             (Counted::Presences, places),
             (Counted::Traces, traces),
             (Counted::Waypoints, points),
+            (Counted::Areas, areas.len()),
+            (Counted::Notes, notes.len()),
         ],
     )?;
     pages.push(Change::added(page + 1, new.clone()));
+    let mut patch = edit.finish();
+    patch.areas.extend(add::after(document.areas().len(), areas));
+    patch.notes.extend(add::after(document.notes().len(), notes));
     Ok(Transaction {
-        patch: Patch {
-            pages,
-            ..edit.finish()
-        },
+        patch: Patch { pages, ..patch },
         report: told(new.name, Some(new.id), Vec::new()),
     })
 }
@@ -647,17 +749,10 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
         let here = edit.device(rank, device).clone();
         match without(document, &here, page) {
             Some(after) => *edit.device(rank, device) = after,
-            None => {
-                edit.devices.remove(&rank);
-                gone.insert(&device.id);
-            }
+            None => _ = gone.insert(&device.id),
         }
     }
     for (rank, link) in document.links().iter().enumerate() {
-        if gone.contains(&link.a.device) || gone.contains(&link.b.device) {
-            edit.links.remove(&rank);
-            continue;
-        }
         let is_own = is_own(document, link.page.as_ref(), page);
         if !is_own && !link.elsewhere.iter().any(|trace| trace.page == removed.id) {
             continue;
@@ -677,19 +772,47 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
             (after.landing, after.bend) = (next.landing, next.bend);
         }
     }
+    for (rank, relation) in document.relations().iter().enumerate() {
+        let is_own = is_own(document, relation.page.as_ref(), page);
+        if !is_own && !relation.elsewhere.iter().any(|course| course.page == removed.id) {
+            continue;
+        }
+        let after = entry(&mut edit.relations, rank, relation);
+        if !is_own {
+            after.elsewhere.retain(|course| course.page != removed.id);
+        } else if after.elsewhere.is_empty() {
+            (after.page, after.waypoints) = (Some(first.id.clone()), Vec::new());
+        } else {
+            let next = after.elsewhere.remove(0);
+            (after.page, after.waypoints) = (Some(next.page), next.waypoints);
+        }
+    }
+    let mut done = delete::erase(document, &gone);
+    for (rank, area) in document.areas().iter().enumerate() {
+        if is_own(document, area.page.as_ref(), page) {
+            done.patch.areas.push(Change::removed(rank, area.clone()));
+        }
+    }
+    for (rank, note) in document.notes().iter().enumerate() {
+        if is_own(document, note.page.as_ref(), page) {
+            done.patch.notes.push(Change::removed(rank, note.clone()));
+        }
+    }
     let mut pages = vec![Change::removed(page, removed.clone())];
     if is_last {
-        edit.forget_pages(&gone);
+        edit.forget_pages(&done.patch);
         // Un schéma d'une page, qui n'a pas d'autre nom, n'en dit rien.
         if first.name == page_name(&Document::default(), 0) {
             pages.push(Change::removed(1 - page.min(1), first.clone()));
             pages.sort_by_key(|change| change.before.as_ref().map(|(rank, _)| *rank));
         }
     }
-    let mut done = delete::erase(document, &gone);
     let changed = edit.finish();
     add_to(&mut done.patch.devices, changed.devices);
     add_to(&mut done.patch.links, changed.links);
+    add_to(&mut done.patch.areas, changed.areas);
+    add_to(&mut done.patch.notes, changed.notes);
+    add_to(&mut done.patch.relations, changed.relations);
     done.patch.pages = pages;
     done.report.paged = Some(Paged {
         page: page_name(document, page),
@@ -715,7 +838,8 @@ fn show(
             None
         }
         None => {
-            let (first, page) = new_page(&mut edit, from, free_name(document), ids)?;
+            let taken = &mut Ids::taken(document);
+            let (first, page) = new_page(&mut edit, from, free_name(document), ids, taken)?;
             pages = first;
             pages.push(Change::added(from + 1, page.clone()));
             Some(page)

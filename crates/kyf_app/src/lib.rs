@@ -16,6 +16,7 @@ pub mod launch;
 pub mod legend;
 pub mod page_texts;
 pub mod plan;
+mod relations;
 pub mod review;
 pub mod samples;
 pub mod session;

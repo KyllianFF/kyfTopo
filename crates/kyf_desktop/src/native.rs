@@ -1,10 +1,11 @@
 //! Ce que la vraie fenêtre demande à Windows : la couleur de son fond, les animations, le contraste élevé, et les gestes de sa barre de
 //! titre.
 
+use crate::settings;
 use crate::strip::HEIGHT;
 use crate::theme;
 use crate::title::{Hover, Title};
-use eframe::egui::{Color32, Context, Popup, Rect, Style, ViewportCommand};
+use eframe::egui::{Color32, Context, Popup, Rect, ViewportCommand};
 use kyf_windows::{Area, TitleBar, Zones};
 
 /// L'épaisseur des bords qui redimensionnent la fenêtre, à l'intérieur.
@@ -25,13 +26,7 @@ impl Native {
         // Lu à l'ouverture, puis quand la fenêtre reprend ou perd la main : on revient peut-être des réglages de Windows.
         let focused = ctx.input(|input| input.focused);
         if self.focused.replace(focused) != Some(focused) {
-            let length = if kyf_windows::animations() {
-                Style::default().animation_time
-            } else {
-                0.0
-            };
-            // egui suit la même durée pour ses propres animations, et le plan la regarde aussi.
-            ctx.all_styles_mut(|style| style.animation_time = length);
+            settings::set_windows_motion(ctx, kyf_windows::animations());
             theme::set_contrast(ctx, kyf_windows::high_contrast());
         }
 
@@ -46,6 +41,8 @@ impl Native {
 
     /// Écoute la barre de titre, une fois AccessKit posé. Faux si Windows refuse : il montre alors la sienne.
     pub fn listen(&mut self, context: &eframe::CreationContext<'_>) -> bool {
+        // Sans elle, Windows en montre une autre : rien d'autre ne change.
+        let _ = kyf_windows::set_icon(context);
         self.title = TitleBar::install(context);
         if self.title.is_none() {
             context

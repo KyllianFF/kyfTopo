@@ -2,6 +2,7 @@
 
 use crate::archive::{self, Found};
 use crate::error::FormatError;
+use crate::images;
 use crate::json::{List, Object, Place};
 use crate::kept::{Kept, Opened as Open, Room};
 use crate::manifest::Manifest;
@@ -11,9 +12,10 @@ use crate::{
     MAX_RECOVERY, MIMETYPE, Opened, PROTECTED, Route, RouteShape, Routes, entry, manifest,
 };
 use kyf_model::{
-    Aggregate, Cabling, Color, Counted, Device, Document, End, Interface, LabelSettings, Landing, Link,
-    MAX_INTERFACES, MAX_MEMBERS, MAX_OBJECTS, MAX_PAGES, MAX_TRACES, MAX_VLANS, MAX_WAYPOINTS, Medium,
-    ModelError, ObjectId, Page, PortVlans, Position, Presence, Speed, Trace, Vlan, VlanId, VlanList,
+    Aggregate, Area, Cabling, Color, Counted, Course, Device, Document, End, Extent, ImageName, Interface,
+    LabelSettings, Landing, Link, MAX_INTERFACES, MAX_MEMBERS, MAX_OBJECTS, MAX_PAGES, MAX_TRACES, MAX_VLANS,
+    MAX_WAYPOINTS, Medium, ModelError, Note, NoteKind, ObjectId, Page, PortVlans, Position, Presence,
+    Relation, RelationKind, Speed, Trace, Vlan, VlanId, VlanList,
 };
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -75,11 +77,19 @@ fn schema(entries: &[Found], manifest: Manifest) -> Result<Opened, FormatError> 
     let others: Vec<&Found> = others.collect();
     is_full |= others.len() > MAX_KEPT_COUNT;
     is_full |= others.iter().map(|found| found.size).sum::<usize>() > MAX_KEPT_ENTRIES;
+    let cited = images::cited(&document);
     for found in others {
         // Contrôlée même si elle ne se garde pas : une copie à l'octet ne doit pas passer pour bonne.
         let own = found.keep()?;
-        if !is_full {
-            kept.entries.push(own);
+        if is_full {
+            continue;
+        }
+        // Une image que rien ne cite est une entrée inconnue : une version plus récente s'en sert peut-être.
+        match ImageName::parse(found.name).filter(|name| cited.contains(name)) {
+            Some(name) => {
+                kept.images.insert(name, own);
+            }
+            None => kept.entries.push(own),
         }
     }
     // Illisible ou trop grosse, elle manque : elle n'empêche pas d'ouvrir un schéma ordinaire.
@@ -164,10 +174,16 @@ impl Reader {
         let devices = self.all::<_, MAX_OBJECTS>(&mut root, "devices", Self::device)?;
         let links = self.all::<_, MAX_OBJECTS>(&mut root, "links", Self::link)?;
         let aggregates = self.all::<_, MAX_OBJECTS>(&mut root, "aggregates", Self::aggregate)?;
+        let areas = self.all::<_, MAX_OBJECTS>(&mut root, "areas", Self::area)?;
+        let notes = self.all::<_, MAX_OBJECTS>(&mut root, "notes", Self::note)?;
+        let relations = self.all::<_, MAX_OBJECTS>(&mut root, "relations", Self::relation)?;
         self.kept.root = root.finish(&mut self.room)?;
         let document = Document::paged(title, pages, devices, links)?
             .with_aggregates(aggregates)?
-            .with_vlans(vlans)?;
+            .with_vlans(vlans)?
+            .with_areas(areas)?
+            .with_notes(notes)?
+            .with_relations(relations)?;
         self.forget_lost(&document);
         Ok(document.with_cabling(cabling).with_labels(labels))
     }
@@ -241,15 +257,73 @@ impl Reader {
 
     fn vlan(&mut self, own: &mut Open) -> Result<(ObjectId, Vlan), FormatError> {
         let id = id(own)?;
-        let color: Option<String> = own.object.read("color")?;
-        let color = color.map(|text| Color::parse(&text).ok_or_else(|| own.object.invalid("color")));
         let vlan = Vlan {
             id: id.clone(),
             number: vlan_id(own, "number")?.ok_or_else(|| own.object.invalid("number"))?,
             name: own.object.read("name")?.unwrap_or_default(),
-            color: color.transpose()?,
+            color: color(own)?,
         };
         Ok((id, vlan))
+    }
+
+    fn area(&mut self, own: &mut Open) -> Result<(ObjectId, Area), FormatError> {
+        let id = id(own)?;
+        let size = extent(own)?.ok_or_else(|| own.object.invalid("size"))?;
+        let mut area = Area::new(id.clone(), place(own, "at")?, size);
+        area.page = page(own)?;
+        area.kind = own.word("kind")?.unwrap_or_default();
+        area.shape = own.word("shape")?.unwrap_or_default();
+        area.name = own.object.read("name")?.unwrap_or_default();
+        area.color = color(own)?;
+        area.locked = own.object.read("locked")?.unwrap_or_default();
+        area.group = group(own)?;
+        Ok((id, area))
+    }
+
+    fn note(&mut self, own: &mut Open) -> Result<(ObjectId, Note), FormatError> {
+        let id = id(own)?;
+        let kind: Option<NoteKind> = own.word("kind")?;
+        let text: Option<String> = own.object.read("text")?;
+        let at = place(own, "at")?;
+        let mut note = Note::new(id.clone(), kind.unwrap_or_default(), text.unwrap_or_default(), at);
+        note.page = page(own)?;
+        note.size = extent(own)?;
+        let tip: Option<[f64; 2]> = own.object.read("to")?;
+        note.tip = tip.map(|[x, y]| Position { x, y });
+        note.angle = own.object.read("angle")?.unwrap_or_default();
+        note.color = color(own)?;
+        note.image = own.image()?;
+        note.group = group(own)?;
+        Ok((id, note))
+    }
+
+    fn relation(&mut self, own: &mut Open) -> Result<(ObjectId, Relation), FormatError> {
+        let id = id(own)?;
+        let kind: Option<RelationKind> = own.word("kind")?;
+        let (a, b): (String, String) = (own.object.need("a")?, own.object.need("b")?);
+        let ends = (ObjectId::new(a), ObjectId::new(b));
+        let mut relation = Relation::new(id.clone(), kind.unwrap_or_default(), ends.0, ends.1);
+        relation.name = own.object.read("name")?.unwrap_or_default();
+        relation.page = page(own)?;
+        let home = self.rank(&id, relation.page.as_ref())?;
+        relation.waypoints = self.waypoints(own)?;
+        relation.elsewhere = self.elsewhere(own, &id, home, Self::course)?;
+        relation.status = own.word("status")?.unwrap_or_default();
+        Ok((id, relation))
+    }
+
+    fn course(
+        &mut self,
+        own: &mut Open,
+        _: &ObjectId,
+        (_, page): (usize, ObjectId),
+    ) -> Result<Option<Course>, FormatError> {
+        let waypoints = self.waypoints(own)?;
+        if waypoints.is_empty() {
+            return Ok(None);
+        }
+        count(&mut self.traces, 1, Counted::Traces)?;
+        Ok(Some(Course { page, waypoints }))
     }
 
     fn page(&mut self, own: &mut Open) -> Result<(ObjectId, Page), FormatError> {
@@ -325,8 +399,7 @@ impl Reader {
         (_, page): (usize, ObjectId),
     ) -> Result<Option<Presence>, FormatError> {
         count(&mut self.presences, 1, Counted::Presences)?;
-        let [x, y] = own.object.need("at")?;
-        let position = Position { x, y };
+        let position = place(own, "at")?;
         Ok(Some(Presence { page, position }))
     }
 
@@ -334,8 +407,7 @@ impl Reader {
         let id = id(own)?;
         let kind: String = own.object.need("kind")?;
         let name: String = own.object.read("name")?.unwrap_or_default();
-        let [x, y] = own.object.need("at")?;
-        let mut device = Device::new(id.clone(), kind, name, Position { x, y });
+        let mut device = Device::new(id.clone(), kind, name, place(own, "at")?);
         count(&mut self.presences, 1, Counted::Presences)?;
         device.page = page(own)?;
         let home = self.rank(&id, device.page.as_ref())?;
@@ -343,6 +415,7 @@ impl Reader {
         device.size = own.word("size")?.unwrap_or_default();
         device.address = own.object.read("address")?;
         device.locked = own.object.read("locked")?.unwrap_or_default();
+        device.group = group(own)?;
         let raws: Vec<&RawValue> = own.object.list::<_, MAX_INTERFACES>("interfaces")?;
         count(&mut self.ports, raws.len(), Counted::Interfaces)?;
         device.interfaces.reserve_exact(raws.len());
@@ -418,10 +491,14 @@ impl Reader {
 
     /// Le tracé posé à la main, sur une page : points de passage, palier et courbure.
     fn path(&mut self, own: &mut Open, id: &ObjectId) -> Result<Path, FormatError> {
+        let points = self.waypoints(own)?;
+        Ok((points, self.landing(own, id)?, own.object.read("bend")?))
+    }
+
+    fn waypoints(&mut self, own: &mut Open) -> Result<Vec<Position>, FormatError> {
         let points: Vec<[f64; 2]> = own.object.list::<_, MAX_WAYPOINTS>("points")?;
         count(&mut self.points, points.len(), Counted::Waypoints)?;
-        let points = points.into_iter().map(|[x, y]| Position { x, y });
-        Ok((points.collect(), self.landing(own, id)?, own.object.read("bend")?))
+        Ok(points.into_iter().map(|[x, y]| Position { x, y }).collect())
     }
 
     fn trace(
@@ -497,6 +574,27 @@ fn id(own: &mut Open) -> Result<ObjectId, FormatError> {
 fn page(own: &mut Open) -> Result<Option<ObjectId>, FormatError> {
     let page: Option<String> = own.object.read("page")?;
     Ok(page.map(ObjectId::new))
+}
+
+fn group(own: &mut Open) -> Result<Option<ObjectId>, FormatError> {
+    let group: Option<String> = own.object.read("group")?;
+    Ok(group.map(ObjectId::new))
+}
+
+fn place(own: &mut Open, key: &'static str) -> Result<Position, FormatError> {
+    let [x, y]: [f64; 2] = own.object.need(key)?;
+    Ok(Position { x, y })
+}
+
+fn extent(own: &mut Open) -> Result<Option<Extent>, FormatError> {
+    let size: Option<[f64; 2]> = own.object.read("size")?;
+    Ok(size.map(|[width, height]| Extent { width, height }))
+}
+
+fn color(own: &mut Open) -> Result<Option<Color>, FormatError> {
+    let color: Option<String> = own.object.read("color")?;
+    let color = color.map(|text| Color::parse(&text).ok_or_else(|| own.object.invalid("color")));
+    color.transpose()
 }
 
 fn end(own: &mut Open, key: &'static str) -> Result<End, FormatError> {

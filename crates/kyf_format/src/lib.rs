@@ -6,6 +6,7 @@
 mod archive;
 mod error;
 mod forgotten;
+mod images;
 mod json;
 mod kept;
 mod manifest;
@@ -16,6 +17,7 @@ mod write;
 
 pub use error::{Excess, FormatError, Newer};
 pub use forgotten::Forgotten;
+pub use images::{Image, MAX_IMAGE, MAX_PIXELS, NoImage, measure};
 pub use kept::Kept;
 pub use routes::{Route, RouteShape, Routes};
 pub use write::write;
@@ -27,7 +29,7 @@ pub const FORMAT: u64 = 1;
 
 /// Ce qui n'est pas connu dans `document.json`, au plus, en octets. Au-delà, le fichier s'ouvre en lecture seule.
 pub const MAX_KEPT: usize = 8 * 1024 * 1024;
-/// Les entrées inconnues, décompressées, au plus. Au-delà, lecture seule.
+/// Les entrées inconnues et les images, décompressées, au plus. Au-delà, lecture seule.
 pub const MAX_KEPT_ENTRIES: usize = 48 * 1024 * 1024;
 /// Leur nombre, au plus. Au-delà, lecture seule.
 pub const MAX_KEPT_COUNT: usize = 9_000;
@@ -62,6 +64,16 @@ pub enum Access {
     Newer(Newer),
     /// Le regarder seulement : il contient trop de choses inconnues pour toutes les garder.
     TooMuchUnknown,
+    /// Le regarder seulement : ce crate sait le réécrire, mais le programme qui l'ouvre ne sait pas encore modifier cela. [`read()`] ne le
+    /// rend jamais : c'est à ce programme de le dire, avec [`Kept::lock`].
+    NotYet(NotYet),
+}
+
+/// Ce que le programme ne sait pas encore modifier : voir [`Access::NotYet`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotYet {
+    /// Des relations entre équipements.
+    Relations,
 }
 
 /// Un fichier ouvert.

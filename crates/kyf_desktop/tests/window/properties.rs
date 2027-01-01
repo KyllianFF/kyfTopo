@@ -942,10 +942,14 @@ fn le_clavier_suffit() {
     window.run();
     assert_eq!(focused(&window).as_deref(), Some("Général"));
     key(&mut window, Key::ArrowRight);
+    assert!(focused(&window).unwrap().starts_with("Ports"));
+    assert!(window.query_by_label("Façade").is_some());
+    key(&mut window, Key::ArrowRight);
     assert!(focused(&window).unwrap().starts_with("Réseau"));
     assert!(window.query_by_label("Adresse de gestion").is_some());
     key(&mut window, Key::ArrowRight);
     assert!(focused(&window).unwrap().starts_with("Réseau"));
+    key(&mut window, Key::ArrowLeft);
     key(&mut window, Key::ArrowLeft);
     assert_eq!(focused(&window).as_deref(), Some("Général"));
     key(&mut window, Key::Tab);

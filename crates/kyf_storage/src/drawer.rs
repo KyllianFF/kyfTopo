@@ -62,15 +62,6 @@ impl Drawer {
         }
     }
 
-    /// Donne un autre nom à un fichier, libre : celui qu'il quitte peut être repris.
-    ///
-    /// # Errors
-    /// [`Cause::Exists`] si ce nom est pris. Rien n'a bougé.
-    pub fn set_aside<D: Disk>(&self, disk: &D, name: &str, other: &str) -> Result<(), StorageError> {
-        let (from, to) = (self.path(name, Step::Keep)?, self.path(other, Step::Keep)?);
-        Patience::without_absence().insist(disk, Step::Keep, || disk.place(&from, &to))
-    }
-
     /// Le temps de lire puis d'écrire, une seule fenêtre à la fois. `None` si une autre ne le rend pas, ou si ce disque n'a pas de
     /// verrou : mieux vaut alors écrire quand même, au risque de perdre une ligne, que ne plus rien garder. Une fenêtre morte n'en
     /// retient jamais.

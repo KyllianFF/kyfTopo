@@ -30,9 +30,9 @@ impl Clip {
     /// Copie les équipements choisis, les câbles dont les deux bouts le sont, et tous leurs agrégats. `None` sans équipement : la
     /// copie d'avant est à garder.
     ///
-    /// Les adresses et le verrou n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port câblé sur une
-    /// autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place et avec le tracé
-    /// que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
+    /// Les adresses, le verrou et le groupe n'y sont pas : deux équipements à la même adresse seraient une erreur de réseau. Un port
+    /// câblé sur une autre page y est libre : ce câble n'est pas copié. Les pages non plus : tout se colle sur la première, à la place
+    /// et avec le tracé que chacun a sur la sienne. Pour copier une page, donner celle que rend [`Document::on_page`].
     ///
     /// # Errors
     /// Un objet inconnu.
@@ -44,6 +44,7 @@ impl Clip {
             .map(|device| Device {
                 address: None,
                 locked: false,
+                group: None,
                 page: None,
                 elsewhere: Vec::new(),
                 interfaces: device
@@ -101,6 +102,17 @@ impl Clip {
         }))
     }
 
+    /// Ses équipements, à leur place d'origine.
+    pub fn devices(&self) -> &[Device] {
+        &self.devices
+    }
+
+    /// Le plus petit et le plus grand décalage qui la laissent dans le plan, sur chaque axe.
+    pub fn range(&self) -> (Position, Position) {
+        let far = |x| self.carried().reach(Position { x, y: x });
+        (far(f64::NEG_INFINITY), far(f64::INFINITY))
+    }
+
     /// Le nombre d'équipements : « Copié (3) ». Jamais zéro.
     pub fn count(&self) -> usize {
         self.devices.len()
@@ -132,8 +144,8 @@ impl Clip {
 
     /// Le décalage d'une copie double : à droite, sinon dessous, sinon à gauche, sinon au-dessus, puis de plus en plus loin, là où aucun
     /// équipement n'en gêne un autre. Le groupe se déplace d'une pièce, d'un nombre entier de cases, et sort toujours du rectangle de
-    /// l'original. Si tout le plan est pris, à côté, comme un collage.
-    pub(crate) fn beside(&self, document: &Document) -> Position {
+    /// l'original. Si tout le plan est pris, à côté, comme un collage. Les noms ne comptent pas : ce document ne sait pas où ils s'écrivent.
+    pub fn beside(&self, document: &Document) -> Position {
         let carried = self.carried();
         let taken = Taken::new(document.devices().iter().map(|device| device.position));
         let is_free = |by: &Position| {

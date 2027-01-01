@@ -9,11 +9,17 @@ mod clock;
 #[cfg(windows)]
 mod contrast;
 #[cfg(windows)]
+mod ending;
+#[cfg(windows)]
 mod files;
 #[cfg(windows)]
 mod folders;
 #[cfg(windows)]
 mod front;
+#[cfg(windows)]
+mod icon;
+#[cfg(windows)]
+mod libraries;
 #[cfg(windows)]
 mod motion;
 #[cfg(windows)]
@@ -26,6 +32,8 @@ mod taskbar;
 mod title_bar;
 #[cfg(windows)]
 mod trash;
+#[cfg(all(windows, feature = "screen"))]
+pub mod watch;
 
 #[cfg(windows)]
 pub use background::set_background;
@@ -33,6 +41,8 @@ pub use background::set_background;
 pub use clock::local_time;
 #[cfg(windows)]
 pub use contrast::high_contrast;
+#[cfg(windows)]
+pub use ending::is_ending;
 #[cfg(windows)]
 pub use files::{
     Dress, Whereabouts, file_identity, open_file_identity, place_file, replace_closed_file, replace_file,
@@ -42,6 +52,10 @@ pub use files::{
 pub use folders::documents;
 #[cfg(windows)]
 pub use front::{come_front, give_front};
+#[cfg(windows)]
+pub use icon::set_icon;
+#[cfg(windows)]
+pub use libraries::only_system_libraries;
 #[cfg(windows)]
 pub use motion::animations;
 #[cfg(windows)]

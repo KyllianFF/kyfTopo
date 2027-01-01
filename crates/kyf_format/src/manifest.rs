@@ -9,8 +9,10 @@ use std::borrow::Cow;
 
 /// Un schéma de plusieurs pages : sans elles, tout se dessinerait au même endroit.
 const PAGES: &str = "pages";
+/// Des relations : sans elles, un équipement se supprimerait en laissant les siennes.
+const RELATIONS: &str = "relations";
 /// Les fonctions qu'un fichier peut demander et que cette version a.
-const KNOWN: [&str; 1] = [PAGES];
+const KNOWN: [&str; 2] = [PAGES, RELATIONS];
 
 /// Ce que dit `manifest.json`.
 pub struct Manifest {
@@ -54,9 +56,11 @@ pub fn read(text: &str) -> Result<Manifest, FormatError> {
     })
 }
 
-/// Ce que ce document demande à qui le lit. Un schéma d'une page ne demande rien.
-fn requires(document: &Document) -> Option<&'static str> {
-    (document.pages().len() > 1).then_some(PAGES)
+/// Ce que ce document demande à qui le lit. Un schéma d'une page, sans relation, ne demande rien.
+fn requires(document: &Document) -> impl Iterator<Item = &'static str> {
+    let pages = (document.pages().len() > 1).then_some(PAGES);
+    let relations = (!document.relations().is_empty()).then_some(RELATIONS);
+    pages.into_iter().chain(relations)
 }
 
 pub fn write(document: &Document, extra: &Extra) -> String {

@@ -8,9 +8,11 @@ use kyf_app::samples;
 use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::Action;
 use kyf_app::texts;
+use kyf_app::tools::{Effect, Tools, landing};
 use kyf_edit::{Command, PageCommand, Plug, PlugPort};
-use kyf_model::{Document, ObjectId, Position};
+use kyf_model::{Area, Document, Extent, Note, NoteKind, ObjectId, Position};
 use kyf_scene::{Point, Scene, View};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -361,12 +363,17 @@ fn annuler_rend_les_routes_des_autres_pages() {
 
 /// Un fichier de deux pages, écrit à la main. Le câble a son palier sur la seconde, et ce tracé sur la première.
 fn by_hand(first: &str, landing: &str) -> Vec<u8> {
+    by_hand_with(first, landing, r#""bend":7"#)
+}
+
+/// La même chose, avec ce tracé sur la première page.
+fn by_hand_with(first: &str, landing: &str, trace: &str) -> Vec<u8> {
     let document = format!(
         r#"{{"title":"T","pages":[{{"id":"g0",{first}}},{{"id":"g1","name":"B"}}],"devices":[
 {{"id":"a","kind":"switch","name":"A","at":[0,0],"page":"g0","elsewhere":[{{"page":"g1","at":[0,0]}}]}},
 {{"id":"b","kind":"switch","name":"B","at":[300,200],"page":"g0","elsewhere":[{{"page":"g1","at":[300,200]}}]}}
 ],"links":[
-{{"id":"l","a":["a"],"b":["b"],"page":"g1"{landing},"elsewhere":[{{"page":"g0","bend":7}}]}}
+{{"id":"l","a":["a"],"b":["b"],"page":"g1"{landing},"elsewhere":[{{"page":"g0",{trace}}}]}}
 ]}}"#
     );
     let parts = [
@@ -428,6 +435,47 @@ fn un_palier_inconnu_ne_change_pas_de_page() {
     assert!(save(&unknown) == first);
     unknown.redo().unwrap();
     assert!(save(&known) == save(&unknown));
+}
+
+/// Le palier inconnu de la page qui reste, seule, suit son câble : rien ne s'en perd, que le schéma écrive encore cette page ou non.
+#[test]
+fn un_palier_inconnu_reste_avec_la_derniere_page() {
+    for (name, count) in [("A", 1), ("Page 1", 0)] {
+        let open = |trace: &str| {
+            let bytes = by_hand_with(&format!(r#""name":"{name}""#), "", trace);
+            files::open(&bytes).unwrap().session
+        };
+        let has_unknown = |session: &Session| kyf_format::read(&save(session)).unwrap().kept.has_unknown();
+        let mut session = open(r#""landing":{"diagonal":3}"#);
+        let before = save(&session);
+        play(&mut session, PageCommand::Remove { page: 1 });
+        assert_eq!(session.document().pages().len(), count);
+        assert!(has_unknown(&session), "{name}");
+        let after = save(&session);
+        session.undo().unwrap();
+        assert!(save(&session) == before);
+        session.redo().unwrap();
+        assert!(save(&session) == after);
+        // Un palier connu n'en laisse aucun.
+        let mut known = open(r#""bend":7"#);
+        play(&mut known, PageCommand::Remove { page: 1 });
+        assert!(!has_unknown(&known));
+    }
+}
+
+/// Le siège, avec des zones et des notes.
+fn annotated() -> Session {
+    let size = Extent {
+        width: 300.0,
+        height: 200.0,
+    };
+    let at = |x: f64| Position { x, y: x };
+    let areas = [0.0, 400.0].map(|x| Area::new(ObjectId::new(format!("zone{x}")), at(x), size));
+    let notes =
+        [50.0, 90.0].map(|x| Note::new(ObjectId::new(format!("note{x}")), NoteKind::Info, "À voir", at(x)));
+    let document = samples::siege().unwrap();
+    let document = document.with_areas(areas.to_vec()).unwrap();
+    open(document.with_notes(notes.to_vec()).unwrap())
 }
 
 /// « Page 1 », restée seule, ne s'écrit plus. Sauf si son fichier en dit quelque chose que nous ne connaissons pas : rien ne se perd.
@@ -517,6 +565,39 @@ fn coller_va_sur_la_page_regardee() {
     assert_eq!(session.shared().on_page(0), first);
 }
 
+/// Une place prise sur une autre page est libre ici.
+#[test]
+fn poser_et_dupliquer_ne_regardent_que_cette_page() {
+    let mut session = siege();
+    let taken = session.sheet().devices()[3].position;
+    let at = Point::new(taken.x, taken.y);
+    assert!(landing(Some(at), None, &session) != at);
+    play(&mut session, PageCommand::Add { after: 0 });
+    session.resize(1200.0, 800.0);
+    assert_eq!(landing(Some(at), None, &session), at);
+    play(&mut session, PageCommand::Remove { page: 1 });
+    let objects = devices(&session, 1);
+    let show = PageCommand::Show {
+        objects: objects.clone(),
+        from: 0,
+        on: None,
+    };
+    play(&mut session, show);
+    session.go_to_page(1);
+    // Un câble qui mène à l'autre page est choisi avec lui : il ne se copie pas.
+    let cable = session.document().links()[0].id.clone();
+    session.select_only([objects[0].clone(), cable]);
+    let (own, count) = (
+        session.sheet().devices()[0].position,
+        session.document().links().len(),
+    );
+    let done = Tools::default().act(Action::Duplicate, &mut session, &mut Clipboard::default());
+    assert!(matches!(done, Effect::Say(_)));
+    let all = session.sheet().devices();
+    assert_eq!((all.len(), session.document().links().len()), (2, count));
+    assert!((all[1].position.x - own.x).hypot(all[1].position.y - own.y) < 200.0);
+}
+
 /// Ce que l'on fait d'une page à l'autre, au hasard : tout s'annule et se refait au bit près, revient à la bonne page avec le même dessin,
 /// et s'enregistre à tout moment.
 #[test]
@@ -524,9 +605,10 @@ fn au_hasard_sur_plusieurs_pages() {
     let mut dice = Dice(0x9a6e);
     let mut counts = [0; 4];
     for round in 0..24 {
-        let mut session = match round % 3 {
+        let mut session = match round % 4 {
             0 => files::open(&drawn_witness()).unwrap().session,
             1 => siege(),
+            2 => annotated(),
             _ => open(samples::bundles().unwrap()),
         };
         session.resize(1200.0, 800.0);
@@ -574,6 +656,7 @@ fn au_hasard_sur_plusieurs_pages() {
             assert_eq!(session.document(), &states[now].0);
             let sheet = session.shared().on_page(session.page());
             assert_eq!(session.sheet(), &sheet);
+            check_pages(session.document());
             assert!(
                 session
                     .selection()
@@ -601,6 +684,11 @@ fn au_hasard_sur_plusieurs_pages() {
         );
     }
     assert!(counts.iter().all(|count| *count > 100), "{counts:?}");
+}
+
+/// Dès deux pages, chaque objet dit la sienne.
+fn check_pages(document: &Document) {
+    assert!(matches!(document.explicit(), Cow::Borrowed(_)));
 }
 
 /// Une action au hasard. Vrai si elle a changé quelque chose.

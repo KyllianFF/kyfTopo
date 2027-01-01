@@ -34,7 +34,7 @@ pub(crate) use unfinished::Unfinished;
 pub use crate::plan::Version;
 use crate::plan::routes_after;
 use crate::session::{Memory, Session};
-pub use kyf_format::{Access, FormatError, Newer};
+pub use kyf_format::{Access, FormatError, Newer, NotYet};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
 use kyf_model::Document;
@@ -60,6 +60,7 @@ pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
 
 /// Ce que montre ce fichier, une fois lu.
 pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
+    let opened = crate::relations::only_shown(opened);
     let mut session = Session::from_file(opened.document, opened.routes, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);
@@ -88,6 +89,8 @@ pub struct Saving {
     pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
     /// Les octets de son fichier, si nous ne savons pas les réécrire.
     pub(crate) original: Option<Arc<[u8]>>,
+    /// GARDE : ce qu'il a, et que cette version ne modifie pas encore.
+    pub(crate) not_yet: Option<NotYet>,
 }
 
 /// Les routes des pages que l'on ne regarde pas. Elles se calculent en écrivant, et une fois seulement, comme celles de l'autre.

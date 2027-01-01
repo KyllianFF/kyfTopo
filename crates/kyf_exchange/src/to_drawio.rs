@@ -130,6 +130,12 @@ pub enum Place {
     VlanName,
     /// Le nom d'une page.
     PageName,
+    /// Le nom d'une zone.
+    AreaName,
+    /// Le texte d'une note.
+    NoteText,
+    /// Le nom d'une relation.
+    RelationName,
 }
 
 /// Un texte resté en clair. Il est là pour l'écran d'export seulement : ni journal, ni erreur. `Debug` ne le montre donc pas.
