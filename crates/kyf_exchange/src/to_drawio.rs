@@ -114,6 +114,8 @@ pub struct Shown {
     pub vlans: usize,
     /// Textes qui disent un numéro de VLAN : ces bouts de câble, sauf un « Trunk » seul, et la légende.
     pub numbers: usize,
+    /// Étiquettes de câble qui disent un VLAN voix. Aucune donnée ne le porte.
+    pub voices: usize,
 }
 
 /// Où est un texte resté en clair malgré les masques.

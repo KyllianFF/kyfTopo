@@ -116,11 +116,28 @@ pub fn criticality_of(device: &Device) -> Option<Criticality> {
 /// Une valeur déjà écrite ailleurs dans le schéma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
-    /// La valeur, telle qu'elle se montre.
+    /// La valeur, telle qu'elle s'écrit dans le champ.
     pub value: String,
+    /// Comment elle se montre dans la liste.
+    pub name: String,
     /// « 6 fois ».
     pub times: String,
     count: usize,
+}
+
+impl Known {
+    pub(super) fn new(value: String, name: String, times: String, count: usize) -> Self {
+        Self {
+            value,
+            name,
+            times,
+            count,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.count
+    }
 }
 
 /// Vrai si ce champ propose ce qui est déjà écrit ailleurs. Un numéro n'est qu'à un équipement : il n'y a rien à reprendre.
@@ -149,6 +166,7 @@ pub fn known(document: &Document, text: DeviceText, besides: &[ObjectId]) -> Vec
     }
     let known = counts.into_iter().map(|(value, count)| Known {
         times: format!("{} fois", crate::texts::count(count)),
+        name: value.clone(),
         value,
         count,
     });

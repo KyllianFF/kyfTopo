@@ -8,7 +8,7 @@ use super::properties::{DRAWER, alt_enter, tab, undo, wide};
 use super::*;
 use kyf_app::Command;
 use kyf_app::details::{Detail, DeviceText};
-use kyf_app::model::{Document, PortVlans, VlanId, VlanList};
+use kyf_app::model::{Document, PortMode, PortVlans, VlanId, VlanList};
 
 pub(crate) const UNTAGGED: &str = "VLAN non tagué";
 const TAGGED: &str = "VLAN tagués";
@@ -50,22 +50,29 @@ pub(crate) fn differing(window: &mut Window) {
     super::swap::choose(window, "SW-Core", "SW-Etage2");
     let own = super::swap::link(window);
     let before = document(window);
-    let vlans = |untagged: u16, tagged: &str| {
+    let vlans = |mode, untagged: u16, tagged: &str| {
         Some(PortVlans {
+            mode,
             untagged: VlanId::new(untagged),
             tagged: VlanList::parse(tagged),
             ..PortVlans::default()
         })
     };
     let mut devices = before.devices().to_vec();
-    for (end, vlans) in [(&own.a, vlans(10, "30")), (&own.b, vlans(20, "40"))] {
+    for (end, vlans) in [
+        (&own.a, vlans(PortMode::Trunk, 10, "30")),
+        (&own.b, vlans(PortMode::Trunk, 20, "40")),
+    ] {
         let device = devices.iter_mut().find(|one| one.id == end.device).unwrap();
         let mut ports = device.interfaces.iter_mut();
         let port = ports.find(|port| Some(&port.id) == end.interface.as_ref());
         port.unwrap().vlans = vlans;
     }
     let core = devices.iter_mut().find(|one| one.name == "SW-Core").unwrap();
-    for (name, vlans) in [("1/6", vlans(10, "30")), ("1/7", vlans(20, "40"))] {
+    for (name, vlans) in [
+        ("1/6", vlans(PortMode::Access, 10, "30")),
+        ("1/7", vlans(PortMode::Access, 20, "40")),
+    ] {
         let port = core.interfaces.iter_mut().find(|port| port.name == name);
         port.unwrap().vlans = vlans;
     }

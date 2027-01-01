@@ -24,6 +24,8 @@ pub struct CableDetails<'a> {
     pub port_speed: Option<PortSpeed>,
     /// Ses VLAN ; `None` : un bout n'a pas de port, voir [`super::NO_PORT`].
     pub vlans: Option<CableVlans<'a>>,
+    /// Son VLAN voix, si l'un de ses bouts est un switch en accès.
+    pub voice: Option<super::CableVoice>,
 }
 
 /// Un bout de câble : « SW-Core · 1/5 ».
@@ -95,7 +97,7 @@ pub fn more_vlans(more: usize) -> String {
 const MOST_NAMED: usize = 12;
 
 impl<T: PartialEq> Shared<T> {
-    fn new(a: T, b: T) -> Self {
+    pub(super) fn new(a: T, b: T) -> Self {
         if a == b {
             Self::Same(a)
         } else {
@@ -276,6 +278,7 @@ pub fn cable<'a>(document: &'a Document, id: &ObjectId) -> Option<CableDetails<'
         medium: link.medium,
         speed: link.speed,
         port_speed,
+        voice: super::voice::of_cable(document, link),
         vlans: match &ports {
             [Some(a), Some(b)] => Some(vlans(document, link, [a, b])),
             _ => None,

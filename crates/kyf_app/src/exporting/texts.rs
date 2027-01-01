@@ -60,6 +60,8 @@ pub const NOTHING: &str = "Ni adresse, ni nom d'équipement.";
 pub const NO_DETAILS: &str = "les descriptions, les numéros de série et les autres détails n'y sont pas";
 /// La même chose, pour les ports qui portent la voix.
 pub const NO_VOICE: &str = "les VLAN voix des ports n'y sont pas";
+/// Quand l'étiquette d'un câble en dit un : aucune donnée ne les porte, et l'import ne les rend pas.
+pub const VOICE_ON_PLAN: &str = "les VLAN voix n'y sont que dans les étiquettes des câbles";
 /// Un autre nom.
 const OTHER_NAME: Button = Button::SaveAs("Choisir un autre nom…");
 /// Les noms que l'on cite, au plus : les autres se comptent.

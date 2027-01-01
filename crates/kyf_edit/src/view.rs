@@ -103,7 +103,7 @@ fn vlan_name(name: &str) -> Result<String, Refusal> {
     Ok(name)
 }
 
-fn replaced(before: Settings, after: Settings) -> Transaction {
+pub fn replaced(before: Settings, after: Settings) -> Transaction {
     Transaction {
         patch: Patch {
             settings: (before != after).then(|| Box::new((before, after))),

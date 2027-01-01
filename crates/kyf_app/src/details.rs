@@ -4,6 +4,7 @@
 //! [`crate::session::Session::version`] ne changent pas.
 
 mod aggregate;
+mod agreement;
 mod bundle;
 mod cable;
 mod device;
@@ -14,8 +15,10 @@ mod ports;
 mod socket;
 mod typed;
 mod vlans;
+mod voice;
 
 pub use aggregate::port_notes;
+pub use agreement::{Agreement, agreements};
 pub use bundle::{
     BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NEGOTIATION, NEGOTIATIONS,
     NEW_NEGOTIATIONS, NEWER_NEGOTIATION, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United,
@@ -45,6 +48,10 @@ pub use vlans::{
     ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NOWHERE, NUMBER,
     OPEN_VLANS, REMOVE_VLAN, SCHEMA_VLANS, SEE_VLAN, VLAN_NAME, VlanLine, Vlans, declare_all, new_number,
     vlan_declared, vlan_place, vlan_removed, vlans, vlans_declared,
+};
+pub use voice::{
+    CableVoice, EMPTY_KEEPS, FOR_A_PHONE, PortEnd, SET, UNCHANGED, VOICE, VOICE_EXAMPLE, proposed_voices,
+    voice_place, voices, voices_said,
 };
 
 use crate::texts::{count, elements, named};
@@ -208,6 +215,7 @@ pub fn refusal(refusal: &Refusal) -> Option<String> {
         Refusal::VlanNameTooLong => format!("Un nom de VLAN a {MAX_SHORT_TEXT} caractères au plus."),
         Refusal::UnknownVlan(number) => format!("Le VLAN {number} n'est plus dans la liste."),
         Refusal::TooManyVlans => format!("Un schéma déclare {} VLAN au plus.", count(MAX_VLANS)),
+        Refusal::TooManyIgnored => crate::review::ignored::too_many(),
         other => return bundle::refusal(other),
     })
 }

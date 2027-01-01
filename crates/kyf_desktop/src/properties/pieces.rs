@@ -25,6 +25,8 @@ pub enum Tone {
     Plain,
     /// Rien ne se change.
     Locked,
+    /// Cela va.
+    Agreed,
 }
 
 /// Une phrase sous un champ.
@@ -33,7 +35,7 @@ pub struct Note {
     pub tone: Tone,
     /// Le début, ce qui mène ailleurs, puis la fin.
     pub parts: [String; 3],
-    /// Où mène le milieu.
+    /// Où mène le milieu. `None` : il est seulement en gras.
     pub to: Option<ObjectId>,
 }
 
@@ -56,6 +58,7 @@ impl Note {
             Tone::Alert => (palette.alert, Some(Glyph::Warning)),
             Tone::Warning => (palette.warning, Some(Glyph::Warning)),
             Tone::Plain => (palette.second, None),
+            Tone::Agreed => (palette.second, Some(Glyph::Check)),
             Tone::Locked => (palette.ink, Some(Glyph::Lock)),
         };
         let indent = sign.map_or(0.0, |_| SIGN.1);
@@ -64,8 +67,10 @@ impl Note {
         let [before, link, after] = &self.parts;
         let plain = TextFormat::simple(regular(SMALL), color);
         job.append(before, 0.0, plain.clone());
+        // Sans rien où mener, le milieu est seulement en gras.
+        let line = if self.to.is_some() { 1.0 } else { 0.0 };
         let underlined = TextFormat {
-            underline: Stroke::new(1.0, color),
+            underline: Stroke::new(line, color),
             ..TextFormat::simple(strong(SMALL), color)
         };
         job.append(link, 0.0, underlined);

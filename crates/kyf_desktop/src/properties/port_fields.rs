@@ -14,7 +14,7 @@ use eframe::egui::{
 };
 use kyf_app::details::{self, UnknownVlans};
 use kyf_app::files::Work;
-use kyf_app::model::{ObjectId, VlanId, one_line};
+use kyf_app::model::{ObjectId, PortMode, VlanId, one_line};
 use kyf_app::{Command, PortSetting, VlanSetting};
 
 /// Le côté d'une couleur à choisir.
@@ -108,7 +108,7 @@ impl Ports {
         match self.holder {
             Holder::Form => self.form.take().map(|form| Enter::Press(form.button)),
             Holder::Bulk => {
-                self.draft = None;
+                (self.draft, self.voice) = (None, None);
                 let name = match self.bulk.take()? {
                     Bulk::Access => details::ACCESS_FOR,
                     Bulk::Trunk => details::TRUNK_FOR,
@@ -200,10 +200,20 @@ impl Properties {
         let untagged = row(Entry::PortUntagged(port.clone()), &now.untagged, details::NONE);
         let tagged = row(Entry::PortTagged(port.clone()), &now.tagged, details::NONE);
         let fields = [&untagged, &tagged].map(|row| entry_id(see.work, device, &row.field));
-        self.pair(inner, see, [untagged, tagged], [Vec::new(), Vec::new()], asks);
+        if now.mode == Some(PortMode::Access) {
+            self.access_pair(inner, see, (device, port), (&now, &said), asks);
+        } else {
+            self.pair(inner, see, [untagged, tagged], [Vec::new(), Vec::new()], asks);
+        }
         let plain = said.bundle_notes.iter();
         let plain = plain.map(|text| Note::new(Tone::Plain, text.clone()));
-        let notes: Vec<Note> = note(&said.tagged_note).into_iter().chain(plain).collect();
+        let kept = said.voice_kept.iter();
+        let kept = kept.map(|text| Note::new(Tone::Plain, text.clone()));
+        let notes: Vec<Note> = note(&said.tagged_note)
+            .into_iter()
+            .chain(kept)
+            .chain(plain)
+            .collect();
         let text: Vec<String> = notes.iter().map(Note::text).collect();
         for id in fields.into_iter().filter(|_| !text.is_empty()) {
             // Un refus, déjà dit sous le champ, passe avant.
@@ -284,7 +294,7 @@ impl Properties {
     }
 
     /// Deux champs côte à côte. Les phrases de chacun sont sous lui.
-    fn pair(
+    pub(super) fn pair(
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
@@ -398,26 +408,21 @@ impl Properties {
             return;
         }
         let Some(field) = self.bulk_field() else { return };
-        let hint = match field {
-            Entry::PortsAccess(_) => details::ACCESS_EXAMPLE,
-            _ => details::TAGGED_EXAMPLE,
-        };
         let row = Row {
             device: &key.1,
             name: field.label(),
             value: "",
-            hint,
+            hint: details::TAGGED_EXAMPLE,
             font: regular(TEXT),
             field: field.clone(),
         };
         let notes = self.ports.shared_notes(&see, &key.1).into_iter();
-        let notes = notes.map(|text| Note::new(Tone::Plain, text)).collect();
+        let notes: Vec<Note> = notes.map(|text| Note::new(Tone::Plain, text)).collect();
         let arrives = matches!(&self.enters, Some(Enter::Own(own)) if *own == field);
 
-        // Une autre saisie peut être en cours pendant que celle-ci attend.
-        let other = self.active.take_if(|active| active.typed.field != field);
-        if self.active.is_none() {
-            self.active = self.ports.draft.take();
+        if matches!(field, Entry::PortsAccess(_)) {
+            self.bulk_access(ui, &see, &key.1, notes, asks);
+            return;
         }
         label(ui, &lit, row.name);
         ui.add_space(UNDER_LABEL);
@@ -425,25 +430,18 @@ impl Properties {
         let apply = Button::text(details::APPLY, Look::Primary).small();
         let place = line.with_min_x(line.right() - apply.needs(ui));
         let rect = line.with_max_x(place.left() - BETWEEN);
-        let (response, notes) = self.input(ui, &see, &row, rect, notes, asks);
+        let (response, mut said) = self.waiting(ui, &see, &row, rect, asks);
+        said.extend(notes);
         let has_keyboard = response.has_focus();
-        let typed = self.active.as_ref().map(|active| &active.typed);
+        let active = self.active.as_ref().filter(|active| active.typed.field == field);
+        let typed = active.or(self.ports.draft.as_ref()).map(|active| &active.typed);
         let is_ready = typed.is_some_and(|typed| !field.erases(&typed.text));
         let apply = self.button(ui, &lit, (details::APPLY, apply.enabled(is_ready)), place);
-        self.explain(ui, &lit, &response, notes, asks);
+        self.explain(ui, &lit, &response, said, asks);
         if apply.clicked() && is_ready {
-            let active = self.active.take();
+            let active = self.active.take_if(|active| active.typed.field == field);
+            let active = active.or_else(|| self.ports.draft.take());
             asks.extend(active.map(|active| Ask::Write(self.ports.for_chosen(active.typed))));
-        } else if !has_keyboard && !arrives {
-            self.ports.draft = self.active.take();
-        }
-        if let Some(other) = other {
-            // Le clavier vient d'arriver ici : ce qui s'écrivait ailleurs est fini.
-            let own = self.active.replace(other);
-            if own.is_some() {
-                asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
-                self.active = own;
-            }
         }
 
         if arrives {
