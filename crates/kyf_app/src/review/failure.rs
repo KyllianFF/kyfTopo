@@ -6,12 +6,14 @@
 //! - si un autre chemin existe, même coupé à la main ou d'un support qui ne porte pas le réseau ; un opérateur ou un nuage en est un ;
 //! - si un câble part vers une autre page : ce qu'on n'y voit pas peut être un second chemin ;
 //! - pour une pile ou un châssis dessinés en une fois : leurs interfaces commencent par plusieurs numéros, ou leur nom le dit ;
-//! - pour un équipement uni à son double par un lien de haute disponibilité, même si ce double n'a pas d'autre câble sur le plan.
+//! - pour un équipement uni par un lien de haute disponibilité ou de pile à un double du même type, sans autre câble vers le réseau sur
+//!   le plan : il le remplace sans doute. S'il a les siens, ils suffisent à répondre.
 //!
-//! Un serveur à deux cartes, un poste ou une borne ne font pas passer le réseau d'un équipement à un autre. Ils tiennent à tout ce qui
-//! les relie ; sans câble vers le réseau, au poste d'à côté : un PC derrière son téléphone. Voir [`relays`] pour les exceptions.
+//! Un serveur à deux cartes, un poste, une borne ou un répartiteur de charge ne font pas passer le réseau d'un équipement à un autre. Ils
+//! tiennent à tout ce qui les relie ; sans câble vers le réseau, au poste d'à côté : un PC derrière son téléphone. Voir [`relays`] pour
+//! les exceptions.
 
-use super::{Finding, Part, Rule, name, part};
+use super::{Finding, Part, Rule, is_aside, name, part};
 use crate::addresses::{is_pairing, is_together};
 use crate::texts::count;
 use kyf_model::{Device, Document, Medium, ObjectId};
@@ -105,7 +107,7 @@ struct Wires {
     relays: Vec<bool>,
     /// Vrai pour un bout qui n'a pas son propre câble vers le réseau : il passe par un autre bout.
     hangs: Vec<bool>,
-    /// Vrai s'il est uni à un autre équipement réseau par un lien de haute disponibilité.
+    /// Vrai s'il est uni à un double qui n'a pas ses propres câbles vers le réseau.
     paired: Vec<bool>,
 }
 
@@ -118,8 +120,10 @@ impl Wires {
         }
         let mut all = vec![Vec::new(); document.devices().len()];
         let mut live = all.clone();
-        let mut paired = vec![false; all.len()];
-        let mut relays: Vec<bool> = document.devices().iter().map(relays).collect();
+        let devices = document.devices();
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        let by_kind: Vec<bool> = devices.iter().map(relays).collect();
+        let mut relays = by_kind.clone();
         for link in document.links() {
             let ends = document.rank(&link.a.device).zip(document.rank(&link.b.device));
             let Some((a, b)) = ends else { continue };
@@ -137,14 +141,14 @@ impl Wires {
                 live[a].push(b);
                 live[b].push(a);
             }
-            let is_network = [a, b].map(|rank| parts[rank] == Part::Network);
-            if is_network == [true, true] && is_pairing(document, link) {
-                (paired[a], paired[b]) = (true, true);
-            }
             if a == b {
                 continue;
             }
-            let is_antenna = [a, b].map(|rank| &*document.devices()[rank].kind == "point-acces");
+            if devices[a].kind == devices[b].kind && is_pairing(document, link) {
+                pairs.extend([(a, b), (b, a)]);
+            }
+            let is_network = [a, b].map(|rank| parts[rank] == Part::Network && by_kind[rank]);
+            let is_antenna = [a, b].map(|rank| &*devices[rank].kind == "point-acces");
             for (own, other) in [(0, 1), (1, 0)] {
                 relays[[a, b][own]] |= match link.medium {
                     _ if is_antenna == [true, true] => true,
@@ -157,6 +161,11 @@ impl Wires {
         let hangs =
             (0..all.len()).map(|rank| !relays[rank] && !live[rank].iter().any(|other| relays[*other]));
         let hangs = hangs.collect();
+        let mut paired = vec![false; all.len()];
+        for (own, double) in pairs {
+            let mut others = live[double].iter();
+            paired[own] |= !others.any(|other| *other != own && relays[*other]);
+        }
         Self {
             all,
             live,
@@ -185,11 +194,14 @@ impl Wires {
     }
 }
 
-/// Vrai pour ce qui fait passer le réseau de l'un à l'autre, d'après son type. Un type inconnu aussi, et « Équipement » : ce peut être un
-/// convertisseur, et un chemin de trop fait taire la règle au lieu d'accuser. Deux bornes qui se parlent, une borne qui répète le Wi-Fi
-/// d'une box et un hyperviseur qui héberge un pare-feu le font aussi : leurs câbles le disent.
+/// Vrai pour ce qui fait passer le réseau de l'un à l'autre, d'après son type : ni un bout, ni ce qui se pose à côté du chemin.
+///
+/// Un type inconnu et « Équipement » le font aussi : ce peut être un convertisseur, et un chemin de trop fait taire la règle au lieu
+/// d'accuser. Deux bornes qui se parlent, une borne qui répète le Wi-Fi d'une box et un hyperviseur qui héberge un pare-feu de même :
+/// leurs câbles le disent.
 fn relays(device: &Device) -> bool {
-    part(device) != Part::Host || &*device.kind == "generique" || kyf_catalog::find(&device.kind).is_none()
+    let is_known = &*device.kind != "generique" && kyf_catalog::find(&device.kind).is_some();
+    !is_aside(device) && (part(device) != Part::Host || !is_known)
 }
 
 /// Ce que coupe la panne d'un équipement.
