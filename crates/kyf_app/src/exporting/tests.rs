@@ -264,27 +264,41 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
     assert_eq!(made.changes[0], "rien ne se perd");
 }
 
-/// GARDE : le fichier de kyfTopo sort entier s'il ne masque rien ; tout le reste n'a que la première page, et le dit.
+/// Le fichier de kyfTopo a toutes les pages ; tout le reste n'a que celle que l'on regarde, et le dit.
 #[test]
-fn un_schema_de_plusieurs_pages_dit_ce_qui_n_en_sort_pas() {
+fn un_dessin_n_a_que_la_page_que_l_on_regarde() {
     let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
-    let session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
-    let said = crate::guard::left_out(crate::files::NotYet::Pages);
-    for format in Format::ALL {
-        for hidden in [NOTHING, NAMES] {
-            let subject = Subject {
-                saving: session.saving(),
-                name: "Plan".to_owned(),
-            };
-            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
-            let is_whole = format == Format::Kyftopo && !hidden.any();
-            assert_eq!(
-                made.changes.iter().any(|line| line == said),
-                !is_whole,
-                "{format:?}"
-            );
-            if is_whole {
-                assert_eq!(*made.bytes, *pages);
+    let mut session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
+    for page in 0..session.document().page_count() {
+        session.go_to_page(page);
+        let name = kyf_edit::page_name(session.document(), page);
+        for format in Format::ALL {
+            for hidden in [NOTHING, NAMES] {
+                let subject = Subject {
+                    saving: session.saving(),
+                    // Cet équipement n'est que sur la dernière page.
+                    name: "Plan SALLE".to_owned(),
+                };
+                let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+                assert_eq!(
+                    made.name.contains("SALLE"),
+                    !hidden.any(),
+                    "{format:?}, page {page}"
+                );
+                let says = made.changes.contains(&texts::one_page(&name));
+                assert_eq!(says, format != Format::Kyftopo, "{format:?}");
+                // L'aperçu montre cette page.
+                let shown = made.session.sheet();
+                assert_eq!(shown.devices().len(), session.sheet().devices().len());
+                assert_eq!(shown.links().len(), session.sheet().links().len());
+                if format == Format::Kyftopo {
+                    let whole = open(&made.bytes).unwrap_or_else(|_| panic!("illisible")).session;
+                    assert_eq!(whole.document().page_count(), session.document().page_count());
+                    assert_eq!(
+                        whole.document().devices().len(),
+                        session.document().devices().len()
+                    );
+                }
             }
         }
     }

@@ -146,7 +146,7 @@ impl Canvas {
         // Pas d'arrêt du clavier ici : il va aux objets, voir `keyboard`.
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::CLICK | Sense::DRAG);
         response.widget_info(|| {
-            let document = session.document();
+            let document = session.sheet();
             WidgetInfo::labeled(
                 accesskit::Role::Canvas,
                 true,
@@ -1457,7 +1457,7 @@ fn selection(
     let always = colors == kyf_scene::theme::Theme::Contrast;
     let [ink, plan] = [Token::Selection, Token::Plan].map(|token| theme::color(colors, token));
     for id in session.selection() {
-        let Some(device) = session.document().device(id) else {
+        let Some(device) = session.sheet().device(id) else {
             continue;
         };
         let is_small = view.square_side(device_side(device.size)).is_some();

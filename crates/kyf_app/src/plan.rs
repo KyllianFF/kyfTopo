@@ -92,6 +92,12 @@ impl Plan {
         }
     }
 
+    /// Un plan vide, en attendant le premier d'une grande page.
+    pub(crate) fn empty() -> Self {
+        let document = Arc::new(Document::default());
+        Self::new(Version::next(), document, &Texts::default(), None)
+    }
+
     /// L'état du document qu'il montre.
     pub fn version(&self) -> Version {
         self.version

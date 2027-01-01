@@ -4,6 +4,7 @@
 
 mod commands;
 mod files;
+mod pages;
 mod session;
 mod skipped;
 

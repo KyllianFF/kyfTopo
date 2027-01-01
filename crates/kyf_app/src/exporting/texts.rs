@@ -119,6 +119,11 @@ pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool) -> Vec<String> 
     all
 }
 
+/// Ce qu'un dessin ou une image prend d'un schéma de plusieurs pages.
+pub(super) fn one_page(name: &str) -> String {
+    format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
+}
+
 /// Ce qui change dans un dessin, d'après ce qui l'a écrit.
 pub(super) fn changes(report: &Report) -> Vec<String> {
     let mut all = Vec::new();

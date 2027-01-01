@@ -9,12 +9,12 @@ pub mod exporting;
 pub mod file_texts;
 pub mod files;
 pub mod focus;
-mod guard;
 pub mod home_texts;
 pub mod import;
 mod index;
 pub mod launch;
 pub mod legend;
+pub mod page_texts;
 pub mod plan;
 pub mod review;
 pub mod samples;
@@ -30,6 +30,8 @@ pub mod trial;
 pub use kyf_catalog as catalog;
 /// Comment ranger des équipements choisis.
 pub use kyf_edit::Arrange;
+/// Ce qui se fait aux pages d'un schéma.
+pub use kyf_edit::PageCommand;
 /// Les réglages du plan.
 pub use kyf_edit::ViewSetting;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.

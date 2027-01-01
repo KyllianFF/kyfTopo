@@ -19,7 +19,7 @@ impl Clipboard {
     /// # Errors
     /// Un défaut du programme : la copie d'avant reste.
     pub fn copy(&mut self, session: &Session) -> Result<Option<&Clip>, Refused> {
-        let Some(clip) = Clip::copy(session.document(), session.selection())? else {
+        let Some(clip) = Clip::copy(session.sheet(), &session.selected_here())? else {
             return Ok(None);
         };
         self.pasted = 0;

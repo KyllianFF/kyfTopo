@@ -11,6 +11,7 @@ mod delete;
 mod device;
 mod history;
 mod ids;
+mod pages;
 mod paste;
 mod port;
 mod ports;
@@ -26,6 +27,7 @@ pub use connect::{Plug, PlugPort, free_name};
 pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
+pub use pages::{PageCommand, Paged, page_name, plan_on};
 pub use paste::Clip;
 pub use port::vlan_owner;
 pub use ports::{
@@ -35,8 +37,8 @@ pub use ports::{
 pub use shift::reach;
 
 use kyf_model::{
-    CableShape, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId,
-    Patch, PortMode, Position, Speed, VlanId, VlanList,
+    CableShape, Device, DeviceSize, Document, LabelSettings, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, Medium,
+    ObjectId, Patch, PortMode, Position, Speed, VlanId, VlanList,
 };
 use std::collections::HashSet;
 use std::fmt;
@@ -189,6 +191,8 @@ pub enum Command {
     },
     /// Règle le plan entier, d'un seul pas.
     SetView(ViewSetting),
+    /// Ajoute, range ou retire des pages, ou ce qu'elles montrent.
+    Pages(PageCommand),
 }
 
 /// Un réglage du plan.
@@ -276,6 +280,8 @@ pub struct Report {
     pub renamed: Option<String>,
     /// Le câble arrivé, ou rebranché : c'est lui qu'il faut choisir ensuite, sauf si un équipement est arrivé avec lui.
     pub linked: Option<Linked>,
+    /// Ce qui s'est fait sur une page. `None` dans un schéma qui n'en a qu'une, sauf si elle vient d'être nommée.
+    pub paged: Option<Paged>,
 }
 
 /// Un câble arrivé ou rebranché. Ses deux bouts sont dans son ordre.
@@ -391,6 +397,12 @@ pub enum Refusal {
         /// Leurs noms.
         devices: Vec<String>,
     },
+    /// Aucune page n'a ce rang.
+    UnknownPage(usize),
+    /// Un schéma garde au moins une page.
+    LastPage,
+    /// Le nom d'une page dépasse [`MAX_PAGE_NAME`] caractères.
+    PageNameTooLong,
 }
 
 impl Refusal {
@@ -425,6 +437,9 @@ impl Refusal {
             Self::Touching { .. } => "EDT-026",
             Self::LockedApart { .. } => "EDT-027",
             Self::LockedBetween { .. } => "EDT-028",
+            Self::UnknownPage(_) => "EDT-040",
+            Self::LastPage => "EDT-041",
+            Self::PageNameTooLong => "EDT-042",
         }
     }
 }
@@ -480,6 +495,15 @@ impl fmt::Display for Refusal {
             Self::Touching { .. } => write!(f, "{} : deux équipements se toucheraient", self.code()),
             Self::LockedApart { .. } => write!(f, "{} : équipements verrouillés désalignés", self.code()),
             Self::LockedBetween { .. } => write!(f, "{} : équipements verrouillés au milieu", self.code()),
+            Self::UnknownPage(page) => write!(f, "{} : aucune page de rang {page}", self.code()),
+            Self::LastPage => write!(f, "{} : la dernière page", self.code()),
+            Self::PageNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de page de plus de {MAX_PAGE_NAME} caractères",
+                    self.code()
+                )
+            }
         }
     }
 }
@@ -519,6 +543,7 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
             Ok(device::plan(document, &chosen(document, objects)?, *setting))
         }
         Command::SetView(setting) => Ok(view::plan(document, *setting)),
+        Command::Pages(command) => pages::plan(document, command, ids),
         Command::SetAddress {
             device,
             port,

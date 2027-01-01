@@ -144,7 +144,7 @@ impl Insert {
         let open = self.open.as_mut()?;
         let corner = ui.max_rect().min;
         let screen = ui.max_rect().shrink(EDGE);
-        let start = open.from.as_ref().and_then(|id| session.document().device(id));
+        let start = open.from.as_ref().and_then(|id| session.sheet().device(id));
         // Où tomberait l'équipement. Sans départ, personne ne le montre.
         let fall = start.map(|_| landing(open.here.map(|here| here.plan), session));
         let around = fall.map(|fall| {

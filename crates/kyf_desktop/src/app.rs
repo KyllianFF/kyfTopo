@@ -1330,13 +1330,13 @@ impl App {
     fn ringed(&self, ui: &Ui) -> Option<ObjectId> {
         let session = self.open.session();
         let id = session.current().filter(|_| self.canvas.rings(ui));
-        let id = id.filter(|id| session.selection().is_empty() && session.document().device(id).is_some());
+        let id = id.filter(|id| session.selection().is_empty() && session.sheet().device(id).is_some());
         id.cloned()
     }
 
     /// Ce qui se lit sur un schéma vide.
     fn start_here(&mut self, ui: &mut Ui, palette: &Palette, bars: &Bars) {
-        if !self.session().document().devices().is_empty() || !self.session().changes() {
+        if !self.session().sheet().devices().is_empty() || !self.session().changes() {
             return;
         }
         let (width, size, below) = START;

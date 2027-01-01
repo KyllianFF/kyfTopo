@@ -135,7 +135,7 @@ impl Clip {
     /// l'original. Si tout le plan est pris, à côté, comme un collage.
     pub(crate) fn beside(&self, document: &Document) -> Position {
         let carried = self.carried();
-        let taken = Taken::new(document.devices());
+        let taken = Taken::new(document.devices().iter().map(|device| device.position));
         let is_free = |by: &Position| {
             let mut places = self
                 .devices
@@ -203,17 +203,17 @@ impl Bounds {
 }
 
 /// Les places prises, rangées par case de la taille de [`ROOM`] : seules les voisines comptent.
-struct Taken(HashMap<(i64, i64), Vec<Position>>);
+pub(crate) struct Taken(HashMap<(i64, i64), Vec<Position>>);
 
 impl Taken {
-    fn new(devices: &[Device]) -> Self {
-        let mut all: HashMap<_, Vec<_>> = HashMap::new();
-        for device in devices {
-            all.entry(Self::cell(device.position))
-                .or_default()
-                .push(device.position);
-        }
-        Self(all)
+    pub(crate) fn new(places: impl Iterator<Item = Position>) -> Self {
+        let mut all = Self(HashMap::new());
+        places.for_each(|place| all.take(place));
+        all
+    }
+
+    pub(crate) fn take(&mut self, place: Position) {
+        self.0.entry(Self::cell(place)).or_default().push(place);
     }
 
     fn cell(place: Position) -> (i64, i64) {
@@ -223,7 +223,7 @@ impl Taken {
         )
     }
 
-    fn is_free(&self, place: Position) -> bool {
+    pub(crate) fn is_free(&self, place: Position) -> bool {
         let (column, row) = Self::cell(place);
         let near = (-1..=1).flat_map(|x| (-1..=1).map(move |y| (column + x, row + y)));
         let mut others = near.filter_map(|cell| self.0.get(&cell)).flatten();

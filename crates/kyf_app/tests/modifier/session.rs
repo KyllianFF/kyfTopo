@@ -40,7 +40,7 @@ pub fn settle(session: &mut Session) {
         assert!(session.receive(draft.compute()));
     }
     assert!(session.draft().is_none() && session.live().is_none());
-    assert_eq!(session.document(), &**session.plan().document());
+    assert_eq!(session.sheet(), session.plan().document());
 }
 
 /// Tout ce qui se dessine, et ce que chaque élément représente.

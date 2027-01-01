@@ -53,9 +53,9 @@ impl Placing {
                     guides: [None, None],
                 };
             }
-            let version = session.version();
+            let version = session.seen();
             if self.magnets.as_ref().is_none_or(|(own, _)| *own != version) {
-                self.magnets = Some((version, Magnets::new(session.document(), &HashSet::new())));
+                self.magnets = Some((version, Magnets::new(session.sheet(), &HashSet::new())));
             }
             let grid = Landing {
                 at: grid(wanted),
@@ -94,7 +94,7 @@ fn free_spot(session: &Session) -> Position {
         y: axis(middle.y, inside.min.y, inside.max.y),
     };
     let fits = |place: &Position| inside.contains(Point::new(place.x, place.y));
-    let document = session.document();
+    let document = session.sheet();
     kyf_edit::free_place_in(document, near, fits).unwrap_or_else(|| kyf_edit::free_place(document, near))
 }
 

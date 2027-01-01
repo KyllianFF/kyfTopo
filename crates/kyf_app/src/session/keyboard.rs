@@ -147,7 +147,7 @@ impl Session {
             min: Point::new(insets.left, insets.top),
             max: Point::new(self.size.x - insets.right, self.size.y - insets.bottom),
         };
-        if self.document.rank(id).is_some() {
+        if self.sheet.rank(id).is_some() {
             self.slide_to(&place, insets);
         } else if !area.intersects(&place) {
             // Un câble peut être plus long que l'écran : en voir une partie suffit.
@@ -192,7 +192,7 @@ impl Session {
 
     /// Fait glisser la vue juste assez pour montrer les équipements choisis entre les barres.
     pub(crate) fn show_selection(&mut self) {
-        let chosen = self.selection().iter().filter_map(|id| self.document.device(id));
+        let chosen = self.selection().iter().filter_map(|id| self.sheet.device(id));
         let places = chosen.map(|device| self.place_of_device(device));
         if let Some(place) = places.reduce(|all, one| all.union(&one)) {
             self.slide_to(&place, self.room);
@@ -229,7 +229,7 @@ impl Session {
     /// La place d'un objet, en pixels d'écran, là où il se voit : un déplacement en cours compte. `None` pour un câble que le plan ne
     /// montre pas encore.
     pub fn place(&self, id: &ObjectId) -> Option<Rect> {
-        match self.document.device(id) {
+        match self.sheet.device(id) {
             Some(device) => Some(self.place_of_device(device)),
             None => self.place_of(self.target_of(id)?),
         }
@@ -284,10 +284,10 @@ impl Session {
     }
 
     fn spoken(&self, id: &ObjectId, chosen: bool) -> Option<String> {
-        if let Some(device) = self.document.device(id) {
+        if let Some(device) = self.sheet.device(id) {
             return Some(texts::spoken_device(device, chosen));
         }
-        let link = self.document.links().iter().find(|link| link.id == *id)?;
+        let link = self.link(id)?;
         Some(texts::spoken_link(&self.document, link, chosen))
     }
 
@@ -341,11 +341,11 @@ impl Session {
 
     /// La même chose, pour un objet que le plan ne montre pas encore. Un câble est alors à mi-chemin de ses équipements.
     fn late_spot(&self, id: &ObjectId) -> Option<Spot> {
-        let place = if let Some(device) = self.document.device(id) {
+        let place = if let Some(device) = self.sheet.device(id) {
             self.place_of_device(device)
         } else {
             let link = self.link(id)?;
-            let center = |id| Some(self.place_of_device(self.document.device(id)?).center());
+            let center = |id| Some(self.place_of_device(self.sheet.device(id)?).center());
             let (a, b) = (center(&link.a.device)?, center(&link.b.device)?);
             let middle = Point::new(f64::midpoint(a.x, b.x), f64::midpoint(a.y, b.y));
             Rect::square(middle, MIN_TARGET)
@@ -372,7 +372,7 @@ impl Session {
         let shown = self.plan.document();
         match target {
             Target::Device(rank) => {
-                let device = self.document.device(&shown.devices().get(rank)?.id)?;
+                let device = self.sheet.device(&shown.devices().get(rank)?.id)?;
                 Some(self.place_of_device(device))
             }
             Target::Cable(rank) => {

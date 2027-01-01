@@ -1,8 +1,9 @@
 //! Du schéma ouvert au fichier, et retour : on retrouve ce qu'on a laissé.
 
 use crate::Dice;
+use crate::pages::drawn_witness;
 use crate::session::{drawings, picture, settle};
-use kyf_app::files::{self, Access, NotYet};
+use kyf_app::files::{self, Access};
 use kyf_app::samples;
 use kyf_app::session::{Refused, Session};
 use kyf_edit::{Command, LinkSetting};
@@ -102,30 +103,33 @@ fn un_schema_travaille_se_rouvre_avec_les_memes_traces() {
 
 #[test]
 fn l_inconnu_survit_a_cent_commandes_puis_a_leur_annulation() {
-    // GARDE : à refaire aussi sur `PAGES` quand un tel schéma se modifiera.
-    let first = save(&reopen(WITNESS));
-    let mut dice = Dice(0xf11e);
-    for _ in 0..20 {
-        let mut session = reopen(WITNESS);
-        let mut done = 0;
-        while done < 100 {
-            let command = dice.command(session.document());
-            done += 1;
-            session.play(&command).unwrap();
-            if dice.roll(4) == 0 {
-                settle(&mut session);
+    for file in [WITNESS.to_vec(), drawn_witness()] {
+        let first = save(&reopen(&file));
+        let mut dice = Dice(0xf11e);
+        for _ in 0..20 {
+            let mut session = reopen(&file);
+            let mut done = 0;
+            while done < 100 {
+                let command = dice.command(session.document());
+                done += 1;
+                session.go_to_page(dice.roll(session.document().page_count()));
+                session.play(&command).unwrap();
+                if dice.roll(4) == 0 {
+                    settle(&mut session);
+                }
+                if dice.roll(3) == 0 {
+                    session.undo().unwrap();
+                }
+                // À tout moment, plan attendu ou non, le schéma s'enregistre, et ce qui reste garde son inconnu.
+                let again = reopen(&save(&session));
+                assert_eq!(again.document(), session.document());
             }
-            if dice.roll(3) == 0 {
-                session.undo().unwrap();
-            }
-            // À tout moment, plan attendu ou non, le schéma s'enregistre, et ce qui reste garde son inconnu.
-            let again = reopen(&save(&session));
-            assert_eq!(again.document(), session.document());
+            while session.undo().unwrap() {}
+            assert!(save(&session) == first);
+            session.go_to_page(0);
+            settle(&mut session);
+            assert!(picture(&session) == picture(&reopen(&file)));
         }
-        while session.undo().unwrap() {}
-        assert!(save(&session) == first);
-        settle(&mut session);
-        assert!(picture(&session) == picture(&reopen(WITNESS)));
     }
 }
 
@@ -185,42 +189,22 @@ fn un_schema_plus_recent_ne_change_pas() {
     assert_eq!(reopen(WITNESS).access(), &Access::Write);
 }
 
-/// GARDE : seule la première page se montre, et rien ne se modifie.
+/// La première page se montre, et le schéma se modifie comme un autre.
 #[test]
-fn un_schema_de_plusieurs_pages_se_regarde_seulement() {
+fn un_schema_de_plusieurs_pages_s_ouvre_sur_la_premiere() {
     let mut session = reopen(PAGES);
-    assert_eq!(session.access(), &Access::NotYet(NotYet::Pages));
-    let shown = session.document().clone();
+    assert_eq!(session.access(), &Access::Write);
+    let whole = session.document().clone();
+    assert!(whole.page_count() > 1 && session.page() == 0);
+    let shown = session.sheet();
     let names: Vec<&str> = shown.devices().iter().map(|device| &*device.name).collect();
     assert_eq!(names, ["COEUR", "ETAGE", "ACCUEIL"]);
-    assert!(shown.pages().is_empty());
-    // Chacun à sa place sur cette page, et les seuls câbles qui s'y dessinent.
     assert_eq!(shown.devices()[1].position, Position { x: 200.0, y: 120.0 });
     assert_eq!(shown.links().len(), 4);
-
+    // Ce qui se choisit vient de cette page.
     session.select_all();
-    let objects = session.selection().to_vec();
-    let by = Position { x: 20.0, y: 0.0 };
-    let commands = [
-        Command::Delete {
-            objects: objects.clone(),
-        },
-        Command::Move {
-            objects: objects.clone(),
-            by,
-        },
-        Command::Rename {
-            device: objects[0].clone(),
-            name: "Autre".to_owned(),
-        },
-    ];
-    for command in commands {
-        assert_eq!(session.play(&command), Err(Refused::ReadOnly));
-    }
-    assert_eq!(session.start_drag(objects), Err(Refused::ReadOnly));
-    assert!(!session.undo().unwrap() && !session.is_changed());
-    assert_eq!(*session.document(), shown);
-    assert_eq!(session.saving().bytes(None).unwrap_err().code(), "FMT-016");
+    assert_eq!(session.selection().len(), 3);
+    assert!(!session.is_changed());
 }
 
 #[test]

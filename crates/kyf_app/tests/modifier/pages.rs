@@ -1,0 +1,652 @@
+//! Plusieurs pages dans un schéma ouvert : celle que l'on regarde, et ce que deviennent les autres.
+
+use crate::Dice;
+use crate::session::{picture, settle};
+use kyf_app::clipboard::Clipboard;
+use kyf_app::files;
+use kyf_app::samples;
+use kyf_app::session::{Insets, Refused, Session};
+use kyf_app::shortcuts::Action;
+use kyf_app::texts;
+use kyf_edit::{Command, PageCommand, Plug, PlugPort};
+use kyf_model::{Document, ObjectId, Position};
+use kyf_scene::{Point, Scene, View};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+
+fn save(session: &Session) -> Vec<u8> {
+    session.saving().bytes(None).unwrap()
+}
+
+fn open(document: Document) -> Session {
+    let mut session = Session::new(document);
+    session.resize(1200.0, 800.0);
+    session
+}
+
+fn siege() -> Session {
+    open(samples::siege().unwrap())
+}
+
+fn play(session: &mut Session, command: PageCommand) {
+    session.play(&Command::Pages(command)).unwrap().unwrap();
+}
+
+/// Les premiers équipements de la page.
+fn devices(session: &Session, count: usize) -> Vec<ObjectId> {
+    let devices = session.sheet().devices().iter().take(count);
+    devices.map(|device| device.id.clone()).collect()
+}
+
+fn ids(document: &Document) -> Vec<&ObjectId> {
+    document.devices().iter().map(|device| &device.id).collect()
+}
+
+fn page_id(session: &Session) -> Option<ObjectId> {
+    let page = session.document().pages().get(session.page());
+    page.map(|page| page.id.clone())
+}
+
+/// Le siège, et deux de ses équipements sur une seconde page, que l'on ne regarde pas.
+fn two() -> Session {
+    let mut session = siege();
+    let objects = devices(&session, 2);
+    let show = PageCommand::Show {
+        objects,
+        from: 0,
+        on: None,
+    };
+    play(&mut session, show);
+    session
+}
+
+#[test]
+fn une_page_neuve_se_regarde_et_annuler_ramene_a_celle_d_avant() {
+    let mut session = siege();
+    let (before, scene) = (session.document().clone(), picture(&session));
+    play(&mut session, PageCommand::Add { after: 0 });
+    assert_eq!((session.page(), session.sheet().devices().len()), (1, 0));
+    assert_eq!(session.spoken_page(), "Page 2 sur 2 : Page 2.");
+    // Ce que l'on pose va sur cette page.
+    let add = Command::Add {
+        kind: "switch".to_owned(),
+        at: Position { x: 0.0, y: 0.0 },
+    };
+    session.play(&add).unwrap().unwrap();
+    assert_eq!(session.sheet().devices().len(), 1);
+    assert_eq!(session.document().devices().len(), before.devices().len() + 1);
+
+    session.go_to_page(0);
+    assert!(picture(&session) == scene);
+    // Le dernier pas s'est fait sur l'autre page : l'annuler y ramène.
+    assert!(session.undo().unwrap());
+    assert_eq!((session.page(), session.sheet().devices().len()), (1, 0));
+    assert!(session.undo().unwrap());
+    assert_eq!((session.page(), session.document()), (0, &before));
+    settle(&mut session);
+    assert!(picture(&session) == scene);
+    assert!(session.redo().unwrap() && session.page() == 1);
+    session.go_to_page(0);
+    assert!(session.redo().unwrap() && session.page() == 1);
+    assert_eq!(session.sheet().devices().len(), 1);
+}
+
+#[test]
+fn changer_de_page_n_est_pas_un_changement() {
+    let mut session = two();
+    let (version, page) = (session.version(), session.seen());
+    session.select_all();
+    assert!(session.go_to_page(1));
+    assert!(session.selection().is_empty() && session.current().is_none());
+    assert_eq!(session.version(), version);
+    assert_ne!(session.seen(), page);
+    assert_eq!(session.sheet().devices().len(), 2);
+    assert!(
+        session.draft().is_none(),
+        "une petite page se montre tout de suite"
+    );
+    assert!(!session.go_to_page(1) && !session.go_to_page(2));
+    assert_eq!(
+        (session.next_page(false), session.next_page(true)),
+        (Some(0), None)
+    );
+}
+
+/// La première fois, toute la page se voit ; ensuite, on la retrouve là où on l'avait laissée, même dans une fenêtre d'une autre taille.
+#[test]
+fn chaque_page_garde_sa_vue() {
+    let mut session = two();
+    let view = View {
+        zoom: 0.4,
+        origin: Point::new(-50.0, 30.0),
+    };
+    session.set_view(view);
+    session.go_to_page(1);
+    assert!(session.view() != view && session.view().zoom > 0.9);
+    session.zoom_to(1.5, Point::new(600.0, 400.0));
+    let other = session.view();
+    session.go_to_page(0);
+    assert_eq!(session.view(), view);
+    session.reframe(900.0, 600.0, Insets::default(), false);
+    session.go_to_page(1);
+    // Le même point au milieu, au même zoom.
+    let middle = |view: View, width: f64, height: f64| view.to_plan(Point::new(width / 2.0, height / 2.0));
+    assert_eq!(session.view().zoom, 1.5);
+    let (now, before) = (middle(session.view(), 900.0, 600.0), middle(other, 1200.0, 800.0));
+    assert!((now.x - before.x).hypot(now.y - before.y) < 1e-9);
+}
+
+#[test]
+fn dupliquer_garde_le_dessin_et_la_vue() {
+    let mut session = siege();
+    let first = devices(&session, 1);
+    let by = Position { x: 60.0, y: 40.0 };
+    session.play(&Command::Move { objects: first, by }).unwrap();
+    settle(&mut session);
+    let (scene, view) = (picture(&session), session.view());
+    play(&mut session, PageCommand::Duplicate { page: 0 });
+    assert_eq!(session.page(), 1);
+    assert!(session.draft().is_none());
+    assert!(picture(&session) == scene && session.view() == view);
+}
+
+#[test]
+fn retirer_la_page_regardee_montre_la_suivante() {
+    let mut session = siege();
+    for after in 0..3 {
+        play(&mut session, PageCommand::Add { after });
+    }
+    let pages: Vec<ObjectId> = session
+        .document()
+        .pages()
+        .iter()
+        .map(|page| page.id.clone())
+        .collect();
+    session.go_to_page(1);
+    play(&mut session, PageCommand::Remove { page: 1 });
+    assert_eq!((session.page(), page_id(&session)), (1, Some(pages[2].clone())));
+    session.go_to_page(2);
+    play(&mut session, PageCommand::Remove { page: 2 });
+    assert_eq!((session.page(), page_id(&session)), (1, Some(pages[2].clone())));
+    // Une autre page part, ou change de rang : on reste sur la sienne.
+    play(&mut session, PageCommand::Move { page: 1, to: 0 });
+    assert_eq!((session.page(), page_id(&session)), (0, Some(pages[2].clone())));
+    play(&mut session, PageCommand::Remove { page: 1 });
+    assert_eq!(page_id(&session), Some(pages[2].clone()));
+    assert!(session.undo().unwrap() && session.undo().unwrap() && session.undo().unwrap());
+    assert_eq!(page_id(&session), Some(pages[3].clone()));
+}
+
+/// Le schéma n'écrit ses pages que s'il en a plusieurs. Quand il en perd, on reste sur celle que l'on regardait, dessin compris.
+#[test]
+fn revenir_a_une_seule_page() {
+    let mut session = siege();
+    let (before, bytes, scene) = (session.document().clone(), save(&session), picture(&session));
+    play(&mut session, PageCommand::Add { after: 0 });
+    session.go_to_page(0);
+    play(&mut session, PageCommand::Remove { page: 1 });
+    assert_eq!(session.document(), &before);
+    assert!(save(&session) == bytes, "le fichier est celui d'avant les pages");
+    settle(&mut session);
+    assert!(picture(&session) == scene);
+    // Dans l'autre sens, et en repassant par là.
+    for _ in 0..2 {
+        assert!(session.undo().unwrap() && session.undo().unwrap());
+        assert_eq!((session.document(), session.page()), (&before, 0));
+        assert!(session.redo().unwrap() && session.page() == 1);
+        assert!(session.redo().unwrap() && session.page() == 0);
+        settle(&mut session);
+        assert!(picture(&session) == scene);
+    }
+}
+
+#[test]
+fn deplacer_ne_touche_que_cette_page() {
+    let mut session = two();
+    session.go_to_page(1);
+    let scene = picture(&session);
+    session.go_to_page(0);
+    let objects = devices(&session, 1);
+    session.start_drag(objects).unwrap();
+    session.drag_to(Point::new(80.0, 40.0)).unwrap();
+    assert!(session.end_drag().unwrap());
+    settle(&mut session);
+    session.go_to_page(1);
+    assert!(session.draft().is_none());
+    assert!(picture(&session) == scene);
+}
+
+/// Un équipement choisi puis supprimé ne quitte que cette page, tant qu'il en a une autre.
+#[test]
+fn supprimer_et_annuler() {
+    let mut session = two();
+    let before = session.document().clone();
+    session.select_only(devices(&session, 1));
+    let name = session.selected().unwrap().name.clone();
+    let report = session.delete_selection().unwrap();
+    let said = texts::removed(&report, session.version()).unwrap().to_string();
+    assert_eq!(said, format!("{name} retiré de cette page. Il reste sur Page 2."));
+    assert_eq!(session.document().devices().len(), before.devices().len());
+    session.go_to_page(1);
+    session.undo().unwrap();
+    assert_eq!((session.page(), session.document()), (0, &before));
+}
+
+#[test]
+fn la_recherche_trouve_sur_toutes_les_pages() {
+    let mut session = siege();
+    let device = session.sheet().devices()[3].clone();
+    play(&mut session, PageCommand::Add { after: 0 });
+    let pages = |session: &Session| -> Vec<(ObjectId, Option<usize>)> {
+        let found = session.search(&device.name, 9).into_iter();
+        found.map(|found| (found.device.id.clone(), found.page)).collect()
+    };
+    assert!(pages(&session).contains(&(device.id.clone(), Some(0))));
+    session.reveal(&device.id);
+    assert_eq!(
+        (session.page(), session.selected().map(|own| &own.id)),
+        (0, Some(&device.id))
+    );
+    assert!(pages(&session).contains(&(device.id.clone(), None)));
+}
+
+/// Un câble dont l'autre bout est sur une autre page se choisit et se supprime, sans se copier.
+#[test]
+fn un_cable_qui_mene_ailleurs_se_choisit() {
+    let mut session = siege();
+    let link = session.sheet().links()[0].clone();
+    let show = PageCommand::Show {
+        objects: vec![link.a.device.clone()],
+        from: 0,
+        on: None,
+    };
+    play(&mut session, show);
+    session.go_to_page(1);
+    session.select_only([link.id.clone()]);
+    assert_eq!(session.selection(), std::slice::from_ref(&link.id));
+    assert!(session.selected_here().is_empty());
+    assert_eq!(session.chosen_cables().map(|all| all.len()), Some(1));
+    assert_eq!(session.page_with(&link.id), Some(0));
+    session.delete_selection().unwrap();
+    assert!(session.link(&link.id).is_none() && session.selection().is_empty());
+    // Un autre, loin de cette page, ne s'y choisit pas.
+    let far = session.document().links().iter().find(|other| {
+        let ends = [&other.a.device, &other.b.device];
+        !ends.contains(&&link.a.device)
+    });
+    let far = far.unwrap().id.clone();
+    session.select_only([far.clone()]);
+    assert!(session.selection().is_empty());
+    assert!(session.turn_to(&[far]) && session.page() == 0);
+}
+
+/// Une page trop grande pour l'attendre : son plan arrive après, et elle se montre alors en entier.
+#[test]
+fn une_grande_page_arrive_un_peu_apres() {
+    let mut session = open(samples::generated(1_500).unwrap());
+    play(&mut session, PageCommand::Add { after: 0 });
+    let bytes = save(&session);
+    let mut again = files::open(&bytes).unwrap().session;
+    again.resize(1200.0, 800.0);
+    play(&mut again, PageCommand::Move { page: 1, to: 0 });
+    let mut again = files::open(&save(&again)).unwrap().session;
+    again.resize(1200.0, 800.0);
+    assert!(again.sheet().devices().is_empty());
+    again.go_to_page(1);
+    assert_eq!(again.arriving().count(), 1_500);
+    // Quitter avant qu'il n'arrive ne perd rien.
+    again.go_to_page(0);
+    again.go_to_page(1);
+    settle(&mut again);
+    session.go_to_page(0);
+    assert!(again.scene() == session.scene());
+    let mut whole = open(samples::generated(1_500).unwrap());
+    whole.fit(Insets::default());
+    assert_eq!(again.view(), whole.view());
+}
+
+/// Le témoin, chaque page dessinée une fois : ses routes inventées ont laissé la place aux nôtres.
+pub fn drawn_witness() -> Vec<u8> {
+    let mut session = files::open(PAGES).unwrap().session;
+    for page in (0..session.document().page_count()).rev() {
+        session.go_to_page(page);
+    }
+    save(&session)
+}
+
+/// Un fichier que nous avons écrit ne dépend pas des pages que l'on a regardées.
+#[test]
+fn regarder_ne_change_pas_le_fichier() {
+    let mut pages = two();
+    play(&mut pages, PageCommand::Duplicate { page: 0 });
+    for bytes in [drawn_witness(), save(&pages)] {
+        let mut session = files::open(&bytes).unwrap().session;
+        assert!(save(&session) == bytes);
+        for page in [1, 2, 0] {
+            session.go_to_page(page);
+            assert!(save(&session) == bytes, "la page {page}");
+        }
+    }
+}
+
+/// Un pas annulé depuis une autre page, avant qu'aucun plan n'arrive : le fichier est celui d'avant ce pas, routes comprises.
+#[test]
+fn annuler_rend_les_routes_des_autres_pages() {
+    let mut session = siege();
+    let objects = devices(&session, 99);
+    let show = PageCommand::Show {
+        objects: objects.clone(),
+        from: 0,
+        on: None,
+    };
+    play(&mut session, show);
+    let move_one = |session: &mut Session, page: usize, rank: usize| {
+        session.go_to_page(page);
+        let objects = vec![objects[rank].clone()];
+        let by = Position { x: 140.0, y: 60.0 };
+        session.play(&Command::Move { objects, by }).unwrap();
+    };
+    for rank in 0..4 {
+        move_one(&mut session, 1, rank);
+        let before = save(&session);
+        move_one(&mut session, 0, rank);
+        session.go_to_page(1);
+        session.undo().unwrap();
+        assert_eq!(session.page(), 0);
+        assert!(save(&session) == before, "l'équipement {rank}");
+    }
+}
+
+/// Un fichier de deux pages, écrit à la main. Le câble a son palier sur la seconde, et ce tracé sur la première.
+fn by_hand(landing: &str) -> Vec<u8> {
+    let document = format!(
+        r#"{{"title":"T","pages":[{{"id":"g0","name":"A"}},{{"id":"g1","name":"B"}}],"devices":[
+{{"id":"a","kind":"switch","name":"A","at":[0,0],"page":"g0","elsewhere":[{{"page":"g1","at":[0,0]}}]}},
+{{"id":"b","kind":"switch","name":"B","at":[300,200],"page":"g0","elsewhere":[{{"page":"g1","at":[300,200]}}]}}
+],"links":[
+{{"id":"l","a":["a"],"b":["b"],"page":"g1"{landing},"elsewhere":[{{"page":"g0","bend":7}}]}}
+]}}"#
+    );
+    let parts = [
+        ("mimetype", "application/x-kyftopo"),
+        (
+            "manifest.json",
+            r#"{"format":1,"requires":["pages"],"writer":"0.1.0"}"#,
+        ),
+        ("document.json", &*document),
+    ];
+    let crc = |content: &str| {
+        !content.bytes().fold(!0_u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+            })
+        })
+    };
+    let (mut file, mut list) = (Vec::new(), Vec::new());
+    for (name, content) in parts {
+        let start = file.len() as u32;
+        let mut head = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
+        let size = content.len() as u32;
+        for number in [crc(content), size, size, name.len() as u32] {
+            head.extend(number.to_le_bytes());
+        }
+        file.extend([b"PK\x03\x04", &*head, name.as_bytes(), content.as_bytes()].concat());
+        list.extend(
+            [
+                b"PK\x01\x02\x14\x00",
+                &*head,
+                &[0; 10],
+                &start.to_le_bytes(),
+                name.as_bytes(),
+            ]
+            .concat(),
+        );
+    }
+    let start = file.len() as u32;
+    let size = list.len() as u32;
+    file.extend(list);
+    file.extend(b"PK\x05\x06\0\0\0\0\x03\0\x03\0");
+    file.extend([&size.to_le_bytes()[..], &start.to_le_bytes(), &[0, 0]].concat());
+    file
+}
+
+/// Un palier que nous ne connaissons pas vaut pour sa page : elle part, et il n'est pas appliqué à une autre. Annuler le rend.
+#[test]
+fn un_palier_inconnu_ne_change_pas_de_page() {
+    let open = |landing: &str| files::open(&by_hand(landing)).unwrap().session;
+    let (mut known, mut unknown) = (open(""), open(r#","landing":{"diagonal":3}"#));
+    let first = save(&unknown);
+    assert!(save(&known) != first, "l'inconnu se garde");
+    for session in [&mut known, &mut unknown] {
+        play(session, PageCommand::Remove { page: 1 });
+        assert_eq!(session.document().links()[0].bend, Some(7.0));
+    }
+    assert!(save(&known) == save(&unknown));
+    unknown.undo().unwrap();
+    assert!(save(&unknown) == first);
+    unknown.redo().unwrap();
+    assert!(save(&known) == save(&unknown));
+}
+
+/// Un schéma que l'on regarde seulement : on va d'une page à l'autre, et rien ne change.
+#[test]
+fn en_lecture_seule_les_pages_se_regardent() {
+    let mut session = two();
+    session.freeze(true);
+    let before = session.document().clone();
+    assert!(session.go_to_page(1) && session.sheet().devices().len() == 2);
+    let objects = devices(&session, 1);
+    for command in [
+        PageCommand::Add { after: 0 },
+        PageCommand::Rename {
+            page: 0,
+            name: "Autre".to_owned(),
+        },
+        PageCommand::Move { page: 0, to: 1 },
+        PageCommand::Duplicate { page: 0 },
+        PageCommand::Remove { page: 0 },
+        PageCommand::Show {
+            objects: objects.clone(),
+            from: 1,
+            on: None,
+        },
+        PageCommand::Erase { objects },
+    ] {
+        assert_eq!(session.play(&Command::Pages(command)), Err(Refused::ReadOnly));
+    }
+    assert!(!session.allows(Action::Undo) && !session.allows(Action::Redo));
+    assert_eq!(session.document(), &before);
+}
+
+/// Tant qu'il n'y a qu'une page, rien ne les distingue : le même document, et le même numéro.
+#[test]
+fn avec_une_seule_page_rien_ne_change() {
+    let mut session = siege();
+    for _ in 0..3 {
+        let objects = devices(&session, 1);
+        let by = Position { x: 20.0, y: 0.0 };
+        session.play(&Command::Move { objects, by }).unwrap();
+        assert!(Arc::ptr_eq(session.sheet(), session.shared()));
+        assert_eq!(session.seen(), session.version());
+        settle(&mut session);
+    }
+    session.undo().unwrap();
+    assert!(Arc::ptr_eq(session.sheet(), session.shared()));
+    assert_eq!(session.seen(), session.version());
+}
+
+/// Copier sur une page et coller sur l'autre : ce qui arrive est neuf, et seulement là.
+#[test]
+fn coller_va_sur_la_page_regardee() {
+    let mut session = two();
+    session.select_only(devices(&session, 3));
+    let mut clipboard = Clipboard::default();
+    assert!(clipboard.copy(&session).unwrap().is_some());
+    session.go_to_page(1);
+    let (all, first) = (session.document().devices().len(), session.shared().on_page(0));
+    assert!(clipboard.paste(&mut session).unwrap());
+    assert_eq!(session.sheet().devices().len(), 5);
+    assert_eq!(session.document().devices().len(), all + 3);
+    assert_eq!(session.shared().on_page(0), first);
+}
+
+/// Ce que l'on fait d'une page à l'autre, au hasard : tout s'annule et se refait au bit près, revient à la bonne page avec le même dessin,
+/// et s'enregistre à tout moment.
+#[test]
+fn au_hasard_sur_plusieurs_pages() {
+    let mut dice = Dice(0x9a6e);
+    let mut counts = [0; 4];
+    for round in 0..24 {
+        let mut session = match round % 3 {
+            0 => files::open(&drawn_witness()).unwrap().session,
+            1 => siege(),
+            _ => open(samples::bundles().unwrap()),
+        };
+        session.resize(1200.0, 800.0);
+        let first = save(&session);
+        // Chaque état, la page où s'est fait le pas qui y mène, puis celle que l'on regardait après.
+        let mut states = vec![(session.document().clone(), None, page_id(&session))];
+        let mut now = 0;
+        let mut drawn: HashMap<(usize, Option<ObjectId>), Scene> = HashMap::new();
+        for _ in 0..120 {
+            let before = page_id(&session);
+            match dice.roll(8) {
+                0 | 1 => {
+                    let is_done = session.undo().unwrap();
+                    assert_eq!(is_done, now > 0);
+                    if is_done {
+                        now -= 1;
+                        counts[0] += 1;
+                        // Une page que rien n'écrit n'a pas d'identifiant.
+                        let wanted: &Option<ObjectId> = &states[now + 1].1;
+                        let here = page_id(&session);
+                        assert!(here.is_none() || wanted.is_none() || here == *wanted);
+                    }
+                }
+                2 => {
+                    let is_done = session.redo().unwrap();
+                    assert_eq!(is_done, now + 1 < states.len());
+                    if is_done {
+                        now += 1;
+                        assert_eq!(page_id(&session), states[now].2);
+                    }
+                }
+                3 | 4 => {
+                    counts[1] += usize::from(session.go_to_page(dice.roll(session.document().page_count())));
+                }
+                _ => {
+                    if change(&mut dice, &mut session) {
+                        states.truncate(now + 1);
+                        drawn.retain(|(state, _), _| *state <= now);
+                        states.push((session.document().clone(), before, page_id(&session)));
+                        now += 1;
+                        counts[2] += 1;
+                    }
+                }
+            }
+            assert_eq!(session.document(), &states[now].0);
+            let sheet = session.shared().on_page(session.page());
+            assert_eq!(session.sheet(), &sheet);
+            assert!(
+                session
+                    .selection()
+                    .iter()
+                    .all(|id| session.link(id).is_some() || sheet.device(id).is_some())
+            );
+            if dice.roll(2) == 0 {
+                settle(&mut session);
+                let key = (now, page_id(&session));
+                let scene = session.scene().clone();
+                if let Some(known) = drawn.insert(key, scene) {
+                    counts[3] += 1;
+                    assert!(known == *session.scene(), "le dessin a changé, tour {round}");
+                }
+            }
+            if dice.roll(6) == 0 {
+                reopens_the_same(&mut session);
+            }
+        }
+        while session.undo().unwrap() {}
+        assert_eq!(session.document(), &states[0].0);
+        assert!(
+            save(&session) == first,
+            "le fichier d'avant, sans attendre aucun plan"
+        );
+    }
+    assert!(counts.iter().all(|count| *count > 100), "{counts:?}");
+}
+
+/// Une action au hasard. Vrai si elle a changé quelque chose.
+fn change(dice: &mut Dice, session: &mut Session) -> bool {
+    let count = session.document().page_count();
+    let (page, here) = (dice.roll(count), session.page());
+    let all = ids(session.sheet());
+    let mut pick = || all.get(dice.roll(all.len().max(1))).map(|id| (*id).clone());
+    let objects: Vec<ObjectId> = [pick(), pick()].into_iter().flatten().collect();
+    let command = match dice.roll(12) {
+        0..=2 => {
+            if !session.start_drag(objects).unwrap() {
+                return false;
+            }
+            let by = Point::new(20.0 * dice.roll(20) as f64, 20.0 * dice.roll(20) as f64 - 200.0);
+            session.drag_to(by).unwrap();
+            return session.end_drag().unwrap();
+        }
+        3 => {
+            session.select_only(objects);
+            let version = session.version();
+            session.delete_selection().unwrap();
+            return session.version() != version;
+        }
+        4 => Command::Add {
+            kind: "switch".to_owned(),
+            at: Position {
+                x: 40.0 * dice.roll(30) as f64,
+                y: 40.0 * dice.roll(30) as f64,
+            },
+        },
+        5 => match &*objects {
+            [a, b] if a != b => {
+                let plug = |device: &ObjectId| Plug {
+                    device: device.clone(),
+                    port: PlugPort::Unnamed,
+                };
+                Command::Connect {
+                    a: plug(a),
+                    b: plug(b),
+                    medium: None,
+                }
+            }
+            _ => return false,
+        },
+        6 if count < 6 => Command::Pages(PageCommand::Duplicate { page }),
+        7 if count < 6 => Command::Pages(PageCommand::Add { after: page }),
+        8 if count > 1 => Command::Pages(PageCommand::Remove { page }),
+        9 => Command::Pages(PageCommand::Move {
+            page,
+            to: dice.roll(count),
+        }),
+        10 => Command::Pages(PageCommand::Erase { objects }),
+        _ => Command::Pages(PageCommand::Show {
+            objects,
+            from: here,
+            on: Some(page),
+        }),
+    };
+    session.play(&command).unwrap().is_some()
+}
+
+/// Le fichier redonne le schéma, et le dessin de chaque page : on la retrouve telle qu'on la verrait ici.
+fn reopens_the_same(session: &mut Session) {
+    let bytes = save(session);
+    let mut again = files::open(&bytes).unwrap().session;
+    again.resize(1200.0, 800.0);
+    assert_eq!(again.document(), session.document());
+    assert!(save(&again) == bytes, "le même fichier, relu puis réécrit");
+    again.go_to_page(session.page());
+    settle(&mut again);
+    settle(session);
+    assert!(again.scene() == session.scene(), "la page {}", session.page());
+}

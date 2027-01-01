@@ -122,6 +122,23 @@ pub fn is_near(one: Position, other: Position) -> bool {
     (one.x - other.x).abs() < ROOM.x && (one.y - other.y).abs() < ROOM.y
 }
 
+/// Vrai si cette place est dans le plan.
+pub fn is_inside(place: Position) -> bool {
+    place.x.abs() <= MAX_COORDINATE && place.y.abs() <= MAX_COORDINATE
+}
+
+/// Les places autour de `near`, en spirale, de case en case : elle d'abord.
+pub fn around(near: Position) -> impl Iterator<Item = Position> {
+    (0..=TURNS).flat_map(move |turn| {
+        let ring = move |(x, y): &(i32, i32)| x.abs().max(y.abs()) == turn;
+        let all = (-turn..=turn).flat_map(move |x| (-turn..=turn).map(move |y| (x, y)));
+        all.filter(ring).map(move |(x, y)| Position {
+            x: near.x + f64::from(x) * STEP,
+            y: near.y + f64::from(y) * STEP,
+        })
+    })
+}
+
 /// Une place libre près de `near`, pour une pose sans pointeur : celle-ci, sinon en spirale autour, comme dans kyfRev. Si tout est
 /// pris, `near`. Sur la grille, le résultat y reste.
 pub fn free_place(document: &Document, near: Position) -> Position {
@@ -135,17 +152,8 @@ pub fn free_place_in(
     fits: impl Fn(&Position) -> bool,
 ) -> Option<Position> {
     let is_free = |place: &Position| {
-        let is_inside = place.x.abs() <= MAX_COORDINATE && place.y.abs() <= MAX_COORDINATE;
         let mut others = document.devices().iter().map(|device| device.position);
-        is_inside && !others.any(|other| is_near(other, *place))
+        is_inside(*place) && !others.any(|other| is_near(other, *place))
     };
-    let mut places = (0..=TURNS).flat_map(|turn| {
-        let ring = move |(x, y): &(i32, i32)| x.abs().max(y.abs()) == turn;
-        let all = (-turn..=turn).flat_map(move |x| (-turn..=turn).map(move |y| (x, y)));
-        all.filter(ring).map(|(x, y)| Position {
-            x: near.x + f64::from(x) * STEP,
-            y: near.y + f64::from(y) * STEP,
-        })
-    });
-    places.find(|place| fits(place) && is_free(place))
+    around(near).find(|place| fits(place) && is_free(place))
 }

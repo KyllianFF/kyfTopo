@@ -205,8 +205,14 @@ impl Drop for Making {
 /// Voir [`Unmade`].
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
-    let original = saving.document();
-    let mut mask = Mask::new(original, wish.hidden);
+    // Une image ou un dessin n'a que la page que l'on regarde ; le fichier de kyfTopo les a toutes.
+    let original = match wish.format {
+        Format::Kyftopo => saving.document(),
+        _ => &saving.sheet,
+    };
+    // Un nom d'une autre page peut se lire sur celle-ci, dans une étiquette ou un titre : on masque ceux de tout le schéma.
+    let whole = saving.document();
+    let mut mask = Mask::new(whole, wish.hidden);
     let document = mask.document(original).map_err(Unmade::Model)?;
     let ports = original.devices().iter().flat_map(|device| &device.interfaces);
     let own = |address: &Option<String>| address.as_deref().is_some_and(|text| !text.trim().is_empty());
@@ -216,7 +222,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         names: false,
         addresses: true,
     };
-    let mut probe = Mask::new(original, all);
+    let mut probe = Mask::new(whole, all);
     let addresses;
     // Où ce format écrit un texte.
     let mut places: HashSet<Place> = HashSet::new();
@@ -247,12 +253,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             } else {
                 saving.copied().map_err(unmade)?
             };
-            let has_more = match saving.not_yet {
-                // GARDE : verrouillé sans être plus récent, il n'a peut-être rien d'inconnu.
-                Some(_) => saving.kept.weight() > Kept::default().weight(),
-                None => !saving.kept.is_empty(),
-            };
-            (bytes, texts::kept(wish.hidden.any(), has_more, hides))
+            (
+                bytes,
+                texts::kept(wish.hidden.any(), !saving.kept.is_empty(), hides),
+            )
         }
         Format::DrawIo | Format::Visio => {
             let layout = kyf_layout::layout_after(&document, &saving.memory);
@@ -298,9 +302,11 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             (drawn.bytes, drawn.changes)
         }
     };
-    // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
-    if wish.format != Format::Kyftopo || wish.hidden.any() {
-        changes.extend(saving.not_yet.map(|why| crate::guard::left_out(why).to_owned()));
+    if wish.format != Format::Kyftopo && saving.document.page_count() > 1 {
+        changes.push(texts::one_page(&kyf_edit::page_name(
+            &saving.document,
+            saving.page,
+        )));
     }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
@@ -328,8 +334,12 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         document.title()
     };
     let stays = texts::stays(title, &names_left, has_numbers, has_addresses);
-    let session = session
-        .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
+    let session = session.unwrap_or_else(|| {
+        // L'aperçu montre la page que l'on regarde.
+        let sheet = Arc::new(document).on_page(saving.page);
+        let sheet = Arc::unwrap_or_clone(sheet);
+        Session::reopened(sheet, &saving.memory, Kept::default(), Access::Write)
+    });
     Ok(Made {
         wish,
         session,

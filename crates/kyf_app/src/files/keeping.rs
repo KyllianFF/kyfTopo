@@ -1475,9 +1475,7 @@ impl Keeping {
     /// Son fichier a maintenant cet état.
     fn saved(&mut self, saving: &Saving, proof: Saved, place: Place, now: Duration) {
         // Une copie peut se modifier, sauf si elle a été faite à l'octet faute de savoir la réécrire.
-        let lock = saving
-            .is_locked()
-            .then(|| saving.not_yet.map_or(Lock::Newer, Lock::NotYet));
+        let lock = saving.is_locked().then_some(Lock::Newer);
         self.insists = false;
         self.is_exposed = false;
         self.secrecy = self.secrecy.max(place.secrecy);

@@ -75,7 +75,7 @@ impl Miniatures {
                 center.y - f64::from(rect.height()) / 2.0 / zoom,
             ),
         };
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let is_drawn = devices.len() <= DRAWN && zoom >= LEAST;
         let mut brush = self.brush(&ctx, rect, view);
@@ -127,7 +127,7 @@ impl Miniatures {
     /// d'eux. Un nom qui en couvrirait un autre va à côté de son dessin, ou ne s'écrit pas.
     pub fn paint_named(&mut self, painter: &egui::Painter, rect: Rect, session: &Session) {
         let ctx = painter.ctx().clone();
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         if devices.len() > DRAWN {
             self.begin(&ctx);
             self.paint(painter, rect, session);

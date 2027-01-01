@@ -2,6 +2,7 @@
 
 use crate::arrange;
 use crate::details;
+use crate::page_texts;
 use crate::plan::Version;
 use crate::session::Refused;
 use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side};
@@ -34,6 +35,9 @@ impl fmt::Display for Notice {
 ///
 /// Chaque câble compte une fois, qu'il ait été choisi ou non.
 pub fn removed(report: &Report, now: Version) -> Option<Notice> {
+    if let Some(paged) = &report.paged {
+        return page_texts::left(report, paged, now);
+    }
     let mut name = None;
     let mut text = match (report.devices.as_slice(), report.links.as_slice()) {
         ([], []) => String::new(),
@@ -515,7 +519,9 @@ pub fn refused(refused: &Refused) -> Notice {
             )
         }
         other => match other {
-            Refused::Command(refusal) => details::refusal(refusal).or_else(|| arrange::refusal(refusal)),
+            Refused::Command(refusal) => details::refusal(refusal)
+                .or_else(|| arrange::refusal(refusal))
+                .or_else(|| page_texts::refusal(refusal)),
             _ => None,
         }
         .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
@@ -583,6 +589,12 @@ pub(crate) fn spoken_device(device: &Device, chosen: bool) -> String {
     parts.extend(device.locked.then_some("verrouillé"));
     parts.extend(chosen.then_some("choisi"));
     parts.join(", ")
+}
+
+/// La page que l'on regarde, en y arrivant : « Page 3 sur 4 : Étage 1. »
+pub(crate) fn spoken_page(document: &Document, page: usize) -> String {
+    let name = kyf_edit::page_name(document, page);
+    format!("Page {} sur {} : {name}.", page + 1, document.page_count())
 }
 
 /// Un câble : « Câble entre SW-Core (1/1) et SW-Etage2 (1/48), fibre multimode, choisi ». Les interfaces distinguent des câbles

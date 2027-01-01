@@ -33,8 +33,8 @@ pub(crate) use unfinished::Unfinished;
 
 pub use crate::plan::Version;
 use crate::plan::routes_after;
-use crate::session::Session;
-pub use kyf_format::{Access, FormatError, Newer, NotYet};
+use crate::session::{Memory, Session};
+pub use kyf_format::{Access, FormatError, Newer};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
 use kyf_model::Document;
@@ -55,9 +55,8 @@ pub struct Opened {
 /// # Errors
 /// Un fichier abîmé, protégé, trop gros ou trop récent.
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
-    let opened = crate::guard::only_shown(kyf_format::read(bytes)?);
-    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
-    let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
+    let opened = kyf_format::read(bytes)?;
+    let mut session = Session::from_file(opened.document, opened.routes, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);
     }
@@ -72,16 +71,44 @@ pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
 pub struct Saving {
     pub(crate) version: Version,
     pub(crate) document: Arc<Document>,
+    /// Ce que montre la page que l'on regarde, et son rang.
+    pub(crate) sheet: Arc<Document>,
+    pub(crate) page: usize,
     pub(crate) kept: Arc<Kept>,
-    /// Ce que le dessin d'avant a laissé.
+    /// Ce que le dessin d'avant a laissé, sur cette page.
     pub(crate) memory: Arc<Hints>,
-    /// Les routes de cette version. Vide tant que son plan n'est pas arrivé : elles se calculent alors en écrivant, les mêmes que les
+    /// Les dessins des autres pages.
+    pub(crate) others: Arc<Others>,
+    /// Les routes de cette version, sur cette page. Vide tant que son plan n'est pas arrivé : elles se calculent alors en écrivant, les mêmes que les
     /// siennes. Partagées : la copie de reprise et le fichier ne les calculent qu'une fois à eux deux.
     pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
     /// Les octets de son fichier, si nous ne savons pas les réécrire.
     pub(crate) original: Option<Arc<[u8]>>,
-    /// GARDE : ce qu'il a, et que cette version ne modifie pas encore.
-    pub(crate) not_yet: Option<NotYet>,
+}
+
+/// Les routes des pages que l'on ne regarde pas. Elles se calculent en écrivant, et une fois seulement, comme celles de l'autre.
+pub(crate) struct Others {
+    pages: Vec<(usize, Memory)>,
+    routes: OnceLock<Routes>,
+}
+
+impl Others {
+    pub fn new(pages: Vec<(usize, Memory)>) -> Self {
+        Self {
+            pages,
+            routes: OnceLock::new(),
+        }
+    }
+
+    fn routes(&self, document: &Arc<Document>) -> &Routes {
+        self.routes.get_or_init(|| {
+            let mut routes = Routes::new();
+            for (page, memory) in &self.pages {
+                memory.write(document, *page, &mut routes);
+            }
+            routes
+        })
+    }
 }
 
 impl Saving {
@@ -143,19 +170,22 @@ impl Saving {
     /// Les routes de cette version, telles qu'elles s'écrivent.
     pub(crate) fn drawn_routes(&self) -> Routes {
         let drawn = self.routes.get_or_init(|| self.draw());
-        let routes = drawn.routes(&self.document);
-        routes.map(|(id, route)| (id.clone(), written(&route))).collect()
+        let mut routes = self.others.routes(&self.document).clone();
+        for (id, route) in drawn.routes(&self.sheet) {
+            routes.set(self.page, id.clone(), written(&route));
+        }
+        routes
     }
 
     /// Les routes que montrera le plan de cette version. S'il échoue, celles d'avant : le schéma compte plus que son dessin.
     fn draw(&self) -> Arc<Hints> {
-        let drawn = catch_unwind(AssertUnwindSafe(|| routes_after(&self.document, &self.memory)));
+        let drawn = catch_unwind(AssertUnwindSafe(|| routes_after(&self.sheet, &self.memory)));
         drawn.map_or_else(|_| Arc::clone(&self.memory), Arc::new)
     }
 }
 
 /// La route du dessin.
-fn drawn(route: &Route) -> kyf_layout::Route {
+pub(crate) fn drawn(route: &Route) -> kyf_layout::Route {
     use kyf_layout::RouteShape as Shape;
     kyf_layout::Route {
         shape: match route.shape {
@@ -172,7 +202,7 @@ fn drawn(route: &Route) -> kyf_layout::Route {
 }
 
 /// La route du fichier.
-fn written(route: &kyf_layout::Route) -> Route {
+pub(crate) fn written(route: &kyf_layout::Route) -> Route {
     use kyf_layout::RouteShape as Shape;
     Route {
         shape: match route.shape {

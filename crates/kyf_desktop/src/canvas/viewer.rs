@@ -56,7 +56,7 @@ impl Viewer {
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];
         self.drawings
             .begin(sides.map(|size| device_side(size) * screen.scale), false);
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let mut brush = Brush {
             ctx,

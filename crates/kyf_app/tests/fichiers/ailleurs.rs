@@ -3,8 +3,8 @@
 use crate::faux_disque::FakeDress;
 use crate::monde::{A, B, World, bytes, ms, s, small};
 use kyf_app::file_texts::{self, Button};
-use kyf_app::files::{Lock, NotYet, State};
-use kyf_app::tabs::{Choice, Notice, Question, Save};
+use kyf_app::files::{Lock, State};
+use kyf_app::tabs::{Choice, Notice, Question};
 use kyf_storage::Disk;
 use std::path::Path;
 
@@ -112,26 +112,25 @@ fn un_schema_plus_recent_se_copie_sans_son_partage() {
     assert_eq!(world.tabs.shown().unwrap().name(), "a");
 }
 
-/// GARDE : un schéma de plusieurs pages ne se réécrit jamais, et sa copie est le même fichier, à l'octet.
+/// Un schéma de plusieurs pages s'enregistre comme un autre : ce qui change sur l'une laisse les autres, et tout se rouvre.
 #[test]
-fn un_schema_de_plusieurs_pages_ne_se_reecrit_pas() {
+fn un_schema_de_plusieurs_pages_s_enregistre_en_entier() {
     let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
-    let locked = State::ReadOnly(Lock::NotYet(NotYet::Pages));
     let mut world = World::new();
     world.disk.put(FAR, pages);
     let work = world.open(FAR);
-    assert_eq!(world.state(), locked);
-    assert_eq!(world.tabs.save(work, world.now), Save::ReadOnly);
-    for _ in 0..100 {
-        world.pass(ms(1_000));
-    }
-    assert_eq!(world.disk.content(FAR).unwrap(), pages);
-    world.tabs.save_as(work, Path::new(A), world.now);
-    world.pass(ms(100));
-    assert_eq!(world.disk.content(A).unwrap(), pages);
-    assert_eq!(world.disk.content(FAR).unwrap(), pages);
-    // La copie a les mêmes pages : elle ne se modifie pas mieux.
-    assert_eq!(world.state(), locked);
+    assert_eq!(world.state(), State::Saved);
+    world.edit(20.0);
+    world.tabs.save(work, world.now);
+    world.pass(ms(1_000));
+    assert_eq!(world.state(), State::Saved);
+    let saved = kyf_format::read(&world.disk.content(FAR).unwrap())
+        .unwrap()
+        .document;
+    let before = kyf_format::read(pages).unwrap().document;
+    assert_eq!(saved, world.document());
+    assert_eq!(saved.pages(), before.pages());
+    assert!(saved != before);
 }
 
 /// Ce fichier, comme l'écrirait une version plus récente : le numéro de son format change, et sa somme de contrôle avec lui.
