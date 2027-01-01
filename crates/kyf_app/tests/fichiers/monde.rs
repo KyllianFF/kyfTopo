@@ -178,7 +178,12 @@ impl World {
             files: Vec::new(),
             lasts: ms(20),
             registry: Registry::default(),
-            shelf: ShelfDesk::new(rough.clone(), Path::new(LOCAL).join("recents"), versions.clone()),
+            shelf: ShelfDesk::new(
+                rough.clone(),
+                Path::new(LOCAL).join("recents"),
+                versions.clone(),
+                Path::new(LOCAL).join("reglages"),
+            ),
             is_shelf_mute: false,
             shelf_waiting: VecDeque::new(),
             recovery: (Line::new(), RecoveryDesk::new(rough.clone(), recovery, versions)),

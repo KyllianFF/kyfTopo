@@ -4,8 +4,7 @@
 
 use eframe::egui::{Context, Id, Style, ThemePreference, Vec2, vec2};
 use kyf_app::files::Folders;
-use kyf_app::settings::{Change, Keeper, Motion, Settings as Kept, TEXT_SIZES, Theme};
-use std::time::Duration;
+use kyf_app::settings::{Change, Ending, Keeper, Motion, Settings as Kept, TEXT_SIZES, Theme};
 
 /// La fenêtre ne descend pas sous cette taille, en points : un texte plus grand ne doit pas y couper la page.
 pub const LEAST: Vec2 = vec2(470.0, 540.0);
@@ -106,11 +105,16 @@ impl Settings {
         set_motion(ctx, |own| own.wanted = self.now.motion);
     }
 
-    /// La fenêtre se ferme.
-    pub fn finish(&mut self, limit: Duration) {
+    /// La fenêtre se ferme, sans attendre le disque.
+    pub fn leave(&mut self) {
         if let Some(keeper) = &mut self.keeper {
-            keeper.finish(limit);
+            keeper.leave();
         }
+    }
+
+    /// De quoi attendre ce qui reste à écrire, une fois la fenêtre partie.
+    pub fn ending(&self) -> Ending {
+        self.keeper.as_ref().map(Keeper::ending).unwrap_or_default()
     }
 }
 

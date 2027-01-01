@@ -7,6 +7,7 @@ use super::{Failure, Saving, Work, open, shown_name, shown_path};
 use crate::file_texts::Moment;
 use crate::plan::Version as Revision;
 use crate::session::Session;
+use crate::settings::{ALL_KEPT, SettingsFile};
 use kyf_storage::{
     Cause, Disk, Erased, Fingerprint, Owner, Reason, Secrecy, Step, StorageError, VERSIONS_ROOM, Version,
     Versions, Weight, Whereabouts as Found,
@@ -234,7 +235,7 @@ pub enum ShelfJob {
     Look(Work, PathBuf, VersionId),
     /// Garder cet état dans les versions.
     Keep(Work, PathBuf, Reason, Saving, Secrecy),
-    /// Retirer les versions de trop, pour tous les fichiers : autant restent de chacun. Un jour se compte à cette heure-là.
+    /// Retirer les versions de trop, pour tous les fichiers : autant restent de chacun, ou plus si le fichier des réglages le dit. Un jour se compte à cette heure-là.
     Trim(usize, fn(Duration) -> Moment),
     /// Peser toutes les versions.
     Weigh,
@@ -348,13 +349,16 @@ pub struct ShelfDesk<D: Disk> {
     recents: Recents,
     versions: Versions,
     unfinished: Unfinished,
+    settings: SettingsFile,
 }
 
 impl<D: Disk> ShelfDesk<D> {
-    /// `recents` : le dossier de la liste et des aperçus. `versions` : celui des versions.
-    pub fn new(disk: D, recents: PathBuf, versions: PathBuf) -> Self {
+    /// `recents` : le dossier de la liste et des aperçus. `versions` : celui des versions. `settings` : celui des réglages, relus avant
+    /// chaque ménage.
+    pub fn new(disk: D, recents: PathBuf, versions: PathBuf, settings: PathBuf) -> Self {
         Self {
             disk,
+            settings: SettingsFile::new(settings),
             recents: Recents::new(recents),
             unfinished: Unfinished::new(versions.clone()),
             versions: Versions::new(versions),
@@ -431,6 +435,11 @@ impl<D: Disk> ShelfDesk<D> {
                 return Some(ShelfReply::Kept(work, reason, saving.version(), kept));
             }
             ShelfJob::Trim(last, local) => {
+                // Une autre fenêtre a pu demander d'en garder plus. Illisible, le réglage ne permet de rien effacer.
+                let last = last.max(self.settings.read(disk).kept_versions);
+                if last == ALL_KEPT {
+                    return None;
+                }
                 self.versions
                     .trim(disk, last, VERSIONS_ROOM, &|time| local(time).days());
                 return None;

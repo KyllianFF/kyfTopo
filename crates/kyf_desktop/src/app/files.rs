@@ -26,6 +26,7 @@ use kyf_app::files::{
     Folders, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
 use kyf_app::settings::Change;
+use kyf_app::settings::{Ending, LAST_WAIT};
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
 use kyf_app::texts::Notice;
@@ -370,8 +371,20 @@ impl App {
             .collect()
     }
 
-    /// Laisse le disque finir, deux secondes au plus. À appeler une fois la fenêtre fermée.
+    /// Laisse le disque finir, et attend aussi les réglages : ce que font [`Self::leave_files`], puis le programme.
     pub fn finish_files(&mut self) {
+        self.leave_files();
+        self.ending().wait(LAST_WAIT, &|| false);
+    }
+
+    /// De quoi attendre les réglages qui restent à écrire, une fois la fenêtre partie.
+    pub fn ending(&self) -> Ending {
+        self.settings.ending()
+    }
+
+    /// Laisse le disque finir avec les fichiers, deux secondes au plus. Les réglages s'écrivent encore : la fenêtre ne les attend pas.
+    pub(super) fn leave_files(&mut self) {
+        self.settings.leave();
         let nowhere = Box::new(crate::store::Nowhere::new(false));
         let store = std::mem::replace(&mut self.open.store, nowhere);
         let (tabs, is_done, now) = (&mut self.open.tabs, self.files.is_done, self.files.now);
@@ -383,7 +396,6 @@ impl App {
             tabs.receive(reply, now);
             tabs.tick(now).into_iter().collect()
         });
-        self.settings.finish(LAST);
     }
 
     /// Vrai si une question ou un refus est posé : il passe avant tout le reste.

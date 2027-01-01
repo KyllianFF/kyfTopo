@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const NAME: &str = "reglages.json";
 /// Un fichier abîmé, gardé de côté : ce nom, puis l'heure.
@@ -270,7 +270,7 @@ impl Settings {
     }
 }
 
-/// Ce nombre est perdu : toutes les versions se gardent, tant que la place le permet.
+/// Ce nombre est perdu : toutes les versions se gardent, même au-delà de la place prévue, tant que l'utilisateur n'a pas choisi.
 pub const ALL_KEPT: usize = usize::MAX;
 
 /// Marque comme perdu ce qui coûterait à se tromper.
@@ -511,8 +511,11 @@ fn write_all(file: &SettingsFile, asked: &Receiver<Change>, unsaved: &Mutex<Vec<
 
 /// Le premier délai avant de réessayer d'écrire. Il double à chaque échec, jusqu'au second.
 const RETRIES: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
-/// À la fermeture : combien d'essais de plus, et le temps entre deux.
-const LAST_TRIES: (usize, Duration) = (20, Duration::from_millis(100));
+/// À la fermeture : combien d'essais de plus, et le temps entre deux. De quoi tenir jusqu'à [`LAST_WAIT`].
+const LAST_TRIES: (usize, Duration) = (100, Duration::from_millis(100));
+/// Le temps laissé au dernier choix, une fois la fenêtre partie. Écrire, c'est une dizaine de petits accès, et un antivirus peut en
+/// retenir plusieurs, une seconde ou deux chacun. Au-delà, le disque ne répond plus, et un programme sans fenêtre n'a pas à rester.
+pub const LAST_WAIT: Duration = Duration::from_secs(10);
 
 /// Ce qui n'a pas pu s'écrire, et attend. Le fil l'écrit, la fenêtre le lit.
 type Unsaved = Arc<Mutex<Vec<Change>>>;
@@ -521,7 +524,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// Garde les réglages, sur un fil à part : la fenêtre n'attend jamais le disque. Ce qui ne s'écrit pas se réessaie, et se dit.
 pub struct Keeper {
     file: SettingsFile,
-    line: Option<Line>,
+    line: Option<Sender<Change>>,
+    ending: Ending,
     unsaved: Unsaved,
     wake: Wake,
 }
@@ -532,11 +536,30 @@ impl fmt::Debug for Keeper {
     }
 }
 
-#[derive(Debug)]
-struct Line {
-    changes: Sender<Change>,
-    /// Ne reçoit rien : il se ferme quand le fil a fini.
-    end: Receiver<()>,
+/// De quoi attendre le fil d'un [`Keeper`] qui n'est plus là : la fenêtre part d'abord, l'écriture finit sans elle.
+///
+/// Dedans, ce qui se ferme quand le fil a fini, et ne reçoit rien.
+#[derive(Clone, Debug, Default)]
+pub struct Ending(Arc<Mutex<Option<Receiver<()>>>>);
+
+impl Ending {
+    /// Attend que tout soit écrit, `limit` au plus, ou jusqu'à ce que `gives_up` dise vrai. Revient tout de suite si rien n'attend. Faux
+    /// si l'écriture n'a pas fini. À appeler après [`Keeper::leave`] : sans lui, le fil attend d'autres choix.
+    pub fn wait(&self, limit: Duration, gives_up: &dyn Fn() -> bool) -> bool {
+        let Some(end) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+            return true;
+        };
+        let start = Instant::now();
+        loop {
+            let left = limit.saturating_sub(start.elapsed());
+            if end.recv_timeout(left.min(LAST_TRIES.1)) != Err(RecvTimeoutError::Timeout) {
+                return true;
+            }
+            if left.is_zero() || gives_up() {
+                return false;
+            }
+        }
+    }
 }
 
 impl Keeper {
@@ -545,6 +568,7 @@ impl Keeper {
         Self {
             file: SettingsFile::new(folders.settings.clone()),
             line: None,
+            ending: Ending::default(),
             unsaved: Unsaved::default(),
             wake: Arc::new(|| {}),
         }
@@ -576,7 +600,7 @@ impl Keeper {
             self.line = self.start();
         }
         let refused = match &self.line {
-            Some(line) => line.changes.send(change).err().map(|SendError(change)| change),
+            Some(line) => line.send(change).err().map(|SendError(change)| change),
             None => Some(change),
         };
         if let Some(change) = refused {
@@ -588,7 +612,7 @@ impl Keeper {
     }
 
     /// `None` : le système ne donne pas de fil.
-    fn start(&self) -> Option<Line> {
+    fn start(&self) -> Option<Sender<Change>> {
         let (changes, asked) = channel();
         let (done, end) = channel();
         let (file, unsaved, wake) = (
@@ -604,14 +628,24 @@ impl Keeper {
             .name("reglages".to_owned())
             .spawn(work)
             .ok()?;
-        Some(Line { changes, end })
+        let mut ending = self.ending.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *ending = Some(end);
+        Some(changes)
     }
 
-    /// kyfTopo se ferme : laisse finir, et réessayer, ce qui est demandé, `limit` au plus.
+    /// De quoi attendre la fin du fil, une fois la fenêtre partie.
+    pub fn ending(&self) -> Ending {
+        self.ending.clone()
+    }
+
+    /// La fenêtre se ferme, et n'attend pas : plus rien ne se demande, et le fil finit ce qui l'est déjà. [`Self::ending`] l'attend.
+    pub fn leave(&mut self) {
+        self.line = None;
+    }
+
+    /// Les deux d'un coup : ferme, et attend, `limit` au plus.
     pub fn finish(&mut self, limit: Duration) {
-        if let Some(Line { changes, end }) = self.line.take() {
-            drop(changes);
-            let _ = end.recv_timeout(limit);
-        }
+        self.leave();
+        self.ending.wait(limit, &|| false);
     }
 }

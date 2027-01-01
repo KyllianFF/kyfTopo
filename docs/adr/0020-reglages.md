@@ -8,7 +8,7 @@
 - **Ce que l'on ne comprend pas reste** : les champs d'une version plus récente, et son numéro.
 - **La dernière fenêtre gagne, réglage par réglage.** Chacune relit le fichier sous le verrou, change un seul réglage, et réécrit tout d'un coup. Écrire tous les siens remettrait en place ce qu'une autre fenêtre vient de changer.
 - **Un fichier abîmé ne dérange personne.** L'application s'ouvre avec les valeurs de départ, sans message, et n'y touche pas. Au premier changement, il est gardé à côté, sous le nom `reglages-abime-…json` : trois copies au plus, les plus récentes. Au-delà de 64 Ko, il n'est pas gardé : il s'en va. Un fichier que Windows refuse de lire est peut-être bon : rien ne s'écrit par-dessus.
-- **La fenêtre n'attend le disque qu'au lancement**, avant de se montrer : sa première image est déjà dans le bon thème. Les changements s'écrivent sur un fil à part ; la fermeture leur laisse deux secondes.
+- **La fenêtre n'attend le disque qu'au lancement**, avant de se montrer : sa première image est déjà dans le bon thème. Les changements s'écrivent sur un fil à part ; la fermeture ne les attend pas (voir plus bas).
 - **Au départ, le thème est celui de Windows**, et le suit s'il change. Le contraste élevé de Windows passe avant tout choix.
 
 - **La page ne montre que ce qui a un effet.** Une catégorie sans réglage n'existe pas. Tout prend effet tout de suite, sans « Appliquer ».
@@ -19,13 +19,17 @@
 **Un réglage perdu.** Revenir sans le dire à la valeur de départ n'est admis que si rien ne peut se perdre ni se montrer par erreur. Deux réglages font exception, quand leur valeur ne se comprend pas ou que le fichier ne se lit pas :
 
 - « Masqué d'office à l'export » : tout se masque. L'application le dit au lancement, et la page tant que l'utilisateur n'a pas choisi.
-- « Versions gardées » : toutes se gardent, dans la limite de place de toujours, tant que l'utilisateur n'a pas choisi. Un nombre que cette version ne propose pas, écrit par une plus récente, est respecté.
+- « Versions gardées » : aucune ne s'efface toute seule, même au-delà de la place prévue, tant que l'utilisateur n'a pas choisi. Un nombre que cette version ne propose pas, écrit par une plus récente, est respecté.
 
 Un fichier vide a été coupé net : il compte comme illisible, et non comme un premier lancement.
 
 Récrire le fichier pour un autre réglage garde cette marque : ce qui est perdu le reste.
 
-**Un réglage qui ne s'écrit pas.** Il vaut pour la fenêtre, et kyfTopo réessaie : après une seconde, puis de moins en moins souvent, toutes les trente secondes au plus. À la fermeture, il réessaie encore, dans ses deux secondes. Un message le dit une fois, la ligne du réglage tant que ce n'est pas écrit, et un autre message quand ça l'est. Fermer malgré tout perd ce choix : le message en prévient.
+**Un réglage qui ne s'écrit pas.** Il vaut pour la fenêtre, et kyfTopo réessaie : après une seconde, puis de moins en moins souvent, toutes les trente secondes au plus. Un message le dit une fois, la ligne du réglage tant que ce n'est pas écrit, et un autre message quand ça l'est. Fermer malgré tout perd ce choix : le message en prévient.
+
+**Un réglage choisi juste avant de fermer.** La fenêtre part tout de suite ; le programme reste, sans elle, jusqu'à ce que le choix soit écrit, dix secondes au plus. Écrire ce fichier, c'est une dizaine de petits accès, et un antivirus sur un poste chargé peut en retenir plusieurs, une seconde ou deux chacun : deux secondes ne suffisaient pas. Au-delà de dix, le disque ne répond plus, et un programme invisible n'a pas à rester. Si rien n'attend, il finit aussitôt. Si Windows s'arrête, il n'insiste pas.
+
+**Le ménage des versions relit le réglage**, juste avant d'effacer, et garde le plus grand nombre entre celui de sa fenêtre et celui du fichier. Une fenêtre restée à 50 n'efface pas ce qu'une autre vient de demander de garder. Si le fichier ne se lit pas à ce moment, rien ne s'efface cette fois.
 
 **Une case n'écrit qu'elle.** Masquer les noms et masquer les adresses sont deux réglages. Seule la réponse à un choix perdu écrit les deux.
 

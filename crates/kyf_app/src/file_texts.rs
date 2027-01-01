@@ -1057,13 +1057,14 @@ pub fn version_line(version: &Past) -> String {
 
 /// Au pied du panneau des versions. `count` : combien s'en gardent.
 pub fn kept_versions(count: usize) -> String {
-    let which = if count == crate::settings::ALL_KEPT {
-        "toutes".to_owned()
-    } else {
-        format!("les {count} dernières, puis une par jour pendant 30 jours")
-    };
+    if count == crate::settings::ALL_KEPT {
+        return spaced(
+            "Gardées sur ce poste, même sans le fichier : toutes, tant que leur nombre n'est pas choisi dans les paramètres.",
+        );
+    }
     spaced(&format!(
-        "Gardées sur ce poste, même sans le fichier : {which}. Environ 500\u{a0}Mo au plus, tous schémas réunis."
+        "Gardées sur ce poste, même sans le fichier : les {count} dernières, puis une par jour pendant 30 jours. Environ 500\u{a0}Mo au \
+         plus, tous schémas réunis."
     ))
 }
 

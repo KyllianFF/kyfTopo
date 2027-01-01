@@ -4,9 +4,11 @@ use crate::faux_disque::{Breakdown, FakeDisk, When};
 use crate::fils::Folder;
 use kyf_app::display::Level;
 use kyf_app::exporting::mask::Hidden;
+use kyf_app::file_texts::Moment;
+use kyf_app::files::{ShelfDesk, ShelfJob};
 use kyf_app::model::CableShape;
 use kyf_app::settings::{ALL_KEPT, Change, Keeper, Motion, NewLook, Settings, SettingsFile, Theme, page};
-use kyf_storage::SystemDisk;
+use kyf_storage::{Disk, SystemDisk};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -282,6 +284,52 @@ fn un_nombre_de_versions_inconnu_n_en_efface_pas() {
     }
 }
 
+/// Le ménage relit le réglage : une fenêtre restée à 50 n'efface pas ce qu'une autre vient de demander de garder. S'il ne se lit pas,
+/// rien ne s'efface.
+#[test]
+fn le_menage_suit_le_reglage_d_une_autre_fenetre() {
+    let left = |own: usize, page: Option<&[u8]>, is_held: bool| {
+        let disk = FakeDisk::default();
+        // Toutes du même jour, bien avant les trente derniers.
+        let folder = "/local/versions/0123456789abcdef";
+        disk.tick(Duration::from_secs(100 * 86_400));
+        disk.make_folder(folder.as_ref()).unwrap();
+        let day = (disk.now().as_secs() / 86_400 - 40) * 86_400;
+        for rank in 0..250 {
+            let name = format!("{folder}/{:012}-opened-0123456789abcdef.kyftopo", day + rank);
+            disk.put(&name, b"une version inventee");
+        }
+        if let Some(page) = page {
+            disk.put(FILE, page);
+            disk.hold(FILE, is_held);
+        }
+        let place = |name: &str| std::path::Path::new("/local").join(name);
+        let mut desk = ShelfDesk::new(
+            disk.clone(),
+            place("recents"),
+            place("versions"),
+            place("reglages"),
+        );
+        desk.run(ShelfJob::Trim(own, Moment::utc));
+        disk.names()
+            .iter()
+            .filter(|name| name.starts_with(folder))
+            .count()
+    };
+    let asks = |count: usize| format!("{{\"keptVersions\":{count}}}").into_bytes();
+    // Le plus récent du jour est déjà parmi les derniers.
+    assert_eq!(left(50, None, false), 50);
+    assert_eq!(left(50, Some(&asks(50)), false), 50);
+    assert_eq!(left(50, Some(&asks(200)), false), 200);
+    assert_eq!(left(200, Some(&asks(50)), false), 200);
+    for lost in [&b"{"[..], b"", b"{\"keptVersions\":null}"] {
+        assert_eq!(left(50, Some(lost), false), 250);
+    }
+    assert_eq!(left(50, Some(&asks(50)), true), 250);
+    // Cette fenêtre n'a pas pu le relire : elle n'efface rien non plus.
+    assert_eq!(left(ALL_KEPT, Some(&asks(50)), false), 250);
+}
+
 /// Une case n'écrit qu'elle : celle que l'autre fenêtre vient de cocher le reste.
 #[test]
 fn deux_fenetres_cochent_chacune_la_leur() {
@@ -348,6 +396,30 @@ fn la_fermeture_essaie_encore() {
     keeper.finish(Duration::from_secs(30));
     let read = SettingsFile::new(folders.settings.clone()).read(&SystemDisk);
     assert!(read.hidden.addresses);
+}
+
+/// Une fois la fenêtre partie : rien à écrire n'attend pas, un refus attend, et Windows qui s'arrête passe avant.
+#[test]
+fn la_fin_n_attend_que_ce_qui_reste() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let long = Duration::from_secs(600);
+    let mut keeper = Keeper::new(&folders);
+    let ending = keeper.ending();
+    keeper.leave();
+    assert!(ending.wait(Duration::ZERO, &|| false));
+    keeper.keep(Change::Theme(Theme::Dark));
+    keeper.leave();
+    assert!(ending.wait(long, &|| false));
+    let file = SettingsFile::new(folders.settings.clone());
+    assert_eq!(file.read(&SystemDisk).theme, Theme::Dark);
+
+    let place = folders.settings.join("reglages.json");
+    std::fs::remove_file(&place).unwrap();
+    std::fs::create_dir(&place).unwrap();
+    keeper.keep(Change::Theme(Theme::Light));
+    keeper.leave();
+    assert!(!ending.wait(long, &|| true));
 }
 
 /// Un mot inconnu vaut la valeur de départ. Ce qu'une version plus récente a écrit reste, son numéro aussi.

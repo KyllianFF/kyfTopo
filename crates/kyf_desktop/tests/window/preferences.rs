@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::modify::names_chosen;
+use kyf_app::settings::LAST_WAIT;
 
 const NAME: &str = "Paramètres";
 
@@ -354,6 +355,36 @@ fn un_reglage_qui_ne_s_ecrit_pas_se_dit() {
     let next = launch(&bench.folder, [1280.0, 800.0], Theme::Light, with_model());
     let hidden = next.state().settings().hidden;
     assert!(hidden.names && hidden.addresses);
+}
+
+/// Un choix fait juste avant de fermer, et un disque lent : la fenêtre part sans attendre, et le choix s'écrit ensuite.
+#[test]
+fn un_disque_lent_ne_perd_pas_le_dernier_choix() {
+    let folder = Folder::new();
+    let mut window = launch(&folder, [1280.0, 800.0], Theme::Light, with_model());
+    settle(&mut window);
+    let place = folder.folders().settings.join("reglages.json");
+    std::fs::create_dir_all(&place).unwrap();
+    enter(&mut window);
+    go(&mut window, "Apparence");
+    press(&mut window, Role::RadioButton, "Foncé");
+    let slow = std::thread::spawn({
+        let place = place.clone();
+        move || {
+            std::thread::sleep(Duration::from_secs(4));
+            std::fs::remove_dir(&place).unwrap();
+        }
+    });
+    let ending = window.state().ending();
+    eframe::App::on_exit(window.state_mut());
+    let was_waiting = place.is_dir();
+    drop(window);
+    // Ce que fait ensuite le programme, sa fenêtre partie.
+    ending.wait(LAST_WAIT, &|| false);
+    let on_time = std::fs::read(&place);
+    slow.join().unwrap();
+    assert!(was_waiting, "la fenêtre a attendu le disque");
+    assert!(on_time.is_ok(), "le choix est perdu");
 }
 
 /// Le nombre de versions est perdu : toutes se gardent, la page le dit, et en choisir un demande d'abord.
@@ -862,6 +893,8 @@ mod images {
             let file = place.join("reglages.json");
             std::fs::write(&file, b"{").unwrap();
             window.state_mut().set_settings(&folder.folders(), &ctx);
+            // Ce fichier-là ne dit plus le thème, et l'essai n'a pas de Windows à suivre.
+            ctx.set_theme(theme);
             std::fs::remove_file(&file).unwrap();
             std::fs::create_dir(&file).unwrap();
             window.run();

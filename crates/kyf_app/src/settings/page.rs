@@ -338,7 +338,8 @@ pub mod words {
 pub const LOST: &str = "Ce choix n'a pas pu être relu. Tout se masque, tant que vous n'avez pas choisi.";
 
 /// Le nombre de versions à garder est perdu.
-pub const KEPT_LOST: &str = "Ce choix n'a pas pu être relu. Aucune ne s'efface, sauf si la place manque, tant que vous n'avez pas choisi.";
+pub const KEPT_LOST: &str =
+    "Ce choix n'a pas pu être relu. Aucune ne s'efface toute seule, tant que vous n'avez pas choisi.";
 
 /// Sous un réglage que le disque refuse.
 pub const UNSAVED: &str = "Pas encore enregistré. kyfTopo réessaie tout seul.";

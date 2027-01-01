@@ -1655,6 +1655,6 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         #[cfg(windows)]
         self.native.leave();
-        self.finish_files();
+        self.leave_files();
     }
 }
