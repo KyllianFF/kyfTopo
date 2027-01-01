@@ -4,7 +4,7 @@
 
 **Contexte.** L'application doit être entièrement en Rust, accessible, nette et fluide sur de grands schémas.
 
-**Décision.** egui et eframe. Le plan est décrit par une scène à nous, que l'écran, le SVG, le PNG et le PDF partagent. Un seul crate connaît la bibliothèque.
+**Décision.** egui et eframe. Le plan est décrit par une scène à nous, que l'écran, le SVG, le PNG et le PDF partagent. Seuls les crates de fenêtre connaissent la bibliothèque : [ADR 3](0003-couches.md).
 
 **Écarté.** Slint reste le second choix (licence à mention ou GPL, langage à part). Tauri est écarté : l'interface serait une page web.
 

@@ -1,20 +1,20 @@
 //! La barre de titre (planche 1H) : l'accueil, les onglets, la loupe, « ··· », et les boutons de la fenêtre, sur une seule rangée.
 //!
-//! La place vide au milieu est à Windows : il y déplace la fenêtre et y ouvre son menu. [`Zones`] la lui donne ; `native` la transmet.
+//! La place vide au milieu est à Windows : il y déplace la fenêtre et y ouvre son menu. [`Zones`] la lui donne ; `native` la transmet. Le fond,
+//! le signe et les boutons de la fenêtre sont dans `kyf_ui::title`.
 
 use crate::bar::drop_down;
-use crate::echo;
 use crate::strip::{self, Drawn, HEIGHT, MARK, Others, Strip, arrange, cell};
 use crate::theme::{self, Palette, TEXT, regular, strong};
 use crate::widgets::{Button, Glyph, bound, focus_ring, tip};
 use eframe::egui::{
-    self, Align2, Color32, Context, Event, Id, Key, Modifiers, Order, Painter, Popup, Pos2, Rect, Response,
-    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, ViewportCommand, WidgetInfo, accesskit::Role, pos2,
-    vec2,
+    self, Align2, Color32, Context, Event, Id, Key, Modifiers, Popup, Rect, Response, Sense, Ui, UiBuilder,
+    WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::home_texts;
 use kyf_app::shortcuts::{self, Action};
-use kyf_scene::theme::Theme as Scene;
+use kyf_ui::title::{CONTROL, Control, controls, drag, ground, sign};
+pub use kyf_ui::title::{Hover, Zones, nodes};
 use std::ops::Range;
 
 /// En dessous de cette largeur, l'accueil n'a que son signe, et l'onglet que l'on regarde reste seul.
@@ -31,8 +31,6 @@ const PLUS: f32 = 36.0;
 const TOOL: (f32, f32) = (32.0, 30.0);
 const BETWEEN: f32 = 1.0;
 const AFTER: f32 = 4.0;
-/// Largeur d'un bouton de la fenêtre, celle de Windows.
-const WINDOW: f32 = 46.0;
 /// Le nom de l'accueil, puis de « ··· ».
 const HOME: &str = "Accueil";
 const MORE: &str = "Autres commandes";
@@ -48,27 +46,6 @@ pub enum Ask {
     Settings,
     /// Ce que demandent les onglets.
     Tab(strip::Ask),
-}
-
-/// Où en est la souris sur Agrandir, dont Windows garde les gestes pour lui.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Hover {
-    /// Ailleurs.
-    #[default]
-    Away,
-    /// Dessus.
-    Over,
-    /// Dessus, enfoncée.
-    Pressed,
-}
-
-/// Ce que la barre laisse à Windows, en points depuis le coin de la fenêtre.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Zones {
-    /// Où la fenêtre se prend.
-    pub drag: Vec<Rect>,
-    /// Le bouton Agrandir.
-    pub maximize: Option<Rect>,
 }
 
 /// Ce que montre la barre.
@@ -140,8 +117,8 @@ fn lay(width: f32, wanted: &Wanted<'_>) -> Laid {
     let is_narrow = width < ALONE;
     let mut right = width;
     let window = wanted.is_ours.then(|| {
-        right -= 3.0 * WINDOW;
-        [0.0, 1.0, 2.0].map(|rank| right + rank * WINDOW..right + (rank + 1.0) * WINDOW)
+        right -= 3.0 * CONTROL;
+        [0.0, 1.0, 2.0].map(|rank| right + rank * CONTROL..right + (rank + 1.0) * CONTROL)
     });
     right -= AFTER;
     let mut tool = |is_there: bool| {
@@ -179,21 +156,6 @@ fn lay(width: f32, wanted: &Wanted<'_>) -> Laid {
         more,
         window,
     }
-}
-
-/// Ce qui reste d'un rectangle quand on en ôte un autre.
-fn cut(whole: Rect, hole: Rect) -> Vec<Rect> {
-    let hole = whole.intersect(hole);
-    if !hole.is_positive() {
-        return vec![whole];
-    }
-    let beside = [
-        whole.with_max_x(hole.left()),
-        whole.with_min_x(hole.right()),
-        hole.with_min_y(whole.top()).with_max_y(hole.top()),
-        hole.with_min_y(hole.bottom()).with_max_y(whole.bottom()),
-    ];
-    beside.into_iter().filter(|part| part.is_positive()).collect()
 }
 
 impl Title {
@@ -353,8 +315,13 @@ impl Title {
                 bound(ui);
             });
         self.strip.show_menu(ui, palette, tabs, &mut pressed);
-        if let Some(places) = window {
-            self.window(ui, strip.palette, places, asks);
+        if let Some([minimize, maximize, close]) = window {
+            let places = [
+                (Control::Minimize, minimize),
+                (Control::Maximize, maximize),
+                (Control::Close, close),
+            ];
+            controls(ui, strip.palette, &places, self.over, asks);
         }
         let has_open = Popup::is_any_open(ui.ctx()) || finds == Some(true);
         self.leave(
@@ -389,7 +356,7 @@ impl Title {
         let edge = Rect::from_min_max(pos2(place.right() - 1.0, place.top()), place.max - vec2(0.0, 1.0));
         painter.rect_filled(edge, 0, palette.outline);
         let left = place.left() + PAD.0;
-        sign(painter, pos2(left + SIGN / 2.0, place.center().y));
+        sign(painter, pos2(left + SIGN / 2.0, place.center().y), SIGN);
         if !is_narrow {
             let font = if is_marked { strong(TEXT) } else { regular(TEXT) };
             let at = pos2(left + SIGN + GAP, place.center().y);
@@ -404,69 +371,7 @@ impl Title {
         is_clicked
     }
 
-    /// Réduire, Agrandir, Fermer. Une question ne les arrête pas : ils passent alors devant elle, sans que Tab y mène.
-    fn window(&self, ui: &Ui, palette: &Palette, places: [Rect; 3], asks: bool) {
-        let ctx = ui.ctx();
-        let is_whole = ctx.input(|input| input.viewport().maximized == Some(true));
-        let maximize = if is_whole {
-            ("Restaurer", Glyph::Restore, 12.0)
-        } else {
-            ("Agrandir", Glyph::Maximize, 12.0)
-        };
-        let all = [
-            ("Réduire", Glyph::Minus, 15.0),
-            maximize,
-            ("Fermer", Glyph::Close, 16.0),
-        ];
-        let place = Rect::from_min_max(places[0].min, places[2].max);
-        let (order, sense) = if asks {
-            (Order::Tooltip, Sense::CLICK)
-        } else {
-            (Order::Middle, Sense::click())
-        };
-        egui::Area::new(Id::unique("Boutons de la fenêtre"))
-            .accessible_name("Fenêtre")
-            .role(Role::Group)
-            .order(order)
-            .fixed_pos(place.min)
-            .fade_in(false)
-            .show(ctx, |ui| {
-                ui.allocate_exact_size(place.size(), Sense::CLICK);
-                ground(ui.painter(), place, palette);
-                for (rank, ((name, glyph, side), place)) in all.into_iter().zip(places).enumerate() {
-                    let response = ui.interact(place, button_id(rank), sense);
-                    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                    let (is_maximize, is_close) = (rank == 1, rank == 2);
-                    let hover = if response.is_pointer_button_down_on() && response.hovered() {
-                        Hover::Pressed
-                    } else if response.hovered() {
-                        Hover::Over
-                    } else if is_maximize {
-                        self.over
-                    } else {
-                        Hover::Away
-                    };
-                    let ink = paint_button(ui.painter(), place, palette, hover, is_close);
-                    // Un trait couché au milieu d'une hauteur paire baverait sur deux rangées de pixels.
-                    let up = if rank == 0 { 0.5 } else { 0.0 };
-                    glyph.paint_in(ui.painter(), place.center() - vec2(0.0, up), side, ink);
-                    focus_ring(ui, &response, place.shrink(3.0), palette);
-                    if response.clicked() {
-                        ctx.send_viewport_cmd(match rank {
-                            0 => ViewportCommand::Minimized(true),
-                            1 => ViewportCommand::Maximized(!is_whole),
-                            // Par le même chemin que la croix de Windows : la question du travail non enregistré passe d'abord.
-                            _ => ViewportCommand::Close,
-                        });
-                    }
-                }
-                bound(ui);
-            });
-    }
-
-    /// Ce qui est à Windows à cette image. Le vide reste à nous là où l'on vient de cliquer, le temps d'un second clic : l'onglet que
-    /// l'on fermait a pu s'en aller, et Windows agrandirait la fenêtre. `has_open` : un menu ou la recherche se ferme d'un clic à côté,
-    /// donc là aussi.
+    /// Ce qui est à Windows à cette image. `has_open` : un menu ou la recherche se ferme d'un clic à côté, donc le vide reste à nous.
     fn leave(&mut self, ui: &Ui, empty: Rect, maximize: Option<Rect>, has_open: bool) {
         self.zones = Zones::default();
         if !self.is_ours {
@@ -476,29 +381,8 @@ impl Title {
         if has_open {
             return;
         }
-        self.zones.drag = match echo::around(ui.ctx()) {
-            Some((hole, left)) if hole.intersects(empty) => {
-                ui.ctx().request_repaint_after_secs(left as f32 + 0.01);
-                cut(empty, hole)
-            }
-            _ => vec![empty],
-        };
+        self.zones.drag = drag(ui.ctx(), empty);
     }
-}
-
-fn button_id(rank: usize) -> Id {
-    Id::unique(("Bouton de la fenêtre", rank))
-}
-
-/// Les boutons de la fenêtre, pour un lecteur d'écran : ils répondent même pendant une question.
-pub fn nodes() -> [egui::accesskit::NodeId; 3] {
-    [0, 1, 2].map(|rank| button_id(rank).accesskit_id())
-}
-
-/// Le fond de la barre, et le trait qui la sépare du plan.
-fn ground(painter: &Painter, place: Rect, palette: &Palette) {
-    painter.rect_filled(place, 0, palette.surface);
-    painter.rect_filled(place.with_min_y(place.bottom() - 1.0), 0, palette.outline);
 }
 
 fn home_width(ui: &Ui, is_narrow: bool) -> f32 {
@@ -517,60 +401,6 @@ fn tool(ui: &mut Ui, place: Rect, button: Button<'_>, palette: &Palette) -> Resp
     let place = Rect::from_center_size(place.center(), vec2(TOOL.0, TOOL.1));
     let mut child = ui.new_child(UiBuilder::new().max_rect(place));
     button.width(TOOL.0).height(TOOL.1).show(&mut child, palette)
-}
-
-/// Le fond d'un bouton de la fenêtre. Rend la couleur de son dessin.
-fn paint_button(painter: &Painter, place: Rect, palette: &Palette, hover: Hover, is_close: bool) -> Color32 {
-    // Le trait du bas reste entier.
-    let place = place.with_max_y(place.bottom() - 1.0);
-    let is_contrast = palette.scene == Scene::Contrast;
-    let (fill, ink) = match hover {
-        Hover::Away => return palette.ink,
-        Hover::Pressed if is_contrast => {
-            let line = Stroke::new(3.0, palette.ink);
-            painter.rect_stroke(place, 0, line, StrokeKind::Inside);
-            return palette.ink;
-        }
-        Hover::Over | Hover::Pressed if is_contrast || !is_close => {
-            let fill = if hover == Hover::Over {
-                palette.active
-            } else {
-                palette.outline
-            };
-            (fill, palette.on_active)
-        }
-        Hover::Over => (palette.alert, palette.surface),
-        Hover::Pressed => (palette.surface.lerp_to_gamma(palette.alert, 0.8), palette.surface),
-    };
-    painter.rect_filled(place, 0, fill);
-    ink
-}
-
-/// Le signe de kyfTopo : une feuille devant l'autre, et deux équipements reliés. La feuille est toujours foncée et ses traits clairs.
-fn sign(painter: &Painter, center: Pos2) {
-    // Il ne pâlit pas avec les textes.
-    let palette = Palette::now(painter.ctx());
-    let (sheet, line) = if palette.scene == Scene::Light {
-        (palette.ink, palette.on_ink)
-    } else {
-        (palette.field, palette.ink)
-    };
-    let magenta = palette.focus;
-    let scale = SIGN / 16.0;
-    let at = |x: f32, y: f32| center + vec2(x - 8.0, y - 8.0) * scale;
-    let place =
-        |x: f32, y: f32, width: f32, height: f32| Rect::from_min_max(at(x, y), at(x + width, y + height));
-    let stroke = Stroke::new(scale, line);
-    let behind = [(4.0, 0.5), (14.9, 1.9), (15.6, 2.6), (14.2, 13.0), (3.0, 13.0)];
-    let behind = behind.map(|(x, y)| at(x, y)).to_vec();
-    painter.add(Shape::convex_polygon(behind, magenta, Stroke::NONE));
-    painter.rect(place(0.5, 3.5, 13.0, 12.0), 2, sheet, stroke, StrokeKind::Middle);
-    painter.add(Shape::line(
-        vec![at(5.0, 7.5), at(9.5, 7.5), at(9.5, 10.0)],
-        stroke,
-    ));
-    painter.rect_filled(place(2.5, 6.0, 3.0, 3.0), 0, line);
-    painter.rect_filled(place(8.0, 10.0, 3.0, 3.0), 0, magenta);
 }
 
 #[cfg(test)]
@@ -623,28 +453,6 @@ mod tests {
                         assert!(laid.plus.is_some() || laid.others.is_some(), "{what}");
                         assert!(laid.others.is_some() == (laid.tabs.len() < count), "{what}");
                     }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn le_trou_laisse_tout_le_reste() {
-        let whole = Rect::from_min_max(pos2(100.0, 0.0), pos2(200.0, 36.0));
-        for center in [
-            pos2(150.0, 18.0),
-            pos2(98.0, 2.0),
-            pos2(210.0, 30.0),
-            pos2(150.0, 90.0),
-        ] {
-            let hole = Rect::from_center_size(center, vec2(40.0, 20.0));
-            let parts = cut(whole, hole);
-            for x in 95..205 {
-                for y in 0..40 {
-                    let at = pos2(x as f32 + 0.5, y as f32 + 0.5);
-                    let count = parts.iter().filter(|part| part.contains(at)).count();
-                    let is_left = whole.contains(at) && !hole.contains(at);
-                    assert_eq!(count, usize::from(is_left), "{center:?} {at:?}");
                 }
             }
         }

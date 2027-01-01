@@ -1660,10 +1660,10 @@ dependencies = [
  "egui_kittest",
  "kyf_app",
  "kyf_scene",
+ "kyf_ui",
  "kyf_windows",
  "png",
  "pollster",
- "resvg",
  "rfd",
  "skrifa 0.50.0",
  "wgpu",
@@ -1750,6 +1750,17 @@ version = "0.1.0"
 dependencies = [
  "kyf_windows",
  "sha2",
+]
+
+[[package]]
+name = "kyf_ui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "kyf_catalog",
+ "kyf_scene",
+ "resvg",
+ "wgpu",
 ]
 
 [[package]]
