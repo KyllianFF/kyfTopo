@@ -1216,12 +1216,28 @@ fn une_touche_restee_enfoncee_ne_repond_pas() {
                 repeat: false,
                 modifiers: Modifiers::NONE,
             };
-            for _ in 0..200 {
-                bench.window.event(pushed(true));
-                bench.window.step();
-                std::thread::sleep(Duration::from_millis(1));
+            let hold = |bench: &mut Bench, images: usize| {
+                for _ in 0..images {
+                    bench.window.event(pushed(true));
+                    bench.window.step();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            // Le disque tarde : la ligne qui reprend le clavier ne s'ouvre pas.
+            bench.held.store(true, Ordering::Relaxed);
+            hold(&mut bench, 60);
+            bench.held.store(false, Ordering::Relaxed);
+            let start = Instant::now();
+            while !asks(&bench.window) {
+                assert!(start.elapsed() < Duration::from_secs(30), "{size:?} {key:?}");
+                hold(&mut bench, 1);
             }
+            hold(&mut bench, 200);
             assert!(asks(&bench.window), "{size:?} {key:?}");
+            assert!(
+                bench.window.state().is_home() && bench.names().is_empty(),
+                "{size:?} {key:?}"
+            );
             assert!(paths.iter().all(|path| path.exists()), "{size:?} {key:?}");
             bench.window.event(pushed(false));
             bench.window.event(pushed(true));

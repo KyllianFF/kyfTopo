@@ -11,6 +11,7 @@ use crate::calls::Calls;
 use crate::canvas::{Around, Canvas};
 use crate::catalog::{Catalog, Pick};
 use crate::dialogs::{Dialogs, Without};
+use crate::drawer::Drawer;
 use crate::drawings::Drawings;
 use crate::echo;
 use crate::home::{Home, Key as RowKey};
@@ -24,6 +25,7 @@ use crate::plug;
 use crate::ports::{self, Ports};
 use crate::rename::{Named, Rename, Then};
 use crate::search::Search;
+use crate::settings::Settings;
 use crate::start::{self, Start};
 use crate::store::{Nowhere, Store};
 use crate::theme::{self, Palette, SMALL, TEXT, regular, strong};
@@ -144,6 +146,8 @@ pub struct App {
     canvas: Canvas,
     tools: Tools,
     worker: Worker,
+    /// Le même, pour les schémas fermés que l'accueil montre.
+    behind: Worker,
     search: Search,
     /// Ce qui attend l'image suivante, voir [`App::pace`].
     late: Vec<egui::Event>,
@@ -154,6 +158,7 @@ pub struct App {
     rename: Rename,
     cable_bar: CableBar,
     ports: Ports,
+    drawer: Drawer,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -165,6 +170,7 @@ pub struct App {
     notices: Notices,
     meter: Meter,
     measures: bool,
+    settings: Settings,
     graphics: String,
     fitted: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
@@ -204,6 +210,9 @@ impl App {
             app.draw_window(is_ours);
         }
         app.set_exports(kyf_app::exporting::writer(Folders::local()));
+        if let Some(folders) = Folders::local() {
+            app.set_settings(&folders, &context.egui_ctx);
+        }
         app.open.start = Some(Instant::now());
         app.launch(paths);
         // Derrière tout le reste : une fenêtre qui écoute est prête à ouvrir ce qu'on lui confie.
@@ -255,6 +264,7 @@ impl App {
             canvas: Canvas::default(),
             tools: Tools::default(),
             worker: Worker::default(),
+            behind: Worker::default(),
             search: Search::default(),
             late: Vec::new(),
             given: 0,
@@ -263,6 +273,7 @@ impl App {
             rename: Rename::default(),
             cable_bar: CableBar::default(),
             ports: Ports::default(),
+            drawer: Drawer::default(),
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -272,6 +283,7 @@ impl App {
             notices: Notices::default(),
             meter: Meter::default(),
             measures: false,
+            settings: Settings::default(),
             graphics,
             fitted: false,
             keyboard: None,
@@ -284,6 +296,7 @@ impl App {
     /// Remplace le calcul du plan, pour les essais.
     pub fn compute_with(&mut self, compute: fn(Draft) -> Plan) {
         self.worker = Worker::with(compute);
+        self.behind = Worker::with(compute);
     }
 
     /// Le schéma ouvert, pour changer sa vue.
@@ -299,6 +312,11 @@ impl App {
     /// Les outils, en lecture.
     pub fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// La place du tiroir des propriétés.
+    pub fn drawer_mut(&mut self) -> &mut Drawer {
+        &mut self.drawer
     }
 
     /// Éléments peints à la dernière image.
@@ -388,18 +406,23 @@ impl App {
         self.give_view_back();
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
-        let bars = Bars::new(ui).with_banner(banner.as_ref().map(|banner| banner.height));
+        let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
+        let bars = whole.with_drawer(ui, self.drawer.width());
         let is_held = self.tools.is_busy() || self.meter.running();
-        // La taille et le bandeau déplacent la vue sans menu, jamais celle qu'il a fait glisser.
-        self.ports.lift(self.open.shown(), self.open.session_mut());
-        self.session_mut().reframe(width, height, bars.insets(), is_held);
+        // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
+        let shown = self.open.shown();
+        self.ports.lift(shown, self.open.session_mut());
+        let is_bare = self.drawer.lift(shown, self.open.session_mut());
+        let insets = if is_bare { whole } else { bars }.insets();
+        self.session_mut().reframe(width, height, insets, is_held);
         if !std::mem::replace(&mut self.fitted, true) {
             // Un message annonce parfois ce schéma : il ne doit rien en cacher.
             let room = f64::from(NOTICE + BETWEEN);
             let spare = if self.notices.is_shown() { room } else { 0.0 };
-            self.session_mut().fit_above(bars.insets(), spare);
+            self.session_mut().fit_above(insets, spare);
         }
         let shakes = self.slide(ui, &bars, &bare);
+        let shakes = self.drawer.lay(ui, shown, self.open.session_mut()) || shakes;
         self.ports.lay(self.open.session_mut(), shakes);
         let now = ui.input(|input| input.time);
         self.meter.frame(now, work);
@@ -517,7 +540,7 @@ impl App {
             let is_low = low.is_some() || self.asked().is_some() && ports::is_low(ui.max_rect().width());
             let hint = hint.or_else(|| self.tools.cable_hint(self.open.session()).filter(|_| !is_low));
             let bottom = self.clear_of_name(ui, &bars, self.message_bottom(&bars, true));
-            let room = ui.max_rect();
+            let room = ui.max_rect().with_max_x(ui.max_rect().right() - bars.right());
             let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
             let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
@@ -614,7 +637,10 @@ impl App {
             return bottom;
         };
         let (all, size) = (ui.max_rect(), said.size());
-        let corner = pos2(all.center().x - size.x / 2.0, all.bottom() - bottom - size.y);
+        let corner = pos2(
+            all.center().x - (bars.right() + size.x) / 2.0,
+            all.bottom() - bottom - size.y,
+        );
         if !Rect::from_min_size(corner, size).intersects(name) {
             return bottom;
         }
@@ -642,7 +668,8 @@ impl App {
     fn room(&self, bars: &Bars, stays: bool) -> Insets {
         let above = NOTICE + BETWEEN / 2.0;
         Insets {
-            side: f64::from(EDGE),
+            left: f64::from(EDGE),
+            right: f64::from(EDGE + bars.right()),
             top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
             bottom: f64::from(self.message_bottom(bars, stays) + above),
         }
@@ -663,6 +690,10 @@ impl App {
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
+        }
+        // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
+        if let Some(closed) = self.open.tabs.closed_undrawn() {
+            self.behind.update(ctx, closed);
         }
     }
 
@@ -722,7 +753,8 @@ impl App {
         // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
         let edge = f64::from(EDGE);
         let seen = Insets {
-            side: 0.0,
+            left: 0.0,
+            right: insets.right - 2.0 * edge,
             top: insets.top - edge,
             bottom: insets.bottom - edge,
         };
@@ -1282,7 +1314,7 @@ impl App {
 fn between(all: Rect, bars: &Bars) -> Rect {
     Rect::from_min_max(
         pos2(all.left() + EDGE, all.top() + bars.top()),
-        pos2(all.right() - EDGE, all.bottom() - bars.bottom()),
+        pos2(all.right() - EDGE - bars.right(), all.bottom() - bars.bottom()),
     )
 }
 
