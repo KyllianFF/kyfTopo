@@ -10,6 +10,7 @@ mod port_list;
 mod ports;
 mod random;
 mod vlans;
+mod voice;
 
 use kyf_edit::{Command, Ids, PortSetting, Refusal, Transaction, VlanSetting, plan};
 use kyf_model::{

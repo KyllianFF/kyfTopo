@@ -256,7 +256,7 @@ impl Properties {
         }
         if response.clicked() {
             asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
-            (self.ports.draft, self.ports.form) = (None, None);
+            (self.ports.draft, self.ports.voice, self.ports.form) = (None, None, None);
             self.ports.bulk = (!is_open).then_some(Bulk::Unite);
             self.links.form = None;
             if let (false, Ok(union)) = (is_open, &seen.union) {

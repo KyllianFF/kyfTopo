@@ -1,8 +1,9 @@
 //! L'écran « Revue » (planches 2D et 2J) : les points à vérifier, à la place du tiroir.
 //!
-//! Il lit, et n'écrit rien : choisir un point ne change que ce qui est choisi sur le plan, et la vue s'il le faut. Il ne connaît pas
-//! [`crate::properties`] : l'application décide qui occupe la place.
+//! Il lit, et n'écrit rien lui-même : choisir un point ne change que ce qui est choisi sur le plan, et la vue s'il le faut ; l'ignorer
+//! est un pas que joue l'application. Il ne connaît pas [`crate::properties`] : l'application décide qui occupe la place.
 
+mod acts;
 mod check;
 mod marks;
 pub mod panel;
@@ -33,6 +34,12 @@ pub enum Ask {
     },
     /// Choisir le point de ce rang, et montrer ce qu'il met en cause.
     Choose(usize),
+    /// Ignorer le point de ce rang.
+    Ignore(usize),
+    /// Reprendre celui de ce rang, parmi les ignorés.
+    Resume(usize),
+    /// Aller régler un agrégat de ce point : le premier, ou le second.
+    Bundle(usize, usize),
     /// Alt+Entrée : les propriétés de ce qui est choisi prennent sa place.
     Properties,
 }
@@ -73,6 +80,12 @@ pub struct Review {
     /// Un numéro du plan vient d'être cliqué : le clavier lui revient.
     returns: bool,
     arrows: Vec<Id>,
+    /// Sa croix.
+    cross: Option<Id>,
+    /// Le groupe « Ignorés » est déplié.
+    unfolds: bool,
+    /// Le point que l'on a quitté pour les propriétés : « Revue » y revient.
+    left: Option<Spot>,
 }
 
 impl Review {
@@ -115,6 +128,42 @@ impl Review {
         (self.is_open, self.enters, self.rings) = (true, true, rings);
     }
 
+    /// La quitte pour les propriétés : [`Self::reopen`] reviendra au même point.
+    pub fn leave(&mut self) {
+        self.left = Some(self.spot.clone());
+        self.close();
+    }
+
+    /// La rouvre au point que l'on avait quitté.
+    pub fn reopen(&mut self, rings: bool) {
+        self.open(rings);
+        if let Some(spot) = self.left.take() {
+            (self.spot, self.reveals) = (spot, true);
+        }
+    }
+
+    /// Le point de ce rang, ou ce point ignoré.
+    pub fn finding(&self, rank: usize, is_ignored: bool) -> Option<engine::Finding> {
+        let review = self.checker.found()?;
+        let all = if is_ignored {
+            &review.ignored
+        } else {
+            &review.findings
+        };
+        all.get(rank).cloned()
+    }
+
+    /// Un point vient d'être ignoré, ou repris : le clavier va à la liste, sur `to` s'il y revient.
+    pub fn moved(&mut self, to: Option<&engine::Finding>) {
+        (self.enters, self.reveals) = (true, true);
+        if let Some(finding) = to {
+            self.spot = Spot {
+                id: finding.id.clone(),
+                ..Spot::default()
+            };
+        }
+    }
+
     /// Le ferme. Il garde ce qu'il montre jusqu'à l'image suivante, où sa place part : il ne se vide pas avant.
     pub fn close(&mut self) {
         (self.is_open, self.enters) = (false, false);
@@ -130,6 +179,7 @@ impl Review {
         self.spot = Spot::default();
         (self.enters, self.reveals, self.told) = (false, false, None);
         self.said.clear();
+        self.unfolds = false;
     }
 
     /// Au début d'une image : décide s'il se voit et où, et fait avancer le calcul. `carries` : une tuile ou un câble est en main, ou le

@@ -25,7 +25,7 @@ fn changed(document: &Document, name: &str, change: impl Fn(&mut Device)) -> Doc
 }
 
 /// Les deux erreurs de la planche 2D.
-fn planche() -> Document {
+pub(crate) fn planche() -> Document {
     let document = changed(&kyf_app::samples::siege().unwrap(), "PC-201", |device| {
         device.interfaces[0].address = Some("10.0.10.101/24".to_owned());
     });
@@ -35,7 +35,7 @@ fn planche() -> Document {
     })
 }
 
-fn put(window: &mut Window, document: Document) {
+pub(crate) fn put(window: &mut Window, document: Document) {
     *window.state_mut().session_mut() = Session::new(document);
     settle(window);
 }
@@ -47,13 +47,13 @@ fn with(builder: HarnessBuilder<App>, document: Document) -> Window {
     window
 }
 
-fn sized(size: [f32; 2], document: Document) -> Window {
+pub(crate) fn sized(size: [f32; 2], document: Document) -> Window {
     with(builder(Theme::Light, size, 1.0), document)
 }
 
 /// Attend que la revue montre bien ce document.
 #[track_caller]
-fn wait(window: &mut Window) {
+pub(crate) fn wait(window: &mut Window) {
     window.run_steps(30);
     let start = Instant::now();
     while !window.state().review().is_settled(window.state().session()) {
@@ -73,7 +73,7 @@ fn press(window: &mut Window) {
 
 /// L'ouvre au clavier, même sous « ··· ».
 #[track_caller]
-fn enter(window: &mut Window) {
+pub(crate) fn enter(window: &mut Window) {
     if window.query_by_role_and_label(Role::Button, REVIEW).is_some() {
         window.get_by_role_and_label(Role::Button, REVIEW).focus();
         window.run();
@@ -91,7 +91,7 @@ fn enter(window: &mut Window) {
 }
 
 /// Ce que dit chaque point, dans l'ordre.
-fn said(window: &Window) -> Vec<String> {
+pub(crate) fn said(window: &Window) -> Vec<String> {
     let points = window.query_all_by_role(Role::ListBoxOption);
     points
         .filter_map(|point| point.accesskit_node().label())
@@ -99,26 +99,26 @@ fn said(window: &Window) -> Vec<String> {
 }
 
 /// Le point choisi, s'il y en a un.
-fn chosen(window: &Window) -> Option<String> {
+pub(crate) fn chosen(window: &Window) -> Option<String> {
     let mut points = window.query_all_by_role(Role::ListBoxOption);
     let point = points.find(|point| point.accesskit_node().is_selected() == Some(true))?;
     point.accesskit_node().label()
 }
 
 /// Tous ses paragraphes.
-fn read(window: &Window) -> String {
+pub(crate) fn read(window: &Window) -> String {
     let labels = window.query_all_by_role(Role::Label);
     let labels: Vec<String> = labels.filter_map(|node| node.accesskit_node().value()).collect();
     labels.join(" ")
 }
 
-fn document(window: &Window) -> Arc<Document> {
+pub(crate) fn document(window: &Window) -> Arc<Document> {
     Arc::clone(window.state().session().shared())
 }
 
 /// Le clavier est à la liste. Un lecteur d'écran, lui, lit son point courant.
 #[track_caller]
-fn on_list(window: &Window) {
+pub(crate) fn on_list(window: &Window) {
     let focused = window.ctx.memory(|memory| memory.focused());
     assert_eq!(focused, Some(egui::Id::unique("Points de la revue")));
 }
@@ -1530,7 +1530,7 @@ fn rien_d_ancien_ne_se_lit() {
     for size in [[470.0, 540.0], [1280.0, 800.0]] {
         let mut window = sized(size, fair());
         enter(&mut window);
-        assert!(read(&window).contains("trois choses") && !read(&window).contains("pas vérifiées"));
+        assert!(read(&window).contains("quatre choses") && !read(&window).contains("pas vérifiées"));
         let all = |window: &Window| {
             let nodes = window.root().children_recursive();
             let texts = nodes.flat_map(|node| {

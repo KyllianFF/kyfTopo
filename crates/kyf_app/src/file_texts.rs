@@ -572,6 +572,8 @@ pub fn read_only(lock: Option<Lock>) -> Phrase {
     )
 }
 
+/// À l'ouverture d'un fichier qui a des réglages d'une autre version.
+const UNSHOWN: &str = "Ce fichier contient des réglages que cette version ne montre pas. Ils sont gardés. Une copie d'équipement ne les reprend pas.";
 const ALREADY_OPEN: &str = " était déjà ouvert. Voici son onglet.";
 const VERSIONS_STAYED: &str = "Ses versions précédentes sont restées à l'ancienne place.";
 
@@ -632,6 +634,7 @@ pub fn notice(notice: &Notice) -> Phrase {
             " a aussi un travail que vous avez fermé, et qui n'est pas dans le fichier.",
             Some(Button::Reopen),
         ),
+        Notice::Unshown => phrase(None, UNSHOWN, None),
         Notice::Back(name) => bold(
             name,
             " n'avait pas de fichier. Le voici, comme vous l'aviez laissé.",

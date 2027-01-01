@@ -249,7 +249,7 @@ impl Properties {
         ui.add_space(6.0);
         match &own.vlans {
             None => _ = Note::new(Tone::Plain, details::NO_PORT.to_owned()).show(ui, palette),
-            Some(vlans) => self.vlans(ui, see, (id, vlans), asks),
+            Some(vlans) => self.vlans(ui, see, (id, vlans, own.voice.as_ref()), asks),
         }
 
         section(ui, palette);
@@ -417,7 +417,7 @@ impl Properties {
         &mut self,
         ui: &mut Ui,
         see: &See<'_>,
-        (id, own): (&ObjectId, &CableVlans<'_>),
+        (id, own, voice): (&ObjectId, &CableVlans<'_>, Option<&details::CableVoice>),
         asks: &mut Vec<Ask>,
     ) {
         let palette = see.palette;
@@ -440,7 +440,10 @@ impl Properties {
         ui.add_space(ROWS);
 
         let is_typing = self.active.as_ref().is_some_and(|active| {
-            matches!(active.typed.field, Entry::Untagged | Entry::Tagged) && !active.is_intact()
+            matches!(
+                active.typed.field,
+                Entry::Untagged | Entry::Tagged | Entry::Voice(_)
+            ) && !active.is_intact()
         });
         let warn = |text: &String| Note::new(Tone::Warning, text.clone());
         let plain = |text: &String| Note::new(Tone::Plain, text.clone());
@@ -453,6 +456,9 @@ impl Properties {
         }
         notes.extend(others.iter().map(plain));
 
+        if let Some(voice) = voice {
+            return self.cable_pair(ui, see, (id, &own.untagged.text(), voice), notes, asks);
+        }
         let values = [own.untagged.text(), own.tagged.text()];
         let fields = [Entry::Untagged, Entry::Tagged];
         let whole = ui.available_rect_before_wrap();
@@ -630,7 +636,7 @@ fn end_id(link: &ObjectId, side: Side) -> Id {
 }
 
 /// « 10 Bureaux », avec le carré de sa couleur. Ceux qui ne tiennent pas vont à la ligne.
-fn chips(ui: &mut Ui, palette: &Palette, names: &[NamedVlan], more: usize) {
+pub(super) fn chips(ui: &mut Ui, palette: &Palette, names: &[NamedVlan], more: usize) {
     let whole = ui.available_rect_before_wrap();
     let mut at = whole.min;
     let mut height = 0.0_f32;

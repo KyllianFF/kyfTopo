@@ -365,6 +365,11 @@ impl Session {
         !self.kept.unknown_negotiation(bundle).is_empty()
     }
 
+    /// Vrai si son fichier a des réglages que cette version ne montre pas. Ses zones, ses notes, ses images et ses relations n'en sont pas.
+    pub fn has_unshown(&self) -> bool {
+        self.kept.has_unknown()
+    }
+
     /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.
     pub fn set_kept(&mut self, document: Option<Arc<Document>>) {
         self.kept_as = document;

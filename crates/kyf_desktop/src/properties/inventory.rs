@@ -109,6 +109,16 @@ impl Inventory {
         self.back.is_some()
     }
 
+    /// Vrai si Échap vient de refermer la liste de ce champ.
+    pub(super) fn takes_back(&mut self, field: &Entry) -> bool {
+        self.back.take_if(|back| back == field).is_some()
+    }
+
+    /// Ce champ n'a plus le clavier : sa liste se ferme.
+    pub(super) fn leaves(&mut self, field: &Entry) {
+        self.list.take_if(|list| list.field == *field);
+    }
+
     /// Où sont la liste du champ qui a le clavier, et son « Vider pour les 3 ».
     pub(super) fn places(&self) -> [Option<Rect>; 2] {
         [self.list.as_ref().and_then(|list| list.rect), self.empty]
@@ -130,7 +140,19 @@ impl Inventory {
 
 impl Proposals {
     fn found(&self) -> Vec<&Known> {
+        if self.field.is_voice() {
+            return details::proposed_voices(&self.known, &self.typed);
+        }
         details::proposed(&self.known, &self.typed)
+    }
+
+    /// Ce qu'en dit le lecteur d'écran.
+    fn said(&self, found: usize, chosen: Option<&Known>) -> String {
+        if self.field.is_voice() {
+            details::voices_said(found, chosen)
+        } else {
+            details::proposals_said(found, chosen)
+        }
     }
 }
 
@@ -478,7 +500,7 @@ impl Properties {
             Some(all) => (Entry::Details(text, Arc::clone(all)), &**all),
         };
         let id = entry_id(see.work, spot.device, &field);
-        if self.inventory.back.take_if(|back| *back == field).is_some() {
+        if self.inventory.takes_back(&field) {
             // egui le lui a retiré avec Échap.
             let typed = self.typed_in(&field).unwrap_or(spot.value).to_owned();
             enter_field(ui, id, &typed, false);
@@ -533,9 +555,9 @@ impl Properties {
             self.propose(see, &field, devices);
         }
         if response.has_focus() {
-            self.proposals(ui, see, &spot, &field, (&response, rect), asks);
+            self.proposals(ui, see, spot.device, &field, (&response, rect), asks);
         } else {
-            self.inventory.list.take_if(|list| list.field == field);
+            self.inventory.leaves(&field);
         }
     }
 
@@ -586,16 +608,16 @@ impl Properties {
     }
 
     /// Ouvre la liste sous ce champ, pour ce qui y est tapé.
-    fn propose(&mut self, see: &See<'_>, field: &Entry, devices: &[ObjectId]) {
-        let (Entry::Detail(text) | Entry::Details(text, _)) = field else {
-            return;
+    pub(super) fn propose(&mut self, see: &See<'_>, field: &Entry, devices: &[ObjectId]) {
+        let all = || match field {
+            Entry::Detail(text) | Entry::Details(text, _) => {
+                details::known(see.session.document(), *text, devices)
+            }
+            _ => details::voices(see.session.document()),
         };
         let typed = self.typed_in(field).unwrap_or_default().to_owned();
         let before = self.inventory.list.take_if(|list| list.field == *field);
-        let known = before.map_or_else(
-            || details::known(see.session.document(), *text, devices),
-            |list| list.known,
-        );
+        let known = before.map_or_else(all, |list| list.known);
         self.inventory.list = Some(Proposals {
             field: field.clone(),
             known,
@@ -606,7 +628,7 @@ impl Properties {
     }
 
     /// Les flèches du haut et du bas : la valeur suivante s'écrit dans le champ. Au bout, ce qui était tapé revient.
-    fn walk(&mut self, ui: &Ui, see: &See<'_>, id: Id, field: &Entry, devices: &[ObjectId]) {
+    pub(super) fn walk(&mut self, ui: &Ui, see: &See<'_>, id: Id, field: &Entry, devices: &[ObjectId]) {
         let (down, up) = ui.input_mut(|input| {
             (
                 input.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -655,11 +677,11 @@ impl Properties {
     }
 
     /// La liste, sous le champ ou au-dessus. Un clic prend la valeur, et l'écrit.
-    fn proposals(
+    pub(super) fn proposals(
         &mut self,
         ui: &Ui,
         see: &See<'_>,
-        spot: &Spot<'_>,
+        device: &ObjectId,
         field: &Entry,
         (response, rect): (&Response, Rect),
         asks: &mut Vec<Ask>,
@@ -669,7 +691,7 @@ impl Properties {
         };
         let found = list.found();
         let chosen = list.chosen.and_then(|rank| found.get(rank)).copied();
-        let said = details::proposals_said(found.len(), chosen);
+        let said = list.said(found.len(), chosen);
         announce(ui, "valeurs proposées", rect.min, &said);
         if found.is_empty() {
             list.rect = None;
@@ -699,7 +721,7 @@ impl Properties {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     for (rank, known) in found.iter().enumerate() {
                         let is_on = list.chosen == Some(rank);
-                        let line = Line::new(Role::ListBoxOption, &known.value, size.x - LIST_FRAME);
+                        let line = Line::new(Role::ListBoxOption, &known.name, size.x - LIST_FRAME);
                         let line = line.note(&known.times).on(is_on).show(ui, see.palette);
                         if is_on {
                             ui.ctx().accesskit_node_builder(response.id, |node| {
@@ -718,12 +740,21 @@ impl Properties {
             ui.ctx().request_repaint();
         }
         if let Some(text) = taken {
+            if field.is_shared() {
+                // Il attend « Régler », comme ce qui se tape.
+                if let Some(active) = &mut self.active {
+                    (active.typed.text, active.refusal) = (text, None);
+                }
+                self.enters = Some(Enter::Own(field.clone()));
+                ui.ctx().request_repaint();
+                return;
+            }
             // Le clavier reste dans le champ : on peut continuer avec Tab.
             self.active = None;
             self.enters = Some(Enter::Own(field.clone()));
             asks.push(Ask::Write(Typed {
                 work: see.work,
-                device: spot.device.clone(),
+                device: device.clone(),
                 field: field.clone(),
                 text,
             }));

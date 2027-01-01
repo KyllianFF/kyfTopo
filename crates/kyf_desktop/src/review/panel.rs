@@ -14,8 +14,8 @@ use eframe::egui::{
     text::LayoutJob,
     vec2,
 };
-use kyf_app::plan::Version;
-use kyf_app::review::{self as engine, Finding, texts};
+use kyf_app::review::{self as engine, Finding, ignored, texts};
+use kyf_app::session::Session;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ const ASIDE: f32 = 20.0;
 /// Au-dessus et au-dessous du titre d'un groupe.
 const GROUP: (f32, f32) = (9.0, 3.0);
 /// Taille de la raison, puis entre deux paragraphes d'un point.
-const REASON: f32 = 13.0;
+pub(super) const REASON: f32 = 13.0;
 const UNDER: f32 = 2.0;
 /// Hauteurs de ligne : un titre, une raison, et le pied.
 const LINES: (f32, f32, f32) = (18.0, 18.0, 17.0);
@@ -71,6 +71,8 @@ pub struct List {
     /// Combien sont mesurées, depuis le début. Plus loin, seules celles qui se sont vues le sont.
     known: usize,
     offset: f32,
+    /// Le point qui montre ses boutons, et ce qu'ils ajoutent à sa hauteur.
+    opened: Option<(usize, f32)>,
 }
 
 impl List {
@@ -85,7 +87,23 @@ impl List {
             self.of = Some((Arc::clone(review), width, density));
             self.heights = vec![GUESS; review.findings.len()];
             self.known = 0;
+            self.opened = None;
         }
+    }
+
+    /// Le point choisi montre ses boutons : sa hauteur et celle du précédent changent. `more` : ce que les siens y ajoutent.
+    fn opens(&mut self, chosen: Option<(usize, f32)>) {
+        if self.opened == chosen {
+            return;
+        }
+        for (own, sign) in [(self.opened, -1.0), (chosen, 1.0)] {
+            if let Some((rank, more)) = own
+                && let Some(height) = self.heights.get_mut(rank)
+            {
+                *height += sign * more;
+            }
+        }
+        self.opened = chosen;
     }
 
     /// Où commence le point de ce rang.
@@ -95,6 +113,9 @@ impl List {
 
     fn measure(&mut self, ui: &Ui, all: &[Finding], rank: usize, width: f32) {
         self.heights[rank] = Laid::new(ui, (all, rank), all.len(), width, Color32::PLACEHOLDER).height();
+        if let Some((_, more)) = self.opened.filter(|(own, _)| *own == rank) {
+            self.heights[rank] += more;
+        }
     }
 
     /// Mesure la suite, sans dépasser le temps d'une image. Ce qui se voit ne bouge pas : rend le défilement qui l'y garde.
@@ -134,6 +155,11 @@ impl List {
     }
 }
 
+/// Où commencent les textes des points, quand il y en a tant.
+fn indent(count: usize) -> f32 {
+    marks::width(&count.to_string()) + BESIDE_NUMBER
+}
+
 /// Un point mis en page.
 struct Laid {
     /// Le titre du groupe, devant le premier.
@@ -148,7 +174,7 @@ struct Laid {
 impl Laid {
     /// `count` : combien de points a la liste entière. Les textes de tous commencent au même endroit.
     fn new(ui: &Ui, (all, rank): (&[Finding], usize), count: usize, width: f32, ink: Color32) -> Self {
-        let indent = marks::width(&count.to_string()) + BESIDE_NUMBER;
+        let indent = indent(count);
         let finding = &all[rank];
         let topic = finding.rule.topic();
         let opens = rank == 0 || all[rank - 1].rule.topic() != topic;
@@ -177,7 +203,7 @@ impl Laid {
 }
 
 /// Un texte qui passe à la ligne, avec ses morceaux en gras.
-fn wrapped(ui: &Ui, parts: &[(&str, FontId, Color32)], line: f32, width: f32) -> Arc<Galley> {
+pub(super) fn wrapped(ui: &Ui, parts: &[(&str, FontId, Color32)], line: f32, width: f32) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
     for (text, font, color) in parts {
@@ -225,14 +251,8 @@ fn outages(
 
 impl Review {
     /// Le pose s'il se voit. `rises` : de combien il est encore sous sa place. Rend ce qu'il demande.
-    /// `now` : la version du document.
-    pub fn show(
-        &mut self,
-        ui: &Ui,
-        palette: &Palette,
-        rises: f32,
-        (is_empty, now): (bool, Version),
-    ) -> Option<Ask> {
+    pub fn show(&mut self, ui: &Ui, palette: &Palette, rises: f32, session: &Session) -> Option<Ask> {
+        let (is_empty, now) = (session.document().devices().is_empty(), session.version());
         let is_stale = self.checker.is_stale(now);
         if is_stale {
             // « Rien trouvé » ne se lit plus : ce n'est peut-être plus vrai.
@@ -261,25 +281,66 @@ impl Review {
                 let count = listed.map_or(0, |review| review.findings.len());
                 ask = self.head(ui, palette, head, (count, room.is_below));
                 let body = rect.with_min_y(head.bottom());
-                match listed {
+                let unsaid = found.as_ref().map_or(0, |review| {
+                    // Un mot que cette version ne connaît pas est bien une négociation.
+                    let all = review.unsaid.iter();
+                    all.filter(|own| !session.has_newer_negotiation(own)).count()
+                });
+                let unsaid = texts::unsaid(unsaid);
+                let (body, resumed) = match &found {
                     Some(review) => {
-                        let foot = foot(ui, palette, body, review, is_stale);
-                        let body = body.with_max_y(foot);
-                        let chosen = if room.is_below {
-                            self.single(ui, palette, body, review)
-                        } else {
-                            self.list(ui, palette, body, review)
+                        // Dans une fenêtre étroite, il suit le point : la place est à lui et à ses boutons.
+                        let foot = match listed.filter(|_| !room.is_below) {
+                            Some(review) => {
+                                let told = (&**review, unsaid.as_deref(), is_stale);
+                                let top = body.bottom() - foot_height(ui, palette, body.width(), told);
+                                foot(ui, palette, body.with_min_y(top.round()), told)
+                            }
+                            None => body.bottom(),
                         };
-                        ask = ask.or(chosen.map(Ask::Choose));
+                        let body = body.with_max_y(foot);
+                        let (top, ask) =
+                            self.group(ui, palette, body, review, (session.changes(), room.is_below));
+                        (body.with_max_y(top), ask)
+                    }
+                    None => (body, None),
+                };
+                ask = ask.or(resumed);
+                match listed {
+                    Some(_) if body.height() < 1.0 => {}
+                    Some(review) => {
+                        let chosen = if room.is_below {
+                            self.single(
+                                ui,
+                                palette,
+                                body,
+                                (review, session),
+                                (unsaid.as_deref(), is_stale),
+                            )
+                        } else {
+                            self.list(ui, palette, body, (review, session))
+                        };
+                        ask = ask.or(chosen);
                     }
                     None => {
-                        self.page(ui, palette, body, (found.as_deref(), is_empty, is_stale));
+                        self.page(
+                            ui,
+                            palette,
+                            body,
+                            (found.as_deref(), unsaid.as_deref(), is_empty, is_stale),
+                        );
                         if self.enters && (found.is_some() || is_empty || self.checker.has_failed()) {
                             // Pas de liste où aller : la croix est le seul arrêt.
                             self.enters = false;
                             let is_free = !ui.ctx().text_edit_focused();
-                            if let Some(close) = self.own.last().filter(|_| is_free) {
-                                ui.memory_mut(|memory| memory.request_focus(*close));
+                            let has_group = found.as_ref().is_some_and(|review| !review.ignored.is_empty());
+                            let home = if has_group {
+                                Some(super::acts::group_id())
+                            } else {
+                                self.cross
+                            };
+                            if let Some(home) = home.filter(|_| is_free) {
+                                ui.memory_mut(|memory| memory.request_focus(home));
                             }
                         }
                     }
@@ -320,11 +381,7 @@ impl Review {
         if !takes || focused.is_some_and(|id| self.holds(id)) {
             return;
         }
-        let home = if has_list {
-            Some(list_id())
-        } else {
-            self.own.last().copied()
-        };
+        let home = if has_list { Some(list_id()) } else { self.cross };
         if let Some(home) = home {
             ui.memory_mut(|memory| memory.request_focus(home));
         }
@@ -404,7 +461,9 @@ impl Review {
             }
         }
         let close = Button::glyph(texts::CLOSE, Glyph::Close).tip("Fermer (Échap)");
-        if square(self, 0.0, close).clicked() {
+        let close = square(self, 0.0, close);
+        self.cross = Some(close.id);
+        if close.clicked() {
             ask = Some(Ask::Close { by_key });
         }
         ask
@@ -447,14 +506,20 @@ impl Review {
         ui: &mut Ui,
         palette: &Palette,
         rect: Rect,
-        review: &Arc<engine::Review>,
-    ) -> Option<usize> {
+        (review, session): (&Arc<engine::Review>, &Session),
+    ) -> Option<Ask> {
         let (all, count) = (&review.findings, review.findings.len());
         let (mut child, has_keyboard) = self.list_ui(ui, rect, count);
         let inner = rect.shrink2(vec2(1.0, 0.0));
         child.set_clip_rect(inner.intersect(ui.clip_rect()));
         let width = inner.width();
         self.list.suit(&child, review, width);
+        let opened = self.chosen().and_then(|rank| Some((rank, all.get(rank)?)));
+        let opened = opened.map(|own| {
+            let room = width - PAD.0 - ASIDE - indent(count);
+            (own.0, super::acts::height(&child, session.document(), own, room))
+        });
+        self.list.opens(opened);
         let moved = self.list.go_on(&child, all, width);
         if let Some(offset) = moved {
             self.list.offset = offset;
@@ -473,7 +538,7 @@ impl Review {
         if let Some(offset) = wanted {
             scroll = scroll.vertical_scroll_offset(offset);
         }
-        let mut pressed = None;
+        let mut asked = None;
         let out = scroll.show_viewport(&mut child, |ui, seen| {
             let origin = ui.max_rect().min;
             let (mut rank, mut top) = (0, 0.0);
@@ -484,10 +549,8 @@ impl Review {
             while rank < count && top < seen.bottom() {
                 let place = pos2(origin.x, origin.y + top);
                 let room = (place, ui.max_rect().width(), width);
-                let (height, is_pressed) = self.point(ui, palette, room, (all, rank), has_keyboard);
-                if is_pressed {
-                    pressed = Some(rank);
-                }
+                let (height, own) = self.point(ui, palette, room, (all, rank, session), has_keyboard);
+                asked = asked.or(own);
                 self.list.heights[rank] = height;
                 top += height;
                 rank += 1;
@@ -499,7 +562,7 @@ impl Review {
         });
         scroll_edge(&child, palette, &out);
         self.list.offset = out.state.clamped_offset().y;
-        pressed
+        asked
     }
 
     /// Fenêtre étroite : un point à la fois.
@@ -508,8 +571,9 @@ impl Review {
         ui: &mut Ui,
         palette: &Palette,
         rect: Rect,
-        review: &Arc<engine::Review>,
-    ) -> Option<usize> {
+        (review, session): (&Arc<engine::Review>, &Session),
+        (unsaid, is_stale): (Option<&str>, bool),
+    ) -> Option<Ask> {
         let all = &review.findings;
         let (mut child, has_keyboard) = self.list_ui(ui, rect, all.len());
         scroll_style(&mut child, palette, 6.0);
@@ -519,33 +583,43 @@ impl Review {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
         let rank = self.spot.rank;
-        let mut is_pressed = false;
+        let mut asked = None;
         let out = scroll.show(&mut child, |ui| {
             let (place, width) = (ui.max_rect().min, ui.max_rect().width());
             let height;
-            (height, is_pressed) = self.point(
+            (height, asked) = self.point(
                 ui,
                 palette,
                 (place, width, rect.width()),
-                (all, rank),
+                (all, rank, session),
                 has_keyboard,
             );
-            ui.allocate_rect(Rect::from_min_size(place, vec2(1.0, height)), Sense::hover());
+            let told = (&**review, unsaid, is_stale);
+            let foot_height = foot_height(ui, palette, rect.width(), told);
+            // Au bas de la place s'il y tient, sinon sous le point.
+            let top = (place.y + height)
+                .max(place.y + rect.height() - foot_height)
+                .round();
+            let under = Rect::from_min_size(pos2(place.x, top), vec2(rect.width(), foot_height));
+            foot(ui, palette, under, told);
+            let whole = top + foot_height - place.y;
+            ui.allocate_rect(Rect::from_min_size(place, vec2(1.0, whole)), Sense::hover());
         });
         scroll_edge(&child, palette, &out);
-        is_pressed.then_some(rank)
+        asked
     }
 
     /// Un point, et le titre de son groupe s'il l'ouvre. `width` : sa largeur, puis celle où ses textes se mettent en page. Rend sa
-    /// hauteur, et vrai si l'on vient de le cliquer.
+    /// hauteur, et ce que l'on y demande : le choisir, ou l'un de ses boutons. Ils se voient quand il est choisi, et toujours dans une
+    /// fenêtre étroite, où il est seul.
     fn point(
-        &self,
-        ui: &Ui,
+        &mut self,
+        ui: &mut Ui,
         palette: &Palette,
         (at, wide, width): (egui::Pos2, f32, f32),
-        (all, rank): (&[Finding], usize),
+        (all, rank, session): (&[Finding], usize, &Session),
         has_keyboard: bool,
-    ) -> (f32, bool) {
+    ) -> (f32, Option<Ask>) {
         let finding = &all[rank];
         // Dans une fenêtre étroite, le titre de son groupe se montre toujours.
         let alone = self.room.is_some_and(|room| room.is_below);
@@ -560,14 +634,22 @@ impl Review {
         } else {
             Laid::new(ui, (all, rank), all.len(), width, Color32::PLACEHOLDER)
         };
-        let (height, start) = (laid.height(), laid.group_height());
+        let is_current = rank == self.spot.rank;
+        let is_chosen = is_current && self.spot.is_chosen;
+        let acts = (is_chosen || alone).then(|| {
+            let room = width - PAD.0 - ASIDE - laid.indent;
+            (
+                super::acts::height(ui, session.document(), (rank, finding), room),
+                room,
+            )
+        });
+        let more = acts.map_or(0.0, |(more, _)| more);
+        let (height, start) = (laid.height() + more, laid.group_height());
         if let Some(group) = &laid.group {
             let at = at + vec2(PAD.0, GROUP.0);
             ui.painter().galley(at, Arc::clone(group), palette.second);
         }
         let place = Rect::from_min_max(at + vec2(0.0, start), at + vec2(wide, height));
-        let is_current = rank == self.spot.rank;
-        let is_chosen = is_current && self.spot.is_chosen;
         let id = list_id().with(&finding.id);
         let response = ui.interact(place, id, Sense::CLICK);
         let spoken = texts::spoken(rank, finding);
@@ -610,13 +692,21 @@ impl Review {
             ui.painter().galley(at, text, second);
             at.y = bottom;
         }
+        let pressed = acts.and_then(|(_, room)| {
+            let ink = if is_chosen { palette.on_active } else { palette.ink };
+            let whole = (session.document(), session.changes());
+            self.acts(ui, (palette, ink), whole, (at, room), (rank, finding))
+        });
         let line = Stroke::new(1.0, palette.outline);
         ui.painter().hline(place.x_range(), place.bottom() - 0.5, line);
         if is_current && has_keyboard && self.rings {
             let ring = Stroke::new(2.0, palette.focus);
             ui.painter().rect_stroke(row, 0, ring, StrokeKind::Inside);
         }
-        (height, response.clicked())
+        (
+            height,
+            pressed.or(response.clicked().then_some(Ask::Choose(rank))),
+        )
     }
 
     /// Ce qui se lit quand il n'y a pas de point.
@@ -625,7 +715,7 @@ impl Review {
         ui: &mut Ui,
         palette: &Palette,
         rect: Rect,
-        (found, is_empty, is_stale): (Option<&engine::Review>, bool, bool),
+        (found, unsaid, is_empty, is_stale): (Option<&engine::Review>, Option<&str>, bool, bool),
     ) {
         let builder = UiBuilder::new().max_rect(rect.shrink2(vec2(1.0, 1.0)));
         let mut child = ui.new_child(builder.scope_id(Id::unique("Page de la revue")));
@@ -649,7 +739,14 @@ impl Review {
                     // Après un changement, « Rien trouvé » n'est plus sûr, même un instant.
                     plain(ui, texts::BUSY);
                 } else if let Some(review) = found {
-                    title(ui, texts::NOTHING);
+                    title(
+                        ui,
+                        if review.ignored.is_empty() {
+                            texts::NOTHING
+                        } else {
+                            ignored::NOTHING_ELSE
+                        },
+                    );
                     let (start, all) = texts::checks(review.outages);
                     plain(ui, start);
                     ui.scope(|ui| {
@@ -663,6 +760,9 @@ impl Review {
                     }
                     if review.is_part {
                         plain(ui, texts::PART);
+                    }
+                    if let Some(unsaid) = unsaid {
+                        plain(ui, unsaid);
                     }
                     paragraph(
                         ui,
@@ -683,32 +783,48 @@ impl Review {
 
 /// Le pied d'une liste : ce que la revue cherche, et ce qu'elle n'a pas pu vérifier. Toujours visible. Rend où il commence. `is_stale` :
 /// le schéma vient de changer ; il ne dit alors que le calcul en cours, à la même hauteur, pour que la liste ne bouge pas.
-fn foot(ui: &mut Ui, palette: &Palette, rect: Rect, review: &engine::Review, is_stale: bool) -> f32 {
-    let inner = rect.shrink2(FOOT);
-    let text = texts::foot(review);
-    let last = [(text.as_str(), regular(SMALL), palette.second)];
-    let first = outages(review, SMALL, palette.second);
-    let all = first.iter().map(<[_; 3]>::as_slice).chain([last.as_slice()]);
-    let heights = all
-        .clone()
-        .map(|parts| wrapped(ui, parts, LINES.2, inner.width()).size().y);
-    let height: f32 = heights.map(|height| height + BESIDE).sum::<f32>() - BESIDE;
-    let top = (rect.bottom() - height - 2.0 * FOOT.y).round();
-    let place = Rect::from_min_max(pos2(inner.left(), top + FOOT.y), inner.max);
+fn foot(ui: &mut Ui, palette: &Palette, rect: Rect, told: Told<'_>) -> f32 {
     let builder = UiBuilder::new()
-        .max_rect(place)
+        .max_rect(rect.shrink2(FOOT))
         .scope_id(Id::unique("Pied de la revue"));
     let mut child = ui.new_child(builder);
     child.spacing_mut().item_spacing = vec2(0.0, BESIDE);
-    if is_stale {
+    if told.2 {
         let busy = [(texts::BUSY, regular(SMALL), palette.second)];
         paragraph(&mut child, &busy, LINES.2, 0.0);
     } else {
-        for parts in all {
+        foot_texts(palette, told, |parts| {
             paragraph(&mut child, parts, LINES.2, 0.0);
-        }
+        });
     }
     let line = Stroke::new(1.0, palette.outline);
-    ui.painter().hline(rect.x_range(), top + 0.5, line);
-    top
+    ui.painter().hline(rect.x_range(), rect.top() + 0.5, line);
+    rect.top()
+}
+
+/// Ce que dit le pied : la revue, le conseil sur les négociations non précisées, et si tout cela est peut-être ancien.
+type Told<'a> = (&'a engine::Review, Option<&'a str>, bool);
+
+/// Les paragraphes du pied, l'un après l'autre.
+fn foot_texts(
+    palette: &Palette,
+    (review, unsaid, _): Told<'_>,
+    mut each: impl FnMut(&[(&str, FontId, Color32)]),
+) {
+    if let Some(first) = outages(review, SMALL, palette.second) {
+        each(&first);
+    }
+    if let Some(text) = unsaid {
+        each(&[(text, regular(SMALL), palette.second)]);
+    }
+    each(&[(&texts::foot(review), regular(SMALL), palette.second)]);
+}
+
+/// Sa hauteur, marges comprises. La même quand un calcul attend : rien ne saute.
+fn foot_height(ui: &Ui, palette: &Palette, width: f32, told: Told<'_>) -> f32 {
+    let mut height = 2.0 * FOOT.y - BESIDE;
+    foot_texts(palette, told, |parts| {
+        height += wrapped(ui, parts, LINES.2, width - 2.0 * FOOT.x).size().y + BESIDE;
+    });
+    height.round()
 }

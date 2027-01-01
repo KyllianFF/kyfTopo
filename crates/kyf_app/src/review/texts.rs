@@ -4,6 +4,7 @@
 
 use super::{Finding, Outages, Review};
 use crate::texts::count;
+use kyf_model::{Document, ObjectId, one_line};
 
 /// Son bouton et son titre.
 pub const NAME: &str = "Revue";
@@ -47,16 +48,21 @@ pub fn checks(outages: Outages) -> (&'static str, &'static [&'static str]) {
     const ADDRESSES: &str = "deux équipements avec la même adresse ;";
     match outages {
         Outages::Checked => (
-            "kyfTopo vérifie trois choses :",
+            "kyfTopo vérifie quatre choses :",
             &[
                 ADDRESSES,
                 "des VLAN différents aux deux bouts d'un câble ;",
+                "deux bouts d'un agrégat qui ne s'accordent pas ;",
                 "un équipement dont la panne coupe plusieurs parties du réseau.",
             ],
         ),
         Outages::NoInternet | Outages::Unlinked | Outages::Elsewhere => (
-            "kyfTopo vérifie deux choses :",
-            &[ADDRESSES, "des VLAN différents aux deux bouts d'un câble."],
+            "kyfTopo vérifie trois choses :",
+            &[
+                ADDRESSES,
+                "des VLAN différents aux deux bouts d'un câble ;",
+                "deux bouts d'un agrégat qui ne s'accordent pas.",
+            ],
         ),
     }
 }
@@ -95,15 +101,27 @@ pub fn foot(review: &Review) -> String {
     };
     let end = if review.is_part { ", sur cette page." } else { "." };
     format!(
-        "kyfTopo cherche seulement : les adresses en double, les VLAN différents aux deux bouts d'un câble{outages}{end}"
+        "kyfTopo cherche seulement : les adresses en double, les VLAN différents aux deux bouts d'un câble, les agrégats qui ne s'accordent pas{outages}{end}"
     )
+}
+
+/// Un seul conseil pour tous les agrégats dont la négociation n'est pas dite. `None` : aucun.
+pub fn unsaid(bundles: usize) -> Option<String> {
+    let (which, it) = match bundles {
+        0 => return None,
+        1 => ("1 agrégat".to_owned(), "le"),
+        _ => (format!("{} agrégats", count(bundles)), "les"),
+    };
+    Some(format!(
+        "Négociation non précisée sur {which} : pour {it} vérifier aussi, choisissez-la dans « Agrégats »."
+    ))
 }
 
 /// Ce qu'un lecteur d'écran dit quand le nombre de points a changé.
 pub fn said(review: &Review) -> String {
     let count = match (review.findings.len(), review.outages) {
-        (0, Outages::Checked) => "trois",
-        (0, _) => "deux",
+        (0, Outages::Checked) => "quatre",
+        (0, _) => "trois",
         (points, _) => return format!("{}.", counted(points)),
     };
     let part = if review.is_part {
@@ -111,8 +129,29 @@ pub fn said(review: &Review) -> String {
     } else {
         String::new()
     };
-    format!("Rien trouvé parmi les {count} vérifications.{part}")
+    let start = if review.ignored.is_empty() {
+        "Rien trouvé"
+    } else {
+        "Rien d'autre"
+    };
+    format!("{start} parmi les {count} vérifications.{part}")
 }
+
+/// Le bouton qui mène à cet agrégat : le nom de son équipement, puis ce qu'en dit le lecteur d'écran. `None` s'il n'est plus là.
+pub fn bundle(document: &Document, (device, bundle): &(ObjectId, ObjectId)) -> Option<(String, String)> {
+    let device = super::name(document.device(device)?);
+    let bundle = document.aggregates().iter().find(|own| own.id == *bundle)?;
+    let spoken = match &*one_line(&bundle.name) {
+        "" => format!("Régler l'agrégat de {device}"),
+        name => format!("Régler l'agrégat {name} de {device}"),
+    };
+    Some((device, spoken))
+}
+
+/// Le bouton en tête des propriétés ouvertes depuis un point.
+pub const BACK: &str = "Revue";
+/// Ce qu'en dit le lecteur d'écran.
+pub const BACK_SPOKEN: &str = "Revenir à la revue";
 
 /// Un point, pour un lecteur d'écran. `rank` part de zéro.
 pub fn spoken(rank: usize, finding: &Finding) -> String {

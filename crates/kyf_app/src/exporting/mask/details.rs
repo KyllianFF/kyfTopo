@@ -261,6 +261,8 @@ impl Mask {
 
     pub(super) fn ignored(&mut self, all: &mut [Ignored]) {
         for Ignored { rule, objects: _ } in all {
+            // L'empreinte d'une adresse la dirait à qui les essaierait toutes.
+            *rule = crate::review::ignored::bare(rule).to_owned();
             self.free(rule, MAX_RULE);
         }
     }

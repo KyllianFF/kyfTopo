@@ -1,4 +1,6 @@
 mod failure;
+mod ignored;
+mod negotiation;
 mod texts;
 mod vlan;
 
@@ -50,7 +52,9 @@ fn whole(document: Document) -> Review {
             placed.is_empty() != is_address && (!is_address || placed.into_iter().eq(&finding.devices)),
             "{finding:?}"
         );
-        assert!(finding.between.is_empty() || finding.rule == Rule::VlanMismatch);
+        let is_pair = matches!(finding.rule, Rule::VlanMismatch | Rule::Negotiation);
+        assert!(finding.between.is_empty() || is_pair);
+        assert_eq!(finding.bundles.len() == 2, finding.rule == Rule::Negotiation);
         let ranks: Vec<_> = finding.devices.iter().map(|id| document.rank(id)).collect();
         assert!(
             ranks.iter().all(Option::is_some) && ranks.is_sorted_by(|a, b| a < b),

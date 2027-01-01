@@ -130,6 +130,13 @@ impl Form {
     }
 }
 
+/// Où est un VLAN : les câbles qui le portent, puis les ports dont il est le VLAN voix.
+#[derive(Clone, Default)]
+struct Place {
+    cables: Option<String>,
+    voice: Option<[String; 3]>,
+}
+
 /// Le panneau, d'une image à l'autre. Rien n'en est gardé d'un lancement à l'autre.
 #[derive(Default)]
 pub struct Vlans {
@@ -140,7 +147,7 @@ pub struct Vlans {
     seen: Option<(Work, Version, Arc<details::Vlans>)>,
     /// La ligne dépliée, et où est ce VLAN.
     open: Option<VlanId>,
-    place: Option<(VlanId, Version, Option<String>)>,
+    place: Option<(VlanId, Version, Place)>,
     /// Où s'arrête le clavier dans la liste, et dans celle des VLAN pas déclarés.
     row: Option<VlanId>,
     carried: Option<VlanId>,

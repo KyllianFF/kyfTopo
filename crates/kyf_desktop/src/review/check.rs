@@ -132,11 +132,21 @@ impl Checker {
         }
         let seen = match self.seen {
             Some(seen) if seen.work == work && seen.version == version => seen,
-            Some(seen) if seen.work == work => Seen {
-                version,
-                due: now + CALM,
-                ..seen
-            },
+            Some(seen) if seen.work == work => {
+                // Ignorer ou reprendre un point, ou l'annuler, se voit tout de suite : rien n'est à recalculer pour cela.
+                let ignored = session.document().ignored();
+                if let Some((_, found)) = &mut self.found
+                    && let Some(sorted) = found.sorted_out(ignored)
+                {
+                    *found = Arc::new(sorted);
+                    changes = true;
+                }
+                Seen {
+                    version,
+                    due: now + CALM,
+                    ..seen
+                }
+            }
             _ => {
                 // Un autre schéma : rien de celui d'avant ne reste, même un instant.
                 let is_known = self.found.as_ref().is_some_and(|(own, _)| *own == version);

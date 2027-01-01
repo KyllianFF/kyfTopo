@@ -11,11 +11,12 @@
 //!
 //! Un agrégat a ses propres VLAN, qui remplacent ceux de ses interfaces : ses câbles ne font qu'un point.
 
+use super::ignored::{Cause, point};
 use super::{Finding, Part, Rule, is_aside, name, part};
 use kyf_layout::BOTH_ENDS;
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature, PortVlans,
-    VlanId, VlanList, one_line,
+    Aggregate, Cited, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature,
+    PortVlans, VlanId, VlanList, one_line,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -59,10 +60,25 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             (None, None) => format!("vlan:{}", link.id),
             _ => format!("vlan:{}+{}", written(a.owner()), written(b.owner())),
         };
-        if used.contains(&id) {
+        let is_again = used.contains(&id);
+        if is_again {
             id = format!("{id}+{}", link.id);
         }
         used.insert(id.clone());
+        let mut sides = [(a.cited(), a.print()), (b.cited(), b.print())];
+        if !is_grouped {
+            sides = sides.map(|(_, print)| (link.id.clone(), print));
+        }
+        // Tiré en sens contraire, ou rangé autrement, c'est le même.
+        sides.sort_unstable();
+        let print = format!("{} | {}", sides[0].1, sides[1].1);
+        let mut cited: Vec<ObjectId> = sides.into_iter().map(|(id, _)| id).collect();
+        cited.dedup();
+        if is_again {
+            // Le même agrégat a déjà un point : celui-ci s'ignore à part.
+            cited.push(link.id.clone());
+        }
+        let cited = cited.into_iter().map(|object| Cited { object, port: None });
         found.push(Finding {
             id,
             rule: Rule::VlanMismatch,
@@ -72,6 +88,9 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             devices: devices.into_iter().map(|device| device.id.clone()).collect(),
             links: vec![link.id.clone()],
             places: Vec::new(),
+            bundles: Vec::new(),
+            point: point(Rule::VlanMismatch, cited.collect(), Cause::Same(&print)),
+            rank: 0,
         });
     }
     found
@@ -103,6 +122,21 @@ impl<'a> Side<'a> {
             .aggregate
             .map_or(&self.port.name, |aggregate| &aggregate.name);
         Some(one_line(own)).filter(|name| !name.trim().is_empty())
+    }
+
+    /// Ce qui le désigne dans le fichier.
+    fn cited(&self) -> ObjectId {
+        let own = self.aggregate.map_or(&self.device.id, |aggregate| &aggregate.id);
+        own.clone()
+    }
+
+    /// Tout ce qu'il dit de ses VLAN, et qui compte ici.
+    fn print(&self) -> String {
+        let way = self.way();
+        let number = |vlan: Option<VlanId>| vlan.map_or_else(String::new, |vlan| vlan.to_string());
+        let tagged = way.tagged().map(VlanList::to_string).unwrap_or_default();
+        let (own, voice) = (number(self.vlans.untagged), number(voice(self.vlans)));
+        format!("{own}/{tagged}/{voice}/{}", way.relays)
     }
 
     /// Ce qu'il dit.

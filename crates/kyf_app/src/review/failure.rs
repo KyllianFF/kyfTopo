@@ -13,10 +13,11 @@
 //! tiennent à tout ce qui les relie ; sans câble vers le réseau, au poste d'à côté : un PC derrière son téléphone. Voir [`relays`] pour
 //! les exceptions.
 
+use super::ignored::{Cause, point};
 use super::{Finding, Outages, Part, Rule, is_aside, name, part};
 use crate::addresses::{is_pairing, is_together};
 use crate::texts::count;
-use kyf_model::{Device, Document, Medium, ObjectId};
+use kyf_model::{Cited, Device, Document, Medium, ObjectId};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -85,6 +86,16 @@ pub(super) fn find(document: &Document) -> (Vec<Finding>, Outages) {
             devices: vec![device.id.clone()],
             links: Vec::new(),
             places: Vec::new(),
+            bundles: Vec::new(),
+            point: point(
+                Rule::SinglePoint,
+                vec![Cited {
+                    object: device.id.clone(),
+                    port: None,
+                }],
+                Cause::AtMost(losses[rank].devices),
+            ),
+            rank: 0,
         }
     };
     (found.into_iter().map(finding).collect(), Outages::Checked)
