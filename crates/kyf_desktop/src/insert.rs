@@ -146,7 +146,7 @@ impl Insert {
         let screen = ui.max_rect().shrink(EDGE);
         let start = open.from.as_ref().and_then(|id| session.document().device(id));
         // Où tomberait l'équipement. Sans départ, personne ne le montre.
-        let fall = start.map(|_| landing(open.here.map(|here| here.plan), session));
+        let fall = start.map(|start| landing(open.here.map(|here| here.plan), Some(&start.id), session));
         let around = fall.map(|fall| {
             let new = ghost::place(fall, session, corner);
             let own = open.from.as_ref().and_then(|id| places(session, id, corner));
@@ -194,7 +194,7 @@ impl Insert {
             aimed,
             has_keyboard,
         } = area.inner;
-        let at = open.here.map(|here| here.plan);
+        let pointed = open.here.map(|here| here.plan);
         if let (Some((kind, ports)), Some(fall), Some(start)) = (aimed, fall, start) {
             self.ghost = Some(Ghost {
                 kind,
@@ -216,7 +216,8 @@ impl Insert {
         }
         let wanted = wanted.map(|(kind, is_linked)| Wanted {
             kind,
-            at,
+            // Relié, il tombe là où l'aperçu le montre.
+            at: if is_linked { fall } else { pointed },
             from: from.filter(|_| is_linked),
         })?;
         self.has_linked = wanted.from.is_some();

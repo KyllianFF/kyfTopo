@@ -6,6 +6,7 @@
 //! Un geste retient des identifiants et des places de départ : chaque image repart d'elles, jamais de l'image d'avant.
 
 mod connect;
+mod free;
 mod hand;
 mod magnet;
 mod place;
@@ -13,18 +14,20 @@ mod select;
 mod swap;
 
 pub use connect::{Cable, Grip, Tip};
+pub(crate) use free::Taken;
 pub use magnet::{GRID, MAGNET};
+pub(crate) use place::seen;
 pub use place::{Offer, landing, offer};
 pub use select::START;
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{self, Clipboard};
 use crate::session::{Insets, Refused, Session};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::{self, Notice};
 use connect::Grips;
 use hand::Pan;
 use kyf_catalog::DeviceKind;
-use kyf_edit::{Command, PlugPort, PortMenu, Refusal, Side};
+use kyf_edit::{PlugPort, PortMenu, Refusal, Side};
 use kyf_model::{MAX_COORDINATE, Medium, ObjectId};
 use kyf_scene::{Point, Rect};
 use place::Placing;
@@ -513,7 +516,7 @@ impl Tools {
         had_cable
     }
 
-    /// Pose un équipement à cette place du plan ; sans place, au milieu de l'écran.
+    /// Pose un équipement à cette place du plan, ou à la plus proche où il ne recouvre rien ; sans place, au milieu de l'écran.
     pub fn pose(&mut self, kind: &DeviceKind, at: Option<Point>, session: &mut Session) -> Effect {
         let done = self.settle(session).and_then(|()| place::pose(kind, at, session));
         match done {
@@ -1049,9 +1052,7 @@ impl Tools {
                 }
             }
             Action::Duplicate => {
-                let objects = session.selection().to_vec();
-                if session.play(&Command::Duplicate { objects })?.is_some() {
-                    session.show_selection();
+                if clipboard::duplicate(session)? {
                     return Ok(Effect::Say(texts::duplicated()));
                 }
             }

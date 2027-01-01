@@ -62,11 +62,16 @@ fn une_tuile_armee_suit_le_pointeur_s_aligne_et_se_pose_au_clic() {
 }
 
 #[test]
-fn une_tuile_se_pose_meme_par_dessus_un_equipement() {
+fn une_tuile_visee_sur_un_equipement_se_pose_a_cote() {
     let mut bench = Bench::new(trio(), 1.0);
     bench.tools.arm(kind("nas"), &mut bench.session);
+    bench.move_to(0.0, 0.0);
+    // L'aperçu s'écarte avant le clic, et rien ne dit qu'il s'aligne.
+    let (_, at) = bench.tools.preview().unwrap();
+    assert!(at.x.abs().max(at.y.abs()) >= 60.0, "{at:?}");
+    assert_eq!(bench.tools.guides().count(), 0);
     bench.click(0.0, 0.0);
-    assert_eq!(bench.places()[3], (0.0, 0.0));
+    assert_eq!(bench.places()[3], (at.x, at.y));
     assert_eq!(bench.places()[0], (0.0, 0.0));
 }
 
@@ -266,11 +271,14 @@ fn copier_coller_garde_les_cables_et_se_decale() {
     assert_eq!(text, "A\r\nB");
     // L'original peut partir.
     bench.key(Mods::NONE, Key::Delete);
-    for rank in 0..2 {
+    // Le premier au milieu ; le suivant un peu plus loin, et sans recouvrir le premier.
+    for (rank, by) in [(0.0, 0.0), (28.0, 108.0)].into_iter().enumerate() {
         bench.key(Mods::CTRL, Key::Char('v'));
         let added = &bench.places()[1 + 2 * rank..];
-        let by = 28.0 * rank as f64;
-        assert_eq!(added, [(-200.0 + by, -65.0 + by), (200.0 + by, 65.0 + by)]);
+        assert_eq!(
+            added,
+            [(-200.0 + by.0, -65.0 + by.1), (200.0 + by.0, 65.0 + by.1)]
+        );
     }
     assert_eq!(names(&bench.session), ["A copie 2", "B copie 2"]);
     assert_eq!(bench.session.document().links().len(), 2);
@@ -284,7 +292,7 @@ fn copier_coller_garde_les_cables_et_se_decale() {
     bench.key(Mods::CTRL, Key::Char('d'));
     assert_eq!(bench.places()[6], (330.0, 470.0));
     bench.key(Mods::CTRL, Key::Char('v'));
-    assert_eq!(bench.places()[7], (28.0, 28.0));
+    assert_eq!(bench.places()[7], (28.0, 108.0));
     assert_eq!(names(&bench.session), ["C copie 3"]);
 }
 
