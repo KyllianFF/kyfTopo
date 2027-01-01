@@ -25,10 +25,11 @@ use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
     Folders, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
+use kyf_app::settings::Change;
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
 use kyf_app::texts::Notice;
-use kyf_app::tools::Tools;
+
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -58,6 +59,8 @@ enum Purpose {
     Export(Format),
     /// Le fichier d'une ligne des récents, qui n'est plus à sa place.
     FindRecent(RecentId),
+    /// Le dossier par défaut des réglages.
+    Folder,
 }
 
 /// Ce que l'utilisateur vient de faire, pour ne pas poser une question au milieu.
@@ -123,6 +126,8 @@ pub(super) struct Files {
     before_import: Option<Option<egui::Id>>,
     /// Ce qui le reprend à l'image suivante.
     keyboard_back: Option<egui::Id>,
+    /// Si ce n'est plus là, il va à « ··· ».
+    or_more: bool,
     /// Celui qui se voit à la dernière image.
     shown: Option<Work>,
     /// kyfTopo a le clavier.
@@ -163,6 +168,7 @@ impl Files {
             exported: None,
             before_import: None,
             keyboard_back: None,
+            or_more: false,
             shown: None,
             is_active: true,
             is_leaving: false,
@@ -244,6 +250,8 @@ impl App {
     /// Lit les réglages de ces dossiers, et y garde ceux que l'on change. Avant la première image.
     pub fn set_settings(&mut self, folders: &Folders, ctx: &Context) {
         self.settings = Settings::start(folders, ctx);
+        self.give_settings();
+        self.say_lost_settings();
     }
 
     /// Fixe la date du jour, pour les essais : les heures s'écrivent alors à celle de Greenwich.
@@ -585,6 +593,7 @@ impl App {
         for event in events {
             if matches!(event, Told::Said(_, kyf_app::tabs::Notice::AlreadyOpen(_))) {
                 self.home.close();
+                self.drop_settings();
             }
             match event {
                 Told::Arrived(work) => {
@@ -592,6 +601,7 @@ impl App {
                     let tab = self.open.tabs.get(work);
                     if tab.is_some_and(|tab| !tab.is_blank()) {
                         self.home.close();
+                        self.drop_settings();
                     }
                     self.files.fresh.push(work);
                 }
@@ -608,7 +618,7 @@ impl App {
         self.files.fresh.retain(|work| !is_fresh(work));
         let has_hands = self.tools.cable().is_some() || self.tools.placing().is_some();
         if self.tools.is_busy() || has_hands || self.tools.swaps().is_some() {
-            self.tools = Tools::default();
+            self.tools.reset();
         }
         self.put_away();
         self.carries = false;
@@ -657,7 +667,8 @@ impl App {
 
     /// Les touches des fichiers et des onglets, avant tout le monde : elles valent aussi dans un champ, et le plan ne les voit pas.
     pub(super) fn file_keys(&mut self, ui: &Ui) {
-        let (ctx, is_home) = (ui.ctx(), self.home.is_open());
+        let (ctx, is_page) = (ui.ctx(), self.preferences.is_open());
+        let is_home = self.home.is_open() && !is_page;
         let mut actions = Vec::new();
         // Ce qui suit Ctrl+F à la même image est pour le champ, qui n'est pas encore là.
         let (mut finds, mut typed) = (false, String::new());
@@ -696,7 +707,7 @@ impl App {
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         if self.asks() {
             shield(ctx);
-        } else if is_home {
+        } else if is_home || is_page {
             // Le clavier revient à une ligne quand son menu se ferme : la touche qui y a choisi ne l'ouvre pas.
             ctx.input_mut(|input| input.events.retain(|event| !is_held(event)));
         }
@@ -722,7 +733,10 @@ impl App {
         }
         for action in actions {
             egui::Popup::close_all(ctx);
-            if action == Action::Find {
+            if action == Action::Find && self.preferences.is_open() {
+                self.preferences.find(&typed);
+                ctx.request_repaint();
+            } else if action == Action::Find {
                 self.find(ctx, &typed);
             } else {
                 self.act_on_files(action, ctx);
@@ -751,6 +765,24 @@ impl App {
         let now = self.open.now(ctx);
         self.files.hands.demands = true;
         ctx.request_repaint();
+        if action == Action::Settings {
+            return self.turn_settings(ctx);
+        }
+        // Dans les paramètres non plus. Changer d'onglet ramène à celui que l'on regardait.
+        if self.preferences.is_open() {
+            match action {
+                Action::Open => {}
+                Action::New | Action::ReopenTab => self.drop_settings(),
+                Action::NextTab | Action::PreviousTab => {
+                    if self.open.shown().is_some() {
+                        self.drop_settings();
+                        self.home.close();
+                    }
+                    return;
+                }
+                _ => return,
+            }
+        }
         // Sur l'accueil, aucun schéma ne se voit : rien ne s'y enregistre, et rien ne s'y ferme.
         let is_home = self.home.is_open();
         if is_home {
@@ -919,6 +951,7 @@ impl App {
                 let folder = self.open.shown().and_then(|work| folder(work).0);
                 Wanted::Export(folder, self.files.export_name.clone(), format)
             }
+            Purpose::Folder => Wanted::Folder(self.settings.now().folder.clone()),
         };
         let (sender, answer) = channel();
         self.files.asked = Some((purpose, answer));
@@ -931,6 +964,16 @@ impl App {
                 ctx.request_repaint();
             }),
         );
+    }
+
+    /// Fait choisir le dossier par défaut.
+    pub(super) fn choose_folder(&mut self, ctx: &Context) {
+        self.ask_windows(Purpose::Folder, ctx);
+    }
+
+    /// Rend le clavier à ce qui l'avait, dès que cela se dessine de nouveau. `or_more` : si ce n'est plus là, il va à « ··· ».
+    pub(super) fn give_back_keyboard(&mut self, id: egui::Id, or_more: bool) {
+        (self.files.keyboard_back, self.files.or_more) = (Some(id), or_more);
     }
 
     /// Fait chercher le fichier de cette ligne.
@@ -974,6 +1017,12 @@ impl App {
                     self.files.hands.demands = true;
                     let open = self.open_files();
                     self.asking.export.place(ctx, path, open);
+                }
+            }
+            Purpose::Folder => {
+                let folder = paths.into_iter().next();
+                if let Some(folder) = folder.filter(|folder| folder.is_absolute()) {
+                    self.change(Change::Folder(Some(folder)), ctx);
                 }
             }
             Purpose::Find(work) => {
@@ -1038,6 +1087,7 @@ impl App {
             ctx.request_repaint();
             match ask {
                 strip::Ask::Show(work) => {
+                    self.drop_settings();
                     self.home.close();
                     if self.open.shown() != Some(work) {
                         self.leave_plan(ctx);
@@ -1162,6 +1212,7 @@ impl App {
                 is_active: self.files.is_active,
             },
             finds: has_loupe.then(|| self.search.is_open()),
+            has_gear: self.home.is_open() && !self.preferences.is_open(),
             menu,
         };
         let asks = self.files.title_bar.show(ui, see, self.asking.is_open());
@@ -1170,6 +1221,7 @@ impl App {
                 title::Ask::Home => self.go_home(ui.ctx()),
                 title::Ask::Find if self.search.close() => ui.ctx().request_repaint(),
                 title::Ask::Find => self.find(ui.ctx(), ""),
+                title::Ask::Settings => self.turn_settings(ui.ctx()),
                 title::Ask::Tab(ask) => self.act_on_tabs(vec![ask], ui.ctx()),
             }
         }
@@ -1182,6 +1234,11 @@ impl App {
             .shown()
             .filter(|_| !self.home.is_open())
             .map(Tab::name);
+        let name = if self.preferences.is_open() {
+            Some(kyf_app::settings::page::NAME.to_owned())
+        } else {
+            name
+        };
         let title = name.map_or_else(|| "kyfTopo".to_owned(), |name| format!("{name} – kyfTopo"));
         if title != self.files.title {
             ui.ctx().send_viewport_cmd(ViewportCommand::Title(title.clone()));
@@ -1205,7 +1262,12 @@ impl App {
         if let Some(before) = self.files.keyboard_back.take()
             && !asking.is_open()
         {
-            ctx.memory_mut(|memory| memory.request_focus(before));
+            if std::mem::take(&mut self.files.or_more) && ctx.read_response(before).is_none() {
+                self.files.title_bar.enters_more = true;
+                ctx.request_repaint();
+            } else {
+                ctx.memory_mut(|memory| memory.request_focus(before));
+            }
         }
         if asking.has_file() && self.files.before_import.is_none() {
             self.files.before_import = Some(ctx.memory(|memory| memory.focused()));
@@ -1224,6 +1286,7 @@ impl App {
         match answer {
             Answer::Question(question, button) => self.reply(&question, button, ctx),
             Answer::Recovery(decided) => self.recover(&decided, ctx),
+            Answer::Setting(button) => self.answer_setting(button, ctx),
             Answer::Import(importing::Answer::Choose) => {
                 self.files.hands.demands = true;
                 self.ask_windows(Purpose::Import, ctx);

@@ -19,7 +19,7 @@ const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
 
 /// Le schéma du siège, dans une fenêtre de cette taille.
-fn siege(builder: HarnessBuilder<App>) -> Bench {
+pub(super) fn siege(builder: HarnessBuilder<App>) -> Bench {
     let mut bench = Bench::with(builder, Sample::Siege);
     bench
         .window
@@ -50,7 +50,7 @@ fn ready(bench: &mut Bench) {
 }
 
 /// Par le bouton de la barre, ou par « ··· » s'il n'y est pas.
-fn begin(bench: &mut Bench) {
+pub(super) fn begin(bench: &mut Bench) {
     bench.window.run();
     if !has(&bench.window, EXPORT) {
         bench.window.get_by_label("Autres commandes").click();
@@ -82,7 +82,7 @@ fn choose(bench: &mut Bench, card: &str, line: &str) {
 }
 
 /// Le nom entier de la case qui commence par « Masquer » et finit ainsi.
-fn to_hide(window: &Window, end: &str) -> String {
+pub(super) fn to_hide(window: &Window, end: &str) -> String {
     let nodes = window.root().children_recursive();
     let mut labels = nodes.filter_map(|node| node.accesskit_node().label());
     labels

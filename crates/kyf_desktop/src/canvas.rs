@@ -11,6 +11,7 @@ use crate::input;
 use crate::menu;
 use crate::plug;
 use crate::relief::{self, FRAME, MARKS, Raised, Relief, kept};
+use crate::settings;
 use crate::still::{self, Still};
 use crate::theme::{self, Palette};
 use eframe::egui::{
@@ -649,8 +650,8 @@ impl Canvas {
     ) {
         let ctx = ui.ctx();
         let view = session.view();
-        // Zéro : l'utilisateur ne veut pas d'animations. `native` le lit dans Windows.
-        let still = ui.style().animation_time == 0.0;
+        // Zéro : l'utilisateur ne veut pas d'animations. Windows le dit, ou le réglage ; et lui peut ne vouloir que les essentielles.
+        let still = ui.style().animation_time == 0.0 || !settings::has_relief(ctx);
         self.relief.update(
             session.plan(),
             session.focus(),
@@ -683,7 +684,9 @@ impl Canvas {
             steps: Vec::new(),
         };
         let painter = ui.painter_at(rect);
-        painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
+        if settings::has_grid(ctx) {
+            painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
+        }
         let relief = &self.relief;
         let plan = session.plan();
         let mut painted = 0;

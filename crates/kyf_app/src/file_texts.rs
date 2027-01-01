@@ -267,6 +267,10 @@ pub enum Button {
     GoBack,
     /// [`crate::tabs::Tabs::forget_recent`].
     Forget,
+    /// Effacer les versions anciennes de tous les schémas : [`crate::tabs::Tabs::thin_versions`].
+    EraseVersions,
+    /// Ne garder que tant de versions de chaque schéma.
+    KeepFewer(usize),
 }
 
 const ELSEWHERE: Button = Button::SaveAs("Enregistrer ailleurs…");
@@ -310,6 +314,8 @@ impl Button {
             Self::OpenBeside => "Ouvrir à côté",
             Self::GoBack => "Revenir à cette version",
             Self::Forget => "Retirer de la liste",
+            Self::EraseVersions => "Effacer",
+            Self::KeepFewer(_) => "En garder moins",
         }
     }
 
@@ -327,7 +333,14 @@ impl Button {
     pub fn is_dangerous(self) -> bool {
         matches!(
             self,
-            Self::Replace | Self::InClear | Self::Lose | Self::Erase | Self::EraseKept | Self::EraseFile
+            Self::Replace
+                | Self::InClear
+                | Self::Lose
+                | Self::Erase
+                | Self::EraseKept
+                | Self::EraseFile
+                | Self::EraseVersions
+                | Self::KeepFewer(_)
         )
     }
 }
@@ -552,6 +565,7 @@ pub fn notice(notice: &Notice) -> Phrase {
         Notice::Saved(name) => bold(name, " est enregistré.", None),
         Notice::Reloaded(name) => bold(name, " a changé ailleurs. Voici la nouvelle version.", None),
         Notice::AlreadyOpen(name) => bold(name, ALREADY_OPEN, None),
+        Notice::Thinned(erased) => crate::settings::page::erased(*erased),
         Notice::VersionsStayed(name, was_open, _) => {
             let found = if *was_open {
                 ALREADY_OPEN
@@ -759,6 +773,11 @@ pub struct Asked {
     pub keyboard: Button,
     /// Une ligne dessous.
     pub help: Option<String>,
+}
+
+/// Une question d'une autre page.
+pub(crate) fn question(title: &str, text: &str, buttons: &[Button], keyboard: Button) -> Asked {
+    asked(title, text, buttons, keyboard)
 }
 
 fn asked(title: &str, text: &str, buttons: &[Button], keyboard: Button) -> Asked {
@@ -1036,9 +1055,13 @@ pub fn version_line(version: &Past) -> String {
     why.to_owned()
 }
 
-/// Au pied du panneau des versions.
-pub const KEPT_VERSIONS: &str = "Gardées sur ce poste, même sans le fichier : les 50 dernières, puis une par jour pendant 30 jours. Environ \
-     500\u{a0}Mo au plus, tous schémas réunis.";
+/// Au pied du panneau des versions. `count` : combien s'en gardent.
+pub fn kept_versions(count: usize) -> String {
+    spaced(&format!(
+        "Gardées sur ce poste, même sans le fichier : les {count} dernières, puis une par jour pendant 30 jours. Environ 500\u{a0}Mo au \
+         plus, tous schémas réunis."
+    ))
+}
 
 /// Un travail à reprendre.
 #[derive(Clone, Debug, PartialEq, Eq)]

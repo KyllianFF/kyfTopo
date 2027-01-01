@@ -108,6 +108,8 @@ pub enum Ask {
     Open,
     /// Importer un dessin d'un autre programme.
     Import,
+    /// Ouvrir les paramètres.
+    Settings,
     /// Partir de ce modèle.
     Model(Sample),
     /// Lire l'aperçu gardé sur ce poste.
@@ -2216,6 +2218,12 @@ pub fn more(ui: &mut Ui, palette: &Palette, asks: &mut Vec<Ask>) {
     menu_rule(ui, palette, MENU);
     menu_title(ui, palette, texts::MODELS, MENU);
     models_menu(ui, palette, asks);
+    menu_rule(ui, palette, MENU);
+    let keys = key(Action::Settings);
+    let settings = Line::new(Role::MenuItem, kyf_app::settings::page::NAME, MENU).key(&keys);
+    if settings.show(ui, palette).clicked() {
+        asks.push(Ask::Settings);
+    }
     dress(ui, palette, MENU);
 }
 

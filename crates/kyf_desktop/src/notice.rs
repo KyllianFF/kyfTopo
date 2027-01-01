@@ -203,6 +203,11 @@ impl Notices {
         self.put(notice, None, None, Turn::Now, None);
     }
 
+    /// La même chose, quand rien d'autre ne le redira : elle attend son tour, et aucun changement de schéma ne l'efface.
+    pub fn insist(&mut self, notice: Notice) {
+        self.put(notice, None, None, Turn::Last, None);
+    }
+
     fn put(
         &mut self,
         notice: Notice,

@@ -2,7 +2,10 @@
 
 use crate::faux_disque::{Breakdown, FakeDisk, When};
 use crate::fils::Folder;
-use kyf_app::settings::{Change, Keeper, Settings, SettingsFile, Theme};
+use kyf_app::display::Level;
+use kyf_app::exporting::mask::Hidden;
+use kyf_app::model::CableShape;
+use kyf_app::settings::{Change, Keeper, Motion, NewLook, Settings, SettingsFile, Theme};
 use kyf_storage::SystemDisk;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -18,7 +21,7 @@ fn theme(disk: &FakeDisk) -> Theme {
 }
 
 fn keep(disk: &FakeDisk, theme: Theme) -> bool {
-    file().keep(disk, Change::Theme(theme))
+    file().keep(disk, &Change::Theme(theme))
 }
 
 fn page(disk: &FakeDisk) -> Value {
@@ -46,6 +49,119 @@ fn chaque_theme_se_garde_et_se_relit() {
         assert_eq!(theme(&disk), wanted);
         assert_eq!(page(&disk), json!({ "version": 1, "theme": word }));
     }
+}
+
+/// Chaque réglage se garde, se relit, et laisse les autres comme ils sont. Les valeurs de départ sont celles d'avant la page.
+#[test]
+fn chaque_reglage_se_garde_et_se_relit() {
+    let start = Settings::default();
+    assert_eq!(
+        (start.text_size, start.motion, start.kept_versions),
+        (100, Motion::All, 50)
+    );
+    assert!(start.has_grid && start.snaps && start.folder.is_none());
+    assert!(!start.hidden.any() && !start.is_hidden_lost);
+    assert_eq!(
+        start.look,
+        NewLook {
+            shape: CableShape::Straight,
+            level: Level::All
+        }
+    );
+    let folder = std::env::temp_dir().join("Schémas d'essai");
+    let hidden = Hidden {
+        names: false,
+        addresses: true,
+    };
+    let disk = FakeDisk::default();
+    let mut expected = Settings::default();
+    for change in [
+        Change::Theme(Theme::Dark),
+        Change::TextSize(130),
+        Change::Motion(Motion::Essential),
+        Change::Grid(false),
+        Change::Snap(false),
+        Change::Shape(CableShape::Curved),
+        Change::Level(Level::Addresses),
+        Change::Folder(Some(folder.clone())),
+        Change::KeptVersions(200),
+        Change::Hidden(hidden),
+    ] {
+        assert!(file().keep(&disk, &change), "{change:?}");
+        expected.apply(&change);
+        assert_eq!(file().read(&disk), expected, "{change:?}");
+    }
+    assert_eq!(expected.hidden, hidden);
+    // Revenir au dossier de toujours ne laisse pas son chemin dans le fichier.
+    assert!(file().keep(&disk, &Change::Folder(None)));
+    assert!(file().read(&disk).folder.is_none());
+    assert!(!page(&disk).to_string().contains("essai"));
+    let traced = format!("{expected:?} {:?}", Change::Folder(Some(folder)));
+    assert!(!traced.contains("essai"), "{traced}");
+}
+
+/// Un réglage qui ne veut rien dire vaut la valeur de départ, et ne coûte pas les autres.
+#[test]
+fn une_valeur_impossible_vaut_celle_de_depart() {
+    let disk = FakeDisk::default();
+    let odd = json!({
+        "version": 1, "theme": "dark", "textSize": 1_000, "animations": 3, "showGrid": "non", "snap": null,
+        "cables": "ronds", "labels": [], "folder": "ailleurs",
+    });
+    disk.put(FILE, odd.to_string().as_bytes());
+    let expected = Settings {
+        theme: Theme::Dark,
+        ..Settings::default()
+    };
+    assert_eq!(file().read(&disk), expected);
+}
+
+/// Un choix de confidentialité perdu se dit, et tout se masque jusqu'au choix suivant, même d'un lancement à l'autre. De même, le plus de
+/// versions reste : une erreur n'en efface aucune.
+#[test]
+fn un_choix_perdu_se_dit_et_masque_tout() {
+    let all = Hidden {
+        names: true,
+        addresses: true,
+    };
+    let huge = vec![b' '; 64 * 1024 + 1];
+    for broken in [b"{".to_vec(), huge] {
+        let disk = FakeDisk::default();
+        disk.put(FILE, &broken);
+        let lost = |kept: usize| {
+            let read = file().read(&disk);
+            assert!(read.is_hidden_lost);
+            assert_eq!((read.hidden, read.kept_versions), (all, kept));
+        };
+        lost(200);
+        // Changer autre chose récrit le fichier : ce qui est perdu le reste.
+        assert!(keep(&disk, Theme::Dark));
+        lost(200);
+        assert!(file().keep(&disk, &Change::KeptVersions(50)));
+        lost(50);
+        let chosen = Hidden::default();
+        assert!(file().keep(&disk, &Change::Hidden(chosen)));
+        let read = file().read(&disk);
+        assert!(!read.is_hidden_lost);
+        assert_eq!((read.hidden, read.theme), (chosen, Theme::Dark));
+    }
+    // Un seul des deux est illisible : tout se masque, comme le dit la page.
+    let disk = FakeDisk::default();
+    disk.put(
+        FILE,
+        br#"{"hideNames":false,"hideAddresses":"oui","keptVersions":7}"#,
+    );
+    let read = file().read(&disk);
+    assert!(read.is_hidden_lost);
+    assert_eq!(read.hidden, all);
+    assert_eq!(read.kept_versions, 200);
+    // Le disque ne répond pas : on n'en sait rien non plus.
+    disk.put(FILE, br#"{"hideNames":true}"#);
+    disk.hold(FILE, true);
+    assert!(file().read(&disk).is_hidden_lost);
+    disk.hold(FILE, false);
+    let read = file().read(&disk);
+    assert!(read.hidden.names && !read.hidden.addresses && !read.is_hidden_lost);
 }
 
 /// Abîmé ou trop profond : les valeurs de départ, sans rien toucher. Il n'est mis de côté qu'au premier changement.
@@ -105,7 +221,13 @@ fn un_fichier_trop_gros_ne_se_garde_pas() {
         assert_eq!(disk.content(FILE).unwrap().len(), size);
         if !is_read {
             assert!(keep(&disk, Theme::Dark));
-            assert_eq!(page(&disk), json!({ "version": 1, "theme": "dark" }));
+            assert_eq!(
+                page(&disk),
+                json!({
+                    "version": 1, "theme": "dark",
+                    "keptVersions": null, "hideNames": null, "hideAddresses": null,
+                })
+            );
             assert!(aside(&disk).is_empty());
         }
     }
@@ -117,7 +239,7 @@ fn un_fichier_trop_gros_ne_se_garde_pas() {
     huge.set_len(200 * 1024 * 1024).unwrap();
     drop(huge);
     let file = SettingsFile::new(place.clone());
-    assert!(file.keep(&SystemDisk, Change::Theme(Theme::Dark)));
+    assert!(file.keep(&SystemDisk, &Change::Theme(Theme::Dark)));
     assert_eq!(file.read(&SystemDisk).theme, Theme::Dark);
     let all = std::fs::read_dir(&place).unwrap().map(|entry| entry.unwrap());
     assert!(all.map(|entry| entry.metadata().unwrap().len()).sum::<u64>() < 1_000);
@@ -219,11 +341,11 @@ fn deux_fenetres_la_derniere_gagne() {
     assert!(keep(&disk, Theme::Light));
     let (one, other) = (file(), file());
     assert_eq!(one.read(&disk), other.read(&disk));
-    assert!(one.keep(&disk, Change::Theme(Theme::Dark)));
+    assert!(one.keep(&disk, &Change::Theme(Theme::Dark)));
     let mut all = page(&disk);
     all["grid"] = json!(true);
     disk.put(FILE, all.to_string().as_bytes());
-    assert!(other.keep(&disk, Change::Theme(Theme::System)));
+    assert!(other.keep(&disk, &Change::Theme(Theme::System)));
     assert_eq!(
         page(&disk),
         json!({ "version": 1, "theme": "system", "grid": true })

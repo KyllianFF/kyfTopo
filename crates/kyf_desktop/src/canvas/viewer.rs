@@ -3,6 +3,7 @@
 use super::{Brush, MARGIN, Mesh, Screen, grid, on_window};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
+use crate::settings;
 use crate::theme::Palette;
 use eframe::egui::{Rect, Stroke, StrokeKind, Theme, Ui};
 use kyf_app::device_side;
@@ -76,7 +77,9 @@ impl Viewer {
         };
         let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
         painter.rect_filled(rect, 0, brush.color(Token::Plan));
-        painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
+        if settings::has_grid(ctx) {
+            painter.add(grid(&brush.screen, rect, brush.color(Token::Grid)));
+        }
         let shown = session
             .shown(MARGIN, 0.0, |_| false)
             .filter(|shown| !shown.covered);

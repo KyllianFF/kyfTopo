@@ -71,6 +71,44 @@ fn step(session: &Session) -> Command {
     Command::Move { objects, by }
 }
 
+/// Le réglage garde plus de versions ; les effacer laisse la dernière, le dit, et le panneau ouvert suit. Le fichier n'est pas touché.
+#[test]
+fn les_versions_se_pesent_et_s_effacent_sur_demande() {
+    let mut world = start(&bytes(small(1)));
+    assert_eq!(world.tabs.kept_versions(), 50);
+    world.tabs.set_kept_versions(200);
+    assert_eq!(world.tabs.kept_versions(), 200);
+    for rank in 0..3_u8 {
+        world.pass(minutes(11));
+        world.edit(20.0 + f64::from(rank));
+        world.pass(s(10));
+    }
+    let before = lines(&world);
+    assert!(before.len() > 2, "{before:?}");
+    world.pass(minutes(2));
+    assert!(world.tabs.weight().is_none());
+    world.tabs.weigh_versions();
+    world.pass(ms(100));
+    let weight = world.tabs.weight().unwrap();
+    assert_eq!(weight.spare, before.len() - 1);
+    assert!(weight.bytes > 0);
+    assert_eq!(lines(&world), before, "peser n'efface rien");
+    world.said();
+
+    let file = world.disk.content(A).unwrap();
+    world.tabs.thin_versions();
+    world.pass(ms(100));
+    let gone = before.len() - 1;
+    let said = world.said();
+    assert!(
+        matches!(&*said, [Notice::Thinned(erased)] if (erased.gone, erased.left) == (gone, 0)),
+        "{said:?}"
+    );
+    assert_eq!(lines(&world), before[..1]);
+    assert_eq!(world.tabs.weight().unwrap().spare, 0);
+    assert_eq!(world.disk.content(A).unwrap(), file);
+}
+
 /// Critère 50, avec un fichier ordinaire, puis avec un titre et de l'inconnu que l'état présent n'a plus.
 #[test]
 fn revenir_puis_annuler_rend_l_etat_d_avant_a_l_octet() {

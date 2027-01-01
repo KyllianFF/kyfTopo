@@ -256,9 +256,24 @@ pub struct Tools {
     /// Espace est tenue. Vrai si elle a servi de main : elle ne choisit alors rien.
     space: Option<bool>,
     scrolls: bool,
+    /// Rien ne s'aligne seul : le réglage. C'est alors comme si Alt était toujours tenue.
+    is_loose: bool,
 }
 
 impl Tools {
+    /// Aligne seul ce que l'on pose et ce que l'on déplace, ou non : le réglage « Aimantation ».
+    pub fn set_snap(&mut self, snaps: bool) {
+        self.is_loose = !snaps;
+    }
+
+    /// Repart de rien, comme dans une fenêtre neuve. Le réglage reste.
+    pub fn reset(&mut self) {
+        *self = Self {
+            is_loose: self.is_loose,
+            ..Self::default()
+        };
+    }
+
     /// L'outil en main.
     pub fn tool(&self) -> Tool {
         self.tool
@@ -736,6 +751,10 @@ impl Tools {
     fn follow(&mut self, session: &mut Session) -> Result<Effect, Refused> {
         session.set_apart(self.cable.as_ref().and_then(Cable::detached));
         let at = self.at;
+        let mods = Mods {
+            alt: self.mods.alt || self.is_loose,
+            ..self.mods
+        };
         let is_far = |from: &Point| (at.x - from.x).hypot(at.y - from.y) > START;
         match &mut self.hand {
             Some((_, Hand::Aim { pressed, pan })) => {
@@ -748,11 +767,11 @@ impl Tools {
             }
             Some((_, Hand::Pull(pressed, has_moved))) => *has_moved |= is_far(pressed),
             Some((_, Hand::Pan(pan))) => pan.follow(self.at, session),
-            Some((_, Hand::Select(hold))) => hold.follow(self.at, self.mods, session)?,
+            Some((_, Hand::Select(hold))) => hold.follow(self.at, mods, session)?,
             Some((_, Hand::Menu(_) | Hand::Place | Hand::Nothing)) | None => {}
         }
         if let Some(placing) = &mut self.placing {
-            placing.follow(self.is_over.then_some(self.at), self.mods, session);
+            placing.follow(self.is_over.then_some(self.at), mods, session);
         }
         Ok(Effect::None)
     }
@@ -1091,7 +1110,8 @@ impl Tools {
             | Action::NextTab
             | Action::PreviousTab
             | Action::TabEarlier
-            | Action::TabLater => {}
+            | Action::TabLater
+            | Action::Settings => {}
         }
         Ok(Effect::None)
     }

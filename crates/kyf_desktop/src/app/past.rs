@@ -56,6 +56,7 @@ impl App {
             .unwrap_or_default();
         let (open, versions, now) = (&self.open, &mut self.versions, self.open.date());
         let can_go_back = open.tabs.can_go_back();
+        let kept = kyf_app::file_texts::kept_versions(open.tabs.kept_versions());
         let asks = open.tabs.history().map(|history| {
             open.dated(|clock| {
                 let see = See {
@@ -63,6 +64,7 @@ impl App {
                     name: &name,
                     now,
                     clock,
+                    kept: &kept,
                     is_asking,
                     can_go_back,
                 };

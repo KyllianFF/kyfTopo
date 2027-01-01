@@ -1,8 +1,8 @@
 # 20. Les réglages du poste
 
-**Statut :** accepté, 1er janvier 2027. Le thème est le premier réglage gardé ; les autres de la planche 4A suivront dans le même fichier.
+**Statut :** accepté, 1er janvier 2027. Complété le même jour avec la page « Paramètres » (planche 4A).
 
-**Décision.** Un seul fichier, `%LOCALAPPDATA%\kyfTopo\reglages\reglages.json`, écrit par `kyf_storage`. Il ne porte ni schéma, ni adresse, ni chemin.
+**Décision.** Un seul fichier, `%LOCALAPPDATA%\kyfTopo\reglages\reglages.json`, écrit par `kyf_storage`. Il ne porte ni schéma, ni adresse. Un seul chemin peut y être : le dossier par défaut, si l'utilisateur en choisit un. Il reste sur ce poste, et n'est écrit dans aucun journal.
 
 - **Il se lit comme s'il venait d'ailleurs.** Au-delà de 64 Ko, il n'est pas lu. Un mot inconnu vaut la valeur de départ ; chaque réglage se lit seul, et n'en perd pas un autre.
 - **Ce que l'on ne comprend pas reste** : les champs d'une version plus récente, et son numéro.
@@ -11,6 +11,18 @@
 - **La fenêtre n'attend le disque qu'au lancement**, avant de se montrer : sa première image est déjà dans le bon thème. Les changements s'écrivent sur un fil à part ; la fermeture leur laisse deux secondes.
 - **Au départ, le thème est celui de Windows**, et le suit s'il change. Le contraste élevé de Windows passe avant tout choix.
 
-**Écarté.** Le registre, et un fichier à côté du programme. Un message quand le fichier est abîmé, ou un mot inconnu : il n'y a qu'un thème à rechoisir.
+- **La page ne montre que ce qui a un effet.** Une catégorie sans réglage n'existe pas. Tout prend effet tout de suite, sans « Appliquer ».
+- **La forme des câbles et les étiquettes valent pour les schémas neufs.** Un schéma ouvert, un fichier et un modèle gardent ce qu'ils montrent : un réglage de ce poste ne modifie jamais un fichier.
+- **La taille du texte ne coupe pas la fenêtre.** Si la fenêtre est trop petite pour la taille choisie, elle montre la plus grande qui tient, et la page le dit. Le choix reste.
+- **Windows passe avant pour les animations** : s'il demande de les couper, elles le sont, quel que soit le réglage.
 
-**Seulement pour le thème.** Revenir sans le dire à la valeur de départ n'est admis que pour lui. Dès qu'un réglage touche à la sécurité ou à la vie privée, comme « masquer par défaut », l'application devra dire qu'il a été perdu.
+**Un réglage perdu.** Revenir sans le dire à la valeur de départ n'est admis que si rien ne peut se perdre ni se montrer par erreur. Deux réglages font exception, quand leur valeur ne se comprend pas ou que le fichier ne se lit pas :
+
+- « Masqué d'office à l'export » : tout se masque. L'application le dit au lancement, et la page tant que l'utilisateur n'a pas choisi.
+- « Versions gardées » : le plus grand nombre proposé vaut, pour n'effacer aucune version que l'utilisateur voulait garder.
+
+Récrire le fichier pour un autre réglage garde cette marque : ce qui est perdu le reste.
+
+**Effacer des versions.** En garder moins, ou « Effacer des versions… », demande d'abord : rien ne les rend. L'effacement laisse à chaque schéma sa dernière version, et tout ce qui a moins d'une minute. Il ne touche à aucun fichier de l'utilisateur, ni aux brouillons.
+
+**Écarté.** Le registre, et un fichier à côté du programme. Un message quand le reste du fichier est abîmé : il n'y a qu'un thème ou une taille à rechoisir.

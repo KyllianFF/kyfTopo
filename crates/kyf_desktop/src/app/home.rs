@@ -22,6 +22,7 @@ impl App {
 
     /// Mène à l'accueil. Les schémas restent ouverts, chacun au même endroit de son plan.
     pub fn go_home(&mut self, ctx: &Context) {
+        self.drop_settings();
         self.leave_plan(ctx);
         eframe::egui::Popup::close_all(ctx);
         self.arrive_home(true);
@@ -91,6 +92,7 @@ impl App {
             Ask::New => self.act_on_files(Action::New, ctx),
             Ask::Open => self.act_on_files(Action::Open, ctx),
             Ask::Import => self.import(ctx),
+            Ask::Settings => self.turn_settings(ctx),
             Ask::Model(sample) => {
                 self.start_from(sample, ctx);
                 self.home.close();

@@ -545,6 +545,27 @@ fn alt_agit_sans_bouger_la_souris() {
     assert_eq!(bench.session.dragged(), Some(Point::new(40.0, 40.0)));
 }
 
+/// « Aimantation » éteinte vaut Alt tenue, pour ce que l'on déplace et pour ce que l'on pose. Elle le reste quand les outils repartent de
+/// rien.
+#[test]
+fn sans_aimantation_tout_va_au_pixel_pres() {
+    let mut bench = Bench::new(trio(), 1.0);
+    bench.tools.set_snap(false);
+    bench.tools.reset();
+    bench.press(0.0, 0.0);
+    bench.move_to(47.0, 33.0);
+    assert_eq!(bench.session.dragged(), Some(Point::new(47.0, 33.0)));
+    bench.release(47.0, 33.0);
+    bench
+        .tools
+        .arm(kyf_app::catalog::find("nas").unwrap(), &mut bench.session);
+    bench.move_to(407.0, 293.0);
+    assert_eq!(bench.tools.preview().unwrap().1, Point::new(407.0, 293.0));
+    bench.tools.set_snap(true);
+    bench.tick(0.016);
+    assert_eq!(bench.tools.preview().unwrap().1, Point::new(400.0, 300.0));
+}
+
 /// 720 pixels par seconde au bord, quel que soit le nombre d'images.
 #[test]
 fn pres_du_bord_le_plan_defile_a_la_meme_vitesse() {

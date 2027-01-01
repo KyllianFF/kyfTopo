@@ -58,6 +58,8 @@ pub struct See<'a> {
     pub now: Duration,
     /// La même, pour les dates.
     pub clock: Clock<'a>,
+    /// Combien de versions se gardent.
+    pub kept: &'a str,
     /// Une question est posée par-dessus.
     pub is_asking: bool,
     /// Voir [`kyf_app::tabs::Tabs::can_go_back`].
@@ -305,7 +307,7 @@ impl Versions {
                 painter.galley(at.min, title, palette.ink);
                 let foot = lay(
                     ui,
-                    file_texts::KEPT_VERSIONS,
+                    see.kept,
                     regular(SMALL),
                     palette.second,
                     rect.width() - 2.0 * SIDE,
@@ -373,7 +375,7 @@ impl Versions {
                     let at = pos2(rect.left() + SIDE, top + 12.0);
                     let place = Rect::from_min_size(at, foot.size());
                     let node = ui.interact(place, ui.scope_id().with("pied"), Sense::hover());
-                    node.widget_info(|| WidgetInfo::labeled(Role::Label, true, file_texts::KEPT_VERSIONS));
+                    node.widget_info(|| WidgetInfo::labeled(Role::Label, true, see.kept));
                     painter.galley(at, foot, palette.second);
                 }
                 let side = 28.0;

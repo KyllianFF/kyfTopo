@@ -28,6 +28,8 @@ mod home;
 mod importing;
 #[path = "kept.rs"]
 mod kept;
+#[path = "preferences.rs"]
+mod preferences;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]
