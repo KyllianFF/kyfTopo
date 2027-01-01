@@ -1,6 +1,7 @@
 //! La session : le schéma ouvert, ses changements, la vue et la recherche. Aucune bibliothèque d'interface ici.
 
 pub mod clipboard;
+pub mod details;
 pub mod exporting;
 pub mod file_texts;
 pub mod files;
@@ -22,8 +23,10 @@ pub mod trial;
 pub use kyf_catalog as catalog;
 /// Ce qui se demande à un schéma, et ce que l'action en rend.
 pub use kyf_edit::{Command, Refusal, Report};
+/// Les réglages d'un équipement, d'un port et des VLAN.
+pub use kyf_edit::{DeviceSetting, PortSetting, VlanSetting};
 /// Ce que propose le menu des ports, et où un câble se branche.
-pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu};
+pub use kyf_edit::{LinkSetting, PlugPort, PortChoice, PortMenu, Side, bundle_of};
 /// Ce qu'un tracé a dû simplifier.
 pub use kyf_layout::Shortcuts;
 /// Les textes à écrire sur le plan en plus des noms.

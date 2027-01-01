@@ -157,7 +157,8 @@ impl Session {
         Ok(self.run(&Command::Delete { objects })?.1)
     }
 
-    fn can_change(&self) -> Result<(), Refused> {
+    /// Refuse si le schéma se regarde seulement.
+    pub(crate) fn can_change(&self) -> Result<(), Refused> {
         match self.access {
             Access::Write if !self.frozen => Ok(()),
             _ => Err(Refused::ReadOnly),

@@ -298,7 +298,7 @@ impl Canvas {
         let mut effects = Vec::new();
         // Une souris rapide envoie dix places par image : seule la dernière compte.
         let mut moved = None;
-        let shows_ports = |tools: &Tools| tools.cable().is_some_and(|cable| cable.asks().is_some());
+        let shows_ports = |tools: &Tools| tools.asks().is_some();
         let had_ports = shows_ports(tools);
         for (rank, event) in events.into_iter().enumerate() {
             let mut second = None;

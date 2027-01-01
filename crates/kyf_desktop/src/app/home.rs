@@ -204,6 +204,7 @@ impl App {
             name,
             text,
             undoes: None,
+            removes: false,
         })
     }
 

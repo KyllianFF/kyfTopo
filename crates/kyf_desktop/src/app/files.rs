@@ -392,6 +392,7 @@ impl App {
         let clicked = hands.clicked.map(|clicked| clicked + DOUBLE);
         let holds = self.tools.placing().is_some()
             || self.tools.cable().is_some()
+            || self.tools.swaps().is_some()
             || self.rename.is_open()
             || self.insert.is_open()
             || egui::Popup::is_any_open(ctx);
@@ -595,7 +596,8 @@ impl App {
         let is_fresh = |work: &Work| Some(*work) == shown;
         self.fitted = !self.files.fresh.iter().any(is_fresh);
         self.files.fresh.retain(|work| !is_fresh(work));
-        if self.tools.is_busy() || self.tools.cable().is_some() || self.tools.placing().is_some() {
+        let has_hands = self.tools.cable().is_some() || self.tools.placing().is_some();
+        if self.tools.is_busy() || has_hands || self.tools.swaps().is_some() {
             self.tools = Tools::default();
         }
         self.put_away();
@@ -1070,6 +1072,7 @@ impl App {
             name: None,
             text: file_texts::PATH_COPIED.to_owned(),
             undoes: None,
+            removes: false,
         });
     }
 
@@ -1232,6 +1235,7 @@ impl App {
                     name: None,
                     text: kyf_app::import::texts::unread(others),
                     undoes: None,
+                    removes: false,
                 };
                 let version = self.session().version();
                 self.notices.say(notice, version);

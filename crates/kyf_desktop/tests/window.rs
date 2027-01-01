@@ -43,6 +43,12 @@ mod natural;
 mod ports;
 #[path = "window/reach.rs"]
 mod reach;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/swap.rs"]
+mod swap;
 
 type Window = Harness<'static, App>;
 

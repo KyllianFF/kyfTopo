@@ -46,6 +46,8 @@ pub struct Scene {
     pub text: Option<Rect>,
     /// L'autre bout du câble : son icône, puis tout ce qu'il occupe.
     pub other: Option<(Rect, Rect)>,
+    /// La barre du câble, s'il est branché. Le menu la laisse voir s'il a une autre bonne place.
+    pub bar: Option<Rect>,
     /// Ce que les barres laissent du plan.
     pub free: Rect,
     /// La largeur du menu, puis sa hauteur : au moins, au plus.
@@ -104,6 +106,7 @@ impl Scene {
             other: self
                 .other
                 .map(|(icon, all)| (icon.translate(by), all.translate(by))),
+            bar: self.bar.map(|bar| bar.translate(by)),
             ..self.clone()
         }
     }
@@ -160,11 +163,12 @@ impl Scene {
         (menu.top() - GAP - message, menu)
     }
 
-    /// Les places de ce côté où le menu est entier et ne touche pas l'équipement : au milieu, puis à côté de l'autre bout.
+    /// Les places de ce côté où le menu est entier et ne touche pas l'équipement : au milieu, puis à côté de l'autre bout, puis de la barre du câble.
     fn on(&self, side: Side) -> impl Iterator<Item = Spot> + use<> {
         let (ring, free, middle) = (self.ring(), self.free, self.icon.center());
         let (width, (least, most)) = (self.width, self.heights);
-        let other = self.other.map(|(_, all)| all.expand(GAP));
+        let others = [self.other.map(|(_, all)| all), self.bar].map(|place| Some(place?.expand(GAP)));
+        let others = others.into_iter().flatten();
         let mut found = Vec::new();
         let mut add = |menu: Rect, tie: [Pos2; 2]| {
             let is_held = match side {
@@ -196,7 +200,7 @@ impl Scene {
                     add(Rect::from_min_size(pos2(left, top), vec2(width, tall)), tie);
                 };
                 put(top, tall);
-                if let Some(other) = other {
+                for other in others {
                     let tall = most.min(other.top() - free.top());
                     put(other.top() - tall, tall);
                     put(other.bottom(), most.min(free.bottom() - other.bottom()));
@@ -216,8 +220,8 @@ impl Scene {
                     (edge - tall, tall)
                 };
                 let left = inside(middle.x - width / 2.0, free.left(), free.right() - width);
-                let beside = other.map(|other| [other.left() - width, other.right()]);
-                for left in [left].into_iter().chain(beside.into_iter().flatten()) {
+                let beside = others.flat_map(|other| [other.left() - width, other.right()]);
+                for left in [left].into_iter().chain(beside) {
                     add(Rect::from_min_size(pos2(left, top), vec2(width, tall)), tie);
                 }
             }
@@ -249,6 +253,13 @@ impl Scene {
                 slide: Vec2::ZERO,
                 is_low: true,
             };
+        }
+        let shows_bar = |spot: &Spot| self.bar.is_none_or(|bar| !spot.menu.intersects(bar));
+        for avoids in [Avoids::Cable, Avoids::Other] {
+            let mut all = self.sides().into_iter().flat_map(|side| self.on(side));
+            if let Some(spot) = all.find(|spot| shows_bar(spot) && self.is_clear(spot, avoids)) {
+                return spot;
+            }
         }
         let mut beside = [Avoids::Cable, Avoids::Other, Avoids::Nothing].into_iter();
         beside
@@ -407,6 +418,7 @@ mod tests {
             icon: Rect::from_center_size(center, Vec2::splat(side)),
             text: None,
             other: None,
+            bar: None,
             free,
             width: 332.0_f32.min(free.width()),
             heights: (236.0, 434.0),

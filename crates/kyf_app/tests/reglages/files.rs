@@ -1,0 +1,197 @@
+//! Un réglage enregistré se relit tel quel, et ce que nous ne connaissons pas reste.
+
+use crate::{id, play};
+use kyf_app::details::Field;
+use kyf_app::files;
+use kyf_app::session::{Refused, Session};
+use kyf_edit::{Command, DeviceSetting, LinkSetting, PortSetting, VlanSetting};
+use kyf_model::{CableShape, DeviceSize, PortMode, Speed, VlanId};
+
+const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
+const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
+const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
+
+fn save(session: &Session) -> Vec<u8> {
+    session.saving().bytes(None).unwrap()
+}
+
+fn reopen(bytes: &[u8]) -> Session {
+    files::open(bytes).unwrap().session
+}
+
+/// Combien de fois le fichier garde ce mot inconnu.
+fn count(session: &Session, word: &str) -> usize {
+    let kept = kyf_format::read(&save(session)).unwrap().kept;
+    format!("{kept:?}").matches(word).count()
+}
+
+fn typed(field: &Field, object: &str, text: &str) -> Command {
+    field.command(&id(object), text).unwrap()
+}
+
+fn ports(ports: &str, setting: PortSetting) -> Command {
+    Command::SetPorts {
+        device: id("d0"),
+        ports: ports.split_whitespace().map(id).collect(),
+        setting,
+    }
+}
+
+fn vlans(name: &str, setting: VlanSetting) -> Command {
+    ports(name, PortSetting::Vlans(setting))
+}
+
+/// Un réglage de chaque sorte, sur le témoin du format 1.
+fn settings() -> Vec<Command> {
+    let device = |setting| Command::SetDevice {
+        objects: vec![id("d0"), id("d1")],
+        setting,
+    };
+    let link = |setting| Command::SetLink {
+        objects: vec![id("l12"), id("l7")],
+        setting,
+    };
+    vec![
+        device(DeviceSetting::Size(DeviceSize::Large)),
+        device(DeviceSetting::Locked(true)),
+        typed(&Field::Name, "d1", "é👨\u{200d}👩\u{200d}👧 \"\\ <b>"),
+        typed(&Field::Address, "d1", "e\u{301}\u{202e}  fin"),
+        typed(&Field::Address, "d1", ""),
+        typed(&Field::PortAddress(id("i3")), "d0", &"é".repeat(80)),
+        typed(&Field::PortAddress(id("i0")), "d0", " "),
+        Command::MoveAddress {
+            device: id("d0"),
+            from: Some(id("i3")),
+            to: None,
+        },
+        Command::RenamePort {
+            device: id("d0"),
+            port: id("i0"),
+            name: " Gi 1/0/1\t".to_owned(),
+        },
+        ports("i0 i3", PortSetting::Speed(Speed::from_mbits(Speed::MAX))),
+        ports("i0 i3", PortSetting::Speed(None)),
+        ports("i0 i3", PortSetting::Disabled(false)),
+        ports("i0 i1 i2", PortSetting::Disabled(true)),
+        // `i0` est dans un agrégat qui a ses VLAN.
+        vlans(
+            "i0 i3",
+            VlanSetting::Tagged(kyf_model::VlanList::parse("4094;1 2-3")),
+        ),
+        vlans("i0 i3", VlanSetting::Mode(PortMode::Access)),
+        // Un port en accès, sans aucun VLAN : pas la même chose que rien.
+        vlans("i3", VlanSetting::Tagged(None)),
+        vlans("i3", VlanSetting::Unset),
+        vlans("i2", VlanSetting::Access(VlanId::new(4094))),
+        link(LinkSetting::Speed(Speed::from_mbits(1))),
+        link(LinkSetting::OwnShape(Some(CableShape::Angled))),
+        link(LinkSetting::OwnShape(None)),
+        link(LinkSetting::Speed(None)),
+    ]
+}
+
+#[test]
+fn chaque_reglage_se_relit_a_l_identique_et_garde_l_inconnu() {
+    let first = save(&reopen(WITNESS));
+    let unknown = ["mac", "rack", "length", "hash", "tension", "zones"];
+    let mut session = reopen(WITNESS);
+    let kept = unknown.map(|word| count(&session, word));
+    assert!(kept.iter().all(|count| *count > 0), "{kept:?}");
+    let mut steps = vec![first.clone()];
+    for command in settings() {
+        play(&mut session, &command);
+        let bytes = save(&session);
+        let again = reopen(&bytes);
+        assert_eq!(again.document(), session.document(), "{command:?}");
+        // Relu, il ne reste rien à changer.
+        let mut again = again;
+        assert_eq!(again.play(&command), Ok(None), "{command:?}");
+        assert!(save(&again) == bytes);
+        assert_eq!(unknown.map(|word| count(&session, word)), kept, "{command:?}");
+        steps.push(bytes);
+    }
+    let last = steps.pop().unwrap();
+    while let Some(before) = steps.pop() {
+        assert!(session.undo().unwrap());
+        assert!(save(&session) == before);
+    }
+    assert!(!session.undo().unwrap() && save(&session) == first);
+    while session.redo().unwrap() {}
+    assert!(save(&session) == last);
+}
+
+#[test]
+fn un_mot_inconnu_part_avec_le_choix_et_revient_en_annulant() {
+    let first = save(&reopen(WORDS));
+    let size = |size| Command::SetDevice {
+        objects: vec![id("a")],
+        setting: DeviceSetting::Size(size),
+    };
+    let own = |setting| Command::SetPorts {
+        device: id("a"),
+        ports: vec![id("i")],
+        setting: PortSetting::Vlans(setting),
+    };
+    // Le port `i` est dans un agrégat qui a ses VLAN : c'est le mot de l'agrégat qui part, celui du port reste.
+    for (word, command) in [
+        ("huge", size(DeviceSize::Large)),
+        ("\"auto\"", own(VlanSetting::Mode(PortMode::Trunk))),
+        ("\"auto\"", own(VlanSetting::Unset)),
+        (
+            "spiral",
+            Command::SetLink {
+                objects: vec![id("l")],
+                setting: LinkSetting::OwnShape(Some(CableShape::Straight)),
+            },
+        ),
+    ] {
+        let mut session = reopen(WORDS);
+        let words = [word.trim_matches('"'), "dynamic", "ghost"];
+        assert_eq!(words.map(|word| count(&session, word)), [1, 1, 1], "{word}");
+        play(&mut session, &command);
+        assert_eq!(words.map(|word| count(&session, word)), [0, 1, 1], "{word}");
+        assert_eq!(reopen(&save(&session)).document(), session.document());
+        assert!(session.undo().unwrap());
+        assert!(save(&session) == first, "{word}");
+    }
+    // Un mot inconnu se lit comme la valeur habituelle : la choisir ne change rien, et le mot reste.
+    let mut session = reopen(WORDS);
+    assert_eq!(session.play(&size(DeviceSize::Normal)), Ok(None));
+    assert_eq!(count(&session, "huge"), 1);
+}
+
+#[test]
+fn le_mot_inconnu_d_un_port_part_aussi_quand_il_a_ses_vlan() {
+    let mut session = reopen(WORDS);
+    // Sans l'agrégat, les VLAN sont ceux du port.
+    let mut aggregates = session.document().aggregates().to_vec();
+    aggregates.clear();
+    let document = session.document().clone().with_aggregates(aggregates).unwrap();
+    let command = Command::SetPorts {
+        device: id("a"),
+        ports: vec![id("i")],
+        setting: PortSetting::Vlans(VlanSetting::Mode(PortMode::Trunk)),
+    };
+    let plan = kyf_edit::plan(&document, &command, &mut kyf_edit::Ids::seeded(1)).unwrap();
+    let mut kept = kyf_format::read(WORDS).unwrap().kept;
+    let words = kept.replaced_by(&plan.patch);
+    assert!(format!("{words:?}").contains("dynamic"));
+    kept.forget(&words);
+    assert!(!format!("{kept:?}").contains("dynamic"));
+    kept.give_back(&words);
+    assert_eq!(kept, kyf_format::read(WORDS).unwrap().kept);
+    assert!(!session.undo().unwrap());
+}
+
+#[test]
+fn un_schema_en_lecture_seule_refuse_chaque_reglage() {
+    let mut session = reopen(NEWER);
+    let before = session.document().clone();
+    let all = settings();
+    assert!(all.len() > 20);
+    for command in all {
+        assert_eq!(session.play(&command), Err(Refused::ReadOnly), "{command:?}");
+    }
+    assert_eq!(session.document(), &before);
+    assert!(!session.can_undo() && !session.is_changed());
+}

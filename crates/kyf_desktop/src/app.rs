@@ -45,8 +45,8 @@ use kyf_app::samples::Template;
 use kyf_app::session::{Insets, Refused, Session};
 use kyf_app::shortcuts::{Action, Arrow, Key};
 use kyf_app::texts::{self, Notice};
-use kyf_app::tools::{Buttons, Cable, Effect, Input, Tools};
-use kyf_app::{samples, trial};
+use kyf_app::tools::{Buttons, Effect, Input, Tools};
+use kyf_app::{Side, samples, trial};
 use kyf_scene::Point;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -458,6 +458,7 @@ impl App {
             veiled: is_asking,
         };
         let asked = self.asked().cloned();
+        let swapped = self.swapped();
         self.learn();
         let room = self.room(&bars, true);
         self.session_mut().set_room(room);
@@ -475,8 +476,10 @@ impl App {
             self.catalog.close();
             self.insert.close();
         } else if let Some(device) = asked.filter(|_| is_left) {
-            // Échap repose le câble : le clavier était dans le menu des ports.
-            if self.session().document().rank(&device).is_some() {
+            // Échap repose le câble, ou ferme le menu qui change un port : le clavier était dedans.
+            if let Some((link, side)) = swapped {
+                self.leave_swap(ui, &link, side);
+            } else if self.session().document().rank(&device).is_some() {
                 self.leave_ports(ui, &device, &bars);
             }
             self.ports.close();
@@ -563,6 +566,8 @@ impl App {
                 Ask::Export => self.export(ui.ctx()),
                 Ask::Versions => self.show_history(ui.ctx()),
                 Ask::Cable(medium) => self.take_cable(ui, medium, &bars),
+                Ask::Cables if self.tools.swaps().is_some() => self.tools.close_ports(),
+                Ask::Cables => {}
             }
             ui.ctx().request_repaint();
         }
@@ -654,6 +659,7 @@ impl App {
                 name: None,
                 text: "Le plan ne peut pas se redessiner avec ce changement.".to_owned(),
                 undoes: is_new.then_some(version),
+                removes: is_new,
             };
             self.notices.say(notice, version);
             ctx.request_repaint();
@@ -669,10 +675,9 @@ impl App {
         }
     }
 
-    /// L'équipement dont le câble en main montre les ports.
+    /// L'équipement qui montre ses ports.
     fn asked(&self) -> Option<&ObjectId> {
-        let asks = self.tools.cable().and_then(Cable::asks);
-        asks.map(|(device, _)| device)
+        self.tools.asks().map(|(device, _)| device)
     }
 
     /// Fait une action de la table, pour un bouton ou un menu.
@@ -729,6 +734,21 @@ impl App {
             }
         });
         self.canvas.take_keyboard(ui, id);
+    }
+
+    /// Le câble dont un bout change de port, et ce bout.
+    fn swapped(&self) -> Option<(ObjectId, Side)> {
+        self.tools.swaps().map(|(link, side)| (link.clone(), side))
+    }
+
+    /// Ferme le menu qui changeait un port, et rend le clavier au bouton d'où il vient ; ou au câble, si sa barre ne se voit pas.
+    fn leave_swap(&mut self, ui: &Ui, link: &ObjectId, side: Side) {
+        let rings = self.ports.rings();
+        self.ports.close();
+        if !self.cable_bar.take_keyboard(ui, side, rings) && self.session().link(link).is_some() {
+            self.session_mut().hold(link);
+            self.canvas.take_keyboard(ui, link);
+        }
     }
 
     /// Fait ce que demandent les outils. `asks` : un menu ou une question était ouvert, et Échap est pour lui.
@@ -863,7 +883,8 @@ impl App {
         let (mut connects, mut change) = (false, None);
         let named = if is_free {
             let free = between(all, bars);
-            change = self.cable_bar.show(ui, palette, session, all.min, free);
+            let open = self.tools.swaps().map(|(_, side)| side);
+            change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
             let bar = self.rename.bar(ui, palette, session, all.min, free);
             bar.and_then(|(named, asked)| {
                 connects = asked;
@@ -883,7 +904,15 @@ impl App {
         match change {
             None => {}
             Some(Change::Remove) => self.act(Action::Delete, bars, ui),
+            Some(Change::Leave) => self.tools.close_ports(),
+            Some(Change::Port(link, side)) => {
+                self.notices.clear();
+                let effect = self.tools.swap_port(&link, side, self.open.session_mut());
+                self.obey(effect, bars, false, ui);
+                ui.ctx().request_repaint();
+            }
             Some(Change::Set(setting)) => {
+                self.tools.close_ports();
                 let objects = self.session().selection().to_vec();
                 let command = Command::SetLink { objects, setting };
                 if let Err(refused) = self.session_mut().play(&command) {
@@ -908,7 +937,7 @@ impl App {
         }
     }
 
-    /// Le menu des ports de l'équipement que vise le câble en main, et le plan qui glisse pour lui.
+    /// Le menu des ports de l'équipement que vise le câble en main, ou du bout qui change de port, et le plan qui glisse pour lui.
     fn linking(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         self.choose_port(ui, palette, bars);
         let work = self.open.shown();
@@ -917,8 +946,14 @@ impl App {
 
     fn choose_port(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let session = self.open.session();
-        let asks = self.tools.cable().and_then(Cable::asks);
-        let shown = asks.and_then(|(id, menu)| {
+        let swapped = self.swapped();
+        if let Some((link, _)) = &swapped
+            && session.link(link).is_none()
+        {
+            // Son câble n'est plus là.
+            self.tools.close_ports();
+        }
+        let shown = self.tools.asks().and_then(|(id, menu)| {
             let device = session.document().device(id)?;
             Some((device, menu, plug::places(session, id, ui.max_rect().min)?))
         });
@@ -940,13 +975,19 @@ impl App {
             icon,
             text,
             other: plug::facing(ui, free.top(), session, &self.tools),
+            bar: swapped.as_ref().and_then(|_| self.cable_bar.place()),
             free,
             all,
             message,
             slid: self.ports.slid(self.open.shown(), session.view()),
         };
         let id = device.id.clone();
-        let pick = self.ports.show(ui, palette, device, menu, &near);
+        let title = if swapped.is_some() {
+            texts::change_port(&device.name)
+        } else {
+            texts::plug_on(&device.name)
+        };
+        let pick = self.ports.show(ui, palette, (device, &title), menu, &near);
         self.tools.light(self.ports.active());
         let Some((pick, by_mouse)) = pick else {
             return;
@@ -972,6 +1013,8 @@ impl App {
                     memory.surrender_focus(focused);
                 }
             });
+        } else if let Some((link, side)) = swapped {
+            self.leave_swap(ui, &link, side);
         } else {
             // À l'équipement, même une fois le câble branché : C puis Entrée en tirent un autre.
             self.leave_ports(ui, &id, bars);
