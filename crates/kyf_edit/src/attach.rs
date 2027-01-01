@@ -63,7 +63,7 @@ pub fn plan(
 /// Le port de chaque bout : ceux que proposerait le menu des ports, l'un d'après l'autre. Le neuf en prend toujours un des siens.
 fn choose(document: &Document, from: &Device, new: &Device) -> Result<[PlugPort; 2], Refusal> {
     let propose = |device: &Device, other: Option<PortKind>| {
-        let menu = menu_of(document, device, None, other, None);
+        let menu = menu_of(document, device, None, other, None, None);
         let ports = device.interfaces.iter();
         let mut proposed = ports.filter(|port| Some(&port.id) == menu.proposed.as_ref());
         let proposed = proposed.next().map(|port| (port.id.clone(), port.kind));

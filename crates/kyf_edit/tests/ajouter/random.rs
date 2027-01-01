@@ -67,13 +67,25 @@ impl Dice {
 
     fn command(&mut self, document: &Document, clips: &[Arc<Clip>]) -> Command {
         match self.roll(21) {
-            13..=16 => {
+            rank @ 13..=16 => {
                 let links = document.links();
                 let link = links.get(self.roll(links.len() + 1));
-                Command::Reconnect {
-                    link: link.map_or(id("absent"), |link| link.id.clone()),
-                    side: [Side::Source, Side::Destination][self.roll(2)],
-                    to: self.plug(document),
+                let id = link.map_or(id("absent"), |link| link.id.clone());
+                let side = [Side::Source, Side::Destination][self.roll(2)];
+                let to = self.plug(document);
+                if rank < 16 {
+                    return Command::Reconnect { link: id, side, to };
+                }
+                // Un port de cet équipement, plutôt que d'un autre.
+                let own = link.and_then(|link| {
+                    let end = [&link.a, &link.b][usize::from(side == Side::Destination)];
+                    let ports = &document.device(&end.device)?.interfaces;
+                    ports.get(self.roll(ports.len() + 1))
+                });
+                Command::ChangePort {
+                    link: id,
+                    side,
+                    port: own.map_or(to.port, |port| PlugPort::Existing(port.id.clone())),
                 }
             }
             19 | 20 => {
@@ -203,7 +215,7 @@ fn trois_cents_commandes_s_annulent_et_se_retablissent() {
                         }
                         if let Some(one) = &report.linked {
                             check_link(&document, &next, &one.id);
-                            if let Command::Reconnect { .. } = command {
+                            if let Command::Reconnect { .. } | Command::ChangePort { .. } = command {
                                 moved += 1;
                             } else {
                                 linked += 1;

@@ -24,7 +24,7 @@ use crate::texts::{self, Notice};
 use connect::Grips;
 use hand::Pan;
 use kyf_catalog::DeviceKind;
-use kyf_edit::{Command, PlugPort, PortMenu, Side};
+use kyf_edit::{Command, PlugPort, PortMenu, Refusal, Side};
 use kyf_model::{MAX_COORDINATE, Medium, ObjectId};
 use kyf_scene::{Point, Rect};
 use place::Placing;
@@ -346,6 +346,9 @@ impl Tools {
                 self.grips.hide();
                 Effect::None
             }
+            Err(refused @ Refused::Command(Refusal::PortBlocked { .. })) => {
+                Effect::Say(texts::refused(&refused))
+            }
             Err(refused) => Effect::Failed(refused),
         }
     }
@@ -379,13 +382,22 @@ impl Tools {
 
     /// Branche le câble sur ce port de l'équipement dont le menu est ouvert. Un refus laisse tout comme avant, menu ouvert.
     pub fn plug(&mut self, port: PlugPort, session: &mut Session) -> Effect {
+        let taken = self.taken(&port);
+        let refuse = |refused: &Refused| {
+            let is_taken = matches!(refused, Refused::Command(Refusal::PortBlocked { .. }));
+            Effect::Say(
+                taken
+                    .filter(|_| is_taken)
+                    .unwrap_or_else(|| texts::refused(refused)),
+            )
+        };
         if let Some(swap) = &self.swap {
             return match swap.plug(port, session) {
                 Ok(notice) => {
                     self.swap = None;
                     notice.map_or(Effect::None, Effect::Say)
                 }
-                Err(refused) => Effect::Say(texts::refused(&refused)),
+                Err(refused) => refuse(&refused),
             };
         }
         let Some(cable) = &mut self.cable else {
@@ -399,8 +411,18 @@ impl Tools {
                 session.set_apart(self.cable.as_ref().and_then(Cable::detached));
                 notice.map_or(Effect::None, Effect::Say)
             }
-            Err(refused) => Effect::Say(texts::refused(&refused)),
+            Err(refused) => refuse(&refused),
         }
+    }
+
+    /// Ce que dit la bulle de ce port, s'il est pris.
+    fn taken(&self, port: &PlugPort) -> Option<Notice> {
+        let PlugPort::Existing(id) = port else {
+            return None;
+        };
+        let (_, menu) = self.asks()?;
+        let port = menu.ports.iter().find(|port| port.id == *id)?;
+        texts::port_taken(port)
     }
 
     /// Ferme le menu des ports. Un câble en main le reste ; un câble branché n'a pas changé.

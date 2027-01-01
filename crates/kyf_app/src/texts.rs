@@ -1,5 +1,6 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
+use crate::details;
 use crate::plan::Version;
 use crate::session::Refused;
 use kyf_edit::{Counted, Junction, PortBlock, PortChoice, Refusal, Report, Side};
@@ -179,15 +180,37 @@ pub fn reconnected() -> Notice {
 /// l'ancien, s'il en avait un.
 pub fn port_changed(device: &str, port: Option<&str>, before: Option<&str>, now: Version) -> Notice {
     let port = port_name(port);
-    let before = before.map_or_else(String::new, |before| {
-        format!(" au lieu de {}", port_name(Some(before)))
-    });
+    // Un port sans nom ne dirait rien de plus.
+    let before = before.filter(|before| !before.trim().is_empty());
+    let before = before.map_or_else(String::new, |before| format!(" au lieu de {before}"));
     Notice {
         name: Some(named(device).to_owned()),
         text: format!(" : port {port}{before}."),
         undoes: Some(now),
         removes: false,
     }
+}
+
+/// Les VLAN d'un câble rebranché ne sont plus les mêmes : d'où ils viennent maintenant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewVlans {
+    /// De son nouveau port.
+    OfThisPort,
+    /// Ce port n'en a pas : de l'autre bout.
+    OfTheOtherEnd,
+    /// De nulle part.
+    None,
+}
+
+/// Le même message, qui dit aussi que les VLAN du câble ont changé.
+pub fn with_vlans(mut notice: Notice, vlans: Option<NewVlans>) -> Notice {
+    notice.text.push_str(match vlans {
+        None => "",
+        Some(NewVlans::OfThisPort) => " Ses VLAN sont maintenant ceux de ce port.",
+        Some(NewVlans::OfTheOtherEnd) => " Ses VLAN sont maintenant ceux de l'autre bout.",
+        Some(NewVlans::None) => " Il n'a plus de VLAN.",
+    });
+    notice
 }
 
 /// Le port d'un bout de câble, dans la barre de ce câble.
@@ -298,6 +321,9 @@ pub fn port_towards(port: &PortChoice) -> Option<&str> {
 pub fn port_state(port: &PortChoice) -> &str {
     match (port_towards(port), &port.block) {
         (Some(other), _) => other,
+        (None, Some(PortBlock::Bundled(name))) if name.trim().is_empty() => "agrégat",
+        (None, Some(PortBlock::Bundled(name))) => name,
+        (None, Some(PortBlock::OtherEnd)) => "autre bout",
         (None, Some(_)) => "indisponible",
         (None, None) if port.is_own => "ce câble",
         (None, None) if port.kind == PortKind::Fiber => "fibre",
@@ -312,6 +338,8 @@ pub fn spoken_port(port: &PortChoice) -> String {
         None if port.is_own => format!("Port {name}, ce câble"),
         None if port.kind == PortKind::Fiber => format!("Port {name}, libre, fibre"),
         None => format!("Port {name}, libre"),
+        Some(PortBlock::Bundled(bundle)) => format!("Port {name}, {}", part_of(bundle)),
+        Some(PortBlock::OtherEnd) => format!("Port {name}, ce câble, autre bout"),
         Some(block) => {
             let towards: Vec<&str> = port.towards.iter().map(|other| named(other)).collect();
             if towards.is_empty() {
@@ -323,18 +351,51 @@ pub fn spoken_port(port: &PortChoice) -> String {
     }
 }
 
-/// Pourquoi un port pris ne se choisit pas, et quoi faire : le début est en gras. `None` s'il n'y a pas de câble à déplacer dans ce
-/// schéma.
-pub fn port_taken(port: &PortChoice) -> Option<(String, String)> {
-    let towards = port_towards(port)?;
-    let name = match port.name.trim() {
+/// « fait partie de l'agrégat Po1 ».
+fn part_of(bundle: &str) -> String {
+    match bundle.trim() {
+        "" => "fait partie d'un agrégat".to_owned(),
+        name => format!("fait partie de l'agrégat {name}"),
+    }
+}
+
+/// Un port au début d'une phrase.
+fn this_port(name: &str) -> &str {
+    match name.trim() {
         "" => "Ce port",
         name => name,
-    };
-    Some((
-        format!("{name} est pris"),
-        format!(" par le câble vers {towards}. Déplacez d'abord ce câble."),
-    ))
+    }
+}
+
+/// Pourquoi un port d'agrégat ne se change pas : « 1/1 fait partie de l'agrégat Po1. »
+pub fn port_bundled(port: &str, bundle: &str) -> Notice {
+    Notice {
+        name: Some(this_port(port).to_owned()),
+        ..plain(format!(" {}.", part_of(bundle)))
+    }
+}
+
+/// Pourquoi un port pris ne se choisit pas, et quoi faire : dans sa bulle, et quand on le choisit quand même. `None` s'il n'y a pas de
+/// câble à déplacer dans ce schéma.
+pub fn port_taken(port: &PortChoice) -> Option<Notice> {
+    let name = this_port(&port.name);
+    match &port.block {
+        Some(PortBlock::Bundled(bundle)) => return Some(port_bundled(name, bundle)),
+        Some(PortBlock::OtherEnd) => {
+            return Some(Notice {
+                name: Some(name.to_owned()),
+                ..plain(" est l'autre bout de ce câble.".to_owned())
+            });
+        }
+        _ => {}
+    }
+    let towards = port_towards(port)?;
+    Some(Notice {
+        name: Some(format!("{name} est pris")),
+        ..plain(format!(
+            " par le câble vers {towards}. Déplacez d'abord ce câble."
+        ))
+    })
 }
 
 /// Combien de ports sont libres : « 26 interfaces libres sur 28 ».
@@ -355,6 +416,8 @@ pub fn blocked(block: &PortBlock) -> String {
     match block {
         PortBlock::Taken => "déjà occupée par un câble.".to_owned(),
         PortBlock::InAggregate(name) => format!("membre de l'agrégat « {name} », déjà câblé."),
+        PortBlock::Bundled(name) => format!("{}.", part_of(name)),
+        PortBlock::OtherEnd => "déjà l'autre bout de ce câble.".to_owned(),
         PortBlock::OnOtherPage => "déjà occupée par un câble, sur une autre page.".to_owned(),
         PortBlock::Radio => "une interface radio se relie par une association, pas par un câble.".to_owned(),
         PortBlock::Logical => "interface logique : pas de câble.".to_owned(),
@@ -363,6 +426,14 @@ pub fn blocked(block: &PortBlock) -> String {
 
 /// Une action refusée : rien n'a changé.
 pub fn refused(refused: &Refused) -> Notice {
+    if let Refused::Command(Refusal::PortBlocked {
+        port,
+        block: PortBlock::Bundled(bundle),
+        ..
+    }) = refused
+    {
+        return port_bundled(port, bundle);
+    }
     plain(match refused {
         Refused::Command(Refusal::SamePort) => {
             "Une interface ne peut pas être reliée à elle-même.".to_owned()
@@ -384,7 +455,11 @@ pub fn refused(refused: &Refused) -> Notice {
                 counted(*what)
             )
         }
-        _ => format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
+        other => match other {
+            Refused::Command(refusal) => details::refusal(refusal),
+            _ => None,
+        }
+        .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
     })
 }
 

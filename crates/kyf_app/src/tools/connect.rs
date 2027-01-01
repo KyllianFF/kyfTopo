@@ -2,6 +2,7 @@
 //!
 //! Le document ne change qu'au dernier port choisi, d'un seul pas : renoncer avant ne laisse rien, pas même un port ajouté.
 
+use super::swap::replug;
 use crate::focus::Target;
 use crate::session::{Refused, SEEN, Session};
 use crate::texts::{self, Notice};
@@ -300,11 +301,14 @@ impl Cable {
                 side: *side,
                 to: plug,
             };
-            let (link, arrival) = (link.clone(), asked.device.clone());
-            let is_moved = session.play(&command)?.is_some();
+            let (link, side, arrival) = (link.clone(), *side, asked.device.clone());
+            let (report, vlans) = replug(&command, &link, side, session)?;
             session.select_only([link]);
             session.move_keyboard(&arrival);
-            return Ok((true, is_moved.then(texts::reconnected)));
+            return Ok((
+                true,
+                report.map(|_| texts::with_vlans(texts::reconnected(), vlans)),
+            ));
         }
         let Some(from) = &self.from else {
             let kind = match &plug.port {
