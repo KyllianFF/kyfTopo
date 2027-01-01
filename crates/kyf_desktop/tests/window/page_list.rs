@@ -620,6 +620,162 @@ fn a_470_un_choix_ferme_toujours_le_menu() {
     }
 }
 
+/// Suppr ne retire que la page de la ligne qui a le clavier, et que l'on voit.
+#[test]
+fn suppr_ne_retire_que_la_page_de_sa_ligne() {
+    let mut window = four(light([1280.0, 800.0]));
+    open_list(&mut window);
+    for _ in 0..4 {
+        key(&mut window, Key::ArrowDown);
+    }
+    assert_eq!(focused(&window).as_deref(), Some("Nouvelle page"));
+    let others = [Key::Delete, Key::F2, Key::Menu];
+    for pressed in others {
+        key(&mut window, pressed);
+        assert_eq!(pages(&window).len(), 4, "{pressed:?}");
+        assert_eq!(focused(&window).as_deref(), Some("Nouvelle page"), "{pressed:?}");
+    }
+    with(&mut window, Modifiers::ALT, Key::ArrowUp);
+    assert_eq!(pages(&window)[3], "Étage 2", "elle ne se range pas non plus");
+
+    // Ce que la recherche cache ne part pas, où que soit le clavier.
+    let mut window = many(light([1280.0, 800.0]), 30);
+    open_list(&mut window);
+    typed(&window, "etage");
+    window.run();
+    assert_eq!(rows(&window).len(), 3);
+    let before = pages(&window);
+    for _ in 0..8 {
+        key(&mut window, Key::Tab);
+        let on = focused(&window).unwrap_or_default();
+        let is_row = rows(&window).iter().any(|(name, _)| *name == on);
+        if !is_row {
+            key(&mut window, Key::Delete);
+            assert_eq!(pages(&window), before, "le clavier est à « {on} »");
+        }
+    }
+    // Sur une ligne trouvée, elle seule part ; la suivante qui se voit prend le clavier.
+    window.get_by_label("Chercher une page").focus();
+    window.run();
+    key(&mut window, Key::ArrowDown);
+    assert!(focused(&window).unwrap().starts_with("Étage 1"));
+    for (gone, next) in [("Étage 1", "Étage 2"), ("Étage 2", "Bâtiment")] {
+        key(&mut window, Key::Delete);
+        assert!(!pages(&window).iter().any(|name| name == gone));
+        assert!(
+            focused(&window).unwrap().starts_with(next),
+            "{:?}",
+            focused(&window)
+        );
+    }
+    key(&mut window, Key::Delete);
+    let count = pages(&window).len();
+    assert_eq!((count, rows(&window).len()), (27, 0));
+    for _ in 0..3 {
+        key(&mut window, Key::Delete);
+    }
+    assert_eq!(pages(&window).len(), count, "plus rien ne se voit : rien ne part");
+}
+
+/// La molette a caché la ligne du clavier : Suppr la ramène, sans la retirer.
+#[test]
+fn suppr_ramene_une_ligne_que_l_on_ne_voit_plus() {
+    let mut window = many(light([1280.0, 800.0]), 30);
+    open_list(&mut window);
+    window.run_steps(5);
+    assert!(focused(&window).unwrap().starts_with("Bâtiment"));
+    let over = rows(&window)[2].1.center();
+    window.event(Event::PointerMoved(over));
+    for _ in 0..12 {
+        window.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        window.step();
+    }
+    window.run();
+    let list = area(&window, LIST);
+    assert!(!rows(&window).iter().any(|(name, _)| name.starts_with("Bâtiment")));
+    key(&mut window, Key::Delete);
+    window.run();
+    assert_eq!(pages(&window).len(), 30);
+    assert!(list.contains_rect(row(&window, "Bâtiment")));
+    key(&mut window, Key::Delete);
+    assert_eq!(pages(&window).len(), 29);
+}
+
+/// Un équipement verrouillé ne part pas, et la fenêtre le dit.
+#[test]
+fn retirer_du_schema_un_equipement_verrouille_le_dit() {
+    let mut window = four(light([1280.0, 800.0]));
+    let device = id(&window, "SW-Etage2");
+    let lock = Command::SetDevice {
+        objects: vec![device.clone()],
+        setting: kyf_app::DeviceSetting::Locked(true),
+    };
+    window.state_mut().session_mut().play(&lock).unwrap().unwrap();
+    for name in ["Retirer du schéma", "Retirer de cette page"] {
+        settle(&mut window);
+        let place = at(&window, "SW-Etage2");
+        right_click(&mut window, place);
+        pick(&mut window, name);
+        let said = message(&window);
+        assert!(said.contains("SW-Etage2"), "{name} : {said}");
+        assert!(
+            said.contains("est verrouillé : il ne s'efface pas."),
+            "{name} : {said}"
+        );
+        assert!(window.state().session().document().device(&device).is_some());
+    }
+}
+
+/// À 470, la liste qui prend la place d'un menu ne touche aucun bord de la fenêtre.
+#[test]
+fn a_470_montrer_aussi_tient_dans_la_fenetre() {
+    for count in [4, 14] {
+        let mut window = match count {
+            4 => four(light([470.0, 540.0])),
+            _ => many(light([470.0, 540.0]), count),
+        };
+        window.state_mut().session_mut().go_to_page(0);
+        settle(&mut window);
+        window.key_press_modifiers(Modifiers::COMMAND, Key::Num1);
+        settle(&mut window);
+        for name in ["SW-Core", "SW-Etage1", "SW-Serveurs"] {
+            let place = at(&window, name);
+            right_click(&mut window, place);
+            pick(&mut window, "Montrer aussi sur…");
+            window.run();
+            let menu = area(&window, "Menu du plan");
+            let last = line(&window, "Une nouvelle page").unwrap().1;
+            assert!(menu.contains_rect(last), "{last:?} dans {menu:?}");
+            assert!(
+                menu.top() >= 8.0 && menu.bottom() <= 540.0 - 8.0,
+                "{count} pages, {name} : {menu:?}"
+            );
+            key(&mut window, Key::Escape);
+            assert!(!is_shown(&window, "Menu du plan"));
+            // La barre de ce qui est choisi couvre ce qui est dessous.
+            key(&mut window, Key::Escape);
+        }
+        // Le même, dans le tiroir.
+        let place = at(&window, "SW-Core");
+        click(&mut window, place, Modifiers::NONE);
+        window.run();
+        with(&mut window, Modifiers::ALT, Key::Enter);
+        let more = window.get_by_label("Actions sur l'équipement").rect().center();
+        click(&mut window, more, Modifiers::NONE);
+        window.run();
+        pick(&mut window, "Montrer aussi sur…");
+        window.run();
+        let last = line(&window, "Une nouvelle page").unwrap().1;
+        assert!(last.bottom() <= 540.0 - 8.0 - 5.0, "{count} pages : {last:?}");
+    }
+}
+
 /// Changer de page garde ce qui s'écrit, et rend le plan là où il était avant le tiroir.
 #[test]
 fn changer_de_page_garde_la_saisie_et_la_vue() {

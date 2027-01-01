@@ -129,7 +129,7 @@ impl App {
             PageCommand::Move { to, .. } => self.pages.go_line(ctx, to),
             PageCommand::Remove { page } => {
                 let last = session.document().page_count() - 1;
-                self.pages.go_line(ctx, page.min(last));
+                self.pages.go_after(ctx, session.document(), page.min(last));
                 let notice = page_texts::page_removed(&report, session.version());
                 notice.into_iter().for_each(|notice| self.say(notice));
             }
@@ -160,8 +160,13 @@ impl App {
     /// Retire ce qui est choisi de toutes les pages.
     pub(super) fn erase(&mut self, ctx: &Context) {
         self.keep_field(ctx);
-        let objects = self.session().selection().to_vec();
-        self.tell_pages(PageCommand::Erase { objects }, page_texts::erased, ctx);
+        // Un équipement verrouillé reste : même si rien ne part, cela se dit.
+        let notice = match self.session_mut().erase_selection() {
+            Ok(report) => page_texts::erased(&report, self.session().version()),
+            Err(refused) => return self.refuse(&refused, ctx),
+        };
+        notice.into_iter().for_each(|notice| self.say(notice));
+        ctx.request_repaint();
     }
 
     fn tell_pages(

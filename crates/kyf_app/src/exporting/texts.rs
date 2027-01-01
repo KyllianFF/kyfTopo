@@ -130,6 +130,13 @@ pub(super) fn one_page(name: &str) -> String {
     format!("seule la page «\u{a0}{name}\u{a0}» est reprise")
 }
 
+/// Les renvois d'une page : un dessin ne les a pas.
+pub(super) fn no_exits(number: usize) -> Option<String> {
+    let one = "renvoi vers une autre page n'y est pas";
+    let several = "renvois vers d'autres pages n'y sont pas";
+    (number > 0).then(|| many(number, one, several))
+}
+
 /// Ce qui change dans un dessin, d'après ce qui l'a écrit.
 pub(super) fn changes(report: &Report) -> Vec<String> {
     let mut all = Vec::new();

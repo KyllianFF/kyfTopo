@@ -161,6 +161,10 @@ pub struct Pages {
     at: usize,
     /// Le cadre du clavier se voit.
     rings: bool,
+    /// La ligne du clavier se voyait à la dernière image : la molette la cache.
+    sees: bool,
+    /// Cette ligne prend le clavier dès qu'elle est là : à l'ouverture, elle n'existe pas encore.
+    takes: bool,
     /// Amène cette ligne à l'écran : au milieu, ou juste assez.
     reveals: Option<Option<Align>>,
     query: String,
@@ -215,10 +219,21 @@ impl Pages {
 
     /// Donne le clavier à cette ligne.
     pub fn go_line(&mut self, ctx: &Context, page: usize) {
-        self.at = page;
+        (self.at, self.sees, self.takes) = (page, false, true);
         self.reveals = Some(None);
         ctx.memory_mut(|memory| memory.request_focus(row_id(page)));
         ctx.request_repaint();
+    }
+
+    /// Le donne à celle qui suit une page retirée, ou à la dernière : la recherche en cache peut-être. Sans aucune, il va au champ.
+    pub fn go_after(&mut self, ctx: &Context, document: &Document, page: usize) {
+        let found = self.found(document);
+        let next = found.iter().find(|own| **own >= page).or(found.last());
+        if let Some(next) = next {
+            self.go_line(ctx, *next);
+        } else {
+            enter_field_in(ctx, search_id(), &self.query, false);
+        }
     }
 
     /// Ouvre le champ du nom de cette page, tout choisi.
@@ -305,6 +320,10 @@ impl Pages {
             self.rings = true;
             ctx.request_repaint();
             let found = self.found(document);
+            // Ce qui change une page ne parle que de la ligne qui a le clavier, jamais d'une page que la recherche cache.
+            let own = Some(row_id(self.at));
+            let has_row = found.contains(&self.at) && ctx.memory(|memory| memory.focused()) == own;
+            let changes = changes && has_row;
             match key {
                 Key::Escape => self.escape(ctx),
                 Key::Enter if self.naming.is_some() => {
@@ -336,10 +355,11 @@ impl Pages {
                         key,
                         &found,
                         (in_search, in_new),
-                        changes && count < MAX_PAGES,
+                        session.changes() && count < MAX_PAGES,
                     );
                 }
                 Key::F2 if changes => self.name(ctx, session, self.at),
+                Key::Delete if changes && !self.sees => self.reveals = Some(None),
                 Key::Delete if changes && count > 1 => {
                     asks.push(Ask::Play(PageCommand::Remove { page: self.at }));
                 }
@@ -665,6 +685,13 @@ impl Pages {
         let drags = changes && count > 1 && self.query.is_empty() && !is_named;
         let pulls = if drags { Sense::DRAG } else { Sense::empty() };
         let response = ui.interact(rect, row_id(page), Sense::CLICK | pulls | focusable);
+        if page == self.at && !ui.is_sizing_pass() {
+            self.sees = ui.clip_rect().contains(rect.center());
+            let focused = ui.memory(|memory| memory.focused());
+            if std::mem::take(&mut self.takes) && focused.is_none() {
+                response.request_focus();
+            }
+        }
         let devices = self.counts.as_ref().and_then(|(_, counts)| counts.get(page));
         let devices = devices.copied().unwrap_or_default();
         let spoken = texts::spoken_line(&name, devices);

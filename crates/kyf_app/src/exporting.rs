@@ -213,7 +213,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     // Un nom d'une autre page peut se lire sur celle-ci, dans une étiquette ou un titre : on masque ceux de tout le schéma.
     let whole = saving.document();
     let mut mask = Mask::new(whole, wish.hidden);
-    let document = mask.document(original).map_err(Unmade::Model)?;
+    let document = if wish.format == Format::Kyftopo || !wish.hidden.any() || whole.page_count() < 2 {
+        mask.document(original)
+    } else {
+        // Un renvoi dit un équipement et une page qui ne sont pas sur celle-ci : tout se masque, puis on prend la page.
+        let masked = mask.document(whole);
+        masked.map(|document| Arc::unwrap_or_clone(Arc::new(document).on_page(saving.page)))
+    };
+    let document = document.map_err(Unmade::Model)?;
 
     let mut names = original.devices().len();
     // Ce que l'on compte et ce que l'on propose de masquer se reconnaissent de la même façon.
@@ -287,6 +294,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             has_numbers = report.shown.numbers > 0;
             let mut changes = texts::changes(&report);
             changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
+            changes.extend(texts::no_exits(
+                original.beyond().map_or(0, |beyond| beyond.leads.len()),
+            ));
             (bytes, changes)
         }
         Format::Svg | Format::Png => {

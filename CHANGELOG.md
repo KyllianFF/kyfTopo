@@ -100,6 +100,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un câble qui continue sur une autre page finit par un renvoi : un clic y mène. Les images exportées le montrent.
 - « Montrer aussi sur… » pose un équipement sur une autre page sans le copier. « Retirer de cette page » le laisse ailleurs, « Retirer du schéma » l'enlève partout.
 - Dupliquer ou retirer une page emporte ses zones et ses notes. Supprimer un équipement supprime ses relations.
+- Une image exportée garde ses renvois vers les autres pages, même avec les noms masqués. Draw.io et Visio disent combien ils en perdent.
 
 ### Corrigé
 

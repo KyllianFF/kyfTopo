@@ -166,7 +166,19 @@ fn add_locked(notice: &mut Notice, report: &Report, now: Version) {
 /// Une page retirée.
 pub fn page_removed(report: &Report, now: Version) -> Option<Notice> {
     let paged = report.paged.as_ref()?;
-    let mut text = " retirée.".to_owned();
+    let [areas, notes] = paged.drawn;
+    let drawn = [(areas, "zone", "zones"), (notes, "note", "notes")];
+    let drawn = drawn.into_iter().filter(|(number, ..)| *number > 0);
+    let drawn: Vec<String> = drawn
+        .map(|(number, one, several)| {
+            format!("{} {}", count(number), if number == 1 { one } else { several })
+        })
+        .collect();
+    let mut text = if drawn.is_empty() {
+        " retirée.".to_owned()
+    } else {
+        format!(" retirée, avec {}.", drawn.join(" et "))
+    };
     if !report.devices.is_empty() {
         text.push(' ');
         text += &only_there(
@@ -273,7 +285,7 @@ mod tests {
                 new: None,
                 devices: all(left),
                 rest: all(rest),
-                locked: 0,
+                ..Paged::default()
             }),
             ..Report::default()
         }
@@ -324,6 +336,53 @@ mod tests {
             assert!(notice.undoes.is_some() && notice.removes);
         }
         assert_eq!(removed(&report(0, 0, 0, [&[], &[]]), Version::next()), None);
+    }
+
+    /// Les zones et les notes d'une page partent avec elle : le message les compte, sans celles des autres pages.
+    #[test]
+    fn une_page_retiree_cite_ses_zones_et_ses_notes() {
+        use crate::session::Session;
+        use kyf_edit::{Command, PageCommand};
+        use kyf_model::{Area, Extent, Note, NoteKind, ObjectId, Page, Position};
+        let id = |text: &str| ObjectId::new(text);
+        let size = Extent {
+            width: 50.0,
+            height: 50.0,
+        };
+        let said = |areas: usize, notes: usize| {
+            let page = |own: &str, name: &str| Page {
+                id: id(own),
+                name: name.to_owned(),
+            };
+            let pages = vec![page("p1", "Accueil"), page("p2", "Étage 1")];
+            let on = |rank: usize, own: usize| Some(id(if rank < own { "p2" } else { "p1" }));
+            let areas = (0..=areas).map(|rank| Area {
+                page: on(rank, areas),
+                ..Area::new(id(&format!("z{rank}")), Position::default(), size)
+            });
+            let notes = (0..=notes).map(|rank| Note {
+                page: on(rank, notes),
+                ..Note::new(
+                    id(&format!("n{rank}")),
+                    NoteKind::Info,
+                    "À garder",
+                    Position::default(),
+                )
+            });
+            let document = Document::paged("", pages, Vec::new(), Vec::new())
+                .and_then(|document| document.with_areas(areas.collect()))
+                .and_then(|document| document.with_notes(notes.collect()))
+                .unwrap();
+            let mut session = Session::new(document);
+            let report = session.play(&Command::Pages(PageCommand::Remove { page: 1 }));
+            page_removed(&report.unwrap().unwrap(), session.version())
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(said(0, 0), "Page Étage 1 retirée.");
+        assert_eq!(said(1, 0), "Page Étage 1 retirée, avec 1 zone.");
+        assert_eq!(said(0, 2), "Page Étage 1 retirée, avec 2 notes.");
+        assert_eq!(said(3, 1), "Page Étage 1 retirée, avec 3 zones et 1 note.");
     }
 
     #[test]

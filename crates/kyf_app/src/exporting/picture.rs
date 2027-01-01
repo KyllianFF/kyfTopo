@@ -10,6 +10,7 @@ use kyf_exchange::to_drawio::Place;
 use kyf_layout::{Hints, cable_labels, device_label};
 use kyf_model::{Document, ObjectId};
 use kyf_render::{Ground, Picture, Pixels, RenderError};
+use kyf_scene::exit::{FULL_FROM, Form};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
@@ -83,14 +84,29 @@ struct Written<'a> {
     cables: Vec<&'a str>,
     /// Les équipements dont le nom y est coupé.
     cut: HashSet<&'a str>,
+    /// Ce que montre le cadre de chaque renvoi, dans l'ordre de ceux du schéma.
+    exits: Vec<Option<Form>>,
+    /// Les VLAN écrits sur leurs traits.
+    tags: Vec<&'a str>,
 }
 
 impl<'a> Written<'a> {
     fn of(scene: &'a Scene) -> Self {
         let mut own = Self::default();
         for item in &scene.items {
-            let Shape::Label(label) = &item.shape else {
-                continue;
+            let label = match &item.shape {
+                Shape::Label(label) => label,
+                Shape::Exit(exit) => {
+                    own.exits
+                        .push(exit.form(ZOOM).filter(|form| *form != Form::Arrow));
+                    let tag = exit.tag.as_ref().filter(|_| ZOOM >= FULL_FROM);
+                    own.tags.extend(tag.map(|tag| {
+                        let is_whole = ZOOM >= tag.whole_from;
+                        if is_whole { &tag.whole } else { &tag.short }.text()
+                    }));
+                    continue;
+                }
+                _ => continue,
             };
             if !label.shows(ZOOM) {
                 continue;
@@ -150,7 +166,7 @@ pub(super) fn draw(
         kyf_layout::layout_after(original, memory).write(original, &kyf_layout::Texts::of(original))
     });
     let before = before.as_ref().map(|drawing| Written::of(&drawing.scene));
-    let cables = &before.as_ref().unwrap_or(&written).cables;
+    let told = before.as_ref().unwrap_or(&written);
     let (mut names, mut addresses) = (0, 0);
     for device in original.devices() {
         if written.has_name(&device.id) {
@@ -167,14 +183,37 @@ pub(super) fn draw(
             }
         }
     }
-    for text in cables {
+    for text in told.cables.iter().chain(&told.tags) {
         addresses += usize::from(probe.has_address(text));
         mask.text(text);
+    }
+    let mut places = HashSet::new();
+    // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
+    let leads = original.beyond().into_iter();
+    let leads = leads.flat_map(|beyond| beyond.leads.iter().map(move |lead| (beyond, lead)));
+    let mut others = HashSet::new();
+    for ((beyond, lead), form) in leads.zip(&written.exits) {
+        let Some(form) = form else { continue };
+        if let [only] = &*lead.others
+            && let Some(other) = beyond.document.device(only)
+            && !other.name.trim().is_empty()
+            && others.insert(only)
+        {
+            names += 1;
+            addresses += usize::from(probe.has_address(&other.name));
+            if !wish.hidden.names {
+                mask.text(&other.name);
+            }
+        }
+        if *form == Form::Full {
+            places.insert(Place::PageName);
+            addresses += usize::from(probe.has_address(&lead.page.name));
+            mask.text(&lead.page.name);
+        }
     }
     going()?;
 
     let labels = cable_labels(document, &kyf_layout::layout_after(document, memory));
-    let mut places = HashSet::new();
     let vlans = labels.iter().filter_map(|own| own.vlan.as_ref());
     let says = |name: &str| !name.is_empty() && written.cables.iter().any(|text| text.contains(name));
     // Le nom d'un port n'est là que si l'étiquette qui le porte a trouvé sa place.
@@ -185,10 +224,12 @@ pub(super) fn draw(
         places.insert(Place::AggregateName);
     }
     // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
-    let has_numbers = !document.labels().compact
-        && vlans
-            .clone()
-            .any(|vlan| vlan.text.contains(|sign: char| sign.is_ascii_digit()) && says(&vlan.text));
+    let has_digit = |text: &str| text.contains(|sign: char| sign.is_ascii_digit());
+    let has_numbers = written.tags.iter().any(|text| has_digit(text))
+        || !document.labels().compact
+            && vlans
+                .clone()
+                .any(|vlan| has_digit(&vlan.text) && says(&vlan.text));
     let is_told = |text: &str| !text.trim().is_empty();
     let missing = document.devices().iter().map(|device| {
         let own = device_label(document, device);

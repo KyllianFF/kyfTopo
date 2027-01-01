@@ -1,13 +1,14 @@
 //! « Montrer aussi sur… » (planche 2K) : les pages où ce qui est choisi peut aussi se voir. À côté du menu d'où il vient, ou à sa place
 //! dans une petite fenêtre.
 
-use crate::bar::MEDIUM;
+use crate::bar::{EDGE, MEDIUM};
 use crate::theme::Palette;
 use crate::widgets::{Glyph, Line, menu_rule, scroll_edge, scroll_style};
 use eframe::egui::{
-    Id, PopupCloseBehavior, ScrollArea, Style, Ui,
+    AreaState, Context, Id, PopupCloseBehavior, Pos2, ScrollArea, Style, Ui,
     accesskit::Role,
     containers::menu::{MenuConfig, MenuState, SubMenu},
+    pos2,
 };
 use kyf_app::model::{MAX_PAGES, ObjectId};
 use kyf_app::page_name;
@@ -39,9 +40,39 @@ pub fn closes(ui: &Ui) -> PopupCloseBehavior {
     }
 }
 
-/// Où se retient que la liste a pris la place de ce menu : à l'image près, pour qu'un menu rouvert montre ses lignes.
-fn inside_id(ui: &Ui) -> Id {
-    ui.layer_id().id.with("Montrer aussi sur")
+/// Où se retient que la liste a pris la place de ce menu, et sa hauteur : à l'image près, pour qu'un menu rouvert montre ses lignes.
+fn inside_id(menu: Id) -> Id {
+    menu.with("Montrer aussi sur")
+}
+
+/// La dernière hauteur de la liste, si elle a pris la place de ce menu.
+fn inside_height(ctx: &Context, menu: Id) -> Option<f32> {
+    let last: Option<(u64, f32)> = ctx.data(|data| data.get_temp(inside_id(menu)));
+    let last = last.filter(|(last, _)| last + 1 >= ctx.cumulative_pass_nr());
+    last.map(|(_, height)| height)
+}
+
+/// Retient que la liste est à la place de ce menu.
+fn stay_inside(ctx: &Context, menu: Id, height: f32) {
+    let now = (ctx.cumulative_pass_nr(), height);
+    ctx.data_mut(|data| data.insert_temp(inside_id(menu), now));
+}
+
+/// Où poser ce menu, ouvert en `at`. La liste qui prend sa place n'a pas sa hauteur : elle remonte, sans toucher le bas de la fenêtre.
+pub fn held(ctx: &Context, menu: Id, at: Pos2) -> Pos2 {
+    let size = AreaState::load(ctx, menu).and_then(|area| area.size);
+    let Some(size) = size.filter(|_| inside_height(ctx, menu).is_some()) else {
+        return at;
+    };
+    let (all, room) = (ctx.content_rect(), ctx.content_rect().shrink(EDGE));
+    let low = at.y + size.y;
+    // Trop bas, egui le pose au-dessus s'il y tient.
+    let is_above = low > all.bottom() && at.y - size.y >= room.top();
+    if low <= room.bottom() || is_above {
+        at
+    } else {
+        pos2(at.x, (room.bottom() - size.y).max(room.top()))
+    }
 }
 
 /// La liste à la place du menu. `None` : c'est au menu de se montrer.
@@ -52,18 +83,26 @@ pub fn inside(
     target: &[ObjectId],
     width: f32,
 ) -> Option<Option<Page>> {
-    let (id, pass) = (inside_id(ui), ui.ctx().cumulative_pass_nr());
-    let last: Option<u64> = ui.data(|data| data.get_temp(id));
-    last.filter(|last| last + 1 >= pass)?;
-    ui.data_mut(|data| data.insert_temp(id, pass));
+    let menu = ui.layer_id().id;
+    let before = inside_height(ui.ctx(), menu)?;
     let back = Line::new(Role::MenuItem, texts::ALSO, width)
         .with(Glyph::Back)
         .stays();
-    if back.show(ui, palette).clicked() {
-        ui.data_mut(|data| data.remove::<u64>(id));
-    }
+    let leaves = back.show(ui, palette).clicked();
     menu_rule(ui, palette, width);
-    Some(pages(ui, palette, session, target, width))
+    let picked = pages(ui, palette, session, target, width);
+    let height = ui.min_rect().height();
+    if leaves {
+        ui.data_mut(|data| data.remove::<(u64, f32)>(inside_id(menu)));
+    } else {
+        stay_inside(ui.ctx(), menu, height);
+        if (height - before).abs() > 0.5 {
+            // Sa place dépend de sa hauteur : voir [`held`].
+            ui.ctx().request_discard("la liste des pages change de hauteur");
+            ui.ctx().request_repaint();
+        }
+    }
+    Some(picked)
 }
 
 /// La ligne du menu, et la liste à côté. Rend la page voulue.
@@ -77,8 +116,7 @@ pub fn line(
     let line = Line::new(Role::MenuItem, texts::ALSO, width).leads();
     if is_small(ui) {
         if line.show(ui, palette).clicked() {
-            let (id, pass) = (inside_id(ui), ui.ctx().cumulative_pass_nr());
-            ui.data_mut(|data| data.insert_temp(id, pass));
+            stay_inside(ui.ctx(), ui.layer_id().id, 0.0);
             ui.ctx().request_repaint();
         }
         return None;

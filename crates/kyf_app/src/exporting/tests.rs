@@ -561,6 +561,76 @@ fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {
     }
 }
 
+/// Quatre équipements inventés sur deux pages : depuis la première, deux câbles en partent vers un équipement, et un vers un autre.
+fn leaving() -> Session {
+    let device = |name: &str, x: f64, page: Option<&str>| Device {
+        page: page.map(id),
+        ..Device::new(id(name), "switch", name, Position { x, y: 0.0 })
+    };
+    let devices = vec![
+        device("SW-Quokka", 0.0, None),
+        device("SW-Voisin", 600.0, None),
+        device("FW-Lyrane", 0.0, Some("p2")),
+        device("SW 10.77.12.9", 400.0, Some("p2")),
+    ];
+    let link = |name: &str, a: &str, b: &str| Link::new(id(name), id(a), id(b), Medium::Copper);
+    let links = vec![
+        link("l1", "SW-Quokka", "FW-Lyrane"),
+        link("l2", "SW-Quokka", "FW-Lyrane"),
+        link("l3", "SW-Voisin", "SW 10.77.12.9"),
+    ];
+    let page = |own: &str, name: &str| kyf_model::Page {
+        id: id(own),
+        name: name.to_owned(),
+    };
+    let pages = vec![page("p1", "Accueil"), page("p2", "Baie de FW-Lyrane")];
+    Session::new(Document::paged("", pages, devices, links).unwrap())
+}
+
+/// Les renvois restent dans une image, sans rien dire de ce qui est masqué. Un dessin n'en a pas, et le dit.
+#[test]
+fn les_renvois_se_masquent_sans_disparaitre() {
+    let session = leaving();
+    let missing = "2 renvois vers d'autres pages n'y sont pas".to_owned();
+    for format in Format::ALL {
+        for hidden in [NOTHING, NAMES, ADDRESSES, BOTH] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+            let case = format!("{format:?} {hidden:?}");
+            let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+            assert_eq!(
+                made.changes.contains(&missing),
+                is_drawing,
+                "{case} : {:?}",
+                made.changes
+            );
+            assert!(made.left.is_empty(), "{case}");
+            if !format.is_picture() {
+                continue;
+            }
+            assert_eq!(made.names, 4, "{case} : deux sur la page, deux dans ses renvois");
+            assert_eq!(made.addresses, 1, "{case}");
+            assert!(made.stays.contains("de pages"), "{case} : {:?}", made.stays);
+            let own = made.session.sheet().beyond().map(|beyond| beyond.leads.len());
+            assert_eq!(own, Some(2), "{case} : l'aperçu les a aussi");
+            if format != Format::Svg {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&made.bytes).into_owned();
+            assert_eq!(text.matches(">vers<").count(), 2, "{case} : {text}");
+            assert_eq!(text.contains("Lyrane"), !hidden.names, "{case}");
+            assert_eq!(text.contains("10.77.12.9"), !hidden.any(), "{case}");
+            assert_eq!(text.contains("Équipement 3"), hidden.names, "{case}");
+        }
+    }
+    // Une seule page, ou rien ne la quitte : rien à dire.
+    let alone = made(telling(), Format::DrawIo, NOTHING);
+    assert!(!alone.changes.iter().any(|one| one.contains("renvoi")));
+}
+
 #[test]
 fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
     let mut session = Session::new(telling());

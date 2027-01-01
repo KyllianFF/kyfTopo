@@ -72,7 +72,8 @@ impl Menu {
     pub fn show(&mut self, ui: &Ui, palette: &Palette, session: &Session) -> Option<Choice> {
         let opens = std::mem::take(&mut self.opens);
         let mut asked = None;
-        let popup = Popup::new(id(), ui.ctx().clone(), self.at, ui.layer_id())
+        let at = also::held(ui.ctx(), id(), self.at);
+        let popup = Popup::new(id(), ui.ctx().clone(), at, ui.layer_id())
             .kind(PopupKind::Menu)
             .open_memory(opens.then_some(SetOpenCommand::Bool(true)))
             .accessible_name("Menu de ce qui est choisi")

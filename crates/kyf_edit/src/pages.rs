@@ -77,6 +77,8 @@ pub struct Paged {
     pub rest: Vec<String>,
     /// Combien de ceux qui quittent le schéma avec elle étaient verrouillés.
     pub locked: usize,
+    /// Ses zones et ses notes, parties avec elle.
+    pub drawn: [usize; 2],
 }
 
 /// Le nom d'une page, tel qu'il se montre : « Page 2 » si elle n'en a pas.
@@ -238,8 +240,7 @@ fn told(page: String, new: Option<ObjectId>, devices: Vec<String>) -> Report {
             page,
             new,
             devices,
-            rest: Vec::new(),
-            locked: 0,
+            ..Paged::default()
         }),
         ..Report::default()
     }
@@ -524,7 +525,7 @@ fn leave(document: &Document, page: usize, chosen: &HashSet<&ObjectId>) -> Trans
         new: None,
         rest: rest.map(|page| page_name(document, page)).collect(),
         devices: left,
-        locked: 0,
+        ..Paged::default()
     });
     done
 }
@@ -804,6 +805,7 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
             done.patch.notes.push(Change::removed(rank, note.clone()));
         }
     }
+    let drawn = [done.patch.areas.len(), done.patch.notes.len()];
     let mut pages = vec![Change::removed(page, removed.clone())];
     if is_last {
         edit.forget_pages(&done.patch);
@@ -823,6 +825,7 @@ fn remove(document: &Document, page: usize) -> Result<Transaction, Refusal> {
     done.report.paged = Some(Paged {
         page: page_name(document, page),
         locked,
+        drawn,
         ..Paged::default()
     });
     Ok(done)

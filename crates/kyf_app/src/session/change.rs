@@ -213,6 +213,15 @@ impl Session {
         Ok(self.run(&Command::Delete { objects })?.1)
     }
 
+    /// Supprime ce qui est choisi de toutes les pages. Rend la même chose que [`Session::delete_selection`].
+    ///
+    /// # Errors
+    /// Un schéma en lecture seule : rien ne change.
+    pub fn erase_selection(&mut self) -> Result<Report, Refused> {
+        let objects = self.selection.clone();
+        Ok(self.run(&Command::Pages(PageCommand::Erase { objects }))?.1)
+    }
+
     /// Vrai s'il se modifie. Sinon, on le regarde seulement.
     pub fn changes(&self) -> bool {
         self.can_change().is_ok()
