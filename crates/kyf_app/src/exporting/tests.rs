@@ -264,6 +264,124 @@ fn sans_masque_le_fichier_est_celui_que_kyftopo_enregistre() {
     assert_eq!(made.changes[0], "rien ne se perd");
 }
 
+/// GARDE : le fichier de kyfTopo sort entier s'il ne masque rien ; tout le reste n'a que la première page, et le dit.
+#[test]
+fn un_schema_de_plusieurs_pages_dit_ce_qui_n_en_sort_pas() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let session = open(pages).unwrap_or_else(|_| panic!("illisible")).session;
+    let said = crate::guard::left_out(session.whole.as_ref().unwrap());
+    assert!(said.contains("3 pages"), "{said}");
+    for format in Format::ALL {
+        for hidden in [NOTHING, NAMES] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, hidden)).unwrap_or_else(|why| panic!("{why:?}"));
+            let is_whole = format == Format::Kyftopo && !hidden.any();
+            assert_eq!(made.changes.contains(&said), !is_whole, "{format:?}");
+            if is_whole {
+                assert_eq!(*made.bytes, *pages);
+            }
+        }
+    }
+}
+
+/// Trois pages, lisibles ou non par cette version : ce qui manque se dit toujours, avec son nombre.
+#[test]
+fn les_pages_qui_manquent_se_disent_meme_dans_un_fichier_plus_recent() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let requires = kyf_format::Newer::Requires(vec!["calques".to_owned()]);
+    for access in [
+        Access::Write,
+        Access::TooMuchUnknown,
+        Access::Newer(requires),
+        Access::Newer(kyf_format::Newer::Format(2)),
+    ] {
+        let mut opened = kyf_format::read(pages).unwrap();
+        if access != Access::Write {
+            opened.kept.lock();
+        }
+        opened.access = access.clone();
+        let session = crate::files::shown(pages, opened).session;
+        for format in [Format::DrawIo, Format::Svg, Format::Kyftopo] {
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, NAMES)).unwrap_or_else(|why| panic!("{why:?}"));
+            let said = made.changes.iter().any(|line| line.contains("3 pages"));
+            assert!(said, "{access:?}, {format:?} : {:?}", made.changes);
+        }
+    }
+}
+
+/// Aucun écran ne montre encore les zones, les notes ni les relations : un dessin qui ne les a pas le dit, le fichier de kyfTopo les a.
+#[test]
+fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
+    let zones = include_bytes!("../../../../testdata/format/format-1-zones.kyftopo");
+    let session = open(zones).unwrap_or_else(|_| panic!("illisible")).session;
+    let missing = "les zones, les notes et les relations entre équipements n'y sont pas";
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
+        let is_own = format == Format::Kyftopo;
+        assert_eq!(says(missing), !is_own, "{format:?} : {:?}", made.changes);
+        assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
+        assert!(says("2 pages"), "{:?}", made.changes);
+        if is_own {
+            let again = kyf_format::read(&made.bytes).unwrap();
+            let counts = |document: &Document| {
+                let (areas, notes) = (document.areas().len(), document.notes().len());
+                [areas, notes, document.relations().len()]
+            };
+            assert_eq!(counts(&again.document), counts(session.document()));
+            assert!(!again.kept.has_unknown());
+        }
+    }
+}
+
+/// Un nom ou une adresse de la deuxième page, répété sur la première : il ne sort d'aucun export, et rien ne reste à dire.
+#[test]
+fn une_valeur_d_une_page_que_l_on_ne_voit_pas_se_masque() {
+    let page = |name: &str| kyf_model::Page {
+        id: id(name),
+        name: name.to_owned(),
+    };
+    let mut first = Device::new(id("a"), "switch", "SW-Quokka", Position::default());
+    first.interfaces = vec![Interface::new(id("i"), "vers FW-Lyrane")];
+    let mut cable = Link::new(id("l"), id("a"), id("c"), Medium::Copper);
+    cable.a.interface = Some(id("i"));
+    let other = Device::new(id("c"), "switch", "SW-Voisin", Position { x: 400.0, y: 0.0 });
+    let mut hidden = Device::new(id("b"), "pare-feu", "FW-Lyrane", Position::default());
+    hidden.page = Some(id("p2"));
+    let pages = vec![page("p1"), page("p2")];
+    let document = Document::paged(
+        "Autour de FW-Lyrane",
+        pages,
+        vec![first, other, hidden],
+        vec![cable],
+    );
+    let routes = kyf_format::Routes::new();
+    let bytes = kyf_format::write(&document.unwrap(), &Kept::default(), &routes, None).unwrap();
+    let session = open(&bytes).unwrap_or_else(|_| panic!("illisible")).session;
+    assert_eq!(session.document().devices().len(), 2);
+    for format in Format::ALL {
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Plan de FW-Lyrane".to_owned(),
+        };
+        let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
+        let text = format!("{:?} {}", made.session.document(), made.name).to_lowercase();
+        assert!(!text.contains("lyrane"), "{format:?} : {text}");
+        assert!(made.left.is_empty(), "{format:?} : {:?}", made.left.len());
+    }
+}
+
 #[test]
 fn exporter_ne_change_ni_le_schema_ni_son_histoire() {
     let mut session = Session::new(telling());

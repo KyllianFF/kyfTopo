@@ -97,6 +97,14 @@ pub struct Canvas {
     pointer: Option<Point>,
     /// Ce qui se touche sur le plan sans être à lui, à cette image.
     pub taken: Vec<Rect>,
+    /// Les numéros de la revue, à cette image. Faire glisser le plan peut partir de l'un d'eux.
+    pub numbers: Vec<Rect>,
+    /// Le dernier appui du premier bouton sur le plan.
+    last: Option<Pressed>,
+    /// Un appui ou un relâchement de cette image suit un autre clic au même endroit : il ne choisit pas un numéro de plus.
+    pub is_again: bool,
+    /// Et le premier de ces clics était sur un numéro, même s'il n'y est plus.
+    pub repeats_number: bool,
     pasting: input::Pasting,
     /// Le clavier est au plan, mais son cadre attend une flèche ou Tab.
     is_quiet: bool,
@@ -104,6 +112,27 @@ pub struct Canvas {
     pub pressed: bool,
     /// Nombre d'éléments peints à la dernière image.
     pub painted: usize,
+}
+
+/// Un appui du premier bouton.
+#[derive(Clone, Copy)]
+struct Pressed {
+    owner: Owner,
+    pos: Pos2,
+    /// Son heure, puis celle de son relâchement.
+    at: f64,
+    /// Il suit un autre appui au même endroit, assez vite pour faire un double clic.
+    is_again: bool,
+}
+
+/// À qui va un appui. Ceux d'un même double clic vont au même : le premier a pu déplacer ce qui était sous le pointeur.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Plan,
+    /// Un bouton posé dessus.
+    Button,
+    /// Un numéro de la revue.
+    Number,
 }
 
 /// Ce que la fenêtre dit au plan.
@@ -284,7 +313,7 @@ impl Canvas {
         tools: &mut Tools,
         around: Around,
     ) -> Vec<Effect> {
-        self.pressed = false;
+        (self.pressed, self.is_again, self.repeats_number) = (false, false, false);
         let ctx = ui.ctx();
         let (events, now, held, seconds, buttons, latest, twice) = ctx.input(|input| {
             (
@@ -297,9 +326,19 @@ impl Canvas {
                 input.pointer.button_double_clicked(egui::PointerButton::Primary),
             )
         });
-        // Un bouton posé sur le plan même.
-        let taken = std::mem::take(&mut self.taken);
-        let is_taken = |pos: Pos2| taken.iter().any(|place| place.contains(pos));
+        let (delay, away) = ctx.options(|options| {
+            let input = &options.input_options;
+            (input.max_double_click_delay, input.max_click_dist)
+        });
+        let (taken, numbers) = (std::mem::take(&mut self.taken), self.numbers.clone());
+        let owner = |pos: Pos2| {
+            let holds = |places: &[Rect]| places.iter().any(|place| place.contains(pos));
+            match () {
+                () if holds(&taken) => Owner::Button,
+                () if holds(&numbers) => Owner::Number,
+                () => Owner::Plan,
+            }
+        };
         // Une barre, un panneau ou un menu couvre le plan.
         let is_plan = |pos: Pos2| {
             let layer = ctx.layer_id_at(pos);
@@ -338,15 +377,41 @@ impl Canvas {
                         continue;
                     };
                     let (at, mods) = (local(rect, pos), input::mods(modifiers));
+                    let is_first = button == kyf_app::tools::Button::Primary;
+                    let mut own = owner(pos);
+                    if is_first && pressed {
+                        let before = self
+                            .last
+                            .filter(|last| now - last.at < delay && last.pos.distance(pos) < away);
+                        if let Some(before) = before.filter(|_| own != Owner::Button) {
+                            own = before.owner;
+                        }
+                        self.last = is_plan(pos).then_some(Pressed {
+                            owner: own,
+                            pos,
+                            at: now,
+                            is_again: before.is_some(),
+                        });
+                    } else if is_first && let Some(last) = &mut self.last {
+                        (last.pos, last.at) = (pos, now);
+                    }
+                    if is_first && let Some(last) = self.last {
+                        // Un relâchement et un appui dans la même image : le premier clic compte encore.
+                        self.is_again |= last.is_again && !pressed;
+                        self.repeats_number |= last.is_again && last.owner == Owner::Number;
+                    }
                     if !pressed {
                         if is_plan(pos) && !tools.is_over() {
                             // Une tuile prise à l'image d'avant n'a pas encore vu le plan.
                             moved = Some(pos);
                         }
-                        let is_second = twice && button == kyf_app::tools::Button::Primary && is_plan(pos);
+                        let is_ours = self.last.is_none_or(|last| last.owner == Owner::Plan);
+                        let is_second = twice && is_first && is_ours && is_plan(pos);
                         second = is_second.then_some(Input::DoubleClick { at });
                         Input::Release { at, button, mods }
-                    } else if is_plan(pos) && !is_taken(pos) {
+                    } else if is_plan(pos)
+                        && (own == Owner::Plan || own == Owner::Number && tools.pans(button))
+                    {
                         self.pressed = true;
                         menu::close(ctx);
                         if is_elsewhere {
@@ -632,7 +697,9 @@ impl Canvas {
             response.ctx.request_repaint_after_secs(gesture as f32);
         }
         let still = !busy && gesture <= 0.0;
-        let pointer = response.hover_pos().filter(|_| still);
+        // Sous un numéro, rien ne se survole : le nom qui s'écrirait là ferait partir le numéro de sous le pointeur.
+        let is_free = |pos: &Pos2| !self.numbers.iter().any(|place| place.contains(*pos));
+        let pointer = response.hover_pos().filter(|pos| still && is_free(pos));
         let pointer = pointer.map(|pos| local(rect, pos));
         self.pointer = pointer.filter(|at| !devices || session.device_at(*at).is_some());
         session.hover_at(self.pointer);

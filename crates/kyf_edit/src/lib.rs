@@ -19,7 +19,6 @@ mod setting;
 mod shift;
 mod view;
 
-pub use add::{free_place, free_place_in};
 pub use arrange::{Arrange, side};
 pub use attach::{Junction, junction};
 pub use connect::{Plug, PlugPort, free_name};

@@ -8,11 +8,12 @@
 //! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
 //! collé se lit dans les deux sens : voir `inside`.
 
+use drawn::Drawn;
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
-    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError,
-    ObjectId, Vlan, one_line, shorten,
+    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE,
+    ModelError, ObjectId, Page, Vlan, one_line, shorten,
 };
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -20,6 +21,7 @@ use std::net::IpAddr;
 use std::ops::Range;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 
+mod drawn;
 mod inside;
 mod written;
 
@@ -528,8 +530,13 @@ impl Mask {
         for vlan in &mut vlans {
             vlan.name = shorten(&self.text(&vlan.name), MAX_SHORT_TEXT).0;
         }
+        let mut pages = document.pages().to_vec();
+        for page in &mut pages {
+            page.name = shorten(&self.text(&page.name), MAX_PAGE_NAME).0;
+        }
         let links = document.links().to_vec();
-        made(document, title, (devices, links), groups, vlans)
+        let drawn = Drawn::of(document).masked(self);
+        made(document, title, pages, (devices, links), groups, vlans, drawn)
     }
 
     fn device(&mut self, device: &mut Device) {
@@ -579,11 +586,14 @@ impl Renamed {
     pub fn new(document: &Document) -> Result<Self, ModelError> {
         let (mut devices, mut links) = (document.devices().to_vec(), document.links().to_vec());
         let (mut groups, mut vlans) = (document.aggregates().to_vec(), document.vlans().to_vec());
-        rename_ids(&mut devices, &mut links, &mut groups, &mut vlans);
+        let mut pages = document.pages().to_vec();
+        let names = rename_ids(&mut devices, &mut links, &mut groups, &mut vlans);
+        let sheets = rename_pages(&mut pages, &mut devices, &mut links);
+        let drawn = Drawn::of(document).renamed(&names, &sheets, &mut devices);
         let both = document.links().iter().zip(&links);
         let ids = both.map(|(old, new)| (old.id.clone(), new.id.clone())).collect();
         let title = document.title().to_owned();
-        let document = made(document, title, (devices, links), groups, vlans)?;
+        let document = made(document, title, pages, (devices, links), groups, vlans, drawn)?;
         Ok(Self { document, links: ids })
     }
 }
@@ -592,13 +602,18 @@ impl Renamed {
 fn made(
     document: &Document,
     title: String,
+    pages: Vec<Page>,
     (devices, links): (Vec<Device>, Vec<Link>),
     groups: Vec<Aggregate>,
     vlans: Vec<Vlan>,
+    drawn: Drawn,
 ) -> Result<Document, ModelError> {
-    Ok(Document::new(title, devices, links)?
+    Ok(Document::paged(title, pages, devices, links)?
         .with_aggregates(groups)?
         .with_vlans(vlans)?
+        .with_areas(drawn.areas)?
+        .with_notes(drawn.notes)?
+        .with_relations(drawn.relations)?
         .with_cabling(document.cabling())
         .with_labels(document.labels()))
 }
@@ -617,11 +632,14 @@ pub fn free_texts(document: &Document) -> impl Iterator<Item = (Option<Place>, &
     });
     let groups = document.aggregates().iter();
     let vlans = document.vlans().iter();
+    let pages = document.pages().iter();
     [(Some(Place::Title), document.title())]
         .into_iter()
+        .chain(pages.map(|page| (Some(Place::PageName), &*page.name)))
         .chain(devices)
         .chain(groups.map(|group| (Some(Place::AggregateName), &*group.name)))
         .chain(vlans.map(|vlan| (Some(Place::VlanName), &*vlan.name)))
+        .chain(drawn::texts(document).map(|(place, text)| (Some(place), text)))
 }
 
 /// Vrai si un fichier de kyfTopo écrit le numéro d'un VLAN : ceux du schéma, de ses ports et de ses agrégats, montrés par le plan ou non.
@@ -634,8 +652,13 @@ pub fn has_vlan_numbers(document: &Document) -> bool {
     !document.vlans().is_empty() || vlans.any(|own| own.untagged.is_some() || own.tagged.is_some())
 }
 
-/// Des identifiants neufs, qui ne disent rien.
-fn rename_ids(devices: &mut [Device], links: &mut [Link], groups: &mut [Aggregate], vlans: &mut [Vlan]) {
+/// Des identifiants neufs, qui ne disent rien. Rend ceux des équipements, d'avant à après.
+fn rename_ids(
+    devices: &mut [Device],
+    links: &mut [Link],
+    groups: &mut [Aggregate],
+    vlans: &mut [Vlan],
+) -> HashMap<ObjectId, ObjectId> {
     let mut names: HashMap<ObjectId, ObjectId> = HashMap::new();
     // Chaque équipement a ses propres ports : deux équipements peuvent employer le même identifiant.
     let mut ports: HashMap<(ObjectId, ObjectId), ObjectId> = HashMap::new();
@@ -673,6 +696,40 @@ fn rename_ids(devices: &mut [Device], links: &mut [Link], groups: &mut [Aggregat
     for (rank, vlan) in vlans.iter_mut().enumerate() {
         vlan.id = ObjectId::new(format!("v{}", rank + 1));
     }
+    names
+}
+
+/// Des identifiants neufs pour les pages, partout où elles sont citées. Les rend, d'avant à après.
+fn rename_pages(
+    pages: &mut [Page],
+    devices: &mut [Device],
+    links: &mut [Link],
+) -> HashMap<ObjectId, ObjectId> {
+    let mut names: HashMap<ObjectId, ObjectId> = HashMap::new();
+    for (rank, page) in pages.iter_mut().enumerate() {
+        let own = ObjectId::new(format!("g{}", rank + 1));
+        names.insert(std::mem::replace(&mut page.id, own.clone()), own);
+    }
+    // Une page citée existe toujours.
+    let rename = |page: &mut ObjectId| {
+        if let Some(own) = names.get(page) {
+            *page = own.clone();
+        }
+    };
+    for device in devices {
+        device.page.iter_mut().for_each(rename);
+        device
+            .elsewhere
+            .iter_mut()
+            .for_each(|place| rename(&mut place.page));
+    }
+    for link in links {
+        link.page.iter_mut().for_each(rename);
+        link.elsewhere
+            .iter_mut()
+            .for_each(|trace| rename(&mut trace.page));
+    }
+    names
 }
 
 /// Ce que l'on relève des noms, avant de le ranger.

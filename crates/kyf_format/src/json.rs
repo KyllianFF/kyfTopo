@@ -428,6 +428,30 @@ impl Json {
         }
     }
 
+    /// Une liste dont les éléments se décident en l'écrivant : `write` ajoute chacun avec [`Json::item`]. Vide, elle ne s'écrit pas.
+    pub fn list(&mut self, key: &str, write: impl FnOnce(&mut Self)) {
+        let start = self.0.len();
+        self.key(key);
+        self.0.push('[');
+        let empty = self.0.len();
+        write(self);
+        if self.0.len() == empty {
+            self.0.truncate(start);
+        } else {
+            self.0.push(']');
+        }
+    }
+
+    /// Un objet d'une [`Json::list`].
+    pub fn item(&mut self, write: impl FnOnce(&mut Self)) {
+        if !self.0.ends_with('[') {
+            self.0.push(',');
+        }
+        self.0.push('{');
+        write(self);
+        self.0.push('}');
+    }
+
     /// Des valeurs séparées par des virgules, entre crochets.
     pub fn row<T>(&mut self, items: impl IntoIterator<Item = T>, mut write: impl FnMut(&mut Self, T)) {
         self.0.push('[');

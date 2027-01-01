@@ -3,7 +3,8 @@
 use crate::{add, at, copy, empty, id, ids, line, named};
 use kyf_edit::{Clip, Command, History, Ids, LinkSetting, Plug, PlugPort, Side, plan, ports};
 use kyf_model::{
-    Aggregate, CableShape, Dangling, Document, End, Link, Medium, ObjectId, Patch, PortKind, Position,
+    Aggregate, CableShape, Dangling, Document, End, Link, Medium, ObjectId, Page, Patch, PortKind, Position,
+    Presence, Trace,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -145,7 +146,77 @@ impl Dice {
     }
 }
 
-/// Un schéma vide, un complet, des noms en double et un vieux fichier aux interfaces absentes, puis des agrégats.
+/// La ligne, sur trois pages : chaque équipement sur la sienne et sur une autre, chaque câble tracé sur deux.
+fn paged() -> Document {
+    let names = ["p0", "p1", "p2"];
+    let pages = names.map(|name| Page {
+        id: id(name),
+        name: name.to_owned(),
+    });
+    let line = line();
+    let mut devices = line.devices().to_vec();
+    for (rank, device) in devices.iter_mut().enumerate() {
+        device.page = (rank > 0).then(|| id(names[rank % 3]));
+        device.elsewhere = vec![Presence {
+            page: id(names[(rank + 1) % 3]),
+            position: at(7.0 * rank as f64, 60.0),
+        }];
+    }
+    let mut links = line.links().to_vec();
+    for (rank, link) in links.iter_mut().enumerate() {
+        link.page = Some(id(names[rank % 3]));
+        link.elsewhere = vec![Trace {
+            page: id(names[(rank + 1) % 3]),
+            waypoints: vec![at(1.0, 2.0); 2],
+            landing: None,
+            bend: Some(3.0),
+        }];
+    }
+    Document::paged(line.title(), pages.to_vec(), devices, links)
+        .unwrap()
+        .with_aggregates(line.aggregates().to_vec())
+        .unwrap()
+        .with_vlans(line.vlans().to_vec())
+        .unwrap()
+}
+
+/// Une copie ne dit aucune page : elle se colle dans un schéma qui n'en a pas, et la page projetée se copie.
+#[test]
+fn une_copie_ne_dit_aucune_page() {
+    let start = paged();
+    for (source, objects) in [
+        (start.clone(), "a b c d"),
+        ((*Arc::new(start.clone()).on_page(1)).clone(), "a b"),
+    ] {
+        let clip = copy(&source, objects);
+        let paste = Command::Paste {
+            clip,
+            by: at(0.0, 0.0),
+        };
+        for target in [empty(), line(), start.clone()] {
+            let (next, _) = crate::done(&target, &paste, &mut Ids::seeded(1));
+            let (old, new) = next.devices().split_at(target.devices().len());
+            assert_eq!(old, target.devices());
+            assert!(!new.is_empty());
+            for device in new {
+                assert!(device.page.is_none() && device.elsewhere.is_empty());
+                // Aucun câble de la copie n'est sur une autre page.
+                assert!(device.interfaces.iter().all(|port| !port.wired_elsewhere));
+            }
+            let links = &next.links()[target.links().len()..];
+            assert!(
+                links
+                    .iter()
+                    .all(|link| link.page.is_none() && link.elsewhere.is_empty())
+            );
+            assert_eq!(next.pages(), target.pages());
+        }
+    }
+    // Un identifiant neuf évite aussi ceux des pages.
+    assert!(Ids::taken(&start).contains(&id("p2")));
+}
+
+/// Un schéma vide, un complet, un de trois pages, des noms en double et un vieux fichier aux interfaces absentes, puis des agrégats.
 fn documents() -> Vec<Document> {
     let lost = |device: &str| End {
         device: id(device),
@@ -157,7 +228,7 @@ fn documents() -> Vec<Document> {
         .unwrap()
         .with_aggregates(vec![Aggregate::new(id("p"), id("n0"), "Po", ids("perdue"))])
         .unwrap();
-    vec![empty(), line(), old, crate::reconnect::pair()]
+    vec![empty(), line(), paged(), old, crate::reconnect::pair()]
 }
 
 fn dangling(document: &Document) -> HashSet<Dangling> {

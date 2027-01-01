@@ -1,6 +1,6 @@
 //! Poser et relier avec « / » (planche 2F, repères 1 à 9), dans l'application entière.
 
-use super::add::{letters, message};
+use super::add::{all_names, letters, message};
 use super::modify::{at, click, focused, names_chosen, written};
 use super::ports::{id, key, places, plan_rings, put, view};
 use super::*;
@@ -31,7 +31,7 @@ fn usual() -> Window {
         Theme::Light,
         [1280.0, 800.0],
         pos2(800.0, 330.0),
-        pos2(480.0, 240.0),
+        pos2(450.0, 240.0),
     )
 }
 
@@ -242,7 +242,7 @@ fn check_preview(window: &Window, spot: egui::Pos2, name: &str) {
 #[test]
 fn l_apercu_se_montre_au_survol_ou_tant_que_ctrl_est_tenu() {
     let mut window = usual();
-    let pointer = pos2(480.0, 240.0);
+    let pointer = pos2(450.0, 240.0);
     let spot = landing(&window, pointer);
     open_line(&mut window, "sw");
     let nothing = |window: &Window| pale(window).is_empty() && dashes(window).is_empty();
@@ -279,6 +279,67 @@ fn l_apercu_se_montre_au_survol_ou_tant_que_ctrl_est_tenu() {
     settle(&mut window);
     assert!((at(&window, "SW 1") - spot).length() < 0.5);
     assert!(nothing(&window));
+}
+
+/// Ce que l'on vient de poser ne touche aucun autre équipement, ni son nom.
+pub(crate) fn check_alone(window: &Window, name: &str, case: &str) {
+    let icon = places(window, name).0;
+    for other in all_names(window).iter().filter(|other| *other != name) {
+        let (own, text) = places(window, other);
+        assert!(!icon.intersects(own), "{case} : {name} sur {other}");
+        let on_text = text.is_some_and(|text| icon.intersects(text));
+        assert!(!on_text, "{case} : {name} sur le nom de {other}");
+    }
+}
+
+/// Le pointeur reste sur l'équipement que l'on vient de choisir d'un clic : le neuf va à côté, là où l'aperçu le montre.
+#[test]
+fn le_pointeur_reste_sur_le_depart_et_rien_ne_se_recouvre() {
+    for (links, size) in [
+        (true, [1280.0, 800.0]),
+        (false, [1280.0, 800.0]),
+        (true, [900.0, 700.0]),
+        (false, [900.0, 700.0]),
+    ] {
+        let mut window = build(builder(Theme::Light, size, 1.0), Sample::Siege);
+        if size[0] > 1000.0 {
+            // Le zoom où le défaut a été vu, tout le plan à l'écran.
+            let session = window.state_mut().session_mut();
+            session.zoom_by(1.02 / session.view().zoom, Point::new(640.0, 400.0));
+            settle(&mut window);
+        }
+        let place = at(&window, "SW-Etage1");
+        click(&mut window, place, Modifiers::NONE);
+        settle(&mut window);
+        assert!(size[0] < 1000.0 || (view(&window).zoom - 1.02).abs() < 1e-9);
+        assert_eq!(names_chosen(&window), ["SW-Etage1"]);
+        let before = window.state().session().document().clone();
+        open_line(&mut window, "imprimante");
+        window.event(Event::ModifiersChanged(Modifiers::COMMAND));
+        window.run();
+        let spot = pale(&window)[0].center();
+        window.event(Event::ModifiersChanged(Modifiers::NONE));
+        window.run();
+        if links {
+            both(&mut window);
+        } else {
+            key(&mut window, Key::Enter);
+        }
+        settle(&mut window);
+        let case = if links { "Ctrl+Entrée" } else { "Entrée" };
+        assert_eq!(names_chosen(&window), ["IMP 1"]);
+        check_alone(&window, "IMP 1", case);
+        let posed = at(&window, "IMP 1");
+        if links {
+            assert!((posed - spot).length() < 1.5, "{posed:?} {spot:?}");
+        }
+        assert!((posed - place).length() < 260.0, "{case} {posed:?} {place:?}");
+        if links {
+            assert!(message(&window).contains("IMP 1 posé et relié à SW-Etage1, port 1/3."));
+        }
+        undo(&mut window);
+        assert_eq!(*window.state().session().document(), before);
+    }
 }
 
 /// Échap ferme la ligne, et l'aperçu avec elle.
@@ -325,7 +386,7 @@ fn sans_un_seul_equipement_choisi_la_ligne_ne_change_pas() {
         );
         // Sous le pointeur, à sa droite, et à la même taille qu'avant.
         let line = line(&window);
-        assert_eq!(line.min, pos2(490.0, 262.0), "{name}");
+        assert_eq!(line.min, pos2(460.0, 262.0), "{name}");
         assert_eq!(line.width(), 340.0, "{name}");
         assert!(line.height() == 276.0, "{name} {line:?}");
         window.event(Event::ModifiersChanged(Modifiers::COMMAND));
@@ -407,7 +468,7 @@ fn la_ligne_evite_un_agregat_sans_cable() {
     session.set_view(view);
     session.select_only([core]);
     settle(&mut window);
-    window.hover_at(pos2(480.0, 240.0));
+    window.hover_at(pos2(450.0, 240.0));
     window.run();
     open_line(&mut window, "pc");
     let said = offered(&window).unwrap().0;
@@ -422,7 +483,7 @@ fn la_ligne_evite_un_agregat_sans_cable() {
 fn sans_port_libre_la_ligne_dit_celui_qui_s_ajoute() {
     let mut window = usual();
     fill_core(&mut window);
-    window.hover_at(pos2(480.0, 240.0));
+    window.hover_at(pos2(450.0, 240.0));
     window.run();
     let before = window.state().session().document().clone();
     open_line(&mut window, "pc");
@@ -486,7 +547,7 @@ fn tout_se_fait_au_clavier_seul() {
     open_line(&mut window, "sw");
     assert_eq!(
         described(&window),
-        "Flèches haut et bas : choisir. Entrée : poser au centre du plan. Ctrl+Entrée : poser et relier à \
+        "Flèches haut et bas : choisir. Entrée : poser sur le plan. Ctrl+Entrée : poser et relier à \
          SW-Core. Port 1/6, vers le port 1/25"
     );
     window.event(Event::ModifiersChanged(Modifiers::COMMAND));
@@ -630,7 +691,7 @@ fn en_contraste_eleve_le_depart_garde_son_cadre() {
     let mut window = usual();
     theme::set_contrast(&window.ctx, true);
     settle(&mut window);
-    window.hover_at(pos2(480.0, 240.0));
+    window.hover_at(pos2(450.0, 240.0));
     window.run();
     let ink = theme::color(kyf_scene::theme::Theme::Contrast, kyf_scene::Token::Selection);
     let frames = |window: &Window| {
@@ -650,12 +711,58 @@ fn en_contraste_eleve_le_depart_garde_son_cadre() {
     window.event(Event::ModifiersChanged(Modifiers::COMMAND));
     window.run();
     assert_eq!(frames(&window), before);
-    check_preview(&window, landing(&window, pos2(480.0, 240.0)), "contraste");
+    check_preview(&window, landing(&window, pos2(450.0, 240.0)), "contraste");
 }
 
 #[cfg(windows)]
 mod images {
     use super::*;
+
+    /// Une pose alors que le pointeur est resté sur l'équipement choisi, et dix poses de suite avec le catalogue ouvert.
+    #[test]
+    #[ignore = "ne contrôle rien : à lancer avec --ignored pour regarder les images"]
+    fn ecrire_poser_sans_recouvrir() {
+        let folder = std::env::var_os("KYFTOPO_CAPTURES").map(PathBuf::from).unwrap();
+        let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
+        std::fs::create_dir_all(&folder).unwrap();
+        let save = |window: &mut Window, name: &str| {
+            window.run();
+            let image = window.render().unwrap();
+            image.save(folder.join(format!("{name}.png"))).unwrap();
+        };
+        for (size, theme) in [
+            ([1280.0, 800.0], Theme::Light),
+            ([1280.0, 800.0], Theme::Dark),
+            ([470.0, 540.0], Theme::Light),
+        ] {
+            let look = format!("{}-{theme:?}", size[0]);
+            for name in ["SW-Etage1", "SW-Core"] {
+                let mut window = build(builder(theme, size, 1.0), Sample::Siege);
+                let place = at(&window, name);
+                click(&mut window, place, Modifiers::NONE);
+                settle(&mut window);
+                open_line(&mut window, "imprimante");
+                save(&mut window, &format!("{look}-{name}-1-ligne"));
+                window.event(Event::ModifiersChanged(Modifiers::COMMAND));
+                save(&mut window, &format!("{look}-{name}-2-apercu"));
+                window.event(Event::ModifiersChanged(Modifiers::NONE));
+                both(&mut window);
+                settle(&mut window);
+                save(&mut window, &format!("{look}-{name}-3-pose"));
+            }
+            for sample in [Sample::Empty, Sample::Siege] {
+                let mut window = build(builder(theme, size, 1.0), sample);
+                letters(&mut window, "a");
+                window.run();
+                for _ in 0..10 {
+                    let tile = window.get_by_label("Ajouter : Switch administrable").rect();
+                    click(&mut window, tile.center(), Modifiers::SHIFT);
+                    settle(&mut window);
+                }
+                save(&mut window, &format!("{look}-dix-{sample:?}"));
+            }
+        }
+    }
     use std::path::PathBuf;
     use std::sync::PoisonError;
 

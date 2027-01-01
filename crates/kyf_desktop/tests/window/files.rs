@@ -6,7 +6,7 @@ use super::*;
 use bin::Binned;
 use kyf_app::Command;
 use kyf_app::files::{
-    Demand, FileJob, FileReply, Folders, RecoveryJob, RecoveryReply, Reply, ShelfReply, State,
+    Demand, FileJob, FileReply, Folders, Lock, RecoveryJob, RecoveryReply, Reply, ShelfReply, State,
 };
 use kyf_app::model::{Document, Position};
 use kyf_app::samples::Template;
@@ -41,6 +41,9 @@ const SHIFTED: Modifiers = Modifiers {
     shift: true,
     ..Modifiers::COMMAND
 };
+
+/// Au-delà, rien n'arrivera plus. Large : sur un poste chargé, ou sous un antivirus, un petit fichier attend parfois plus d'une minute.
+pub(super) const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Un dossier à cet essai : là où le dit `KYFTOPO_ESSAI_DISQUE`, sinon parmi les fichiers temporaires, et jamais dans un dossier
 /// synchronisé. Le même que celui des essais de `kyf_app`.
@@ -125,10 +128,7 @@ fn once_free<T>(act: impl Fn() -> std::io::Result<T>) -> T {
     loop {
         match act() {
             Ok(done) => return done,
-            Err(error) => assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "toujours tenu : {error}"
-            ),
+            Err(error) => assert!(start.elapsed() < PATIENCE, "toujours tenu : {error}"),
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -422,7 +422,7 @@ impl Bench {
         let start = Instant::now();
         while !done(&self.window) {
             assert!(
-                start.elapsed() < Duration::from_secs(30),
+                start.elapsed() < PATIENCE,
                 "{what} : rien n'arrive. {} {:?} {:?} {:?} {:?} {:?}",
                 message(&self.window),
                 self.window
@@ -1569,7 +1569,7 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
     ));
     let document = bench.window.state().session().document().clone();
     let id = document.devices()[0].id.clone();
-    let why = kyf_app::file_texts::read_only().text;
+    let why = kyf_app::file_texts::read_only(Some(Lock::Attribute)).text;
     let answers = |bench: &mut Bench, act: &dyn Fn(&mut Window)| {
         bench.window.state_mut().session_mut().reveal(&id);
         settle(&mut bench.window);
@@ -1629,6 +1629,26 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
     assert_eq!(bench.shown(), "Copie");
     bench.change();
     bench.folder.lock("Protege.kyftopo", false);
+}
+
+/// GARDE : un schéma de plusieurs pages se regarde, et la fenêtre dit pourquoi il ne se modifie pas.
+#[test]
+fn un_schema_de_plusieurs_pages_se_regarde_et_le_dit() {
+    let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
+    let mut bench = Bench::new();
+    let path = bench.folder.at("Pages.kyftopo");
+    std::fs::write(&path, pages).unwrap();
+    bench.open(&[&path]);
+    assert!(matches!(state(&bench.window), State::ReadOnly(Lock::NotYet(_))));
+    assert!(shows(&bench.window, "Ce schéma a 3 pages"));
+    assert_eq!(bench.window.state().session().document().devices().len(), 3);
+    bench.key(CONTROL, Key::A);
+    bench.key(Modifiers::NONE, Key::Delete);
+    bench.window.run();
+    let said = message(&bench.window);
+    assert!(said.contains("cette version de kyfTopo ne peut pas"), "{said}");
+    assert_eq!(bench.window.state().session().document().devices().len(), 3);
+    assert_eq!(std::fs::read(&path).unwrap(), pages);
 }
 
 #[test]
@@ -2148,7 +2168,7 @@ fn relaunch(folders: &Folders, paths: &[&Path]) -> bool {
 fn hand(folders: &Folders, paths: &[&Path]) {
     let start = Instant::now();
     while !relaunch(folders, paths) {
-        assert!(start.elapsed() < Duration::from_secs(30), "personne n'écoute");
+        assert!(start.elapsed() < PATIENCE, "personne n'écoute");
     }
 }
 
@@ -2171,7 +2191,7 @@ fn comes(bench: &mut Bench) -> bool {
 fn called(bench: &mut Bench) {
     let start = Instant::now();
     while !comes(bench) {
-        assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+        assert!(start.elapsed() < PATIENCE, "aucun appel");
         std::thread::sleep(Duration::from_millis(1));
         bench.window.step();
     }
@@ -2219,7 +2239,7 @@ fn passer_devant_se_demande_une_fois_par_appel() {
         };
         let start = Instant::now();
         while bench.planned.fronts.load(Ordering::Relaxed) == 0 {
-            assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+            assert!(start.elapsed() < PATIENCE, "aucun appel");
             turn(&mut bench);
         }
         for _ in 0..60 {
@@ -2245,7 +2265,7 @@ fn une_fenetre_reduite_se_rouvre_une_fois() {
     hand(&folders, &[]);
     let start = Instant::now();
     while !sent(&bench.window, &rise) {
-        assert!(start.elapsed() < Duration::from_secs(30), "aucun appel");
+        assert!(start.elapsed() < PATIENCE, "aucun appel");
         assert!(!comes(&mut bench));
         std::thread::sleep(Duration::from_millis(1));
         bench.window.step();
@@ -2472,7 +2492,7 @@ fn mesurer_les_gestes_de_fichier() {
                 seen.get_or_insert(start.elapsed().as_secs_f64() * 1e3);
                 after += 1;
             }
-            assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+            assert!(start.elapsed() < PATIENCE, "{what}");
             std::thread::sleep(Duration::from_millis(1));
         }
         lines
@@ -2707,7 +2727,7 @@ fn un_arret_au_hasard_ne_perd_rien() {
         // Dix secondes de fenêtre, et plus si le disque n'a pas encore tout rendu.
         let start = Instant::now();
         let mut turns = 0;
-        while turns < 40 || missing(&bench).is_some() && start.elapsed() < Duration::from_secs(30) {
+        while turns < 40 || missing(&bench).is_some() && start.elapsed() < PATIENCE {
             turns += 1;
             wait(&mut bench.window, 0.25);
             std::thread::sleep(Duration::from_millis(5));

@@ -13,7 +13,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Survol et choix en relief : l'icône se soulève, ses câbles s'épaississent, ses voisins ont un fin liseré, et le reste du plan pâlit au survol. Un câble et un agrégat se survolent aussi.
 - Choisir et déplacer : un clic choisit un équipement ou un câble, Ctrl ou Maj en ajoute, glisser dans le vide trace un cadre, Ctrl+A prend tout. Les câbles suivent l'équipement déplacé, qui s'aligne sur la grille et sur ses voisins ; Alt l'en empêche.
 - Ajouter un équipement : le catalogue des 52 types (A) se cherche et se range par familles ; on clique une tuile puis le plan, ou on la glisse. Maj pose tout de suite et garde le catalogue ouvert. « / » insère sous le pointeur, S pose un switch et F un pare-feu.
-- Poser et relier d'un seul geste : quand un équipement est choisi, « / » puis Ctrl+Entrée pose le nouveau et le relie à lui, avec les deux ports annoncés avant. Un aperçu en tirets montre où il ira. Le suivant se relie au même équipement, et un seul Ctrl+Z retire tout. Entrée pose toujours seul.
+- Poser et relier d'un seul geste : quand un équipement est choisi, « / » puis Ctrl+Entrée pose le nouveau et le relie à lui, avec les deux ports annoncés avant. Tant que Ctrl est tenu, ou au survol de la ligne, un aperçu en tirets montre où il ira. Le suivant se relie au même équipement, et un seul Ctrl+Z retire tout. Entrée pose toujours seul.
 - Copier, coller et dupliquer (Ctrl+C, Ctrl+V, Ctrl+D), aussi d'un schéma à l'autre, avec les câbles qui relient les équipements copiés. Les copies n'ont pas les adresses de l'original. Une copie double se pose à une place libre, d'abord à droite, et reste à l'écran.
 - Renommer sur place : F2, un double clic, ou la petite barre près de l'équipement choisi. Sur le plan, Tab passe au nom suivant.
 - Tirer un câble : « Connecter » (C) en prend un, automatique ou d'un type choisi, puis un clic sur un équipement ouvre la liste de ses ports. Un port est proposé ; un port pris dit vers qui il va ; un port peut aussi s'ajouter. Cliquer ensuite le second équipement prend ce port et ouvre la liste du second : Entrée suffit. La pastille « + » d'un équipement survolé tire un câble de lui, comme « Connecter » dans sa petite barre et son clic droit. Échap repose tout. Au clavier, C puis Entrée reprennent de l'équipement qui vient d'être branché.
@@ -82,6 +82,11 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Exporter… » écrit le schéma ouvert en `.kyftopo`, en dessin draw.io, en dessin Visio (expérimental), ou en image SVG ou PNG. La fenêtre dit d'abord ce qui change dans ce format, montre l'aperçu et compte les adresses et les noms. « Masquer » les remplace dans tout le fichier, son nom compris (« Équipement 3 », « Adresse 2 »), quelle que soit la façon de les écrire, et la fenêtre dit d'abord ce qui y ressemble encore : un nom trop court, une partie de nom même collée à un mot, un long nombre, un début d'adresse. Les adresses viennent en premier, et toute la liste s'ouvre. Sous les cases, une phrase dit ce qui reste lisible : le titre, le nom du fichier, les noms de ports et de VLAN, les numéros de VLAN. Le schéma, son fichier et l'historique ne changent pas. Le fichier d'un schéma ouvert ou que l'on peut rouvrir, ou le dessin d'où il vient, ne se remplace jamais. Une image montre tout le plan à 100 %, sur un fond clair, comme à l'écran ou transparent, et l'aperçu est l'image elle-même. La fenêtre dit sa taille, si elle a été réduite, et ce qui n'y est pas, noms coupés compris ; une grande image se prépare sans rien figer et s'abandonne. Le PDF, le cartouche et la légende viendront plus tard.
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG : le plan entier à 100 %, en clair, dans un autre thème ou sans fond. Le SVG garde ses textes et joint ses polices ; le PNG a deux pixels pour un, 8 000 de côté au plus. Noms et adresses se masquent avant le dessin, et le fichier n'a ni titre, ni date, ni lien.
+- Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
+- Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page. Un bandeau et l'export disent combien il en a, même s'il vient d'une version plus récente. Le fichier ne change pas.
+- `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
+- Le format `.kyftopo` accepte des zones, des textes, des formes, des images et des relations entre équipements. kyfTopo les garde sans les montrer encore. Un schéma qui a des relations s'ouvre en lecture seule pour l'instant.
+- Un export dit quand des zones, des notes ou des relations n'y sont pas. Masqué, il remplace aussi les noms et les adresses écrits dedans, et n'emporte pas les images.
 - `kyftopo.exe` a son icône, sa version et son manifeste ; la fenêtre et la barre des tâches montrent la même icône.
 
 ### Corrigé
@@ -109,6 +114,9 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dans le filtre des ports, Ctrl+Y remet ce que Ctrl+Z vient d'y défaire. S'il est vide et n'a rien à remettre, Ctrl+Y rétablit le dernier changement du schéma.
 - À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.
 - En contraste élevé, le cadre de plusieurs équipements choisis ne passe plus sur leur nom.
+- Exporter en masquant les noms ou les adresses masque aussi ceux des pages que l'on ne voit pas.
+- Un équipement posé, relié, collé ou dupliqué ne recouvre plus un autre équipement ni son nom : il va à la place libre la plus proche, et la vue le suit si l'écran est plein.
+- Revue : un double clic sur un numéro du plan n'ouvre plus le nom d'un équipement voisin, et le plan se déplace aussi en partant d'un numéro.
 
 ### Sécurité
 
