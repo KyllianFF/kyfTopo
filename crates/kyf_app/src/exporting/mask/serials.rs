@@ -60,6 +60,8 @@ pub(super) struct Serials {
     /// Ceux qui s'annoncent, sans séparateur, puis les plus longs : eux se reconnaissent au milieu d'un mot. Ceux de quatre signes aussi,
     /// mais d'un seul tenant : « 10.20 » n'est pas « 1020 ».
     told: Words<()>,
+    /// Les mêmes, écrits comme dans leur champ : « 01/02/27 » ne se lit pas sans ses barres.
+    written: Words<()>,
     tight: Words<()>,
     long: Words<()>,
     pub(super) reading: Reading,
@@ -105,6 +107,12 @@ impl Serials {
                         .longest(joined_signs(text, at), |end| is_whole(text, at, end))
                 })
                 .flatten();
+            let written = is_limit(text, at)
+                .then(|| {
+                    self.written
+                        .longest(signs(text, at), |end| is_whole(text, at, end))
+                })
+                .flatten();
             // « 12345 » n'est pas dans « 123456 ».
             let is_cut = |end: usize| is_digit(text, end.checked_sub(1)) && is_digit(text, Some(end));
             let inside = (!is_cut(at))
@@ -113,7 +121,7 @@ impl Serials {
             let tight = (!is_cut(at))
                 .then(|| self.tight.longest(signs(text, at), |end| !is_cut(end)))
                 .flatten();
-            match whole.max(inside).max(tight).map(|((), end)| at..end) {
+            match whole.max(written).max(inside).max(tight).map(|((), end)| at..end) {
                 Some(own) if !is_in_date(&own) => {
                     at = own.end;
                     all.push((Sort::Number, own));
@@ -132,7 +140,7 @@ impl Mask {
     pub fn with_numbers(mut self, document: &Document) -> Self {
         let (mut stands, mut last) = (HashMap::new(), 0);
         let (mut exact, mut loose, mut told) = (Vec::new(), Vec::new(), Vec::new());
-        let (mut tight, mut long) = (Vec::new(), Vec::new());
+        let (mut tight, mut long, mut written) = (Vec::new(), Vec::new(), Vec::new());
         for text in numbers(document) {
             let own = plain(text);
             if own.is_empty() || stands.contains_key(&own) {
@@ -161,6 +169,7 @@ impl Mask {
                     tight.push((signs.clone(), ()));
                 }
                 told.push((signs, ()));
+                written.push((own.chars().collect(), ()));
             }
             stands.insert(own, stand);
         }
@@ -169,6 +178,7 @@ impl Mask {
             exact: Words::new(exact),
             loose: Words::new(loose),
             told: Words::new(told),
+            written: Words::new(written),
             tight: Words::new(tight),
             long: Words::new(long),
             reading: Reading::default(),

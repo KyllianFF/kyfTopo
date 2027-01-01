@@ -2,11 +2,12 @@
 //! « 0200.5e10.0001 », « 02005e-100001 », « 02005e100001 ».
 //!
 //! Séparée en paires ou en groupes de quatre, elle se reconnaît à sa forme. D'un seul tenant, ou en deux moitiés, ce peut être un mot, une
-//! date ou un numéro de client : elle doit mêler lettres et chiffres, commencer comme celles d'un fabricant courant, suivre « MAC », ou être
-//! l'une de celles du schéma. Douze chiffres que rien de cela ne désigne restent donc lisibles : c'est le seul doute qui ne se masque pas.
+//! date ou un numéro de client : elle doit mêler lettres et chiffres, commencer comme celles d'un fabricant courant, avoir « MAC » ou un
+//! autre indice près d'elle, ou être l'une de celles du schéma. Douze chiffres que rien de cela ne désigne restent donc lisibles : c'est le seul doute qui ne se masque pas.
 
-use super::GAP;
+use super::lists::is_hinted;
 use super::written::address_at;
+use super::{GAP, broken};
 
 /// Une adresse a six paires de chiffres, ou davantage : huit pour une baie de stockage.
 const PAIRS: usize = 6;
@@ -21,20 +22,20 @@ const STARTS: [&str; 2] = ["0", "525400"];
 pub(super) const WORDS: [&str; 7] = ["accede", "bebe", "cafe", "decade", "efface", "facade", "face"];
 
 /// Un endroit où une adresse peut commencer.
-struct Start {
+pub(super) struct Start {
     /// Son premier chiffre, après « 0x » s'il y est.
-    at: usize,
+    pub(super) at: usize,
     /// Le début des signes hexadécimaux où elle est prise.
     head: usize,
     before: Option<char>,
     /// « MAC » ou « 0x » l'annonce.
-    is_told: bool,
+    pub(super) is_told: bool,
     /// Un chiffre juste après un mot : « SW02… », « Core02… ».
     is_seam: bool,
 }
 
 impl Start {
-    fn of(text: &[char], start: usize) -> Self {
+    pub(super) fn of(text: &[char], start: usize) -> Self {
         let gap = text[..start].iter().rev();
         let gap = gap.take_while(|sign| !sign.is_alphanumeric()).count();
         let is_named = gap <= GAP && text[..start - gap].ends_with(&['m', 'a', 'c']);
@@ -56,17 +57,17 @@ impl Start {
     }
 
     /// Vrai si une lettre ou un chiffre la touche, sans que rien ne dise où elle commence.
-    fn is_glued(&self) -> bool {
+    pub(super) fn is_glued(&self) -> bool {
         self.before.is_some_and(char::is_alphanumeric) && !self.is_told && !self.is_seam
     }
 
     /// Vrai si elle est au milieu d'autres signes hexadécimaux.
-    fn is_inside(&self) -> bool {
+    pub(super) fn is_inside(&self) -> bool {
         self.is_glued() && self.head < self.at
     }
 
     /// Vrai si ce qui commence là continue une adresse IPv6 : « 2001:db8: » la précède. Le « face: » d'« Interface: » n'en est pas une.
-    fn goes_on(&self, text: &[char]) -> bool {
+    pub(super) fn goes_on(&self, text: &[char]) -> bool {
         let Some(rest) = text[..self.head].strip_suffix(&[':']) else {
             return false;
         };
@@ -79,12 +80,12 @@ impl Start {
 }
 
 /// Combien de ces signes, d'affilée, sont des chiffres hexadécimaux.
-fn hex<'a>(signs: impl Iterator<Item = &'a char>) -> usize {
+pub(super) fn hex<'a>(signs: impl Iterator<Item = &'a char>) -> usize {
     signs.take_while(|sign| sign.is_ascii_hexdigit()).count()
 }
 
 /// La même chose à partir de là. Au-delà de la plus longue adresse, le compte ne dit plus rien.
-fn run(text: &[char], at: usize) -> usize {
+pub(super) fn run(text: &[char], at: usize) -> usize {
     hex(text.get(at..).unwrap_or_default().iter().take(LONGEST + 1))
 }
 
@@ -123,6 +124,11 @@ pub(super) fn card_end(text: &[char], start: usize, is_known: &dyn Fn(&[char]) -
     if !matches!(run(text, start), 1 | 2 | 4 | 6 | 12 | LONGEST) {
         return None;
     }
+    whole_end(text, start, is_known).or_else(|| broken::end(text, start, is_known))
+}
+
+/// La même chose, pour une adresse écrite d'un seul trait.
+fn whole_end(text: &[char], start: usize, is_known: &dyn Fn(&[char]) -> bool) -> Option<usize> {
     let own = Start::of(text, start);
     let size = run(text, own.at);
     let end = own.at + size;
@@ -136,7 +142,7 @@ pub(super) fn card_end(text: &[char], start: usize, is_known: &dyn Fn(&[char]) -
             (fits && is_card(text, &own, last, is_known)).then_some(last)
         }
         (4, Some(mark)) => quads_end(text, &own, mark, is_known),
-        (1 | 2, Some(mark)) => pairs_end(text, &own, mark),
+        (1 | 2, Some(mark)) => pairs_end(text, &own, mark).map(|end| broken::longer(text, own.at, end)),
         _ => None,
     }
 }
@@ -192,8 +198,8 @@ fn quads_end(text: &[char], own: &Start, mark: char, is_known: &dyn Fn(&[char]) 
 }
 
 /// Vrai si ces chiffres sont ceux d'une adresse plutôt qu'un mot ou un nombre. Dans le doute, oui : on a promis de la cacher.
-fn is_card(text: &[char], own: &Start, end: usize, is_known: &dyn Fn(&[char]) -> bool) -> bool {
-    if own.is_told || is_known(&text[own.at..end]) {
+pub(super) fn is_card(text: &[char], own: &Start, end: usize, is_known: &dyn Fn(&[char]) -> bool) -> bool {
+    if own.is_told || is_known(&text[own.at..end]) || is_hinted(text, &(own.at..end)) {
         return true;
     }
     let signs = text[own.at..end].iter();

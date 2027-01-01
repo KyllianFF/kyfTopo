@@ -1,5 +1,6 @@
 //! Les adresses matérielles, les suites de nombres qui leur ressemblent, et les numéros de série courts.
 
+use super::veil::VEIL;
 use super::*;
 use kyf_model::PortDetails;
 use std::sync::Arc;
@@ -158,6 +159,162 @@ fn une_suite_douteuse_se_masque() {
     assert!(!mask.text("VLAN 10-20-30-40").contains("20"));
 }
 
+/// Ce texte de plusieurs lignes, et ce qui s'y annonce encore.
+fn note(text: &str) -> (String, usize) {
+    let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+    let out = mask.lines(text, 10_000);
+    (out, mask.left().len())
+}
+
+/// Un retour à la ligne la coupe comme une adresse IP : elle se masque, et les autres lignes demeurent.
+#[test]
+fn une_adresse_coupee_par_une_ligne_se_masque() {
+    for (text, wanted) in [
+        ("Carte\n3c:5a:b4:\n9f:e1:7d\nfin", "Carte\nAdresse 1\nfin"),
+        ("3c:5a:b4\n9f:e1:7d", "Adresse 1"),
+        ("3c:5a:b4\n:9f:e1:7d", "Adresse 1"),
+        ("3C-5A-\n  B4-9F-E1-7D.", "Adresse 1."),
+        ("3c 5a b4\n9f e1 7d", "Adresse 1"),
+        ("3c5a.b49f.\ne17d", "Adresse 1"),
+        ("3c5ab4-\n9fe17d", "Adresse 1"),
+        ("3c5ab4\n9fe17d", "Adresse 1"),
+        ("10-20-30-40-\n5a-6b", "Adresse 1"),
+        ("50:06:01:60:3b:a0:\n12:34", "Adresse 1"),
+        (
+            "VLAN 12\n02:00:5e:10:00:01\n10 ports",
+            "VLAN 12\nAdresse 1\n10 ports",
+        ),
+    ] {
+        assert_eq!(note(text), (wanted.to_owned(), 0), "{text}");
+    }
+    for text in [
+        "VLAN 10 20 30\n40 50 60",
+        "Ports 01-02-03-\n04-05-06",
+        "le 01-02-27\n10:20:30",
+        "VLAN 10\n20 ports\n30 câbles",
+    ] {
+        assert_eq!(note(text), (text.to_owned(), 0));
+    }
+}
+
+#[test]
+fn des_separateurs_meles_ne_cachent_pas_une_adresse() {
+    for card in [
+        "3C:5A:B4 9F:E1:7D",
+        "3c-5a-b4:9f:e1:7d",
+        "3c:5a:b4 - 9f:e1:7d",
+        "3c: 5a: b4: 9f: e1: 7d",
+        "3c.5a.b4-9f_e1 7d",
+        "3c5a.b49f-e17d",
+        "3c5a b49f:e17d",
+        "00-50-56 12:34:56",
+    ] {
+        for (before, after) in [("", ""), ("carte ", "."), ("SW-", ", eth0"), ("(", ")")] {
+            let text = format!("{before}{card}{after}");
+            assert_eq!(veil(&text), format!("{before}{VEIL}{after}"), "{text}");
+            assert_eq!(bare(&text), format!("{before}Adresse 1{after}"), "{text}");
+        }
+    }
+    // Rien que des chiffres : un export l'annonce, une présentation l'efface.
+    for (before, card) in [
+        ("code ", "45-12-88 31-07-90"),
+        ("VLAN 12, ", "40_37 48 75 - 10 41"),
+        ("Port ", "12-34-56 78:90:12"),
+    ] {
+        let text = format!("{before}{card}");
+        assert_eq!(note(&text), (text.clone(), 1));
+        assert_eq!(veil(&text), format!("{before}{VEIL}"));
+    }
+}
+
+/// Un mot proche, devant ou derrière, lève le doute.
+#[test]
+fn douze_chiffres_se_masquent_pres_d_un_indice() {
+    for text in [
+        "MAC de la carte : 345678901234",
+        "Adresse MAC du port 3 du switch : 345678901234",
+        "345678901234 (MAC)",
+        "345678-901234 est la MAC du port",
+        "Adresse physique 345678901234",
+        "Adresse matérielle : 345678901234",
+        "BSSID relevé hier : 345678901234",
+        "MAC du port : face99930894",
+    ] {
+        for out in [veil(text), bare(text)] {
+            assert!(
+                !out.contains("901234") && !out.contains("930894"),
+                "{text} : {out}"
+            );
+        }
+    }
+    assert_eq!(
+        bare("BSSID relevé hier : 15-09-55 77-10-29"),
+        "BSSID relevé hier : Adresse 1"
+    );
+    // L'indice est celui d'une autre adresse.
+    let text = "Client 450122880012, MAC 3c:5a:b4:9f:e1:7d";
+    assert_eq!(bare(text), "Client 450122880012, MAC Adresse 1");
+}
+
+/// Ce qui reste d'une adresse s'annonce dans un export, et s'efface d'une présentation.
+#[test]
+fn un_morceau_d_adresse_s_annonce() {
+    for (text, piece) in [
+        ("cartes en 3c:5a:b4", "3c:5a:b4"),
+        ("finit par 9f:e1:7d.", "9f:e1:7d"),
+        ("3c-5a-b4-9f-e1 illisible", "3c-5a-b4-9f-e1"),
+        ("3c 5a b4 9f e1 illisible", "3c 5a b4 9f e1"),
+        ("3c5a.b49f illisible", "3c5a.b49f"),
+        ("MAC en 3c5ab4", "3c5ab4"),
+        ("MAC finit par 7d-11", "7d-11"),
+    ] {
+        let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+        assert_eq!(mask.text(text), text);
+        let left: Vec<String> = mask.left().into_iter().map(|left| left.text).collect();
+        assert_eq!(left, [piece], "{text}");
+        assert_eq!(veil(text), text.replace(piece, VEIL));
+    }
+}
+
+/// Des baies, des dates et des heures ressemblent à une adresse, et restent.
+#[test]
+fn une_suite_de_baies_ou_de_dates_reste() {
+    for text in [
+        "Rack 01-02-03-04-05-06",
+        "Racks 10 20 30 40 50 60",
+        "Baies A1-A2-A3-B1-B2-B3",
+        "Baies A1 A2 A3 B1 B2 B3 C1 C2",
+        "Salles B1-B2-B3-B4",
+        "VLAN 10-20 30-40 50-60",
+        "VLAN 10 - 20 - 30 - 40 - 50 - 60",
+        "VLAN 10-20-30 11-12-13",
+        "VLAN 10 20 30 de la baie",
+        "Ports 1:1 1:2 1:3",
+        "le 01-02-27 10:20:30",
+        "31.12.26 23:59:59",
+        "du 01-02-27 03-02-27",
+        "27-02-01 10:20:30",
+        "ouvert 10:20-11:30 12:40-13:50",
+        "2027-01-02 10:20:30.45",
+        "Salle B1-A2-C3",
+        "MAC relevée le 01-02-27",
+        "MAC relevée le 01-02-27 10:20:30",
+        "VLAN 10 20 30 40 50 60, filtrage MAC actif",
+    ] {
+        assert_eq!((&*veil(text), note(text)), (text, (text.to_owned(), 0)));
+    }
+}
+
+/// Un numéro écrit comme une date ne se remplace pas : il s'annonce, même avec des barres.
+#[test]
+fn un_numero_de_serie_ecrit_comme_une_date_s_annonce() {
+    for number in ["01/02/27", "01-02-27", "2027/01"] {
+        let text = format!("posé le {number}");
+        assert_eq!(numbered(number, &text), (text, 1));
+    }
+    assert_eq!(numbered("01/02/27", "posé le 03/02/27").1, 0);
+}
+
 /// Un numéro de quatre signes est aussi un débit : là, il reste.
 #[test]
 fn un_numero_court_ne_se_remplace_pas_dans_une_mesure() {
@@ -289,6 +446,174 @@ fn au_hasard_aucune_adresse_materielle_ne_sort() {
                 assert!(!out.contains(part), "{turn} : {text} devient {out}");
             }
         }
+    }
+}
+
+/// Coupée par une ligne, aux séparateurs mêlés, ou rien que des chiffres près d'un indice : elle ne sort pas, et un export qui en laisse
+/// un doute l'annonce.
+#[test]
+fn au_hasard_aucune_adresse_coupee_ou_melee_ne_sort() {
+    const MARKS: [&str; 14] = [
+        ":", "-", ".", "_", " ", ":\n", "-\n", ".\n", "\n", "\n:", ": ", " - ", "\n  ", "-",
+    ];
+    let mut dice = Dice(0x5eed_0004);
+    for turn in 0..10_000 {
+        let kind = dice.below(4);
+        let pair = |_| match dice.below(2) {
+            0 => format!("{:02}", dice.below(100)),
+            _ => format!("{:02x}", dice.below(256)),
+        };
+        let own: Vec<String> = (0..6).map(pair).collect();
+        // Un « de » entre des nombres est un mot.
+        let is_plain =
+            |own: &String| own.bytes().all(|sign| sign.is_ascii_digit()) || broken::SMALL.contains(&&**own);
+        let is_number = own.iter().all(is_plain);
+        let whole = own.concat();
+        let halves = [&whole[..6], &whole[6..]];
+        let (size, is_hinted) = match kind {
+            0 | 1 => (2, dice.below(2) == 0),
+            2 => (4, dice.below(2) == 0),
+            _ => (6, true),
+        };
+        // Un même signe partout, et un autre à un endroit ou deux.
+        let usual = dice.one_of(&[":", "-", ".", " "]);
+        let count = 12 / size;
+        let other = [1 + dice.below(count - 1), 1 + dice.below(count - 1)];
+        let mut card = String::new();
+        for rank in 0..count {
+            if other.contains(&rank) {
+                card.push_str(dice.one_of(&MARKS));
+            } else if rank > 0 {
+                card.push_str(usual);
+            }
+            card.push_str(&whole[rank * size..(rank + 1) * size]);
+        }
+        if kind == 3 && dice.below(2) == 0 {
+            card.clone_from(&whole);
+        }
+        if dice.below(2) == 0 {
+            card = card.to_uppercase();
+        }
+        let plain = ["", "carte ", "SW-", "(", "voir\n", "VLAN 12, ", "10.0.0.1, "];
+        let before = [
+            "MAC ",
+            "MAC de la carte : ",
+            "adresse MAC du port 3 : ",
+            "BSSID relevé hier\n",
+            "mac=",
+        ];
+        let after = [" (MAC)", " est la MAC du port", ", adresse MAC"];
+        let (before, after) = match (is_hinted, dice.below(2)) {
+            (true, 0) => (dice.one_of(&before), dice.one_of(&["", ".", "\nfin", ")"])),
+            (true, _) => (dice.one_of(&["", "voir ", "(", "client "]), dice.one_of(&after)),
+            _ => (
+                dice.one_of(&plain),
+                dice.one_of(&["", ".", ", eth0", "\nfin", ")"]),
+            ),
+        };
+        let text = format!("{before}{card}{after}");
+        // En groupes de quatre, ce peut être un mot : sans lettre ni chiffre, sans indice, rien ne le dit.
+        let is_word = !whole.bytes().any(|sign| sign.is_ascii_digit());
+        let words = ["cafe", "face"].iter().any(|word| whole.starts_with(word));
+        if !is_hinted && (size == 4 && (is_number || is_word || words)) {
+            continue;
+        }
+        for veils in [false, true] {
+            let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+            mask.veils = veils;
+            let shown = mask.lines(&text, 10_000);
+            let out = joined_low(&shown);
+            let is_out = halves.iter().any(|part| out.contains(part));
+            let is_told = !veils && !is_hinted && is_number && !mask.left().is_empty();
+            // Sans lettre ni indice, une suite qui se lit comme des dates, ou que « VLAN » annonce, reste.
+            let groups = broken::Groups::read(&folded(&one_line(&card)).0, 0, 2);
+            let signs = folded(&one_line(&card)).0;
+            let is_list = before.starts_with("VLAN") && (groups.go_up(&signs) || groups.are_lists(&signs));
+            let is_date = is_number && !is_hinted && (groups.are_dates(&signs) || is_list);
+            assert!(
+                !is_out || is_told || is_date,
+                "{turn} : {text:?} devient {shown:?}"
+            );
+        }
+    }
+}
+
+/// L'inverse : des VLAN, des ports, des baies, des dates et des heures, coupés ou mêlés, restent tels quels et ne s'annoncent pas.
+#[test]
+fn au_hasard_aucune_suite_coupee_ni_aucune_date_ne_s_efface() {
+    let mut dice = Dice(0x5eed_0005);
+    for turn in 0..10_000 {
+        let count = 6 + dice.below(5);
+        let list = [
+            "VLAN ", "Ports ", "Rack ", "Baies : ", "Salles ", "Câbles ", "Slots ",
+        ];
+        let (before, own, marks): (_, Vec<String>, &[&'static str]) = match dice.below(4) {
+            0 => {
+                let mut at = 1 + dice.below(20);
+                let own = (0..count).map(|_| {
+                    at += 1 + dice.below(7);
+                    format!("{at:02}")
+                });
+                let own = own.collect();
+                (dice.one_of(&list), own, &["-", " ", "\n", "-\n", " - ", "_"])
+            }
+            1 => {
+                let mut at = dice.below(6);
+                let own = (0..count).map(|_| {
+                    at += 1 + dice.below(4);
+                    format!("{}{}", char::from(b'A' + (at / 10) as u8), at % 10)
+                });
+                let own = own.collect();
+                (
+                    dice.one_of(&["Baies ", "Racks ", "Salles : ", "Prises "]),
+                    own,
+                    &["-", " ", "\n", "_"],
+                )
+            }
+            2 => {
+                let mark = dice.one_of(&["-", ".", "/"]);
+                let date = format!(
+                    "{:02}{mark}{:02}{mark}{:02}",
+                    1 + dice.below(31),
+                    1 + dice.below(12),
+                    20 + dice.below(12)
+                );
+                let time = |dice: &mut Dice| {
+                    format!(
+                        "{:02}:{:02}:{:02}",
+                        dice.below(24),
+                        dice.below(60),
+                        dice.below(60)
+                    )
+                };
+                let own = [date, time(&mut dice), time(&mut dice)];
+                let own = own[..2 + dice.below(2)].to_vec();
+                (
+                    dice.one_of(&["le ", "", "Relevé du ", "Sauvegarde "]),
+                    own,
+                    &[" ", "\n", " - "],
+                )
+            }
+            _ => {
+                let hour = |_| format!("{:02}:{:02}", dice.below(24), dice.below(60));
+                let own = (0..count).map(hour).collect();
+                (dice.one_of(&["ouvert ", "", "Ports "]), own, &["-", " ", "\n"])
+            }
+        };
+        let usual = dice.one_of(marks);
+        let other = 1 + dice.below(own.len() - 1);
+        let mut text = before.to_owned();
+        for (rank, own) in own.iter().enumerate() {
+            if rank > 0 {
+                text.push_str(if rank == other { dice.one_of(marks) } else { usual });
+            }
+            text.push_str(own);
+        }
+        text.push_str(dice.one_of(&["", ".", ", voir le plan", "\nfin"]));
+        assert_eq!(note(&text), (text.clone(), 0), "{turn}");
+        let mut mask = Mask::new(&plan("", &[]), ADDRESSES);
+        mask.veils = true;
+        assert_eq!(mask.lines(&text, 10_000), text, "{turn}");
     }
 }
 

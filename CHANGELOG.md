@@ -129,6 +129,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - « Masquer les adresses » masque aussi les adresses MAC à l'export, dans les sept formats. Une même MAC reçoit le même nom, quelle que soit son écriture.
 - En présentant, les listes de VLAN et de ports ne sont plus effacées à tort.
 - Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
+- Une adresse MAC coupée par un retour à la ligne, ou aux séparateurs mêlés, se masque aussi. Un morceau resté lisible s'annonce.
 
 ### Corrigé
 

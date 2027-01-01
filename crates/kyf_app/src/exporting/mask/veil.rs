@@ -2,6 +2,8 @@
 //! s'efface aussi, même si cela peut être autre chose. Un fichier exporté, lui, le signale et laisse choisir. Les adresses matérielles, elles,
 //! se masquent de la même façon dans les deux : voir `cards`.
 
+use super::drawn::flat;
+use super::lists::lists;
 use super::written::{folded, like_addresses};
 use super::{Hidden, Mask, Stand};
 use crate::exporting::Unmade;
@@ -39,7 +41,9 @@ impl Mask {
     /// Ce texte, dont les adresses connues sont déjà parties, sans ce qui ressemble encore à une adresse.
     pub(super) fn veiled(&self, text: String) -> String {
         let (signs, places) = folded(&text);
-        let all = like_addresses(&signs, &self.starts);
+        // « VLAN 10 20 30 » et la ligne suivante se lisent ensemble.
+        let signs = flat(&signs);
+        let all = like_addresses(&signs, &lists(&signs), &self.starts);
         if all.is_empty() {
             return text;
         }

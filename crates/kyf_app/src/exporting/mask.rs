@@ -18,7 +18,7 @@ use kyf_model::{
     Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
     MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
 };
-use lists::lists;
+use lists::{is_listed, lists};
 use serials::Serials;
 pub use serials::{Reading, numbers};
 use std::collections::hash_map::Entry;
@@ -28,6 +28,7 @@ use std::ops::Range;
 pub(crate) use veil::without_addresses;
 use written::{Plain, Starts, address_at, folded, humps, like_addresses};
 
+mod broken;
 mod cards;
 mod details;
 mod drawn;
@@ -385,13 +386,20 @@ impl Mask {
         if !self.works() {
             return text.to_owned();
         }
+        let out = self.line(text, &[]);
+        if self.veils { self.veiled(out) } else { out }
+    }
+
+    /// La même chose, sans effacer ce qui ressemble à une adresse. `around` : les suites ordinaires que seul le reste du texte annonce.
+    fn line(&mut self, text: &str, around: &[Range<usize>]) -> String {
         let line = one_line(text);
         let (folded, places) = folded(&line);
         let mut out = String::with_capacity(line.len());
         // Le début de ce qui se garde, et les bouts gardés, pour y chercher ce qui reste. Vrai si un nom vient d'y être remplacé.
         let (mut from, mut at, mut is_after_name) = (0, 0, false);
         let mut kept: Vec<(Range<usize>, bool)> = Vec::new();
-        let lists = lists(&folded);
+        let mut lists = lists(&folded);
+        lists.extend_from_slice(around);
         while at < folded.len() {
             let Some((stand, end, is_name)) = self.found_at(&folded, &lists, at) else {
                 at += 1;
@@ -407,9 +415,22 @@ impl Mask {
         kept.push((from..folded.len(), is_after_name));
         let mut seen: HashMap<(Sort, String), Range<usize>> = HashMap::new();
         let humps = humps(&line, &places);
+        // Un indice peut être dans une autre partie.
+        let pieces = if self.hidden.addresses {
+            broken::pieces(&folded, &lists)
+        } else {
+            Vec::new()
+        };
         for (range, is_after_name) in &kept {
+            let pieces = pieces
+                .iter()
+                .filter(|own| range.start <= own.start && own.end <= range.end);
+            for own in pieces {
+                let word: String = folded[own.clone()].iter().collect();
+                seen.entry((Sort::Address, word)).or_insert(own.clone());
+            }
             let numbers = self.serials.as_ref().map(|own| own.rests(&folded, range));
-            let rests = self.rests((&folded, &humps), range, *is_after_name);
+            let rests = self.rests((&folded, &humps), &lists, range, *is_after_name);
             for (sort, own) in rests.into_iter().chain(numbers.into_iter().flatten()) {
                 let word: String = folded[own.clone()].iter().collect();
                 seen.entry((sort, word)).or_insert(own);
@@ -426,8 +447,7 @@ impl Mask {
             left.count += 1;
         }
         // Rien n'a été remplacé : le texte ne change pas, espaces compris.
-        let out = if kept.len() == 1 { text.to_owned() } else { out };
-        if self.veils { self.veiled(out) } else { out }
+        if kept.len() == 1 { text.to_owned() } else { out }
     }
 
     /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse. `lists` : les
@@ -438,11 +458,7 @@ impl Mask {
         if let Some(end) = self.card_end(text, lists, at)
             && found.is_none_or(|(_, last, _)| last < end)
         {
-            let key = cards::key(&text[at..end]);
-            let known = self.cards.get(&key).copied();
-            let rank = known.unwrap_or_else(|| self.next_address());
-            self.cards.insert(key, rank);
-            return Some((Stand::Address(rank), end, false));
+            return Some((self.card_stand(&text[at..end]), end, false));
         }
         let (stand, end, is_name) = found?;
         // « SW-02-00-5e-10-00-01 » où « SW-02 » est un nom, « 10.0.0.1-02-00-5e-… » : ce qui suit ne serait plus une adresse entière.
@@ -459,6 +475,15 @@ impl Mask {
         Some((stand, end, is_name))
     }
 
+    /// Le remplaçant de cette adresse matérielle.
+    fn card_stand(&mut self, card: &[char]) -> Stand {
+        let key = cards::key(card);
+        let known = self.cards.get(&key).copied();
+        let rank = known.unwrap_or_else(|| self.next_address());
+        self.cards.insert(key, rank);
+        Stand::Address(rank)
+    }
+
     /// La fin de l'adresse matérielle à masquer qui commence là. Une suite de VLAN ou de ports n'en est pas une, sauf si le schéma l'a.
     fn card_end(&self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<usize> {
         if !self.hidden.addresses {
@@ -466,14 +491,13 @@ impl Mask {
         }
         let is_known = |card: &[char]| self.cards.contains_key(&cards::key(card));
         let end = cards::card_end(text, at, &is_known)?;
-        let is_listed = lists.iter().any(|list| list.start < end && at < list.end);
-        (!is_listed || is_known(&text[at..end])).then_some(end)
+        (!is_listed(lists, &(at..end)) || is_known(&text[at..end])).then_some(end)
     }
 
     /// La même chose, sans les adresses matérielles.
     fn value_at(&mut self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Stand, usize, bool)> {
         let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
-        let is_listed = lists.iter().any(|list| list.contains(&at));
+        let is_listed = is_listed(lists, &(at..at + 1));
         if self.hidden.addresses
             && let Some(found) = address_at(text, at)
             && (found.is_sure && !is_listed || self.addresses.contains_key(&found.address))
@@ -509,12 +533,19 @@ impl Mask {
     fn rests(
         &self,
         (text, humps): (&[char], &[bool]),
+        lists: &[Range<usize>],
         range: &Range<usize>,
         is_after_name: bool,
     ) -> Vec<(Sort, Range<usize>)> {
         let mut all = Vec::new();
         if self.hidden.addresses {
-            let own = like_addresses(&text[range.clone()], &self.starts);
+            let lists = lists
+                .iter()
+                .filter(|list| list.start < range.end && range.start < list.end);
+            let lists: Vec<Range<usize>> = lists
+                .map(|list| list.start.saturating_sub(range.start)..list.end.min(range.end) - range.start)
+                .collect();
+            let own = like_addresses(&text[range.clone()], &lists, &self.starts);
             all.extend(
                 own.into_iter()
                     .map(|own| (Sort::Address, own.start + range.start..own.end + range.start)),

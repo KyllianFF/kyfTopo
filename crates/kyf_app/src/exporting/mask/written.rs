@@ -4,7 +4,8 @@
 //! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : voir `cards`.
 
 use super::GAP;
-use super::lists::lists;
+use super::broken;
+use super::lists::is_listed;
 use kyf_model::fold;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -365,23 +366,29 @@ impl Starts {
     }
 }
 
-/// Ce qui ressemble encore à une adresse dans cette partie d'un texte. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
+/// Ce qui ressemble encore à une adresse dans ce texte, morceaux d'adresse matérielle compris, hors de ces suites ordinaires. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
 /// des adresses qui commencent ainsi.
-pub(super) fn like_addresses(text: &[char], starts: &Starts) -> Vec<Range<usize>> {
-    let lists = lists(text);
+pub(super) fn like_addresses(text: &[char], lists: &[Range<usize>], starts: &Starts) -> Vec<Range<usize>> {
     let mut all: Vec<Range<usize>> = Vec::new();
+    let mut pieces = broken::pieces(text, lists).into_iter().peekable();
     let mut at = 0;
     while at < text.len() {
         let before = at.checked_sub(1).and_then(|at| text.get(at)).copied();
         let is_inside = before.is_some_and(|sign| sign.is_ascii_digit());
         let known = || starts.six_end(text, at).or_else(|| starts.four_end(text, at));
-        let is_listed = lists.iter().any(|list| list.contains(&at));
+        let is_listed = is_listed(lists, &(at..at + 1));
+        let piece = pieces.peek().filter(|own| own.start == at).map(|own| own.end);
         let four = || like_four(text, at, before, |start| starts.four.contains(&start));
         let found = like_six(text, at, before)
             .or_else(|| (!is_listed).then(four).flatten())
-            .max((!is_inside).then(known).flatten());
+            .max((!is_inside).then(known).flatten())
+            .max(piece);
         match found {
-            Some(end) => {
+            Some(mut end) => {
+                // Un morceau qui commence avant la fin part entier.
+                while let Some(own) = pieces.next_if(|own| own.start < end) {
+                    end = end.max(own.end);
+                }
                 all.push(at..end);
                 at = end;
             }
