@@ -29,9 +29,8 @@ use kyf_app::texts;
 use kyf_app::tools::{Cursor, Effect, Grip, Input, Tools};
 use kyf_app::{device_mark, device_side};
 use kyf_scene::font::Face;
-use kyf_scene::label::{
-    Align, FRAME_CORNER, FRAME_LINE as LABEL_LINE, Label, NAME_SIZE, Side, TEXT_SIZE, text_size,
-};
+use kyf_scene::label::{Align, FRAME_CORNER, Label, NAME_SIZE, Side, TEXT_SIZE, text_size};
+use kyf_scene::pale;
 use kyf_scene::path::{Ellipse, Pen, Step};
 use kyf_scene::sign::Mark as Badge;
 use kyf_scene::{Item, NAMES_FROM, Point, SIMPLE_BELOW, Token, View};
@@ -742,6 +741,7 @@ impl Canvas {
             view,
             screen,
             colors: Palette::now(ctx).scene,
+            session: Some(session),
             focus: session.focus(),
             relief: &self.relief,
             drawings,
@@ -788,6 +788,7 @@ impl Canvas {
                 rect,
                 density: ctx.pixels_per_point(),
                 theme: brush.colors,
+                following: plan.following().map(|own| own.vlan.number),
                 focus: std::sync::Arc::clone(session.focus()),
             };
             if let Some((count, shapes)) = self.still.get(&key) {
@@ -820,6 +821,15 @@ impl Canvas {
             self.still.forget();
             painted += brush.layer(shown);
         }
+        // De trop loin pour lire une alerte, son triangle dit au moins où elle est.
+        for item in plan.halts() {
+            let id = ObjectId::new(&*item.object);
+            if let kyf_scene::Shape::Label(label) = &item.shape
+                && session.live().is_none_or(|live| !live.touches(&id))
+            {
+                painted += usize::from(brush.lone_warning(label, plan.target(&item.object)));
+            }
+        }
         // Le plan ne les montre pas encore : leur nom et leurs câbles viendront avec lui.
         for device in session.arriving() {
             let center = Point::new(device.position.x, device.position.y);
@@ -827,7 +837,7 @@ impl Canvas {
             let raised = session.is_selected(&device.id).then_some(CHOSEN);
             painted += 1;
             let badge = device_mark(device);
-            brush.drawing(&device.kind, &place, badge.as_ref(), raised, 0.0);
+            brush.drawing(&device.kind, &place, badge.as_ref(), raised, Faded::NOT);
         }
         // Par-dessus tout : ce que le survol révèle.
         for (item, target) in session.revealed() {
@@ -898,6 +908,23 @@ fn local(rect: Rect, pos: Pos2) -> Point {
 /// Ce qu'un signe dépasse de son équipement, au plus, à tous les zooms.
 const MARKED: f32 = 32.0;
 
+/// Ce qu'un équipement garde de ses couleurs : son dessin, le carré qui le remplace de trop loin, et le signe de son statut.
+#[derive(Clone, Copy)]
+struct Faded {
+    drawing: f32,
+    square: f32,
+    sign: f32,
+}
+
+impl Faded {
+    /// Rien ne pâlit.
+    const NOT: Self = Self {
+        drawing: 1.0,
+        square: 1.0,
+        sign: 1.0,
+    };
+}
+
 /// De quoi peindre une image du plan.
 struct Brush<'a> {
     ctx: &'a egui::Context,
@@ -905,6 +932,8 @@ struct Brush<'a> {
     view: View,
     screen: Screen,
     colors: kyf_scene::theme::Theme,
+    /// Il dit ce que pâlit le VLAN suivi. `None` : une miniature, qui n'en suit pas.
+    session: Option<&'a Session>,
     focus: &'a Focus,
     relief: &'a Relief,
     drawings: &'a mut Drawings,
@@ -926,18 +955,26 @@ impl Brush<'_> {
         theme::color(self.colors, token)
     }
 
-    /// Peint des éléments, du fond vers l'avant, avec la part visible de chaque étiquette. Les câbles qui ressortent passent
-    /// devant les autres : aucun câble pâli ne les coupe. Rend leur nombre.
+    /// Vrai si le VLAN suivi ne passe pas par là.
+    fn is_pale(&self, target: Option<Target>) -> bool {
+        self.session.is_some_and(|session| session.is_pale(target))
+    }
+
+    /// Peint des éléments, du fond vers l'avant, avec la part visible de chaque étiquette. Les câbles qui ressortent, et ceux du VLAN
+    /// suivi, passent devant les autres : aucun câble pâli ne les coupe. Rend leur nombre.
     fn layer<'i>(&mut self, items: impl Iterator<Item = (&'i Item, Option<Target>, f32)>) -> usize {
         let mut count = 0;
         let mut raised = Vec::new();
+        let follows = self
+            .session
+            .is_some_and(|session| session.plan().following().is_some());
         for (item, target, share) in items {
             count += 1;
             let is_cable = matches!(
                 item.shape,
                 kyf_scene::Shape::Path { .. } | kyf_scene::Shape::Ring { .. }
             );
-            if is_cable && self.relief.extra(target) > 0.0 {
+            if is_cable && (self.relief.extra(target) > 0.0 || follows && !self.is_pale(target)) {
                 raised.push((item, target));
                 continue;
             }
@@ -961,6 +998,8 @@ impl Brush<'_> {
                 }
             }
         }
+        // Ce que l'on survole reste par-dessus ce que porte le VLAN suivi.
+        cables.sort_by_key(|(_, target)| self.relief.extra(*target) > 0.0);
         for (item, target) in cables.drain(..) {
             self.item(item, target, 1.0);
         }
@@ -989,15 +1028,24 @@ impl Brush<'_> {
         }
     }
 
-    /// Une couleur pâlie : mêlée à celle du plan, donc opaque. `kept` : ce qu'elle garde d'elle-même au plus pâle.
-    fn faded(&self, color: Color32, target: Option<Target>, kept: f32) -> Color32 {
-        self.pale(color, self.relief.paleness(target), kept)
+    /// Une couleur pâlie : mêlée à celle du plan, donc opaque. `kept` : ce qu'elle garde d'elle-même au plus pâle, à côté de ce que
+    /// l'on survole, puis là où le VLAN suivi ne passe pas. Le plus pâle des deux l'emporte.
+    fn faded(&self, color: Color32, target: Option<Target>, kept: (f32, f64)) -> Color32 {
+        self.pale(color, self.share(target, kept))
     }
 
-    fn pale(&self, color: Color32, paleness: f32, kept: f32) -> Color32 {
-        let away = paleness * (1.0 - kept);
-        if away > 0.0 {
-            color.lerp_to_gamma(self.color(Token::Plan), away)
+    fn share(&self, target: Option<Target>, (hover, follow): (f32, f64)) -> f32 {
+        let share = 1.0 - self.relief.paleness(target) * (1.0 - hover);
+        if self.is_pale(target) {
+            share.min(follow as f32)
+        } else {
+            share
+        }
+    }
+
+    fn pale(&self, color: Color32, share: f32) -> Color32 {
+        if share < 1.0 {
+            color.lerp_to_gamma(self.color(Token::Plan), 1.0 - share)
         } else {
             color
         }
@@ -1024,7 +1072,7 @@ impl Brush<'_> {
                 let pen = self
                     .screen
                     .pen(&self.view, stroke.width, self.relief.extra(target));
-                let color = self.faded(self.color(stroke.token), target, kept::DRAWING);
+                let color = self.faded(self.color(stroke.token), target, self.cable_kept());
                 let line = Stroke::new(self.screen.width(&pen), color);
                 let outline = self.screen.outline(ellipse, &pen);
                 self.shapes.push(Shape::closed_line(outline, line));
@@ -1034,10 +1082,16 @@ impl Brush<'_> {
         }
     }
 
+    fn cable_kept(&self) -> (f32, f64) {
+        (kept::DRAWING, pale::cable(self.colors))
+    }
+
     fn cable(&mut self, path: &kyf_scene::path::Path, stroke: &kyf_scene::Stroke, target: Option<Target>) {
+        let dotted = pale::stroke(self.colors, stroke);
+        let stroke = if self.is_pale(target) { &dotted } else { stroke };
         let screen = &self.screen;
         let pen = screen.pen(&self.view, stroke.width, self.relief.extra(target));
-        let color = self.faded(self.color(stroke.token), target, kept::DRAWING);
+        let color = self.faded(self.color(stroke.token), target, self.cable_kept());
         let line = Stroke::new(screen.width(&pen), color);
         let round = (pen.width + pen.extra) as f32 >= ROUND_FROM;
         let fringe = 0.5 / screen.density as f32;
@@ -1068,15 +1122,21 @@ impl Brush<'_> {
 
     fn icon(&mut self, kind: &str, rect: &kyf_scene::Rect, badge: Option<&Badge>, target: Option<Target>) {
         let raised = self.relief.raised(target);
-        let paleness = self.relief.paleness(target);
-        self.drawing(kind, rect, badge, raised, paleness);
+        let share = |hover, follow| self.share(target, (hover, follow));
+        let faded = Faded {
+            drawing: share(kept::DRAWING, pale::ICON),
+            square: share(kept::SQUARE, pale::ICON),
+            // Hors du VLAN suivi, le signe d'un statut pâlit comme un nom : il se lit encore.
+            sign: share(kept::DRAWING, pale::name(self.colors)),
+        };
+        self.drawing(kind, rect, badge, raised, faded);
     }
 
     /// L'équipement en main, là où il tomberait, avec le nom de sa tuile.
     fn preview(&mut self, kind: &DeviceKind, at: Point) {
         self.drawings.learn([kind.key]);
         let rect = kyf_scene::Rect::square(at, device_side(DeviceSize::Normal));
-        self.drawing(kind.key, &rect, None, Some(CHOSEN), 0.0);
+        self.drawing(kind.key, &rect, None, Some(CHOSEN), Faded::NOT);
         self.flush();
         let is_small = self.view.square_side(rect.width()).is_some();
         let place = self.screen.drawing(&rect, true);
@@ -1109,18 +1169,20 @@ impl Brush<'_> {
         self.shapes.push(Shape::galley(corner, galley, text));
     }
 
-    /// Peint un équipement et le signe de son statut. `paleness` : de 0 à 1.
+    /// Peint un équipement et le signe de son statut.
     fn drawing(
         &mut self,
         kind: &str,
         rect: &kyf_scene::Rect,
         badge: Option<&Badge>,
         raised: Option<Raised>,
-        paleness: f32,
+        faded: Faded,
     ) {
         let drawn = badge.and_then(|badge| self.view.mark(badge, rect));
+        // Hors service et hors du VLAN suivi : le plus pâle des deux l'emporte.
         let keeps = self.view.kept(badge.map(|badge| badge.sign), self.colors) as f32;
-        let Some(place) = self.picture(kind, rect, raised, paleness, (keeps, drawn.is_some())) else {
+        let shares = [faded.drawing.min(keeps), faded.square.min(keeps)];
+        let Some(place) = self.picture(kind, rect, raised, shares, drawn.is_some()) else {
             return;
         };
         if let Some(drawn) = drawn {
@@ -1128,7 +1190,7 @@ impl Brush<'_> {
             // Il suit son dessin au pixel près, même soulevé.
             let center = self.view.to_screen(rect.center());
             let shift = place.center() - pos2(center.x as f32, center.y as f32);
-            let ink = |token| self.pale(self.color(token), paleness, kept::DRAWING);
+            let ink = |token| self.pale(self.color(token), faded.sign);
             let shapes = signs::shapes(&drawn, shift, ink);
             if raised.is_some() {
                 self.signs.extend(shapes.iter().cloned());
@@ -1137,15 +1199,15 @@ impl Brush<'_> {
         }
     }
 
-    /// Peint le dessin seul, et rend sa place. `None` s'il ne se voit pas. `keeps` : ce que son statut lui laisse de ses couleurs ;
-    /// `is_marked` : il a un signe, qui dépasse de lui.
+    /// Peint le dessin seul, et rend sa place. `None` s'il ne se voit pas. Ce que ses couleurs gardent d'elles-mêmes : pour son dessin,
+    /// puis pour son carré. `is_marked` : il a un signe, qui dépasse de lui.
     fn picture(
         &mut self,
         kind: &str,
         rect: &kyf_scene::Rect,
         raised: Option<Raised>,
-        paleness: f32,
-        (keeps, is_marked): (f32, bool),
+        [share, square_share]: [f32; 2],
+        is_marked: bool,
     ) -> Option<Rect> {
         let place = self.screen.drawing(rect, !self.moving);
         // Un relief dépasse de son dessin.
@@ -1166,8 +1228,7 @@ impl Brush<'_> {
             let side = small.map_or(rect.width(), |side| side / self.view.zoom);
             let square = kyf_scene::Rect::square(rect.center(), side);
             let square = self.screen.drawing(&square, true);
-            let away = (paleness * (1.0 - kept::SQUARE)).max(1.0 - keeps);
-            let color = self.pale(self.drawings.color(kind), away, 0.0);
+            let color = self.pale(self.drawings.color(kind), square_share);
             self.quad(TextureId::default(), square, WHITE, color);
             // Trop petit pour un relief : un cadre. Celui de ce qui est choisi se dessine par-dessus tout.
             for mark in [Mark::Hovered, Mark::Plugged] {
@@ -1188,7 +1249,6 @@ impl Brush<'_> {
             Some(raised) => self.relief(kind, place, side, raised),
             None => place,
         };
-        let share = (1.0 - paleness * (1.0 - kept::DRAWING)).min(keeps);
         if share < 1.0 {
             // Un fond de la couleur du plan et de la même forme : rien ne se voit au travers d'une icône pâlie.
             self.quad(sprite.texture, place, sprite.shade, self.color(Token::Plan));
@@ -1251,6 +1311,43 @@ impl Brush<'_> {
         place
     }
 
+    /// Le triangle d'une étiquette où l'on s'arrête, sur une grille de 24 : le même que dans une image.
+    fn warning(&mut self, corner: Pos2, scale: f32, color: Color32) {
+        let line = Stroke::new(2.6 * scale, color);
+        let at = |x: f32, y: f32| corner + vec2(x, y) * scale;
+        let points = vec![at(12.0, 3.5), at(22.0, 20.5), at(2.0, 20.5)];
+        self.shapes.push(Shape::closed_line(points, line));
+        self.shapes
+            .push(Shape::line_segment([at(12.0, 9.5), at(12.0, 14.5)], line));
+        self.shapes
+            .push(Shape::circle_filled(at(12.0, 17.3), 1.3 * scale, color));
+    }
+
+    /// Le triangle seul, sur la couleur du plan : l'étiquette ne s'écrit pas d'aussi loin. Rend s'il est dans la fenêtre.
+    fn lone_warning(&mut self, label: &Label, target: Option<Target>) -> bool {
+        let Some(mark) = self.view.lone_mark(label) else {
+            return false;
+        };
+        let corner = self.rect.min + vec2(mark.min.x as f32, mark.min.y as f32);
+        let side = mark.width() as f32;
+        let place = Rect::from_min_size(corner, vec2(side, side));
+        if !self.rect.intersects(place) {
+            return false;
+        }
+        self.flush();
+        let scale = side / 24.0;
+        let names = (kept::NAME, pale::name(self.colors));
+        let at = |x: f32, y: f32| corner + vec2(x, y) * scale;
+        // Le câble ne le traverse pas.
+        let back = vec![at(12.0, 0.0), at(25.0, 22.5), at(-1.0, 22.5)];
+        let plan = self.color(Token::Plan);
+        self.shapes
+            .push(Shape::convex_polygon(back, plan, Stroke::new(2.0, plan)));
+        let color = self.faded(self.color(Token::Warning), target, names);
+        self.warning(corner, scale, color);
+        true
+    }
+
     /// `by` : le décalage de son équipement, dans l'unité du plan.
     fn label(&mut self, label: &Label, target: Option<Target>, share: f32, by: Point) {
         let Some(placed) = self.view.label(label) else {
@@ -1268,14 +1365,21 @@ impl Brush<'_> {
             self.shapes.push(Shape::rect_filled(stack, 0, plan));
         }
         let back = self.screen.snap(back);
+        let names = (kept::NAME, pale::name(self.colors));
         if let Some(frame) = label.frame {
-            let faded = |color| self.faded(color, target, kept::NAME).gamma_multiply(share);
+            let faded = |color| self.faded(color, target, names).gamma_multiply(share);
             let fill = if frame.tinted {
                 faded(rgb(self.colors.tint(frame.token)))
             } else {
                 plan
             };
-            let line = Stroke::new(LABEL_LINE as f32, faded(self.color(frame.token)));
+            let warning = faded(self.color(Token::Warning));
+            let edge = if frame.alert {
+                warning
+            } else {
+                faded(self.color(frame.token))
+            };
+            let line = Stroke::new(frame.line() as f32, edge);
             self.shapes.push(Shape::Rect(egui::epaint::RectShape::new(
                 back,
                 FRAME_CORNER as f32,
@@ -1283,6 +1387,10 @@ impl Brush<'_> {
                 line,
                 StrokeKind::Inside,
             )));
+            if let Some(mark) = placed.mark(label) {
+                let corner = pos2(mark.min.x as f32, mark.min.y as f32) + shift;
+                self.warning(corner, (mark.width() / 24.0) as f32, warning);
+            }
         } else {
             self.shapes.push(Shape::rect_filled(back, 0, plan));
         }
@@ -1306,7 +1414,7 @@ impl Brush<'_> {
                 written.at.y as f32 - baseline(&galley),
             );
             let corner = self.screen.round(at + shift);
-            let color = self.faded(self.color(line.token()), target, kept::NAME);
+            let color = self.faded(self.color(line.token()), target, names);
             let color = color.gamma_multiply(share);
             self.shapes.push(Shape::galley(corner, galley, color));
         }

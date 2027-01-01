@@ -1,6 +1,6 @@
 //! La petite image d'un schéma : ses câbles et ses équipements, sans leurs noms.
 
-use super::{Brush, Mesh, Screen};
+use super::{Brush, Faded, Mesh, Screen};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::theme::{Palette, strong};
@@ -91,7 +91,7 @@ impl Miniatures {
             let side = (place.width() * zoom) as f32;
             let side = SIDES.into_iter().find(|one| *one >= side).unwrap_or(SIDES[2]);
             if !is_drawn {
-                brush.drawing(kind, place, None, None, 0.0);
+                brush.drawing(kind, place, None, None, Faded::NOT);
                 continue;
             }
             brush.flush();
@@ -114,6 +114,7 @@ impl Miniatures {
             view,
             screen: Screen::new(&view, rect, f64::from(ctx.pixels_per_point())),
             colors: Palette::now(ctx).scene,
+            session: None,
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,

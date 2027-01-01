@@ -123,6 +123,10 @@ pub enum Glyph {
     Both,
     /// Sur une même ligne.
     AlignRow,
+    /// Réunir plusieurs objets.
+    Group,
+    /// Un agrégat : deux câbles dans un anneau.
+    Bundle,
     /// Sur une même colonne.
     AlignColumn,
     /// À écarts égaux.
@@ -468,6 +472,20 @@ impl Glyph {
             }
             Self::Next => line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
             Self::Back => line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
+            Self::Group => {
+                line(&[(3.0, 7.0), (3.0, 3.0), (7.0, 3.0)]);
+                line(&[(17.0, 3.0), (21.0, 3.0), (21.0, 7.0)]);
+                line(&[(21.0, 17.0), (21.0, 21.0), (17.0, 21.0)]);
+                line(&[(7.0, 21.0), (3.0, 21.0), (3.0, 17.0)]);
+                boxes(&[(7.0, 7.0, 7.0, 5.0), (10.0, 12.0, 7.0, 5.0)]);
+            }
+            Self::Bundle => {
+                line(&[(0.0, 8.5), (7.5, 8.5)]);
+                line(&[(0.0, 15.5), (7.5, 15.5)]);
+                line(&[(16.5, 8.5), (24.0, 8.5)]);
+                line(&[(16.5, 15.5), (24.0, 15.5)]);
+                trace(&mut arc(0.0, 0.0, 1.0, 0.0, 360.0).map(|(x, y)| (12.0 + 4.5 * x, 12.0 + 9.0 * y)));
+            }
             Self::Angle => {
                 ring(5.0, 18.5, 2.5);
                 ring(19.0, 5.5, 2.5);

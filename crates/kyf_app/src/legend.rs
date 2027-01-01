@@ -2,11 +2,12 @@
 //! d'interface ici.
 
 use crate::details;
-use crate::review::VlanSet;
+use crate::review::{VlanSet, voice};
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
 use kyf_model::{
-    Document, End, Medium, ObjectId, PortMode, PortVlans, Status, VlanId, VlanLabels, VlanList, one_line,
+    Document, End, Medium, ObjectId, PortMode, PortVlans, Status, Vlan, VlanId, VlanLabels, VlanList,
+    one_line,
 };
 use kyf_scene::Token;
 use std::collections::{HashMap, HashSet};
@@ -146,6 +147,10 @@ fn carried(document: &Document) -> (Vec<Carried>, [bool; 2]) {
                 letters[0] = true;
                 numbers.extend(lists.entry(list).or_insert_with(|| named(list)).iter());
             }
+            if let Some(vlan) = voice(vlans) {
+                letters[0] = true;
+                numbers.push(vlan.number());
+            }
         }
         numbers.sort_unstable();
         numbers.dedup();
@@ -154,11 +159,7 @@ fn carried(document: &Document) -> (Vec<Carried>, [bool; 2]) {
         }
         colored.extend(shown(document, own));
     }
-    let mut declared = HashMap::new();
-    for vlan in document.vlans() {
-        // Deux VLAN peuvent avoir le même numéro : le premier donne sa couleur sur le plan, et son nom ici.
-        declared.entry(vlan.number).or_insert(vlan);
-    }
+    let declared = declared(document);
     let all = (1..=VlanId::MAX).filter_map(VlanId::new).filter_map(|number| {
         let cables = cables[usize::from(number.number())];
         let known = declared.get(&number);
@@ -178,8 +179,17 @@ fn carried(document: &Document) -> (Vec<Carried>, [bool; 2]) {
     (all.collect(), letters)
 }
 
+/// Les VLAN déclarés. Deux peuvent avoir le même numéro : le premier donne sa couleur sur le plan, et son nom ici.
+pub(crate) fn declared(document: &Document) -> HashMap<VlanId, &Vlan> {
+    let mut declared = HashMap::new();
+    for vlan in document.vlans() {
+        declared.entry(vlan.number).or_insert(vlan);
+    }
+    declared
+}
+
 /// Les VLAN tagués qui comptent : aucun en accès.
-fn tagged(vlans: &PortVlans) -> Option<&VlanList> {
+pub(crate) fn tagged(vlans: &PortVlans) -> Option<&VlanList> {
     vlans.tagged.as_ref().filter(|_| vlans.mode != PortMode::Access)
 }
 
@@ -213,10 +223,10 @@ fn shown(document: &Document, ends: [Option<&PortVlans>; 2]) -> Option<VlanId> {
 }
 
 /// Les VLAN de chaque bout de câble. Ceux d'un agrégat remplacent ceux de ses interfaces, même s'il n'en a pas.
-struct Ends<'a>(HashMap<(&'a ObjectId, &'a ObjectId), Option<&'a PortVlans>>);
+pub(crate) struct Ends<'a>(HashMap<(&'a ObjectId, &'a ObjectId), Option<&'a PortVlans>>);
 
 impl<'a> Ends<'a> {
-    fn new(document: &'a Document) -> Self {
+    pub(crate) fn new(document: &'a Document) -> Self {
         let mut ends = HashMap::new();
         for aggregate in document.aggregates() {
             for member in &aggregate.members {
@@ -232,7 +242,7 @@ impl<'a> Ends<'a> {
         Self(ends)
     }
 
-    fn of(&self, end: &'a End) -> Option<&'a PortVlans> {
+    pub(crate) fn of(&self, end: &'a End) -> Option<&'a PortVlans> {
         self.0
             .get(&(&end.device, end.interface.as_ref()?))
             .copied()

@@ -13,7 +13,7 @@ use crate::session::Session;
 use kyf_exchange::to_drawio::{self, Options, Place, WriteError};
 use kyf_exchange::to_visio;
 use kyf_format::{Access, FormatError, Kept};
-use kyf_model::ModelError;
+use kyf_model::{ModelError, VlanId};
 use kyf_scene::theme::Theme;
 use kyf_storage::{Cause, Disk, OpenFile, SystemDisk, Versions, Work, safe_stem};
 pub use kyf_storage::{Secrecy, StorageError};
@@ -95,6 +95,8 @@ pub struct Wish {
     pub hidden: Hidden,
     /// Le fond d'une image. Les autres formats n'en tiennent pas compte.
     pub backdrop: Backdrop,
+    /// Le VLAN que l'image suit : le reste y pâlit. Les autres formats restent entiers.
+    pub following: Option<VlanId>,
 }
 
 /// Ce que l'on exporte, tel qu'il est maintenant.
@@ -290,9 +292,16 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         }
         Format::Svg | Format::Png => {
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
-            let own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
+            let mut own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
+            // Par où il passe se relit sur la copie : ses étiquettes nomment des équipements, masqués eux aussi.
+            // GARDE : un VLAN d'une page que l'on ne voit pas se suit aussi. Son schéma entier ne sert qu'à savoir s'il existe.
+            own.whole.clone_from(&saving.whole);
+            own.follow(wish.following);
+            if let Some(draft) = own.draft() {
+                own.receive(draft.compute());
+            }
             mask.forget();
-            let all = (&**original, &own, &*saving.memory);
+            let all = ((&**whole, &**original), &own, &*saving.memory);
             let drawn = picture::draw(all, wish, sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             (addresses, names, places) = (drawn.addresses, drawn.names, drawn.places);

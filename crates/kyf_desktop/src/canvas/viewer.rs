@@ -65,6 +65,7 @@ impl Viewer {
             view,
             screen,
             colors: palette.scene,
+            session: None,
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,

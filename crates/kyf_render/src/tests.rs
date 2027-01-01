@@ -396,6 +396,44 @@ fn une_image_montre_les_statuts() {
     }
 }
 
+/// Hors service et hors du VLAN suivi : chaque pâleur a son dessin, la plus forte l'emporte, et le signe pâlit comme un nom.
+#[test]
+fn hors_service_et_hors_du_vlan_suivi_sont_deux_dessins() {
+    let down = |x: f64| {
+        let rect = Rect::square(Point::new(x, 100.0), 56.0);
+        item(Shape::Icon {
+            kind: "serveur".into(),
+            rect,
+            mark: Some(Mark {
+                sign: Sign::Down,
+                body: rect,
+            }),
+        })
+    };
+    let scene = Scene {
+        items: vec![down(100.0), down(300.0)],
+    };
+    for theme in [Theme::Light, Theme::Dark, Theme::Contrast] {
+        let look = crate::svg::Look::of(theme, false);
+        let svg = crate::svg::write(&scene, &view(1.0), SIZE, look, &[false, true]);
+        for name in ["serveur-hors-service", "serveur-pale"] {
+            for (text, count) in [
+                (format!("<g id=\"{name}\">"), 1),
+                (format!("href=\"#{name}\""), 1),
+            ] {
+                assert_eq!(svg.matches(&text).count(), count, "{theme:?} {text}");
+            }
+        }
+        let alert = theme.color(Token::Alert);
+        let kept = kyf_scene::pale::name(theme);
+        for color in [alert, kyf_scene::pale::mix(theme, alert, kept)] {
+            let [red, green, blue] = color;
+            let fill = format!("fill=\"#{red:02x}{green:02x}{blue:02x}\"");
+            assert!(svg.contains(&fill), "{theme:?} {fill}");
+        }
+    }
+}
+
 #[test]
 fn la_couleur_d_un_petit_dessin_se_distingue_du_plan() {
     for device in kyf_catalog::all() {

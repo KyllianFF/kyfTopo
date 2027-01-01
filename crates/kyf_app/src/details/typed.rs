@@ -36,6 +36,8 @@ pub enum Field {
     PortsAccess(Arc<[ObjectId]>),
     /// Les VLAN tagués à donner à tous ces ports.
     PortsTrunk(Arc<[ObjectId]>),
+    /// Le nom de cet agrégat.
+    BundleName(ObjectId),
     /// Le nom d'un VLAN que l'on déclare, et sa couleur.
     NewVlan(VlanId, Option<Color>),
     /// Ce que l'on note de l'équipement : sa description, ou un texte de son inventaire.
@@ -60,6 +62,7 @@ impl Field {
             Self::PortTagged(_) => "VLAN tagués",
             Self::PortsAccess(_) => "En accès, dans le VLAN",
             Self::PortsTrunk(_) => "En trunk, avec les VLAN",
+            Self::BundleName(_) => super::BUNDLE_NAME,
             Self::NewVlan(..) => "Nom du VLAN",
             Self::Detail(text) | Self::Details(text, _) => inventory::label(*text),
         }
@@ -67,7 +70,7 @@ impl Field {
 
     /// Vrai si, vidé, il reprend l'ancien nom quand on le quitte : ce qu'il nomme en a toujours un.
     pub fn is_needed(&self) -> bool {
-        matches!(self, Self::Name | Self::PortName(_))
+        matches!(self, Self::Name | Self::PortName(_) | Self::BundleName(_))
     }
 
     /// Vrai s'il règle plusieurs ports : il ne s'écrit que sur demande, jamais parce qu'on le quitte.
@@ -118,7 +121,11 @@ impl Field {
     pub fn most(&self) -> usize {
         match self {
             Self::Name => MAX_NAME,
-            Self::Address | Self::PortAddress(_) | Self::PortName(_) | Self::NewVlan(..) => MAX_SHORT_TEXT,
+            Self::Address
+            | Self::PortAddress(_)
+            | Self::PortName(_)
+            | Self::BundleName(_)
+            | Self::NewVlan(..) => MAX_SHORT_TEXT,
             Self::Speed
             | Self::Untagged
             | Self::PortSpeed(_)
@@ -170,6 +177,10 @@ impl Field {
             }
             Self::PortsAccess(own) => port_vlans(own, VlanSetting::Access(untagged(text)?)),
             Self::PortsTrunk(own) => port_vlans(own, VlanSetting::Trunk(tagged(text)?)),
+            Self::BundleName(bundle) => Command::RenameBundle {
+                bundle: bundle.clone(),
+                name: text.to_owned(),
+            },
             Self::NewVlan(number, color) => Command::DeclareVlan {
                 number: *number,
                 name: text.to_owned(),
@@ -293,7 +304,7 @@ fn vlan(text: &str, whole: &str) -> Result<VlanId, FieldError> {
 }
 
 /// Un VLAN ; vide : aucun.
-fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
+pub(super) fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
     let line = one_line(text);
     if line.is_empty() {
         return Ok(None);

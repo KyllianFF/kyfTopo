@@ -2,12 +2,14 @@
 #![cfg(test)]
 
 mod arrange;
+mod bundles;
 mod cables;
 mod details;
 mod devices;
 mod port_list;
 mod ports;
 mod random;
+mod vlans;
 
 use kyf_edit::{Command, Ids, PortSetting, Refusal, Transaction, VlanSetting, plan};
 use kyf_model::{

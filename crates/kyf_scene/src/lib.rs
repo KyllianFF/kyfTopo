@@ -5,6 +5,7 @@
 
 pub mod font;
 pub mod label;
+pub mod pale;
 pub mod path;
 pub mod sign;
 pub mod theme;
@@ -133,7 +134,7 @@ pub enum Token {
     Console,
     /// Ce qui est choisi. Rien d'autre.
     Selection,
-    /// À surveiller : en maintenance.
+    /// Ce qui demande que l'on s'y arrête : un équipement en maintenance, le bord d'une étiquette et son triangle.
     Warning,
     /// Ne marche pas : hors service.
     Alert,

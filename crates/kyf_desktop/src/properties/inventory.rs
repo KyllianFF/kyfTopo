@@ -517,7 +517,7 @@ impl Properties {
             self.propose(see, &field, spot.devices);
         }
         if response.has_focus() {
-            self.list(ui, see, &spot, &field, (&response, rect), asks);
+            self.proposals(ui, see, &spot, &field, (&response, rect), asks);
         } else {
             self.inventory.list.take_if(|list| list.field == field);
         }
@@ -599,7 +599,7 @@ impl Properties {
     }
 
     /// La liste, sous le champ ou au-dessus. Un clic prend la valeur, et l'écrit.
-    fn list(
+    fn proposals(
         &mut self,
         ui: &Ui,
         see: &See<'_>,
