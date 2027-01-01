@@ -465,6 +465,7 @@ impl App {
         self.session_mut().set_room(room);
         let before = self.session().version();
         let had_cable = self.tools.cable().is_some();
+        self.insert.calm(ui.ctx());
         let taken = std::mem::take(&mut self.start.places);
         self.canvas.taken = taken;
         let desk = self.open.desk();

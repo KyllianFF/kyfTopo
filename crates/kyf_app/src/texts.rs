@@ -95,7 +95,15 @@ pub fn attach_to(from: &str) -> String {
 pub fn junction(junction: &Junction, has_ports: bool) -> String {
     let [own, far] = junction.ports.each_ref().map(|port| port_name(Some(port)));
     match (junction.is_added, has_ports) {
-        (false, _) => format!("Port {own}, vers le port {far}"),
+        (false, _) => {
+            let known = match (junction.is_shared, junction.has_vlans) {
+                (false, false) => "",
+                (true, false) => " (partagé)",
+                (false, true) => " (VLAN déjà réglé)",
+                (true, true) => " (partagé, VLAN déjà réglé)",
+            };
+            format!("Port {own}{known}, vers le port {far}")
+        }
         (true, true) => format!("Plus de port libre : {own} sera ajouté"),
         (true, false) => format!("Aucun port : {own} sera ajouté"),
     }

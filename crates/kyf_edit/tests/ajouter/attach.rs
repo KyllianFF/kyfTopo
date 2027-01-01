@@ -3,8 +3,8 @@
 use crate::{add, at, connect, done, empty, id, plug, refused};
 use kyf_edit::{Command, Counted, Ids, Junction, Refusal, junction, plan};
 use kyf_model::{
-    Device, Document, Interface, Link, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_OBJECTS, Medium, ObjectId,
-    PortKind,
+    Aggregate, Device, Document, Interface, Link, MAX_ALL_INTERFACES, MAX_INTERFACES, MAX_OBJECTS, Medium,
+    ObjectId, PortKind,
 };
 
 fn attach(kind: &str, from: &ObjectId) -> Command {
@@ -85,6 +85,8 @@ fn le_suivant_prend_le_port_d_apres() {
         let wanted = Junction {
             ports: [own, "Ethernet".to_owned()],
             is_added: false,
+            is_shared: false,
+            has_vlans: false,
         };
         assert_eq!(told, wanted);
         document = done(&document, &attach("pc", &from), &mut all).0;
@@ -128,6 +130,35 @@ fn un_port_qui_convient_passe_avant_le_premier() {
     let (document, from) = with_ports(&ports[..1]);
     let told = junction(&document, "switch-coeur", &from).unwrap();
     assert_eq!((told.ports[0].as_str(), told.is_added), ("1/1", false));
+}
+
+/// Le câble entrerait dans l'agrégat sans que rien ne le dise : un port libre à côté passe devant, sinon un port s'ajoute.
+#[test]
+fn aucun_cable_n_entre_dans_un_agregat() {
+    let ports = ["1/6", "1/7", "1/8"].map(|name| (name, PortKind::Copper));
+    let bundled = |count: usize| {
+        let (document, from) = with_ports(&ports[..count]);
+        let members = vec![id("i0"), id("i1")];
+        let group = Aggregate::new(id("po9"), from.clone(), "Po9", members);
+        (document.with_aggregates(vec![group]).unwrap(), from)
+    };
+    for (count, wanted, is_added) in [(3, "1/8", false), (2, "if1", true)] {
+        let (document, from) = bundled(count);
+        // « Connecter » les propose toujours : il les montre.
+        let menu = kyf_edit::ports(&document, &from, None, None).unwrap();
+        assert_eq!(menu.proposed, Some(id("i0")));
+        for kind in ["pc", "switch-coeur"] {
+            let told = junction(&document, kind, &from).unwrap();
+            assert_eq!(
+                (told.ports[0].as_str(), told.is_added),
+                (wanted, is_added),
+                "{kind}"
+            );
+            let (next, _) = done(&document, &attach(kind, &from), &mut Ids::seeded(4));
+            assert_eq!(wired(&next), told.ports);
+            assert_eq!(next.aggregates(), document.aggregates());
+        }
+    }
 }
 
 /// Repère 6 : ni les types sans port, ni ceux qui n'ont que du Wi-Fi.

@@ -4,7 +4,7 @@ use super::add::{letters, message};
 use super::modify::{at, click, focused, names_chosen, written};
 use super::ports::{id, key, places, plan_rings, put, view};
 use super::*;
-use kyf_app::model::{Device, Document, Link};
+use kyf_app::model::{Aggregate, Device, Document, Link};
 use kyf_desktop::theme::Palette;
 
 const LINE: &str = "Insérer un équipement";
@@ -359,6 +359,62 @@ fn le_suivant_se_relie_au_meme_equipement() {
     window.run();
     open_line(&mut window, "sw");
     assert!(offered(&window).unwrap().0.starts_with("Poser et relier à PC 3."));
+}
+
+/// Un appui de trop ne retire pas du choix ce qui vient d'être posé : « / » repart du bon équipement. Après autre chose, Ctrl+Entrée
+/// choisit comme avant.
+#[test]
+fn un_second_ctrl_entree_ne_fait_rien() {
+    let mut window = usual();
+    open_line(&mut window, "pc");
+    both(&mut window);
+    settle(&mut window);
+    let before = window.state().session().document().clone();
+    for _ in 0..2 {
+        both(&mut window);
+        settle(&mut window);
+        assert_eq!(names_chosen(&window), ["PC 1"]);
+    }
+    assert_eq!(*window.state().session().document(), before);
+    open_line(&mut window, "pc");
+    assert!(offered(&window).unwrap().0.starts_with(TO_CORE));
+    window.key_press(Key::Escape);
+    window.run();
+    both(&mut window);
+    assert!(names_chosen(&window).is_empty());
+}
+
+/// Dans la fenêtre : la ligne ne propose pas un port d'agrégat, et le câble posé n'en prend pas les VLAN.
+#[test]
+fn la_ligne_evite_un_agregat_sans_cable() {
+    let mut window = usual();
+    let core = id(&window, "SW-Core");
+    let session = window.state_mut().session_mut();
+    let (view, document) = (session.view(), session.document().clone());
+    let ports = &document.device(&core).unwrap().interfaces;
+    let port = |name: &str| ports.iter().find(|port| port.name == name).unwrap().id.clone();
+    let group = Aggregate::new(
+        ObjectId::new("po9"),
+        core.clone(),
+        "Po9",
+        vec![port("1/6"), port("1/7")],
+    );
+    let mut all = document.aggregates().to_vec();
+    all.push(group);
+    *session = Session::new(document.with_aggregates(all).unwrap());
+    settle(&mut window);
+    let session = window.state_mut().session_mut();
+    session.set_view(view);
+    session.select_only([core]);
+    settle(&mut window);
+    window.hover_at(pos2(480.0, 240.0));
+    window.run();
+    open_line(&mut window, "pc");
+    let said = offered(&window).unwrap().0;
+    assert_eq!(said, format!("{TO_CORE}. Port 1/8, vers le port Ethernet"));
+    both(&mut window);
+    settle(&mut window);
+    assert!(message(&window).contains("PC 1 posé et relié à SW-Core, port 1/8."));
 }
 
 /// Repère 5.

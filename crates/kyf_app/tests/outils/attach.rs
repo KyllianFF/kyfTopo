@@ -6,7 +6,7 @@ use kyf_app::session::{Refused, Session};
 use kyf_app::shortcuts::{Action, Key, Mods};
 use kyf_app::texts::Notice;
 use kyf_app::tools::{Button, Effect, Offer, landing, offer};
-use kyf_model::{Document, Interface, ObjectId};
+use kyf_model::{Document, Interface, ObjectId, PortMode, PortVlans, VlanId};
 use kyf_scene::Point;
 
 fn kind(key: &str) -> &'static DeviceKind {
@@ -88,6 +88,33 @@ fn annuler_ne_defait_pas_un_autre_choix() {
     bench.select("c");
     assert!(bench.session.undo().unwrap());
     assert_eq!(bench.chosen(), ["c"]);
+}
+
+/// Un port où d'autres câbles sont peut-être déjà, ou qui a ses VLAN : la ligne le dit avant.
+#[test]
+fn un_port_partage_ou_deja_regle_se_dit() {
+    let vlans = PortVlans {
+        mode: PortMode::Access,
+        untagged: VlanId::new(77),
+        tagged: None,
+    };
+    for (shared, vlans, known) in [
+        (true, None, " (partagé)"),
+        (false, Some(vlans.clone()), " (VLAN déjà réglé)"),
+        (true, Some(vlans), " (partagé, VLAN déjà réglé)"),
+    ] {
+        let trio = trio();
+        let mut devices = trio.devices().to_vec();
+        devices[0].interfaces = vec![Interface {
+            shared,
+            vlans,
+            ..Interface::new(id("i"), "1/6")
+        }];
+        let mut bench = Bench::new(document(devices, trio.links().to_vec()), 1.0);
+        bench.select("a");
+        let detail = told(&bench.session, "switch").detail;
+        assert_eq!(detail, format!("Port 1/6{known}, vers le port 1/1"));
+    }
 }
 
 #[test]

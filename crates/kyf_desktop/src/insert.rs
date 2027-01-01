@@ -63,6 +63,8 @@ pub struct Wanted {
 pub struct Insert {
     open: Option<Open>,
     ghost: Option<Ghost>,
+    /// Vrai si elle vient de relier, et si rien d'autre n'a été pressé depuis.
+    has_linked: bool,
 }
 
 /// Ce que rend le contenu de la ligne.
@@ -89,6 +91,7 @@ impl Insert {
     /// L'ouvre. `from` : l'équipement à qui l'on propose de se relier ; `text` : ce qui est déjà tapé.
     pub fn open(&mut self, here: Option<Here>, from: Option<ObjectId>, text: String) {
         self.ghost = None;
+        self.has_linked = false;
         self.open = Some(Open {
             here,
             from,
@@ -102,6 +105,29 @@ impl Insert {
     pub fn close(&mut self) -> bool {
         self.ghost = None;
         self.open.take().is_some()
+    }
+
+    /// Un second Ctrl+Entrée, juste après avoir relié, ne fait rien : il retirerait du choix l'équipement que l'on vient de poser.
+    pub fn calm(&mut self, ctx: &egui::Context) {
+        if !self.has_linked {
+            return;
+        }
+        ctx.input_mut(|input| {
+            input.events.retain(|event| {
+                let is_echo = match event {
+                    Event::Key {
+                        key,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => *key == Key::Enter && modifiers.command,
+                    Event::PointerButton { pressed: true, .. } => false,
+                    _ => return true,
+                };
+                self.has_linked &= is_echo;
+                !self.has_linked
+            });
+        });
     }
 
     /// Pose la ligne. Rend ce que l'on demande de poser.
@@ -186,11 +212,13 @@ impl Insert {
             ui.memory_mut(|memory| memory.request_focus(field()));
             ui.ctx().request_repaint();
         }
-        wanted.map(|(kind, is_linked)| Wanted {
+        let wanted = wanted.map(|(kind, is_linked)| Wanted {
             kind,
             at,
             from: from.filter(|_| is_linked),
-        })
+        })?;
+        self.has_linked = wanted.from.is_some();
+        Some(wanted)
     }
 }
 
