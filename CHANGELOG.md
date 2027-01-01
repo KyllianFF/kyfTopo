@@ -20,7 +20,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Enregistrer (Ctrl+S) et « Enregistrer sous… » (Ctrl+Maj+S) dans un fichier `.kyftopo`. Ensuite, kyfTopo enregistre tout seul. Entre deux, et pour un schéma sans fichier, un brouillon garde le travail sur ce poste.
 - Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
 - Une barre de titre à nous, sous Windows : l'accueil, les onglets, la recherche, « ··· » et les trois boutons de la fenêtre sur une seule rangée. Le plan y gagne de la place, surtout dans une petite fenêtre. Le vide de la barre déplace la fenêtre, un double clic l'agrandit, un clic droit ouvre le menu de Windows, et Windows propose ses dispositions sur « Agrandir ». Fermer vite plusieurs onglets n'agrandit pas la fenêtre. Pendant une question, la fenêtre se déplace et se réduit encore. Agrandie, elle laisse remonter une barre des tâches qui se cache.
-- Moteur du futur tiroir des propriétés : taille, verrou, adresses, ports, débit, tracé et VLAN se règlent chacun en un seul pas à annuler. Rien ne se voit encore.
+- Les propriétés d'un équipement s'ouvrent dans un tiroir, à droite du plan, ou en bas d'une fenêtre étroite : son nom, sa taille et son adresse de gestion. Un clic suffit quand il y a la place ; sinon, Alt+Entrée ou le clic droit. Une adresse déjà prise ailleurs est signalée, jamais refusée. Ce qui se tape est gardé avant d'enregistrer, de changer d'onglet ou de fermer.
 - Chercher un équipement : la loupe de la barre de titre, ou Ctrl+F. Le champ s'ouvre dessous, avec l'adresse de chaque équipement trouvé. Échap ou un clic ailleurs le ferme et le vide.
 - Un écran d'accueil, au lancement et par le signe de kyfTopo, en haut à gauche : les schémas récents, à épingler et à chercher par nom ou par dossier, et les six modèles. Une demi-seconde sur une ligne montre le schéma sans l'ouvrir, d'après une image gardée sur ce poste : ni le fichier ni le partage ne sont lus.
 - L'accueil montre aussi les travaux sans fichier, et ceux que leur fichier n'a pas en entier ou plus du tout. Suppr retire une ligne de la liste sans toucher au fichier, et « Annuler » la rend, où que l'on soit.
@@ -82,3 +82,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Un geste rapide n'est plus perdu quand l'image est lente à venir : un double clic pour renommer, une tuile tirée du catalogue.
 - Ctrl+V colle aussi quand le presse-papiers n'a ni texte ni image.
 - Un dessin draw.io ou Visio repris n'a plus de « ? » à la place des ports qu'il ne nomme pas.
+- En contraste élevé, un texte choisi dans un champ se lit.
