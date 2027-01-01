@@ -20,7 +20,7 @@ const ADD: &str = "Ajouter un port";
 const REMOVE: &str = "Retirer le port";
 
 /// Le tiroir de cet équipement, à l'onglet Ports.
-fn ports(window: &mut Window, name: &str) {
+pub(crate) fn ports(window: &mut Window, name: &str) {
     let own = id(window, name);
     window.state_mut().session_mut().select(Some(own));
     alt_enter(window);
@@ -84,7 +84,7 @@ fn unfold(window: &mut Window, name: &str) {
     press_at(window, row.left_center() + vec2(50.0, 0.0));
 }
 
-fn press(window: &mut Window, name: &str) {
+pub(crate) fn press(window: &mut Window, name: &str) {
     let own = |window: &Window| {
         let all = window.query_all_by_role(Role::Button);
         let mut own = all.filter(|node| node.accesskit_node().label().as_deref() == Some(name));

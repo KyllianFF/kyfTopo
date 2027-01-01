@@ -109,6 +109,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - L'export nomme les détails qui restent lisibles, et dit quand le VLAN voix ou la négociation d'un agrégat manquent dans draw.io et Visio.
 - Plusieurs équipements choisis : un champ laissé vide ne change rien ; « Vider pour les N » efface. Au clavier, le champ actif vient à la vue.
 - Coller et dupliquer disent quand le numéro de série et le nom d'hôte n'ont pas été repris. L'export cite les statuts et les criticités que le format choisi ne garde pas.
+- Entrée sur un champ vide n'efface plus les VLAN des deux bouts d'un câble quand ils diffèrent.
 
 ### Corrigé
 

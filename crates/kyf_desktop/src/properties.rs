@@ -133,9 +133,43 @@ impl Active {
         self.typed.text == self.value && self.refusal.is_none()
     }
 
-    /// Ce qu'il faut écrire. Un nom vide reprend l'ancien, et un champ vide n'efface rien chez plusieurs.
-    fn done(self) -> Option<Typed> {
-        (!self.typed.field.keeps(&self.value, &self.typed.text)).then_some(self.typed)
+    /// Vrai si ce qui est tapé change quelque chose. Un champ laissé vide n'efface ni plusieurs objets, ni deux bouts qui diffèrent.
+    fn writes(&self) -> bool {
+        !self.typed.field.keeps(&self.value, &self.typed.text)
+    }
+
+    /// Ce que devient la saisie, de quelque façon qu'on la valide ou qu'on la quitte : tout passe par ici. `is_asked` : par Entrée, le
+    /// clavier reste dans le champ.
+    fn done(self, is_asked: bool) -> Done {
+        // Entrée sur un nom vide : il est refusé, et non remplacé par l'ancien.
+        let is_refused = is_asked && self.typed.field.is_needed() && self.typed.text != self.value;
+        if is_refused || self.writes() {
+            Done::Write(self.typed)
+        } else if is_asked && (self.typed.text != self.value || self.typed.field.erases(&self.typed.text)) {
+            Done::Waits(self)
+        } else {
+            Done::Nothing
+        }
+    }
+}
+
+/// Ce que devient une saisie.
+enum Done {
+    /// Elle s'écrit.
+    Write(Typed),
+    /// Elle ne dit rien : le champ attend toujours.
+    Waits(Active),
+    /// Il n'y a rien à écrire.
+    Nothing,
+}
+
+impl Done {
+    /// Ce qu'il faut écrire, une fois le champ quitté.
+    fn typed(self) -> Option<Typed> {
+        match self {
+            Self::Write(typed) => Some(typed),
+            Self::Waits(_) | Self::Nothing => None,
+        }
     }
 }
 
@@ -661,7 +695,7 @@ impl Properties {
         let active = self.take(ctx, count);
         let typed = active
             .and_then(|active| self.set_aside(active))
-            .and_then(Active::done);
+            .and_then(|active| active.done(false).typed());
         typed.or_else(|| {
             let typed = self.ports.named(ctx, count)?;
             self.had_typed = true;
@@ -671,7 +705,7 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
-        self.inventory.list = None;
+        self.inventory.forget_places();
         let id = active.id();
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.
@@ -706,8 +740,8 @@ impl Properties {
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));
         let own = active.map(|active| active.typed.field.clone());
         let is_long = own.as_ref().is_some_and(Entry::is_long);
-        // Ce qu'il propose est à lui : un clic dedans ne le quitte pas.
-        let list = self.inventory.place();
+        // Ce qu'il propose est à lui, et « Vider pour les 3 » aussi : un clic dedans ne le quitte pas.
+        let [list, empty] = self.inventory.places();
         if !is_field && !self.holds(focused) {
             return None;
         }
@@ -742,7 +776,12 @@ impl Properties {
             } if is_field && !modifiers.command && !modifiers.alt => Some(Then::Leave),
             Event::PointerButton {
                 pos, pressed: true, ..
-            } if [rect, list].iter().flatten().all(|rect| !rect.contains(*pos)) && is_field => {
+            } if [rect, list, empty]
+                .iter()
+                .flatten()
+                .all(|rect| !rect.contains(*pos))
+                && is_field =>
+            {
                 Some(Then::Leave)
             }
             _ => None,
@@ -759,19 +798,18 @@ impl Properties {
         }
         let active = if is_field { self.take(ctx, rank) } else { None };
         let typed = if then == Then::Stay {
-            let is_blank = |active: &Active| active.typed.field.erases(&active.typed.text);
-            if active.as_ref().is_some_and(is_blank) {
-                // Rien n'est tapé pour ceux que l'on règle : le champ attend toujours.
-                self.active = active;
-                return None;
+            match active.map_or(Done::Nothing, |active| active.done(true)) {
+                Done::Write(typed) => Some(self.ports.for_chosen(typed)),
+                Done::Nothing => None,
+                Done::Waits(active) => {
+                    self.active = Some(active);
+                    return None;
+                }
             }
-            // Entrée sur un nom vide : il est refusé, et non remplacé par l'ancien.
-            let changed = active.filter(|active| active.typed.text != active.value);
-            changed.map(|active| self.ports.for_chosen(active.typed))
         } else {
             active
                 .and_then(|active| self.set_aside(active))
-                .and_then(Active::done)
+                .and_then(|active| active.done(false).typed())
         };
         Some((typed, field, then))
     }

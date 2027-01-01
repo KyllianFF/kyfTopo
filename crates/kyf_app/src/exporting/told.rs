@@ -24,6 +24,7 @@ enum Sort {
     Tags,
     Status,
     Criticality,
+    Length,
     Own,
     Other,
 }
@@ -42,6 +43,7 @@ impl Sort {
             Self::Tags => "les étiquettes d'équipements",
             Self::Status => "les statuts",
             Self::Criticality => "les criticités",
+            Self::Length => "les longueurs de câbles",
             Self::Own => "les champs ajoutés",
             Self::Other => "les autres détails",
         }
@@ -109,6 +111,12 @@ pub(super) fn readable(document: &Document) -> Vec<&'static str> {
     for own in document.links().iter().flat_map(|link| &link.details) {
         for (key, _, text) in own.texts() {
             add(Sort::of(key), text);
+        }
+        if own.status != Status::Active {
+            add(Some(Sort::Status), details::status_name(own.status));
+        }
+        if let Some(length) = own.length {
+            add(Some(Sort::Length), &length.to_string());
         }
     }
     for own in document.vlans().iter().flat_map(|vlan| &vlan.details) {

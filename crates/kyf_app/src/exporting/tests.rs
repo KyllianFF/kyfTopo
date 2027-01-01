@@ -430,6 +430,36 @@ fn ce_qui_reste_lisible_se_nomme() {
     assert_eq!(short, "Reste lisible\u{a0}: le nom du fichier.");
 }
 
+/// L'état et la longueur d'un câble se lisent aussi dans le fichier : même seuls, ils se disent.
+#[test]
+fn l_etat_et_la_longueur_d_un_cable_se_nomment() {
+    let of = |own: LinkDetails| {
+        let whole = telling();
+        let mut links = whole.links().to_vec();
+        links[0].details = noted(own);
+        let document = Document::new("", whole.devices().to_vec(), links).unwrap();
+        made(document, Format::Kyftopo, BOTH).stays_whole
+    };
+    let none = of(LinkDetails::default());
+    assert!(!none.contains("statuts") && !none.contains("longueurs"), "{none}");
+    let status = of(LinkDetails {
+        status: Status::Down,
+        ..LinkDetails::default()
+    });
+    assert!(
+        status.contains("les statuts") && !status.contains("longueurs"),
+        "{status}"
+    );
+    let length = of(LinkDetails {
+        length: Some(3.5),
+        ..LinkDetails::default()
+    });
+    assert!(
+        length.contains("les longueurs de câbles") && !length.contains("statuts"),
+        "{length}"
+    );
+}
+
 /// Le VLAN voix d'un port et la négociation d'un agrégat n'ont pas de place dans un dessin, même quand il n'y a rien d'autre à dire.
 #[test]
 fn le_vlan_voix_et_le_lacp_perdus_se_disent() {

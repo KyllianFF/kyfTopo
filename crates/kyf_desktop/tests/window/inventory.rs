@@ -416,6 +416,37 @@ fn la_legende_dit_les_statuts_du_plan() {
     calm(&mut window);
 }
 
+/// Taper, puis « Vider pour les 2 » : la frappe n'a servi à rien, un seul Ctrl+Z rend tout.
+#[test]
+fn vider_abandonne_ce_que_l_on_tapait() {
+    let mut window = wide();
+    write(&mut window, &["SW-Core"], DeviceText::Room, "Local A");
+    write(&mut window, &["SW-Etage1"], DeviceText::Room, "Local B");
+    let before = window.state().session().document().clone();
+    together(&mut window, &["SW-Core", "SW-Etage1"]);
+    enter(&mut window, "Salle");
+    letters(&mut window, "Local C");
+    let place = whole(&window, "Vider pour les 2 : Salle").center();
+    for pressed in [true, false] {
+        window.event(Event::PointerMoved(place));
+        window.event(Event::PointerButton {
+            pos: place,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        window.run();
+    }
+    settle(&mut window);
+    for name in ["SW-Core", "SW-Etage1"] {
+        assert_eq!(text(&window, name, DeviceText::Room), "", "{name}");
+    }
+    assert_eq!(focused(&window).as_deref(), Some("Salle"));
+    assert_eq!(value(&window, "Salle"), "");
+    undo(&mut window);
+    assert_eq!(*window.state().session().document(), before, "un seul pas");
+}
+
 /// Tout ce qui se note en texte.
 const TEXTS: [DeviceText; 10] = [
     DeviceText::Description,

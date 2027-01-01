@@ -55,6 +55,8 @@ pub(super) struct Inventory {
     numbers: Option<Numbers>,
     shared: Option<(Work, Arc<[ObjectId]>, Version, Together)>,
     pub(super) list: Option<Proposals>,
+    /// La place du bouton qui vide le champ qui a le clavier.
+    empty: Option<Rect>,
     /// Échap vient de refermer la liste de ce champ : il garde le clavier, et ce qui y est tapé.
     back: Option<Entry>,
 }
@@ -107,16 +109,22 @@ impl Inventory {
         self.back.is_some()
     }
 
-    /// Où est la liste.
-    pub(super) fn place(&self) -> Option<Rect> {
-        self.list.as_ref()?.rect
+    /// Où sont la liste du champ qui a le clavier, et son « Vider pour les 3 ».
+    pub(super) fn places(&self) -> [Option<Rect>; 2] {
+        [self.list.as_ref().and_then(|list| list.rect), self.empty]
     }
 
-    /// Vrai si le pointeur est dessus.
+    /// Le champ est quitté : ni l'un ni l'autre n'est plus à lui.
+    pub(super) fn forget_places(&mut self) {
+        (self.list, self.empty) = (None, None);
+    }
+
+    /// Vrai si le pointeur est sur l'un des deux.
     pub(super) fn is_under(&self, ui: &Ui) -> bool {
-        let place = self.place();
-        let at = ui.input(|input| input.pointer.latest_pos());
-        place.zip(at).is_some_and(|(place, at)| place.contains(at))
+        let Some(at) = ui.input(|input| input.pointer.latest_pos()) else {
+            return false;
+        };
+        self.places().iter().flatten().any(|place| place.contains(at))
     }
 }
 
@@ -485,8 +493,11 @@ impl Properties {
         label(ui, see.palette, field.label());
         // Un champ qui dit « Différents » a de quoi se vider aussi.
         let is_filled = !spot.value.is_empty() || spot.hint == details::DIFFERENT;
-        if spot.devices.is_some() && is_filled && see.session.changes() {
-            self.empties(ui, see, &field, (from, devices), asks);
+        let empty = (spot.devices.is_some() && is_filled && see.session.changes())
+            .then(|| self.empties(ui, see, &field, (from, devices), asks))
+            .flatten();
+        if has_keyboard {
+            self.inventory.empty = empty;
         }
         ui.add_space(UNDER_LABEL);
         let height = if text.is_long() {
@@ -536,8 +547,10 @@ impl Properties {
         field: &Entry,
         (top, devices): (f32, &[ObjectId]),
         asks: &mut Vec<Ask>,
-    ) {
-        let Entry::Details(text, _) = field else { return };
+    ) -> Option<Rect> {
+        let Entry::Details(text, _) = field else {
+            return None;
+        };
         let (name, ink) = (details::empty_all(devices.len()), see.palette.ink);
         let galley = ui.painter().layout_no_wrap(name.clone(), regular(SMALL), ink);
         let right = ui.max_rect().right();
@@ -553,13 +566,17 @@ impl Properties {
         let line = Stroke::new(1.0, ink);
         ui.painter().hline(place.x_range(), place.bottom() - 1.0, line);
         focus_ring(ui, &response, place.expand2(vec2(3.0, 0.0)), see.palette);
+        let target = response.interact_rect;
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            // Ce que l'on tapait s'efface avec le reste, sans s'écrire d'abord : un seul pas.
+            self.active.take_if(|active| active.typed.field == *field);
             self.enters = Some(Enter::Own(field.clone()));
             asks.push(Ask::Play(Command::SetDetail {
                 objects: devices.to_vec(),
                 detail: Detail::Text(*text, String::new()),
             }));
         }
+        Some(target)
     }
 
     /// Ce qui est tapé dans ce champ, s'il a le clavier.
