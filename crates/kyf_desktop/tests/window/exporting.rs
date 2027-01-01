@@ -13,6 +13,8 @@ const CANCEL: &str = "Annuler";
 const TITLE: &str = "Exporter le schéma";
 const DRAWIO: &str = "draw.io. À retoucher dans draw.io.";
 const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
+const SVG: &str = "Image SVG. Nette à toute taille.";
+const PNG: &str = "Image PNG. Pour un message ou un document.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
 
@@ -110,12 +112,15 @@ fn exporter_au_clavier_sans_rien_changer_au_schema() {
     ready(&mut bench);
     assert_eq!(focused(&bench.window).as_deref(), Some(KYFTOPO));
     // Bas passe au format suivant, et s'arrête au dernier qui marche.
-    for wanted in [DRAWIO, VISIO, VISIO] {
+    for wanted in [DRAWIO, VISIO, SVG, PNG, PNG] {
         bench.key(Modifiers::NONE, Key::ArrowDown);
         bench.window.run();
         assert_eq!(focused(&bench.window).as_deref(), Some(wanted));
     }
-    bench.key(Modifiers::NONE, Key::ArrowUp);
+    for _ in 0..3 {
+        bench.key(Modifiers::NONE, Key::ArrowUp);
+        bench.window.run();
+    }
     ready(&mut bench);
     assert_eq!(focused(&bench.window).as_deref(), Some(DRAWIO));
     let to = bench.folder.at("Pour le client.drawio");
@@ -321,12 +326,15 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     begin(&mut bench);
     hide(&mut bench, "nom d'équipement");
     assert!(said(&bench, "Ni adresse, ni nom d'équipement."));
-    for (name, help) in [
-        ("Image SVG", "Nette à toute taille."),
-        ("PDF", "Une page par feuille."),
-    ] {
-        let card = format!("{name}. {help}");
-        assert!(bench.window.get_by_label(&card).accesskit_node().is_disabled());
+    let pdf = bench.window.get_by_label("PDF. Une page par feuille.");
+    assert!(pdf.accesskit_node().is_disabled());
+    // D'un schéma vide, il n'y a pas d'image : le bouton se grise, et la fenêtre dit pourquoi.
+    for card in [SVG, PNG] {
+        press(&mut bench, card);
+        bench.until("la raison", |window| {
+            shows(window, "Rien à exporter\u{a0}: le schéma est vide.")
+        });
+        assert!(!is_ready(&bench.window));
     }
 }
 
@@ -414,9 +422,9 @@ fn ce_qui_n_est_pas_masque_se_dit_sous_les_cases() {
 #[test]
 fn rien_ne_defile_tant_que_tout_tient() {
     for (size, cards) in [
-        ([1280.0, 800.0], &[KYFTOPO, DRAWIO, VISIO][..]),
+        ([1280.0, 800.0], &[KYFTOPO, DRAWIO, VISIO, SVG, PNG][..]),
         ([713.0, 640.0], &[KYFTOPO][..]),
-        ([3440.0, 1440.0], &[KYFTOPO, DRAWIO, VISIO][..]),
+        ([3440.0, 1440.0], &[KYFTOPO, DRAWIO, VISIO, SVG, PNG][..]),
     ] {
         for (card, format) in cards.iter().zip(Format::ALL) {
             let mut bench = siege(builder(Theme::Light, size, 1.0));
@@ -727,6 +735,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
         (KYFTOPO, "Plan.kyftopo"),
         (DRAWIO, "Plan.drawio"),
         (VISIO, "Plan.vsdx"),
+        (SVG, "Plan.svg"),
+        (PNG, "Plan.png"),
     ] {
         for is_masked in [false, true] {
             for by_mouse in [true, false] {
@@ -773,7 +783,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                         );
                     }
                     KYFTOPO => assert_eq!(read(&to), document),
-                    DRAWIO => {
+                    PNG => assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 5000, "{what}"),
+                    DRAWIO | SVG => {
                         let text = String::from_utf8(bytes).unwrap();
                         assert_eq!(text.contains("SW-Core"), !is_masked, "{what}");
                         assert_eq!(text.contains("10.0.99.1"), !is_masked, "{what}");
@@ -953,27 +964,35 @@ fn un_export_n_entre_pas_dans_les_recents() {
 /// Du mobile au très large : le bas reste visible, et rien ne sort de la fenêtre.
 #[test]
 fn la_fenetre_tient_a_toutes_les_tailles() {
-    for size in [
+    for (size, card) in [
         [470.0, 540.0],
         [560.0, 600.0],
         [713.0, 640.0],
         [919.0, 500.0],
         [1280.0, 800.0],
         [3440.0, 1440.0],
-    ] {
+    ]
+    .into_iter()
+    .flat_map(|size| [(size, VISIO), (size, SVG), (size, PNG)])
+    {
         let mut bench = siege(builder(Theme::Dark, size, 1.0));
         begin(&mut bench);
+        let (name, title) = match card {
+            VISIO => ("Visio (.vsdx)", "Dans Visio, ceci change\u{a0}:"),
+            SVG => ("Image SVG", "Dans cette image\u{a0}:"),
+            _ => ("Image PNG", "Dans cette image\u{a0}:"),
+        };
         if size[0] < 560.0 {
             let list = "Format\u{a0}: kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
             assert_eq!(focused(&bench.window).as_deref(), Some(list));
             bench.key(Modifiers::NONE, Key::Enter);
             bench.window.run();
-            press(&mut bench, "Visio (.vsdx)");
+            press(&mut bench, name);
         } else {
-            press(&mut bench, VISIO);
+            press(&mut bench, card);
         }
         ready(&mut bench);
-        assert!(shows(&bench.window, "Dans Visio, ceci change\u{a0}:"));
+        assert!(shows(&bench.window, title));
         super::importing::under_the_bar(&bench.window, &format!("{size:?}"));
         for label in [CANCEL, CHOOSE] {
             let place = last(&bench.window, label).rect();
@@ -983,6 +1002,136 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
             );
         }
     }
+}
+
+/// Le premier pixel du PNG exporté avec ce fond : sa couleur, et son opacité s'il en a une.
+fn corner(bench: &mut Bench, backdrop: &str) -> Vec<u8> {
+    begin(bench);
+    press(bench, PNG);
+    ready(bench);
+    press(bench, backdrop);
+    ready(bench);
+    let to = bench.folder.at(&format!("{}.png", backdrop.len()));
+    bench.plan(&[&to]);
+    press(bench, CHOOSE);
+    done(bench, "exporté");
+    let file = std::fs::File::open(&to).unwrap();
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .unwrap();
+    let samples = reader.info().color_type.samples();
+    let mut values = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut values).unwrap();
+    values.truncate(samples);
+    values
+}
+
+/// « Clair » reste clair dans une fenêtre foncée, « Comme à l'écran » suit son thème et le contraste élevé, « Transparent » n'a pas de fond.
+#[test]
+fn le_fond_d_une_image_se_choisit() {
+    use kyf_scene::Token;
+    use kyf_scene::theme::Theme as Scene;
+    for (is_high, theme) in [(false, Scene::Dark), (true, Scene::Contrast)] {
+        let mut bench = siege(builder(Theme::Dark, [1280.0, 800.0], 1.0));
+        theme::set_contrast(&bench.window.ctx, is_high);
+        bench.window.run();
+        assert_eq!(
+            corner(&mut bench, "Fond\u{a0}: Clair"),
+            Scene::Light.color(Token::Plan)
+        );
+        assert_eq!(
+            corner(&mut bench, "Fond\u{a0}: Comme à l'écran"),
+            theme.color(Token::Plan)
+        );
+        assert_eq!(corner(&mut bench, "Fond\u{a0}: Transparent")[3], 0);
+    }
+}
+
+/// Un dessin n'a pas de fond à choisir. Une image a le sien, et deux cases pour plus tard.
+#[test]
+fn le_fond_n_est_qu_aux_images() {
+    let mut bench = bench();
+    begin(&mut bench);
+    let clear = "Fond\u{a0}: Transparent";
+    for (card, is_there) in [(DRAWIO, false), (SVG, true), (VISIO, false), (PNG, true)] {
+        press(&mut bench, card);
+        ready(&mut bench);
+        assert_eq!(has(&bench.window, clear), is_there, "{card}");
+        for later in ["Cartouche", "Légende"] {
+            assert_eq!(has(&bench.window, later), is_there, "{card}");
+            if is_there {
+                assert!(bench.window.get_by_label(later).accesskit_node().is_disabled());
+            }
+        }
+    }
+}
+
+/// À 470 pixels de large, chaque choix d'une image s'atteint au clavier, et se voit quand on y arrive.
+#[test]
+fn les_choix_d_une_image_s_atteignent_au_clavier() {
+    let mut bench = siege(builder(Theme::Light, [470.0, 540.0], 1.0));
+    begin(&mut bench);
+    bench.key(Modifiers::NONE, Key::Enter);
+    bench.window.run();
+    press(&mut bench, "Image PNG");
+    ready(&mut bench);
+    let (addresses, names) = (
+        to_hide(&bench.window, "adresses IP"),
+        to_hide(&bench.window, "noms d'équipements"),
+    );
+    let wanted = [
+        "Aperçu",
+        "Fond\u{a0}: Clair",
+        "Fond\u{a0}: Comme à l'écran",
+        "Fond\u{a0}: Transparent",
+        &addresses,
+        &names,
+        CANCEL,
+        CHOOSE,
+    ];
+    for wanted in wanted {
+        bench.key(Modifiers::NONE, Key::Tab);
+        bench.window.run();
+        bench.window.run();
+        assert_eq!(focused(&bench.window).as_deref(), Some(wanted));
+        let place = last(&bench.window, wanted).rect();
+        assert!(
+            place.height() > 20.0 && place.min.x >= 0.0 && place.max.x <= 470.0 && place.max.y <= 540.0,
+            "{wanted} {place:?}"
+        );
+    }
+    // Sur l'aperçu, les flèches le font glisser : le clavier y reste.
+    last(&bench.window, "Aperçu").focus();
+    bench.window.run();
+    for arrow in [Key::ArrowDown, Key::ArrowRight, Key::ArrowUp, Key::ArrowLeft] {
+        bench.key(Modifiers::NONE, arrow);
+        bench.window.run();
+        assert_eq!(focused(&bench.window).as_deref(), Some("Aperçu"));
+    }
+    last(&bench.window, "Fond\u{a0}: Transparent").focus();
+    bench.window.run();
+    bench.key(Modifiers::NONE, Key::Space);
+    ready(&mut bench);
+    let node = last(&bench.window, "Fond\u{a0}: Transparent");
+    assert!(
+        node.accesskit_node()
+            .toggled()
+            .is_some_and(|on| on == egui::accesskit::Toggled::True)
+    );
+}
+
+/// Une grande image se prépare sans figer la fenêtre, le dit, et s'abandonne.
+#[test]
+fn une_grande_image_se_dit_et_s_abandonne() {
+    let mut bench = Bench::new();
+    bench.start_from(kyf_app::samples::generated(1_500).unwrap());
+    begin(&mut bench);
+    press(&mut bench, PNG);
+    assert!(!is_ready(&bench.window));
+    wait(&mut bench.window, 0.5);
+    assert!(has(&bench.window, "Préparation…") || shows(&bench.window, "Préparation…"));
+    press(&mut bench, CANCEL);
+    assert!(!has(&bench.window, TITLE));
 }
 
 #[cfg(windows)]
@@ -997,7 +1146,30 @@ mod images {
         let _turn = crate::images::TURN.lock().unwrap_or_else(PoisonError::into_inner);
         std::fs::create_dir_all(&folder).unwrap();
         type Act = fn(&mut Bench);
-        let scenes: [(&str, Act); 11] = [
+        let scenes: [(&str, Act); 15] = [
+            ("i1-svg", |bench| {
+                begin(bench);
+                choose(bench, SVG, "Image SVG");
+            }),
+            ("i2-png-masque", |bench| {
+                begin(bench);
+                choose(bench, PNG, "Image PNG");
+                hide(bench, "adresses IP");
+                hide(bench, "noms d'équipements");
+            }),
+            ("i3-png-transparent", |bench| {
+                begin(bench);
+                choose(bench, PNG, "Image PNG");
+                press(bench, "Fond\u{a0}: Transparent");
+                ready(bench);
+            }),
+            ("i4-png-ecran", |bench| {
+                bench.start_from(kyf_app::samples::bundles().unwrap());
+                begin(bench);
+                choose(bench, PNG, "Image PNG");
+                press(bench, "Fond\u{a0}: Comme à l'écran");
+                ready(bench);
+            }),
             ("e11-reste", |bench| {
                 long_title(bench);
                 begin(bench);
@@ -1076,7 +1248,13 @@ mod images {
                 ("fonce", Theme::Dark, false),
                 ("contraste", Theme::Dark, true),
             ] {
-                for size in [[470.0, 540.0], [713.0, 640.0], [1280.0, 800.0], [3440.0, 1440.0]] {
+                for size in [
+                    [470.0, 540.0],
+                    [713.0, 640.0],
+                    [900.0, 700.0],
+                    [1280.0, 800.0],
+                    [3440.0, 1440.0],
+                ] {
                     let mut bench = siege(builder(theme, size, 1.0).wgpu());
                     theme::set_contrast(&bench.window.ctx, high);
                     act(&mut bench);

@@ -123,6 +123,8 @@ pub struct Around {
     pub undoes: bool,
     /// Une question ou une fenêtre est devant tout le reste.
     pub veiled: bool,
+    /// Un équipement se montre déjà relié à un autre : son câble part d'où seraient les poignées.
+    pub previews: bool,
 }
 
 impl Canvas {
@@ -207,6 +209,14 @@ impl Canvas {
         tools.mark(session);
         self.paint(ui, rect, session, drawings, tools.preview(), moving);
         marks(ui, rect, session, tools, (current, around.insets.top as f32));
+        if !around.previews {
+            grips(
+                &ui.painter_at(rect),
+                rect,
+                (session, tools),
+                &Palette::now(ui.ctx()),
+            );
+        }
         effects
     }
 
@@ -235,6 +245,11 @@ impl Canvas {
     pub fn has_keyboard(&self, ui: &Ui) -> bool {
         let focused = ui.memory(|memory| memory.focused());
         focused.is_some_and(|focused| self.zones.iter().any(|(id, _)| *id == focused))
+    }
+
+    /// Vrai si le cadre du clavier se voit autour de l'objet courant.
+    pub fn rings(&self, ui: &Ui) -> bool {
+        !self.is_quiet && self.has_keyboard(ui)
     }
 
     /// Avant les événements : le clavier a pu quitter le plan, ou y revenir d'un menu qui s'est fermé.
@@ -1546,7 +1561,7 @@ fn walks(event: &Event) -> bool {
     is_arrow || *key == egui::Key::Tab && !modifiers.command
 }
 
-/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier, le câble en main et les poignées. `top` :
+/// Par-dessus le plan : les tirets d'alignement, le cadre de sélection, le cadre du clavier et le câble en main. `top` :
 /// la place des barres du haut.
 fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): (Option<Rect>, f32)) {
     let colors = Palette::now(ui.ctx()).scene;
@@ -1601,5 +1616,4 @@ fn marks(ui: &Ui, rect: Rect, session: &Session, tools: &Tools, (current, top): 
     if let Some(tag) = &tag {
         tag.show(ui, &painter, &palette);
     }
-    grips(&painter, rect, (session, tools), &palette);
 }

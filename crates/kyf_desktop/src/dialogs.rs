@@ -128,6 +128,8 @@ mod system {
                     Format::Kyftopo => "Schéma kyfTopo",
                     Format::DrawIo => "Dessin draw.io",
                     Format::Visio => "Dessin Visio",
+                    Format::Svg => "Image SVG",
+                    Format::Png => "Image PNG",
                 };
                 dialog.add_filter(name, &[format.extension()])
             }

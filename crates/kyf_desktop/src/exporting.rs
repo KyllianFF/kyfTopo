@@ -10,13 +10,15 @@ use crate::widgets::{
     Button, Glyph, Line, Look, SMALL_HEIGHT, SOON, announce, clip_node, focus_ring, rule_across, scroll_edge,
     scroll_style,
 };
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::{
-    self, Color32, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind, Theme, Ui,
-    WidgetInfo, accesskit::Role, pos2, vec2,
+    self, Color32, ColorImage, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Theme, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::exporting::mask::{Hidden, Left};
 use kyf_app::exporting::{
-    self, Format, Made, Making, Order, Secrecy, Subject, Unmade, Unwritten, Wish, Writer,
+    self, Backdrop, Format, LEAST_ZOOM, Made, Making, Order, Secrecy, Shot, Sight, Subject, Unmade,
+    Unwritten, Wish, Writer,
 };
 use kyf_app::exporting::{Writing, texts};
 use kyf_app::file_texts::Button as Pressed;
@@ -37,7 +39,7 @@ const AROUND: f32 = 22.0;
 /// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
 /// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
-const LEAST_PREVIEW: f32 = 120.0;
+const LEAST_PREVIEW: f32 = 116.0;
 const SHORT_PREVIEW: f32 = 148.0;
 /// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
 const STAYS: f32 = 8.0;
@@ -50,8 +52,12 @@ const BUTTON: f32 = 10.0;
 const UNFOLDED: f32 = 0.65;
 /// Une ligne à masquer.
 const ROW: f32 = 32.0;
-/// En dessous de ce zoom, les noms de l'aperçu se lisent mal : une partie du plan se montre alors.
-const READABLE: f64 = 0.55;
+/// Une préparation plus longue que cela se dit, en secondes.
+const SLOW: f64 = 0.3;
+/// De combien une flèche fait glisser l'aperçu.
+const SLIDE: f32 = 40.0;
+/// Le côté d'une case du damier, derrière une image sans fond.
+const TILE: f32 = 8.0;
 /// Place d'une barre de défilement, dans la marge : ce qui défile garde sa largeur, qu'elle soit là ou non.
 const BAR: f32 = 12.0;
 /// La question après un refus.
@@ -109,6 +115,95 @@ struct Place {
     calls: bool,
 }
 
+/// L'image qui sortira, telle que l'aperçu la montre.
+struct Picture {
+    texture: TextureHandle,
+    /// Pixels de la texture pour un du plan à 100 %.
+    density: f32,
+    /// La taille du plan à 100 %.
+    plan: egui::Vec2,
+    /// La couleur derrière elle. `None` : on voit au travers.
+    ground: Option<kyf_scene::theme::Theme>,
+    /// De combien on l'a fait glisser.
+    slid: egui::Vec2,
+}
+
+impl Picture {
+    fn new(ctx: &Context, shot: &Shot) -> Self {
+        let (width, height) = shot.pixels.size;
+        let size = [width as usize, height as usize];
+        let image = ColorImage::from_rgba_premultiplied(size, &shot.pixels.values);
+        let plan = vec2(shot.plan.0 as f32, shot.plan.1 as f32);
+        Self {
+            texture: ctx.load_texture("image à exporter", image, TextureOptions::LINEAR),
+            density: width as f32 / plan.x,
+            plan,
+            ground: shot.ground,
+            slid: egui::Vec2::ZERO,
+        }
+    }
+
+    /// Sa taille dans cette place : tout le plan si ses noms s'y lisent encore, et jamais plus fine que le fichier.
+    fn fit(&self, ctx: &Context, room: egui::Vec2) -> egui::Vec2 {
+        let own = self.density / ctx.pixels_per_point();
+        let zoom = (room / self.plan).min_elem().clamp(LEAST_ZOOM as f32, 1.0);
+        // À un cheveu près, ses propres pixels : plus nets qu'une image à peine étirée.
+        let zoom = if zoom > own * 0.98 { own } else { zoom };
+        self.plan * zoom
+    }
+
+    /// La pose à cette taille. Elle ne quitte pas les bords de sa place.
+    fn paint(&mut self, ui: &Ui, rect: Rect, size: egui::Vec2, by: egui::Vec2) {
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let light = Palette::of(Theme::Light);
+        match self.ground {
+            Some(theme) => {
+                let plan = crate::theme::color(theme, kyf_scene::Token::Plan);
+                painter.rect_filled(rect, 0, plan);
+            }
+            None => {
+                painter.rect_filled(rect, 0, light.field);
+                let count = (rect.size() / TILE).ceil();
+                for (x, y) in (0..count.y as u32).flat_map(|y| (0..count.x as u32).map(move |x| (x, y))) {
+                    if (x + y) % 2 == 0 {
+                        let from = rect.min + vec2(x as f32, y as f32) * TILE;
+                        painter.rect_filled(Rect::from_min_size(from, vec2(TILE, TILE)), 0, light.active);
+                    }
+                }
+            }
+        }
+        let (start, at) = lay(rect.size(), size, self.slid + by);
+        self.slid = at - start;
+        let dense = ui.ctx().pixels_per_point();
+        let corner = ((rect.min + at).to_vec2() * dense).round() / dense;
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(
+            self.texture.id(),
+            Rect::from_min_size(corner.to_pos2(), size),
+            whole,
+            Color32::WHITE,
+        );
+    }
+}
+
+/// Où commence une image de cette taille dans cette place, puis où elle est une fois glissée d'autant. Plus grande que sa place, elle
+/// commence en haut, au milieu, et n'en quitte pas les bords ; sinon, elle est au centre.
+fn lay(room: egui::Vec2, size: egui::Vec2, slid: egui::Vec2) -> (egui::Vec2, egui::Vec2) {
+    let gap = room - size;
+    let start = vec2(gap.x / 2.0, gap.y.max(0.0) / 2.0);
+    let kept = |gap: f32, start: f32, slid: f32| {
+        if gap < 0.0 {
+            (start + slid).clamp(gap, 0.0)
+        } else {
+            start
+        }
+    };
+    (
+        start,
+        vec2(kept(gap.x, start.x, slid.x), kept(gap.y, start.y, slid.y)),
+    )
+}
+
 /// L'export en cours.
 pub struct Exporting {
     writer: Writer,
@@ -117,7 +212,11 @@ pub struct Exporting {
     /// Les choix. Ils restent d'un export à l'autre, tant que kyfTopo est ouvert.
     wish: Wish,
     making: Option<Making>,
+    /// Depuis quand elle se prépare.
+    since: f64,
     made: Option<Result<Made, Unmade>>,
+    /// Celle du même export, si c'en est une.
+    picture: Option<Picture>,
     writing: Option<(Writing, Hidden, (usize, usize))>,
     place: Place,
     /// Une étape de plus à chaque fois : le clavier y va alors.
@@ -139,9 +238,12 @@ impl Default for Exporting {
             wish: Wish {
                 format: Format::Kyftopo,
                 hidden: Hidden::default(),
+                backdrop: Backdrop::default(),
             },
             making: None,
+            since: 0.0,
             made: None,
+            picture: None,
             writing: None,
             place: Place::default(),
             number: 0,
@@ -164,7 +266,7 @@ impl Exporting {
             return;
         }
         self.subject = Some((subject, secrecy));
-        (self.making, self.made) = (None, None);
+        (self.making, self.made, self.picture) = (None, None, None);
         self.place = Place::default();
         self.put(Step::Choosing);
     }
@@ -198,7 +300,9 @@ impl Exporting {
     }
 
     fn close(&mut self) {
-        (self.step, self.subject, self.making, self.made) = (None, None, None, None);
+        (self.step, self.subject) = (None, None);
+        // L'image qui se dessinait s'arrête là.
+        (self.making, self.made, self.picture) = (None, None, None);
     }
 
     /// Windows a dit où. `open` : les fichiers des schémas ouverts.
@@ -206,7 +310,7 @@ impl Exporting {
         let (Some((subject, secrecy)), Some(Ok(made))) = (&self.subject, &self.made) else {
             return;
         };
-        if self.writing.is_some() || made.wish != self.wish {
+        if self.writing.is_some() || made.wish != self.asked() {
             return;
         }
         // Si l'extension manquait, Windows a parlé d'un autre fichier : la question se repose ici.
@@ -245,9 +349,25 @@ impl Exporting {
         ctx.request_repaint();
     }
 
+    /// Ce qui est demandé. Le fond n'est qu'à une image : le changer ne refait pas les autres formats.
+    fn asked(&self) -> Wish {
+        let is_picture = self.wish.format.is_picture();
+        Wish {
+            backdrop: if is_picture {
+                self.wish.backdrop
+            } else {
+                Backdrop::Light
+            },
+            ..self.wish
+        }
+    }
+
     /// Avance ce qui se prépare et ce qui s'écrit. À appeler à chaque image.
     pub fn tick(&mut self, ctx: &Context) -> Option<Told> {
-        if let Some(answer) = self.making.as_ref().and_then(Making::answer) {
+        if let Backdrop::Screen(theme) = &mut self.wish.backdrop {
+            *theme = Palette::now(ctx).scene;
+        }
+        if let Some(mut answer) = self.making.as_ref().and_then(Making::answer) {
             self.making = None;
             let format = |made: &Result<Made, Unmade>| made.as_ref().ok().map(|made| made.wish.format);
             let is_same = self
@@ -265,22 +385,29 @@ impl Exporting {
                     ..Place::default()
                 };
             }
+            let shot = answer.as_mut().ok().and_then(|made| made.shot.take());
+            let slid = self.picture.take().filter(|_| is_same).map(|own| own.slid);
+            self.picture = shot.map(|shot| Picture {
+                slid: slid.unwrap_or_default(),
+                ..Picture::new(ctx, &shot)
+            });
             self.made = Some(answer);
             ctx.request_repaint();
         }
-        let made = self.made.as_ref();
-        let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == self.wish));
-        let makes_it = self
-            .making
-            .as_ref()
-            .is_some_and(|making| making.wish() == self.wish);
+        let (made, asked) = (self.made.as_ref(), self.asked());
+        let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == asked));
+        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == asked);
         if let Some((subject, _)) = &self.subject
             && !has_it
             && !makes_it
         {
             let wake = ctx.clone();
             let own = subject.clone();
-            self.making = Some(Making::start(own, self.wish, move || wake.request_repaint()));
+            self.since = ctx.input(|input| input.time);
+            ctx.request_repaint_after_secs(SLOW as f32 + 0.05);
+            self.making = Some(Making::start(own, asked, sight(ctx), move || {
+                wake.request_repaint()
+            }));
         }
         let answer = self.writing.as_ref().and_then(|(writing, ..)| writing.answer())?;
         let (writing, hidden, left) = self.writing.take()?;
@@ -311,7 +438,7 @@ impl Exporting {
     /// Le nom à proposer, si l'export demandé est prêt.
     fn ready(&self) -> Option<String> {
         let made = self.made.as_ref()?.as_ref().ok()?;
-        let is_ready = made.wish == self.wish && self.writing.is_none();
+        let is_ready = made.wish == self.asked() && self.writing.is_none();
         is_ready.then(|| format!("{}.{}", made.name, made.wish.format.extension()))
     }
 
@@ -355,9 +482,7 @@ impl Exporting {
     /// Vrai pour « Choisir le dossier… », faux pour « Annuler ». Puis vrai si l'on y renonce autrement.
     fn choose(&mut self, ui: &Ui, palette: &Palette, is_new: bool) -> (Option<bool>, bool) {
         let screen = asking::room(ui.ctx());
-        let is_narrow = screen.width() < NARROW;
-        let is_wide = screen.width() >= WIDE;
-        let sizes = SIZE[usize::from(is_wide)];
+        let (is_narrow, sizes) = sizes(screen.width());
         let height = if is_narrow {
             screen.height()
         } else {
@@ -411,9 +536,14 @@ impl Exporting {
             let go = Button::text(texts::CHOOSE, Look::Primary).small().enabled(can_go);
             let all = at_right(ui, palette, vec![cancel, go]);
             let is_writing = self.writing.is_some();
-            let said = if is_writing { texts::WRITING } else { "" };
+            let is_slow = self.making.is_some() && ui.input(|input| input.time) - self.since > SLOW;
+            let said = match (is_writing, is_slow) {
+                (true, _) => texts::WRITING,
+                (false, true) => texts::PREPARING,
+                (false, false) => "",
+            };
             announce(ui, "écriture de l'export", row.min, said);
-            if is_writing {
+            if !said.is_empty() {
                 let text = ui
                     .painter()
                     .layout_no_wrap(said.to_owned(), regular(SMALL), palette.second);
@@ -479,6 +609,7 @@ impl Exporting {
             self.changes(ui, palette);
             let preview = self.place.preview.map_or(PREVIEW, |(height, _)| height);
             self.preview(ui, palette, preview);
+            self.backdrop(ui, palette);
             self.values(ui, palette, place.top());
             let is_made = matches!(self.made, Some(Ok(_)));
             if is_made && self.place.preview.is_none_or(|(_, own)| own != whole) {
@@ -546,11 +677,14 @@ impl Exporting {
                 let count =
                     |key| ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
                 let (up, down) = (count(egui::Key::ArrowUp), count(egui::Key::ArrowDown));
-                let all = Format::ALL;
+                let all: Vec<Format> = texts::FORMATS.iter().filter_map(|(.., format)| *format).collect();
                 let at = all.iter().position(|one| *one == self.wish.format).unwrap_or(0);
-                picked = all
-                    .get((at + down).saturating_sub(up).min(all.len() - 1))
-                    .copied();
+                // Sans flèche, ne rien dire : un clic venu du lecteur d'écran laisse le clavier ici, et il compte.
+                if up + down > 0 {
+                    picked = all
+                        .get((at + down).saturating_sub(up).min(all.len() - 1))
+                        .copied();
+                }
             }
         }
         if let Some(format) = picked.filter(|format| *format != self.wish.format) {
@@ -616,9 +750,13 @@ impl Exporting {
     fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
         match &self.made {
             Some(Ok(made)) => {
-                let format = made.wish.format;
-                let is_ours = format == Format::Kyftopo;
-                framed(ui, palette, texts::change(format), &made.changes, !is_ours);
+                framed(
+                    ui,
+                    palette,
+                    texts::change(made.wish.format),
+                    &made.changes,
+                    made.warns,
+                );
             }
             Some(Err(why)) => framed(ui, palette, &texts::unmade(why), &[], true),
             // Rien ne bouge pendant la première préparation : elle ne dure qu'un instant.
@@ -627,8 +765,78 @@ impl Exporting {
         ui.add_space(6.0);
     }
 
-    /// Le plan tel qu'il sortira, toujours en clair. Il se déplace, et rien d'autre.
+    /// Le fond d'une image, puis ce qui viendra plus tard.
+    fn backdrop(&mut self, ui: &mut Ui, palette: &Palette) {
+        if !self
+            .made
+            .as_ref()
+            .is_some_and(|made| made.as_ref().is_ok_and(|made| made.wish.format.is_picture()))
+        {
+            return;
+        }
+        let mut wish = self.wish;
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
+        let mut own = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(row)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        own.spacing_mut().item_spacing.x = 0.0;
+        let label = own.label(
+            egui::RichText::new(texts::BACKDROP)
+                .font(strong(TEXT))
+                .color(palette.ink),
+        );
+        clip_node(&own, &label);
+        own.add_space(12.0);
+        for (name, backdrop) in [
+            ("Clair", Backdrop::Light),
+            ("Comme à l'écran", Backdrop::Screen(palette.scene)),
+            ("Transparent", Backdrop::Clear),
+        ] {
+            let spoken = format!("{}\u{a0}: {name}", texts::BACKDROP);
+            let is_on = std::mem::discriminant(&backdrop) == std::mem::discriminant(&wish.backdrop);
+            let button = Button::text(&spoken, Look::Framed)
+                .shows(name)
+                .small()
+                .held(is_on);
+            let button = button.show(&mut own, palette);
+            clip_node(&own, &button);
+            into_view(&button);
+            if button.clicked() {
+                wish.backdrop = backdrop;
+            }
+        }
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
+        let mut left = row.left();
+        for name in texts::LATER {
+            left = later(ui, palette, name, pos2(left, row.center().y)) + 18.0;
+        }
+        ui.add_space(4.0);
+        if wish != self.wish {
+            self.wants(wish);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// L'image du fichier. Elle glisse si elle est plus grande que sa place.
+    fn shown(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
+        let Some(picture) = &mut self.picture else { return };
+        let room = vec2(ui.available_width(), height);
+        let size = picture.fit(ui.ctx(), room);
+        let is_part = size.x > room.x + 0.5 || size.y > room.y + 0.5;
+        let (rect, plan, by) = stage(ui, palette, height, is_part);
+        if ui.is_rect_visible(rect) {
+            picture.paint(ui, rect, size, by);
+        }
+        edge(ui, palette, rect, &plan);
+    }
+
+    /// Le plan tel qu'il sortira. Il se déplace, et rien d'autre.
     fn preview(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
+        if self.picture.is_some() {
+            return self.shown(ui, palette, height);
+        }
         let whole = ui.available_width();
         let mut made = self.made.as_mut().and_then(|made| made.as_mut().ok());
         let mut is_part = false;
@@ -637,48 +845,37 @@ impl Exporting {
             let wanted = kyf_scene::Point::new(whole.into(), height.into());
             if session.size() != wanted {
                 let insets = Insets {
-                    side: 12.0,
+                    left: 12.0,
+                    right: 12.0,
                     top: 12.0,
                     bottom: 12.0,
                 };
                 session.reframe(wanted.x, wanted.y, insets, false);
                 session.fit(insets);
                 let zoom = session.view().zoom;
-                if zoom < READABLE {
+                if zoom < LEAST_ZOOM {
                     // Le haut du plan, au milieu.
                     let anchor = kyf_scene::Point::new(wanted.x / 2.0, 12.0);
                     let whole = session.scene().on_screen(&session.view());
                     let top = whole.map_or(12.0, |all| all.min.y);
                     session.pan_by(0.0, 12.0 - top);
-                    session.zoom_by(READABLE / zoom, anchor);
+                    session.zoom_by(LEAST_ZOOM / zoom, anchor);
                 }
             }
             let view = session.view();
             let all = session.scene().on_screen(&view);
             is_part = all.is_some_and(|all| all.width() > wanted.x || all.height() > wanted.y);
         }
-        title(
-            ui,
-            palette,
-            texts::PREVIEW,
-            if is_part { texts::PART } else { "" },
-        );
-        let sense = if is_part { Sense::drag() } else { Sense::hover() };
-        let (rect, plan) = ui.allocate_exact_size(vec2(whole, height), sense);
-        plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PREVIEW));
-        clip_node(ui, &plan);
+        let (rect, plan, by) = stage(ui, palette, height, is_part);
         if ui.is_rect_visible(rect)
             && let Some(made) = made
         {
-            let by = plan.drag_delta();
             if by != egui::Vec2::ZERO {
                 made.session.pan_by(by.x.into(), by.y.into());
             }
             self.viewer.paint(ui, rect, &made.session, &HashSet::new(), None);
         }
-        let line = Stroke::new(1.0, palette.border);
-        ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
-        ui.add_space(6.0);
+        edge(ui, palette, rect, &plan);
     }
 
     /// Ce que le fichier montre, et ce qui s'y masque.
@@ -725,6 +922,104 @@ impl Exporting {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// Vrai si la fenêtre prend toute cette largeur, puis ses tailles : voir [`SIZE`].
+fn sizes(width: f32) -> (bool, (f32, f32, f32)) {
+    (width < NARROW, SIZE[usize::from(width >= WIDE)])
+}
+
+/// L'écran, et la place qu'aura l'aperçu.
+fn sight(ctx: &Context) -> Sight {
+    let screen = asking::room(ctx).width() - 2.0 * asking::MARGIN;
+    let (is_narrow, (width, formats, gap)) = sizes(asking::room(ctx).width());
+    let width = if is_narrow {
+        screen - 2.0
+    } else {
+        (screen - 26.0).min(width - 2.0 * asking::MARGIN) - formats - gap
+    };
+    Sight {
+        density: ctx.pixels_per_point().into(),
+        side: ctx.input(|input| input.max_texture_side).min(8_192) as u32,
+        room: (width.max(1.0).into(), PREVIEW.into()),
+    }
+}
+
+/// Le titre de l'aperçu, et sa place. Puis de combien il glisse : à la souris, ou par les flèches quand le clavier est dessus.
+fn stage(ui: &mut Ui, palette: &Palette, height: f32, is_part: bool) -> (Rect, Response, egui::Vec2) {
+    let beside = if is_part { texts::PART } else { "" };
+    title(ui, palette, texts::PREVIEW, beside);
+    let sense = if is_part { Sense::drag() } else { Sense::hover() };
+    let (rect, plan) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PREVIEW));
+    clip_node(ui, &plan);
+    into_view(&plan);
+    let mut by = plan.drag_delta();
+    if plan.has_focus() {
+        let arrows = egui::EventFilter {
+            vertical_arrows: true,
+            horizontal_arrows: true,
+            ..egui::EventFilter::default()
+        };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(plan.id, arrows));
+        let count = |key| {
+            let count = ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
+            count as f32 * SLIDE
+        };
+        // La flèche dit vers où l'on regarde : le plan va de l'autre côté.
+        by.x += count(egui::Key::ArrowLeft) - count(egui::Key::ArrowRight);
+        by.y += count(egui::Key::ArrowUp) - count(egui::Key::ArrowDown);
+    }
+    (rect, plan, by)
+}
+
+/// Le tour de l'aperçu, et celui du clavier.
+fn edge(ui: &mut Ui, palette: &Palette, rect: Rect, plan: &Response) {
+    let line = Stroke::new(1.0, palette.border);
+    ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
+    focus_ring(ui, plan, rect, palette);
+    ui.add_space(6.0);
+}
+
+/// Une case d'un lot à venir, grisée. `at` : son bord gauche, à mi-hauteur. Rend son bord droit.
+fn later(ui: &Ui, palette: &Palette, name: &str, at: egui::Pos2) -> f32 {
+    let faint = palette.surface.lerp_to_gamma(palette.second, 0.8);
+    let text = ui.painter().layout_no_wrap(name.to_owned(), regular(TEXT), faint);
+    let square = Rect::from_center_size(at + vec2(8.0, 0.0), vec2(16.0, 16.0));
+    let place = pos2(square.right() + 8.0, at.y - text.size().y / 2.0);
+    let whole = square.union(Rect::from_min_size(place, text.size()));
+    // Le gris seul ne suffit pas à dire qu'elle ne sert pas encore, surtout en contraste élevé : des tirets, comme pour le PDF.
+    for dash in dashes(square.round_to_pixels(ui.pixels_per_point())) {
+        ui.painter().rect_filled(dash, 0, palette.outline);
+    }
+    ui.painter().galley(place, text, faint);
+    let response = ui.interact(whole, ui.scope_id().with(name), Sense::hover());
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, false, name));
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_description(SOON.to_owned()));
+    clip_node(ui, &response);
+    response.on_hover_text(SOON);
+    whole.right()
+}
+
+/// Le tour d'une case en tirets : trois par côté, séparés de deux pixels, et les quatre coins pleins.
+fn dashes(square: Rect) -> Vec<Rect> {
+    let mut all = Vec::new();
+    for along in [0.0, 6.0, 12.0] {
+        let along = along * square.width() / 16.0;
+        let long = square.width() / 4.0;
+        for across in [0.0, square.width() - 1.0] {
+            all.push(Rect::from_min_size(
+                square.min + vec2(along, across),
+                vec2(long, 1.0),
+            ));
+            all.push(Rect::from_min_size(
+                square.min + vec2(across, along),
+                vec2(1.0, long),
+            ));
+        }
+    }
+    all
 }
 
 /// Une colonne qui défile à cette place. Rend de combien elle est descendue.
@@ -1064,6 +1359,22 @@ fn row(ui: &mut Ui, palette: &Palette, text: &str, is_hidden: bool) -> Response 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Des coins ouverts laisseraient quatre traits épars à la place d'une case.
+    #[test]
+    fn une_case_en_tirets_garde_ses_coins() {
+        let square = Rect::from_min_size(pos2(10.0, 20.0), vec2(16.0, 16.0));
+        let all = dashes(square);
+        let is_inked = |x: f32, y: f32| all.iter().any(|dash| dash.contains(pos2(10.5 + x, 20.5 + y)));
+        for (x, y) in [(0.0, 0.0), (15.0, 0.0), (0.0, 15.0), (15.0, 15.0)] {
+            assert!(is_inked(x, y), "{x} {y}");
+        }
+        let side: String = (0..16)
+            .map(|x| if is_inked(x as f32, 0.0) { '#' } else { '.' })
+            .collect();
+        assert_eq!(side, "####..####..####");
+        assert!(!is_inked(8.0, 8.0) && all.iter().all(|dash| square.contains_rect(*dash)));
+    }
     use kyf_app::exporting::Unwritten;
     use kyf_app::samples::siege;
     use kyf_app::session::Session;
@@ -1082,6 +1393,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("rien n'arrive");
+    }
+
+    #[test]
+    fn l_image_ne_quitte_pas_les_bords_de_sa_place() {
+        let room = vec2(300.0, 100.0);
+        let at = |size, slid| lay(room, size, slid).1;
+        // Petite : au centre, et rien ne la déplace.
+        let small = vec2(100.0, 50.0);
+        assert_eq!(at(small, vec2(40.0, -40.0)), vec2(100.0, 25.0));
+        // Grande : en haut, au milieu, puis jusqu'à ses bords.
+        let large = vec2(500.0, 400.0);
+        assert_eq!(at(large, egui::Vec2::ZERO), vec2(-100.0, 0.0));
+        assert_eq!(at(large, vec2(900.0, 900.0)), vec2(0.0, 0.0));
+        assert_eq!(at(large, vec2(-900.0, -900.0)), vec2(-200.0, -300.0));
     }
 
     /// Un schéma ouvert entre la question « Remplacer ? » et le oui : son fichier compte, avec les dessins importés depuis.
