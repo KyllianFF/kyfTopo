@@ -310,6 +310,11 @@ impl Session {
         !self.kept_as.as_ref().is_some_and(is_same)
     }
 
+    /// Vrai si son fichier dit de cet agrégat une négociation que cette version ne connaît pas. Le document, lui, la dit non précisée.
+    pub fn has_newer_negotiation(&self, bundle: &ObjectId) -> bool {
+        !self.kept.unknown_negotiation(bundle).is_empty()
+    }
+
     /// Son fichier contient maintenant ce document-là, qui n'est peut-être déjà plus le sien. `None` : il ne contient pas ce travail.
     pub fn set_kept(&mut self, document: Option<Arc<Document>>) {
         self.kept_as = document;

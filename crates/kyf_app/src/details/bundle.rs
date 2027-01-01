@@ -33,6 +33,8 @@ pub const UNBUNDLE: &str = "Défaire l'agrégat";
 pub const NEGOTIATION: &str = "Négociation";
 /// Quand personne ne l'a dit : ni le fichier, ni un choix.
 const UNSAID: &str = "Non précisé";
+/// Sous les choix, quand le fichier en dit un que cette version ne connaît pas. Aucun n'est alors retenu.
+pub const NEWER_NEGOTIATION: &str = "Valeur d'une version plus récente";
 /// Les choix d'un agrégat à faire : LACP l'écrit « actif » aux deux bouts. Le dernier vaut tant que rien n'est choisi.
 pub const NEW_NEGOTIATIONS: [(Option<Lacp>, &str); 3] = [
     (Some(Lacp::Active), "LACP"),

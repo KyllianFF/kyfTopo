@@ -11,7 +11,7 @@ use crate::shortcuts::Action;
 use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
 use kyf_format::{Access, Forgotten, Kept};
 use kyf_layout::{Gesture, Hints, Lost};
-use kyf_model::{Device, Document, ModelError, ObjectId, Position};
+use kyf_model::{Device, Document, ModelError, ObjectId, Patch, Position};
 use kyf_scene::{Point, Scene};
 use std::collections::HashSet;
 use std::fmt;
@@ -210,7 +210,7 @@ impl Session {
         self.can_change()?;
         let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
         if patch.is_empty() {
-            return Ok((false, report));
+            return Ok((self.replace_word(command), report));
         }
         let next = self.document.apply(&patch)?;
         let words = self.kept.replaced_by(&patch);
@@ -243,6 +243,26 @@ impl Session {
             self.select_only([linked.id.clone()]);
         }
         Ok((true, report))
+    }
+
+    /// Une commande qui ne change pas le document remplace pourtant une négociation que cette version ne connaît pas : l'écran n'en montrait
+    /// aucune de retenue, et « Non précisé » est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
+    fn replace_word(&mut self, command: &Command) -> bool {
+        let Command::SetLacp { bundle, .. } = command else {
+            return false;
+        };
+        let words = self.kept.unknown_negotiation(bundle);
+        if words.is_empty() {
+            return false;
+        }
+        Arc::make_mut(&mut self.kept).forget(&words);
+        let aside = Aside {
+            words,
+            ..Aside::default()
+        };
+        self.history.push_with(Patch::default(), aside);
+        self.change((*self.document).clone());
+        true
     }
 
     /// Vrai si ce schéma peut devenir celui-là, une de ses versions : il se modifie, et nous savons la réécrire.

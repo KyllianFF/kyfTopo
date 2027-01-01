@@ -76,6 +76,10 @@ pub enum Omission {
     LostMembers,
     /// Agrégats de trop de ports : seuls les premiers sont repris.
     ShortenedAggregates,
+    /// Agrégats en LACP dont le sens ne se lit pas, notés actifs.
+    GuessedNegotiations,
+    /// Agrégats « statiques », ce que kyfRev écrit d'office : leur négociation n'est pas dite.
+    UnsaidNegotiations,
     /// Zones et cadres.
     Zones,
     /// Notes, textes, formes et images.
@@ -134,6 +138,8 @@ impl Report {
     fn add_losses(&mut self, losses: Losses) {
         self.add(Omission::LabelDetails, usize::from(losses.wrong));
         self.add(Omission::ShortenedTexts, losses.cut);
+        self.add(Omission::GuessedNegotiations, usize::from(losses.guessed));
+        self.add(Omission::UnsaidNegotiations, usize::from(losses.unsaid));
     }
 
     fn add(&mut self, omission: Omission, count: usize) {

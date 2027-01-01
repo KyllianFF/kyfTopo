@@ -18,9 +18,11 @@
 
 **La négociation d'un agrégat a quatre réponses** : LACP actif, LACP passif, statique, et « Non précisé ». Jusqu'ici, « statique » et « on ne sait pas » s'écrivaient pareil : rien. Le mot `static` les sépare, et l'absence veut dire « pas dit ». Un fichier déjà écrit s'ouvre donc comme « Non précisé », et se réécrit à l'identique. « Statique » se dit seulement si quelqu'un l'a choisi.
 
+Un mot qu'une version plus récente écrirait n'est pas une absence : l'écran le dit, ne retient aucun choix, et le garde tant que l'on n'en fait pas un. Un dessin ou une copie masquée, qui le perdent, le disent.
+
 Un nouvel agrégat est « Non précisé » tant que rien n'est choisi. « LACP » était proposé d'office : un choix que personne n'avait fait passait pour un fait, et un calcul s'y serait fié.
 
-**Le VLAN d'une interface se dit toujours au même endroit.** Une interface de VLAN a le sien dans `vlans.untagged`. Une sous-interface a un seul numéro dans `vlans.tagged`, en mode `trunk`, car une liste étiquetée ne se montre pas en mode accès. Ce n'est qu'une convention : le code ne la contrôle pas, et l'import de kyfRev reprend ce que le fichier dit. Une sous-interface que kyfRev donne en mode accès arrive donc en `untagged`. À reprendre quand un calcul s'en servira.
+**Le VLAN d'une interface se dit toujours au même endroit.** Une interface de VLAN a le sien dans `vlans.untagged`. Une sous-interface a un seul numéro dans `vlans.tagged`, en mode `trunk`, car une liste étiquetée ne compte pas en mode accès. Ce n'est qu'une convention : le code ne la contrôle pas, et l'import de kyfRev reprend ce que le fichier dit. Une sous-interface que kyfRev donne en mode accès arrive donc en `untagged`. À reprendre quand un calcul s'en servira.
 
 **Aucun écran ne modifie `details.members`**, les membres d'une pile, tant qu'un membre n'a pas de numéro pour le reconnaître. Un membre modifié perdrait ses champs inconnus, comme le dit le format : une version d'avant effacerait ainsi, en corrigeant un numéro de série, ce qu'une plus récente a noté de ce membre. La première version qui les modifie ajoute d'abord `number`. Seul un export masqué y touche aujourd'hui, et il écarte déjà tout l'inconnu. Les `members` d'un agrégat, eux, sont de simples identifiants : ils se modifient.
 

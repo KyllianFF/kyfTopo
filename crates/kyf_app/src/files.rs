@@ -98,6 +98,11 @@ impl Saving {
         &self.document
     }
 
+    /// Ce que dit son fichier : le schéma, et ce que cette version n'y connaît pas.
+    pub(crate) fn content(&self) -> (Arc<Document>, Arc<Kept>) {
+        (Arc::clone(&self.document), Arc::clone(&self.kept))
+    }
+
     /// Vrai si le réécrire perdrait ce que son fichier a de plus récent : il ne peut que se copier à l'octet.
     pub fn is_locked(&self) -> bool {
         self.kept.is_locked()

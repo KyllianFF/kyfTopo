@@ -89,7 +89,7 @@ Un schéma d'une seule page, sans relation, ne demande rien : une version de kyf
 - **Un champ absent vaut sa valeur par défaut.** `null` n'est pas une façon de dire « absent » : c'est une erreur dans un champ connu.
 - **Un champ inconnu se garde**, à tous les niveaux, avec l'objet qui le porte. Une entrée inconnue de l'archive aussi. Un autre programme doit faire de même : sinon, il efface ce qu'une version plus récente a ajouté.
 - **Un programme qui ajoute ses propres champs fait commencer leur nom par `x-`** : `x-inventaire`, par exemple. kyfTopo n'emploiera jamais un tel nom. Un autre pourrait un jour prendre un sens ici, et le fichier serait alors refusé.
-- **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne change pas ce champ. Une fois remplacé, il ne revient pas, même si l'utilisateur choisit ensuite la valeur par défaut ; annuler ce choix le rend.
+- **Un mot inconnu** dans une liste fermée, comme `medium`, vaut la valeur par défaut à l'écran. Le mot demeure dans le fichier tant que l'utilisateur ne change pas ce champ. Une fois remplacé, il ne revient pas, même si l'utilisateur choisit ensuite la valeur par défaut ; annuler ce choix le rend. Une exception, `lacp` : la valeur inconnue se dit, rien n'est retenu, et choisir « Non précisé » la remplace aussi.
 - **Les objets sans identifiant**, ceux de `members`, `properties` et `reviewIgnored`, ne se reconnaissent qu'à ce qu'ils disent. kyfTopo garde leurs champs inconnus tant qu'ils ne changent pas. Modifié, un tel objet les perd ; annuler la modification les rend.
 - **Une clé en double** dans un objet est une erreur, même dans un champ inconnu.
 - **Une valeur connue qui ne se lit pas, ou qui sort de ses bornes, est une erreur.** Le fichier est refusé en entier : rien n'est coupé. Seule exception, `route`.
@@ -207,7 +207,7 @@ Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères 
 | `subInterface` : une part d'un port, avec son étiquette | `tagged`, avec un seul numéro, en mode `trunk` | `{"mode":"trunk","tagged":"20"}` |
 | `subInterface` : la part sans étiquette du port | `untagged` | `{"untagged":1}` |
 
-- Le mode `trunk` compte : en `access`, kyfTopo ne montre pas `tagged`.
+- Le mode `trunk` compte : en `access`, `tagged` ne compte pas. kyfTopo le garde, et le dit dans le tiroir.
 - Le VLAN ne se lit pas dans le nom : `Vlan10` ou `1/0/1.20` ne disent rien à un programme. Une interface sans `vlans` n'a pas de VLAN dit.
 - `parent` nomme le port d'une sous-interface.
 - Ce que le fichier dit autrement s'ouvre et se garde. Un programme n'y devine rien. À l'import, kyfTopo reprend les VLAN de kyfRev tels que le fichier les donne. Il n'en déduit pas d'un dessin draw.io ou Visio.

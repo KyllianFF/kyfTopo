@@ -744,6 +744,41 @@ fn un_agregat_dont_rien_n_est_su_n_est_pas_dit_statique() {
     assert!(save(&session) == bytes);
 }
 
+/// Une négociation d'une version plus récente demeure tant que l'on n'en choisit pas une autre, « Non précisé » compris, que le document
+/// disait déjà.
+#[test]
+fn une_negociation_plus_recente_ne_se_remplace_que_par_un_choix() {
+    const DETAILS: &[u8] = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+    let save = |session: &Session| session.saving().bytes(None).unwrap();
+    let choose = |bundle: &str, lacp| Command::SetLacp {
+        bundle: id(bundle),
+        lacp,
+    };
+    let first = save(&files::open(DETAILS).unwrap().session);
+    for lacp in [None, Some(Lacp::Active), Some(Lacp::Passive), Some(Lacp::Static)] {
+        let mut session = files::open(DETAILS).unwrap().session;
+        assert!(session.has_newer_negotiation(&id("p2")));
+        assert!(!session.has_newer_negotiation(&id("p0")) && !session.has_newer_negotiation(&id("absent")));
+        // Ce que l'on fait à côté n'y touche pas.
+        play(&mut session, &choose("p0", None));
+        assert!(session.has_newer_negotiation(&id("p2")));
+        let version = session.version();
+        play(&mut session, &choose("p2", lacp));
+        assert!(!session.has_newer_negotiation(&id("p2")) && session.version() != version);
+        let bytes = save(&session);
+        let again = files::open(&bytes).unwrap().session;
+        assert!(!again.has_newer_negotiation(&id("p2")));
+        assert_eq!(again.document(), session.document());
+        // La même encore ne fait pas un pas de plus.
+        assert_eq!(session.play(&choose("p2", lacp)), Ok(None));
+        assert!(session.undo().unwrap() && session.has_newer_negotiation(&id("p2")));
+        assert!(session.undo().unwrap());
+        assert!(save(&session) == first, "{lacp:?}");
+        assert!(session.redo().unwrap() && session.redo().unwrap());
+        assert!(save(&session) == bytes, "{lacp:?}");
+    }
+}
+
 /// Réunir donne la même négociation aux deux bouts ; la changer ensuite ne vaut que pour celui que l'on règle.
 #[test]
 fn la_negociation_se_choisit_puis_se_regle_bout_par_bout() {

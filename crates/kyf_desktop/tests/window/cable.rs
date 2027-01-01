@@ -500,6 +500,49 @@ fn la_negociation_se_choisit_avant_et_se_regle_apres() {
     }
 }
 
+/// Une négociation d'une version plus récente se dit : aucun bouton n'est enfoncé, et rien ne la remplace avant un choix.
+#[test]
+fn une_negociation_plus_recente_se_dit() {
+    const DETAILS: &[u8] = include_bytes!("../../../../testdata/format/format-1-details.kyftopo");
+    const NEWER: &str = "Valeur d'une version plus récente";
+    const ALL: [&str; 4] = ["LACP actif", "LACP passif", "Statique", UNSAID];
+    for size in [[470.0, 700.0], [700.0, 700.0], [1280.0, 800.0]] {
+        for choice in ALL {
+            let mut window = sized(size, Sample::Siege);
+            *window.state_mut().session_mut() = kyf_app::files::open(DETAILS).unwrap().session;
+            settle(&mut window);
+            window.state_mut().session_mut().select(Some(ObjectId::new("d0")));
+            alt_enter(&mut window);
+            tab(&mut window, "Ports");
+            settle(&mut window);
+            let row = |window: &Window, name: &str| {
+                let all = window.query_all_by_role(Role::Button);
+                let mut all = all.filter_map(|node| node.accesskit_node().label());
+                all.find(|label| label.starts_with(name)).unwrap()
+            };
+            // Un agrégat dont la négociation se connaît n'en dit rien.
+            let known = row(&window, "Agrégat Po2,");
+            press(&mut window, Role::Button, &known);
+            assert!(is_on(&window, "LACP passif") && !shown(&window, NEWER));
+            let newer = row(&window, "Agrégat Po3,");
+            press(&mut window, Role::Button, &newer);
+            assert!(shown(&window, NEWER), "{size:?}");
+            assert!(ALL.iter().all(|name| !is_on(&window, name)), "{size:?}");
+            assert!(!window.state().session().can_undo());
+            press(&mut window, Role::RadioButton, choice);
+            assert!(
+                is_on(&window, choice) && !shown(&window, NEWER),
+                "{size:?} {choice}"
+            );
+            undo(&mut window);
+            assert!(
+                shown(&window, NEWER) && !is_on(&window, choice),
+                "{size:?} {choice}"
+            );
+        }
+    }
+}
+
 /// Le clavier : les flèches changent la négociation, Échap y referme la question, Entrée sur « Réunir » la garde.
 #[test]
 fn la_negociation_se_change_aux_fleches() {

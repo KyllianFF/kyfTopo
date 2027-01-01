@@ -4,7 +4,7 @@
 use super::addresses::shortened;
 use super::cable::{Deed, heading};
 use super::panel::{ROWS, Row, See, UNDER_LABEL};
-use super::pieces::{choice, label};
+use super::pieces::{Note, Tone, choice, label};
 use super::ports::{BETWEEN, part};
 use super::{Ask, Enter, Entry, Properties};
 use crate::bar::menu_frame;
@@ -235,9 +235,11 @@ impl Properties {
         inner.add_space(ROWS);
         label(inner, palette, details::NEGOTIATION);
         inner.add_space(UNDER_LABEL);
-        let chosen = details::NEGOTIATIONS
-            .iter()
-            .position(|(lacp, _)| *lacp == line.lacp);
+        // Une valeur que cette version ne connaît pas n'est aucune de celles-ci : rien n'est retenu, et elle demeure tant que l'on ne
+        // choisit pas.
+        let is_newer = see.session.has_newer_negotiation(&line.id);
+        let mut all = details::NEGOTIATIONS.iter();
+        let chosen = all.position(|(lacp, _)| *lacp == line.lacp && !is_newer);
         let parts = details::NEGOTIATIONS.map(|(_, name)| name);
         let what = (
             details::NEGOTIATION,
@@ -250,6 +252,10 @@ impl Properties {
                 bundle: line.id.clone(),
                 lacp: *lacp,
             }));
+        }
+        if is_newer {
+            inner.add_space(5.0);
+            Note::new(Tone::Plain, details::NEWER_NEGOTIATION.to_owned()).show(inner, palette);
         }
         if changes {
             inner.add_space(ROWS);
