@@ -260,3 +260,153 @@ fn au_hasard_le_tableau_se_relit() {
         );
     }
 }
+
+const NAMES: Hidden = Hidden {
+    names: true,
+    addresses: false,
+};
+
+fn numbered(serial: &str, tag: &str, description: &str) -> DeviceDetails {
+    DeviceDetails {
+        serial: serial.to_owned(),
+        asset_tag: tag.to_owned(),
+        description: description.to_owned(),
+        ..DeviceDetails::default()
+    }
+}
+
+/// Un numéro ne se cherche que dans les descriptions, entier : ni une date, ni un modèle, ni un statut, ni un nom ne changent.
+#[test]
+fn un_numero_masque_ne_touche_que_des_mots_entiers() {
+    let mut own = numbered(
+        "2028",
+        "1000",
+        "garantie du 31/12/2028, 1000 postes, ISR1000, 2028-01-15, 10.0.1000",
+    );
+    own.warranty = "31/12/2028".to_owned();
+    own.model = "ISR1000".to_owned();
+    own.room = "1000".to_owned();
+    let status = numbered("En service", "aucun", "aucun défaut");
+    let made = listed(
+        vec![device(0, "SW-1000", own), device(1, "SW-aucune", status)],
+        NOTHING,
+        true,
+    );
+    let rows = read(&made.bytes);
+    assert_eq!((&*rows[1][0], &*rows[2][0]), ("SW-1000", "SW-aucune"));
+    assert_eq!(
+        (&*rows[1][5], &*rows[1][9], &*rows[1][15]),
+        ("ISR1000", "1000", "31/12/2028")
+    );
+    assert_eq!((&*rows[2][3], &*rows[2][16]), ("En service", "aucun défaut"));
+    let tag = &rows[1][7];
+    assert_eq!(
+        rows[1][16],
+        format!("garantie du 31/12/2028, {tag} postes, ISR1000, 2028-01-15, 10.0.1000")
+    );
+    let left: Vec<&str> = made.left.iter().map(|one| &*one.text).collect();
+    assert!(
+        left.contains(&"1000"),
+        "il se lit encore dans le nom et la salle : {left:?}"
+    );
+}
+
+/// Un numéro qui est aussi un nom : un seul remplaçant, et le même partout où ce texte se lit.
+#[test]
+fn un_numero_egal_a_un_nom_n_a_qu_un_remplacant() {
+    let devices = || {
+        vec![
+            device(
+                0,
+                "PC-0001",
+                numbered("PC-0003", "PC 0003", "jumeau de PC-0003 et de pc0003"),
+            ),
+            device(1, "PC-0003", numbered("X1Y2Z3", "", "")),
+        ]
+    };
+    let rows = read(&listed(devices(), NAMES, true).bytes);
+    assert_eq!((&*rows[1][0], &*rows[2][0]), ("Équipement 1", "Équipement 2"));
+    assert_eq!((&*rows[1][6], &*rows[1][7]), ("Équipement 2", "Équipement 2"));
+    assert_eq!(rows[1][16], "jumeau de Équipement 2 et de Équipement 2");
+    assert_eq!(rows[2][6], "Numéro 1");
+    // Le nom reste montré : il ne change pas, et l'avis le dit.
+    let made = listed(devices(), NOTHING, true);
+    let rows = read(&made.bytes);
+    assert_eq!((&*rows[1][0], &*rows[2][0]), ("PC-0001", "PC-0003"));
+    assert_eq!(rows[1][16], format!("jumeau de {0} et de {0}", rows[1][6]));
+    assert!(made.left.iter().any(|one| one.text == "PC-0003"));
+}
+
+/// Le même numéro sans ses tirets se remplace aussi ; pris dans un mot plus long, court ou dans un lieu, il s'annonce.
+#[test]
+fn un_numero_ecrit_autrement_ne_passe_pas_en_silence() {
+    let text = "série FCW2140L0AB, FCW 2140 L0AB, inv A7X, lot FCW2140L0AB9";
+    let mut own = numbered("FCW-2140-L0AB", "A7X", text);
+    own.rack = "fcw2140l0ab".to_owned();
+    own.members = vec![kyf_model::Member {
+        name: "M1".to_owned(),
+        model: String::new(),
+        serial: "ZZT7788Q".to_owned(),
+    }];
+    let other = numbered("", "", "remplace ZZT7788Q");
+    let made = listed(
+        vec![device(0, "SW-1", own), device(1, "SW-2", other)],
+        NOTHING,
+        true,
+    );
+    let rows = read(&made.bytes);
+    let serial = &rows[1][6];
+    assert_eq!(
+        rows[1][16],
+        format!("série {serial}, {serial}, inv A7X, lot FCW2140L0AB9")
+    );
+    assert!(!rows[2][16].contains("ZZT"), "celui d'un membre de pile aussi");
+    let left: Vec<&str> = made.left.iter().map(|one| &*one.text).collect();
+    for wanted in ["A7X", "FCW2140L0AB", "fcw2140l0ab"] {
+        let is_told = left.iter().any(|one| one.eq_ignore_ascii_case(wanted));
+        assert!(is_told, "{wanted} : {left:?}");
+    }
+}
+
+/// Masquer les numéros de huit fois plus d'équipements prend à peu près huit fois plus de temps, pas soixante-quatre : tout ne se relit
+/// pas pour chacun. Un rapport, et non une durée : elle dépendrait de ce que fait la machine.
+#[test]
+fn beaucoup_de_numeros_se_masquent_vite() {
+    let devices = (0..800).map(|rank| {
+        let text = format!("remplace FCW{:07}AB", rank + 1);
+        device(
+            rank,
+            &format!("SW-{rank}"),
+            numbered(&format!("FCW{rank:07}AB"), &format!("INV-{rank:06}"), &text),
+        )
+    });
+    let devices: Vec<Device> = devices.collect();
+    let taken = |count: usize| {
+        let start = std::time::Instant::now();
+        let made = listed(devices.iter().take(count).cloned().collect(), NOTHING, true);
+        assert!(!String::from_utf8_lossy(&made.bytes[..]).contains("remplace FCW0000001AB"));
+        start.elapsed().as_secs_f64()
+    };
+    // La plus courte de trois : un arrêt de la machine ne compte pas.
+    let least = |count: usize| (0..3).map(|_| taken(count)).fold(f64::INFINITY, f64::min);
+    let (few, many) = (least(100), least(800));
+    eprintln!("100 : {few:.3} s, 800 : {many:.3} s");
+    assert!(many < 24.0 * few, "{few} puis {many}");
+
+    // Renoncer l'arrête, à chaque étape.
+    let document = Document::new("Siège", devices, Vec::new()).unwrap();
+    let subject = Subject {
+        saving: Session::new(document).saving(),
+        name: "Siège".to_owned(),
+    };
+    let wish = Wish {
+        hides_numbers: true,
+        ..Wish::new(Format::Csv, NOTHING)
+    };
+    for most in [0, 1, 2, 5, 10] {
+        let asked = std::cell::Cell::new(0);
+        let stops = || asked.replace(asked.get() + 1) >= most;
+        let made = make(&subject, wish.clone(), Sight::default(), &stops);
+        assert!(matches!(made, Err(crate::exporting::Unmade::Stopped)), "{most}");
+    }
+}

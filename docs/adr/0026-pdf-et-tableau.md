@@ -1,4 +1,4 @@
-# 24. Imprimer en PDF, et sortir les équipements dans un tableau
+# 26. Imprimer en PDF, et sortir les équipements dans un tableau
 
 **Statut :** accepté, 1er janvier 2027. « Exporter… » s'en sert.
 
@@ -15,5 +15,9 @@
 **La légende** dit ce que sa feuille montre. Trop longue pour la bande, elle va sur une feuille à elle, à la fin.
 
 **Le tableau.** Une ligne par équipement, toutes pages confondues. UTF-8 avec sa marque, points-virgules et fins de ligne de Windows : ce qu'attend un tableur en français. Une valeur qu'il prendrait pour une formule reçoit une apostrophe devant elle ; un nombre négatif, un numéro de téléphone ou un tiret seul, non. Les numéros de série et d'inventaire ont leur propre masque.
+
+**Le masque des numéros** est celui des noms et des adresses, avec une sorte de plus : des mots entiers, et un seul remplaçant par texte. Un numéro ne se remplace que dans sa colonne et dans les descriptions. Ailleurs, le même texte est un nom, un modèle ou un lieu : il reste, et « À vérifier » le dit. Une date ne change jamais.
+
+**Ce qui manque se dit.** Une phrase nomme au plus quatre informations que ce schéma a et que le fichier n'a pas ; la liste entière est au survol, et le lecteur d'écran la lit.
 
 **À revoir** quand le plan dessinera les statuts, les zones, les notes et les renvois, et pour la vue d'un VLAN.

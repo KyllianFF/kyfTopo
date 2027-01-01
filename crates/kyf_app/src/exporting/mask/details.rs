@@ -2,7 +2,7 @@
 //! un mot connu, un nombre ou un identifiant passe par le masque.
 
 use super::written::Plain;
-use super::{Mask, Relief, Stand, plain};
+use super::{Mask, Reading, Relief, Stand, plain};
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
     DeviceDetails, Document, Ignored, Interface, LinkDetails, MAX_DETAIL, MAX_PROPERTY_NAME, MAX_RULE,
@@ -131,6 +131,13 @@ impl Mask {
         }
     }
 
+    fn number_field(&mut self, text: &mut String, max: usize) {
+        match self.serials.as_ref().and_then(|own| own.stand(text)) {
+            Some(stand) => *text = stand.text(),
+            None => self.free(text, max),
+        }
+    }
+
     pub(super) fn device_details(&mut self, details: &mut Arc<DeviceDetails>) {
         let own = Arc::make_mut(details);
         for (key, max, text) in own.texts_mut() {
@@ -140,6 +147,17 @@ impl Mask {
                     None => self.free(text, max),
                 },
                 "gateway" | "dns" => self.address_field(text, max),
+                "serial" | "assetTag" => self.number_field(text, max),
+                "warranty" | "description" => {
+                    let is_date = key == "warranty";
+                    self.reads(if is_date {
+                        Reading::Ignored
+                    } else {
+                        Reading::Replaced
+                    });
+                    self.free(text, max);
+                    self.reads(Reading::Told);
+                }
                 _ => self.free(text, max),
             }
         }
@@ -180,7 +198,7 @@ impl Mask {
                 self.free(name, MAX_DETAIL);
             }
             self.free(model, MAX_DETAIL);
-            self.free(serial, MAX_DETAIL);
+            self.number_field(serial, MAX_DETAIL);
         }
         for Property { name, value } in properties {
             self.free(name, MAX_PROPERTY_NAME);

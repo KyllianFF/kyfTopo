@@ -17,6 +17,7 @@ mod tests;
 
 use crate::RenderError;
 use crate::sheet::{POINT, Sheet};
+use crate::svg::seen;
 use ink::Press;
 use objects::{File, Number, utf16};
 
@@ -29,24 +30,22 @@ pub struct About<'a> {
     pub author: &'a str,
 }
 
-/// Écrit ces feuilles, une par page et dans cet ordre. `stops` est demandé entre deux feuilles : vrai arrête tout.
+/// Écrit ces feuilles, une par page et dans cet ordre. `stops` est demandé entre deux dessins : vrai arrête tout.
 ///
 /// # Errors
 /// [`RenderError::Stopped`] ; [`RenderError::Unknown`] pour un dessin que l'on ne sait pas encore écrire ; le reste serait un défaut du
 /// programme.
 pub fn pdf(sheets: &[Sheet], about: About<'_>, stops: &dyn Fn() -> bool) -> Result<Vec<u8>, RenderError> {
-    let mut file = File::new();
+    let mut file = File::new(stops);
     let (root, tree) = (file.reserve(), file.reserve());
     let mut press = Press::default();
     let mut pages = Vec::with_capacity(sheets.len());
     for sheet in sheets {
-        if stops() {
-            return Err(RenderError::Stopped);
-        }
+        file.going()?;
         let (width, height) = sheet.size();
         let (wide, tall) = (width * POINT, height * POINT);
-        let page = press.page(&mut file, &sheet.tree()?, tall)?;
-        let content = file.stream("", &page.bytes);
+        let page = press.page(&mut file, &sheet.trees(stops)?, tall)?;
+        let content = file.stream("", &page.bytes)?;
         let media = format!("[0 0 {} {}]", Number(wide), Number(tall));
         let resources = press.resources(&page);
         pages.push(file.add(format!(
@@ -60,9 +59,13 @@ pub fn pdf(sheets: &[Sheet], about: About<'_>, stops: &dyn Fn() -> bool) -> Resu
         format!("<</Type/Pages/Count {}/Kids[{}]>>", pages.len(), kids.trim_end()),
     );
     file.set(root, format!("<</Type/Catalog/Pages {tree} 0 R>>"));
-    let said: String = [("Title", about.title), ("Author", about.author)]
+    let said = [("Title", about.title), ("Author", about.author)];
+    // Les mêmes signes que sur la feuille : rien de caché, rien qui retourne un texte.
+    let said = said.map(|(key, text)| (key, seen(text).collect::<String>()));
+    let said: String = said
         .iter()
-        .filter(|(_, text)| !text.trim().is_empty())
+        .map(|(key, text)| (key, text.trim()))
+        .filter(|(_, text)| !text.is_empty())
         .map(|(key, text)| format!("/{key}<{}>", utf16(text, true)))
         .collect();
     let info = (!said.is_empty()).then(|| file.add(format!("<<{said}>>")));

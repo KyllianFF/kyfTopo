@@ -486,3 +486,37 @@ fn les_exemples_s_ecrivent() {
         }
     }
 }
+
+/// Une feuille qui fait tomber son fil le dit, et réveille la fenêtre : elle attendrait sinon pour toujours.
+#[test]
+fn une_feuille_qui_tombe_se_dit() {
+    let (sender, woken) = std::sync::mpsc::channel();
+    let wake = move || sender.send(()).unwrap();
+    let turning = Turning::run(3, wake, |_| panic!("essai : cette feuille tombe"));
+    let wait = std::time::Duration::from_secs(20);
+    woken.recv_timeout(wait).expect("la fenêtre n'est pas réveillée");
+    assert!(matches!(turning.answer(), Some(Err(Unmade::Crash))));
+    assert_eq!(turning.rank, 3);
+}
+
+/// Renoncer arrête l'impression où qu'elle en soit : le masque, les étiquettes, les dessins, les polices.
+#[test]
+fn on_y_renonce_a_toute_etape() {
+    let subject = subject(book(&[("Cœur", 12), ("Étage", 12)], 2));
+    let mut wish = wish(|_| {});
+    wish.hidden = BOTH;
+    let asked = std::cell::Cell::new(0_usize);
+    let count = |most: usize| {
+        asked.set(0);
+        make(&subject, wish.clone(), Sight::default(), &|| {
+            asked.replace(asked.get() + 1) >= most
+        })
+    };
+    assert!(count(usize::MAX).is_ok());
+    let whole = asked.get();
+    assert!(whole > 200, "{whole}");
+    for most in [0, 1, whole / 4, whole / 2, whole - 1] {
+        assert!(matches!(count(most), Err(Unmade::Stopped)), "{most} sur {whole}");
+        assert_eq!(asked.get(), most + 1, "il s'arrête aussitôt");
+    }
+}

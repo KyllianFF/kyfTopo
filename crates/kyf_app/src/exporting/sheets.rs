@@ -5,7 +5,7 @@
 
 use super::mask::Mask;
 use super::picture::{Told, failed};
-use super::{Shot, Sight, Subject, Unmade, Wish, texts};
+use super::{Shot, Sight, Subject, Unmade, Wish, going, texts};
 use crate::files::Saving;
 use crate::legend::{self, Carried, Legend};
 use crate::session::Session;
@@ -17,6 +17,7 @@ pub use kyf_render::Paper;
 use kyf_render::{About, Blank, Block, Entry, Ground, Ink, Mark, Picture, Sheet};
 use kyf_scene::theme::Theme;
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -109,7 +110,8 @@ pub struct Notice {
     pub sheet: usize,
 }
 
-/// Les feuilles prêtes, telles qu'elles sortiront.
+/// Les feuilles prêtes, telles qu'elles sortiront. Par défaut, aucune.
+#[derive(Default)]
 pub struct Album {
     sheets: Vec<Sheet>,
     /// Le dernier dessin lu : tourner la fenêtre ou changer de place ne le relit pas.
@@ -135,14 +137,12 @@ impl Album {
         let ink = match known.filter(|(own, _)| *own == rank) {
             Some((_, ink)) => ink,
             None => {
-                let ink = Arc::new(sheet.ink().map_err(failed)?);
+                let ink = Arc::new(sheet.ink(stops).map_err(failed)?);
                 *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((rank, Arc::clone(&ink)));
                 ink
             }
         };
-        if stops() {
-            return Err(Unmade::Stopped);
-        }
+        going(stops)?;
         let (width, height) = sheet.size();
         let fit = (sight.room.0 / width).min(sight.room.1 / height).min(1.0);
         let caps = [
@@ -240,16 +240,14 @@ pub(super) fn print(
     let mut written = BTreeSet::new();
     let mut plans = Vec::new();
     for page in chosen {
-        if stops() {
-            return Err(Unmade::Stopped);
-        }
+        going(stops)?;
         let (own, before) = (document.on_page(page), whole.on_page(page));
         let memory = memory(saving, page);
         let own = Arc::unwrap_or_clone(own);
         let legend = Legend::of(&own);
         // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
         let session = Session::reopened(own, &memory, Kept::default(), Access::Write);
-        told.add((&before, &session, &memory), wish.hidden, (mask, probe));
+        told.add((&before, &session, &memory), wish.hidden, (mask, probe), stops)?;
         if asked.has_block {
             written.insert(page_name(whole, page));
         }
@@ -322,9 +320,7 @@ pub(super) fn print(
         .zip(blanks.iter().zip(&legends))
         .enumerate()
     {
-        if stops() {
-            return Err(Unmade::Stopped);
-        }
+        going(stops)?;
         let block = filled(rank, quiet.text(&page_name(whole, plan.page)));
         let legend = asked.has_legend.then_some(&**legend);
         sheets.push(Sheet::plan(*blank, picture.as_ref(), block.as_ref(), legend));
@@ -460,6 +456,15 @@ pub struct Turning {
 impl Turning {
     /// Commence. `wake` est appelé à la fin.
     pub fn start(album: Arc<Album>, rank: usize, sight: Sight, wake: impl Fn() + Send + 'static) -> Self {
+        Self::run(rank, wake, move |stops| album.shot(rank, sight, stops))
+    }
+
+    /// Dessine sur son fil. S'il tombe, la réponse le dit, et la fenêtre se réveille quand même.
+    fn run(
+        rank: usize,
+        wake: impl Fn() + Send + 'static,
+        draw: impl FnOnce(&dyn Fn() -> bool) -> Result<Shot, Unmade> + Send + 'static,
+    ) -> Self {
         let (sender, answer) = channel();
         let stops = Arc::new(AtomicBool::new(false));
         let own = Arc::clone(&stops);
@@ -468,7 +473,8 @@ impl Turning {
             .name("feuilleter".to_owned())
             .spawn(move || {
                 let stops = || own.load(Ordering::Relaxed);
-                let _ = sender.send(album.shot(rank, sight, &stops));
+                let shot = catch_unwind(AssertUnwindSafe(|| draw(&stops)));
+                let _ = sender.send(shot.unwrap_or(Err(Unmade::Crash)));
                 wake();
             });
         Self { rank, stops, answer }

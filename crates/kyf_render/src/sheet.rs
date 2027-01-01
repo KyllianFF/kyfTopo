@@ -4,14 +4,15 @@
 //! Une feuille est blanche et en couleurs claires, quel que soit le thème : elle s'imprime.
 
 use crate::svg::{self, Color, Escaped, Look, Number};
-use crate::{Ink, Picture, RenderError, font, picture};
+use crate::{Ink, Picture, RenderError, picture};
 use kyf_scene::font::{Face, letter, width};
 use kyf_scene::label::{Frame, Label, Line, NAME_SIZE, Row, TEXT_SIZE};
 use kyf_scene::path::Path;
 use kyf_scene::theme::Theme;
 use kyf_scene::{Item, Point, Scene, Stroke, Token, View};
-use resvg::usvg::{Options, Resolvers, Tree};
+use resvg::usvg::Tree;
 use std::fmt::Write as _;
+use std::ops::Range;
 
 /// Points d'imprimeur dans un pixel logique.
 pub const POINT: f64 = 0.75;
@@ -25,6 +26,10 @@ const BAND: f64 = 27.5 * MILLIMETER;
 const BLOCK: [f64; 2] = [116.0 * MILLIMETER, 94.0 * MILLIMETER];
 /// Ses deux dernières colonnes, et la marge de ses cases.
 const CELLS: [(f64, f64, f64); 2] = [(110.0, 120.0, 10.0), (84.0, 104.0, 8.0)];
+/// Ce que garde une case qui cède sa place à une date, marges comprises : de quoi lire son nom.
+const LEFT: f64 = 52.0;
+/// La plus petite taille d'une date trop longue même ainsi : 6 points.
+const SMALL: f64 = 6.0 / POINT;
 /// Entre le plan et la bande.
 const ABOVE: f64 = 8.0;
 /// Le plan n'est jamais plus grand que cela.
@@ -208,6 +213,8 @@ pub struct Sheet {
     size: (f64, f64),
     /// Combien d'un pixel du plan à 100 % en vaut un de la feuille.
     scale: Option<f64>,
+    /// Où sont les lignes du plan, dessins du catalogue à part. Un objet n'est jamais à cheval sur deux lignes.
+    plan: Range<usize>,
 }
 
 impl Sheet {
@@ -232,13 +239,17 @@ impl Sheet {
             let scale = (width / across).min(height / down).min(MOST);
             let corner =
                 |from: f64, room: f64, side: f64| from + (room - side * scale) / 2.0 - around * scale;
-            let _ = writeln!(
+            let _ = write!(
                 own.svg,
-                "<g transform=\"translate({} {}) scale({scale})\">{}</g>",
+                "<g transform=\"translate({} {}) scale({scale})\">",
                 corner(MARGIN, width, across),
                 corner(MARGIN, height, down),
-                plan.body()
             );
+            let body = plan.body();
+            let from = own.svg.len() + body.find(svg::DRAWN).map_or(0, |at| at + svg::DRAWN.len());
+            own.svg.push_str(&body);
+            own.plan = from..own.svg.len();
+            own.svg.push_str("</g>\n");
             own.scale = Some(scale);
         }
         if has_band {
@@ -292,6 +303,7 @@ impl Sheet {
             svg,
             size,
             scale: None,
+            plan: 0..0,
         }
     }
 
@@ -316,13 +328,24 @@ impl Sheet {
         }
         let (from, to) = (start + EDGE, right - EDGE);
         let (date, last, pad) = CELLS[usize::from(!blank.is_wide)];
+        let has_author = !block.author.trim().is_empty();
+        // Une date ne se coupe pas. L'auteur cède sa place le premier, puis la page.
+        let day = width(Face::Regular, block.date.trim());
+        let missing = day * VALUE + 2.0 * pad + 1.0 - if has_author { date } else { date + last };
+        let rank = width(Face::Strong, block.rank.trim()) * VALUE + 2.0 * pad + 1.0;
+        let given = missing.clamp(0.0, (last - rank.max(LEFT)).max(0.0));
+        let given = if has_author { given } else { 0.0 };
+        let (date, last) = (date + given, last - given);
+        let date = date + (missing - given).clamp(0.0, (to - from - last - date - LEFT).max(0.0));
+        let room = if has_author { date } else { date + last } - 2.0 * pad;
+        // Un demi-pixel de moins : un arrondi ne doit pas la couper.
+        let day_size = ((room - 0.5) / day).clamp(SMALL, VALUE);
         let (date, last) = (to - last - date, to - last);
         let titles = wrapped(&block.title, Face::Strong, TITLE, last - from - 2.0 * pad);
         // Un titre sur deux lignes prend un peu de la seconde rangée.
         let middle = top + EDGE + if titles.len() > 1 { 59.0 } else { 54.0 };
         self.rule((from, middle), (to, middle), RULE, Token::Second);
         self.rule((last, top + EDGE), (last, middle), RULE, Token::Second);
-        let has_author = !block.author.trim().is_empty();
         for x in [date].into_iter().chain(has_author.then_some(last)) {
             self.rule((x, middle), (x, bottom - EDGE), RULE, Token::Second);
         }
@@ -352,8 +375,9 @@ impl Sheet {
         }
         for (name, value, face, (from, to), top) in cells.into_iter().chain(has_author.then_some(author)) {
             self.text(name, (from + pad, top + 14.0), Face::Regular, TAG, Token::Second);
-            let value = shortened(value, face, VALUE, to - from - 2.0 * pad);
-            self.text(&value, (from + pad, top + 31.0), face, VALUE, Token::Text);
+            let size = if name == "Date" { day_size } else { VALUE };
+            let value = shortened(value, face, size, to - from - 2.0 * pad);
+            self.text(&value, (from + pad, top + 31.0), face, size, Token::Text);
         }
     }
 
@@ -436,23 +460,25 @@ impl Sheet {
         self.scale.map(|scale| NAME_SIZE * scale * POINT)
     }
 
-    /// Le dessin lu, textes et traits.
-    pub(crate) fn tree(&self) -> Result<Tree, RenderError> {
-        let resolvers = Resolvers {
-            font: &font::Bundled,
-            ..Resolvers::default()
-        };
-        Tree::from_str(&self.svg, &Options::default(), &resolvers).map_err(RenderError::Svg)
+    /// Le dessin lu, textes et traits. Lire ne s'arrête pas en chemin : un grand plan se lit en plusieurs morceaux, à poser l'un sur
+    /// l'autre, et `stops` est demandé entre deux.
+    pub(crate) fn trees(&self, stops: &dyn Fn() -> bool) -> Result<Vec<Tree>, RenderError> {
+        self.cut(svg::LINES, stops)
     }
 
-    /// Prête à donner des pixels, sur du blanc : l'aperçu est la feuille elle-même.
+    /// Pareil, en morceaux de tant de lignes.
+    fn cut(&self, most: usize, stops: &dyn Fn() -> bool) -> Result<Vec<Tree>, RenderError> {
+        svg::read(&self.svg, self.plan.clone(), "</g></svg>", most, stops)
+    }
+
+    /// Prête à donner des pixels, sur du blanc : l'aperçu est la feuille elle-même. `stops` : vrai arrête tout.
     ///
     /// # Errors
-    /// Un défaut du programme.
-    pub fn ink(&self) -> Result<Ink, RenderError> {
+    /// [`RenderError::Stopped`] ; le reste serait un défaut du programme.
+    pub fn ink(&self, stops: &dyn Fn() -> bool) -> Result<Ink, RenderError> {
         let side = |side: f64| side.round().max(1.0) as u32;
         Ok(Ink::on_paper(
-            self.tree()?,
+            self.trees(stops)?,
             (side(self.size.0), side(self.size.1)),
         ))
     }

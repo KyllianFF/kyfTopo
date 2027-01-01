@@ -104,7 +104,7 @@ impl Mask {
             Some((end, _)) => own.get(..end).unwrap_or_default().to_owned(),
             None => own,
         };
-        if !self.hidden.any() {
+        if !self.works() {
             return text.to_owned();
         }
         if !text.contains('\n') {

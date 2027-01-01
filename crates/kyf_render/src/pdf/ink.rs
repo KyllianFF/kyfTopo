@@ -59,12 +59,14 @@ pub struct Press {
 
 impl Press {
     /// Les ordres d'une feuille de cette hauteur, en points.
-    pub fn page(&mut self, file: &mut File, tree: &Tree, tall: f64) -> Result<Content, RenderError> {
+    pub fn page(&mut self, file: &mut File, trees: &[Tree], tall: f64) -> Result<Content, RenderError> {
         let mut out = Content::default();
         // Un PDF compte vers le haut, à partir du bas.
         let whole = Transform::from_row(POINT as f32, 0.0, 0.0, -POINT as f32, 0.0, tall as f32);
         out.put(&format!("{} cm", Matrix(whole)));
-        self.group(file, tree.root(), whole, &mut out)?;
+        for tree in trees {
+            self.group(file, tree.root(), whole, &mut out)?;
+        }
         Ok(out)
     }
 
@@ -117,6 +119,7 @@ impl Press {
         out: &mut Content,
     ) -> Result<(), RenderError> {
         for node in group.children() {
+            file.going()?;
             match node {
                 Node::Group(own) => self.inner(file, own, whole, out)?,
                 Node::Path(path) => self.path(file, path, whole, out)?,
@@ -191,7 +194,7 @@ impl Press {
                         sides.trim_end(),
                         self.resources(&own)
                     );
-                    let number = file.stream(&head, &own.bytes);
+                    let number = file.stream(&head, &own.bytes)?;
                     self.drawings.insert(key, number);
                     number
                 }

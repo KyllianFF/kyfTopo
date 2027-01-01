@@ -384,7 +384,7 @@ fn deux_mille_equipements_se_masquent_vite() {
     let document = generated(2_000).unwrap();
     let start = std::time::Instant::now();
     let mut mask = Mask::new(&document, BOTH);
-    mask.document(&document).unwrap();
+    mask.document(&document, &|| false).unwrap();
     let passed = start.elapsed();
     // Large : le poste de contrôle est lent, et l'essai n'est pas optimisé.
     assert!(passed < std::time::Duration::from_secs(20), "{passed:?}");
@@ -501,14 +501,15 @@ fn ce_qui_ne_se_dessine_pas_encore_se_dit() {
         };
         let made = make(&subject, wish(format, BOTH)).unwrap_or_else(|why| panic!("{why:?}"));
         let says = |text: &str| made.changes.iter().any(|line| line.contains(text));
+        let whole = made.lacks.as_ref().map_or("", |lacks| &*lacks.whole);
         let is_own = format == Format::Kyftopo;
         let is_table = format == Format::Csv;
-        assert_eq!(
-            says(missing),
-            !is_own && !is_table,
-            "{format:?} : {:?}",
-            made.changes
-        );
+        let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+        assert_eq!(says(missing), is_drawing, "{format:?} : {:?}", made.changes);
+        for name in ["zones", "notes du plan", "relations entre équipements"] {
+            let is_told = whole.contains(name) || is_drawing;
+            assert_eq!(is_told, !is_own, "{format:?} : {name}, {whole}");
+        }
         assert_eq!(says("les images n'y sont pas"), is_own, "{:?}", made.changes);
         let is_whole = is_table || format == Format::Pdf;
         assert_eq!(says("2 pages"), !is_whole, "{:?}", made.changes);
@@ -707,7 +708,7 @@ fn ce_qui_reste_se_dit() {
         let left: Vec<_> = made
             .left
             .iter()
-            .map(|left| (&*left.text, left.is_address))
+            .map(|left| (&*left.text, left.sort == super::mask::Sort::Address))
             .collect();
         assert!(
             left.contains(&("SW", false)) && left.contains(&("10.77.12", true)),
@@ -1147,7 +1148,7 @@ fn la_fin_d_un_export_se_dit_en_une_phrase() {
             addresses: true,
         },
         sheets: 1,
-        left: (2, 0),
+        left: [2, 0, 0],
         ..Done::default()
     };
     let text = " écrit, 1 feuille, adresses IP et noms d'équipements masqués, sauf 2 noms.";

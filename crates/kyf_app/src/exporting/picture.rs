@@ -4,7 +4,7 @@
 //! qu'elle écrit vraiment.
 
 use super::mask::{Hidden, Mask};
-use super::{Backdrop, Format, Unmade, Wish, texts};
+use super::{Backdrop, Format, Unmade, Wish, going, texts};
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
 use kyf_layout::{Hints, cable_labels, device_label};
@@ -132,8 +132,9 @@ pub(super) struct Told {
     pub waiting: usize,
     /// Les noms coupés, que rien n'y montre en entier.
     pub cut: usize,
-    /// Un câble a des ports ou des débits, que le plan n'écrit que de plus près.
-    has_ports: bool,
+    /// Un câble a des ports, puis des débits, que le plan n'écrit que de plus près.
+    pub has_ports: bool,
+    pub has_speeds: bool,
 }
 
 impl Told {
@@ -153,16 +154,19 @@ impl Told {
         (original, session, memory): (&Document, &Session, &Hints),
         hidden: Hidden,
         (mask, probe): (&mut Mask, &mut Mask),
-    ) {
+        stops: &dyn Fn() -> bool,
+    ) -> Result<(), Unmade> {
         let (document, scene) = (session.document(), session.scene());
         let written = Written::of(scene);
         // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
         let before = hidden.any().then(|| {
             kyf_layout::layout_after(original, memory).write(original, &kyf_layout::Texts::of(original))
         });
+        going(stops)?;
         let before = before.as_ref().map(|drawing| Written::of(&drawing.scene));
         let cables = &before.as_ref().unwrap_or(&written).cables;
         for device in original.devices() {
+            going(stops)?;
             if written.has_name(&device.id) && self.names.insert(device.id.clone()) {
                 self.others += usize::from(probe.has_address(&device.name));
                 if !hidden.names {
@@ -177,6 +181,7 @@ impl Told {
             }
         }
         for text in cables {
+            going(stops)?;
             self.others += usize::from(probe.has_address(text));
             mask.text(text);
         }
@@ -206,7 +211,10 @@ impl Told {
         self.waiting += missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
         // Un nom masqué n'a rien à retrouver ailleurs.
         self.cut += if hidden.names { 0 } else { written.cut.len() };
+        going(stops)?;
         self.has_ports |= labels.iter().any(|own| own.ports.iter().any(Option::is_some));
+        self.has_speeds |= labels.iter().any(|own| own.says_speed);
+        Ok(())
     }
 }
 
@@ -226,7 +234,6 @@ pub(super) fn draw(
     (mask, probe): (&mut Mask, &mut Mask),
     stops: &dyn Fn() -> bool,
 ) -> Result<Drawn, Unmade> {
-    let going = || if stops() { Err(Unmade::Stopped) } else { Ok(()) };
     let (theme, ground) = match wish.backdrop {
         Backdrop::Light => (Theme::Light, Ground::Plan),
         Backdrop::Screen(theme) => (theme, Ground::Plan),
@@ -234,19 +241,18 @@ pub(super) fn draw(
     };
     let scene = session.scene();
     let picture = Picture::new(scene, theme, ground).ok_or(Unmade::Empty)?;
-    going()?;
+    going(stops)?;
 
     let mut told = Told::default();
-    told.add((original, session, memory), wish.hidden, (mask, probe));
-    going()?;
+    told.add((original, session, memory), wish.hidden, (mask, probe), stops)?;
 
     let size = picture.size();
     let side = f64::from(size.0.max(size.1));
     let density = DENSITY.min(f64::from(MAX_SIDE) / side);
     let is_png = wish.format == Format::Png;
     let is_readable = !is_png || TEXT_SIZE * density >= READABLE;
-    let ink = picture.ink().map_err(failed)?;
-    going()?;
+    let ink = picture.ink(stops).map_err(failed)?;
+    going(stops)?;
     let (width, height) = (f64::from(size.0), f64::from(size.1));
     let fit = (sight.room.0 / width)
         .min(sight.room.1 / height)
@@ -272,7 +278,7 @@ pub(super) fn draw(
     Ok(Drawn {
         bytes,
         shot,
-        changes: texts::pictured(pixels, is_readable, told.has_ports, told.waiting, told.cut),
+        changes: texts::pictured(pixels, is_readable, told.waiting, told.cut),
         warns: told.waiting > 0 || !is_readable,
         told,
     })

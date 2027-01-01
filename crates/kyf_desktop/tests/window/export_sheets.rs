@@ -379,3 +379,46 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         }
     }
 }
+
+/// Ce qui manque tient en une phrase ; la liste entière est au survol, et le lecteur d'écran la lit.
+#[test]
+fn ce_qui_manque_se_dit_en_entier_au_survol() {
+    let mut bench = bench();
+    let document = inventory();
+    let mut devices = document.devices().to_vec();
+    for own in &mut devices {
+        own.details = Some(Arc::new(DeviceDetails {
+            contact: "Équipe réseau".to_owned(),
+            system: "Système 4".to_owned(),
+            notes: "à revoir".to_owned(),
+            tags: vec!["bâtiment 2".to_owned()],
+            ..DeviceDetails::default()
+        }));
+    }
+    let document = Document::new("Siège", devices, document.links().to_vec()).unwrap();
+    bench.start_from(document);
+    begin(&mut bench);
+    choose(&mut bench, CSV, "Tableau (.csv)");
+    let whole = {
+        let all = bench.window.query_all_by_label_contains("sans câbles, ports, ");
+        let all: Vec<String> = all.filter_map(|node| node.accesskit_node().value()).collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0].clone()
+    };
+    for name in ["contacts", "systèmes", "notes d'équipements", "étiquettes"] {
+        assert!(whole.contains(name), "{name} : {whole}");
+    }
+    assert!(
+        !whole.contains("zones") && !whole.contains("autres informations"),
+        "{whole}"
+    );
+    bench.window.get_by_label(&whole).hover();
+    for _ in 0..40 {
+        bench.window.step();
+    }
+    let count = bench
+        .window
+        .query_all_by_label_contains("sans câbles, ports, ")
+        .count();
+    assert_eq!(count, 2, "le survol montre la liste");
+}

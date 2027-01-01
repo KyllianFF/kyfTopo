@@ -3,9 +3,9 @@
 //! Une ligne par équipement, toutes pages confondues. Une cellule qui commence comme une formule serait calculée par le tableur, et un
 //! schéma vient parfois d'ailleurs : elle est précédée d'une apostrophe. Un nombre ou un téléphone, lui, ne change pas.
 
-use super::mask::{Hidden, Mask};
+use super::mask::{Hidden, Mask, Reading};
+use super::{Unmade, going};
 use kyf_model::{Criticality, Device, Document, Status};
-use std::collections::HashMap;
 
 /// Les titres des colonnes.
 pub const HEAD: [&str; 18] = [
@@ -30,8 +30,9 @@ pub const HEAD: [&str; 18] = [
 ];
 /// Les colonnes des numéros, que l'on masque à part.
 const NUMBERS: [usize; 2] = [6, 7];
-/// Un numéro plus court se trouve dans trop de textes pour y être remplacé.
-const SHORT: usize = 4;
+/// Celle d'une date, et celle où un numéro se remplace aussi.
+const WARRANTY: usize = 15;
+const DESCRIPTION: usize = 16;
 /// Ce par quoi commence une formule, même en pleine largeur.
 const FORMULA: [char; 8] = ['=', '+', '-', '@', '＝', '＋', '－', '＠'];
 
@@ -64,16 +65,13 @@ pub(super) fn numbers(document: &Document) -> usize {
 }
 
 impl Table {
-    /// Le tableau de ce schéma, déjà masqué. `hides_numbers` : ses numéros de série et d'inventaire aussi, partout où ils se lisent.
-    pub(super) fn of(document: &Document, hides_numbers: bool) -> Self {
-        let mut rows: Vec<Row> = document
+    /// Le tableau de ce schéma, déjà masqué.
+    pub(super) fn of(document: &Document) -> Self {
+        let rows: Vec<Row> = document
             .devices()
             .iter()
             .map(|device| row(document, device))
             .collect();
-        if hides_numbers {
-            hide(&mut rows);
-        }
         Self { rows }
     }
 
@@ -137,72 +135,6 @@ fn status(status: Status) -> &'static str {
     }
 }
 
-/// Remplace chaque numéro, dans sa colonne et dans les autres. Le même a toujours le même remplaçant.
-fn hide(rows: &mut [Row]) {
-    let mut ranks: HashMap<String, usize> = HashMap::new();
-    let mut known: Vec<(String, String)> = Vec::new();
-    for row in rows.iter() {
-        for column in NUMBERS {
-            let own = row[column].to_lowercase();
-            if own.is_empty() || ranks.contains_key(&own) {
-                continue;
-            }
-            let rank = ranks.len() + 1;
-            if own.chars().count() >= SHORT {
-                known.push((own.clone(), stand(rank)));
-            }
-            ranks.insert(own, rank);
-        }
-    }
-    // Un numéro peut en commencer un autre : le plus long d'abord.
-    known.sort_by_key(|(own, _)| std::cmp::Reverse(own.len()));
-    for row in rows {
-        for (column, text) in row.iter_mut().enumerate() {
-            if NUMBERS.contains(&column) {
-                if let Some(rank) = ranks.get(&text.to_lowercase()) {
-                    *text = stand(*rank);
-                }
-                continue;
-            }
-            for (own, stand) in &known {
-                if let Some(new) = replaced(text, own, stand) {
-                    *text = new;
-                }
-            }
-        }
-    }
-}
-
-fn stand(rank: usize) -> String {
-    format!("Numéro {rank}")
-}
-
-/// Ce texte, où `own`, écrit en minuscules, est remplacé quelles que soient ses majuscules. `None` : il n'y est pas.
-fn replaced(text: &str, own: &str, stand: &str) -> Option<String> {
-    // Chaque signe en minuscules, et où commence celui dont il vient.
-    let mut lower = String::with_capacity(text.len());
-    let mut places = Vec::with_capacity(text.len() + 1);
-    for (at, sign) in text.char_indices() {
-        for sign in sign.to_lowercase() {
-            lower.push(sign);
-            places.resize(lower.len(), at);
-        }
-    }
-    places.push(text.len());
-    let (mut out, mut from) = (String::new(), 0);
-    for (at, _) in lower.match_indices(own) {
-        let (start, end) = (*places.get(at)?, *places.get(at + own.len())?);
-        out.push_str(text.get(from..start)?);
-        out.push_str(stand);
-        from = end;
-    }
-    if from == 0 {
-        return None;
-    }
-    out.push_str(text.get(from..)?);
-    Some(out)
-}
-
 /// Une cellule : sûre, et entre guillemets si elle contient ce qui sépare.
 fn cell(text: &str) -> String {
     // Un tableur coupe à sa façon le signe nul et les autres signes qui ne se voient pas.
@@ -248,10 +180,12 @@ pub(super) fn count(
     hidden: Hidden,
     hides_numbers: bool,
     (mask, probe): (&mut Mask, &mut Mask),
-) -> (usize, usize) {
+    stops: &dyn Fn() -> bool,
+) -> Result<(usize, usize), Unmade> {
     let mut addresses = 0;
-    let rows = Table::of(original, hides_numbers).rows;
+    let rows = Table::of(original).rows;
     for (own, device) in rows.iter().zip(original.devices()) {
+        going(stops)?;
         // Un mot du programme ne trahit personne.
         let is_known = kyf_catalog::find(&device.kind).is_some();
         let is_ours = |column: usize| matches!(column, 3 | 14) || column == 1 && is_known;
@@ -259,13 +193,20 @@ pub(super) fn count(
         for (column, text) in cells.filter(|(column, text)| !text.is_empty() && !is_ours(*column)) {
             let is_address = column == 2;
             addresses += usize::from(is_address || probe.has_address(text));
-            let is_whole = is_address && hidden.addresses || matches!(column, 0 | 12) && hidden.names;
+            let is_whole = is_address && hidden.addresses
+                || matches!(column, 0 | 12) && hidden.names
+                || NUMBERS.contains(&column) && hides_numbers;
             if !is_whole {
+                mask.reads(match column {
+                    WARRANTY => Reading::Ignored,
+                    DESCRIPTION => Reading::Replaced,
+                    _ => Reading::Told,
+                });
                 mask.text(text);
             }
         }
     }
-    (original.devices().len(), addresses)
+    Ok((original.devices().len(), addresses))
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Context, Popup, Rect, Response, ScrollArea, Sense, Shape, Stroke, StrokeKind,
     TextureHandle, TextureOptions, Theme, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::exporting::mask::{Hidden, Left};
+use kyf_app::exporting::mask::{Hidden, Left, Sort};
 use kyf_app::exporting::{
     self, Backdrop, Done, Format, LEAST_ZOOM, Made, Making, Order, Secrecy, Shot, Sight, Subject, Unmade,
     Unwritten, Wish, Writer, sheets,
@@ -42,7 +42,7 @@ const AROUND: f32 = 22.0;
 /// Hauteur de l'aperçu, au plus. Il cède la place qu'il faut pour que rien ne défile, jusqu'à la deuxième. La dernière sert quand la
 /// partie droite défile de toute façon.
 const PREVIEW: f32 = 188.0;
-const LEAST_PREVIEW: f32 = 100.0;
+const LEAST_PREVIEW: f32 = 80.0;
 const SHORT_PREVIEW: f32 = 148.0;
 /// Celle d'une feuille, selon la largeur de la fenêtre : la grande, la moyenne, puis celle qui prend toute la place. En dessous de la
 /// dernière, on n'y reconnaît plus rien : la partie droite défile plutôt.
@@ -406,9 +406,9 @@ impl Exporting {
         let writer = Writer::clone(&self.writer);
         let writing = Writing::start(order, writer, move || wake.request_repaint());
         let made = self.made.as_ref().and_then(|made| made.as_ref().ok());
-        let left = made.map_or((0, 0), |made| {
-            let addresses = made.left.iter().filter(|left| left.is_address).count();
-            (made.left.len() - addresses, addresses)
+        let left = [Sort::Name, Sort::Address, Sort::Number].map(|sort| {
+            let left = made.iter().flat_map(|made| &made.left);
+            left.filter(|left| left.sort == sort).count()
         });
         let wish = self.asked();
         let album = made.and_then(|made| made.album.as_ref());
@@ -486,7 +486,8 @@ impl Exporting {
             ctx.request_repaint();
         }
         if let Some(shot) = self.paper.answer() {
-            self.picture = Some(Picture::new(ctx, &shot));
+            // Sans elle, celle d'avant s'en va : elle montrerait autre chose que ce que l'on demande.
+            self.picture = shot.map(|shot| Picture::new(ctx, &shot));
             ctx.request_repaint();
         }
         let waited = ctx.input(|input| input.time) - self.typed;
@@ -884,13 +885,7 @@ impl Exporting {
     fn changes(&mut self, ui: &mut Ui, palette: &Palette) {
         match &self.made {
             Some(Ok(made)) => {
-                framed(
-                    ui,
-                    palette,
-                    texts::change(made.wish.format),
-                    &made.changes,
-                    made.warns,
-                );
+                told(ui, palette, made, made.warns);
             }
             Some(Err(why)) => framed(ui, palette, &texts::unmade(why), &[], true),
             // Rien ne bouge pendant la première préparation : elle ne dure qu'un instant.
@@ -1406,13 +1401,34 @@ fn framed(ui: &mut Ui, palette: &Palette, heading: &str, lines: &[String], warns
     });
 }
 
+/// Ce qui change dans ce format, puis ce qu'il ne porte pas. `warns` : avec le triangle.
+fn told(ui: &mut Ui, palette: &Palette, made: &Made, warns: bool) {
+    let indent = if warns { WARNED } else { 0.0 };
+    framed_with(ui, palette, texts::change(made.wish.format), warns, |ui| {
+        dotted(ui, palette, &made.changes, indent);
+        if let Some(lacks) = &made.lacks {
+            let node = dot(ui, palette, (&lacks.line, &lacks.whole), indent);
+            // La liste entière, au survol ; le lecteur d'écran la lit toujours.
+            if lacks.line != lacks.whole {
+                node.on_hover_text(&lacks.whole);
+            }
+        }
+    });
+}
+
 /// Des lignes, chacune après son point.
 fn dotted(ui: &mut Ui, palette: &Palette, lines: &[String], indent: f32) {
     for line in lines {
-        let own = paragraph(ui, line, regular(TEXT), palette.ink, indent + DOTTED);
-        let dot = pos2(own.left() + indent + 5.0, own.top() + 9.0);
-        ui.painter().circle_filled(dot, 2.0, palette.ink);
+        dot(ui, palette, (line, line), indent);
     }
+}
+
+/// Une ligne après son point : ce qui s'écrit, puis ce que dit le lecteur d'écran.
+fn dot(ui: &mut Ui, palette: &Palette, (text, spoken): (&str, &str), indent: f32) -> Response {
+    let own = spoken_as(ui, (text, spoken), regular(TEXT), palette.ink, indent + DOTTED);
+    let at = pos2(own.rect.left() + indent + 5.0, own.rect.top() + 9.0);
+    ui.painter().circle_filled(at, 2.0, palette.ink);
+    own
 }
 
 /// Un cadre, son titre, et ce qui vient dessous.
@@ -1451,13 +1467,24 @@ fn framed_with(ui: &mut Ui, palette: &Palette, heading: &str, warns: bool, conte
 
 /// Un paragraphe en retrait, lu d'un seul tenant.
 fn paragraph(ui: &mut Ui, text: &str, font: egui::FontId, color: Color32, indent: f32) -> Rect {
+    spoken_as(ui, (text, text), font, color, indent).rect
+}
+
+/// Pareil, quand le lecteur d'écran en dit davantage.
+fn spoken_as(
+    ui: &mut Ui,
+    (text, spoken): (&str, &str),
+    font: egui::FontId,
+    color: Color32,
+    indent: f32,
+) -> Response {
     let whole = ui.available_width();
     let galley = ui.painter().layout(text.to_owned(), font, color, whole - indent);
     let (rect, label) = ui.allocate_exact_size(vec2(whole, galley.size().y), Sense::hover());
-    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    label.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken));
     clip_node(ui, &label);
     ui.painter().galley(rect.min + vec2(indent, 0.0), galley, color);
-    rect
+    label
 }
 
 /// Une valeur, et sa case « Masquer » : toute la ligne la coche.
@@ -1507,6 +1534,7 @@ mod tests {
         assert_eq!(side, "####..####..####");
         assert!(!is_inked(8.0, 8.0) && all.iter().all(|dash| square.contains_rect(*dash)));
     }
+    use egui_kittest::kittest::Queryable;
     use kyf_app::exporting::Unwritten;
     use kyf_app::samples::siege;
     use kyf_app::session::Session;
@@ -1525,6 +1553,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         panic!("rien n'arrive");
+    }
+
+    /// Une feuille qui ne se dessine pas le dit à sa place, au lieu de laisser la précédente ou rien.
+    #[test]
+    fn une_feuille_qui_echoue_se_dit_a_sa_place() {
+        let album = Arc::new(sheets::Album::default());
+        let own = Exporting {
+            picture: Some(Picture::new(&Context::default(), &siege_shot())),
+            ..Exporting::default()
+        };
+        let mut has_fonts = false;
+        let mut window = egui_kittest::Harness::builder().build_ui_state(
+            |ui, own: &mut Exporting| {
+                // Les polices servent dès l'image suivante : rien ne s'écrit avant elles.
+                if !std::mem::replace(&mut has_fonts, true) {
+                    crate::theme::install(ui.ctx());
+                    return;
+                }
+                own.tick(ui.ctx());
+                own.sheet(ui, &Palette::of(Theme::Light), &album, 200.0);
+            },
+            own,
+        );
+        let start = Instant::now();
+        while window.query_all_by_label(texts::LOST_SHEET).next().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "rien ne se dit");
+            std::thread::sleep(Duration::from_millis(5));
+            window.step();
+        }
+        assert!(window.state().picture.is_none());
+    }
+
+    /// Une image, la plus petite qui soit.
+    fn siege_shot() -> Shot {
+        let session = Session::new(siege().unwrap());
+        let subject = Subject {
+            saving: session.saving(),
+            name: "Siège".to_owned(),
+        };
+        let wish = Wish::new(Format::Svg, Hidden::default());
+        let made = exporting::make(&subject, wish, Sight::default(), &|| false);
+        made.ok().and_then(|made| made.shot).unwrap()
     }
 
     #[test]

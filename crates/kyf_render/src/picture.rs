@@ -4,11 +4,11 @@
 //! étiquettes, plus nettes. Le PNG se dessine bande par bande : la mémoire ne dépend pas de sa hauteur, et l'on peut s'arrêter entre deux.
 
 use crate::svg::{self, Look};
-use crate::{MAX_PIXELS, RenderError, font};
+use crate::{MAX_PIXELS, RenderError};
 use kyf_scene::theme::Theme;
 use kyf_scene::{Point, Rect, Scene, Token, View};
 use resvg::tiny_skia::{Color, Pixmap, Transform};
-use resvg::usvg::{Options, Resolvers, Tree};
+use resvg::usvg::Tree;
 use std::num::NonZero;
 
 /// Le zoom de l'image : celui où le plan dit les noms, les adresses et les VLAN entiers.
@@ -100,19 +100,24 @@ impl<'a> Picture<'a> {
         svg::write(self.scene, &self.view, self.size, look)
     }
 
-    /// Prêt à donner des pixels.
+    /// Prêt à donner des pixels. `stops` : vrai arrête tout.
     ///
     /// # Errors
-    /// Un défaut du programme.
-    pub fn ink(&self) -> Result<Ink, RenderError> {
-        let resolvers = Resolvers {
-            font: &font::Bundled,
-            ..Resolvers::default()
-        };
-        let tree = Tree::from_str(&self.write(false), &Options::default(), &resolvers);
+    /// [`RenderError::Stopped`] ; le reste serait un défaut du programme.
+    pub fn ink(&self, stops: &dyn Fn() -> bool) -> Result<Ink, RenderError> {
+        self.cut(svg::LINES, stops)
+    }
+
+    /// Pareil, lu en morceaux de tant de lignes.
+    fn cut(&self, most: usize, stops: &dyn Fn() -> bool) -> Result<Ink, RenderError> {
+        let (svg, closed) = (self.write(false), "</svg>\n");
+        // Le fond vient après les dessins du catalogue : il n'est que dans le premier morceau.
+        let from = svg.find(svg::DRAWN).map_or(0, |at| at + svg::DRAWN.len());
+        let plan = from..svg.len().saturating_sub(closed.len()).max(from);
+        let trees = svg::read(&svg, plan, closed, most, stops)?;
         let [red, green, blue] = self.theme.color(Token::Plan);
         Ok(Ink {
-            tree: tree.map_err(RenderError::Svg)?,
+            trees,
             size: self.size,
             ground: match self.ground {
                 Ground::Plan => Color::from_rgba8(red, green, blue, 255),
@@ -124,17 +129,18 @@ impl<'a> Picture<'a> {
 
 /// Une image lue, à dessiner à la densité que l'on veut.
 pub struct Ink {
-    tree: Tree,
+    /// Posés l'un sur l'autre.
+    trees: Vec<Tree>,
     size: (u32, u32),
     ground: Color,
 }
 
 impl Ink {
     /// Une feuille : ce dessin, sur du blanc.
-    pub(crate) fn on_paper(tree: Tree, size: (u32, u32)) -> Self {
+    pub(crate) fn on_paper(trees: Vec<Tree>, size: (u32, u32)) -> Self {
         let [red, green, blue] = Theme::Light.color(Token::Plan);
         Self {
-            tree,
+            trees,
             size,
             ground: Color::from_rgba8(red, green, blue, 255),
         }
@@ -154,7 +160,9 @@ impl Ink {
         let scale = |pixels: u32, side: u32| f64::from(pixels) / f64::from(side);
         let (across, down) = (scale(size.0, self.size.0), scale(size.1, self.size.1));
         let place = Transform::from_row(across as f32, 0.0, 0.0, down as f32, 0.0, -(top as f32));
-        resvg::render(&self.tree, place, &mut pixels.as_mut());
+        for tree in &self.trees {
+            resvg::render(tree, place, &mut pixels.as_mut());
+        }
         Ok(pixels)
     }
 

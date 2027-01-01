@@ -131,10 +131,7 @@ pub fn numbers(number: usize) -> String {
 }
 
 /// Dans un tableau.
-pub(super) const LISTED: [&str; 2] = [
-    "une ligne par équipement, toutes pages confondues",
-    "les câbles, les ports et les VLAN n'y sont pas",
-];
+pub(super) const LISTED: &str = "une ligne par équipement, toutes pages confondues";
 
 /// Au-dessus d'un tableau : « 8 lignes, 18 colonnes, à faire glisser ».
 pub fn listed_size(rows: usize, columns: usize) -> String {
@@ -156,6 +153,9 @@ pub const TURN: [&str; 2] = ["Feuille précédente", "Feuille suivante"];
 pub fn shown_sheet(rank: usize, count: usize) -> String {
     format!("{PREVIEW}, feuille {} sur {}", rank + 1, self::count(count))
 }
+
+/// À la place de la feuille, quand son dessin a échoué.
+pub const LOST_SHEET: &str = "Cette feuille ne s'affiche pas. Le PDF, lui, est prêt.";
 
 /// Le nombre d'équipements d'une page, à droite de son nom.
 pub fn devices(number: usize) -> String {
@@ -348,7 +348,6 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
 pub(super) fn pictured(
     pixels: Option<((u32, u32), bool)>,
     is_readable: bool,
-    has_ports: bool,
     waiting: usize,
     cut: usize,
 ) -> Vec<String> {
@@ -369,9 +368,6 @@ pub(super) fn pictured(
     }
     if !is_readable {
         all.push("à cette taille, les noms ne se liront pas\u{a0}: l'image SVG reste nette".to_owned());
-    }
-    if has_ports {
-        all.push("ni ports ni débits, que le plan écrit dès 150\u{a0}%".to_owned());
     }
     all.extend(lacking(waiting, cut));
     all
@@ -600,13 +596,19 @@ pub fn done(path: &Path, done: &Done) -> Phrase {
     } else {
         format!("écrit, {}", many(sheets, "feuille", "feuilles"))
     };
-    let names = many(left.0, "nom", "noms");
-    let addresses = many(left.1, "adresse", "adresses");
-    let left = match left {
-        (0, 0) => String::new(),
-        (_, 0) => format!(", sauf {names}"),
-        (0, _) => format!(", sauf {addresses}"),
-        _ => format!(", sauf {names} et {addresses}"),
+    let left = [
+        (left[0], "nom", "noms"),
+        (left[1], "adresse", "adresses"),
+        (left[2], "numéro", "numéros"),
+    ];
+    let left = left.iter().filter(|(count, ..)| *count > 0);
+    let left: Vec<String> = left
+        .map(|(count, one, several)| many(*count, one, several))
+        .collect();
+    let left = if left.is_empty() {
+        String::new()
+    } else {
+        format!(", sauf {}", listed(&left, true))
     };
     Phrase {
         name: Some(subject(&whole(path))),

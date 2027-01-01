@@ -1,6 +1,6 @@
 //! Le volet d'un PDF (planche 3J) : la feuille telle qu'elle sortira, un avis au plus, puis ce qui se règle.
 
-use super::{Exporting, Picture, SIZE, framed, title};
+use super::{Exporting, Picture, SIZE, title, told};
 use crate::asking::own_list;
 use crate::bar::menu_frame;
 use crate::importing::into_view;
@@ -55,6 +55,8 @@ pub struct Turned {
     turning: Option<Turning>,
     /// Le rang et l'export de la feuille à l'écran.
     drawn: Option<(u64, usize)>,
+    /// Le dernier dessin a échoué.
+    is_lost: bool,
     /// La liste des pages était ouverte à la dernière image.
     has_list: bool,
 }
@@ -82,13 +84,15 @@ impl Turned {
         before.is_some() != self.notice.is_some()
     }
 
-    /// La feuille, si elle vient d'être dessinée.
-    pub fn answer(&mut self) -> Option<Shot> {
+    /// La feuille, si elle vient d'être dessinée. `Some(None)` : son dessin a échoué, et sa place le dit.
+    pub fn answer(&mut self) -> Option<Option<Shot>> {
         let answer = self.turning.as_ref()?.answer()?;
         let rank = self.turning.take()?.rank;
-        self.drawn = Some((self.asked?.0, rank));
-        // Sans elle, l'ancienne reste : le fichier, lui, est prêt.
-        answer.ok()
+        let own = (self.asked?.0, rank);
+        let shot = answer.ok();
+        self.is_lost = shot.is_none();
+        self.drawn = shot.is_some().then_some(own);
+        Some(shot)
     }
 
     /// Fait dessiner la feuille que l'on regarde à cette place, si ce n'est pas fait.
@@ -100,6 +104,7 @@ impl Turned {
             return;
         }
         self.asked = Some(asked);
+        self.is_lost = false;
         let sight = Sight {
             density: dense.into(),
             side: ctx.input(|input| input.max_texture_side).min(8_192) as u32,
@@ -118,7 +123,6 @@ impl Exporting {
     pub(super) fn sheets(&mut self, ui: &mut Ui, palette: &Palette, height: f32) {
         let Some(Ok(made)) = &self.made else { return };
         let Some(album) = made.album.clone() else { return };
-        let changes = made.changes.clone();
         self.head(ui, palette, album.count());
         self.sheet(ui, palette, &album, height);
         let remedy = self
@@ -150,9 +154,11 @@ impl Exporting {
             self.typed = ui.input(|input| input.time);
             ui.ctx().request_repaint();
         }
-        if !changes.is_empty() {
+        if let Some(Ok(made)) = &self.made
+            && !(made.changes.is_empty() && made.lacks.is_none())
+        {
             ui.add_space(4.0);
-            framed(ui, palette, texts::change(self.wish.format), &changes, false);
+            told(ui, palette, made, false);
         }
         ui.add_space(4.0);
     }
@@ -213,13 +219,17 @@ impl Exporting {
     }
 
     /// La feuille, entière, blanche dans tous les thèmes.
-    fn sheet(&mut self, ui: &mut Ui, palette: &Palette, album: &Arc<Album>, height: f32) {
+    pub(super) fn sheet(&mut self, ui: &mut Ui, palette: &Palette, album: &Arc<Album>, height: f32) {
         let (rect, node) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         let room = rect.shrink(AROUND);
         self.paper.turn(ui.ctx(), album, room.size());
         // Son rang n'est dit qu'une fois la feuille à l'écran.
         let is_drawn = self.paper.drawn == Some((self.paper.version, self.paper.rank));
-        let name = if is_drawn {
+        let lost_text = if self.paper.is_lost { texts::LOST_SHEET } else { "" };
+        announce(ui, "feuille perdue", rect.min, lost_text);
+        let name = if self.paper.is_lost {
+            lost_text.to_owned()
+        } else if is_drawn {
             texts::shown_sheet(self.paper.rank, album.count())
         } else {
             texts::PREVIEW.to_owned()
@@ -231,6 +241,9 @@ impl Exporting {
             ui.painter().rect_filled(rect, 0, ground);
             if let Some(picture) = &self.picture {
                 lay_sheet(ui, palette, picture, room);
+            }
+            if self.paper.is_lost {
+                lost(ui, palette, room);
             }
             let line = Stroke::new(1.0, palette.border);
             ui.painter().rect_stroke(rect, 0, line, StrokeKind::Inside);
@@ -382,6 +395,16 @@ fn lay_sheet(ui: &Ui, palette: &Palette, picture: &Picture, room: Rect) {
         .image(picture.texture.id(), place, whole, Color32::WHITE);
     let line = Stroke::new(1.0, palette.outline);
     ui.painter().rect_stroke(place, 0, line, StrokeKind::Outside);
+}
+
+/// À la place de la feuille : elle n'a pas pu se dessiner.
+fn lost(ui: &Ui, palette: &Palette, room: Rect) {
+    let text = texts::LOST_SHEET.to_owned();
+    let galley = ui
+        .painter()
+        .layout(text, regular(TEXT), palette.ink, room.width());
+    let place = Rect::from_center_size(room.center(), galley.size());
+    ui.painter().galley(place.min, galley, palette.ink);
 }
 
 /// La largeur d'un nom devant ce qu'il règle, avec ce qui les sépare.

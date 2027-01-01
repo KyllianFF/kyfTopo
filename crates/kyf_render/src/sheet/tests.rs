@@ -1,5 +1,7 @@
 use super::*;
 use crate::Ground;
+use crate::font;
+use resvg::usvg::{Options, Resolvers};
 
 fn plan(width: f64, height: f64) -> Scene {
     let stroke = Stroke {
@@ -66,7 +68,7 @@ fn le_plan_tient_au_dessus_de_la_bande() {
             let (_, sheet) = made(&plan(width, height), has_band);
             let (wide, tall) = sheet.size();
             assert!(sheet.scale.unwrap() <= MOST);
-            let ink = Ink::pixels(&sheet.ink().unwrap(), 1.0, &|| false).unwrap();
+            let ink = Ink::pixels(&sheet.ink(&|| false).unwrap(), 1.0, &|| false).unwrap();
             let band = if has_band { BAND } else { 0.0 };
             let edge = |x: u32, y: u32| {
                 let (x, y) = (f64::from(x), f64::from(y));
@@ -181,4 +183,89 @@ fn sans_auteur_la_date_prend_sa_case() {
         with.matches("<path").count(),
         svg("").matches("<path").count() + 1
     );
+}
+
+/// Une date ne se coupe jamais : l'auteur cède sa place, puis la page, puis la date s'écrit plus petit.
+#[test]
+fn une_date_ne_se_coupe_jamais() {
+    let long = "vendredi 31 décembre 2027, à relire en janvier";
+    let days = (1..=12).flat_map(|month| [1, 9, 24, 30].map(|day| format!("{day:02}/{month:02}/2027")));
+    let days = days.chain(["mercredi 24 novembre 2027".to_owned(), long.to_owned()]);
+    for date in days {
+        for (paper, is_wide) in [(Paper::A4, false), (Paper::A4, true), (Paper::A3, false)] {
+            for author in ["", "Service informatique de la région"] {
+                let block = Block {
+                    author: author.into(),
+                    date: date.clone(),
+                    rank: "12 / 48".into(),
+                    page: "Cœur de réseau et salle des machines".into(),
+                    ..block("Siège, bâtiment principal et annexes, étage par étage")
+                };
+                let svg = Sheet::plan(Blank { paper, is_wide }, None, Some(&block), None).svg;
+                assert!(
+                    svg.contains(&format!(">{date}<")),
+                    "{date} {is_wide} {author} : {svg}"
+                );
+                assert!(svg.contains(">12 / 48<"), "{date} {is_wide}");
+                assert_eq!(svg.contains(">Auteur<"), !author.is_empty());
+                // Chaque texte reste dans sa case : le suivant de la même ligne commence après lui.
+                let tree = Tree::from_str(
+                    &svg,
+                    &Options::default(),
+                    &Resolvers {
+                        font: &font::Bundled,
+                        ..Resolvers::default()
+                    },
+                );
+                let tree = tree.unwrap();
+                let mut boxes: Vec<_> = tree
+                    .root()
+                    .children()
+                    .iter()
+                    .filter_map(|node| match node {
+                        resvg::usvg::Node::Text(text) => Some(text.bounding_box()),
+                        _ => None,
+                    })
+                    .collect();
+                boxes.sort_by(|one, other| one.left().total_cmp(&other.left()));
+                for (rank, one) in boxes.iter().enumerate() {
+                    let after = boxes[rank + 1..].iter();
+                    let met =
+                        after.filter(|own| (own.top() - one.top()).abs() < 8.0 && own.left() < one.right());
+                    assert_eq!(met.count(), 0, "{date} {is_wide} {author}");
+                }
+            }
+        }
+    }
+}
+
+/// Lu en morceaux, un plan donne les mêmes pixels que d'un seul tenant, sa bande une seule fois.
+#[test]
+fn un_plan_lu_en_morceaux_est_le_meme() {
+    let (_, sheet) = made(&plan(900.0, 500.0), true);
+    let mut items = plan(900.0, 500.0);
+    let stroke = Stroke {
+        token: Token::Copper,
+        width: 3.0,
+        dash: None,
+    };
+    for rank in 0..25 {
+        let y = 20.0 * f64::from(rank);
+        let path = Path::line(&[Point::new(0.0, y), Point::new(900.0, 500.0 - y)]);
+        items
+            .items
+            .extend(path.map(|path| Item::path("b".into(), path, stroke)));
+    }
+    assert_eq!(sheet.trees(&|| false).unwrap().len(), 1);
+    let (_, sheet) = made(&items, true);
+    let size = (sheet.size().0 as u32, sheet.size().1 as u32);
+    let pixels = |most: usize| {
+        let trees = sheet.cut(most, &|| false).unwrap();
+        let count = trees.len();
+        (count, Ink::on_paper(trees, size).pixels(1.0, &|| false).unwrap())
+    };
+    let ((one, whole), (many, parts)) = (pixels(1_000), pixels(7));
+    assert_eq!((one, many), (1, 4));
+    assert!(whole == parts);
+    assert!(matches!(sheet.cut(7, &|| true), Err(RenderError::Stopped)));
 }

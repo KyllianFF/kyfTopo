@@ -67,7 +67,7 @@ impl Used {
             .chain(self.signs.iter().map(|(glyph, _)| *glyph))
             .collect();
         let (bytes, metrics) = subset(self.face, &glyphs).ok_or(RenderError::Font)?;
-        let data = file.stream(&format!("/Length1 {}", bytes.len()), &bytes);
+        let data = file.stream(&format!("/Length1 {}", bytes.len()), &bytes)?;
         let name = format!("{}+{}", tag(&bytes), metrics.name);
         let [left, bottom, right, top] = metrics.bounds;
         let describe = file.add(format!(
@@ -87,7 +87,7 @@ impl Used {
              /FontDescriptor {describe} 0 R/CIDToGIDMap/Identity/W[0[{}]]>>",
             widths.trim_end()
         ));
-        let map = file.stream("", self.map().as_bytes());
+        let map = file.stream("", self.map().as_bytes())?;
         file.set(
             self.number,
             format!(

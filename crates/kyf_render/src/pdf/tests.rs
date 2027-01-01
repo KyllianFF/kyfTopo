@@ -163,7 +163,9 @@ fn drawn(sheet: &Sheet) -> Vec<(String, Vec<(f64, f64)>)> {
         }
     }
     let mut all = Vec::new();
-    walk(sheet.tree().unwrap().root(), &mut all);
+    for tree in sheet.trees(&never).unwrap() {
+        walk(tree.root(), &mut all);
+    }
     all
 }
 
@@ -420,4 +422,25 @@ fn au_hasard_le_fichier_se_lit_et_dit_ce_qui_est_dessine() {
         let own = read(std::slice::from_ref(&sheet), About::default());
         same_texts(&sheet, &own.texts(own.pages()[0]));
     }
+}
+
+/// Le titre et l'auteur se lisent dans les propriétés comme sur la feuille : aucun signe n'y retourne un texte, aucun n'y est caché.
+#[test]
+fn les_proprietes_n_ont_aucun_signe_cache() {
+    let sheets = [sheet(&network(), Paper::A4)];
+    let own = read(
+        &sheets,
+        About {
+            title: "plan\u{202e}fdp.exe\u{7}\u{2066}",
+            author: "a\u{0}b\tc\u{9f}",
+        },
+    );
+    let about = own.about();
+    assert_eq!((&*about["Title"], &*about["Author"]), ("planfdp.exe", "a b c"));
+    // Rien d'autre que ces signes : la propriété n'existe pas.
+    let about = About {
+        title: "\u{202e}\u{1}",
+        author: " ",
+    };
+    assert!(read(&sheets, about).about().is_empty());
 }

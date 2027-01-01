@@ -1,18 +1,35 @@
 //! Les objets d'un PDF, leur table, et la façon d'y écrire un nombre ou un texte.
 
+use crate::RenderError;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use std::fmt::{self, Write as _};
 use std::io::Write as _;
 
+/// Ce que l'on compresse entre deux demandes d'arrêt.
+const CHUNK: usize = 1 << 18;
+
 /// Un fichier en cours. Un objet se désigne par son numéro, à partir de 1.
-pub struct File {
+pub struct File<'a> {
+    /// Vrai si l'on y renonce.
+    stops: &'a dyn Fn() -> bool,
     objects: Vec<Vec<u8>>,
 }
 
-impl File {
-    pub fn new() -> Self {
-        Self { objects: Vec::new() }
+impl<'a> File<'a> {
+    pub fn new(stops: &'a dyn Fn() -> bool) -> Self {
+        Self {
+            stops,
+            objects: Vec::new(),
+        }
+    }
+
+    /// Arrête tout si l'on y a renoncé.
+    pub fn going(&self) -> Result<(), RenderError> {
+        if (self.stops)() {
+            return Err(RenderError::Stopped);
+        }
+        Ok(())
     }
 
     /// Un numéro, pour un objet que l'on écrira plus tard.
@@ -34,17 +51,20 @@ impl File {
     }
 
     /// Ajoute des octets compressés. `more` : ce que leur en-tête dit de plus.
-    pub fn stream(&mut self, more: &str, bytes: &[u8]) -> usize {
+    pub fn stream(&mut self, more: &str, bytes: &[u8]) -> Result<usize, RenderError> {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        // Écrire dans un vecteur n'échoue jamais.
-        let _ = encoder.write_all(bytes);
+        for part in bytes.chunks(CHUNK) {
+            self.going()?;
+            // Écrire dans un vecteur n'échoue jamais.
+            let _ = encoder.write_all(part);
+        }
         let packed = encoder.finish().unwrap_or_default();
         let head = format!("<<{more}/Filter/FlateDecode/Length {}>>stream\n", packed.len());
         let mut object = head.into_bytes();
         object.extend(packed);
         object.extend(b"\nendstream");
         self.objects.push(object);
-        self.objects.len()
+        Ok(self.objects.len())
     }
 
     /// Le fichier entier. `root` : son catalogue ; `info` : ce qu'il dit de lui-même.
