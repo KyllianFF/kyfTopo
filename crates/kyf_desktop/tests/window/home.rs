@@ -3,7 +3,6 @@
 use super::*;
 use kyf_app::files::{Drawing, Past, Recent, RecentId, ShelfJob, ShelfReply, VersionId, Whereabouts};
 use kyf_app::samples::Template;
-use std::sync::Condvar;
 
 #[path = "past.rs"]
 mod past;
@@ -1843,17 +1842,12 @@ fn quitter_les_versions_autrement() {
 /// Fermé avant que son plan n'arrive, un schéma le reçoit derrière l'accueil : son aperçu a ses câbles à leur place.
 #[test]
 fn un_schema_ferme_trop_vite_recoit_son_plan() {
-    // Le calcul attend que les deux schémas soient fermés : une durée ne suffirait pas sur un poste chargé.
-    static IS_CLOSED: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+    static IS_HELD: AtomicBool = AtomicBool::new(true);
     let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
     bench.window.state_mut().compute_with(|draft| {
-        let is_closed = IS_CLOSED.0.lock().unwrap();
-        drop(
-            IS_CLOSED
-                .1
-                .wait_while(is_closed, |is_closed| !*is_closed)
-                .unwrap(),
-        );
+        while IS_HELD.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         draft.compute()
     });
     // Deux à la suite, pour un seul calcul à la fois.
@@ -1868,18 +1862,59 @@ fn un_schema_ferme_trop_vite_recoit_son_plan() {
         let closed = window.state().tabs().closed_drafts();
         closed.filter(|tab| tab.session().draft().is_some()).count()
     };
-    assert_eq!(
-        late(&bench.window),
-        2,
-        "le calcul doit arriver après la fermeture"
-    );
-    *IS_CLOSED.0.lock().unwrap() = true;
-    IS_CLOSED.1.notify_all();
+    assert_eq!(late(&bench.window), 2);
+    let closed = bench.window.state().tabs().closed_drafts();
+    let old: Vec<_> = closed
+        .filter(|tab| tab.session().draft().is_some())
+        .map(|tab| Arc::downgrade(tab.session().plan()))
+        .collect();
+    IS_HELD.store(false, Ordering::Relaxed);
     bench.until("leurs plans", |window| late(window) == 0);
+    bench.until("rendre les anciens", |_| {
+        old.iter().all(|plan| plan.strong_count() == 0)
+    });
     for tab in bench.window.state().tabs().closed_drafts() {
         let session = tab.session();
         assert_eq!(**session.plan().document(), *session.document());
     }
+}
+
+/// Un calcul qui échoue ne prive que son schéma : ceux fermés avant lui reçoivent leur plan, et rien ne se recalcule sans fin.
+#[test]
+fn un_calcul_qui_echoue_laisse_leur_plan_aux_autres() {
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
+    // Trop lent pour arriver pendant l'essai : les trois sont fermés sans leur plan.
+    bench.window.state_mut().compute_with(|draft| {
+        std::thread::sleep(Duration::from_secs(60));
+        draft.compute()
+    });
+    for _ in 0..3 {
+        bench.key(CONTROL, Key::N);
+        bench.start_from(kyf_app::samples::template(Template::DataCenter).unwrap());
+        bench.change();
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+    }
+    let late = |window: &Window| {
+        let closed = window.state().tabs().closed_drafts();
+        closed
+            .map(|tab| tab.session().draft().is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(late(&bench.window), [true; 3]);
+    // Le dernier fermé se calcule d'abord : lui et le suivant échouent.
+    bench.window.state_mut().compute_with(|draft| {
+        assert!(RUNS.fetch_add(1, Ordering::Relaxed) >= 2, "panne voulue");
+        draft.compute()
+    });
+    bench.until("le plan du premier", |window| !late(window)[2]);
+    for _ in 0..50 {
+        bench.window.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(late(&bench.window), [true, true, false]);
+    assert_eq!(RUNS.load(Ordering::Relaxed), 3);
 }
 
 #[cfg(windows)]
