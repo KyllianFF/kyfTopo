@@ -1,6 +1,7 @@
 //! Le tiroir des propriétés et les fichiers : ce qui s'y tape est dans le fichier, et rien n'y change en lecture seule.
 
 use super::super::modify::focused;
+use super::super::port_addresses::drawn;
 use super::super::ports::{click_on, key};
 use super::super::properties::{alt_enter, enter, is_open, tab, value};
 use super::*;
@@ -160,6 +161,10 @@ fn en_lecture_seule_rien_ne_change() {
     // Les adresses des ports se lisent, sans croix ni bouton.
     click_on(window, "PC-101");
     window.run();
+    // Un exemple se lirait comme une adresse.
+    let drawn = drawn(window);
+    assert!(drawn.contains(&"Aucune".to_owned()), "{drawn:?}");
+    assert!(!drawn.iter().any(|text| text.starts_with("Exemple")), "{drawn:?}");
     let address = value(window, "Adresse du port Ethernet");
     assert_eq!(address, "10.0.10.101/24");
     enter(window, "Adresse du port Ethernet");
