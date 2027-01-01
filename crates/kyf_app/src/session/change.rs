@@ -4,15 +4,16 @@
 //! [`Session::receive`] en prend le résultat. Entre les deux, une autre action rend ce résultat périmé.
 
 use super::Session;
-use super::selection::existing;
+use super::pages::{Memories, Sheet, Turn, weight};
 use crate::focus::Target;
 use crate::plan::{Draft, Plan, Version};
 use crate::shortcuts::Action;
-use kyf_edit::{Command, Extra, Refusal, Report, Restored, Transaction};
+use kyf_edit::{Command, Extra, PageCommand, Refusal, Report, Transaction};
 use kyf_format::{Access, Forgotten, Kept};
 use kyf_layout::{Gesture, Hints, Lost};
-use kyf_model::{Device, Document, ModelError, ObjectId, Position};
+use kyf_model::{Change, Device, Document, Landing, ModelError, ObjectId, Patch, Position};
 use kyf_scene::{Point, Scene};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -68,12 +69,16 @@ impl From<ModelError> for Refused {
 
 /// Ce qu'un pas de l'historique a changé hors du document.
 ///
-/// Les routes : avec elles, annuler rend aussi le même dessin. `back` mène de la mémoire d'après le pas à celle d'avant, et
-/// `forth` l'inverse.
-#[derive(Debug, Default)]
+/// Les routes : avec elles, annuler rend aussi le même dessin, page par page.
+#[derive(Default)]
 pub(super) struct Aside {
-    back: Lost,
-    forth: Lost,
+    routes: Vec<(Sheet, Drawn)>,
+    /// La page que l'on regardait en le faisant, puis celle que l'on a regardée ensuite : annuler ramène à la première.
+    pages: Option<(Sheet, Sheet)>,
+    /// La seule page du document qui n'en écrit aucune, avant ou après.
+    lone: Option<Sheet>,
+    /// Les dessins de toutes les pages, avant et après : un retour à une version les change tous.
+    memories: Option<(Memories, Memories)>,
     /// Les mots inconnus du fichier que ce pas a remplacés.
     words: Forgotten,
     /// Tout ce que le fichier dit et qui ne se connaît pas, avant et après : un retour à une version le change en entier.
@@ -82,10 +87,30 @@ pub(super) struct Aside {
     from: Option<ObjectId>,
 }
 
+/// Ce qu'un pas a changé du dessin d'une page : `back` mène de la mémoire d'après le pas à celle d'avant, et `forth` l'inverse.
+#[derive(Default)]
+struct Drawn {
+    back: Lost,
+    forth: Lost,
+}
+
 impl Aside {
-    fn set_routes(&mut self, before: &Hints, after: &Hints) {
-        self.back = before.lost_in(after);
-        self.forth = after.lost_in(before);
+    fn set_routes(&mut self, page: Sheet, before: &Hints, after: &Hints) {
+        let drawn = Drawn {
+            back: before.lost_in(after),
+            forth: after.lost_in(before),
+        };
+        match self.routes.iter_mut().find(|(own, _)| *own == page) {
+            Some((_, own)) => *own = drawn,
+            None => self.routes.push((page, drawn)),
+        }
+    }
+
+    /// Ce qu'il a changé de cette page.
+    fn of(&self, page: Sheet) -> Option<&Drawn> {
+        self.routes
+            .iter()
+            .find_map(|(own, drawn)| (*own == page).then_some(drawn))
     }
 }
 
@@ -93,7 +118,11 @@ impl Extra for Aside {
     fn weight(&self) -> usize {
         let kept = self.kept.as_ref();
         let kept = kept.map_or(0, |(before, after)| before.weight() + after.weight());
-        (self.back.len() + self.forth.len()) * ROUTE_WEIGHT + self.words.weight() + kept
+        let routes = self.routes.iter();
+        let routes = routes.map(|(_, drawn)| drawn.back.len() + drawn.forth.len());
+        let memories = self.memories.as_ref();
+        let memories = memories.map_or(0, |(before, after)| weight(before) + weight(after));
+        (routes.sum::<usize>() + memories) * ROUTE_WEIGHT + self.words.weight() + kept
     }
 }
 
@@ -170,17 +199,27 @@ impl Session {
         if !self.kept.replaced_by(&patch).is_empty() || self.history.join(patch).is_err() {
             return self.play(command);
         }
-        self.change(next);
+        self.change(next, Turn::default());
         Ok(Some(report))
     }
 
-    /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé.
+    /// Supprime ce qui est choisi : un pas à annuler. Rend ce qui est parti, et ce qui reste parce qu'il est verrouillé. Un équipement
+    /// qui est aussi sur une autre page ne quitte que celle-ci.
     ///
     /// # Errors
     /// Un schéma en lecture seule : rien ne change.
     pub fn delete_selection(&mut self) -> Result<Report, Refused> {
         let objects = self.selection.clone();
         Ok(self.run(&Command::Delete { objects })?.1)
+    }
+
+    /// Supprime ce qui est choisi de toutes les pages. Rend la même chose que [`Session::delete_selection`].
+    ///
+    /// # Errors
+    /// Un schéma en lecture seule : rien ne change.
+    pub fn erase_selection(&mut self) -> Result<Report, Refused> {
+        let objects = self.selection.clone();
+        Ok(self.run(&Command::Pages(PageCommand::Erase { objects }))?.1)
     }
 
     /// Vrai s'il se modifie. Sinon, on le regarde seulement.
@@ -208,12 +247,31 @@ impl Session {
             return Ok((false, Report::default()));
         }
         self.can_change()?;
-        let Transaction { patch, report } = kyf_edit::plan(&self.document, command, &mut self.ids)?;
+        let page = self.page();
+        let Transaction { mut patch, report } =
+            kyf_edit::plan_on(&self.document, &self.sheet, page, command, &mut self.ids)?;
+        if let Command::Pages(PageCommand::Remove { page }) = command
+            && let Some(last) = self.document.pages().get(1 - page.min(&1))
+            && self.kept.knows(&last.id)
+        {
+            // Revenu à une seule page, le schéma n'écrit plus la sienne si elle n'a rien à dire. Son fichier, lui, en dit quelque chose.
+            let is_last = |change: &Change<kyf_model::Page>| {
+                change.after.is_none() && matches!(&change.before, Some((_, page)) if page.id == last.id)
+            };
+            patch.pages.retain(|change| !is_last(change));
+        }
         if patch.is_empty() {
-            return Ok((false, report));
+            return Ok((self.replace_word(command), report));
         }
         let next = self.document.apply(&patch)?;
-        let words = self.kept.replaced_by(&patch);
+        // La seule page du document qui n'en écrit aucune, avant ou après.
+        let lone = match command {
+            _ if self.document.pages().is_empty() => next.pages().first(),
+            Command::Pages(PageCommand::Remove { page }) => self.document.pages().get(1 - page.min(&1)),
+            _ => None,
+        };
+        let words = unsettled(&patch, [&self.document, &next], lone.map(|page| &page.id));
+        let words = self.kept.replaced_by(&words);
         if !words.is_empty() {
             Arc::make_mut(&mut self.kept).forget(&words);
         }
@@ -223,6 +281,8 @@ impl Session {
             Command::Attach { from, .. } => Some(from.clone()),
             _ => None,
         };
+        let turn = self.turn_for(command, &report, &next);
+        let (before, lone) = (self.pages.here(), turn.lone);
         self.history.revise(|done, _| {
             if let Some(step) = done {
                 step.words = words;
@@ -233,7 +293,13 @@ impl Session {
             // Ce qui n'a été vu que pendant un geste est à revoir : cette action l'a peut-être couvert.
             self.remember(Arc::new(memory));
         }
-        self.change(next);
+        self.change(next, turn);
+        let after = self.pages.here();
+        self.history.revise(|done, _| {
+            if let Some(step) = done {
+                (step.pages, step.lone) = (Some((before, after)), lone);
+            }
+        });
         if let Some(first) = report.added.first() {
             self.move_keyboard(&first.id);
             self.select_only(report.added.iter().map(|added| added.id.clone()));
@@ -243,6 +309,53 @@ impl Session {
             self.select_only([linked.id.clone()]);
         }
         Ok((true, report))
+    }
+
+    /// Où l'on va après cette commande, et ce qu'il faut en retenir.
+    fn turn_for(&self, command: &Command, report: &Report, next: &Document) -> Turn {
+        let Command::Pages(command) = command else {
+            return Turn::default();
+        };
+        // Montrer un équipement ailleurs ne fait pas quitter la page.
+        let new = report.paged.as_ref().and_then(|paged| paged.new.clone());
+        let new = new.filter(|_| !matches!(command, PageCommand::Show { .. }));
+        let lone = match command {
+            _ if self.document.pages().is_empty() => Some(self.pages.here()),
+            PageCommand::Remove { page } if next.pages().is_empty() => Some(self.sheet_at(1 - page.min(&1))),
+            _ => None,
+        };
+        let like = match command {
+            PageCommand::Duplicate { page } => Some(self.sheet_at(*page)),
+            _ => None,
+        };
+        Turn {
+            to: None,
+            new,
+            like,
+            lone,
+        }
+    }
+
+    /// Une commande qui ne change pas le document remplace pourtant une négociation que cette version ne connaît pas : l'écran n'en montrait
+    /// aucune de retenue, et « Non précisé » est un choix comme un autre. Un pas à annuler. Vrai si c'est fait.
+    fn replace_word(&mut self, command: &Command) -> bool {
+        let Command::SetLacp { bundle, .. } = command else {
+            return false;
+        };
+        let words = self.kept.unknown_negotiation(bundle);
+        if words.is_empty() {
+            return false;
+        }
+        Arc::make_mut(&mut self.kept).forget(&words);
+        let here = self.pages.here();
+        let aside = Aside {
+            words,
+            pages: Some((here, here)),
+            ..Aside::default()
+        };
+        self.history.push_with(Patch::default(), aside);
+        self.change((*self.document).clone(), Turn::default());
+        true
     }
 
     /// Vrai si ce schéma peut devenir celui-là, une de ses versions : il se modifie, et nous savons la réécrire.
@@ -261,24 +374,45 @@ impl Session {
         }
         self.cancel_drag();
         let mut aside = Aside::default();
-        aside.set_routes(&self.memory, &past.memory);
         if *self.kept != *past.kept {
             aside.kept = Some((Arc::clone(&self.kept), Arc::clone(&past.kept)));
         }
         let patch = self.document.changes_to(&past.document);
-        if patch.is_empty() && aside.kept.is_none() && aside.back.is_empty() && aside.forth.is_empty() {
+        if self.document.page_count().max(past.document.page_count()) > 1 {
+            return self.turn_back_to(past, patch, aside);
+        }
+        let here = self.pages.here();
+        aside.set_routes(here, &self.memory, &past.memory);
+        let is_drawn_same = |drawn: &Drawn| drawn.back.is_empty() && drawn.forth.is_empty();
+        if patch.is_empty() && aside.kept.is_none() && aside.of(here).is_none_or(is_drawn_same) {
             return Ok(false);
         }
         let next = self.document.apply(&patch)?;
         self.history.push_with(patch, aside);
         self.kept = Arc::clone(&past.kept);
         self.memory = Arc::clone(&past.memory);
-        self.change(next);
+        self.change(next, Turn::default());
         // Son plan est déjà fait : il se montre tout de suite.
-        if past.plan.version() == past.version {
-            self.version = past.version;
+        if past.plan.version() == past.seen {
+            (self.version, self.seen) = (past.version, past.seen);
             self.take_plan(Arc::clone(&past.plan));
         }
+        Ok(true)
+    }
+
+    /// La même chose, avec les dessins de toutes les pages.
+    fn turn_back_to(&mut self, past: &Self, patch: Patch, mut aside: Aside) -> Result<bool, Refused> {
+        if patch.is_empty() && aside.kept.is_none() {
+            return Ok(false);
+        }
+        let next = self.document.apply(&patch)?;
+        let before = self.pages.here();
+        // La page du seul des deux documents qui n'en écrit aucune.
+        aside.lone = (self.document.pages().is_empty() || next.pages().is_empty()).then_some(before);
+        self.kept = Arc::clone(&past.kept);
+        aside.memories = Some(self.draw_like(past, Arc::new(next)));
+        aside.pages = Some((before, self.pages.here()));
+        self.history.push_with(patch, aside);
         Ok(true)
     }
 
@@ -302,7 +436,7 @@ impl Session {
         self.history.shed(wanted)
     }
 
-    /// Annule le dernier pas. Le choix courant demeure, moins ce qui n'existe plus. S'il n'en reste rien et que ce pas avait posé un
+    /// Annule le dernier pas, en revenant à la page où il s'est fait. Le choix courant demeure, moins ce qui n'existe plus. S'il n'en reste rien et que ce pas avait posé un
     /// équipement déjà relié, celui d'où partait son câble redevient choisi. Faux s'il n'y en a pas, ou pendant un déplacement.
     ///
     /// # Errors
@@ -311,28 +445,28 @@ impl Session {
         if self.drag.is_some() {
             return Ok(false);
         }
-        let restored = self.history.undo(&self.document)?;
-        let (_, undone) = self.history.around();
-        let memory = undone.map(|step| (*self.memory).clone().with(&step.back));
-        if let Some(step) = undone.filter(|step| restored.is_some() && !step.words.is_empty()) {
-            Arc::make_mut(&mut self.kept).give_back(&step.words);
+        let Some(restored) = self.history.undo(&self.document)? else {
+            return Ok(false);
+        };
+        let mut from = None;
+        if let (_, Some(step)) = self.history.around() {
+            if !step.words.is_empty() {
+                Arc::make_mut(&mut self.kept).give_back(&step.words);
+            }
+            if let Some((before, _)) = &step.kept {
+                self.kept = Arc::clone(before);
+            }
+            from.clone_from(&step.from);
         }
-        if let Some((before, _)) = undone
-            .filter(|_| restored.is_some())
-            .and_then(|step| step.kept.as_ref())
-        {
-            self.kept = Arc::clone(before);
-        }
-        let from = undone.and_then(|step| step.from.clone());
-        let is_done = self.restore(restored, memory);
-        if let Some(from) = from.filter(|_| is_done && self.selection.is_empty()) {
+        self.restore(restored.document, true);
+        if let Some(from) = from.filter(|_| self.selection.is_empty()) {
             self.move_keyboard(&from);
             self.select_only([from]);
         }
-        Ok(is_done)
+        Ok(true)
     }
 
-    /// Refait le premier pas annulé. Le choix suit la même règle. Faux s'il n'y en a pas, ou pendant un déplacement.
+    /// Refait le premier pas annulé, en allant à la page qu'il montrait ensuite. Le choix suit la même règle. Faux s'il n'y en a pas, ou pendant un déplacement.
     ///
     /// # Errors
     /// Un défaut du programme : rien ne change.
@@ -340,36 +474,60 @@ impl Session {
         if self.drag.is_some() {
             return Ok(false);
         }
-        let restored = self.history.redo(&self.document)?;
-        let (done, _) = self.history.around();
-        let memory = done.map(|step| (*self.memory).clone().with(&step.forth));
-        if let Some(step) = done.filter(|step| restored.is_some() && !step.words.is_empty()) {
-            Arc::make_mut(&mut self.kept).forget(&step.words);
+        let Some(restored) = self.history.redo(&self.document)? else {
+            return Ok(false);
+        };
+        if let (Some(step), _) = self.history.around() {
+            if !step.words.is_empty() {
+                Arc::make_mut(&mut self.kept).forget(&step.words);
+            }
+            if let Some((_, after)) = &step.kept {
+                self.kept = Arc::clone(after);
+            }
         }
-        if let Some((_, after)) = done
-            .filter(|_| restored.is_some())
-            .and_then(|step| step.kept.as_ref())
-        {
-            self.kept = Arc::clone(after);
-        }
-        Ok(self.restore(restored, memory))
+        self.restore(restored.document, false);
+        Ok(true)
     }
 
-    fn restore(&mut self, restored: Option<Restored>, memory: Option<Hints>) -> bool {
-        let Some(restored) = restored else { return false };
-        if let Some(memory) = memory {
-            self.memory = Arc::new(memory);
+    /// Le document d'avant le pas qui vient de s'annuler, ou d'après celui qui vient de se refaire, avec les dessins de ses pages.
+    fn restore(&mut self, document: Document, is_undone: bool) {
+        let step = match self.history.around() {
+            (_, Some(step)) if is_undone => step,
+            (Some(step), _) if !is_undone => step,
+            _ => return self.change(document, Turn::default()),
+        };
+        let turn = Turn {
+            to: step
+                .pages
+                .map(|(before, after)| if is_undone { before } else { after }),
+            lone: step.lone,
+            ..Turn::default()
+        };
+        if let Some((before, after)) = &step.memories {
+            let memories = if is_undone { before.clone() } else { after.clone() };
+            return self.redraw(document, &memories, &turn);
         }
-        self.change(restored.document);
-        true
+        for (page, drawn) in &step.routes {
+            let lost = if is_undone { &drawn.back } else { &drawn.forth };
+            if *page == self.pages.here() {
+                self.memory = Arc::new((*self.memory).clone().with(lost));
+            } else if !lost.is_empty() {
+                self.pages.revise(*page, |hints| hints.clone().with(lost));
+            }
+        }
+        self.change(document, turn);
     }
 
-    /// Le document a changé. Le plan est encore l'ancien.
-    fn change(&mut self, document: Document) {
+    /// Le document a changé. Le plan est encore l'ancien, sauf sur une autre page.
+    fn change(&mut self, document: Document, turn: Turn) {
+        let was_lone = self.document.pages().is_empty();
         self.document = Arc::new(document);
         self.version = Version::next();
+        if self.turn(turn, was_lone) {
+            return;
+        }
         self.follow_again();
-        self.selection = existing(&self.document, self.selection.iter().cloned());
+        self.selection = self.existing(self.selection.iter().cloned());
         self.keep_current();
         self.trim_dropped();
         self.look_again();
@@ -379,12 +537,12 @@ impl Session {
     /// c'est lui qui se montre.
     fn trim_dropped(&mut self) {
         let Some(live) = &mut self.dropped else { return };
-        if self.document == *self.plan.document() {
+        if self.sheet == *self.plan.document() {
             self.dropped = None;
             return;
         }
-        let devices = self.document.devices().iter().map(|device| &device.id);
-        let links = self.document.links().iter().map(|link| &link.id);
+        let devices = self.sheet.devices().iter().map(|device| &device.id);
+        let links = self.sheet.links().iter().map(|link| &link.id);
         let own: HashSet<&str> = devices.chain(links).map(ObjectId::as_str).collect();
         for scene in [&mut live.still, &mut live.moving] {
             scene.items.retain(|item| own.contains(&*item.object));
@@ -406,14 +564,14 @@ impl Session {
         // Dans un agrégat, les autres câbles restent à leur place, et lui avec eux.
         let apart = self.apart.as_ref().and_then(|id| plan.target(id.as_str()));
         let apart = apart.filter(|target| self.objects(*target).len() == 1);
-        if live.is_none() && self.version == plan.version() {
+        if live.is_none() && self.seen == plan.version() {
             return apart.into_iter().collect();
         }
-        let own: HashSet<&ObjectId> = self.document.links().iter().map(|link| &link.id).collect();
+        let own: HashSet<&ObjectId> = self.sheet.links().iter().map(|link| &link.id).collect();
         let is_touched = |id: &ObjectId| live.is_some_and(|live| live.touches(id));
         let devices = plan.document().devices().iter().enumerate();
         let devices = devices
-            .filter(|(_, device)| self.document.rank(&device.id).is_none() || is_touched(&device.id))
+            .filter(|(_, device)| self.sheet.rank(&device.id).is_none() || is_touched(&device.id))
             .map(|(rank, _)| Target::Device(rank));
         let links = plan.document().links();
         let is_gone = |rank: usize| {
@@ -426,30 +584,41 @@ impl Session {
         let sets = sets
             .filter(|(_, cables)| cables.iter().all(|rank| is_gone(*rank)))
             .map(|(set, _)| Target::Cables(set));
-        devices.chain(cables).chain(sets).chain(apart).collect()
+        let exits = self.exits_aside(is_touched).map(Target::Exit);
+        devices
+            .chain(cables)
+            .chain(sets)
+            .chain(apart)
+            .chain(exits)
+            .collect()
     }
 
-    /// Le plan à calculer, si celui à l'écran n'est plus celui du document. Un seul calcul à la fois suffit : la session n'en
+    /// Le plan à calculer, si celui à l'écran n'est plus celui de la page. Un seul calcul à la fois suffit : la session n'en
     /// lance aucun et ne sait pas s'il y en a un en route.
     pub fn draft(&self) -> Option<Draft> {
-        let is_shown = self.version == self.plan.version() && self.follows_as(&self.plan);
-        (!is_shown).then(|| Draft {
-            version: self.version,
-            document: Arc::clone(&self.document),
+        let is_shown = self.seen == self.plan.version() && self.follows_as(&self.plan);
+        (!is_shown).then(|| self.drafted())
+    }
+
+    /// De quoi calculer le plan de la page regardée.
+    pub(super) fn drafted(&self) -> Draft {
+        Draft {
+            version: self.seen,
+            document: Arc::clone(&self.sheet),
             memory: Arc::clone(&self.memory),
             following: self.following.clone(),
-        })
+        }
     }
 
     /// Vrai si ce plan suit le même VLAN.
-    fn follows_as(&self, plan: &Plan) -> bool {
+    pub(super) fn follows_as(&self, plan: &Plan) -> bool {
         plan.following().map(|own| own.vlan.number) == self.followed()
     }
 
     /// Prend un plan calculé, qui remplace l'ancien d'un coup. Faux s'il est périmé, ou déjà là : il est jeté, et
     /// [`Session::draft`] dit s'il en faut un autre.
     pub fn receive(&mut self, plan: Plan) -> bool {
-        let is_wanted = plan.version() == self.version && self.follows_as(&plan);
+        let is_wanted = plan.version() == self.seen && self.follows_as(&plan);
         if !is_wanted || self.draft().is_none() {
             return false;
         }
@@ -467,23 +636,31 @@ impl Session {
         // Les rangs du nouveau plan sont ceux d'un autre document.
         self.hovered = self.hovered.and_then(|target| self.plan.since(&before)(target));
         self.look_again();
+        self.first_look();
     }
 
     /// Le dessin de ce document est mieux connu : les deux pas voisins, qui en partent, sont refaits pour lui.
-    fn remember(&mut self, memory: Arc<Hints>) {
+    pub(super) fn remember(&mut self, memory: Arc<Hints>) {
         let before = std::mem::replace(&mut self.memory, memory);
         let memory = &*self.memory;
         if before.lost_in(memory).is_empty() && memory.lost_in(&before).is_empty() {
             return;
         }
+        let here = self.pages.here();
+        // Un retour à une version garde les dessins entiers : il n'a rien à revoir.
+        let is_own = |step: &&mut Aside| step.memories.is_none();
+        let with = |lost: Option<&Lost>| match lost {
+            Some(lost) => (*before).clone().with(lost),
+            None => (*before).clone(),
+        };
         self.history.revise(|done, undone| {
-            if let Some(step) = done {
-                let past = (*before).clone().with(&step.back);
-                step.set_routes(&past, memory);
+            if let Some(step) = done.filter(is_own) {
+                let past = with(step.of(here).map(|own| &own.back));
+                step.set_routes(here, &past, memory);
             }
-            if let Some(step) = undone {
-                let next = (*before).clone().with(&step.forth);
-                step.set_routes(memory, &next);
+            if let Some(step) = undone.filter(is_own) {
+                let next = with(step.of(here).map(|own| &own.forth));
+                step.set_routes(here, memory, &next);
             }
         });
     }
@@ -496,17 +673,17 @@ impl Session {
     pub fn start_drag(&mut self, objects: Vec<ObjectId>) -> Result<bool, Refused> {
         self.can_change()?;
         kyf_edit::reach(&self.document, &objects, Position::default())?;
-        let can_move = |id: &ObjectId| self.document.device(id).is_some_and(|device| !device.locked);
+        let can_move = |id: &ObjectId| self.sheet.device(id).is_some_and(|device| !device.locked);
         let objects: Vec<ObjectId> = objects.into_iter().filter(can_move).collect();
         let mut touched: HashSet<ObjectId> = objects.iter().cloned().collect();
         if touched.is_empty() || self.drag.is_some() {
             return Ok(false);
         }
-        let links = self.document.links().iter();
+        let links = self.sheet.links().iter();
         let links = links.filter(|link| touched.contains(&link.a.device) || touched.contains(&link.b.device));
         let links: Vec<ObjectId> = links.map(|link| link.id.clone()).collect();
         touched.extend(links);
-        let (mut gesture, still) = Gesture::new(&self.document, &self.memory, &objects);
+        let (mut gesture, still) = Gesture::new(&self.sheet, &self.memory, &objects);
         let by = Point::default();
         let frame = gesture.frame(by);
         let live = Live {
@@ -533,7 +710,7 @@ impl Session {
         let Some(drag) = &mut self.drag else {
             return Ok(false);
         };
-        let by = kyf_edit::reach(&self.document, &drag.objects, Position { x: by.x, y: by.y })?;
+        let by = kyf_edit::reach(&self.sheet, &drag.objects, Position { x: by.x, y: by.y })?;
         let by = Point::new(by.x, by.y);
         if by == drag.live.by {
             return Ok(false);
@@ -591,8 +768,8 @@ impl Session {
 
     /// Les équipements que le plan ne montre pas encore : arrivés, ou revenus. Vide une fois le plan à jour.
     pub fn arriving(&self) -> impl Iterator<Item = &Device> {
-        let is_late = self.version != self.plan.version();
-        let devices = self.document.devices().iter().filter(move |_| is_late);
+        let is_late = self.seen != self.plan.version();
+        let devices = self.sheet.devices().iter().filter(move |_| is_late);
         devices.filter(|device| self.plan.document().rank(&device.id).is_none())
     }
 
@@ -606,4 +783,42 @@ impl Session {
         let drag = self.drag.as_ref().map(|drag| &drag.live);
         drag.or(self.dropped.as_ref())
     }
+}
+
+/// La même différence, pour les mots inconnus du fichier : un câble qui dit une autre page y laisse son palier, même celui que nous ne
+/// connaissons pas. Il valait pour cette page-là, et pour aucune autre.
+///
+/// `lone` : la seule page de celui des deux documents qui n'en écrit aucune.
+fn unsettled<'a>(
+    patch: &'a Patch,
+    [before, after]: [&Document; 2],
+    lone: Option<&ObjectId>,
+) -> Cow<'a, Patch> {
+    fn home<'a>(
+        document: &'a Document,
+        page: Option<&ObjectId>,
+        lone: Option<&'a ObjectId>,
+    ) -> Option<&'a ObjectId> {
+        let page = document.pages().get(document.page_rank(page)?);
+        page.map(|page| &page.id).or(lone)
+    }
+    let moves = |change: &Change<kyf_model::Link>| {
+        let (Some((_, from)), Some((_, to))) = (&change.before, &change.after) else {
+            return false;
+        };
+        home(before, from.page.as_ref(), lone) != home(after, to.page.as_ref(), lone)
+    };
+    if patch.pages.is_empty() || !patch.links.iter().any(moves) {
+        return Cow::Borrowed(patch);
+    }
+    let mut patch = patch.clone();
+    for change in patch.links.iter_mut().filter(|change| moves(change)) {
+        if let (Some((_, from)), Some((_, to))) = (&mut change.before, &mut change.after) {
+            // Seule compte leur différence.
+            from.landing = to.landing.is_none().then_some(Landing::Horizontal(0.0));
+            // Le palier qui l'attend se cherche par sa page, même si le schéma n'en écrit plus aucune.
+            to.page = home(after, to.page.as_ref(), lone).cloned();
+        }
+    }
+    Cow::Owned(patch)
 }

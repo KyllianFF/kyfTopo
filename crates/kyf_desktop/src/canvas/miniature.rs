@@ -1,6 +1,6 @@
 //! La petite image d'un schéma : ses câbles et ses équipements, sans leurs noms.
 
-use super::{Brush, Mesh, Screen, WHOLE};
+use super::{Brush, Faded, Mesh, Screen};
 use crate::drawings::Drawings;
 use crate::relief::Relief;
 use crate::theme::{Palette, strong};
@@ -55,7 +55,7 @@ impl Miniatures {
         painter.rect_filled(rect, 0, crate::theme::color(colors, kyf_scene::Token::Plan));
         let items = || {
             let items = session.scene().items.iter();
-            items.filter(|item| !matches!(item.shape, Shape::Label(_)))
+            items.filter(|item| !matches!(item.shape, Shape::Label(_) | Shape::Exit(_)))
         };
         let whole = View::default();
         let places = items().filter_map(|item| item.on_screen(&whole));
@@ -75,20 +75,23 @@ impl Miniatures {
                 center.y - f64::from(rect.height()) / 2.0 / zoom,
             ),
         };
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         self.drawings.learn(devices.iter().map(|device| &*device.kind));
         let is_drawn = devices.len() <= DRAWN && zoom >= LEAST;
         let mut brush = self.brush(&ctx, rect, view);
         let is_cable = |item: &&kyf_scene::Item| !matches!(item.shape, Shape::Icon { .. });
         brush.layer(items().filter(is_cable).map(|item| (item, None, 1.0)));
         for item in items() {
-            let Shape::Icon { kind, rect: place } = &item.shape else {
+            let Shape::Icon {
+                kind, rect: place, ..
+            } = &item.shape
+            else {
                 continue;
             };
             let side = (place.width() * zoom) as f32;
             let side = SIDES.into_iter().find(|one| *one >= side).unwrap_or(SIDES[2]);
             if !is_drawn {
-                brush.drawing(kind, place, None, WHOLE);
+                brush.drawing(kind, place, None, None, Faded::NOT);
                 continue;
             }
             brush.flush();
@@ -115,9 +118,11 @@ impl Miniatures {
             focus: &self.focus,
             relief: &self.relief,
             drawings: &mut self.drawings,
+            exit: None,
             moving: false,
             still: true,
             shapes: Vec::new(),
+            signs: Vec::new(),
             quads: Mesh::default(),
             points: Vec::new(),
             steps: Vec::new(),
@@ -128,7 +133,7 @@ impl Miniatures {
     /// d'eux. Un nom qui en couvrirait un autre va à côté de son dessin, ou ne s'écrit pas.
     pub fn paint_named(&mut self, painter: &egui::Painter, rect: Rect, session: &Session) {
         let ctx = painter.ctx().clone();
-        let devices = session.document().devices();
+        let devices = session.sheet().devices();
         if devices.len() > DRAWN {
             self.begin(&ctx);
             self.paint(painter, rect, session);

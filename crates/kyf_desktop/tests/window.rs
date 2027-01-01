@@ -37,6 +37,12 @@ mod attach;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/blanks.rs"]
+mod blanks;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/cable.rs"]
 mod cable;
 #[allow(
@@ -67,6 +73,12 @@ mod follow;
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"
 )]
+#[path = "window/inventory.rs"]
+mod inventory;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
 #[path = "window/legend.rs"]
 mod legend;
 #[path = "window/link.rs"]
@@ -83,6 +95,18 @@ mod modify;
 mod names;
 #[path = "window/natural.rs"]
 mod natural;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/page_list.rs"]
+mod page_list;
+#[allow(
+    clippy::unwrap_used,
+    reason = "un module d'essai : ses fonctions d'aide aussi"
+)]
+#[path = "window/pages.rs"]
+mod pages;
 #[allow(
     clippy::unwrap_used,
     reason = "un module d'essai : ses fonctions d'aide aussi"

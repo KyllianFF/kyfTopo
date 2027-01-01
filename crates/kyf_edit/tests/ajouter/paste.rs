@@ -3,8 +3,9 @@
 use crate::{at, copy, done, empty, id, ids, line, named, names, refused};
 use kyf_edit::{Clip, Command, Counted, Ids, MAX_STEPS, Refusal};
 use kyf_model::{
-    Aggregate, Device, Document, End, Interface, Landing, Link, MAX_ALL_WAYPOINTS, MAX_COORDINATE, MAX_NAME,
-    MAX_OBJECTS, MAX_WAYPOINTS, Medium, ObjectId, PortDetails, noted,
+    Aggregate, Criticality, Device, DeviceDetails, Document, End, Interface, Landing, Link,
+    MAX_ALL_WAYPOINTS, MAX_COORDINATE, MAX_NAME, MAX_OBJECTS, MAX_WAYPOINTS, Medium, Member, ObjectId,
+    PortDetails, Status, noted,
 };
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -221,6 +222,55 @@ fn une_copie_cite_ses_propres_ports_et_n_a_aucune_adresse() {
     assert_eq!(details(0), Some(only("x", Some(&ports[1].id))));
     assert_eq!(details(1), Some(only("y", None)));
     assert_eq!(details(2), None);
+}
+
+/// Une copie est une autre machine : elle n'a pas les numéros de l'original. Déplacé, l'original garde tout.
+#[test]
+fn une_copie_n_a_ni_numero_ni_nom_d_hote_mais_garde_le_reste() {
+    let member = |serial: &str| Member {
+        name: "Membre 1".to_owned(),
+        model: "C9300".to_owned(),
+        serial: serial.to_owned(),
+    };
+    let own = |serial: &str, asset_tag: &str, hostname: &str| DeviceDetails {
+        hostname: hostname.to_owned(),
+        serial: serial.to_owned(),
+        asset_tag: asset_tag.to_owned(),
+        role: "Accès".to_owned(),
+        status: Status::Planned,
+        criticality: Some(Criticality::Important),
+        vendor: "Cisco".to_owned(),
+        model: "C9200L".to_owned(),
+        system: "IOS XE".to_owned(),
+        site: "Nantes".to_owned(),
+        room: "Local".to_owned(),
+        rack: "B2".to_owned(),
+        rack_unit: "U18".to_owned(),
+        members: vec![member(serial)],
+        ..DeviceDetails::default()
+    };
+    let mut devices = named(&["A", "B"]).devices().to_vec();
+    devices[0].details = noted(own("FCW0000X0AA", "RES-1", "sw-a"));
+    // Le second n'a que des numéros : sa copie n'a plus rien à dire.
+    devices[1].details = noted(DeviceDetails {
+        serial: "FCW0000X0BB".to_owned(),
+        ..DeviceDetails::default()
+    });
+    let start = Document::new("Essai", devices, vec![]).unwrap();
+    let clip = Arc::new(copy(&start, "n0 n1"));
+    for command in [duplicate("n0 n1"), paste(&clip, 0.0, 400.0)] {
+        let next = done(&start, &command, &mut Ids::seeded(1)).0;
+        assert_eq!(next.devices()[..2], *start.devices());
+        assert_eq!(next.devices()[2].details.as_deref(), Some(&own("", "", "")));
+        assert_eq!(next.devices()[3].details, None);
+    }
+    let moved = Command::Move {
+        objects: ids("n0 n1"),
+        by: at(0.0, 50.0),
+    };
+    let next = done(&start, &moved, &mut Ids::seeded(1)).0;
+    let details = |document: &Document| [0, 1].map(|rank| document.devices()[rank].details.clone());
+    assert_eq!(details(&next), details(&start));
 }
 
 /// Un point ignoré qui cite un objet parti ne se met pas à parler d'un nouveau.

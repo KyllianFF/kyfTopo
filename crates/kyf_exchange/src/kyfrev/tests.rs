@@ -1,6 +1,7 @@
 use super::*;
 use kyf_model::{
-    Color, LabelSettings, MAX_VLANS, PortKind, PortMode, PortNature, PortRole, Speed, VlanId, VlanLabels,
+    Color, LabelSettings, Lacp, MAX_VLANS, PortKind, PortMode, PortNature, PortRole, Speed, VlanId,
+    VlanLabels,
 };
 
 const SIEGE: &[u8] = include_bytes!("../../../../assets/samples/siege.json");
@@ -542,6 +543,44 @@ fn ce_qui_se_branche_sur_une_interface_est_repris() {
     }
     let (off, _) = port(r#", "admin": "desactive", "multiConnexion": true"#);
     assert!(off.disabled && off.shared);
+}
+
+/// LACP est repris quand le fichier le dit, avec le bout qu'il dit. « statique » est ce que kyfRev écrit d'office : il ne dit rien.
+#[test]
+fn la_negociation_d_un_agregat_est_reprise() {
+    let read = |fields: &str| {
+        let import = read_text(&format!(
+            r#"{{ "format": 4, "equipements": [{{ "id": "a", "interfaces": [{{ "id": "1" }}] }}],
+                "agregats": [{{ "id": "g", "equipement": "a", "membres": ["1"]{fields} }}] }}"#
+        ))
+        .unwrap();
+        let count = |omission| import.report.count(omission);
+        let told = [Omission::GuessedNegotiations, Omission::UnsaidNegotiations].map(count);
+        let lacp = import.document.aggregates()[0].lacp;
+        (lacp, count(Omission::LabelDetails), told)
+    };
+    // Ce qui est noté actif sans que le fichier le dise, puis ce que kyfRev écrit d'office, se dit.
+    let (known, guessed, unsaid) = ([0, 0], [1, 0], [0, 1]);
+    let (active, passive) = (Some(Lacp::Active), Some(Lacp::Passive));
+    for (fields, wanted) in [
+        ("", (None, 0, known)),
+        (r#", "mode": "", "lacp": null"#, (None, 0, known)),
+        (r#", "mode": "statique""#, (None, 0, unsaid)),
+        // Un reste d'un choix d'avant.
+        (r#", "mode": "statique", "lacp": "passif""#, (None, 0, unsaid)),
+        (r#", "mode": "lacp""#, (active, 0, guessed)),
+        (r#", "mode": "lacp", "lacp": """#, (active, 0, guessed)),
+        (r#", "mode": "lacp", "lacp": "actif""#, (active, 0, known)),
+        (r#", "mode": "lacp", "lacp": "passif""#, (passive, 0, known)),
+        (r#", "lacp": "passif""#, (passive, 0, known)),
+        // Un mot inconnu se compte, et ne fait rien inventer.
+        (r#", "mode": "pagp""#, (None, 1, known)),
+        (r#", "mode": "pagp", "lacp": "actif""#, (None, 1, known)),
+        (r#", "mode": "lacp", "lacp": "lent""#, (active, 1, guessed)),
+        (r#", "mode": 4, "lacp": {}"#, (None, 1, known)),
+    ] {
+        assert_eq!(read(fields), wanted, "{fields}");
+    }
 }
 
 /// Deux équipements ; le premier a ces interfaces.

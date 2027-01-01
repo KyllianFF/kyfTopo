@@ -362,6 +362,10 @@ pub struct RawAggregate {
     #[serde(default)]
     pub vlan: Loose<RawVlans>,
     #[serde(default)]
+    pub mode: Loose<Box<str>>,
+    #[serde(default)]
+    pub lacp: Loose<Box<str>>,
+    #[serde(default)]
     pub membres: List<Loose<Box<str>>, MAX_MEMBERS>,
 }
 

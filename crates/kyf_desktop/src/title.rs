@@ -183,6 +183,13 @@ impl Title {
         self.wants_menu |= is_asked;
     }
 
+    /// Elle ne se voit pas à cette image : un clic en haut de la fenêtre ne la déplace plus.
+    pub fn hide(&mut self) {
+        (self.zones, self.loupe, self.more) = (Zones::default(), None, None);
+        // Alt+Espace ne s'ouvre pas ici, ni à retardement en sortant.
+        self.wants_menu = false;
+    }
+
     /// Vrai une fois si l'on vient de demander le menu de la fenêtre.
     pub fn take_menu(&mut self) -> bool {
         std::mem::take(&mut self.wants_menu)

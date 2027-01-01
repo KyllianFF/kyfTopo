@@ -234,10 +234,13 @@ impl App {
                 Ask::Write(typed) => _ = self.write(typed, false, ui.ctx()),
                 Ask::Clear(port) => self.clear_address(port, ui.ctx()),
                 Ask::Play(command) => self.play_ports(&command, ui.ctx()),
+                Ask::Also(on) => self.show_also(on, ui.ctx()),
+                Ask::Erase => self.erase(ui.ctx()),
                 Ask::Deed(deed) => self.do_deed(ui, deed, bars),
                 Ask::Vlans => self.open_vlans(ui),
                 Ask::Go(id) => {
                     self.keep_field(ui.ctx());
+                    self.page_of(&id, ui.ctx());
                     self.session_mut().reveal(&id);
                     self.give_keyboard(ui, &id, bars);
                 }
@@ -317,6 +320,7 @@ impl App {
         if let Some(Named { device, name, .. }) = self.rename.leave(ctx, usize::MAX) {
             let _ = self.session_mut().play(&Command::Rename { device, name });
         }
+        self.keep_page_name(ctx);
         self.keep_field(ctx);
         self.keep_vlans(ctx, false);
     }
@@ -436,6 +440,10 @@ impl App {
                     Some(one_line(one.address))
                 }),
                 details::Field::Address => own().and_then(|own| own.address.map(one_line)),
+                details::Field::Detail(text) => document
+                    .device(&typed.device)
+                    .map(|device| details::text_of(device, *text)),
+                details::Field::Details(text, devices) => details::common(document, devices, *text),
                 details::Field::PortName(_) => self.port_of(&typed).map(|port| port.name),
                 details::Field::PortSpeed(_) => self.port_of(&typed).map(|port| port.speed),
                 details::Field::PortUntagged(_) => self.port_of(&typed).map(|port| port.untagged),

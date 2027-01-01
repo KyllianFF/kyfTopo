@@ -30,6 +30,8 @@ mod importing;
 mod kept;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "presenting.rs"]
+pub(super) mod presenting;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]
@@ -764,6 +766,23 @@ fn un_port_change_se_retrouve_dans_le_fichier() {
         ..link.clone()
     };
     assert_eq!(same, before);
+}
+
+/// Enregistrer garde ce qui se tape : une espace dans un champ où les deux bouts diffèrent n'en efface aucun, dans le fichier non plus.
+#[test]
+fn enregistrer_sur_un_champ_vide_garde_les_deux_bouts() {
+    for blank in [" ", ","] {
+        let mut bench = Bench::with(builder(Theme::Light, [1280.0, 800.0], 1.0), Sample::Siege);
+        let path = bench.folder.at("Siege.kyftopo");
+        let window = &mut bench.window;
+        super::blanks::differing(window);
+        let before = window.state().session().document().clone();
+        super::blanks::into(window, "VLAN tagués");
+        letters(window, blank);
+        bench.save_as(&path);
+        assert_eq!(*bench.window.state().session().document(), before, "{blank:?}");
+        assert_eq!(read(&path), before, "{blank:?}");
+    }
 }
 
 /// Critères 22 à 25.
@@ -1698,24 +1717,34 @@ fn en_lecture_seule_rien_ne_change_et_chaque_geste_repond() {
     bench.folder.lock("Protege.kyftopo", false);
 }
 
-/// GARDE : un schéma de plusieurs pages se regarde, et la fenêtre dit pourquoi il ne se modifie pas.
+/// Un schéma de plusieurs pages s'ouvre sur la première, et se modifie. Ce qui est aussi sur une autre page y reste.
 #[test]
-fn un_schema_de_plusieurs_pages_se_regarde_et_le_dit() {
+fn un_schema_de_plusieurs_pages_se_modifie() {
     let pages = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
     let mut bench = Bench::new();
     let path = bench.folder.at("Pages.kyftopo");
     std::fs::write(&path, pages).unwrap();
     bench.open(&[&path]);
-    assert!(matches!(state(&bench.window), State::ReadOnly(Lock::NotYet(_))));
-    assert!(shows(&bench.window, "Ce schéma a 3 pages"));
-    assert_eq!(bench.window.state().session().document().devices().len(), 3);
+    assert_eq!(state(&bench.window), State::Saved);
+    let count = |bench: &Bench| {
+        let session = bench.window.state().session();
+        (
+            session.sheet().devices().len(),
+            session.document().devices().len(),
+        )
+    };
+    let (shown, all) = count(&bench);
+    assert!(shown == 3 && all > 3);
     bench.key(CONTROL, Key::A);
     bench.key(Modifiers::NONE, Key::Delete);
     bench.window.run();
     let said = message(&bench.window);
-    assert!(said.contains("cette version de kyfTopo ne peut pas"), "{said}");
-    assert_eq!(bench.window.state().session().document().devices().len(), 3);
-    assert_eq!(std::fs::read(&path).unwrap(), pages);
+    assert!(said.contains("de cette page"), "{said}");
+    let (left, rest) = count(&bench);
+    assert!(left < shown && rest >= all - shown);
+    bench.key(CONTROL, Key::Z);
+    bench.window.run();
+    assert_eq!(count(&bench), (shown, all));
 }
 
 #[test]

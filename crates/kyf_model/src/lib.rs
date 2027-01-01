@@ -3,6 +3,7 @@
 //! Ce crate ne connaît ni fichier, ni dessin, ni interface.
 
 mod areas;
+mod beyond;
 mod details;
 mod notes;
 mod pages;
@@ -13,6 +14,7 @@ mod size;
 mod text;
 
 pub use areas::{Area, AreaKind, AreaShape, Extent, MAX_AREA_NAME, MAX_SIDE, MIN_SIDE};
+pub use beyond::{Beyond, Lead};
 pub use details::{
     Cited, Criticality, Detail, DetailMut, DeviceDetails, Ignored, Lacp, LinkDetails, MAX_CITED, MAX_DETAIL,
     MAX_IGNORED, MAX_LENGTH, MAX_LONG_DETAIL, MAX_PORT_ADDRESSES, MAX_PROPERTIES, MAX_PROPERTY_NAME,
@@ -370,7 +372,7 @@ pub struct Aggregate {
     pub members: Vec<ObjectId>,
     /// Ses VLAN. Ils remplacent ceux de ses interfaces, même s'il n'en a pas.
     pub vlans: Option<PortVlans>,
-    /// Comment il se négocie ; `None` : il est statique.
+    /// Comment il se négocie ; `None` : ce n'est pas dit.
     pub lacp: Option<Lacp>,
 }
 
@@ -659,6 +661,8 @@ pub struct Document {
     description: String,
     view: View,
     ignored: Vec<Ignored>,
+    /// Ce que montre des autres celui d'une page : voir [`Document::on_page`].
+    beyond: Option<Arc<Beyond>>,
     index: HashMap<ObjectId, usize>,
     sizes: Sizes,
 }
@@ -830,6 +834,7 @@ impl Document {
             description: String::new(),
             view: View::default(),
             ignored: Vec::new(),
+            beyond: None,
             index,
             sizes: Sizes {
                 objects: size,

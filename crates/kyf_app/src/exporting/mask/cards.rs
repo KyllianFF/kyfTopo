@@ -1,0 +1,187 @@
+//! Les adresses matérielles d'un texte déjà ramené à ses signes simples, dans toutes leurs écritures : « 02:00:5e:10:00:01 »,
+//! « 0200.5e10.0001 », « 02005e-100001 », « 02005e100001 ».
+//!
+//! Séparée en paires ou en groupes de quatre, elle se reconnaît à sa forme. D'un seul tenant, ou en deux moitiés, ce peut être un mot, une
+//! date ou un numéro de client : elle doit mêler lettres et chiffres, commencer comme celles d'un fabricant courant, ou suivre « MAC ».
+
+use super::GAP;
+
+/// Une adresse a six paires de chiffres, ou davantage : huit pour une baie de stockage.
+const PAIRS: usize = 6;
+/// Ses groupes de quatre.
+const QUADS: usize = 3;
+/// La plus longue d'un seul tenant : huit paires.
+const LONGEST: usize = 16;
+/// Comment commencent celles qui n'ont que des chiffres : presque tous les fabricants, puis les machines virtuelles de QEMU. Une date ou un
+/// numéro de téléphone avec son pays ne commencent pas ainsi.
+const STARTS: [&str; 2] = ["0", "525400"];
+/// Des mots qui n'ont que des lettres de « a » à « f », et qu'un nombre peut suivre : « Façade-202701 ».
+const WORDS: [&str; 7] = ["accede", "bebe", "cafe", "decade", "efface", "facade", "face"];
+
+/// Un endroit où une adresse peut commencer.
+struct Start {
+    /// Son premier chiffre, après « 0x » s'il y est.
+    at: usize,
+    /// Le début des signes hexadécimaux où elle est prise.
+    head: usize,
+    before: Option<char>,
+    /// « MAC » ou « 0x » l'annonce.
+    is_told: bool,
+    /// Un chiffre juste après un mot : « SW02… », « Core02… ».
+    is_seam: bool,
+}
+
+impl Start {
+    fn of(text: &[char], start: usize) -> Self {
+        let gap = text[..start].iter().rev();
+        let gap = gap.take_while(|sign| !sign.is_alphanumeric()).count();
+        let is_named = gap <= GAP && text[..start - gap].ends_with(&['m', 'a', 'c']);
+        let is_free = !text[..start].last().is_some_and(|sign| sign.is_alphanumeric());
+        let has_mark = text[start..].starts_with(&['0', 'x']) && (is_free || is_named);
+        let at = if has_mark { start + 2 } else { start };
+        let before = text[..at].last().copied();
+        let head = at - hex(text[..at].iter().rev());
+        let is_digit = text.get(at).is_some_and(char::is_ascii_digit);
+        Self {
+            at,
+            head,
+            before,
+            is_told: has_mark || is_named,
+            is_seam: is_digit
+                && before.is_some_and(char::is_alphabetic)
+                && text[head..at].iter().all(|sign| sign.is_alphabetic()),
+        }
+    }
+
+    /// Vrai si une lettre ou un chiffre la touche, sans que rien ne dise où elle commence.
+    fn is_glued(&self) -> bool {
+        self.before.is_some_and(char::is_alphanumeric) && !self.is_told && !self.is_seam
+    }
+
+    /// Vrai si elle est au milieu d'autres signes hexadécimaux.
+    fn is_inside(&self) -> bool {
+        self.is_glued() && self.head < self.at
+    }
+
+    /// Vrai si ce qui commence là continue une adresse IPv6 : « 2001:db8: » la précède. Le « face: » d'« Interface: » n'en est pas une.
+    fn goes_on(&self, text: &[char]) -> bool {
+        let Some(rest) = text[..self.head].strip_suffix(&[':']) else {
+            return false;
+        };
+        let size = hex(rest.iter().rev());
+        let is_word = rest[..rest.len() - size]
+            .last()
+            .is_some_and(|sign| sign.is_alphanumeric());
+        (1..=4).contains(&size) && !is_word && !self.is_told
+    }
+}
+
+/// Combien de ces signes, d'affilée, sont des chiffres hexadécimaux.
+fn hex<'a>(signs: impl Iterator<Item = &'a char>) -> usize {
+    signs.take_while(|sign| sign.is_ascii_hexdigit()).count()
+}
+
+/// La même chose à partir de là. Au-delà de la plus longue adresse, le compte ne dit plus rien.
+fn run(text: &[char], at: usize) -> usize {
+    hex(text.get(at..).unwrap_or_default().iter().take(LONGEST + 1))
+}
+
+/// La fin de l'adresse matérielle qui commence à ce signe.
+pub(super) fn card_end(text: &[char], start: usize) -> Option<usize> {
+    // Ce qui suit regarde en arrière : seulement là où une adresse peut commencer.
+    if !matches!(run(text, start), 1 | 2 | 4 | 6 | 12 | LONGEST) {
+        return None;
+    }
+    let own = Start::of(text, start);
+    let size = run(text, own.at);
+    let end = own.at + size;
+    let mark = text.get(end).copied();
+    let mark = mark.filter(|sign| matches!(sign, ':' | '-' | '.' | '_' | ' '));
+    match (size, mark) {
+        (12 | LONGEST, _) => (!own.is_inside() && is_card(text, &own, end)).then_some(end),
+        (6, Some(_)) => {
+            let last = end + 1 + 6;
+            let fits = run(text, end + 1) == 6 && !own.is_inside();
+            (fits && is_card(text, &own, last)).then_some(last)
+        }
+        (4, Some(mark)) => quads_end(text, &own, mark),
+        (1 | 2, Some(mark)) => pairs_end(text, &own, mark),
+        _ => None,
+    }
+}
+
+fn pairs_end(text: &[char], own: &Start, mark: char) -> Option<usize> {
+    // « 2:0:5e:10:0:1 » : macOS n'écrit pas les zéros.
+    let least = if mark == ':' { 1 } else { 2 };
+    let (mut count, mut end) = (1, own.at + run(text, own.at));
+    if end - own.at < least || mark == ':' && own.goes_on(text) {
+        return None;
+    }
+    while text.get(end) == Some(&mark) {
+        let size = run(text, end + 1);
+        let last = end + 1 + size.min(2);
+        // « 01eth0 » finit une adresse, « 2027 » non.
+        let is_cut = size > 2 && text[last].is_alphabetic();
+        if size < least || size > 2 && !is_cut {
+            break;
+        }
+        (count, end) = (count + 1, last);
+        if is_cut {
+            break;
+        }
+    }
+    // « Code-02-00… » a une paire de trop : elle est du mot.
+    let is_exact = || {
+        let has_letter = text[own.at..end].iter().any(|sign| sign.is_alphabetic());
+        count == PAIRS && has_letter && !(mark == ':' && own.is_inside())
+    };
+    (count >= PAIRS && (!own.is_glued() || is_exact())).then_some(end)
+}
+
+fn quads_end(text: &[char], own: &Start, mark: char) -> Option<usize> {
+    let (mut count, mut end) = (1, own.at + 4);
+    while text.get(end) == Some(&mark) && run(text, end + 1) == 4 {
+        (count, end) = (count + 1, end + 5);
+    }
+    let is_exact = count == QUADS || count > QUADS && !own.is_glued();
+    if !is_exact || own.is_inside() || mark == ':' && own.goes_on(text) {
+        return None;
+    }
+    // Le début d'une adresse IPv6, à prendre en entier : « 2001:0db8:0001:7 », « 2001-0db8-0001--7 ».
+    let next = text.get(end + 1);
+    if text.get(end) == Some(&mark)
+        && (next == Some(&mark) || mark == ':' && (1..=4).contains(&run(text, end + 1)))
+    {
+        return None;
+    }
+    let is_apart = !own.before.is_some_and(char::is_alphanumeric)
+        && !text.get(end).is_some_and(|sign| sign.is_alphanumeric());
+    let is_usual = is_apart && matches!(mark, ':' | '-' | '.');
+    (is_usual || is_card(text, own, end)).then_some(end)
+}
+
+/// Vrai si ces chiffres sont ceux d'une adresse plutôt qu'un mot ou un nombre. Dans le doute, oui : on a promis de la cacher.
+fn is_card(text: &[char], own: &Start, end: usize) -> bool {
+    if own.is_told {
+        return true;
+    }
+    let signs = text[own.at..end].iter();
+    let signs: String = signs.filter(|sign| sign.is_alphanumeric()).collect();
+    let is_number = |text: &str| text.bytes().all(|sign| sign.is_ascii_digit());
+    if is_number(&signs) {
+        return STARTS.iter().any(|start| signs.starts_with(start));
+    }
+    let Some(first) = signs.find(|sign: char| sign.is_ascii_digit()) else {
+        return false;
+    };
+    let mut words = WORDS.iter().filter_map(|word| signs.strip_prefix(word));
+    if words.any(is_number) {
+        return false;
+    }
+    // La fin d'un mot puis un nombre, ou un nombre puis le début d'un mot : « Baie12345678901 », « 2027010112Echo ».
+    let is_tail = own.is_glued() && first > 0 && is_number(&signs[first..]);
+    let is_followed = text.get(end).is_some_and(|sign| sign.is_alphabetic());
+    let letters = signs.trim_start_matches(|sign: char| sign.is_ascii_digit());
+    let is_start = is_followed && first == 0 && letters.chars().all(char::is_alphabetic);
+    !is_tail && !is_start
+}

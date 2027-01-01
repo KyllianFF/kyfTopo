@@ -66,7 +66,7 @@ impl Placing {
     pub fn follow(&mut self, at: Option<Point>, mods: Mods, session: &Session) {
         self.landing = at.map(|at| {
             let falls = self.fall(session.view().to_plan(at), mods, session);
-            let key = (session.version(), session.plan().version(), session.view());
+            let key = (session.seen(), session.plan().version(), session.view());
             if self.taken.as_ref().is_none_or(|(own, _)| *own != key) {
                 self.taken = Some((key, Taken::new(session, None)));
                 self.found = None;
@@ -101,9 +101,9 @@ impl Placing {
                 guides: [None, None],
             };
         }
-        let version = session.version();
+        let version = session.seen();
         if self.magnets.as_ref().is_none_or(|(own, _)| *own != version) {
-            self.magnets = Some((version, Magnets::new(session.document(), &HashSet::new())));
+            self.magnets = Some((version, Magnets::new(session.sheet(), &HashSet::new())));
         }
         let grid = Landing {
             at: grid(wanted),

@@ -368,30 +368,37 @@ fn un_cable_que_la_revue_ne_compare_pas_reste_net() {
     }
 }
 
-/// Le compte est celui de la page que l'on voit. Un VLAN qui n'est que sur une autre se suit encore.
+/// Le compte est celui de la page que l'on voit, avec ses renvois. Un VLAN qui n'est que sur une autre se suit encore.
 #[test]
-fn une_page_ne_compte_que_ses_cables() {
-    let devices = [("SW-A", "switch"), ("SW-B", "switch"), ("SW-C", "switch")];
+fn une_page_compte_ses_cables_et_ceux_qui_la_quittent() {
+    let devices = [
+        ("SW-A", "switch"),
+        ("SW-B", "switch"),
+        ("SW-C", "switch"),
+        ("SW-D", "switch"),
+    ];
     let cables = [
         ["SW-A", "SW-B", "t 20,30", "t 20,30"],
         ["SW-B", "SW-C", "t 30", "t 30"],
         ["SW-A", "SW-C", "40", "40"],
     ];
     let one = plan(&devices, &cables, &[]);
-    let pages = ["p1", "p2"].map(|name| Page {
+    let pages = ["p1", "p2", "p3"].map(|name| Page {
         id: id(name),
         name: name.to_owned(),
     });
-    // A et B sur la première, B et C sur la seconde ; le câble de A à C ne se dessine nulle part.
+    // A et B sur la première, B et C sur la seconde, D seul sur la dernière. Le câble de A à C n'a que des renvois.
     let mut all_devices = one.devices().to_vec();
     all_devices[1].elsewhere = vec![Presence {
         page: id("p2"),
         position: Position::default(),
     }];
     all_devices[2].page = Some(id("p2"));
+    all_devices[3].page = Some(id("p3"));
     let document = Document::paged("Plan", pages.to_vec(), all_devices, one.links().to_vec()).unwrap();
     let document = Arc::new(document);
-    for (page, counts) in [(0, [1, 1, 0]), (1, [0, 1, 0])] {
+    let (first, second) = ([(1, 2), (2, 2), (1, 1)], [(1, 1), (2, 2), (1, 1)]);
+    for (page, counts) in [(0, first), (1, second), (2, [(0, 0); 3])] {
         let sheet = document.on_page(page);
         let known = known(&document, &sheet);
         let found: Vec<_> = known
@@ -400,17 +407,17 @@ fn une_page_ne_compte_que_ses_cables() {
             .collect();
         assert_eq!(
             found,
-            [(20, counts[0]), (30, counts[1]), (40, counts[2])],
+            [(20, counts[0].0), (30, counts[1].0), (40, counts[2].0)],
             "{page}"
         );
-        for one in known {
+        for (one, (_, devices)) in known.into_iter().zip(counts) {
             let passing = Passing::of(&document, &sheet, one.number).unwrap();
             assert_eq!(passing.vlan, one);
             assert_eq!(passing.cables.len(), sheet.links().len());
-            assert_eq!(passing.devices, 2 * one.cables.min(1));
+            assert_eq!(passing.devices, devices, "{page} {}", one.number);
         }
     }
-    let empty = Passing::of(&document, &document.on_page(1), vlan(20)).unwrap();
+    let empty = Passing::of(&document, &document.on_page(2), vlan(20)).unwrap();
     assert_eq!(empty.summary(false), "Rien sur cette page");
     assert!(Passing::of(&document, &document.on_page(1), vlan(50)).is_none());
 }

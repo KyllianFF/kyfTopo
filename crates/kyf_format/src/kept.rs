@@ -56,9 +56,14 @@ impl Kept {
         self.is_locked
     }
 
-    /// Interdit de réécrire ce fichier : ce qui l'ouvre n'en montre ou n'en garde qu'une partie.
+    /// Interdit de réécrire ce fichier : ce qui l'ouvre ne sait pas modifier tout ce qu'il contient.
     pub fn lock(&mut self) {
         self.is_locked = true;
+    }
+
+    /// Vrai s'il garde quelque chose de cet objet : l'ôter du document l'ôterait aussi du fichier.
+    pub fn knows(&self, id: &ObjectId) -> bool {
+        self.objects.contains_key(id)
     }
 
     /// Mémoire estimée, en octets.
@@ -82,7 +87,7 @@ impl Kept {
 }
 
 /// Ce qui est inconnu dans un objet.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq)]
 pub struct Extra {
     /// Les champs inconnus et leur valeur, dans l'ordre du fichier.
     fields: Vec<(String, String)>,
@@ -101,6 +106,24 @@ struct Item {
     /// Ses champs connus, tels qu'ils s'écrivent.
     known: String,
     extra: Extra,
+}
+
+/// Les mots remplacés puis rendus reviennent à la fin de leur liste. Leur ordre ne s'écrit pas : il ne compte pas.
+impl PartialEq for Extra {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            fields,
+            unknown,
+            nested,
+            items,
+        } = self;
+        let has_same = |(key, value): &(&'static str, String)| other.unknown(key) == Some(value);
+        *fields == other.fields
+            && unknown.len() == other.unknown.len()
+            && unknown.iter().all(has_same)
+            && *nested == other.nested
+            && *items == other.items
+    }
 }
 
 impl Extra {

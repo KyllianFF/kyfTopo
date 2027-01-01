@@ -4,19 +4,20 @@
 //! qu'elle écrit vraiment.
 
 use super::mask::Mask;
-use super::{Backdrop, Format, Unmade, Wish, texts};
+use super::{Backdrop, Format, Unmade, Wish, going, texts};
 use crate::following::Passing;
 use crate::session::Session;
 use kyf_exchange::to_drawio::Place;
 use kyf_layout::{Hints, Signs, Texts, cable_labels_of, device_label};
 use kyf_model::{Document, ObjectId};
 use kyf_render::{Ground, Picture, Pixels, RenderError};
+use kyf_scene::exit::{FULL_FROM, Form};
 use kyf_scene::font::Face;
 use kyf_scene::label::{Owner, TEXT_SIZE};
 use kyf_scene::theme::Theme;
 use kyf_scene::{Scene, Shape};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Le plus grand côté d'un PNG, en pixels. Au-delà, des programmes courants ne l'ouvrent plus.
 pub const MAX_SIDE: u32 = 8_000;
@@ -67,13 +68,9 @@ pub struct Shot {
 pub(super) struct Drawn {
     pub bytes: Vec<u8>,
     pub shot: Shot,
-    pub addresses: usize,
-    pub names: usize,
     pub changes: Vec<String>,
     pub warns: bool,
-    pub places: HashSet<Place>,
-    /// Un câble écrit le numéro d'un VLAN. Jamais son nom.
-    pub has_numbers: bool,
+    pub told: Told,
 }
 
 /// Ce texte d'un câble, avec le nom d'équipement que l'étiquette du VLAN suivi abrège.
@@ -95,15 +92,41 @@ struct Written<'a> {
     cables: Vec<Cow<'a, str>>,
     /// Les équipements dont le nom y est coupé.
     cut: HashSet<&'a str>,
+    /// Ce que montre le cadre de chaque renvoi, dans l'ordre de ceux du schéma.
+    exits: Vec<Option<Form>>,
+    /// Les VLAN écrits sur leurs traits.
+    tags: Vec<Cow<'a, str>>,
 }
 
 impl<'a> Written<'a> {
     /// `signs` : ce que disent les câbles du VLAN suivi. Un nom qui y est coupé se rend en entier : ses morceaux ne sont le nom de rien.
-    fn of(scene: &'a Scene, signs: Option<&Signs>) -> Self {
+    fn of(scene: &'a Scene, document: &Document, signs: Option<&Signs>) -> Self {
         let mut own = Self::default();
+        // Le premier câble de chaque renvoi, dans l'ordre où la scène les donne : seul, il a une étiquette.
+        let beyond = document.beyond().into_iter();
+        let mut leaving = beyond.flat_map(|beyond| {
+            let first = |lead: &kyf_model::Lead| beyond.document.links().get(*lead.links.first()?);
+            beyond
+                .leads
+                .iter()
+                .map(move |lead| first(lead).map(|link| link.id.as_str()))
+        });
         for item in &scene.items {
-            let Shape::Label(label) = &item.shape else {
-                continue;
+            let label = match &item.shape {
+                Shape::Label(label) => label,
+                Shape::Exit(exit) => {
+                    own.exits
+                        .push(exit.form(ZOOM).filter(|form| *form != Form::Arrow));
+                    let cable = leaving.next().flatten().unwrap_or_default();
+                    let tag = exit.tag.as_ref().filter(|_| ZOOM >= FULL_FROM);
+                    own.tags.extend(tag.map(|tag| {
+                        let is_whole = ZOOM >= tag.whole_from;
+                        let line = if is_whole { &tag.whole } else { &tag.short };
+                        whole(line.text(), cable, signs)
+                    }));
+                    continue;
+                }
+                _ => continue,
             };
             if !label.shows(ZOOM) {
                 continue;
@@ -134,109 +157,188 @@ impl<'a> Written<'a> {
     }
 }
 
+/// Ce que l'on dit des plans qu'un fichier montre, un ou plusieurs.
+#[derive(Default)]
+pub(super) struct Told {
+    /// Les équipements dont le nom s'y lit, puis ceux dont l'adresse s'y lit.
+    names: HashSet<ObjectId>,
+    shown: HashSet<ObjectId>,
+    /// Les noms des pages où mènent les renvois.
+    pub pages: BTreeSet<String>,
+    /// Les adresses qui se lisent ailleurs : dans un nom, ou sur un câble.
+    pub others: usize,
+    pub places: HashSet<Place>,
+    /// Un câble écrit le numéro d'un VLAN. Jamais son nom.
+    pub has_numbers: bool,
+    /// Les étiquettes qui n'ont pas trouvé leur place.
+    pub waiting: usize,
+    /// Les noms coupés, que rien n'y montre en entier.
+    pub cut: usize,
+    /// Un câble a des ports, puis des débits, que le plan n'écrit que de plus près.
+    pub has_ports: bool,
+    pub has_speeds: bool,
+}
+
+impl Told {
+    /// Combien de noms d'équipement se lisent.
+    pub fn names(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Combien d'adresses.
+    pub fn addresses(&self) -> usize {
+        self.shown.len() + self.others
+    }
+
+    /// Ajoute un plan. `original` dit ce qui se lisait avant d'être masqué, et `whole` ce qu'il était avec toutes ses pages ; un
+    /// équipement de deux plans ne compte qu'une fois.
+    pub fn add(
+        &mut self,
+        ((whole, original), session, memory): ((&Document, &Document), &Session, &Hints),
+        wish: &Wish,
+        (mask, probe): (&mut Mask, &mut Mask),
+        stops: &dyn Fn() -> bool,
+    ) -> Result<(), Unmade> {
+        let (document, scene) = (session.document(), session.scene());
+        let hidden = wish.hidden;
+        let written = Written::of(scene, document, None);
+        // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
+        let following = wish.following.filter(|_| wish.hides());
+        let following = following.and_then(|vlan| Passing::of(whole, original, vlan));
+        let signs = following.as_ref().map(|own| own.signs());
+        let before = wish.hides().then(|| {
+            let texts = Texts {
+                signs: signs.cloned(),
+                ..Texts::of(original)
+            };
+            kyf_layout::layout_after(original, memory).write(original, &texts)
+        });
+        going(stops)?;
+        let before = before
+            .as_ref()
+            .map(|drawing| Written::of(&drawing.scene, original, signs.map(|own| &**own)));
+        let told = before.as_ref().unwrap_or(&written);
+        for device in original.devices() {
+            going(stops)?;
+            if written.has_name(&device.id) && self.names.insert(device.id.clone()) {
+                self.others += usize::from(probe.has_address(&device.name));
+                if !hidden.names {
+                    mask.text(&device.name);
+                }
+            }
+            if written.has_address(&device.id) {
+                let is_new = self.shown.insert(device.id.clone());
+                if let Some(address) = device.shown_address().filter(|_| is_new && !hidden.addresses) {
+                    mask.text(address);
+                }
+            }
+        }
+        for text in told.cables.iter().chain(&told.tags) {
+            going(stops)?;
+            self.others += usize::from(probe.has_address(text));
+            mask.text(text);
+        }
+        // Un renvoi écrit l'équipement et la page où il mène : ils ne sont pas sur celle-ci.
+        let leads = original.beyond().into_iter();
+        let leads = leads.flat_map(|beyond| beyond.leads.iter().map(move |lead| (beyond, lead)));
+        for ((beyond, lead), form) in leads.zip(&written.exits) {
+            let Some(form) = form else { continue };
+            if let [only] = &*lead.others
+                && let Some(other) = beyond.document.device(only)
+                && !other.name.trim().is_empty()
+                && self.names.insert(only.clone())
+            {
+                self.others += usize::from(probe.has_address(&other.name));
+                if !hidden.names {
+                    mask.text(&other.name);
+                }
+            }
+            if *form == Form::Full {
+                self.places.insert(Place::PageName);
+                let rank = whole.page_rank(Some(&lead.page.id)).unwrap_or_default();
+                let name = kyf_edit::page_name(whole, rank);
+                if self.pages.insert(name.clone()) {
+                    self.others += usize::from(probe.has_address(&name));
+                    mask.text(&name);
+                }
+            }
+        }
+
+        let signs = session.following().map(|own| &**own.signs());
+        let labels = cable_labels_of(document, &kyf_layout::layout_after(document, memory), signs);
+        // Un plan compact n'écrit que le nom de ses agrégats, sauf s'il suit un VLAN.
+        let is_compact = document.labels().compact && signs.is_none();
+        let vlans = labels.iter().filter_map(|own| own.vlan.as_ref());
+        let says = |name: &str| !name.is_empty() && written.cables.iter().any(|text| text.contains(name));
+        // Le nom d'un port n'est là que si l'étiquette qui le porte a trouvé sa place.
+        if vlans.clone().any(|vlan| vlan.prefix.as_deref().is_some_and(says)) {
+            self.places.insert(Place::PortName);
+        }
+        if is_compact && document.aggregates().iter().any(|group| says(&group.name)) {
+            self.places.insert(Place::AggregateName);
+        }
+        // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
+        let has_digit = |text: &str| text.contains(|sign: char| sign.is_ascii_digit());
+        self.has_numbers |= written.tags.iter().any(|text| has_digit(text))
+            || !is_compact
+                && vlans
+                    .clone()
+                    .any(|vlan| has_digit(&vlan.text) && says(&vlan.text));
+        let is_told = |text: &str| !text.trim().is_empty();
+        let missing = document.devices().iter().map(|device| {
+            let own = device_label(document, device);
+            let name = is_told(own.name) && !written.has_name(&device.id);
+            let address = own.address.is_some_and(is_told) && !written.has_address(&device.id);
+            usize::from(name) + usize::from(address)
+        });
+        self.waiting += missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
+        // Un nom masqué n'a rien à retrouver ailleurs.
+        self.cut += if hidden.names { 0 } else { written.cut.len() };
+        going(stops)?;
+        self.has_ports |= labels.iter().any(|own| own.ports.iter().any(Option::is_some));
+        self.has_speeds |= labels.iter().any(|own| own.says_speed);
+        Ok(())
+    }
+}
+
+/// Pourquoi une image ne se dessine pas.
+pub(super) fn failed(error: RenderError) -> Unmade {
+    match error {
+        RenderError::Stopped => Unmade::Stopped,
+        error => Unmade::Image(error.code()),
+    }
+}
+
 /// Dessine. `original` ne sert qu'à dire ce qui reste lisible ; l'image ne vient que de `session`, le schéma masqué. `whole` : avec
 /// toutes ses pages.
 pub(super) fn draw(
     ((whole, original), session, memory): ((&Document, &Document), &Session, &Hints),
-    wish: Wish,
+    wish: &Wish,
     sight: Sight,
     (mask, probe): (&mut Mask, &mut Mask),
     stops: &dyn Fn() -> bool,
 ) -> Result<Drawn, Unmade> {
-    let failed = |error: RenderError| match error {
-        RenderError::Stopped => Unmade::Stopped,
-        error => Unmade::Image(error.code()),
-    };
-    let going = || if stops() { Err(Unmade::Stopped) } else { Ok(()) };
     let (theme, ground) = match wish.backdrop {
         Backdrop::Light => (Theme::Light, Ground::Plan),
         Backdrop::Screen(theme) => (theme, Ground::Plan),
         Backdrop::Clear => (Theme::Light, Ground::Nothing),
     };
-    let document = session.document();
     let scene = session.scene();
     let pale = session.plan().pale();
     let picture = Picture::new(scene, theme, ground).ok_or(Unmade::Empty)?;
     let picture = picture.paling(&pale);
-    going()?;
+    going(stops)?;
 
-    let written = Written::of(scene, None);
-    // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
-    let following = wish.following.filter(|_| wish.hidden.any());
-    let following = following.and_then(|vlan| Passing::of(whole, original, vlan));
-    let signs = following.as_ref().map(|own| own.signs());
-    let before = wish.hidden.any().then(|| {
-        let texts = Texts {
-            signs: signs.cloned(),
-            ..Texts::of(original)
-        };
-        kyf_layout::layout_after(original, memory).write(original, &texts)
-    });
-    let before = before
-        .as_ref()
-        .map(|drawing| Written::of(&drawing.scene, signs.map(|own| &**own)));
-    let cables = &before.as_ref().unwrap_or(&written).cables;
-    let (mut names, mut addresses) = (0, 0);
-    for device in original.devices() {
-        if written.has_name(&device.id) {
-            names += 1;
-            addresses += usize::from(probe.has_address(&device.name));
-            if !wish.hidden.names {
-                mask.text(&device.name);
-            }
-        }
-        if written.has_address(&device.id) {
-            addresses += 1;
-            if let Some(address) = device.shown_address().filter(|_| !wish.hidden.addresses) {
-                mask.text(address);
-            }
-        }
-    }
-    for text in cables {
-        addresses += usize::from(probe.has_address(text));
-        mask.text(text);
-    }
-    going()?;
-
-    let signs = session.following().map(|own| &**own.signs());
-    let layout = kyf_layout::layout_after(document, memory);
-    let labels = cable_labels_of(document, &layout, signs);
-    // Un plan compact n'écrit que le nom de ses agrégats, sauf s'il suit un VLAN.
-    let is_compact = document.labels().compact && signs.is_none();
-    let mut places = HashSet::new();
-    let vlans = labels.iter().filter_map(|own| own.vlan.as_ref());
-    let says = |name: &str| !name.is_empty() && written.cables.iter().any(|text| text.contains(name));
-    // Le nom d'un port n'est là que si l'étiquette qui le porte a trouvé sa place.
-    if vlans.clone().any(|vlan| vlan.prefix.as_deref().is_some_and(says)) {
-        places.insert(Place::PortName);
-    }
-    if is_compact && document.aggregates().iter().any(|group| says(&group.name)) {
-        places.insert(Place::AggregateName);
-    }
-    // Un plan compact n'écrit aucun numéro : le « 1 » de « Po1 · Trunk » est celui d'un agrégat.
-    let has_numbers = !is_compact
-        && vlans
-            .clone()
-            .any(|vlan| vlan.text.contains(|sign: char| sign.is_ascii_digit()) && says(&vlan.text));
-    let is_told = |text: &str| !text.trim().is_empty();
-    let missing = document.devices().iter().map(|device| {
-        let own = device_label(document, device);
-        let name = is_told(own.name) && !written.has_name(&device.id);
-        let address = own.address.is_some_and(is_told) && !written.has_address(&device.id);
-        usize::from(name) + usize::from(address)
-    });
-    let waiting = missing.sum::<usize>() + vlans.count().saturating_sub(written.cables.len());
-    // Un nom masqué n'a rien à retrouver ailleurs.
-    let cut = if wish.hidden.names { 0 } else { written.cut.len() };
-    let has_ports = labels.iter().any(|own| own.ports.iter().any(Option::is_some));
+    let mut told = Told::default();
+    told.add(((whole, original), session, memory), wish, (mask, probe), stops)?;
 
     let size = picture.size();
     let side = f64::from(size.0.max(size.1));
     let density = DENSITY.min(f64::from(MAX_SIDE) / side);
     let is_png = wish.format == Format::Png;
     let is_readable = !is_png || TEXT_SIZE * density >= READABLE;
-    let ink = picture.ink().map_err(failed)?;
-    going()?;
+    let ink = picture.ink(stops).map_err(failed)?;
+    going(stops)?;
     let (width, height) = (f64::from(size.0), f64::from(size.1));
     let fit = (sight.room.0 / width)
         .min(sight.room.1 / height)
@@ -262,11 +364,8 @@ pub(super) fn draw(
     Ok(Drawn {
         bytes,
         shot,
-        addresses,
-        names,
-        changes: texts::pictured(pixels, is_readable, has_ports, waiting, cut),
-        warns: waiting > 0 || !is_readable,
-        places,
-        has_numbers,
+        changes: texts::pictured(pixels, is_readable, told.waiting, told.cut),
+        warns: told.waiting > 0 || !is_readable,
+        told,
     })
 }

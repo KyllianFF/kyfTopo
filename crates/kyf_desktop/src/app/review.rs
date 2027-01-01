@@ -98,8 +98,12 @@ impl App {
         };
         self.keep_typing(ui.ctx());
         self.review.take_keyboard(ui.ctx());
+        let [links, devices] = self.review.choose(rank, self.open.session().document());
+        let page = self.session().best_page(&[&*links, &*devices].concat());
+        if let Some(page) = page {
+            self.turn_page(page, ui.ctx());
+        }
         let session = self.open.session_mut();
-        let [links, devices] = self.review.choose(rank, session.document());
         // Les bouts d'un câble se montrent avec lui, sans être choisis : Suppr les supprimerait aussi.
         let chosen = if links.is_empty() { &devices } else { &links };
         session.select_only(chosen.iter().cloned());

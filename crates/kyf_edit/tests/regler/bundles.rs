@@ -444,7 +444,7 @@ fn negotiate(bundle: &ObjectId, lacp: Option<Lacp>) -> Command {
 fn la_negociation_vaut_aux_deux_bouts_puis_se_regle_a_chacun() {
     let start = pair();
     let own = |document: &Document| ["a", "b"].map(|device| named(document, device).lacp);
-    for lacp in [None, Some(Lacp::Active)] {
+    for lacp in [None, Some(Lacp::Active), Some(Lacp::Static)] {
         let found = ends(&start, "l9 l10").unwrap();
         let next = made(
             &start,

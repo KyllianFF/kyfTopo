@@ -9,8 +9,9 @@ pub mod page;
 
 use crate::display::Level;
 use crate::exporting::mask::Hidden;
+use crate::exporting::sheets::{MAX_FIELD, Paper, Sheets};
 use crate::files::Folders;
-use kyf_model::{CableShape, LabelSettings};
+use kyf_model::{CableShape, LabelSettings, one_line, shorten};
 use kyf_storage::{Cause, Disk, Drawer, SystemDisk};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -43,6 +44,12 @@ const FOLDER_KEY: &str = "folder";
 const KEPT_KEY: &str = "keptVersions";
 const NAMES_KEY: &str = "hideNames";
 const ADDRESSES_KEY: &str = "hideAddresses";
+const PAPER_KEY: &str = "sheetPaper";
+const BLOCK_KEY: &str = "sheetBlock";
+const LEGEND_KEY: &str = "sheetLegend";
+const AUTHOR_KEY: &str = "sheetAuthor";
+/// Les mots du papier.
+const PAPERS: [(Paper, &str); 2] = [(Paper::A4, "a4"), (Paper::A3, "a3")];
 /// Ce qu'un fichier abîmé faisait perdre : écrits sans valeur, ils restent perdus au lancement suivant.
 const DEAR: [&str; 3] = [KEPT_KEY, NAMES_KEY, ADDRESSES_KEY];
 
@@ -154,6 +161,8 @@ pub struct Settings {
     pub kept_versions: usize,
     /// Ce qui se masque d'office à l'export.
     pub hidden: Hidden,
+    /// Comment un PDF s'imprime d'office : le papier, le cartouche, la légende et le dernier auteur écrit sur ce poste.
+    pub sheets: Sheets,
     /// Vrai si ce choix n'a pas pu se relire. Tout se masque alors, et il faut le dire.
     pub is_hidden_lost: bool,
 }
@@ -170,6 +179,7 @@ impl Default for Settings {
             folder: None,
             kept_versions: KEPT_VERSIONS[0],
             hidden: Hidden::default(),
+            sheets: Sheets::default(),
             is_hidden_lost: false,
         }
     }
@@ -188,6 +198,7 @@ impl fmt::Debug for Settings {
             .field("has_folder", &self.folder.is_some())
             .field("kept_versions", &self.kept_versions)
             .field("hidden", &self.hidden)
+            .field("sheets", &self.sheets)
             .field("is_hidden_lost", &self.is_hidden_lost)
             .finish()
     }
@@ -240,6 +251,16 @@ impl Settings {
                 names: true,
                 addresses: true,
             }),
+            sheets: Sheets {
+                paper: named(&PAPERS, page.get(PAPER_KEY)).unwrap_or(start.sheets.paper),
+                has_block: truth(BLOCK_KEY, start.sheets.has_block),
+                has_legend: truth(LEGEND_KEY, start.sheets.has_legend),
+                author: page
+                    .get(AUTHOR_KEY)
+                    .and_then(Value::as_str)
+                    .map_or_else(String::new, |author| shorten(&one_line(author), MAX_FIELD).0),
+                ..start.sheets
+            },
             is_hidden_lost: hidden.is_none(),
         }
     }
@@ -265,6 +286,7 @@ impl Settings {
             Change::KeptVersions(count) => self.kept_versions = *count,
             Change::Hidden(hidden) => (self.hidden, self.is_hidden_lost) = (*hidden, false),
             Change::Names(hides) => self.hidden.names = *hides,
+            Change::Sheets(sheets) => self.sheets = sheets.kept(),
             Change::Addresses(hides) => self.hidden.addresses = *hides,
         }
     }
@@ -307,14 +329,17 @@ pub enum Change {
     Names(bool),
     /// Masquer d'office les adresses, ou non. Pareil.
     Addresses(bool),
+    /// Comment un PDF s'imprime d'office. Le titre, la date et les pages n'en font pas partie.
+    Sheets(Sheets),
 }
 
-/// Sans le dossier : il porte le nom de l'utilisateur.
+/// Sans le dossier ni l'auteur : ils portent le nom de l'utilisateur.
 impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut page = Map::new();
         self.put(&mut page);
         page.remove(FOLDER_KEY);
+        page.remove(AUTHOR_KEY);
         write!(f, "Change({})", Value::Object(page))
     }
 }
@@ -353,6 +378,12 @@ impl Change {
             Self::Hidden(hidden) => {
                 page.insert(NAMES_KEY.to_owned(), hidden.names.into());
                 (ADDRESSES_KEY, hidden.addresses.into())
+            }
+            Self::Sheets(sheets) => {
+                page.insert(PAPER_KEY.to_owned(), word(word_of(&PAPERS, sheets.paper)));
+                page.insert(BLOCK_KEY.to_owned(), sheets.has_block.into());
+                page.insert(LEGEND_KEY.to_owned(), sheets.has_legend.into());
+                (AUTHOR_KEY, sheets.author.as_str().into())
             }
         };
         page.insert(key.to_owned(), value);
