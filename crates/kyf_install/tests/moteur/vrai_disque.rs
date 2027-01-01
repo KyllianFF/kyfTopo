@@ -5,7 +5,7 @@ use crate::windows::{Folder, junction};
 use crate::{NEW, OLD};
 use kyf_install::{
     Data, Engine, Fate, Flow, Installed, Item, Kept, Machine, Object, Order, Others, Package, Places,
-    Refusal, Removed, Scope, Stop, SystemMachine,
+    Refusal, Removed, Scope, Situation, Stop, SystemMachine,
 };
 use kyf_storage::{Disk, Fault, Fingerprint, Identity, SystemDisk};
 use std::cell::{Cell, RefCell};
@@ -606,6 +606,49 @@ fn un_fichier_mis_de_cote_reste_s_il_ne_peut_pas_revenir() {
         let done = desk.install(&NEW).unwrap();
         assert!(done.kept.contains(&Kept::Aside(Object::File(Item::Notices))));
         assert!(contents(&desk.usual()).contains(&NOT_OURS.to_vec()));
+    }
+}
+
+/// Un raccourci mort que Windows ne laisse pas retirer se dit, même si l'on n'en voulait plus.
+#[test]
+fn un_raccourci_mort_et_tenu_se_dit() {
+    let desk = Desk::new("mort");
+    let mut order = desk.order("choisi/kyfTopo");
+    order.choices.desktop = true;
+    desk.engine().install(&OLD, &order, &mut |_| Flow::Go).unwrap();
+    fs::remove_dir_all(desk.at("choisi")).unwrap();
+    let held = clutch(&desk.at("bureau/kyfTopo.lnk"));
+    let done = desk.install(&NEW).unwrap();
+    assert_eq!((done.before, done.kept), (Situation::Gone, vec![Kept::Desktop]));
+    drop(held);
+    let program = fs::read_to_string(desk.at("menu/kyfTopo.lnk")).unwrap();
+    assert_eq!(Path::new(&program), done.program);
+}
+
+/// Effacé par quelqu'un pendant l'installation, il n'est plus gardé : ni l'échec ni la réussite ne le disent.
+#[test]
+fn un_fichier_mis_de_cote_puis_efface_ne_se_dit_plus_garde() {
+    for cancel in [false, true] {
+        let desk = Desk::new("parti");
+        desk.install(&OLD).unwrap();
+        fs::write(desk.usual().join("AVIS-DE-LICENCE.txt"), NOT_OURS).unwrap();
+        let done = desk.engine().install(&NEW, &Order::default(), &mut |progress| {
+            if progress.percent != 70 {
+                return Flow::Go;
+            }
+            let files = fs::read_dir(desk.usual())
+                .unwrap()
+                .map(|entry| entry.unwrap().path());
+            let aside: Vec<_> = files.filter(|file| fs::read(file).unwrap() == NOT_OURS).collect();
+            assert_eq!(aside.len(), 1);
+            fs::remove_file(&aside[0]).unwrap();
+            if cancel { Flow::Cancel } else { Flow::Go }
+        });
+        match done {
+            Ok(done) => assert_eq!(done.kept, []),
+            Err(Stop::Failed(failure)) => assert!(!failure.is_restored && failure.aside.is_empty()),
+            Err(stop) => panic!("{stop:?}"),
+        }
     }
 }
 

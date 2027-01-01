@@ -362,7 +362,8 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         }
         for key in KEYS.into_iter().rev() {
             let is_here = part().any(|entry| path_to(&entry.key).any(|above| above == key));
-            let is_created = inventory.is_some_and(|inventory| inventory.keys.contains(&key));
+            // Sans inventaire, on ne sait plus : vide, elle ne sert à personne.
+            let is_created = inventory.is_none_or(|inventory| inventory.keys.contains(&key));
             if is_here && (is_created || is_named(key)) {
                 self.patiently(|| self.machine.remove_empty_key(key))?;
             }

@@ -1,6 +1,6 @@
 //! Ce que fait une installation, et ce qu'elle refuse.
 
-use crate::faux_disque::When;
+use crate::faux_disque::{Breakdown, When};
 use crate::faux_systeme::{World, home, native, path, places};
 use crate::{NEW, OLD, everything, install, remove, usual};
 use kyf_install::{
@@ -397,6 +397,119 @@ fn une_coupure_dans_un_dossier_choisi_ne_laisse_pas_d_orphelin() {
     }
 }
 
+/// Quelqu'un efface ce dossier à la main.
+fn vanish(world: &World, folder: &Path) {
+    for name in world.disk.names() {
+        let name = native(Path::new(&name));
+        if name.starts_with(folder) {
+            world.disk.other_removes(name.to_str().unwrap());
+        }
+    }
+    world.disk.remove_folder(folder).unwrap();
+    // Écrire ailleurs rend cela sûr : une coupure ne le fait pas revenir.
+    world.put(
+        &home().join("kyfTopo").join("reglages").join("reglages.json"),
+        b"{}",
+    );
+    world.disk.restart();
+}
+
+/// Les raccourcis qui menaient au dossier disparu étaient les nôtres : ils se remplacent à l'installation, et rien ne reste au retrait, pas
+/// même une clé vide. Celui d'un autre programme reste.
+#[test]
+fn ce_qui_menait_au_dossier_disparu_est_a_nous() {
+    let clean = World::new().photo();
+    let (start_menu, desktop) = (
+        places().start_menu.join("kyfTopo.lnk"),
+        places().desktop.join("kyfTopo.lnk"),
+    );
+    let begin = || {
+        let world = World::new();
+        let (folder, mut order) = chosen();
+        order.choices.desktop = true;
+        install(&world, &OLD, &order).unwrap();
+        vanish(&world, &folder);
+        world
+    };
+    // Retiré sans être remis.
+    let world = begin();
+    let folder = world.engine().location().unwrap();
+    let removed = world.engine().remove(&folder, Fate::Keep, &mut |_| {});
+    assert_eq!(removed.unwrap().kept, []);
+    assert_eq!(world.photo(), clean);
+    // Remis ailleurs, avec ou sans raccourci sur le Bureau, ou au même endroit.
+    for (order, has_desktop) in [
+        (everything(), true),
+        (Order::default(), false),
+        (chosen().1, false),
+    ] {
+        let world = begin();
+        let done = install(&world, &NEW, &order).unwrap();
+        assert_eq!(done.kept, []);
+        let target = |link| world.machine.shortcut_target(link);
+        assert_eq!(target(&start_menu), Some(done.program.clone()));
+        let is_same = done.before == Situation::Fresh;
+        assert_eq!(
+            target(&desktop),
+            (has_desktop || is_same).then(|| done.program.clone())
+        );
+        let folder = done.program.parent().unwrap().to_string_lossy().into_owned();
+        let removed = world.engine().remove(&folder, Fate::Keep, &mut |_| {});
+        assert_eq!(removed.unwrap().kept, []);
+        assert_eq!(world.photo(), clean);
+    }
+    // Un raccourci qui vise autre chose reste.
+    let world = begin();
+    world.put(&start_menu, b"vers D:\\Autre\\kyftopo.exe");
+    assert_eq!(
+        install(&world, &NEW, &everything()).unwrap().kept,
+        [Kept::StartMenu]
+    );
+    assert_eq!(remove(&world, Fate::Keep).unwrap().kept, []);
+    assert_eq!(
+        world.content(&start_menu).unwrap(),
+        b"vers D:\\Autre\\kyftopo.exe"
+    );
+}
+
+/// Ni « Annuler », ni une coupure, ni une panne n'y changent rien.
+#[test]
+fn un_dossier_disparu_se_remplace_ou_se_remet() {
+    let clean = World::new().photo();
+    let (folder, mut order) = chosen();
+    order.choices.desktop = true;
+    let begin = || {
+        let world = World::new();
+        install(&world, &OLD, &order).unwrap();
+        vanish(&world, &folder);
+        world
+    };
+    let world = begin();
+    install(&world, &NEW, &everything()).unwrap();
+    let before = begin().photo();
+    for at in 0..world.disk.operations() {
+        let world = begin();
+        world.disk.break_down(Some(Breakdown {
+            at,
+            code: 112,
+            lasts: false,
+            done_anyway: false,
+        }));
+        match install(&world, &NEW, &everything()) {
+            Ok(_) => assert_eq!(remove(&world, Fate::Keep).unwrap().kept, [], "{at}"),
+            Err(_) => assert_eq!(world.photo(), before, "{at}"),
+        }
+        let world = begin();
+        world.disk.crash(When::During(at));
+        let _ = install(&world, &NEW, &everything());
+        for after in world.after_reboot() {
+            assert_eq!(install(&after, &NEW, &everything()).unwrap().kept, [], "{at}");
+            assert_eq!(remove(&after, Fate::Keep).unwrap().kept, [], "{at}");
+            assert_eq!(after.photo(), clean, "{at}");
+        }
+    }
+}
+
 /// Le disque est là, mais pas le dossier : effacé à la main, ou une autre clé a pris la lettre. On peut réinstaller, et cela se dit avant.
 #[test]
 fn un_dossier_disparu_se_dit_sans_bloquer() {
@@ -404,14 +517,7 @@ fn un_dossier_disparu_se_dit_sans_bloquer() {
         let world = World::new();
         let (folder, order) = chosen();
         install(&world, &OLD, &order).unwrap();
-        for name in world.disk.names() {
-            if name.contains("/Outils/kyfTopo/") {
-                world
-                    .disk
-                    .other_removes(native(Path::new(&name)).to_str().unwrap());
-            }
-        }
-        world.disk.remove_folder(&folder).unwrap();
+        vanish(&world, &folder);
         let order = if asks_same { order } else { everything() };
         // Au même endroit, rien n'est laissé derrière.
         let expected = if asks_same {

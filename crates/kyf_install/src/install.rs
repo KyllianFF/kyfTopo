@@ -141,7 +141,10 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         if free < needed {
             return Err(Stop::NoRoom { needed, free });
         }
+        // Avant d'écrire la nôtre.
+        let noted = self.location().map(PathBuf::from);
         let mut job = Job {
+            noted,
             engine: self,
             package,
             places: &places,
@@ -150,6 +153,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             watch,
             journal: Vec::new(),
             kept: Vec::new(),
+            aside: Vec::new(),
             step: Step::Room,
             percent: 0,
             can_cancel: true,
@@ -158,7 +162,8 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         let Job {
             anchor,
             journal,
-            kept,
+            mut kept,
+            aside,
             step,
             ..
         } = job;
@@ -169,6 +174,10 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                     let _ = self.erase(&copy, known);
                 }
                 self.sweep_relays(&places.programs());
+                // Quelqu'un a pu en effacer un depuis. Une seule fois chacun, même s'il y en a plusieurs.
+                for (_, object) in aside.iter().filter(|(path, _)| !self.is_missing(path)) {
+                    keep(&mut kept, Kept::Aside(*object));
+                }
                 self.machine.announce();
                 Ok(Installed {
                     program: site.folder.join(Item::Program.name()),
@@ -423,12 +432,16 @@ struct Job<'a, D: Disk, M: Machine> {
     engine: &'a Engine<'a, D, M>,
     package: &'a Package<'a>,
     places: &'a Places,
+    /// Où Windows disait que kyfTopo était installé, avant.
+    noted: Option<PathBuf>,
     site: &'a Site<M::Anchor>,
     /// Le dossier d'installation, s'il n'existait pas.
     anchor: Option<M::Anchor>,
     watch: &'a mut dyn FnMut(Progress) -> Flow,
     journal: Vec<Undo>,
     kept: Vec<Kept>,
+    /// Les fichiers gardés à côté, cette fois ou avant.
+    aside: Vec<(PathBuf, Object)>,
     step: Step,
     percent: u8,
     can_cancel: bool,
@@ -473,15 +486,18 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         let entries = entries(&site.folder, self.package.version, self.package.size(), &choices);
         self.tell(Step::Room, 2)?;
         // Ceux d'avant aussi : coupée, une installation n'a pas pu le dire.
-        for object in site.entries.iter().filter_map(|entry| aside_object(&entry.name)) {
-            self.keep_aside(object);
-        }
+        self.aside = site
+            .entries
+            .iter()
+            .filter_map(|entry| Some((site.folder.join(&entry.name), aside_object(&entry.name)?)))
+            .collect();
         let mut inventory = self.new_inventory(old, choices, &entries)?;
         self.make_folder()?;
         self.sweep(old);
         let before = self.old_inventory()?;
         self.write_inventory(&inventory, before)?;
-        // Aussitôt après l'inventaire, et avant les fichiers : coupée, une installation se retrouve où qu'elle soit. Sans nom, Windows ne
+        self.drop_dead_links();
+        // Aussitôt après, et avant les fichiers : coupée, une installation se retrouve où qu'elle soit. Sans nom, Windows ne
         // montre pas encore cette entrée.
         self.register(
             entries
@@ -522,7 +538,7 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             (&self.places.desktop, choices.desktop, Kept::Desktop),
         ] {
             if chosen && !self.link(folder, &name, is_new) {
-                self.kept.push(kept);
+                keep(&mut self.kept, kept);
             }
         }
         self.register(entries.iter().filter(|entry| !entry.is_uninstall()))?;
@@ -595,7 +611,9 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
                 files.push(new);
             }
         }
-        let mut keys = old.map(|old| old.keys.clone()).unwrap_or_default();
+        // Installé déjà, mais l'inventaire d'alors est perdu : ces clés sont de nous. Le retrait n'enlève que celles qu'il trouve vides.
+        let was_here = self.noted.as_ref().map(|_| KEYS.to_vec());
+        let mut keys = old.map_or_else(|| was_here.unwrap_or_default(), |old| old.keys.clone());
         for key in entries.iter().flat_map(|entry| path_to(&entry.key)) {
             let is_there = || self.engine.machine.has_key(key);
             if !keys.contains(&key)
@@ -650,15 +668,48 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         engine
             .patiently(|| engine.disk.place(&path, &aside))
             .map_err(failed())?;
-        self.keep_aside(object);
+        self.aside.push((aside, object));
         Ok(())
     }
 
-    /// Le dit une fois, même s'il y en a plusieurs.
-    fn keep_aside(&mut self, object: Object) {
-        let kept = Kept::Aside(object);
-        if !self.kept.contains(&kept) {
-            self.kept.push(kept);
+    /// Retire les raccourcis qui mènent au dossier que Windows notait et qui n'est plus là : ce sont les nôtres, et ils ne lancent plus
+    /// rien. Avant d'oublier ce dossier : coupée après, l'installation ne saurait plus les reconnaître.
+    fn drop_dead_links(&mut self) {
+        let (engine, places) = (self.engine, self.places);
+        let Some(noted) = self
+            .noted
+            .as_ref()
+            .filter(|noted| !same(noted, &self.site.folder))
+        else {
+            return;
+        };
+        let program = noted.join(Item::Program.name());
+        if !engine.is_missing(&program) {
+            return;
+        }
+        for (folder, which) in [
+            (&places.start_menu, Kept::StartMenu),
+            (&places.desktop, Kept::Desktop),
+        ] {
+            let path = shortcut(folder);
+            // Désigné avant d'être lu.
+            let Ok(was) = engine.known(&path) else { continue };
+            if !engine.leads_to(&path, &program) {
+                continue;
+            }
+            let done = engine
+                .patiently(|| engine.disk.read(&path))
+                .and_then(|(bytes, _)| {
+                    self.journal.push(Undo::Placed {
+                        path: path.clone(),
+                        before: Before::Content { was, bytes },
+                        ours: Vec::new(),
+                    });
+                    engine.erase(&path, was)
+                });
+            if done.is_err() {
+                keep(&mut self.kept, which);
+            }
         }
     }
 
@@ -859,6 +910,13 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
             }
         }
         Ok(())
+    }
+}
+
+/// Le dit une fois.
+fn keep(all: &mut Vec<Kept>, kept: Kept) {
+    if !all.contains(&kept) {
+        all.push(kept);
     }
 }
 

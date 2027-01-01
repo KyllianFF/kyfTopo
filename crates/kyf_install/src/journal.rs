@@ -92,7 +92,10 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         for undo in journal.iter().rev() {
             if (undone.is_restored || !undo.is_trace()) && self.undo_one(undo).is_err() {
                 undone.is_restored = false;
-                if let Undo::Aside { object, .. } = undo {
+                // Quelqu'un a pu l'effacer depuis : il n'est alors plus gardé.
+                if let Undo::Aside { object, aside, .. } = undo
+                    && !self.is_missing(aside)
+                {
                     undone.aside.push(*object);
                 }
             }
@@ -185,6 +188,11 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 done
             }
         }
+    }
+
+    /// Il n'y a rien à ce nom. Dans le doute, faux.
+    pub(crate) fn is_missing(&self, path: &Path) -> bool {
+        self.disk.look(path).is_err_and(is_absent)
     }
 
     /// Ce qu'est ce fichier, maintenant.

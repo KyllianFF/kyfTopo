@@ -359,6 +359,41 @@ mod poste {
         }
         assert!(cuts > 5, "{cuts}");
 
+        println!("effacer le dossier à la main, réinstaller ailleurs, retirer");
+        assert_eq!(leave(&folder), r#"Ok("[]")"#);
+        assert_same(&photo(), &before);
+        let chosen = places.local_data.join(r"Programs\Essai\kyfTopo");
+        let order = Order {
+            folder: Some(chosen.to_string_lossy().into_owned()),
+            ..everything()
+        };
+        engine().install(&old, &order, &mut |_| Flow::Go).unwrap();
+        // Un antivirus peut encore y lire.
+        assert!(comes(|| std::fs::remove_dir_all(chosen.parent().unwrap()).is_ok()));
+        assert_eq!(install(&new), Ok(Situation::Gone));
+        for place in [&places.start_menu, &places.desktop] {
+            let target = SystemMachine.shortcut_target(&place.join("kyfTopo.lnk"));
+            assert_eq!(target, Some(program.clone()));
+        }
+        assert_eq!(leave(&folder), r#"Ok("[]")"#);
+        // Rien de plus qu'avant. Une clé vide qui contenait les nôtres a pu partir avec elles.
+        let after = photo();
+        assert_eq!(
+            after.difference(&before).collect::<Vec<_>>(),
+            Vec::<&String>::new()
+        );
+        let less: Vec<_> = before.difference(&after).collect();
+        assert!(
+            less.iter()
+                .all(|line| line.starts_with("HKEY_") && !line.contains(" :: ")),
+            "{less:#?}"
+        );
+        for key in less {
+            reg(&["add", key, "/f"]);
+        }
+        assert_same(&photo(), &before);
+        install(&new).unwrap();
+
         println!("une fenêtre ouverte garde ses copies de reprise");
         let alive = places.local_data.join(r"kyfTopo\reprise\abcdef0123456");
         std::fs::create_dir_all(&alive).unwrap();
