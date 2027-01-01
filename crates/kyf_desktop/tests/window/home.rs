@@ -629,17 +629,17 @@ fn seek_moved(bench: &mut Bench, by_home: bool, is_open: bool) {
         });
         bench.window.run();
         bench.plan(&[copy]);
+        *bench.lags.lock().unwrap() = Lag::Saves;
         bench.window.get_by_label("Chercher le fichier…").click();
         bench.window.step();
-        // Ctrl+S attendait : « est enregistré » arrive juste après, et n'efface pas cette phrase.
+        // Ctrl+S attendait : « est enregistré », arrivé après, n'efface pas cette phrase. Retenu avant le clic : il vient parfois aussitôt.
         bench.until("retrouver", |window| shown(window) == "Copie");
-        bench.slow.store(true, Ordering::Relaxed);
         // Cette phrase ne reste que cinq secondes : l'heure de l'essai ne doit pas aller plus vite que le disque.
         let pace = Duration::from_millis(17);
         bench.until_at(pace, "le dire", |window| {
             message(window).contains("ancienne place")
         });
-        bench.slow.store(false, Ordering::Relaxed);
+        *bench.lags.lock().unwrap() = Lag::None;
         bench.until_at(pace, "enregistrer", |window| state(window) == State::Saved);
     }
     bench.until("retrouver", |window| message(window).contains("ancienne place"));
@@ -1837,6 +1837,37 @@ fn quitter_les_versions_autrement() {
     bench.window.run();
     assert!(names(&bench.window).is_empty());
     assert!(bench.window.query_by_label("Ajouter").is_some());
+}
+
+/// Fermé avant que son plan n'arrive, un schéma le reçoit derrière l'accueil : son aperçu a ses câbles à leur place.
+#[test]
+fn un_schema_ferme_trop_vite_recoit_son_plan() {
+    let mut bench = Hall::new([960.0, 640.0], Vec::new()).bench;
+    bench.window.state_mut().compute_with(|draft| {
+        std::thread::sleep(Duration::from_millis(300));
+        draft.compute()
+    });
+    // Deux à la suite, pour un seul calcul à la fois.
+    for _ in 0..2 {
+        bench.key(CONTROL, Key::N);
+        bench.start_from(kyf_app::samples::template(Template::DataCenter).unwrap());
+        bench.change();
+        bench.key(CONTROL, Key::W);
+        bench.until("fermer", |window| window.state().is_home());
+    }
+    let late = |window: &Window| {
+        let closed = window.state().tabs().closed_drafts();
+        closed.filter(|tab| tab.session().draft().is_some()).count()
+    };
+    assert!(
+        late(&bench.window) > 0,
+        "le calcul doit arriver après la fermeture"
+    );
+    bench.until("leurs plans", |window| late(window) == 0);
+    for tab in bench.window.state().tabs().closed_drafts() {
+        let session = tab.session();
+        assert_eq!(**session.plan().document(), *session.document());
+    }
 }
 
 #[cfg(windows)]

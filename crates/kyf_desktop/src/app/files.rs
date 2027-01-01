@@ -93,7 +93,7 @@ impl Hands {
                         pressed: true,
                         modifiers,
                         ..
-                    } if !modifiers.command => self.typed = Some(now),
+                    } if !modifiers.command && !is_held(event) => self.typed = Some(now),
                     Event::PointerButton { pressed, .. } => {
                         self.clicked = Some(now);
                         self.demands &= !pressed;
@@ -687,6 +687,9 @@ impl App {
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         if self.asks() {
             shield(ctx);
+        } else if is_home {
+            // Le clavier revient à une ligne quand son menu se ferme : la touche qui y a choisi ne l'ouvre pas.
+            ctx.input_mut(|input| input.events.retain(|event| !is_held(event)));
         }
         let dropped: Vec<PathBuf> = dropped.iter().map(|file| file.path().to_owned()).collect();
         if !dropped.is_empty() && self.asking.import.is_choosing() {
@@ -1402,6 +1405,17 @@ fn plain(paths: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
         path.has_root() && name.is_some_and(|name| !name.to_string_lossy().contains(':'))
     };
     paths.into_iter().partition(is_plain)
+}
+
+/// Entrée ou Espace restée enfoncée : elle a déjà fait ce qu'on lui demandait.
+fn is_held(event: &Event) -> bool {
+    let Event::Key {
+        key, repeat: true, ..
+    } = event
+    else {
+        return false;
+    };
+    matches!(key, egui::Key::Enter | egui::Key::Space)
 }
 
 /// Rien ne répond derrière une question, sauf les boutons de la fenêtre : ni ce que presse un lecteur d'écran, qui se passe de la
