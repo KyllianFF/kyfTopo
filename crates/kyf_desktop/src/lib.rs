@@ -27,6 +27,7 @@ mod notice;
 mod open;
 mod plug;
 mod ports;
+mod properties;
 mod recovery;
 pub mod relief;
 mod rename;

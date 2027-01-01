@@ -3,6 +3,7 @@
 mod files;
 mod home;
 mod past;
+mod typing;
 
 use crate::asking::Asking;
 use crate::bar::{self, Ask, BETWEEN, Bars, EDGE, State};
@@ -24,7 +25,8 @@ use crate::notice::{Notices, Pressed};
 use crate::open::Open;
 use crate::plug;
 use crate::ports::{self, Ports};
-use crate::rename::{Named, Rename, Then};
+use crate::properties::Properties;
+use crate::rename::{Named, Rename, Small, Then};
 use crate::search::Search;
 use crate::settings::Settings;
 use crate::start::{self, Start};
@@ -160,6 +162,9 @@ pub struct App {
     cable_bar: CableBar,
     ports: Ports,
     drawer: Drawer,
+    properties: Properties,
+    /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
+    lost: String,
     /// Une tuile glisse depuis le catalogue.
     carries: bool,
     menu: Menu,
@@ -275,6 +280,8 @@ impl App {
             cable_bar: CableBar::default(),
             ports: Ports::default(),
             drawer: Drawer::default(),
+            properties: Properties::default(),
+            lost: String::new(),
             carries: false,
             menu: Menu::default(),
             start: Start::default(),
@@ -313,6 +320,11 @@ impl App {
     /// Les outils, en lecture.
     pub fn tools(&self) -> &Tools {
         &self.tools
+    }
+
+    /// Ferme le tiroir des propriétés comme sa croix : un clic ne l'ouvre plus. Pour les essais et les mesures.
+    pub fn refuse_properties(&mut self) {
+        self.properties.close();
     }
 
     /// La place du tiroir des propriétés.
@@ -408,7 +420,9 @@ impl App {
         let banner = self.banner(ui);
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
+        let unkept = self.place_properties(ui, &whole);
         let bars = whole.with_drawer(ui, self.drawer.width());
+        let bars = bars.with_drawer_below(self.drawer.height());
         let is_held = self.tools.is_busy() || self.meter.running();
         // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
         let shown = self.open.shown();
@@ -452,6 +466,12 @@ impl App {
         if let Some(named) = named {
             self.name(ui, named, &bars);
         }
+        if let Some(typed) = unkept {
+            self.write(typed, false, ui.ctx());
+        }
+        if !is_asking {
+            self.type_on(ui);
+        }
         // Un menu ou une question passe avant tout le reste, Échap compris.
         let asks = is_asking || egui::Popup::is_any_open(ui.ctx());
         if !asks && !self.tools.is_busy() {
@@ -481,7 +501,8 @@ impl App {
                     .is_some_and(|(id, is_field)| is_field && !self.ports.holds(id) || self.search.holds(id)),
             covered: self.catalog.is_open(),
             ports: shows_ports,
-            undoes: compares || !asks && self.ports.is_blank(ui.ctx()),
+            undoes: compares
+                || !asks && (self.ports.is_blank(ui.ctx()) || self.properties.is_intact(ui.ctx())),
             redoes: compares || !asks && self.ports.is_blank(ui.ctx()) && !self.ports.redoes(ui.ctx()),
             veiled: is_asking,
             previews: self.insert.ghost().is_some(),
@@ -530,6 +551,7 @@ impl App {
         for effect in effects {
             self.obey(effect, &bars, asks, ui);
         }
+        self.follow(ui, &whole, before);
         self.start_here(ui, &palette, &bars);
 
         // Avant les barres : Tab y mène juste après le plan.
@@ -619,6 +641,7 @@ impl App {
         if self.clear_of_name(ui, &bars, usual) != before {
             ui.ctx().request_repaint();
         }
+        self.show_properties(ui, &palette, &bars);
         self.adding(ui, &palette, &bars);
         self.linking(ui, &palette, &bars);
         if let Some(action) = self.menu.show(ui, &palette, self.open.session()) {
@@ -708,8 +731,14 @@ impl App {
             ctx.request_repaint();
         }
         // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
-        if let Some(closed) = self.open.tabs.closed_undrawn() {
-            self.behind.update(ctx, closed);
+        let behind = &mut self.behind;
+        match self
+            .open
+            .tabs
+            .closed_undrawn(|version| behind.has_failed(version))
+        {
+            Some(closed) => _ = behind.update(ctx, closed),
+            None => behind.rest(),
         }
     }
 
@@ -733,6 +762,8 @@ impl App {
             self.act_on_files(action, ui.ctx());
             return;
         }
+        // Un lecteur d'écran appuie sans quitter le champ.
+        self.keep_field(ui.ctx());
         if action == Action::Connect {
             self.notices.clear();
         }
@@ -844,6 +875,7 @@ impl App {
                 self.menu.open(at, self.open.session());
                 ctx.request_repaint();
             }
+            Effect::Window(Action::Properties) => self.open_properties(ui),
             Effect::Window(Action::Fit) => self.session_mut().fit(bars.insets()),
             Effect::Window(Action::Find) => self.find(ctx, ""),
             Effect::Window(Action::Measures) if self.asks() => {}
@@ -860,6 +892,11 @@ impl App {
                     ctx.request_repaint();
                 } else if self.meter.running() {
                     self.finish(false);
+                } else if elsewhere.is_some_and(|(id, _)| self.properties.holds(id)) {
+                    if !self.properties.revert() {
+                        self.close_properties(ui, true);
+                    }
+                    ctx.request_repaint();
                 } else if !is_in_field && self.cable_bar.close_list(ctx, keyboard.map(|(id, _)| id)) {
                     // Les câbles restent choisis.
                 } else if !is_in_field && self.search.close() {
@@ -873,7 +910,12 @@ impl App {
                         self.search.close();
                     }
                 } else if !self.catalog.escape() && !self.tools.disarm(self.open.session_mut()) {
-                    self.session_mut().select(None);
+                    if self.properties.is_shown() {
+                        self.properties.close();
+                        ctx.request_repaint();
+                    } else {
+                        self.session_mut().select(None);
+                    }
                 }
             }
             // Les autres actions, les outils les font eux-mêmes.
@@ -927,34 +969,46 @@ impl App {
     /// La petite barre de l'équipement choisi, et le nom qui s'écrit sur le plan.
     fn naming(&mut self, ui: &Ui, palette: &Palette, bars: &Bars) {
         let all = ui.max_rect();
-        let is_free = !(self.tools.is_busy()
+        // Le plan glisse encore pour le tiroir : la petite barre changerait de place en route.
+        let slides =
+            self.properties.is_shown() && !self.rename.is_open() && self.drawer.slid().1 != egui::Vec2::ZERO;
+        let is_free = !(slides
+            || self.tools.is_busy()
             || self.tools.placing().is_some()
             || self.tools.cable().is_some()
             || self.rename.is_on_plan()
             || self.catalog.is_open()
             || self.insert.is_open()
+            || self.drawer.height() > 0.0
             || self.meter.running());
+        let small = if self.properties.is_shown() {
+            Small::Discreet
+        } else if self.properties.is_coming() {
+            Small::Usual
+        } else {
+            Small::Offers
+        };
         let session = self.open.session();
-        let (mut connects, mut change) = (false, None);
+        let (mut asked, mut change) = (None, None);
         let named = if is_free {
             let free = between(all, bars);
             let open = self.tools.swaps().map(|(_, side)| (side, self.ports.cuts_bar()));
             change = self.cable_bar.show(ui, palette, session, (all.min, free), open);
-            let bar = self.rename.bar(ui, palette, session, all.min, free);
-            bar.and_then(|(named, asked)| {
-                connects = asked;
+            let bar = self.rename.bar(ui, palette, session, (all.min, free), small);
+            bar.and_then(|(named, action)| {
+                asked = action;
                 named
             })
         } else {
             self.rename.show(ui, palette, session, all.min)
         };
         // Un lecteur d'écran clique sans toucher au champ : le nom se garde, comme pour un clic ailleurs.
-        let named = named.or_else(|| connects.then(|| self.rename.leave(ui.ctx(), 0)).flatten());
+        let named = named.or_else(|| asked.and_then(|_| self.rename.leave(ui.ctx(), 0)));
         if let Some(named) = named.or_else(|| self.rename.sweep(ui.ctx())) {
             self.name(ui, named, bars);
         }
-        if connects {
-            self.act(Action::Connect, bars, ui);
+        if let Some(action) = asked {
+            self.act(action, bars, ui);
         }
         match change {
             None => {}
@@ -981,7 +1035,7 @@ impl App {
     /// Prend un câble en main, depuis le menu des câbles. Choisi au clavier, le clavier va au plan : Tab y mène au premier
     /// équipement, Entrée montre ses ports.
     fn take_cable(&mut self, ui: &Ui, medium: Option<Medium>, bars: &Bars) {
-        keep_name(ui.ctx(), &mut self.rename, self.open.session_mut());
+        self.keep_typing(ui.ctx());
         self.put_away();
         self.notices.clear();
         self.tools.take_cable(medium, self.open.session_mut());
@@ -1090,7 +1144,9 @@ impl App {
         let armed = self.tools.placing();
         let bottom = bars.bottom() - EDGE + BETWEEN;
         let top = bars.top() - EDGE;
-        let pick = self.catalog.show(ui, palette, (top, bottom), armed, tiles);
+        let pick = self
+            .catalog
+            .show(ui, palette, (top, bottom, bars.right()), armed, tiles);
         let had_ghost = self.insert.ghost().is_some();
         let inserted = self.insert.show(ui, palette, self.open.session(), tiles);
         if self.insert.ghost().is_some() != had_ghost {
@@ -1391,13 +1447,6 @@ fn typed(ctx: &Context) -> String {
         });
     });
     typed
-}
-
-/// Garde le nom en train de s'écrire, comme un clic ailleurs. Un nom refusé laisse l'ancien.
-fn keep_name(ctx: &Context, rename: &mut Rename, session: &mut Session) {
-    if let Some(Named { device, name, .. }) = rename.leave(ctx, usize::MAX) {
-        let _ = session.play(&Command::Rename { device, name });
-    }
 }
 
 /// Termine un déplacement en cours, ou pose la tuile qui glisse, comme si tout se relâchait : cela compte alors parmi les

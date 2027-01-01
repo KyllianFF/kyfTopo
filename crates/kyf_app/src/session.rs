@@ -252,6 +252,11 @@ impl Session {
         &self.document
     }
 
+    /// Le même, à garder tant qu'il ne change pas.
+    pub fn shared(&self) -> &Arc<Document> {
+        &self.document
+    }
+
     /// Si le schéma peut changer, et sinon pourquoi.
     pub fn access(&self) -> &Access {
         &self.access
@@ -1098,9 +1103,9 @@ impl Session {
             .collect()
     }
 
-    /// Le milieu, en largeur, de ce que laissent ces bords.
+    /// Le milieu, en largeur, de ce que laissent ces bords. Jamais hors de l'écran, même s'ils ne laissent rien.
     fn across(&self, insets: Insets) -> f64 {
-        (self.size.x + (insets.left - insets.right)) / 2.0
+        ((self.size.x + (insets.left - insets.right)) / 2.0).clamp(0.0, self.size.x.max(0.0))
     }
 
     /// Où l'on regarde : le milieu de l'écran, sans ce qui couvre l'un de ses côtés.
