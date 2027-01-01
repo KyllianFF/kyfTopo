@@ -6,7 +6,7 @@
 use super::{Insets, MIN_TARGET, Session};
 use crate::area_texts;
 use crate::focus::Target;
-use crate::note_texts;
+
 use crate::texts;
 use kyf_model::{Device, ObjectId};
 use kyf_scene::{Item, MIN_ZOOM, Point, Rect, Shape, View};
@@ -313,7 +313,7 @@ impl Session {
             return Some(area_texts::spoken(area, &self.sheet, &inside, chosen));
         }
         if let Some(note) = self.note(id) {
-            return Some(note_texts::spoken(note, chosen));
+            return Some(self.spoken_note(note, chosen));
         }
         if let Some(Target::Exit(rank)) = self.target_of(id) {
             return self.spoken_exit(rank, chosen);

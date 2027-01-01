@@ -30,8 +30,6 @@ const EMPTY: &str = "Note vide";
 const LOW: usize = 200;
 /// Ce qu'en garde un titre ou une ligne, au plus.
 const TITLE: usize = 40;
-/// Ce qu'en dit le lecteur d'écran d'un coup, au plus.
-const SPOKEN: usize = 400;
 
 /// Ce qu'un fichier peut avoir à côté des notes, et que le plan ne dessine pas encore.
 pub(crate) const UNDRAWN: &str = "formes, flèches et images";
@@ -113,27 +111,19 @@ pub(crate) fn line_with(note: &Note, wanted: &str) -> Option<String> {
 
 fn short(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
-        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        Some((end, _)) => {
+            let end = kyf_scene::note::before_address(text, end);
+            format!("{}…", text[..end].trim_end())
+        }
         None => text.to_owned(),
     }
 }
 
-/// Une note, telle que la dit le lecteur d'écran : « Note : attention, Lien de secours, choisie ».
-pub(crate) fn spoken(note: &Note, chosen: bool) -> String {
-    // Un lecteur d'écran demande à chaque image le nom de tout ce qui se voit : seul le début d'un long texte se nettoie.
-    let start = note.text.char_indices().nth(2 * SPOKEN);
-    let start = start.and_then(|(end, _)| note.text.get(..end));
-    let text = start
-        .map(many_lines)
-        .filter(|text| text.chars().count() > SPOKEN)
-        .unwrap_or_else(|| many_lines(&note.text));
-    let text = if text.is_empty() {
-        "vide".to_owned()
-    } else {
-        short(&text, SPOKEN)
-    };
-    let own = kind_of(note.kind);
-    let chosen = match (chosen, note.kind) {
+/// Une note, telle que la dit le lecteur d'écran, avec tout son texte : « Note : attention, Lien de secours, choisie ».
+pub(crate) fn spoken(kind: NoteKind, text: &str, chosen: bool) -> String {
+    let text = if text.is_empty() { "vide" } else { text };
+    let own = kind_of(kind);
+    let chosen = match (chosen, kind) {
         (false, _) => "",
         (true, NoteKind::Text) => ", choisi",
         (true, _) => ", choisie",
@@ -197,6 +187,9 @@ mod tests {
         assert_eq!(title(&note("\n  Badge requis \nle soir")), "Badge requis");
         assert_eq!(title(&note(" ")), "Note vide");
         assert_eq!(title(&note(&"é".repeat(60))).chars().count(), 41);
-        assert_eq!(spoken(&note("Badge"), true), "Note : info, Badge, choisie");
+        assert_eq!(
+            spoken(NoteKind::Info, "Badge", true),
+            "Note : info, Badge, choisie"
+        );
     }
 }

@@ -98,9 +98,8 @@ impl Session {
     pub fn select_all(&mut self) {
         let devices = self.sheet.devices().iter().map(|device| &device.id);
         let areas = self.sheet.areas().iter().map(|area| &area.id);
-        let notes = self.sheet.notes().iter();
-        let notes = notes.filter(|note| kyf_layout::note_look(note.kind).is_some());
-        let all = devices.chain(areas).chain(notes.map(|note| &note.id));
+        let notes = self.sheet.notes().iter().map(|note| &note.id);
+        let all = devices.chain(areas).chain(notes);
         self.select_only(all.cloned().collect::<Vec<_>>());
     }
 
@@ -182,8 +181,8 @@ impl Session {
 }
 
 impl Session {
-    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, ses zones, ses notes, et tout
-    /// câble dont un bout au moins y est.
+    /// Ceux de ces objets qui touchent cette page, chacun une fois, dans l'ordre donné : ses équipements, ses zones, ses notes dessinées, et
+    /// tout câble dont un bout au moins y est. Une note que rien ne montre s'effacerait sans que personne le voie.
     pub(super) fn existing(&self, ids: impl IntoIterator<Item = ObjectId>) -> Vec<ObjectId> {
         let is_here = |id: &ObjectId| self.sheet.rank(id).is_some();
         let mut seen = HashSet::new();
@@ -196,7 +195,9 @@ impl Session {
         }
         if !seen.is_empty() {
             for note in self.sheet.notes() {
-                seen.remove(&note.id);
+                if seen.contains(&note.id) && kyf_layout::is_drawn(note) {
+                    seen.remove(&note.id);
+                }
             }
         }
         if !seen.is_empty() {

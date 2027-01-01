@@ -2,6 +2,7 @@
 
 use super::App;
 use crate::bar::Bars;
+use crate::input;
 use crate::notes::Pick;
 use crate::rename::NoteChange;
 use crate::writing::{Home, Then, Written};
@@ -18,6 +19,7 @@ impl App {
         self.put_away();
         self.notices.clear();
         if is_by_key {
+            input::spend_enter(ui.ctx());
             self.pose_with(
                 ui,
                 |tools, session| tools.write_in_sight(kind, session),
@@ -72,7 +74,7 @@ impl App {
         }
     }
 
-    /// Écrit ce texte dans le schéma. Refusé, il se copie depuis le message : rien ne se perd. Rend la note, si elle est là.
+    /// Écrit ce texte dans le schéma. Refusé, il se copie depuis un message qui l'attend : rien ne se perd. Rend la note, si elle est là.
     pub(super) fn end_note(&mut self, written: Written, ctx: &Context) -> Option<ObjectId> {
         let Written { pen, text, home, .. } = written;
         self.session_mut().set_writing(None);
@@ -103,8 +105,7 @@ impl App {
                 None
             }
             Err(refused) => {
-                let why = texts::refused(&refused).to_string();
-                self.lose_text(why, text);
+                self.lose_note_text(texts::refused(&refused).to_string(), text);
                 None
             }
         }
@@ -121,7 +122,13 @@ impl App {
         } else {
             details::not_kept(first)
         };
-        self.lose_text(why, text);
+        self.lose_note_text(why, text);
+    }
+
+    /// Dit pourquoi ce texte n'est pas dans le schéma, et le garde jusqu'à ce qu'il soit copié.
+    fn lose_note_text(&mut self, why: String, text: String) {
+        self.unkept.push(text);
+        self.notices.unkept(why);
     }
 
     /// Le champ où l'on écrit, et ce qu'il demande.
@@ -160,7 +167,10 @@ impl App {
     pub(super) fn change_note(&mut self, ui: &Ui, change: NoteChange, bars: &Bars) {
         match change {
             NoteChange::Remove => self.act(Action::Delete, bars, ui),
-            NoteChange::Write => self.act(Action::Rename, bars, ui),
+            NoteChange::Write => {
+                input::spend_enter(ui.ctx());
+                self.act(Action::Rename, bars, ui);
+            }
             NoteChange::Kind(kind) => self.set_note_kind(kind, ui.ctx()),
         }
     }

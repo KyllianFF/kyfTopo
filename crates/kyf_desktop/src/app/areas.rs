@@ -89,7 +89,7 @@ impl App {
     /// Choisit ce que contiennent les zones choisies, à leur place.
     pub(super) fn choose_content(&mut self, ctx: &Context) {
         let session = self.session_mut();
-        let content = session.inside(session.selection());
+        let content = session.content(session.selection());
         if !content.is_empty() {
             session.select_only(content);
         }

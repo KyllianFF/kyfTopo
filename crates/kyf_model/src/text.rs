@@ -1,5 +1,7 @@
 //! Les textes : ce que l'on en garde, et comment ils se cherchent.
 
+use crate::MAX_NOTE;
+
 /// Vrai pour ce qui sépare deux mots : un blanc, une fin de ligne, un caractère de contrôle, ou l'espace sans largeur.
 fn is_blank(one: char) -> bool {
     one.is_whitespace() || one.is_control() || matches!(one, '\u{61c}' | '\u{200b}' | '\u{feff}')
@@ -116,23 +118,47 @@ pub fn shorten(text: &str, max: usize) -> (String, bool) {
 
 /// Une colonne plus large que cela n'aligne plus les suivantes.
 const WIDEST_COLUMN: usize = 40;
+/// Un grand tableau serre ses colonnes, plutôt que de ne plus tenir dans une note.
+const NARROWER: [usize; 4] = [WIDEST_COLUMN, 24, 12, 0];
 
 /// Un texte de plusieurs lignes, tel qu'il se lit sur le plan : sans signe caché ni changement du sens d'écriture, les espaces gardés, et
 /// les tabulations changées en espaces qui alignent leurs colonnes. Ni ligne blanche au début, ni à la fin. Le nettoyer deux fois ne
 /// change rien.
 pub fn many_lines(text: &str) -> String {
-    let text = text
-        .replace("\r\n", "\n")
-        .replace(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
-    let mut lines: Vec<String> = text.split('\n').map(visible).collect();
-    if text.contains('\t') {
-        lines = aligned(&lines);
-    }
+    let lines = shown(text, MAX_NOTE);
     let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
     let first = lines.iter().take_while(|line| line.is_empty()).count();
     let last = lines.iter().rposition(|line| !line.is_empty());
     let kept = last.and_then(|last| lines.get(first..=last));
     kept.unwrap_or_default().join("\n")
+}
+
+/// Ce que l'on colle dans un texte de plusieurs lignes, tel que [`many_lines`] le gardera : ce qui se compte est ce qui se garde. `most` :
+/// la place qu'il y a. Un tableau s'y serre ; un texte trop long reste trop long. Les lignes blanches des deux bouts restent.
+pub fn pasted(text: &str, most: usize) -> String {
+    shown(text, most).join("\n")
+}
+
+/// Les lignes d'un texte, sans signe caché, ses tabulations changées en espaces.
+fn shown(text: &str, most: usize) -> Vec<String> {
+    let text = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
+    let lines: Vec<String> = text.split('\n').map(visible).collect();
+    if !text.contains('\t') {
+        return lines;
+    }
+    let fits = |lines: &Vec<String>| {
+        let signs: usize = lines.iter().map(|line| line.chars().count() + 1).sum();
+        signs <= most + 1
+    };
+    let mut all = NARROWER.iter().map(|widest| aligned(&lines, *widest));
+    // Une espace par tabulation : jamais plus long que le texte d'origine.
+    let least = || {
+        let lines = lines.iter().map(|line| line.replace('\t', " "));
+        lines.map(|line| line.trim_end().to_owned()).collect()
+    };
+    all.find(fits).unwrap_or_else(least)
 }
 
 /// Une ligne sans signe caché. Ses espaces et ses tabulations restent.
@@ -163,15 +189,15 @@ fn visible(text: &str) -> String {
     line
 }
 
-/// Chaque colonne à la largeur de son texte le plus long, et deux espaces entre deux colonnes.
-fn aligned(lines: &[String]) -> Vec<String> {
+/// Chaque colonne à la largeur de son texte le plus long, `widest` au plus, et deux espaces entre deux colonnes.
+fn aligned(lines: &[String], widest: usize) -> Vec<String> {
     let mut widths: Vec<usize> = Vec::new();
     for line in lines {
         let cells: Vec<&str> = line.split('\t').collect();
         // La dernière ne pousse rien.
         let pushing = cells.len().saturating_sub(1);
         for (rank, cell) in cells.iter().take(pushing).enumerate() {
-            let width = cell.trim_end().chars().count().min(WIDEST_COLUMN);
+            let width = cell.trim_end().chars().count().min(widest);
             match widths.get_mut(rank) {
                 Some(own) => *own = width.max(*own),
                 None => widths.push(width),
@@ -192,6 +218,7 @@ fn aligned(lines: &[String]) -> Vec<String> {
             let gap = width.saturating_sub(cell.chars().count()) + 2;
             out.extend(std::iter::repeat_n(' ', gap));
         }
+        out.truncate(out.trim_end().len());
         out
     };
     lines.iter().map(line).collect()
@@ -354,6 +381,34 @@ mod tests {
             assert_eq!(many_lines(text), kept, "{}", text.escape_unicode());
             assert_eq!(many_lines(kept), kept, "{}", text.escape_unicode());
         }
+    }
+
+    /// Un tableau collé ne grossit pas au point de ne plus tenir : ses colonnes se serrent, puis ne s'alignent plus.
+    #[test]
+    fn un_tableau_aligne_tient_des_que_son_texte_tient() {
+        let head = "10.0.0.0/8\tSW-Coeur-Principal-Batiment-A-Etage-2\tGi1\n";
+        for (rows, row) in [
+            (300, "1\t2\t3\n"),
+            (640, "1\t2\t3\n"),
+            (980, "1\t2\n"),
+            (3_900, "\t"),
+        ] {
+            let table = head.to_owned() + &row.repeat(rows);
+            let (raw, kept) = (table.chars().count(), many_lines(&table));
+            assert!(raw <= MAX_NOTE, "{raw}");
+            assert!(
+                kept.chars().count() <= MAX_NOTE,
+                "{raw} -> {}",
+                kept.chars().count()
+            );
+            assert!(!kept.contains('\t') && many_lines(&kept) == kept);
+            // Ce qui se colle est ce qui se garde.
+            assert_eq!(many_lines(&pasted(&table, MAX_NOTE)), kept);
+            let words = |text: &str| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+            assert_eq!(words(&kept), words(&table));
+        }
+        assert_eq!(pasted("a\tb\r\n\u{202e}cc\td\n", 100), "a   b\ncc  d\n");
+        assert_eq!(pasted("a\tb\ncc\td", 9), "a b\ncc d");
     }
 
     #[test]

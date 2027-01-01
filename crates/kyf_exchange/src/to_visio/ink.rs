@@ -648,7 +648,9 @@ impl Ink for Shapes {
         let high = size[1] - inside.corner.y;
         cell(&mut out, "TxtPinX", inches(inside.corner.x));
         cell(&mut out, "TxtPinY", inches(high));
-        cell(&mut out, "TxtWidth", inches(inside.width));
+        // La chasse fixe de Visio est plus large : une route ne se coupe pas en deux.
+        let wide = if note.is_mono { 1.25 } else { 1.0 };
+        cell(&mut out, "TxtWidth", inches(wide * inside.width));
         cell(&mut out, "TxtHeight", inches(high));
         cell(&mut out, "TxtLocPinX", 0);
         cell(&mut out, "TxtLocPinY", inches(high));

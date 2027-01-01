@@ -192,6 +192,8 @@ pub struct App {
     leaves_review: bool,
     /// La dernière saisie que le tiroir n'a pas pu garder. Le message la cite et la copie.
     lost: String,
+    /// Les textes de notes que le schéma a refusés. Rien ne ferme, et leur message reste, tant qu'ils ne sont pas copiés.
+    unkept: Vec<String>,
     /// Le clic en cours a quitté une saisie qui n'a rien écrit.
     gives_up: bool,
     /// Une tuile glisse depuis le catalogue.
@@ -333,6 +335,7 @@ impl App {
             pointed: Vec::new(),
             leaves_review: false,
             lost: String::new(),
+            unkept: Vec::new(),
             gives_up: false,
             carries: false,
             menu: Menu::default(),
@@ -471,6 +474,9 @@ impl App {
         let (width, height) = (f64::from(size.x), f64::from(size.y));
         let palette = Palette::now(ui.ctx());
         self.ground = theme::background(ui.ctx());
+        if !self.rename.is_open() && !self.canvas.has_keyboard(ui) {
+            input::spend_space(ui.ctx());
+        }
         self.files.title_bar.listen(ui.ctx());
         if self.presents(ui.ctx()) {
             self.show_presenting(ui, &palette);
@@ -838,6 +844,7 @@ impl App {
         if let Some(pick) = self.menu.show(ui, &palette, self.open.session()) {
             let target = self.menu.target().to_vec();
             self.session_mut().select_only(target);
+            input::spend_enter(ui.ctx());
             match pick {
                 Choice::Do(action) => self.act(action, &bars, ui),
                 Choice::Arrange(how) => self.arrange(how, ui.ctx()),

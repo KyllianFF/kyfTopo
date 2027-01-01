@@ -143,7 +143,8 @@ pub(super) fn going(painter: &Painter, rect: Rect, session: &Session, tools: &To
     if let Some((at, text)) = tools.following(session) {
         let at = rect.min + vec2(at.x as f32, at.y as f32);
         let free = on_window(rect, &session.free_place());
-        let (galley, size) = bubble(painter, free, &text);
+        let galley = bubble(painter, free, &text);
+        let size = galley.size() + 2.0 * super::BUBBLE_PAD.0;
         let chosen = session.selected_areas();
         let view = session.view();
         let titles = session.late_titles().iter();

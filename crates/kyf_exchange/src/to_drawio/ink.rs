@@ -155,7 +155,12 @@ impl Ink for Cells {
 
     fn note(&mut self, note: &Note) {
         let inside = note.inside;
-        let mut style = Style::new("html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=0;");
+        // Une autre police ne coupe pas une route en deux.
+        let mut style = Style::new(if note.is_mono {
+            "html=1;whiteSpace=nowrap;align=left;verticalAlign=top;spacing=0;"
+        } else {
+            "html=1;whiteSpace=wrap;align=left;verticalAlign=top;spacing=0;"
+        });
         style = match (note.line, note.ground) {
             (Some(line), Some(ground)) => style
                 .with("rounded", 1)

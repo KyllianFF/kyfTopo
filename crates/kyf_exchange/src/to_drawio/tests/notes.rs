@@ -76,6 +76,8 @@ fn les_notes_sont_au_dessus_des_cables_et_gardent_leur_texte_dans_draw_io() {
         style(0)
     );
     assert!(style(3).contains("fontFamily=monospace;"), "{}", style(3));
+    // Une autre police ne coupe pas une route en deux.
+    assert!(style(3).contains("whiteSpace=nowrap;") && style(1).contains("whiteSpace=wrap;"));
     let warning = xml::Color(Theme::Light.color(kyf_scene::Token::Warning)).to_string();
     assert!(
         style(2).contains(&format!("strokeColor={warning};")),

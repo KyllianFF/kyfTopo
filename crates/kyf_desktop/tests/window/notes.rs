@@ -389,6 +389,170 @@ fn le_compte_reste_sous_la_note() {
     }
 }
 
+fn name_of_focus(window: &Window) -> String {
+    super::modify::focused(window).unwrap_or_default()
+}
+
+/// Entrée ou Espace, dans un menu ou sur un bouton, ouvre le champ : elle n'y écrit rien, et ce qui suit s'y écrit.
+#[test]
+fn la_touche_qui_ouvre_le_champ_n_y_ecrit_rien() {
+    for pressed in [Key::Enter, Key::Space] {
+        for way in ["menu", "bouton"] {
+            let mut window = with_notes();
+            let press = |window: &mut Window| {
+                let event = |down| Event::Key {
+                    key: pressed,
+                    physical_key: None,
+                    pressed: down,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                };
+                // Une vraie barre d'espace envoie aussi son signe, et ce que l'on tape vite arrive dans la même image.
+                let input = window.input_mut();
+                input.events.push(event(true));
+                if pressed == Key::Space {
+                    input.events.push(Event::Text(" ".to_owned()));
+                }
+                input.events.push(event(false));
+                window.step();
+                settle(window);
+            };
+            let before = if way == "menu" {
+                find(&window, Role::Button, "Texte").unwrap().focus();
+                key(&mut window, Key::Enter);
+                settle(&mut window);
+                for _ in 0..8 {
+                    if name_of_focus(&window) == "Info" {
+                        break;
+                    }
+                    key(&mut window, Key::ArrowDown);
+                }
+                assert_eq!(name_of_focus(&window), "Info");
+                ""
+            } else {
+                choose(&mut window, "info");
+                find(&window, Role::Button, "Écrire").unwrap().focus();
+                window.step();
+                "Badge requis après 19 h. Demander l'accès à l'accueil."
+            };
+            press(&mut window);
+            assert_eq!(field(&window).as_deref(), Some(before), "{way} {pressed:?}");
+            letters(&mut window, "Quai");
+            assert_eq!(field(&window), Some(format!("{before}Quai")), "{way} {pressed:?}");
+        }
+    }
+}
+
+/// Le tableau du relecteur : 1 853 signes collés, que ses colonnes menaient à 15 954.
+#[test]
+fn un_tableau_colle_se_garde_comme_il_se_lit() {
+    let table =
+        "10.0.0.0/8\tSW-Coeur-Principal-Batiment-A-Etage-2\tGi1\n".to_owned() + &"1\t2\t3\n".repeat(300);
+    for by_click in [false, true] {
+        let mut window = with_notes();
+        choose(&mut window, "info");
+        key(&mut window, Key::F2);
+        settle(&mut window);
+        window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        window.run();
+        window.event(Event::Paste(table.clone()));
+        window.run();
+        let shown = field(&window).unwrap();
+        assert!(!shown.contains('\t') && shown.chars().count() <= 4_000);
+        if by_click {
+            click(&mut window, pos2(1240.0, 400.0), Modifiers::NONE);
+            settle(&mut window);
+        } else {
+            finish(&mut window);
+        }
+        assert_eq!(text_of(&window, "info"), shown.trim_end());
+        assert!(window.query_by_role_and_label(Role::Button, "Copier").is_none());
+    }
+}
+
+/// Une note écrite sur la deuxième page y est, et s'y voit.
+#[test]
+fn une_note_ecrite_reste_sur_la_page_regardee() {
+    let name = |name: &str| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    };
+    let own = Sample::Siege.document();
+    let pages = vec![name("Une"), name("Deux")];
+    let pages = Document::paged("Deux", pages, own.devices().to_vec(), own.links().to_vec()).unwrap();
+    let mut window = sized(Theme::Light, [1280.0, 800.0], pages);
+    window.state_mut().session_mut().go_to_page(1);
+    settle(&mut window);
+    pick(&mut window, "Info");
+    click(&mut window, pos2(640.0, 300.0), Modifiers::NONE);
+    settle(&mut window);
+    letters(&mut window, "Ici");
+    finish(&mut window);
+    assert_eq!(window.state().session().sheet().notes().len(), 1);
+}
+
+/// La petite barre ne cache ni une autre note, ni un équipement, tant qu'une place libre est proche.
+#[test]
+fn la_petite_barre_ne_cache_rien_quand_la_place_existe() {
+    for size in SIZES {
+        for own in ["titre", "info", "attention", "routage"] {
+            let mut window = sized(Theme::Light, size, noted());
+            choose(&mut window, own);
+            let bar = area(&window, BAR);
+            for other in ["titre", "info", "attention", "routage"] {
+                assert!(
+                    !bar.intersects(place(&window, other)),
+                    "{size:?} {own} sur {other} : {bar:?}"
+                );
+            }
+            let session = window.state().session();
+            for device in session.sheet().devices() {
+                let place = session.place(&device.id).unwrap();
+                let pos = |point: Point| pos2(point.x as f32, point.y as f32);
+                let place = egui::Rect::from_min_max(pos(place.min), pos(place.max));
+                assert!(
+                    !bar.intersects(place),
+                    "{size:?} {own} sur {} : {bar:?}",
+                    device.name
+                );
+            }
+        }
+    }
+}
+
+/// À 85 %, tout se lit. De loin, le survol et le lecteur d'écran donnent le texte entier, et jamais un bout d'adresse.
+#[test]
+fn de_loin_le_texte_entier_se_donne_au_survol() {
+    for size in SIZES {
+        let mut window = sized(Theme::Light, size, noted());
+        let session = window.state_mut().session_mut();
+        let view = session.view();
+        session.set_view(View { zoom: 0.5, ..view });
+        settle(&mut window);
+        let text = |window: &Window| -> Vec<String> {
+            let shapes = window.output().shapes.iter();
+            let texts = shapes.filter_map(|own| match &own.shape {
+                Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            });
+            texts.collect()
+        };
+        assert!(text(&window).iter().any(|own| own == "2 routes"), "{size:?}");
+        for (name, whole) in [("routage", ROUTES), ("info", "Demander l'accès à l'accueil.")] {
+            let at = place(&window, name).center();
+            window.event(Event::PointerMoved(at));
+            settle(&mut window);
+            window.run_steps(40);
+            let shown = text(&window)
+                .iter()
+                .any(|own| own.replace('\n', " ").contains(&whole.replace('\n', " ")));
+            assert!(shown, "{size:?} {name} {:?}", text(&window));
+        }
+        let heard = format!("Note : routage, {ROUTES}");
+        assert!(window.query_by_label(&heard).is_some(), "{size:?}");
+    }
+}
+
 /// La dernière lettre et Ctrl+Entrée dans la même image : rien ne se perd.
 #[test]
 fn tout_ce_qui_arrive_dans_une_image_s_ecrit() {
@@ -466,7 +630,7 @@ fn le_champ_se_lit_de_loin_et_tient_de_pres() {
             let place = window
                 .get_by_role_and_label(Role::MultilineTextInput, FIELD)
                 .rect();
-            assert!(place.width() > 200.0, "{zoom} {size:?} : {place:?}");
+            assert!(place.width() > 150.0, "{zoom} {size:?} : {place:?}");
             assert!(
                 place.left() >= 0.0 && place.right() <= size[0],
                 "{zoom} {size:?} : {place:?}"

@@ -40,7 +40,7 @@ pub fn lines(
         asked = action(ui, Action::Rename);
     }
     let content = Line::new(Role::MenuItem, CONTENT, width);
-    let content = if session.inside(target).is_empty() {
+    let content = if session.content(target).is_empty() {
         content.because(EMPTY)
     } else {
         content

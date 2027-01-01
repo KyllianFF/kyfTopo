@@ -30,7 +30,7 @@ pub use ports::{
     VlanList,
 };
 pub use relations::{Course, MAX_RELATION_NAME, Relation, RelationKind, Status};
-pub use text::{fold, many_lines, one_line, shorten};
+pub use text::{fold, many_lines, one_line, pasted, shorten};
 
 use details::Checked;
 use pages::Recalled;

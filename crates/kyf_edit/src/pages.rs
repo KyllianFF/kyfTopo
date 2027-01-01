@@ -5,8 +5,8 @@
 
 use crate::paste::Taken;
 use crate::{
-    AreaCommand, Arrange, Clip, Command, Counted, Ids, Refusal, Report, Transaction, add, delete, paste,
-    shift,
+    AreaCommand, Arrange, Clip, Command, Counted, Ids, NoteCommand, Refusal, Report, Transaction, add,
+    delete, paste, shift,
 };
 use kyf_model::{
     Area, Change, Course, Device, Document, Landing, Link, MAX_PAGE_NAME, Note, ObjectId, Page, Patch,
@@ -141,14 +141,40 @@ pub fn plan_on(
             add::room(document, &[(Counted::Presences, 1)])?;
             Ok(arrived(here, crate::plan(document, command, ids)?))
         }
-        Command::Areas(AreaCommand::Add { .. }) | Command::Connect { .. } => {
-            Ok(arrived(here, crate::plan(document, command, ids)?))
-        }
+        Command::Areas(AreaCommand::Add { .. })
+        | Command::Notes(NoteCommand::Add { .. })
+        | Command::Connect { .. } => Ok(arrived(here, crate::plan(document, command, ids)?)),
         Command::Delete { objects } => {
             let chosen = crate::chosen(document, objects)?;
             Ok(leave(document, page, &chosen))
         }
-        _ => crate::plan(document, command, ids),
+        // Ceux-ci changent ce qui est déjà là, où qu'il soit. Écrits un par un : une commande neuve ne compile pas sans dire où elle va.
+        Command::Areas(AreaCommand::Place { .. } | AreaCommand::Set { .. } | AreaCommand::Rename { .. })
+        | Command::Notes(NoteCommand::Write { .. } | NoteCommand::Place { .. } | NoteCommand::Kind { .. })
+        | Command::Rename { .. }
+        | Command::Reconnect { .. }
+        | Command::ChangePort { .. }
+        | Command::SetLink { .. }
+        | Command::SetDevice { .. }
+        | Command::SetDetail { .. }
+        | Command::SetAddress { .. }
+        | Command::MoveAddress { .. }
+        | Command::RenamePort { .. }
+        | Command::SetPorts { .. }
+        | Command::AddPort { .. }
+        | Command::RemovePort { .. }
+        | Command::DeclareVlan { .. }
+        | Command::DeclareVlans { .. }
+        | Command::SetVlan { .. }
+        | Command::RemoveVlan { .. }
+        | Command::SetLinkVlans { .. }
+        | Command::Bundle { .. }
+        | Command::RenameBundle { .. }
+        | Command::SetMembers { .. }
+        | Command::SetLacp { .. }
+        | Command::Unbundle { .. }
+        | Command::SetView(_)
+        | Command::Pages(_) => crate::plan(document, command, ids),
     }
 }
 

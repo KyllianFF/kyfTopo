@@ -33,11 +33,16 @@ impl Pen {
             note: None,
             kind,
             at,
-            width: NOTE_WIDTH,
+            // Une carte de routage prend la largeur de ce que l'on y écrit.
+            width: if kind == NoteKind::Routing {
+                *NOTE_WIDTHS.start()
+            } else {
+                NOTE_WIDTH
+            },
         }
     }
 
-    /// Son cadre, avec ce texte. Une note reprise garde sa largeur ; un texte vide, une ligne.
+    /// Son cadre, avec ce texte : plus large que voulu, si ses adresses le demandent. Un texte vide garde une ligne.
     pub fn frame(&self, text: &str) -> NoteFrame {
         NoteFrame::new(self.at, self.width, note_texts::look(self.kind), text)
     }
@@ -59,9 +64,10 @@ pub(crate) fn allowed(width: f64) -> f64 {
     width.clamp(*NOTE_WIDTHS.start(), *NOTE_WIDTHS.end())
 }
 
-fn size(frame: &NoteFrame) -> Extent {
+/// Ce qu'en garde le schéma : la largeur voulue, et non celle que son texte demande aujourd'hui.
+fn size(width: f64, frame: &NoteFrame) -> Extent {
     Extent {
-        width: frame.rect.width(),
+        width,
         height: frame.rect.height(),
     }
 }
@@ -279,7 +285,7 @@ impl Session {
     /// # Errors
     /// Un texte trop long, trop de notes, ou un schéma en lecture seule : rien ne change.
     pub fn write(&mut self, pen: &Pen, text: &str) -> Result<Option<Report>, Refused> {
-        let size = size(&pen.frame(text));
+        let size = size(pen.width, &pen.frame(text));
         let text = text.to_owned();
         self.play(&Command::Notes(match &pen.note {
             None => NoteCommand::Add {
@@ -319,7 +325,50 @@ impl Session {
                 x: rect.min.x,
                 y: rect.min.y,
             },
-            size: size(&frame),
+            size: size(rect.width(), &frame),
         }))
+    }
+
+    /// Cette place pour une note dont on tire un bord, sans rien couper de son texte. Le bord d'en face ne bouge pas.
+    pub(super) fn held(&self, note: &Note, rect: Rect) -> Rect {
+        let asked = Note {
+            size: Some(Extent {
+                width: rect.width(),
+                height: rect.height(),
+            }),
+            ..note.clone()
+        };
+        let most = note_frame(&asked).map_or(0.0, |frame| frame.rect.width());
+        let mut own = rect;
+        if most > own.width() {
+            if own.min.x == note.position.x {
+                own.max.x = own.min.x + most;
+            } else {
+                own.min.x = own.max.x - most;
+            }
+        }
+        own
+    }
+
+    /// La note sous ce point et sa place, si une partie de son texte ne s'y lit pas.
+    pub fn entire_note(&self, point: Point) -> Option<(Rect, &NoteFrame)> {
+        let Some(Target::Note(rank)) = self.note_at(point) else {
+            return None;
+        };
+        let note = self.note(&self.plan.document().notes().get(rank)?.id)?;
+        let frame = self.drawn_frame(note)?;
+        let placed = self.view.note(&NoteFrame {
+            rect: self.rect_of_note(note)?,
+            ..frame.clone()
+        });
+        (!placed.is_whole).then_some((placed.place, frame))
+    }
+
+    /// Ce que dit d'une note le lecteur d'écran.
+    pub(super) fn spoken_note(&self, note: &Note, chosen: bool) -> String {
+        // Le plan a déjà nettoyé son texte : il le demande à chaque image, pour chaque note.
+        let text = self.drawn_frame(note).map(|frame| Arc::clone(&frame.text));
+        let text = text.unwrap_or_else(|| kyf_model::many_lines(&note.text).into());
+        note_texts::spoken(note.kind, &text, chosen)
     }
 }

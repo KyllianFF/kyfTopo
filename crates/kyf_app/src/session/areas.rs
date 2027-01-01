@@ -158,6 +158,13 @@ impl Session {
         kyf_edit::inside(&self.sheet, ids)
     }
 
+    /// Ce qui se voit dans ces zones, et que l'on peut donc choisir.
+    pub fn content(&self, ids: &[ObjectId]) -> Vec<ObjectId> {
+        let mut all = self.inside(ids);
+        all.retain(|id| self.note(id).is_none_or(kyf_layout::is_drawn));
+        all
+    }
+
     /// Ces objets, avec ce que contiennent les zones parmi eux : ce qui bouge ensemble. Une zone verrouillée ne bouge pas : elle n'emporte
     /// rien.
     pub fn with_inside(&self, ids: &[ObjectId]) -> Vec<ObjectId> {
@@ -293,6 +300,10 @@ impl Session {
 
     /// Montre cette zone ou cette note à cette place, sans rien changer encore. `None` : chacune est où dit le schéma.
     pub(crate) fn reshape(&mut self, area: Option<(ObjectId, Rect)>) {
+        let area = area.map(|(id, rect)| {
+            let rect = self.note(&id).map_or(rect, |note| self.held(note, rect));
+            (id, rect)
+        });
         if self.late.reshaped != area {
             self.late.reshaped = area;
             self.look_again();

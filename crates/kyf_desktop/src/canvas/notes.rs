@@ -3,11 +3,13 @@
 use super::{Brush, Screen, on_window, signs};
 use crate::theme;
 use eframe::egui::epaint::RectShape;
-use eframe::egui::{Painter, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
+use eframe::egui::{Color32, Galley, Painter, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
 use kyf_app::session::Session;
 use kyf_scene::Token;
-use kyf_scene::note::{LINE, NoteFrame};
+use kyf_scene::label::TEXT_SIZE;
+use kyf_scene::note::{LINE, NoteFrame, NoteLook, wrapped};
 use kyf_scene::theme::Theme;
+use std::sync::Arc;
 
 /// Ce que les notes d'une image écrivent, au plus, en octets : quatre fois ce que montre un très grand écran couvert de texte. Au-delà,
 /// un fichier qui les empile par milliers figerait la fenêtre : il ne reste que les cadres.
@@ -26,8 +28,10 @@ impl Brush<'_> {
         if !place.intersects(self.rect) {
             return;
         }
+        let high = f64::from(place.min.y) - own.min.y;
+        let seen = f64::from(self.rect.top()) - high..f64::from(self.rect.bottom()) - high;
         let placed = if self.words > 0 {
-            self.view.note(note)
+            self.view.note_within(note, seen)
         } else {
             self.view.note(&NoteFrame {
                 text: "".into(),
@@ -52,15 +56,9 @@ impl Brush<'_> {
             let drawn = signs::shapes(sign, shift, |token| theme::color(colors, token));
             self.shapes.extend(drawn);
         }
-        let (top, bottom) = (self.rect.top(), self.rect.bottom());
-        let lines = placed.lines.iter().filter(|(_, written)| {
-            let (base, size) = (written.at.y as f32 + shift.y, written.size as f32);
-            base + size >= top && base - size <= bottom
-        });
-        let lines: Vec<_> = lines.collect();
-        let written = lines.iter().map(|(line, _)| line.text().len()).sum();
+        let written = placed.lines.iter().map(|(line, _)| line.text().len()).sum();
         self.words = self.words.saturating_sub(written);
-        let lines = lines.into_iter();
+        let lines = placed.lines.iter();
         self.lines(lines.map(|(line, written)| (line, *written)), shift, None, 1.0);
     }
 }
@@ -81,6 +79,34 @@ pub(super) fn chosen(painter: &Painter, rect: Rect, session: &Session, screen: &
             painter.rect_stroke(place, theme::RADIUS_TOUCH, line, StrokeKind::Outside);
         }
     }
+}
+
+/// Tout le texte d'une note trop loin pour se lire, dans une bulle qui s'élargit tant qu'il le faut. S'il dépasse encore la fenêtre, ses
+/// premières lignes et « … ».
+pub(super) fn bubble(painter: &Painter, rect: Rect, note: &NoteFrame) -> Arc<Galley> {
+    let (pad, gap) = super::BUBBLE_PAD;
+    let room = rect.size() - 2.0 * (pad + Vec2::splat(gap));
+    let (face, size) = (note.look.face(), TEXT_SIZE as f32);
+    let font = theme::written(face, size);
+    let high = painter.ctx().fonts_mut(|fonts| fonts.row_height(&font));
+    let most = ((room.y / high) as usize).max(1);
+    let lines = |width: f32| wrapped(&note.text, face, f64::from(width / size));
+    // Un tableau garde ses lignes.
+    let mut width = if note.look == NoteLook::Routing {
+        room.x
+    } else {
+        super::BUBBLE.0.min(room.x)
+    };
+    let mut shown = lines(width);
+    while shown.len() > most && width < room.x {
+        width = (1.3 * width).min(room.x);
+        shown = lines(width);
+    }
+    if shown.len() > most {
+        shown.truncate(most - 1);
+        shown.push("…");
+    }
+    painter.layout_no_wrap(shown.join("\n"), font, Color32::PLACEHOLDER)
 }
 
 /// La place d'une poignée de côté.

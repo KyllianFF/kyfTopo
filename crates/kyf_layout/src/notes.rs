@@ -35,6 +35,14 @@ pub fn note_frame(note: &Note) -> Option<NoteFrame> {
     Some(NoteFrame::new(corner, width, look, text))
 }
 
+/// Vrai si le plan montre cette note : ni une flèche ou une image, que l'on garde sans la dessiner, ni un texte vide.
+pub fn is_drawn(note: &Note) -> bool {
+    note_look(note.kind).is_some_and(|look| {
+        let is_plain = || note.text.contains(|one: char| one.is_ascii_graphic());
+        look != NoteLook::Text || is_plain() || !many_lines(&note.text).is_empty()
+    })
+}
+
 /// Toutes, dans l'ordre du document : la dernière est au-dessus des autres.
 pub(crate) fn draw(document: &Document) -> Vec<Item> {
     let notes = document.notes().iter();

@@ -38,7 +38,7 @@ pub use labels::{
     cable_labels_of, cable_vlans, cut_vlans, device_label, tint,
 };
 pub use live::{Frame, Gesture};
-pub use notes::{note_frame, note_look};
+pub use notes::{is_drawn, note_frame, note_look};
 pub use placement::{Labels, Speaker, Texts, Wanted};
 pub use strokes::medium_stroke;
 pub use trace::{Route, RouteShape};

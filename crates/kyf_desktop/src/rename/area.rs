@@ -127,7 +127,7 @@ impl Rename {
 
     /// Où tient la barre : dessous, dessus, puis à l'intérieur, là où elle cache le moins. Elle y reste tant que rien ne bouge. `stays` :
     /// on y écrit, elle se montre même sans aucune de ces places.
-    pub(super) fn beside_area(
+    fn beside_area(
         &mut self,
         id: &ObjectId,
         session: &Session,
@@ -142,8 +142,7 @@ impl Rename {
         let across = area.left().clamp(free.left(), most);
         let seen = area.intersect(free);
         // Son titre est parfois au-dessus d'elle : on y lit encore son nom.
-        let zone = session.selected_area();
-        let title = zone.and_then(|area| session.title_place(area));
+        let title = session.selected_area().and_then(|area| session.title_place(area));
         let title = title.map_or(area.top(), |title| place_on(corner, &title).top());
         let all = [
             pos2(across, area.bottom() + AWAY),
@@ -152,10 +151,6 @@ impl Rename {
         ];
         let fits = |at: Pos2| free.contains_rect(Rect::from_min_size(at, size));
         let mut all = all.map(|at| Some(at).filter(|at| fits(*at)));
-        // Dans une note, elle cacherait le texte que l'on vient de choisir.
-        if zone.is_none() && seen.height() < 4.0 * size.y {
-            all[2] = None;
-        }
         if all[0].is_none() {
             // Un peu plus serrée, au ras de la barre du bas, plutôt qu'au-dessus de ce qui s'y lit.
             let at = pos2(across, free.bottom() + AWAY - CLOSE - size.y);

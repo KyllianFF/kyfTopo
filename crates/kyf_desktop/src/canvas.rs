@@ -758,9 +758,13 @@ impl Canvas {
             Some((place, hint)) => Some((*place, hint.as_str())),
             None => session.entire(self.pointer),
         };
-        let bubble = session.hovered().filter(|_| entire.is_some());
+        // Le texte d'une note de loin, sauf de celle que l'on tire.
+        let far = self.pointer.filter(|_| hint.is_none() && !moving);
+        let far = far.and_then(|point| session.entire_note(point));
+        let has_bubble = entire.is_some() || far.is_some();
+        let shown = session.hovered().filter(|_| has_bubble);
         self.relief
-            .reveal(session.revealed().map(|(_, target)| target), bubble, still);
+            .reveal(session.revealed().map(|(_, target)| target), shown, still);
         let screen = Screen::new(&view, rect, f64::from(ctx.pixels_per_point()));
         let sides = [DeviceSize::Small, DeviceSize::Normal, DeviceSize::Large];
         drawings.begin(sides.map(|size| device_side(size) * screen.scale), moving);
@@ -913,7 +917,12 @@ impl Canvas {
         let (screen, colors, signs) = (brush.screen, brush.colors, brush.signs);
         if let Some((place, text)) = entire {
             let place = screen.place(&view, &place);
-            bubble_over(&painter, rect, place, text, self.relief.bubble());
+            let galley = bubble(&painter, rect, text);
+            bubble_over(&painter, rect, place, galley, self.relief.bubble());
+        } else if let Some((place, note)) = far {
+            let place = screen.place(&view, &place);
+            let galley = notes::bubble(&painter, rect, note);
+            bubble_over(&painter, rect, place, galley, self.relief.bubble());
         }
         self.painted = painted;
         if drawings.late() {
@@ -1627,11 +1636,17 @@ impl Screen {
 
 /// Le texte entier d'une étiquette coupée, à l'encre, sous elle ; au-dessus s'il n'y a pas la place. `share` : sa part
 /// visible.
-fn bubble_over(painter: &egui::Painter, rect: Rect, label: Rect, text: &str, share: f32) {
+fn bubble_over(
+    painter: &egui::Painter,
+    rect: Rect,
+    label: Rect,
+    galley: std::sync::Arc<egui::Galley>,
+    share: f32,
+) {
     if share <= 0.0 {
         return;
     }
-    let (galley, size) = bubble(painter, rect, text);
+    let size = galley.size() + 2.0 * BUBBLE_PAD.0;
     let gap = BUBBLE_PAD.1;
     let below = label.bottom() + gap;
     let top = if below + size.y <= rect.bottom() - gap {
@@ -1651,16 +1666,14 @@ fn bubble_over(painter: &egui::Painter, rect: Rect, label: Rect, text: &str, sha
     paint_bubble(painter, corner, galley, share);
 }
 
-/// Le texte d'une bulle, et la taille de celle-ci.
-fn bubble(painter: &egui::Painter, rect: Rect, text: &str) -> (std::sync::Arc<egui::Galley>, Vec2) {
+/// Le texte d'une bulle.
+fn bubble(painter: &egui::Painter, rect: Rect, text: &str) -> std::sync::Arc<egui::Galley> {
     let (pad, gap) = BUBBLE_PAD;
     let font = theme::regular(TEXT_SIZE as f32);
     let width = BUBBLE.0.min(rect.width() - 2.0 * (pad.x + gap)).max(1.0);
     let mut job = LayoutJob::simple(text.to_owned(), font, Color32::PLACEHOLDER, width);
     job.wrap.max_rows = BUBBLE.1;
-    let galley = painter.layout_job(job);
-    let size = galley.size() + 2.0 * pad;
-    (galley, size)
+    painter.layout_job(job)
 }
 
 fn paint_bubble(painter: &egui::Painter, corner: Pos2, galley: std::sync::Arc<egui::Galley>, share: f32) {

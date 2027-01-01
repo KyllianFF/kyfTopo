@@ -11,7 +11,7 @@ use eframe::egui::{
     text_edit::TextEditState, vec2,
 };
 use kyf_app::files::Work;
-use kyf_app::model::{MAX_NOTE, ObjectId};
+use kyf_app::model::{MAX_NOTE, ObjectId, pasted};
 use kyf_app::note_texts::{self, FIELD};
 use kyf_app::session::{Pen, Session};
 use kyf_scene::note::{MIN_SCALE, NoteFrame, advance};
@@ -159,6 +159,10 @@ impl Writing {
         let mut refused = None;
         ctx.input_mut(|input| {
             input.events.retain_mut(|event| {
+                // Ce qui se colle prend tout de suite la forme qui se garde : le compte est le bon, et rien ne change à la fin.
+                if let Event::Paste(text) = event {
+                    *text = pasted(text, MAX_NOTE.saturating_sub(count));
+                }
                 let (Event::Paste(text) | Event::Text(text)) = event else {
                     return true;
                 };

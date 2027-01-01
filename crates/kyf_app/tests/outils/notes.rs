@@ -241,6 +241,77 @@ fn les_deux_poignees_tiennent_la_largeur_entre_120_et_600() {
     assert_eq!(place(&bench, "info"), (300.0, 50.0, 580.0));
 }
 
+/// Une carte de routage ne se fait pas plus étroite que ses lignes, et redevient étroite quand elles raccourcissent.
+#[test]
+fn une_carte_de_routage_suit_la_largeur_de_son_texte() {
+    let mut bench = bench(noted());
+    let pen = Pen::new(NoteKind::Routing, Point::new(600.0, 400.0));
+    let wide = "10.20.0.0/16     192.0.2.1     vers le site de secours";
+    bench.session.write(&pen, wide).unwrap();
+    bench.settle();
+    let own = bench.session.document().notes().last().unwrap().id.clone();
+    let rect = |bench: &Bench| {
+        let all = shown(bench);
+        all.iter().find(|(id, _)| *id == own.as_str()).unwrap().1
+    };
+    let before = rect(&bench);
+    assert!(before.width() > 400.0, "{before:?}");
+    bench.select(own.as_str());
+    let middle = before.center().y;
+    bench.drag((before.min.x, middle), (before.min.x + 200.0, middle));
+    let after = rect(&bench);
+    let gaps = [after.min.x - before.min.x, after.max.x - before.max.x];
+    assert!(
+        gaps.iter().all(|gap| gap.abs() < 0.01),
+        "aucun bord ne bouge : {after:?}"
+    );
+    bench.session.undo().unwrap();
+    bench.settle();
+    let (pen, _) = bench.session.pen(&own).unwrap();
+    bench.session.write(&pen, "10.20.0.0/16").unwrap();
+    bench.settle();
+    assert!(rect(&bench).width() < 200.0, "{:?}", rect(&bench));
+}
+
+/// Une flèche d'un autre logiciel, que kyfTopo garde sans la dessiner : elle ne se choisit pas, et Suppr ne la retire pas.
+#[test]
+fn ce_qui_ne_se_dessine_pas_ne_se_choisit_ni_ne_se_retire() {
+    let note =
+        |name: &str, kind, text: &str| Note::new(id(name), kind, text, Position { x: -340.0, y: 300.0 });
+    let arrow = Note {
+        tip: Some(Position { x: -300.0, y: 320.0 }),
+        ..note("fleche", NoteKind::Arrow, "")
+    };
+    let all = vec![
+        arrow,
+        note("vide", NoteKind::Text, " "),
+        note("texte", NoteKind::Text, "Ici"),
+    ];
+    let size = Extent {
+        width: 500.0,
+        height: 300.0,
+    };
+    let area = Area::new(id("z"), Position { x: -300.0, y: 320.0 }, size);
+    let own = trio().with_areas(vec![area]).unwrap().with_notes(all).unwrap();
+    let mut bench = bench(own);
+    bench.select("z");
+    let content = bench.session.content(bench.session.selection());
+    assert_eq!(content, [id("texte")]);
+    // Ni en la nommant, ni avec tout le reste.
+    bench.session.select_only([id("fleche"), id("vide"), id("texte")]);
+    assert_eq!(bench.session.selection(), [id("texte")]);
+    bench.session.select_all();
+    assert!(!bench.session.selection().contains(&id("vide")));
+    bench.tap(Mods::NONE, Key::Delete);
+    let left = bench
+        .session
+        .document()
+        .notes()
+        .iter()
+        .map(|note| note.id.clone());
+    assert_eq!(left.collect::<Vec<_>>(), [id("fleche"), id("vide")]);
+}
+
 #[test]
 fn echap_rend_sa_largeur_a_la_note() {
     let mut bench = bench(noted());

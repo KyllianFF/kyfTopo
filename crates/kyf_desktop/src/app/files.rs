@@ -480,6 +480,15 @@ impl App {
         }
         self.files.hands.demands = true;
         self.keep_typing(ctx);
+        if !self.unkept.is_empty() {
+            // Un texte refusé n'est que là : la fenêtre attend qu'il soit copié, et son message se montre.
+            self.files.is_leaving = false;
+            self.files.comes = Some(false);
+            self.stop_presenting(ctx);
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.request_repaint();
+            return;
+        }
         drop_objects(ctx, &mut self.tools, self.open.desk());
         self.open.tabs.quit(now);
     }
