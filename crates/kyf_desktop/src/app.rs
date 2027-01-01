@@ -20,6 +20,7 @@ use crate::echo;
 use crate::home::{Home, Key as RowKey};
 use crate::input;
 use crate::insert::{Insert, Wanted};
+use crate::legend::Panel as Legend;
 use crate::menu::Menu;
 use crate::meter::{Meter, Outcome, decimal};
 use crate::notice::{Notices, Pressed};
@@ -164,6 +165,7 @@ pub struct App {
     cable_bar: CableBar,
     ports: Ports,
     drawer: Drawer,
+    legend: Legend,
     properties: Properties,
     review: Review,
     /// La vue qui va à ce qu'un point met en cause.
@@ -287,6 +289,7 @@ impl App {
             cable_bar: CableBar::default(),
             ports: Ports::default(),
             drawer: Drawer::default(),
+            legend: Legend::default(),
             properties: Properties::default(),
             review: Review::default(),
             travel: None,
@@ -431,8 +434,9 @@ impl App {
         let bare = Bars::new(ui);
         let whole = bare.with_banner(banner.as_ref().map(|banner| banner.height));
         let unkept = self.place_drawer(ui, &whole);
-        let bars = whole.with_drawer(ui, self.drawer.width());
-        let bars = bars.with_drawer_below(self.drawer.height());
+        let bars = self.with_drawer(ui, &whole);
+        // La vue nue ne connaît pas le tiroir : ce qu'il prend à la légende ne la déplace pas.
+        let whole = whole.with_legend(self.legend.takes(size.x, 0.0));
         let is_held = self.tools.is_busy() || self.meter.running();
         // La taille et le bandeau déplacent la vue sans menu ni tiroir, jamais celle qu'ils ont fait glisser.
         let shown = self.open.shown();
@@ -613,8 +617,14 @@ impl App {
             links: self.tools.cable().is_some(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
+            legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));
+        let bottom = ui.max_rect().height() - self.message_bottom(&bars, true);
+        let top = bars.top() - EDGE + BETWEEN;
+        let beside = (self.drawer.width() + self.drawer.height() > 0.0).then_some(bars.right());
+        self.legend.give_way(size.x, beside);
+        self.legend.show(ui, &palette, self.open.session(), top, bottom);
         let loupe = self.files.title_bar.loupe();
         if let Some(id) = self.search.show(ui, &palette, loupe, self.open.session()) {
             // On va ailleurs : le menu ouvert ne sert plus, le câble reste en main.
@@ -640,6 +650,7 @@ impl App {
                     }
                     self.cable_bar.close_list(ui.ctx(), None);
                 }
+                Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::View(setting) => {
                     if let Err(refused) = self.session_mut().play(&Command::SetView(setting)) {
                         self.refuse(&refused, ui.ctx());
@@ -674,6 +685,13 @@ impl App {
         // Ce qui vient de changer se calcule et part vers le disque sans attendre l'image suivante.
         self.compute(ui.ctx());
         self.turn_again(ui.ctx());
+    }
+
+    /// Les barres avec le tiroir, puis la légende s'il lui laisse la place. `whole` : sans eux.
+    fn with_drawer(&self, ui: &Ui, whole: &Bars) -> Bars {
+        let bars = whole.with_drawer(ui, self.drawer.width());
+        let legend = self.legend.takes(ui.max_rect().width(), bars.right());
+        bars.with_drawer_below(self.drawer.height()).with_legend(legend)
     }
 
     /// Où se pose un message, au-dessus du bord. `stays` : le catalogue reste ouvert, et le message passe au-dessus de lui.
@@ -724,7 +742,7 @@ impl App {
     fn room(&self, bars: &Bars, stays: bool) -> Insets {
         let above = NOTICE + BETWEEN / 2.0;
         Insets {
-            left: f64::from(EDGE),
+            left: f64::from(EDGE + bars.left()),
             right: f64::from(EDGE + bars.right()),
             top: f64::from(bars.top() - EDGE + BETWEEN / 2.0),
             bottom: f64::from(self.message_bottom(bars, stays) + above),
@@ -748,8 +766,14 @@ impl App {
             ctx.request_repaint();
         }
         // Fermé trop vite, un schéma garde l'ancien plan. Si le calcul échoue, l'accueil montre encore celui-là.
-        if let Some(closed) = self.open.tabs.closed_undrawn() {
-            self.behind.update(ctx, closed);
+        let behind = &mut self.behind;
+        match self
+            .open
+            .tabs
+            .closed_undrawn(|version| behind.has_failed(version))
+        {
+            Some(closed) => _ = behind.update(ctx, closed),
+            None => behind.rest(),
         }
     }
 
@@ -811,7 +835,7 @@ impl App {
         // Jusqu'aux barres, sans la marge que laisse un plan que l'on déplace.
         let edge = f64::from(EDGE);
         let seen = Insets {
-            left: 0.0,
+            left: insets.left - 2.0 * edge,
             right: insets.right - 2.0 * edge,
             top: insets.top - edge,
             bottom: insets.bottom - edge,
@@ -1444,7 +1468,7 @@ impl App {
 /// Ce que les barres laissent du plan.
 fn between(all: Rect, bars: &Bars) -> Rect {
     Rect::from_min_max(
-        pos2(all.left() + EDGE, all.top() + bars.top()),
+        pos2(all.left() + EDGE + bars.left(), all.top() + bars.top()),
         pos2(all.right() - EDGE - bars.right(), all.bottom() - bars.bottom()),
     )
 }

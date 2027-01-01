@@ -96,7 +96,7 @@ fn line(
 }
 
 /// Le trait d'un support, à 100 %.
-fn sample(painter: &Painter, palette: &Palette, medium: Option<Medium>, from: Pos2, is_lit: bool) {
+pub(crate) fn sample(painter: &Painter, palette: &Palette, medium: Option<Medium>, from: Pos2, is_lit: bool) {
     let stroke = medium_stroke(medium);
     let color = match medium {
         // En contraste élevé, le fond du survol est blanc : les couleurs des câbles n'y tranchent plus.

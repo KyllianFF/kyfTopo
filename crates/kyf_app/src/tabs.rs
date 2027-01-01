@@ -1012,9 +1012,13 @@ impl Tabs {
     }
 
     /// Un schéma fermé avant que son plan n'arrive, le dernier d'abord. L'accueil le montre : il lui faut le plan de son document.
-    pub fn closed_undrawn(&mut self) -> Option<&mut Session> {
+    /// `has_failed` : le calcul de cet état a échoué, et un autre schéma passe.
+    pub fn closed_undrawn(&mut self, has_failed: impl Fn(Version) -> bool) -> Option<&mut Session> {
         let closed = self.closed.iter_mut().rev().map(|(_, tab)| &mut tab.session);
-        closed.into_iter().find(|session| session.draft().is_some())
+        closed.into_iter().find(|session| {
+            let draft = session.draft();
+            draft.is_some_and(|draft| !has_failed(draft.version()))
+        })
     }
 
     /// Les schémas fermés depuis le lancement dont le fichier n'a pas tout le travail, le dernier d'abord. [`Tabs::reopen_kept`] en

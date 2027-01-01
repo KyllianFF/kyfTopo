@@ -409,6 +409,12 @@ pub enum Look {
     Danger,
 }
 
+/// L'encre du texte, puis celle du dessin, de ce qui est inactif.
+pub fn faint(palette: &Palette) -> (Color32, Color32) {
+    let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
+    (faint(FAINT.0), faint(FAINT.1))
+}
+
 /// Un bouton.
 #[derive(Clone, Debug)]
 pub struct Button<'a> {
@@ -636,12 +642,7 @@ impl<'a> Button<'a> {
             Look::Framed => (palette.field, palette.ink),
             Look::Bare | Look::Primary => (Color32::TRANSPARENT, palette.ink),
         };
-        let (ink, drawn) = if self.enabled {
-            (ink, ink)
-        } else {
-            let faint = |share| palette.surface.lerp_to_gamma(palette.second, share);
-            (faint(FAINT.0), faint(FAINT.1))
-        };
+        let (ink, drawn) = if self.enabled { (ink, ink) } else { faint(palette) };
         let painter = ui.painter();
         let corner = CornerRadius::same(RADIUS_TOUCH);
         painter.rect_filled(rect, corner, fill);

@@ -79,6 +79,8 @@ pub enum Ask {
     View(ViewSetting),
     /// Ouvrir la revue, ou la fermer.
     Review,
+    /// Montrer la légende, ou la retirer.
+    Legend(bool),
 }
 
 /// Ce que fait un bouton.
@@ -127,6 +129,8 @@ pub struct State<'a> {
     pub reviews: bool,
     /// Elle vient de se fermer : le clavier revient à son bouton.
     pub leaves_review: bool,
+    /// La légende se montre.
+    pub legend: bool,
 }
 
 /// La disposition des barres dans cette fenêtre.
@@ -137,6 +141,8 @@ pub struct Bars {
     bottom: Tier,
     /// Hauteur du bandeau, s'il y en a un.
     banner: Option<f32>,
+    /// Ce que la légende prend à gauche, avec sa marge. Zéro : elle est fermée, ou pliée.
+    left: f32,
     /// Ce que le tiroir prend à droite, avec sa marge. Zéro : il est fermé.
     right: f32,
     /// De combien la barre du bas va à gauche, pour être au milieu de ce qu'il laisse.
@@ -303,6 +309,7 @@ impl Bars {
                 .find(|tier| tier.needs(ui) <= room)
                 .unwrap_or(Tier::Narrow),
             banner: None,
+            left: 0.0,
             right: 0.0,
             aside: 0.0,
             below: 0.0,
@@ -312,6 +319,12 @@ impl Bars {
     /// Laisse la place d'un bandeau de cette hauteur sous les barres du haut.
     pub fn with_banner(mut self, height: Option<f32>) -> Self {
         self.banner = height;
+        self
+    }
+
+    /// Laisse à gauche la place de la légende. Les barres ne bougent pas : elle ne couvre que le plan.
+    pub fn with_legend(mut self, width: f32) -> Self {
+        self.left = width;
         self
     }
 
@@ -341,6 +354,11 @@ impl Bars {
     /// Vrai si la barre du bas a la place d'aller à côté du tiroir.
     pub fn gives_way(&self) -> bool {
         self.aside > 0.0
+    }
+
+    /// Ce que la légende prend à gauche, avec sa marge.
+    pub fn left(&self) -> f32 {
+        self.left
     }
 
     /// Ce que le tiroir prend à droite, avec sa marge.
@@ -380,7 +398,7 @@ impl Bars {
     /// La place que prennent les barres.
     pub fn insets(&self) -> Insets {
         Insets {
-            left: f64::from(EDGE) * 2.0,
+            left: f64::from(EDGE) * 2.0 + f64::from(self.left),
             right: f64::from(EDGE) * 2.0 + f64::from(self.right),
             top: f64::from(self.top()),
             bottom: f64::from(self.bottom()),
@@ -436,7 +454,6 @@ impl Bars {
         state: &State<'_>,
         asks: &mut Vec<Ask>,
     ) {
-        let session = state.session;
         let y = if anchor == Align2::LEFT_BOTTOM {
             -EDGE
         } else {
@@ -485,14 +502,13 @@ impl Bars {
                             asks.extend(cables::menu(&response, palette).map(Ask::Cable));
                         }
                         Does::View => {
-                            asks.extend(display::menu(&response, palette, session).map(Ask::View));
+                            asks.extend(display::menu(&response, palette, state));
                         }
                         Does::BottomMenu => {
                             let mut opens = None;
                             let menu = |ui: &mut Ui| opens = bottom_menu(ui, palette, asks);
                             drop_down(&response, palette, "Autres commandes du plan", menu);
-                            let low = display::low(ui, &response, palette, session, opens);
-                            asks.extend(low.map(Ask::View));
+                            asks.extend(display::low(ui, &response, palette, state, opens));
                         }
                     }
                 }

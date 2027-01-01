@@ -1,6 +1,6 @@
 //! Le menu « Affichage » (planche 2H) : ce qui s'écrit sur le plan, et la forme des câbles. Il reste ouvert, pour comparer.
 
-use crate::bar::{BETWEEN, EDGE, ISLAND, menu_frame};
+use crate::bar::{Ask, BETWEEN, EDGE, ISLAND, State, menu_frame};
 use crate::ports::is_low;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
 use crate::widgets::{
@@ -13,8 +13,8 @@ use eframe::egui::{
 };
 use kyf_app::ViewSetting;
 use kyf_app::display::{self as words, Level, SHAPES};
+use kyf_app::legend;
 use kyf_app::model::{CableShape, LabelSettings};
-use kyf_app::session::Session;
 
 /// Largeur du menu, sans son cadre.
 const WIDTH: f32 = 296.0;
@@ -46,7 +46,7 @@ struct Last {
 }
 
 /// Le menu, sur son bouton. Rend ce qui est choisi.
-pub fn menu(button: &Response, palette: &Palette, session: &Session) -> Option<ViewSetting> {
+pub fn menu(button: &Response, palette: &Palette, state: &State<'_>) -> Option<Ask> {
     let popup = Popup::menu(button)
         .id(id())
         .anchor(button.rect.expand(ISLAND_PAD))
@@ -54,7 +54,7 @@ pub fn menu(button: &Response, palette: &Palette, session: &Session) -> Option<V
     if button.clicked() && !button.clicked_by(PointerButton::Primary) {
         take_keyboard(&button.ctx);
     }
-    show(popup, button, palette, |ui| content(ui, palette, session, WIDTH))
+    show(popup, button, palette, |ui| content(ui, palette, state, WIDTH))
 }
 
 /// Le même, quand son bouton n'a pas la place : au-dessus de « ··· », ou en bas d'une petite fenêtre, d'un bord à l'autre. `opens` : on vient de le demander ; vrai si c'est au clavier. `button` : d'où l'on vient.
@@ -62,9 +62,9 @@ pub fn low(
     ui: &Ui,
     button: &Response,
     palette: &Palette,
-    session: &Session,
+    state: &State<'_>,
     opens: Option<bool>,
-) -> Option<ViewSetting> {
+) -> Option<Ask> {
     let all = ui.ctx().content_rect();
     let (from, align, width) = if is_low(all.width()) {
         let corner = pos2(all.left() + EDGE, all.bottom() - EDGE);
@@ -88,7 +88,7 @@ pub fn low(
         .align_alternatives(&[]);
     show(popup, button, palette, |ui| {
         header(ui, palette, width);
-        content(ui, palette, session, width)
+        content(ui, palette, state, width)
     })
 }
 
@@ -101,8 +101,8 @@ fn show(
     popup: Popup<'_>,
     button: &Response,
     palette: &Palette,
-    content: impl FnOnce(&mut Ui) -> Option<ViewSetting>,
-) -> Option<ViewSetting> {
+    content: impl FnOnce(&mut Ui) -> Option<Ask>,
+) -> Option<Ask> {
     let ctx = &button.ctx;
     // Échap a déjà repris le clavier : il compte tel qu'il était à l'image d'avant.
     let last: Option<Last> = ctx.data(|data| data.get_temp(id()));
@@ -144,11 +144,12 @@ fn header(ui: &mut Ui, palette: &Palette, width: f32) {
     }
 }
 
-fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Option<ViewSetting> {
+fn content(ui: &mut Ui, palette: &Palette, state: &State<'_>, width: f32) -> Option<Ask> {
     let takes = id().with("clavier");
     let takes = !ui.is_sizing_pass() && ui.data_mut(|data| data.remove_temp::<bool>(takes)).is_some();
     // Ce que la barre du bas et les marges laissent de la fenêtre.
     let most = ui.ctx().content_rect().height() - ISLAND - 2.0 * EDGE - 4.0 * BETWEEN;
+    let session = state.session;
     let document = session.document();
     let (labels, shape) = (document.labels(), document.cabling().shape);
     let changes = session.changes();
@@ -170,7 +171,7 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
             };
             let response = row.show(ui, palette, width);
             if response.clicked() {
-                picked = Some(ViewSetting::Labels(one.over(labels)));
+                picked = Some(Ask::View(ViewSetting::Labels(one.over(labels))));
             }
             if takes && level == Some(one) {
                 response.request_focus();
@@ -199,13 +200,18 @@ fn content(ui: &mut Ui, palette: &Palette, session: &Session, width: f32) -> Opt
         menu_rule(ui, palette, width);
         menu_title(ui, palette, words::SHAPE, width);
         if let Some(shape) = shapes(ui, palette, shape, changes, width) {
-            picked = Some(ViewSetting::Shape(shape));
+            picked = Some(Ask::View(ViewSetting::Shape(shape)));
         }
         if changes {
             said(ui, palette, words::OWN_SHAPE, width, None);
-        } else {
+        }
+        menu_rule(ui, palette, width);
+        if tick(ui, palette, legend::NAME, state.legend, width).clicked() {
+            picked = Some(Ask::Legend(!state.legend));
+        }
+        if !changes {
             menu_rule(ui, palette, width);
-            said(ui, palette, words::LOCKED, width, Some(Glyph::Lock));
+            said(ui, palette, legend::LOCKED, width, Some(Glyph::Lock));
         }
     });
     remember(ui, labels, shape);
@@ -278,7 +284,7 @@ impl Row<'_> {
             node.set_position_in_set(self.place.0);
             node.set_size_of_set(self.place.1);
             if !self.changes {
-                node.set_description(words::LOCKED.to_owned());
+                node.set_description(legend::LOCKED.to_owned());
             }
         });
         clip_node(ui, &response);
@@ -315,6 +321,43 @@ impl Row<'_> {
         focus_ring(ui, &response, rect.shrink(1.0), palette);
         response
     }
+}
+
+/// Une ligne à cocher.
+fn tick(ui: &mut Ui, palette: &Palette, name: &str, is_on: bool, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ROWS.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::MenuItemCheckBox, true, is_on, name));
+    clip_node(ui, &response);
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    let painter = ui.painter();
+    let is_lit = response.hovered() || response.has_focus();
+    let ink = if is_lit { palette.on_active } else { palette.ink };
+    if is_lit {
+        painter.rect_filled(rect, RADIUS_TOUCH, palette.active);
+    }
+    let square = Rect::from_center_size(
+        pos2(rect.left() + MARK.0 + CHECK.0 / 2.0, rect.center().y),
+        vec2(CHECK.0, CHECK.0),
+    );
+    // Sur une ligne choisie, le fond a changé : la case prend l'encre de la ligne.
+    let (mark, field) = if is_lit {
+        (palette.active, palette.active)
+    } else {
+        (palette.on_ink, palette.field)
+    };
+    let fill = if is_on { ink } else { field };
+    let edge = Stroke::new(1.0, ink);
+    painter.rect(square, RADIUS_TOUCH, fill, edge, StrokeKind::Inside);
+    if is_on {
+        Glyph::Check.paint_in(painter, square.center(), CHECK.0 - 2.0, mark);
+    }
+    let name = painter.layout_no_wrap(name.to_owned(), regular(TEXT), ink);
+    let left = rect.left() + MARK.0 + CHECK.1 + MARK.1;
+    painter.galley(pos2(left, rect.center().y - name.size().y / 2.0), name, ink);
+    focus_ring(ui, &response, rect.shrink(1.0), palette);
+    response
 }
 
 /// Une phrase sous un groupe. Trop longue, elle passe à la ligne.
@@ -361,7 +404,7 @@ fn shapes(ui: &mut Ui, palette: &Palette, own: CableShape, changes: bool, width:
             node.set_position_in_set(rank);
             node.set_size_of_set(SHAPES.len());
             if !changes {
-                node.set_description(words::LOCKED.to_owned());
+                node.set_description(legend::LOCKED.to_owned());
             }
         });
         clip_node(ui, &response);
