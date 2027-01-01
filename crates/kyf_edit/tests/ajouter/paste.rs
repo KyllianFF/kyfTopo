@@ -93,7 +93,6 @@ fn une_copie_a_ses_cables_et_ses_agregats_mais_pas_ses_adresses() {
     assert!(new.is_disjoint(&all_ids(&start)));
 }
 
-/// Critère 8.
 /// Sinon, choisir l'original choisirait aussi sa copie.
 #[test]
 fn une_copie_n_est_pas_dans_le_groupe_de_l_original() {
@@ -105,6 +104,7 @@ fn une_copie_n_est_pas_dans_le_groupe_de_l_original() {
     assert_eq!(groups.collect::<Vec<_>>(), [Some(id("g")), None]);
 }
 
+/// Critère 8.
 #[test]
 fn la_copie_se_colle_au_centre_puis_de_28_en_28() {
     let start = line();
