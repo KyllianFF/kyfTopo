@@ -520,6 +520,10 @@ fn l_etat_et_la_longueur_d_un_cable_se_nomment() {
 #[test]
 fn le_vlan_voix_et_le_lacp_perdus_se_disent() {
     let plain = telling();
+    // L'exemple a un agrégat statique : ici, rien n'est encore choisi.
+    let mut groups = plain.aggregates().to_vec();
+    groups[0].lacp = None;
+    let plain = plain.with_aggregates(groups).unwrap();
     let voice = PortVlans {
         voice: VlanId::new(40),
         ..PortVlans::default()
