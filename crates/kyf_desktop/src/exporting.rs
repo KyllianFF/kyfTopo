@@ -17,14 +17,17 @@ use eframe::egui::{
 };
 use kyf_app::exporting::mask::{Hidden, Left};
 use kyf_app::exporting::{
-    self, Backdrop, Format, LEAST_ZOOM, Made, Making, Order, Secrecy, Shot, Sight, Subject, Unmade,
-    Unwritten, Wish, Writer,
+    self, Backdrop, Done, Format, LEAST_ZOOM, Made, Making, Order, Secrecy, Shot, Sight, Subject, Unmade,
+    Unwritten, Wish, Writer, sheets,
 };
 use kyf_app::exporting::{Writing, texts};
 use kyf_app::file_texts::Button as Pressed;
 use kyf_app::session::Insets;
 use std::collections::HashSet;
 use std::path::PathBuf;
+
+mod grid;
+mod paper;
 
 /// Sous cette largeur de fenêtre, elle prend toute la place, sur une colonne.
 const NARROW: f32 = 560.0;
@@ -41,6 +44,14 @@ const AROUND: f32 = 22.0;
 const PREVIEW: f32 = 188.0;
 const LEAST_PREVIEW: f32 = 100.0;
 const SHORT_PREVIEW: f32 = 148.0;
+/// Celle d'une feuille, selon la largeur de la fenêtre : la grande, la moyenne, puis celle qui prend toute la place. En dessous de la
+/// dernière, on n'y reconnaît plus rien : la partie droite défile plutôt.
+const SHEET: [f32; 3] = [316.0, 200.0, 226.0];
+const LEAST_SHEET: f32 = 150.0;
+/// Celle d'un tableau.
+const TABLE: f32 = 156.0;
+/// Le temps que l'on laisse à qui écrit dans un champ avant de tout refaire, en secondes.
+const TYPED: f64 = 0.3;
 /// Écart au-dessus de la phrase sur ce qui n'est pas masqué.
 const STAYS: f32 = 8.0;
 /// Retrait d'un avis après son triangle, puis d'une ligne après son point.
@@ -80,8 +91,8 @@ pub enum Answer {
 
 /// Ce que l'écriture a donné.
 pub enum Told {
-    /// Écrit là, sans ces valeurs. À la fin, combien de noms et d'adresses se lisent peut-être encore.
-    Written(PathBuf, Hidden, (usize, usize)),
+    /// Écrit là. Pour des feuilles, ce qui se retient d'une fois sur l'autre.
+    Written(PathBuf, Done, Option<sheets::Sheets>),
     /// Pas écrit, et l'écran n'est plus là pour le dire.
     Lost(PathBuf),
 }
@@ -98,7 +109,7 @@ struct Place {
     /// Un vide sous l'avis, quand il n'y a plus assez à faire défiler.
     blank: f32,
     /// La hauteur de chaque case, depuis le haut de la partie droite.
-    rows: [f32; 2],
+    rows: [f32; 3],
     /// La case que l'on vient de cocher.
     ticked: Option<usize>,
     /// Cette case doit rester à cette hauteur.
@@ -213,13 +224,25 @@ pub struct Exporting {
     wish: Wish,
     /// Ce que les réglages masquent d'office : chaque export recommence au moins par là.
     usual: Hidden,
+    /// Comment le dernier PDF s'est imprimé.
+    printed: sheets::Sheets,
+    /// Le jour, tel que le cartouche l'écrit.
+    today: String,
+    /// Les pages du schéma.
+    pages: Vec<sheets::PageLine>,
+    /// Depuis quand on écrit dans un champ : on attend la fin du mot pour tout refaire.
+    typed: f64,
     making: Option<Making>,
     /// Depuis quand elle se prépare.
     since: f64,
     made: Option<Result<Made, Unmade>>,
     /// Celle du même export, si c'en est une.
     picture: Option<Picture>,
-    writing: Option<(Writing, Hidden, (usize, usize))>,
+    /// La feuille que l'on regarde.
+    paper: paper::Turned,
+    /// Le tableau que l'on regarde.
+    grid: Option<grid::Grid>,
+    writing: Option<(Writing, Done, Option<sheets::Sheets>)>,
     place: Place,
     /// Une étape de plus à chaque fois : le clavier y va alors.
     number: u64,
@@ -237,16 +260,18 @@ impl Default for Exporting {
             writer: exporting::writer(None),
             step: None,
             subject: None,
-            wish: Wish {
-                format: Format::Kyftopo,
-                hidden: Hidden::default(),
-                backdrop: Backdrop::default(),
-            },
+            wish: Wish::new(Format::Kyftopo, Hidden::default()),
             usual: Hidden::default(),
+            printed: sheets::Sheets::default(),
+            today: String::new(),
+            pages: Vec::new(),
+            typed: f64::NEG_INFINITY,
             making: None,
             since: 0.0,
             made: None,
             picture: None,
+            paper: paper::Turned::default(),
+            grid: None,
             writing: None,
             place: Place::default(),
             number: 0,
@@ -270,15 +295,36 @@ impl Exporting {
         }
     }
 
+    /// Comment le dernier PDF s'est imprimé, selon les réglages. Le prochain commence ainsi.
+    pub fn print_by_default(&mut self, sheets: &sheets::Sheets) {
+        if self.printed != *sheets {
+            self.printed = sheets.clone();
+            self.wish.sheets = sheets.clone();
+        }
+    }
+
+    /// Le jour qu'il est, pour le cartouche. À dire avant de commencer.
+    pub fn set_day(&mut self, today: String) {
+        self.today = today;
+    }
+
     /// « Exporter… », pour ce schéma tel qu'il est maintenant.
     pub fn begin(&mut self, subject: Subject, secrecy: Secrecy) {
         if self.step.is_some() || self.writing.is_some() {
             return;
         }
+        self.pages = sheets::pages(&subject);
+        // Ni les pages, ni le titre, ni les numéros masqués ne valent pour un autre schéma.
+        self.wish.sheets = sheets::Sheets {
+            title: one_line(&subject.name),
+            date: self.today.clone(),
+            ..self.wish.sheets.kept()
+        };
+        self.wish.hides_numbers = false;
         self.subject = Some((subject, secrecy));
         self.wish.hidden.names |= self.usual.names;
         self.wish.hidden.addresses |= self.usual.addresses;
-        (self.making, self.made, self.picture) = (None, None, None);
+        self.forget();
         self.place = Place::default();
         self.put(Step::Choosing);
     }
@@ -314,7 +360,14 @@ impl Exporting {
     fn close(&mut self) {
         (self.step, self.subject) = (None, None);
         // L'image qui se dessinait s'arrête là.
+        self.forget();
+    }
+
+    /// Lâche ce qui était prêt, et ce qui se préparait.
+    fn forget(&mut self) {
         (self.making, self.made, self.picture) = (None, None, None);
+        (self.paper, self.grid) = (paper::Turned::default(), None);
+        self.typed = f64::NEG_INFINITY;
     }
 
     /// Windows a dit où. `open` : les fichiers des schémas ouverts.
@@ -357,21 +410,30 @@ impl Exporting {
             let addresses = made.left.iter().filter(|left| left.is_address).count();
             (made.left.len() - addresses, addresses)
         });
-        self.writing = Some((writing, self.wish.hidden, left));
+        let wish = self.asked();
+        let album = made.and_then(|made| made.album.as_ref());
+        let done = Done {
+            hidden: wish.hidden,
+            hides_numbers: wish.hides_numbers,
+            left,
+            sheets: album.map_or(0, |album| album.count()),
+        };
+        self.writing = Some((writing, done, album.map(|_| wish.sheets.kept())));
         ctx.request_repaint();
     }
 
-    /// Ce qui est demandé. Le fond n'est qu'à une image : le changer ne refait pas les autres formats.
+    /// Ce qui est demandé. Le fond n'est qu'à une image, les feuilles qu'à un PDF : les changer ne refait pas les autres formats.
     fn asked(&self) -> Wish {
-        let is_picture = self.wish.format.is_picture();
-        Wish {
-            backdrop: if is_picture {
-                self.wish.backdrop
-            } else {
-                Backdrop::Light
-            },
-            ..self.wish
+        let own = &self.wish;
+        let mut asked = Wish::new(own.format, own.hidden);
+        if own.format.is_picture() {
+            asked.backdrop = own.backdrop;
         }
+        if own.format == Format::Pdf {
+            asked.sheets = own.sheets.clone();
+        }
+        asked.hides_numbers = own.hides_numbers && own.format == Format::Csv;
+        asked
     }
 
     /// Avance ce qui se prépare et ce qui s'écrit. À appeler à chaque image.
@@ -398,20 +460,46 @@ impl Exporting {
                 };
             }
             let shot = answer.as_mut().ok().and_then(|made| made.shot.take());
-            let slid = self.picture.take().filter(|_| is_same).map(|own| own.slid);
-            self.picture = shot.map(|shot| Picture {
-                slid: slid.unwrap_or_default(),
-                ..Picture::new(ctx, &shot)
-            });
+            let own = answer.as_ref().ok();
+            let is_noticed = self
+                .paper
+                .arrives(own.and_then(|made| made.album.as_deref()), is_same);
+            if is_noticed && is_same {
+                // L'aperçu cède sa place à l'avis, ou la reprend.
+                self.place.preview = None;
+            }
+            let table = own.and_then(|made| made.table.clone());
+            self.grid = table.map(|table| grid::Grid::new(table, self.grid.take().filter(|_| is_same)));
+            // L'ancienne feuille reste jusqu'à ce que la nouvelle soit dessinée.
+            let has_sheets = own.is_some_and(|made| made.album.is_some());
+            let before = self.picture.take().filter(|_| is_same);
+            if has_sheets {
+                self.picture = before;
+            } else {
+                let slid = before.map(|own| own.slid);
+                self.picture = shot.map(|shot| Picture {
+                    slid: slid.unwrap_or_default(),
+                    ..Picture::new(ctx, &shot)
+                });
+            }
             self.made = Some(answer);
             ctx.request_repaint();
         }
+        if let Some(shot) = self.paper.answer() {
+            self.picture = Some(Picture::new(ctx, &shot));
+            ctx.request_repaint();
+        }
+        let waited = ctx.input(|input| input.time) - self.typed;
+        if waited < TYPED {
+            ctx.request_repaint_after_secs((TYPED - waited) as f32 + 0.01);
+        }
         let (made, asked) = (self.made.as_ref(), self.asked());
         let has_it = made.is_some_and(|made| made.as_ref().map_or(true, |made| made.wish == asked));
-        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == asked);
+        let makes_it = self.making.as_ref().is_some_and(|making| making.wish() == &asked);
         if let Some((subject, _)) = &self.subject
             && !has_it
             && !makes_it
+            && waited >= TYPED
         {
             let wake = ctx.clone();
             let own = subject.clone();
@@ -422,14 +510,14 @@ impl Exporting {
             }));
         }
         let answer = self.writing.as_ref().and_then(|(writing, ..)| writing.answer())?;
-        let (writing, hidden, left) = self.writing.take()?;
+        let (writing, done, kept) = self.writing.take()?;
         ctx.request_repaint();
         let order = writing.order();
         match answer {
             Ok(()) => {
                 let path = order.path.clone();
                 self.close();
-                Some(Told::Written(path, hidden, left))
+                Some(Told::Written(path, done, kept))
             }
             Err(_) if self.step.is_none() => Some(Told::Lost(order.path.clone())),
             Err(why) => {
@@ -472,6 +560,7 @@ impl Exporting {
                 Pressed::Replace => order.replaces = true,
                 // Les deux questions sont distinctes : l'autre se repose s'il le faut.
                 Pressed::InClear => order.in_clear = true,
+                Pressed::Retry => {}
                 Pressed::SaveAs(_) => return self.answer(),
                 _ => return None,
             }
@@ -573,7 +662,7 @@ impl Exporting {
     /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
     fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
         let Some(Ok(made)) = &self.made else { return place };
-        if !made.wish.hidden.any() && made.addresses + made.names == 0 {
+        if !hides(&made.wish) && made.addresses + made.names + made.numbers == 0 {
             return place;
         }
         let height = lines(ui, &made.stays, place.width());
@@ -584,7 +673,7 @@ impl Exporting {
     /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
     fn stays(&self, ui: &mut Ui, palette: &Palette, above: Rect) {
         let Some(Ok(made)) = &self.made else { return };
-        if !made.wish.hidden.any() {
+        if !hides(&made.wish) {
             return;
         }
         let rows = above.top() + self.place.rows.iter().fold(0.0_f32, |one, other| one.max(*other)) + ROW;
@@ -616,21 +705,26 @@ impl Exporting {
         let under = place.with_min_y((place.top() + start).min(place.bottom() - ROW));
         let goes = self.place.goes.take();
         let scrolled = goes.unwrap_or(self.place.scrolled);
+        let (most, least, short) = self.heights(ui, whole.x);
         self.place.scrolled = column(ui, palette, "valeurs", under, goes, |ui| {
             before(self, ui);
-            self.changes(ui, palette);
-            let preview = self.place.preview.map_or(PREVIEW, |(height, _)| height);
-            self.preview(ui, palette, preview);
-            self.backdrop(ui, palette);
+            let preview = self.place.preview.map_or(most, |(height, _)| height);
+            if self.shows(Format::Pdf) {
+                self.sheets(ui, palette, preview);
+            } else {
+                self.changes(ui, palette);
+                if self.shows(Format::Csv) {
+                    self.table(ui, palette, preview);
+                } else {
+                    self.preview(ui, palette, preview);
+                }
+                self.backdrop(ui, palette);
+            }
             self.values(ui, palette, place.top());
             let is_made = matches!(self.made, Some(Ok(_)));
             if is_made && self.place.preview.is_none_or(|(_, own)| own != whole) {
                 let room = under.height() - (ui.min_rect().height() - preview);
-                let height = if room < LEAST_PREVIEW {
-                    SHORT_PREVIEW
-                } else {
-                    room.min(PREVIEW)
-                };
+                let height = if room < least { short } else { room.min(most) };
                 self.place.preview = Some((height, whole));
                 ui.ctx().request_discard("l'aperçu prend la place qui reste");
                 ui.ctx().request_repaint();
@@ -642,8 +736,8 @@ impl Exporting {
                 // Une ligne de plus en bas ne doit pas la couvrir.
                 let mut more = natural - wanted.min(place.height() - ROW).max(notice);
                 // L'aperçu cède ce qu'il faut plutôt que de faire défiler, et le reprend ensuite.
-                if scrolled <= 0.0 && more <= preview - LEAST_PREVIEW || more < 0.0 {
-                    let height = (preview - more).min(PREVIEW);
+                if scrolled <= 0.0 && more <= preview - least || more < 0.0 {
+                    let height = (preview - more).min(most);
                     more -= preview - height;
                     self.place.preview = Some((height, whole));
                 }
@@ -664,16 +758,39 @@ impl Exporting {
         self.stays(ui, palette, place);
     }
 
+    /// Vrai si ce qui est prêt est dans ce format.
+    fn shows(&self, format: Format) -> bool {
+        matches!(&self.made, Some(Ok(made)) if made.wish.format == format)
+    }
+
+    /// La hauteur de l'aperçu : au plus, au moins sans défiler, puis celle qu'il prend quand il faut défiler. `width` : sa largeur.
+    fn heights(&self, ui: &Ui, width: f32) -> (f32, f32, f32) {
+        if self.shows(Format::Csv) {
+            return (TABLE, LEAST_PREVIEW, TABLE);
+        }
+        if !self.shows(Format::Pdf) {
+            return (PREVIEW, LEAST_PREVIEW, SHORT_PREVIEW);
+        }
+        let most = if asking::room(ui.ctx()).width() < NARROW {
+            SHEET[2]
+        } else {
+            SHEET[usize::from(width < paper::ABREAST)]
+        };
+        (most, LEAST_SHEET, most)
+    }
+
     /// Les formats, l'un sous l'autre. Haut et bas passent de l'un à l'autre.
     fn formats(&mut self, ui: &mut Ui, palette: &Palette, is_new: bool) {
         title(ui, palette, texts::FORMAT, "");
         let mut picked = None;
+        let is_short = ui.available_width() < SIZE[1].1;
         for (name, help, format) in texts::FORMATS {
-            let is_on = format == Some(self.wish.format);
-            let card = card(ui, palette, (name, help), is_on, format.is_some());
+            let is_on = format == self.wish.format;
+            let short = texts::short(format).filter(|_| is_short);
+            let card = card(ui, palette, (name, help, short.unwrap_or(help)), is_on);
             if !is_on {
                 if card.clicked() {
-                    picked = format.or(picked);
+                    picked = Some(format);
                 }
                 continue;
             }
@@ -689,7 +806,7 @@ impl Exporting {
                 let count =
                     |key| ui.input_mut(|input| input.count_and_consume_key(egui::Modifiers::NONE, key));
                 let (up, down) = (count(egui::Key::ArrowUp), count(egui::Key::ArrowDown));
-                let all: Vec<Format> = texts::FORMATS.iter().filter_map(|(.., format)| *format).collect();
+                let all: Vec<Format> = texts::FORMATS.iter().map(|(.., format)| *format).collect();
                 let at = all.iter().position(|one| *one == self.wish.format).unwrap_or(0);
                 // Sans flèche, ne rien dire : un clic venu du lecteur d'écran laisse le clavier ici, et il compte.
                 if up + down > 0 {
@@ -700,7 +817,10 @@ impl Exporting {
             }
         }
         if let Some(format) = picked.filter(|format| *format != self.wish.format) {
-            self.wants(Wish { format, ..self.wish });
+            self.wants(Wish {
+                format,
+                ..self.wish.clone()
+            });
             // Le clavier suit le format choisi.
             self.number += 1;
             ui.ctx().request_repaint();
@@ -712,7 +832,7 @@ impl Exporting {
         title(ui, palette, texts::FORMAT, "");
         let now = texts::FORMATS
             .iter()
-            .find(|(.., format)| *format == Some(self.wish.format));
+            .find(|(.., format)| *format == self.wish.format);
         let (name, help) = now.map_or(("", ""), |(name, help, _)| (*name, *help));
         let spoken = format!("{}\u{a0}: {name}. {help}", texts::FORMAT);
         let width = ui.available_width();
@@ -732,15 +852,14 @@ impl Exporting {
             .show(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (name, _, format) in texts::FORMATS {
-                    let is_on = format == Some(self.wish.format);
+                    let is_on = format == self.wish.format;
                     let line = Line::new(Role::MenuItemRadio, name, width - 12.0).on(is_on);
-                    let line = if format.is_some() { line } else { line.soon() };
                     let line = line.show(ui, palette);
                     if !self.has_list && is_on {
                         line.request_focus();
                     }
                     if line.clicked() {
-                        picked = format;
+                        picked = Some(format);
                     }
                 }
             });
@@ -753,7 +872,10 @@ impl Exporting {
             button.request_focus();
         }
         if let Some(format) = picked {
-            self.wants(Wish { format, ..self.wish });
+            self.wants(Wish {
+                format,
+                ..self.wish.clone()
+            });
             ui.ctx().request_repaint();
         }
     }
@@ -786,7 +908,7 @@ impl Exporting {
         {
             return;
         }
-        let mut wish = self.wish;
+        let mut wish = self.wish.clone();
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SMALL_HEIGHT), Sense::hover());
         let mut own = ui.new_child(
             egui::UiBuilder::new()
@@ -837,7 +959,13 @@ impl Exporting {
         let room = vec2(ui.available_width(), height);
         let size = picture.fit(ui.ctx(), room);
         let is_part = size.x > room.x + 0.5 || size.y > room.y + 0.5;
-        let (rect, plan, by) = stage(ui, palette, height, is_part);
+        title(
+            ui,
+            palette,
+            texts::PREVIEW,
+            if is_part { texts::PART } else { "" },
+        );
+        let (rect, plan, by) = stage(ui, height, is_part);
         if ui.is_rect_visible(rect) {
             picture.paint(ui, rect, size, by);
         }
@@ -878,7 +1006,13 @@ impl Exporting {
             let all = session.scene().on_screen(&view);
             is_part = all.is_some_and(|all| all.width() > wanted.x || all.height() > wanted.y);
         }
-        let (rect, plan, by) = stage(ui, palette, height, is_part);
+        title(
+            ui,
+            palette,
+            texts::PREVIEW,
+            if is_part { texts::PART } else { "" },
+        );
+        let (rect, plan, by) = stage(ui, height, is_part);
         if ui.is_rect_visible(rect)
             && let Some(made) = made
         {
@@ -895,7 +1029,7 @@ impl Exporting {
     fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::shows(made.wish.format), "");
-        let mut wish = self.wish;
+        let mut wish = self.wish.clone();
         let rows = [
             (
                 made.addresses,
@@ -903,13 +1037,18 @@ impl Exporting {
                 &mut wish.hidden.addresses,
             ),
             (made.names, texts::names(made.names), &mut wish.hidden.names),
+            (
+                made.numbers,
+                texts::numbers(made.numbers),
+                &mut wish.hides_numbers,
+            ),
         ];
         let mut is_empty = true;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (rank, (count, text, is_hidden)) in rows.into_iter().enumerate() {
                 // Une case cochée reste en vue, même si ce schéma n'a rien à masquer.
-                if count == 0 && !*is_hidden {
+                if count == 0 && !(*is_hidden && rank < 2) {
                     continue;
                 }
                 is_empty = false;
@@ -936,6 +1075,21 @@ impl Exporting {
     }
 }
 
+/// Vrai si l'on y masque quelque chose.
+fn hides(wish: &Wish) -> bool {
+    wish.hidden.any() || wish.hides_numbers
+}
+
+/// Ce texte sur une ligne, à la longueur d'un champ.
+fn one_line(text: &str) -> String {
+    let plain = text.chars().map(|own| if own.is_control() { ' ' } else { own });
+    plain
+        .take(sheets::MAX_FIELD)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 /// Vrai si la fenêtre prend toute cette largeur, puis ses tailles : voir [`SIZE`].
 fn sizes(width: f32) -> (bool, (f32, f32, f32)) {
     (width < NARROW, SIZE[usize::from(width >= WIDE)])
@@ -957,10 +1111,8 @@ fn sight(ctx: &Context) -> Sight {
     }
 }
 
-/// Le titre de l'aperçu, et sa place. Puis de combien il glisse : à la souris, ou par les flèches quand le clavier est dessus.
-fn stage(ui: &mut Ui, palette: &Palette, height: f32, is_part: bool) -> (Rect, Response, egui::Vec2) {
-    let beside = if is_part { texts::PART } else { "" };
-    title(ui, palette, texts::PREVIEW, beside);
+/// La place de l'aperçu. Puis de combien il glisse : à la souris, ou par les flèches quand le clavier est dessus.
+fn stage(ui: &mut Ui, height: f32, is_part: bool) -> (Rect, Response, egui::Vec2) {
     let sense = if is_part { Sense::drag() } else { Sense::hover() };
     let (rect, plan) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
     plan.widget_info(|| WidgetInfo::labeled(Role::Image, true, texts::PREVIEW));
@@ -1213,69 +1365,37 @@ fn title(ui: &mut Ui, palette: &Palette, text: &str, beside: &str) {
     ui.painter().galley(place.min, galley, palette.second);
 }
 
-/// Un format : son rond, son nom et ce qu'il permet.
-fn card(ui: &mut Ui, palette: &Palette, (name, help): (&str, &str), is_on: bool, is_ready: bool) -> Response {
+/// Un format : son rond, son nom et ce qu'il permet, puis ce qui s'en écrit.
+fn card(ui: &mut Ui, palette: &Palette, (name, help, shown): (&str, &str, &str), is_on: bool) -> Response {
     let whole = ui.available_width();
     let (left, pad) = (36.0, 9.0);
-    let faint = palette.surface.lerp_to_gamma(palette.second, 0.8);
-    let (ink, second) = if is_ready {
-        (palette.ink, palette.second)
-    } else {
-        (faint, faint)
-    };
     let lay = |text: &str, font, tint| {
         let room = whole - left - 10.0;
         ui.painter().layout(text.to_owned(), font, tint, room)
     };
-    let first = lay(name, strong(TEXT), ink);
-    let under = lay(help, regular(SMALL), second);
+    let first = lay(name, strong(TEXT), palette.ink);
+    let under = lay(shown, regular(SMALL), palette.second);
     let height = first.size().y + 2.0 + under.size().y + 2.0 * pad;
-    let sense = if is_ready { Sense::click() } else { Sense::hover() };
     let (_, rect) = ui.allocate_space(vec2(whole, height));
-    let response = ui.interact(rect, ui.scope_id().with(name), sense);
+    let response = ui.interact(rect, ui.scope_id().with(name), Sense::click());
     let spoken = format!("{name}. {help}");
-    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, is_ready, is_on, &spoken));
-    if !is_ready {
-        ui.ctx()
-            .accesskit_node_builder(response.id, |node| node.set_description(SOON.to_owned()));
-    }
+    response.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, is_on, &spoken));
     clip_node(ui, &response);
     into_view(&response);
     let painter = ui.painter();
     let round = pos2(rect.left() + 19.0, rect.top() + pad + first.size().y / 2.0);
-    if is_ready {
-        let wide = if is_on || response.hovered() { 2.0 } else { 1.0 };
-        let line = Stroke::new(wide, if is_on { palette.ink } else { palette.border });
-        painter.rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
-    } else {
-        let edge = rect.shrink(0.5);
-        let corners = [
-            edge.left_top(),
-            edge.right_top(),
-            edge.right_bottom(),
-            edge.left_bottom(),
-            edge.left_top(),
-        ];
-        painter.extend(Shape::dashed_line(
-            &corners,
-            Stroke::new(1.0, palette.outline),
-            3.0,
-            3.0,
-        ));
-    }
+    let wide = if is_on || response.hovered() { 2.0 } else { 1.0 };
+    let line = Stroke::new(wide, if is_on { palette.ink } else { palette.border });
+    painter.rect(rect, RADIUS_TOUCH, palette.field, line, StrokeKind::Inside);
     // Retenu : un anneau épais, qui reste dans la même place.
     let (radius, wide) = if is_on { (5.5, 5.0) } else { (7.5, 1.0) };
-    painter.circle_stroke(round, radius, Stroke::new(wide, ink));
+    painter.circle_stroke(round, radius, Stroke::new(wide, palette.ink));
     let at = rect.min + vec2(left, pad);
     let below = first.size().y + 2.0;
-    painter.galley(at, first, ink);
-    painter.galley(at + vec2(0.0, below), under, second);
+    painter.galley(at, first, palette.ink);
+    painter.galley(at + vec2(0.0, below), under, palette.second);
     focus_ring(ui, &response, rect, palette);
-    if is_ready {
-        response
-    } else {
-        response.on_hover_text(SOON)
-    }
+    response
 }
 
 /// Ce qu'il faut savoir, dans son cadre. `warns` : avec le triangle, sur un fond orangé.

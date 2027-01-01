@@ -1296,9 +1296,8 @@ fn elle_n_entre_pas_dans_l_export() {
             name: "Essai".to_owned(),
         };
         let wish = Wish {
-            format,
-            hidden: Default::default(),
             backdrop: Backdrop::Light,
+            ..Wish::new(format, Default::default())
         };
         make(&subject, wish, Sight::default(), &|| false).unwrap().bytes
     };

@@ -5,6 +5,8 @@
 
 pub mod mask;
 mod picture;
+pub mod sheets;
+pub mod table;
 pub mod texts;
 
 use crate::files::{self, Folders, Saving, Unfinished, Version};
@@ -18,12 +20,14 @@ use kyf_storage::{Cause, Disk, OpenFile, SystemDisk, Versions, Work, safe_stem};
 pub use kyf_storage::{Secrecy, StorageError};
 use mask::{Hidden, Left, Mask, Renamed};
 pub use picture::{LEAST_ZOOM, MAX_SIDE, Shot, Sight};
+use sheets::{Album, Sheets};
 use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use table::Table;
 
 /// Dans quoi l'on exporte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -38,11 +42,23 @@ pub enum Format {
     Svg,
     /// Une image faite de pixels.
     Png,
+    /// Des feuilles à imprimer.
+    Pdf,
+    /// Les équipements, en lignes et en colonnes.
+    Csv,
 }
 
 impl Format {
     /// Tous, dans l'ordre de la fenêtre.
-    pub const ALL: [Self; 5] = [Self::Kyftopo, Self::DrawIo, Self::Visio, Self::Svg, Self::Png];
+    pub const ALL: [Self; 7] = [
+        Self::Kyftopo,
+        Self::DrawIo,
+        Self::Visio,
+        Self::Svg,
+        Self::Png,
+        Self::Pdf,
+        Self::Csv,
+    ];
 
     /// La fin du nom, sans son point.
     pub fn extension(self) -> &'static str {
@@ -52,6 +68,8 @@ impl Format {
             Self::Visio => "vsdx",
             Self::Svg => "svg",
             Self::Png => "png",
+            Self::Pdf => "pdf",
+            Self::Csv => "csv",
         }
     }
 
@@ -86,7 +104,7 @@ pub enum Backdrop {
 }
 
 /// Ce que l'on demande.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wish {
     /// Le format.
     pub format: Format,
@@ -94,6 +112,23 @@ pub struct Wish {
     pub hidden: Hidden,
     /// Le fond d'une image. Les autres formats n'en tiennent pas compte.
     pub backdrop: Backdrop,
+    /// Comment un PDF s'imprime. Les autres formats n'en tiennent pas compte.
+    pub sheets: Sheets,
+    /// Vrai si les numéros de série et d'inventaire d'un tableau ne doivent pas sortir non plus.
+    pub hides_numbers: bool,
+}
+
+impl Wish {
+    /// Ce format, avec ceci de masqué et le reste comme au départ.
+    pub fn new(format: Format, hidden: Hidden) -> Self {
+        Self {
+            format,
+            hidden,
+            backdrop: Backdrop::default(),
+            sheets: Sheets::default(),
+            hides_numbers: false,
+        }
+    }
 }
 
 /// Ce que l'on exporte, tel qu'il est maintenant.
@@ -144,6 +179,12 @@ pub struct Made {
     pub warns: bool,
     /// L'image telle qu'elle sortira. `None` pour les formats qui n'en sont pas.
     pub shot: Option<Shot>,
+    /// Les feuilles d'un PDF.
+    pub album: Option<Arc<Album>>,
+    /// Le tableau d'un CSV.
+    pub table: Option<Arc<Table>>,
+    /// Combien de numéros de série et d'inventaire un tableau montre, ou montrerait sans masque.
+    pub numbers: usize,
     /// Ce qui ressemble encore à une valeur masquée.
     pub left: Vec<Left>,
     /// Ce que l'on ne masque pas, en une phrase. À ne montrer que si l'on masque quelque chose.
@@ -165,12 +206,13 @@ impl Making {
         let (sender, answer) = channel();
         let stops = Arc::new(AtomicBool::new(false));
         let own = Arc::clone(&stops);
+        let asked = wish.clone();
         // Sans fil, la réponse est abandonnée avec lui : voir [`Self::answer`].
         let _ = std::thread::Builder::new()
             .name("exporter".to_owned())
             .spawn(move || {
                 let stops = || own.load(Ordering::Relaxed);
-                let made = catch_unwind(AssertUnwindSafe(|| make(&subject, wish, sight, &stops)));
+                let made = catch_unwind(AssertUnwindSafe(|| make(&subject, asked, sight, &stops)));
                 // Personne n'écoute plus si l'on a changé d'avis.
                 let _ = sender.send(made.unwrap_or(Err(Unmade::Crash)));
                 wake();
@@ -179,8 +221,8 @@ impl Making {
     }
 
     /// Ce qui est demandé.
-    pub fn wish(&self) -> Wish {
-        self.wish
+    pub fn wish(&self) -> &Wish {
+        &self.wish
     }
 
     /// Ce qu'il a donné, une fois fini.
@@ -199,7 +241,7 @@ impl Drop for Making {
     }
 }
 
-/// Prépare un export. Prend du temps : à appeler hors du fil de la fenêtre. `stops` : vrai si l'on y renonce ; seule une image le demande.
+/// Prépare un export. Prend du temps : à appeler hors du fil de la fenêtre. `stops` : vrai si l'on y renonce ; seules une image et des feuilles le demandent.
 ///
 /// # Errors
 /// Voir [`Unmade`].
@@ -223,6 +265,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     let mut places: HashSet<Place> = HashSet::new();
     let mut has_types = false;
     let (mut shot, mut warns) = (None, wish.format != Format::Kyftopo);
+    let (mut album, mut table, mut numbers, mut said) = (None, None, 0, None);
     let mut session = None;
     let has_numbers;
     let (bytes, mut changes) = match wish.format {
@@ -290,20 +333,51 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             let own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
             mask.forget();
             let all = (&**original, &own, &*saving.memory);
-            let drawn = picture::draw(all, wish, sight, (&mut mask, &mut probe), stops)?;
+            let drawn = picture::draw(all, &wish, sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
-            (addresses, names, places) = (drawn.addresses, drawn.names, drawn.places);
-            has_numbers = drawn.has_numbers;
+            let told = drawn.told;
+            (addresses, names) = (told.addresses(), told.names());
+            (has_numbers, places) = (told.has_numbers, told.places);
             (shot, warns) = (Some(drawn.shot), drawn.warns);
             (drawn.bytes, drawn.changes)
         }
+        Format::Pdf => {
+            mask.forget();
+            // GARDE : l'écran n'a que la première page, le PDF les a toutes.
+            let all = Arc::new(mask.document(whole).map_err(Unmade::Model)?);
+            mask.forget();
+            let printed = sheets::print(saving, &all, &wish, (&mut mask, &mut probe), stops)?;
+            let told = printed.told;
+            (addresses, names) = (told.addresses(), told.names());
+            (has_numbers, places) = (told.has_numbers, told.places);
+            (album, said) = (Some(Arc::new(printed.album)), Some(printed.stays));
+            (printed.bytes, texts::lacking(told.waiting, told.cut))
+        }
+        Format::Csv => {
+            let all = mask.document(whole).map_err(Unmade::Model)?;
+            mask.forget();
+            let probes = (&mut mask, &mut probe);
+            (names, addresses) = table::count(whole, wish.hidden, wish.hides_numbers, probes);
+            numbers = table::numbers(whole);
+            let own = Table::of(&all, wish.hides_numbers);
+            let bytes = own.bytes();
+            (table, has_numbers, warns) = (Some(Arc::new(own)), false, false);
+            said = Some(texts::STAYS_LISTED.to_owned());
+            let hides = !original.labels().addresses && addresses > 0 && !wish.hidden.addresses;
+            // Une adresse qui sert de nom, elle, se voit sur le plan.
+            let hides = hides && whole.devices().iter().any(|own| own.shown_address().is_some());
+            let all = hides.then_some(texts::HIDDEN).into_iter().chain(texts::LISTED);
+            (bytes, all.map(str::to_owned).collect())
+        }
     };
     // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
-    if wish.format != Format::Kyftopo || wish.hidden.any() {
+    let has_all = matches!(wish.format, Format::Pdf | Format::Csv);
+    if !has_all && (wish.format != Format::Kyftopo || wish.hidden.any()) {
         changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
     }
-    if wish.format != Format::Kyftopo {
-        changes.extend(crate::relations::left_out(original));
+    if !matches!(wish.format, Format::Kyftopo | Format::Csv) {
+        let shown = if has_all { whole } else { original };
+        changes.extend(crate::relations::left_out(shown));
     }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
@@ -334,13 +408,15 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     };
     let has_notes = places.contains(&Place::NoteText);
     let has_details = places.contains(&Place::Details);
-    let stays = texts::stays(
-        title,
-        &names_left,
-        (has_notes, has_details),
-        has_numbers,
-        has_addresses,
-    );
+    let stays = said.unwrap_or_else(|| {
+        texts::stays(
+            title,
+            &names_left,
+            (has_notes, has_details),
+            has_numbers,
+            has_addresses,
+        )
+    });
     let session = session
         .unwrap_or_else(|| Session::reopened(document, &saving.memory, Kept::default(), Access::Write));
     Ok(Made {
@@ -353,6 +429,9 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         changes,
         warns,
         shot,
+        album,
+        table,
+        numbers,
         left,
         stays,
     })
@@ -436,6 +515,19 @@ impl From<StorageError> for Unwritten {
             _ => Self::Storage(error),
         }
     }
+}
+
+/// Ce que l'on dit d'un fichier écrit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Done {
+    /// Ce qui y est masqué.
+    pub hidden: Hidden,
+    /// Vrai si ses numéros de série et d'inventaire le sont aussi.
+    pub hides_numbers: bool,
+    /// Combien de noms, puis d'adresses, s'y lisent peut-être encore.
+    pub left: (usize, usize),
+    /// Combien de feuilles. Zéro : il n'en a pas.
+    pub sheets: usize,
 }
 
 /// Ce qui pose un fichier. Appelé hors du fil de la fenêtre.

@@ -14,7 +14,7 @@ use std::num::NonZero;
 /// Le zoom de l'image : celui où le plan dit les noms, les adresses et les VLAN entiers.
 const ZOOM: f64 = 1.0;
 /// Entre le plan et le bord de l'image, à 100 %.
-const MARGIN: f64 = 24.0;
+pub(crate) const MARGIN: f64 = 24.0;
 /// Hauteur d'une bande, en pixels.
 const BAND: u32 = 256;
 /// Bandes dessinées à la fois, au plus.
@@ -86,6 +86,11 @@ impl<'a> Picture<'a> {
         self.write(true)
     }
 
+    /// Ce que le SVG a entre ses balises, sans police : de quoi le poser dans une feuille.
+    pub(crate) fn body(&self) -> String {
+        svg::inside(&self.write(false)).to_owned()
+    }
+
     fn write(&self, is_file: bool) -> String {
         let look = Look {
             theme: self.theme,
@@ -125,6 +130,16 @@ pub struct Ink {
 }
 
 impl Ink {
+    /// Une feuille : ce dessin, sur du blanc.
+    pub(crate) fn on_paper(tree: Tree, size: (u32, u32)) -> Self {
+        let [red, green, blue] = Theme::Light.color(Token::Plan);
+        Self {
+            tree,
+            size,
+            ground: Color::from_rgba8(red, green, blue, 255),
+        }
+    }
+
     /// Sa taille en pixels, à cette densité. 1 : celle du plan à 100 %.
     pub fn size(&self, density: f64) -> (u32, u32) {
         let side = |side: u32| (f64::from(side) * density).round().max(1.0) as u32;

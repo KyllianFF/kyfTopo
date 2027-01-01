@@ -15,8 +15,12 @@ const DRAWIO: &str = "draw.io. À retoucher dans draw.io.";
 const VISIO: &str = "Visio (.vsdx). Expérimental. À retoucher dans Visio.";
 const SVG: &str = "Image SVG. Nette à toute taille.";
 const PNG: &str = "Image PNG. Pour un message ou un document.";
+const PDF: &str = "PDF. Une page par feuille. À imprimer, à archiver.";
+const CSV: &str = "Tableau (.csv). Les équipements, pour un tableur.";
 const KYFTOPO: &str = "kyfTopo (.kyftopo). Tout, pour le rouvrir ici.";
 const REVEAL: &str = "Ouvrir le dossier";
+
+mod export_sheets;
 
 /// Le schéma du siège, dans une fenêtre de cette taille.
 pub(super) fn siege(builder: HarnessBuilder<App>) -> Bench {
@@ -122,13 +126,13 @@ fn exporter_au_clavier_sans_rien_changer_au_schema() {
     bench.key(Modifiers::NONE, Key::Enter);
     ready(&mut bench);
     assert_eq!(focused(&bench.window).as_deref(), Some(KYFTOPO));
-    // Bas passe au format suivant, et s'arrête au dernier qui marche.
-    for wanted in [DRAWIO, VISIO, SVG, PNG, PNG] {
+    // Bas passe au format suivant, et s'arrête au dernier.
+    for wanted in [DRAWIO, VISIO, SVG, PNG, PDF, CSV, CSV] {
         bench.key(Modifiers::NONE, Key::ArrowDown);
         bench.window.run();
         assert_eq!(focused(&bench.window).as_deref(), Some(wanted));
     }
-    for _ in 0..3 {
+    for _ in 0..5 {
         bench.key(Modifiers::NONE, Key::ArrowUp);
         bench.window.run();
     }
@@ -337,10 +341,8 @@ fn la_fenetre_ne_dit_que_ce_qui_est_vrai() {
     begin(&mut bench);
     hide(&mut bench, "nom d'équipement");
     assert!(said(&bench, "Ni adresse, ni nom d'équipement."));
-    let pdf = bench.window.get_by_label("PDF. Une page par feuille.");
-    assert!(pdf.accesskit_node().is_disabled());
     // D'un schéma vide, il n'y a pas d'image : le bouton se grise, et la fenêtre dit pourquoi.
-    for card in [SVG, PNG] {
+    for card in [SVG, PNG, PDF] {
         press(&mut bench, card);
         bench.until("la raison", |window| {
             shows(window, "Rien à exporter\u{a0}: le schéma est vide.")
@@ -837,6 +839,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
         (VISIO, "Plan.vsdx"),
         (SVG, "Plan.svg"),
         (PNG, "Plan.png"),
+        (PDF, "Plan.pdf"),
+        (CSV, "Plan.csv"),
     ] {
         for is_masked in [false, true] {
             for by_mouse in [true, false] {
@@ -868,7 +872,14 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                 let to = bench.folder.at(name);
                 bench.plan(&[&to]);
                 reach(&mut bench, CHOOSE, Role::Button);
-                done(&mut bench, "exporté");
+                done(
+                    &mut bench,
+                    if card == PDF {
+                        "écrit, 1 feuille"
+                    } else {
+                        "exporté"
+                    },
+                );
                 let bytes = std::fs::read(&to).unwrap();
                 let masked = message(&bench.window).contains("adresses IP et noms d'équipements masqués");
                 assert_eq!(masked, is_masked, "{what}");
@@ -884,7 +895,8 @@ fn chaque_format_s_ecrit_a_la_souris_et_par_l_accessibilite() {
                     }
                     KYFTOPO => assert_eq!(read(&to), document),
                     PNG => assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 5000, "{what}"),
-                    DRAWIO | SVG => {
+                    PDF => assert!(bytes.starts_with(b"%PDF-1.7") && bytes.len() > 5000, "{what}"),
+                    DRAWIO | SVG | CSV => {
                         let text = String::from_utf8(bytes).unwrap();
                         assert_eq!(text.contains("SW-Core"), !is_masked, "{what}");
                         assert_eq!(text.contains("10.0.99.1"), !is_masked, "{what}");
@@ -1073,13 +1085,15 @@ fn la_fenetre_tient_a_toutes_les_tailles() {
         [3440.0, 1440.0],
     ]
     .into_iter()
-    .flat_map(|size| [(size, VISIO), (size, SVG), (size, PNG)])
+    .flat_map(|size| [VISIO, SVG, PNG, PDF, CSV].map(|card| (size, card)))
     {
         let mut bench = siege(builder(Theme::Dark, size, 1.0));
         begin(&mut bench);
         let (name, title) = match card {
             VISIO => ("Visio (.vsdx)", "Dans Visio, ceci change\u{a0}:"),
             SVG => ("Image SVG", "Dans cette image\u{a0}:"),
+            PDF => ("PDF", "Ce fichier montre"),
+            CSV => ("Tableau (.csv)", "Dans ce tableau\u{a0}:"),
             _ => ("Image PNG", "Dans cette image\u{a0}:"),
         };
         if size[0] < 560.0 {

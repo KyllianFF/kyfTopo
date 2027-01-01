@@ -272,19 +272,22 @@ fn write_label(out: &mut String, placed: &Placed, label: &Label, look: Look) -> 
 
 /// Le contenu d'un dessin du catalogue, avec un nom de dégradé qui lui est propre.
 fn drawing(device: &DeviceKind) -> String {
-    let svg = device.svg;
-    let start = svg.find('>').map_or(0, |end| end + 1);
-    let end = svg.rfind("</svg>").unwrap_or(svg.len());
-    svg.get(start..end)
-        .unwrap_or_default()
+    inside(device.svg)
         .trim()
         .replace("id=\"", &format!("id=\"{}-", device.key))
         .replace("url(#", &format!("url(#{}-", device.key))
 }
 
+/// Ce qui est entre les balises `<svg>` et `</svg>`.
+pub(crate) fn inside(svg: &str) -> &str {
+    let start = svg.find('>').map_or(0, |end| end + 1);
+    let end = svg.rfind("</svg>").unwrap_or(svg.len());
+    svg.get(start..end).unwrap_or_default()
+}
+
 /// Un nombre au centième : assez fin pour l'œil, et court.
 #[derive(Clone, Copy)]
-struct Number(f64);
+pub(crate) struct Number(pub f64);
 
 impl fmt::Display for Number {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -301,7 +304,7 @@ impl fmt::Display for Pair {
     }
 }
 
-struct Color(Rgb);
+pub(crate) struct Color(pub Rgb);
 
 impl fmt::Display for Color {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -311,7 +314,7 @@ impl fmt::Display for Color {
 }
 
 /// Un texte sans rien qui puisse passer pour une balise, ni caractère interdit en XML.
-struct Escaped<'a>(&'a str);
+pub(crate) struct Escaped<'a>(pub &'a str);
 
 impl fmt::Display for Escaped<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
