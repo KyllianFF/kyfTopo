@@ -36,6 +36,7 @@ fn core() -> Document {
         link("l2", ("core", "1/2"), ("pc", "")),
     ];
     let declared = [10, 20, 99].map(|number| Vlan {
+        details: None,
         id: id(&format!("v{number}")),
         number: VlanId::new(number).unwrap(),
         name: String::new(),
@@ -292,6 +293,7 @@ fn en_lecture_seule_aucun_port_ne_change() {
 fn la_couleur_proposee_est_la_moins_prise() {
     let with = |ranks: &[usize]| {
         let own = ranks.iter().enumerate().map(|(number, rank)| Vlan {
+            details: None,
             id: id(&format!("v{number}")),
             number: VlanId::new(number as u16 + 1).unwrap(),
             name: String::new(),

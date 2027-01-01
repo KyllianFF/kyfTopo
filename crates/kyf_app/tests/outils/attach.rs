@@ -97,6 +97,7 @@ fn un_port_partage_ou_deja_regle_se_dit() {
         mode: PortMode::Access,
         untagged: VlanId::new(77),
         tagged: None,
+        voice: None,
     };
     for (shared, vlans, known) in [
         (true, None, " (partagé)"),

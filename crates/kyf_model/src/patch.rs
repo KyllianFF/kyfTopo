@@ -1,11 +1,13 @@
 //! Une différence entre deux documents : ce qui part, ce qui arrive, et à quel rang.
 
 use crate::{
-    Aggregate, Area, Cabling, Device, Document, Interface, LabelSettings, Link, ModelError, Note, ObjectId,
-    Page, PortVlans, Relation, Vlan,
+    Aggregate, Area, Cabling, Cited, Detail, Device, DeviceDetails, Document, Ignored, Interface,
+    LabelSettings, Link, LinkDetails, Member, ModelError, Note, ObjectId, Page, PortDetails, PortVlans,
+    Property, Relation, View, Vlan, VlanDetails,
 };
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::Arc;
 
 /// Un objet qui change, avec son rang dans le document d'avant et dans celui d'après.
 ///
@@ -55,24 +57,42 @@ pub struct Settings {
     pub cabling: Cabling,
     /// Ce qui s'écrit sur le plan.
     pub labels: LabelSettings,
+    /// Ce qu'il dit de lui-même.
+    pub description: String,
+    /// Comment il se regarde.
+    pub view: View,
+    /// Les points de la revue à ne plus montrer.
+    pub ignored: Vec<Ignored>,
 }
 
 impl Settings {
-    fn of(document: &Document) -> Self {
+    /// Ceux d'un document.
+    pub fn of(document: &Document) -> Self {
         Self {
             title: document.title.clone(),
             vlans: document.vlans.clone(),
             cabling: document.cabling,
             labels: document.labels,
+            description: document.description.clone(),
+            view: document.view,
+            ignored: document.ignored.clone(),
         }
     }
 
     fn weight(&self) -> usize {
-        let names = self
-            .vlans
-            .iter()
-            .map(|vlan| block(vlan.name.len()) + id(&vlan.id));
+        let names = self.vlans.iter().map(|vlan| {
+            let details = vlan.details.as_deref().map_or(0, vlan_details);
+            block(vlan.name.len()) + id(&vlan.id) + details
+        });
+        let cited = |own: &Cited| id(&own.object) + own.port.as_ref().map_or(0, id);
+        let ignored = self.ignored.iter().map(|own| {
+            let objects = own.objects.iter().map(cited).sum::<usize>();
+            block(own.rule.len()) + block(size_of_val(own.objects.as_slice())) + objects
+        });
         size_of::<Self>()
+            + block(self.description.len())
+            + block(size_of_val(self.ignored.as_slice()))
+            + ignored.sum::<usize>()
             + block(self.title.len())
             + block(size_of_val(self.vlans.as_slice()))
             + names.sum::<usize>()
@@ -150,8 +170,12 @@ impl Patch {
         fn all<T: Weigh>(changes: &[Change<T>]) -> usize {
             let weight = |change: &Change<T>| match (&change.before, &change.after) {
                 // Le texte des identifiants est partagé avec le document tant que l'objet y est.
-                (Some((_, before)), Some((_, after))) => before.own() + after.own(),
-                (Some((_, one)), None) | (None, Some((_, one))) => one.own() + one.shared(),
+                (Some((_, before)), Some((_, after))) => before.own() + after.own() + changed(before, after),
+                (Some((_, one)), None) | (None, Some((_, one))) => {
+                    let mut details = 0;
+                    one.details(&mut |_, weight| details += weight);
+                    one.own() + one.shared() + details
+                }
                 (None, None) => 0,
             };
             block(size_of_val(changes)) + changes.iter().map(weight).sum::<usize>()
@@ -209,8 +233,11 @@ impl Document {
             .with_areas(areas)?
             .with_notes(notes)?
             .with_relations(relations)?
+            .with_description(settings.description)?
+            .with_ignored(settings.ignored)?
             .with_cabling(settings.cabling)
-            .with_labels(settings.labels))
+            .with_labels(settings.labels)
+            .with_view(settings.view))
     }
 }
 
@@ -292,6 +319,58 @@ trait Weigh {
     fn own(&self) -> usize;
     /// Les textes d'identifiants, que ses copies partagent.
     fn shared(&self) -> usize;
+    /// L'adresse et le poids de chacun de ses détails. Deux copies partagent ceux qui ne changent pas.
+    fn details(&self, _: &mut dyn FnMut(usize, usize)) {}
+}
+
+/// Ce que pèsent les détails que l'un de ces objets a et que l'autre n'a pas.
+fn changed<T: Weigh>(before: &T, after: &T) -> usize {
+    let mut old = HashMap::new();
+    before.details(&mut |at, weight| _ = old.insert(at, weight));
+    let mut new = 0;
+    after.details(&mut |at, weight| {
+        if old.remove(&at).is_none() {
+            new += weight;
+        }
+    });
+    new + old.into_values().sum::<usize>()
+}
+
+/// Donne l'adresse de ces détails et leur poids.
+fn weighed<T>(details: Option<&Arc<T>>, weight: fn(&T) -> usize, tell: &mut dyn FnMut(usize, usize)) {
+    if let Some(own) = details {
+        tell(Arc::as_ptr(own).addr(), block(size_of::<T>()) + weight(own));
+    }
+}
+
+fn texts<const COUNT: usize>(all: [Detail<'_>; COUNT]) -> usize {
+    all.into_iter().map(|(_, _, text)| block(text.len())).sum()
+}
+
+fn strings(all: &[String]) -> usize {
+    block(size_of_val(all)) + all.iter().map(|text| block(text.len())).sum::<usize>()
+}
+
+fn device_details(own: &DeviceDetails) -> usize {
+    let members = own.members.iter().map(|one| texts(one.texts()));
+    let properties = own.properties.iter().map(|one| texts(one.texts()));
+    texts(own.texts())
+        + strings(&own.tags)
+        + block(size_of_val::<[Member]>(&own.members))
+        + block(size_of_val::<[Property]>(&own.properties))
+        + members.chain(properties).sum::<usize>()
+}
+
+fn port_details(own: &PortDetails) -> usize {
+    texts(own.texts()) + strings(&own.macs) + strings(&own.more_addresses) + own.parent.as_ref().map_or(0, id)
+}
+
+fn link_details(own: &LinkDetails) -> usize {
+    texts(own.texts())
+}
+
+fn vlan_details(own: &VlanDetails) -> usize {
+    block(size_of::<VlanDetails>()) + texts(own.texts()) + strings(&own.subnets)
 }
 
 fn id(id: &ObjectId) -> usize {
@@ -335,6 +414,13 @@ impl Weigh for Device {
     fn shared(&self) -> usize {
         id(&self.id) + self.interfaces.iter().map(|port| id(&port.id)).sum::<usize>()
     }
+
+    fn details(&self, tell: &mut dyn FnMut(usize, usize)) {
+        weighed(self.details.as_ref(), device_details, tell);
+        for port in &self.interfaces {
+            weighed(port.details.as_ref(), port_details, tell);
+        }
+    }
 }
 
 impl Weigh for Link {
@@ -349,6 +435,10 @@ impl Weigh for Link {
     // Ses bouts citent les identifiants des équipements : seul le sien compte.
     fn shared(&self) -> usize {
         id(&self.id)
+    }
+
+    fn details(&self, tell: &mut dyn FnMut(usize, usize)) {
+        weighed(self.details.as_ref(), link_details, tell);
     }
 }
 
@@ -531,6 +621,35 @@ mod tests {
         // Le reste du document n'est pas celui d'avant.
         let patch = named("a", "Un").changes_to(&named("a", "Deux"));
         assert_eq!(named("a", "Trois").apply(&patch).unwrap_err().code(), "MDL-008");
+    }
+
+    /// Un équipement déplacé garde ses détails : « Annuler » ne les compte pas. Changés, ils comptent deux fois.
+    #[test]
+    fn les_details_partages_ne_pesent_rien() {
+        use crate::{DeviceDetails, noted};
+        let told = |notes: &str| {
+            noted(DeviceDetails {
+                notes: notes.repeat(4_000),
+                ..DeviceDetails::default()
+            })
+        };
+        let mut before = device("a");
+        before.details = told("a");
+        let start = Document::new("", vec![before.clone()], vec![]).unwrap();
+        let weight = |after: Device| {
+            let end = Document::new("", vec![after], vec![]).unwrap();
+            start.changes_to(&end).weight()
+        };
+        let moved = weight(Device {
+            position: crate::Position { x: 9.0, y: 0.0 },
+            ..before.clone()
+        });
+        let changed = weight(Device {
+            details: told("b"),
+            ..before
+        });
+        assert!(moved < 4_000, "{moved}");
+        assert!(changed > 8_000, "{changed}");
     }
 
     #[test]

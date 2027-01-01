@@ -99,6 +99,7 @@ impl Random {
             mode: self.one(&[PortMode::Access, PortMode::Trunk, PortMode::Hybrid]),
             untagged: self.chance(2).then(|| self.vlan()),
             tagged: VlanList::parse(&tagged.join(",")),
+            voice: None,
         }
     }
 
@@ -192,6 +193,7 @@ impl Random {
                 self.text(rank)
             },
             color: self.maybe(&[Color([1, 2, 3]), Color([200, 30, 90])]),
+            details: None,
         });
         let vlans = vlans.collect();
         let title = self.text(0);

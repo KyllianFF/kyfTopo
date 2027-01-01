@@ -456,6 +456,7 @@ pub fn vlans(line: &str) -> Option<VlanText> {
                 mode: PortMode::Access,
                 untagged: single(one),
                 tagged: None,
+                voice: None,
             }
         }
         (_, _, Some(PortMode::Access)) => return None,
@@ -463,16 +464,19 @@ pub fn vlans(line: &str) -> Option<VlanText> {
             mode: PortMode::Access,
             untagged: Some(untagged?),
             tagged: None,
+            voice: None,
         },
         ([], ..) => PortVlans {
             mode: mode.unwrap_or(PortMode::Trunk),
             untagged,
             tagged: read(tagged)?,
+            voice: None,
         },
         (listed, true, _) => PortVlans {
             mode: mode.unwrap_or(PortMode::Trunk),
             untagged,
             tagged: read(listed)?,
+            voice: None,
         },
         _ => return None,
     };

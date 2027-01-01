@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod archive;
+mod details;
 mod limits;
 mod pages;
 mod random;

@@ -87,6 +87,7 @@ fn chaque_reglage_de_vlan_ne_touche_que_ce_qu_il_dit() {
         mode: PortMode::Trunk,
         untagged: vlan(10),
         tagged: list("20,30-40"),
+        voice: None,
     };
     assert_eq!(own(&tagged), Some(both.clone()));
     // La liste attend le retour du trunk.
