@@ -6,6 +6,9 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+#[path = "../kyf_windows/link.rs"]
+mod link;
+
 const ICON: &str = "../../assets/app/kyftopo.ico";
 
 const RT_ICON: u16 = 3;
@@ -18,6 +21,7 @@ const NEUTRAL: u16 = 0;
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../kyf_windows/link.rs");
     println!("cargo:rerun-if-changed={ICON}");
     // Le système visé, pas celui qui compile.
     let target = |name| std::env::var(name).unwrap_or_default();
@@ -27,16 +31,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let resources = resources(&std::fs::read(ICON)?)?;
     let path = PathBuf::from(std::env::var("OUT_DIR")?).join("kyftopo.res");
     std::fs::write(&path, resources)?;
-    link(&path);
+    options(&path);
     Ok(())
 }
 
-/// Ce que reçoit l'éditeur de liens, pour le programme seul.
-fn link(resources: &Path) {
+/// Ce que reçoit l'éditeur de liens. L'essai `programme` joue le programme : il se lie comme lui.
+fn options(resources: &Path) {
+    for option in link::only_system_libraries() {
+        println!("cargo:rustc-link-arg-bins={option}");
+        println!("cargo:rustc-link-arg-tests={option}");
+    }
     println!("cargo:rustc-link-arg-bins={}", resources.display());
-    // Les bibliothèques nommées dans le programme se cherchent dans System32, et nulle part ailleurs. Celles qu'il demande ensuite :
-    // `kyf_windows::only_system_libraries`.
-    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     // Le nôtre est dans le fichier `.res`.
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
 }
