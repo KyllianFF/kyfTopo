@@ -51,22 +51,31 @@ const MENTIONS: &[(&str, &str, &str, &str)] = &[(
     "Chromium.txt",
 )];
 
-/// Ce que le dépôt joint au programme : ce que c'est, la licence, et son texte. Tout fichier `.txt` de ces dossiers doit y être.
-const JOINED: &[(&str, &str, &str)] = &[
+/// Ce que le dépôt joint au programme : ce que c'est, la licence, son texte, et les fichiers qu'il couvre. Tout fichier de ces dossiers y
+/// est, sinon la tâche échoue.
+type Joined = (&'static str, &'static str, &'static str, &'static [&'static str]);
+const JOINED: &[Joined] = &[
     (
         "Police Atkinson Hyperlegible Next",
         "OFL-1.1",
         "assets/fonts/OFL-AtkinsonHyperlegibleNext.txt",
+        &[
+            "assets/fonts/AtkinsonHyperlegibleNext-Regular.ttf",
+            "assets/fonts/AtkinsonHyperlegibleNext-SemiBold.ttf",
+        ],
     ),
     (
         "Police Atkinson Hyperlegible Mono",
         "OFL-1.1",
         "assets/fonts/OFL-AtkinsonHyperlegibleMono.txt",
+        &["assets/fonts/AtkinsonHyperlegibleMono-Regular.ttf"],
     ),
     (
         "Icônes au trait, en partie d'après Lucide et Feather",
         "ISC AND MIT",
         "assets/icons/ISC-Lucide.txt",
+        // Leurs tracés sont dans le code, pas dans ce dossier.
+        &[],
     ),
 ];
 const JOINED_FOLDERS: [&str; 2] = ["assets/fonts", "assets/icons"];
@@ -76,6 +85,7 @@ type Fault = Box<dyn Error>;
 #[derive(Deserialize)]
 struct Metadata {
     packages: Vec<Package>,
+    workspace_root: PathBuf,
 }
 
 /// Un paquet, tel que le décrit cargo.
@@ -85,7 +95,7 @@ struct Package {
     version: String,
     license: Option<String>,
     authors: Vec<String>,
-    /// Absent pour un crate du projet.
+    /// Absent pour un paquet pris dans un dossier : ceux du projet, ou un autre que l'on y aurait recopié.
     source: Option<String>,
     manifest_path: PathBuf,
 }
@@ -130,7 +140,7 @@ pub fn run(option: Option<String>) -> Result<(), Fault> {
 fn all() -> Result<(String, usize), Fault> {
     let packages = packages()?;
     let (packages, mut faults) = notices(&packages, BY_HAND);
-    let joined = joined().map_err(|error| faults.push(error.to_string()));
+    let joined = joined(&root()).map_err(|error| faults.push(error.to_string()));
     let rust = rust_std::notices().map_err(|error| faults.push(error.to_string()));
     let (true, Ok(joined), Ok(rust)) = (faults.is_empty(), joined, rust) else {
         return Err(format!("Avis de licence :\n  {}", faults.join("\n  ")).into());
@@ -205,11 +215,16 @@ fn packages() -> Result<Vec<Package>, Fault> {
     for (name, version) in compiled(&tree) {
         let package = known.remove(&(name.clone(), version.clone()));
         let package = package.ok_or_else(|| format!("{name} {version} : inconnu de cargo metadata"))?;
-        if package.source.is_some() {
+        if !is_ours(&package, &metadata.workspace_root) {
             all.push(package);
         }
     }
     Ok(all)
+}
+
+/// Vrai pour un crate du projet. Un paquet sans source rangé ailleurs, recopié ou remplacé par `[patch]`, est celui d'un autre.
+fn is_ours(package: &Package, root: &Path) -> bool {
+    package.source.is_none() && package.manifest_path.starts_with(root.join("crates"))
 }
 
 /// Le nom et la version de chaque ligne de `cargo tree`, une seule fois.
@@ -328,23 +343,22 @@ fn own_text(file: &str, licence: &str) -> Result<Text, Fault> {
 }
 
 /// Les polices et les icônes du dépôt.
-fn joined() -> Result<Vec<Notice>, Fault> {
+fn joined(root: &Path) -> Result<Vec<Notice>, Fault> {
     let mut left: BTreeSet<String> = BTreeSet::new();
     for folder in JOINED_FOLDERS {
-        for entry in fs::read_dir(root().join(folder))? {
+        for entry in fs::read_dir(root.join(folder))? {
             let name = entry?.file_name().to_string_lossy().into_owned();
-            if Path::new(&name)
-                .extension()
-                .is_some_and(|extension| extension == "txt")
-            {
-                left.insert(format!("{folder}/{name}"));
-            }
+            left.insert(format!("{folder}/{name}"));
         }
     }
     let mut all = Vec::new();
-    for (what, licence, file) in JOINED {
-        left.remove(*file);
-        let text = fs::read_to_string(root().join(file)).map_err(|error| format!("{file} : {error}"))?;
+    for (what, licence, file, covered) in JOINED {
+        for file in covered.iter().chain([file]) {
+            if !left.remove(*file) {
+                return Err(format!("{file} : absent, à retirer de JOINED").into());
+            }
+        }
+        let text = fs::read_to_string(root.join(file)).map_err(|error| format!("{file} : {error}"))?;
         let texts = vec![Text::new(file, &text)];
         all.push(Notice {
             name: (*what).to_owned(),
@@ -356,7 +370,7 @@ fn joined() -> Result<Vec<Notice>, Fault> {
         });
     }
     match left.first() {
-        Some(file) => Err(format!("{file} : à ajouter à JOINED").into()),
+        Some(file) => Err(format!("{file} : sans licence, à ajouter à JOINED").into()),
         None => Ok(all),
     }
 }

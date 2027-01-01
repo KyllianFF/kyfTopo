@@ -182,6 +182,50 @@ fn la_page_de_rust_se_lit_ou_se_refuse() {
     }
 }
 
+/// Un paquet recopié dans le dépôt, ou remplacé par `[patch]`, n'a pas de source non plus : il lui faut un avis.
+#[test]
+fn un_paquet_recopie_n_est_pas_du_projet() {
+    let root = Path::new("/depot");
+    let at = |place: &str, source: Option<&str>| Package {
+        source: source.map(str::to_owned),
+        ..package(&root.join(place), "x", "MIT")
+    };
+    assert!(is_ours(&at("crates/kyf_app", None), root));
+    for place in ["tiers/x", "xtask", "crates-tiers/x", "../crates/x"] {
+        assert!(!is_ours(&at(place, None), root), "{place}");
+    }
+    assert!(!is_ours(&at("crates/x", Some("registry")), root));
+}
+
+/// Une police, une icône ou un texte que rien ne rattache à une licence.
+#[test]
+fn chaque_fichier_joint_a_sa_licence() {
+    let place = folder("joints");
+    for folder in JOINED_FOLDERS {
+        fs::create_dir_all(place.join(folder)).unwrap();
+    }
+    for (_, _, text, covered) in JOINED {
+        for file in covered.iter().chain([text]) {
+            fs::copy(root().join(file), place.join(file)).unwrap();
+        }
+    }
+    assert_eq!(joined(&place).unwrap().len(), JOINED.len());
+    for file in [
+        "assets/fonts/Autre.ttf",
+        "assets/icons/autre.svg",
+        "assets/icons/Autre.txt",
+    ] {
+        fs::write(place.join(file), "x").unwrap();
+        let error = joined(&place).unwrap_err().to_string();
+        assert!(error.starts_with(file), "{error}");
+        fs::remove_file(place.join(file)).unwrap();
+    }
+    // Une police partie ne garde pas son avis.
+    fs::remove_file(place.join("assets/fonts/AtkinsonHyperlegibleMono-Regular.ttf")).unwrap();
+    assert!(joined(&place).is_err());
+    fs::remove_dir_all(place).unwrap();
+}
+
 /// Le fichier du dépôt : rien du poste ni du compte, et les polices y sont.
 #[test]
 fn le_fichier_du_depot_est_public() {
