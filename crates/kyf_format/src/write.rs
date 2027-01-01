@@ -9,8 +9,10 @@ use crate::words::Word;
 use crate::{MAX_DOCUMENT, MAX_FILE, MAX_RECOVERY, MIMETYPE, Route, Routes, entry, manifest};
 use kyf_model::{
     Aggregate, CableShape, Device, DeviceSize, Document, End, Interface, LabelSettings, Landing, Link,
-    Medium, ObjectId, PortKind, PortMode, PortNature, PortVlans, Speed, Vlan,
+    MAX_TRACES, Medium, ObjectId, Page, PortKind, PortMode, PortNature, PortVlans, Position, Presence, Speed,
+    Trace, Vlan,
 };
+use std::cell::Cell;
 
 /// Écrit un fichier. Les mêmes valeurs donnent les mêmes octets, pour une même version de kyfTopo. `kept` et `routes` peuvent
 /// parler d'objets qui ne sont plus là. `recovery` : le contenu de `recovery.json`, pour une copie de reprise seulement.
@@ -27,13 +29,22 @@ pub fn write(
     if kept.is_locked {
         return Err(FormatError::ReadOnly);
     }
-    let text = Writer { kept, routes }.document(document);
+    let writer = Writer {
+        document,
+        kept,
+        routes,
+        recalled: Cell::new(0),
+    };
+    let text = writer.document();
     if text.len() > MAX_DOCUMENT || recovery.is_some_and(|recovery| recovery.len() > MAX_RECOVERY) {
         return Err(FormatError::NotWritten);
     }
     let mut own = vec![
         Entry::stored(entry::MIMETYPE, MIMETYPE.as_bytes()),
-        Entry::deflated(entry::MANIFEST, manifest::write(&kept.manifest).as_bytes())?,
+        Entry::deflated(
+            entry::MANIFEST,
+            manifest::write(document, &kept.manifest).as_bytes(),
+        )?,
         Entry::deflated(entry::DOCUMENT, text.as_bytes())?,
     ];
     if let Some(recovery) = recovery {
@@ -52,14 +63,17 @@ fn unless<T: PartialEq>(value: T, usual: T) -> Option<T> {
 }
 
 struct Writer<'a> {
+    document: &'a Document,
     kept: &'a Kept,
     routes: &'a Routes,
+    /// Les routes déjà écrites hors de la page de leur câble : [`MAX_TRACES`] au plus, comme à la lecture.
+    recalled: Cell<usize>,
 }
 
 impl Writer<'_> {
-    fn document(&self, document: &Document) -> String {
+    fn document(&self) -> String {
+        let (document, kept) = (self.document, self.kept);
         let mut json = Json(String::with_capacity(document.size()));
-        let kept = self.kept;
         json.0.push_str("{\n");
         json.text_field("title", document.title());
 
@@ -85,6 +99,7 @@ impl Writer<'_> {
             kept.labels.write(json);
         });
         json.lines("vlans", document.vlans(), |json, vlan| self.vlan(json, vlan));
+        json.lines("pages", document.pages(), |json, page| self.page(json, page));
         json.lines("devices", document.devices(), |json, device| {
             self.device(json, device)
         });
@@ -119,12 +134,36 @@ impl Writer<'_> {
         });
     }
 
+    /// La page d'un objet. Dès deux pages, elle s'écrit toujours : un autre programme peut alors changer leur ordre sans rien déplacer.
+    fn own_page(&self, json: &mut Json, page: Option<&ObjectId>) {
+        let pages = self.document.pages();
+        let first = pages.first().filter(|_| pages.len() > 1);
+        if let Some(page) = page.or(first.map(|page| &page.id)) {
+            json.text_field("page", page.as_str());
+        }
+    }
+
+    fn page(&self, json: &mut Json, page: &Page) {
+        self.object(json, &page.id, |json, _| json.text_field("name", &page.name));
+    }
+
     fn device(&self, json: &mut Json, device: &Device) {
         self.object(json, &device.id, |json, extra| {
             json.text_field("kind", &device.kind);
             json.text_field("name", &device.name);
-            json.key("at");
-            json.row([device.position.x, device.position.y], Json::number);
+            self.own_page(json, device.page.as_ref());
+            at(json, device.position);
+            json.list("elsewhere", |json| {
+                for Presence { page, position } in &device.elsewhere {
+                    json.item(|json| {
+                        json.text_field("page", page.as_str());
+                        at(json, *position);
+                        if let Some(extra) = self.kept.on_page(&device.id, page) {
+                            extra.write(json);
+                        }
+                    });
+                }
+            });
             write_word(json, "size", unless(device.size, DeviceSize::Normal), extra);
             address(json, device.address.as_deref());
             json.flag("locked", device.locked, false);
@@ -146,25 +185,79 @@ impl Writer<'_> {
             write_word(json, "medium", unless(link.medium, Medium::Copper), extra);
             write_word(json, "style", link.style, extra);
             write_word(json, "shape", link.shape, extra);
-            if !link.waypoints.is_empty() {
-                json.key("points");
-                json.row(&link.waypoints, |json, point| {
-                    json.row([point.x, point.y], Json::number)
-                });
-            }
-            landing(json, link.landing, extra);
-            if let Some(bend) = link.bend {
-                json.number_field("bend", bend);
-            }
+            self.own_page(json, link.page.as_ref());
+            path(json, (&link.waypoints, link.landing, link.bend), extra);
             speed(json, link.speed);
             if let Some(shows) = link.shows_ports {
                 json.flag("showsPorts", shows, !shows);
             }
-            let route = self.routes.get(&link.id).filter(|_| has_route(link));
-            if let Some(route) = route.filter(|route| route.is_valid()) {
+            let home = self.document.page_rank(link.page.as_ref());
+            let route = home.and_then(|page| self.routes.get(page, &link.id));
+            let route = route.filter(|route| route.is_valid() && has_route(&link.waypoints, link.landing));
+            if let Some(route) = route {
                 write_route(json, route);
             }
+            json.list("elsewhere", |json| self.traces(json, link, home));
         });
+    }
+
+    /// Ce qu'un câble a sur d'autres pages que la sienne : ses tracés, puis, dans l'ordre des pages, ce qui n'est qu'inconnu ou qu'une
+    /// route à retenir.
+    fn traces(&self, json: &mut Json, link: &Link, home: Option<usize>) {
+        for trace in &link.elsewhere {
+            self.trace(json, link, trace, self.document.page_rank(Some(&trace.page)));
+        }
+        if self.document.pages().len() < 2 {
+            return;
+        }
+        let has_unknown = self.kept.elsewhere.contains_key(&link.id);
+        for (rank, page) in self.document.pages().iter().enumerate() {
+            if Some(rank) == home || link.elsewhere.iter().any(|trace| trace.page == page.id) {
+                continue;
+            }
+            // Une route ne compte dans la taille du document que là où le câble se dessine.
+            let is_routed = self.recalled.get() < MAX_TRACES
+                && self.routes.get(rank, &link.id).is_some()
+                && self.document.shows(link, rank);
+            if has_unknown || is_routed {
+                let bare = Trace {
+                    page: page.id.clone(),
+                    waypoints: Vec::new(),
+                    landing: None,
+                    bend: None,
+                };
+                self.trace(json, link, &bare, is_routed.then_some(rank));
+            }
+        }
+    }
+
+    /// `routed` : le rang de la page, si une route peut s'y retenir.
+    fn trace(&self, json: &mut Json, link: &Link, trace: &Trace, routed: Option<usize>) {
+        let extra = self.kept.on_page(&link.id, &trace.page);
+        let route = routed.and_then(|page| self.routes.get(page, &link.id));
+        let route = route.filter(|route| {
+            let has_room = self.recalled.get() < MAX_TRACES;
+            has_room && route.is_valid() && has_route(&trace.waypoints, trace.landing)
+        });
+        let start = json.0.len();
+        let mut is_empty = true;
+        json.item(|json| {
+            json.text_field("page", trace.page.as_str());
+            let bare = json.0.len();
+            path(json, (&trace.waypoints, trace.landing, trace.bend), extra);
+            if let Some(route) = route {
+                self.recalled.set(self.recalled.get() + 1);
+                write_route(json, route);
+            }
+            if let Some(extra) = extra {
+                extra.write(json);
+            }
+            is_empty = json.0.len() == bare;
+        });
+        // Rien que la page : il n'y a rien à en dire.
+        if is_empty {
+            json.0.truncate(start);
+        }
     }
 
     fn aggregate(&self, json: &mut Json, aggregate: &Aggregate) {
@@ -175,6 +268,29 @@ impl Writer<'_> {
             json.row(&aggregate.members, |json, member| json.text(member.as_str()));
             vlans(json, aggregate.vlans.as_ref(), extra);
         });
+    }
+}
+
+fn at(json: &mut Json, place: Position) {
+    json.key("at");
+    json.row([place.x, place.y], Json::number);
+}
+
+/// Le tracé posé à la main, sur une page.
+fn path(
+    json: &mut Json,
+    (waypoints, place, bend): (&[Position], Option<Landing>, Option<f64>),
+    extra: Option<&Extra>,
+) {
+    if !waypoints.is_empty() {
+        json.key("points");
+        json.row(waypoints, |json, point| {
+            json.row([point.x, point.y], Json::number)
+        });
+    }
+    landing(json, place, extra);
+    if let Some(bend) = bend {
+        json.number_field("bend", bend);
     }
 }
 

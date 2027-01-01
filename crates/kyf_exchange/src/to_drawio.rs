@@ -128,6 +128,8 @@ pub enum Place {
     AggregateName,
     /// Le nom d'un VLAN, dans la légende.
     VlanName,
+    /// Le nom d'une page.
+    PageName,
 }
 
 /// Un texte resté en clair. Il est là pour l'écran d'export seulement : ni journal, ni erreur. `Debug` ne le montre donc pas.
@@ -328,7 +330,8 @@ fn masked<'a>(document: &'a Document, options: &Options) -> Result<Cow<'a, Docum
             }
         }
     }
-    let masked = Document::new(document.title(), devices, document.links().to_vec())?
+    let (pages, links) = (document.pages().to_vec(), document.links().to_vec());
+    let masked = Document::paged(document.title(), pages, devices, links)?
         .with_aggregates(document.aggregates().to_vec())?
         .with_vlans(document.vlans().to_vec())?
         .with_cabling(document.cabling())

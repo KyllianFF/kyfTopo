@@ -631,6 +631,9 @@ pub fn refusal(path: &Path, refused: &Refused, clock: Clock<'_>) -> Option<Refus
                     Counted::Aggregates => "agrégats",
                     Counted::Interfaces => "ports",
                     Counted::Waypoints => "coudes de câbles",
+                    Counted::Pages => "pages",
+                    Counted::Presences => "équipements, comptés sur chaque page,",
+                    Counted::Traces => "tracés de câbles hors de leur page",
                 };
                 let most = count(counted.most());
                 format!(

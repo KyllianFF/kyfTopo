@@ -1,5 +1,5 @@
 use super::*;
-use kyf_model::Position;
+use kyf_model::{Medium, Position, Presence, Trace};
 
 const BOTH: Hidden = Hidden {
     names: true,
@@ -39,6 +39,71 @@ fn un_nom_se_remplace_entier_et_sans_tenir_compte_de_la_casse() {
     ] {
         assert_eq!(mask.text(text), wanted, "{text}");
     }
+}
+
+/// Le nom d'une page est un texte libre, et son identifiant peut porter un nom : ni l'un ni l'autre ne sort.
+#[test]
+fn les_pages_se_masquent_et_restent_les_memes() {
+    let base = plan("", &[("SW-Quokka", "10.77.12.1"), ("PC-Lyrane", "")]);
+    let page = |id: &str, name: &str| Page {
+        id: ObjectId::new(id),
+        name: name.to_owned(),
+    };
+    let pages = vec![
+        page("page quokka", "Autour de SW-Quokka"),
+        page("lyrane", "10.77.12.1"),
+        page("troisième", ""),
+    ];
+    let mut devices = base.devices().to_vec();
+    devices[1].page = Some(ObjectId::new("lyrane"));
+    for (device, page) in devices.iter_mut().zip(["lyrane", "page quokka"]) {
+        device.elsewhere = vec![Presence {
+            page: ObjectId::new(page),
+            position: Position { x: 5.0, y: 6.0 },
+        }];
+    }
+    let mut link = Link::new(
+        ObjectId::new("câble quokka"),
+        devices[0].id.clone(),
+        devices[1].id.clone(),
+        Medium::Copper,
+    );
+    link.page = Some(ObjectId::new("lyrane"));
+    link.elsewhere = vec![Trace {
+        page: ObjectId::new("page quokka"),
+        waypoints: Vec::new(),
+        landing: None,
+        bend: Some(4.0),
+    }];
+    let before = Document::paged("", pages, devices, vec![link]).unwrap();
+    assert_eq!(
+        free_texts(&before)
+            .filter(|(place, _)| *place == Some(Place::PageName))
+            .count(),
+        3
+    );
+    let masked = Mask::new(&before, BOTH).document(&before).unwrap();
+    let renamed = Renamed::new(&masked).unwrap();
+    let after = &renamed.document;
+    let text = format!("{after:?}").to_lowercase();
+    for secret in ["quokka", "lyrane", "10.77", "troisième"] {
+        assert!(!text.contains(secret), "{secret} : {text}");
+    }
+    assert_eq!(after.pages().len(), 3);
+    assert_eq!(after.pages()[0].name, "Autour de Équipement 1");
+    // Chacun est resté sur ses pages, à sa place.
+    for (old, new) in before.devices().iter().zip(after.devices()) {
+        for page in 0..3 {
+            assert_eq!(before.place_on(old, page), after.place_on(new, page));
+        }
+    }
+    let (old, new) = (&before.links()[0], &after.links()[0]);
+    assert_eq!(
+        before.page_rank(old.page.as_ref()),
+        after.page_rank(new.page.as_ref())
+    );
+    assert_eq!(new.elsewhere[0].page, after.pages()[0].id);
+    assert_eq!(new.elsewhere[0].bend, Some(4.0));
 }
 
 #[test]

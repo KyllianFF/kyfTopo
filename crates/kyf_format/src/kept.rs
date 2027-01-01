@@ -15,10 +15,12 @@ pub struct Kept {
     pub(crate) root: Extra,
     pub(crate) cabling: Extra,
     pub(crate) labels: Extra,
-    /// Des VLAN, des équipements, des câbles et des agrégats : leurs identifiants sont tous différents.
+    /// Des pages, des VLAN, des équipements, des câbles et des agrégats : leurs identifiants sont tous différents.
     pub(crate) objects: HashMap<ObjectId, Extra>,
     /// Des interfaces, par équipement.
     pub(crate) ports: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
+    /// De ce qu'un équipement ou un câble a sur une autre page que la sienne : par objet, puis par page.
+    pub(crate) elsewhere: HashMap<ObjectId, HashMap<ObjectId, Extra>>,
     /// Les entrées de l'archive, dans leur ordre.
     pub(crate) entries: Vec<Entry>,
     /// Vrai pour un fichier en lecture seule.
@@ -36,11 +38,18 @@ impl Kept {
         self.is_locked
     }
 
+    /// Interdit de réécrire ce fichier : ce qui l'ouvre n'en montre ou n'en garde qu'une partie.
+    pub fn lock(&mut self) {
+        self.is_locked = true;
+    }
+
     /// Mémoire estimée, en octets.
     pub fn weight(&self) -> usize {
         let whole = [&self.manifest, &self.root, &self.cabling, &self.labels];
         let ports = self.ports.values().flat_map(HashMap::values);
-        let extras = whole.into_iter().chain(self.objects.values()).chain(ports);
+        let elsewhere = self.elsewhere.values().flat_map(HashMap::values);
+        let extras = whole.into_iter().chain(self.objects.values());
+        let extras = extras.chain(ports).chain(elsewhere);
         let entries = self.entries.iter().map(Entry::weight);
         size_of::<Self>() + extras.map(Extra::weight).sum::<usize>() + entries.sum::<usize>()
     }
@@ -52,6 +61,10 @@ impl Kept {
 
     pub(crate) fn port(&self, device: &ObjectId, port: &ObjectId) -> Option<&Extra> {
         self.ports.get(device)?.get(port)
+    }
+
+    pub(crate) fn on_page(&self, object: &ObjectId, page: &ObjectId) -> Option<&Extra> {
+        self.elsewhere.get(object)?.get(page)
     }
 }
 
@@ -197,6 +210,14 @@ impl Room {
             left: most,
             is_full: false,
         }
+    }
+
+    /// Compte ce qui entoure l'inconnu d'une autre page : il peut s'écrire seul, sans rien que le document compte.
+    pub fn take_page(&mut self, page: &ObjectId) {
+        let mut id = Json::default();
+        id.text(page.as_str());
+        self.take("elsewhere", "[{},]");
+        self.take("page", &id.0);
     }
 
     /// Compte un champ, tel qu'il s'écrira. Faux s'il ne tient pas.

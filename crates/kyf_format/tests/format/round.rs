@@ -10,11 +10,11 @@ fn ce_qui_s_ecrit_se_relit() {
         let (document, routes) = random::document(seed);
         let bytes = save(&document, &Kept::default(), &routes);
         let opened = kyf_format::read(&bytes).unwrap_or_else(|error| panic!("graine {seed} : {error}"));
-        assert_eq!(opened.document, document, "graine {seed}");
+        assert_eq!(opened.document, *document.explicit(), "graine {seed}");
         // Deux zéros sont égaux ; leur signe revient quand même.
         assert_eq!(
             format!("{:?}", opened.document.links()),
-            format!("{:?}", document.links())
+            format!("{:?}", document.explicit().links())
         );
         assert_eq!(opened.routes, routes, "graine {seed}");
         assert!(opened.kept.is_empty() && opened.recovery.is_none());
@@ -65,9 +65,21 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         ..Interface::new(id(rank), hard(MAX_SHORT_TEXT))
     };
     let place = Position { x: long, y: long };
+    let presence = |rank: usize| Presence {
+        page: id(rank),
+        position: place,
+    };
+    let trace = |rank: usize, points: usize, landing: bool| Trace {
+        page: id(rank),
+        waypoints: vec![place; points],
+        landing: landing.then_some(Landing::Horizontal(long)),
+        bend: Some(long),
+    };
     let device = |rank: usize| Device {
         size: DeviceSize::Small,
         address: Some(hard(MAX_SHORT_TEXT)),
+        page: Some(id(80)),
+        elsewhere: (81..90).map(presence).collect(),
         interfaces: (100..120).map(port).collect(),
         locked: true,
         ..Device::new(id(rank), hard(MAX_KIND), hard(MAX_NAME), place)
@@ -82,6 +94,12 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         bend: Some(long),
         speed: Speed::from_mbits(Speed::MAX),
         shows_ports: Some(false),
+        page: Some(id(80)),
+        elsewhere: vec![
+            trace(81, 0, false),
+            trace(82, MAX_WAYPOINTS, true),
+            trace(83, 0, true),
+        ],
         ..Link::new(id(rank), end(0), end(1), Medium::HighAvailability)
     };
     let mut links: Vec<Link> = (10..40).map(link).collect();
@@ -98,7 +116,17 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         middle: long,
         landing: Some(long),
     };
-    let routes = links[..10].iter().map(|link| (link.id.clone(), route)).collect();
+    let mut routes: Routes = links[..10].iter().map(|link| (link.id.clone(), route)).collect();
+    for link in &links {
+        for page in [1, 4, 5, 6, 7, 8, 9] {
+            routes.set(page, link.id.clone(), route);
+        }
+    }
+    let page = |rank: usize| Page {
+        id: id(rank),
+        name: hard(MAX_PAGE_NAME),
+    };
+    let pages = (80..90).map(page).collect();
     let aggregate = |rank: usize| Aggregate {
         vlans: Some(vlans.clone()),
         ..Aggregate::new(
@@ -114,7 +142,7 @@ fn la_taille_calculee_couvre_le_pire_de_chaque_champ() {
         name: hard(MAX_SHORT_TEXT),
         color: Some(Color([255; 3])),
     };
-    let document = Document::new(hard(MAX_TITLE), vec![device(0), device(1)], links)
+    let document = Document::paged(hard(MAX_TITLE), pages, vec![device(0), device(1)], links)
         .unwrap()
         .with_aggregates((50..60).map(aggregate).collect())
         .unwrap()
@@ -211,7 +239,7 @@ fn une_route_absurde_est_ignoree() {
         let opened = open_text(&text).unwrap_or_else(|error| panic!("{route} : {error}"));
         assert_eq!(opened.access, Access::Write);
         assert!(opened.kept.is_empty(), "{route}");
-        opened.routes.into_values().next()
+        opened.routes.iter().next().map(|(_, _, route)| *route)
     };
     let good = r#"["verticalZ",0,12,0]"#;
     assert_eq!(with(good, "").unwrap().end, 12.0);

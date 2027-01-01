@@ -47,8 +47,17 @@ Un lecteur commence par elles, avant de juger le reste. Même devant un contenu 
 | Champ | Sens |
 |---|---|
 | `format` | Obligatoire. Un entier, à partir de 1 |
-| `requires` | Les fonctions sans lesquelles le schéma se lirait mal. Aucune n'existe en version 1 |
+| `requires` | Les fonctions sans lesquelles le schéma se lirait mal. Voir ci-dessous |
 | `writer` | La version de kyfTopo qui a écrit le fichier. Pour information |
+
+| `requires` | Quand l'écrire | Sans elle |
+|---|---|---|
+| `pages` | Dès deux pages | Toutes les pages se dessineraient l'une sur l'autre |
+| `relations` ¹ | Dès une relation | Un lien entre deux équipements manquerait sans que rien ne le dise |
+
+Un schéma d'une seule page, sans relation, ne demande rien : une version de kyfTopo d'avant les pages l'ouvre et le modifie.
+
+¹ **Annoncé, pas encore écrit.** Cette marque, dans toute la page, dit un champ que kyfTopo ne lit ni n'écrit encore, mais dont le nom, la forme et les bornes sont arrêtés. D'ici là, il est traité comme un champ inconnu : gardé. Un autre programme ne donne pas un autre sens à ces noms.
 
 `format` ne change que si un ancien lecteur se tromperait. Un simple ajout garde le numéro.
 
@@ -89,7 +98,7 @@ Les longueurs sont dans l'unité du plan, un pixel à 100 %. L'axe des abscisses
 
 ### Identifiants
 
-Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet près. Les équipements, les câbles, les agrégats et les VLAN partagent le même ensemble : deux d'entre eux n'ont jamais le même. L'identifiant d'une interface n'est unique que dans son équipement.
+Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet près. Les pages, les équipements, les câbles, les agrégats et les VLAN partagent le même ensemble : deux d'entre eux n'ont jamais le même. Les relations ¹, les zones ¹ et les notes ¹ en font partie aussi. L'identifiant d'une interface n'est unique que dans son équipement.
 
 ### À la racine
 
@@ -103,7 +112,26 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `labels.addresses` | `true` | Écrire les adresses |
 | `labels.bundleSpeeds` | `false` | Écrire le débit total des agrégats |
 | `labels.compact` | `false` | Des étiquettes courtes |
-| `vlans`, `devices`, `links`, `aggregates` | `[]` | Voir les tableaux suivants |
+| `pages`, `vlans`, `devices`, `links`, `aggregates` | `[]` | Voir les tableaux suivants |
+| `areas` ¹, `notes` ¹, `relations` ¹ | `[]` | Voir les tableaux suivants |
+| `description` ¹ | | 4 000 caractères au plus |
+| `view` ¹ | `physical` | La vue choisie : `physical`, `logical`, `virtualization`, `storage`, `simple` |
+| `reviewIgnored` ¹ | `[]` | Les points de la revue à ne plus dire, 200 au plus. Voir `reviewIgnored[]` |
+
+### `pages[]`
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `id` | obligatoire | |
+| `name` | `""` | 80 caractères au plus |
+
+Leur ordre est celui des onglets. 200 au plus. Sans `pages`, le schéma a une page sans nom.
+
+**Dès deux pages, chaque objet qui a une page la dit** : un équipement, un câble, une zone ¹, une note ¹, une relation ¹. Changer l'ordre des pages ne déplace alors rien. Avec une seule page, `page` est facultatif.
+
+Un objet qui ne la dit pas est lu sur la première. Un programme qui change l'ordre des pages d'un tel fichier écrit d'abord `page` dans ce qui n'en a pas.
+
+Un équipement est sur sa page, et sur celles de son `elsewhere`. C'est le même partout : seule sa place change. Un câble se dessine sur chaque page où ses deux bouts sont. Une page citée doit exister.
 
 ### `devices[]`
 
@@ -115,6 +143,10 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `address` | | 80 caractères au plus, sans contrôle de forme |
 | `locked` | `false` | Ne se déplace ni ne se supprime |
 | `interfaces` | `[]` | 4 096 au plus |
+| `page` | la première | Sa page, où `at` donne sa place |
+| `elsewhere` | `[]` | Sa place sur d'autres pages : `{"page": page, "at": [x, y]}`. Chaque page une fois au plus, jamais la sienne |
+| `group` ¹ | | Un texte de 1 à 64 octets. Ce qui porte le même se choisit ensemble |
+| `details` ¹ | | Voir plus bas |
 
 ### `devices[].interfaces[]`
 
@@ -131,6 +163,28 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `wiredElsewhere` | `false` | Un câble la prend déjà, hors de ce schéma |
 | `address` | | 80 caractères au plus |
 | `vlans` | | Voir plus bas |
+| `description` ¹ | | 300 caractères au plus |
+| `macs` ¹ | `[]` | Ses adresses MAC, 16 au plus |
+| `moreAddresses` ¹ | `[]` | D'autres adresses que `address`, 16 au plus |
+| `parent` ¹ | | L'identifiant d'une interface du même équipement, pour une sous-interface. Peut manquer |
+| `poe` ¹ | | L'alimentation par le câble, en texte libre : `"PoE+, 30 W"`. 80 caractères au plus |
+
+### `devices[].details` ¹
+
+Ce que l'on note d'un équipement. Chaque champ est un texte de 300 caractères au plus, sauf indication.
+
+| Champ | Sens |
+|---|---|
+| `hostname`, `role`, `vendor`, `model`, `serial`, `assetTag` | Qui il est |
+| `site`, `room`, `rack`, `rackUnit` | Où il est |
+| `system`, `contact`, `documentation`, `warranty` | Son système, qui le suit, où lire, jusqu'à quand |
+| `gateway`, `dns`, `vrf` | Son réseau |
+| `status` | `active` (défaut), `planned`, `maintenance`, `down` |
+| `criticality` | `normal`, `important`, `critical` |
+| `description`, `notes` | 4 000 caractères au plus |
+| `tags` | Une liste de 20 mots au plus, de 40 caractères |
+| `members` | Les membres d'une pile, 16 au plus, dans l'ordre : `{"name": texte, "model": texte, "serial": texte}`. Chaque champ est facultatif, et a 300 caractères au plus |
+| `properties` | D'autres champs, nommés par l'utilisateur, 100 au plus, dans l'ordre : `{"name": texte, "value": texte}`. Le nom est obligatoire et a de 1 à 80 caractères, la valeur 300 au plus. Deux champs peuvent porter le même nom |
 
 ### `vlans` d'une interface ou d'un agrégat
 
@@ -139,6 +193,7 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `mode` | `access` | `access`, `trunk`, `hybrid` |
 | `untagged` | | Le VLAN sans étiquette, de 1 à 4 094 |
 | `tagged` | | Les VLAN étiquetés, en texte : `"20,30-40"`. De 1 à 500 morceaux, séparés par `,`, `;` ou des espaces ; kyfTopo écrit des virgules. Un texte vide est une erreur : sans VLAN étiqueté, le champ est absent |
+| `voice` ¹ | | Le VLAN de la voix, de 1 à 4 094. Pour une interface seulement |
 
 ### `links[]`
 
@@ -149,14 +204,21 @@ Un texte de 1 à 64 octets, sans caractère de contrôle, comparé à l'octet pr
 | `medium` | `copper` | `copper`, `singleModeFiber`, `multiModeFiber`, `dac`, `aoc`, `radio`, `cellular`, `fibreChannel`, `usb`, `console`, `virtual`, `wan`, `highAvailability`, `custom` |
 | `style` | celui du support | `dashed`, `dotted` |
 | `shape` | celle du schéma | `straight`, `angled`, `curved` |
+| `page` | la première | Celle où `points`, `landing`, `bend` et `route` valent |
 | `points` | `[]` | Les points de passage, de `a` à `b`, 64 au plus |
 | `landing` | | Le palier, placé à la main : `{"horizontal": y}` ou `{"vertical": x}`, de -1 000 000 à 1 000 000, jamais les deux |
 | `bend` | | La courbure, de -2 000 à 2 000 |
 | `speed` | | Comme une interface |
 | `showsPorts` | celui du schéma | `true` ou `false` |
 | `route` | | Voir plus bas |
+| `elsewhere` | `[]` | Son tracé sur d'autres pages : `{"page": page}`, avec `points`, `landing`, `bend` et `route`. Chaque page une fois au plus, jamais la sienne |
+| `details` ¹ | | `name`, `category`, `technology`, `medium`, `description` : 300 caractères au plus ; `notes` : 4 000 ; `status` : comme un équipement ; `lengthM` : la longueur en mètres |
 
 Les équipements cités doivent exister. Une interface citée peut manquer : le câble tient alors à l'équipement.
+
+**En déplaçant un objet d'une page à l'autre**, un programme peut perdre les champs inconnus de la place ou du tracé qu'il avait sur sa nouvelle page : ils étaient dans `elsewhere`, et cette ligne n'existe plus. kyfTopo accepte cette perte. Ceux de l'objet lui-même restent.
+
+**Un câble ne dit pas où il se dessine** : ses deux bouts en décident. Sur une page dont il ne parle pas, il choisit son chemin. Un tracé pour une page où il ne se dessine pas est permis, et attend.
 
 ### `route` : un souvenir du dessin
 
@@ -174,6 +236,7 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `name` | `""` | 80 caractères au plus |
 | `members` | obligatoire | Les identifiants de ses interfaces, de 1 à 64 |
 | `vlans` | | Comme une interface |
+| `lacp` ¹ | | `active` ou `passive`. Absent : un agrégat statique |
 
 ### `vlans[]` à la racine
 
@@ -182,6 +245,60 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | `id`, `number` | obligatoires | `number` de 1 à 4 094 |
 | `name` | `""` | 80 caractères au plus |
 | `color` | | `#rrggbb` |
+| `subnets` ¹ | `[]` | 16 au plus, de 80 caractères |
+| `description` ¹ | | 300 caractères au plus |
+| `usage` ¹ | | À quoi il sert : un mot d'une liste qui reste à arrêter |
+
+### `areas[]` ¹ : les zones
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `id`, `at`, `size` | obligatoires | `at` : le centre. `size` : `[largeur, hauteur]`, chacune de 1 à 200 000 |
+| `page` | la première | |
+| `kind` | `zone` | `zone`, `site`, `building`, `room`, `group` |
+| `shape` | `rectangle` | `rectangle`, ou `rounded` : un rectangle aux coins ronds |
+| `name` | `""` | 120 caractères au plus |
+| `color` | celle de sa sorte | `#rrggbb` |
+| `locked` | `false` | |
+| `group` | | Comme un équipement |
+
+Une zone n'a pas de liste : elle contient ce dont le centre est dedans.
+
+### `notes[]` ¹ : les textes, les formes et les images
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `id`, `at` | obligatoires | `at` : le coin en haut à gauche, avant de tourner ; le départ d'une flèche |
+| `page` | la première | |
+| `kind` | `text` | `text`, `note`, `info`, `warning`, `routing`, `rectangle`, `ellipse`, `cloud`, `cylinder`, `arrow`, `image` |
+| `text` | `""` | 4 000 caractères au plus |
+| `size` | celle de sa sorte | `[largeur, hauteur]`, chacune de 1 à 200 000. La hauteur d'un texte suit ce qu'il dit : celle du fichier n'est qu'une indication |
+| `to` | | La pointe d'une flèche : une place de la page, comme `at`, et non un décalage |
+| `angle` | `0` | En degrés, dans le sens des aiguilles d'une montre, autour du centre. De -360 à 360. Sans effet sur une flèche |
+| `color` | | `#rrggbb` |
+| `image` | | Le nom de l'entrée de l'archive : `images/`, l'empreinte SHA-256 du contenu, puis `.png` ou `.jpg`. Peut manquer |
+| `group` | | Comme un équipement |
+
+### `relations[]` ¹
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `id`, `a`, `b` | obligatoires | `a` et `b` : deux équipements, qui doivent exister |
+| `kind` | `dependency` | `dependency`, `hosting`, `cluster`, `highAvailability`, `wifi`, `vpn`, `carrier`, `storage`, `volume`, `containerNetwork`, `dataFlow`, `management`, `authentication` |
+| `name` | `""` | 120 caractères au plus |
+| `page`, `points`, `elsewhere` | | Comme un câble : `points` vaut sur `page`, et `elsewhere` donne `points` sur d'autres pages |
+| `status` | `active` | Comme un équipement |
+
+Comme un câble, une relation se dessine sur chaque page où ses deux équipements sont. Ses points comptent avec ceux des câbles.
+
+### `reviewIgnored[]` ¹
+
+| Champ | Défaut | Sens |
+|---|---|---|
+| `rule` | obligatoire | La règle de la revue, de 1 à 64 caractères. Une règle inconnue est gardée |
+| `objects` | `[]` | Ce dont elle parle, 64 au plus : `[objet]`, ou `[équipement, interface]` pour un port, comme le bout d'un câble. Exemple : `[["d1"], ["d2", "i1"]]` |
+
+Un objet ou un port absent est permis : le point ne s'applique plus.
 
 ## Bornes
 
@@ -190,7 +307,15 @@ Une route absente, illisible, hors de ses bornes ou d'une forme inconnue est ign
 | Équipements ; câbles ; agrégats | 20 000 de chaque | Refus |
 | VLAN | 4 094 | Refus |
 | Interfaces en tout | 500 000 | Refus |
-| Points de passage en tout | 200 000 | Refus |
+| Pages | 200 | Refus |
+| Équipements comptés sur chaque page où ils sont | 100 000 | Refus |
+| Tracés de câbles hors de leur page | 100 000 | Refus |
+| Routes hors de la page de leur câble | 100 000 | Ignorées |
+| Lignes de tous les `elsewhere`, même vides | 1 000 000 | Refus |
+| Points de passage en tout, sur toutes les pages | 200 000 | Refus |
+| Zones ¹ ; notes ¹ ; relations ¹ | 20 000 de chaque | Refus |
+| Une image ¹ | 20 Mo et 50 millions de points | L'image ne se montre pas |
+| Les images ¹ et les entrées inconnues, ensemble | 48 Mo | Lecture seule |
 | Coordonnées d'un équipement ou d'un point de passage | 100 000 de chaque côté de zéro | Refus |
 | Champs d'un même objet JSON, connus ou non | 10 000 | Refus |
 | Objets et tableaux les uns dans les autres, dans la valeur d'un champ inconnu | 127 | Refus |
@@ -212,4 +337,30 @@ Un Ko vaut ici 1 024 octets, et un Mo 1 048 576.
 
 ## Exemples
 
-`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `mots-inconnus.kyftopo`, à côté, a un mot inconnu dans chaque liste fermée.
+Deux pages. Le cœur est sur les deux, et le câble, tracé à la main sur la seconde, se dessine sur les deux. Le manifeste :
+
+```json
+{"format":1,"requires":["pages"],"writer":"0.1.0"}
+```
+
+Le schéma :
+
+```json
+{
+"title":"Agence","pages":[
+{"id":"p1","name":"Vue d'ensemble"},
+{"id":"p2","name":"Étage 1"}
+],"devices":[
+{"id":"d1","kind":"switch","name":"SW-Coeur","page":"p1","at":[0,0],"elsewhere":[{"page":"p2","at":[0,-200]}]},
+{"id":"d2","kind":"switch","name":"SW-Etage1","page":"p2","at":[0,0],"elsewhere":[{"page":"p1","at":[0,200]}]},
+{"id":"d3","kind":"ordinateur","name":"PC-101","page":"p2","at":[0,200]}
+],"links":[
+{"id":"l1","a":["d1"],"b":["d2"],"page":"p1","elsewhere":[{"page":"p2","points":[[80,-100]]}]},
+{"id":"l2","a":["d2"],"b":["d3"],"page":"p2"}
+]
+}
+```
+
+Réservés, et pas encore définis : le dossier `attachments/` et l'entrée `preview.png` de l'archive. Un autre programme n'écrit rien sous ces noms, ni sous `images/`.
+
+`testdata/format/format-1.kyftopo` a chaque champ et chaque mot de ce format, et de l'inconnu à chaque niveau. `format-1-pages.kyftopo` a plusieurs pages. `mots-inconnus.kyftopo` a un mot inconnu dans chaque liste fermée.

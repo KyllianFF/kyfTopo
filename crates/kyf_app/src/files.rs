@@ -34,7 +34,7 @@ pub(crate) use unfinished::Unfinished;
 pub use crate::plan::Version;
 use crate::plan::routes_after;
 use crate::session::Session;
-pub use kyf_format::{Access, FormatError, Newer};
+pub use kyf_format::{Access, FormatError, Newer, NotYet};
 use kyf_format::{Kept, Route, RouteShape, Routes};
 use kyf_layout::Hints;
 use kyf_model::Document;
@@ -55,16 +55,22 @@ pub struct Opened {
 /// # Errors
 /// Un fichier abîmé, protégé, trop gros ou trop récent.
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
-    let opened = kyf_format::read(bytes)?;
-    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(id).map(drawn));
+    Ok(shown(bytes, kyf_format::read(bytes)?))
+}
+
+/// Ce que montre ce fichier, une fois lu.
+pub(crate) fn shown(bytes: &[u8], opened: kyf_format::Opened) -> Opened {
+    let (opened, whole) = crate::guard::only_shown(opened);
+    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
     let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);
     }
-    Ok(Opened {
+    session.whole = whole;
+    Opened {
         session,
         recovery: opened.recovery,
-    })
+    }
 }
 
 /// Un schéma à enregistrer, tel qu'il est maintenant. Ne copie rien, et ne change plus : peut partir vers un autre fil.
@@ -80,6 +86,10 @@ pub struct Saving {
     pub(crate) routes: Arc<OnceLock<Arc<Hints>>>,
     /// Les octets de son fichier, si nous ne savons pas les réécrire.
     pub(crate) original: Option<Arc<[u8]>>,
+    /// GARDE : ce qu'il a, et que cette version ne modifie pas encore.
+    pub(crate) not_yet: Option<NotYet>,
+    /// GARDE : le schéma entier, si l'on n'en voit que la première page.
+    pub(crate) whole: Option<Arc<Document>>,
 }
 
 impl Saving {
@@ -99,7 +109,7 @@ impl Saving {
     /// Comme [`Saving::bytes`].
     pub(crate) fn checked(&self) -> Result<Vec<u8>, FormatError> {
         let bytes = self.bytes(None)?;
-        if kyf_format::read(&bytes)?.document != *self.document {
+        if kyf_format::read(&bytes)?.document != *self.document.explicit() {
             return Err(FormatError::NotWritten);
         }
         Ok(bytes)

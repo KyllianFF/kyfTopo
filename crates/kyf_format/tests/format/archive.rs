@@ -320,7 +320,7 @@ fn un_document_abime_octet_par_octet_ne_fait_rien_tomber() {
                 Ok(read) => {
                     opened += 1;
                     // Ce qui s'ouvre se réécrit, et se relit pareil.
-                    assert_eq!(kyf_format::read(&rewrite(&read)).unwrap(), read);
+                    assert_eq!(kyf_format::read(&rewrite(&read)).unwrap(), said(&read));
                 }
                 Err(error) => {
                     refused += 1;

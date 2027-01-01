@@ -6,6 +6,7 @@ use kyf_format::{Access, Newer, Route, RouteShape};
 use kyf_model::*;
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
+const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
 fn id(text: impl AsRef<str>) -> ObjectId {
@@ -181,6 +182,120 @@ fn le_temoin_du_format_1_s_ouvre_toujours() {
     assert!(manifest.contains(r#""note":"gardez-moi""#), "{manifest}");
 }
 
+/// Le schéma du témoin à plusieurs pages : chaque champ des pages, et chaque façon d'y être.
+fn expected_pages() -> (Document, Routes) {
+    let at = |x: f64, y: f64| Position { x, y };
+    let page = |rank: usize, name: &str| Page {
+        id: id(format!("g{rank}")),
+        name: name.to_owned(),
+    };
+    let pages = vec![page(0, "Vue d'ensemble"), page(1, "Étage « 1 »"), page(2, "")];
+    let device = |name: &str, place: Position, home: Option<&str>, others: &[(&str, Position)]| {
+        let others = others.iter().map(|(page, position)| Presence {
+            page: id(page),
+            position: *position,
+        });
+        Device {
+            page: home.map(id),
+            elsewhere: others.collect(),
+            ..Device::new(id(name), "switch", name.to_uppercase(), place)
+        }
+    };
+    let devices = vec![
+        device(
+            "coeur",
+            at(0.0, 0.0),
+            None,
+            &[("g2", at(-10.5, 1e-7)), ("g1", at(40.0, -60.0))],
+        ),
+        device("etage", at(300.0, 0.0), Some("g1"), &[("g0", at(200.0, 120.0))]),
+        device("salle", at(0.0, 250.0), Some("g2"), &[]),
+        device("accueil", at(-300.0, 0.0), Some("g0"), &[]),
+    ];
+    let link = |name: &str, a: &str, b: &str, home: Option<&str>| Link {
+        page: home.map(id),
+        ..Link::new(id(name), id(a), id(b), Medium::Copper)
+    };
+    let trace = |page: &str| Trace {
+        page: id(page),
+        waypoints: Vec::new(),
+        landing: None,
+        bend: None,
+    };
+    let mut links = vec![
+        link("l0", "coeur", "etage", None),
+        link("l1", "coeur", "etage", Some("g1")),
+        link("l2", "coeur", "etage", Some("g1")),
+        link("l3", "coeur", "etage", None),
+        link("l4", "coeur", "salle", Some("g2")),
+        link("l5", "accueil", "salle", None),
+    ];
+    links[0].waypoints = vec![at(100.0, 0.0)];
+    links[0].elsewhere = vec![Trace {
+        waypoints: vec![at(60.0, 20.5), at(-1e5, 1e-7)],
+        landing: Some(Landing::Vertical(12.5)),
+        bend: Some(-3.5),
+        ..trace("g1")
+    }];
+    links[1].landing = Some(Landing::Horizontal(40.0));
+    links[1].elsewhere = vec![Trace {
+        landing: Some(Landing::Horizontal(-8.0)),
+        ..trace("g0")
+    }];
+    links[2].bend = Some(2.0);
+    links[2].elsewhere = vec![Trace {
+        bend: Some(7.0),
+        ..trace("g0")
+    }];
+    let document = Document::paged("Témoin du format 1, avec des pages", pages, devices, links).unwrap();
+    let route = |middle: f64| Route {
+        shape: RouteShape::VerticalZ,
+        start: 12.0,
+        end: 0.0,
+        middle,
+        landing: None,
+    };
+    let mut routes = Routes::new();
+    // À côté d'une courbure, seule sur une autre page, et sur la page du câble.
+    routes.set(0, id("l2"), route(1.0));
+    routes.set(1, id("l3"), route(2.0));
+    routes.set(2, id("l4"), route(3.0));
+    (document, routes)
+}
+
+#[test]
+fn le_temoin_a_plusieurs_pages_s_ouvre_toujours() {
+    let opened = kyf_format::read(PAGES).unwrap();
+    let (document, routes) = expected_pages();
+    assert_eq!((&opened.document, &opened.routes), (&document, &routes));
+    assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
+    // Écrit avant que chaque objet ne dise sa page, il la gagne en se réécrivant, et rien d'autre ne change.
+    let again = rewrite(&opened);
+    let text = text_of(&again);
+    assert_ne!(text, text_of(PAGES));
+    let is_said = |line: &str| line.contains(r#""at":"#) || line.contains(r#""a":"#);
+    let mut lines = text
+        .lines()
+        .zip(text_of(PAGES).lines().map(str::to_owned).collect::<Vec<_>>());
+    assert!(lines.all(|(new, old)| {
+        let own = new.replacen(r#""page":"g0","#, "", 1);
+        let last = new.replacen(r#","page":"g0""#, "", 1);
+        (new == old || own == old || last == old) && (!is_said(new) || new.contains(r#","page":"g"#))
+    }));
+    assert_eq!(text.lines().count(), text_of(PAGES).lines().count());
+    assert_eq!(kyf_format::read(&again).unwrap(), said(&opened));
+    for kept in [
+        r#""background":"grille""#,
+        r#""angle":90"#,
+        r#""landing":{"diagonal":3}"#,
+        r#""gauge":[1,2]"#,
+    ] {
+        assert!(text.contains(kept), "{kept}");
+    }
+    let manifest = String::from_utf8(entry(&again, "manifest.json")).unwrap();
+    assert!(manifest.contains(r#""requires":["pages"]"#), "{manifest}");
+}
+
 #[test]
 fn le_temoin_plus_recent_se_regarde_sans_se_modifier() {
     let opened = kyf_format::read(NEWER).unwrap();
@@ -199,4 +314,13 @@ fn les_exemples_de_la_documentation_s_ouvrent() {
     let opened = kyf_format::read(&file(manifest, document, &[])).unwrap();
     assert_eq!((opened.document.links().len(), opened.routes.len()), (1, 1));
     assert!(opened.kept.is_empty());
+
+    let (manifest, document) = (examples.next().unwrap(), examples.next().unwrap());
+    let opened = kyf_format::read(&file(manifest, document, &[])).unwrap();
+    assert_eq!(opened.access, Access::Write);
+    let document = &opened.document;
+    assert_eq!(document.pages().len(), 2);
+    assert_eq!(document.links()[0].elsewhere.len(), 1);
+    assert!(document.shows(&document.links()[0], 1) && opened.kept.is_empty());
+    assert!(examples.next().is_none());
 }
