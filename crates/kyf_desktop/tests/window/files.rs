@@ -28,6 +28,8 @@ mod home;
 mod importing;
 #[path = "questions.rs"]
 mod questions;
+#[path = "settings.rs"]
+mod settings;
 #[path = "title.rs"]
 mod title;
 
@@ -3017,4 +3019,110 @@ fn un_bandeau_menu_des_ports_ouvert_ne_decale_pas_le_plan() {
             }
         }
     }
+}
+
+/// Le bandeau, le tiroir et le menu des ports déplacent tous les trois la vue. Ouverts puis fermés dans tous les ordres, posément ou
+/// pendant que le plan glisse encore, elle revient au point de départ.
+#[test]
+fn bandeau_tiroir_et_ports_dans_tous_les_ordres_rendent_la_vue() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum One {
+        Banner,
+        Drawer,
+        Ports,
+    }
+    use One::{Banner, Drawer, Ports};
+    const ORDERS: [[One; 3]; 6] = [
+        [Banner, Drawer, Ports],
+        [Banner, Ports, Drawer],
+        [Drawer, Banner, Ports],
+        [Drawer, Ports, Banner],
+        [Ports, Banner, Drawer],
+        [Ports, Drawer, Banner],
+    ];
+    let mut moves = [0; 3];
+    for (animated, rests) in [(false, true), (true, true), (true, false)] {
+        let mut bench = Bench::new();
+        let path = bench.file("Siege.kyftopo", template(0));
+        bench.open(&[&path]);
+        bench.window.run();
+        if animated {
+            animate(&mut bench.window);
+        }
+        // Pas le premier : chaque changement le déplace.
+        let own = bench.window.state().session().document().devices()[1].id.clone();
+        let at = |bench: &Bench| {
+            let icon = bench.window.state().session().place(&own).unwrap().center();
+            pos2(icon.x as f32, icon.y as f32)
+        };
+        let view = |bench: &Bench| bench.window.state().session().view();
+        // Sous le bandeau et sous le tiroir à la fois.
+        let by = pos2(870.0, 125.0) - at(&bench);
+        let session = bench.window.state_mut().session_mut();
+        session.pan_by(f64::from(by.x), f64::from(by.y));
+        settle(&mut bench.window);
+        let home = view(&bench);
+        for opens in ORDERS {
+            for closes in ORDERS {
+                let what = format!("{animated} {rests} {opens:?} {closes:?}");
+                for one in opens {
+                    let before = view(&bench);
+                    match one {
+                        Banner => {
+                            bench.cut.store(true, Ordering::Relaxed);
+                            bench.change();
+                            bench.key(CONTROL, Key::S);
+                            bench.until("le bandeau", |window| {
+                                shows(window, "Non enregistré") || shows(window, "gardé nulle part")
+                            });
+                        }
+                        Drawer => {
+                            let by = 900.0 - 340.0 - 12.0 - 24.0 - 26.0 - at(&bench).x;
+                            let drawer = bench.window.state_mut().drawer_mut();
+                            drawer.open(340.0);
+                            drawer.slide(egui::vec2(by, 0.0), false);
+                        }
+                        Ports => {
+                            // On ne clique pas sur un équipement qui bouge.
+                            settle(&mut bench.window);
+                            super::add::letters(&mut bench.window, "c");
+                            let icon = at(&bench);
+                            super::modify::click(&mut bench.window, icon, Modifiers::NONE);
+                            bench.window.step();
+                            let cable = bench.window.state().tools().cable();
+                            assert!(cable.is_some_and(|cable| cable.asks().is_some()), "{what}");
+                        }
+                    }
+                    if rests {
+                        settle(&mut bench.window);
+                    } else {
+                        bench.window.run_steps(3);
+                    }
+                    moves[one as usize] += usize::from(view(&bench) != before);
+                }
+                assert!(view(&bench) != home, "{what}");
+                for one in closes {
+                    match one {
+                        Banner => {
+                            bench.cut.store(false, Ordering::Relaxed);
+                            bench.key(CONTROL, Key::S);
+                            bench.until("revenir", |window| state(window) == State::Saved);
+                        }
+                        Drawer => bench.window.state_mut().drawer_mut().close(),
+                        Ports => bench.window.key_press(Key::Escape),
+                    }
+                    if rests {
+                        settle(&mut bench.window);
+                    } else {
+                        bench.window.run_steps(2);
+                    }
+                }
+                settle(&mut bench.window);
+                assert!(bench.window.state().tools().cable().is_none(), "{what}");
+                assert_eq!(view(&bench), home, "{what}");
+            }
+        }
+    }
+    // Chacun des trois a vraiment déplacé le plan.
+    assert!(moves.iter().all(|count| *count > 30), "{moves:?}");
 }

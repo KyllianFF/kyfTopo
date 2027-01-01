@@ -637,7 +637,8 @@ impl Exporting {
             let wanted = kyf_scene::Point::new(whole.into(), height.into());
             if session.size() != wanted {
                 let insets = Insets {
-                    side: 12.0,
+                    left: 12.0,
+                    right: 12.0,
                     top: 12.0,
                     bottom: 12.0,
                 };

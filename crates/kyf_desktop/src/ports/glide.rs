@@ -1,10 +1,10 @@
-//! Le plan qui glisse pour laisser sa place au menu des ports, et qui revient quand il se ferme.
+//! Le plan qui glisse pour laisser sa place au menu des ports ou au tiroir, et qui revient quand il se ferme.
 //!
 //! Seule la vue bouge : ni le schéma, ni ce que l'on peut annuler. Le glissement se pose par-dessus la vue de départ, qui vit sa vie
 //! dessous : une fenêtre qui change de taille ou un bandeau la déplacent comme si le menu était fermé. Dès que l'utilisateur déplace le
 //! plan lui-même, il est à lui : plus rien ne le ramène.
 
-use eframe::egui::{Vec2, vec2};
+use eframe::egui::{Ui, Vec2, vec2};
 use kyf_app::files::Work;
 use kyf_app::session::Session;
 use kyf_scene::{Point, View};
@@ -27,6 +27,29 @@ pub struct Glide {
 fn moved(view: View, by: Point) -> View {
     let origin = Point::new(view.origin.x - by.x / view.zoom, view.origin.y - by.y / view.zoom);
     View { origin, ..view }
+}
+
+/// Retire un glissement, le temps que la fenêtre se serve de la vue. L'oublie si l'utilisateur a bougé le plan, ou s'il n'est pas de ce
+/// schéma.
+pub fn lift(own: &mut Option<Glide>, work: Option<Work>, session: &mut Session) {
+    own.take_if(|glide| !work.is_some_and(|work| glide.lift(work, session)));
+}
+
+/// Avance un glissement d'une image, et l'oublie quand il n'a plus rien à faire. Vrai si le plan a bougé.
+pub fn turn(own: &mut Option<Glide>, ui: &Ui, work: Option<Work>, session: &mut Session) -> bool {
+    let Some((glide, work)) = own.as_mut().zip(work) else {
+        return false;
+    };
+    let time = ui.input(|input| input.time);
+    let lasts = f64::from(ui.style().animation_time) * 2.0;
+    let (moves, is_done) = glide.turn(work, session, (time, lasts));
+    if is_done {
+        *own = None;
+    }
+    if moves {
+        ui.ctx().request_repaint();
+    }
+    moves
 }
 
 impl Glide {
@@ -57,6 +80,11 @@ impl Glide {
         if !self.is_at(work, view) || self.returns {
             return (Vec2::ZERO, Vec2::ZERO);
         }
+        self.steps()
+    }
+
+    /// De combien le plan a glissé, puis ce qu'il lui reste à faire, en pixels, où que soit la vue.
+    pub fn steps(&self) -> (Vec2, Vec2) {
         let pixels = |x: f64, y: f64| vec2(x as f32, y as f32);
         (
             pixels(self.at.x, self.at.y),

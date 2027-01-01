@@ -12,6 +12,7 @@ use crate::importing;
 use crate::input;
 use crate::meter::Meter;
 use crate::search::Search;
+use crate::settings::Settings;
 use crate::slide::{self, Slide};
 use crate::store::Store;
 use crate::strip;
@@ -22,7 +23,7 @@ use eframe::egui::{self, Context, Event, Ui, ViewportCommand};
 use kyf_app::exporting::{Format, Subject, Writer, texts as export_texts};
 use kyf_app::file_texts::{self, Asked, Button};
 use kyf_app::files::{
-    FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
+    Folders, FormatError, Leaving, LeftoverId, NotOpened, RecentId, Reply, State, Unopened, Work, shown_path,
 };
 use kyf_app::shortcuts::{self, Action, Chord};
 use kyf_app::tabs::{Choice, Event as Told, Question, Save, Tab};
@@ -240,6 +241,11 @@ impl App {
         self.asking.export.set_writer(writer);
     }
 
+    /// Lit les réglages de ces dossiers, et y garde ceux que l'on change. Avant la première image.
+    pub fn set_settings(&mut self, folders: &Folders, ctx: &Context) {
+        self.settings = Settings::start(folders, ctx);
+    }
+
     /// Fixe la date du jour, pour les essais : les heures s'écrivent alors à celle de Greenwich.
     pub fn set_today(&mut self, today: Duration) {
         self.open.today = Some(today);
@@ -254,6 +260,7 @@ impl App {
     pub fn turn(&mut self, ctx: &Context) {
         let now = self.open.now(ctx);
         self.files.now = now;
+        self.settings.follow(ctx);
         self.files.hands.read(ctx, now);
         let is_active = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
         if std::mem::replace(&mut self.files.is_active, is_active) != is_active {
@@ -367,6 +374,7 @@ impl App {
             tabs.receive(reply, now);
             tabs.tick(now).into_iter().collect()
         });
+        self.settings.finish(LAST);
     }
 
     /// Vrai si une question ou un refus est posé : il passe avant tout le reste.
@@ -557,9 +565,10 @@ impl App {
         keep_name(ctx, &mut self.rename, self.open.session_mut());
         self.put_away();
         self.tools.disarm(self.open.session_mut());
-        // Le menu des ports a pu faire glisser le plan.
+        // Le menu des ports et le tiroir ont pu faire glisser le plan.
         let work = self.open.shown();
         self.ports.give_back(work, self.open.session_mut());
+        self.drawer.give_back(work, self.open.session_mut());
         // L'essai mène la vue : elle est rendue au schéma que l'on quitte.
         self.finish(false);
         self.hide_history(ctx);

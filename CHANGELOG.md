@@ -21,6 +21,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Ouvrir (Ctrl+O) : plusieurs fichiers à la fois, chacun dans son onglet ; ou les déposer sur la fenêtre, ou les donner au lancement. Un fichier qui ne s'ouvre pas dit pourquoi.
 - Une barre de titre à nous, sous Windows : l'accueil, les onglets, la recherche, « ··· » et les trois boutons de la fenêtre sur une seule rangée. Le plan y gagne de la place, surtout dans une petite fenêtre. Le vide de la barre déplace la fenêtre, un double clic l'agrandit, un clic droit ouvre le menu de Windows, et Windows propose ses dispositions sur « Agrandir ». Fermer vite plusieurs onglets n'agrandit pas la fenêtre. Pendant une question, la fenêtre se déplace et se réduit encore. Agrandie, elle laisse remonter une barre des tâches qui se cache.
 - Moteur du futur tiroir des propriétés : taille, verrou, adresses, ports, débit, tracé et VLAN se règlent chacun en un seul pas à annuler. Rien ne se voit encore.
+- Le thème choisi dans « ··· » est gardé d'un lancement à l'autre. « Suivre le thème de Windows » y revient ; c'est le réglage de départ.
 - Chercher un équipement : la loupe de la barre de titre, ou Ctrl+F. Le champ s'ouvre dessous, avec l'adresse de chaque équipement trouvé. Échap ou un clic ailleurs le ferme et le vide.
 - Un écran d'accueil, au lancement et par le signe de kyfTopo, en haut à gauche : les schémas récents, à épingler et à chercher par nom ou par dossier, et les six modèles. Une demi-seconde sur une ligne montre le schéma sans l'ouvrir, d'après une image gardée sur ce poste : ni le fichier ni le partage ne sont lus.
 - L'accueil montre aussi les travaux sans fichier, et ceux que leur fichier n'a pas en entier ou plus du tout. Suppr retire une ligne de la liste sans toucher au fichier, et « Annuler » la rend, où que l'on soit.
@@ -73,6 +74,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 ### Corrigé
 
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
+- Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
 - Un câble en tirets ou en points va jusqu'à l'équipement, comme un câble plein. Il s'arrêtait jusqu'à 24 pixels avant, à 200 %, et ne se voyait parfois plus du tout entre deux équipements très proches. À l'écran, en SVG et en PNG.
 - À l'accueil, une ligne ne change plus de place sous la souris : la liste se range quand elle en sort. Appuyer sur une ligne et relâcher sur une autre n'ouvre rien, un double clic ne traverse plus un menu, un message ou une question (sur « Supprimer pour de bon… », il pouvait y répondre), et le clavier ne passe plus à la ligne voisine quand la sienne s'en va d'elle-même.
