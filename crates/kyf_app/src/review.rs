@@ -9,7 +9,7 @@ mod failure;
 pub mod texts;
 mod vlan;
 
-pub(crate) use vlan::{Faults, Set as VlanSet, Way, has_say, is_apart, is_plain, relays};
+pub(crate) use vlan::{Faults, Set as VlanSet, Way, has_say, is_apart, is_plain, relays, voice};
 
 use crate::addresses::{AddressBook, Clash, is_outside};
 use crate::texts::{count, named};

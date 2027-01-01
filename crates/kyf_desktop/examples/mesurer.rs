@@ -9,7 +9,6 @@
 use eframe::egui::{self, Pos2, Rect, vec2};
 use egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
 use kyf_app::Texts;
-use kyf_app::following;
 use kyf_app::model::{Cabling, Document, Link, Medium, ObjectId};
 use kyf_app::samples;
 use kyf_app::session::Session;
@@ -363,7 +362,7 @@ impl Bench<'_> {
         let at = |app: &App, rank: usize| over(app, rank, width, height);
         self.series("survol, physique", |_, _| whole, at)?;
         let start = Instant::now();
-        let known = following::known(self.app.session().document(), self.app.session().document());
+        let known = self.app.session().vlans();
         let listed = start.elapsed().as_secs_f64() * 1000.0;
         println!("  liste des VLAN {listed:.2} ms, {} VLAN", known.len());
         for vlan in known.iter().filter(|vlan| vlan.cables > 0) {

@@ -1,9 +1,14 @@
 use super::*;
+use crate::exporting::mask::Hidden;
+use crate::exporting::{Backdrop, Format, Sight, Subject, Wish, make};
 use crate::following::known;
 use crate::samples;
 use kyf_edit::{Command, VlanSetting};
 use kyf_format::{Access, Kept};
-use kyf_model::{ObjectId, Position};
+use kyf_model::{
+    Aggregate, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, Page, PortVlans, Position,
+    Presence,
+};
 use kyf_scene::Shape;
 
 fn vlan(number: u16) -> VlanId {
@@ -183,4 +188,98 @@ fn le_meme_schema_relu_garde_la_vue() {
     let mut other = Session::new(session.document().clone());
     other.look_like(&session);
     assert_eq!(other.followed(), Some(own));
+}
+
+/// Un fichier à deux pages ne montre que la première. Un VLAN que seule l'autre porte est dans la liste, et se suit : rien ici.
+#[test]
+fn un_vlan_d_une_autre_page_est_dans_la_liste_et_se_suit() {
+    let mut devices = samples::siege().unwrap().devices()[..3].to_vec();
+    // Assez loin pour que l'image écrive sur le câble.
+    devices[1].position.x = devices[0].position.x + 900.0;
+    let mut links = Vec::new();
+    for (rank, (a, b, number)) in [(0, 1, 20), (1, 2, 50)].into_iter().enumerate() {
+        let port = ObjectId::new(format!("essai-{rank}"));
+        let [a, b] = [a, b].map(|device: usize| {
+            let vlans = PortVlans {
+                untagged: VlanId::new(number),
+                ..PortVlans::default()
+            };
+            devices[device].interfaces.push(Interface {
+                vlans: Some(vlans),
+                ..Interface::new(port.clone(), "essai")
+            });
+            End {
+                device: devices[device].id.clone(),
+                interface: Some(port.clone()),
+            }
+        });
+        let id = ObjectId::new(format!("l{rank}"));
+        links.push(Link::new(id, a, b, Medium::Copper));
+    }
+    let pages = ["p1", "p2"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    });
+    devices[1].elsewhere = vec![Presence {
+        page: pages[1].id.clone(),
+        position: Position { x: 0.0, y: 0.0 },
+    }];
+    devices[2].page = Some(pages[1].id.clone());
+    // Le nom de l'agrégat ressemble à une adresse : le plan ne l'écrit que dans la vue physique.
+    let mut group = Aggregate::new(
+        ObjectId::new("po"),
+        devices[0].id.clone(),
+        "10.77.13.9",
+        vec![ObjectId::new("essai-0")],
+    );
+    group.vlans = Some(PortVlans {
+        untagged: VlanId::new(20),
+        ..PortVlans::default()
+    });
+    let document = Document::paged("Plan", pages.to_vec(), devices, links)
+        .unwrap()
+        .with_aggregates(vec![group])
+        .unwrap()
+        .with_labels(LabelSettings {
+            compact: true,
+            ..LabelSettings::default()
+        });
+    let bytes = Session::new(document).saving().bytes(None).unwrap();
+    let mut session = crate::files::open(&bytes).unwrap().session;
+    assert_eq!(session.document().links().len(), 1);
+    let found: Vec<_> = session
+        .vlans()
+        .iter()
+        .map(|one| (one.number.number(), one.cables))
+        .collect();
+    assert_eq!(found, [(20, 1), (50, 0)]);
+    session.follow(Some(vlan(50)));
+    settle(&mut session);
+    let passing = session.following().unwrap();
+    assert_eq!(passing.summary(false), "Rien sur cette page");
+    assert!(session.plan().pale().iter().all(|is| *is));
+    // L'image aussi le suit, masquée ou non.
+    let addresses = [false, true].map(|is_hidden| {
+        let wish = Wish {
+            format: Format::Svg,
+            backdrop: Backdrop::Light,
+            hidden: Hidden {
+                names: is_hidden,
+                addresses: is_hidden,
+            },
+            following: Some(vlan(50)),
+        };
+        let subject = Subject {
+            saving: session.saving(),
+            name: "essai".to_owned(),
+        };
+        let made = make(&subject, wish, Sight::default(), &|| false).unwrap();
+        let svg = String::from_utf8(made.bytes.to_vec()).unwrap();
+        assert!(svg.contains("-pale"), "{is_hidden}");
+        made.addresses
+    });
+    assert_eq!(addresses[0], addresses[1], "ce qu'elle montrerait sans masque");
+    assert!(!session.vlans().is_empty());
+    session.follow(Some(vlan(60)));
+    assert_eq!(session.followed(), None, "aucune page ne l'a");
 }

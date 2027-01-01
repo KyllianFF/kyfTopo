@@ -3,8 +3,8 @@
 
 use super::Session;
 use crate::focus::Target;
-use crate::following::Passing;
-use kyf_model::VlanId;
+use crate::following::{Known, Passing, known};
+use kyf_model::{Document, VlanId};
 use std::sync::Arc;
 
 impl Session {
@@ -18,9 +18,19 @@ impl Session {
     pub fn follow(&mut self, vlan: Option<VlanId>) {
         if vlan != self.followed() {
             self.following = vlan
-                .and_then(|vlan| Passing::of(&self.document, &self.document, vlan))
+                .and_then(|vlan| Passing::of(self.all_pages(), &self.document, vlan))
                 .map(Arc::new);
         }
+    }
+
+    /// Le schéma avec toutes ses pages. GARDE : on n'en voit que la première, mais un VLAN d'une autre se suit aussi.
+    fn all_pages(&self) -> &Document {
+        self.whole.as_deref().unwrap_or(&self.document)
+    }
+
+    /// Les VLAN que l'on peut suivre ici : voir [`known`].
+    pub fn vlans(&self) -> Vec<Known> {
+        known(self.all_pages(), &self.document)
     }
 
     /// Le VLAN suivi.
@@ -32,7 +42,7 @@ impl Session {
     pub(super) fn follow_again(&mut self) {
         let vlan = self.followed();
         self.following = vlan
-            .and_then(|vlan| Passing::of(&self.document, &self.document, vlan))
+            .and_then(|vlan| Passing::of(self.all_pages(), &self.document, vlan))
             .map(Arc::new);
     }
 

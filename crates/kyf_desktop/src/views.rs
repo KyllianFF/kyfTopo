@@ -12,7 +12,7 @@ use crate::widgets::{
 use eframe::egui::{
     Align2, Context, Id, Rect, Response, ScrollArea, Sense, Ui, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::following::{self, Known, texts};
+use kyf_app::following::{Known, texts};
 use kyf_app::model::VlanId;
 use kyf_app::plan::Version;
 use kyf_app::session::Session;
@@ -53,7 +53,7 @@ pub fn known(ctx: &Context, session: &Session) -> Arc<Vec<Known>> {
     if let Some((_, known)) = kept.filter(|(own, _)| *own == version) {
         return known;
     }
-    let known = Arc::new(following::known(session.document(), session.document()));
+    let known = Arc::new(session.vlans());
     ctx.data_mut(|data| data.insert_temp(id, (version, Arc::clone(&known))));
     known
 }

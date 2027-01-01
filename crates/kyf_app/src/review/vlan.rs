@@ -5,6 +5,7 @@
 //! - si le VLAN non tagué n'est noté que d'un côté, même quand l'autre a ce VLAN dans ses tagués ;
 //! - si une liste nomme aussi son VLAN non tagué : certains switchs l'écrivent ainsi ;
 //! - si un poste, un serveur ou une borne reçoit plus de VLAN qu'il n'en emploie, ou si le VLAN d'un téléphone lui arrive tagué ;
+//! - si un accès reçoit des VLAN tagués : seul son VLAN de voix se compare à ceux d'en face ;
 //! - pour une prise, un panneau, Internet, un opérateur, une interface à plusieurs câbles, une interface coupée ou virtuelle ;
 //! - hors du cuivre et de la fibre : Wi-Fi, console, opérateur, haute disponibilité, stockage.
 //!
@@ -128,6 +129,26 @@ impl<'a> Way<'a> {
         let tagged = self.vlans.tagged.as_ref();
         tagged.filter(|_| self.vlans.mode != PortMode::Access)
     }
+
+    /// Les VLAN qu'il envoie tagués, s'il les dit.
+    fn sent(self) -> Option<Set> {
+        let voice = || {
+            voice(self.vlans).map(|vlan| {
+                let mut set = Set::default();
+                set.put(vlan);
+                set
+            })
+        };
+        self.tagged().map(Set::new).or_else(voice)
+    }
+}
+
+/// Le VLAN de voix d'un port d'accès. Il y passe tagué, en plus du sien. Un trunk, lui, l'a dans sa liste.
+pub(crate) fn voice(vlans: &PortVlans) -> Option<VlanId> {
+    let is_access = vlans.mode == PortMode::Access;
+    vlans
+        .voice
+        .filter(|vlan| is_access && vlans.untagged != Some(*vlan))
 }
 
 /// Vrai si cet équipement est fait pour passer tout ce qu'il reçoit. Un répartiteur de charge n'en prend que ce qu'il emploie.
@@ -217,15 +238,18 @@ pub(crate) struct Faults {
 
 impl Faults {
     pub(crate) fn between(a: Way<'_>, b: Way<'_>) -> Self {
-        let lists = a.tagged().zip(b.tagged()).filter(|(a, b)| a != b);
+        // Deux listes égales n'ont rien à se reprocher : c'est le cas de presque tous les trunks.
+        let is_same = a.tagged().is_some() && a.tagged() == b.tagged();
+        let is_told = |way: Way<'_>| way.tagged().is_some() || voice(way.vlans).is_some();
+        let lists = (!is_same && is_told(a) && is_told(b)).then(|| a.sent().zip(b.sent()));
         let natives = a.vlans.untagged.zip(b.vlans.untagged).filter(|(of_a, of_b)| {
             // Entre deux postes, rien ne regarde le numéro.
             of_a != of_b && (a.relays || b.relays) && !gets_tagged(a, b) && !gets_tagged(b, a)
         });
         Self {
-            lost: lists.map_or_else(Set::default, |(of_a, of_b)| {
-                lost(a, b, &Set::new(of_a), &Set::new(of_b))
-            }),
+            lost: lists
+                .flatten()
+                .map_or_else(Set::default, |(of_a, of_b)| lost(a, b, &of_a, &of_b)),
             natives,
         }
     }
@@ -246,16 +270,23 @@ fn told(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
     let found = Faults::between(of_a, of_b);
     let mut faults = Vec::new();
     let lost = found.lost.ranges();
-    if let Some((of_a, of_b)) = of_a.tagged().zip(of_b.tagged()).filter(|_| !lost.is_empty()) {
+    if !lost.is_empty() {
+        let [(first, list), (second, other)] = [of_a, of_b].map(written_tagged);
+        // Le même mot ne se redit pas.
+        let second = if (first == "voix") == (second == "voix") {
+            String::new()
+        } else {
+            format!("{second} ")
+        };
+        let first = match first {
+            "voix" => "Voix",
+            "tagués" => "Tagués",
+            _ => "Tagué",
+        };
         faults.push(format!(
-            "{} {} d'un côté, {} de l'autre : {}.",
-            if of_a.to_string().contains([',', '-']) {
-                "Tagués"
-            } else {
-                "Tagué"
-            },
-            shortened(&of_a.to_string()),
-            shortened(&of_b.to_string()),
+            "{first} {} d'un côté, {second}{} de l'autre : {}.",
+            shortened(&list),
+            shortened(&other),
             stopped(&lost)
         ));
     }
@@ -271,6 +302,16 @@ fn told(a: &Side<'_>, b: &Side<'_>) -> Option<String> {
     (!faults.is_empty()).then(|| faults.join(" "))
 }
 
+/// Ce qu'un bout envoie tagué, et le mot qui va devant.
+fn written_tagged(way: Way<'_>) -> (&'static str, String) {
+    if let Some(vlan) = voice(way.vlans) {
+        return ("voix", vlan.to_string());
+    }
+    let list = way.tagged().map(VlanList::to_string).unwrap_or_default();
+    let is_one = !list.contains([',', '-']);
+    (if is_one { "tagué" } else { "tagués" }, list)
+}
+
 /// Un bout qui attend un VLAN et en reçoit un autre : il y est seul, rien ne se mélange.
 fn stray(host: &Side<'_>, own: VlanId, got: VlanId) -> String {
     let host = name(host.device);
@@ -279,7 +320,7 @@ fn stray(host: &Side<'_>, own: VlanId, got: VlanId) -> String {
 
 /// Vrai si `host` est au bout, et que son seul VLAN lui arrive tagué : un téléphone, une caméra.
 fn gets_tagged(host: Way<'_>, other: Way<'_>) -> bool {
-    let is_told = |vlan| other.tagged().is_some_and(|tagged| Set::new(tagged).has(vlan));
+    let is_told = |vlan| other.sent().is_some_and(|sent| sent.has(vlan));
     !host.relays && host.tagged().is_none() && host.vlans.untagged.is_some_and(is_told)
 }
 
@@ -290,8 +331,8 @@ fn lost(a: Way<'_>, b: Way<'_>, of_a: &Set, of_b: &Set) -> Set {
         return lost;
     }
     for (from, to, sent, awaited) in [(a, b, of_a, of_b), (b, a, of_b, of_a)] {
-        // Un poste ne prend que ce qui le regarde.
-        if !to.relays {
+        // Un poste ne prend que ce qui le regarde, et un accès ne dit pas ce qu'il laisse de côté : seulement sa voix.
+        if !to.relays || voice(to.vlans).is_some() && voice(from.vlans).is_none() {
             continue;
         }
         let mut own = sent.without(awaited);

@@ -4,6 +4,9 @@ use kyf_model::{
     Aggregate, Color, Device, End, Interface, Medium, ObjectId, Page, Position, Presence, Vlan, VlanList,
 };
 
+mod aggregates;
+mod voice;
+
 fn id(text: &str) -> ObjectId {
     ObjectId::new(text)
 }
@@ -22,20 +25,26 @@ fn all(document: &Document) -> Vec<Known> {
 }
 
 /// « 10 » : en accès. « t 10,20 », « t » : un trunk, avec ou sans liste. « 99 t 10,20 » : avec son VLAN natif. « h 30 » : hybride.
-/// « » : rien de noté.
+/// « 10 v 30 » : en accès, avec son VLAN de voix. « » : rien de noté.
 fn noted(text: &str) -> Option<PortVlans> {
-    let at = text.find(['t', 'h']);
+    let at = text.find(['t', 'h', 'v']);
     let (own, list) = at.map_or((text, ""), |at| (&text[..at], &text[at + 1..]));
     let mode = match at.map(|at| &text[at..=at]) {
         Some("t") => PortMode::Trunk,
-        Some(_) => PortMode::Hybrid,
-        None => PortMode::Access,
+        Some("h") => PortMode::Hybrid,
+        _ => PortMode::Access,
     };
+    let is_access = mode == PortMode::Access;
     (!text.is_empty()).then(|| PortVlans {
-        voice: None,
+        voice: list
+            .trim()
+            .parse()
+            .ok()
+            .and_then(VlanId::new)
+            .filter(|_| is_access),
         mode,
         untagged: own.trim().parse().ok().and_then(VlanId::new),
-        tagged: VlanList::parse(list),
+        tagged: VlanList::parse(list).filter(|_| !is_access),
     })
 }
 
@@ -203,7 +212,9 @@ fn blamed(document: &Document) -> HashSet<u16> {
 fn takes(text: &str, number: u16) -> Option<bool> {
     let vlans = noted(text)?;
     let list = tagged(&vlans).map(VlanSet::new);
-    if vlans.untagged == Some(vlan(number)) || list.as_ref().is_some_and(|list| list.has(vlan(number))) {
+    if [vlans.untagged, vlans.voice].contains(&Some(vlan(number)))
+        || list.as_ref().is_some_and(|list| list.has(vlan(number)))
+    {
         return Some(true);
     }
     let is_closed = vlans.mode == PortMode::Access && vlans.untagged.is_some();
@@ -239,6 +250,11 @@ fn la_vue_et_la_revue_sont_d_accord() {
         "h 30",
         "10 h 30",
         "30 h 10",
+        "v 30",
+        "10 v 30",
+        "20 v 30",
+        "30 v 10",
+        "10 v 40",
     ];
     let kinds = [
         ("switch", "switch"),

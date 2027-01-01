@@ -291,12 +291,14 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             // Les étiquettes se placent d'après leur texte masqué : leur largeur ne dit rien du vrai.
             let mut own = Session::reopened(document.clone(), &saving.memory, Kept::default(), Access::Write);
             // Par où il passe se relit sur la copie : ses étiquettes nomment des équipements, masqués eux aussi.
+            // GARDE : un VLAN d'une page que l'on ne voit pas se suit aussi. Son schéma entier ne sert qu'à savoir s'il existe.
+            own.whole.clone_from(&saving.whole);
             own.follow(wish.following);
             if let Some(draft) = own.draft() {
                 own.receive(draft.compute());
             }
             mask.forget();
-            let all = (&**original, &own, &*saving.memory);
+            let all = ((&**whole, &**original), &own, &*saving.memory);
             let drawn = picture::draw(all, wish, sight, (&mut mask, &mut probe), stops)?;
             session = Some(own);
             (addresses, names, places) = (drawn.addresses, drawn.names, drawn.places);

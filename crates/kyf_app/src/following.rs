@@ -10,11 +10,12 @@
 //! - elle se tait : le VLAN n'y passe pas, et le câble pâlit. Sauf devant un poste ou une borne, qui reçoit souvent plus de VLAN qu'il
 //!   n'en emploie.
 //!
-//! Il ne passe pas non plus par un port coupé : le câble ressort, et se compte à part.
+//! Il ne passe pas non plus par un port coupé : le câble ressort, et se compte à part. Un agrégat dont il reste un câble, lui, le laisse
+//! passer.
 
 use crate::focus::{Target, Ties};
 use crate::legend::{Ends, declared, tagged};
-use crate::review::{Faults, VlanSet, Way, has_say, is_apart, is_plain, name, relays};
+use crate::review::{Faults, VlanSet, Way, has_say, is_apart, is_plain, name, relays, voice};
 use crate::texts::count;
 use kyf_layout::{Sign, Signs, tint};
 use kyf_model::{Device, Document, End, Link, ObjectId, PortMode, PortVlans, VlanId, one_line, shorten};
@@ -22,6 +23,7 @@ use kyf_scene::Token;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod aggregate;
 pub mod texts;
 
 /// Lettres du nom d'un équipement dans une étiquette, au plus.
@@ -66,7 +68,7 @@ pub fn known(document: &Document, sheet: &Document) -> Vec<Known> {
             counts[usize::from(vlan)] += number;
         }
     }
-    let (named, declared) = (named(document, &reader), declared(document));
+    let (named, declared) = (named(document, &reader), declared(sheet));
     let all = (1..=VlanId::MAX).filter_map(VlanId::new);
     all.filter_map(|number| {
         let (at, own) = (usize::from(number.number()), declared.get(&number));
@@ -99,7 +101,7 @@ fn named(document: &Document, reader: &Reader<'_>) -> VlanSet {
         if let Some(list) = noted.list.filter(|_| !noted.is_all) {
             named.add(&list);
         }
-        if let Some(vlan) = noted.untagged {
+        for vlan in [noted.untagged, noted.voice].into_iter().flatten() {
             named.put(vlan);
         }
     }
@@ -143,7 +145,8 @@ impl Passing {
     /// Par où passe ce VLAN sur la page que l'on voit : voir [`known`]. `None` si le document ne le déclare pas et qu'aucun de ses câbles
     /// ne le nomme, sur aucune page.
     pub fn of(document: &Document, sheet: &Document, number: VlanId) -> Option<Self> {
-        let declared = declared(document).remove(&number);
+        // Une page a tous les VLAN déclarés. C'est elle qui dit leur nom : d'un export, elle seule est masquée.
+        let declared = declared(sheet).remove(&number);
         let reader = Reader::new(sheet);
         if declared.is_none() && !named(document, &reader).has(number) {
             return None;
@@ -152,7 +155,8 @@ impl Passing {
         let mut known: HashMap<Case<'_>, Option<Says>> = HashMap::new();
         let mut cables = vec![false; sheet.links().len()];
         let mut reached = vec![false; sheet.devices().len()];
-        let (mut signs, mut one_sided, mut mixed, mut shut) = (Signs::new(), 0, 0, 0);
+        let (mut signs, mut one_sided, mut mixed) = (Signs::new(), 0, 0);
+        let mut shut = vec![false; sheet.links().len()];
         let plain: [Arc<Sign>; 2] = ["T", "U"].map(|letter| Arc::new(sign(letter, number, color)));
         let halts = |plain: &Sign, text: String| {
             Arc::new(Sign {
@@ -180,7 +184,7 @@ impl Passing {
             }
             let own = match says.ends {
                 _ if case.is_shut => {
-                    shut += 1;
+                    shut[rank] = true;
                     Arc::clone(&severed[letter])
                 }
                 _ if !says.is_fault => Arc::clone(&plain[letter]),
@@ -197,6 +201,8 @@ impl Passing {
             };
             signs.insert(link.id.clone(), own);
         }
+        aggregate::gather(sheet, &mut signs, &shut);
+        let shut = shut.into_iter().filter(|is| *is).count();
         Some(Self {
             vlan: Known {
                 number,
@@ -301,18 +307,26 @@ struct Noted {
     list: Option<VlanSet>,
     /// Sa liste dit « tous ».
     is_all: bool,
-    /// Un port d'accès qui a son VLAN n'en prend pas d'autre.
-    is_closed: bool,
+    /// Celui de la voix, tagué aussi : voir [`voice`].
+    voice: Option<VlanId>,
+    /// Il ne refuse rien : il en prend tous, ou ne dit pas lesquels. Un port d'accès qui a son VLAN n'en prend pas d'autre.
+    is_open: bool,
 }
 
 impl Noted {
     fn new(vlans: &PortVlans) -> Self {
         let list = tagged(vlans).map(VlanSet::new);
+        let is_all = list.as_ref().is_some_and(VlanSet::is_all);
+        let says_nothing = match vlans.mode {
+            PortMode::Access => vlans.untagged.is_none(),
+            PortMode::Trunk | PortMode::Hybrid => list.is_none(),
+        };
         Self {
             untagged: vlans.untagged,
-            is_all: list.as_ref().is_some_and(VlanSet::is_all),
             list,
-            is_closed: vlans.mode == PortMode::Access && vlans.untagged.is_some(),
+            is_all,
+            voice: voice(vlans),
+            is_open: is_all || says_nothing,
         }
     }
 
@@ -320,6 +334,9 @@ impl Noted {
     fn tagged(&self) -> VlanSet {
         let mut tagged = self.list.clone().unwrap_or_default();
         tagged.remove(self.untagged);
+        if let Some(vlan) = self.voice {
+            tagged.put(vlan);
+        }
         tagged
     }
 
@@ -333,8 +350,7 @@ impl Noted {
 
     /// Parmi ceux que l'on lui envoie, ceux qu'il ne prend pas. Une liste « tous » sans ceux qu'un switch se réserve ne refuse rien.
     fn refused(&self, sent: &VlanSet) -> VlanSet {
-        let is_open = self.is_all || self.list.is_none() && !self.is_closed;
-        if is_open {
+        if self.is_open {
             return VlanSet::default();
         }
         sent.without(&self.carried())

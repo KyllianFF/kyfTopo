@@ -6,8 +6,8 @@ use super::modify::{at, click, focused, written};
 use super::ports::key;
 use super::*;
 use kyf_app::model::{
-    Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, PortMode, PortVlans, Position,
-    Vlan, VlanId, VlanLabels, VlanList,
+    Aggregate, Device, Document, End, Interface, LabelSettings, Link, Medium, ObjectId, Page, PortMode,
+    PortVlans, Position, Presence, Vlan, VlanId, VlanLabels, VlanList,
 };
 use kyf_app::session::Session;
 use kyf_desktop::theme::Palette;
@@ -128,6 +128,57 @@ fn changed(change: impl FnOnce(&mut Interface, &mut Interface)) -> Document {
 /// Le siège, où le port de SW-Core vers SW-Etage2 est coupé.
 fn shut() -> Document {
     changed(|core, _| core.disabled = true)
+}
+
+/// Deux switchs reliés par un agrégat de deux câbles, et un troisième par un câble seul. `cut` : les câbles de l'agrégat dont un port est
+/// coupé.
+fn grouped(cut: &[usize]) -> Document {
+    let id = |text: &str| ObjectId::new(text);
+    let mut devices: Vec<Device> = [
+        ("SW-Core", 0.0),
+        ("SW-Distribution", 300.0),
+        ("SW-Atelier", 600.0),
+    ]
+    .map(|(name, y)| Device::new(id(name), "switch", name, Position { x: 0.0, y }))
+    .into();
+    let mut links = Vec::new();
+    for (rank, (a, b)) in [(0, 1), (0, 1), (1, 2)].into_iter().enumerate() {
+        let port = id(&format!("p{rank}"));
+        let [a, b] = [a, b].map(|device: usize| {
+            devices[device].interfaces.push(Interface {
+                vlans: trunk(None, "10,30"),
+                disabled: device == 1 && cut.contains(&rank),
+                ..Interface::new(port.clone(), format!("1/{rank}"))
+            });
+            End {
+                device: devices[device].id.clone(),
+                interface: Some(port.clone()),
+            }
+        });
+        links.push(Link::new(id(&format!("l{rank}")), a, b, Medium::Copper));
+    }
+    let groups = ["SW-Core", "SW-Distribution"].map(|name| Aggregate {
+        vlans: trunk(None, "10,30"),
+        ..Aggregate::new(
+            id(&format!("po {name}")),
+            id(name),
+            "Po1",
+            vec![id("p0"), id("p1")],
+        )
+    });
+    let vlan = Vlan {
+        details: None,
+        id: id("v30"),
+        number: VlanId::new(30).unwrap(),
+        name: "Téléphonie".to_owned(),
+        color: None,
+    };
+    Document::new("Agrégat", devices, links)
+        .unwrap()
+        .with_aggregates(groups.into())
+        .unwrap()
+        .with_vlans(vec![vlan])
+        .unwrap()
 }
 
 /// Combien de triangles d'alerte le plan montre.
@@ -469,6 +520,83 @@ fn un_port_coupe_et_deux_natifs_differents_se_disent() {
     assert!(signs(&window).contains(&"T 30 / U 30".to_owned()));
 }
 
+/// Un agrégat dont il reste un câble laisse passer le VLAN : son étiquette dit combien de ports sont coupés, quel que soit le câble.
+#[test]
+fn un_agregat_dit_combien_de_ses_ports_sont_coupes() {
+    let partly = "T 30, 1 port coupé sur 2";
+    for (cut, text, line) in [
+        (&[0][..], partly, "2 câbles, 1 à port coupé"),
+        (&[1], partly, "2 câbles, 1 à port coupé"),
+        (&[0, 1], "T 30, port coupé", "1 câble, 2 à port coupé"),
+        (&[], "T 30", "3 câbles, 3 équipements"),
+    ] {
+        for size in SIZES {
+            let mut window = plain(size);
+            put(&mut window, grouped(cut));
+            window.state_mut().session_mut().follow(VlanId::new(30));
+            settle(&mut window);
+            assert_eq!(
+                triangles(&window),
+                usize::from(!cut.is_empty()),
+                "{cut:?} {size:?}"
+            );
+            if size[0] >= 1280.0 {
+                assert_eq!(signs(&window), ["T 30", text], "{size:?}");
+                assert!(says(&window, &format!("VLAN 30, Téléphonie, {line}")), "{cut:?}");
+            }
+            // Le câble de l'agrégat ne pâlit pas, ni l'équipement au bout.
+            let session = window.state().session();
+            assert!(session.plan().pale().iter().all(|is| !is) || cut.len() == 2);
+        }
+    }
+}
+
+/// Un fichier à deux pages : le menu a les VLAN de celle que l'on ne voit pas, et le bandeau les suit.
+#[test]
+fn le_menu_a_les_vlan_des_autres_pages() {
+    let one = many(4);
+    let pages = ["p1", "p2"].map(|name| Page {
+        id: ObjectId::new(name),
+        name: name.to_owned(),
+    });
+    // A et B sur la première page, B et C sur la seconde, par un VLAN que rien ne déclare.
+    let mut devices = one.devices().to_vec();
+    devices[1].elsewhere = vec![Presence {
+        page: pages[1].id.clone(),
+        position: Position { x: 0.0, y: 0.0 },
+    }];
+    let port = Interface {
+        vlans: trunk(None, "700"),
+        ..Interface::new(ObjectId::new("loin"), "loin")
+    };
+    devices[1].interfaces.push(port.clone());
+    devices.push(Device {
+        interfaces: vec![port],
+        page: Some(pages[1].id.clone()),
+        ..Device::new(ObjectId::new("C"), "switch", "C", Position { x: 0.0, y: 400.0 })
+    });
+    let end = |device: &str| End {
+        device: ObjectId::new(device),
+        interface: Some(ObjectId::new("loin")),
+    };
+    let mut links = one.links().to_vec();
+    links.push(Link::new(
+        ObjectId::new("loin"),
+        end("B"),
+        end("C"),
+        Medium::Copper,
+    ));
+    let document = Document::paged("Deux pages", pages.into(), devices, links).unwrap();
+    let bytes = Session::new(document).saving().bytes(None).unwrap();
+    let mut window = plain([1280.0, 800.0]);
+    *window.state_mut().session_mut() = kyf_app::files::open(&bytes).unwrap().session;
+    settle(&mut window);
+    show(&mut window);
+    assert!(says(&window, "VLAN 102, sans nom, 1 câble"));
+    let line = window.get_by_label("VLAN 700, sans nom, aucun câble");
+    assert!(line.accesskit_node().is_disabled());
+}
+
 /// De trop loin pour écrire l'alerte, son triangle reste seul sur le câble en cause.
 #[test]
 fn de_loin_une_alerte_garde_son_triangle() {
@@ -528,7 +656,7 @@ mod images {
             window.event(Event::PointerGone);
         }
         type Act = fn(&mut Window);
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 10] = [
             ("a1-menu", |window| {
                 show(window);
                 window.event(Event::PointerGone);
@@ -549,6 +677,12 @@ mod images {
             }),
             ("a9-port-coupe", |window| {
                 put(window, shut());
+                window.state_mut().session_mut().follow(VlanId::new(30));
+                settle(window);
+                gone(window);
+            }),
+            ("a10-agregat", |window| {
+                put(window, grouped(&[0]));
                 window.state_mut().session_mut().follow(VlanId::new(30));
                 settle(window);
                 gone(window);

@@ -134,9 +134,10 @@ impl<'a> Written<'a> {
     }
 }
 
-/// Dessine. `original` ne sert qu'à dire ce qui reste lisible ; l'image ne vient que de `session`, le schéma masqué.
+/// Dessine. `original` ne sert qu'à dire ce qui reste lisible ; l'image ne vient que de `session`, le schéma masqué. `whole` : avec
+/// toutes ses pages.
 pub(super) fn draw(
-    (original, session, memory): (&Document, &Session, &Hints),
+    ((whole, original), session, memory): ((&Document, &Document), &Session, &Hints),
     wish: Wish,
     sight: Sight,
     (mask, probe): (&mut Mask, &mut Mask),
@@ -162,7 +163,7 @@ pub(super) fn draw(
     let written = Written::of(scene, None);
     // Sur les câbles, ce que disait l'original : un texte déjà remplacé n'apprend plus rien.
     let following = wish.following.filter(|_| wish.hidden.any());
-    let following = following.and_then(|vlan| Passing::of(original, original, vlan));
+    let following = following.and_then(|vlan| Passing::of(whole, original, vlan));
     let signs = following.as_ref().map(|own| own.signs());
     let before = wish.hidden.any().then(|| {
         let texts = Texts {

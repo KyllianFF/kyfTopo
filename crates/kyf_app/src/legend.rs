@@ -1,7 +1,7 @@
 //! La légende du plan : les supports de ses câbles, les VLAN qu'ils portent, et ce que veulent dire « T » et « U ». Aucune bibliothèque
 //! d'interface ici.
 
-use crate::review::VlanSet;
+use crate::review::{VlanSet, voice};
 use crate::texts::{count, short_medium};
 use kyf_layout::tint;
 use kyf_model::{
@@ -133,6 +133,10 @@ fn carried(document: &Document) -> (Vec<Carried>, [bool; 2]) {
             if let Some(list) = tagged(vlans) {
                 letters[0] = true;
                 numbers.extend(lists.entry(list).or_insert_with(|| named(list)).iter());
+            }
+            if let Some(vlan) = voice(vlans) {
+                letters[0] = true;
+                numbers.push(vlan.number());
             }
         }
         numbers.sort_unstable();
