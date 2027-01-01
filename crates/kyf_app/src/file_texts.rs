@@ -14,7 +14,7 @@ use crate::files::{
 };
 use crate::tabs::{Choice, Notice, Tab};
 use crate::texts::count;
-use kyf_model::{Counted, ModelError};
+use kyf_model::{Counted, Document, ModelError};
 use kyf_storage::{Cause, Reason};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -459,7 +459,10 @@ pub fn banner(tab: &Tab, now: Duration, clock: Clock<'_>) -> Option<Banner> {
                 buttons: buttons.to_vec(),
             });
         }
-        State::ReadOnly(lock) => (Tone::Warning, "Lecture seule.", locked(lock).to_owned(), &[COPY]),
+        State::ReadOnly(lock) => {
+            let text = locked(lock, tab.session().whole.as_deref());
+            (Tone::Warning, "Lecture seule.", text, &[COPY])
+        }
         State::Unkept => {
             let is_full = |failure: Option<&Failure>| failure.and_then(Failure::cause) == Some(Cause::Full);
             let is_heavy = exceeds(tab);
@@ -503,15 +506,23 @@ fn exceeds(tab: &Tab) -> bool {
     failures.into_iter().flatten().any(is_too_large)
 }
 
-fn locked(lock: Lock) -> &'static str {
-    match lock {
+/// `whole` : le schéma entier, si l'on n'en voit que la première page.
+fn locked(lock: Lock, whole: Option<&Document>) -> String {
+    let text = match lock {
         Lock::Attribute => "Ce fichier est protégé contre les modifications.",
         Lock::Right => "Windows ne vous laisse pas écrire dans ce fichier.",
         Lock::Newer => {
             "Ce fichier vient d'une version plus récente de kyfTopo. L'ouvrir ici ne le change pas."
         }
         Lock::NotYet(why) => crate::guard::banner(why),
-    }
+    };
+    // GARDE.
+    let pages = whole.map(crate::guard::unseen);
+    [pages, Some(text.to_owned())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// « de 14 h 10 », « d'hier à 17 h 05 », « du 18 déc. à 9 h 40 ».

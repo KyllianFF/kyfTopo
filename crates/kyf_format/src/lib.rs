@@ -20,7 +20,7 @@ pub use kept::Kept;
 pub use routes::{Route, RouteShape, Routes};
 pub use write::write;
 
-use kyf_model::{Document, MAX_SIZE};
+use kyf_model::{Document, MAX_PRESENCES, MAX_SIZE, MAX_TRACES};
 
 /// Le format que cette version écrit, et le plus récent qu'elle sache modifier.
 pub const FORMAT: u64 = 1;
@@ -31,6 +31,9 @@ pub const MAX_KEPT: usize = 8 * 1024 * 1024;
 pub const MAX_KEPT_ENTRIES: usize = 48 * 1024 * 1024;
 /// Leur nombre, au plus. Au-delà, lecture seule.
 pub const MAX_KEPT_COUNT: usize = 9_000;
+/// Les lignes de tous les `elsewhere` d'un fichier, au plus, celles qui ne disent rien comprises. Au-delà, il est refusé. Ce qui s'écrit
+/// y tient toujours : une ligne n'y est que pour une place, un tracé, une route, ou de l'inconnu, qui compte alors ce qui l'entoure.
+pub const MAX_ELSEWHERE: usize = 1_000_000;
 /// `document.json`, au plus : le plus gros document, avec tout ce qui peut y être gardé.
 pub const MAX_DOCUMENT: usize = MAX_SIZE + MAX_KEPT;
 /// `manifest.json`, au plus.
@@ -47,6 +50,7 @@ pub const MAX_ENTRIES: usize = 10_000;
 pub const MAX_FILE: usize = MAX_UNPACKED + 8 * 1024 * 1024;
 
 const _: () = assert!(MAX_DOCUMENT + MAX_KEPT_ENTRIES + 2 * MAX_MANIFEST + MAX_RECOVERY < MAX_UNPACKED);
+const _: () = assert!(MAX_PRESENCES + 2 * MAX_TRACES + MAX_KEPT / 16 < MAX_ELSEWHERE);
 const _: () = assert!(MAX_ENTRIES * 500 < MAX_FILE - MAX_UNPACKED && MAX_KEPT_COUNT + 4 < MAX_ENTRIES);
 
 /// Ce qu'on peut faire d'un fichier ouvert.

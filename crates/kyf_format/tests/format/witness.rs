@@ -269,9 +269,21 @@ fn le_temoin_a_plusieurs_pages_s_ouvre_toujours() {
     let (document, routes) = expected_pages();
     assert_eq!((&opened.document, &opened.routes), (&document, &routes));
     assert_eq!((opened.access.clone(), opened.format), (Access::Write, 1));
+    // Écrit avant que chaque objet ne dise sa page, il la gagne en se réécrivant, et rien d'autre ne change.
     let again = rewrite(&opened);
     let text = text_of(&again);
-    assert_eq!(text, text_of(PAGES));
+    assert_ne!(text, text_of(PAGES));
+    let is_said = |line: &str| line.contains(r#""at":"#) || line.contains(r#""a":"#);
+    let mut lines = text
+        .lines()
+        .zip(text_of(PAGES).lines().map(str::to_owned).collect::<Vec<_>>());
+    assert!(lines.all(|(new, old)| {
+        let own = new.replacen(r#""page":"g0","#, "", 1);
+        let last = new.replacen(r#","page":"g0""#, "", 1);
+        (new == old || own == old || last == old) && (!is_said(new) || new.contains(r#","page":"g"#))
+    }));
+    assert_eq!(text.lines().count(), text_of(PAGES).lines().count());
+    assert_eq!(kyf_format::read(&again).unwrap(), said(&opened));
     for kept in [
         r#""background":"grille""#,
         r#""angle":90"#,

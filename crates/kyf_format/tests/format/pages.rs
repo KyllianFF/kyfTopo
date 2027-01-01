@@ -49,6 +49,62 @@ fn seul_un_schema_de_plusieurs_pages_demande_de_les_connaitre() {
     assert_eq!(opened.access, Access::Newer(Newer::Requires(names)));
 }
 
+/// Un autre programme qui change l'ordre des pages ne déplace alors aucun objet.
+#[test]
+fn des_deux_pages_chaque_objet_dit_la_sienne() {
+    let opened = open_text(&two("", r#","page":"q""#, "")).unwrap();
+    // Absente du fichier, c'est la première.
+    assert!(
+        opened
+            .document
+            .devices()
+            .iter()
+            .all(|device| device.page.is_none())
+    );
+    let bytes = rewrite(&opened);
+    let text = text_of(&bytes);
+    for line in [
+        r#"{"id":"a","kind":"","name":"","page":"p","at":[0,0]}"#,
+        r#"{"id":"b","kind":"","name":"","page":"p","at":[9,0],"elsewhere""#,
+        r#"{"id":"l","a":["a"],"b":["b"],"page":"q"}"#,
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    assert!(text.len() <= opened.document.size());
+    let again = kyf_format::read(&bytes).unwrap();
+    assert!(again == said(&opened) && rewrite(&again) == bytes);
+    // Une seule page : chacun garde ce qu'il disait.
+    let one = r#"{"pages":[{"id":"p","name":""}],"devices":[{"id":"a","kind":"","name":"","at":[0,0]},{"id":"b","kind":"","name":"","page":"p","at":[0,0]}]}"#;
+    let text = text_of(&rewrite(&open_text(one).unwrap())).replace('\n', "");
+    assert!(text.ends_with(&one[1..]), "{text}");
+}
+
+/// Une place ou un tracé sans rien à en retenir compte aussi : sinon, un petit fichier en ferait lire des millions.
+#[test]
+fn les_lignes_d_autres_pages_ont_leur_borne() {
+    let join = |lines: Vec<String>| lines.join(",");
+    let pages = join(
+        (0..MAX_PAGES)
+            .map(|rank| format!(r#"{{"id":"p{rank}"}}"#))
+            .collect(),
+    );
+    let bare = join(
+        (1..MAX_PAGES)
+            .map(|rank| format!(r#"{{"page":"p{rank}"}}"#))
+            .collect(),
+    );
+    let with = |count: usize| {
+        let link = |rank: usize| format!(r#"{{"id":"l{rank}","a":["d"],"b":["d"],"elsewhere":[{bare}]}}"#);
+        let links = join((0..count).map(link).collect());
+        open_text(&format!(
+            r#"{{"pages":[{pages}],"devices":[{{"id":"d","kind":"","at":[0,0]}}],"links":[{links}]}}"#
+        ))
+    };
+    let full = 1_000_000 / (MAX_PAGES - 1);
+    assert_eq!(code(with(full)), "");
+    assert_eq!(code(with(full + 1)), "FMT-015");
+}
+
 #[test]
 fn un_schema_d_une_page_s_ecrit_comme_avant() {
     let text = r#"{"title":"","devices":[{"id":"a","kind":"","name":"","at":[0,0]},{"id":"b","kind":"","name":"","at":[9,0]}],"links":[{"id":"l","a":["a"],"b":["b"],"route":["verticalZ",0,1,0]}]}"#;
@@ -76,7 +132,7 @@ fn l_inconnu_d_une_autre_page_demeure() {
         assert!(text.contains(kept), "{kept}\n{text}");
     }
     let again = kyf_format::read(&bytes).unwrap();
-    assert!(again == opened && rewrite(&again) == bytes);
+    assert!(again == said(&opened) && rewrite(&again) == bytes);
 
     // Un palier choisi sur cette page remplace le mot, et lui seul ; annuler le rend.
     let before = opened.document.links()[0].clone();
@@ -133,7 +189,7 @@ fn un_mot_remplace_ne_laisse_pas_une_page_vide() {
     kept.forget(&kept.replaced_by(&patch));
     // Le palier choisi, puis ôté par un autre geste : il ne reste rien à dire de cette page.
     let text = text_of(&save(&opened.document, &kept, &opened.routes));
-    assert!(text.contains(r#""b":["b"]}"#), "{text}");
+    assert!(text.contains(r#""b":["b"],"page":"p"}"#), "{text}");
 }
 
 #[test]
@@ -152,7 +208,7 @@ fn une_route_se_retient_page_par_page() {
     // Le câble ne se dessine pas sur cette page : rien à retenir, et rien ne change en se réécrivant.
     let absent = on("", route);
     assert_eq!(found(&absent), None);
-    assert_eq!(kyf_format::read(&rewrite(&absent)).unwrap(), absent);
+    assert_eq!(kyf_format::read(&rewrite(&absent)).unwrap(), said(&absent));
 
     // Une route donnée pour une page où le câble n'est pas, ou qui n'existe pas, ne s'écrit pas.
     let mut routes = Routes::new();
@@ -284,7 +340,7 @@ fn les_pages_ont_leurs_bornes() {
     // Les routes d'autres pages ne sont qu'un souvenir : au-delà, elles s'oublient, et le fichier s'ouvre et se réécrit.
     let opened = traced(full + 1, r#","route":["verticalZ",0,0,0]"#).unwrap();
     assert_eq!(opened.routes.len(), MAX_TRACES);
-    assert_eq!(kyf_format::read(&rewrite(&opened)).unwrap(), opened);
+    assert_eq!(kyf_format::read(&rewrite(&opened)).unwrap(), said(&opened));
     let mut more = opened.routes.clone();
     for link in opened.document.links() {
         let route = *opened.routes.iter().next().unwrap().2;

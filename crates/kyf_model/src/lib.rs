@@ -497,53 +497,46 @@ impl ModelError {
 
 impl fmt::Display for ModelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Un identifiant vient d'un fichier : coupé, et sans signe qui retournerait le message.
+        let plain = |id: &ObjectId| shorten(id.as_str(), MAX_ID).0;
+        write!(f, "{} : ", self.code())?;
         match self {
-            Self::DuplicateId(id) => write!(f, "{} : identifiant en double, {id}", self.code()),
+            Self::DuplicateId(id) => write!(f, "identifiant en double, {}", plain(id)),
             Self::MissingDevice { link, device } => {
-                write!(f, "{} : le câble {link} mène à {device}, absent", self.code())
+                write!(f, "le câble {} mène à {}, absent", plain(link), plain(device))
             }
-            Self::InvalidPosition(id) => write!(f, "{} : position illisible pour {id}", self.code()),
-            Self::InvalidRoute(id) => write!(f, "{} : tracé illisible pour {id}", self.code()),
-            Self::InvalidAggregate(id) => write!(
-                f,
-                "{} : agrégat {id} sans équipement ou sans interface",
-                self.code()
-            ),
+            Self::InvalidPosition(id) => write!(f, "position illisible pour {}", plain(id)),
+            Self::InvalidRoute(id) => write!(f, "tracé illisible pour {}", plain(id)),
+            Self::InvalidAggregate(id) => {
+                write!(f, "agrégat {} sans équipement ou sans interface", plain(id))
+            }
             Self::InvalidInterfaces(id) => write!(
                 f,
-                "{} : interfaces de {id} en double, trop nombreuses ou trop longues",
-                self.code()
+                "interfaces de {} en double, trop nombreuses ou trop longues",
+                plain(id)
             ),
-            Self::InvalidVlans => write!(f, "{} : VLAN trop nombreux ou trop longs", self.code()),
-            Self::PatchMismatch(id) => write!(f, "{} : {id} n'est pas celui de la différence", self.code()),
-            Self::InvalidName(id) => write!(f, "{} : nom trop long pour {id}", self.code()),
-            Self::TooMany(counted) => write!(f, "{} : plus de {} {counted}", self.code(), counted.most()),
-            Self::InvalidId(id) => write!(
-                f,
-                "{} : identifiant vide, trop long ou illisible, « {} »",
-                self.code(),
-                shorten(id.as_str(), MAX_ID).0
-            ),
-            Self::InvalidKind(id) => write!(f, "{} : type trop long pour {id}", self.code()),
-            Self::InvalidTitle => write!(f, "{} : titre trop long", self.code()),
-            Self::TooLarge => write!(
-                f,
-                "{} : plus de {} Mo une fois enregistré",
-                self.code(),
-                MAX_SIZE / 1024 / 1024
-            ),
-            Self::MissingPage { object, page } => write!(
-                f,
-                "{} : {object} est sur la page « {} », absente",
-                self.code(),
-                shorten(page.as_str(), MAX_ID).0
-            ),
-            Self::InvalidPageName(id) => write!(f, "{} : nom trop long pour la page {id}", self.code()),
-            Self::InvalidPresence(id) => write!(
-                f,
-                "{} : {id} est deux fois sur la même page, ou y a un tracé vide",
-                self.code()
-            ),
+            Self::InvalidVlans => f.write_str("VLAN trop nombreux ou trop longs"),
+            Self::PatchMismatch(id) => write!(f, "{} n'est pas celui de la différence", plain(id)),
+            Self::InvalidName(id) => write!(f, "nom trop long pour {}", plain(id)),
+            Self::TooMany(counted) => write!(f, "plus de {} {counted}", counted.most()),
+            Self::InvalidId(id) => {
+                write!(f, "identifiant vide, trop long ou illisible, « {} »", plain(id))
+            }
+            Self::InvalidKind(id) => write!(f, "type trop long pour {}", plain(id)),
+            Self::InvalidTitle => f.write_str("titre trop long"),
+            Self::TooLarge => write!(f, "plus de {} Mo une fois enregistré", MAX_SIZE / 1024 / 1024),
+            Self::MissingPage { object, page } => {
+                let (object, page) = (plain(object), plain(page));
+                write!(f, "{object} est sur la page « {page} », absente")
+            }
+            Self::InvalidPageName(id) => write!(f, "nom trop long pour la page {}", plain(id)),
+            Self::InvalidPresence(id) => {
+                write!(
+                    f,
+                    "{} est deux fois sur la même page, ou y a un tracé vide",
+                    plain(id)
+                )
+            }
         }
     }
 }
@@ -631,6 +624,9 @@ impl Document {
         Counted::Traces.allows(links.iter().map(|link| link.elsewhere.len()).sum())?;
         let page_index = pages::index(&pages)?;
         let has_pages = pages.len() > 1;
+        // Un fichier de plusieurs pages écrit la sienne à chaque objet, même à celui qui n'en dit rien ici.
+        let unsaid = pages.first().filter(|_| has_pages);
+        let unsaid = size::own_page(unsaid.map(|page| &page.id));
         let mut recalled = Recalled::default();
         Counted::Devices.allows(devices.len())?;
         Counted::Links.allows(links.len())?;
@@ -659,7 +655,7 @@ impl Document {
             if page_index.contains_key(&device.id) || index.insert(device.id.clone(), rank).is_some() {
                 return Err(ModelError::DuplicateId(device.id.clone()));
             }
-            size += size::device(device);
+            size += size::device(device) + if device.page.is_none() { unsaid } else { 0 };
         }
         let mut seen = HashSet::with_capacity(links.len());
         for link in &links {
@@ -685,7 +681,7 @@ impl Document {
             if has_pages {
                 recalled.link(ends, &traced);
             }
-            size += size::link(link);
+            size += size::link(link) + if link.page.is_none() { unsaid } else { 0 };
         }
         size += recalled.size(&pages);
         let document = Self {

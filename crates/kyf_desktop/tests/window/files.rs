@@ -1640,7 +1640,7 @@ fn un_schema_de_plusieurs_pages_se_regarde_et_le_dit() {
     std::fs::write(&path, pages).unwrap();
     bench.open(&[&path]);
     assert!(matches!(state(&bench.window), State::ReadOnly(Lock::NotYet(_))));
-    assert!(shows(&bench.window, "Ce schéma a plusieurs pages."));
+    assert!(shows(&bench.window, "Ce schéma a 3 pages"));
     assert_eq!(bench.window.state().session().document().devices().len(), 3);
     bench.key(CONTROL, Key::A);
     bench.key(Modifiers::NONE, Key::Delete);

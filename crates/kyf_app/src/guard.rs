@@ -7,33 +7,40 @@
 //! Pour la retirer : ce module, puis tout ce qui porte le mot GARDE, et les variantes `NotYet` de `Access` et de `Lock`.
 
 use kyf_format::{Access, NotYet, Opened};
+use kyf_model::Document;
 use std::sync::Arc;
 
-/// Ce que ce programme sait montrer d'un fichier, et s'il peut le modifier.
-pub fn only_shown(mut opened: Opened) -> Opened {
-    if opened.document.page_count() > 1 {
-        opened.document = Arc::unwrap_or_clone(Arc::new(opened.document).on_page(0));
-        // Un fichier déjà en lecture seule garde sa raison.
-        if opened.access == Access::Write {
-            opened.access = Access::NotYet(NotYet::Pages);
-            opened.kept.lock();
-        }
+/// Ce que ce programme sait montrer d'un fichier, et s'il peut le modifier ; puis le schéma entier, s'il en manque des pages.
+pub fn only_shown(mut opened: Opened) -> (Opened, Option<Arc<Document>>) {
+    if opened.document.page_count() < 2 {
+        return (opened, None);
     }
-    opened
+    let whole = Arc::new(opened.document);
+    opened.document = Arc::unwrap_or_clone(whole.on_page(0));
+    // Un fichier déjà en lecture seule garde sa raison.
+    if opened.access == Access::Write {
+        opened.access = Access::NotYet(NotYet::Pages);
+        opened.kept.lock();
+    }
+    (opened, Some(whole))
 }
 
 /// La raison, dans le bandeau.
 pub fn banner(why: NotYet) -> &'static str {
     match why {
-        NotYet::Pages => {
-            "Ce schéma a plusieurs pages. Cette version ne montre que la première, et ne la modifie pas encore."
-        }
+        NotYet::Pages => "Cette version de kyfTopo ne sait pas encore modifier un tel schéma.",
     }
 }
 
+/// Ce que l'on ne voit pas, dans le bandeau. Vaut aussi pour un fichier en lecture seule pour une autre raison.
+pub fn unseen(whole: &Document) -> String {
+    format!(
+        "Ce schéma a {} pages : seule la première se montre.",
+        whole.page_count()
+    )
+}
+
 /// Ce qui manque à un export.
-pub fn left_out(why: NotYet) -> &'static str {
-    match why {
-        NotYet::Pages => "seule la première page est reprise",
-    }
+pub fn left_out(whole: &Document) -> String {
+    format!("seule la première des {} pages est reprise", whole.page_count())
 }

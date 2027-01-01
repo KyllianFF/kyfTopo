@@ -83,7 +83,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Textes lus nettoyés : une seule espace entre deux mots, ni signe invisible ni changement de sens d'écriture.
 - Rendu d'un schéma en SVG et en PNG : le plan entier à 100 %, en clair, dans un autre thème ou sans fond. Le SVG garde ses textes et joint ses polices ; le PNG a deux pixels pour un, 8 000 de côté au plus. Noms et adresses se masquent avant le dessin, et le fichier n'a ni titre, ni date, ni lien.
 - Le format `.kyftopo` accepte plusieurs pages : un équipement peut être sur plusieurs, avec une place sur chacune, et un câble y a son propre tracé. Un schéma d'une seule page s'écrit comme avant ; à partir de deux, une version plus ancienne l'ouvre en lecture seule.
-- Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page, et un bandeau le dit. Le fichier ne change pas.
+- Un schéma de plusieurs pages s'ouvre pour l'instant en lecture seule, sur sa première page. Un bandeau et l'export disent combien il en a, même s'il vient d'une version plus récente. Le fichier ne change pas.
 - `docs/format` annonce les champs à venir : zones, notes, images, relations et informations détaillées.
 
 ### Corrigé
@@ -111,3 +111,4 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dans le filtre des ports, Ctrl+Y remet ce que Ctrl+Z vient d'y défaire. S'il est vide et n'a rien à remettre, Ctrl+Y rétablit le dernier changement du schéma.
 - À l'accueil, le cadre du clavier s'en va au premier clic. Une touche le ramène, au même endroit.
 - En contraste élevé, le cadre de plusieurs équipements choisis ne passe plus sur leur nom.
+- Exporter en masquant les noms ou les adresses masque aussi ceux des pages que l'on ne voit pas.

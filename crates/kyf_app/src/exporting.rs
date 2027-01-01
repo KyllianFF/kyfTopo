@@ -206,7 +206,9 @@ impl Drop for Making {
 pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> bool) -> Result<Made, Unmade> {
     let saving = &subject.saving;
     let original = saving.document();
-    let mut mask = Mask::new(original, wish.hidden);
+    // GARDE : un nom d'une page que l'on ne voit pas peut se lire sur celle-ci. Le masque les connaît donc tous.
+    let whole = saving.whole.as_ref().unwrap_or(original);
+    let mut mask = Mask::new(whole, wish.hidden);
     let document = mask.document(original).map_err(Unmade::Model)?;
     let ports = original.devices().iter().flat_map(|device| &device.interfaces);
     let own = |address: &Option<String>| address.as_deref().is_some_and(|text| !text.trim().is_empty());
@@ -216,7 +218,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         names: false,
         addresses: true,
     };
-    let mut probe = Mask::new(original, all);
+    let mut probe = Mask::new(whole, all);
     let addresses;
     // Où ce format écrit un texte.
     let mut places: HashSet<Place> = HashSet::new();
@@ -300,7 +302,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
     };
     // GARDE : sans masque, le fichier de kyfTopo est l'original, entier.
     if wish.format != Format::Kyftopo || wish.hidden.any() {
-        changes.extend(saving.not_yet.map(|why| crate::guard::left_out(why).to_owned()));
+        changes.extend(saving.whole.as_deref().map(crate::guard::left_out));
     }
     // Le nom proposé est un texte comme un autre : ce qui y reste se dit aussi.
     let name = safe_stem(&mask.text(&subject.name));
@@ -361,7 +363,7 @@ fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Un
         }
     }
     let bytes = kyf_format::write(document, &Kept::default(), &routes, None).map_err(unmade)?;
-    if kyf_format::read(&bytes).map_err(unmade)?.document != *document {
+    if kyf_format::read(&bytes).map_err(unmade)?.document != *document.explicit() {
         return Err(unmade(FormatError::NotWritten));
     }
     Ok(bytes)

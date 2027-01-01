@@ -12,7 +12,7 @@
 
 **La route d'un câble à angle se retient page par page**, comme le promet la [décision 8](0008-fichier.md). Elle reste hors du document : c'est un souvenir, oublié sans bruit s'il y en a trop.
 
-**Un objet qui ne dit pas sa page est sur la première.** C'est ce qui laisse les anciens fichiers tels quels. La contrepartie : avant de retirer ou de déplacer la première page, il faut écrire la leur dans les objets qui n'en disent pas.
+**Un objet qui ne dit pas sa page est sur la première**, ce qui laisse les anciens fichiers tels quels. **Mais un fichier de plusieurs pages l'écrit toujours** : un autre programme qui change leur ordre ne déplace alors rien par mégarde. Dans la mémoire, un objet peut encore ne pas la dire ; `Document::explicit` donne le schéma tel que son fichier le rendra, et c'est à lui que se compare la relecture.
 
 **Dans le fichier, `requires` porte `pages` dès la deuxième.** Une version d'avant dessinerait toutes les pages l'une sur l'autre : elle ouvre donc en lecture seule. Avec une page, elle ouvre et modifie. Le numéro du format reste 1.
 
@@ -20,7 +20,7 @@
 
 **L'inconnu d'une autre page** se garde par objet et par page. Il compte avec ce qui l'entoure dans la borne de l'inconnu, pour que tout fichier ouvert en écriture puisse se réécrire.
 
-**Bornes.** 200 pages ; 100 000 équipements comptés sur chaque page, leur page comprise ; 100 000 tracés hors de la page des câbles. Sans elles, 20 000 équipements sur 200 pages feraient quatre millions de places.
+**Bornes.** 200 pages ; 100 000 équipements comptés sur chaque page, leur page comprise ; 100 000 tracés hors de la page des câbles ; un million de lignes dans les `elsewhere`, même celles qui ne disent rien. Sans elles, 20 000 équipements sur 200 pages feraient quatre millions de places.
 
 **Écarté.**
 

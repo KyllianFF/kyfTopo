@@ -134,6 +134,15 @@ impl Writer<'_> {
         });
     }
 
+    /// La page d'un objet. Dès deux pages, elle s'écrit toujours : un autre programme peut alors changer leur ordre sans rien déplacer.
+    fn own_page(&self, json: &mut Json, page: Option<&ObjectId>) {
+        let pages = self.document.pages();
+        let first = pages.first().filter(|_| pages.len() > 1);
+        if let Some(page) = page.or(first.map(|page| &page.id)) {
+            json.text_field("page", page.as_str());
+        }
+    }
+
     fn page(&self, json: &mut Json, page: &Page) {
         self.object(json, &page.id, |json, _| json.text_field("name", &page.name));
     }
@@ -142,7 +151,7 @@ impl Writer<'_> {
         self.object(json, &device.id, |json, extra| {
             json.text_field("kind", &device.kind);
             json.text_field("name", &device.name);
-            own_page(json, device.page.as_ref());
+            self.own_page(json, device.page.as_ref());
             at(json, device.position);
             json.list("elsewhere", |json| {
                 for Presence { page, position } in &device.elsewhere {
@@ -176,7 +185,7 @@ impl Writer<'_> {
             write_word(json, "medium", unless(link.medium, Medium::Copper), extra);
             write_word(json, "style", link.style, extra);
             write_word(json, "shape", link.shape, extra);
-            own_page(json, link.page.as_ref());
+            self.own_page(json, link.page.as_ref());
             path(json, (&link.waypoints, link.landing, link.bend), extra);
             speed(json, link.speed);
             if let Some(shows) = link.shows_ports {
@@ -259,12 +268,6 @@ impl Writer<'_> {
             json.row(&aggregate.members, |json, member| json.text(member.as_str()));
             vlans(json, aggregate.vlans.as_ref(), extra);
         });
-    }
-}
-
-fn own_page(json: &mut Json, page: Option<&ObjectId>) {
-    if let Some(page) = page {
-        json.text_field("page", page.as_str());
     }
 }
 

@@ -7,8 +7,8 @@ use crate::kept::{Kept, Opened as Open, Room};
 use crate::manifest::Manifest;
 use crate::words::Word;
 use crate::{
-    Access, MAX_DOCUMENT, MAX_KEPT, MAX_KEPT_COUNT, MAX_KEPT_ENTRIES, MAX_MANIFEST, MAX_RECOVERY, MIMETYPE,
-    Opened, PROTECTED, Route, RouteShape, Routes, entry, manifest,
+    Access, MAX_DOCUMENT, MAX_ELSEWHERE, MAX_KEPT, MAX_KEPT_COUNT, MAX_KEPT_ENTRIES, MAX_MANIFEST,
+    MAX_RECOVERY, MIMETYPE, Opened, PROTECTED, Route, RouteShape, Routes, entry, manifest,
 };
 use kyf_model::{
     Aggregate, Cabling, Color, Counted, Device, Document, End, Interface, LabelSettings, Landing, Link,
@@ -119,6 +119,8 @@ struct Reader {
     points: usize,
     presences: usize,
     traces: usize,
+    /// Les lignes de tous les `elsewhere`, vides ou non.
+    elsewhere: usize,
     /// Les routes d'une autre page que celle de leur câble.
     recalled: usize,
 }
@@ -134,6 +136,7 @@ impl Default for Reader {
             points: 0,
             presences: 0,
             traces: 0,
+            elsewhere: 0,
             recalled: 0,
         }
     }
@@ -279,6 +282,14 @@ impl Reader {
         let raws: Vec<&RawValue> = own.object.list::<_, MAX_PAGES>("elsewhere")?;
         if raws.is_empty() {
             return Ok(Vec::new());
+        }
+        self.elsewhere += raws.len();
+        if self.elsewhere > MAX_ELSEWHERE {
+            return Err(FormatError::TooMany {
+                object: entry::DOCUMENT.to_owned(),
+                field: "elsewhere",
+                most: MAX_ELSEWHERE,
+            });
         }
         let mut seen = [false; MAX_PAGES];
         let mut is_new = |rank: usize| {

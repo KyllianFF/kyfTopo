@@ -134,6 +134,28 @@ fn un_schema_de_plusieurs_pages_ne_se_reecrit_pas() {
     assert_eq!(world.state(), locked);
 }
 
+/// GARDE : plus récent, il ne montre aussi que sa première page, et le dit.
+#[test]
+fn un_schema_plus_recent_dit_les_pages_qui_manquent() {
+    let pages = newer(include_bytes!(
+        "../../../../testdata/format/format-1-pages.kyftopo"
+    ));
+    let mut world = World::new();
+    world.disk.put(FAR, &pages);
+    world.open(FAR);
+    assert_eq!(world.state(), State::ReadOnly(Lock::Newer));
+    let clock = file_texts::Clock {
+        now: file_texts::Moment::default(),
+        local: &|_| file_texts::Moment::default(),
+    };
+    let banner = file_texts::banner(world.tabs.shown().unwrap(), world.now, clock).unwrap();
+    assert!(
+        banner.text.contains("version plus récente") && banner.text.contains("3 pages"),
+        "{}",
+        banner.text
+    );
+}
+
 /// Ce fichier, comme l'écrirait une version plus récente : le numéro de son format change, et sa somme de contrôle avec lui.
 fn newer(bytes: &[u8]) -> Vec<u8> {
     let crc = |content: &[u8]| {
