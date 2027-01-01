@@ -437,9 +437,16 @@ fn ce_qui_manque_ne_compte_pas_la_page_decochee() {
 #[test]
 fn les_formats_sans_choix_disent_qu_ils_ont_tout() {
     let (document, _) = document(labels(VlanLabels::All, false));
-    for format in [Format::KyfRev, Format::Csv] {
-        let made = of(&document, without(format, NOTHING, &[2]), 0);
+    for (format, hidden) in [
+        (Format::Kyftopo, NOTHING),
+        (Format::Kyftopo, NAMES),
+        (Format::KyfRev, NOTHING),
+        (Format::Csv, NOTHING),
+    ] {
+        let made = of(&document, without(format, hidden, &[2]), 0);
         assert!(is_in(&all_of(&made.bytes), SHOWN[1]), "{format:?}");
+        // Rien ne s'y perd : cela se dit, sans avertir.
+        assert!(!made.warns || format == Format::KyfRev, "{format:?}");
         assert!(
             made.changes
                 .iter()
@@ -448,8 +455,64 @@ fn les_formats_sans_choix_disent_qu_ils_ont_tout() {
             made.changes
         );
     }
-    let alone = made(telling(), Format::KyfRev, NOTHING);
-    assert!(!alone.changes.iter().any(|line| line.contains("pages")));
+    for format in [Format::Kyftopo, Format::KyfRev] {
+        let alone = made(telling(), format, NOTHING);
+        assert!(!alone.changes.iter().any(|line| line.contains("pages")));
+    }
+}
+
+/// L'équipement d'en face est sur une page laissée, que l'écran nomme, et sur une page qui sort : le renvoi mène à celle-ci, et l'autre
+/// ne se nomme pas.
+#[test]
+fn un_renvoi_mene_a_la_page_qui_sort() {
+    let (document, _) = document(labels(VlanLabels::All, false));
+    let mut devices = document.devices().to_vec();
+    let far = devices.iter_mut().find(|own| own.name == SHOWN[0]).unwrap();
+    far.elsewhere = vec![Presence {
+        page: document.pages()[1].id.clone(),
+        position: Position { x: 400.0, y: 300.0 },
+    }];
+    // Sans le câble vers ce qui n'est que sur la page laissée : lui la nomme, à bon droit.
+    let (pages, links) = (document.pages().to_vec(), document.links()[..2].to_vec());
+    let document = Document::paged("Agence", pages, devices, links).unwrap();
+    let shown = Arc::new(document.clone()).on_page(0);
+    assert_eq!(shown.beyond().unwrap().leads[0].page.name, "Étage");
+    for format in WITH_PAGES {
+        let made = of(&document, without(format, NOTHING, &[1]), 0);
+        let all = all_of(&made.bytes);
+        assert!(is_in(&all, SHOWN[0]) && is_in(&all, SHOWN[1]), "{format:?}");
+        assert!(!is_in(&all, "Étage"), "{format:?} nomme la page laissée");
+        let said = made.changes.iter().any(|line| line.contains("nomme"));
+        assert!(!said, "{format:?} : {:?}", made.changes);
+    }
+}
+
+/// Vers un équipement de deux pages laissées, le fichier nomme celle que l'écran nomme, et pas l'autre.
+#[test]
+fn un_renvoi_ne_nomme_que_la_page_de_l_ecran() {
+    let (document, _) = document(labels(VlanLabels::All, false));
+    let mut devices = document.devices().to_vec();
+    for (name, page) in [(SHOWN[0], 0), ("SW-Étage", 2)] {
+        let device = devices.iter_mut().find(|own| own.name == name).unwrap();
+        device.elsewhere = vec![Presence {
+            page: document.pages()[page].id.clone(),
+            position: Position { x: 800.0, y: 300.0 },
+        }];
+    }
+    let (pages, links) = (document.pages().to_vec(), document.links().to_vec());
+    let document = Document::paged("Agence", pages, devices, links).unwrap();
+    let beyond = Arc::new(document.clone()).on_page(1);
+    let leads = &beyond.beyond().unwrap().leads;
+    assert!(leads.iter().all(|lead| lead.page.name == SHOWN[1]), "{leads:?}");
+    for format in WITH_PAGES {
+        let made = of(&document, without(format, NOTHING, &[0, 2]), 1);
+        let all = all_of(&made.bytes);
+        assert!(is_in(&all, SHOWN[1]) && !is_in(&all, "Accueil"), "{format:?}");
+        assert_eq!(
+            made.changes[0], "1 renvoi nomme une page non cochée",
+            "{format:?}"
+        );
+    }
 }
 
 /// Un dessin trop gros dit quoi faire, et moins de pages suffisent.

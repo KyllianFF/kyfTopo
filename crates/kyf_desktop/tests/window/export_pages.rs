@@ -289,7 +289,15 @@ fn les_images_des_pages_s_ecrivent_si_on_les_demande() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     type Act = fn(HarnessBuilder<App>) -> Bench;
     let drawio = |builder| open(builder, joined(), (DRAWIO, "draw.io"));
-    let scenes: [(&str, Act); 11] = [
+    let scenes: [(&str, Act); 12] = [
+        ("w12-kyftopo", |builder| {
+            let mut bench = siege(builder);
+            let path = bench.file("Reseau du siege.kyftopo", joined());
+            bench.open(&[&path]);
+            settle(&mut bench.window);
+            begin(&mut bench);
+            bench
+        }),
         ("w1-drawio", drawio),
         ("w2-visio-pages", |builder| {
             let mut bench = open(builder, joined(), (VISIO, "Visio (.vsdx)"));
@@ -381,6 +389,32 @@ fn les_images_des_pages_s_ecrivent_si_on_les_demande() {
             }
         }
     }
+}
+
+/// Étroite, la liste va jusqu'aux boutons tant que rien n'est masqué : la place de « Restent lisibles » ne se garde qu'avec la phrase. Les
+/// boutons ne bougent pas quand elle vient.
+#[test]
+fn la_liste_va_jusqu_aux_boutons() {
+    let mut bench = open(
+        builder(Theme::Light, [470.0, 540.0], 1.0),
+        joined(),
+        (VISIO, "Visio (.vsdx)"),
+    );
+    leave_one(&mut bench);
+    let more = more(&bench.window);
+    press(&mut bench, &more);
+    let button = last(&bench.window, CHOOSE).rect();
+    let low = last(&bench.window, texts::FEWER).rect().bottom();
+    assert!(button.top() - low < 50.0, "{} de vide", button.top() - low);
+    hide(&mut bench, "noms d'équipements");
+    assert_eq!(last(&bench.window, CHOOSE).rect(), button);
+    let nodes = bench.window.root().children_recursive();
+    let mut lines = nodes.filter(|node| {
+        let said = node.accesskit_node().value();
+        said.is_some_and(|said| said.starts_with("Restent lisibles"))
+    });
+    let line = lines.next().unwrap().rect();
+    assert!(line.bottom() <= button.top(), "{line:?}");
 }
 
 /// L'anneau du clavier autour des pages se voit en entier, même en haut de ce qui défile.

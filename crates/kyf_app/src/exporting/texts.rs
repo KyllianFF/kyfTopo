@@ -324,9 +324,19 @@ pub(super) const REPLACED: &str =
     "les valeurs masquées sont remplacées pour de bon\u{a0}: le rouvrir ne les rend pas";
 
 /// Ce qu'il faut savoir d'un fichier de kyfTopo. `hides` : il a des adresses que son plan ne montre pas.
-/// `has_images` : ses notes ont des images.
-pub(super) fn kept(is_masked: bool, has_more: bool, hides: bool, has_images: bool) -> Vec<String> {
+/// `has_images` : ses notes ont des images. `pages` : combien il en a.
+pub(super) fn kept(
+    is_masked: bool,
+    has_more: bool,
+    hides: bool,
+    has_images: bool,
+    pages: usize,
+) -> Vec<String> {
     let mut all = Vec::new();
+    // En premier : plus bas, la ligne pourrait se replier.
+    if pages > 1 {
+        all.push(EVERY_PAGE.to_owned());
+    }
     if hides {
         all.push(HIDDEN.to_owned());
     }
@@ -354,7 +364,7 @@ pub(super) fn one_page(name: &str) -> String {
 pub(super) const AS_TEXT: &str = "les réglages de port et de VLAN deviennent du texte";
 /// Ce qu'un dessin a de plus que le plan.
 pub(super) const WITH_LEGEND: &str = "une légende des VLAN s'ajoute sous le plan";
-/// Le fichier pour kyfRev d'un schéma de plusieurs pages : il ne s'en laisse aucune.
+/// Le fichier de kyfTopo ou pour kyfRev d'un schéma de plusieurs pages : il ne s'en laisse aucune.
 pub const EVERY_PAGE: &str = "toutes les pages y sont";
 
 /// Ce que les étiquettes ne disent pas, et qui manque donc à un dessin.

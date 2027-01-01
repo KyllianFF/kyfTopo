@@ -63,7 +63,9 @@ Un câble dont l'autre bout est ailleurs devient un renvoi : un trait et un cadr
 
 **Une seule exception** : un renvoi vers une page non cochée garde le nom de l'équipement d'en face et celui de sa page. La page cochée les montre à l'écran ; sans eux, le câble n'irait nulle part. L'avertissement le dit en premier, une fois, avec leur nombre : « 2 renvois nomment des pages non cochées ». « Masquer les noms » les remplace tous les deux, la page par « Page 3 ».
 
-kyfTopo, kyfRev et le tableau n'ont pas de pages à cocher : ils les écrivent toutes.
+L'exception s'arrête là où l'on peut s'en passer : si l'équipement d'en face est aussi sur une page cochée, le renvoi mène à celle-là, avec son lien, et la page non cochée ne se nomme pas. À l'écran, il pouvait nommer l'autre.
+
+kyfTopo, kyfRev et le tableau n'ont pas de pages à cocher : ils les écrivent toutes, et la fenêtre le dit.
 
 `write_pages` ne sait rien masquer, exprès : un renvoi nomme un équipement d'une autre page, donc le schéma entier se masque avant que l'on prenne ses pages.
 

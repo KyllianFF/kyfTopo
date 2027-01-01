@@ -8,7 +8,8 @@ use super::{Format, Wish, mask};
 use crate::following::Passing;
 use crate::review::{VlanSet, voice};
 use kyf_model::{
-    Aggregate, Device, Document, Interface, ModelError, ObjectId, Page, PortVlans, Vlan, VlanId, VlanList,
+    Aggregate, Device, Document, Interface, Link, ModelError, ObjectId, Page, PortVlans, Presence, Vlan,
+    VlanId, VlanList,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -58,6 +59,7 @@ pub(super) fn reduced(
     let links: Vec<_> = links.cloned().collect();
     let ends = links.iter().flat_map(|link| [&link.a.device, &link.b.device]);
     let faced: HashSet<&ObjectId> = ends.filter(|id| !is_kept(id)).collect();
+    let told = told(document, &links, &faced);
 
     let (mut own, mut apart) = (VlanSet::default(), VlanSet::default());
     for (device, vlans) in written(document) {
@@ -98,7 +100,9 @@ pub(super) fn reduced(
     };
     let devices = document.devices().iter().filter_map(|device| {
         if is_kept(&device.id) {
-            return Some(device.clone());
+            // Un renvoi mène ainsi à une page qui sort, dès qu'il y en a une.
+            let pages = document.pages_of(device).filter(|page| !left.contains(page));
+            return Some(placed(document, device, pages));
         }
         let ports = device.interfaces.iter().map(|port| Interface {
             name: String::new(),
@@ -107,11 +111,12 @@ pub(super) fn reduced(
             vlans: vlans(&device.id, port),
             ..port.clone()
         });
-        faced.contains(&device.id).then(|| Device {
+        let pages = told.get(&device.id)?.iter().copied();
+        Some(Device {
             address: None,
             details: None,
             interfaces: ports.collect(),
-            ..device.clone()
+            ..placed(document, device, pages)
         })
     });
     let devices = devices.collect();
@@ -160,6 +165,48 @@ pub(super) fn reduced(
     let objects = (devices, links);
     let made = mask::rebuilt(document, pages.collect(), objects, groups, declared, drawn)?;
     Ok(Arc::new(made))
+}
+
+/// Les pages que nomment à l'écran les renvois vers ces équipements : voir [`kyf_model::Lead::page`]. Le fichier n'en nomme pas d'autres.
+fn told<'a>(
+    document: &Document,
+    links: &[Link],
+    faced: &HashSet<&'a ObjectId>,
+) -> HashMap<&'a ObjectId, BTreeSet<usize>> {
+    let mut all: HashMap<&ObjectId, BTreeSet<usize>> = HashMap::new();
+    for link in links {
+        for (to, from) in [(&link.a, &link.b), (&link.b, &link.a)] {
+            let (Some(id), Some(from)) = (faced.get(&to.device), document.device(&from.device)) else {
+                continue;
+            };
+            let Some(to) = document.device(id) else { continue };
+            let both = document.pages_of(to);
+            let both = both.filter(|page| document.place_on(from, *page).is_some());
+            let page = both.min().or_else(|| document.pages_of(to).min());
+            all.entry(id).or_default().extend(page);
+        }
+    }
+    all
+}
+
+/// Cet équipement sur ces seules pages, à sa place sur chacune.
+fn placed(document: &Document, device: &Device, pages: impl Iterator<Item = usize>) -> Device {
+    let places = pages.filter_map(|rank| {
+        Some(Presence {
+            page: document.pages().get(rank)?.id.clone(),
+            position: document.place_on(device, rank)?,
+        })
+    });
+    let mut places = places.collect::<Vec<_>>().into_iter();
+    let Some(first) = places.next() else {
+        return device.clone();
+    };
+    Device {
+        position: first.position,
+        page: Some(first.page),
+        elsewhere: places.collect(),
+        ..device.clone()
+    }
 }
 
 /// Ce que note chaque port et chaque agrégat, et l'équipement qui le porte.

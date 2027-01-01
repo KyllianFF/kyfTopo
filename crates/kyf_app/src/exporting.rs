@@ -393,7 +393,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
                 let is_newer = saving.kept.is_locked() && saving.not_yet.is_none();
                 let has_more = is_newer || saving.kept.has_unknown();
                 let has_images = original.notes().iter().any(|note| note.image.is_some());
-                (bytes, texts::kept(is_masked, has_more, hides, has_images))
+                (
+                    bytes,
+                    texts::kept(is_masked, has_more, hides, has_images, whole.page_count()),
+                )
             }
         }
         Format::DrawIo | Format::Visio => {

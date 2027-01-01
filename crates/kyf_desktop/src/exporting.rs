@@ -123,7 +123,8 @@ struct Place {
     listed: f32,
     /// Jusqu'où elle peut descendre.
     lowest: f32,
-    /// La hauteur gardée en bas pour dire ce qui reste lisible, case cochée ou non : la cocher ne pousse rien.
+    /// La hauteur de la phrase sur ce qui reste lisible : en bas, toujours en vue, si une case est cochée ; sinon un vide après la
+    /// dernière case, qui défile avec elle. La cocher ne pousse donc rien.
     foot: f32,
     /// L'avertissement du format montre tout.
     fold: fold::Fold,
@@ -693,15 +694,23 @@ impl Exporting {
         })
     }
 
-    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`].
-    fn above_stays(&mut self, ui: &Ui, place: Rect) -> Rect {
-        let Some(Ok(made)) = &self.made else { return place };
-        if !made.wish.hides() && made.addresses + made.names + made.numbers == 0 {
-            return place;
+    /// La place que laisse, au-dessus d'elle, la phrase sur ce qui n'est pas masqué : voir [`Self::stays`]. Puis le vide à laisser après
+    /// la dernière case, tant que la phrase n'est pas là.
+    fn above_stays(&mut self, ui: &Ui, place: Rect) -> (Rect, f32) {
+        let Some(Ok(made)) = &self.made else {
+            return (place, 0.0);
+        };
+        let hides = made.wish.hides();
+        if !hides && made.addresses + made.names + made.numbers == 0 {
+            return (place, 0.0);
         }
         let height = lines(ui, &made.stays, place.width());
         self.place.foot = self.place.foot.max(height + STAYS);
-        place.with_max_y(place.bottom() - self.place.foot)
+        if hides {
+            (place.with_max_y(place.bottom() - self.place.foot), 0.0)
+        } else {
+            (place, self.place.foot)
+        }
     }
 
     /// Dès qu'une case est cochée, ce qui n'est pas masqué : juste sous les cases, et toujours en vue. `above` : la place au-dessus.
@@ -740,7 +749,7 @@ impl Exporting {
         before: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let whole = place.size();
-        let place = self.above_stays(ui, place);
+        let (place, spare) = self.above_stays(ui, place);
         let mut notice = 0.0;
         if let Some(Ok(made)) = &self.made
             && !made.left.is_empty()
@@ -771,7 +780,7 @@ impl Exporting {
                 }
                 self.backdrop(ui, palette);
             }
-            self.values(ui, palette, place.top());
+            self.values(ui, palette, place.top(), spare);
             let is_made = matches!(self.made, Some(Ok(_)));
             if is_made && self.place.preview.is_none_or(|(_, own)| own != whole) {
                 let room = under.height() - (ui.min_rect().height() - preview);
@@ -1090,8 +1099,8 @@ impl Exporting {
     }
 
     /// Ce que le fichier montre, et ce qui s'y masque.
-    /// `top` : le haut de la partie droite.
-    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32) {
+    /// `top` : le haut de la partie droite. `spare` : le vide à laisser dessous.
+    fn values(&mut self, ui: &mut Ui, palette: &Palette, top: f32, spare: f32) {
         let Some(Ok(made)) = &self.made else { return };
         title(ui, palette, texts::shows(made.wish.format), "");
         let mut wish = self.wish.clone();
@@ -1122,14 +1131,19 @@ impl Exporting {
                 self.place.rows[rank] = line.rect.top() - top;
                 // Une case que la souris touche se voit déjà, et une case tenue à sa place ne défile pas d'elle-même.
                 let by_mouse = ui.input(|input| input.pointer.any_down() || input.pointer.any_released());
-                if self.place.held.is_none() && !by_mouse {
-                    into_view(&line);
+                if self.place.held.is_none() && !by_mouse && line.gained_focus() {
+                    // Avec la place de la phrase : elle viendra dessous, sans la pousser.
+                    ui.scroll_to_rect(line.rect.with_max_y(line.rect.bottom() + spare), None);
                 }
                 if line.clicked() {
                     *is_hidden = !*is_hidden;
                     self.place.ticked = Some(rank);
                     pressed = Some(rank);
                 }
+            }
+            if spare > 0.0 {
+                // `add_space` n'agrandirait pas ce qui défile.
+                ui.allocate_exact_size(vec2(1.0, spare), Sense::hover());
             }
         });
         if is_empty {
