@@ -1,6 +1,6 @@
 use super::*;
 use crate::drawio::Detailed;
-use kyf_model::{MAX_ALL_INTERFACES, VlanId};
+use kyf_model::{Lacp, MAX_ALL_INTERFACES, VlanId};
 
 const SAMPLES: [&[u8]; 6] = [
     include_bytes!("../../../../../assets/samples/siege.json"),
@@ -88,6 +88,8 @@ fn chaque_page_devient_un_schema() {
             panic!("agrégat perdu");
         };
         assert_eq!((aggregate.name.as_str(), aggregate.members.len()), ("Po1", 2));
+        // Le même sur les deux pages de son équipement.
+        assert_eq!(aggregate.lacp, Some(Lacp::Active));
     }
     // Le port d'un câble dessiné sur une autre page reste pris.
     let port = |document: &Document, device: &str, rank: usize| {
@@ -130,7 +132,6 @@ fn chaque_page_dit_ce_qui_y_manque() {
             (Reason::StrayObject, 1),
             (Reason::CableToOtherPage, 1),
             (Reason::EmptyAggregate, 1),
-            (Reason::Details(Detailed::Aggregates), 1),
             (Reason::Details(Detailed::Vlans), 1),
         ]
     );

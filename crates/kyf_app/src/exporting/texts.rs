@@ -367,6 +367,17 @@ pub(super) fn changes(report: &Report) -> Vec<String> {
     all
 }
 
+/// Les agrégats dont la négociation vient d'une version plus récente : un dessin ne la porte pas.
+pub(super) fn newer_negotiations(number: usize) -> Option<String> {
+    (number > 0).then(|| {
+        many(
+            number,
+            "agrégat perd sa négociation, écrite par une version plus récente",
+            "agrégats perdent leur négociation, écrite par une version plus récente",
+        )
+    })
+}
+
 /// Ce qu'il faut savoir d'une image. `pixels` : la taille d'un PNG, et vrai si elle a été réduite. `waiting` : les étiquettes qui n'ont pas
 /// trouvé leur place. `cut` : les noms d'équipements coupés, que rien n'y montre en entier : une image n'a pas de survol.
 pub(super) fn pictured(
@@ -435,6 +446,10 @@ fn said(loss: Loss, number: usize) -> Option<String> {
         Loss::Aggregate => all(
             "agrégat devient un dessin et du texte",
             "agrégats deviennent un dessin et du texte",
+        ),
+        Loss::Negotiation => all(
+            "agrégat n'y dit plus s'il est en LACP ou statique",
+            "agrégats n'y disent plus s'ils sont en LACP ou statiques",
         ),
         Loss::WaitingLabel => all(
             "étiquette sans place sur le plan ne se voit pas, mais reste dans les données du câble",

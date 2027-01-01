@@ -70,7 +70,7 @@ impl Dice {
     fn bundling(&mut self, document: &Document) -> Command {
         let bundle = self.bundle(document);
         let name = self.one(&["Po1", "po1", "Po2", "", "LAG"]).to_owned();
-        let lacp = self.one(&[None, Some(Lacp::Active), Some(Lacp::Passive)]);
+        let lacp = self.one(&[None, Some(Lacp::Active), Some(Lacp::Passive), Some(Lacp::Static)]);
         match self.roll(6) {
             0 => {
                 let chosen = self.objects(document);

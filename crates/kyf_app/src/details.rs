@@ -17,8 +17,9 @@ mod vlans;
 pub use aggregate::port_notes;
 pub use bundle::{
     BUNDLE_NAME, BUNDLES, BundleLine, CableLine, Cables, MEMBERS, Member, NEGOTIATION, NEGOTIATIONS,
-    NEW_NEGOTIATIONS, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United, already, bundles, cables,
-    entry_notice, members, turn_member, unbundled, unite_cables, unite_ports, united,
+    NEW_NEGOTIATIONS, NEWER_NEGOTIATION, NOT_NOW, UNBUNDLE, UNITE, UNITE_NOW, Union, UnionEnd, United,
+    already, bundles, cables, entry_notice, members, turn_member, unbundled, unite_cables, unite_ports,
+    united,
 };
 pub use cable::{
     CableDetails, CableEnd, CableVlans, NamedVlan, PortSpeed, Shared, WRITES_BOTH, cable, more_vlans,

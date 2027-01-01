@@ -371,6 +371,10 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
             names = report.shown.devices;
             has_numbers = report.shown.numbers > 0;
             let mut changes = texts::changes(&report);
+            // Le document la dit non précisée : ce qui écrit ne peut pas la compter.
+            let newer = original.aggregates().iter();
+            let newer = newer.filter(|group| !saving.kept.unknown_negotiation(&group.id).is_empty());
+            changes.extend(texts::newer_negotiations(newer.count()));
             changes.extend(has_details(original).then(|| texts::NO_DETAILS.to_owned()));
             (bytes, changes)
         }

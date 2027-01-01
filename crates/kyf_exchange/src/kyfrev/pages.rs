@@ -328,6 +328,8 @@ fn reason(omission: Omission) -> Option<Reason> {
         Omission::Relations => Reason::Relation,
         Omission::Aggregates => Reason::EmptyAggregate,
         Omission::ShortenedAggregates => Reason::ShortenedAggregate,
+        Omission::GuessedNegotiations => Reason::GuessedNegotiation,
+        Omission::UnsaidNegotiations => Reason::UnsaidNegotiation,
         Omission::LostMembers => Reason::LostMember,
         Omission::UnknownMedia => Reason::UnknownMedium,
         Omission::StrayObjects => Reason::StrayObject,

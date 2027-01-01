@@ -102,10 +102,14 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Masquer les noms ou les adresses à l'export masque aussi les numéros de série et d'inventaire, membres de pile compris, dans tous les formats. Le fichier de kyfTopo et le tableau ont une case pour les garder. La phrase sous les cases nomme ce qui se lit encore : modèles, systèmes et leurs versions, lieux.
 - L'export dit ce que le fichier ne contient pas.
 - Un câble choisi s'ouvre dans le tiroir : ses deux bouts, ses VLAN, son support, son débit et son tracé.
-- Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif ou statique. Un port qui change de VLAN en y entrant est annoncé.
+- Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif, statique, ou « Non précisé » tant que personne ne l'a choisi. Un port qui change de VLAN en y entrant est annoncé.
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
 - « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
+- Un schéma repris de kyfRev garde ses agrégats en LACP, actif ou passif. Le compte rendu les disait perdus. Il dit maintenant combien ont été notés actifs faute de précision, et combien kyfRev disait statiques d'office.
+- Une négociation écrite par une version plus récente de kyfTopo se dit, et demeure tant que l'on n'en choisit pas une autre. Un export qui la perd le dit.
+- Exporter en draw.io ou en Visio dit combien d'agrégats n'y disent plus s'ils sont en LACP ou statiques.
+- Dans un fichier `.kyftopo`, `docs/format` réserve le nom `network` au réseau à venir, conseille `x-` aux autres programmes, dit où s'écrit le VLAN d'une interface de VLAN ou d'une sous-interface, et qu'un tunnel est une relation, pas un câble. Cette version garde ces réglages sans les montrer.
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
 - En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.

@@ -261,13 +261,15 @@ texts!(VlanDetails: 2 {
     description = "description", MAX_DETAIL;
 } subnets);
 
-/// Comment un agrégat se négocie. Sans ce choix, il est statique.
+/// Comment un agrégat se négocie. Sans ce choix, on ne sait pas : rien ne dit qu'il est statique.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lacp {
     /// Il propose.
     Active,
     /// Il attend que l'autre bout propose.
     Passive,
+    /// Il ne négocie rien : ses ports sont réunis d'office.
+    Static,
 }
 
 /// La façon de regarder un schéma.
