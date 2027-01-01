@@ -33,6 +33,8 @@ const STEPS: [f64; 15] = [
 ];
 /// Ce que coûte une place : sur un équipement, sur un autre renvoi, sur un câble, du mauvais côté.
 const COSTS: [f64; 4] = [100.0, 50.0, 10.0, 5.0];
+/// Le premier écart essayé, en part de la largeur du peigne.
+const ASIDE: f64 = 0.5;
 /// Ce que coûte un peigne décalé : changer de côté passe avant.
 const SHIFTED: f64 = 7.0;
 /// Objets et cases lus, au plus. Au-delà, un renvoi se pose du côté voulu sans regarder.
@@ -186,6 +188,17 @@ fn comb(body: &Body, all: &[&Said], up: bool, shift: f64) -> Vec<Exit> {
     exits
 }
 
+/// La largeur qu'ils prennent côte à côte.
+fn wide(exits: &[Exit]) -> f64 {
+    let widths = exits.iter().map(|exit| exit.size(Form::Full, true).x);
+    exits.len() as f64 * BETWEEN + widths.sum::<f64>()
+}
+
+/// De combien un peigne de cette largeur s'écarte pour laisser passer les câbles de son équipement.
+fn step_aside(width: f64, share: f64) -> f64 {
+    share * (width + 48.0)
+}
+
 /// Le plan, vu par un renvoi qui cherche sa place.
 struct Field {
     bodies: Vec<Rect>,
@@ -268,13 +281,8 @@ impl Field {
         if best.0 == 0.0 {
             return best;
         }
-        let width: f64 = all.len() as f64 * BETWEEN
-            + best
-                .1
-                .iter()
-                .map(|exit| exit.size(Form::Full, true).x)
-                .sum::<f64>();
-        for shift in [0.5, -0.5, 0.85, -0.85].map(|share| share * (width + 48.0)) {
+        let width = wide(&best.1);
+        for shift in [ASIDE, -ASIDE, 0.85, -0.85].map(|share| step_aside(width, share)) {
             let exits = comb(body, all, up, shift);
             let cost = self.cost(&exits, own) + SHIFTED + shift.abs() / 1_000.0;
             if cost < best.0 && self.left > 0 {
@@ -374,6 +382,21 @@ const CELLS: f64 = 256.0;
 /// Places dans les cases de la grille des câbles, au plus.
 const MAX_ENTRIES: usize = 4_000_000;
 
+/// Ce que disent les renvois de chaque équipement qui en a, avec son rang, dans l'ordre des [`Beyond::leads`].
+fn said(document: &Document, beyond: &Beyond, texts: &Texts) -> Vec<(usize, Vec<Said>)> {
+    let vlans = leaving_vlans(&beyond.document, texts.signs.as_deref());
+    let all = beyond.leads.chunk_by(|a, b| a.device == b.device);
+    all.filter_map(|leads| {
+        let own = document.rank(&leads.first()?.device)?;
+        let level = level(&document.devices().get(own)?.kind);
+        let said = leads
+            .iter()
+            .map(|lead| Said::new(lead, beyond, level, |link| vlans(link).filter(|_| texts.cables)));
+        Some((own, said.collect()))
+    })
+    .collect()
+}
+
 /// Les renvois de cette page, dans l'ordre de ses [`Beyond::leads`]. Leur étiquette de VLAN suit `texts`.
 pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Vec<Exit> {
     let Some(beyond) = document.beyond() else {
@@ -381,23 +404,54 @@ pub fn place(document: &Document, cables: &[Cable], texts: &Texts) -> Vec<Exit> 
     };
     let bodies: Vec<Body> = document.devices().iter().map(Body::new).collect();
     let mut field = Field::new(&bodies, cables);
-    let vlans = leaving_vlans(&beyond.document, texts.signs.as_deref());
     let mut placed = Vec::with_capacity(beyond.leads.len());
-    for leads in beyond.leads.chunk_by(|a, b| a.device == b.device) {
-        let own = leads.first().and_then(|lead| document.rank(&lead.device));
-        let Some((own, device)) = own.and_then(|own| Some((own, document.devices().get(own)?))) else {
-            continue;
-        };
-        let level = level(&device.kind);
-        let said: Vec<Said> = leads
-            .iter()
-            .map(|lead| Said::new(lead, beyond, level, |link| vlans(link).filter(|_| texts.cables)))
-            .collect();
+    for (own, said) in said(document, beyond, texts) {
         let mut exits = field.settle(&bodies[own], own, &said);
         field.grow(&mut exits, own);
         placed.append(&mut exits);
     }
     placed
+}
+
+/// La place que les renvois d'un équipement demandent pour tout dire à 100 %, au-dessus de lui et au-dessous. De chaque côté, celle du
+/// peigne droit et celle du peigne écarté d'un cran : ses câbles passent alors à côté.
+pub(crate) struct Room {
+    /// Le rang de l'équipement.
+    pub device: usize,
+    /// Au-dessus.
+    pub up: Option<Rect>,
+    /// Au-dessous.
+    pub down: Option<Rect>,
+}
+
+/// Celle de chaque équipement qui a des renvois, là où il est.
+pub(crate) fn rooms(document: &Document, texts: &Texts) -> Vec<Room> {
+    let Some(beyond) = document.beyond() else {
+        return Vec::new();
+    };
+    let all = said(document, beyond, texts).into_iter();
+    all.map(|(device, said)| {
+        let body = Body::new(&document.devices()[device]);
+        let room = |up: bool| {
+            let own: Vec<&Said> = said.iter().filter(|said| said.is_up == up).collect();
+            if own.is_empty() {
+                return None;
+            }
+            let straight = comb(&body, &own, up, 0.0);
+            let aside = comb(&body, &own, up, step_aside(wide(&straight), ASIDE));
+            let frames = straight.iter().chain(&aside).flat_map(|exit| {
+                let frame = exit.area(Form::Full, 1.0).expand(MARGIN);
+                [frame].into_iter().chain(exit.tag_area(1.0))
+            });
+            frames.reduce(|all, one| all.union(&one))
+        };
+        Room {
+            device,
+            up: room(true),
+            down: room(false),
+        }
+    })
+    .collect()
 }
 
 #[cfg(test)]
