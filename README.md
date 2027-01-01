@@ -32,6 +32,6 @@ Voir [CONTRIBUTING.md](CONTRIBUTING.md) et [les règles de conduite](CODE_OF_CON
 
 ## Licence
 
-[MIT](LICENSE). Les polices Atkinson Hyperlegible Next et Mono sont sous licence OFL ([Next](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt), [Mono](assets/fonts/OFL-AtkinsonHyperlegibleMono.txt)). Une partie des icônes au trait suit le dessin de [Lucide](assets/icons/ISC-Lucide.txt), sous licence ISC, en partie issu de Feather (MIT).
+[MIT](LICENSE). Les polices Atkinson Hyperlegible Next et Mono sont sous licence OFL ([Next](assets/fonts/OFL-AtkinsonHyperlegibleNext.txt), [Mono](assets/fonts/OFL-AtkinsonHyperlegibleMono.txt)). Une partie des icônes au trait suit le dessin de [Lucide](assets/icons/ISC-Lucide.txt), sous licence ISC, en partie issu de Feather (MIT). Les licences de tout ce que contient le programme Windows sont dans [docs/AVIS-DE-LICENCE.txt](docs/AVIS-DE-LICENCE.txt).
 
 Projet indépendant, sans lien avec Cisco, Microsoft ni draw.io.
