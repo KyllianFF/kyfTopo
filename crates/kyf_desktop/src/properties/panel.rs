@@ -36,7 +36,7 @@ const COUNT: f32 = 4.0;
 /// Marges du corps, puis entre deux rangées, et entre un libellé et son champ.
 pub(super) const BODY_PAD: Vec2 = vec2(12.0, 11.0);
 const ROWS: f32 = 9.0;
-const UNDER_LABEL: f32 = 3.0;
+pub(super) const UNDER_LABEL: f32 = 3.0;
 /// Un équipement dont la place ne bouge pas.
 const LOCKED: &str = "Verrouillé";
 /// Le bouton « ··· », et sa liste.
@@ -397,7 +397,11 @@ impl Properties {
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if std::mem::take(&mut self.resets) {
             scroll = scroll.vertical_scroll_offset(0.0);
+        } else if self.ports.shift != 0.0 {
+            let offset = self.offset + self.ports.shift;
+            scroll = scroll.vertical_scroll_offset(offset.max(0.0));
         }
+        self.ports.shift = 0.0;
         let out = scroll.show(&mut child, |ui| {
             let margin = egui::Margin::symmetric(BODY_PAD.x as i8 - 1, BODY_PAD.y as i8);
             egui::Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -408,10 +412,12 @@ impl Properties {
                 }
                 match self.tab {
                     Tab::Network => self.network(ui, see, (device, own), asks),
+                    Tab::Ports => self.ports(ui, see, device, asks),
                     _ => self.general(ui, see, (device, own), asks),
                 }
             });
         });
+        self.offset = out.state.clamped_offset().y;
         scroll_edge(&child, see.palette, &out);
     }
 
@@ -483,7 +489,7 @@ impl Properties {
         let enters = match &self.enters {
             Some(Enter::First) => true,
             Some(Enter::Own(own)) => *own == row.field,
-            Some(Enter::Add) | None => false,
+            Some(Enter::Add | Enter::Press(_) | Enter::At(_)) | None => false,
         };
         let enters = enters && !ui.is_sizing_pass();
         if enters {
@@ -624,7 +630,8 @@ impl Properties {
             (active.rect, active.is_shown) = (rect, true);
             let is_left = !response.has_focus() && !enters;
             self.active = Some(active);
-            if is_left {
+            // Celui des ports choisis attend sous eux.
+            if is_left && !row.field.is_shared() {
                 asks.extend(self.leave(ui.ctx(), 0).map(Ask::Write));
             }
         }
@@ -641,7 +648,7 @@ fn forget(ui: &Ui, id: Id) {
 }
 
 /// Annuler ou rétablir.
-fn is_step(event: &Event) -> bool {
+pub(super) fn is_step(event: &Event) -> bool {
     matches!(event, Event::Key { key: Key::Z | Key::Y, pressed: true, modifiers, .. } if modifiers.command)
 }
 

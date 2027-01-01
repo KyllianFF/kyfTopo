@@ -1,9 +1,12 @@
 //! Régler des ports : leur nom, leur débit, s'ils sont coupés, et leurs VLAN.
 
 use crate::device::{port, replaced};
-use crate::{PortSetting, Refusal, Side, Transaction, VlanSetting, device};
+use crate::{
+    Ids, PortSetting, PortUse, Refusal, Report, Side, Transaction, VlanSetting, add, device, free_name,
+};
 use kyf_model::{
-    Aggregate, Change, Device, Document, End, MAX_SHORT_TEXT, ObjectId, Patch, PortMode, PortVlans, one_line,
+    Aggregate, Change, Counted, Device, Document, End, Interface, MAX_INTERFACES, MAX_SHORT_TEXT, ObjectId,
+    Patch, PortKind, PortMode, PortVlans, one_line,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -32,6 +35,98 @@ pub fn rename(
     }
     own.name = name;
     Ok(replaced(rank, before, after))
+}
+
+/// Un port libre, à la suite des autres.
+pub fn add(document: &Document, id: &ObjectId, ids: &mut Ids) -> Result<Transaction, Refusal> {
+    let (rank, before) = device(document, id)?;
+    if before.interfaces.len() >= MAX_INTERFACES {
+        return Err(Refusal::TooMany {
+            what: Counted::Interfaces,
+            most: MAX_INTERFACES,
+        });
+    }
+    add::room(document, &[(Counted::Interfaces, 1)])?;
+    let mut taken = Ids::taken(document);
+    taken.extend(before.interfaces.iter().map(|port| port.id.clone()));
+    let new = Interface {
+        kind: usual_kind(before),
+        ..Interface::new(
+            ids.draw("i", &mut taken),
+            next_name(before).unwrap_or_else(|| free_name(before)),
+        )
+    };
+    let port = Some(new.id.clone());
+    let mut after = before.clone();
+    after.interfaces.push(new);
+    Ok(Transaction {
+        report: Report {
+            port,
+            ..Report::default()
+        },
+        ..replaced(rank, before, after)
+    })
+}
+
+/// Le nom qui suit celui du dernier port numéroté : « 1/29 » après « 1/28 ». `None` : aucun ne l'est.
+fn next_name(device: &Device) -> Option<String> {
+    let (start, number) = device.interfaces.iter().rev().find_map(|port| {
+        let start = port.name.trim_end_matches(|sign: char| sign.is_ascii_digit());
+        let number: u64 = port.name.get(start.len()..)?.parse().ok()?;
+        Some((start, number))
+    })?;
+    let names: HashSet<&str> = device.interfaces.iter().map(|port| port.name.as_str()).collect();
+    let next = (number.checked_add(1)?..=u64::MAX).map(|number| format!("{start}{number}"));
+    let mut free = next.filter(|name| !names.contains(name.as_str()));
+    free.next().filter(|name| name.chars().count() <= MAX_SHORT_TEXT)
+}
+
+/// Le genre de la plupart de ses ports ; à égalité, celui du premier. Le Wi-Fi ne compte pas : il n'a pas de prise.
+fn usual_kind(device: &Device) -> PortKind {
+    let kinds = || device.interfaces.iter().map(|port| port.kind);
+    let count = |kind| kinds().filter(|one| *one == kind).count();
+    let mut best = (PortKind::default(), 0);
+    let mut seen: Vec<PortKind> = Vec::new();
+    for kind in kinds().filter(|kind| *kind != PortKind::Radio) {
+        if !seen.contains(&kind) {
+            seen.push(kind);
+            let count = count(kind);
+            if count > best.1 {
+                best = (kind, count);
+            }
+        }
+    }
+    best.0
+}
+
+/// Ce qui retient ce port ; `None` : il peut partir. Le retirer emporterait sinon un bout de câble, ou un port de l'agrégat.
+pub fn port_use(document: &Document, device: &ObjectId, port: &Interface) -> Option<PortUse> {
+    let is_here = |end: &End| end.device == *device && end.interface.as_ref() == Some(&port.id);
+    let other = document.links().iter().find_map(|link| {
+        let other = is_here(&link.a).then_some(&link.b);
+        other.or_else(|| is_here(&link.b).then_some(&link.a))
+    });
+    if let Some(other) = other {
+        let other = document.device(&other.device);
+        return Some(PortUse::Cable(
+            other.map_or_else(String::new, |other| other.name.clone()),
+        ));
+    }
+    if port.wired_elsewhere {
+        return Some(PortUse::OtherPage);
+    }
+    vlan_owner(document, device, &port.id).map(|one| PortUse::Bundle(one.name.clone()))
+}
+
+pub fn remove(document: &Document, id: &ObjectId, port_id: &ObjectId) -> Result<Transaction, Refusal> {
+    let (rank, before) = device(document, id)?;
+    let which = port(before, port_id)?;
+    let mut after = before.clone();
+    let own = after.interfaces.remove(which);
+    match port_use(document, id, &own) {
+        Some(by) => Err(Refusal::PortInUse { port: own.name, by }),
+        None => Ok(replaced(rank, before, after)),
+    }
 }
 
 /// Le même réglage pour tous ces ports, d'un seul pas.

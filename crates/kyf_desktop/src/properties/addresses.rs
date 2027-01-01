@@ -13,8 +13,8 @@ use crate::widgets::{
     enter_field, scroll_edge, scroll_style, written,
 };
 use eframe::egui::{
-    Color32, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder,
-    Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Color32, FontId, Id, Key, Modifiers, Popup, PopupCloseBehavior, Rect, ScrollArea, Sense, Stroke, Ui,
+    UiBuilder, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use kyf_app::addresses::AddressBook;
 use kyf_app::details::{self, BarePort, DeviceDetails};
@@ -213,17 +213,23 @@ impl Properties {
         (ports, own.ports_note)
     }
 
-    /// Les phrases à montrer sous ce champ de l'onglet Réseau : celles de l'image d'avant tant qu'un bouton est enfoncé.
+    /// Les phrases à montrer sous ce champ : celles de l'image d'avant tant qu'un bouton est enfoncé.
     pub(super) fn steady(&mut self, ui: &Ui, field: &Entry, notes: Vec<Note>) -> Vec<Note> {
-        let Some(laid) = self.network.laid.as_mut().filter(|_| *field != Entry::Name) else {
-            return notes;
+        let kept = match field {
+            Entry::Name => None,
+            Entry::Address | Entry::PortAddress(_) => {
+                let laid = self.network.laid.as_mut();
+                laid.map(|laid| &mut laid.notes)
+            }
+            _ => Some(&mut self.ports.notes),
         };
+        let Some(kept) = kept else { return notes };
         if ui.input(|input| input.pointer.any_down())
-            && let Some(before) = laid.notes.get(field)
+            && let Some(before) = kept.get(field)
         {
             return before.clone();
         }
-        laid.notes.insert(field.clone(), notes.clone());
+        kept.insert(field.clone(), notes.clone());
         notes
     }
 
@@ -291,7 +297,7 @@ impl Properties {
         let place = whole.with_min_x(left).with_max_x(whole.right() - CROSS - BETWEEN);
         let named = details::whole_port_name(name);
         let room = Rect::from_min_size(whole.min, vec2(column, whole.height()));
-        let short = shortened(ui, &named, column);
+        let short = shortened(ui, &named, column, &regular(TEXT));
         let (font, color) = (regular(TEXT), palette.ink);
         written(
             ui,
@@ -600,8 +606,14 @@ fn breadth(ui: &Ui, name: &str) -> f32 {
 }
 
 /// Ce nom de port sans son milieu, s'il est trop long : « GigabitEthernet1/0/24 » et le suivant ne diffèrent que par la fin.
-fn shortened(ui: &Ui, name: &str, width: f32) -> Option<String> {
-    let fits = |text: &str| breadth(ui, text) <= width;
+pub(super) fn shortened(ui: &Ui, name: &str, width: f32, font: &FontId) -> Option<String> {
+    let fits = |text: &str| {
+        let text = text.to_owned();
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER);
+        galley.size().x <= width
+    };
     if fits(name) {
         return None;
     }
@@ -609,8 +621,16 @@ fn shortened(ui: &Ui, name: &str, width: f32) -> Option<String> {
     let end: String = signs[signs.len().saturating_sub(MOST_END)..].iter().collect();
     let starts = (1..signs.len().saturating_sub(MOST_END)).rev();
     let mut starts = starts.map(|count| signs[..count].iter().collect::<String>());
-    // Rien ne va : la fin de la ligne se coupe comme ailleurs.
     let short = starts.find_map(|start| Some(format!("{start}…{end}")).filter(|text| fits(text)));
+    // Sans la place d'un début, la fin seule, aussi longue que possible.
+    let short = short.or_else(|| {
+        let mut ends = (3..=MOST_END).rev().filter(|count| *count < signs.len());
+        ends.find_map(|count| {
+            let end: String = signs[signs.len() - count..].iter().collect();
+            Some(format!("…{end}")).filter(|text| fits(text))
+        })
+    });
+    // Rien ne va : la fin de la ligne se coupe comme ailleurs.
     Some(short.unwrap_or_else(|| name.to_owned()))
 }
 

@@ -13,6 +13,8 @@ use kyf_app::session::Session;
 
 /// Sa largeur, de côté.
 pub const WIDTH: f32 = 340.0;
+/// Sa largeur pour une liste à plusieurs colonnes, au plus, et ce qu'il laisse alors à côté de lui.
+const WIDER: (f32, f32) = (460.0, 452.0);
 /// Sa hauteur, au plus, de côté : plus haut, il cacherait un plan pour rien.
 const TALLEST: f32 = 860.0;
 /// Sa hauteur, en bas : la part de la fenêtre, puis au moins et au plus.
@@ -29,9 +31,15 @@ pub struct Room {
     pub opens_alone: bool,
 }
 
+/// Sa largeur pour une liste à plusieurs colonnes, dans une fenêtre de cette largeur. Il ne prend jamais la place de la barre du bas.
+pub fn wide(window: f32) -> f32 {
+    (window - WIDER.1).clamp(WIDTH, WIDER.0)
+}
+
 impl Room {
-    /// `bars` : les barres sans le tiroir, avec leur bandeau. `low` : sa hauteur s'il est en bas, au lieu de celle d'habitude.
-    pub fn new(ui: &Ui, bars: &Bars, low: Option<f32>) -> Self {
+    /// `bars` : les barres sans le tiroir, avec leur bandeau. `width` : sa largeur, de côté. `low` : sa hauteur s'il est en bas, au lieu de
+    /// celle d'habitude.
+    pub fn new(ui: &Ui, bars: &Bars, width: f32, low: Option<f32>) -> Self {
         let all = ui.max_rect();
         if all.width() < MEDIUM {
             let (share, least, most) = LOW;
@@ -42,7 +50,7 @@ impl Room {
                 opens_alone: false,
             };
         }
-        let gives_way = bars.with_drawer(ui, WIDTH).gives_way();
+        let gives_way = bars.with_drawer(ui, width).gives_way();
         // Sans la place d'aller à côté, la barre du bas reste au milieu : il s'arrête au-dessus d'elle.
         let bottom = if gives_way {
             EDGE
@@ -52,7 +60,7 @@ impl Room {
         let (right, top) = (all.right() - EDGE, all.top() + bars.top() - EDGE + BETWEEN);
         let bottom = (all.bottom() - bottom).min(top + TALLEST);
         Self {
-            rect: Rect::from_min_max(pos2(right - WIDTH, top), pos2(right, bottom)),
+            rect: Rect::from_min_max(pos2(right - width, top), pos2(right, bottom)),
             is_below: false,
             opens_alone: gives_way,
         }
