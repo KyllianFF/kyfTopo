@@ -493,12 +493,16 @@ impl App {
         }
         // Un clic hors du champ garde le nom, avant que le plan ne voie ce clic.
         let was_naming = self.rename.is_open();
+        let before = self.session().version();
         let named = self.rename.left(ui);
         if was_naming && !self.rename.is_open() {
             self.session_mut().go_to(None, bars.insets());
         }
         if let Some(named) = named {
             self.name(ui, named, &bars);
+        }
+        if was_naming && !self.rename.is_open() {
+            self.gives_up = self.rename.had_typed() && self.session().version() == before;
         }
         if let Some(typed) = unkept {
             self.write(typed, false, ui.ctx());
@@ -645,7 +649,7 @@ impl App {
             links: self.tools.cable().is_some(),
             reviews: self.review.is_open(),
             leaves_review: std::mem::take(&mut self.leaves_review),
-            types: self.properties.is_typing(),
+            types: self.properties.is_typing() || self.rename.is_typing(),
             legend: self.legend.is_on(),
         };
         asks.extend(bars.show(ui, &palette, &state));

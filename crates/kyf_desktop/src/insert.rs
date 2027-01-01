@@ -7,7 +7,9 @@ use crate::ghost::{self, Ghost};
 use crate::plug::{crosses, places};
 use crate::ports::is_low;
 use crate::theme::{Palette, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
-use crate::widgets::{Field, Glyph, HEIGHT, Keyed, announce, bound, enter_field, panel_frame, written};
+use crate::widgets::{
+    Field, Glyph, HEIGHT, Keyed, MOST_SEARCHED, announce, bound, enter_field, panel_frame, written,
+};
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Event, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Ui, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
@@ -367,7 +369,11 @@ impl Open {
             (accepted, linked) = (enter, both);
         }
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
-        let field = Field::new(id, NAME).hint(HINT).room(24.0, 58.0).keeps_tab();
+        let field = Field::new(id, NAME)
+            .hint(HINT)
+            .most(MOST_SEARCHED)
+            .room(24.0, 58.0)
+            .keeps_tab();
         let response = field
             .arrives(arrives)
             .show(ui, palette, rect.shrink(2.0), &mut self.text);

@@ -13,8 +13,8 @@ use crate::start::{self, Models};
 use crate::strip;
 use crate::theme::{self, Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, shadow, strong};
 use crate::widgets::{
-    Button, Field, Glyph, HEIGHT, Line, Look, SMALL_HEIGHT, announce, bound, clip_node, focus_ring,
-    menu_rule, menu_title, scroll_edge, scroll_style,
+    Button, Field, Glyph, HEIGHT, Line, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound, clip_node,
+    focus_ring, menu_rule, menu_title, scroll_edge, scroll_style,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, Context, Event, EventFilter, FontId, Id, Order, Popup, PopupKind, Pos2,
@@ -1298,6 +1298,7 @@ impl Home {
         let has_text = !self.text.is_empty();
         let field = Field::new(search_id(), texts::SEARCH_NAME)
             .hint(texts::SEARCH)
+            .most(MOST_SEARCHED)
             .room(36.0, if has_text { HEIGHT } else { 8.0 });
         let was = ui.memory(|memory| memory.has_focus(search_id()));
         let escapes = ui.input(|input| input.key_pressed(egui::Key::Escape));

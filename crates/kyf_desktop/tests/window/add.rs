@@ -1074,6 +1074,94 @@ fn renommer_sur_place_garde_refuse_ou_renonce() {
     assert_eq!(steps(&mut window), 1);
 }
 
+/// « Annuler » pendant que l'on renomme, sur le plan (F2) ou dans la petite barre, d'un clic ou par un lecteur d'écran. `text` remplace
+/// le nom. Rend les noms qui restent, et si le pas d'avant est encore là.
+fn undone(text: &str, in_bar: bool, by_reader: bool) -> (Vec<String>, bool) {
+    let mut window = window(Sample::Siege);
+    // Le pas d'avant.
+    let pc = at(&window, "PC-101");
+    click(&mut window, pc, Modifiers::NONE);
+    window.key_press(Key::F2);
+    window.run();
+    letters(&mut window, "Avant");
+    window.key_press(Key::Enter);
+    settle(&mut window);
+    let core = at(&window, "SW-Core");
+    click(&mut window, core, Modifiers::NONE);
+    settle(&mut window);
+    if in_bar {
+        window.get_by_label("Nom de l'équipement").focus();
+    } else {
+        window.key_press(Key::F2);
+    }
+    window.run();
+    window.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    window.run();
+    window.key_press(Key::Delete);
+    window.run();
+    if !text.is_empty() {
+        letters(&mut window, text);
+    }
+    window.run();
+    assert!(window.ctx.text_edit_focused());
+    press_undo(&mut window, by_reader);
+    let names = all_names(&window);
+    let is_kept = names.contains(&"Avant".to_owned());
+    // Plus rien n'est en cours : il défait le pas d'avant.
+    press_undo(&mut window, by_reader);
+    assert!(all_names(&window).contains(&"PC-101".to_owned()));
+    (names, is_kept)
+}
+
+fn press_undo(window: &mut Window, by_reader: bool) {
+    // Le message « renommé » a aussi le sien : celui de la barre est le plus haut.
+    let all = window.query_all_by_role(Role::Button);
+    let all = all.filter(|one| one.accesskit_node().label().as_deref() == Some("Annuler"));
+    let button = all.min_by(|one, two| one.rect().top().total_cmp(&two.rect().top()));
+    assert!(button.is_some());
+    let Some(button) = button else { return };
+    if by_reader {
+        button.click_accesskit();
+    } else {
+        let place = button.rect().center();
+        click(window, place, Modifiers::NONE);
+    }
+    window.run();
+    settle(window);
+}
+
+/// Ce qui est tapé n'écrirait rien : « Annuler » l'abandonne, et ne défait pas le pas d'avant. Un vrai nouveau nom s'en va d'un seul clic.
+#[test]
+fn annuler_un_renommage_ne_defait_que_lui() {
+    for in_bar in [false, true] {
+        for by_reader in [false, true] {
+            for text in ["SW-Core ", "", "Neuf"] {
+                let (names, is_kept) = undone(text, in_bar, by_reader);
+                let what = format!("{text:?}, barre : {in_bar}, lecteur : {by_reader}");
+                assert!(is_kept, "{what}");
+                assert!(names.contains(&"SW-Core".to_owned()), "{what} {names:?}");
+            }
+        }
+    }
+}
+
+/// Le premier pas d'un schéma aussi : le bouton n'attend pas que le nom soit écrit.
+#[test]
+fn annuler_un_premier_renommage() {
+    for by_reader in [false, true] {
+        let mut window = window(Sample::Siege);
+        let start = all_names(&window);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        window.key_press(Key::F2);
+        window.run();
+        letters(&mut window, "Neuf");
+        press_undo(&mut window, by_reader);
+        assert_eq!(all_names(&window), start, "{by_reader}");
+        assert!(!window.state().session().can_undo());
+    }
+}
+
 #[test]
 fn tab_passe_d_un_nom_au_suivant() {
     let mut window = window(Sample::Siege);

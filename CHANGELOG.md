@@ -85,6 +85,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 
 ### Corrigé
 
+- « Annuler » pendant que l'on renomme un équipement ne défait que ce nom, même vidé. Si rien n'y a changé, le clic défait le pas d'avant, comme dans les propriétés. Coller un texte énorme dans une recherche ne fige plus la fenêtre.
 - En agrandissant la fenêtre, la partie découverte a la couleur du plan au lieu de rester noire.
 - Quand la largeur de la fenêtre change la longueur de la barre du bas, celle-ci est au milieu dès la première image, et y reste.
 - Câbles en tirets : les ponts et les coins ne sont plus coupés, et deux câbles superposés ont les mêmes tirets.
