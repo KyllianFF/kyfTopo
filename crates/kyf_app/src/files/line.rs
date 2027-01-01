@@ -33,6 +33,8 @@ pub struct Folders {
     pub versions: PathBuf,
     /// La liste des récents, et leurs aperçus.
     pub recents: PathBuf,
+    /// Les réglages : [`crate::settings`].
+    pub settings: PathBuf,
     /// Où les autres lancements de cette séance laissent leurs messages : [`crate::launch`]. `None` si kyfTopo ne doit pas en recevoir.
     pub calls: Option<PathBuf>,
 }
@@ -44,6 +46,7 @@ impl fmt::Debug for Folders {
         shown.field("recovery", &Hidden(&self.recovery));
         shown.field("versions", &Hidden(&self.versions));
         shown.field("recents", &Hidden(&self.recents));
+        shown.field("settings", &Hidden(&self.settings));
         shown.field("calls", &self.calls.as_deref().map(Hidden)).finish()
     }
 }
@@ -55,6 +58,7 @@ impl Folders {
             recovery: root.join("reprise"),
             versions: root.join("versions"),
             recents: root.join("recents"),
+            settings: root.join("reglages"),
             calls: Some(root.join("fenetre")),
         }
     }

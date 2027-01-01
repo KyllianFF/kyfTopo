@@ -29,6 +29,7 @@ mod recovery;
 pub mod relief;
 mod rename;
 mod search;
+mod settings;
 mod slide;
 mod start;
 mod still;

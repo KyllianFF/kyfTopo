@@ -1,8 +1,8 @@
-//! Un dossier de petits fichiers à nous, dans les données locales : la liste des récents, leurs aperçus. Plusieurs fenêtres le
-//! partagent.
+//! Un dossier de petits fichiers à nous, dans les données locales : la liste des récents, leurs aperçus, les réglages. Plusieurs
+//! fenêtres le partagent.
 
 use crate::write::{Patience, clear, put};
-use crate::{Cause, Disk, Kind, Secrecy, Step, StorageError};
+use crate::{Cause, Disk, Fault, Kind, Secrecy, Step, StorageError};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -38,6 +38,37 @@ impl Drawer {
             Err(error) if matches!(error.cause, Cause::Missing | Cause::Unreachable) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    /// Lit un fichier qui doit être petit. `None` : il n'y est pas.
+    ///
+    /// # Errors
+    /// [`Cause::TooLarge`] au-delà de `most` octets : il n'est alors pas lu. Sinon, comme [`Drawer::read`].
+    pub fn read_at_most<D: Disk>(
+        &self,
+        disk: &D,
+        name: &str,
+        most: usize,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let path = self.path(name, Step::Read)?;
+        let too_large = || Fault::new(Cause::TooLarge).at(Step::Read);
+        if disk.look(&path).is_ok_and(|look| look.size > most as u64) {
+            return Err(too_large());
+        }
+        match self.read(disk, name)? {
+            // Il a pu grossir depuis.
+            Some(bytes) if bytes.len() > most => Err(too_large()),
+            read => Ok(read),
+        }
+    }
+
+    /// Donne un autre nom à un fichier, libre : celui qu'il quitte peut être repris.
+    ///
+    /// # Errors
+    /// [`Cause::Exists`] si ce nom est pris. Rien n'a bougé.
+    pub fn set_aside<D: Disk>(&self, disk: &D, name: &str, other: &str) -> Result<(), StorageError> {
+        let (from, to) = (self.path(name, Step::Keep)?, self.path(other, Step::Keep)?);
+        Patience::without_absence().insist(disk, Step::Keep, || disk.place(&from, &to))
     }
 
     /// Le temps de lire puis d'écrire, une seule fenêtre à la fois. `None` si une autre ne le rend pas, ou si ce disque n'a pas de
@@ -97,7 +128,7 @@ impl Drawer {
         if is_simple(name) {
             Ok(self.root.join(name))
         } else {
-            Err(crate::Fault::new(Cause::Name).at(step))
+            Err(Fault::new(Cause::Name).at(step))
         }
     }
 }
