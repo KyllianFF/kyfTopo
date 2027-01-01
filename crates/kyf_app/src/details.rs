@@ -34,9 +34,9 @@ pub use port_list::{
 pub use ports::{BarePort, bare_ports};
 pub use typed::{Field, FieldError};
 pub use vlans::{
-    ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NUMBER, OPEN_VLANS,
-    REMOVE_VLAN, SCHEMA_VLANS, VLAN_NAME, VlanLine, Vlans, declare_all, new_number, vlan_declared,
-    vlan_place, vlan_removed, vlans, vlans_declared,
+    ADD_VLAN, CARRIED, CLOSE_VLANS, EMPTY_VLANS, FEW_VLANS, FIND_VLAN, NO_VLAN_FOUND, NOWHERE, NUMBER,
+    OPEN_VLANS, REMOVE_VLAN, SCHEMA_VLANS, SEE_VLAN, VLAN_NAME, VlanLine, Vlans, declare_all, new_number,
+    vlan_declared, vlan_place, vlan_removed, vlans, vlans_declared,
 };
 
 use crate::texts::{count, elements, named};

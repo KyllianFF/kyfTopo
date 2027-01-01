@@ -101,6 +101,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Deux câbles ou plus entre les deux mêmes équipements se réunissent en agrégat, depuis le plan, le clic droit ou les ports. L'agrégat dit comment il se négocie : LACP actif, LACP passif ou statique. Un port qui change de VLAN en y entrant est annoncé.
 - L'onglet « Ports » montre les agrégats : leur nom et leurs ports se changent, et ils se défont.
 - « VLAN du schéma… » : déclarer, nommer, colorer et retirer les VLAN, depuis un câble ou un port. Ceux qu'un câble porte sans être déclarés y sont listés, et se déclarent d'un geste.
+- « Voir où il passe », dans « VLAN du schéma… », montre un VLAN sur le plan ; le menu des vues ouvre cette liste. Le VLAN voix y compte.
 
 ### Corrigé
 

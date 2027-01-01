@@ -107,6 +107,39 @@ fn les_vlan_d_un_agregat_comptent_pour_ses_cables() {
     assert_eq!(vlan_place(&own, vlan(10)).unwrap(), "Câble : A — B.");
 }
 
+/// Le VLAN de voix d'un port d'accès passe par son câble, comme dans la vue d'un VLAN. Un trunk, lui, l'a dans sa liste.
+#[test]
+fn la_voix_d_un_port_compte() {
+    let phone = |mode, list| {
+        noted(mode, Some(10), list).map(|own| PortVlans {
+            voice: Some(vlan(40)),
+            ..own
+        })
+    };
+    let access = || phone(PortMode::Access, "");
+    let ends = [
+        [access(), None],
+        [access(), access()],
+        [phone(PortMode::Trunk, "20"), None],
+    ];
+    let own = document(&ends, &[(40, "Voix", None)]);
+    let found = vlans(&own);
+    assert_eq!(said(&found.declared), [(40, 2)]);
+    assert_eq!(said(&found.carried), [(10, 3), (20, 1)]);
+    let followed: Vec<_> = Session::new(own.clone()).vlans();
+    let followed: Vec<_> = followed
+        .iter()
+        .map(|own| (own.number.number(), own.cables))
+        .collect();
+    assert_eq!(followed, [(10, 3), (20, 1), (40, 2)]);
+    assert_eq!(vlan_place(&own, vlan(40)).unwrap(), "Câbles : A — B (2 câbles).");
+    // Sur un port libre aussi.
+    let mut devices = document(&[], &[]).devices().to_vec();
+    devices[2].interfaces[3].vlans = access();
+    let free = Document::new("Essai", devices, Vec::new()).unwrap();
+    assert_eq!(vlan_place(&free, vlan(40)).unwrap(), "Port : 1/3 de C.");
+}
+
 /// La légende compte les mêmes câbles, tant qu'aucune liste ne dit « tous ».
 #[test]
 fn la_liste_et_la_legende_disent_le_meme_nombre() {

@@ -43,6 +43,8 @@ pub enum Ask {
     Adopt(VlanId),
     /// Les déclarer tous.
     AdoptAll,
+    /// Le suivre sur le plan, et fermer le panneau.
+    Follow(VlanId),
     /// Le retirer de la liste.
     Remove(VlanLine),
     /// Ce texte n'a plus où s'écrire.

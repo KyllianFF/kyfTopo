@@ -16,6 +16,7 @@ const LINK: &str = "VLAN du schéma…";
 const ADD: &str = "Ajouter un VLAN";
 const NOW: &str = "Déclarer";
 const REMOVE: &str = "Retirer";
+const SEE: &str = "Voir où il passe";
 const SIZES: [[f32; 2]; 4] = [[470.0, 540.0], [900.0, 700.0], [1280.0, 800.0], [3440.0, 1440.0]];
 
 /// Ce que fait une main, et comment on l'appelle.
@@ -526,6 +527,162 @@ fn en_lecture_seule_la_liste_se_lit() {
     }
 }
 
+/// Ce que dit le bandeau.
+fn band(window: &Window) -> Option<String> {
+    let own = window.state().session().followed()?;
+    let start = format!("VLAN {own}, ");
+    let all = window.query_all_by(|node| node.label().is_some_and(|label| label.starts_with(&start)));
+    let mut all = all.filter_map(|node| node.accesskit_node().label());
+    is_shown(window, "VLAN suivi").then(|| all.next())?
+}
+
+/// « Voir où il passe » ferme le panneau et montre le VLAN. Ce n'est pas modifier : en lecture seule aussi.
+#[test]
+fn voir_ou_il_passe_suit_le_vlan() {
+    for size in SIZES {
+        for (is_locked, by_key) in [(false, false), (false, true), (true, false)] {
+            let mut window = sized(size, Sample::Siege);
+            with_known(&mut window);
+            window.state_mut().session_mut().freeze(is_locked);
+            settle(&mut window);
+            open(&mut window);
+            unfold(&mut window, 20);
+            let (before, version) = (document(&window), window.state().session().version());
+            if by_key {
+                press(&mut window, Role::TextInput, &field(20));
+                while focused(&window).as_deref() != Some(SEE) {
+                    key(&mut window, Key::Tab);
+                }
+                key(&mut window, Key::Enter);
+                settle(&mut window);
+            } else {
+                press(&mut window, Role::Button, SEE);
+            }
+            let session = window.state().session();
+            assert_eq!(session.followed(), Some(number(20)), "{size:?}");
+            assert_eq!((session.document(), session.version()), (&before, version));
+            assert!(!is_shown(&window, PANEL) && is_open(&window), "{size:?}");
+            assert!(
+                band(&window).unwrap().starts_with("VLAN 20, Serveurs"),
+                "{size:?}"
+            );
+        }
+    }
+}
+
+/// Le nom qui se tapait s'écrit d'abord, et le bandeau le dit.
+#[test]
+fn voir_ou_il_passe_garde_le_nom_tape() {
+    let mut window = panel([1280.0, 800.0]);
+    let before = document(&window);
+    unfold(&mut window, 20);
+    press(&mut window, Role::TextInput, &field(20));
+    retype(&mut window, "Machines");
+    press(&mut window, Role::Button, SEE);
+    assert!(band(&window).unwrap().starts_with("VLAN 20, Machines"));
+    one_step(&mut window, &before);
+}
+
+/// Sans câble pour le montrer, le bouton est grisé et dit pourquoi.
+#[test]
+fn voir_un_vlan_sans_cable_est_grise() {
+    let mut window = panel([1280.0, 800.0]);
+    unfold(&mut window, 77);
+    {
+        let button = find(&window, Role::Button, SEE).unwrap();
+        let node = button.accesskit_node();
+        assert!(node.is_disabled());
+        assert_eq!(
+            node.description().as_deref(),
+            Some("Aucun câble de cette page ne le porte.")
+        );
+    }
+    press(&mut window, Role::Button, SEE);
+    assert!(is_shown(&window, PANEL));
+    assert_eq!(window.state().session().followed(), None);
+}
+
+/// Le menu des vues ouvre la liste, à toutes les tailles, sans rien de choisi, à la souris comme au clavier.
+#[test]
+fn le_menu_des_vues_ouvre_la_liste() {
+    for size in SIZES {
+        for by_key in [false, true] {
+            let mut window = sized(size, Sample::Siege);
+            with_known(&mut window);
+            super::follow::show(&mut window);
+            let menu = area(&window, "Vue du plan");
+            let line = find(&window, Role::MenuItem, LINK).unwrap().rect();
+            assert!(menu.contains_rect(line), "{size:?}");
+            if by_key {
+                window.get_by_role_and_label(Role::MenuItem, LINK).focus();
+                window.run();
+                key(&mut window, Key::Enter);
+                settle(&mut window);
+            } else {
+                press(&mut window, Role::MenuItem, LINK);
+            }
+            assert!(!is_shown(&window, "Vue du plan"), "{size:?}");
+            assert!(is_shown(&window, PANEL) && !is_open(&window), "{size:?}");
+            assert_eq!(focused(&window), Some(row(&window, 10)), "{size:?} {by_key}");
+            key(&mut window, Key::Escape);
+            settle(&mut window);
+            assert!(!is_shown(&window, PANEL), "{size:?}");
+        }
+    }
+}
+
+/// Avec deux cents VLAN, la dernière ligne du menu reste dans la fenêtre.
+#[test]
+fn le_menu_des_vues_garde_sa_derniere_ligne() {
+    for size in SIZES {
+        let mut window = sized(size, Sample::Siege);
+        many(&mut window, 200);
+        super::follow::show(&mut window);
+        let line = find(&window, Role::MenuItem, LINK).unwrap().rect();
+        let all = area(&window, "Vue du plan");
+        assert!(all.contains_rect(line), "{size:?} {line:?} {all:?}");
+        assert!(all.top() >= 40.0 && all.bottom() <= size[1], "{size:?} {all:?}");
+    }
+}
+
+/// Renommer, recolorer ou retirer le VLAN que l'on suit : le bandeau reste juste. Plus rien ne le nomme : la vue physique.
+#[test]
+fn le_vlan_suivi_change_ou_disparait() {
+    let mut window = panel([1280.0, 800.0]);
+    let start = document(&window);
+    window.state_mut().session_mut().follow(Some(number(20)));
+    settle(&mut window);
+    unfold(&mut window, 20);
+    press(&mut window, Role::TextInput, &field(20));
+    retype(&mut window, "Machines");
+    key(&mut window, Key::Enter);
+    assert!(band(&window).unwrap().starts_with("VLAN 20, Machines"));
+    press(&mut window, Role::RadioButton, "Rouge");
+    let tint = |window: &Window| {
+        let session = window.state().session();
+        session.following().unwrap().vlan.tint
+    };
+    let red = tint(&window);
+    undo(&mut window);
+    assert_ne!(tint(&window), red);
+    press(&mut window, Role::Button, REMOVE);
+    assert!(band(&window).unwrap().starts_with("VLAN 20, sans nom"));
+    for _ in 0..2 {
+        window.state_mut().session_mut().undo().unwrap();
+    }
+    settle(&mut window);
+    assert_eq!(document(&window), start);
+    assert!(band(&window).unwrap().starts_with("VLAN 20, Serveurs"));
+
+    // Aucun câble ne porte le 77.
+    window.state_mut().session_mut().follow(Some(number(77)));
+    settle(&mut window);
+    unfold(&mut window, 77);
+    press(&mut window, Role::Button, REMOVE);
+    assert_eq!(window.state().session().followed(), None);
+    assert!(!is_shown(&window, "VLAN suivi"));
+}
+
 /// Un schéma vide, en lecture seule : la croix garde le clavier, et Échap ferme.
 #[test]
 fn sans_rien_a_toucher_la_croix_a_le_clavier() {
@@ -728,7 +885,7 @@ mod images {
             with_known(window);
             open(window);
         };
-        let scenes: [(&str, Act); 9] = [
+        let scenes: [(&str, Act); 13] = [
             ("01-liste", known),
             ("02-deplie", |window| {
                 with_known(window);
@@ -761,6 +918,28 @@ mod images {
                 window.state_mut().session_mut().freeze(true);
                 open(window);
                 unfold(window, 20);
+            }),
+            ("10-voir-ou-il-passe", |window| {
+                with_known(window);
+                open(window);
+                unfold(window, 20);
+                press(window, Role::Button, SEE);
+                window.event(Event::PointerGone);
+            }),
+            ("11-menu-des-vues", |window| {
+                with_known(window);
+                super::super::follow::show(window);
+                window.event(Event::PointerGone);
+            }),
+            ("12-menu-deux-cents", |window| {
+                many(window, 200);
+                super::super::follow::show(window);
+                window.event(Event::PointerGone);
+            }),
+            ("13-sans-cable", |window| {
+                with_known(window);
+                open(window);
+                unfold(window, 77);
             }),
             ("08-cable", |window| {
                 with_known(window);

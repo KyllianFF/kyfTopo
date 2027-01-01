@@ -6,7 +6,7 @@ use kyf_app::session::{Refused, Session};
 use kyf_app::shortcuts::Action;
 use kyf_app::texts::Notice;
 use kyf_edit::Command;
-use kyf_model::{Aggregate, Document, Lacp, MAX_MEMBERS, ObjectId, PortKind, PortMode, PortVlans};
+use kyf_model::{Aggregate, Document, Lacp, MAX_MEMBERS, ObjectId, PortKind, PortMode, PortVlans, VlanId};
 
 /// Trois câbles de SW-Core à SW-Etage1, dont un dessiné dans l'autre sens, et un vers SW-Etage2. Le port 1/6 n'a pas de câble.
 fn office() -> Document {
@@ -423,6 +423,45 @@ fn les_ports_d_un_agregat_se_changent_un_a_un() {
     // Un port sans VLAN n'en perd pas.
     let quiet = details::turn_member(&bundle, &details::members(&start, &bundle), &id("SW-Core 1/6"));
     assert_eq!(details::entry_notice(&start, &quiet), None);
+}
+
+/// Le VLAN de voix d'un port s'efface aussi : l'avis le nomme, sauf si l'agrégat a le même.
+#[test]
+fn un_port_qui_perd_sa_voix_le_dit() {
+    let voiced = |own: Option<PortVlans>, voice: u16| {
+        own.map(|own| PortVlans {
+            voice: VlanId::new(voice),
+            ..own
+        })
+    };
+    let trunk = vlans(PortMode::Trunk, None, Some("7"));
+    let says = |own: Option<PortVlans>, bundle: Option<PortVlans>| {
+        let start = with_bundles(&[("Po1", "SW-Core", &["1/3", "1/4"], bundle)]);
+        let mut devices = start.devices().to_vec();
+        devices[0].interfaces[2].vlans = own;
+        let start = Document::new("Bureau", devices, start.links().to_vec())
+            .unwrap()
+            .with_aggregates(start.aggregates().to_vec())
+            .unwrap();
+        let bundle = id("SW-Core Po1");
+        let all = details::members(&start, &bundle);
+        let enter = details::turn_member(&bundle, &all, &id("SW-Core 1/5"));
+        text(&details::entry_notice(&start, &enter).unwrap())
+    };
+    let start = "Le port 1/5 prend les VLAN de l'agrégat, à la place";
+    let tagged = vlans(PortMode::Trunk, None, Some("10"));
+    let access = |own| vlans(PortMode::Access, own, None);
+    for (own, wanted) in [
+        (voiced(tagged.clone(), 40), "de T 10 et de la voix 40."),
+        (voiced(access(Some(10)), 40), "de U 10 et de la voix 40."),
+        (voiced(access(None), 40), "de la voix 40."),
+        (tagged.clone(), "de T 10."),
+        (access(None), "des siens."),
+    ] {
+        assert_eq!(says(own, trunk.clone()), format!("{start} {wanted}"));
+    }
+    let same = says(voiced(tagged, 40), voiced(trunk, 40));
+    assert_eq!(same, format!("{start} de T 10."));
 }
 
 /// Un agrégat venu d'un fichier, sans VLAN, sur des ports qui en ont : rien ne s'efface, et ce qui se remplace se dit.

@@ -745,6 +745,7 @@ impl App {
                 Ask::Arrange(how) => self.arrange(how, ui.ctx()),
                 Ask::Legend(is_on) => self.legend.turn(is_on, size.x),
                 Ask::Follow(vlan) => self.session_mut().follow(vlan),
+                Ask::Vlans => self.open_vlans(ui),
                 // Il vient de s'ouvrir.
                 Ask::Views(_) => {}
                 Ask::View(setting) => {

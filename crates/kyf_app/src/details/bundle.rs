@@ -511,9 +511,14 @@ pub fn entry_notice(document: &Document, command: &Command) -> Option<Notice> {
         let vlans = port.vlans.as_ref().filter(|_| was != is_in)?;
         let name = port_named(&port.name);
         if replaces(document, own, port) {
-            let old = match &*cut(&signed(vlans), MOST_LISTED) {
-                "" => "des siens".to_owned(),
-                old => format!("de {old}"),
+            // Celle d'un trunk ne compte pas sur le plan, mais elle s'efface aussi : elle se dit.
+            let kept = own.vlans.as_ref().and_then(|own| own.voice);
+            let voice = vlans.voice.filter(|voice| kept != Some(*voice));
+            let old = match (&*cut(&signed(vlans), MOST_LISTED), voice) {
+                ("", None) => "des siens".to_owned(),
+                ("", Some(voice)) => format!("de la voix {voice}"),
+                (old, None) => format!("de {old}"),
+                (old, Some(voice)) => format!("de {old} et de la voix {voice}"),
             };
             return Some(format!(
                 "Le port {name} prend les VLAN de l'agrégat, à la place {old}."

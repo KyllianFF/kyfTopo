@@ -11,6 +11,7 @@ use crate::properties::pieces::{Note, Tone, label};
 use crate::properties::port_fields::shades;
 use crate::properties::ports::{arrows, option, part};
 use crate::theme::{self, Palette, RADIUS_PANEL, RADIUS_TOUCH, SMALL, TEXT, regular, strong};
+use crate::views;
 use crate::widgets::{
     Button, Field, Glyph, Look, MOST_SEARCHED, SMALL_HEIGHT, announce, bound, bound_to, clip_node,
     enter_field, focus_ring, scroll_edge, scroll_style, written,
@@ -464,7 +465,7 @@ impl Vlans {
         }
     }
 
-    /// Le VLAN déplié : son nom, sa couleur, où il est, et de quoi le retirer.
+    /// Le VLAN déplié : son nom, sa couleur, où il est, et de quoi le voir sur le plan ou le retirer.
     fn unfolded(&mut self, ui: &mut Ui, see: &See<'_>, line: &VlanLine, asks: &mut Vec<Ask>) {
         let (palette, changes) = (see.palette, see.session.changes());
         let (_, top) = ui.allocate_space(vec2(ui.available_width(), 6.0));
@@ -500,13 +501,32 @@ impl Vlans {
             inner.add_space(ROWS);
             Note::new(Tone::Plain, place).show(inner, palette);
         }
-        // « Voir où il passe » viendra ici, à gauche de « Retirer », avec la vue « Suivre un VLAN » (planche 2P) :
-        // `session.follow(Some(line.number))`, éteint si `line.cables` est nul, et présent aussi en lecture seule.
+        inner.add_space(ROWS + 2.0);
+        let (_, room) = inner.allocate_space(vec2(inner.available_width(), SMALL_HEIGHT));
+        // Regarder n'est pas modifier : il reste en lecture seule. C'est la vue qui dit si elle a de quoi montrer.
+        let all = views::known(inner.ctx(), see.session);
+        let is_shown = all.iter().any(|own| own.number == line.number && own.is_shown());
+        let mut button = Button::text(details::SEE_VLAN, Look::Framed)
+            .with(Glyph::Eye)
+            .small();
+        if !is_shown {
+            button = button.because(inner, details::NOWHERE);
+        }
+        let place = room.with_max_x(room.left() + button.needs(inner));
+        let button = button.show(&mut part(inner, place, "Voir où passe ce VLAN"), palette);
+        clip_node(inner, &button);
+        self.own.push(button.id);
+        if !is_shown {
+            inner.ctx().accesskit_node_builder(button.id, |node| {
+                node.set_description(details::NOWHERE.to_owned());
+            });
+        } else if button.clicked() && !is_repeated(inner) {
+            asks.push(Ask::Follow(line.number));
+        }
         if changes {
-            inner.add_space(ROWS + 2.0);
-            let (_, place) = inner.allocate_space(vec2(inner.available_width(), SMALL_HEIGHT));
             let button = Button::text(details::REMOVE_VLAN, Look::Danger).small();
-            let place = place.with_max_x(place.left() + button.needs(inner));
+            let left = place.right() + BETWEEN;
+            let place = Rect::from_x_y_ranges(left..=left + button.needs(inner), room.y_range());
             let button = button.show(&mut part(inner, place, "Retirer ce VLAN"), palette);
             clip_node(inner, &button);
             self.own.push(button.id);

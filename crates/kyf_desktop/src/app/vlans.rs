@@ -10,7 +10,7 @@ use kyf_app::model::VlanId;
 use kyf_app::{Command, VlanChange};
 
 impl App {
-    /// « VLAN du schéma… », d'un câble ou d'un port. Le tiroir garde son état : il revient avec sa place.
+    /// « VLAN du schéma… », d'un câble, d'un port ou du menu des vues. Le tiroir garde son état : il revient avec sa place.
     pub(super) fn open_vlans(&mut self, ui: &Ui) {
         self.keep_typing(ui.ctx());
         self.catalog.close();
@@ -80,6 +80,11 @@ impl App {
             ui.ctx().request_repaint();
             match ask {
                 Ask::Close { by_key } => self.close_vlans(ui, by_key),
+                Ask::Follow(vlan) => {
+                    // Le nom qui se tapait s'écrit d'abord : le bandeau le dit.
+                    self.close_vlans(ui, true);
+                    self.session_mut().follow(Some(vlan));
+                }
                 ask => self.do_vlans(ask, ui.ctx()),
             }
         }
@@ -102,7 +107,7 @@ impl App {
             _ => String::new(),
         };
         let command = match &ask {
-            Ask::Close { .. } => return,
+            Ask::Close { .. } | Ask::Follow(_) => return,
             Ask::Lose(text) => return self.lose_text(details::not_kept(text), text.clone()),
             Ask::Name { number, name, .. } => Command::SetVlan {
                 number: *number,
@@ -161,7 +166,7 @@ impl App {
                 let notice = details::vlan_removed(session.document(), line, session.version());
                 self.say(notice);
             }
-            Ask::Close { .. } | Ask::Name { .. } | Ask::Color(..) | Ask::Lose(_) => {}
+            Ask::Close { .. } | Ask::Follow(_) | Ask::Name { .. } | Ask::Color(..) | Ask::Lose(_) => {}
         }
     }
 }

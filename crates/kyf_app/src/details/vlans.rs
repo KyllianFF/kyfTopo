@@ -1,13 +1,13 @@
 //! « VLAN du schéma » (planche 2M) : ceux qu'il déclare, et ceux qu'un câble porte sans qu'il les déclare.
 //!
-//! Un câble porte un VLAN si l'un de ses bouts le note, tagué ou non, seul, dans une plage ou par son agrégat. Une liste qui dit « tous »
+//! Un câble porte un VLAN si l'un de ses bouts le note, tagué ou non, seul, pour la voix, dans une plage ou par son agrégat. Une liste qui dit « tous »
 //! le porte aussi, mais n'en nomme aucun : elle ne donne rien à déclarer.
 
 use super::port_list::{COLORS, shade};
 use super::{FieldError, cut, device_named, port_named, quoted, typed};
 use crate::legend::{Ends, declared, tagged};
 use crate::plan::Version;
-use crate::review::VlanSet;
+use crate::review::{VlanSet, voice};
 use crate::texts::{Notice, cables, count, plain};
 use kyf_edit::Command;
 use kyf_model::{Color, Document, End, ObjectId, PortVlans, VlanId, VlanList, fold, one_line};
@@ -28,6 +28,10 @@ pub const NUMBER: &str = "Numéro";
 pub const VLAN_NAME: &str = "Nom";
 /// Retire un VLAN de la liste.
 pub const REMOVE_VLAN: &str = "Retirer";
+/// Montre sur le plan les câbles où il passe.
+pub const SEE_VLAN: &str = "Voir où il passe";
+/// Pourquoi ce bouton est grisé.
+pub const NOWHERE: &str = "Aucun câble de cette page ne le porte.";
 /// Au-dessus des VLAN qu'un câble porte sans que le schéma les déclare.
 pub const CARRIED: &str = "Portés par un câble, pas déclarés";
 /// Quand il n'en déclare aucun.
@@ -131,12 +135,14 @@ impl Vlans {
 pub fn vlans(document: &Document) -> Vlans {
     let ends = Ends::new(document);
     // Beaucoup de câbles disent la même chose : chaque réglage ne se lit qu'une fois.
-    type Said<'a> = (Option<VlanId>, Option<&'a VlanList>);
+    type Said<'a> = ([Option<VlanId>; 2], Option<&'a VlanList>);
     let mut settings: HashMap<[Said<'_>; 2], usize> = HashMap::new();
     for link in document.links() {
         let own = [&link.a, &link.b].map(|end| {
             let vlans = ends.of(end);
-            vlans.map_or((None, None), |vlans| (vlans.untagged, tagged(vlans)))
+            vlans.map_or(([None; 2], None), |vlans| {
+                ([vlans.untagged, voice(vlans)], tagged(vlans))
+            })
         });
         *settings.entry(own).or_default() += 1;
     }
@@ -144,8 +150,8 @@ pub fn vlans(document: &Document) -> Vlans {
     let (mut cables, mut is_named) = (vec![0_usize; size], vec![false; size]);
     for (own, number) in settings {
         let mut carried = VlanSet::default();
-        for (untagged, list) in own {
-            if let Some(vlan) = untagged {
+        for (alone, list) in own {
+            for vlan in alone.into_iter().flatten() {
                 carried.put(vlan);
                 is_named[usize::from(vlan.number())] = true;
             }
@@ -220,10 +226,10 @@ pub fn vlan_place<'a>(document: &'a Document, number: VlanId) -> Option<String> 
     let ends = Ends::new(document);
     let mut lists: HashMap<&VlanList, bool> = HashMap::new();
     let mut carries = |vlans: Option<&'a PortVlans>| {
-        let untagged = vlans.and_then(|own| own.untagged) == Some(number);
+        let is_alone = vlans.is_some_and(|own| [own.untagged, voice(own)].contains(&Some(number)));
         let list = vlans.and_then(tagged);
         // Comme pour le nombre de câbles : « tous » le porte aussi.
-        untagged
+        is_alone
             || list.is_some_and(|list| {
                 *lists
                     .entry(list)
@@ -296,7 +302,8 @@ fn listed(what: &str, shown: &[String], more: usize) -> String {
 fn ports_with(document: &Document, number: VlanId) -> Vec<(&ObjectId, &str)> {
     let names = |vlans: &PortVlans| {
         let set = tagged(vlans).map(VlanSet::new);
-        vlans.untagged == Some(number) || set.is_some_and(|set| !set.is_all() && set.has(number))
+        [vlans.untagged, voice(vlans)].contains(&Some(number))
+            || set.is_some_and(|set| !set.is_all() && set.has(number))
     };
     let mut bundled: HashMap<(&ObjectId, &ObjectId), bool> = HashMap::new();
     for bundle in document.aggregates() {

@@ -91,6 +91,8 @@ pub enum Ask {
     Legend(bool),
     /// Suivre ce VLAN, ou revenir à la vue physique.
     Follow(Option<VlanId>),
+    /// Ouvrir la liste des VLAN du schéma.
+    Vlans,
     /// Ouvrir le menu des vues, dont le bouton n'a pas la place ; vrai si c'est au clavier.
     Views(bool),
 }
