@@ -62,12 +62,22 @@ fn second(bench: &Bench) -> String {
 
 /// Un fichier ouvert, changé ailleurs, et ici un changement qui attend son enregistrement.
 fn changed(bench: &mut Bench) -> PathBuf {
-    let path = bench.file("Siege.kyftopo", template(0));
-    let other = bench.file("autre.kyftopo", template(1));
-    bench.open(&[&path]);
-    once_free(|| std::fs::copy(&other, &path));
-    bench.change();
+    let path = opened(bench);
+    diverge(bench, &path);
     path
+}
+
+fn opened(bench: &mut Bench) -> PathBuf {
+    let path = bench.file("Siege.kyftopo", template(0));
+    bench.open(&[&path]);
+    path
+}
+
+/// À faire après avoir pris quelque chose en main : sur un poste chargé, la question viendrait sinon avant.
+fn diverge(bench: &mut Bench, path: &Path) {
+    let other = bench.file("autre.kyftopo", template(1));
+    once_free(|| std::fs::copy(&other, path));
+    bench.change();
 }
 
 /// Ouvre le nom du deuxième équipement, tout choisi.
@@ -84,8 +94,9 @@ fn rename(bench: &mut Bench) {
 #[test]
 fn une_question_du_disque_attend_la_fin_de_la_frappe() {
     let mut bench = Bench::new();
-    let path = changed(&mut bench);
+    let path = opened(&mut bench);
     rename(&mut bench);
+    diverge(&mut bench, &path);
     let mut text = String::new();
     let mut since = 0;
     while since < 14 {
@@ -111,7 +122,7 @@ fn une_question_du_disque_attend_la_fin_de_la_frappe() {
 fn une_question_attend_la_main_mais_pas_sans_fin() {
     for case in ["nom", "câble", "ajouter", "menu"] {
         let mut bench = Bench::new();
-        changed(&mut bench);
+        let path = opened(&mut bench);
         match case {
             "nom" => {
                 rename(&mut bench);
@@ -135,6 +146,7 @@ fn une_question_attend_la_main_mais_pas_sans_fin() {
                 assert!(egui::Popup::is_any_open(&bench.window.ctx));
             }
         }
+        diverge(&mut bench, &path);
         bench.until(case, is_due);
         wait(&mut bench.window, 5.0);
         assert!(!is_asked(&bench.window), "{case}");
@@ -152,9 +164,10 @@ fn une_question_attend_la_main_mais_pas_sans_fin() {
 #[test]
 fn ce_que_l_on_demande_a_sa_question_tout_de_suite() {
     let mut bench = Bench::new();
-    changed(&mut bench);
+    let path = opened(&mut bench);
     rename(&mut bench);
     strike(&mut bench, 'Z', 0);
+    diverge(&mut bench, &path);
     bench.until("le conflit", |window| {
         window.event(Event::Text("Z".to_owned()));
         is_due(window)

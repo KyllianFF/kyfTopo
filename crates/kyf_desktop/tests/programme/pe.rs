@@ -43,36 +43,30 @@ impl Program {
         program
     }
 
-    /// Les bibliothèques importées, au lancement ou au premier appel, en minuscules.
-    pub fn imports(&self) -> Vec<String> {
-        let mut names = Vec::new();
-        for (folder, size, name) in [(IMPORTS, 20, 12), (LATE_IMPORTS, 32, 4)] {
-            let Some(start) = self.folder(folder) else {
-                continue;
-            };
-            let all = (0..).map(|number| self.long(start + size * number + name));
-            names.extend(
-                all.take_while(|name| *name != 0)
-                    .map(|name| self.text(self.place(name))),
-            );
-        }
-        names
+    /// Les bibliothèques que Windows charge avant la première ligne du programme, en minuscules.
+    pub fn first_imports(&self) -> Vec<String> {
+        self.names(IMPORTS, 20, 12)
+    }
+
+    /// Celles qui attendent le premier appel.
+    pub fn late_imports(&self) -> Vec<String> {
+        self.names(LATE_IMPORTS, 32, 4)
+    }
+
+    /// `size` : celle d'une entrée de la liste. `name` : où y est le nom.
+    fn names(&self, folder: usize, size: usize, name: usize) -> Vec<String> {
+        let Some(start) = self.folder(folder) else {
+            return Vec::new();
+        };
+        let all = (0..).map(|number| self.long(start + size * number + name));
+        all.take_while(|name| *name != 0)
+            .map(|name| self.text(self.place(name)))
+            .collect()
     }
 
     /// Où Windows cherche ce qu'importe le programme : 0 pour partout, 0x800 pour System32 seul.
     pub fn search(&self) -> usize {
-        self.half(self.search_place())
-    }
-
-    /// Le même programme, qui cherche ailleurs.
-    pub fn with_search(mut self, flags: u16) -> Vec<u8> {
-        let at = self.search_place();
-        self.bytes[at..at + 2].copy_from_slice(&flags.to_le_bytes());
-        self.bytes
-    }
-
-    fn search_place(&self) -> usize {
-        self.folder(SETTINGS).unwrap() + SEARCH
+        self.half(self.folder(SETTINGS).unwrap() + SEARCH)
     }
 
     /// Chaque ressource : son type, son numéro et son contenu.

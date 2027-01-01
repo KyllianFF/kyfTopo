@@ -27,6 +27,9 @@ const AFTER: &str = "apres";
 /// Rien : seul compte ce que Windows charge avant le programme.
 const NOTHING: &str = "rien";
 
+/// Le cœur de Windows : déjà là dans tout programme, il n'en cherche pas d'autre. `api-ms-win-core-` en est un autre nom.
+const CORE: [&str; 3] = ["ntdll.dll", "kernel32.dll", "kernelbase.dll"];
+
 /// Celles que Windows n'a pas, ou pas toujours : un programme qui les cherche les prend où il peut.
 const ABSENT: [&str; 4] = [
     "dxcompiler.dll",
@@ -35,8 +38,9 @@ const ABSENT: [&str; 4] = [
     "vcruntime140_1.dll",
 ];
 
-fn kyftopo() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_kyftopo"))
+/// Le programme à contrôler. La CI donne celui qu'elle livre : celui que les essais compilent n'a pas les mêmes options de ses paquets.
+fn kyftopo() -> PathBuf {
+    std::env::var_os("KYFTOPO_LIVRE").map_or_else(|| env!("CARGO_BIN_EXE_kyftopo").into(), PathBuf::from)
 }
 
 fn windows() -> PathBuf {
@@ -94,7 +98,11 @@ impl Places {
             .args(["--exact", "joue_le_programme", "--ignored"])
             .env(ROLE, role);
         let watched = watch(&mut command, Duration::from_secs(60)).unwrap();
-        assert!(watched.ended, "{role} : arrêté après une minute");
+        assert_eq!(
+            watched.code,
+            Some(0),
+            "{role} : il échoue, ou dure plus d'une minute"
+        );
         watched
     }
 
@@ -131,11 +139,16 @@ fn strangers(watched: &Watched) -> Vec<&PathBuf> {
 
 #[test]
 fn kyftopo_ne_cherche_ses_bibliotheques_que_dans_system32() {
-    let program = Program::read(kyftopo());
+    let program = Program::read(&kyftopo());
     assert_eq!(program.search(), 0x800);
-    let imports = program.imports();
-    println!("{imports:#?}");
-    assert!(imports.iter().any(|name| name == "kernel32.dll"), "{imports:?}");
+    let (first, late) = (program.first_imports(), program.late_imports());
+    println!("au lancement : {first:#?}\nau premier appel : {late:#?}");
+    // Une bibliothèque de Windows en charge d'autres, où qu'elles soient, avant que nous ayons pu rien dire. Une nouvelle venue ici se
+    // met dans `crates/kyf_windows/link.rs`.
+    let early = |name: &&String| !CORE.contains(&name.as_str()) && !name.starts_with("api-ms-win-core-");
+    assert_eq!(first.iter().find(early), None, "chargée avant `main`");
+    assert!(late.iter().any(|name| name == "dxgi.dll"), "{late:?}");
+    let imports = [first, late].concat();
     // Le moteur C est dedans : un Windows neuf n'a pas le premier, et le second n'y sert plus.
     let engine = |name: &&String| {
         ["vcruntime", "msvcp", "ucrtbase", "api-ms-win-crt"]
@@ -151,7 +164,7 @@ fn kyftopo_ne_cherche_ses_bibliotheques_que_dans_system32() {
 
 #[test]
 fn kyftopo_a_son_icone_sa_version_et_son_manifeste() {
-    let program = Program::read(kyftopo());
+    let program = Program::read(&kyftopo());
     let resources = program.resources();
     let find = |kind: usize| {
         let mut all = resources.iter().filter(move |(own, ..)| *own == kind);
@@ -198,6 +211,8 @@ fn un_temoin_se_charge_avant_et_plus_apres() {
         "dcomp.dll",
         "dwmapi.dll",
         "dxgi.dll",
+        "powrprof.dll",
+        "umpdc.dll",
         "uxtheme.dll",
     ]);
     places.plant(planted.map(str::to_owned));
@@ -218,33 +233,31 @@ fn un_temoin_se_charge_avant_et_plus_apres() {
     let names: BTreeSet<_> = after.libraries.iter().map(|path| name(path)).collect();
     assert!(names.contains("d3d12.dll"), "Direct3D a bien démarré : {names:?}");
     assert!(names.contains("d3dcompiler_47.dll"), "{names:?}");
-    // Le programme d'essai n'a pas la protection de ses imports : voir l'essai suivant. Seuls ceux-là peuvent venir d'à côté de lui.
-    let imports = Program::read(&own).imports();
-    let late: Vec<_> = places
-        .planted(&after)
-        .into_iter()
-        .filter(|path| !imports.contains(&name(Path::new(path))))
-        .collect();
-    assert_eq!(late, Vec::<String>::new());
+    assert_eq!(places.planted(&after), BTreeSet::new());
 }
 
-/// Ce que Windows charge avant la première ligne du programme ne dépend que de `/DEPENDENTLOADFLAG`. Le même programme, avec et sans.
+/// Avant la première ligne du programme, rien ne vient d'à côté de lui, et aucune de ses bibliothèques n'est encore là.
+///
+/// Sans cela, `dxgi.dll` charge `powrprof.dll`, qui prend `umpdc.dll` dans le dossier du programme. D'une version de Windows à l'autre, ce
+/// n'est pas la même : l'essai entoure le programme de tout ce qu'il a chargé une première fois.
 #[test]
-fn les_imports_ne_se_prennent_pas_a_cote_du_programme() {
-    let places = Places::new("imports");
-    let source = std::env::current_exe().unwrap();
+fn rien_ne_se_charge_avant_le_programme() {
+    let places = Places::new("lancement");
     let own = places.root.join("programme").join("programme.exe");
-    let imports = Program::read(&source).imports();
-    places.plant(
-        imports
-            .into_iter()
-            .filter(|name| !name.starts_with("api-ms-win-")),
-    );
-    for (search, is_taken) in [(0, true), (0x800, false)] {
-        std::fs::write(&own, Program::read(&source).with_search(search)).unwrap();
-        let planted = places.planted(&places.play(NOTHING));
-        println!("{search:#x} : {planted:#?}");
-        assert_eq!(!planted.is_empty(), is_taken, "{search:#x} : {planted:?}");
+    std::fs::copy(std::env::current_exe().unwrap(), &own).unwrap();
+    let late = Program::read(&own).late_imports();
+    assert!(late.iter().any(|name| name == "dxgi.dll"), "{late:?}");
+    let alone = places.play(NOTHING);
+    let names = alone.libraries.iter().map(|path| name(path));
+    // Windows ajoute parfois celle-ci, pour les vieux programmes.
+    let more = ["apphelp.dll", "powrprof.dll", "umpdc.dll"].map(str::to_owned);
+    places.plant(names.chain(late.iter().cloned()).chain(more));
+    let surrounded = places.play(NOTHING);
+    for watched in [&alone, &surrounded] {
+        println!("{:#?}", watched.libraries);
+        assert_eq!(strangers(watched), Vec::<&PathBuf>::new());
+        let mut names = watched.libraries.iter().map(|path| name(path));
+        assert_eq!(names.find(|name| late.contains(name)), None);
     }
 }
 
@@ -287,7 +300,7 @@ fn le_vrai_programme() {
     places.plant(names.into_iter().chain(ABSENT.map(str::to_owned)));
     let surrounded = watch(&mut places.command(), quiet).unwrap();
     for (watched, when) in [(&alone, "seul"), (&surrounded, "entouré")] {
-        assert!(!watched.ended, "{when} : kyfTopo s'est fermé tout seul");
+        assert_eq!(watched.code, None, "{when} : kyfTopo s'est fermé tout seul");
         assert!(watched.icon, "{when} : pas de fenêtre, ou pas l'icône de kyfTopo");
         let names: BTreeSet<_> = watched.libraries.iter().map(|path| name(path)).collect();
         // Il a bien dessiné.

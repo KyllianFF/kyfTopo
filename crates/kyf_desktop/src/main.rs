@@ -7,12 +7,12 @@ compile_error!(
 );
 
 #[cfg(all(
-    target_env = "msvc",
-    not(target_feature = "crt-static"),
+    windows,
+    not(all(target_env = "msvc", target_feature = "crt-static")),
     not(debug_assertions)
 ))]
 compile_error!(
-    "Le moteur C n'est pas dans le programme : un Windows neuf pourrait ne pas l'ouvrir. Une variable RUSTFLAGS cache sans doute celle de `.cargo/config.toml` (ADR 0022)."
+    "Le moteur C n'est pas dans le programme : un Windows neuf pourrait ne pas l'ouvrir. Une variable RUSTFLAGS cache sans doute celle de `.cargo/config.toml`, ou la cible n'est pas MSVC (ADR 0022)."
 );
 
 use kyf_app::files::Folders;

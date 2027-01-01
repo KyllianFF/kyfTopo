@@ -28,8 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub struct Watched {
     /// Les bibliothèques chargées, dans l'ordre, là où elles sont vraiment. Un chemin vide : Windows ne l'a pas dit.
     pub libraries: Vec<PathBuf>,
-    /// Il s'est fini seul. Sinon, il a été arrêté après `quiet` sans nouvelle bibliothèque.
-    pub ended: bool,
+    /// Son code de sortie, s'il s'est fini seul. Sinon, il a été arrêté après `quiet` sans nouvelle bibliothèque.
+    pub code: Option<i32>,
     /// Il a montré une fenêtre qui a sa propre icône.
     pub icon: bool,
 }
@@ -85,8 +85,8 @@ pub fn watch(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
             break;
         }
     }
-    child.wait()?;
-    watched.ended = !is_stopped;
+    let status = child.wait()?;
+    watched.code = status.code().filter(|_| !is_stopped);
     Ok(watched)
 }
 
@@ -159,9 +159,19 @@ mod tests {
             .stdout(std::process::Stdio::null());
         let started = Instant::now();
         let watched = watch(&mut command, Duration::from_secs(1)).unwrap();
-        assert!(!watched.ended && !watched.icon);
+        assert!(watched.code.is_none() && !watched.icon);
         assert!(started.elapsed() < Duration::from_secs(30));
         let first = watched.libraries.first().unwrap();
         assert!(first.ends_with("ntdll.dll"), "{first:?}");
+    }
+
+    #[test]
+    fn un_programme_qui_echoue_le_dit() {
+        let mut command = Command::new("ping");
+        command
+            .arg("-option-inconnue")
+            .stdout(std::process::Stdio::null());
+        let watched = watch(&mut command, Duration::from_secs(30)).unwrap();
+        assert_eq!(watched.code, Some(1));
     }
 }
