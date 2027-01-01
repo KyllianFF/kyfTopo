@@ -7,7 +7,7 @@ use crate::recents::{self, Schemas};
 use crate::setup;
 use eframe::CreationContext;
 use eframe::egui::Context;
-use kyf_install::{Fate, Flow, Item, Stop};
+use kyf_install::{Fate, Flow, Item};
 use rfd::FileDialog;
 use std::path::Path;
 use std::process::Command;
@@ -124,7 +124,7 @@ impl Installer {
         match task {
             Task::Survey(order) => {
                 let (contents, is_held) = (self.contents.clone(), self.is_held);
-                line.start(News::Broken, move |line| {
+                line.start(News::Stuck, move |line| {
                     let contents = contents.get_or_init(|| Contents::open().filter(|_| is_held));
                     line.say(match contents {
                         Some(contents) => {
@@ -137,7 +137,7 @@ impl Installer {
             Task::Install(order) => {
                 let (contents, cancel) = (self.contents.clone(), self.cancel.clone());
                 cancel.store(false, Ordering::Relaxed);
-                line.start(News::Broken, move |line| {
+                line.start(News::Stuck, move |line| {
                     let Some(Some(contents)) = contents.get() else {
                         return line.say(News::Broken);
                     };
@@ -156,7 +156,7 @@ impl Installer {
             Task::Cancel => self.cancel.store(true, Ordering::Relaxed),
             Task::Watch(folder) => {
                 let wait = self.watch.start();
-                line.start(News::Broken, move |line| {
+                line.start(News::Stuck, move |line| {
                     if wait(&|| engine().is_open(&folder)) {
                         line.say(News::Closed);
                     }
@@ -175,7 +175,7 @@ impl Installer {
             }
             Task::Run(program) => run(&program),
             Task::Forget(folder) => {
-                line.start(News::Broken, move |line| {
+                line.start(News::Stuck, move |line| {
                     let done = engine().remove(&folder, Fate::Keep, &mut |_| {});
                     line.say(News::Forgotten(done.map(|_| ())));
                 });
@@ -213,18 +213,18 @@ impl Remover {
         use leaving::{News, Task};
         let (line, folder) = (&self.line, self.folder.clone());
         match task {
-            Task::Survey => line.start(News::Surveyed(Err(Stop::Busy), Schemas::default()), move |line| {
+            Task::Survey => line.start(News::Stuck, move |line| {
                 let found = engine().survey_removal(&folder);
                 line.say(News::Surveyed(found, schemas()));
             }),
-            Task::Remove(fate) => line.start(News::Removed(Err(Stop::Busy)), move |line| {
+            Task::Remove(fate) => line.start(News::Stuck, move |line| {
                 let mut tell = |progress| line.say(News::Moved(progress));
                 let done = engine().remove(&folder, fate, &mut tell);
                 line.say(News::Removed(done));
             }),
             Task::Watch(with_data) => {
                 let wait = self.watch.start();
-                line.start(News::Removed(Err(Stop::Busy)), move |line| {
+                line.start(News::Stuck, move |line| {
                     let is_used = || {
                         let seen = engine().survey_removal(&folder);
                         seen.is_ok_and(|seen| seen.data.is_used)

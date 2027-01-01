@@ -4,8 +4,10 @@
 #[path = "fenetres/scenes.rs"]
 mod scenes;
 
-use eframe::egui::{Key, Rect, Theme, accesskit::Role};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, Theme, accesskit::Role};
 use egui_kittest::{Harness, HarnessBuilder, kittest::NodeT, kittest::Queryable};
+use kyf_install::{Situation, Stop, Version};
+use kyf_setup::setup::{Act, News, Page, Setup};
 use kyf_setup::sheet::Sheet;
 use kyf_setup::view::View;
 use kyf_ui::theme;
@@ -178,10 +180,234 @@ fn chaque_page_a_une_sortie_et_tait_le_compte() {
     }
 }
 
+/// L'installateur entier, avec un faux moteur : ce que l'on presse change la page.
+struct Live {
+    view: View,
+    setup: Setup,
+    acts: Vec<Act>,
+}
+
+const STEP: f32 = 1.0 / 60.0;
+
+fn live(setup: Setup) -> Harness<'static, Live> {
+    let window = Live {
+        view: View::default(),
+        setup,
+        acts: Vec::new(),
+    };
+    let mut harness = Harness::builder()
+        .with_size([710.0, 520.0])
+        .with_theme(Theme::Light)
+        .with_step_dt(STEP)
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, live: &mut Live| {
+                let sheet = kyf_setup::installing::sheet(&live.setup, &scenes::home());
+                if let Some(act) = live.view.show(ui, &sheet) {
+                    live.acts.push(act);
+                    live.setup.press(act);
+                }
+            },
+            window,
+        );
+    // Le temps de lire la page.
+    wait(&mut harness, 1.0);
+    harness
+}
+
+fn wait(window: &mut Harness<'static, Live>, seconds: f32) {
+    window.run_steps((seconds / STEP).round() as usize);
+}
+
+fn button(window: &Harness<'static, Live>, name: &str) -> Pos2 {
+    let all = window.get_all_by_role_and_label(Role::Button, name);
+    let button = all.into_iter().find(|one| one.rect().top() > 1.0).unwrap();
+    button.rect().center()
+}
+
+fn mouse(window: &mut Harness<'static, Live>, pos: Pos2, pressed: bool) {
+    window.event(Event::PointerMoved(pos));
+    window.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    });
+    window.step();
+}
+
+fn click(window: &mut Harness<'static, Live>, pos: Pos2) {
+    mouse(window, pos, true);
+    mouse(window, pos, false);
+}
+
+fn key(window: &mut Harness<'static, Live>, key: Key, pressed: bool) {
+    window.event(Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    window.step();
+}
+
+fn press(window: &mut Harness<'static, Live>, name: Key) {
+    key(window, name, true);
+    key(window, name, false);
+}
+
+/// Les pages où le bouton principal commence un travail, et laisse sa place à « Annuler ».
+const STARTS: [(Situation, &str); 4] = [
+    (Situation::Fresh, "Installer"),
+    (Situation::Update(Version(0, 1, 0)), "Mettre à jour"),
+    (Situation::Interrupted, "Reprendre"),
+    (Situation::Same, "Réparer"),
+];
+
+/// Un double-clic, lent ou rapide, ne vaut qu'un clic : le second tombe sur un bouton qui vient d'arriver là.
+#[test]
+fn un_double_clic_ne_presse_qu_une_fois() {
+    for (situation, name) in STARTS {
+        for between in [0.02, 0.1, 0.3, 0.45] {
+            let mut window = live(scenes::found(scenes::survey(situation)));
+            let pos = button(&window, name);
+            click(&mut window, pos);
+            wait(&mut window, between);
+            click(&mut window, pos);
+            wait(&mut window, 1.0);
+            assert_eq!(window.state().acts, [Act::Install], "« {name} », {between} s");
+            assert!(!window.state().setup.is_cancelling, "« {name} », {between} s");
+            // Plus tard, « Annuler » sert.
+            let pos = button(&window, "Annuler");
+            click(&mut window, pos);
+            assert!(window.state().setup.is_cancelling);
+        }
+    }
+}
+
+/// Le même, sur « Annuler » : « Recommencer » arrive à sa place.
+#[test]
+fn un_double_clic_sur_annuler_ne_relance_pas() {
+    let mut window = live(scenes::found(scenes::survey(Situation::Fresh)));
+    window.state_mut().setup.press(Act::Install);
+    wait(&mut window, 1.0);
+    let pos = button(&window, "Annuler");
+    click(&mut window, pos);
+    window
+        .state_mut()
+        .setup
+        .hear(News::Installed(Err(Stop::Cancelled)));
+    wait(&mut window, 0.1);
+    for _ in 0..2 {
+        click(&mut window, pos);
+        let again = button(&window, "Recommencer");
+        click(&mut window, again);
+    }
+    wait(&mut window, 1.0);
+    assert_eq!(window.state().acts, [Act::Cancel]);
+    assert_eq!(window.state().setup.page, Page::Stopped(Stop::Cancelled));
+}
+
+/// Enfoncé sur une page et relâché sur la suivante, où le même bouton est au même endroit : il ne vaut pour aucune.
+#[test]
+fn un_clic_ne_vaut_que_pour_sa_page() {
+    let mut window = live(scenes::found(scenes::survey(Situation::Same)));
+    window.state_mut().setup.press(Act::Install);
+    wait(&mut window, 1.0);
+    let pos = button(&window, "Annuler");
+    mouse(&mut window, pos, true);
+    window.state_mut().setup.hear(News::Forgotten(Ok(())));
+    window.state_mut().setup.page = Page::Update(Version(0, 1, 0));
+    wait(&mut window, 1.0);
+    let pos = button(&window, "Annuler");
+    mouse(&mut window, pos, false);
+    wait(&mut window, 0.2);
+    assert_eq!(window.state().acts, []);
+    assert!(!window.state().setup.is_over);
+}
+
+/// Entrée ou Espace, pressée deux fois de suite : la page suivante n'en reçoit rien, même si son bouton a déjà le clavier.
+#[test]
+fn une_touche_pressee_deux_fois_ne_presse_qu_une_fois() {
+    for name in [Key::Enter, Key::Space] {
+        let mut window = live(scenes::found(scenes::survey(Situation::Fresh)));
+        press(&mut window, name);
+        press(&mut window, Key::Tab);
+        for _ in 0..4 {
+            press(&mut window, name);
+        }
+        wait(&mut window, 1.0);
+        assert_eq!(window.state().acts, [Act::Install], "{name:?}");
+    }
+}
+
+/// Tenue, Windows la répète, bien après l'arrivée de la page : « Recommencer », qui vient de prendre le clavier, ne relance rien. Relâchée puis
+/// pressée, elle sert.
+#[test]
+fn une_touche_tenue_ne_passe_pas_a_la_page_suivante() {
+    for name in [Key::Enter, Key::Space] {
+        let mut window = live(scenes::found(scenes::survey(Situation::Fresh)));
+        window.state_mut().setup.press(Act::Install);
+        window.state_mut().setup.press(Act::Cancel);
+        wait(&mut window, 1.0);
+        key(&mut window, name, true);
+        window
+            .state_mut()
+            .setup
+            .hear(News::Installed(Err(Stop::Cancelled)));
+        for _ in 0..40 {
+            wait(&mut window, 0.03);
+            key(&mut window, name, true);
+        }
+        assert_eq!(window.state().acts, [], "{name:?}");
+        key(&mut window, name, false);
+        press(&mut window, name);
+        assert_eq!(window.state().acts, [Act::Install], "{name:?}");
+    }
+}
+
+/// Décocher « Garder… » change les boutons : la case se recoche aussitôt, mais « supprimer », qui vient d'arriver, attend.
+#[test]
+fn la_case_des_donnees_se_recoche_aussitot() {
+    use kyf_setup::leaving::{Act, Leaving};
+    let mut window = Harness::builder()
+        .with_size([710.0, 520.0])
+        .with_step_dt(STEP)
+        .with_context_setup(theme::install)
+        .build_ui_state(
+            |ui, (view, leaving, acts): &mut (View, Leaving, Vec<Act>)| {
+                let sheet = kyf_setup::removing::sheet(leaving, &scenes::home());
+                if let Some(act) = view.show(ui, &sheet) {
+                    acts.push(act);
+                    leaving.press(act);
+                }
+            },
+            (View::default(), scenes::asked(&[]), Vec::new()),
+        );
+    window.run_steps(60);
+    let keep = "Garder mes réglages, mes versions et mes brouillons";
+    for keeps in [false, true, false] {
+        window.get_by_role_and_label(Role::CheckBox, keep).click();
+        window.run_steps(4);
+        assert_eq!(window.state().1.keeps, keeps);
+    }
+    let erase = |window: &mut Harness<'static, _>| {
+        window.get_by_label("Désinstaller et supprimer").click();
+        window.run_steps(2);
+    };
+    erase(&mut window);
+    assert_eq!(window.state().2, [Act::ToggleKeep; 3]);
+    window.run_steps(40);
+    erase(&mut window);
+    assert_eq!(window.state().2.last(), Some(&Act::Remove));
+}
+
 #[test]
 fn entree_presse_le_premier_bouton() {
     let (_, sheet) = scenes::installer().swap_remove(0);
     let mut window = open(builder(Theme::Light, [710.0, 520.0], 1.0), sheet);
+    window.run_steps(30);
     window.key_press(Key::Enter);
     window.run();
     assert_eq!(window.state().pressed, [kyf_setup::setup::Act::Install]);
@@ -230,7 +456,8 @@ fn une_case_se_dit_et_se_presse() {
         desk.accesskit_node().toggled(),
         Some(eframe::egui::accesskit::Toggled::False)
     );
-    desk.click();
+    window.run_steps(30);
+    window.get_by_role_and_label(Role::CheckBox, "Bureau").click();
     window.run();
     assert_eq!(window.state().pressed, [Act::Toggle(Choice::Desktop)]);
 }

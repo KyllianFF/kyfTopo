@@ -8,6 +8,29 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Compilé chez GitHub. Ailleurs, ces essais refusent toujours, quelles que soient les variables posées en les lançant.
+pub const IS_BUILT_THERE: bool = option_env!("GITHUB_ACTIONS").is_some();
+/// Le compte des machines jetables de GitHub. Windows le dit, et non une variable.
+const ACCOUNT: &str = "runneradmin";
+/// Ce que GitHub pose lui-même sur ses machines, puis ce que demande l'étape.
+pub const ALLOWED: [(&str, &str); 3] = [
+    ("GITHUB_ACTIONS", "true"),
+    ("RUNNER_ENVIRONMENT", "github-hosted"),
+    ("KYFTOPO_INSTALLE", "1"),
+];
+
+/// Vrai sur une machine jetable de GitHub, et nulle part ailleurs : ces essais installent pour de vrai.
+pub fn is_disposable() -> bool {
+    let profile = SystemMachine.places().map(|places| places.profile);
+    IS_BUILT_THERE && profile.is_some_and(|profile| profile.ends_with(ACCOUNT))
+}
+
+/// Et l'étape a bien demandé cet essai.
+pub fn is_allowed() -> bool {
+    let is = |(name, value): (&str, &str)| std::env::var(name).is_ok_and(|found| found == value);
+    is_disposable() && ALLOWED.into_iter().all(is)
+}
+
 const NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn places() -> Places {

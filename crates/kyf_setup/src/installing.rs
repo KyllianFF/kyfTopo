@@ -24,8 +24,15 @@ impl Home {
 }
 
 const NOTHING_CHANGED: &str = "Rien n'a été modifié.";
+const REMOVED: &str = "L'installation d'avant est retirée.";
+/// Ce qui n'a pas pu revenir à sa place, ou n'y était pas à nous.
+const ASIDE: &str =
+    "Des fichiers inconnus portaient nos noms. Ils sont gardés dans le même dossier, sous « mis-de-cote- ».";
+pub(crate) const UNBOUND: &str =
+    "Ce PC manque sans doute de mémoire. Fermez d'autres programmes, puis réessayez. Rien n'a commencé.";
 const LICENCE: &str = include_str!("../../../LICENSE");
 const NEARLY: &str = "Trop tard pour annuler : c'est bientôt fini";
+const TO_THE_END: &str = "Un retrait commencé va au bout";
 const STOPPING: &str = "Tout se remet comme avant";
 
 /// La page de l'installateur, telle qu'elle est maintenant.
@@ -51,21 +58,28 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             .text("Vos schémas, vos réglages et vos versions gardées ne changent pas.")
             .press(Press::new("Annuler", Act::Close))
             .press(Press::main("Mettre à jour", Act::Install)),
+        Page::Repair if installed.is_none() => page("Il manque le programme de kyfTopo")
+            .with(Glyph::Reset, Tone::Warning)
+            .text("Il est installé, mais son programme a disparu, ou n'est plus le même. Réparer le remet en place.")
+            .text("Vos schémas et vos réglages ne changent pas.")
+            .press(close)
+            .press(Press::main("Réparer", Act::Install)),
         Page::Repair => page("kyfTopo est déjà là")
             .block(Block::Rows(vec![(
                 "Installée".into(),
                 vec![Word::Strong(setup.version.to_string())],
             )]))
             .text(
-                "C'est la même version. La réparer remet ses fichiers et ses raccourcis en place. Vos schémas et vos réglages ne \
+                "C'est la même version. La réparer remet tout ce que l'installation avait posé. Vos schémas et vos réglages ne \
                  changent pas.",
             )
             .press(close)
             .press(Press::new("Réparer", Act::Install))
             .press(Press::main("Ouvrir kyfTopo", Act::Open)),
-        Page::Interrupted => page("Une installation s'est arrêtée au milieu")
+        Page::Interrupted => page("kyfTopo n'est installé qu'en partie")
             .with(Glyph::Reset, Tone::Warning)
-            .text("La reprendre remet tout en place. Vos schémas et vos réglages ne changent pas.")
+            .text("Une installation ou un retrait s'est arrêté au milieu. Reprendre remet tout en place.")
+            .text("Vos schémas et vos réglages ne changent pas.")
             .press(Press::new("Annuler", Act::Close))
             .press(Press::main("Reprendre", Act::Install)),
         Page::Working => working(setup),
@@ -80,8 +94,17 @@ pub fn sheet(setup: &Setup, home: &Home) -> Sheet<Act> {
             ))
             .press(Press::new("Annuler", Act::Cancel))
             .press(Press::main("Aller à kyfTopo", Act::Open)),
+        Page::Removing => page("Retrait en cours")
+            .text("kyfTopo retire l'installation d'avant. Vos schémas et vos réglages ne changent pas.")
+            .press(Press::new("Annuler", Act::Cancel).because(Some(TO_THE_END))),
+        Page::NotRemoved(stop) => not_removed(stop, page),
         Page::Done(installed) => done(setup, installed),
         Page::Stopped(stop) => stopped(setup, home, stop, page),
+        Page::Stuck => page("Windows n'a pas pu continuer")
+            .with(Glyph::Alert, Tone::Alert)
+            .text(UNBOUND)
+            .press(close)
+            .press(Press::main("Réessayer", Act::Install)),
         Page::Broken => page("Cet installateur est abîmé")
             .with(Glyph::Alert, Tone::Alert)
             .text("Son contenu a changé, ou un autre programme y écrit. Téléchargez-le de nouveau, puis relancez-le.")
@@ -113,6 +136,41 @@ pub(crate) fn raised<A>(page: impl FnOnce(&str) -> Sheet<A>, who: &str, why: &st
         .text(NOTHING_CHANGED)
 }
 
+/// Ce qui n'a pas changé. Une installation retirée juste avant ne se tait pas.
+fn unchanged(setup: &Setup) -> String {
+    if setup.has_removed {
+        format!("{REMOVED} Rien d'autre n'a été modifié.")
+    } else {
+        NOTHING_CHANGED.to_owned()
+    }
+}
+
+/// Tout est comme avant l'installation : ce que c'était, tel qu'on l'avait vu.
+fn restored(setup: &Setup) -> String {
+    let Some(survey) = &setup.survey else {
+        return unchanged(setup);
+    };
+    match (survey.situation, setup.installed()) {
+        (_, Some(version)) => {
+            format!("Tout a été remis comme avant : la version {version} fonctionne toujours.")
+        }
+        (Situation::Fresh | Situation::Gone, None) => {
+            "Tout a été remis comme avant. Rien n'est installé.".to_owned()
+        }
+        (Situation::Update(_) | Situation::Same, None) => {
+            "Tout a été remis comme avant : il manque toujours le programme de kyfTopo.".to_owned()
+        }
+        (Situation::Interrupted, None) => {
+            let program = if survey.has_program {
+                " Le programme, lui, est entier."
+            } else {
+                ""
+            };
+            format!("Tout a été remis comme avant : l'installation reste à finir.{program}")
+        }
+    }
+}
+
 /// Comment nommer ce qui se fait.
 pub(crate) struct Deed {
     /// « L'installation ».
@@ -121,29 +179,41 @@ pub(crate) struct Deed {
     going: &'static str,
     /// « L'installation n'a pas abouti ».
     failed: &'static str,
+    /// « Installation annulée ».
+    cancelled: &'static str,
     /// « kyfTopo est installé ».
     done: &'static str,
 }
 
 impl Setup {
+    /// Selon ce que l'on avait vu.
     fn deed(&self) -> Deed {
-        match self.survey.as_ref().map(|survey| survey.situation) {
-            Some(Situation::Update(_)) => Deed {
+        Deed::of(self.survey.as_ref().map(|survey| survey.situation))
+    }
+}
+
+impl Deed {
+    fn of(situation: Option<Situation>) -> Self {
+        match situation {
+            Some(Situation::Update(_)) => Self {
                 whole: "La mise à jour",
                 going: "Mise à jour en cours",
                 failed: "La mise à jour n'a pas abouti",
+                cancelled: "Mise à jour annulée",
                 done: "kyfTopo est à jour",
             },
-            Some(Situation::Same | Situation::Interrupted) => Deed {
+            Some(Situation::Same | Situation::Interrupted) => Self {
                 whole: "La réparation",
                 going: "Réparation en cours",
                 failed: "La réparation n'a pas abouti",
+                cancelled: "Réparation annulée",
                 done: "kyfTopo est réparé",
             },
-            _ => Deed {
+            _ => Self {
                 whole: "L'installation",
                 going: "Installation en cours",
                 failed: "L'installation n'a pas abouti",
+                cancelled: "Installation annulée",
                 done: "kyfTopo est installé",
             },
         }
@@ -172,6 +242,11 @@ fn versions(
 
 fn first(setup: &Setup, sheet: Sheet<Act>) -> Sheet<Act> {
     let survey = setup.survey.as_ref();
+    let sheet = if setup.has_removed {
+        sheet.text(REMOVED)
+    } else {
+        sheet
+    };
     let mut sheet = sheet
         .text("Dessinez vos schémas réseau. Chacun est un fichier à vous, dans le dossier de votre choix.");
     let mut rows = vec![(
@@ -324,15 +399,21 @@ fn working(setup: &Setup) -> Sheet<Act> {
 }
 
 fn done(setup: &Setup, installed: &Installed) -> Sheet<Act> {
-    let Installed { kept, .. } = installed;
+    let Installed {
+        kept,
+        before,
+        is_in_start_menu,
+        ..
+    } = installed;
     let choices = setup
         .survey
         .as_ref()
         .filter(|survey| matches!(survey.situation, Situation::Update(_) | Situation::Same))
         .map_or(setup.order.choices, |survey| survey.choices);
-    let mut sheet = Sheet::new(setup.deed().done, Plan::Wired(1.0), setup.version).signed();
+    // Ce que le moteur a trouvé, et non ce que l'on avait vu : un autre installateur a pu passer.
+    let mut sheet = Sheet::new(Deed::of(Some(*before)).done, Plan::Wired(1.0), setup.version).signed();
     let start = "Commencez par un plan vide, ou par l'un des modèles de l'accueil.";
-    sheet = if choices.start_menu && !kept.contains(&Kept::StartMenu) {
+    sheet = if *is_in_start_menu {
         sheet.text(format!("Il est dans le menu Démarrer. {start}"))
     } else {
         sheet.text(start)
@@ -340,6 +421,12 @@ fn done(setup: &Setup, installed: &Installed) -> Sheet<Act> {
     let mut aside = false;
     for kept in kept {
         let said = match kept {
+            Kept::StartMenu if !choices.start_menu => {
+                "Un ancien raccourci reste dans le menu Démarrer : Windows refuse de l'effacer. Il ne sert plus."
+            }
+            Kept::Desktop if !choices.desktop => {
+                "Un ancien raccourci reste sur le Bureau : Windows refuse de l'effacer. Il ne sert plus."
+            }
             Kept::StartMenu => {
                 "Le raccourci du menu Démarrer n'a pas été posé : un autre porte déjà ce nom, ou Windows le refuse."
             }
@@ -349,10 +436,9 @@ fn done(setup: &Setup, installed: &Installed) -> Sheet<Act> {
             Kept::OwnFiles => {
                 "Un autre programme ouvre déjà les fichiers .kyftopo. Pour changer : clic droit sur un schéma, « Ouvrir avec »."
             }
-            Kept::Aside(_) if !std::mem::replace(&mut aside, true) => {
-                "Des fichiers inconnus portaient nos noms. Ils sont gardés dans le même dossier, sous « mis-de-cote- »."
-            }
-            _ => continue,
+            Kept::Aside(_) if !std::mem::replace(&mut aside, true) => ASIDE,
+            // Une seule phrase pour tous. Les autres ne se disent qu'au retrait.
+            Kept::Aside(_) | Kept::File(_) | Kept::Folder | Kept::PersonalData => continue,
         };
         sheet = sheet.block(Block::Strip(Glyph::Info, Tone::Plain, plain(said)));
     }
@@ -378,7 +464,8 @@ fn stopped(setup: &Setup, home: &Home, stop: &Stop, page: impl Fn(&str) -> Sheet
         Stop::Newer(newer) => page("Une version plus récente est déjà là")
             .block(versions("Installée", newer, "Ce fichier", &setup.version, true))
             .text(format!(
-                "Une version plus ancienne ne remplace pas une plus récente. {NOTHING_CHANGED}"
+                "Une version plus ancienne ne remplace pas une plus récente. {}",
+                unchanged(setup)
             ))
             .press(close)
             .press(Press::main("Ouvrir kyfTopo", Act::Open)),
@@ -388,16 +475,10 @@ fn stopped(setup: &Setup, home: &Home, stop: &Stop, page: impl Fn(&str) -> Sheet
                 .text(format!(
                     "Tous les comptes de ce PC l'ont déjà{said}. Ouvrez-le depuis le menu Démarrer."
                 ))
-                .text(NOTHING_CHANGED)
+                .text(unchanged(setup))
                 .press(only_close)
         }
-        Stop::Busy => page("Une autre installation est en cours")
-            .with(Glyph::Clock, Tone::Warning)
-            .text(format!(
-                "Un autre installateur de kyfTopo travaille déjà. Laissez-le finir, puis réessayez. {NOTHING_CHANGED}"
-            ))
-            .press(close)
-            .press(again),
+        Stop::Busy => busy(page, &unchanged(setup)).press(close).press(again),
         Stop::NoRoom { needed, free } => no_room(setup, *needed, *free, page),
         Stop::Damaged => {
             let sheet = page("L'installation d'avant ne se lit plus").with(Glyph::Warning, Tone::Warning);
@@ -423,29 +504,73 @@ fn stopped(setup: &Setup, home: &Home, stop: &Stop, page: impl Fn(&str) -> Sheet
                 .press(Press::new("Retirer cette installation", Act::Forget))
                 .press(only_close)
         }
-        Stop::Cancelled => {
-            let said = match setup.installed() {
-                Some(version) => format!("Tout a été remis comme avant : la version {version} fonctionne toujours."),
-                None => "Rien n'est installé. Tout a été remis comme avant.".to_owned(),
-            };
-            page("Installation annulée")
-                .with(Glyph::Reset, Tone::Plain)
-                .text(said)
+        Stop::Unfit(_) => {
+            let sheet = page("Le dossier de kyfTopo n'est plus sûr").with(Glyph::Shield, Tone::Warning);
+            let sheet = location().into_iter().fold(sheet, Sheet::block);
+            sheet
+                .text(
+                    "Un autre compte de ce PC peut maintenant y changer le programme. Retirez cette installation, puis installez de \
+                     nouveau, dans un dossier que vous seul pouvez modifier.",
+                )
+                .text("Vos schémas et vos réglages ne changent pas.")
                 .press(close)
-                .press(Press::main("Recommencer", Act::Install))
+                .press(Press::main("Retirer cette installation", Act::Forget))
         }
+        Stop::Cancelled => page(setup.deed().cancelled)
+            .with(Glyph::Reset, Tone::Plain)
+            .text(restored(setup))
+            .press(close)
+            .press(Press::main("Recommencer", Act::Install)),
+        Stop::Failed(failure) => failed(setup, failure, page),
+        Stop::Refused(_) | Stop::Open | Stop::Drafts(_) | Stop::NotInstalled | Stop::NotYet => {
+            let why = match stop {
+                Stop::Refused(refusal) => refused(*refusal),
+                _ => "Fermez cette fenêtre, puis relancez l'installateur.",
+            };
+            page("L'installation ne peut pas se faire")
+                .with(Glyph::Alert, Tone::Alert)
+                .text(why)
+                .text(unchanged(setup))
+                .press(only_close)
+        }
+    }
+}
+
+fn busy(page: impl Fn(&str) -> Sheet<Act>, unchanged: &str) -> Sheet<Act> {
+    page("Une autre installation est en cours")
+        .with(Glyph::Clock, Tone::Warning)
+        .text(format!(
+            "Un autre programme installe ou retire kyfTopo. Laissez-le finir, puis réessayez. {unchanged}"
+        ))
+}
+
+/// L'installation d'avant est encore là, en tout ou en partie.
+fn not_removed(stop: &Stop, page: impl Fn(&str) -> Sheet<Act>) -> Sheet<Act> {
+    let close = Press::new("Fermer", Act::Close);
+    let again = Press::main("Réessayer", Act::Forget);
+    match stop {
         Stop::Open => page("kyfTopo est ouvert")
             .with(Glyph::Screen, Tone::Warning)
             .text(format!("Fermez-le, puis réessayez. {NOTHING_CHANGED}"))
             .press(close)
-            .press(Press::main("Réessayer", Act::Forget)),
-        Stop::Failed(failure) => failed(setup, failure, page),
-        Stop::Refused(_) | Stop::Drafts(_) | Stop::NotInstalled | Stop::NotYet => {
-            page("L'installation ne peut pas se faire")
+            .press(again),
+        Stop::Busy => busy(page, NOTHING_CHANGED).press(close).press(again),
+        Stop::Failed(failure) => {
+            let (why, _) = reasons(failure.error.cause);
+            page("Le retrait n'a pas abouti")
                 .with(Glyph::Alert, Tone::Alert)
-                .text(format!("{NOTHING_CHANGED} Fermez cette fenêtre, puis relancez l'installateur."))
-                .press(only_close)
+                .text(format!("{why} Réessayer retire ce qui reste."))
+                .block(blame(failure))
+                .press(Press::aside("Copier le détail", Act::CopyDetail).with(Glyph::Copy))
+                .press(close)
+                .press(again)
         }
+        _ => page("Le retrait ne peut pas se faire")
+            .with(Glyph::Alert, Tone::Alert)
+            .text(format!(
+                "{NOTHING_CHANGED} Fermez cette fenêtre, puis relancez l'installateur."
+            ))
+            .press(Press::main("Fermer", Act::Close)),
     }
 }
 
@@ -531,19 +656,20 @@ pub(crate) fn blame<A>(failure: &Failure) -> Block<A> {
 
 fn failed(setup: &Setup, failure: &Failure, page: impl Fn(&str) -> Sheet<Act>) -> Sheet<Act> {
     let (why, _) = reasons(failure.error.cause);
-    let state = match (failure.is_restored, setup.installed()) {
-        (true, Some(version)) => {
-            format!("Tout a été remis comme avant : la version {version} fonctionne toujours.")
-        }
-        (true, None) => "Tout a été remis comme avant : rien n'est installé.".to_owned(),
-        (false, _) => {
-            "Tout n'a pas pu être remis comme avant. Réessayez, maintenant ou plus tard : l'installateur répare.".to_owned()
-        }
+    let state = if failure.is_restored {
+        restored(setup)
+    } else {
+        "Tout n'a pas pu être remis comme avant. Réessayez, maintenant ou plus tard : l'installateur répare."
+            .to_owned()
     };
-    page(setup.deed().failed)
+    let mut sheet = page(setup.deed().failed)
         .with(Glyph::Reset, Tone::Alert)
         .text(format!("{why} {state}"))
-        .block(blame(failure))
+        .block(blame(failure));
+    if !failure.aside.is_empty() {
+        sheet = sheet.block(Block::Strip(Glyph::Info, Tone::Plain, plain(ASIDE)));
+    }
+    sheet
         .press(Press::aside("Copier le détail", Act::CopyDetail).with(Glyph::Copy))
         .press(Press::new("Fermer", Act::Close))
         .press(Press::main("Réessayer", Act::Install))

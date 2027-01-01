@@ -168,7 +168,7 @@ jobs:
   paquet:
     name: Installateur
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -213,12 +213,13 @@ jobs:
           KYFTOPO_BUREAU: "1"
         timeout-minutes: 40
         run: cargo test --package kyf_setup --package kyf_desktop --locked --no-fail-fast --test programmes --test programme -- --include-ignored --nocapture
-      # Le registre et les dossiers sont comparés avant, après, et après le retrait. Sans cette variable, l'essai échoue.
+      # Le registre et les dossiers sont comparés avant, après, et après le retrait. Sans cette variable, l'essai échoue. Il presse les boutons
+      # des deux fenêtres, comme un lecteur d'écran.
       - name: Vrai installateur
         if: ${{ !cancelled() }}
         env:
           KYFTOPO_INSTALLE: "1"
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: cargo test --package kyf_setup --locked --test vrai_installateur
 
       - name: Retirer notre code du cache

@@ -71,6 +71,8 @@ pub struct Survey {
     pub free: u64,
     /// kyfTopo est ouvert : il faudra attendre.
     pub is_open: bool,
+    /// Le programme est là, lu, et c'est bien celui que l'inventaire reconnaît. Après une coupure, l'ancien ou le nouveau.
+    pub has_program: bool,
 }
 
 /// Ce qui a été fait.
@@ -82,6 +84,9 @@ pub struct Installed {
     pub before: Situation,
     /// Ce qui a été laissé comme il était.
     pub kept: Vec<Kept>,
+    /// Regardé à la fin : le raccourci du menu Démarrer est là, et mène à ce programme. Une mise à jour ne remet pas celui que
+    /// l'utilisateur a retiré.
+    pub is_in_start_menu: bool,
 }
 
 /// Une installation qui s'arrête.
@@ -110,6 +115,7 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
             needed: needed(package, &site),
             free: self.free(&site)?,
             is_open: self.is_held(&site)?,
+            has_program: self.has_program(&site),
             folder: site.folder,
         })
     }
@@ -179,8 +185,10 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                     keep(&mut kept, Kept::Aside(*object));
                 }
                 self.machine.announce();
+                let program = site.folder.join(Item::Program.name());
                 Ok(Installed {
-                    program: site.folder.join(Item::Program.name()),
+                    is_in_start_menu: self.leads_to(&shortcut(&places.start_menu), &program),
+                    program,
                     before: situation,
                     kept,
                 })
@@ -253,7 +261,13 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         let was_at = known.as_ref().map(|site| site.folder.clone());
         let site = match known.filter(is_begun) {
             // Relu par la porte commune : ses droits comptent autant.
-            Some(site) => self.settle(&site.folder.to_string_lossy(), places)?,
+            Some(site) => {
+                let again = self.settle(&site.folder.to_string_lossy(), places);
+                again.map_err(|stop| match stop {
+                    Stop::Refused(refusal) => Stop::Unfit(refusal),
+                    stop => stop,
+                })?
+            }
             None => {
                 let usual = || places.programs().join(NAME).to_string_lossy().into_owned();
                 self.settle(&order.folder.clone().unwrap_or_else(usual), places)?
@@ -292,7 +306,8 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
         Ok((site, situation))
     }
 
-    /// Le dossier où Windows dit que kyfTopo est installé, pour ce compte. C'est celui à retirer après [`Stop::Damaged`] ou [`Stop::Away`].
+    /// Le dossier où Windows dit que kyfTopo est installé, pour ce compte. C'est celui à retirer après [`Stop::Damaged`], [`Stop::Away`] ou
+    /// [`Stop::Unfit`].
     pub fn location(&self) -> Option<String> {
         self.text(Scope::Me, LOCATION)
     }
@@ -311,6 +326,18 @@ impl<D: Disk, M: Machine> Engine<'_, D, M> {
                 aside: Vec::new(),
             })
         })
+    }
+
+    /// Vrai si le programme se lit, et si l'inventaire le reconnaît.
+    fn has_program(&self, site: &Site<M::Anchor>) -> bool {
+        let Some((inventory, _)) = &site.inventory else {
+            return false;
+        };
+        let is_file = |entry: &kyf_storage::Entry| entry.kind == Kind::File;
+        site.has(Item::Program.name()).is_some_and(is_file)
+            && self
+                .patiently(|| self.disk.read(&site.folder.join(Item::Program.name())))
+                .is_ok_and(|(bytes, _guard)| inventory.knows(Item::Program, &bytes))
     }
 
     /// Vrai si le programme tourne. Un antivirus le tient parfois un instant : plusieurs regards.
@@ -530,8 +557,8 @@ impl<D: Disk, M: Machine> Job<'_, D, M> {
         self.can_cancel = false;
 
         self.tell(Step::Links, 75)?;
-        // Une mise à jour ne remet pas un raccourci que l'utilisateur a retiré depuis.
-        let is_new = old.is_none_or(|old| !old.is_finished);
+        // Une mise à jour ne remet pas un raccourci que l'utilisateur a retiré depuis. Réparer, si : c'est ce que l'on demande.
+        let is_new = old.is_none_or(|old| !old.is_finished || old.version == self.package.version);
         let name = inventory.temporary.clone().unwrap_or_else(temporary);
         for (folder, chosen, kept) in [
             (&self.places.start_menu, choices.start_menu, Kept::StartMenu),

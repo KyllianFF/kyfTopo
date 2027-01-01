@@ -52,7 +52,7 @@ impl From<Outcome> for ExitCode {
 impl From<&Stop> for Outcome {
     fn from(stop: &Stop) -> Self {
         match stop {
-            Stop::Refused(_) => Self::Refused,
+            Stop::Refused(_) | Stop::Unfit(_) => Self::Refused,
             Stop::Newer(_) => Self::Newer,
             Stop::ForEveryone(_) | Stop::NotYet => Self::ForEveryone,
             Stop::Open | Stop::Drafts(_) => Self::Open,

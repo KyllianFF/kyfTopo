@@ -14,10 +14,12 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CREATE_PROCESS_DEBUG_EVENT, ContinueDebugEvent, DEBUG_EVENT, EXCEPTION_DEBUG_EVENT,
-    EXIT_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT, WaitForDebugEventEx,
+    CREATE_PROCESS_DEBUG_EVENT, CREATE_PROCESS_DEBUG_INFO, ContinueDebugEvent, DEBUG_EVENT,
+    EXCEPTION_DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT, WaitForDebugEventEx,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS, DEBUG_PROCESS, TerminateProcess,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetWindowThreadProcessId, ICON_BIG, IsWindowVisible, SMTO_ABORTIFHUNG,
     SendMessageTimeoutW, WM_GETICON,
@@ -28,6 +30,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub struct Watched {
     /// Les bibliothèques chargées, dans l'ordre, là où elles sont vraiment. Un chemin vide : Windows ne l'a pas dit.
     pub libraries: Vec<PathBuf>,
+    /// Le fichier de chaque programme suivi : le premier, puis ceux qu'il a lancés, si on les suit aussi.
+    pub programs: Vec<PathBuf>,
     /// Son code de sortie, s'il s'est fini seul. Sinon, il a été arrêté après `quiet` sans nouvelle bibliothèque.
     pub code: Option<i32>,
     /// Il a montré une fenêtre qui a sa propre icône.
@@ -39,16 +43,31 @@ pub struct Watched {
 /// # Errors
 /// Le programme ne se lance pas, ou Windows ne le laisse pas suivre.
 pub fn watch(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
-    let mut child = command
-        .creation_flags(DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW)
-        .spawn()?;
+    follow(command, quiet, DEBUG_ONLY_THIS_PROCESS)
+}
+
+/// Le même, avec tout programme que celui-ci lance, et ceux que lancent ceux-là. Jusqu'à ce que tous finissent.
+///
+/// # Errors
+/// Voir [`watch`].
+pub fn watch_family(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
+    follow(command, quiet, DEBUG_PROCESS)
+}
+
+fn follow(command: &mut Command, quiet: Duration, whom: u32) -> io::Result<Watched> {
+    let mut child = command.creation_flags(whom | CREATE_NO_WINDOW).spawn()?;
     let mut watched = Watched::default();
+    // Ceux qui tournent : leur numéro, et leur poignée. Windows la reprend à leur fin.
+    let mut alive: Vec<(u32, HANDLE)> = Vec::new();
     let mut last = Instant::now();
     let mut is_stopped = false;
     loop {
         if !is_stopped && last.elapsed() > quiet {
-            watched.icon = has_icon(child.id());
-            child.kill()?;
+            watched.icon = alive.iter().any(|(process, _)| has_icon(*process));
+            for (_, process) in &alive {
+                // SAFETY: Windows a donné cette poignée, avec ce droit, et ne la reprend qu'après la fin que l'on n'a pas encore reçue.
+                unsafe { TerminateProcess(*process, 1) };
+            }
             is_stopped = true;
         }
         let mut event = DEBUG_EVENT::default();
@@ -67,8 +86,13 @@ pub fn watch(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
             }
             CREATE_PROCESS_DEBUG_EVENT => {
                 // SAFETY: pour cet événement, c'est cette partie de l'union qui est remplie. Les deux autres poignées sont à Windows.
-                close(unsafe { event.u.CreateProcessInfo.hFile });
+                let CREATE_PROCESS_DEBUG_INFO { hFile, hProcess, .. } = unsafe { event.u.CreateProcessInfo };
+                watched.programs.push(path(hFile).unwrap_or_default());
+                close(hFile);
+                alive.push((event.dwProcessId, hProcess));
+                last = Instant::now();
             }
+            EXIT_PROCESS_DEBUG_EVENT => alive.retain(|(process, _)| *process != event.dwProcessId),
             EXCEPTION_DEBUG_EVENT => {
                 // SAFETY: pour cet événement, c'est cette partie de l'union qui est remplie.
                 let code = unsafe { event.u.Exception.ExceptionRecord.ExceptionCode };
@@ -81,7 +105,7 @@ pub fn watch(command: &mut Command, quiet: Duration) -> io::Result<Watched> {
         }
         // SAFETY: les numéros viennent de l'événement reçu, auquel on répond une seule fois.
         unsafe { ContinueDebugEvent(event.dwProcessId, event.dwThreadId, answer) };
-        if event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT {
+        if event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT && alive.is_empty() {
             break;
         }
     }
@@ -163,6 +187,31 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(30));
         let first = watched.libraries.first().unwrap();
         assert!(first.ends_with("ntdll.dll"), "{first:?}");
+    }
+
+    /// Un programme de Windows qui en lance un autre : suivi seul, on n'en voit qu'un.
+    #[test]
+    fn la_famille_d_un_programme_se_suit_aussi() {
+        let play = |watch: fn(&mut Command, Duration) -> io::Result<Watched>, count: &str, quiet| {
+            let mut command = Command::new("cmd");
+            command.args(["/d", "/c", "ping", "-n", count, "127.0.0.1"]);
+            command.stdout(std::process::Stdio::null());
+            let mut watched = watch(&mut command, Duration::from_secs(quiet)).unwrap();
+            // Windows donne aussi une console à `cmd`.
+            watched.programs.retain(|path| !path.ends_with("conhost.exe"));
+            watched
+        };
+        let is_ping = |path: &PathBuf| path.to_string_lossy().to_lowercase().ends_with("ping.exe");
+        let whole = play(watch_family, "1", 30);
+        assert_eq!((whole.code, whole.programs.len()), (Some(0), 2), "{whole:?}");
+        assert!(whole.programs.iter().any(is_ping));
+        let first = play(watch, "1", 30);
+        assert_eq!((first.code, first.programs.len()), (Some(0), 1), "{first:?}");
+        // Arrêté, aucun des deux ne reste : sinon, l'attente durerait.
+        let started = Instant::now();
+        let stopped = play(watch_family, "60", 1);
+        assert_eq!((stopped.code, stopped.programs.len()), (None, 2), "{stopped:?}");
+        assert!(started.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

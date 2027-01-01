@@ -21,6 +21,8 @@ pub enum Page {
     Done(Removed),
     /// Rien n'est retiré, ou pas tout, et voici pourquoi.
     Stopped(Stop),
+    /// Windows n'a pas donné de fil au moteur : rien n'a commencé.
+    Stuck,
     /// Il a été lancé en tant qu'administrateur.
     Raised,
 }
@@ -76,6 +78,8 @@ pub enum News {
     Removed(Result<Removed, Stop>),
     /// kyfTopo est fermé.
     Closed,
+    /// Windows n'a pas donné de fil au moteur : ce que l'on a demandé n'a pas commencé.
+    Stuck,
 }
 
 const START: Progress = Progress {
@@ -141,8 +145,11 @@ impl Leaving {
         std::mem::take(&mut self.tasks)
     }
 
-    /// Un bouton est pressé.
+    /// Un bouton est pressé. Fermée, la fenêtre n'a plus rien à demander.
     pub fn press(&mut self, act: Act) {
+        if self.is_over {
+            return;
+        }
         match act {
             Act::ToggleKeep if self.page == Page::Ask => self.keeps = !self.keeps,
             Act::List if self.page == Page::Ask => self.page = Page::List,
@@ -150,7 +157,7 @@ impl Leaving {
             Act::Remove => match &self.page {
                 Page::Ask => self.remove(),
                 // Un échec laisse le reste à faire : tout se relit d'abord.
-                Page::Stopped(Stop::Failed(_) | Stop::Busy) => self.look(),
+                Page::Stopped(Stop::Failed(_) | Stop::Busy) | Page::Stuck => self.look(),
                 _ => {}
             },
             Act::Close => self.leave(),
@@ -197,8 +204,11 @@ impl Leaving {
         self.tasks.push(Task::Watch(!self.keeps));
     }
 
-    /// Une réponse arrive.
+    /// Une réponse arrive. En retard sur la fermeture, elle ne lance plus rien : « Annuler » pendant la relecture ne retire rien.
     pub fn hear(&mut self, news: News) {
+        if self.is_over {
+            return;
+        }
         match news {
             News::Surveyed(result, schemas) if self.page == Page::Looking => {
                 self.schemas = schemas;
@@ -228,7 +238,8 @@ impl Leaving {
                     self.page = Page::Done(removed);
                     self.is_over = self.leaves;
                 }
-                Err(Stop::Open) if self.leaves => self.is_over = true,
+                // Rien n'a changé.
+                Err(Stop::Open | Stop::Drafts(_)) if self.leaves => self.is_over = true,
                 Err(Stop::Open) => self.wait(),
                 Err(Stop::Drafts(_)) => {
                     self.has_changed = true;
@@ -244,6 +255,11 @@ impl Leaving {
                 self.look();
             }
             News::Closed => {}
+            News::Stuck => {
+                self.is_over = self.leaves;
+                self.resumes = false;
+                self.page = Page::Stuck;
+            }
         }
     }
 
@@ -275,6 +291,7 @@ mod tests {
 
     fn farewell() -> Farewell {
         Farewell {
+            folder: PathBuf::from(r"C:\Essai\kyfTopo"),
             version: Some(Version(0, 1, 0)),
             data: PersonalData {
                 size: 38 << 20,
@@ -402,6 +419,21 @@ mod tests {
         assert_eq!((&leaving.page, leaving.keeps), (&Page::Ask, false));
         assert!(leaving.has_changed);
         assert_eq!(leaving.take_tasks(), []);
+    }
+
+    /// Windows n'a pas de fil à donner : aucun autre programme n'installe, et rien n'a commencé.
+    #[test]
+    fn sans_fil_rien_ne_commence_et_l_on_reessaie() {
+        let mut leaving = found(farewell());
+        leaving.press(Act::Remove);
+        leaving.take_tasks();
+        leaving.hear(News::Stuck);
+        assert_eq!(leaving.page, Page::Stuck);
+        leaving.press(Act::Remove);
+        assert_eq!(leaving.take_tasks(), [Task::Survey]);
+        leaving.hear(News::Surveyed(Ok(farewell()), Schemas::default()));
+        assert_eq!(leaving.take_tasks(), []);
+        assert_eq!(leaving.page, Page::Ask);
     }
 
     #[test]

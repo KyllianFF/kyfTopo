@@ -23,7 +23,7 @@ pub fn home() -> Home {
     }
 }
 
-fn survey(situation: Situation) -> Survey {
+pub fn survey(situation: Situation) -> Survey {
     Survey {
         situation,
         folder: PathBuf::from(r"C:\Users\Compte\AppData\Local\Programs\kyfTopo"),
@@ -31,6 +31,7 @@ fn survey(situation: Situation) -> Survey {
         needed: 24 << 20,
         free: 90 << 30,
         is_open: false,
+        has_program: !matches!(situation, Situation::Fresh | Situation::Gone),
     }
 }
 
@@ -44,7 +45,7 @@ fn start() -> Setup {
     )
 }
 
-fn found(survey: Survey) -> Setup {
+pub fn found(survey: Survey) -> Setup {
     let mut setup = start();
     setup.hear(News::Surveyed(Ok(survey), None));
     setup
@@ -95,6 +96,7 @@ fn done(situation: Situation, kept: Vec<Kept>) -> Setup {
     setup.hear(News::Installed(Ok(Installed {
         program: PathBuf::from(r"C:\Users\Compte\AppData\Local\Programs\kyfTopo\kyftopo.exe"),
         before: situation,
+        is_in_start_menu: !kept.contains(&Kept::StartMenu),
         kept,
     })));
     setup
@@ -117,8 +119,20 @@ pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
     cancelling.press(Act::Cancel);
     let mut broken = start();
     broken.hear(News::Broken);
-    let mut still_open = refused_at_start(Stop::Damaged);
-    still_open.hear(News::Forgotten(Err(Stop::Open)));
+    let removing = |answer: Option<Result<(), Stop>>| {
+        let mut setup = refused_at_start(Stop::Damaged);
+        setup.press(Act::Forget);
+        if let Some(answer) = answer {
+            setup.hear(News::Forgotten(answer));
+        }
+        setup
+    };
+    let mut removed = removing(Some(Ok(())));
+    removed.hear(News::Surveyed(Ok(survey(Situation::Fresh)), None));
+    let mut broken_program = survey(Situation::Same);
+    broken_program.has_program = false;
+    let mut stuck = at(Situation::Fresh, &[Act::Install]);
+    stuck.hear(News::Stuck);
     let raised = Start {
         is_full: true,
         is_raised: true,
@@ -176,7 +190,31 @@ pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
         ("25-administrateur", Setup::new(NEW, raised)),
         ("26-licence", at(Situation::Fresh, &[Act::Licence])),
         ("27-regarde", start()),
-        ("28-encore-ouvert", still_open),
+        ("28-encore-ouvert", removing(Some(Err(Stop::Open)))),
+        ("29-retrait-de-l-ancienne", removing(None)),
+        (
+            "30-retrait-rate",
+            removing(Some(Err(failure(Cause::Held, false)))),
+        ),
+        (
+            "31-dossier-plus-sur",
+            refused_at_start(Stop::Unfit(Refusal::Exposed)),
+        ),
+        ("32-programme-absent", found(broken_program)),
+        (
+            "33-reprise-annulee",
+            stopped(Situation::Interrupted, Stop::Cancelled),
+        ),
+        (
+            "34-mise-a-jour-annulee",
+            stopped(Situation::Update(OLD), Stop::Cancelled),
+        ),
+        ("35-sans-fil", stuck),
+        (
+            "36-programs-ouvert",
+            refused_at_start(Stop::Refused(Refusal::Programs)),
+        ),
+        ("37-accueil-apres-retrait", removed),
     ];
     all.map(|(name, setup)| (name, installing::sheet(&setup, &home())))
         .into()
@@ -184,6 +222,7 @@ pub fn installer() -> Vec<(&'static str, Sheet<Act>)> {
 
 fn farewell() -> Farewell {
     Farewell {
+        folder: PathBuf::from(r"C:\Users\Compte\AppData\Local\Programs\kyfTopo"),
         version: Some(OLD),
         data: PersonalData {
             size: 38 << 20,
@@ -203,7 +242,7 @@ fn schemas() -> Schemas {
     Schemas { paths }
 }
 
-fn asked(acts: &[leaving::Act]) -> Leaving {
+pub fn asked(acts: &[leaving::Act]) -> Leaving {
     let mut leaving = Leaving::new(false);
     leaving.hear(leaving::News::Surveyed(Ok(farewell()), schemas()));
     for act in acts {
@@ -253,6 +292,16 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
         Err(Stop::NotInstalled),
         Schemas::default(),
     ));
+    let mut unknown = Leaving::new(false);
+    unknown.hear(leaving::News::Surveyed(
+        Ok(Farewell {
+            version: None,
+            ..farewell()
+        }),
+        schemas(),
+    ));
+    let mut stuck = asked(&[Leave::Remove]);
+    stuck.hear(leaving::News::Stuck);
     let all = [
         ("51-avant", asked(&[])),
         ("52-supprimer", asked(&[Leave::ToggleKeep])),
@@ -262,7 +311,7 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
             "55-fin-avec-restes",
             removed(
                 false,
-                vec![Kept::Folder, Kept::File(Item::Program), Kept::PersonalData],
+                vec![Kept::Folder, Kept::File(Item::Notices), Kept::PersonalData],
             ),
         ),
         ("56-liste", asked(&[Leave::List])),
@@ -275,6 +324,24 @@ pub fn uninstaller() -> Vec<(&'static str, Sheet<leaving::Act>)> {
         ("63-administrateur", Leaving::new(true)),
         ("64-regarde", Leaving::new(false)),
         ("65-refuse", kept_back(Stop::Refused(Refusal::Programs))),
+        ("66-inventaire-abime", unknown),
+        (
+            "67-programme-reste",
+            removed(
+                true,
+                vec![
+                    Kept::File(Item::Program),
+                    Kept::File(Item::Notices),
+                    Kept::File(Item::Uninstaller),
+                    Kept::Folder,
+                ],
+            ),
+        ),
+        (
+            "68-raccourci-reste",
+            removed(true, vec![Kept::StartMenu, Kept::Desktop]),
+        ),
+        ("69-sans-fil", stuck),
     ];
     all.map(|(name, leaving)| (name, removing::sheet(&leaving, &home())))
         .into()

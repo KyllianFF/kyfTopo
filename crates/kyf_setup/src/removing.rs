@@ -1,9 +1,9 @@
 //! Ce que dit chaque page du désinstallateur.
 
-use crate::installing::{Home, blame, raised, reasons, steps};
+use crate::installing::{Home, UNBOUND, blame, raised, reasons, steps};
 use crate::leaving::{Act, Leaving, Page};
 use crate::sheet::{Block, Check, Plan, Press, Sheet, Tone, Word, plain, size};
-use kyf_install::{Kept, Removed, Step, Stop};
+use kyf_install::{Item, Kept, Removed, Step, Stop};
 use kyf_ui::widgets::{Glyph, Look};
 use std::path::Path;
 
@@ -60,6 +60,11 @@ pub fn sheet(leaving: &Leaving, home: &Home) -> Sheet<Act> {
             .press(Press::main("Aller à kyfTopo", Act::Open)),
         Page::Done(removed) => done(leaving, home, removed, &version),
         Page::Stopped(stop) => stopped(stop, page),
+        Page::Stuck => page("Windows n'a pas pu continuer")
+            .with(Glyph::Alert, Tone::Alert)
+            .text(format!("{UNBOUND} {SAFE}"))
+            .press(Press::new("Fermer", Act::Close))
+            .press(Press::main("Réessayer", Act::Remove)),
         Page::Raised => raised(
             page,
             "Le désinstallateur",
@@ -83,6 +88,10 @@ fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
     let data = leaving.farewell.as_ref().map(|farewell| &farewell.data);
     let bytes = data.map_or(0, |data| data.size);
     let is_elsewhere = data.is_some_and(|data| data.is_elsewhere);
+    let is_known = leaving
+        .farewell
+        .as_ref()
+        .is_none_or(|farewell| farewell.version.is_some());
     let drafts = leaving.drafts();
     let keeps = leaving.keeps;
     let note = match (is_elsewhere, bytes, keeps) {
@@ -96,7 +105,11 @@ fn ask(leaving: &Leaving, home: &Home, sheet: Sheet<Act>) -> Sheet<Act> {
         .block(Block::Text(schemas(leaving, home)))
         .block(Block::Rule)
         .block(Block::Head("Ce qui part".into(), None))
-        .text("kyfTopo, ses raccourcis et ses liens avec les fichiers .kyftopo, .drawio et .vsdx.")
+        .text(if is_known {
+            "kyfTopo, ses raccourcis et ses liens avec les fichiers .kyftopo, .drawio et .vsdx."
+        } else {
+            "Ses raccourcis et ses liens avec les fichiers. kyfTopo ne reconnaît plus ses fichiers : ils restent dans leur dossier."
+        })
         .block(Block::Rule)
         .block(Block::Checks(vec![Check {
             name: "Garder mes réglages, mes versions et mes brouillons".into(),
@@ -175,31 +188,57 @@ fn done(leaving: &Leaving, home: &Home, removed: &Removed, version: &str) -> She
         names.take(3).collect(),
         folder.map_or_else(String::new, |folder| near(folder, home)),
     );
-    let sheet = Sheet::new("kyfTopo est retiré", plan, version);
-    let rest = if leaving.keeps {
-        "Vos réglages, vos versions et vos brouillons sont gardés."
-    } else {
-        "Vos réglages, vos versions et vos brouillons sont supprimés."
+    let has = |kept: Kept| removed.kept.contains(&kept);
+    let data = leaving.farewell.as_ref().map(|farewell| &farewell.data);
+    let rest = match (leaving.keeps, has(Kept::PersonalData)) {
+        // Il n'y en avait pas.
+        _ if data.is_none_or(|data| data.size == 0 && !data.is_elsewhere) => "",
+        (true, _) => " Vos réglages, vos versions et vos brouillons sont gardés.",
+        (false, false) => " Vos réglages, vos versions et vos brouillons sont supprimés.",
+        (false, true) if data.is_some_and(|data| data.is_elsewhere) => {
+            " Vos réglages restent où ils sont : leur dossier est un lien vers un autre endroit."
+        }
+        (false, true) => " Une partie de vos réglages n'a pas pu être supprimée.",
     };
-    let is_kept = removed.kept.contains(&Kept::PersonalData);
-    let rest = if is_kept && !leaving.keeps {
-        "Une partie de vos réglages n'a pas pu être supprimée."
+    let safe = format!("Vos schémas sont toujours dans leurs dossiers.{rest}");
+    let mut sheet = if has(Kept::File(Item::Program)) {
+        Sheet::new("Le programme kyfTopo reste là", plan, version)
+            .with(Glyph::Warning, Tone::Warning)
+            .text("kyfTopo ne reconnaît plus ses fichiers, et n'efface jamais un fichier inconnu. Le reste est retiré.")
+            .text(safe)
     } else {
-        rest
+        Sheet::new("kyfTopo est retiré", plan, version).text(safe)
     };
-    let mut sheet = sheet.text(format!("Vos schémas sont toujours dans leurs dossiers. {rest}"));
-    for kept in &removed.kept {
-        let said = match kept {
-            Kept::File(item) => format!(
-                "{} n'est pas celui que kyfTopo avait posé : il reste là.",
-                item.name()
-            ),
-            Kept::Folder => {
-                "Le dossier de kyfTopo contient autre chose, ou ne répond pas : il reste là.".to_owned()
-            }
-            _ => continue,
-        };
+    // Rien ne s'affirme au-delà de ce que le moteur a laissé.
+    for (kept, place) in [
+        (Kept::StartMenu, "dans le menu Démarrer"),
+        (Kept::Desktop, "sur le Bureau"),
+    ] {
+        if has(kept) {
+            let said =
+                format!("Le raccourci reste {place} : Windows refuse de l'effacer. Supprimez-le vous-même.");
+            sheet = sheet.block(Block::Strip(Glyph::Info, Tone::Plain, plain(said)));
+        }
+    }
+    let files = Item::ALL.into_iter().filter(|item| has(Kept::File(*item)));
+    let files: Vec<_> = files.map(Item::name).collect();
+    let said = match &files[..] {
+        [] if has(Kept::Folder) => {
+            "Son dossier contient autre chose, ou ne répond pas : il reste là.".to_owned()
+        }
+        [] => String::new(),
+        [one] => format!("{one} n'est pas reconnu : il reste dans son dossier."),
+        [all @ .., last] => format!(
+            "{} et {last} ne sont pas reconnus : ils restent dans leur dossier.",
+            all.join(", ")
+        ),
+    };
+    if !said.is_empty() {
         sheet = sheet.block(Block::Strip(Glyph::Info, Tone::Plain, plain(said)));
+        if let Some(farewell) = &leaving.farewell {
+            let folder = home.shown(&farewell.folder);
+            sheet = sheet.block(Block::Rows(vec![("Dossier".into(), vec![Word::Mono(folder)])]));
+        }
     }
     if !leaving.schemas.paths.is_empty() {
         sheet = sheet.press(Press::new("Ouvrir mes schémas", Act::Folder).with(Glyph::Folder));

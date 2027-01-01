@@ -19,7 +19,7 @@ mod releve;
 
 #[cfg(windows)]
 mod poste {
-    use super::releve::{assert_same, comes, photo, places, reg, start};
+    use super::releve::{assert_same, comes, is_allowed, photo, places, reg, start};
     use kyf_install::{
         Drafts, Engine, Fate, Flow, Kept, Machine, Order, Others, Package, Progress, RELAY, REMOVE, Refusal,
         Situation, Stop, SystemMachine, Version, keep_own_program, relay, stand_guard,
@@ -77,11 +77,6 @@ mod poste {
             }
             _ => whole(),
         }
-    }
-
-    fn is_allowed() -> bool {
-        let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|found| found == value);
-        is("GITHUB_ACTIONS", "true") && is("KYFTOPO_INSTALLE", "1")
     }
 
     fn engine() -> Engine<'static, SystemDisk, SystemMachine> {

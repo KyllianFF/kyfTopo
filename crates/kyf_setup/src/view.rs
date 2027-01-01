@@ -8,8 +8,8 @@ mod plan;
 
 use crate::sheet::{Block, Press, Sheet, Tone};
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Layout, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder,
-    WidgetInfo, WidgetText, accesskit::Role, pos2, vec2,
+    self, Align, Color32, Context, CornerRadius, Event, Key, Layout, Rect, RichText, ScrollArea, Sense, Ui,
+    UiBuilder, WidgetInfo, WidgetText, accesskit::Role, pos2, vec2,
 };
 use kyf_scene::theme::Theme as Scene;
 use kyf_ui::theme::{self, Palette, TEXT, regular, strong};
@@ -36,12 +36,66 @@ const CARTOUCHE: f32 = 28.0;
 const FOOT: f32 = 13.0;
 const BETWEEN: f32 = 8.0;
 
+/// Un bouton qui vient d'arriver ne sert pas encore : le second clic d'un double-clic ne lui était pas destiné. C'est le délai d'un double-clic
+/// de Windows.
+const CALM: f64 = 0.5;
+
+/// Depuis quand ce que l'on voit est là, et depuis quand la souris ou la touche est enfoncée. Un geste ne vaut que s'il a commencé après.
+#[derive(Default)]
+struct Calm {
+    /// Le titre, et son arrivée.
+    page: (String, f64),
+    /// Les boutons du bas, ceux qui servent, et leur arrivée. Décocher une case peut les changer sans changer de page.
+    feet: (String, f64),
+    /// Le début du dernier geste.
+    began: f64,
+}
+
+impl Calm {
+    /// Regarde cette image : ce qu'elle montre, et ce que la main vient de faire.
+    fn look<A>(&mut self, ui: &Ui, sheet: &Sheet<A>) {
+        let feet = sheet.presses.iter().filter(|press| press.why_not.is_none());
+        let feet = feet.map(|press| press.name).collect::<Vec<_>>().join("\n");
+        ui.input(|input| {
+            if self.page.0 != sheet.title {
+                self.page = (sheet.title.clone(), input.time);
+                self.feet.1 = input.time;
+            }
+            if self.feet.0 != feet {
+                self.feet = (feet, input.time);
+            }
+            let is_start = |event: &Event| match event {
+                Event::PointerButton { pressed, .. } => *pressed,
+                // Tenue, une touche se répète : son geste a commencé avant.
+                Event::Key {
+                    key: Key::Enter | Key::Space,
+                    pressed,
+                    repeat,
+                    ..
+                } => *pressed && !repeat,
+                // Le lecteur d'écran presse d'un seul coup.
+                Event::AccessKitActionRequest(_) => true,
+                _ => false,
+            };
+            if input.events.iter().any(is_start) {
+                self.began = input.time;
+            }
+        });
+    }
+
+    /// Le geste en cours a commencé assez longtemps après cette arrivée.
+    fn is_over(&self, since: f64) -> bool {
+        self.began - since >= CALM
+    }
+}
+
 /// Ce que la fenêtre garde d'une image à l'autre.
 #[derive(Default)]
 pub struct View {
     pictures: Pictures,
     /// La page de l'image d'avant.
     page: String,
+    calm: Calm,
     /// Rien ne bouge : Windows le demande.
     pub is_still: bool,
     zones: Zones,
@@ -59,6 +113,7 @@ impl View {
         if arrives {
             self.page.clone_from(&sheet.title);
         }
+        self.calm.look(ui, sheet);
         announce(ui, "page", whole.min, &sheet.said);
 
         let bar = whole.with_max_y(whole.top() + bar_height(ui.ctx()));
@@ -83,7 +138,8 @@ impl View {
         };
         let (pressed, top) = foot(ui, &palette, sheet, page, arrives);
         let found = self.page(ui, &palette, sheet, page.with_max_y(top));
-        pressed.or(found)
+        let pressed = pressed.filter(|_| self.calm.is_over(self.calm.feet.1));
+        pressed.or(found.filter(|_| self.calm.is_over(self.calm.page.1)))
     }
 
     /// Ce que la barre de titre laisse à Windows.
@@ -127,7 +183,7 @@ impl View {
             maximize: None,
         };
         // Sans Windows, et au clavier : Alt+Espace.
-        self.asks_menu = ui.input(|input| input.modifiers.alt && input.key_pressed(egui::Key::Space));
+        self.asks_menu = ui.input(|input| input.modifiers.alt && input.key_pressed(Key::Space));
     }
 
     fn plan<A>(&mut self, ui: &mut Ui, palette: &Palette, sheet: &Sheet<A>, place: Rect, is_band: bool) {

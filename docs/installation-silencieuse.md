@@ -27,7 +27,7 @@ Sans `start /wait`, la console n'attend pas la fin. Dans PowerShell :
 
 Un mot inconnu, répété ou incomplet arrête tout, avant la moindre écriture.
 
-La même commande met à jour et répare. kyfTopo garde alors son dossier et ses choix : les options ne comptent que la première fois. S'il est ouvert, il n'est pas fermé : la commande s'arrête avec le code 4.
+La même commande met à jour et répare. kyfTopo garde alors son dossier et ses choix : les options ne comptent que la première fois. Réparer remet un raccourci effacé ; une mise à jour ne le remet pas. S'il est ouvert, il n'est pas fermé : la commande s'arrête avec le code 4.
 
 ## Retirer
 
@@ -38,7 +38,7 @@ La même commande met à jour et répare. kyfTopo garde alors son dossier et ses
 C'est aussi la valeur `QuietUninstallString` que lit Windows.
 
 - Les schémas ne sont jamais touchés. Les réglages, les versions et les brouillons sont toujours gardés. Pour les supprimer, il faut la fenêtre.
-- Le désinstallateur s'efface lui-même : il passe la main à une copie et s'arrête aussitôt. Le code 0 veut donc dire « commencé ». C'est fini quand le dossier n'existe plus.
+- Le désinstallateur s'efface lui-même : il passe la main à une copie et s'arrête aussitôt. Le code 0 veut donc dire « commencé ». C'est fini quand le dossier n'existe plus. Il reste si kyfTopo ne reconnaît plus ses fichiers, ou s'il contient autre chose.
 - Si kyfTopo est ouvert, rien n'est retiré.
 
 ## Codes de sortie
@@ -54,7 +54,7 @@ Un code ne changera pas de sens. Un script peut traiter tout code autre que 0 co
 | 4 | kyfTopo est ouvert. | rien |
 | 5 | Une version plus récente est déjà là. | rien |
 | 6 | Il manque de la place. | rien |
-| 7 | Ce dossier ne convient pas. | rien |
+| 7 | Ce dossier ne convient pas, ou celui de l'installation d'avant ne convient plus. | rien |
 | 8 | kyfTopo est déjà installé pour tous les comptes. | rien |
 | 9 | Un autre installateur de kyfTopo travaille. | rien |
 | 10 | L'installation d'avant ne se lit plus, ou son disque n'est pas là. | rien |
