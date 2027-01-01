@@ -106,6 +106,10 @@ struct Active {
 }
 
 impl Active {
+    fn id(&self) -> Id {
+        entry_id(self.typed.work, &self.typed.device, &self.typed.field)
+    }
+
     fn is_intact(&self) -> bool {
         self.typed.text == self.value && self.refusal.is_none()
     }
@@ -181,6 +185,8 @@ pub struct Properties {
     /// Sa place, quand il se voit.
     room: Option<Room>,
     active: Option<Active>,
+    /// Le dernier champ quitté avait changé.
+    had_typed: bool,
     enters: Option<Enter>,
     press: Option<Press>,
     /// Avant cette heure, un second clic en ferait un double : le plan ne bouge pas dessous.
@@ -234,7 +240,12 @@ impl Properties {
     /// Vrai si le clavier est dans un champ où rien n'est tapé : Ctrl+Z est alors pour le schéma.
     pub fn is_intact(&self, ctx: &Context) -> bool {
         let active = self.active.as_ref().filter(|active| active.is_intact());
-        active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(entry_id(&active.typed.field))))
+        active.is_some_and(|active| ctx.memory(|memory| memory.has_focus(active.id())))
+    }
+
+    /// Vrai si le dernier champ quitté avait changé, que cela se soit écrit ou non.
+    pub fn had_typed(&self) -> bool {
+        self.had_typed
     }
 
     /// L'ouvre, à toute taille. `enters` : le clavier va à son premier champ.
@@ -343,6 +354,10 @@ impl Properties {
         let before = self.target.clone().filter(|_| self.room.is_some());
         if !hands.is_busy || is_elsewhere {
             self.target = work.and_then(|work| target(work, session));
+        }
+        if is_elsewhere {
+            // Le clavier allait à un champ de l'autre schéma.
+            self.enters.take_if(|enters| *enters != Enter::First);
         }
         let is_short = self
             .target
@@ -457,7 +472,7 @@ impl Properties {
 
     fn take(&mut self, ctx: &Context, count: usize) -> Option<Active> {
         let mut active = self.active.take()?;
-        let id = entry_id(&active.typed.field);
+        let id = active.id();
         if count > 0 && ctx.memory(|memory| memory.has_focus(id)) {
             // Le champ reste à l'écran : il ne doit pas les voir une seconde fois.
             let (mut typed, mut rank) = (Vec::new(), 0);
@@ -474,7 +489,8 @@ impl Properties {
             let most = active.typed.field.most();
             catch_up(ctx, id, &mut active.typed.text, None, most, &typed);
         }
-        if !active.is_intact() {
+        self.had_typed = !active.is_intact();
+        if self.had_typed {
             // Une autre saisie : la phrase de la précédente n'a plus cours.
             self.said.clear();
         }
@@ -486,7 +502,7 @@ impl Properties {
     pub fn listen(&mut self, ctx: &Context) -> Option<(Option<Typed>, Option<Entry>, Then)> {
         let focused = ctx.memory(|memory| memory.focused())?;
         let active = self.active.as_mut();
-        let active = active.filter(|active| entry_id(&active.typed.field) == focused);
+        let active = active.filter(|active| active.id() == focused);
         let (is_field, rect) = (active.is_some(), active.as_ref().map(|active| active.rect));
         if !is_field && !self.holds(focused) {
             return None;
@@ -567,9 +583,10 @@ fn is_typed(event: &Event) -> bool {
     )
 }
 
-/// Le nom d'un champ pour egui. Le même en bas et de côté : une frappe survit au passage de l'un à l'autre.
-fn entry_id(field: &Entry) -> Id {
-    Id::unique(("Propriétés", field))
+/// Le nom d'un champ pour egui. Le même en bas et de côté : une frappe survit au passage de l'un à l'autre. Mais pas au passage à un autre
+/// équipement ou à un autre schéma, même s'il vient du même modèle : elle s'y écrirait.
+fn entry_id(work: Work, device: &ObjectId, field: &Entry) -> Id {
+    Id::unique(("Propriétés", work, device, field))
 }
 
 fn target(work: Work, session: &Session) -> Option<Target> {

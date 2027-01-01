@@ -972,6 +972,9 @@ fn bubble_beside(ui: &Ui, line: &Response, text: &str) {
     });
 }
 
+/// Les signes que prend le champ d'un filtre, au plus : un texte énorme collé là figerait la fenêtre.
+pub const MOST_SEARCHED: usize = 80;
+
 /// Un champ d'une ligne.
 pub struct Field<'a> {
     id: Id,
