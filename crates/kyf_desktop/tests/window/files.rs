@@ -30,6 +30,8 @@ mod importing;
 mod kept;
 #[path = "preferences.rs"]
 mod preferences;
+#[path = "presenting.rs"]
+mod presenting;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]

@@ -338,6 +338,10 @@ impl App {
     /// Pose ce qui est à demander dès que cela ne gêne personne : une touche destinée à autre chose y répondrait. Vrai si une question
     /// vient d'arriver.
     fn seek(&mut self, ctx: &Context) -> bool {
+        // Devant un public, rien ne se demande : la question reste due, et vient à la sortie.
+        if self.presenting().is_some() {
+            return false;
+        }
         let now = self.open.now(ctx);
         let question = self.open.tabs.question(now);
         let waits = self.asking.waits(question.as_ref(), &self.open.tabs);
@@ -367,6 +371,12 @@ impl App {
             }
         }
         is_new
+    }
+
+    /// La barre de titre ne se voit pas : rien n'y est à Windows, et ce qu'elle dirait ne réveille pas la fenêtre.
+    pub(super) fn hide_title(&mut self, ctx: &Context) {
+        self.files.looks = self.looks(self.open.now(ctx));
+        self.files.title_bar.hide();
     }
 
     fn looks(&self, now: Duration) -> Vec<(Work, State, bool)> {
@@ -534,7 +544,8 @@ impl App {
     /// Relève les réponses du disque, et lui envoie ce qui est dû. N'attend rien.
     pub(super) fn exchange(&mut self, ctx: &Context, now: Duration) {
         // Les fichiers confiés par un autre lancement, comme ceux que l'on dépose : une question passe d'abord.
-        if !self.files.is_leaving && !self.files.is_done && !self.meter.running() && !self.asks() {
+        let is_free = !self.meter.running() && !self.asks() && self.presenting().is_none();
+        if !self.files.is_leaving && !self.files.is_done && is_free {
             let called = self.calls.take();
             if !called.is_empty() {
                 // Personne ne vient de les demander ici : un refus attend la fin de la frappe.
