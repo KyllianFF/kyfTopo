@@ -1,0 +1,187 @@
+//! Un champ où l'on tape : ce que vaut son texte.
+
+use super::{at_most, quoted};
+use kyf_edit::{Command, LinkSetting, VlanSetting};
+use kyf_model::{MAX_NAME, MAX_SHORT_TEXT, MAX_VLAN_RANGES, ObjectId, Speed, VlanId, VlanList, one_line};
+use std::fmt;
+
+/// Un champ du tiroir où l'on tape.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Field {
+    /// Le nom de l'équipement.
+    Name,
+    /// Son adresse de gestion.
+    Address,
+    /// L'adresse de ce port.
+    PortAddress(ObjectId),
+    /// Le débit du câble.
+    Speed,
+    /// Le VLAN non tagué du câble.
+    Untagged,
+    /// Les VLAN tagués du câble.
+    Tagged,
+}
+
+impl Field {
+    /// Le libellé. Pour un port, celui du lecteur d'écran : la rangée montre le nom du port.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Name => "Nom",
+            Self::Address => "Adresse de gestion",
+            Self::PortAddress(_) => "Adresse du port",
+            Self::Speed => "Débit nominal (Mbit/s)",
+            Self::Untagged => "VLAN non tagué",
+            Self::Tagged => "VLAN tagués",
+        }
+    }
+
+    /// Ce que le champ accepte de caractères. Un texte collé passe par [`kyf_model::shorten`], avec cette limite.
+    pub fn most(&self) -> usize {
+        match self {
+            Self::Name => MAX_NAME,
+            Self::Address | Self::PortAddress(_) => MAX_SHORT_TEXT,
+            Self::Speed | Self::Untagged => 20,
+            // Le plus long morceau est « 1000-4094, ».
+            Self::Tagged => MAX_VLAN_RANGES * 11,
+        }
+    }
+
+    /// La commande qui écrit ce texte dans cet équipement ou ce câble. Jouée, elle ne fait aucun pas si la valeur est déjà là.
+    ///
+    /// La fenêtre ne la demande qu'après une frappe : le champ de deux bouts différents est vide, et ce vide effacerait les deux.
+    /// Pendant un glissement, [`crate::session::Session::play`] rend `Ok(None)` sans rien écrire, comme pour une valeur inchangée : la
+    /// saisie n'est pas gardée. Finir le glissement d'abord, ou garder la saisie.
+    ///
+    /// # Errors
+    /// Un texte qui ne se lit pas : rien n'est à écrire. Un nom vide ou trop long se refuse en jouant la commande.
+    pub fn command(&self, object: &ObjectId, text: &str) -> Result<Command, FieldError> {
+        let device = object.clone();
+        let address = |port| Command::SetAddress {
+            device: object.clone(),
+            port,
+            address: text.to_owned(),
+        };
+        let vlans = |setting| Command::SetLinkVlans {
+            objects: vec![object.clone()],
+            setting,
+        };
+        Ok(match self {
+            Self::Name => Command::Rename {
+                device,
+                name: text.to_owned(),
+            },
+            Self::Address => address(None),
+            Self::PortAddress(port) => address(Some(port.clone())),
+            Self::Speed => Command::SetLink {
+                objects: vec![device],
+                setting: LinkSetting::Speed(speed(text)?),
+            },
+            Self::Untagged => vlans(VlanSetting::Untagged(untagged(text)?)),
+            Self::Tagged => vlans(VlanSetting::Tagged(tagged(text)?)),
+        })
+    }
+}
+
+/// Pourquoi un texte ne se lit pas. Son `Debug` ne cite pas la saisie.
+#[derive(Clone, PartialEq, Eq)]
+pub enum FieldError {
+    /// Pas un débit.
+    Speed,
+    /// Pas un numéro : le morceau fautif, coupé.
+    NotVlan(String),
+    /// Un numéro hors bornes.
+    VlanOutOfRange(String),
+    /// Une plage dont la fin vient avant le début.
+    ReversedRange(String),
+    /// Trop de morceaux.
+    TooManyVlans,
+    /// Plus de caractères que le champ n'en prend.
+    TooLong(usize),
+}
+
+impl fmt::Display for FieldError {
+    /// La phrase à montrer sous le champ.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Speed => f.write_str("Un nombre de 1 à 10\u{202f}000\u{202f}000."),
+            Self::NotVlan(part) => write!(f, "« {part} » n'est pas un numéro de VLAN."),
+            Self::VlanOutOfRange(part) => write!(f, "{part} : un VLAN va de 1 à {}.", VlanId::MAX),
+            Self::ReversedRange(part) => write!(f, "{part} : la plage est à l'envers."),
+            Self::TooManyVlans => write!(f, "{MAX_VLAN_RANGES} numéros ou plages au plus."),
+            Self::TooLong(most) => f.write_str(&at_most(*most)),
+        }
+    }
+}
+
+impl fmt::Debug for FieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Speed => "Speed",
+            Self::NotVlan(_) => "NotVlan",
+            Self::VlanOutOfRange(_) => "VlanOutOfRange",
+            Self::ReversedRange(_) => "ReversedRange",
+            Self::TooManyVlans => "TooManyVlans",
+            Self::TooLong(_) => "TooLong",
+        })
+    }
+}
+
+impl std::error::Error for FieldError {}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|digit| digit.is_ascii_digit())
+}
+
+/// Un débit en Mbit/s ; vide : aucun. Les espaces entre les milliers se lisent.
+fn speed(text: &str) -> Result<Option<Speed>, FieldError> {
+    let digits: String = one_line(text).split_whitespace().collect();
+    if digits.is_empty() {
+        return Ok(None);
+    }
+    let mbits = Some(&digits)
+        .filter(|digits| is_number(digits))
+        .and_then(|digits| digits.parse().ok());
+    let speed = mbits.and_then(Speed::from_mbits);
+    speed.map(Some).ok_or(FieldError::Speed)
+}
+
+/// Un numéro ; `whole` : le morceau où il se trouve, à citer s'il n'en est pas un.
+fn vlan(text: &str, whole: &str) -> Result<VlanId, FieldError> {
+    if !is_number(text) {
+        return Err(FieldError::NotVlan(quoted(whole)));
+    }
+    let number = text.parse().ok().and_then(VlanId::new);
+    number.ok_or_else(|| FieldError::VlanOutOfRange(quoted(text)))
+}
+
+/// Un VLAN ; vide : aucun.
+fn untagged(text: &str) -> Result<Option<VlanId>, FieldError> {
+    let line = one_line(text);
+    if line.is_empty() {
+        return Ok(None);
+    }
+    vlan(&line, &line).map(Some)
+}
+
+/// Une liste de VLAN ; vide, ou rien que des séparateurs : aucun. Un seul morceau illisible, et rien ne se lit.
+fn tagged(text: &str) -> Result<Option<VlanList>, FieldError> {
+    let most = Field::Tagged.most();
+    let line = one_line(text);
+    if line.chars().nth(most).is_some() {
+        return Err(FieldError::TooLong(most));
+    }
+    let parts = line.split(|sign: char| sign.is_whitespace() || sign == ',' || sign == ';');
+    let mut ranges = 0;
+    for part in parts.filter(|part| !part.is_empty()) {
+        let (first, last) = part.split_once('-').unwrap_or((part, part));
+        if vlan(first, part)? > vlan(last, part)? {
+            return Err(FieldError::ReversedRange(quoted(part)));
+        }
+        ranges += 1;
+    }
+    match ranges {
+        0 => Ok(None),
+        // Tout s'est lu : il n'y a plus que leur nombre pour déplaire.
+        _ => VlanList::parse(&line).map(Some).ok_or(FieldError::TooManyVlans),
+    }
+}

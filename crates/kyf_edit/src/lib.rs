@@ -6,9 +6,11 @@
 mod add;
 mod connect;
 mod delete;
+mod device;
 mod history;
 mod ids;
 mod paste;
+mod port;
 mod ports;
 mod rename;
 mod setting;
@@ -20,13 +22,17 @@ pub use history::{Extra, History, MAX_STEPS, MAX_WEIGHT, Restored};
 pub use ids::Ids;
 pub use kyf_model::Counted;
 pub use paste::Clip;
+pub use port::vlan_owner;
 pub use ports::{
     PortBlock, PortChoice, PortMenu, aggregate_of, bundle_of, medium_between, port_changes, ports,
     reconnect_ports,
 };
 pub use shift::reach;
 
-use kyf_model::{CableShape, Device, Document, MAX_NAME, Medium, ObjectId, Patch, Position};
+use kyf_model::{
+    CableShape, Device, DeviceSize, Document, MAX_NAME, MAX_SHORT_TEXT, Medium, ObjectId, Patch, PortMode,
+    Position, Speed, VlanId, VlanList,
+};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
@@ -108,6 +114,93 @@ pub enum Command {
         /// Le réglage.
         setting: LinkSetting,
     },
+    /// Règle des équipements, même verrouillés : le verrou ne tient que leur place.
+    SetDevice {
+        /// Les objets choisis. Les câbles ne changent pas.
+        objects: Vec<ObjectId>,
+        /// Le réglage.
+        setting: DeviceSetting,
+    },
+    /// Écrit une adresse : l'ajoute, la change ou la retire. Son VLAN est celui de son port : voir [`Command::SetPorts`].
+    SetAddress {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le port qui la porte ; `None` : l'adresse de gestion, celle de l'équipement.
+        port: Option<ObjectId>,
+        /// L'adresse voulue. Elle est mise sur une ligne, sans signe invisible ; vide, elle s'en va.
+        address: String,
+    },
+    /// Donne une adresse à un autre port du même équipement. `None` : l'équipement lui-même.
+    MoveAddress {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le port qui la porte. S'il n'en a pas, rien ne change.
+        from: Option<ObjectId>,
+        /// Le port qui la reçoit. Il ne doit pas en avoir.
+        to: Option<ObjectId>,
+    },
+    /// Change le nom d'un port. Deux ports peuvent avoir le même.
+    RenamePort {
+        /// L'équipement.
+        device: ObjectId,
+        /// Le port.
+        port: ObjectId,
+        /// Le nom voulu. Il est mis sur une ligne, sans signe invisible.
+        name: String,
+    },
+    /// Règle des ports d'un équipement, d'un seul pas. Leurs câbles restent.
+    SetPorts {
+        /// L'équipement.
+        device: ObjectId,
+        /// Les ports, dans n'importe quel ordre.
+        ports: Vec<ObjectId>,
+        /// Le réglage.
+        setting: PortSetting,
+    },
+    /// Règle les VLAN de câbles : ceux des ports, ou de leurs agrégats, aux deux bouts, d'un seul pas.
+    SetLinkVlans {
+        /// Les objets choisis. Les équipements choisis ne changent pas pour autant.
+        objects: Vec<ObjectId>,
+        /// Le réglage.
+        setting: VlanSetting,
+    },
+}
+
+/// Un réglage d'un équipement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSetting {
+    /// La taille de son dessin.
+    Size(DeviceSize),
+    /// Vrai : il ne se déplace ni ne se supprime plus.
+    Locked(bool),
+}
+
+/// Un réglage d'un port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PortSetting {
+    /// Vrai : il est coupé.
+    Disabled(bool),
+    /// Son débit ; `None` : il n'en dit plus.
+    Speed(Option<Speed>),
+    /// Ses VLAN. Dans un agrégat, c'est l'agrégat qui change, pour tous ses ports : voir [`vlan_owner`].
+    Vlans(VlanSetting),
+}
+
+/// Un réglage de VLAN. Ce qu'il ne dit pas reste tel quel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VlanSetting {
+    /// Aucun VLAN, aucun mode : tout s'en va.
+    Unset,
+    /// Le mode seul. En accès, la liste taguée est gardée sans compter ; elle revient avec le trunk.
+    Mode(PortMode),
+    /// En accès, dans ce VLAN.
+    Access(Option<VlanId>),
+    /// En trunk, avec ces VLAN tagués.
+    Trunk(Option<VlanList>),
+    /// Le VLAN non tagué seul. Un port sans réglage passe en accès.
+    Untagged(Option<VlanId>),
+    /// Les VLAN tagués seuls. Un port sans réglage, ou en accès, passe en trunk : sinon ils ne compteraient pas.
+    Tagged(Option<VlanList>),
 }
 
 /// Un réglage d'un câble.
@@ -117,6 +210,10 @@ pub enum LinkSetting {
     Medium(Medium),
     /// Sa forme : coudé à angle droit, ou droit.
     Shape(CableShape),
+    /// Sa forme à lui, même si le schéma a la même ; `None` : il suit celle du schéma.
+    OwnShape(Option<CableShape>),
+    /// Son débit ; `None` : celui de ses ports.
+    Speed(Option<Speed>),
 }
 
 /// Ce qu'une commande change, et ce qu'il faut en dire.
@@ -220,6 +317,22 @@ pub enum Refusal {
         /// Pourquoi.
         block: PortBlock,
     },
+    /// L'adresse dépasse [`MAX_SHORT_TEXT`] caractères.
+    AddressTooLong,
+    /// Une adresse est déjà là où celle-ci irait.
+    AddressTaken {
+        /// Le nom du port ; `None` : c'est l'adresse de gestion.
+        port: Option<String>,
+    },
+    /// Un port doit avoir un nom.
+    EmptyPortName,
+    /// Le nom d'un port dépasse [`MAX_SHORT_TEXT`] caractères.
+    PortNameTooLong,
+    /// Un bout du câble ne dit pas son port, ou l'a perdu : ses VLAN n'ont pas où s'écrire.
+    NoPort {
+        /// À quel bout.
+        side: Side,
+    },
 }
 
 impl Refusal {
@@ -244,6 +357,11 @@ impl Refusal {
                 PortBlock::Bundled(_) => "EDT-015",
                 PortBlock::OtherEnd => "EDT-016",
             },
+            Self::AddressTooLong => "EDT-020",
+            Self::AddressTaken { .. } => "EDT-021",
+            Self::EmptyPortName => "EDT-022",
+            Self::PortNameTooLong => "EDT-023",
+            Self::NoPort { .. } => "EDT-024",
         }
     }
 }
@@ -274,6 +392,26 @@ impl fmt::Display for Refusal {
                 };
                 write!(f, "{} : port {port}, {why}", self.code())
             }
+            Self::AddressTooLong => {
+                write!(
+                    f,
+                    "{} : adresse de plus de {MAX_SHORT_TEXT} caractères",
+                    self.code()
+                )
+            }
+            Self::AddressTaken { port } => match port {
+                Some(port) => write!(f, "{} : port {port}, déjà une adresse", self.code()),
+                None => write!(f, "{} : déjà une adresse de gestion", self.code()),
+            },
+            Self::EmptyPortName => write!(f, "{} : nom de port vide", self.code()),
+            Self::PortNameTooLong => {
+                write!(
+                    f,
+                    "{} : nom de port de plus de {MAX_SHORT_TEXT} caractères",
+                    self.code()
+                )
+            }
+            Self::NoPort { .. } => write!(f, "{} : un bout du câble n'a pas de port", self.code()),
         }
     }
 }
@@ -306,6 +444,26 @@ pub fn plan(document: &Document, command: &Command, ids: &mut Ids) -> Result<Tra
         Command::ChangePort { link, side, port } => connect::change_port(document, link, *side, port, ids),
         Command::SetLink { objects, setting } => {
             Ok(setting::plan(document, &chosen(document, objects)?, *setting))
+        }
+        Command::SetDevice { objects, setting } => {
+            Ok(device::plan(document, &chosen(document, objects)?, *setting))
+        }
+        Command::SetAddress {
+            device,
+            port,
+            address,
+        } => device::set_address(document, device, port.as_ref(), address),
+        Command::MoveAddress { device, from, to } => {
+            device::move_address(document, device, from.as_ref(), to.as_ref())
+        }
+        Command::RenamePort { device, port, name } => port::rename(document, device, port, name),
+        Command::SetPorts {
+            device,
+            ports,
+            setting,
+        } => port::plan(document, device, ports, setting),
+        Command::SetLinkVlans { objects, setting } => {
+            port::set_link_vlans(document, &chosen(document, objects)?, setting)
         }
     }
 }

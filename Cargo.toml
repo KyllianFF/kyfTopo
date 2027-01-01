@@ -39,7 +39,7 @@ roxmltree = "0.21.3"
 sha2 = { version = "0.11.3", default-features = false }
 
 # La fenêtre
-eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "clipboard", "wgpu_no_default_features"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["clipboard", "wgpu_no_default_features"] }
 egui-wgpu = { version = "=0.38.1", default-features = false }
 egui_kittest = { version = "=0.38.1", features = ["wgpu"] }
 pollster = "1.0.3"

@@ -1,5 +1,6 @@
 //! Les phrases que l'application écrit sous le plan ou dit au lecteur d'écran.
 
+use crate::details;
 use crate::plan::Version;
 use crate::session::Refused;
 use kyf_edit::{Counted, PortBlock, PortChoice, Refusal, Report, Side};
@@ -445,7 +446,11 @@ pub fn refused(refused: &Refused) -> Notice {
                 count(*most)
             )
         }
-        _ => format!("Rien n'a changé : cette action a échoué ({}).", refused.code()),
+        other => match other {
+            Refused::Command(refusal) => details::refusal(refusal),
+            _ => None,
+        }
+        .unwrap_or_else(|| format!("Rien n'a changé : cette action a échoué ({}).", refused.code())),
     })
 }
 
