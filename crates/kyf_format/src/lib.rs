@@ -10,16 +10,17 @@ mod json;
 mod kept;
 mod manifest;
 mod read;
+mod routes;
 mod words;
 mod write;
 
 pub use error::{Excess, FormatError, Newer};
 pub use forgotten::Forgotten;
 pub use kept::Kept;
+pub use routes::{Route, RouteShape, Routes};
 pub use write::write;
 
-use kyf_model::{Document, MAX_SIZE, ObjectId};
-use std::collections::HashMap;
+use kyf_model::{Document, MAX_SIZE};
 
 /// Le format que cette version écrit, et le plus récent qu'elle sache modifier.
 pub const FORMAT: u64 = 1;
@@ -47,38 +48,6 @@ pub const MAX_FILE: usize = MAX_UNPACKED + 8 * 1024 * 1024;
 
 const _: () = assert!(MAX_DOCUMENT + MAX_KEPT_ENTRIES + 2 * MAX_MANIFEST + MAX_RECOVERY < MAX_UNPACKED);
 const _: () = assert!(MAX_ENTRIES * 500 < MAX_FILE - MAX_UNPACKED && MAX_KEPT_COUNT + 4 < MAX_ENTRIES);
-
-/// La forme d'une route : voir [`Route`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum RouteShape {
-    /// Vertical, horizontal, vertical.
-    VerticalZ,
-    /// Horizontal, vertical, horizontal.
-    HorizontalZ,
-    /// Vertical, puis horizontal.
-    VerticalL,
-    /// Horizontal, puis vertical.
-    HorizontalL,
-}
-
-/// La route que le plan a trouvée pour un câble à angle, du premier bout au second. Ce n'est qu'un souvenir : sans elle, le
-/// schéma s'ouvre, et le câble en choisit une autre.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Route {
-    /// Sa forme.
-    pub shape: RouteShape,
-    /// Décalage du premier segment, sur le côté de l'équipement.
-    pub start: f64,
-    /// Décalage du dernier.
-    pub end: f64,
-    /// Décalage du segment du milieu.
-    pub middle: f64,
-    /// Place du segment du milieu, si elle est décidée.
-    pub landing: Option<f64>,
-}
-
-/// Les routes connues, par câble.
-pub type Routes = HashMap<ObjectId, Route>;
 
 /// Ce qu'on peut faire d'un fichier ouvert.
 #[derive(Clone, Debug, PartialEq, Eq)]

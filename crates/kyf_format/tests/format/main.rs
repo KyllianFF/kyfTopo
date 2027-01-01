@@ -3,6 +3,7 @@
 
 mod archive;
 mod limits;
+mod pages;
 mod random;
 mod round;
 mod unknown;

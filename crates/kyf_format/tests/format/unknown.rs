@@ -156,9 +156,10 @@ fn ce_qui_est_parti_n_est_pas_ecrit_et_revient_avec_son_objet() {
 #[test]
 fn un_fichier_plus_recent_ne_se_modifie_pas() {
     let next = r#"{"format":2,"requires":"autre forme"}"#;
-    let requires = r#"{"format":1,"requires":["zones","pages"]}"#;
+    let requires = r#"{"format":1,"requires":["zones","pages","étages"]}"#;
     let huge = r#"{"format":18446744073709551615}"#;
-    let names = vec!["zones".to_owned(), "pages".to_owned()];
+    // Celle que cette version connaît n'est pas dite.
+    let names = vec!["zones".to_owned(), "étages".to_owned()];
     for (manifest, newer) in [
         (next, Newer::Format(2)),
         (requires, Newer::Requires(names)),

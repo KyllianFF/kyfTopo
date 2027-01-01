@@ -56,7 +56,7 @@ pub struct Opened {
 /// Un fichier abîmé, protégé, trop gros ou trop récent.
 pub fn open(bytes: &[u8]) -> Result<Opened, FormatError> {
     let opened = kyf_format::read(bytes)?;
-    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(id).map(drawn));
+    let hints = Hints::from_routes(&opened.document, |id| opened.routes.get(0, id).map(drawn));
     let mut session = Session::reopened(opened.document, &hints, opened.kept, opened.access);
     if session.saving().is_locked() {
         session.keep_original(bytes);

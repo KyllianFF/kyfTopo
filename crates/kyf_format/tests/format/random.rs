@@ -217,12 +217,90 @@ fn port_id(rank: usize) -> ObjectId {
     ObjectId::new(["i1", "i \"2\"", "é", "i\\4", "absente"][rank])
 }
 
-/// Un document, et des routes pour une partie de ses câbles.
+impl Dice {
+    /// Une page pour un objet, et d'autres, toutes différentes.
+    fn sheets(&mut self, pages: &[Page]) -> (Option<ObjectId>, Vec<ObjectId>) {
+        let Some(first) = pages.first() else {
+            return (None, Vec::new());
+        };
+        let home = self.maybe(|dice| pages[dice.next(pages.len())].id.clone());
+        let own = home.clone().unwrap_or_else(|| first.id.clone());
+        let mut others: Vec<ObjectId> = Vec::new();
+        for _ in 0..self.next(4) {
+            let page = &pages[self.next(pages.len())].id;
+            if *page != own && !others.contains(page) {
+                others.push(page.clone());
+            }
+        }
+        (home, others)
+    }
+
+    fn spread_device(&mut self, device: &mut Device, pages: &[Page]) {
+        let (home, others) = self.sheets(pages);
+        device.page = home;
+        let places = others.into_iter().map(|page| Presence {
+            page,
+            position: self.position(),
+        });
+        device.elsewhere = places.collect();
+    }
+
+    fn spread_link(&mut self, link: &mut Link, pages: &[Page]) {
+        let (home, others) = self.sheets(pages);
+        link.page = home;
+        let traces = others.into_iter().map(|page| {
+            let other = self.link(0, 1);
+            Trace {
+                page,
+                waypoints: other.waypoints,
+                landing: other.landing,
+                bend: other.bend,
+            }
+        });
+        link.elsewhere = traces.filter(|trace| !trace.is_empty()).collect();
+    }
+
+    /// Des routes pour une partie des câbles, sur les pages où ils se dessinent.
+    fn routes(&mut self, document: &Document) -> Routes {
+        let mut routes = Routes::new();
+        for link in document.links() {
+            let home = document.page_rank(link.page.as_ref()).unwrap();
+            for page in 0..document.page_count() {
+                let id = document.pages().get(page).map(|page| &page.id);
+                let trace = link.elsewhere.iter().find(|trace| Some(&trace.page) == id);
+                let (waypoints, landing) = match trace {
+                    _ if page == home => (&link.waypoints[..], link.landing),
+                    Some(trace) => (&trace.waypoints[..], trace.landing),
+                    None if document.shows(link, page) => (&[][..], None),
+                    None => continue,
+                };
+                if waypoints.is_empty() && landing.is_none() && self.is() {
+                    routes.set(page, link.id.clone(), self.route());
+                }
+            }
+        }
+        routes
+    }
+}
+
+/// Un document, et des routes pour une partie de ses câbles. Une fois sur deux, il a des pages.
 pub fn document(seed: u64) -> (Document, Routes) {
     let mut dice = Dice(seed);
     let count = 1 + dice.next(8);
-    let devices = (0..count).map(|rank| dice.device(rank)).collect();
-    let links: Vec<Link> = (0..dice.next(10)).map(|rank| dice.link(rank, count)).collect();
+    let mut devices: Vec<Device> = (0..count).map(|rank| dice.device(rank)).collect();
+    let mut links: Vec<Link> = (0..dice.next(10)).map(|rank| dice.link(rank, count)).collect();
+    let pages = if dice.is() { dice.next(6) } else { 0 };
+    let pages = (0..pages).map(|rank| Page {
+        id: ObjectId::new(format!("page \"{rank}\"")),
+        name: dice.text(),
+    });
+    let pages: Vec<Page> = pages.collect();
+    for device in &mut devices {
+        dice.spread_device(device, &pages);
+    }
+    for link in &mut links {
+        dice.spread_link(link, &pages);
+    }
     let aggregates = (0..dice.next(4)).map(|rank| Aggregate {
         vlans: dice.maybe(Dice::vlans),
         ..Aggregate::new(
@@ -240,12 +318,7 @@ pub fn document(seed: u64) -> (Document, Routes) {
         color: dice.maybe(|dice| Color([dice.next(256) as u8, dice.next(256) as u8, 7])),
     });
     let vlans = vlans.collect();
-    let routes = links
-        .iter()
-        .filter(|link| link.waypoints.is_empty() && link.landing.is_none())
-        .filter_map(|link| Some((link.id.clone(), dice.maybe(Dice::route)?)))
-        .collect();
-    let document = Document::new(dice.text(), devices, links)
+    let document = Document::paged(dice.text(), pages, devices, links)
         .unwrap()
         .with_aggregates(aggregates)
         .unwrap()
@@ -262,5 +335,6 @@ pub fn document(seed: u64) -> (Document, Routes) {
             bundle_speeds: dice.is(),
             compact: dice.is(),
         });
+    let routes = dice.routes(&document);
     (document, routes)
 }

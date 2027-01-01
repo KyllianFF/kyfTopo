@@ -12,8 +12,8 @@ use crate::{
 };
 use kyf_model::{
     Aggregate, Cabling, Color, Counted, Device, Document, End, Interface, LabelSettings, Landing, Link,
-    MAX_COORDINATE, MAX_INTERFACES, MAX_LANDING, MAX_MEMBERS, MAX_OBJECTS, MAX_VLANS, MAX_WAYPOINTS, Medium,
-    ModelError, ObjectId, PortVlans, Position, Speed, Vlan, VlanId, VlanList,
+    MAX_INTERFACES, MAX_MEMBERS, MAX_OBJECTS, MAX_PAGES, MAX_TRACES, MAX_VLANS, MAX_WAYPOINTS, Medium,
+    ModelError, ObjectId, Page, PortVlans, Position, Presence, Speed, Trace, Vlan, VlanId, VlanList,
 };
 use serde_json::value::RawValue;
 use std::collections::HashMap;
@@ -102,14 +102,25 @@ fn schema(entries: &[Found], manifest: Manifest) -> Result<Opened, FormatError> 
 
 /// Lit un objet d'une liste, et rend son identifiant.
 type Item<T> = fn(&mut Reader, &mut Open) -> Result<(ObjectId, T), FormatError>;
+/// Lit ce que cet objet a sur une autre page, de ce rang. `None` : rien que le document retienne.
+type Aside<T> = fn(&mut Reader, &mut Open, &ObjectId, (usize, ObjectId)) -> Result<Option<T>, FormatError>;
+
+/// Les points de passage, le palier et la courbure d'un câble.
+type Path = (Vec<Position>, Option<Landing>, Option<f64>);
 
 struct Reader {
     kept: Kept,
     room: Room,
     routes: Routes,
+    /// Le rang de chaque page.
+    pages: HashMap<ObjectId, usize>,
     /// Ce qui se compte sur tout le document, avant de remplir la mémoire.
     ports: usize,
     points: usize,
+    presences: usize,
+    traces: usize,
+    /// Les routes d'une autre page que celle de leur câble.
+    recalled: usize,
 }
 
 impl Default for Reader {
@@ -118,10 +129,23 @@ impl Default for Reader {
             kept: Kept::default(),
             room: Room::new(MAX_KEPT),
             routes: Routes::new(),
+            pages: HashMap::new(),
             ports: 0,
             points: 0,
+            presences: 0,
+            traces: 0,
+            recalled: 0,
         }
     }
+}
+
+/// Ajoute à un compte, et refuse s'il dépasse ce qu'un document peut en avoir.
+fn count(total: &mut usize, more: usize, what: Counted) -> Result<(), FormatError> {
+    *total = total.saturating_add(more);
+    if *total > what.most() {
+        return Err(ModelError::TooMany(what).into());
+    }
+    Ok(())
 }
 
 impl Reader {
@@ -131,14 +155,34 @@ impl Reader {
         let cabling = self.cabling(&mut root)?;
         let labels = self.labels(&mut root)?;
         let vlans = self.all::<_, MAX_VLANS>(&mut root, "vlans", Self::vlan)?;
+        let pages = self.all::<_, MAX_PAGES>(&mut root, "pages", Self::page)?;
+        let ranks = pages.iter().enumerate();
+        self.pages = ranks.map(|(rank, page)| (page.id.clone(), rank)).collect();
         let devices = self.all::<_, MAX_OBJECTS>(&mut root, "devices", Self::device)?;
         let links = self.all::<_, MAX_OBJECTS>(&mut root, "links", Self::link)?;
         let aggregates = self.all::<_, MAX_OBJECTS>(&mut root, "aggregates", Self::aggregate)?;
         self.kept.root = root.finish(&mut self.room)?;
-        let document = Document::new(title, devices, links)?
+        let document = Document::paged(title, pages, devices, links)?
             .with_aggregates(aggregates)?
             .with_vlans(vlans)?;
+        self.forget_lost(&document);
         Ok(document.with_cabling(cabling).with_labels(labels))
+    }
+
+    /// Une route hors de la page de son câble ne se retient que s'il y a un tracé, ou s'y dessine : sinon elle ne se réécrirait pas.
+    fn forget_lost(&mut self, document: &Document) {
+        if self.recalled == 0 {
+            return;
+        }
+        let links: HashMap<&ObjectId, &Link> = document.links().iter().map(|link| (&link.id, link)).collect();
+        self.routes.retain(|page, id| {
+            links.get(id).is_some_and(|link| {
+                let here = document.pages().get(page).map(|page| &page.id);
+                document.page_rank(link.page.as_ref()) == Some(page)
+                    || link.elsewhere.iter().any(|trace| Some(&trace.page) == here)
+                    || document.shows(link, page)
+            })
+        });
     }
 
     /// Une liste d'objets.
@@ -205,20 +249,91 @@ impl Reader {
         Ok((id, vlan))
     }
 
+    fn page(&mut self, own: &mut Open) -> Result<(ObjectId, Page), FormatError> {
+        let id = id(own)?;
+        let page = Page {
+            id: id.clone(),
+            name: own.object.read("name")?.unwrap_or_default(),
+        };
+        Ok((id, page))
+    }
+
+    /// Le rang de la page qu'un objet cite ; sans page, la première.
+    fn rank(&self, object: &ObjectId, page: Option<&ObjectId>) -> Result<usize, FormatError> {
+        let Some(page) = page else { return Ok(0) };
+        let missing = || ModelError::MissingPage {
+            object: object.clone(),
+            page: page.clone(),
+        };
+        Ok(*self.pages.get(page).ok_or_else(missing)?)
+    }
+
+    /// Ce que l'objet `id`, de la page `home`, a sur les autres.
+    fn elsewhere<T>(
+        &mut self,
+        own: &mut Open,
+        id: &ObjectId,
+        home: usize,
+        read: Aside<T>,
+    ) -> Result<Vec<T>, FormatError> {
+        let raws: Vec<&RawValue> = own.object.list::<_, MAX_PAGES>("elsewhere")?;
+        if raws.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = [false; MAX_PAGES];
+        let mut is_new = |rank: usize| {
+            seen.get_mut(rank)
+                .is_some_and(|seen| !std::mem::replace(seen, true))
+        };
+        is_new(home);
+        let mut all = Vec::new();
+        for raw in raws {
+            let mut opened = Open::new(Object::nested(raw, Place::Within(id.as_str(), "elsewhere"))?);
+            let page: String = opened.object.need("page")?;
+            opened.object.name(&page);
+            let page = ObjectId::new(page);
+            let rank = self.rank(id, Some(&page))?;
+            if !is_new(rank) {
+                return Err(ModelError::InvalidPresence(id.clone()).into());
+            }
+            all.extend(read(self, &mut opened, id, (rank, page.clone()))?);
+            let extra = opened.finish(&mut self.room)?;
+            if !extra.is_empty() {
+                self.room.take_page(&page);
+                let kept = self.kept.elsewhere.entry(id.clone()).or_default();
+                kept.insert(page, extra);
+            }
+        }
+        Ok(all)
+    }
+
+    fn presence(
+        &mut self,
+        own: &mut Open,
+        _: &ObjectId,
+        (_, page): (usize, ObjectId),
+    ) -> Result<Option<Presence>, FormatError> {
+        count(&mut self.presences, 1, Counted::Presences)?;
+        let [x, y] = own.object.need("at")?;
+        let position = Position { x, y };
+        Ok(Some(Presence { page, position }))
+    }
+
     fn device(&mut self, own: &mut Open) -> Result<(ObjectId, Device), FormatError> {
         let id = id(own)?;
         let kind: String = own.object.need("kind")?;
         let name: String = own.object.read("name")?.unwrap_or_default();
         let [x, y] = own.object.need("at")?;
         let mut device = Device::new(id.clone(), kind, name, Position { x, y });
+        count(&mut self.presences, 1, Counted::Presences)?;
+        device.page = page(own)?;
+        let home = self.rank(&id, device.page.as_ref())?;
+        device.elsewhere = self.elsewhere(own, &id, home, Self::presence)?;
         device.size = own.word("size")?.unwrap_or_default();
         device.address = own.object.read("address")?;
         device.locked = own.object.read("locked")?.unwrap_or_default();
         let raws: Vec<&RawValue> = own.object.list::<_, MAX_INTERFACES>("interfaces")?;
-        self.ports = self.ports.saturating_add(raws.len());
-        if self.ports > Counted::Interfaces.most() {
-            return Err(ModelError::TooMany(Counted::Interfaces).into());
-        }
+        count(&mut self.ports, raws.len(), Counted::Interfaces)?;
         device.interfaces.reserve_exact(raws.len());
         let mut ports = HashMap::new();
         for raw in raws {
@@ -277,21 +392,50 @@ impl Reader {
         let mut link = Link::new(id.clone(), a, b, own.word("medium")?.unwrap_or(Medium::Copper));
         link.style = own.word("style")?;
         link.shape = own.word("shape")?;
-        let points: Vec<[f64; 2]> = own.object.list::<_, MAX_WAYPOINTS>("points")?;
-        self.points = self.points.saturating_add(points.len());
-        if self.points > Counted::Waypoints.most() {
-            return Err(ModelError::TooMany(Counted::Waypoints).into());
-        }
-        link.waypoints = points.into_iter().map(|[x, y]| Position { x, y }).collect();
-        link.landing = self.landing(own, &id)?;
-        link.bend = own.object.read("bend")?;
+        link.page = page(own)?;
+        let home = self.rank(&id, link.page.as_ref())?;
+        (link.waypoints, link.landing, link.bend) = self.path(own, &id)?;
         link.speed = speed(own)?;
         link.shows_ports = own.object.read("showsPorts")?;
         let route = own.object.raw("route").and_then(route);
-        if let Some(route) = route.filter(|_| has_route(&link)) {
-            self.routes.insert(id.clone(), route);
+        if let Some(route) = route.filter(|_| has_route(&link.waypoints, link.landing)) {
+            self.routes.set(home, id.clone(), route);
         }
+        link.elsewhere = self.elsewhere(own, &id, home, Self::trace)?;
         Ok((id, link))
+    }
+
+    /// Le tracé posé à la main, sur une page : points de passage, palier et courbure.
+    fn path(&mut self, own: &mut Open, id: &ObjectId) -> Result<Path, FormatError> {
+        let points: Vec<[f64; 2]> = own.object.list::<_, MAX_WAYPOINTS>("points")?;
+        count(&mut self.points, points.len(), Counted::Waypoints)?;
+        let points = points.into_iter().map(|[x, y]| Position { x, y });
+        Ok((points.collect(), self.landing(own, id)?, own.object.read("bend")?))
+    }
+
+    fn trace(
+        &mut self,
+        own: &mut Open,
+        id: &ObjectId,
+        (rank, page): (usize, ObjectId),
+    ) -> Result<Option<Trace>, FormatError> {
+        let (waypoints, landing, bend) = self.path(own, id)?;
+        let route = own.object.raw("route").and_then(route);
+        if let Some(route) = route.filter(|_| has_route(&waypoints, landing) && self.recalled < MAX_TRACES) {
+            self.recalled += 1;
+            self.routes.set(rank, id.clone(), route);
+        }
+        let trace = Trace {
+            page,
+            waypoints,
+            landing,
+            bend,
+        };
+        if trace.is_empty() {
+            return Ok(None);
+        }
+        count(&mut self.traces, 1, Counted::Traces)?;
+        Ok(Some(trace))
     }
 
     fn landing(&mut self, owner: &mut Open, id: &ObjectId) -> Result<Option<Landing>, FormatError> {
@@ -339,6 +483,11 @@ fn id(own: &mut Open) -> Result<ObjectId, FormatError> {
     Ok(ObjectId::new(id))
 }
 
+fn page(own: &mut Open) -> Result<Option<ObjectId>, FormatError> {
+    let page: Option<String> = own.object.read("page")?;
+    Ok(page.map(ObjectId::new))
+}
+
 fn end(own: &mut Open, key: &'static str) -> Result<End, FormatError> {
     let ends: List<String, 2> = own.object.need(key)?;
     let is_whole = ends.total == ends.items.len();
@@ -382,15 +531,6 @@ fn route(raw: &RawValue) -> Option<Route> {
 }
 
 /// Vrai pour un câble dont la route peut être retenue : l'utilisateur ne l'a pas tracée lui-même.
-pub fn has_route(link: &Link) -> bool {
-    link.waypoints.is_empty() && link.landing.is_none()
-}
-
-impl Route {
-    pub(crate) fn is_valid(&self) -> bool {
-        [self.start, self.end, self.middle]
-            .iter()
-            .all(|shift| shift.abs() <= MAX_COORDINATE)
-            && self.landing.is_none_or(|place| place.abs() <= MAX_LANDING)
-    }
+pub fn has_route(waypoints: &[Position], landing: Option<Landing>) -> bool {
+    waypoints.is_empty() && landing.is_none()
 }

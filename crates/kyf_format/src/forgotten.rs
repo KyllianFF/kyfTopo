@@ -3,6 +3,7 @@
 
 use crate::kept::{Extra, Kept};
 use kyf_model::{Change, Device, Interface, Link, ObjectId, Patch};
+use std::collections::HashMap;
 
 /// Ce qu'une différence fait oublier : voir [`Kept::replaced_by`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,6 +23,8 @@ struct Owner {
     object: Option<ObjectId>,
     /// Une de ses interfaces.
     port: Option<ObjectId>,
+    /// Ce qu'il a sur cette autre page.
+    page: Option<ObjectId>,
     /// Un objet qu'il contient, comme `vlans`.
     within: Option<&'static str>,
 }
@@ -64,6 +67,7 @@ impl Kept {
             let owner = Owner {
                 object: Some(before.id.clone()),
                 port: None,
+                page: None,
                 within: Some("vlans"),
             };
             self.note(
@@ -81,6 +85,7 @@ impl Kept {
                 let owner = Owner {
                     object: None,
                     port: None,
+                    page: None,
                     within: Some(within),
                 };
                 self.note(&owner, &[change], &mut all);
@@ -93,6 +98,7 @@ impl Kept {
         let mut owner = Owner {
             object: Some(before.id.clone()),
             port: None,
+            page: None,
             within: None,
         };
         self.note(&owner, &[("size", before.size != after.size)], all);
@@ -122,6 +128,7 @@ impl Kept {
         let owner = Owner {
             object: Some(before.id.clone()),
             port: None,
+            page: None,
             within: None,
         };
         let changes = [
@@ -131,6 +138,18 @@ impl Kept {
             ("landing", before.landing != after.landing),
         ];
         self.note(&owner, &changes, all);
+        // Ce qu'il a sur une autre page ne porte qu'un mot : la sorte de son palier.
+        for page in self.elsewhere.get(&before.id).into_iter().flat_map(HashMap::keys) {
+            let landing = |link: &Link| {
+                let trace = link.elsewhere.iter().find(|trace| trace.page == *page);
+                trace.and_then(|trace| trace.landing)
+            };
+            let owner = Owner {
+                page: Some(page.clone()),
+                ..owner.clone()
+            };
+            self.note(&owner, &[("landing", landing(before) != landing(after))], all);
+        }
     }
 
     /// Ajoute à `all` les mots inconnus de ces champs, s'ils changent.
@@ -171,9 +190,10 @@ impl Kept {
                 _ => None,
             };
         };
-        let extra = match &owner.port {
-            Some(port) => self.port(object, port),
-            None => self.objects.get(object),
+        let extra = match (&owner.port, &owner.page) {
+            (Some(port), _) => self.port(object, port),
+            (None, Some(page)) => self.on_page(object, page),
+            (None, None) => self.objects.get(object),
         }?;
         match owner.within {
             Some(key) => extra.nested(key),
@@ -189,9 +209,10 @@ impl Kept {
                 _ => None,
             };
         };
-        let extra = match &owner.port {
-            Some(port) => self.ports.get_mut(object)?.get_mut(port),
-            None => self.objects.get_mut(object),
+        let extra = match (&owner.port, &owner.page) {
+            (Some(port), _) => self.ports.get_mut(object)?.get_mut(port),
+            (None, Some(page)) => self.elsewhere.get_mut(object)?.get_mut(page),
+            (None, None) => self.objects.get_mut(object),
         }?;
         match owner.within {
             Some(key) => extra.nested_mut(key),

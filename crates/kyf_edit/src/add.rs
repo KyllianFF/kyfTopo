@@ -71,7 +71,7 @@ pub fn arrive(
         devices: after(document.devices().len(), devices),
         links: after(document.links().len(), links),
         aggregates: after(document.aggregates().len(), aggregates),
-        settings: None,
+        ..Patch::default()
     };
     Transaction { patch, report }
 }
@@ -81,7 +81,7 @@ pub fn ports(devices: &[Device]) -> usize {
 }
 
 pub fn points(links: &[Link]) -> usize {
-    links.iter().map(|link| link.waypoints.len()).sum()
+    links.iter().map(Link::waypoint_count).sum()
 }
 
 /// Refuse ce qui dépasserait les bornes du document.
@@ -94,6 +94,12 @@ pub fn room(document: &Document, new: &[(Counted, usize)]) -> Result<(), Refusal
             Counted::Aggregates => document.aggregates().len(),
             Counted::Interfaces => ports(document.devices()),
             Counted::Waypoints => points(document.links()),
+            Counted::Pages => document.pages().len(),
+            Counted::Presences => {
+                let others = document.devices().iter().map(|device| device.elsewhere.len());
+                document.devices().len() + others.sum::<usize>()
+            }
+            Counted::Traces => document.links().iter().map(|link| link.elsewhere.len()).sum(),
         };
         if new > 0 && old + new > most {
             return Err(Refusal::TooMany { what, most });

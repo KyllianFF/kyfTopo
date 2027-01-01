@@ -529,6 +529,9 @@ fn counted(what: Counted) -> &'static str {
         Counted::Aggregates => "agrégats",
         Counted::Interfaces => "ports",
         Counted::Waypoints => "points de passage",
+        Counted::Pages => "pages",
+        Counted::Presences => "équipements, comptés sur chaque page",
+        Counted::Traces => "tracés de câbles hors de leur page",
     }
 }
 

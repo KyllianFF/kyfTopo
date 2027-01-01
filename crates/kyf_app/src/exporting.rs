@@ -304,6 +304,7 @@ pub fn make(subject: &Subject, wish: Wish, sight: Sight, stops: &dyn Fn() -> boo
         (places.contains(&Place::PortName), "de ports"),
         (places.contains(&Place::AggregateName), "d'agrégats"),
         (places.contains(&Place::VlanName), "de VLAN"),
+        (places.contains(&Place::PageName), "de pages"),
         (has_types, "de types inconnus"),
     ];
     let names_left: Vec<&str> = names_left
@@ -345,10 +346,12 @@ fn unmade(error: FormatError) -> Unmade {
 fn masked(saving: &Saving, document: &kyf_model::Document) -> Result<Vec<u8>, Unmade> {
     let renamed = Renamed::new(document).map_err(Unmade::Model)?;
     let document = &renamed.document;
-    let routes = saving.drawn_routes().into_iter();
-    let routes = routes
-        .filter_map(|(id, route)| Some((renamed.links.get(&id)?.clone(), route)))
-        .collect();
+    let mut routes = kyf_format::Routes::new();
+    for (page, id, route) in saving.drawn_routes().iter() {
+        if let Some(id) = renamed.links.get(id) {
+            routes.set(page, id.clone(), *route);
+        }
+    }
     let bytes = kyf_format::write(document, &Kept::default(), &routes, None).map_err(unmade)?;
     if kyf_format::read(&bytes).map_err(unmade)?.document != *document {
         return Err(unmade(FormatError::NotWritten));

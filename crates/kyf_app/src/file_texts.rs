@@ -1308,6 +1308,9 @@ fn limit(error: &FormatError) -> Option<String> {
             Counted::Aggregates => "agrégats",
             Counted::Interfaces => "ports",
             Counted::Waypoints => "points de passage",
+            Counted::Pages => "pages",
+            Counted::Presences => "équipements, comptés sur chaque page,",
+            Counted::Traces => "tracés de câbles hors de leur page",
         };
         format!(
             "Il dépasse ce que kyfTopo accepte : {} {what} au plus.",
@@ -1320,6 +1323,7 @@ fn limit(error: &FormatError) -> Option<String> {
             "devices" => most(Counted::Devices),
             "links" => most(Counted::Links),
             "aggregates" => most(Counted::Aggregates),
+            "pages" => most(Counted::Pages),
             _ => "Il dépasse ce que kyfTopo accepte.".to_owned(),
         }),
         FormatError::TooLarge(_) | FormatError::Model(ModelError::TooLarge) => Some(TOO_LARGE.to_owned()),

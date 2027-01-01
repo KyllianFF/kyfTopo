@@ -3,7 +3,10 @@
 //! C'est une borne : `kyf_format` n'écrit jamais plus. Les textes comptent pour leur vraie longueur, un nombre à virgule pour
 //! la plus longue qu'il puisse avoir. Un essai de `kyf_format` compare les deux : un champ ajouté là-bas s'ajoute ici.
 
-use crate::{Aggregate, Device, Interface, Link, ObjectId, PortKind, PortNature, PortVlans, Vlan, VlanList};
+use crate::{
+    Aggregate, Device, Interface, Landing, Link, ObjectId, Page, PortKind, PortNature, PortVlans, Position,
+    Vlan, VlanList,
+};
 
 /// Un nombre à virgule, son signe et son exposant compris : `-1.2345678901234567e-300`.
 const NUMBER: usize = 24;
@@ -68,6 +71,31 @@ fn interface(port: &Interface) -> usize {
         + vlans(port.vlans.as_ref())
 }
 
+/// La page d'un objet, s'il la dit.
+fn own_page(page: Option<&ObjectId>) -> usize {
+    page.map_or(0, |page| r#","page":"#.len() + id(page))
+}
+
+/// La liste des pages. Vide, elle ne s'écrit pas.
+pub fn pages(pages: &[Page]) -> usize {
+    const PAGES: usize = r#","pages":[]"#.len() + 2;
+    if pages.is_empty() {
+        return 0;
+    }
+    let page = |page: &Page| r#"{"id":,"name":},"#.len() + 1 + id(&page.id) + text(&page.name);
+    PAGES + pages.iter().map(page).sum::<usize>()
+}
+
+/// Ce qui entoure ce qu'un objet a sur d'autres pages.
+const ELSEWHERE: usize = r#","elsewhere":[]"#.len();
+
+fn elsewhere<T>(others: &[T], one: impl Fn(&T) -> usize) -> usize {
+    if others.is_empty() {
+        return 0;
+    }
+    ELSEWHERE + others.iter().map(one).sum::<usize>()
+}
+
 pub fn device(device: &Device) -> usize {
     const DEVICE: usize =
         r#"{"id":,"kind":,"name":,"at":[,],"size":"normal","locked":true,"interfaces":[]},"#.len();
@@ -77,6 +105,10 @@ pub fn device(device: &Device) -> usize {
         + id(&device.id)
         + text(&device.kind)
         + text(&device.name)
+        + own_page(device.page.as_ref())
+        + elsewhere(&device.elsewhere, |place| {
+            r#"{"page":,"at":[,]},"#.len() + 2 * NUMBER + id(&place.page)
+        })
         + address(device.address.as_ref())
         + device.interfaces.iter().map(interface).sum::<usize>()
 }
@@ -87,27 +119,40 @@ pub fn link(link: &Link) -> usize {
         r#""shape":"straight","showsPorts":false},"#
     )
     .len();
+    let end = |end: &crate::End| id(&end.device) + end.interface.as_ref().map_or(0, id);
+    LINK + 1
+        + id(&link.id)
+        + end(&link.a)
+        + end(&link.b)
+        + own_page(link.page.as_ref())
+        + trace(&link.waypoints, link.landing, link.bend)
+        + elsewhere(&link.elsewhere, |own| {
+            r#"{"page":},"#.len() + id(&own.page) + trace(&own.waypoints, own.landing, own.bend)
+        })
+        + link.speed.map_or(0, |_| SPEED)
+}
+
+const ROUTE: usize = r#","route":["horizontalZ",,,,]"#.len() + 4 * NUMBER;
+
+/// Le tracé d'un câble sur une page.
+fn trace(waypoints: &[Position], landing: Option<Landing>, bend: Option<f64>) -> usize {
     const POINTS: usize = r#","points":[]"#.len();
     const LANDING: usize = r#","landing":{"horizontal":}"#.len() + NUMBER;
     const BEND: usize = r#","bend":"#.len() + NUMBER;
-    const ROUTE: usize = r#","route":["horizontalZ",,,,]"#.len() + 4 * NUMBER;
-    let end = |end: &crate::End| id(&end.device) + end.interface.as_ref().map_or(0, id);
-    let trace = if !link.waypoints.is_empty() {
-        POINTS + link.waypoints.len() * ("[,],".len() + 2 * NUMBER)
-    } else if link.landing.is_none() {
+    let path = if !waypoints.is_empty() {
+        POINTS + waypoints.len() * ("[,],".len() + 2 * NUMBER)
+    } else if landing.is_none() {
         // La route que le plan lui a trouvée : un câble réglé à la main n'en a pas.
         ROUTE
     } else {
         0
     };
-    LINK + 1
-        + id(&link.id)
-        + end(&link.a)
-        + end(&link.b)
-        + trace
-        + link.landing.map_or(0, |_| LANDING)
-        + link.bend.map_or(0, |_| BEND)
-        + link.speed.map_or(0, |_| SPEED)
+    path + landing.map_or(0, |_| LANDING) + bend.map_or(0, |_| BEND)
+}
+
+/// Une route retenue sur une page où son câble n'a pas de tracé à lui. `page` : ce que prend l'identifiant de celle-ci.
+pub fn recalled(page: usize) -> usize {
+    ELSEWHERE + r#"{"page":},"#.len() + page + ROUTE
 }
 
 pub fn aggregate(aggregate: &Aggregate) -> usize {

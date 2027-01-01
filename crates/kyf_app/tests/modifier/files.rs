@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 const WITNESS: &[u8] = include_bytes!("../../../../testdata/format/format-1.kyftopo");
+const PAGES: &[u8] = include_bytes!("../../../../testdata/format/format-1-pages.kyftopo");
 const WORDS: &[u8] = include_bytes!("../../../../testdata/format/mots-inconnus.kyftopo");
 const NEWER: &[u8] = include_bytes!("../../../../testdata/format/plus-recent.kyftopo");
 
@@ -101,10 +102,12 @@ fn un_schema_travaille_se_rouvre_avec_les_memes_traces() {
 
 #[test]
 fn l_inconnu_survit_a_cent_commandes_puis_a_leur_annulation() {
-    let first = save(&reopen(WITNESS));
     let mut dice = Dice(0xf11e);
-    for _ in 0..20 {
-        let mut session = reopen(WITNESS);
+    for round in 0..24 {
+        // Les dernières suites sur un schéma de plusieurs pages.
+        let witness = if round < 20 { WITNESS } else { PAGES };
+        let first = save(&reopen(witness));
+        let mut session = reopen(witness);
         let mut done = 0;
         while done < 100 {
             let command = dice.command(session.document());
@@ -123,7 +126,7 @@ fn l_inconnu_survit_a_cent_commandes_puis_a_leur_annulation() {
         while session.undo().unwrap() {}
         assert!(save(&session) == first);
         settle(&mut session);
-        assert!(picture(&session) == picture(&reopen(WITNESS)));
+        assert!(picture(&session) == picture(&reopen(witness)));
     }
 }
 

@@ -11,8 +11,8 @@
 use inside::Inside;
 use kyf_exchange::to_drawio::Place;
 use kyf_model::{
-    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError,
-    ObjectId, Vlan, one_line, shorten,
+    Aggregate, Device, Document, End, Link, MAX_KIND, MAX_NAME, MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE,
+    ModelError, ObjectId, Page, Vlan, one_line, shorten,
 };
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -528,8 +528,12 @@ impl Mask {
         for vlan in &mut vlans {
             vlan.name = shorten(&self.text(&vlan.name), MAX_SHORT_TEXT).0;
         }
+        let mut pages = document.pages().to_vec();
+        for page in &mut pages {
+            page.name = shorten(&self.text(&page.name), MAX_PAGE_NAME).0;
+        }
         let links = document.links().to_vec();
-        made(document, title, (devices, links), groups, vlans)
+        made(document, title, pages, (devices, links), groups, vlans)
     }
 
     fn device(&mut self, device: &mut Device) {
@@ -579,11 +583,13 @@ impl Renamed {
     pub fn new(document: &Document) -> Result<Self, ModelError> {
         let (mut devices, mut links) = (document.devices().to_vec(), document.links().to_vec());
         let (mut groups, mut vlans) = (document.aggregates().to_vec(), document.vlans().to_vec());
+        let mut pages = document.pages().to_vec();
         rename_ids(&mut devices, &mut links, &mut groups, &mut vlans);
+        rename_pages(&mut pages, &mut devices, &mut links);
         let both = document.links().iter().zip(&links);
         let ids = both.map(|(old, new)| (old.id.clone(), new.id.clone())).collect();
         let title = document.title().to_owned();
-        let document = made(document, title, (devices, links), groups, vlans)?;
+        let document = made(document, title, pages, (devices, links), groups, vlans)?;
         Ok(Self { document, links: ids })
     }
 }
@@ -592,11 +598,12 @@ impl Renamed {
 fn made(
     document: &Document,
     title: String,
+    pages: Vec<Page>,
     (devices, links): (Vec<Device>, Vec<Link>),
     groups: Vec<Aggregate>,
     vlans: Vec<Vlan>,
 ) -> Result<Document, ModelError> {
-    Ok(Document::new(title, devices, links)?
+    Ok(Document::paged(title, pages, devices, links)?
         .with_aggregates(groups)?
         .with_vlans(vlans)?
         .with_cabling(document.cabling())
@@ -617,8 +624,10 @@ pub fn free_texts(document: &Document) -> impl Iterator<Item = (Option<Place>, &
     });
     let groups = document.aggregates().iter();
     let vlans = document.vlans().iter();
+    let pages = document.pages().iter();
     [(Some(Place::Title), document.title())]
         .into_iter()
+        .chain(pages.map(|page| (Some(Place::PageName), &*page.name)))
         .chain(devices)
         .chain(groups.map(|group| (Some(Place::AggregateName), &*group.name)))
         .chain(vlans.map(|vlan| (Some(Place::VlanName), &*vlan.name)))
@@ -672,6 +681,34 @@ fn rename_ids(devices: &mut [Device], links: &mut [Link], groups: &mut [Aggregat
     }
     for (rank, vlan) in vlans.iter_mut().enumerate() {
         vlan.id = ObjectId::new(format!("v{}", rank + 1));
+    }
+}
+
+/// Des identifiants neufs pour les pages, partout où elles sont citées.
+fn rename_pages(pages: &mut [Page], devices: &mut [Device], links: &mut [Link]) {
+    let mut names: HashMap<ObjectId, ObjectId> = HashMap::new();
+    for (rank, page) in pages.iter_mut().enumerate() {
+        let own = ObjectId::new(format!("g{}", rank + 1));
+        names.insert(std::mem::replace(&mut page.id, own.clone()), own);
+    }
+    // Une page citée existe toujours.
+    let rename = |page: &mut ObjectId| {
+        if let Some(own) = names.get(page) {
+            *page = own.clone();
+        }
+    };
+    for device in devices {
+        device.page.iter_mut().for_each(rename);
+        device
+            .elsewhere
+            .iter_mut()
+            .for_each(|place| rename(&mut place.page));
+    }
+    for link in links {
+        link.page.iter_mut().for_each(rename);
+        link.elsewhere
+            .iter_mut()
+            .for_each(|trace| rename(&mut trace.page));
     }
 }
 
