@@ -536,6 +536,9 @@ impl Review {
         let mut child = child.new_child(builder);
         let mut scroll = ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(offset) = wanted {
+            // Les boutons du point choisi viennent d'allonger la liste, et egui la borne encore à sa hauteur d'avant : il la croirait tirée
+            // trop loin, et la ferait rebondir pendant plus de cent images. Le doigt garde ce rebond.
+            child.spacing_mut().scroll.kinetic.rubber_band = false;
             scroll = scroll.vertical_scroll_offset(offset);
         }
         let mut asked = None;

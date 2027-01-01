@@ -36,8 +36,8 @@ fn un_point_ignore_quitte_la_liste_et_se_reprend() {
         let others: Vec<&Finding> = all.findings.iter().filter(|own| *own != finding).collect();
         assert_eq!(found.findings.iter().collect::<Vec<_>>(), others);
         // Sans recalculer, c'est pareil.
-        assert_eq!(all.sorted_out(after.ignored()).as_ref(), Some(&found));
-        assert_eq!(found.sorted_out(after.ignored()), None);
+        assert_eq!(all.sorted_out(&after).as_ref(), Some(&found));
+        assert_eq!(found.sorted_out(&after), None);
         let back = played(&after, &resume(&after, &found.ignored[0]));
         assert_eq!(whole(back.clone()), all);
         assert!(back.ignored().is_empty());
@@ -255,4 +255,136 @@ fn un_point_ignore_reste_dans_le_fichier() {
     let bytes = kyf_format::write(&before, &Default::default(), &kyf_format::Routes::new(), None).unwrap();
     let read = kyf_format::read(&bytes).unwrap().document;
     assert_eq!((read.ignored(), counts(&read)), (before.ignored(), (2, 1)));
+}
+
+fn trunk(list: &str) -> Option<PortVlans> {
+    Some(PortVlans {
+        mode: PortMode::Trunk,
+        tagged: VlanList::parse(list),
+        ..PortVlans::default()
+    })
+}
+
+/// Un switch dont chaque interface a ces VLAN : `p0`, `p1`…
+fn switch(name: &str, vlans: &[Option<PortVlans>]) -> Device {
+    let ports = vlans.iter().enumerate().map(|(rank, own)| Interface {
+        vlans: own.clone(),
+        ..Interface::new(id(&format!("p{rank}")), format!("1/{rank}"))
+    });
+    Device {
+        interfaces: ports.collect(),
+        ..device("switch", name)
+    }
+}
+
+fn wire(name: &str, [a, b]: [(&str, usize); 2]) -> Link {
+    let end = |(device, rank): (&str, usize)| kyf_model::End {
+        device: id(device),
+        interface: Some(id(&format!("p{rank}"))),
+    };
+    Link::new(id(name), end(a), end(b), Medium::Copper)
+}
+
+/// Le même câble, mais plus entre les mêmes bouts, ou plus dans le même sens : ce n'est pas le point que l'on avait accepté.
+#[test]
+fn un_cable_rebranche_ou_aux_vlan_echanges_revient() {
+    let between = |lists: [&str; 3], ends| {
+        let names = ["A", "B", "C"].into_iter().zip(lists);
+        let devices = names.map(|(name, list)| switch(name, &[trunk(list), trunk(list)]));
+        Document::new("Essai", devices.collect(), vec![wire("l", ends)]).unwrap()
+    };
+    let lists = ["10", "20", "20"];
+    let start = hidden(&between(lists, [("A", 0), ("B", 0)]), Rule::VlanMismatch);
+    let then = |lists, ends| {
+        let own = start.ignored().to_vec();
+        counts(&between(lists, ends).with_ignored(own).unwrap())
+    };
+    assert_eq!(then(lists, [("A", 0), ("B", 0)]), (0, 1));
+    // Tiré en sens contraire, c'est le même.
+    assert_eq!(then(lists, [("B", 0), ("A", 0)]), (0, 1));
+    assert_eq!(then(lists, [("A", 0), ("C", 0)]), (1, 0));
+    assert_eq!(then(lists, [("A", 0), ("B", 1)]), (1, 0));
+    assert_eq!(then(["20", "10", "20"], [("A", 0), ("B", 0)]), (1, 0));
+}
+
+/// Un agrégat de A, face à des ports seuls de B.
+fn facing(own: &str, ports: [&str; 2]) -> Document {
+    let devices = vec![switch("A", &[None, None]), switch("B", &ports.map(trunk))];
+    let links = (0..2).map(|rank| wire(&format!("l{rank}"), [("A", rank), ("B", rank)]));
+    let bundle = kyf_model::Aggregate {
+        vlans: trunk(own),
+        ..kyf_model::Aggregate::new(id("g"), id("A"), "Po1", vec![id("p0"), id("p1")])
+    };
+    Document::new("Essai", devices, links.collect())
+        .and_then(|own| own.with_aggregates(vec![bundle]))
+        .unwrap()
+}
+
+/// Corriger l'un de ses points ne touche pas à l'autre.
+#[test]
+fn corriger_un_point_d_un_agregat_laisse_l_autre_ignore() {
+    let start = facing("10", ["20", "30"]);
+    for (rank, fixed) in [(1, ["10", "30"]), (0, ["20", "10"])] {
+        let found = whole(start.clone()).findings;
+        let own = played(&start, &ignore(&start, &found[rank])).ignored().to_vec();
+        let after = facing("10", fixed).with_ignored(own).unwrap();
+        assert_eq!(counts(&after), (0, 1), "{rank}");
+        assert_eq!(whole(after).ignored[0].id, found[rank].id);
+    }
+}
+
+/// Deux câbles font un seul point si la phrase est la même. Elle abrège les longues listes : ce qu'elle tait compte aussi.
+#[test]
+fn ce_qu_une_longue_liste_abrege_fait_revenir_le_point() {
+    let long = "20,30,40,50,60,70,80,90,100";
+    let start = hidden(&facing("10", [long, long]), Rule::VlanMismatch);
+    assert_eq!(counts(&start), (0, 1));
+    let other = facing("10", [long, "20,30,40,50,60,70,80,90,200"]);
+    let after = other.with_ignored(start.ignored().to_vec()).unwrap();
+    assert_eq!(counts(&after), (1, 0));
+}
+
+/// Aucune panne ne coupe plus d'équipements que le schéma n'en a : un tel nombre ne vient pas d'ici, et tairait toutes les suivantes.
+#[test]
+fn une_panne_impossible_ne_tait_rien() {
+    let before = hidden(&planche(), Rule::SinglePoint);
+    let most = before.devices().len();
+    for (noted, expected) in [
+        (most.to_string(), (2, 1)),
+        ((most + 1).to_string(), (3, 0)),
+        (u64::MAX.to_string(), (3, 0)),
+    ] {
+        let own = Ignored {
+            rule: format!("panne:{noted}"),
+            ..before.ignored()[0].clone()
+        };
+        let after = before.clone().with_ignored(vec![own]).unwrap();
+        assert_eq!(counts(&after), expected, "{noted}");
+    }
+}
+
+/// La fenêtre les range à chaque modification : 10 000 points et 200 lignes ne la figent pas.
+#[test]
+fn beaucoup_de_points_se_rangent_vite() {
+    let devices = (0..20_000).map(|rank| {
+        let mut own = device("pc", &format!("PC-{rank}"));
+        let pair = rank / 2;
+        own.address = Some(format!("10.{}.{}.1/8", pair / 250, pair % 250));
+        own
+    });
+    let document = Document::new("Essai", devices.collect(), Vec::new()).unwrap();
+    let found = review(&Arc::new(document.clone()));
+    assert_eq!(found.findings.len(), 10_000);
+    let lines = found.findings.iter().rev().take(200);
+    let document = document
+        .with_ignored(lines.map(|own| own.point.clone()).collect())
+        .unwrap();
+    let sorted = found.sorted_out(&document).unwrap();
+    assert_eq!(sorted.ignored.len(), 200);
+    let start = Instant::now();
+    assert!(sorted.sorted_out(&document).is_none());
+    let passed = start.elapsed();
+    eprintln!("ranger 10 000 points : {passed:?}");
+    // Large : l'essai n'est pas optimisé. Un parcours de la liste pour chaque point en demandait dix fois plus.
+    assert!(passed < std::time::Duration::from_millis(400), "{passed:?}");
 }

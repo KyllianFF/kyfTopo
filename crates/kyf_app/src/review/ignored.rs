@@ -3,9 +3,10 @@
 //! **Quand un point ignoré revient.** Dans le doute, il revient : mieux vaut un point à ignorer de nouveau qu'une panne cachée. Ce qui
 //! s'écrit dit donc la règle, les objets, et une empreinte de ce qui la faisait parler :
 //! - une adresse en double : l'adresse, et chaque endroit où elle est écrite. Une autre adresse, ou un équipement de plus : il revient ;
-//! - des VLAN différents : ce que dit chaque bout. Un numéro qui change : il revient ;
+//! - des VLAN différents : chaque bout, et ce qu'il dit. Un numéro qui change, ou un câble rebranché ailleurs : il revient ;
 //! - une négociation : celle de chaque bout ;
 //! - un point unique de panne : combien d'équipements elle coupe. Il revient quand elle en coupe plus, pas quand elle en coupe moins.
+//!   Un nombre plus grand que celui des équipements du schéma ne compte pas.
 //!
 //! Renommer, déplacer, ranger ou changer de page ne le fait pas revenir.
 //!
@@ -20,7 +21,7 @@ use crate::plan::Version;
 use crate::texts::{Notice, count};
 use kyf_edit::Command;
 use kyf_model::{Cited, Document, Ignored, MAX_CITED, MAX_IGNORED, ObjectId};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Le bouton d'un point.
 pub const IGNORE: &str = "Ignorer";
@@ -57,7 +58,7 @@ const RULES: [Rule; 4] = [
 
 /// Ce qui s'écrit d'un point si on l'ignore.
 pub(super) fn point(rule: Rule, mut objects: Vec<Cited>, cause: Cause<'_>) -> Ignored {
-    objects.sort_unstable_by(|a, b| (&a.object, &a.port).cmp(&(&b.object, &b.port)));
+    sort(&mut objects);
     let mark = match cause {
         Cause::AtMost(number) => number.to_string(),
         Cause::Same(text) => {
@@ -127,27 +128,65 @@ fn is_same_list(a: &[Cited], b: &[Cited]) -> bool {
     a == b || a.len() == b.len() && a.iter().collect::<HashSet<_>>() == b.iter().collect::<HashSet<_>>()
 }
 
-/// Vrai si cette ligne du fichier tait ce point.
-fn hides(own: &Ignored, point: &Ignored) -> bool {
-    if !is_about(own, point) {
-        return false;
+/// Les lignes du fichier, rangées par leurs objets : un schéma a des milliers de points, et jusqu'à [`MAX_IGNORED`] lignes.
+struct Lines<'a> {
+    by_objects: HashMap<Vec<Cited>, Vec<(Rule, &'a str)>>,
+    /// Les équipements du schéma.
+    devices: usize,
+}
+
+impl<'a> Lines<'a> {
+    fn new(document: &'a Document) -> Self {
+        let mut by_objects: HashMap<Vec<Cited>, Vec<(Rule, &str)>> = HashMap::new();
+        for own in document.ignored() {
+            // Sans empreinte, il revient.
+            if let Some((rule, mark)) = read(&own.rule).filter(|(_, mark)| !mark.is_empty()) {
+                let mut objects = own.objects.clone();
+                sort(&mut objects);
+                by_objects.entry(objects).or_default().push((rule, mark));
+            }
+        }
+        Self {
+            by_objects,
+            devices: document.devices().len(),
+        }
     }
-    let marks = read(&own.rule).zip(read(&point.rule));
-    marks.is_some_and(|((rule, noted), (_, now))| match rule {
-        Rule::SinglePoint => noted
-            .parse::<usize>()
-            .ok()
-            .zip(now.parse::<usize>().ok())
-            .is_some_and(|(noted, now)| now <= noted),
-        Rule::VlanMismatch | Rule::SameAddress | Rule::Negotiation => !noted.is_empty() && noted == now,
-    })
+
+    /// Vrai si l'une d'elles tait ce point.
+    fn hide(&self, point: &Ignored) -> bool {
+        if self.by_objects.is_empty() {
+            return false;
+        }
+        // Ses objets sont déjà rangés : voir [`point`].
+        let Some((rule, now)) = read(&point.rule) else {
+            return false;
+        };
+        let lines = self.by_objects.get(point.objects.as_slice());
+        let marks = lines.into_iter().flatten().filter(|(own, _)| *own == rule);
+        marks.into_iter().any(|(_, noted)| match rule {
+            // Une panne ne coupe jamais plus d'équipements qu'il n'y en a : un tel nombre tairait aussi toutes celles à venir.
+            Rule::SinglePoint => noted
+                .parse::<usize>()
+                .ok()
+                .filter(|noted| *noted <= self.devices)
+                .zip(now.parse::<usize>().ok())
+                .is_some_and(|(noted, now)| now <= noted),
+            Rule::VlanMismatch | Rule::SameAddress | Rule::Negotiation => *noted == now,
+        })
+    }
+}
+
+/// Range des objets : dans le fichier, leur ordre ne dit rien.
+fn sort(objects: &mut [Cited]) {
+    objects.sort_unstable_by(|a, b| (&a.object, &a.port).cmp(&(&b.object, &b.port)));
 }
 
 impl Review {
     /// Range ses points : ceux que le schéma ignore à part, les autres dans la liste. Rend `None` si tout est déjà à sa place. Rien ne
     /// se recalcule : ce qui vient d'être ignoré quitte la liste aussitôt.
-    pub fn sorted_out(&self, ignored: &[Ignored]) -> Option<Self> {
-        let is_hidden = |finding: &Finding| ignored.iter().any(|own| hides(own, &finding.point));
+    pub fn sorted_out(&self, document: &Document) -> Option<Self> {
+        let lines = Lines::new(document);
+        let is_hidden = |finding: &Finding| lines.hide(&finding.point);
         if self.ignored.iter().all(is_hidden) && !self.findings.iter().any(is_hidden) {
             return None;
         }

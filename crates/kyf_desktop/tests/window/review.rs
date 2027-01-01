@@ -561,7 +561,7 @@ fn without_internet() -> Document {
     Document::new("Essai", devices, links.collect()).unwrap()
 }
 
-fn plain(name: &str) -> Device {
+pub(crate) fn plain(name: &str) -> Device {
     Device::new(ObjectId::new(name), "pc", name, Position { x: 0.0, y: 0.0 })
 }
 

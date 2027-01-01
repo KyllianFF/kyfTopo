@@ -263,6 +263,17 @@ impl<'a> Edit<'a> {
 
 /// Ce que le réglage ne dit pas reste : la liste taguée d'un port remis en accès revient avec le trunk.
 fn set(vlans: &mut Option<PortVlans>, setting: &VlanSetting) {
+    // Sans VLAN pour le port, seule la voix se règle : son mode ne regarde pas ce réglage.
+    if let VlanSetting::AccessWith {
+        untagged: VlanChoice::Kept,
+        voice,
+    } = setting
+    {
+        if let VlanChoice::Is(voice) = voice {
+            set(vlans, &VlanSetting::Voice(*voice));
+        }
+        return;
+    }
     let is_empty = matches!(
         setting,
         VlanSetting::Untagged(None) | VlanSetting::Tagged(None) | VlanSetting::Voice(None)

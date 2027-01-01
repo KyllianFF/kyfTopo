@@ -159,7 +159,7 @@ pub fn review_with(addresses: &AddressBook) -> Review {
         outages,
         is_part: ports.any(|port| port.wired_elsewhere),
     };
-    whole.sorted_out(document.ignored()).unwrap_or(whole)
+    whole.sorted_out(document).unwrap_or(whole)
 }
 
 fn same_address(document: &Document, clash: Clash) -> Finding {

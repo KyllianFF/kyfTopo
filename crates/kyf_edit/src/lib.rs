@@ -383,7 +383,7 @@ pub enum VlanSetting {
     Tagged(Option<VlanList>),
     /// Le VLAN voix seul. Il ne compte qu'en accès ; le mode ne change pas.
     Voice(Option<VlanId>),
-    /// En accès, avec l'un de ces VLAN ou les deux.
+    /// En accès, avec l'un de ces VLAN ou les deux. Avec la voix seule, chacun garde son mode, comme [`Self::Voice`].
     AccessWith {
         /// Celui du port.
         untagged: VlanChoice,

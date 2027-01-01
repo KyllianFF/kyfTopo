@@ -134,9 +134,8 @@ impl Checker {
             Some(seen) if seen.work == work && seen.version == version => seen,
             Some(seen) if seen.work == work => {
                 // Ignorer ou reprendre un point, ou l'annuler, se voit tout de suite : rien n'est à recalculer pour cela.
-                let ignored = session.document().ignored();
                 if let Some((_, found)) = &mut self.found
-                    && let Some(sorted) = found.sorted_out(ignored)
+                    && let Some(sorted) = found.sorted_out(session.document())
                 {
                     *found = Arc::new(sorted);
                     changes = true;

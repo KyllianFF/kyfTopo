@@ -51,6 +51,30 @@ fn plusieurs_ports_prennent_l_un_ou_l_autre_ou_les_deux() {
     assert_eq!(port(&none, "b", "p2").vlans, access(40, None));
 }
 
+/// Régler la voix seule ne change le mode d'aucun port, et « Aucun » n'écrit rien là où il n'y a rien.
+#[test]
+fn la_voix_seule_garde_le_mode_de_chaque_port() {
+    let start = done(&office(), &vlans("p1", VlanSetting::Trunk(list("20"))));
+    let only = |voice| {
+        let setting = VlanSetting::AccessWith {
+            untagged: VlanChoice::Kept,
+            voice: VlanChoice::Is(voice),
+        };
+        vlans("p1 p2", setting)
+    };
+    let next = done(&start, &only(vlan(30)));
+    let first = port(&next, "b", "p1").vlans.clone().unwrap();
+    assert_eq!(
+        (first.mode, first.tagged, first.voice),
+        (PortMode::Trunk, list("20"), vlan(30))
+    );
+    let second = port(&next, "b", "p2").vlans.clone().unwrap();
+    assert_eq!((second.mode, second.voice), (PortMode::Access, vlan(30)));
+    let back = done(&next, &only(None));
+    assert_eq!(port(&back, "b", "p1"), port(&start, "b", "p1"));
+    idle(&start, &only(None));
+}
+
 /// Depuis un câble, un seul bout le prend. Un port d'agrégat l'écrit dans l'agrégat.
 #[test]
 fn un_cable_ecrit_la_voix_du_cote_demande() {

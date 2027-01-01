@@ -5,7 +5,7 @@ use super::cable::shown;
 use super::modify::focused;
 use super::ports::key;
 use super::properties::{is_open, undo};
-use super::review::{chosen, document, enter, on_list, planche, put, read, said, sized, wait};
+use super::review::{chosen, document, enter, on_list, plain, planche, put, read, said, sized, wait};
 use super::*;
 use kyf_app::Command;
 use kyf_app::model::{Document, Lacp};
@@ -308,4 +308,25 @@ mod images {
             }
         }
     }
+}
+
+/// Les boutons du dernier point allongent la liste : elle se pose d'un coup, sans le rebond de fin de liste, qui redessine pendant des
+/// secondes.
+#[test]
+fn le_dernier_point_se_pose_sans_rebond() {
+    let devices = (0..60).map(|rank| {
+        let mut device = plain(&format!("PC-{rank}"));
+        device.address = Some(format!("10.0.0.{}/24", rank / 2 + 1));
+        device
+    });
+    let document = Document::new("Long", devices.collect(), Vec::new()).unwrap();
+    let mut window = sized([1280.0, 800.0], document);
+    enter(&mut window);
+    window.key_press(egui::Key::End);
+    let images = window.run();
+    assert!(images < 20, "{images}");
+    let last = chosen(&window).unwrap();
+    let place = window.get_by_role_and_label(Role::ListBoxOption, &last).rect();
+    let ignore = button(&window, "Ignorer : ").unwrap().rect();
+    assert!(place.contains_rect(ignore) && area(&window, REVIEW).contains_rect(place));
 }

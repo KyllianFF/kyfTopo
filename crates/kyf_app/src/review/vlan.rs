@@ -18,7 +18,7 @@ use kyf_model::{
     Aggregate, Cited, Device, Document, End, Interface, Link, Medium, ObjectId, PortMode, PortNature,
     PortVlans, VlanId, VlanList, one_line,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// Morceaux d'une liste écrits dans une phrase, au plus.
 const SHOWN: usize = 8;
@@ -31,9 +31,8 @@ type Owner<'a> = (&'a ObjectId, Option<&'a ObjectId>);
 pub(super) fn find(document: &Document) -> Vec<Finding> {
     let reader = Reader::new(document);
     let mut found: Vec<Finding> = Vec::new();
-    // Les câbles d'un même agrégat disent la même chose.
-    let mut known: HashMap<(Owner<'_>, Owner<'_>, String), usize> = HashMap::new();
-    let mut used: HashSet<String> = HashSet::new();
+    // Les câbles d'un même agrégat disent la même chose. Leurs bouts aussi, sauf si la phrase abrège deux longues listes.
+    let mut known: HashMap<(Owner<'_>, Owner<'_>, String), (usize, BTreeSet<String>)> = HashMap::new();
     for link in document.links() {
         let sides = reader.side(link, &link.a).zip(reader.side(link, &link.b));
         let Some((mut a, mut b)) = sides else { continue };
@@ -43,41 +42,38 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             (a, b) = (b, a);
         }
         let Some(reason) = told(&a, &b) else { continue };
+        // Chaque bout avec ses VLAN : rebranché, ou ses VLAN échangés avec ceux d'en face, ce n'est plus le même point. Tiré en sens
+        // contraire, si.
+        let mut ends = [&a, &b].map(|side| side.print(is_grouped));
+        ends.sort_unstable();
+        let print = ends.join(" | ");
         if is_grouped {
             let key = (a.owner(), b.owner(), reason.clone());
-            if let Some(finding) = known.get(&key).and_then(|rank| found.get_mut(*rank)) {
-                finding.links.push(link.id.clone());
+            if let Some((rank, prints)) = known.get_mut(&key) {
+                if let Some(finding) = found.get_mut(*rank) {
+                    finding.links.push(link.id.clone());
+                }
+                prints.insert(print);
                 continue;
             }
-            known.insert(key, found.len());
+            known.insert(key, (found.len(), BTreeSet::from([print.clone()])));
         }
         let (title, between) = said(&a, &b);
         let mut devices = vec![a.device, b.device];
         devices.sort_by_key(|device| document.rank(&device.id));
         devices.dedup_by_key(|device| &device.id);
-        // Un agrégat garde son point quand on lui retire un câble. Face à des ports seuls, il peut en avoir plusieurs.
-        let mut id = match (a.aggregate, b.aggregate) {
-            (None, None) => format!("vlan:{}", link.id),
-            _ => format!("vlan:{}+{}", written(a.owner()), written(b.owner())),
+        // Deux agrégats n'ont qu'un point, et le gardent quand on leur retire un câble. Face à des ports seuls, un agrégat peut en avoir
+        // plusieurs : chacun a son premier câble, et rien de ce qui arrive aux autres ne le touche.
+        let owners = || format!("vlan:{}+{}", written(a.owner()), written(b.owner()));
+        let (id, cited) = match (a.aggregate, b.aggregate) {
+            (None, None) => (format!("vlan:{}", link.id), vec![link.id.clone()]),
+            (Some(_), Some(_)) => (owners(), vec![a.cited(), b.cited()]),
+            _ => (
+                // Le premier câble peut s'en aller sans que le point choisi change.
+                format!("{}+{print}", owners()),
+                vec![a.cited(), b.cited(), link.id.clone()],
+            ),
         };
-        let is_again = used.contains(&id);
-        if is_again {
-            id = format!("{id}+{}", link.id);
-        }
-        used.insert(id.clone());
-        let mut sides = [(a.cited(), a.print()), (b.cited(), b.print())];
-        if !is_grouped {
-            sides = sides.map(|(_, print)| (link.id.clone(), print));
-        }
-        // Tiré en sens contraire, ou rangé autrement, c'est le même.
-        sides.sort_unstable();
-        let print = format!("{} | {}", sides[0].1, sides[1].1);
-        let mut cited: Vec<ObjectId> = sides.into_iter().map(|(id, _)| id).collect();
-        cited.dedup();
-        if is_again {
-            // Le même agrégat a déjà un point : celui-ci s'ignore à part.
-            cited.push(link.id.clone());
-        }
         let cited = cited.into_iter().map(|object| Cited { object, port: None });
         found.push(Finding {
             id,
@@ -92,6 +88,13 @@ pub(super) fn find(document: &Document) -> Vec<Finding> {
             point: point(Rule::VlanMismatch, cited.collect(), Cause::Same(&print)),
             rank: 0,
         });
+    }
+    for (rank, prints) in known.into_values().filter(|(_, prints)| prints.len() > 1) {
+        if let Some(finding) = found.get_mut(rank) {
+            let print = prints.into_iter().collect::<Vec<_>>().join(" | ");
+            let objects = std::mem::take(&mut finding.point.objects);
+            finding.point = point(Rule::VlanMismatch, objects, Cause::Same(&print));
+        }
     }
     found
 }
@@ -130,13 +133,18 @@ impl<'a> Side<'a> {
         own.clone()
     }
 
-    /// Tout ce qu'il dit de ses VLAN, et qui compte ici.
-    fn print(&self) -> String {
+    /// Lequel c'est, et tout ce qu'il dit de ses VLAN, et qui compte ici. `is_grouped` : en face ou ici, un agrégat a plusieurs câbles, et
+    /// l'interface de chacun ne compte pas.
+    fn print(&self, is_grouped: bool) -> String {
         let way = self.way();
         let number = |vlan: Option<VlanId>| vlan.map_or_else(String::new, |vlan| vlan.to_string());
         let tagged = way.tagged().map(VlanList::to_string).unwrap_or_default();
         let (own, voice) = (number(self.vlans.untagged), number(voice(self.vlans)));
-        format!("{own}/{tagged}/{voice}/{}", way.relays)
+        let end = match (self.aggregate, is_grouped) {
+            (None, false) => format!("{}/{}", self.device.id, self.port.id),
+            _ => written(self.owner()),
+        };
+        format!("{end} : {own}/{tagged}/{voice}/{}", way.relays)
     }
 
     /// Ce qu'il dit.
