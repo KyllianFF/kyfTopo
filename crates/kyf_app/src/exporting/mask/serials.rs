@@ -3,6 +3,9 @@
 //! Un numéro ne se remplace que dans son champ, dans les descriptions et dans les notes, entier : ailleurs, le même texte est un nom, un lieu ou un
 //! modèle. Il s'y annonce, comme un numéro trop court, ou qui peut être une année. À partir de quatre signes, il s'annonce aussi collé à
 //! un autre mot ou à un autre numéro. Un morceau de date, lui, ne dit rien de personne.
+//!
+//! Un nombre de quatre chiffres est souvent un débit : « débit 1000 Mb/s » le garde, et il s'annonce. À partir de cinq signes, il se remplace
+//! même là.
 
 use super::written::Plain;
 use super::{
@@ -11,6 +14,29 @@ use super::{
 use kyf_model::{Document, one_line};
 use std::collections::HashMap;
 use std::ops::Range;
+
+/// Les unités qui suivent un nombre, sans majuscules. « To », « VA », « M » et les autres lettres seules n'y sont pas : ce sont aussi des
+/// mots, et le numéro resterait.
+const UNITS: [&str; 34] = [
+    "%", "b/s", "base-sx", "base-t", "base-x", "bit", "bits", "bps", "gb", "gbe", "gbit", "gbits", "gbps",
+    "ghz", "gio", "go", "hz", "kb", "kbit", "kbits", "kbps", "khz", "ko", "kw", "mb", "mbit", "mbits",
+    "mbps", "mhz", "mio", "mm", "mo", "octets", "tb",
+];
+/// Les mots qui précèdent une mesure, et ceux que l'on peut lire entre les deux.
+const MEASURES: [&str; 9] = [
+    "bandwidth",
+    "debit",
+    "distance",
+    "longueur",
+    "mtu",
+    "passante",
+    "puissance",
+    "speed",
+    "vitesse",
+];
+const BETWEEN: [&str; 5] = ["a", "de", "est", "max", "maximum"];
+/// Jusqu'où ils se cherchent, en signes.
+const NEAR: usize = 40;
 
 /// Ce que l'on fait des numéros dans un texte.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,7 +76,7 @@ impl Serials {
         if self.reading != Reading::Replaced || !is_limit(text, at) {
             return None;
         }
-        let ends = |end: usize| is_whole(text, at, end);
+        let ends = |end: usize| is_whole(text, at, end) && !is_measure(text, at, end);
         let exact = self.exact.longest(signs(text, at), ends);
         let loose = self.loose.longest(joined_signs(text, at), ends);
         match (exact, loose) {
@@ -174,7 +200,7 @@ impl Mask {
             return Some(Stand::Address(*rank));
         }
         let signs = Plain::new(&one_line(own)).signs;
-        let (stand, end, _) = self.found_at(&signs, 0)?;
+        let (stand, end, _) = self.found_at(&signs, &[], 0)?;
         (end == signs.len()).then_some(stand)
     }
 }
@@ -203,6 +229,38 @@ fn is_whole(text: &[char], at: usize, end: usize) -> bool {
     let before = is_joint(at.checked_sub(1)) && is_digit(text, at.checked_sub(2));
     let after = is_joint(Some(end)) && is_digit(text, Some(end + 1));
     is_limit(text, end) && !(is_number && (before || after))
+}
+
+/// Vrai si ces quatre chiffres sont un débit ou une autre mesure : « 1000 Mb/s », « débit : 1000 ».
+fn is_measure(text: &[char], at: usize, end: usize) -> bool {
+    if end - at >= LONG || !text[at..end].iter().all(char::is_ascii_digit) {
+        return false;
+    }
+    let rest = text[end..].iter().skip_while(|sign| sign.is_whitespace());
+    let rest: String = rest.take(8).collect();
+    let is_unit = |unit: &&str| {
+        let rest = rest.strip_prefix(*unit);
+        rest.is_some_and(|rest| {
+            !rest.starts_with(|sign: char| sign.is_alphanumeric() || matches!(sign, '\'' | '’' | '-'))
+        })
+    };
+    if UNITS.iter().any(is_unit) {
+        return true;
+    }
+    // « Problème de débit, 1000 redémarré » parle bien de l'équipement : seuls des espaces, « : » et « = » les séparent.
+    let before: String = text[at.saturating_sub(NEAR)..at].iter().collect();
+    let mut before = &*before;
+    loop {
+        before = before.trim_end_matches(|sign: char| sign.is_whitespace() || matches!(sign, ':' | '='));
+        let word = before
+            .rsplit(|sign: char| !sign.is_alphanumeric())
+            .next()
+            .unwrap_or_default();
+        if !BETWEEN.contains(&word) {
+            return MEASURES.contains(&word);
+        }
+        before = &before[..before.len() - word.len()];
+    }
 }
 
 /// Les dates et les années de ce texte : « 31/12/2028 », « 2028 ».

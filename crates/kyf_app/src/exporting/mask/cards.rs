@@ -2,9 +2,11 @@
 //! « 0200.5e10.0001 », « 02005e-100001 », « 02005e100001 ».
 //!
 //! Séparée en paires ou en groupes de quatre, elle se reconnaît à sa forme. D'un seul tenant, ou en deux moitiés, ce peut être un mot, une
-//! date ou un numéro de client : elle doit mêler lettres et chiffres, commencer comme celles d'un fabricant courant, ou suivre « MAC ».
+//! date ou un numéro de client : elle doit mêler lettres et chiffres, commencer comme celles d'un fabricant courant, suivre « MAC », ou être
+//! l'une de celles du schéma. Douze chiffres que rien de cela ne désigne restent donc lisibles : c'est le seul doute qui ne se masque pas.
 
 use super::GAP;
+use super::written::address_at;
 
 /// Une adresse a six paires de chiffres, ou davantage : huit pour une baie de stockage.
 const PAIRS: usize = 6;
@@ -16,7 +18,7 @@ const LONGEST: usize = 16;
 /// numéro de téléphone avec son pays ne commencent pas ainsi.
 const STARTS: [&str; 2] = ["0", "525400"];
 /// Des mots qui n'ont que des lettres de « a » à « f », et qu'un nombre peut suivre : « Façade-202701 ».
-const WORDS: [&str; 7] = ["accede", "bebe", "cafe", "decade", "efface", "facade", "face"];
+pub(super) const WORDS: [&str; 7] = ["accede", "bebe", "cafe", "decade", "efface", "facade", "face"];
 
 /// Un endroit où une adresse peut commencer.
 struct Start {
@@ -86,8 +88,37 @@ fn run(text: &[char], at: usize) -> usize {
     hex(text.get(at..).unwrap_or_default().iter().take(LONGEST + 1))
 }
 
-/// La fin de l'adresse matérielle qui commence à ce signe.
-pub(super) fn card_end(text: &[char], start: usize) -> Option<usize> {
+/// La même adresse se compare ainsi, quelle que soit son écriture : ses chiffres seuls, avec les zéros que macOS n'écrit pas.
+pub(super) fn key(card: &[char]) -> String {
+    let card = card.strip_prefix(&['0', 'x']).unwrap_or(card);
+    let mut out = String::new();
+    for part in card.split(|sign| !sign.is_ascii_hexdigit()) {
+        if part.len() == 1 {
+            out.push('0');
+        }
+        out.extend(part);
+    }
+    out
+}
+
+/// Celles de ce champ. Il n'est là que pour elles : douze chiffres seuls y sont une adresse.
+pub(super) fn all(text: &[char]) -> Vec<String> {
+    let (mut all, mut at) = (Vec::new(), 0);
+    while at < text.len() {
+        let is_whole = |card: &[char]| at == 0 && card.len() == text.len();
+        let card = card_end(text, at, &is_whole);
+        let other = address_at(text, at).filter(|found| found.is_sure);
+        let other = other.map(|found| found.end);
+        if let Some(end) = card.filter(|end| other.is_none_or(|other| other < *end)) {
+            all.push(key(&text[at..end]));
+        }
+        at = card.max(other).unwrap_or(at + 1);
+    }
+    all
+}
+
+/// La fin de l'adresse matérielle qui commence à ce signe. `is_known` : le schéma a celle-là.
+pub(super) fn card_end(text: &[char], start: usize, is_known: &dyn Fn(&[char]) -> bool) -> Option<usize> {
     // Ce qui suit regarde en arrière : seulement là où une adresse peut commencer.
     if !matches!(run(text, start), 1 | 2 | 4 | 6 | 12 | LONGEST) {
         return None;
@@ -98,13 +129,13 @@ pub(super) fn card_end(text: &[char], start: usize) -> Option<usize> {
     let mark = text.get(end).copied();
     let mark = mark.filter(|sign| matches!(sign, ':' | '-' | '.' | '_' | ' '));
     match (size, mark) {
-        (12 | LONGEST, _) => (!own.is_inside() && is_card(text, &own, end)).then_some(end),
+        (12 | LONGEST, _) => (!own.is_inside() && is_card(text, &own, end, is_known)).then_some(end),
         (6, Some(_)) => {
             let last = end + 1 + 6;
             let fits = run(text, end + 1) == 6 && !own.is_inside();
-            (fits && is_card(text, &own, last)).then_some(last)
+            (fits && is_card(text, &own, last, is_known)).then_some(last)
         }
-        (4, Some(mark)) => quads_end(text, &own, mark),
+        (4, Some(mark)) => quads_end(text, &own, mark, is_known),
         (1 | 2, Some(mark)) => pairs_end(text, &own, mark),
         _ => None,
     }
@@ -138,7 +169,7 @@ fn pairs_end(text: &[char], own: &Start, mark: char) -> Option<usize> {
     (count >= PAIRS && (!own.is_glued() || is_exact())).then_some(end)
 }
 
-fn quads_end(text: &[char], own: &Start, mark: char) -> Option<usize> {
+fn quads_end(text: &[char], own: &Start, mark: char, is_known: &dyn Fn(&[char]) -> bool) -> Option<usize> {
     let (mut count, mut end) = (1, own.at + 4);
     while text.get(end) == Some(&mark) && run(text, end + 1) == 4 {
         (count, end) = (count + 1, end + 5);
@@ -157,12 +188,12 @@ fn quads_end(text: &[char], own: &Start, mark: char) -> Option<usize> {
     let is_apart = !own.before.is_some_and(char::is_alphanumeric)
         && !text.get(end).is_some_and(|sign| sign.is_alphanumeric());
     let is_usual = is_apart && matches!(mark, ':' | '-' | '.');
-    (is_usual || is_card(text, own, end)).then_some(end)
+    (is_usual || is_card(text, own, end, is_known)).then_some(end)
 }
 
 /// Vrai si ces chiffres sont ceux d'une adresse plutôt qu'un mot ou un nombre. Dans le doute, oui : on a promis de la cacher.
-fn is_card(text: &[char], own: &Start, end: usize) -> bool {
-    if own.is_told {
+fn is_card(text: &[char], own: &Start, end: usize, is_known: &dyn Fn(&[char]) -> bool) -> bool {
+    if own.is_told || is_known(&text[own.at..end]) {
         return true;
     }
     let signs = text[own.at..end].iter();
@@ -174,7 +205,12 @@ fn is_card(text: &[char], own: &Start, end: usize) -> bool {
     let Some(first) = signs.find(|sign: char| sign.is_ascii_digit()) else {
         return false;
     };
-    let mut words = WORDS.iter().filter_map(|word| signs.strip_prefix(word));
+    // Séparée, le mot en est toute la première part : « face99-930894 » n'en a pas.
+    let part = text[own.at..end].iter().position(|sign| !sign.is_alphanumeric());
+    let words = WORDS
+        .iter()
+        .filter(|word| part.is_none_or(|part| part == word.len()));
+    let mut words = words.filter_map(|word| signs.strip_prefix(word));
     if words.any(is_number) {
         return false;
     }

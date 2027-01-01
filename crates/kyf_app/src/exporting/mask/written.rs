@@ -1,9 +1,10 @@
 //! Comment une valeur s'écrit : ses signes ramenés à une forme commune, les adresses sous toutes leurs écritures, et ce qui y ressemble.
 //!
 //! Une adresse écrite en un seul nombre, décimal ou hexadécimal (« 167797505 », « 0x0a006301 »), n'est pas reconnue : rien ne la distingue
-//! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : elle reste.
+//! d'un autre nombre. Une adresse MAC n'est pas une adresse IP : voir `cards`.
 
 use super::GAP;
+use super::lists::lists;
 use kyf_model::fold;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -367,14 +368,17 @@ impl Starts {
 /// Ce qui ressemble encore à une adresse dans cette partie d'un texte. Dans le doute, oui. « 1.2.3 » est une version, sauf si le schéma a
 /// des adresses qui commencent ainsi.
 pub(super) fn like_addresses(text: &[char], starts: &Starts) -> Vec<Range<usize>> {
+    let lists = lists(text);
     let mut all: Vec<Range<usize>> = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let before = at.checked_sub(1).and_then(|at| text.get(at)).copied();
         let is_inside = before.is_some_and(|sign| sign.is_ascii_digit());
         let known = || starts.six_end(text, at).or_else(|| starts.four_end(text, at));
+        let is_listed = lists.iter().any(|list| list.contains(&at));
+        let four = || like_four(text, at, before, |start| starts.four.contains(&start));
         let found = like_six(text, at, before)
-            .or_else(|| like_four(text, at, before, |start| starts.four.contains(&start)))
+            .or_else(|| (!is_listed).then(four).flatten())
             .max((!is_inside).then(known).flatten());
         match found {
             Some(end) => {

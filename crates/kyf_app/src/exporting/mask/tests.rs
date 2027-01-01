@@ -4,6 +4,8 @@ use kyf_model::{
     RelationKind, Trace,
 };
 
+mod macs;
+
 const BOTH: Hidden = Hidden {
     names: true,
     addresses: true,
@@ -276,7 +278,7 @@ fn une_adresse_se_reconnait_dans_toutes_ses_ecritures() {
         ("LAN 10.0.99.0/24", "LAN Adresse 5"),
         ("LAN 10.0.99.x", "LAN Adresse 5"),
         ("version 2.10.5", "version 2.10.5"),
-        ("00:1a:2b:3c:4d:5e", "00:1a:2b:3c:4d:5e"),
+        ("00:1a:2b:3c:4d:5e", "Adresse 6"),
         ("14:30", "14:30"),
     ] {
         assert_eq!(mask.text(text), wanted, "{text}");
@@ -600,12 +602,10 @@ fn ce_qui_n_est_pas_masque_ne_change_pas() {
         "10/100/1000",
         "14:30",
         "le 31/12/2026 à 14:30:00",
-        "00:1a:2b:3c:4d:5e",
         "std::cout",
         "std::vector",
         "C::D",
         "a::b",
-        "50:06:01:60:3b:a0:12:34",
         "VLAN 10 20 30",
         "ports 1-24",
         "8080:80",

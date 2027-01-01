@@ -122,9 +122,9 @@ fn many(number: usize, one: &str, several: &str) -> String {
     format!("{} {words}", count(number))
 }
 
-/// « 42 adresses IP ».
+/// « 42 adresses IP et MAC ».
 pub fn addresses(number: usize) -> String {
-    many(number, "adresse IP", "adresses IP")
+    many(number, "adresse IP ou MAC", "adresses IP et MAC")
 }
 
 /// « 28 noms d'équipements ».
@@ -577,7 +577,7 @@ pub(super) fn stays(
         all.push("les numéros de VLAN".to_owned());
     }
     if has_addresses {
-        all.push("les adresses IP".to_owned());
+        all.push("les adresses".to_owned());
     }
     let start = if all.len() > 1 {
         "Restent lisibles"
@@ -630,14 +630,14 @@ pub fn done(path: &Path, done: &Done) -> Phrase {
         sheets,
     } = *done;
     let masked = [
-        (hidden.addresses, "adresses IP"),
+        (hidden.addresses, "adresses"),
         (hidden.names, "noms d'équipements"),
         (hides_numbers, "numéros de série et d'inventaire"),
     ];
     let masked: Vec<&str> = masked.iter().filter(|(is, _)| *is).map(|(_, own)| *own).collect();
     let masked = match masked[..] {
         [] => String::new(),
-        ["adresses IP"] => ", adresses IP masquées".to_owned(),
+        ["adresses"] => ", adresses masquées".to_owned(),
         _ => format!(", {} masqués", listed(&masked, true)),
     };
     let written = if sheets == 0 {

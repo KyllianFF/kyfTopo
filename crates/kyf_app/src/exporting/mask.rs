@@ -2,7 +2,8 @@
 //! l'original.
 //!
 //! La même valeur a toujours le même remplaçant : le plan reste lisible. Un nom se reconnaît entier, entre deux limites de mot, sans tenir
-//! compte des majuscules, des accents ni de ce qui sépare ses mots. Une adresse se reconnaît dans toutes ses écritures : voir `written`.
+//! compte des majuscules, des accents ni de ce qui sépare ses mots. Une adresse se reconnaît dans toutes ses écritures : voir `written`, et
+//! `cards` pour les adresses matérielles.
 //!
 //! Ce qui n'est pas remplacé mais ressemble encore à une valeur masquée est relevé dans [`Mask::left`], et la fenêtre le dit. Un avis de
 //! trop vaut mieux qu'un silence ; mais un avis qui revient à chaque export ne se lit plus : un mot du catalogue ne s'annonce pas. Un nom
@@ -17,6 +18,7 @@ use kyf_model::{
     Aggregate, Device, Document, End, Ignored, Interface, Link, MAX_KIND, MAX_LONG_DETAIL, MAX_NAME,
     MAX_PAGE_NAME, MAX_SHORT_TEXT, MAX_TITLE, ModelError, ObjectId, Page, PortVlans, Vlan, one_line, shorten,
 };
+use lists::lists;
 use serials::Serials;
 pub use serials::{Reading, numbers};
 use std::collections::hash_map::Entry;
@@ -30,6 +32,7 @@ mod cards;
 mod details;
 mod drawn;
 mod inside;
+mod lists;
 mod serials;
 mod veil;
 mod written;
@@ -108,7 +111,7 @@ const CODE: usize = 4;
 pub struct Hidden {
     /// Les noms des équipements.
     pub names: bool,
-    /// Les adresses, celles des équipements et toutes celles qui se lisent dans un autre texte.
+    /// Les adresses IP et MAC, celles des équipements et toutes celles qui se lisent dans un autre texte.
     pub addresses: bool,
 }
 
@@ -240,6 +243,8 @@ pub struct Mask {
     /// Les mots de tous les réseaux.
     common: HashSet<String>,
     addresses: HashMap<IpAddr, usize>,
+    /// Les adresses matérielles, telles qu'elles se comparent : voir [`cards::key`].
+    cards: HashMap<String, usize>,
     /// Le début des adresses du schéma.
     starts: Starts,
     /// Les champs d'adresse, tels qu'ils se comparent.
@@ -270,6 +275,7 @@ impl Mask {
             inside: Inside::default(),
             common: HashSet::new(),
             addresses: HashMap::new(),
+            cards: HashMap::new(),
             starts: Starts::default(),
             fields: HashMap::new(),
             ranks: 0,
@@ -346,15 +352,19 @@ impl Mask {
             return *rank;
         }
         let signs: Vec<char> = whole.chars().collect();
-        let found = read_field(&signs).0;
+        let (found, cards) = (read_field(&signs).0, cards::all(&signs));
         let known = found
             .iter()
             .find_map(|address| self.addresses.get(address).copied());
+        let known = known.or_else(|| cards.iter().find_map(|card| self.cards.get(card).copied()));
         let rank = known.unwrap_or_else(|| self.next_address());
         for address in found {
             if let Entry::Vacant(place) = self.addresses.entry(address) {
                 place.insert(rank);
             }
+        }
+        for card in cards {
+            self.cards.entry(card).or_insert(rank);
         }
         self.fields.insert(whole, rank);
         rank
@@ -381,8 +391,9 @@ impl Mask {
         // Le début de ce qui se garde, et les bouts gardés, pour y chercher ce qui reste. Vrai si un nom vient d'y être remplacé.
         let (mut from, mut at, mut is_after_name) = (0, 0, false);
         let mut kept: Vec<(Range<usize>, bool)> = Vec::new();
+        let lists = lists(&folded);
         while at < folded.len() {
-            let Some((stand, end, is_name)) = self.found_at(&folded, at) else {
+            let Some((stand, end, is_name)) = self.found_at(&folded, &lists, at) else {
                 at += 1;
                 continue;
             };
@@ -419,23 +430,53 @@ impl Mask {
         if self.veils { self.veiled(out) } else { out }
     }
 
-    /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse.
-    fn found_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
-        let found = self.value_at(text, at);
+    /// La valeur masquée qui commence à ce signe, et où elle finit. Vrai si c'est un nom, même venu d'un champ d'adresse. `lists` : les
+    /// suites de nombres ordinaires de ce texte.
+    fn found_at(&mut self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Stand, usize, bool)> {
+        let found = self.value_at(text, lists, at);
         // « 10-20-30-40-50-60 » contient de quoi lire une adresse IP : la plus longue passe, sans quoi la fin resterait.
-        let card = self.veils.then(|| cards::card_end(text, at)).flatten();
-        match card {
-            Some(end) if found.is_none_or(|(_, last, _)| last < end) => Some((Stand::Address(0), end, false)),
-            _ => found,
+        if let Some(end) = self.card_end(text, lists, at)
+            && found.is_none_or(|(_, last, _)| last < end)
+        {
+            let key = cards::key(&text[at..end]);
+            let known = self.cards.get(&key).copied();
+            let rank = known.unwrap_or_else(|| self.next_address());
+            self.cards.insert(key, rank);
+            return Some((Stand::Address(rank), end, false));
         }
+        let (stand, end, is_name) = found?;
+        // « SW-02-00-5e-10-00-01 » où « SW-02 » est un nom, « 10.0.0.1-02-00-5e-… » : ce qui suit ne serait plus une adresse entière.
+        let is_next = |at: usize| self.card_end(text, lists, at).is_some();
+        let cut = (at + 1..end).find(|at| self.card_end(text, lists, *at).is_some_and(|last| last > end));
+        let cut = cut.filter(|_| !is_next(end) && !is_next(end + 1));
+        let end = cut.map_or(end, |cut| {
+            let gap = text[at..cut]
+                .iter()
+                .rev()
+                .take_while(|sign| !sign.is_alphanumeric());
+            (cut - gap.count()).max(at + 1)
+        });
+        Some((stand, end, is_name))
     }
 
-    /// La même chose, sans les adresses matérielles : un fichier exporté les garde.
-    fn value_at(&mut self, text: &[char], at: usize) -> Option<(Stand, usize, bool)> {
+    /// La fin de l'adresse matérielle à masquer qui commence là. Une suite de VLAN ou de ports n'en est pas une, sauf si le schéma l'a.
+    fn card_end(&self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<usize> {
+        if !self.hidden.addresses {
+            return None;
+        }
+        let is_known = |card: &[char]| self.cards.contains_key(&cards::key(card));
+        let end = cards::card_end(text, at, &is_known)?;
+        let is_listed = lists.iter().any(|list| list.start < end && at < list.end);
+        (!is_listed || is_known(&text[at..end])).then_some(end)
+    }
+
+    /// La même chose, sans les adresses matérielles.
+    fn value_at(&mut self, text: &[char], lists: &[Range<usize>], at: usize) -> Option<(Stand, usize, bool)> {
         let word = is_limit(text, at).then(|| self.word_at(text, at)).flatten();
+        let is_listed = lists.iter().any(|list| list.contains(&at));
         if self.hidden.addresses
             && let Some(found) = address_at(text, at)
-            && (found.is_sure || self.addresses.contains_key(&found.address))
+            && (found.is_sure && !is_listed || self.addresses.contains_key(&found.address))
             && word.is_none_or(|(_, last)| last <= found.end)
         {
             let known = self.addresses.get(&found.address).copied();

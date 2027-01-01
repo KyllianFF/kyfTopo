@@ -125,7 +125,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/). Versions : [S
 - Dans un fichier `.kyftopo`, `docs/format` réserve le nom `network` au réseau à venir, conseille `x-` aux autres programmes, dit où s'écrit le VLAN d'une interface de VLAN ou d'une sous-interface, et qu'un tunnel est une relation, pas un câble. Cette version garde ces réglages sans les montrer.
 - Le tableau dit quelles colonnes importer en texte, pour garder les zéros du début.
 - « Présenter » (touche P) montre le plan seul, en plein écran, page après page. Échap rend la fenêtre comme avant. Pendant ce temps rien ne se modifie, et l'enregistrement continue.
-- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs et relu se cadre de nouveau en entier.
+- En présentant, « Masquer les adresses » retire du plan les adresses IP et MAC, dans leurs écritures courantes. La barre s'efface après trois secondes. Les messages, les questions et les fichiers déposés attendent la sortie. Un schéma changé ailleurs pendant ce temps garde la vue choisie, tant qu'un équipement s'y voit.
+- « Masquer les adresses » masque aussi les adresses MAC à l'export, dans les sept formats. Une même MAC reçoit le même nom, quelle que soit son écriture.
+- En présentant, les listes de VLAN et de ports ne sont plus effacées à tort.
+- Un numéro de série de quatre chiffres ne remplace plus un débit ; l'export signale qu'il reste lisible.
 
 ### Corrigé
 

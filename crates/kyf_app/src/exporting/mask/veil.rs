@@ -1,5 +1,6 @@
 //! Cacher les adresses d'un schéma que l'on présente. Devant un public, rien ne se relit avant de partir : ce qui ressemble à une adresse
-//! s'efface aussi, même si cela peut être autre chose. Un fichier exporté, lui, le signale et laisse choisir.
+//! s'efface aussi, même si cela peut être autre chose. Un fichier exporté, lui, le signale et laisse choisir. Les adresses matérielles, elles,
+//! se masquent de la même façon dans les deux : voir `cards`.
 
 use super::written::{folded, like_addresses};
 use super::{Hidden, Mask, Stand};
@@ -155,19 +156,6 @@ mod tests {
             ("2001:db8:0:0:1:2:3", "adresse masquée"),
         ] {
             assert_eq!(veil(text), wanted, "{text}");
-        }
-    }
-
-    /// Un fichier exporté garde les adresses matérielles : la fenêtre d'export ne promet que les adresses IP.
-    #[test]
-    fn un_export_garde_les_adresses_materielles() {
-        let hidden = Hidden {
-            names: true,
-            addresses: true,
-        };
-        let mut mask = Mask::new(&Document::new("", Vec::new(), Vec::new()).unwrap(), hidden);
-        for text in ["SW 02:00:5e:10:00:01", "SW 02005e-100001", "SW 02005e100001"] {
-            assert_eq!(mask.text(text), text);
         }
     }
 

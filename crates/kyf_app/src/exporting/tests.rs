@@ -1050,7 +1050,7 @@ fn ce_qui_reste_lisible_se_dit() {
     );
     let one = of(&whole, Format::DrawIo, NAMES);
     assert!(
-        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les numéros de VLAN, les adresses IP."),
+        one.ends_with(", les noms de ports, d'agrégats et de VLAN, les numéros de VLAN, les adresses."),
         "{one}"
     );
     // Un dessin ne dit ni les ports ni les VLAN que le plan cache ; un fichier de kyfTopo les garde.
@@ -1063,7 +1063,7 @@ fn ce_qui_reste_lisible_se_dit() {
     });
     let said = of(&quiet, Format::DrawIo, BOTH);
     assert!(
-        !said.contains("port") && !said.contains("VLAN") && !said.contains("IP"),
+        !said.contains("port") && !said.contains("VLAN") && !said.contains("adresse"),
         "{said}"
     );
     assert!(of(&quiet, Format::Kyftopo, NAMES).contains("de ports"));
@@ -1449,7 +1449,7 @@ fn la_fin_d_un_export_se_dit_en_une_phrase() {
         left: [2, 0, 0],
         ..Done::default()
     };
-    let text = " écrit, 1 feuille, adresses IP et noms d'équipements masqués, sauf 2 noms.";
+    let text = " écrit, 1 feuille, adresses et noms d'équipements masqués, sauf 2 noms.";
     assert_eq!(said("Plan.pdf", own), text);
     let own = Done {
         hidden: Hidden {
@@ -1459,7 +1459,7 @@ fn la_fin_d_un_export_se_dit_en_une_phrase() {
         hides_numbers: true,
         ..Done::default()
     };
-    let text = " exporté, adresses IP et numéros de série et d'inventaire masqués.";
+    let text = " exporté, adresses et numéros de série et d'inventaire masqués.";
     assert_eq!(said("Plan.csv", own), text);
     for name in ["Plan.pdf", "Plan.csv"] {
         let refused = |cause| {

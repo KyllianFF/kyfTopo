@@ -352,19 +352,19 @@ fn les_numeros_suivent_les_noms_et_les_adresses() {
         hide(&mut bench, NUMBERS);
         assert!(!is_on(&bench), "{format:?}");
         hide(&mut bench, "noms d'équipements");
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(is_on(&bench), "{format:?}");
-        hide(&mut bench, "adresses IP");
+        hide(&mut bench, "adresses IP et MAC");
         assert!(!is_on(&bench), "{format:?}");
     }
     choose(&mut bench, KYFTOPO, "kyfTopo");
-    hide(&mut bench, "adresses IP");
+    hide(&mut bench, "adresses IP et MAC");
     let to = bench.folder.at("Masque.kyftopo");
     bench.plan(&[&to]);
     press(&mut bench, CHOOSE);
     done(
         &mut bench,
-        "exporté, adresses IP et numéros de série et d'inventaire masqués.",
+        "exporté, adresses et numéros de série et d'inventaire masqués.",
     );
     let bytes = std::fs::read(&to).unwrap();
     let opened = kyf_app::files::open(&bytes).unwrap_or_else(|_| panic!("illisible"));
@@ -441,10 +441,10 @@ fn les_images_s_ecrivent_si_on_les_demande() {
         }),
         ("f3-masque", |builder| {
             let mut bench = open(builder, &FOUR, PDF);
-            let label = to_hide(&bench.window, "adresses IP");
+            let label = to_hide(&bench.window, "adresses IP et MAC");
             last(&bench.window, &label).focus();
             bench.window.run();
-            hide(&mut bench, "adresses IP");
+            hide(&mut bench, "adresses IP et MAC");
             sees(&mut bench, "1 sur 4");
             bench
         }),

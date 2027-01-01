@@ -17,12 +17,20 @@ const TOLD: &str = "Koala5502";
 const STACKED: &str = "Ibis9903";
 const NAME: &str = "Tapir01";
 const ADDRESS: &str = "10.77.1.1";
+/// Une carte que seuls des textes citent, dans ses trois écritures, puis en majuscules.
+const CARDS: [&str; 4] = [
+    "02:77:bb:00:00:fe",
+    "02-77-bb-00-00-fe",
+    "0277.bb00.00fe",
+    "02:77:BB:00:00:FE",
+];
 
 /// Les témoins déjà posés.
 #[derive(Default)]
 struct Witnesses {
     names: Vec<String>,
     addresses: Vec<String>,
+    macs: Vec<String>,
     ids: Vec<String>,
     /// Les textes qui se lisent encore, puis combien citent [`TOLD`].
     free: Vec<String>,
@@ -46,21 +54,36 @@ impl Witnesses {
         self.addresses.last().unwrap().clone()
     }
 
+    /// Chacune dans une autre écriture que la précédente.
     fn mac(&mut self) -> String {
-        self.addresses
-            .push(format!("02:77:aa:00:00:{:02x}", self.addresses.len() + 1));
-        self.addresses.last().unwrap().clone()
+        let (rank, last) = (self.macs.len(), format!("{:02x}", 0xa0 + self.macs.len()));
+        let own = CARDS[rank % CARDS.len()];
+        let own = own.replace("fe", &last).replace("FE", &last.to_uppercase());
+        self.macs.push(own.replace("bb", "aa").replace("BB", "AA"));
+        self.macs.last().unwrap().clone()
     }
 
     fn free(&mut self, number: &str) -> String {
         self.free.push(format!("Okapi{:02}", self.free.len() + 1));
-        format!("{} {NAME} {ADDRESS} {number}", self.free.last().unwrap())
+        let card = CARDS[self.free.len() % CARDS.len()];
+        format!("{} {NAME} {ADDRESS} {card} {number}", self.free.last().unwrap())
     }
 
     /// Un nom, un lieu, un rôle : un numéro y reste, et se dit.
     fn told(&mut self) -> String {
         self.told += 1;
         self.free(TOLD)
+    }
+
+    /// Pareil, en quarante signes : la carte, ou le nom et l'adresse IP.
+    fn short(&mut self, has_card: bool) -> String {
+        let text = self.told();
+        if has_card {
+            return text.replace(&format!(" {NAME} {ADDRESS}"), "");
+        }
+        CARDS
+            .iter()
+            .fold(text, |text, card| text.replace(&format!(" {card}"), ""))
     }
 
     /// Une description ou une note : un numéro s'y remplace.
@@ -91,7 +114,7 @@ impl Witnesses {
             vrf: self.told(),
             description: self.prose(),
             notes: self.prose(),
-            tags: vec![self.told()],
+            tags: vec![self.short(true), self.short(false)],
             members: vec![Member {
                 name: self.name(),
                 model: self.told(),
@@ -251,7 +274,7 @@ fn document() -> (Document, Witnesses) {
             name: own.told(),
             color: None,
             details: noted(VlanDetails {
-                usage: own.told(),
+                usage: own.short(false),
                 description: own.prose(),
                 subnets: vec![own.address()],
             }),
@@ -382,9 +405,10 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
     let plain = make(&subject, wish(Format::Kyftopo, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
     let whole = parts_of(&plain.bytes);
     let all = own.names.iter().chain(&own.addresses).chain(&own.ids);
-    for text in all.chain(&own.free) {
+    for text in all.chain(&own.macs).chain(&own.free) {
         assert!(is_in(&whole, text), "{text}");
     }
+    assert!(own.macs.len() >= CARDS.len() && CARDS.iter().all(|text| is_in(&whole, text)));
     let numbers = [REPLACED, TOLD, STACKED];
     assert!(numbers.iter().all(|text| is_in(&whole, text)));
     for format in Format::ALL {
@@ -399,6 +423,8 @@ fn nothing_gets_out(session: &Session, own: &Witnesses) {
             }
             if hidden.addresses {
                 own.addresses.iter().for_each(|text| absent(text));
+                own.macs.iter().for_each(|text| absent(text));
+                CARDS.iter().for_each(|text| absent(text));
             }
             absent(REPLACED);
             absent(STACKED);

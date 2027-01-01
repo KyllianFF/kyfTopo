@@ -446,7 +446,7 @@ fn l_export_masque_d_office() {
     bench.window.run();
     for _ in 0..2 {
         exporting::begin(&mut bench);
-        let label = exporting::to_hide(&bench.window, "adresses IP");
+        let label = exporting::to_hide(&bench.window, "adresses IP et MAC");
         assert!(is_on(&bench.window, Role::CheckBox, &label), "{label}");
         press(&mut bench.window, Role::CheckBox, &label);
         bench.window.key_press(Key::Escape);
@@ -478,7 +478,7 @@ fn le_masque_d_office_vaut_pour_chaque_page() {
         settle(&mut bench.window);
         exporting::begin(&mut bench);
         exporting::choose(&mut bench, exporting::SVG, "Image SVG");
-        let label = exporting::to_hide(&bench.window, "adresses IP");
+        let label = exporting::to_hide(&bench.window, "adresses IP et MAC");
         assert!(is_on(&bench.window, Role::CheckBox, &label), "{label}");
         told.push(label);
         bench.window.key_press(Key::Escape);
