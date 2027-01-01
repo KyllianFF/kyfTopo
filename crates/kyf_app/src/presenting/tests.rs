@@ -403,3 +403,43 @@ fn ce_qui_echoue_se_dit_et_ne_recommence_pas() {
     assert_eq!(deck.page(), 0);
     assert!(deck.draft().is_none(), "la même page échouerait encore");
 }
+
+/// Le statut de plusieurs équipements se règle d'un seul pas depuis une page, et se voit sur toutes les leurs, présentées ou non.
+#[test]
+fn un_statut_se_voit_sur_chaque_page() {
+    let marks = |session: &Session| {
+        let items = session.scene().items.iter();
+        let marked = items.filter(|item| matches!(&item.shape, Shape::Icon { mark: Some(_), .. }));
+        let own = marked.map(|item| item.object.to_string());
+        own.collect::<Vec<String>>()
+    };
+    let redraw = |session: &mut Session| {
+        if let Some(draft) = session.draft() {
+            assert!(session.receive(draft.compute()));
+        }
+    };
+    let mut session = opened(document("10.0.99.1/24"));
+    session.go_to_page(1);
+    let before = session.document().clone();
+    let order = crate::Command::SetDetail {
+        objects: ["SW-Core", "PC-101"].map(id).into(),
+        detail: crate::details::Detail::Status(kyf_model::Status::Down),
+    };
+    session.play(&order).unwrap().unwrap();
+    assert_eq!(session.page(), 1);
+    for (page, names) in [(1, &["SW-Core", "PC-101"][..]), (0, &["SW-Core"])] {
+        session.go_to_page(page);
+        redraw(&mut session);
+        assert_eq!(marks(&session), names);
+        let mut deck = Deck::new(&session);
+        assert_eq!(marks(deck.session()), names);
+        deck.go_to(1 - page);
+        work(&mut deck);
+        assert_eq!(marks(deck.session()).len(), 3 - names.len());
+    }
+    // Un seul pas, qui ramène à la page où il a été fait.
+    assert!(session.undo().unwrap());
+    redraw(&mut session);
+    assert_eq!((session.page(), session.document()), (1, &before));
+    assert!(marks(&session).is_empty());
+}

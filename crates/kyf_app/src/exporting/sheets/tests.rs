@@ -565,7 +565,11 @@ fn les_exemples_s_ecrivent() {
         ("6-siege-vlan-30", siege().unwrap(), followed(author)),
         ("7-statuts", with_all_statuses(), wish(author)),
         ("8-statuts-vlan-30", with_all_statuses(), followed(author)),
-        ("9-deux-pages-et-leurs-renvois", linked(), wish(author)),
+        (
+            "9-deux-pages-et-leurs-renvois",
+            with_statuses(linked(), &[("SW-1-1", Status::Down), ("SW-2-3", Status::Planned)]),
+            wish(author),
+        ),
         ("10-les-memes-masquees", linked(), veiled),
     ];
     for (name, document, mut wish) in all {
@@ -749,6 +753,11 @@ fn la_legende_imprimee_explique_les_statuts() {
         .collect();
     assert_eq!(order, names);
     assert_eq!(shown(&plans.concat()), [0, 0, 0]);
+    // Un équipement de deux pages a son signe sur les deux ; celui où mène un renvoi n'en a que sur la sienne.
+    let statuses_of_two = [("SW-1-1", Status::Down), ("SW-2-3", Status::Planned)];
+    let sheets = texts_of(&printed(with_statuses(linked(), &statuses_of_two), wish(|_| {})));
+    let all: Vec<_> = sheets.iter().map(|sheet| shown(sheet)).collect();
+    assert_eq!(all, [[0, 0, 1], [1, 0, 1]]);
     let none = wish(|own| own.has_legend = false);
     let sheets = texts_of(&printed(with_statuses(book(&pages, 1), &statuses), none));
     assert_eq!(shown(&sheets.concat()), [0, 0, 0]);

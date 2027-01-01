@@ -491,7 +491,10 @@ impl<'a, I: Ink> Writer<'a, I> {
         let mut twins = 0;
         for (place, port) in ports.all.iter().enumerate() {
             let is_wired = told.wired.contains(&place);
-            self.report.add(Loss::SparePort, usize::from(!is_wired));
+            // Son câble mène à une autre page : c'est son renvoi qui se dit.
+            let leaves = port.wired_elsewhere && self.document.beyond().is_some();
+            self.report
+                .add(Loss::SparePort, usize::from(!is_wired && !leaves));
             self.report
                 .add(Loss::PortAddress, usize::from(port.address.is_some()));
             if told.named.contains(&place) {

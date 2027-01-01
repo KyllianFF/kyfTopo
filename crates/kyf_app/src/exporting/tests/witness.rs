@@ -520,3 +520,29 @@ fn ce_qui_reste_lisible_est_vrai_pour_chaque_format() {
         }
     }
 }
+
+/// Ce qui se perd ne se dit qu'une fois, quelle que soit la page : un port dont le câble mène ailleurs n'est pas un port sans câble.
+#[test]
+fn une_perte_ne_se_dit_qu_une_fois() {
+    let (document, _) = document();
+    for page in 0..document.page_count() {
+        for format in Format::ALL {
+            let mut session = Session::new(document.clone());
+            session.go_to_page(page);
+            let subject = Subject {
+                saving: session.saving(),
+                name: "Plan".to_owned(),
+            };
+            let made = make(&subject, wish(format, NOTHING)).unwrap_or_else(|why| panic!("{why:?}"));
+            let case = format!("{format:?}, page {page} : {:?}", made.changes);
+            let once: HashSet<&String> = made.changes.iter().collect();
+            assert_eq!(once.len(), made.changes.len(), "{case}");
+            let is_drawing = matches!(format, Format::DrawIo | Format::Visio);
+            let count = |text: &str| made.changes.iter().filter(|line| line.contains(text)).count();
+            assert_eq!(count("numéros de série"), usize::from(is_drawing), "{case}");
+            assert_eq!(count("renvoi"), usize::from(is_drawing), "{case}");
+            assert_eq!(count("sans câble"), 0, "{case}");
+            assert!(!(is_drawing && made.lacks.is_some()), "{case}");
+        }
+    }
+}

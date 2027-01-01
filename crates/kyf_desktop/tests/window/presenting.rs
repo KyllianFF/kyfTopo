@@ -117,7 +117,7 @@ fn show_pages(window: &mut Window, document: Document) {
     settle(window);
 }
 
-fn paged(size: [f32; 2]) -> Window {
+pub(crate) fn paged(size: [f32; 2]) -> Window {
     let mut window = plain(size);
     show_pages(&mut window, two_pages());
     window

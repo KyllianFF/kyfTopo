@@ -31,7 +31,7 @@ mod kept;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "presenting.rs"]
-mod presenting;
+pub(super) mod presenting;
 #[path = "questions.rs"]
 mod questions;
 #[path = "settings.rs"]

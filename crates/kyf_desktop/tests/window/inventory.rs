@@ -341,6 +341,34 @@ fn plusieurs_equipements_se_reglent_ensemble() {
     }
 }
 
+/// Sur une page : tout ce qu'elle a de choisi se règle ensemble, même ce qui est aussi sur une autre, et la page reste la même.
+#[test]
+fn plusieurs_equipements_d_une_page_se_reglent_ensemble() {
+    let mut window = super::files::presenting::paged([1280.0, 800.0]);
+    window.state_mut().session_mut().go_to_page(1);
+    settle(&mut window);
+    let before = window.state().session().document().clone();
+    // Ctrl+A ne prend que cette page.
+    let all = window.state().session().sheet().devices().len();
+    window.state_mut().session_mut().select_all();
+    assert_eq!(names_chosen(&window).len(), all);
+    together(&mut window, &["SW-Core", "SW-Etage1"]);
+    assert!(title(&window).starts_with("2 équipements"), "{}", title(&window));
+    pick(&mut window, "Statut : En service", "Hors service");
+    assert_eq!(window.state().session().page(), 1);
+    for (page, marked) in [(1, 2), (0, 1)] {
+        window.state_mut().session_mut().go_to_page(page);
+        settle(&mut window);
+        let sheet = window.state().session().sheet();
+        let down = sheet.devices().iter();
+        let down = down.filter(|own| own.details.as_ref().is_some_and(|own| own.status == Status::Down));
+        assert_eq!(down.count(), marked);
+    }
+    undo(&mut window);
+    assert_eq!(*window.state().session().document(), before);
+    assert_eq!(window.state().session().page(), 1);
+}
+
 /// Le choix change pendant que l'on tape : cela s'écrit sur ceux d'avant, jamais sur le nouveau.
 #[test]
 fn un_choix_qui_change_n_emmene_pas_la_saisie() {
