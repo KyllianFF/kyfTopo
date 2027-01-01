@@ -92,6 +92,15 @@ struct Look {
     view: View,
     size: Point,
     frame: Option<Frame>,
+    /// On y a déjà vu un équipement : cette vue a été choisie pour ce qu'elle montre.
+    is_filled: bool,
+}
+
+impl Look {
+    /// Vrai si cette vue, laissée sur une page encore vide, ne dit rien de ce que la page montre maintenant.
+    fn is_stale(&self, sheet: &Document) -> bool {
+        !self.is_filled && !sheet.devices().is_empty()
+    }
 }
 
 /// Ce que garde une page que l'on ne regarde pas.
@@ -131,6 +140,8 @@ pub(super) struct Pages {
     /// Celle que l'on regarde, et son rang.
     here: Sheet,
     rank: usize,
+    /// On y a déjà vu un équipement, même s'il n'y en a plus.
+    was_filled: bool,
     /// La seule page d'un document qui n'en écrit aucune.
     lone: Sheet,
     known: HashMap<ObjectId, Sheet>,
@@ -278,10 +289,13 @@ impl Session {
         texts::spoken_page(&self.document, self.pages.rank)
     }
 
-    /// Vrai si l'on a déjà regardé cette page : y revenir rend la vue que l'on avait laissée.
+    /// Vrai si l'on a déjà regardé cette page : y revenir rend la vue que l'on avait laissée. Quittée vide puis remplie d'ailleurs, elle
+    /// est à découvrir.
     pub fn has_seen(&self, page: usize) -> bool {
         let left = self.pages.left.get(&self.pages.at(&self.document, page));
-        page == self.pages.rank || left.is_some_and(|left| left.look.is_some())
+        let look = left.and_then(|left| left.look);
+        let keeps = |look: Look| look.is_filled || !look.is_stale(&self.document.on_page(page));
+        page == self.pages.rank || look.is_some_and(keeps)
     }
 
     /// Une page où cet objet se voit : celle que l'on regarde d'abord, puis la première. Un câble dont les deux bouts ne sont jamais
@@ -360,6 +374,7 @@ impl Session {
                 view: self.view,
                 size: self.size,
                 frame: self.frame,
+                is_filled: self.pages.was_filled || !self.sheet.devices().is_empty(),
             }),
             stamp: self.pages.stamp,
         }
@@ -386,13 +401,17 @@ impl Session {
         let (plan, look) = match left {
             Some(left) => {
                 (_, self.memory) = left.memory.drawn();
-                (left.plan, left.look)
+                match left.look {
+                    Some(look) if look.is_stale(&self.sheet) => (None, None),
+                    look => (left.plan, look),
+                }
             }
             None => {
                 self.memory = Arc::default();
                 (None, None)
             }
         };
+        self.pages.was_filled = look.is_some_and(|look| look.is_filled);
         let is_small = self.sheet.devices().len() <= AT_ONCE;
         let is_ready = plan
             .as_ref()
@@ -482,6 +501,7 @@ impl Session {
         // Ailleurs que sur cette page, rien n'est à redessiner ici.
         if self.document.page_count() < 2 || *sheet != *self.sheet {
             self.seen = self.version;
+            self.pages.was_filled |= !self.sheet.devices().is_empty();
             self.sheet = sheet;
         } else if self.plan.version() == self.seen {
             self.remember(Arc::clone(&self.plan.memory));

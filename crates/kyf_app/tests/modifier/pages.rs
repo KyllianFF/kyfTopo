@@ -143,6 +143,45 @@ fn chaque_page_garde_sa_vue() {
     assert!((now.x - before.x).hypot(now.y - before.y) < 1e-9);
 }
 
+/// Quittée vide puis remplie d'ailleurs, une page s'ouvre cadrée ; encore vide, elle rend sa vue. Celle que l'on avait placée, même vidée
+/// ensuite, n'est jamais recadrée.
+#[test]
+fn une_page_remplie_d_ailleurs_s_ouvre_cadree() {
+    let mut session = siege();
+    play(&mut session, PageCommand::Add { after: 0 });
+    let away = View {
+        zoom: 0.4,
+        origin: Point::new(-900.0, 300.0),
+    };
+    session.set_view(away);
+    session.go_to_page(0);
+    session.go_to_page(1);
+    assert_eq!(session.view(), away, "encore vide");
+    session.go_to_page(0);
+    assert!(session.has_seen(1));
+    let objects = devices(&session, 3);
+    let (from, on) = (0, Some(1));
+    play(&mut session, PageCommand::Show { objects, from, on });
+    session.go_to_page(0);
+    let first = session.view();
+    session.go_to_page(1);
+    assert!(session.shows_whole(), "{:?}", session.view());
+    let framed = session.view();
+    session.fit(Insets::default());
+    assert_eq!(session.view(), framed);
+    // Placée, puis vidée, puis remplie d'ailleurs en annulant : la vue reste.
+    session.set_view(away);
+    let objects = devices(&session, 3);
+    session.play(&Command::Delete { objects }).unwrap().unwrap();
+    assert!(session.sheet().devices().is_empty());
+    session.go_to_page(0);
+    assert_eq!(session.view(), first);
+    session.undo().unwrap();
+    session.go_to_page(1);
+    assert_eq!(session.sheet().devices().len(), 3);
+    assert_eq!(session.view(), away);
+}
+
 #[test]
 fn dupliquer_garde_le_dessin_et_la_vue() {
     let mut session = siege();
