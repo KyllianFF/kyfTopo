@@ -323,11 +323,84 @@ fn un_masque_perdu_se_dit() {
     enter(&mut window);
     go(&mut window, "Fichiers et sécurité");
     assert!(is_on(&window, Role::CheckBox, "Adresses") && is_on(&window, Role::CheckBox, "Noms"));
-    assert!(shows(&window, "Ce choix n'a pas pu être relu."));
+    assert!(shows(&window, "Tout se masque"));
     press(&mut window, Role::Button, "Garder ainsi");
-    assert!(!shows(&window, "Ce choix n'a pas pu être relu."));
+    assert!(!shows(&window, "Tout se masque"));
     assert!(!window.state().settings().is_hidden_lost);
     assert!(window.state().settings().hidden.names);
+}
+
+/// Un autre programme tient le fichier : les cases ne mentent pas, kyfTopo le dit, et tout s'écrit dès qu'il le rend.
+#[test]
+fn un_reglage_qui_ne_s_ecrit_pas_se_dit() {
+    let mut bench = bench([1280.0, 800.0]);
+    // Un dossier à sa place : rien ne s'y écrit.
+    let place = bench.folder.folders().settings.join("reglages.json");
+    std::fs::create_dir_all(&place).unwrap();
+    enter(&mut bench.window);
+    go(&mut bench.window, "Fichiers et sécurité");
+    press(&mut bench.window, Role::CheckBox, "Adresses");
+    press(&mut bench.window, Role::CheckBox, "Noms");
+    let line = "Pas encore enregistré.";
+    bench.until("le refus", |window| shows(window, line));
+    bench.until("le message", |window| {
+        message(window).contains("Vos réglages ne s'enregistrent pas encore")
+    });
+    std::fs::remove_dir(&place).unwrap();
+    bench.until("l'écriture", |window| !shows(window, line));
+    bench.until("la suite", |window| {
+        message(window).contains("Vos réglages sont enregistrés.")
+    });
+    let next = launch(&bench.folder, [1280.0, 800.0], Theme::Light, with_model());
+    let hidden = next.state().settings().hidden;
+    assert!(hidden.names && hidden.addresses);
+}
+
+/// Le nombre de versions est perdu : toutes se gardent, la page le dit, et en choisir un demande d'abord.
+#[test]
+fn un_nombre_de_versions_perdu_se_dit() {
+    let folder = Folder::new();
+    let place = folder.folders().settings;
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("reglages.json"), b"{\"keptVersions\":\"?\"}").unwrap();
+    let mut window = launch(&folder, [1280.0, 800.0], Theme::Light, with_model());
+    settle(&mut window);
+    enter(&mut window);
+    go(&mut window, "Fichiers et sécurité");
+    assert!(shows(&window, "Aucune ne s'efface"));
+    press(&mut window, Role::Button, "Versions gardées\u{a0}: Toutes");
+    press(&mut window, Role::MenuItemRadio, "Les 50 dernières");
+    asks(&window, "Ne garder que les 50 dernières\u{a0}?");
+}
+
+/// Sur une page qui couvre le plan, le message d'une suppression n'a pas de bouton qui ne ferait rien. De retour, il le retrouve.
+#[test]
+fn annuler_ne_se_propose_que_sur_le_plan() {
+    for is_home in [false, true] {
+        let mut window = mount(builder(Theme::Light, [1280.0, 800.0], 1.0), with_model());
+        settle(&mut window);
+        let core = at(&window, "SW-Core");
+        click(&mut window, core, Modifiers::NONE);
+        window.key_press(Key::Delete);
+        window.run_steps(3);
+        // « Annuler » est aussi dans la barre du plan.
+        let undo = |window: &Window| window.query_all_by_label("Annuler").count();
+        let before = undo(&window);
+        let ctx = window.ctx.clone();
+        if is_home {
+            window.state_mut().go_home(&ctx);
+        } else {
+            window.key_press_modifiers(CONTROL, Key::Comma);
+        }
+        window.run_steps(3);
+        assert!(message(&window).contains("SW-Core"), "{}", message(&window));
+        assert_eq!(undo(&window), 0, "accueil : {is_home}");
+        if !is_home {
+            window.key_press(Key::Escape);
+            window.run_steps(4);
+            assert_eq!(undo(&window), before);
+        }
+    }
 }
 
 /// L'export part avec ce qui se masque d'office. Décoché, c'est pour cette fois seulement.
@@ -782,6 +855,25 @@ mod images {
             window.run();
             press(&mut window, Role::MenuItemRadio, "Les 50 dernières");
             save(&mut window, "4-question");
+            // Puis un disque qui refuse, et le nombre de versions perdu aussi.
+            window.key_press(Key::Escape);
+            window.run();
+            window.state_mut().finish_files();
+            let file = place.join("reglages.json");
+            std::fs::write(&file, b"{").unwrap();
+            window.state_mut().set_settings(&folder.folders(), &ctx);
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            window.run();
+            press(&mut window, Role::Button, "Garder ainsi");
+            let start = Instant::now();
+            while !shows(&window, "Pas encore enregistré.") {
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(5));
+                window.step();
+            }
+            window.run();
+            save(&mut window, "5-refus");
         }
     }
 }

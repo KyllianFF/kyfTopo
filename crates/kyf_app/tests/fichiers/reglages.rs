@@ -5,7 +5,7 @@ use crate::fils::Folder;
 use kyf_app::display::Level;
 use kyf_app::exporting::mask::Hidden;
 use kyf_app::model::CableShape;
-use kyf_app::settings::{Change, Keeper, Motion, NewLook, Settings, SettingsFile, Theme};
+use kyf_app::settings::{ALL_KEPT, Change, Keeper, Motion, NewLook, Settings, SettingsFile, Theme, page};
 use kyf_storage::SystemDisk;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -24,7 +24,7 @@ fn keep(disk: &FakeDisk, theme: Theme) -> bool {
     file().keep(disk, &Change::Theme(theme))
 }
 
-fn page(disk: &FakeDisk) -> Value {
+fn written(disk: &FakeDisk) -> Value {
     serde_json::from_slice(&disk.content(FILE).unwrap()).unwrap()
 }
 
@@ -47,7 +47,7 @@ fn chaque_theme_se_garde_et_se_relit() {
     ] {
         assert!(keep(&disk, wanted));
         assert_eq!(theme(&disk), wanted);
-        assert_eq!(page(&disk), json!({ "version": 1, "theme": word }));
+        assert_eq!(written(&disk), json!({ "version": 1, "theme": word }));
     }
 }
 
@@ -95,7 +95,7 @@ fn chaque_reglage_se_garde_et_se_relit() {
     // Revenir au dossier de toujours ne laisse pas son chemin dans le fichier.
     assert!(file().keep(&disk, &Change::Folder(None)));
     assert!(file().read(&disk).folder.is_none());
-    assert!(!page(&disk).to_string().contains("essai"));
+    assert!(!written(&disk).to_string().contains("essai"));
     let traced = format!("{expected:?} {:?}", Change::Folder(Some(folder)));
     assert!(!traced.contains("essai"), "{traced}");
 }
@@ -133,10 +133,10 @@ fn un_choix_perdu_se_dit_et_masque_tout() {
             assert!(read.is_hidden_lost);
             assert_eq!((read.hidden, read.kept_versions), (all, kept));
         };
-        lost(200);
+        lost(ALL_KEPT);
         // Changer autre chose récrit le fichier : ce qui est perdu le reste.
         assert!(keep(&disk, Theme::Dark));
-        lost(200);
+        lost(ALL_KEPT);
         assert!(file().keep(&disk, &Change::KeptVersions(50)));
         lost(50);
         let chosen = Hidden::default();
@@ -154,7 +154,7 @@ fn un_choix_perdu_se_dit_et_masque_tout() {
     let read = file().read(&disk);
     assert!(read.is_hidden_lost);
     assert_eq!(read.hidden, all);
-    assert_eq!(read.kept_versions, 200);
+    assert_eq!(read.kept_versions, ALL_KEPT);
     // Le disque ne répond pas : on n'en sait rien non plus.
     disk.put(FILE, br#"{"hideNames":true}"#);
     disk.hold(FILE, true);
@@ -222,7 +222,7 @@ fn un_fichier_trop_gros_ne_se_garde_pas() {
         if !is_read {
             assert!(keep(&disk, Theme::Dark));
             assert_eq!(
-                page(&disk),
+                written(&disk),
                 json!({
                     "version": 1, "theme": "dark",
                     "keptVersions": null, "hideNames": null, "hideAddresses": null,
@@ -245,14 +245,109 @@ fn un_fichier_trop_gros_ne_se_garde_pas() {
     assert!(all.map(|entry| entry.metadata().unwrap().len()).sum::<u64>() < 1_000);
 }
 
+/// Vide, il a été coupé net : ce qu'il disait est perdu. Il n'y a rien à garder de côté.
 #[test]
-fn un_fichier_vide_ne_dit_rien() {
+fn un_fichier_vide_est_perdu() {
     let disk = FakeDisk::default();
     disk.put(FILE, b"");
-    assert_eq!(theme(&disk), Theme::System);
+    let check = |theme: Theme| {
+        let read = file().read(&disk);
+        assert_eq!(read.theme, theme);
+        assert!(read.is_hidden_lost && read.hidden.names && read.hidden.addresses);
+        assert_eq!(read.kept_versions, ALL_KEPT);
+    };
+    check(Theme::System);
     assert!(keep(&disk, Theme::Light));
-    assert_eq!(theme(&disk), Theme::Light);
+    check(Theme::Light);
     assert!(aside(&disk).is_empty());
+}
+
+/// Une version plus récente peut en garder plus : son nombre vaut. Un nombre qui ne veut rien dire n'efface rien.
+#[test]
+fn un_nombre_de_versions_inconnu_n_en_efface_pas() {
+    let disk = FakeDisk::default();
+    for (written, wanted) in [
+        ("500", 500),
+        ("50", 50),
+        ("75", 75),
+        ("7", ALL_KEPT),
+        ("-1", ALL_KEPT),
+        ("99999999999999999999999", ALL_KEPT),
+        ("\"toutes\"", ALL_KEPT),
+    ] {
+        disk.put(FILE, format!("{{\"keptVersions\":{written}}}").as_bytes());
+        assert_eq!(file().read(&disk).kept_versions, wanted, "{written}");
+        let now = file().read(&disk);
+        assert_eq!(page::is_fewer(&now, 50), wanted > 50, "{written}");
+    }
+}
+
+/// Une case n'écrit qu'elle : celle que l'autre fenêtre vient de cocher le reste.
+#[test]
+fn deux_fenetres_cochent_chacune_la_leur() {
+    for order in [[0, 1], [1, 0]] {
+        let disk = FakeDisk::default();
+        for rank in order {
+            let change = [Change::Names(true), Change::Addresses(true)][rank].clone();
+            assert!(file().keep(&disk, &change));
+        }
+        let read = file().read(&disk);
+        assert!(read.hidden.names && read.hidden.addresses && !read.is_hidden_lost);
+    }
+}
+
+/// Le fichier ne s'écrit pas : le fil le dit, garde les choix, et les écrit tous dès que c'est possible.
+#[test]
+fn un_choix_qui_ne_s_ecrit_pas_attend_et_se_dit() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    // Un dossier à la place du fichier : rien ne s'y lit ni ne s'y écrit.
+    let place = folders.settings.join("reglages.json");
+    std::fs::create_dir_all(&place).unwrap();
+    let (wake, woken) = std::sync::mpsc::channel();
+    let mut keeper = Keeper::new(&folders).waking(move || {
+        let _ = wake.send(());
+    });
+    assert!(keeper.unsaved().is_empty());
+    let changes = [
+        Change::Names(true),
+        Change::KeptVersions(200),
+        Change::Names(false),
+    ];
+    let wait = Duration::from_secs(30);
+    for (rank, change) in changes.iter().enumerate() {
+        keeper.keep(change.clone());
+        woken.recv_timeout(wait).unwrap();
+        assert_eq!(keeper.unsaved().len(), [1, 2, 2][rank]);
+    }
+    assert_eq!(
+        keeper.unsaved(),
+        [Change::KeptVersions(200), Change::Names(false)]
+    );
+    std::fs::remove_dir(&place).unwrap();
+    woken.recv_timeout(wait).unwrap();
+    assert!(keeper.unsaved().is_empty());
+    let read = SettingsFile::new(folders.settings.clone()).read(&SystemDisk);
+    assert_eq!((read.kept_versions, read.hidden), (200, Hidden::default()));
+}
+
+/// Le disque refuse jusqu'à la fermeture : le fil essaie encore avant de finir.
+#[test]
+fn la_fermeture_essaie_encore() {
+    let folder = Folder::new();
+    let folders = folder.folders();
+    let place = folders.settings.join("reglages.json");
+    std::fs::create_dir_all(&place).unwrap();
+    let (wake, woken) = std::sync::mpsc::channel();
+    let mut keeper = Keeper::new(&folders).waking(move || {
+        let _ = wake.send(());
+    });
+    keeper.keep(Change::Addresses(true));
+    woken.recv_timeout(Duration::from_secs(30)).unwrap();
+    std::fs::remove_dir(&place).unwrap();
+    keeper.finish(Duration::from_secs(30));
+    let read = SettingsFile::new(folders.settings.clone()).read(&SystemDisk);
+    assert!(read.hidden.addresses);
 }
 
 /// Un mot inconnu vaut la valeur de départ. Ce qu'une version plus récente a écrit reste, son numéro aussi.
@@ -269,10 +364,10 @@ fn ce_que_l_on_ne_comprend_pas_reste() {
         let newer = json!({ "version": 9, "theme": odd, "grid": { "step": 12 } });
         disk.put(FILE, newer.to_string().as_bytes());
         assert_eq!(theme(&disk), Theme::System, "{odd}");
-        assert_eq!(page(&disk), newer);
+        assert_eq!(written(&disk), newer);
         assert!(keep(&disk, Theme::Dark));
         let kept = json!({ "version": 9, "theme": "dark", "grid": { "step": 12 } });
-        assert_eq!(page(&disk), kept);
+        assert_eq!(written(&disk), kept);
         assert!(aside(&disk).is_empty());
     }
 }
@@ -311,7 +406,7 @@ fn une_panne_laisse_un_fichier_entier() {
                 is_new || !is_kept && disk.content(FILE).unwrap() == old,
                 "{at} {code}"
             );
-            assert_eq!(page(&disk)["version"], 1);
+            assert_eq!(written(&disk)["version"], 1);
             assert!(aside(&disk).is_empty());
         }
     }
@@ -342,12 +437,12 @@ fn deux_fenetres_la_derniere_gagne() {
     let (one, other) = (file(), file());
     assert_eq!(one.read(&disk), other.read(&disk));
     assert!(one.keep(&disk, &Change::Theme(Theme::Dark)));
-    let mut all = page(&disk);
+    let mut all = written(&disk);
     all["grid"] = json!(true);
     disk.put(FILE, all.to_string().as_bytes());
     assert!(other.keep(&disk, &Change::Theme(Theme::System)));
     assert_eq!(
-        page(&disk),
+        written(&disk),
         json!({ "version": 1, "theme": "system", "grid": true })
     );
 }

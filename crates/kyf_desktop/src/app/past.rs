@@ -47,7 +47,6 @@ impl App {
         let is_asking = self.asks();
         self.versions.note(self.open.tabs.history());
         self.versions.plan(ui, self.open.session_mut());
-        let version = self.session().version();
         let name = self
             .open
             .tabs
@@ -75,7 +74,7 @@ impl App {
             self.notices.wait(ui);
         } else {
             let room = Versions::room(ui).shrink(EDGE);
-            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
+            let (pressed, _) = self.notices.show(ui, palette, None, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_title(ui, palette, false, None);

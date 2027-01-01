@@ -269,6 +269,7 @@ impl App {
         let now = self.open.now(ctx);
         self.files.now = now;
         self.settings.follow(ctx);
+        self.tell_unsaved();
         self.files.hands.read(ctx, now);
         let is_active = ctx.input(|input| input.viewport().focused.unwrap_or(input.focused));
         if std::mem::replace(&mut self.files.is_active, is_active) != is_active {

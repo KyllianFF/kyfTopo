@@ -20,7 +20,8 @@ pub struct Settings {
 impl Settings {
     /// Lit ceux de ce poste et les donne à la fenêtre. Avant la première image : elle est déjà dans le bon thème.
     pub fn start(folders: &Folders, ctx: &Context) -> Self {
-        let keeper = Keeper::new(folders);
+        let waking = ctx.clone();
+        let keeper = Keeper::new(folders).waking(move || waking.request_repaint());
         let now = keeper.read();
         ctx.set_theme(match now.theme {
             Theme::System => ThemePreference::System,
@@ -40,6 +41,11 @@ impl Settings {
     /// Tels qu'ils sont maintenant.
     pub fn now(&self) -> &Kept {
         &self.now
+    }
+
+    /// Les choix que le disque refuse encore.
+    pub fn unsaved(&self) -> Vec<Change> {
+        self.keeper.as_ref().map_or_else(Vec::new, Keeper::unsaved)
     }
 
     /// À chaque image : garde le thème s'il vient de changer, et donne au texte la taille que la fenêtre permet. Le thème, c'est egui qui le

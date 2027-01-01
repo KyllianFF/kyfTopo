@@ -13,7 +13,7 @@ use eframe::egui::{
 use kyf_app::display::{Level, SHAPES};
 use kyf_app::exporting::mask::Hidden;
 use kyf_app::settings::page::{self, KeyLine, Row, words};
-use kyf_app::settings::{Change, KEPT_VERSIONS, Motion, TEXT_SIZES, Theme};
+use kyf_app::settings::{ALL_KEPT, Change, KEPT_VERSIONS, Motion, TEXT_SIZES, Theme};
 use kyf_scene::font::Face;
 use kyf_scene::theme::Theme as Scene;
 use std::sync::Arc;
@@ -378,8 +378,26 @@ fn kept(ui: &mut Ui, palette: &Palette, said: &Said<'_>, own: usize) -> Option<u
     picked
 }
 
-/// Pose cette ligne, et dit ce que l'on vient d'y faire.
+/// Une phrase qui dit ce qui ne va pas, sous une ligne.
+fn warning(text: &str) -> Said<'_> {
+    Said {
+        name: "",
+        text,
+        font: regular(SMALL),
+        warns: true,
+    }
+}
+
+/// Pose cette ligne, et dit ce que l'on vient d'y faire. Dessous, si le disque refuse ce choix.
 pub fn show(ui: &mut Ui, palette: &Palette, see: &See<'_>, row: Row) -> Option<Did> {
+    let did = line(ui, palette, see, row);
+    if see.unsaved.contains(&row) {
+        place(ui, palette, &warning(page::UNSAVED), egui::Vec2::ZERO, false);
+    }
+    did
+}
+
+fn line(ui: &mut Ui, palette: &Palette, see: &See<'_>, row: Row) -> Option<Did> {
     let own = see.settings;
     let said = |text| Said {
         name: row.name(),
@@ -452,12 +470,14 @@ pub fn show(ui: &mut Ui, palette: &Palette, see: &See<'_>, row: Row) -> Option<D
                 set(Change::Folder(None))
             }
         }
-        Row::Kept => set(Change::KeptVersions(kept(
-            ui,
-            palette,
-            &usual,
-            own.kept_versions,
-        )?)),
+        Row::Kept => {
+            let picked = kept(ui, palette, &usual, own.kept_versions);
+            if own.kept_versions == ALL_KEPT {
+                let lost = warning(page::KEPT_LOST);
+                place(ui, palette, &lost, egui::Vec2::ZERO, false);
+            }
+            set(Change::KeptVersions(picked?))
+        }
         Row::Draft => {
             state(ui, palette, &usual, words::ACTIVE, true);
             None
@@ -481,29 +501,28 @@ pub fn show(ui: &mut Ui, palette: &Palette, see: &See<'_>, row: Row) -> Option<D
                 (words::HIDDEN[1], own.hidden.names),
             ];
             let picked = checks(ui, palette, &usual, &all);
-            let hidden = match picked {
-                Some(0) => Some(Hidden {
-                    addresses: !own.hidden.addresses,
-                    ..own.hidden
-                }),
-                Some(_) => Some(Hidden {
-                    names: !own.hidden.names,
-                    ..own.hidden
-                }),
-                None => None,
-            };
-            let mut keeps = false;
-            if own.is_hidden_lost {
-                let said = Said {
-                    name: "",
-                    text: page::LOST,
-                    font: regular(SMALL),
-                    warns: true,
-                };
-                let keep = Button::text(words::KEEP_SO, Look::Framed);
-                keeps = buttons(ui, palette, &said, vec![keep]).is_some();
+            let Hidden { names, addresses } = own.hidden;
+            if !own.is_hidden_lost {
+                // Rien que la case pressée : une autre fenêtre a pu changer l'autre.
+                return set(match picked? {
+                    0 => Change::Addresses(!addresses),
+                    _ => Change::Names(!names),
+                });
             }
-            let hidden = hidden.or(keeps.then_some(own.hidden))?;
+            let keep = Button::text(words::KEEP_SO, Look::Framed);
+            let keeps = buttons(ui, palette, &warning(page::LOST), vec![keep]).is_some();
+            let hidden = match picked {
+                Some(0) => Hidden {
+                    addresses: !addresses,
+                    names,
+                },
+                Some(_) => Hidden {
+                    names: !names,
+                    addresses,
+                },
+                None if keeps => own.hidden,
+                None => return None,
+            };
             set(Change::Hidden(hidden))
         }
         Row::Version => {

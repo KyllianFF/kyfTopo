@@ -195,6 +195,8 @@ pub struct App {
     /// La page « Paramètres », et où le clavier revient ensuite.
     preferences: Preferences,
     returns: Option<preferences::Return>,
+    /// kyfTopo a dit qu'un réglage ne s'écrit pas.
+    is_unsaved: bool,
     graphics: String,
     fitted: bool,
     /// Le champ ou le bouton qui avait le clavier à la fin de la dernière image, et vrai si c'est un champ.
@@ -318,6 +320,7 @@ impl App {
             settings: Settings::default(),
             preferences: Preferences::default(),
             returns: None,
+            is_unsaved: false,
             graphics,
             fitted: false,
             keyboard: None,
@@ -638,7 +641,7 @@ impl App {
             let room = ui.max_rect().with_max_x(ui.max_rect().right() - bars.right());
             let bottom = low.map_or(bottom, |top| room.bottom() - top + BETWEEN);
             let room = room.with_max_y(room.bottom() - bottom);
-            let (pressed, has_keyboard) = self.notices.show(ui, &palette, version, hint, room);
+            let (pressed, has_keyboard) = self.notices.show(ui, &palette, Some(version), hint, room);
             self.answer_message(pressed, ui.ctx());
             if pressed == Some(Pressed::Undo) {
                 self.act(Action::Undo, &bars, ui);

@@ -19,9 +19,15 @@
 **Un réglage perdu.** Revenir sans le dire à la valeur de départ n'est admis que si rien ne peut se perdre ni se montrer par erreur. Deux réglages font exception, quand leur valeur ne se comprend pas ou que le fichier ne se lit pas :
 
 - « Masqué d'office à l'export » : tout se masque. L'application le dit au lancement, et la page tant que l'utilisateur n'a pas choisi.
-- « Versions gardées » : le plus grand nombre proposé vaut, pour n'effacer aucune version que l'utilisateur voulait garder.
+- « Versions gardées » : toutes se gardent, dans la limite de place de toujours, tant que l'utilisateur n'a pas choisi. Un nombre que cette version ne propose pas, écrit par une plus récente, est respecté.
+
+Un fichier vide a été coupé net : il compte comme illisible, et non comme un premier lancement.
 
 Récrire le fichier pour un autre réglage garde cette marque : ce qui est perdu le reste.
+
+**Un réglage qui ne s'écrit pas.** Il vaut pour la fenêtre, et kyfTopo réessaie : après une seconde, puis de moins en moins souvent, toutes les trente secondes au plus. À la fermeture, il réessaie encore, dans ses deux secondes. Un message le dit une fois, la ligne du réglage tant que ce n'est pas écrit, et un autre message quand ça l'est. Fermer malgré tout perd ce choix : le message en prévient.
+
+**Une case n'écrit qu'elle.** Masquer les noms et masquer les adresses sont deux réglages. Seule la réponse à un choix perdu écrit les deux.
 
 **Effacer des versions.** En garder moins, ou « Effacer des versions… », demande d'abord : rien ne les rend. L'effacement laisse à chaque schéma sa dernière version, et tout ce qui a moins d'une minute. Il ne touche à aucun fichier de l'utilisateur, ni aux brouillons.
 

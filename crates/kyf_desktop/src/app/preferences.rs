@@ -93,6 +93,19 @@ impl App {
         }
     }
 
+    /// Le disque refuse un réglage : le dire une fois, puis dire quand tout est écrit. À chaque image, page ouverte ou non.
+    pub(super) fn tell_unsaved(&mut self) {
+        let is_unsaved = !self.settings.unsaved().is_empty();
+        if std::mem::replace(&mut self.is_unsaved, is_unsaved) != is_unsaved {
+            let text = if is_unsaved {
+                page::UNSAVED_NOTICE
+            } else {
+                page::SAVED_NOTICE
+            };
+            self.notices.insist(plain(text.to_owned()));
+        }
+    }
+
     /// Change un réglage.
     pub(super) fn change(&mut self, change: Change, ctx: &Context) {
         self.settings.change(change, ctx);
@@ -114,10 +127,12 @@ impl App {
         self.compute(ui.ctx());
         banner::say(ui, None);
         let is_asking = self.asks();
-        let version = self.session().version();
+        let unsaved = self.settings.unsaved();
+        let unsaved: Vec<page::Row> = unsaved.iter().map(page::row_of).collect();
         let see = See {
             settings: self.settings.now(),
             fitting: self.settings.fitting(ui.ctx()),
+            unsaved: &unsaved,
             weight: self.open.tabs.weight(),
             has_contrast: palette.scene == Scene::Contrast,
             is_asking,
@@ -128,7 +143,7 @@ impl App {
         } else {
             let room = ui.max_rect();
             let room = room.with_max_y(room.bottom() - EDGE);
-            let (pressed, _) = self.notices.show(ui, palette, version, None, room);
+            let (pressed, _) = self.notices.show(ui, palette, None, None, room);
             self.answer_message(pressed, ui.ctx());
         }
         self.show_title(ui, palette, false, None);

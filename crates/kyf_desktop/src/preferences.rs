@@ -17,7 +17,7 @@ use eframe::egui::{
     self, Align, Context, Event, EventFilter, Id, Key, Rect, Response, ScrollArea, Sense, Stroke, StrokeKind,
     Ui, UiBuilder, WidgetInfo, accesskit::Role, pos2, vec2,
 };
-use kyf_app::settings::page::{self, Category, Weight, words};
+use kyf_app::settings::page::{self, Category, Row, Weight, words};
 use kyf_app::settings::{Change, Settings};
 use reader::Reader;
 
@@ -58,6 +58,8 @@ pub struct See<'a> {
     pub settings: &'a Settings,
     /// La taille du texte que la fenêtre permet.
     pub fitting: u16,
+    /// Ceux que le disque refuse encore.
+    pub unsaved: &'a [Row],
     /// La place des versions. `None` : elle se compte.
     pub weight: Option<Weight>,
     /// Windows demande un contraste élevé.

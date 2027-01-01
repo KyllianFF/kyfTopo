@@ -2,7 +2,7 @@
 //!
 //! N'y est que ce qui a un effet aujourd'hui : une catégorie sans réglage n'existe pas.
 
-use super::{KEPT_VERSIONS, Settings};
+use super::{ALL_KEPT, Change, KEPT_VERSIONS, Settings};
 use crate::file_texts::{Asked, Button, Phrase, question};
 use crate::shortcuts::{self, Action, Arrow, Chord, Key, Mods};
 use crate::texts::count;
@@ -337,6 +337,35 @@ pub mod words {
 /// Ce que dit la page quand le choix de ce qui se masque est perdu.
 pub const LOST: &str = "Ce choix n'a pas pu être relu. Tout se masque, tant que vous n'avez pas choisi.";
 
+/// Le nombre de versions à garder est perdu.
+pub const KEPT_LOST: &str = "Ce choix n'a pas pu être relu. Aucune ne s'efface, sauf si la place manque, tant que vous n'avez pas choisi.";
+
+/// Sous un réglage que le disque refuse.
+pub const UNSAVED: &str = "Pas encore enregistré. kyfTopo réessaie tout seul.";
+
+/// La même chose, une fois, où que l'on soit : un réglage qui se perd se dit avant.
+pub const UNSAVED_NOTICE: &str = "Vos réglages ne s'enregistrent pas encore\u{a0}: leur fichier est retenu, ou le disque refuse. \
+                                  kyfTopo réessaie. S'il se ferme avant, le dernier choix sera perdu.";
+
+/// Après [`UNSAVED_NOTICE`], tout est écrit.
+pub const SAVED_NOTICE: &str = "Vos réglages sont enregistrés.";
+
+/// La ligne de ce choix.
+pub fn row_of(change: &Change) -> Row {
+    match change {
+        Change::Theme(_) => Row::Theme,
+        Change::TextSize(_) => Row::TextSize,
+        Change::Motion(_) => Row::Motion,
+        Change::Grid(_) => Row::Grid,
+        Change::Snap(_) => Row::Snap,
+        Change::Shape(_) => Row::Shape,
+        Change::Level(_) => Row::Level,
+        Change::Folder(_) => Row::Folder,
+        Change::KeptVersions(_) => Row::Kept,
+        Change::Hidden(_) | Change::Names(_) | Change::Addresses(_) => Row::Hidden,
+    }
+}
+
 /// Le même, au lancement.
 pub fn lost_notice() -> Phrase {
     Phrase {
@@ -369,7 +398,11 @@ pub fn text_size(size: u16) -> String {
 
 /// « Les 50 dernières ».
 pub fn kept(count: usize) -> String {
-    format!("Les {count} dernières")
+    if count == ALL_KEPT {
+        "Toutes".to_owned()
+    } else {
+        format!("Les {count} dernières")
+    }
 }
 
 /// « 84 Mo ». Ce qui existe ne fait jamais zéro.

@@ -2,7 +2,7 @@
 //!
 //! Un seul fichier, `reglages.json`, que plusieurs fenêtres partagent. Il se lit comme s'il venait d'ailleurs : sa taille est bornée, et
 //! un mot inconnu vaut la valeur de départ. Deux réglages font exception, parce qu'un mauvais choix coûterait : ce qui se masque à
-//! l'export, et combien de versions se gardent. Écrits mais illisibles, ils sont perdus : tout se masque, le plus de versions reste, et
+//! l'export, et combien de versions se gardent. Écrits mais illisibles, ils sont perdus : tout se masque, toutes les versions restent, et
 //! [`Settings::is_hidden_lost`] le dit. Il ne porte ni schéma, ni adresse ; un seul chemin, celui du dossier par défaut s'il a été choisi.
 
 pub mod page;
@@ -14,8 +14,10 @@ use kyf_model::{CableShape, LabelSettings};
 use kyf_storage::{Cause, Disk, Drawer, SystemDisk};
 use serde_json::{Map, Value};
 use std::fmt;
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SendError, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -147,7 +149,8 @@ pub struct Settings {
     pub look: NewLook,
     /// Le dossier où les fenêtres de fichiers s'ouvrent. `None` : celui de toujours.
     pub folder: Option<PathBuf>,
-    /// Combien de versions de chaque schéma se gardent : l'une de [`KEPT_VERSIONS`].
+    /// Combien de versions de chaque schéma se gardent : l'une de [`KEPT_VERSIONS`], le nombre d'une version plus récente de kyfTopo, ou
+    /// [`ALL_KEPT`].
     pub kept_versions: usize,
     /// Ce qui se masque d'office à l'export.
     pub hidden: Hidden,
@@ -213,7 +216,9 @@ impl Settings {
             (Some(names), Some(addresses)) => Some(Hidden { names, addresses }),
             _ => None,
         };
-        let kept = |own: &usize| Some(*own as u64) == number(KEPT_KEY);
+        // Un nombre que nous ne proposons pas vaut aussi : nous effacerions ce qu'une version plus récente garde.
+        let kept = number(KEPT_KEY).and_then(|count| usize::try_from(count).ok());
+        let kept = kept.filter(|count| *count >= kyf_storage::LAST_VERSIONS);
         let folder = page.get(FOLDER_KEY).and_then(Value::as_str).map(PathBuf::from);
         Self {
             theme: named(&Theme::ALL.map(|one| (one, one.word())), page.get(THEME_KEY)).unwrap_or_default(),
@@ -229,7 +234,7 @@ impl Settings {
             folder: folder.filter(|folder| folder.is_absolute()),
             kept_versions: match page.get(KEPT_KEY) {
                 None => start.kept_versions,
-                Some(_) => KEPT_VERSIONS.into_iter().find(kept).unwrap_or(MOST_KEPT),
+                Some(_) => kept.unwrap_or(ALL_KEPT),
             },
             hidden: hidden.unwrap_or(Hidden {
                 names: true,
@@ -259,12 +264,14 @@ impl Settings {
             Change::Folder(folder) => self.folder.clone_from(folder),
             Change::KeptVersions(count) => self.kept_versions = *count,
             Change::Hidden(hidden) => (self.hidden, self.is_hidden_lost) = (*hidden, false),
+            Change::Names(hides) => self.hidden.names = *hides,
+            Change::Addresses(hides) => self.hidden.addresses = *hides,
         }
     }
 }
 
-/// Le plus de versions que l'on puisse garder.
-const MOST_KEPT: usize = KEPT_VERSIONS[KEPT_VERSIONS.len() - 1];
+/// Ce nombre est perdu : toutes les versions se gardent, tant que la place le permet.
+pub const ALL_KEPT: usize = usize::MAX;
 
 /// Marque comme perdu ce qui coûterait à se tromper.
 fn lose(page: &mut Map<String, Value>) {
@@ -294,8 +301,12 @@ pub enum Change {
     Folder(Option<PathBuf>),
     /// Combien de versions de chaque schéma se gardent, l'un de [`KEPT_VERSIONS`].
     KeptVersions(usize),
-    /// Ce qui se masque d'office à l'export. Répond aussi à un choix perdu.
+    /// Tout ce qui se masque d'office à l'export : répond à un choix perdu.
     Hidden(Hidden),
+    /// Masquer d'office les noms, ou non. Les adresses ne sont pas récrites : une autre fenêtre a pu les changer.
+    Names(bool),
+    /// Masquer d'office les adresses, ou non. Pareil.
+    Addresses(bool),
 }
 
 /// Sans le dossier : il porte le nom de l'utilisateur.
@@ -309,6 +320,15 @@ impl fmt::Debug for Change {
 }
 
 impl Change {
+    /// Vrai si celui-là rend l'autre, plus ancien, inutile.
+    fn replaces(&self, older: &Self) -> bool {
+        discriminant(self) == discriminant(older)
+            || matches!(
+                (self, older),
+                (Self::Hidden(_), Self::Names(_) | Self::Addresses(_))
+            )
+    }
+
     fn put(&self, page: &mut Map<String, Value>) {
         let word = |value: &'static str| Value::from(value);
         let (key, value) = match self {
@@ -328,6 +348,8 @@ impl Change {
                 }
             },
             Self::KeptVersions(count) => (KEPT_KEY, (*count).into()),
+            Self::Names(hides) => (NAMES_KEY, (*hides).into()),
+            Self::Addresses(hides) => (ADDRESSES_KEY, (*hides).into()),
             Self::Hidden(hidden) => {
                 page.insert(NAMES_KEY.to_owned(), hidden.names.into());
                 (ADDRESSES_KEY, hidden.addresses.into())
@@ -375,11 +397,22 @@ impl SettingsFile {
     /// Change un réglage, et laisse le reste du fichier comme il est. Un fichier abîmé est d'abord gardé de côté ; trop
     /// gros, il s'en va. Faux si ce n'est pas certain : le fichier est alors l'ancien ou le nouveau, entier, ou le trop gros est parti.
     pub fn keep<D: Disk>(&self, disk: &D, change: &Change) -> bool {
+        self.keep_all(disk, std::slice::from_ref(change))
+    }
+
+    /// Pareil pour plusieurs, dans cet ordre et d'une seule écriture.
+    fn keep_all<D: Disk>(&self, disk: &D, changes: &[Change]) -> bool {
         let _lock = self.0.hold(disk);
         let read = self.0.read_at_most(disk, NAME, MOST);
         let is_large = matches!(&read, Err(error) if error.cause == Cause::TooLarge);
         let page = match read {
             Ok(None) => Some(Map::new()),
+            // Coupé net : ce qu'il disait est perdu, et il n'y a rien à garder de côté.
+            Ok(Some(bytes)) if bytes.is_empty() => {
+                let mut page = Map::new();
+                lose(&mut page);
+                Some(page)
+            }
             Ok(Some(bytes)) => parse(&bytes),
             Err(_) if is_large => None,
             // Il est peut-être bon : ne pas écrire par-dessus.
@@ -391,7 +424,9 @@ impl SettingsFile {
             lose(&mut page);
             page
         });
-        change.put(&mut page);
+        for change in changes {
+            change.put(&mut page);
+        }
         page.entry(VERSION_KEY).or_insert(FORM.into());
         let bytes = Value::Object(page).to_string();
         // Plus gros, il ne se relirait pas.
@@ -425,19 +460,76 @@ impl SettingsFile {
     }
 }
 
-/// Ce que dit le fichier. `None` : il est abîmé. Vide, il ne dit rien.
+/// Ce que dit le fichier. `None` : il est abîmé, ou vide.
 fn parse(bytes: &[u8]) -> Option<Map<String, Value>> {
-    if bytes.is_empty() {
-        return Some(Map::new());
-    }
     serde_json::from_slice(bytes).ok()
 }
 
-/// Garde les réglages, sur un fil à part : la fenêtre n'attend jamais le disque.
-#[derive(Debug)]
+/// Ajoute ce choix à ceux qui attendent, à la place de celui qu'il remplace.
+fn add(waiting: &mut Vec<Change>, change: Change) {
+    waiting.retain(|older| !change.replaces(older));
+    waiting.push(change);
+}
+
+/// Le travail du fil : écrit ce qui arrive, et réessaie ce que le disque refuse, jusqu'à la fermeture.
+fn write_all(file: &SettingsFile, asked: &Receiver<Change>, unsaved: &Mutex<Vec<Change>>, wake: &dyn Fn()) {
+    // Ce qu'un fil qui n'a pas pu démarrer a laissé.
+    let mut waiting = unsaved.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let (mut delay, mut tries) = (RETRIES.0, 0);
+    loop {
+        let got = if waiting.is_empty() {
+            asked.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            asked.recv_timeout(delay)
+        };
+        let is_closing = got == Err(RecvTimeoutError::Disconnected);
+        if let Ok(change) = got {
+            delay = RETRIES.0;
+            add(&mut waiting, change);
+        } else {
+            delay = (delay * 2).min(RETRIES.1);
+        }
+        if !waiting.is_empty() && file.keep_all(&SystemDisk, &waiting) {
+            waiting.clear();
+        }
+        let mut told = unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+        let changes = *told != waiting;
+        told.clone_from(&waiting);
+        drop(told);
+        if changes {
+            wake();
+        }
+        if is_closing {
+            tries += 1;
+            if waiting.is_empty() || tries > LAST_TRIES.0 {
+                return;
+            }
+            thread::sleep(LAST_TRIES.1);
+        }
+    }
+}
+
+/// Le premier délai avant de réessayer d'écrire. Il double à chaque échec, jusqu'au second.
+const RETRIES: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
+/// À la fermeture : combien d'essais de plus, et le temps entre deux.
+const LAST_TRIES: (usize, Duration) = (20, Duration::from_millis(100));
+
+/// Ce qui n'a pas pu s'écrire, et attend. Le fil l'écrit, la fenêtre le lit.
+type Unsaved = Arc<Mutex<Vec<Change>>>;
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Garde les réglages, sur un fil à part : la fenêtre n'attend jamais le disque. Ce qui ne s'écrit pas se réessaie, et se dit.
 pub struct Keeper {
     file: SettingsFile,
     line: Option<Line>,
+    unsaved: Unsaved,
+    wake: Wake,
+}
+
+impl fmt::Debug for Keeper {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Keeper")
+    }
 }
 
 #[derive(Debug)]
@@ -453,7 +545,24 @@ impl Keeper {
         Self {
             file: SettingsFile::new(folders.settings.clone()),
             line: None,
+            unsaved: Unsaved::default(),
+            wake: Arc::new(|| {}),
         }
+    }
+
+    /// Appelle ceci, depuis un autre fil, quand [`Self::unsaved`] change. Avant le premier choix.
+    #[must_use]
+    pub fn waking(self, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            wake: Arc::new(wake),
+            ..self
+        }
+    }
+
+    /// Les choix que le disque a refusés, et que le fil réessaie. Ils seront perdus si kyfTopo se ferme avant.
+    pub fn unsaved(&self) -> Vec<Change> {
+        let unsaved = self.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+        unsaved.clone()
     }
 
     /// Les réglages de ce poste. Attend le disque : à appeler au lancement, avant que la fenêtre se montre.
@@ -461,13 +570,20 @@ impl Keeper {
         self.file.read(&SystemDisk)
     }
 
-    /// Garde ce choix, après les précédents. S'il ne peut pas s'écrire, il vaut pour cette fenêtre seulement.
+    /// Garde ce choix, après les précédents. Tant qu'il ne peut pas s'écrire, il est dans [`Self::unsaved`].
     pub fn keep(&mut self, change: Change) {
         if self.line.is_none() {
             self.line = self.start();
         }
-        if let Some(line) = &self.line {
-            let _ = line.changes.send(change);
+        let refused = match &self.line {
+            Some(line) => line.changes.send(change).err().map(|SendError(change)| change),
+            None => Some(change),
+        };
+        if let Some(change) = refused {
+            // Pas de fil : le prochain choix en redemande un, qui reprend celui-ci.
+            self.line = None;
+            let mut unsaved = self.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+            add(&mut unsaved, change);
         }
     }
 
@@ -475,12 +591,14 @@ impl Keeper {
     fn start(&self) -> Option<Line> {
         let (changes, asked) = channel();
         let (done, end) = channel();
-        let file = self.file.clone();
+        let (file, unsaved, wake) = (
+            self.file.clone(),
+            Arc::clone(&self.unsaved),
+            Arc::clone(&self.wake),
+        );
         let work = move || {
             let _done: Sender<()> = done;
-            for change in asked {
-                file.keep(&SystemDisk, &change);
-            }
+            write_all(&file, &asked, &unsaved, &*wake);
         };
         thread::Builder::new()
             .name("reglages".to_owned())
@@ -489,7 +607,7 @@ impl Keeper {
         Some(Line { changes, end })
     }
 
-    /// kyfTopo se ferme : laisse finir ce qui est demandé, `limit` au plus.
+    /// kyfTopo se ferme : laisse finir, et réessayer, ce qui est demandé, `limit` au plus.
     pub fn finish(&mut self, limit: Duration) {
         if let Some(Line { changes, end }) = self.line.take() {
             drop(changes);
